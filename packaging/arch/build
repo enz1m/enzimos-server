@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Builds the Arch packages from a source tree in a disposable Arch container.
+# usage: packaging/arch/build SOURCE_DIR OUTPUT_DIR [CACHE_DIR]
+# SOURCE_DIR is a checkout (generated files committed); OUTPUT_DIR receives
+# the packages. CACHE_DIR keeps Cargo and npm downloads between builds.
+# The container image needs base-devel, rustup with the pinned toolchain,
+# cmake, nodejs and npm, and a `builder` account with uid 1000.
+set -euo pipefail
+source_dir=$(realpath "${1:?usage: build SOURCE_DIR OUTPUT_DIR [CACHE_DIR]}")
+output=$(realpath -m "${2:?usage: build SOURCE_DIR OUTPUT_DIR [CACHE_DIR]}")
+cache=$(realpath -m "${3:-$output/.cache}")
+image=${ENZIMOS_SERVER_ARCH_IMAGE:-enzimos-server-arch:latest}
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$source_dir/Cargo.toml" | head -1)
+work=$(mktemp -d "${TMPDIR:-/tmp}/enzimos-server-pkg.XXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+mkdir -p -- "$output" "$cache/cargo" "$cache/npm"
+# The container's builder account (uid 1000) writes the caches and output.
+if [[ $(id -u) == 0 ]]; then chown 1000:1000 "$output" "$cache/cargo" "$cache/npm"; fi
+cp "$source_dir/packaging/arch/PKGBUILD" "$work/"
+tar -C "$source_dir" --exclude=./target --exclude=./web/node_modules --exclude=./web/dist --exclude=./.git \
+    --transform "s|^\.|enzimos-server-$version|" -czf "$work/enzimos-server-$version.tar.gz" .
+sed -i "s/^pkgver=.*/pkgver=$version/" "$work/PKGBUILD"
+chmod -R a+rwX "$work"
+docker run --rm --network host \
+    -v "$work:/build" -v "$output:/out" \
+    -v "$cache/cargo:/cache/cargo" -v "$cache/npm:/home/builder/.npm" \
+    -e CARGO_HOME=/cache/cargo -e PATH=/home/builder/.cargo/bin:/usr/bin \
+    -w /build "$image" \
+    bash -c 'makepkg --noconfirm --nodeps -f PKGDEST=/out 2>&1 | tail -40'
+ls -l "$output"/*.pkg.tar.zst

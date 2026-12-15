@@ -11,7 +11,7 @@ use enzimos_server_api::tls::{Identity, Pki, Renewal};
 use enzimos_server_api::{AppState, Config, router};
 
 const USAGE: &str = "usage: enzimos-server-api [--listen ADDR:PORT] [--redirect-listen ADDR:PORT] \
-[--ui-dir DIR] [--state-dir DIR] [--plain-http]";
+[--ui-dir DIR] [--state-dir DIR] [--console-dir DIR] [--plain-http]";
 
 /// How often the HTTPS certificate is checked for renewal.
 const RENEW_CHECK: Duration = Duration::from_secs(60 * 60);
@@ -31,6 +31,7 @@ fn parse_args() -> Result<Args, String> {
         config: Config {
             ui_dir: None,
             state_dir: PathBuf::from("/var/lib/enzimos-server"),
+            console_dir: None,
         },
     };
     let mut it = std::env::args().skip(1);
@@ -47,6 +48,7 @@ fn parse_args() -> Result<Args, String> {
             }
             "--ui-dir" => args.config.ui_dir = Some(value()?.into()),
             "--state-dir" => args.config.state_dir = value()?.into(),
+            "--console-dir" => args.config.console_dir = Some(value()?.into()),
             "--plain-http" => args.plain_http = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
@@ -146,6 +148,15 @@ async fn main() -> ExitCode {
     if let Err(e) = pki.ensure_current(&Identity::current(), now()) {
         eprintln!("cannot prepare the HTTPS certificate: {}", e.message);
         return ExitCode::FAILURE;
+    }
+    if let Some(dir) = &args.config.console_dir {
+        let copied = pki
+            .ca_pem()
+            .and_then(|pem| enzimos_server_api::write_file(&dir.join("ca.pem"), &pem, 0o644));
+        if let Err(e) = copied {
+            eprintln!("cannot share the CA with the console: {}", e.message);
+            return ExitCode::FAILURE;
+        }
     }
     match pki.ca_fingerprint() {
         Ok(fingerprint) => tracing::info!(%fingerprint, "certificate authority"),

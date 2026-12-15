@@ -487,3 +487,62 @@ proptest! {
         })?;
     }
 }
+
+#[tokio::test]
+async fn the_setup_code_reaches_only_the_console_and_goes_away_after_setup() {
+    use enzimos_server_api::auth::password::Hasher;
+    use enzimos_server_api::{Config, SETUP_TOKEN_FILE};
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let console = dir.path().join("console");
+    std::fs::create_dir(&console).unwrap();
+    let config = Config {
+        ui_dir: None,
+        state_dir: dir.path().join("state"),
+        console_dir: Some(console.clone()),
+    };
+    let state = AppState::open_with(&config, Hasher::for_tests())
+        .await
+        .unwrap();
+    let shared = console.join(SETUP_TOKEN_FILE);
+    let private = dir.path().join("state").join(SETUP_TOKEN_FILE);
+    assert_eq!(
+        std::fs::metadata(&shared).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    assert_eq!(
+        std::fs::metadata(&private).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        std::fs::metadata(dir.path().join("state"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    let code = std::fs::read_to_string(&shared).unwrap().trim().to_owned();
+    assert_eq!(code.len(), 14, "four-digit groups: {code}");
+
+    let reply = router(state)
+        .oneshot(
+            Request::post("/api/v1/setup")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({"setupToken": code, "name": "anna", "password": PASSWORD}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), StatusCode::OK);
+    assert!(!shared.exists() && !private.exists());
+
+    // A restart with an administrator writes no new code.
+    AppState::open_with(&config, Hasher::for_tests())
+        .await
+        .unwrap();
+    assert!(!shared.exists());
+}

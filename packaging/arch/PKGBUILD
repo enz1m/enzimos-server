@@ -1,0 +1,75 @@
+# Maintainer: enzim <hello@enzim.dev>
+# Built from a source tarball by packaging/arch/build; see packaging/README.md.
+pkgbase=enzimos-server
+pkgname=(enzimos-server enzimos-server-api enzimos-server-system enzimos-server-policy)
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='enzimOS Server'
+arch=(x86_64)
+url='https://github.com/enz1m/enzimos-server'
+license=(MIT)
+makedepends=(rustup cmake nodejs npm pkgconf)
+options=(!lto !debug)
+source=("enzimos-server-$pkgver.tar.gz")
+sha256sums=(SKIP)
+
+build() {
+    cd "enzimos-server-$pkgver"
+    export CARGO_TARGET_DIR="$srcdir/target"
+    cargo build --release --locked -p enzimos-server-api -p enzimos-server-system -p enzimos-server-cli
+    cd web
+    npm ci --no-audit --no-fund
+    npm run build
+}
+
+_licenses() {
+    install -Dm644 "$srcdir/enzimos-server-$pkgver/LICENSE" "$pkgdir/usr/share/licenses/$1/LICENSE"
+}
+
+package_enzimos-server() {
+    pkgdesc='enzimOS Server: the server edition of enzimOS'
+    depends=(enzimos-server-api enzimos-server-system enzimos-server-policy)
+    _licenses "$pkgname"
+}
+
+package_enzimos-server-api() {
+    pkgdesc='enzimOS Server web dashboard and HTTPS API'
+    depends=(gcc-libs glibc systemd)
+    cd "enzimos-server-$pkgver"
+    install -Dm755 "$srcdir/target/release/enzimos-server-api" "$pkgdir/usr/lib/enzimos-server/enzimos-server-api"
+    install -Dm755 "$srcdir/target/release/enzimos-server-cli" "$pkgdir/usr/bin/enzimos-server-cli"
+    install -d "$pkgdir/usr/share/enzimos-server"
+    cp -r --no-preserve=ownership web/dist "$pkgdir/usr/share/enzimos-server/web"
+    # The component gallery is a design-review page, not part of the product.
+    rm -f "$pkgdir/usr/share/enzimos-server/web/kit.html"
+    find "$pkgdir/usr/share/enzimos-server/web" -type d -exec chmod 755 {} + -o -type f -exec chmod 644 {} +
+    install -Dm644 packaging/systemd/enzimos-server-api.service -t "$pkgdir/usr/lib/systemd/system"
+    install -Dm644 packaging/sysusers/enzimos-server.conf "$pkgdir/usr/lib/sysusers.d/enzimos-server.conf"
+    install -Dm644 packaging/tmpfiles/enzimos-server.conf "$pkgdir/usr/lib/tmpfiles.d/enzimos-server.conf"
+    install -Dm644 web/THIRD_PARTY.md "$pkgdir/usr/share/licenses/$pkgname/THIRD_PARTY.md"
+    install -Dm644 web/src/lib/theme/fonts/AdwaitaSans-LICENSE.txt "$pkgdir/usr/share/licenses/$pkgname/AdwaitaSans-LICENSE.txt"
+    _licenses "$pkgname"
+}
+
+package_enzimos-server-system() {
+    pkgdesc='enzimOS Server privileged operations service (dev.enzim.ServerSystem1)'
+    depends=(gcc-libs glibc dbus systemd enzimos-server-api)
+    cd "enzimos-server-$pkgver"
+    install -Dm755 "$srcdir/target/release/enzimos-server-system" "$pkgdir/usr/lib/enzimos-server/enzimos-server-system"
+    install -Dm644 packaging/systemd/enzimos-server-system.service -t "$pkgdir/usr/lib/systemd/system"
+    install -Dm644 packaging/dbus/dev.enzim.ServerSystem1.conf -t "$pkgdir/usr/share/dbus-1/system.d"
+    install -Dm644 packaging/dbus/dev.enzim.ServerSystem1.service -t "$pkgdir/usr/share/dbus-1/system-services"
+    _licenses "$pkgname"
+}
+
+package_enzimos-server-policy() {
+    pkgdesc='enzimOS Server system policy: firewall zone, journal limits and service presets'
+    depends=(firewalld networkmanager systemd)
+    cd "enzimos-server-$pkgver"
+    install -Dm644 packaging/firewalld/enzimos-server-web.xml -t "$pkgdir/usr/lib/firewalld/services"
+    install -Dm644 packaging/firewalld/enzimos-server.xml -t "$pkgdir/usr/lib/firewalld/zones"
+    install -Dm644 packaging/policy/50-enzimos-server-zone.conf -t "$pkgdir/usr/lib/NetworkManager/conf.d"
+    install -Dm644 packaging/policy/50-enzimos-server-journald.conf -t "$pkgdir/usr/lib/systemd/journald.conf.d"
+    install -Dm644 packaging/policy/50-enzimos-server.preset -t "$pkgdir/usr/lib/systemd/system-preset"
+    _licenses "$pkgname"
+}

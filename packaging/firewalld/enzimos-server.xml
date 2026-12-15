@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT -->
+<zone>
+  <short>enzimOS Server network</short>
+  <description>The home network the server serves: the dashboard, local discovery and DHCPv6. Shares and apps add their own services when you turn them on. Nothing is reachable from the internet unless you set up remote access.</description>
+  <service name="dhcpv6-client"/>
+  <service name="mdns"/>
+  <service name="enzimos-server-web"/>
+</zone>

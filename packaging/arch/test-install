@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Installs the built packages into a fresh Arch container and checks the
+# installed result: accounts, directory modes, units, firewall files, the bus
+# policy and HTTPS from the installed API.
+# usage: packaging/arch/test-install PACKAGE_DIR
+set -euo pipefail
+packages=$(realpath "${1:?usage: test-install PACKAGE_DIR}")
+image=${ENZIMOS_SERVER_TEST_IMAGE:-archlinux:base}
+docker run --rm -v "$packages:/pkgs:ro" "$image" bash -euo pipefail -c '
+pacman -Sy --noconfirm --needed namcap curl dbus systemd firewalld networkmanager >/dev/null 2>&1
+check() { printf "%-58s" "$1"; shift; if "$@" >/tmp/out 2>&1; then echo ok; else echo FAILED; cat /tmp/out; exit 1; fi; }
+
+for p in /pkgs/*.pkg.tar.zst; do namcap "$p" | grep -E " E: " && { echo "namcap error in $p"; exit 1; } || true; done
+echo "namcap: no errors"
+check "install packages" pacman -U --noconfirm /pkgs/*.pkg.tar.zst
+check "sysusers" systemd-sysusers
+check "tmpfiles" systemd-tmpfiles --create /usr/lib/tmpfiles.d/enzimos-server.conf
+check "account enzimos-server is in enzimos-console" bash -c "id -nG enzimos-server | grep -qw enzimos-console"
+check "account has no login shell" bash -c "getent passwd enzimos-server | grep -q nologin"
+check "console share is 2750 enzimos-server:enzimos-console" bash -c "[ \"\$(stat -c %a:%U:%G /run/enzimos-server-console)\" = 2750:enzimos-server:enzimos-console ]"
+check "units verify" systemd-analyze verify /usr/lib/systemd/system/enzimos-server-api.service /usr/lib/systemd/system/enzimos-server-system.service
+check "firewall zone and service are valid" firewall-offline-cmd --check-config
+check "zone allows the dashboard" bash -c "firewall-offline-cmd --zone=enzimos-server --list-services | grep -qw enzimos-server-web"
+check "gallery page is not installed" bash -c "! test -e /usr/share/enzimos-server/web/kit.html"
+check "web UI is installed" test -s /usr/share/enzimos-server/web/index.html
+
+# System bus with the installed policy.
+mkdir -p /run/dbus && dbus-daemon --system --fork
+/usr/lib/enzimos-server/enzimos-server-system --state-dir /var/lib/enzimos-server-system --allow-user enzimos-server >/tmp/system.log 2>&1 &
+for _ in $(seq 50); do busctl --system status dev.enzim.ServerSystem1 >/dev/null 2>&1 && break; sleep 0.1; done
+check "enzimos-server may call ServerSystem1" setpriv --reuid=enzimos-server --regid=enzimos-server --init-groups busctl --system call dev.enzim.ServerSystem1 /dev/enzim/ServerSystem1 dev.enzim.ServerSystem1 GetCapabilities
+check "nobody is refused by the bus policy" bash -c "setpriv --reuid=nobody --regid=nobody --clear-groups busctl --system call dev.enzim.ServerSystem1 /dev/enzim/ServerSystem1 dev.enzim.ServerSystem1 GetCapabilities 2>&1 | grep -qi denied"
+check "state directory is root-only" bash -c "[ \"\$(stat -c %a /var/lib/enzimos-server-system/operations)\" = 700 ]"
+
+# The installed API as its own account.
+install -d -m 0700 -o enzimos-server -g enzimos-server /var/lib/enzimos-server
+setpriv --reuid=enzimos-server --regid=enzimos-server --init-groups \
+    /usr/lib/enzimos-server/enzimos-server-api --listen 127.0.0.1:8443 --ui-dir /usr/share/enzimos-server/web \
+    --state-dir /var/lib/enzimos-server --console-dir /run/enzimos-server-console >/tmp/api.log 2>&1 &
+for _ in $(seq 100); do [ -s /run/enzimos-server-console/ca.pem ] && curl -sf --cacert /run/enzimos-server-console/ca.pem https://localhost:8443/api/v1/health >/dev/null && break; sleep 0.1; done
+check "HTTPS with the shared CA" curl -sf --cacert /run/enzimos-server-console/ca.pem https://localhost:8443/api/v1/health
+check "dashboard page served" bash -c "curl -sf --cacert /run/enzimos-server-console/ca.pem https://localhost:8443/ | grep -q \"<div id=\\\"app\\\">\""
+check "setup code is 0640 in the console group" bash -c "[ \"\$(stat -c %a:%G /run/enzimos-server-console/setup-token)\" = 640:enzimos-console ]"
+check "nobody cannot read the setup code" bash -c "! setpriv --reuid=nobody --regid=nobody --clear-groups cat /run/enzimos-server-console/setup-token"
+check "API state is private" bash -c "[ \"\$(stat -c %a /var/lib/enzimos-server/server.db)\" = 600 ] && [ \"\$(stat -c %a /var/lib/enzimos-server/tls)\" = 700 ]"
+echo "all install checks passed"
+'

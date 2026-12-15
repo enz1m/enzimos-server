@@ -39,6 +39,10 @@ pub struct Config {
     pub ui_dir: Option<PathBuf>,
     /// Private directory for the database and the setup code.
     pub state_dir: PathBuf,
+    /// Directory the local console can read (group `enzimos-console`): the
+    /// API copies the CA certificate there and, until the first administrator
+    /// exists, the setup code. Nothing else can read it.
+    pub console_dir: Option<PathBuf>,
 }
 
 /// Where the current time comes from; tests move it by hand.
@@ -72,7 +76,7 @@ pub struct AppState {
     pub limiter: Arc<Limiter>,
     pub pending: Arc<Mutex<Pending>>,
     pub setup_token: Arc<Mutex<Option<String>>>,
-    setup_token_path: Option<PathBuf>,
+    setup_token_paths: Vec<PathBuf>,
     pub clock: Clock,
     ui_dir: Option<PathBuf>,
     pki: Option<Arc<tls::Pki>>,
@@ -82,25 +86,38 @@ impl AppState {
     /// Opens the database in `config.state_dir` and, while the server has no
     /// accounts, writes a fresh setup code next to it.
     pub async fn open(config: &Config) -> Result<Self, Error> {
+        Self::open_with(config, Hasher::production()).await
+    }
+
+    /// [`Self::open`] with a chosen password hasher; tests use a cheap one.
+    pub async fn open_with(config: &Config, hasher: Hasher) -> Result<Self, Error> {
         prepare_private_dir(&config.state_dir)?;
         let store = Store::open(&config.state_dir.join("server.db"))?;
         let count = store.run(|conn| store::account_count(conn)).await?;
-        let path = config.state_dir.join(SETUP_TOKEN_FILE);
+        let mut paths = vec![config.state_dir.join(SETUP_TOKEN_FILE)];
+        if let Some(dir) = &config.console_dir {
+            paths.push(dir.join(SETUP_TOKEN_FILE));
+        }
         let setup_token = if count == 0 {
             let token = setup_code();
-            write_private(&path, &format!("{token}\n"))?;
+            write_file(&paths[0], &format!("{token}\n"), 0o600)?;
+            for path in &paths[1..] {
+                write_file(path, &format!("{token}\n"), 0o640)?;
+            }
             Some(token)
         } else {
-            let _ = std::fs::remove_file(&path);
+            for path in &paths {
+                let _ = std::fs::remove_file(path);
+            }
             None
         };
         Ok(Self {
             store,
-            hasher: Hasher::production(),
+            hasher,
             limiter: Arc::default(),
             pending: Arc::default(),
             setup_token: Arc::new(Mutex::new(setup_token)),
-            setup_token_path: Some(path),
+            setup_token_paths: paths,
             clock: Clock::System,
             ui_dir: config.ui_dir.clone(),
             pki: None,
@@ -117,7 +134,7 @@ impl AppState {
             limiter: Arc::default(),
             pending: Arc::default(),
             setup_token: Arc::new(Mutex::new(Some("test-setup-code".into()))),
-            setup_token_path: None,
+            setup_token_paths: Vec::new(),
             clock: Clock::Manual(time.clone()),
             ui_dir,
             pki: None,
@@ -138,7 +155,7 @@ impl AppState {
     /// Forgets the setup code once the first administrator exists.
     pub(crate) fn finish_setup(&self) {
         *self.setup_token.lock().expect("setup token lock") = None;
-        if let Some(path) = &self.setup_token_path {
+        for path in &self.setup_token_paths {
             let _ = std::fs::remove_file(path);
         }
     }
@@ -163,15 +180,19 @@ fn prepare_private_dir(dir: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-fn write_private(path: &Path, contents: &str) -> Result<(), Error> {
+/// Writes `contents` to `path` with `mode`, replacing any earlier file.
+pub fn write_file(path: &Path, contents: &str, mode: u32) -> Result<(), Error> {
     use std::io::Write;
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+        options.mode(mode);
     }
+    #[cfg(not(unix))]
+    let _ = mode;
+    let _ = std::fs::remove_file(path);
     let mut file = options
         .open(path)
         .map_err(|e| Error::internal(format_args!("{}: {e}", path.display())))?;

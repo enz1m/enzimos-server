@@ -1,0 +1,21 @@
+[Unit]
+Description=enzimOS Server system operations
+Documentation=https://github.com/enz1m/enzimos-server
+
+[Service]
+Type=dbus
+BusName=dev.enzim.ServerSystem1
+ExecStart=/usr/lib/enzimos-server/enzimos-server-system --state-dir /var/lib/enzimos-server-system --allow-user enzimos-server
+StateDirectory=enzimos-server-system
+StateDirectoryMode=0700
+Restart=on-failure
+# Operations change disks, accounts and services, so the service keeps root's
+# reach; it accepts calls only from root and the API's account.
+PrivateTmp=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+RestrictRealtime=yes
+
+[Install]
+WantedBy=multi-user.target

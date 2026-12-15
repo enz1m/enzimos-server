@@ -1,0 +1,4 @@
+enable enzimos-server-api.service
+enable enzimos-server-system.service
+enable firewalld.service
+enable NetworkManager.service
