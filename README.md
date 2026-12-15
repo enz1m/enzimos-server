@@ -18,12 +18,14 @@ Status: planning. See the [product plan](docs/plan.html).
 | `crates/enzimos-server-api` | HTTPS API and host of the web UI |
 | `crates/enzimos-server-protocol` | API types; the web UI's TypeScript types are generated from them |
 | `crates/enzimos-server-cli` | Command-line administration |
+| `crates/enzimos-server-system` | Root service `dev.enzim.ServerSystem1` that performs reviewed operations |
 | `tools/theme-export` | Exports the enzUI theme as CSS custom properties |
 | `web/` | The web UI (Svelte and TypeScript) |
 
 ## Build and test
 
-Requires Linux, Rust 1.95 or newer and Node.js 26.
+Requires Linux, Rust 1.95 or newer, Node.js 26 and `dbus-daemon` for the
+private-bus tests.
 
 ```sh
 cargo test --locked --workspace

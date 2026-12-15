@@ -4,6 +4,7 @@ members = [
     "crates/enzimos-server-protocol",
     "crates/enzimos-server-api",
     "crates/enzimos-server-cli",
+    "crates/enzimos-server-system",
     "tools/theme-export",
 ]
 
@@ -16,6 +17,7 @@ publish = false
 
 [workspace.dependencies]
 enzimos-server-protocol = { path = "crates/enzimos-server-protocol" }
+enzimos-server-system = { path = "crates/enzimos-server-system" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync", "fs"] }

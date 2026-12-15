@@ -1,0 +1,503 @@
+//! Durable operation records, one JSON file each in a root-owned directory.
+
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+/// Records kept on disk; the oldest finished ones are removed beyond this.
+const CAPACITY: usize = 256;
+/// An unsubmitted plan older than this can no longer be submitted.
+pub const PLAN_LIFETIME_SECONDS: i64 = 60 * 60;
+
+/// Where an operation is in its lifecycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum State {
+    /// Planned and waiting for the caller to submit it by its digest.
+    Planned,
+    /// Submitted; nothing has been changed yet.
+    Queued,
+    /// Its provider is making changes.
+    Running,
+    /// Finished; `result` describes what it did.
+    Completed,
+    /// Refused or failed without an uncertain outcome; `error` says why.
+    Failed,
+    /// Cancelled before it started.
+    Cancelled,
+    /// Interrupted while running. The system may be partly changed; the
+    /// operation is never repeated.
+    Uncertain,
+}
+
+impl State {
+    pub fn is_finished(self) -> bool {
+        matches!(
+            self,
+            State::Completed | State::Failed | State::Cancelled | State::Uncertain
+        )
+    }
+}
+
+/// One operation as stored and as reported to the caller.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Record {
+    pub schema: u32,
+    /// Caller-chosen: 32 lowercase hex digits. Repeating a request with the
+    /// same id returns the same record instead of doing the work twice.
+    pub id: String,
+    pub operation: String,
+    /// The account the caller acted for, recorded for the audit trail.
+    pub actor: String,
+    pub state: State,
+    /// The provider's last progress step, such as `formatting`.
+    pub progress: String,
+    pub plan: Value,
+    pub plan_sha256: String,
+    pub result: Value,
+    /// A stable error code when `state` is `failed` or `uncertain`.
+    pub error: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// Errors returned to the caller as stable codes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal(pub &'static str, pub String);
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.0, self.1)
+    }
+}
+
+fn refuse(code: &'static str, detail: impl Into<String>) -> Refusal {
+    Refusal(code, detail.into())
+}
+
+pub fn valid_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// SHA-256 of the plan's canonical JSON (keys sorted, no whitespace).
+pub fn plan_digest(plan: &Value) -> String {
+    let canonical = serde_json::to_vec(&canonicalize(plan)).expect("JSON values serialize");
+    Sha256::digest(&canonical)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn canonicalize(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let sorted: BTreeMap<_, _> = map
+                .iter()
+                .map(|(k, v)| (k.clone(), canonicalize(v)))
+                .collect();
+            Value::Object(sorted.into_iter().collect())
+        }
+        Value::Array(items) => Value::Array(items.iter().map(canonicalize).collect()),
+        other => other.clone(),
+    }
+}
+
+/// The record directory and the records in it.
+pub struct Store {
+    dir: PathBuf,
+    records: BTreeMap<String, Record>,
+}
+
+impl Store {
+    /// Opens the directory, creating it with mode 0700. Records that were
+    /// running when the service stopped become `uncertain`.
+    pub fn open(dir: &Path, now: i64) -> std::io::Result<Self> {
+        std::fs::create_dir_all(dir)?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        let mut store = Self {
+            dir: dir.to_owned(),
+            records: BTreeMap::new(),
+        };
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let bytes = std::fs::read(&path)?;
+            match serde_json::from_slice::<Record>(&bytes) {
+                Ok(record)
+                    if valid_id(&record.id)
+                        && path.file_stem().and_then(|s| s.to_str()) == Some(&record.id) =>
+                {
+                    store.records.insert(record.id.clone(), record);
+                }
+                _ => {
+                    tracing::warn!(path = %path.display(), "ignoring an unreadable operation record")
+                }
+            }
+        }
+        let interrupted: Vec<String> = store
+            .records
+            .values()
+            .filter(|r| r.state == State::Running)
+            .map(|r| r.id.clone())
+            .collect();
+        for id in interrupted {
+            let mut record = store.records[&id].clone();
+            record.state = State::Uncertain;
+            record.error = Some("interrupted".into());
+            record.updated_at = now;
+            tracing::warn!(
+                id,
+                operation = record.operation,
+                "an operation was interrupted; marked uncertain"
+            );
+            store.write(&record)?;
+        }
+        Ok(store)
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Record> {
+        self.records.get(id)
+    }
+
+    /// Queued operations, oldest first; the service resumes these at start.
+    pub fn queued(&self) -> Vec<String> {
+        let mut queued: Vec<&Record> = self
+            .records
+            .values()
+            .filter(|r| r.state == State::Queued)
+            .collect();
+        queued.sort_by_key(|r| r.updated_at);
+        queued.into_iter().map(|r| r.id.clone()).collect()
+    }
+
+    /// Stores a new plan, or returns the existing record for a repeated id.
+    pub fn plan(
+        &mut self,
+        id: &str,
+        operation: &str,
+        actor: &str,
+        plan: Value,
+        now: i64,
+    ) -> Result<Record, Refusal> {
+        if !valid_id(id) {
+            return Err(refuse(
+                "request-invalid",
+                "the request id must be 32 lowercase hex digits",
+            ));
+        }
+        if let Some(existing) = self.records.get(id) {
+            if existing.operation != operation || existing.actor != actor {
+                return Err(refuse(
+                    "request-id-reused",
+                    "this request id belongs to another operation",
+                ));
+            }
+            return Ok(existing.clone());
+        }
+        self.retire();
+        let record = Record {
+            schema: 1,
+            id: id.to_owned(),
+            operation: operation.to_owned(),
+            actor: actor.to_owned(),
+            state: State::Planned,
+            progress: "planned".into(),
+            plan_sha256: plan_digest(&plan),
+            plan,
+            result: Value::Null,
+            error: None,
+            created_at: now,
+            updated_at: now,
+        };
+        self.write(&record)
+            .map_err(|e| refuse("storage-failed", e.to_string()))?;
+        Ok(record)
+    }
+
+    /// Queues a planned operation if `digest` matches its plan. Submitting
+    /// again returns the current record; an uncertain one is refused.
+    pub fn submit(&mut self, id: &str, digest: &str, now: i64) -> Result<Record, Refusal> {
+        let record = self
+            .records
+            .get(id)
+            .ok_or_else(|| refuse("not-found", "no such operation"))?
+            .clone();
+        if record.plan_sha256 != digest {
+            return Err(refuse(
+                "plan-changed",
+                "the digest does not match the reviewed plan",
+            ));
+        }
+        match record.state {
+            State::Planned => {
+                if now - record.created_at > PLAN_LIFETIME_SECONDS {
+                    return Err(refuse("plan-expired", "plan again"));
+                }
+                self.update(record, now, |r| r.state = State::Queued)
+            }
+            State::Uncertain => Err(refuse(
+                "operation-uncertain",
+                "this operation was interrupted; check the system and plan again",
+            )),
+            State::Cancelled => Err(refuse(
+                "operation-cancelled",
+                "this operation was cancelled",
+            )),
+            _ => Ok(record),
+        }
+    }
+
+    /// Cancels an operation that has not started.
+    pub fn cancel(&mut self, id: &str, now: i64) -> Result<Record, Refusal> {
+        let record = self
+            .records
+            .get(id)
+            .ok_or_else(|| refuse("not-found", "no such operation"))?
+            .clone();
+        match record.state {
+            State::Planned | State::Queued => {
+                self.update(record, now, |r| r.state = State::Cancelled)
+            }
+            State::Running => Err(refuse(
+                "operation-running",
+                "a running operation cannot be cancelled",
+            )),
+            _ => Ok(record),
+        }
+    }
+
+    /// Marks a queued operation as running. This is written before the
+    /// provider changes anything.
+    pub fn start(&mut self, id: &str, now: i64) -> Result<Record, Refusal> {
+        let record = self
+            .records
+            .get(id)
+            .ok_or_else(|| refuse("not-found", "no such operation"))?
+            .clone();
+        if record.state != State::Queued {
+            return Err(refuse(
+                "transition-refused",
+                format!("cannot start from {:?}", record.state),
+            ));
+        }
+        self.update(record, now, |r| {
+            r.state = State::Running;
+            r.progress = "starting".into();
+        })
+    }
+
+    pub fn progress(&mut self, id: &str, step: &str, now: i64) -> Result<Record, Refusal> {
+        let record = self.running(id)?;
+        self.update(record, now, |r| r.progress = step.to_owned())
+    }
+
+    pub fn finish(
+        &mut self,
+        id: &str,
+        outcome: Result<Value, Refusal>,
+        now: i64,
+    ) -> Result<Record, Refusal> {
+        let record = self.running(id)?;
+        self.update(record, now, |r| match outcome {
+            Ok(result) => {
+                r.state = State::Completed;
+                r.progress = "completed".into();
+                r.result = result;
+            }
+            Err(Refusal(code, detail)) => {
+                r.state = State::Failed;
+                r.error = Some(code.into());
+                r.result = serde_json::json!({ "detail": detail });
+            }
+        })
+    }
+
+    fn running(&self, id: &str) -> Result<Record, Refusal> {
+        let record = self
+            .records
+            .get(id)
+            .ok_or_else(|| refuse("not-found", "no such operation"))?;
+        if record.state != State::Running {
+            return Err(refuse(
+                "transition-refused",
+                format!("not running: {:?}", record.state),
+            ));
+        }
+        Ok(record.clone())
+    }
+
+    fn update(
+        &mut self,
+        mut record: Record,
+        now: i64,
+        change: impl FnOnce(&mut Record),
+    ) -> Result<Record, Refusal> {
+        change(&mut record);
+        record.updated_at = now;
+        self.write(&record)
+            .map_err(|e| refuse("storage-failed", e.to_string()))?;
+        Ok(record)
+    }
+
+    fn path(&self, id: &str) -> PathBuf {
+        self.dir.join(format!("{id}.json"))
+    }
+
+    /// Writes through a synced temporary file and an atomic rename, then
+    /// syncs the directory, so a power cut leaves the old or the new record.
+    fn write(&mut self, record: &Record) -> std::io::Result<()> {
+        let path = self.path(&record.id);
+        let tmp = self.dir.join(format!(".{}.tmp", record.id));
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        file.write_all(&serde_json::to_vec_pretty(record).expect("records serialize"))?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, &path)?;
+        std::fs::File::open(&self.dir)?.sync_all()?;
+        self.records.insert(record.id.clone(), record.clone());
+        Ok(())
+    }
+
+    /// Removes the oldest finished records beyond capacity, and abandoned plans.
+    fn retire(&mut self) {
+        let mut finished: Vec<(i64, String)> = self
+            .records
+            .values()
+            .filter(|r| r.state.is_finished() && r.state != State::Uncertain)
+            .map(|r| (r.updated_at, r.id.clone()))
+            .collect();
+        if self.records.len() < CAPACITY {
+            return;
+        }
+        finished.sort();
+        let excess = self.records.len() + 1 - CAPACITY;
+        for (_, id) in finished.into_iter().take(excess) {
+            if std::fs::remove_file(self.path(&id)).is_ok() {
+                self.records.remove(&id);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const ID: &str = "0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn digest_ignores_key_order() {
+        assert_eq!(
+            plan_digest(&json!({"a": 1, "b": [2, {"d": 4, "c": 3}]})),
+            plan_digest(&json!({"b": [2, {"c": 3, "d": 4}], "a": 1}))
+        );
+        assert_ne!(plan_digest(&json!({"a": 1})), plan_digest(&json!({"a": 2})));
+    }
+
+    #[test]
+    fn lifecycle_is_durable_and_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path(), 0).unwrap();
+        let planned = store.plan(ID, "noop", "anna", json!({"x": 1}), 10).unwrap();
+        assert_eq!(
+            store.plan(ID, "noop", "anna", json!({"x": 2}), 11).unwrap(),
+            planned,
+            "a repeated id returns the first plan"
+        );
+        assert_eq!(
+            store
+                .plan(ID, "other", "anna", json!({}), 11)
+                .unwrap_err()
+                .0,
+            "request-id-reused"
+        );
+        assert_eq!(
+            store.submit(ID, "0".repeat(64).as_str(), 12).unwrap_err().0,
+            "plan-changed"
+        );
+        let queued = store.submit(ID, &planned.plan_sha256, 12).unwrap();
+        assert_eq!(queued.state, State::Queued);
+        assert_eq!(
+            store.submit(ID, &planned.plan_sha256, 13).unwrap().state,
+            State::Queued
+        );
+
+        let reopened = Store::open(dir.path(), 20).unwrap();
+        assert_eq!(
+            reopened.queued(),
+            vec![ID.to_owned()],
+            "queued work resumes after a restart"
+        );
+        let mode = std::fs::metadata(dir.path().join(format!("{ID}.json")))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn interrupted_operations_become_uncertain_and_are_never_replayed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path(), 0).unwrap();
+        let planned = store.plan(ID, "noop", "anna", json!({}), 0).unwrap();
+        store.submit(ID, &planned.plan_sha256, 1).unwrap();
+        store.start(ID, 2).unwrap();
+        drop(store);
+
+        let mut store = Store::open(dir.path(), 100).unwrap();
+        let record = store.get(ID).unwrap().clone();
+        assert_eq!(
+            (record.state, record.error.as_deref()),
+            (State::Uncertain, Some("interrupted"))
+        );
+        assert!(store.queued().is_empty());
+        assert_eq!(
+            store.submit(ID, &planned.plan_sha256, 101).unwrap_err().0,
+            "operation-uncertain"
+        );
+        assert_eq!(store.cancel(ID, 101).unwrap().state, State::Uncertain);
+    }
+
+    #[test]
+    fn plans_expire_and_running_work_cannot_be_cancelled() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path(), 0).unwrap();
+        let planned = store.plan(ID, "noop", "anna", json!({}), 0).unwrap();
+        assert_eq!(
+            store
+                .submit(ID, &planned.plan_sha256, PLAN_LIFETIME_SECONDS + 1)
+                .unwrap_err()
+                .0,
+            "plan-expired"
+        );
+        let other = "fedcba9876543210fedcba9876543210";
+        let planned = store.plan(other, "noop", "anna", json!({}), 0).unwrap();
+        store.submit(other, &planned.plan_sha256, 1).unwrap();
+        store.start(other, 2).unwrap();
+        assert_eq!(store.cancel(other, 3).unwrap_err().0, "operation-running");
+        let done = store
+            .finish(other, Err(Refusal("disk-busy", "in use".into())), 4)
+            .unwrap();
+        assert_eq!(
+            (done.state, done.error.as_deref()),
+            (State::Failed, Some("disk-busy"))
+        );
+    }
+}

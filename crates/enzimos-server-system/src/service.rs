@@ -1,0 +1,308 @@
+//! `dev.enzim.ServerSystem1` on the system bus.
+//!
+//! Only the API's service account (and root, for the admin CLI) may call it;
+//! the D-Bus policy enforces this too, and every method re-checks the caller's
+//! uid from the bus. Operations run one at a time in submission order.
+
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+use tokio::sync::{Mutex, mpsc};
+use zbus::object_server::SignalEmitter;
+
+use crate::operation::{Record, Refusal, Store};
+use crate::provider::Registry;
+
+pub const BUS_NAME: &str = "dev.enzim.ServerSystem1";
+pub const OBJECT_PATH: &str = "/dev/enzim/ServerSystem1";
+
+#[derive(Debug, zbus::DBusError)]
+#[zbus(prefix = "dev.enzim.ServerSystem1.Error")]
+pub enum Error {
+    #[zbus(error)]
+    ZBus(zbus::Error),
+    /// The caller is not allowed to use this service.
+    AccessDenied(String),
+    /// The request was refused; the message starts with a stable code.
+    Refused(String),
+}
+
+impl From<Refusal> for Error {
+    fn from(r: Refusal) -> Self {
+        Error::Refused(r.to_string())
+    }
+}
+
+type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+fn system_clock() -> Clock {
+    Arc::new(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
+    })
+}
+
+/// The service object.
+#[derive(Clone)]
+pub struct Service {
+    store: Arc<Mutex<Store>>,
+    registry: Registry,
+    allowed_uids: Arc<Vec<u32>>,
+    queue: mpsc::UnboundedSender<String>,
+    clock: Clock,
+}
+
+impl Service {
+    /// Creates the service and the worker future that runs queued operations.
+    /// Spawn the worker on the same runtime after the object is served, and
+    /// give it the connection so it can emit change signals.
+    pub fn new(store: Store, registry: Registry, allowed_uids: Vec<u32>) -> (Self, Worker) {
+        Self::with_clock(store, registry, allowed_uids, system_clock())
+    }
+
+    pub fn with_clock(
+        store: Store,
+        registry: Registry,
+        allowed_uids: Vec<u32>,
+        clock: Clock,
+    ) -> (Self, Worker) {
+        let (queue, receiver) = mpsc::unbounded_channel();
+        for id in store.queued() {
+            let _ = queue.send(id);
+        }
+        let service = Self {
+            store: Arc::new(Mutex::new(store)),
+            registry,
+            allowed_uids: Arc::new(allowed_uids),
+            queue,
+            clock,
+        };
+        (service.clone(), Worker { service, receiver })
+    }
+
+    async fn check_caller(
+        &self,
+        header: &zbus::message::Header<'_>,
+        connection: &zbus::Connection,
+    ) -> Result<(), Error> {
+        let sender = header
+            .sender()
+            .ok_or_else(|| Error::AccessDenied("unknown caller".into()))?
+            .to_owned();
+        let dbus = zbus::fdo::DBusProxy::new(connection).await?;
+        let uid = dbus
+            .get_connection_unix_user(zbus::names::BusName::Unique(sender))
+            .await
+            .map_err(|e| Error::AccessDenied(e.to_string()))?;
+        if uid == 0 || self.allowed_uids.contains(&uid) {
+            Ok(())
+        } else {
+            tracing::warn!(uid, "refused a caller");
+            Err(Error::AccessDenied(
+                "this caller may not use the server's system service".into(),
+            ))
+        }
+    }
+
+    fn public(record: &Record) -> String {
+        serde_json::to_string(record).expect("records serialize")
+    }
+}
+
+/// Runs queued operations one at a time.
+pub struct Worker {
+    service: Service,
+    receiver: mpsc::UnboundedReceiver<String>,
+}
+
+impl Worker {
+    pub async fn run(mut self, connection: zbus::Connection) {
+        let emitter = SignalEmitter::new(&connection, OBJECT_PATH).expect("valid object path");
+        while let Some(id) = self.receiver.recv().await {
+            let service = &self.service;
+            let now = (service.clock)();
+            let started = service.store.lock().await.start(&id, now);
+            let record = match started {
+                Ok(record) => record,
+                // Cancelled or already handled.
+                Err(_) => continue,
+            };
+            let _ = Service::changed(&emitter, &id, "running").await;
+            let Some(provider) = service.registry.get(&record.operation) else {
+                let _ = service.store.lock().await.finish(
+                    &id,
+                    Err(Refusal("unknown-operation", record.operation.clone())),
+                    now,
+                );
+                let _ = Service::changed(&emitter, &id, "failed").await;
+                continue;
+            };
+            let progress_store = service.store.clone();
+            let progress_clock = service.clock.clone();
+            let progress_id = id.clone();
+            let handle = tokio::runtime::Handle::current();
+            let progress = Arc::new(move |step: &str| {
+                let store = progress_store.clone();
+                let (id, step, now) = (progress_id.clone(), step.to_owned(), progress_clock());
+                handle.spawn(async move {
+                    let _ = store.lock().await.progress(&id, &step, now);
+                });
+            });
+            let outcome = provider.run(record.plan.clone(), progress).await;
+            let finished = service
+                .store
+                .lock()
+                .await
+                .finish(&id, outcome, (service.clock)());
+            match finished {
+                Ok(record) => {
+                    tracing::info!(id, operation = record.operation, actor = record.actor, state = ?record.state, "operation finished");
+                    let state = if record.state == crate::State::Completed {
+                        "completed"
+                    } else {
+                        "failed"
+                    };
+                    let _ = Service::changed(&emitter, &id, state).await;
+                }
+                Err(e) => tracing::error!(id, %e, "cannot record the outcome"),
+            }
+        }
+    }
+}
+
+#[zbus::interface(name = "dev.enzim.ServerSystem1")]
+impl Service {
+    /// The operations this service offers, as JSON: `{"operations": [...]}`.
+    async fn get_capabilities(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+    ) -> Result<String, Error> {
+        self.check_caller(&header, connection).await?;
+        Ok(json!({ "schema": 1, "operations": self.registry.names() }).to_string())
+    }
+
+    /// Plans `operation` with JSON `params` for `actor`. Returns the record
+    /// as JSON; review its `plan` and submit it by `planSha256`.
+    async fn plan(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        request_id: String,
+        operation: String,
+        params: String,
+        actor: String,
+    ) -> Result<String, Error> {
+        self.check_caller(&header, connection).await?;
+        let provider = self
+            .registry
+            .get(&operation)
+            .ok_or_else(|| Error::Refused(format!("unknown-operation: {operation}")))?;
+        let params: Value = serde_json::from_str(&params)
+            .map_err(|e| Error::Refused(format!("request-invalid: {e}")))?;
+        if actor.is_empty() || actor.len() > 64 {
+            return Err(Error::Refused("request-invalid: actor".into()));
+        }
+        let now = (self.clock)();
+        // A repeated request returns its first plan without planning again.
+        if let Some(existing) = self.store.lock().await.get(&request_id).cloned()
+            && existing.operation == operation
+            && existing.actor == actor
+        {
+            return Ok(Self::public(&existing));
+        }
+        let plan = tokio::task::spawn_blocking(move || provider.plan(&params))
+            .await
+            .map_err(|e| Error::Refused(format!("internal: {e}")))??;
+        let record = self
+            .store
+            .lock()
+            .await
+            .plan(&request_id, &operation, &actor, plan, now)?;
+        Ok(Self::public(&record))
+    }
+
+    /// Queues a planned operation. `plan_sha256` must match the reviewed plan.
+    async fn submit(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+        request_id: String,
+        plan_sha256: String,
+    ) -> Result<String, Error> {
+        self.check_caller(&header, connection).await?;
+        let mut store = self.store.lock().await;
+        let before = store.get(&request_id).map(|r| r.state);
+        let record = store.submit(&request_id, &plan_sha256, (self.clock)())?;
+        drop(store);
+        if before == Some(crate::State::Planned) {
+            let _ = self.queue.send(request_id.clone());
+            let _ = Self::changed(&emitter, &request_id, "queued").await;
+        }
+        Ok(Self::public(&record))
+    }
+
+    /// The current record as JSON.
+    async fn status(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        request_id: String,
+    ) -> Result<String, Error> {
+        self.check_caller(&header, connection).await?;
+        let store = self.store.lock().await;
+        let record = store
+            .get(&request_id)
+            .ok_or_else(|| Error::Refused("not-found: no such operation".into()))?;
+        Ok(Self::public(record))
+    }
+
+    /// Cancels an operation that has not started.
+    async fn cancel(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        request_id: String,
+    ) -> Result<String, Error> {
+        self.check_caller(&header, connection).await?;
+        let record = self
+            .store
+            .lock()
+            .await
+            .cancel(&request_id, (self.clock)())?;
+        Ok(Self::public(&record))
+    }
+
+    /// An operation changed state.
+    #[zbus(signal)]
+    async fn changed(
+        emitter: &SignalEmitter<'_>,
+        request_id: &str,
+        state: &str,
+    ) -> zbus::Result<()>;
+}
+
+/// Client side, used by the API and the admin CLI.
+#[zbus::proxy(
+    interface = "dev.enzim.ServerSystem1",
+    default_service = "dev.enzim.ServerSystem1",
+    default_path = "/dev/enzim/ServerSystem1"
+)]
+pub trait ServerSystem {
+    fn get_capabilities(&self) -> zbus::Result<String>;
+    fn plan(
+        &self,
+        request_id: &str,
+        operation: &str,
+        params: &str,
+        actor: &str,
+    ) -> zbus::Result<String>;
+    fn submit(&self, request_id: &str, plan_sha256: &str) -> zbus::Result<String>;
+    fn status(&self, request_id: &str) -> zbus::Result<String>;
+    fn cancel(&self, request_id: &str) -> zbus::Result<String>;
+    #[zbus(signal)]
+    fn changed(&self, request_id: String, state: String) -> zbus::Result<()>;
+}

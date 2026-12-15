@@ -1,0 +1,26 @@
+[package]
+name = "enzimos-server-system"
+description = "Privileged operations service of enzimOS Server (dev.enzim.ServerSystem1)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nix = { version = "0.30", default-features = false, features = ["user"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+tokio.workspace = true
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+zbus = { version = "6.3", default-features = false, features = ["tokio", "service", "proxy"] }
+
+[dev-dependencies]
+futures-util = "0.3"
+nix = { version = "0.30", default-features = false, features = ["user"] }
+tempfile = "3"
+
+[lints]
+workspace = true

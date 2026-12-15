@@ -1,0 +1,278 @@
+//! The service on a private D-Bus daemon: caller checks, the plan/submit
+//! lifecycle, failures and change signals.
+
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::time::Duration;
+
+use enzimos_server_system::provider::{ProgressFn, RunFuture};
+use enzimos_server_system::{OBJECT_PATH, Provider, Registry, ServerSystemProxy, Service, Store};
+use futures_util::StreamExt;
+use serde_json::{Value, json};
+
+struct Bus {
+    daemon: Child,
+    address: String,
+    _dir: tempfile::TempDir,
+}
+
+impl Drop for Bus {
+    fn drop(&mut self) {
+        let _ = self.daemon.kill();
+        let _ = self.daemon.wait();
+    }
+}
+
+fn private_bus() -> Bus {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("bus");
+    let config = dir.path().join("bus.conf");
+    std::fs::write(
+        &config,
+        format!(
+            r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:path={}</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>"#,
+            socket.display()
+        ),
+    )
+    .unwrap();
+    let daemon = Command::new("dbus-daemon")
+        .arg("--nofork")
+        .arg(format!("--config-file={}", config.display()))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("dbus-daemon is installed");
+    for _ in 0..100 {
+        if Path::new(&socket).exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Bus {
+        daemon,
+        address: format!("unix:path={}", socket.display()),
+        _dir: dir,
+    }
+}
+
+/// Doubles `n`; fails for negative numbers.
+struct Double;
+
+impl Provider for Double {
+    fn name(&self) -> &'static str {
+        "double"
+    }
+
+    fn plan(&self, params: &Value) -> Result<Value, enzimos_server_system::operation::Refusal> {
+        let n = params["n"]
+            .as_i64()
+            .ok_or(enzimos_server_system::operation::Refusal(
+                "request-invalid",
+                "n".into(),
+            ))?;
+        Ok(json!({ "n": n }))
+    }
+
+    fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
+        Box::pin(async move {
+            progress("doubling");
+            let n = plan["n"].as_i64().unwrap();
+            if n < 0 {
+                return Err(enzimos_server_system::operation::Refusal(
+                    "negative",
+                    "cannot double".into(),
+                ));
+            }
+            Ok(json!({ "doubled": n * 2 }))
+        })
+    }
+}
+
+const ID: &str = "00112233445566778899aabbccddeeff";
+
+async fn start(bus: &Bus, allowed: Vec<u32>, state: &Path) -> zbus::Connection {
+    let store = Store::open(state, 0).unwrap();
+    let (service, worker) = Service::with_clock(
+        store,
+        Registry::default().with(Double),
+        allowed,
+        Arc::new(|| 1_000),
+    );
+    let connection = zbus::connection::Builder::address(bus.address.as_str())
+        .serve_at(OBJECT_PATH, service)
+        .name("dev.enzim.ServerSystem1")
+        .build()
+        .await
+        .unwrap();
+    tokio::spawn(worker.run(connection.clone()));
+    connection
+}
+
+async fn client(bus: &Bus) -> ServerSystemProxy<'static> {
+    let connection = zbus::connection::Builder::address(bus.address.as_str())
+        .build()
+        .await
+        .unwrap();
+    ServerSystemProxy::new(&connection).await.unwrap()
+}
+
+fn uid() -> u32 {
+    nix::unistd::getuid().as_raw()
+}
+
+fn parse(s: &str) -> Value {
+    serde_json::from_str(s).unwrap()
+}
+
+async fn wait_for(proxy: &ServerSystemProxy<'_>, id: &str, state: &str) -> Value {
+    for _ in 0..200 {
+        let record = parse(&proxy.status(id).await.unwrap());
+        if record["state"] == state {
+            return record;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("{id} never reached {state}");
+}
+
+#[tokio::test]
+async fn refuses_callers_that_are_not_allowed() {
+    if uid() == 0 {
+        return; // root is always allowed
+    }
+    let bus = private_bus();
+    let state = tempfile::tempdir().unwrap();
+    let _service = start(&bus, vec![uid() + 1], state.path()).await;
+    let proxy = client(&bus).await;
+    let error = proxy.get_capabilities().await.unwrap_err().to_string();
+    assert!(error.contains("AccessDenied"), "{error}");
+    let error = proxy
+        .plan(ID, "double", r#"{"n":2}"#, "anna")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("AccessDenied"), "{error}");
+}
+
+#[tokio::test]
+async fn plans_submits_and_completes_with_signals() {
+    let bus = private_bus();
+    let state = tempfile::tempdir().unwrap();
+    let _service = start(&bus, vec![uid()], state.path()).await;
+    let proxy = client(&bus).await;
+    let caps = parse(&proxy.get_capabilities().await.unwrap());
+    assert_eq!(caps["operations"], json!(["double"]));
+
+    let mut changes = proxy.receive_changed().await.unwrap();
+    let planned = parse(
+        &proxy
+            .plan(ID, "double", r#"{"n":21}"#, "anna")
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        (planned["state"].as_str(), &planned["plan"]),
+        (Some("planned"), &json!({"n": 21}))
+    );
+    let error = proxy
+        .submit(ID, &"0".repeat(64))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("plan-changed"), "{error}");
+
+    let digest = planned["planSha256"].as_str().unwrap();
+    proxy.submit(ID, digest).await.unwrap();
+    let done = wait_for(&proxy, ID, "completed").await;
+    assert_eq!(done["result"], json!({"doubled": 42}));
+    assert_eq!(done["actor"], "anna");
+
+    let mut seen = Vec::new();
+    while seen.last().map(String::as_str) != Some("completed") {
+        let signal = tokio::time::timeout(Duration::from_secs(5), changes.next())
+            .await
+            .unwrap()
+            .unwrap();
+        seen.push(signal.args().unwrap().state);
+    }
+    assert_eq!(seen, ["queued", "running", "completed"]);
+
+    // Submitting again does not run it twice.
+    assert_eq!(
+        parse(&proxy.submit(ID, digest).await.unwrap())["state"],
+        "completed"
+    );
+}
+
+#[tokio::test]
+async fn failures_carry_a_stable_code_and_unknown_operations_are_refused() {
+    let bus = private_bus();
+    let state = tempfile::tempdir().unwrap();
+    let _service = start(&bus, vec![uid()], state.path()).await;
+    let proxy = client(&bus).await;
+    let error = proxy
+        .plan(ID, "format-everything", "{}", "anna")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("unknown-operation"), "{error}");
+    let error = proxy
+        .plan(ID, "double", r#"{"n":"x"}"#, "anna")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("request-invalid"), "{error}");
+
+    let planned = parse(
+        &proxy
+            .plan(ID, "double", r#"{"n":-1}"#, "anna")
+            .await
+            .unwrap(),
+    );
+    proxy
+        .submit(ID, planned["planSha256"].as_str().unwrap())
+        .await
+        .unwrap();
+    let failed = wait_for(&proxy, ID, "failed").await;
+    assert_eq!(failed["error"], "negative");
+}
+
+#[tokio::test]
+async fn an_operation_interrupted_by_a_restart_is_not_replayed() {
+    let bus = private_bus();
+    let state = tempfile::tempdir().unwrap();
+    {
+        // A previous run that stopped while the operation was running.
+        let mut store = Store::open(state.path(), 0).unwrap();
+        let planned = store
+            .plan(ID, "double", "anna", json!({"n": 1}), 0)
+            .unwrap();
+        store.submit(ID, &planned.plan_sha256, 0).unwrap();
+        store.start(ID, 0).unwrap();
+    }
+    let _service = start(&bus, vec![uid()], state.path()).await;
+    let proxy = client(&bus).await;
+    let record = parse(&proxy.status(ID).await.unwrap());
+    assert_eq!(
+        (record["state"].as_str(), record["error"].as_str()),
+        (Some("uncertain"), Some("interrupted"))
+    );
+    let error = proxy
+        .submit(ID, record["planSha256"].as_str().unwrap())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("operation-uncertain"), "{error}");
+}
