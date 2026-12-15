@@ -1,0 +1,440 @@
+//! The server's private certificate authority and its HTTPS certificate.
+//!
+//! Each server creates its own CA on first start. Paired devices pin the CA
+//! by its SHA-256 fingerprint, and a browser can install it. The CA carries
+//! name constraints, so even an installed CA can only vouch for this server's
+//! own names and for private network addresses, never for other websites.
+//!
+//! The HTTPS certificate is short-lived. [`Pki::ensure_current`] renews it
+//! before it expires or when the server's names or addresses change; the CA
+//! stays the same, so pinned devices keep trusting the server.
+
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+
+use rcgen::{
+    BasicConstraints, CertificateParams, CidrSubnet, DistinguishedName, DnType,
+    ExtendedKeyUsagePurpose, GeneralSubtree, IsCa, Issuer, KeyPair, KeyUsagePurpose,
+    NameConstraints, PKCS_ECDSA_P256_SHA256, SanType,
+};
+use sha2::{Digest, Sha256};
+use time::{Duration, OffsetDateTime};
+
+use crate::error::{Error, Result};
+
+/// The HTTPS certificate's lifetime.
+pub const LEAF_DAYS: i64 = 90;
+/// Renew the HTTPS certificate when fewer days than this remain.
+pub const RENEW_DAYS: i64 = 30;
+const CA_YEARS: i64 = 20;
+/// DNS suffixes home networks use. The CA may vouch for names under these,
+/// for `localhost` and for the hostname it was created with.
+const HOME_SUFFIXES: [&str; 4] = ["local", "lan", "home.arpa", "internal"];
+
+const CA_CERT: &str = "ca.pem";
+const CA_KEY: &str = "ca.key";
+const LEAF_CHAIN: &str = "server.pem";
+const LEAF_KEY: &str = "server.key";
+
+/// Address ranges a home server can have: loopback, private IPv4, link-local
+/// and unique-local IPv6. The CA may vouch for addresses in these only.
+fn private_ranges() -> Vec<CidrSubnet> {
+    vec![
+        CidrSubnet::from_v4_prefix([127, 0, 0, 0], 8),
+        CidrSubnet::from_v4_prefix([10, 0, 0, 0], 8),
+        CidrSubnet::from_v4_prefix([172, 16, 0, 0], 12),
+        CidrSubnet::from_v4_prefix([192, 168, 0, 0], 16),
+        CidrSubnet::from_v4_prefix([100, 64, 0, 0], 10),
+        CidrSubnet::from_v4_prefix([169, 254, 0, 0], 16),
+        CidrSubnet::from_v6_prefix(std::net::Ipv6Addr::LOCALHOST.octets(), 128),
+        CidrSubnet::from_v6_prefix([0xfc, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 7),
+        CidrSubnet::from_v6_prefix([0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 10),
+    ]
+}
+
+/// True for addresses the CA may vouch for.
+pub fn is_private(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || (o[0] == 100 && (o[1] & 0xc0) == 64)
+        }
+        IpAddr::V6(v6) => {
+            let seg = v6.segments()[0];
+            v6.is_loopback() || (seg & 0xfe00) == 0xfc00 || (seg & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// The names and addresses the HTTPS certificate covers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identity {
+    pub hostname: String,
+    pub addresses: Vec<IpAddr>,
+}
+
+impl Identity {
+    /// This machine's hostname and its private, non-link-local addresses.
+    pub fn current() -> Self {
+        let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname")
+            .map(|h| h.trim().to_ascii_lowercase())
+            .ok()
+            .filter(|h| !h.is_empty())
+            .unwrap_or_else(|| "enzimos-server".into());
+        let mut addresses: Vec<IpAddr> = if_addrs::get_if_addrs()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|i| !is_virtual_bridge(&i.name))
+            .map(|i| i.ip())
+            .filter(|ip| is_private(*ip) && !ip.is_loopback() && !is_link_local(*ip))
+            .collect();
+        addresses.sort();
+        addresses.dedup();
+        Self {
+            hostname,
+            addresses,
+        }
+    }
+
+    /// Every name the HTTPS certificate could carry: the bare hostname and the
+    /// hostname under each home-network suffix.
+    fn candidate_names(&self) -> Vec<String> {
+        let mut names = vec![self.hostname.clone(), "localhost".to_owned()];
+        names.extend(
+            HOME_SUFFIXES
+                .iter()
+                .map(|suffix| format!("{}.{suffix}", self.hostname)),
+        );
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// The candidate names the CA's name constraints allow.
+    fn dns_names(&self, permitted: &[String]) -> Vec<String> {
+        self.candidate_names()
+            .into_iter()
+            .filter(|name| {
+                permitted
+                    .iter()
+                    .any(|p| name == p || name.ends_with(&format!(".{p}")))
+            })
+            .collect()
+    }
+
+    fn all_addresses(&self) -> Vec<IpAddr> {
+        let mut all = self.addresses.clone();
+        all.push(IpAddr::from([127, 0, 0, 1]));
+        all.push(IpAddr::from(std::net::Ipv6Addr::LOCALHOST));
+        all.sort();
+        all.dedup();
+        all
+    }
+}
+
+/// Container and virtual machine bridges come and go with apps; their
+/// addresses are not ways to reach the server.
+pub fn is_virtual_bridge(interface: &str) -> bool {
+    [
+        "docker", "br-", "veth", "virbr", "vnet", "podman", "cni", "flannel", "tap",
+    ]
+    .iter()
+    .any(|prefix| interface.starts_with(prefix))
+}
+
+fn is_link_local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_link_local(),
+        IpAddr::V6(v6) => (v6.segments()[0] & 0xffc0) == 0xfe80,
+    }
+}
+
+/// The certificate files in a private directory.
+pub struct Pki {
+    dir: PathBuf,
+}
+
+/// What [`Pki::ensure_current`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Renewal {
+    Unchanged,
+    Issued,
+}
+
+fn io_error(path: &Path, e: impl std::fmt::Display) -> Error {
+    Error::internal(format_args!("{}: {e}", path.display()))
+}
+
+fn tls_error(e: impl std::fmt::Display) -> Error {
+    Error::internal(format_args!("certificate: {e}"))
+}
+
+impl Pki {
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self { dir: dir.into() }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
+    }
+
+    /// The CA certificate in PEM.
+    pub fn ca_pem(&self) -> Result<String> {
+        let path = self.path(CA_CERT);
+        std::fs::read_to_string(&path).map_err(|e| io_error(&path, e))
+    }
+
+    /// The SHA-256 fingerprint of the CA certificate, as lowercase hex.
+    pub fn ca_fingerprint(&self) -> Result<String> {
+        let pem = self.ca_pem()?;
+        let (_, parsed) = x509_parser::pem::parse_x509_pem(pem.as_bytes()).map_err(tls_error)?;
+        Ok(hex(&Sha256::digest(&parsed.contents)))
+    }
+
+    /// The DNS subtrees the CA's name constraints permit.
+    fn ca_permitted_dns(&self) -> Result<Vec<String>> {
+        let pem = self.ca_pem()?;
+        let (_, pem) = x509_parser::pem::parse_x509_pem(pem.as_bytes()).map_err(tls_error)?;
+        let cert = pem.parse_x509().map_err(tls_error)?;
+        let constraints = cert
+            .name_constraints()
+            .map_err(tls_error)?
+            .ok_or_else(|| tls_error("CA has no name constraints"))?;
+        Ok(constraints
+            .value
+            .permitted_subtrees
+            .iter()
+            .flatten()
+            .filter_map(|s| match &s.base {
+                x509_parser::extensions::GeneralName::DNSName(n) => Some(n.to_string()),
+                _ => None,
+            })
+            .collect())
+    }
+
+    /// The HTTPS certificate chain and key in PEM.
+    pub fn leaf_pem(&self) -> Result<(Vec<u8>, Vec<u8>)> {
+        let read = |name| {
+            let path = self.path(name);
+            std::fs::read(&path).map_err(|e| io_error(&path, e))
+        };
+        Ok((read(LEAF_CHAIN)?, read(LEAF_KEY)?))
+    }
+
+    /// Creates the CA if missing, then issues a new HTTPS certificate if the
+    /// current one is missing, expires within [`RENEW_DAYS`] or does not cover
+    /// `identity`.
+    pub fn ensure_current(&self, identity: &Identity, now: OffsetDateTime) -> Result<Renewal> {
+        create_private_dir(&self.dir)?;
+        if !self.path(CA_CERT).exists() || !self.path(CA_KEY).exists() {
+            self.create_ca(identity, now)?;
+        }
+        let permitted = self.ca_permitted_dns()?;
+        let names = identity.dns_names(&permitted);
+        if self.leaf_is_current(&names, identity, now) {
+            return Ok(Renewal::Unchanged);
+        }
+        self.issue_leaf(&names, identity, now)?;
+        Ok(Renewal::Issued)
+    }
+
+    fn create_ca(&self, identity: &Identity, now: OffsetDateTime) -> Result<()> {
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(tls_error)?;
+        let cert = ca_params(identity, now)
+            .self_signed(&key)
+            .map_err(tls_error)?;
+        // Key first: a CA certificate without its key would be unusable.
+        write_atomic(&self.path(CA_KEY), key.serialize_pem().as_bytes(), 0o600)?;
+        write_atomic(&self.path(CA_CERT), cert.pem().as_bytes(), 0o644)
+    }
+
+    fn leaf_is_current(&self, names: &[String], identity: &Identity, now: OffsetDateTime) -> bool {
+        // Read directly: a missing certificate is expected on first start and
+        // is not an error worth logging.
+        let Ok(chain) = std::fs::read(self.path(LEAF_CHAIN)) else {
+            return false;
+        };
+        if !self.path(LEAF_KEY).exists() {
+            return false;
+        }
+        let Ok((_, pem)) = x509_parser::pem::parse_x509_pem(&chain) else {
+            return false;
+        };
+        let Ok(cert) = pem.parse_x509() else {
+            return false;
+        };
+        let not_after = cert.validity().not_after.to_datetime();
+        if not_after - now < Duration::days(RENEW_DAYS) {
+            return false;
+        }
+        let Ok(Some(san)) = cert.subject_alternative_name() else {
+            return false;
+        };
+        let mut dns = Vec::new();
+        let mut ips = Vec::new();
+        for name in &san.value.general_names {
+            match name {
+                x509_parser::extensions::GeneralName::DNSName(n) => dns.push(n.to_string()),
+                x509_parser::extensions::GeneralName::IPAddress(bytes) => match bytes.len() {
+                    4 => ips.push(IpAddr::from(
+                        <[u8; 4]>::try_from(*bytes).unwrap_or_default(),
+                    )),
+                    16 => ips.push(IpAddr::from(
+                        <[u8; 16]>::try_from(*bytes).unwrap_or_default(),
+                    )),
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        ips.sort();
+        dns.sort();
+        dns == names && ips == identity.all_addresses()
+    }
+
+    fn issue_leaf(&self, names: &[String], identity: &Identity, now: OffsetDateTime) -> Result<()> {
+        let ca_key_path = self.path(CA_KEY);
+        let ca_key_pem =
+            std::fs::read_to_string(&ca_key_path).map_err(|e| io_error(&ca_key_path, e))?;
+        let ca_key = KeyPair::from_pem(&ca_key_pem).map_err(tls_error)?;
+        let ca_pem = self.ca_pem()?;
+        let issuer = Issuer::from_ca_cert_pem(&ca_pem, &ca_key).map_err(tls_error)?;
+
+        let mut params = CertificateParams::default();
+        let mut dn = DistinguishedName::new();
+        dn.push(DnType::CommonName, identity.hostname.clone());
+        params.distinguished_name = dn;
+        params.subject_alt_names = names
+            .iter()
+            .filter_map(|n| n.clone().try_into().ok().map(SanType::DnsName))
+            .chain(identity.all_addresses().into_iter().map(SanType::IpAddress))
+            .collect();
+        params.not_before = now - Duration::hours(1);
+        params.not_after = now + Duration::days(LEAF_DAYS);
+        params.is_ca = IsCa::ExplicitNoCa;
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        params.use_authority_key_identifier_extension = true;
+        params.serial_number = Some(crate::random::bytes::<16>().to_vec().into());
+
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(tls_error)?;
+        let cert = params.signed_by(&key, &issuer).map_err(tls_error)?;
+        write_atomic(&self.path(LEAF_KEY), key.serialize_pem().as_bytes(), 0o600)?;
+        write_atomic(
+            &self.path(LEAF_CHAIN),
+            format!("{}{}", cert.pem(), ca_pem).as_bytes(),
+            0o644,
+        )
+    }
+}
+
+fn ca_params(identity: &Identity, now: OffsetDateTime) -> CertificateParams {
+    let mut params = CertificateParams::default();
+    let mut dn = DistinguishedName::new();
+    dn.push(DnType::OrganizationName, "enzimOS Server");
+    dn.push(
+        DnType::CommonName,
+        format!("enzimOS Server CA for {}", identity.hostname),
+    );
+    params.distinguished_name = dn;
+    params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    params.not_before = now - Duration::hours(1);
+    params.not_after = now + Duration::days(365 * CA_YEARS);
+    params.serial_number = Some(crate::random::bytes::<16>().to_vec().into());
+    let mut permitted: Vec<GeneralSubtree> = ca_dns_subtrees(&identity.hostname)
+        .into_iter()
+        .map(GeneralSubtree::DnsName)
+        .collect();
+    permitted.extend(private_ranges().into_iter().map(GeneralSubtree::IpAddress));
+    params.name_constraints = Some(NameConstraints {
+        permitted_subtrees: permitted,
+        excluded_subtrees: vec![],
+    });
+    params
+}
+
+fn ca_dns_subtrees(hostname: &str) -> Vec<String> {
+    let mut names = vec![hostname.to_owned(), "localhost".to_owned()];
+    names.extend(HOME_SUFFIXES.iter().map(|s| (*s).to_owned()));
+    names
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn create_private_dir(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir).map_err(|e| io_error(dir, e))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| io_error(dir, e))?;
+    }
+    Ok(())
+}
+
+/// Writes through a temporary file and renames it into place, so a crash
+/// never leaves a half-written certificate or key.
+fn write_atomic(path: &Path, contents: &[u8], mode: u32) -> Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension("tmp");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(mode);
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    let mut file = options.open(&tmp).map_err(|e| io_error(&tmp, e))?;
+    file.write_all(contents).map_err(|e| io_error(&tmp, e))?;
+    file.sync_all().map_err(|e| io_error(&tmp, e))?;
+    drop(file);
+    std::fs::rename(&tmp, path).map_err(|e| io_error(path, e))?;
+    if let Some(parent) = path.parent()
+        && let Ok(dir) = std::fs::File::open(parent)
+    {
+        let _ = dir.sync_all();
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bridges_are_not_server_addresses() {
+        for name in ["docker0", "br-5f2a", "veth12ab", "virbr0", "podman1"] {
+            assert!(is_virtual_bridge(name), "{name}");
+        }
+        for name in ["eth0", "enp3s0", "wlan0", "bond0", "wg0"] {
+            assert!(!is_virtual_bridge(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn private_address_ranges() {
+        for ip in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.20.0.1",
+            "192.168.2.20",
+            "100.100.1.1",
+            "::1",
+            "fd00::1",
+            "fe80::1",
+        ] {
+            assert!(is_private(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["8.8.8.8", "172.32.0.1", "2001:db8::1", "100.128.0.1"] {
+            assert!(!is_private(ip.parse().unwrap()), "{ip}");
+        }
+    }
+}

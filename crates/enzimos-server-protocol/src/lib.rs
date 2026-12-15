@@ -152,6 +152,18 @@ pub struct PasswordChangeRequest {
 }
 }
 
+api_type! {
+/// `GET /api/v1/tls`: the server's certificate authority, readable without
+/// signing in. Devices compare the fingerprint with the one the server's
+/// console shows before trusting it.
+pub struct TlsInfo {
+    /// SHA-256 of the CA certificate (DER), lowercase hex.
+    pub ca_fingerprint: String,
+    /// The CA certificate in PEM, for installing in a browser.
+    pub ca_pem: String,
+}
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

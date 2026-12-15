@@ -4,6 +4,7 @@ pub mod auth;
 pub mod error;
 mod random;
 pub mod store;
+pub mod tls;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -15,7 +16,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use enzimos_server_protocol::{API_PREFIX, Health};
+use enzimos_server_protocol::{API_PREFIX, Health, TlsInfo};
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::set_header::SetResponseHeaderLayer;
 
@@ -74,6 +75,7 @@ pub struct AppState {
     setup_token_path: Option<PathBuf>,
     pub clock: Clock,
     ui_dir: Option<PathBuf>,
+    pki: Option<Arc<tls::Pki>>,
 }
 
 impl AppState {
@@ -101,6 +103,7 @@ impl AppState {
             setup_token_path: Some(path),
             clock: Clock::System,
             ui_dir: config.ui_dir.clone(),
+            pki: None,
         })
     }
 
@@ -117,12 +120,19 @@ impl AppState {
             setup_token_path: None,
             clock: Clock::Manual(time.clone()),
             ui_dir,
+            pki: None,
         };
         (state, time)
     }
 
     pub fn now(&self) -> i64 {
         self.clock.now()
+    }
+
+    /// Serves this certificate authority at `/api/v1/tls`.
+    pub fn with_pki(mut self, pki: Arc<tls::Pki>) -> Self {
+        self.pki = Some(pki);
+        self
     }
 
     /// Forgets the setup code once the first administrator exists.
@@ -173,6 +183,7 @@ fn write_private(path: &Path, contents: &str) -> Result<(), Error> {
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/health", get(health))
+        .route("/tls", get(tls_info))
         .merge(auth::routes())
         .fallback(api_not_found)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
@@ -212,6 +223,20 @@ async fn health(State(state): State<AppState>) -> Json<Health> {
         version: env!("CARGO_PKG_VERSION").into(),
         setup_required,
     })
+}
+
+async fn tls_info(State(state): State<AppState>) -> Result<Json<TlsInfo>, Error> {
+    let pki = state.pki.clone().ok_or_else(|| {
+        Error::new(
+            StatusCode::NOT_FOUND,
+            "no-tls",
+            "this server is not serving HTTPS",
+        )
+    })?;
+    Ok(Json(TlsInfo {
+        ca_fingerprint: pki.ca_fingerprint()?,
+        ca_pem: pki.ca_pem()?,
+    }))
 }
 
 async fn api_not_found() -> Response {

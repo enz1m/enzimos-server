@@ -1,20 +1,33 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
 
+use axum::http::{StatusCode, Uri, header};
+use axum::response::{IntoResponse, Response};
+use axum_server::tls_rustls::RustlsConfig;
+use enzimos_server_api::tls::{Identity, Pki, Renewal};
 use enzimos_server_api::{AppState, Config, router};
 
-const USAGE: &str =
-    "usage: enzimos-server-api [--listen ADDR:PORT] [--ui-dir DIR] [--state-dir DIR]";
+const USAGE: &str = "usage: enzimos-server-api [--listen ADDR:PORT] [--redirect-listen ADDR:PORT] \
+[--ui-dir DIR] [--state-dir DIR] [--plain-http]";
+
+/// How often the HTTPS certificate is checked for renewal.
+const RENEW_CHECK: Duration = Duration::from_secs(60 * 60);
 
 struct Args {
     listen: SocketAddr,
+    redirect: Option<SocketAddr>,
+    plain_http: bool,
     config: Config,
 }
 
 fn parse_args() -> Result<Args, String> {
     let mut args = Args {
-        listen: SocketAddr::from(([127, 0, 0, 1], 8443)),
+        listen: SocketAddr::from(([0, 0, 0, 0], 443)),
+        redirect: None,
+        plain_http: false,
         config: Config {
             ui_dir: None,
             state_dir: PathBuf::from("/var/lib/enzimos-server"),
@@ -25,19 +38,61 @@ fn parse_args() -> Result<Args, String> {
         let mut value = || it.next().ok_or_else(|| format!("{arg} needs a value"));
         match arg.as_str() {
             "--listen" => args.listen = value()?.parse().map_err(|e| format!("--listen: {e}"))?,
+            "--redirect-listen" => {
+                args.redirect = Some(
+                    value()?
+                        .parse()
+                        .map_err(|e| format!("--redirect-listen: {e}"))?,
+                )
+            }
             "--ui-dir" => args.config.ui_dir = Some(value()?.into()),
             "--state-dir" => args.config.state_dir = value()?.into(),
+            "--plain-http" => args.plain_http = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
+    if args.plain_http && !args.listen.ip().is_loopback() {
+        return Err("--plain-http is only allowed on a loopback address".into());
+    }
     Ok(args)
+}
+
+fn now() -> time::OffsetDateTime {
+    time::OffsetDateTime::now_utc()
+}
+
+/// Redirects every plain-HTTP request to the same host and path over HTTPS.
+async fn redirect(https_port: u16, uri: Uri, headers: axum::http::HeaderMap) -> Response {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .map(|h| {
+            h.rsplit_once(':')
+                .filter(|(_, p)| p.parse::<u16>().is_ok())
+                .map_or(h, |(name, _)| name)
+        })
+        .unwrap_or("localhost");
+    let port = if https_port == 443 {
+        String::new()
+    } else {
+        format!(":{https_port}")
+    };
+    let path = uri.path_and_query().map_or("/", |p| p.as_str());
+    let location = format!("https://{host}{port}{path}");
+    match axum::http::HeaderValue::from_str(&location) {
+        Ok(value) => (StatusCode::PERMANENT_REDIRECT, [(header::LOCATION, value)]).into_response(),
+        Err(_) => StatusCode::BAD_REQUEST.into_response(),
+    }
 }
 
 #[tokio::main]
 async fn main() -> ExitCode {
     tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
         .init();
     let args = match parse_args() {
         Ok(args) => args,
@@ -46,7 +101,7 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let state = match AppState::open(&args.config).await {
+    let mut state = match AppState::open(&args.config).await {
         Ok(state) => state,
         Err(e) => {
             eprintln!(
@@ -57,24 +112,138 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let listener = match tokio::net::TcpListener::bind(args.listen).await {
-        Ok(listener) => listener,
+
+    if args.plain_http {
+        tracing::warn!(address = %args.listen, "serving plain HTTP for development");
+        let listener = match tokio::net::TcpListener::bind(args.listen).await {
+            Ok(listener) => listener,
+            Err(e) => {
+                eprintln!("cannot listen on {}: {e}", args.listen);
+                return ExitCode::FAILURE;
+            }
+        };
+        let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
+        return match axum::serve(listener, app)
+            .with_graceful_shutdown(shutdown_signal())
+            .await
+        {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("server stopped: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
+    if rustls::crypto::aws_lc_rs::default_provider()
+        .install_default()
+        .is_err()
+    {
+        eprintln!("a TLS crypto provider was already installed");
+        return ExitCode::FAILURE;
+    }
+    let pki = Arc::new(Pki::new(args.config.state_dir.join("tls")));
+    if let Err(e) = pki.ensure_current(&Identity::current(), now()) {
+        eprintln!("cannot prepare the HTTPS certificate: {}", e.message);
+        return ExitCode::FAILURE;
+    }
+    match pki.ca_fingerprint() {
+        Ok(fingerprint) => tracing::info!(%fingerprint, "certificate authority"),
         Err(e) => {
-            eprintln!("cannot listen on {}: {e}", args.listen);
+            eprintln!("cannot read the certificate authority: {}", e.message);
+            return ExitCode::FAILURE;
+        }
+    }
+    let tls_config = match pki.leaf_pem() {
+        Ok((chain, key)) => match RustlsConfig::from_pem(chain, key).await {
+            Ok(config) => config,
+            Err(e) => {
+                eprintln!("cannot load the HTTPS certificate: {e}");
+                return ExitCode::FAILURE;
+            }
+        },
+        Err(e) => {
+            eprintln!("cannot read the HTTPS certificate: {}", e.message);
             return ExitCode::FAILURE;
         }
     };
+    state = state.with_pki(pki.clone());
+
+    // Renews the certificate before expiry or when names or addresses change,
+    // and swaps it in without dropping connections.
+    let renew_config = tls_config.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(RENEW_CHECK);
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            let pki = pki.clone();
+            let renewed = tokio::task::spawn_blocking(move || {
+                pki.ensure_current(&Identity::current(), now())
+                    .and_then(|r| Ok((r, pki.leaf_pem()?)))
+            })
+            .await;
+            match renewed {
+                Ok(Ok((Renewal::Issued, (chain, key)))) => {
+                    match renew_config.reload_from_pem(chain, key).await {
+                        Ok(()) => tracing::info!("renewed the HTTPS certificate"),
+                        Err(e) => tracing::error!(%e, "cannot load the renewed HTTPS certificate"),
+                    }
+                }
+                Ok(Ok((Renewal::Unchanged, _))) => {}
+                Ok(Err(e)) => tracing::error!(message = %e.message, "certificate renewal failed"),
+                Err(e) => tracing::error!(%e, "certificate renewal task failed"),
+            }
+        }
+    });
+
+    let handle = axum_server::Handle::new();
+    if let Some(redirect_addr) = args.redirect {
+        let https_port = args.listen.port();
+        let app = axum::Router::new().fallback(move |uri: Uri, headers: axum::http::HeaderMap| {
+            redirect(https_port, uri, headers)
+        });
+        let handle = handle.clone();
+        tokio::spawn(async move {
+            if let Err(e) = axum_server::bind(redirect_addr)
+                .handle(handle)
+                .serve(app.into_make_service())
+                .await
+            {
+                tracing::error!(%e, address = %redirect_addr, "HTTP redirect listener stopped");
+            }
+        });
+    }
+    let shutdown_handle = handle.clone();
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        shutdown_handle.graceful_shutdown(Some(Duration::from_secs(10)));
+    });
     tracing::info!(address = %args.listen, "listening");
-    let shutdown = async {
-        let _ = tokio::signal::ctrl_c().await;
-    };
     let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
-    if let Err(e) = axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown)
+    match axum_server::bind_rustls(args.listen, tls_config)
+        .handle(handle)
+        .serve(app)
         .await
     {
-        eprintln!("server stopped: {e}");
-        return ExitCode::FAILURE;
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("cannot serve on {}: {e}", args.listen);
+            ExitCode::FAILURE
+        }
     }
-    ExitCode::SUCCESS
+}
+
+async fn shutdown_signal() {
+    let mut term = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        Ok(term) => term,
+        Err(_) => {
+            let _ = tokio::signal::ctrl_c().await;
+            return;
+        }
+    };
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = term.recv() => {}
+    }
 }
