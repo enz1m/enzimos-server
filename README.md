@@ -35,7 +35,10 @@ cd web && npm ci && npm run check && npm run build
 
 The component kit in `web/src/lib/ui/` mirrors the enzUI widgets; `web/kit.html`
 shows every component for design review (append `?theme=light` or
-`?theme=dark`).
+`?theme=dark`), and `web/demo.html` shows the real pages with sample data
+(`?screen=setup|login|code|overview`). Neither is installed.
+
+UI strings live in Fluent catalogues under `web/src/lib/i18n/`.
 
 `cargo test` regenerates the TypeScript API types in
 `web/src/lib/api/generated/`. After moving the enzUI pin in

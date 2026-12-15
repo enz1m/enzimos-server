@@ -6,7 +6,7 @@ export default defineConfig({
   build: {
     target: "es2022",
     assetsInlineLimit: 0,
-    rollupOptions: { input: { main: "index.html", kit: "kit.html" } },
+    rollupOptions: { input: { main: "index.html", kit: "kit.html", demo: "demo.html" } },
   },
   server: { proxy: { "/api": "http://127.0.0.1:8443" } },
 });

@@ -73,10 +73,15 @@
       inset: 0 auto 0 0;
       z-index: 20;
       transform: translateX(-100%);
-      transition: transform var(--enz-motion-normal) ease;
-      box-shadow: var(--enz-elevation-4);
+      visibility: hidden;
+      transition: transform var(--enz-motion-normal) ease, visibility 0s linear var(--enz-motion-normal);
     }
-    .drawer-open .sidebar { transform: none; }
+    .drawer-open .sidebar {
+      transform: none;
+      visibility: visible;
+      box-shadow: var(--enz-elevation-4);
+      transition: transform var(--enz-motion-normal) ease;
+    }
     .drawer-open .scrim { display: block; position: fixed; inset: 0; z-index: 19; border: 0; background: var(--enz-overlay); }
     .content { padding: var(--enz-space-4) var(--enz-space-8) var(--enz-space-13); gap: var(--enz-space-11); }
   }

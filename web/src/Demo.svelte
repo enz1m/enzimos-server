@@ -1,0 +1,60 @@
+<script lang="ts">
+  import type { Disk } from "./lib/api/generated/Disk";
+  import type { Notification } from "./lib/api/generated/Notification";
+  import type { SystemStats } from "./lib/api/generated/SystemStats";
+  import { t } from "./lib/i18n";
+  import { AppShell, IconButton, Sidebar } from "./lib/ui";
+  import Login from "./pages/Login.svelte";
+  import Overview from "./pages/Overview.svelte";
+  import Setup from "./pages/Setup.svelte";
+
+  let { screen }: { screen: string } = $props();
+  const now = Math.floor(Date.now() / 1000);
+  const stats: SystemStats = {
+    hostname: "tower",
+    uptimeSeconds: 4 * 86400 + 7 * 3600,
+    load: [0.42, 0.37, 0.31],
+    cpuCount: 8,
+    cpuPercent: 7,
+    memoryTotalBytes: 34_359_738_368,
+    memoryAvailableBytes: 22_548_578_304,
+    network: [{ name: "enp3s0", receiveBytesPerSecond: 41_200_000, transmitBytesPerSecond: 6_800_000 }],
+  };
+  const cpuHistory = [5, 6, 4, 9, 12, 8, 7, 6, 18, 24, 15, 9, 7, 6, 5, 8, 11, 7, 6, 7, 5, 4, 6, 9, 7];
+  const disks: Disk[] = [
+    { name: "nvme0n1", id: "1", model: "Samsung SSD 980 PRO 1TB", serial: "S5", sizeBytes: 1_000_204_886_016, rotational: false, transport: "nvme", health: "good", healthNotes: [], temperatureCelsius: 41 },
+    { name: "sda", id: "2", model: "WDC WD80EFZZ", serial: "WD", sizeBytes: 8_001_563_222_016, rotational: true, transport: "sata", health: "good", healthNotes: [], temperatureCelsius: 33 },
+    { name: "sdb", id: "3", model: "ST8000VN004", serial: "ZA", sizeBytes: 8_001_563_222_016, rotational: true, transport: "sata", health: "good", healthNotes: [], temperatureCelsius: 35 },
+    { name: "sdc", id: "4", model: "WDC WD40EFRX", serial: "WC", sizeBytes: 4_000_787_030_016, rotational: true, transport: "sata", health: "attention", healthNotes: ["12 reallocated sectors"], temperatureCelsius: 38 },
+    { name: "sdd", id: "5", model: "USB disk", serial: "", sizeBytes: 64_023_257_088, rotational: false, transport: "usb", health: "unknown", healthNotes: ["no SMART data"] },
+  ];
+  const notifications: Notification[] = [
+    { id: 3, at: now - 600, level: "warning", title: "Disk WDC WD40EFRX (sdc) needs attention", body: "12 reallocated sectors. Data is still readable; plan a replacement.", read: false },
+    { id: 2, at: now - 7200, level: "success", title: "Update 0.1.0 installed", body: "", read: true },
+    { id: 1, at: now - 90000, level: "info", title: "Administrator anna created", body: "", read: true },
+  ];
+  let page = $state("overview");
+</script>
+
+{#if screen === "setup"}
+  <Setup code="4821-9930-1274" onsignedin={() => {}} />
+{:else if screen === "login"}
+  <Login server="tower" onsignedin={() => {}} />
+{:else if screen === "code"}
+  <Login server="tower" pendingToken="demo" onsignedin={() => {}} />
+{:else}
+  <AppShell>
+    {#snippet sidebar()}
+      <Sidebar title="tower" groups={[{ items: [{ id: "overview", label: t("nav-overview"), icon: "layout-dashboard" }] }]} bind:selected={page} />
+    {/snippet}
+    {#snippet trailing()}
+      <span class="account">anna</span>
+      <IconButton icon="log-out" label={t("sign-out")} />
+    {/snippet}
+    <Overview {stats} {cpuHistory} {notifications} onread={() => {}} loadDisks={async () => disks} />
+  </AppShell>
+{/if}
+
+<style>
+  .account { color: var(--enz-text-muted); padding-inline: var(--enz-space-3); }
+</style>

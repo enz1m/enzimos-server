@@ -43,7 +43,7 @@ pub struct ApiError {
     pub message: String,
     /// Seconds to wait before retrying, for `too-many-attempts`.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[ts(optional, type = "number")]
     pub retry_after: Option<u64>,
 }
 }
@@ -161,6 +161,115 @@ pub struct TlsInfo {
     pub ca_fingerprint: String,
     /// The CA certificate in PEM, for installing in a browser.
     pub ca_pem: String,
+}
+}
+
+/// Like `api_type!`, for records with floating-point fields (no `Eq`).
+macro_rules! api_value {
+    ($item:item) => {
+        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+        #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+        #[serde(rename_all = "camelCase")]
+        $item
+    };
+}
+
+api_value! {
+/// Live figures for the dashboard, pushed every few seconds as the `stats`
+/// event of `GET /api/v1/events`.
+pub struct SystemStats {
+    pub hostname: String,
+    #[ts(type = "number")]
+    pub uptime_seconds: u64,
+    /// One-, five- and fifteen-minute load averages.
+    pub load: [f64; 3],
+    pub cpu_count: u32,
+    /// Busy share of all CPUs since the previous sample, 0 to 100.
+    pub cpu_percent: f64,
+    #[ts(type = "number")]
+    pub memory_total_bytes: u64,
+    #[ts(type = "number")]
+    pub memory_available_bytes: u64,
+    pub network: Vec<InterfaceStats>,
+}
+}
+
+api_value! {
+/// Throughput of one physical network interface.
+pub struct InterfaceStats {
+    pub name: String,
+    pub receive_bytes_per_second: f64,
+    pub transmit_bytes_per_second: f64,
+}
+}
+
+/// A disk's health as the dashboard summarises it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub enum DiskHealth {
+    /// SMART passes and no warning counters are set.
+    Good,
+    /// Still working, but a counter says the disk is wearing out.
+    Attention,
+    /// SMART reports the disk is failing.
+    Failing,
+    /// No SMART data, as with many USB enclosures and virtual disks.
+    Unknown,
+}
+
+api_value! {
+/// One physical disk.
+pub struct Disk {
+    /// Kernel name, such as `sda` or `nvme0n1`.
+    pub name: String,
+    /// Stable identity used in plans: the WWN or the serial number.
+    pub id: String,
+    pub model: String,
+    pub serial: String,
+    #[ts(type = "number")]
+    pub size_bytes: u64,
+    /// Spinning disk rather than flash.
+    pub rotational: bool,
+    /// `sata`, `nvme`, `usb`, `virtio`, ...
+    pub transport: String,
+    pub health: DiskHealth,
+    /// Why the health is not `good`, in short English phrases.
+    pub health_notes: Vec<String>,
+    #[ts(optional, type = "number")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub temperature_celsius: Option<i64>,
+    #[ts(optional, type = "number")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub power_on_hours: Option<u64>,
+}
+}
+
+/// How urgent a notification is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub enum NotificationLevel {
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+api_type! {
+/// A message for the dashboard and for paired desktops. Sent as the
+/// `notification` event of `GET /api/v1/events` and listed by
+/// `GET /api/v1/notifications`.
+pub struct Notification {
+    #[ts(type = "number")]
+    pub id: i64,
+    /// Unix seconds.
+    #[ts(type = "number")]
+    pub at: i64,
+    pub level: NotificationLevel,
+    pub title: String,
+    pub body: String,
+    pub read: bool,
 }
 }
 

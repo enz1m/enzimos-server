@@ -1,4 +1,5 @@
 export { default as AppShell } from "./AppShell.svelte";
+export { default as AuthCard } from "./AuthCard.svelte";
 export { default as Badge } from "./Badge.svelte";
 export { default as Button } from "./Button.svelte";
 export { default as Dialog } from "./Dialog.svelte";
@@ -12,6 +13,8 @@ export { default as Section } from "./Section.svelte";
 export { default as Segmented } from "./Segmented.svelte";
 export { default as Select } from "./Select.svelte";
 export { default as Sidebar } from "./Sidebar.svelte";
+export { default as Sparkline } from "./Sparkline.svelte";
+export { default as Stat } from "./Stat.svelte";
 export { default as Switch } from "./Switch.svelte";
 export { default as TextField } from "./TextField.svelte";
 export { default as Toasts } from "./Toasts.svelte";

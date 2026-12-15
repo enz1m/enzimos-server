@@ -1,0 +1,30 @@
+<script lang="ts">
+  import type { Snippet } from "svelte";
+
+  // A centred card for sign-in and setup, on the page background.
+  let { title, intro, children }: { title: string; intro?: string; children: Snippet } = $props();
+</script>
+
+<div class="page">
+  <div class="card">
+    <h1>{title}</h1>
+    {#if intro}<p>{intro}</p>{/if}
+    {@render children()}
+  </div>
+</div>
+
+<style>
+  .page { min-height: 100vh; display: grid; place-items: center; padding: var(--enz-space-10); }
+  .card {
+    width: min(400px, 100%);
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-8);
+    padding: var(--enz-space-12) var(--enz-space-11);
+    border-radius: var(--enz-shape-dialog);
+    background: var(--enz-surface);
+    box-shadow: var(--enz-elevation-3);
+  }
+  h1 { margin: 0; font-size: var(--enz-text-title); font-weight: var(--enz-weight-bold); }
+  p { margin: calc(-1 * var(--enz-space-4)) 0 0; color: var(--enz-text-muted); }
+</style>

@@ -124,6 +124,7 @@ async fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
+        enzimos_server_api::dashboard::spawn_background(state.clone());
         let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
         return match axum::serve(listener, app)
             .with_graceful_shutdown(shutdown_signal())
@@ -231,6 +232,7 @@ async fn main() -> ExitCode {
         shutdown_handle.graceful_shutdown(Some(Duration::from_secs(10)));
     });
     tracing::info!(address = %args.listen, "listening");
+    enzimos_server_api::dashboard::spawn_background(state.clone());
     let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
     match axum_server::bind_rustls(args.listen, tls_config)
         .handle(handle)

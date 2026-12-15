@@ -1,0 +1,79 @@
+<script lang="ts">
+  import { api } from "../lib/api/client";
+  import type { Session } from "../lib/api/generated/Session";
+  import { describe } from "../lib/errors";
+  import { t } from "../lib/i18n";
+  import { AuthCard, Button, TextField } from "../lib/ui";
+
+  let { server, onsignedin, pendingToken = "" }: {
+    server: string;
+    onsignedin: (session: Session) => void;
+    /** Starts at the code step; for the demo page. */
+    pendingToken?: string;
+  } = $props();
+  let name = $state("");
+  let password = $state("");
+  let code = $state("");
+  // svelte-ignore state_referenced_locally
+  let pending = $state(pendingToken);
+  let error = $state("");
+  let busy = $state(false);
+
+  async function run(step: () => Promise<void>) {
+    error = "";
+    busy = true;
+    try {
+      await step();
+    } catch (e) {
+      error = describe(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  function signIn(event: SubmitEvent) {
+    event.preventDefault();
+    run(async () => {
+      const result = await api.login(name.trim(), password);
+      password = "";
+      if (result.status === "signedIn") onsignedin(result.session);
+      else pending = result.pendingToken;
+    });
+  }
+
+  function sendCode(event: SubmitEvent) {
+    event.preventDefault();
+    run(async () => {
+      const result = await api.loginCode(pending, code.trim());
+      if (result.status === "signedIn") onsignedin(result.session);
+    });
+  }
+</script>
+
+{#if !pending}
+  <AuthCard title={t("login-title", { server })}>
+    <form onsubmit={signIn}>
+      <TextField label={t("login-name")} bind:value={name} autocomplete="username" />
+      <TextField label={t("login-password")} type="password" bind:value={password} autocomplete="current-password" />
+      {#if error}<p class="error" role="alert">{error}</p>{/if}
+      <Button type="submit" variant="primary" size="lg" disabled={busy}>{t("login-submit")}</Button>
+    </form>
+  </AuthCard>
+{:else}
+  <AuthCard title={t("login-code-title")}>
+    <form onsubmit={sendCode}>
+      <TextField label={t("login-code")} bind:value={code} autocomplete="one-time-code" />
+      {#if error}<p class="error" role="alert">{error}</p>{/if}
+      <div class="actions">
+        <Button variant="ghost" size="lg" onclick={() => ((pending = ""), (code = ""), (error = ""))}>{t("login-back")}</Button>
+        <Button type="submit" variant="primary" size="lg" disabled={busy}>{t("login-code-submit")}</Button>
+      </div>
+    </form>
+  </AuthCard>
+{/if}
+
+<style>
+  form { display: flex; flex-direction: column; gap: var(--enz-space-7); }
+  .error { margin: 0; color: var(--enz-error); }
+  .actions { display: flex; justify-content: space-between; }
+</style>

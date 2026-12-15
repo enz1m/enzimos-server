@@ -1,9 +1,12 @@
 //! The enzimOS Server API: routes, the static web UI and their shared state.
 
 pub mod auth;
+pub mod dashboard;
 pub mod error;
 mod random;
+pub mod stats;
 pub mod store;
+pub mod system;
 pub mod tls;
 
 use std::collections::HashMap;
@@ -80,6 +83,12 @@ pub struct AppState {
     pub clock: Clock,
     ui_dir: Option<PathBuf>,
     pki: Option<Arc<tls::Pki>>,
+    /// The root service's read-only queries.
+    pub system: Arc<dyn system::SystemClient>,
+    /// Live updates for the event stream.
+    pub updates: tokio::sync::broadcast::Sender<dashboard::Update>,
+    /// The newest system figures, sent first to a new event stream.
+    pub latest_stats: Arc<Mutex<Option<enzimos_server_protocol::SystemStats>>>,
 }
 
 impl AppState {
@@ -121,6 +130,9 @@ impl AppState {
             clock: Clock::System,
             ui_dir: config.ui_dir.clone(),
             pki: None,
+            system: Arc::new(system::BusSystem::default()),
+            updates: tokio::sync::broadcast::channel(64).0,
+            latest_stats: Arc::default(),
         })
     }
 
@@ -138,12 +150,21 @@ impl AppState {
             clock: Clock::Manual(time.clone()),
             ui_dir,
             pki: None,
+            system: Arc::new(system::FixedSystem::default()),
+            updates: tokio::sync::broadcast::channel(64).0,
+            latest_stats: Arc::default(),
         };
         (state, time)
     }
 
     pub fn now(&self) -> i64 {
         self.clock.now()
+    }
+
+    /// Answers system queries from `system` instead of the root service.
+    pub fn with_system(mut self, system: Arc<dyn system::SystemClient>) -> Self {
+        self.system = system;
+        self
     }
 
     /// Serves this certificate authority at `/api/v1/tls`.
@@ -206,6 +227,7 @@ pub fn router(state: AppState) -> Router {
         .route("/health", get(health))
         .route("/tls", get(tls_info))
         .merge(auth::routes())
+        .merge(dashboard::routes())
         .fallback(api_not_found)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(SetResponseHeaderLayer::overriding(

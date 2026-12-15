@@ -15,4 +15,4 @@ message: string,
 /**
  * Seconds to wait before retrying, for `too-many-attempts`.
  */
-retryAfter?: bigint, };
+retryAfter?: number, };

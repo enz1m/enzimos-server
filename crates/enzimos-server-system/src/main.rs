@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use enzimos_server_system::{BUS_NAME, OBJECT_PATH, Registry, Service, Store};
+use enzimos_server_system::query::Disks;
+use enzimos_server_system::{BUS_NAME, OBJECT_PATH, Queries, Registry, Service, Store};
 
 const USAGE: &str = "usage: enzimos-server-system [--state-dir DIR] [--allow-user NAME]...";
 
@@ -58,6 +59,7 @@ async fn main() -> ExitCode {
     // Providers are added as features land.
     let registry = Registry::default();
     let (service, worker) = Service::new(store, registry, allowed);
+    let service = service.with_queries(Queries::default().with(Disks));
     let built = zbus::connection::Builder::system()
         .serve_at(OBJECT_PATH, service)
         .name(BUS_NAME)

@@ -11,8 +11,10 @@
 
 pub mod operation;
 pub mod provider;
+pub mod query;
 pub mod service;
 
 pub use operation::{Record, State, Store};
 pub use provider::{Provider, Registry};
+pub use query::{Queries, Query};
 pub use service::{BUS_NAME, OBJECT_PATH, ServerSystemProxy, Service};

@@ -12,6 +12,7 @@ use zbus::object_server::SignalEmitter;
 
 use crate::operation::{Record, Refusal, Store};
 use crate::provider::Registry;
+use crate::query::Queries;
 
 pub const BUS_NAME: &str = "dev.enzim.ServerSystem1";
 pub const OBJECT_PATH: &str = "/dev/enzim/ServerSystem1";
@@ -49,6 +50,7 @@ fn system_clock() -> Clock {
 pub struct Service {
     store: Arc<Mutex<Store>>,
     registry: Registry,
+    queries: Queries,
     allowed_uids: Arc<Vec<u32>>,
     queue: mpsc::UnboundedSender<String>,
     clock: Clock,
@@ -75,11 +77,18 @@ impl Service {
         let service = Self {
             store: Arc::new(Mutex::new(store)),
             registry,
+            queries: Queries::default(),
             allowed_uids: Arc::new(allowed_uids),
             queue,
             clock,
         };
         (service.clone(), Worker { service, receiver })
+    }
+
+    /// Answers these read-only queries through `Query`.
+    pub fn with_queries(mut self, queries: Queries) -> Self {
+        self.queries = queries;
+        self
     }
 
     async fn check_caller(
@@ -181,7 +190,7 @@ impl Service {
         #[zbus(connection)] connection: &zbus::Connection,
     ) -> Result<String, Error> {
         self.check_caller(&header, connection).await?;
-        Ok(json!({ "schema": 1, "operations": self.registry.names() }).to_string())
+        Ok(json!({ "schema": 1, "operations": self.registry.names(), "queries": self.queries.names() }).to_string())
     }
 
     /// Plans `operation` with JSON `params` for `actor`. Returns the record
@@ -276,6 +285,28 @@ impl Service {
         Ok(Self::public(&record))
     }
 
+    /// Answers a read-only query, such as `disks`, with JSON. Queries change
+    /// nothing and need no plan.
+    async fn query(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        name: String,
+        params: String,
+    ) -> Result<String, Error> {
+        self.check_caller(&header, connection).await?;
+        let query = self
+            .queries
+            .get(&name)
+            .ok_or_else(|| Error::Refused(format!("unknown-query: {name}")))?;
+        let params: Value = serde_json::from_str(&params)
+            .map_err(|e| Error::Refused(format!("request-invalid: {e}")))?;
+        let answer = tokio::task::spawn_blocking(move || query.run(&params))
+            .await
+            .map_err(|e| Error::Refused(format!("internal: {e}")))??;
+        Ok(answer.to_string())
+    }
+
     /// An operation changed state.
     #[zbus(signal)]
     async fn changed(
@@ -303,6 +334,7 @@ pub trait ServerSystem {
     fn submit(&self, request_id: &str, plan_sha256: &str) -> zbus::Result<String>;
     fn status(&self, request_id: &str) -> zbus::Result<String>;
     fn cancel(&self, request_id: &str) -> zbus::Result<String>;
+    fn query(&self, name: &str, params: &str) -> zbus::Result<String>;
     #[zbus(signal)]
     fn changed(&self, request_id: String, state: String) -> zbus::Result<()>;
 }

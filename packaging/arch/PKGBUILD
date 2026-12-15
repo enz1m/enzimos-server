@@ -44,8 +44,8 @@ package_enzimos-server-api() {
     install -Dm755 "$srcdir/target/release/enzimos-server-cli" "$pkgdir/usr/bin/enzimos-server-cli"
     install -d "$pkgdir/usr/share/enzimos-server"
     cp -r --no-preserve=ownership web/dist "$pkgdir/usr/share/enzimos-server/web"
-    # The component gallery is a design-review page, not part of the product.
-    rm -f "$pkgdir/usr/share/enzimos-server/web/kit.html"
+    # The component gallery and the demo are design-review pages, not part of the product.
+    rm -f "$pkgdir/usr/share/enzimos-server/web/kit.html" "$pkgdir/usr/share/enzimos-server/web/demo.html"
     find "$pkgdir/usr/share/enzimos-server/web" -type d -exec chmod 755 {} + -o -type f -exec chmod 644 {} +
     install -Dm644 packaging/systemd/enzimos-server-api.service -t "$pkgdir/usr/lib/systemd/system"
     install -Dm644 packaging/sysusers/enzimos-server.conf "$pkgdir/usr/lib/sysusers.d/enzimos-server.conf"

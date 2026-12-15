@@ -11,7 +11,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::{Error, Result};
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA: &str = "
 CREATE TABLE accounts (
@@ -45,6 +45,23 @@ CREATE TABLE audit (
     action TEXT NOT NULL,
     client TEXT NOT NULL,
     outcome TEXT NOT NULL
+);
+";
+
+/// Changes from schema 1 to 2: notifications and the last disk health seen.
+const SCHEMA_2: &str = "
+CREATE TABLE notifications (
+    id INTEGER PRIMARY KEY,
+    at INTEGER NOT NULL,
+    level TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    read INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE disk_health (
+    disk_id TEXT PRIMARY KEY,
+    health TEXT NOT NULL,
+    notes TEXT NOT NULL
 );
 ";
 
@@ -128,7 +145,12 @@ impl Store {
         match version {
             0 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                    "BEGIN; {SCHEMA} {SCHEMA_2} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                ))?;
+            }
+            1 => {
+                conn.execute_batch(&format!(
+                    "BEGIN; {SCHEMA_2} PRAGMA user_version = 2; COMMIT;"
                 ))?;
             }
             SCHEMA_VERSION => {}
@@ -359,4 +381,123 @@ pub fn audit_actions(conn: &Connection) -> Result<Vec<(String, String)>> {
     let mut stmt = conn.prepare("SELECT action, outcome FROM audit ORDER BY id")?;
     let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+use enzimos_server_protocol::{Notification, NotificationLevel};
+
+fn level_name(level: NotificationLevel) -> &'static str {
+    match level {
+        NotificationLevel::Info => "info",
+        NotificationLevel::Success => "success",
+        NotificationLevel::Warning => "warning",
+        NotificationLevel::Error => "error",
+    }
+}
+
+fn level_from(name: &str) -> NotificationLevel {
+    match name {
+        "success" => NotificationLevel::Success,
+        "warning" => NotificationLevel::Warning,
+        "error" => NotificationLevel::Error,
+        _ => NotificationLevel::Info,
+    }
+}
+
+/// Notifications kept; older ones are removed as new ones arrive.
+const NOTIFICATIONS_KEPT: i64 = 500;
+
+pub fn insert_notification(
+    conn: &Connection,
+    at: i64,
+    level: NotificationLevel,
+    title: &str,
+    body: &str,
+) -> Result<Notification> {
+    conn.execute(
+        "INSERT INTO notifications (at, level, title, body) VALUES (?1, ?2, ?3, ?4)",
+        params![at, level_name(level), title, body],
+    )?;
+    let id = conn.last_insert_rowid();
+    conn.execute(
+        "DELETE FROM notifications WHERE id <= ?1",
+        [id - NOTIFICATIONS_KEPT],
+    )?;
+    Ok(Notification {
+        id,
+        at,
+        level,
+        title: title.into(),
+        body: body.into(),
+        read: false,
+    })
+}
+
+/// The newest notifications first.
+pub fn notifications(conn: &Connection, limit: i64) -> Result<Vec<Notification>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, at, level, title, body, read FROM notifications ORDER BY id DESC LIMIT ?1",
+    )?;
+    let rows = stmt.query_map([limit], |r| {
+        Ok(Notification {
+            id: r.get(0)?,
+            at: r.get(1)?,
+            level: level_from(&r.get::<_, String>(2)?),
+            title: r.get(3)?,
+            body: r.get(4)?,
+            read: r.get::<_, i64>(5)? != 0,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Marks notifications up to and including `up_to` as read.
+pub fn mark_read(conn: &Connection, up_to: i64) -> Result<()> {
+    conn.execute("UPDATE notifications SET read = 1 WHERE id <= ?1", [up_to])?;
+    Ok(())
+}
+
+/// The health last recorded for a disk, and its notes.
+pub fn disk_health(conn: &Connection, disk_id: &str) -> Result<Option<(String, String)>> {
+    Ok(conn
+        .query_row(
+            "SELECT health, notes FROM disk_health WHERE disk_id = ?1",
+            [disk_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?)
+}
+
+pub fn set_disk_health(conn: &Connection, disk_id: &str, health: &str, notes: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO disk_health (disk_id, health, notes) VALUES (?1, ?2, ?3)
+         ON CONFLICT(disk_id) DO UPDATE SET health = excluded.health, notes = excluded.notes",
+        params![disk_id, health, notes],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A database from the first schema gains the new tables and keeps its accounts.
+    #[test]
+    fn migrates_schema_1() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("server.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(&format!("BEGIN; {SCHEMA} PRAGMA user_version = 1; COMMIT;"))
+                .unwrap();
+            insert_account(&conn, "anna", Role::Admin, "hash", 0).unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let conn = store.conn.lock().unwrap();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        assert!(account_by_name(&conn, "anna").unwrap().is_some());
+        insert_notification(&conn, 1, NotificationLevel::Info, "t", "b").unwrap();
+    }
 }

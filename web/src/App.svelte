@@ -1,22 +1,115 @@
 <script lang="ts">
-  import { api } from "./lib/api/client";
+  import { onMount } from "svelte";
+  import { api, setCsrfToken } from "./lib/api/client";
+  import type { Notification } from "./lib/api/generated/Notification";
+  import type { Session } from "./lib/api/generated/Session";
+  import type { SystemStats } from "./lib/api/generated/SystemStats";
+  import { t } from "./lib/i18n";
+  import { AppShell, IconButton, Sidebar, Toasts, showToast, type SidebarGroup } from "./lib/ui";
+  import Login from "./pages/Login.svelte";
+  import Overview from "./pages/Overview.svelte";
+  import Setup from "./pages/Setup.svelte";
 
-  const health = api.health();
+  type View = { kind: "loading" } | { kind: "unreachable" } | { kind: "setup" } | { kind: "login" } | { kind: "app" };
+  let view = $state<View>({ kind: "loading" });
+  let session = $state<Session | null>(null);
+  let server = $state("");
+  let page = $state("overview");
+  let stats = $state<SystemStats | null>(null);
+  let cpuHistory = $state<number[]>([]);
+  let notifications = $state<Notification[]>([]);
+  let events: EventSource | null = null;
+
+  // The local console passes the setup code in the fragment, which never
+  // leaves the machine; it is removed from the address bar at once.
+  const setupFromConsole = new URLSearchParams(location.hash.slice(1)).get("setup") ?? "";
+  if (setupFromConsole) history.replaceState(null, "", location.pathname);
+
+  onMount(() => {
+    start();
+    return () => events?.close();
+  });
+
+  async function start() {
+    try {
+      const health = await api.health();
+      if (health.setupRequired) {
+        view = { kind: "setup" };
+        return;
+      }
+    } catch {
+      view = { kind: "unreachable" };
+      return;
+    }
+    try {
+      signedIn(await api.session());
+    } catch {
+      view = { kind: "login" };
+    }
+  }
+
+  function signedIn(s: Session) {
+    session = s;
+    setCsrfToken(s.csrfToken);
+    view = { kind: "app" };
+    api.notifications().then((n) => (notifications = n)).catch(() => {});
+    events?.close();
+    events = new EventSource("/api/v1/events");
+    events.addEventListener("stats", (e) => {
+      stats = JSON.parse((e as MessageEvent).data);
+      server = stats?.hostname ?? server;
+      cpuHistory = [...cpuHistory.slice(-59), stats?.cpuPercent ?? 0];
+    });
+    events.addEventListener("notification", (e) => {
+      const n: Notification = JSON.parse((e as MessageEvent).data);
+      notifications = [n, ...notifications];
+      const tone = n.level === "error" ? "error" : n.level;
+      showToast(tone, n.title, n.body);
+    });
+  }
+
+  async function signOut() {
+    events?.close();
+    try {
+      await api.logout();
+    } finally {
+      session = null;
+      setCsrfToken("");
+      view = { kind: "login" };
+    }
+  }
+
+  async function markRead() {
+    const newest = notifications[0]?.id;
+    if (newest === undefined) return;
+    await api.markRead(newest);
+    notifications = notifications.map((n) => ({ ...n, read: true }));
+  }
+
+  const groups = $derived<SidebarGroup[]>([
+    { items: [{ id: "overview", label: t("nav-overview"), icon: "layout-dashboard" }] },
+  ]);
 </script>
 
-<main>
-  <h1>enzimOS Server</h1>
-  {#await health}
-    <p>Connecting…</p>
-  {:then h}
-    <p>Version {h.version}</p>
-  {:catch}
-    <p>The server is not answering.</p>
-  {/await}
-</main>
+{#if view.kind === "setup"}
+  <Setup code={setupFromConsole} onsignedin={signedIn} />
+{:else if view.kind === "login"}
+  <Login server={server || location.hostname} onsignedin={signedIn} />
+{:else if view.kind === "unreachable"}
+  <p class="center">{t("error-unreachable")}</p>
+{:else if view.kind === "app" && session}
+  <AppShell>
+    {#snippet sidebar()}<Sidebar title={server || t("app-name")} {groups} bind:selected={page} />{/snippet}
+    {#snippet trailing()}
+      <span class="account">{session?.account.name}</span>
+      <IconButton icon="log-out" label={t("sign-out")} onclick={signOut} />
+    {/snippet}
+    <Overview {stats} {cpuHistory} {notifications} onread={markRead} />
+  </AppShell>
+{/if}
+<Toasts />
 
 <style>
-  main { padding: var(--enz-space-11); }
-  h1 { font-size: var(--enz-text-title1); font-weight: var(--enz-weight-semibold); margin: 0 0 var(--enz-space-4); }
-  p { color: var(--enz-text-muted); }
+  .center { display: grid; place-items: center; min-height: 100vh; margin: 0; color: var(--enz-text-muted); }
+  .account { color: var(--enz-text-muted); padding-inline: var(--enz-space-3); }
 </style>

@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use enzimos_server_system::provider::{ProgressFn, RunFuture};
 use enzimos_server_system::{OBJECT_PATH, Provider, Registry, ServerSystemProxy, Service, Store};
+use enzimos_server_system::{Queries, Query};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 
@@ -100,6 +101,19 @@ impl Provider for Double {
     }
 }
 
+/// Returns its parameters.
+struct Echo;
+
+impl Query for Echo {
+    fn name(&self) -> &'static str {
+        "echo"
+    }
+
+    fn run(&self, params: &Value) -> Result<Value, enzimos_server_system::operation::Refusal> {
+        Ok(params.clone())
+    }
+}
+
 const ID: &str = "00112233445566778899aabbccddeeff";
 
 async fn start(bus: &Bus, allowed: Vec<u32>, state: &Path) -> zbus::Connection {
@@ -110,6 +124,7 @@ async fn start(bus: &Bus, allowed: Vec<u32>, state: &Path) -> zbus::Connection {
         allowed,
         Arc::new(|| 1_000),
     );
+    let service = service.with_queries(Queries::default().with(Echo));
     let connection = zbus::connection::Builder::address(bus.address.as_str())
         .serve_at(OBJECT_PATH, service)
         .name("dev.enzim.ServerSystem1")
@@ -275,4 +290,22 @@ async fn an_operation_interrupted_by_a_restart_is_not_replayed() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("operation-uncertain"), "{error}");
+}
+
+#[tokio::test]
+async fn answers_queries_and_refuses_unknown_ones() {
+    let bus = private_bus();
+    let state = tempfile::tempdir().unwrap();
+    let _service = start(&bus, vec![uid()], state.path()).await;
+    let proxy = client(&bus).await;
+    assert_eq!(
+        parse(&proxy.get_capabilities().await.unwrap())["queries"],
+        json!(["echo"])
+    );
+    assert_eq!(
+        parse(&proxy.query("echo", r#"{"a":1}"#).await.unwrap()),
+        json!({"a": 1})
+    );
+    let error = proxy.query("shadow", "{}").await.unwrap_err().to_string();
+    assert!(error.contains("unknown-query"), "{error}");
 }
