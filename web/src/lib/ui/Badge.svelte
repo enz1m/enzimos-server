@@ -19,7 +19,7 @@
     white-space: nowrap;
   }
   .neutral { background: var(--enz-surface-alt); color: var(--enz-text-muted); }
-  .accent { background: var(--enz-accent-soft); color: var(--enz-accent); }
+  .accent { background: var(--enz-accent-soft); color: var(--enz-accent-ink-on-soft); }
   .success { background: var(--enz-success-soft); color: var(--enz-tone-success-fg); }
   .warning { background: var(--enz-warning-soft); color: var(--enz-tone-warning-fg); }
   .error { background: var(--enz-danger-soft); color: var(--enz-tone-error-fg); }

@@ -5,7 +5,7 @@
 
 use std::fmt::Write;
 
-use enzui_theme::{EnzTheme, Palette, RadiusStep};
+use enzui_theme::{ContrastFloor, EnzTheme, Palette, RadiusStep, raise_to_floor};
 use iced_core::Color;
 
 /// Path of the generated stylesheet, relative to the repository root.
@@ -98,14 +98,18 @@ pub fn render() -> String {
 
 fn scales(css: &mut String, theme: &EnzTheme) {
     let t = &theme.typography;
+    // The desktop Shell's order (Inter, then Adwaita Sans); the web UI
+    // bundles Adwaita Sans, which enzimOS installs.
     let fonts = [
         (
             "font-ui",
-            "\"Noto Sans\", system-ui, -apple-system, \"Segoe UI\", sans-serif".to_owned(),
+            "\"Adwaita Sans\", \"Inter\", \"Noto Sans\", system-ui, -apple-system, \"Segoe UI\", sans-serif"
+                .to_owned(),
         ),
         (
             "font-mono",
-            "\"Noto Sans Mono\", ui-monospace, \"DejaVu Sans Mono\", monospace".to_owned(),
+            "\"Adwaita Mono\", \"Noto Sans Mono\", ui-monospace, \"DejaVu Sans Mono\", monospace"
+                .to_owned(),
         ),
     ];
     for (name, value) in fonts {
@@ -332,6 +336,103 @@ fn palette(css: &mut String, p: &Palette) {
     for (name, color) in colors {
         let _ = writeln!(css, "  --enz-{name}: {};", color_css(*color));
     }
+    for (name, color) in widget_colors(p) {
+        let _ = writeln!(css, "  --enz-{name}: {};", color_css(color));
+    }
+}
+
+/// Colours enzUI widgets derive from the palette at runtime, computed the
+/// same way here (enzui-widgets `sidebar_row.rs` and `toggle.rs`).
+fn widget_colors(p: &Palette) -> Vec<(&'static str, Color)> {
+    let dark = p.is_dark();
+    let with_alpha = |c: Color, a: f32| Color { a, ..c };
+    let darken = |c: Color, amount: f32| {
+        Color::from_rgba(
+            c.r * (1.0 - amount),
+            c.g * (1.0 - amount),
+            c.b * (1.0 - amount),
+            c.a,
+        )
+    };
+    let selected_tint = with_alpha(p.accent, if dark { 0.24 } else { 0.13 });
+    let thumb = if dark {
+        p.text
+    } else {
+        with_alpha(p.surface_elevated, 1.0)
+    };
+    let off = with_alpha(p.text, if dark { 0.24 } else { 0.18 });
+    vec![
+        ("sidebar-selected-bg", selected_tint),
+        (
+            "sidebar-selected-ink",
+            ink_toward_text(
+                p,
+                p.accent,
+                composite_over(selected_tint, p.surface_alt),
+                4.6,
+            ),
+        ),
+        ("overlay-hover", p.overlay_hover()),
+        ("overlay-pressed", p.overlay_pressed()),
+        ("meter-track", p.meter_track()),
+        ("switch-thumb", thumb),
+        (
+            "switch-on",
+            raise_to_floor(p.accent, thumb, ContrastFloor::NonText).color(),
+        ),
+        (
+            "switch-on-hover",
+            raise_to_floor(darken(p.accent, 0.08), thumb, ContrastFloor::NonText).color(),
+        ),
+        ("switch-off", off),
+        ("switch-off-hover", with_alpha(off, (off.a + 0.06).min(1.0))),
+        // Accent and destructive text on their usual fills, raised to 4.5:1.
+        (
+            "accent-ink-on-soft",
+            ink_toward_text(p, p.accent, p.accent_soft, 4.6),
+        ),
+        (
+            "destructive-ink-on-button",
+            ink_toward_text(p, p.destructive, p.button_primary_bg, 4.6),
+        ),
+    ]
+}
+
+fn composite_over(fg: Color, bg: Color) -> Color {
+    let a = fg.a.clamp(0.0, 1.0);
+    let mix = |f: f32, b: f32| f * a + b * (1.0 - a);
+    Color::from_rgb(mix(fg.r, bg.r), mix(fg.g, bg.g), mix(fg.b, bg.b))
+}
+
+fn luminance(c: Color) -> f32 {
+    let lin = |v: f32| {
+        if v <= 0.040_45 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+}
+
+fn contrast(a: Color, b: Color) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// `ink` blended toward the palette's text colour until it reaches `ratio`
+/// against `backdrop`, keeping its hue (enzui-widgets `selected_ink`).
+fn ink_toward_text(p: &Palette, ink: Color, backdrop: Color, ratio: f32) -> Color {
+    let mix = |t: f32| Color {
+        r: ink.r + (p.text.r - ink.r) * t,
+        g: ink.g + (p.text.g - ink.g) * t,
+        b: ink.b + (p.text.b - ink.b) * t,
+        a: 1.0,
+    };
+    (0..=50)
+        .map(|step| mix(step as f32 / 50.0))
+        .find(|c| contrast(*c, backdrop) >= ratio)
+        .unwrap_or(p.text)
 }
 
 fn px(css: &mut String, name: &str, value: f32) {
@@ -375,6 +476,19 @@ mod tests {
         );
     }
 
+    /// Derived inks meet WCAG AA against what they are drawn on, in both modes.
+    #[test]
+    fn derived_inks_are_legible() {
+        for p in [Palette::light(), Palette::dark()] {
+            let colors: std::collections::HashMap<_, _> = widget_colors(&p).into_iter().collect();
+            let tint = composite_over(colors["sidebar-selected-bg"], p.surface_alt);
+            assert!(contrast(colors["sidebar-selected-ink"], tint) >= 4.5);
+            assert!(contrast(colors["accent-ink-on-soft"], p.accent_soft) >= 4.5);
+            assert!(contrast(colors["destructive-ink-on-button"], p.button_primary_bg) >= 4.5);
+            assert!(contrast(colors["switch-on"], colors["switch-thumb"]) >= 3.0);
+        }
+    }
+
     #[test]
     fn svg_inner_keeps_children_only() {
         let svg = "<svg\n  viewBox=\"0 0 24 24\"\n>\n  <path d=\"m21 21-4.34-4.34\" />\n  <circle r=\"8\" />\n</svg>\n";
@@ -391,5 +505,6 @@ mod tests {
         assert!(css.contains("--enz-background: #1d1d1f;"));
         assert!(css.contains("--enz-shape-button: 9999px;"));
         assert!(css.contains("--enz-text-body: 13px;"));
+        assert!(css.contains("--enz-font-ui: \"Adwaita Sans\""));
     }
 }

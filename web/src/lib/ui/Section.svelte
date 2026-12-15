@@ -22,7 +22,7 @@
   .card {
     display: flex;
     flex-direction: column;
-    padding: var(--enz-space-4) var(--enz-space-9);
+    padding: var(--enz-space-4) var(--enz-space-5);
     border-radius: var(--enz-shape-card);
     background: var(--enz-surface);
   }

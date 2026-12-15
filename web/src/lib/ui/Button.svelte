@@ -3,8 +3,11 @@
   import Icon from "./Icon.svelte";
 
   type Variant = "default" | "primary" | "ghost" | "destructive";
+  /** `md` is enzUI's default 24 px button; `lg` (32 px) is for page actions. */
+  type Size = "md" | "lg";
   let {
     variant = "default",
+    size = "md",
     icon,
     disabled = false,
     type = "button",
@@ -12,6 +15,7 @@
     children,
   }: {
     variant?: Variant;
+    size?: Size;
     icon?: string;
     disabled?: boolean;
     type?: "button" | "submit";
@@ -20,8 +24,8 @@
   } = $props();
 </script>
 
-<button class="button {variant}" {type} {disabled} {onclick}>
-  {#if icon}<Icon name={icon} size={16} />{/if}
+<button class="button {variant} {size}" {type} {disabled} {onclick}>
+  {#if icon}<Icon name={icon} size={size === "lg" ? 16 : 14} />{/if}
   {#if children}<span>{@render children()}</span>{/if}
 </button>
 
@@ -31,8 +35,8 @@
     align-items: center;
     justify-content: center;
     gap: var(--enz-space-3);
-    height: var(--enz-control-height);
-    padding: 0 var(--enz-space-8);
+    height: 24px;
+    padding: 0 var(--enz-space-7);
     border: var(--enz-stroke-hairline) solid transparent;
     border-radius: var(--enz-shape-button);
     background: var(--enz-button-bg);
@@ -54,6 +58,7 @@
   .ghost { background: transparent; box-shadow: none; }
   .ghost:hover { background: var(--enz-surface-hover); }
   .ghost:active { background: var(--enz-surface-selected); }
-  .destructive { color: var(--enz-destructive); }
+  .lg { height: var(--enz-control-height); padding: 0 var(--enz-space-8); }
+  .destructive { color: var(--enz-destructive-ink-on-button); }
   .button:disabled { opacity: var(--enz-opacity-disabled); cursor: default; pointer-events: none; }
 </style>

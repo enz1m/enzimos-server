@@ -33,9 +33,9 @@
   .row {
     display: flex;
     align-items: center;
-    gap: var(--enz-space-7);
-    min-height: 52px;
-    padding: var(--enz-space-4) 0;
+    gap: var(--enz-space-5);
+    min-height: 36px;
+    padding: var(--enz-space-2) var(--enz-space-5);
     width: 100%;
     border: 0;
     background: none;
@@ -43,13 +43,14 @@
     font: inherit;
     text-align: start;
   }
-  .row + :global(.row) { border-top: var(--enz-stroke-hairline) solid var(--enz-border); }
+  .row:has(.subtitle) { min-height: 46px; }
   .action { cursor: pointer; border-radius: var(--enz-shape-row); }
-  .action:hover .title { color: var(--enz-accent); }
+  .action:hover { background: var(--enz-overlay-hover); }
+  .action:active { background: var(--enz-overlay-pressed); }
   .leading { color: var(--enz-text); display: grid; place-items: center; width: 24px; }
   .text { flex: 1; display: flex; flex-direction: column; gap: var(--enz-space-1); min-width: 0; }
   .title { font-size: var(--enz-text-body); }
-  .subtitle { font-size: var(--enz-text-footnote); color: var(--enz-text-muted); }
+  .subtitle { font-size: var(--enz-text-label); color: var(--enz-text-muted); }
   .trailing { display: flex; align-items: center; gap: var(--enz-space-4); color: var(--enz-text-muted); }
   .chevron { color: var(--enz-text-subtle); }
 </style>

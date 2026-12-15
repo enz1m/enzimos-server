@@ -2,9 +2,17 @@
   let {
     checked = $bindable(false),
     label,
+    size = "md",
     disabled = false,
     onchange,
-  }: { checked?: boolean; label: string; disabled?: boolean; onchange?: (checked: boolean) => void } = $props();
+  }: {
+    checked?: boolean;
+    label: string;
+    /** `md` 40 x 22; `row` 42 x 24, the size enzUI uses inside preference rows. */
+    size?: "md" | "row";
+    disabled?: boolean;
+    onchange?: (checked: boolean) => void;
+  } = $props();
 
   function toggle() {
     checked = !checked;
@@ -12,7 +20,7 @@
   }
 </script>
 
-<button class="switch" class:on={checked} type="button" role="switch" aria-checked={checked} aria-label={label} {disabled} onclick={toggle}>
+<button class="switch {size}" class:on={checked} type="button" role="switch" aria-checked={checked} aria-label={label} {disabled} onclick={toggle}>
   <span class="thumb"></span>
 </button>
 
@@ -26,23 +34,23 @@
     padding: 0;
     border: 0;
     border-radius: var(--enz-radius-full);
-    background: color-mix(in srgb, var(--enz-text) 18%, transparent);
+    background: var(--enz-switch-off);
     cursor: pointer;
     transition: background var(--enz-motion-normal) ease;
+    --thumb: 18px;
   }
-  :global(:root[data-theme="dark"]) .switch:not(.on) { background: color-mix(in srgb, var(--enz-text) 24%, transparent); }
-  @media (prefers-color-scheme: dark) {
-    :global(:root:not([data-theme="light"])) .switch:not(.on) { background: color-mix(in srgb, var(--enz-text) 24%, transparent); }
-  }
-  .switch.on { background: var(--enz-accent); }
+  .switch:hover { background: var(--enz-switch-off-hover); }
+  .switch.row { width: 42px; height: 24px; --thumb: 20px; }
+  .switch.on { background: var(--enz-switch-on); }
+  .switch.on:hover { background: var(--enz-switch-on-hover); }
   .thumb {
     position: absolute;
     top: 2px;
     left: 2px;
-    width: 18px;
-    height: 18px;
+    width: var(--thumb);
+    height: var(--thumb);
     border-radius: 50%;
-    background: #fff;
+    background: var(--enz-switch-thumb);
     box-shadow: 0 1px 2px rgb(0 0 0 / 0.18);
     transition: transform var(--enz-motion-normal) ease;
   }

@@ -41,7 +41,7 @@ shows every component for design review (append `?theme=light` or
 `web/src/lib/api/generated/`. After moving the enzUI pin in
 `tools/theme-export/Cargo.toml`, run
 `cargo run -p enzimos-server-theme-export` to regenerate
-`web/src/lib/theme/tokens.css` and the icons listed in
+`web/src/lib/theme/tokens.css` (including colours enzUI widgets derive at runtime) and the icons listed in
 `web/src/lib/icons/names.txt`. CI fails when either is stale.
 
 Run the API with the built UI:

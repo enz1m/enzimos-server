@@ -35,3 +35,4 @@ sun
 triangle-alert
 users
 x
+menu

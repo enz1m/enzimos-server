@@ -20,3 +20,9 @@ INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
 LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
 OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
+
+## Adwaita Sans
+
+`src/lib/theme/fonts/AdwaitaSans-LatinExt.woff2` is a Latin subset of Adwaita
+Sans 51.0 (GNOME), built by `tools/font-subset.sh`. It is licensed under the SIL
+Open Font License 1.1; see `src/lib/theme/fonts/AdwaitaSans-LICENSE.txt`.

@@ -21,7 +21,7 @@
     display: flex;
     align-items: flex-start;
     gap: var(--enz-space-6);
-    width: 360px;
+    width: min(360px, calc(100vw - 48px));
     padding: var(--enz-space-7) var(--enz-space-8);
     border: var(--enz-stroke-hairline) solid var(--enz-border);
     border-radius: var(--enz-shape-popover);

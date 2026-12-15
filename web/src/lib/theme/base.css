@@ -13,3 +13,15 @@ body {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0ms !important; animation-duration: 0ms !important; }
 }
+
+/* Adwaita Sans, the desktop's UI font: a Latin + Latin Extended subset of the
+   variable face (weights 100-900), served from the UI itself. */
+@font-face {
+  font-family: "Adwaita Sans";
+  src: url("./fonts/AdwaitaSans-LatinExt.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0000-024F, U+02C6-02C7, U+02D8-02DD, U+2000-206F, U+20AC, U+2122, U+2190-2193, U+2212, U+2215, U+2713;
+}
+body { font-feature-settings: "calt" 1; }

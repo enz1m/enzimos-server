@@ -9,10 +9,10 @@
 </div>
 
 <style>
-  .meter { height: 6px; border-radius: var(--enz-radius-full); background: var(--enz-surface-alt); overflow: hidden; }
+  .meter { height: 6px; border-radius: var(--enz-radius-full); background: var(--enz-meter-track); overflow: hidden; }
   .fill { display: block; height: 100%; border-radius: inherit; transition: width var(--enz-motion-slow) ease; }
   .accent { background: var(--enz-accent); }
   .success { background: var(--enz-success); }
-  .warning { background: var(--enz-warning); }
+  .warning { background: var(--enz-rating); }
   .error { background: var(--enz-danger); }
 </style>

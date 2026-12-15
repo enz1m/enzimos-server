@@ -14,7 +14,7 @@
     display: flex;
     align-items: center;
     gap: var(--enz-space-4);
-    width: var(--enz-search-field-width, 320px);
+    width: 100%;
     height: var(--enz-field-height);
     padding: 0 var(--enz-space-7);
     border: var(--enz-stroke-hairline) solid var(--enz-field-border);
