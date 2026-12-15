@@ -8,6 +8,25 @@
 | `sysusers/`, `tmpfiles/` | The `enzimos-server` account, the `enzimos-console` group and `/run/enzimos-server-console` |
 | `firewalld/` | The `enzimos-server` zone (dashboard, mDNS, DHCPv6) and the `enzimos-server-web` service (TCP 443 and 80) |
 | `policy/` | Journal limits and service presets; `enzimos-server-firewall-zone.service` makes the server zone the firewall default once |
+| `etc/server.toml` | `/etc/enzimos-server/server.toml`, the administrator's settings (all commented defaults) |
+| `zfs/PKGBUILD` | `enzimos-zfs` (OpenZFS userland, `provides=zfs-utils`) and `enzimos-driver-zfs` (the module for one exact `linux-lts` release) |
+
+## ZFS
+
+Arch does not ship ZFS, so the server builds OpenZFS itself, from the signed
+upstream release, against the current `linux-lts`:
+
+```sh
+packaging/zfs/build . zfs-out/
+```
+
+`enzimos-driver-zfs` depends on the exact `linux-lts` it was built for, so
+pacman refuses a kernel update until the matching module is published with
+it. `enzimos-zfs` depends on `ZFS-MODULE=<version>`, which every module build
+of the same OpenZFS release provides. The preset enables
+`zfs-import-cache.service` and disables `zfs-import-scan.service`: at boot ZFS
+imports only the pools this server created (they are in its cache file),
+never a pool from another system that happens to be connected.
 
 Build the packages in an Arch container:
 
@@ -33,5 +52,5 @@ Nothing it stores survives a restart.
 Check the installed packages in a fresh container:
 
 ```sh
-packaging/arch/test-install out/
+packaging/arch/test-install out/ zfs-out/
 ```

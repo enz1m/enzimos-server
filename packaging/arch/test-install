@@ -2,20 +2,25 @@
 # Installs the built packages into a fresh Arch container and checks the
 # installed result: accounts, directory modes, units, firewall files, the bus
 # policy and HTTPS from the installed API.
-# usage: packaging/arch/test-install PACKAGE_DIR
+# usage: packaging/arch/test-install PACKAGE_DIR ZFS_PACKAGE_DIR
+# ZFS_PACKAGE_DIR holds enzimos-zfs and enzimos-driver-zfs (packaging/zfs/build).
 set -euo pipefail
-packages=$(realpath "${1:?usage: test-install PACKAGE_DIR}")
+packages=$(realpath "${1:?usage: test-install PACKAGE_DIR ZFS_PACKAGE_DIR}")
+zfs=$(realpath "${2:?usage: test-install PACKAGE_DIR ZFS_PACKAGE_DIR}")
 image=${ENZIMOS_SERVER_TEST_IMAGE:-archlinux:base}
-docker run --rm -v "$packages:/pkgs:ro" "$image" bash -euo pipefail -c '
+docker run --rm -v "$packages:/pkgs:ro" -v "$zfs:/zfs:ro" "$image" bash -euo pipefail -c '
 pacman -Sy --noconfirm --needed namcap curl dbus systemd firewalld networkmanager >/dev/null 2>&1
 check() { printf "%-58s" "$1"; shift; if "$@" >/tmp/out 2>&1; then echo ok; else echo FAILED; cat /tmp/out; exit 1; fi; }
 
 for p in /pkgs/*.pkg.tar.zst; do namcap "$p" | grep -E " E: " && { echo "namcap error in $p"; exit 1; } || true; done
 echo "namcap: no errors"
-check "install packages" pacman -U --noconfirm /pkgs/*.pkg.tar.zst
+check "install packages" pacman -U --noconfirm /pkgs/*.pkg.tar.zst /zfs/*.pkg.tar.zst
 check "sysusers" systemd-sysusers
 check "tmpfiles" systemd-tmpfiles --create /usr/lib/tmpfiles.d/enzimos-server.conf
 check "account enzimos-server is in enzimos-console" bash -c "id -nG enzimos-server | grep -qw enzimos-console"
+check "share logins have their group" getent group enzimos-shares
+check "ZFS imports only cached pools at boot" bash -c "grep -qx \"disable zfs-import-scan.service\" /usr/lib/systemd/system-preset/50-enzimos-server.preset"
+check "the ZFS module matches the installed kernel" bash -c "test -e /usr/lib/modules/\$(ls /usr/lib/modules | grep -- -lts\$ | head -1)/extra/zfs.ko.zst"
 check "account has no login shell" bash -c "getent passwd enzimos-server | grep -q nologin"
 check "console share is 2750 enzimos-server:enzimos-console" bash -c "[ \"\$(stat -c %a:%U:%G /run/enzimos-server-console)\" = 2750:enzimos-server:enzimos-console ]"
 check "units verify" systemd-analyze verify /usr/lib/systemd/system/enzimos-server-api.service /usr/lib/systemd/system/enzimos-server-system.service /usr/lib/systemd/system/enzimos-server-console.service

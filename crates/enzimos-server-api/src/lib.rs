@@ -1,10 +1,12 @@
 //! The enzimOS Server API: routes, the static web UI and their shared state.
 
+pub mod accounts;
 pub mod auth;
 pub mod dashboard;
 pub mod error;
 mod random;
 pub mod stats;
+pub mod storage;
 pub mod store;
 pub mod system;
 pub mod tls;
@@ -237,6 +239,8 @@ pub fn router(state: AppState) -> Router {
         .route("/tls", get(tls_info))
         .merge(auth::routes())
         .merge(dashboard::routes())
+        .merge(storage::routes())
+        .merge(accounts::routes())
         .fallback(api_not_found)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(SetResponseHeaderLayer::overriding(

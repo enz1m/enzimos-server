@@ -1,19 +1,111 @@
-//! The API's view of the root service: read-only queries for now.
+//! The API's view of the root service: queries, planned operations and
+//! share logins.
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use serde_json::Value;
+use axum::http::StatusCode;
+use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 
 use crate::error::{Error, Result};
 
 pub type QueryFuture<'a> = Pin<Box<dyn Future<Output = Result<Value>> + Send + 'a>>;
 
-/// Answers read-only system queries; tests substitute a fixture.
+/// One request to the root service.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Call {
+    Query {
+        name: String,
+        params: Value,
+    },
+    Plan {
+        id: String,
+        operation: String,
+        params: Value,
+        actor: String,
+    },
+    Submit {
+        id: String,
+        plan_sha256: String,
+    },
+    Status {
+        id: String,
+    },
+    SetShareUser {
+        name: String,
+        password: String,
+    },
+    RemoveShareUser {
+        name: String,
+    },
+}
+
+/// Talks to the root service; tests substitute a fixture.
 pub trait SystemClient: Send + Sync {
-    fn query<'a>(&'a self, name: &'a str) -> QueryFuture<'a>;
+    fn call(&self, call: Call) -> QueryFuture<'_>;
+
+    /// A read-only query without parameters.
+    fn query<'a>(&'a self, name: &'a str) -> QueryFuture<'a> {
+        self.call(Call::Query {
+            name: name.to_owned(),
+            params: json!({}),
+        })
+    }
+}
+
+/// Refusal codes the root service uses, as static strings for [`Error`].
+const CODES: &[&str] = &[
+    "already-imported",
+    "already-shared",
+    "dataset-not-found",
+    "disk-no-identity",
+    "disk-not-empty",
+    "disk-not-found",
+    "import-failed",
+    "name-taken",
+    "not-found",
+    "not-importable",
+    "plan-expired",
+    "plan-stale",
+    "pool-not-found",
+    "read-only",
+    "request-invalid",
+    "unknown-operation",
+    "user-not-found",
+    "user-failed",
+    "command-failed",
+    "share-config-failed",
+    "snapshot-failed",
+    "release-failed",
+    "unavailable",
+    "plan-invalid",
+    "plan-changed",
+    "request-id-reused",
+    "operation-cancelled",
+    "operation-running",
+    "operation-uncertain",
+    "transition-refused",
+];
+
+/// Turns the root service's `Refused` error (`code: detail`) into an API
+/// error with the same code.
+pub fn refusal(message: &str) -> Error {
+    let (code, detail) = message.split_once(": ").unwrap_or(("refused", message));
+    match CODES.iter().find(|c| **c == code) {
+        Some(code) => {
+            let status = match *code {
+                "not-found" | "pool-not-found" | "dataset-not-found" | "disk-not-found"
+                | "user-not-found" => StatusCode::NOT_FOUND,
+                "request-invalid" | "unknown-operation" => StatusCode::BAD_REQUEST,
+                "unavailable" => StatusCode::SERVICE_UNAVAILABLE,
+                _ => StatusCode::CONFLICT,
+            };
+            Error::new(status, code, detail)
+        }
+        None => Error::new(StatusCode::CONFLICT, "refused", message),
+    }
 }
 
 /// `dev.enzim.ServerSystem1` on the system bus, connected on first use.
@@ -22,8 +114,17 @@ pub struct BusSystem {
     connection: OnceCell<zbus::Connection>,
 }
 
+fn bus_error(e: zbus::Error) -> Error {
+    match &e {
+        zbus::Error::MethodError(name, Some(message), _) if name.as_str().ends_with(".Refused") => {
+            refusal(message)
+        }
+        _ => Error::internal(format_args!("system service: {e}")),
+    }
+}
+
 impl SystemClient for BusSystem {
-    fn query<'a>(&'a self, name: &'a str) -> QueryFuture<'a> {
+    fn call(&self, call: Call) -> QueryFuture<'_> {
         Box::pin(async move {
             let connection = self
                 .connection
@@ -33,27 +134,47 @@ impl SystemClient for BusSystem {
             let proxy = enzimos_server_system::ServerSystemProxy::new(connection)
                 .await
                 .map_err(|e| Error::internal(format_args!("system service: {e}")))?;
-            let answer = proxy
-                .query(name, "{}")
-                .await
-                .map_err(|e| Error::internal(format_args!("query {name}: {e}")))?;
+            let answer = match call {
+                Call::Query { name, params } => proxy.query(&name, &params.to_string()).await,
+                Call::Plan {
+                    id,
+                    operation,
+                    params,
+                    actor,
+                } => {
+                    proxy
+                        .plan(&id, &operation, &params.to_string(), &actor)
+                        .await
+                }
+                Call::Submit { id, plan_sha256 } => proxy.submit(&id, &plan_sha256).await,
+                Call::Status { id } => proxy.status(&id).await,
+                Call::SetShareUser { name, password } => proxy
+                    .set_share_user(&name, &password)
+                    .await
+                    .map(|()| "null".to_owned()),
+                Call::RemoveShareUser { name } => proxy
+                    .remove_share_user(&name)
+                    .await
+                    .map(|()| "null".to_owned()),
+            }
+            .map_err(bus_error)?;
             serde_json::from_str(&answer).map_err(Error::internal)
         })
     }
 }
 
-/// Fixed answers, for tests and for running the API without the root service.
+/// Fixed answers, for tests and for running the API without the root
+/// service. Queries answer by name; other calls answer by their kind
+/// (`plan`, `submit`, `status`, `share-user`) and are recorded.
 #[derive(Default)]
 pub struct FixedSystem {
-    pub answers: std::sync::Mutex<std::collections::HashMap<String, Value>>,
+    pub answers: Mutex<std::collections::HashMap<String, Value>>,
+    pub calls: Mutex<Vec<Call>>,
 }
 
 impl FixedSystem {
     pub fn with(self, name: &str, answer: Value) -> Arc<Self> {
-        self.answers
-            .lock()
-            .expect("fixture lock")
-            .insert(name.to_owned(), answer);
+        self.set(name, answer);
         Arc::new(self)
     }
 
@@ -63,18 +184,38 @@ impl FixedSystem {
             .expect("fixture lock")
             .insert(name.to_owned(), answer);
     }
+
+    pub fn calls(&self) -> Vec<Call> {
+        self.calls.lock().expect("fixture lock").clone()
+    }
 }
 
 impl SystemClient for FixedSystem {
-    fn query<'a>(&'a self, name: &'a str) -> QueryFuture<'a> {
+    fn call(&self, call: Call) -> QueryFuture<'_> {
+        let key = match &call {
+            Call::Query { name, .. } => name.clone(),
+            Call::Plan { .. } => "plan".into(),
+            Call::Submit { .. } => "submit".into(),
+            Call::Status { .. } => "status".into(),
+            Call::SetShareUser { .. } | Call::RemoveShareUser { .. } => "share-user".into(),
+        };
+        self.calls.lock().expect("fixture lock").push(call);
         let answer = self
             .answers
             .lock()
             .expect("fixture lock")
-            .get(name)
+            .get(&key)
             .cloned();
         Box::pin(async move {
-            answer.ok_or_else(|| Error::internal(format_args!("no fixture for {name}")))
+            match answer {
+                Some(Value::String(refused)) if refused.starts_with("refused:") => {
+                    Err(refusal(refused.trim_start_matches("refused:")))
+                }
+                Some(answer) => Ok(answer),
+                // Share logins succeed unless a test says otherwise.
+                None if key == "share-user" => Ok(Value::Null),
+                None => Err(Error::internal(format_args!("no fixture for {key}"))),
+            }
         })
     }
 }

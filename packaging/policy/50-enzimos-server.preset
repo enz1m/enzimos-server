@@ -6,6 +6,17 @@ disable greetd.service
 enable firewalld.service
 enable enzimos-server-firewall-zone.service
 enable NetworkManager.service
+# ZFS imports only the pools in its cache file: the pools this server created.
+# A scan at boot would import any pool it finds, including another system's.
+enable zfs-import-cache.service
+enable zfs-mount.service
+enable zfs-import.target
+enable zfs.target
+enable zfs-zed.service
+disable zfs-import-scan.service
+# Samba starts when the first share is created.
+disable smb.service
+disable nmb.service
 # The server uses NetworkManager; networkd would wait for links it never manages.
 disable systemd-networkd.service
 disable systemd-networkd-wait-online.service

@@ -13,6 +13,7 @@ pub mod operation;
 pub mod provider;
 pub mod query;
 pub mod service;
+pub mod storage;
 
 pub use operation::{Record, State, Store};
 pub use provider::{Provider, Registry};

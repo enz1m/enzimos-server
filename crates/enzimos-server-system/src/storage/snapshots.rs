@@ -1,0 +1,601 @@
+//! Scheduled snapshots with retention, and manual ones.
+//!
+//! Automatic snapshots are named `auto-<kind>-<UTC time>`; the schedule only
+//! ever removes snapshots with that prefix, so manual snapshots and the ones
+//! taken before an adoption are never pruned. Periods are UTC: hours, days,
+//! ISO weeks (from Monday) and calendar months.
+
+use enzimos_server_protocol::{PoolKind, Snapshot, SnapshotPolicy};
+use serde_json::{Value, json};
+
+use super::state::{Durable, StateFiles};
+use super::{POOL_ROOT, param_str, run, try_run, valid_name};
+use crate::operation::Refusal;
+use crate::provider::{ProgressFn, Provider, RunFuture};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+    Hourly,
+    Daily,
+    Weekly,
+    Monthly,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 4] = [Kind::Hourly, Kind::Daily, Kind::Weekly, Kind::Monthly];
+
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Hourly => "hourly",
+            Kind::Daily => "daily",
+            Kind::Weekly => "weekly",
+            Kind::Monthly => "monthly",
+        }
+    }
+
+    fn keep(self, policy: &SnapshotPolicy) -> u32 {
+        match self {
+            Kind::Hourly => policy.hourly,
+            Kind::Daily => policy.daily,
+            Kind::Weekly => policy.weekly,
+            Kind::Monthly => policy.monthly,
+        }
+    }
+
+    /// The start of the period that contains `t`.
+    pub fn period_start(self, t: i64) -> i64 {
+        let day = t.div_euclid(86_400);
+        match self {
+            Kind::Hourly => t - t.rem_euclid(3_600),
+            Kind::Daily => day * 86_400,
+            // 1970-01-01 was a Thursday.
+            Kind::Weekly => (day - (day + 3).rem_euclid(7)) * 86_400,
+            Kind::Monthly => {
+                let (y, m, _) = civil_from_days(day);
+                days_from_civil(y, m, 1) * 86_400
+            }
+        }
+    }
+}
+
+/// Howard Hinnant's civil-from-days.
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let m = i64::from(m);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + i64::from(d) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// `auto-daily-20261215T220000Z`.
+pub fn auto_name(kind: Kind, t: i64) -> String {
+    let (y, m, d) = civil_from_days(t.div_euclid(86_400));
+    let s = t.rem_euclid(86_400);
+    format!(
+        "auto-{}-{y:04}{m:02}{d:02}T{:02}{:02}{:02}Z",
+        kind.name(),
+        s / 3600,
+        s % 3600 / 60,
+        s % 60
+    )
+}
+
+/// The kind and time of an automatic snapshot name.
+pub fn parse_auto(name: &str) -> Option<(Kind, i64)> {
+    let rest = name.strip_prefix("auto-")?;
+    let (kind, stamp) = rest.split_once('-')?;
+    let kind = Kind::ALL.into_iter().find(|k| k.name() == kind)?;
+    let b = stamp.as_bytes();
+    if b.len() != 16 || b[8] != b'T' || b[15] != b'Z' {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| stamp.get(r)?.parse::<i64>().ok();
+    let (y, m, d) = (num(0..4)?, num(4..6)?, num(6..8)?);
+    let (hh, mm, ss) = (num(9..11)?, num(11..13)?, num(13..15)?);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || hh > 23 || mm > 59 || ss > 59 {
+        return None;
+    }
+    Some((
+        kind,
+        days_from_civil(y, m as u32, d as u32) * 86_400 + hh * 3600 + mm * 60 + ss,
+    ))
+}
+
+/// What one tick does to one dataset.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct TickPlan {
+    pub create: Vec<String>,
+    pub destroy: Vec<String>,
+}
+
+/// Decides which automatic snapshots to take and remove at `now`, given the
+/// names of the dataset's snapshots. Pure, so it can be tested across time.
+pub fn plan_tick(now: i64, policy: &SnapshotPolicy, existing: &[String]) -> TickPlan {
+    let mut plan = TickPlan::default();
+    for kind in Kind::ALL {
+        let keep = kind.keep(policy) as usize;
+        let mut ours: Vec<(i64, &String)> = existing
+            .iter()
+            .filter_map(|n| {
+                parse_auto(n)
+                    .filter(|(k, _)| *k == kind)
+                    .map(|(_, t)| (t, n))
+            })
+            .collect();
+        ours.sort_by(|a, b| b.cmp(a));
+        let mut kept = 0;
+        if keep > 0
+            && !ours
+                .iter()
+                .any(|(t, _)| *t >= kind.period_start(now) && *t <= now)
+        {
+            plan.create.push(auto_name(kind, now));
+            kept = 1;
+        }
+        for (_, name) in ours {
+            // Snapshots dated in the future (a clock that went back) count as
+            // the newest and are kept until they age out of the count.
+            if kept < keep {
+                kept += 1;
+            } else {
+                plan.destroy.push(name.clone());
+            }
+        }
+    }
+    plan
+}
+
+fn pool_kind(durable: &Durable, dataset: &str) -> Option<PoolKind> {
+    let pool = dataset.split_once('/')?.0;
+    durable
+        .pools
+        .iter()
+        .find(|p| p.name == pool)
+        .map(|p| p.kind)
+}
+
+fn btrfs_snapshot_dir(dataset: &str) -> String {
+    let (pool, name) = dataset.split_once('/').unwrap_or((dataset, ""));
+    format!("{POOL_ROOT}/{pool}/.snapshots/{name}")
+}
+
+/// Snapshot names of a dataset, with creation times.
+pub fn list_snapshots(durable: &Durable, dataset: &str) -> Vec<(String, i64)> {
+    match pool_kind(durable, dataset) {
+        Some(PoolKind::Zfs) => try_run(
+            "zfs",
+            &[
+                "list",
+                "-H",
+                "-p",
+                "-d",
+                "1",
+                "-t",
+                "snapshot",
+                "-o",
+                "name,creation",
+                dataset,
+            ],
+        )
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let (name, created) = l.split_once('\t')?;
+            let short = name.strip_prefix(dataset)?.strip_prefix('@')?;
+            Some((short.to_owned(), created.trim().parse().unwrap_or(0)))
+        })
+        .collect(),
+        Some(PoolKind::Btrfs) => std::fs::read_dir(btrfs_snapshot_dir(dataset))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_str()?.to_owned();
+                let created = parse_auto(&name).map(|(_, t)| t).or_else(|| {
+                    let modified = e.metadata().ok()?.modified().ok()?;
+                    Some(
+                        modified
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .ok()?
+                            .as_secs() as i64,
+                    )
+                })?;
+                Some((name, created))
+            })
+            .collect(),
+        None => Vec::new(),
+    }
+}
+
+fn create_snapshot(kind: PoolKind, dataset: &str, name: &str) -> Result<(), Refusal> {
+    match kind {
+        PoolKind::Zfs => run(
+            "snapshot-failed",
+            "zfs",
+            &["snapshot", &format!("{dataset}@{name}")],
+        )
+        .map(drop),
+        PoolKind::Btrfs => {
+            let dir = btrfs_snapshot_dir(dataset);
+            std::fs::create_dir_all(&dir).map_err(|e| Refusal("snapshot-failed", e.to_string()))?;
+            run(
+                "snapshot-failed",
+                "btrfs",
+                &[
+                    "subvolume",
+                    "snapshot",
+                    "-r",
+                    &format!("{POOL_ROOT}/{dataset}"),
+                    &format!("{dir}/{name}"),
+                ],
+            )
+            .map(drop)
+        }
+    }
+}
+
+fn destroy_snapshot(kind: PoolKind, dataset: &str, name: &str) -> Result<(), Refusal> {
+    // Only automatic snapshots are ever destroyed here.
+    if parse_auto(name).is_none() {
+        return Err(Refusal("internal", format!("refusing to remove {name}")));
+    }
+    match kind {
+        PoolKind::Zfs => run(
+            "snapshot-failed",
+            "zfs",
+            &["destroy", &format!("{dataset}@{name}")],
+        )
+        .map(drop),
+        PoolKind::Btrfs => run(
+            "snapshot-failed",
+            "btrfs",
+            &[
+                "subvolume",
+                "delete",
+                &format!("{}/{name}", btrfs_snapshot_dir(dataset)),
+            ],
+        )
+        .map(drop),
+    }
+}
+
+/// Runs the schedule once for every dataset with a policy. Returns what it
+/// did, per dataset.
+pub fn tick(state: &StateFiles, now: i64) -> Value {
+    let durable = state.durable();
+    let mut report = serde_json::Map::new();
+    for (dataset, policy) in &durable.snapshot_policies {
+        let Some(kind) = pool_kind(&durable, dataset) else {
+            continue;
+        };
+        let existing: Vec<String> = list_snapshots(&durable, dataset)
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
+        let plan = plan_tick(now, policy, &existing);
+        let mut errors = Vec::new();
+        for name in &plan.create {
+            if let Err(e) = create_snapshot(kind, dataset, name) {
+                errors.push(e.to_string());
+            }
+        }
+        for name in &plan.destroy {
+            if let Err(e) = destroy_snapshot(kind, dataset, name) {
+                errors.push(e.to_string());
+            }
+        }
+        if !errors.is_empty() {
+            tracing::error!(dataset, ?errors, "snapshot schedule");
+        }
+        report.insert(
+            dataset.clone(),
+            json!({ "created": plan.create, "removed": plan.destroy, "errors": errors }),
+        );
+    }
+    Value::Object(report)
+}
+
+fn known_dataset(durable: &Durable, dataset: &str) -> Result<PoolKind, Refusal> {
+    let (pool, name) = dataset
+        .split_once('/')
+        .filter(|(p, n)| valid_name(p) && valid_name(n))
+        .ok_or_else(|| Refusal("request-invalid", "dataset is pool/name".into()))?;
+    let managed = durable
+        .pools
+        .iter()
+        .find(|p| p.name == pool)
+        .ok_or_else(|| Refusal("pool-not-found", pool.into()))?;
+    let exists = match managed.kind {
+        PoolKind::Btrfs => managed.datasets.iter().any(|d| d == dataset),
+        PoolKind::Zfs => try_run("zfs", &["list", "-H", "-o", "name", dataset])
+            .is_some_and(|o| o.trim() == dataset),
+    };
+    if !exists {
+        return Err(Refusal("dataset-not-found", format!("{pool}/{name}")));
+    }
+    Ok(managed.kind)
+}
+
+/// `snapshot-policy-set`: `{dataset, policy: {hourly, daily, weekly, monthly}}`.
+pub struct PolicySet {
+    pub state: StateFiles,
+}
+
+impl Provider for PolicySet {
+    fn name(&self) -> &'static str {
+        "snapshot-policy-set"
+    }
+
+    fn plan(&self, params: &Value) -> Result<Value, Refusal> {
+        let dataset = param_str(params, "dataset")?;
+        let policy: SnapshotPolicy =
+            serde_json::from_value(params["policy"].clone()).map_err(|_| {
+                Refusal(
+                    "request-invalid",
+                    "policy is {hourly, daily, weekly, monthly}".into(),
+                )
+            })?;
+        if [policy.hourly, policy.daily, policy.weekly, policy.monthly]
+            .iter()
+            .any(|n| *n > 1000)
+        {
+            return Err(Refusal(
+                "request-invalid",
+                "keep at most 1000 of each".into(),
+            ));
+        }
+        let durable = self.state.durable();
+        known_dataset(&durable, dataset)?;
+        let previous = durable
+            .snapshot_policies
+            .get(dataset)
+            .copied()
+            .unwrap_or_default();
+        Ok(json!({ "dataset": dataset, "policy": policy, "previous": previous }))
+    }
+
+    fn run(&self, plan: Value, _progress: ProgressFn) -> RunFuture {
+        let state = self.state.clone();
+        Box::pin(async move {
+            let dataset = param_str(&plan, "dataset")?.to_owned();
+            let policy: SnapshotPolicy = serde_json::from_value(plan["policy"].clone())
+                .map_err(|e| Refusal("plan-invalid", e.to_string()))?;
+            state.update_durable(|s| {
+                if policy == SnapshotPolicy::default() {
+                    s.snapshot_policies.remove(&dataset);
+                } else {
+                    s.snapshot_policies.insert(dataset.clone(), policy);
+                }
+                Ok(())
+            })?;
+            Ok(json!({ "dataset": dataset, "policy": policy }))
+        })
+    }
+}
+
+/// `snapshot-create`: `{dataset, name}` takes a manual snapshot.
+pub struct SnapshotCreate {
+    pub state: StateFiles,
+}
+
+impl Provider for SnapshotCreate {
+    fn name(&self) -> &'static str {
+        "snapshot-create"
+    }
+
+    fn plan(&self, params: &Value) -> Result<Value, Refusal> {
+        let dataset = param_str(params, "dataset")?;
+        let name = param_str(params, "name")?;
+        if !valid_name(name) || name.starts_with("auto-") {
+            return Err(Refusal(
+                "request-invalid",
+                "snapshot names are lowercase letters, digits, - and _, not auto-".into(),
+            ));
+        }
+        let durable = self.state.durable();
+        known_dataset(&durable, dataset)?;
+        if list_snapshots(&durable, dataset)
+            .iter()
+            .any(|(n, _)| n == name)
+        {
+            return Err(Refusal("name-taken", name.into()));
+        }
+        Ok(json!({ "dataset": dataset, "name": name }))
+    }
+
+    fn run(&self, plan: Value, _progress: ProgressFn) -> RunFuture {
+        let state = self.state.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let dataset = param_str(&plan, "dataset")?.to_owned();
+                let name = param_str(&plan, "name")?.to_owned();
+                if !valid_name(&name) || name.starts_with("auto-") {
+                    return Err(Refusal("plan-invalid", name));
+                }
+                let kind = known_dataset(&state.durable(), &dataset)?;
+                create_snapshot(kind, &dataset, &name)?;
+                Ok(json!({ "dataset": dataset, "snapshot": name }))
+            })
+            .await
+            .map_err(|e| Refusal("internal", e.to_string()))?
+        })
+    }
+}
+
+/// The snapshots of one dataset, newest first.
+pub fn list(state: &StateFiles, dataset: &str) -> Vec<Snapshot> {
+    let mut out: Vec<Snapshot> = list_snapshots(&state.durable(), dataset)
+        .into_iter()
+        .map(|(name, created_at)| Snapshot {
+            dataset: dataset.to_owned(),
+            automatic: parse_auto(&name).is_some(),
+            name,
+            created_at,
+        })
+        .collect();
+    out.sort_by_key(|s| std::cmp::Reverse(s.created_at));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A Tuesday, 22:30 UTC, in the middle of a month.
+    const T: i64 = 1_797_373_800;
+    const HOUR: i64 = 3600;
+    const DAY: i64 = 86_400;
+
+    #[test]
+    fn names_round_trip_and_calendar() {
+        assert_eq!(auto_name(Kind::Daily, T), "auto-daily-20261215T223000Z");
+        assert_eq!(
+            parse_auto("auto-daily-20261215T223000Z"),
+            Some((Kind::Daily, T))
+        );
+        assert_eq!(parse_auto("manual-1"), None);
+        assert_eq!(parse_auto("auto-daily-20261315T223000Z"), None);
+        assert_eq!(parse_auto("auto-yearly-20261215T223000Z"), None);
+        for t in [0, 951_782_400, T, 4_102_444_800] {
+            assert_eq!(
+                parse_auto(&auto_name(Kind::Hourly, t)),
+                Some((Kind::Hourly, t))
+            );
+        }
+        assert_eq!(
+            auto_name(Kind::Hourly, Kind::Weekly.period_start(T)),
+            "auto-hourly-20261214T000000Z"
+        );
+        assert_eq!(
+            auto_name(Kind::Hourly, Kind::Monthly.period_start(T)),
+            "auto-hourly-20261201T000000Z"
+        );
+        assert_eq!(
+            auto_name(Kind::Hourly, Kind::Daily.period_start(T)),
+            "auto-hourly-20261215T000000Z"
+        );
+        assert_eq!(Kind::Hourly.period_start(T), T - 30 * 60);
+        // Leap day and year boundaries.
+        assert_eq!(
+            auto_name(Kind::Daily, 951_782_400),
+            "auto-daily-20000229T000000Z"
+        );
+        assert_eq!(
+            auto_name(Kind::Hourly, Kind::Monthly.period_start(4_102_444_800 - 1)),
+            "auto-hourly-20991201T000000Z"
+        );
+    }
+
+    /// Runs the schedule every 15 minutes for `span` seconds from `T`,
+    /// applying each plan, and returns the surviving snapshots.
+    fn simulate(policy: SnapshotPolicy, span: i64, mut existing: Vec<String>) -> Vec<String> {
+        let mut now = T;
+        while now <= T + span {
+            let plan = plan_tick(now, &policy, &existing);
+            existing.retain(|n| !plan.destroy.contains(n));
+            existing.extend(plan.create);
+            now += 15 * 60;
+        }
+        existing
+    }
+
+    fn count(names: &[String], kind: &str) -> usize {
+        names
+            .iter()
+            .filter(|n| n.starts_with(&format!("auto-{kind}-")))
+            .count()
+    }
+
+    #[test]
+    fn retention_over_time() {
+        let policy = SnapshotPolicy {
+            hourly: 24,
+            daily: 7,
+            weekly: 4,
+            monthly: 3,
+        };
+        let after_a_day = simulate(policy, DAY, vec![]);
+        assert_eq!(count(&after_a_day, "hourly"), 24);
+        assert_eq!(count(&after_a_day, "daily"), 2);
+        let after_100_days = simulate(
+            policy,
+            100 * DAY,
+            vec!["before-adoption".into(), "manual".into()],
+        );
+        assert_eq!(count(&after_100_days, "hourly"), 24);
+        assert_eq!(count(&after_100_days, "daily"), 7);
+        assert_eq!(count(&after_100_days, "weekly"), 4);
+        assert_eq!(count(&after_100_days, "monthly"), 3);
+        // Snapshots the schedule did not take are never removed.
+        assert!(after_100_days.contains(&"before-adoption".to_owned()));
+        assert!(after_100_days.contains(&"manual".to_owned()));
+        // The newest hourly is from the last hour simulated.
+        let newest = after_100_days
+            .iter()
+            .filter_map(|n| parse_auto(n))
+            .filter(|(k, _)| *k == Kind::Hourly)
+            .map(|(_, t)| t)
+            .max()
+            .unwrap();
+        assert!(T + 100 * DAY - newest < HOUR);
+    }
+
+    #[test]
+    fn one_snapshot_per_period_and_turning_a_kind_off() {
+        let policy = SnapshotPolicy {
+            daily: 3,
+            ..SnapshotPolicy::default()
+        };
+        let first = plan_tick(T, &policy, &[]);
+        assert_eq!(first.create, ["auto-daily-20261215T223000Z"]);
+        // Later the same day: nothing new.
+        let again = plan_tick(T + HOUR, &policy, &first.create);
+        assert_eq!(again, TickPlan::default());
+        // Daily turned off: its snapshots go, hourly ones are not affected.
+        let existing = vec![
+            "auto-daily-20261215T223000Z".to_owned(),
+            "auto-hourly-20261215T223000Z".to_owned(),
+        ];
+        let off = plan_tick(
+            T + HOUR,
+            &SnapshotPolicy {
+                hourly: 5,
+                ..SnapshotPolicy::default()
+            },
+            &existing,
+        );
+        assert_eq!(off.destroy, ["auto-daily-20261215T223000Z"]);
+        assert_eq!(off.create, ["auto-hourly-20261215T233000Z"]);
+    }
+
+    #[test]
+    fn a_clock_set_back_does_not_wipe_snapshots() {
+        let policy = SnapshotPolicy {
+            daily: 2,
+            ..SnapshotPolicy::default()
+        };
+        let existing: Vec<String> = (0..2)
+            .map(|d| auto_name(Kind::Daily, T + d * DAY))
+            .collect();
+        // The clock jumps back a year: one new snapshot, and only the oldest
+        // beyond the count of two goes.
+        let plan = plan_tick(T - 365 * DAY, &policy, &existing);
+        assert_eq!(plan.create.len(), 1);
+        assert_eq!(plan.destroy, [auto_name(Kind::Daily, T)]);
+    }
+}

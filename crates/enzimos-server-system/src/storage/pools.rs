@@ -1,0 +1,657 @@
+//! Pools (ZFS or btrfs) built from empty disks, and datasets inside them.
+
+use enzimos_server_protocol::{
+    Dataset, DiskRole, Pool, PoolKind, PoolLayout, SnapshotPolicy, StorageDisk,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::state::{Durable, ManagedPool, StateFiles};
+use super::{POOL_ROOT, inventory, param_str, run, try_run, valid_name};
+use crate::operation::Refusal;
+use crate::provider::{ProgressFn, Provider, RunFuture};
+
+/// A disk as a plan names it. Every field is checked again before the run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlannedDisk {
+    pub id: String,
+    pub by_id: String,
+    pub model: String,
+    pub serial: String,
+    pub size_bytes: u64,
+}
+
+impl PlannedDisk {
+    fn of(disk: &StorageDisk) -> Self {
+        Self {
+            id: disk.disk.id.clone(),
+            by_id: disk.by_id.clone(),
+            model: disk.disk.model.clone(),
+            serial: disk.disk.serial.clone(),
+            size_bytes: disk.disk.size_bytes,
+        }
+    }
+}
+
+/// Finds each requested disk and checks that it may be written: empty, with
+/// a stable device path.
+pub fn select_empty(
+    ids: &[String],
+    inventory: &[StorageDisk],
+) -> Result<Vec<PlannedDisk>, Refusal> {
+    let mut out = Vec::new();
+    for id in ids {
+        if out.iter().any(|d: &PlannedDisk| &d.id == id) {
+            return Err(Refusal("request-invalid", format!("{id} is listed twice")));
+        }
+        let disk = inventory
+            .iter()
+            .find(|d| &d.disk.id == id)
+            .ok_or_else(|| Refusal("disk-not-found", id.clone()))?;
+        if disk.role != DiskRole::Empty {
+            return Err(Refusal(
+                "disk-not-empty",
+                format!(
+                    "{} {} ({}) is not empty; only empty disks can join a pool",
+                    disk.disk.model, disk.disk.serial, id
+                ),
+            ));
+        }
+        if disk.by_id.is_empty() {
+            return Err(Refusal(
+                "disk-no-identity",
+                format!("{id} has no stable device path"),
+            ));
+        }
+        out.push(PlannedDisk::of(disk));
+    }
+    Ok(out)
+}
+
+/// Checks that every planned disk is still the same disk and still empty.
+pub fn check_identities(planned: &[PlannedDisk], inventory: &[StorageDisk]) -> Result<(), Refusal> {
+    for disk in planned {
+        let current = inventory
+            .iter()
+            .find(|d| d.by_id == disk.by_id)
+            .ok_or_else(|| Refusal("plan-stale", format!("{} is gone", disk.by_id)))?;
+        if PlannedDisk::of(current) != *disk {
+            return Err(Refusal(
+                "plan-stale",
+                format!(
+                    "{} changed: planned {} {} ({} bytes), now {} {} ({} bytes)",
+                    disk.by_id,
+                    disk.model,
+                    disk.serial,
+                    disk.size_bytes,
+                    current.disk.model,
+                    current.disk.serial,
+                    current.disk.size_bytes
+                ),
+            ));
+        }
+        if current.role != DiskRole::Empty {
+            return Err(Refusal(
+                "plan-stale",
+                format!("{} is no longer empty", disk.by_id),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Usable capacity, before file system overhead.
+pub fn capacity(kind: PoolKind, layout: PoolLayout, sizes: &[u64]) -> Result<u64, Refusal> {
+    let n = sizes.len() as u64;
+    let smallest = sizes.iter().copied().min().unwrap_or(0);
+    let total: u64 = sizes.iter().sum();
+    let bad = |need: &str| {
+        Err(Refusal(
+            "request-invalid",
+            format!("{layout:?} needs {need}"),
+        ))
+    };
+    match (kind, layout) {
+        (_, PoolLayout::Single) if n == 1 => Ok(total),
+        (_, PoolLayout::Single) => bad("exactly one disk"),
+        (PoolKind::Zfs, PoolLayout::Mirror) if n >= 2 => Ok(smallest),
+        // btrfs RAID1 keeps two copies of every block across all disks.
+        (PoolKind::Btrfs, PoolLayout::Mirror) if n >= 2 => {
+            Ok((total / 2).min(total - sizes.iter().copied().max().unwrap_or(0)))
+        }
+        (_, PoolLayout::Mirror) => bad("at least two disks"),
+        (PoolKind::Zfs, PoolLayout::Raidz1) if n >= 3 => Ok((n - 1) * smallest),
+        (PoolKind::Zfs, PoolLayout::Raidz1) => bad("at least three disks"),
+        (PoolKind::Zfs, PoolLayout::Raidz2) if n >= 4 => Ok((n - 2) * smallest),
+        (PoolKind::Zfs, PoolLayout::Raidz2) => bad("at least four disks"),
+        (PoolKind::Btrfs, _) => Err(Refusal(
+            "request-invalid",
+            "btrfs pools are single or mirror".into(),
+        )),
+    }
+}
+
+/// The commands a pool creation runs, shown in the plan and then executed.
+pub fn create_commands(
+    kind: PoolKind,
+    layout: PoolLayout,
+    name: &str,
+    disks: &[PlannedDisk],
+) -> Vec<Vec<String>> {
+    let path = format!("{POOL_ROOT}/{name}");
+    let devices = disks.iter().map(|d| d.by_id.clone());
+    match kind {
+        PoolKind::Zfs => {
+            let mut zpool: Vec<String> = [
+                "zpool",
+                "create",
+                "-o",
+                "ashift=12",
+                "-O",
+                "compression=lz4",
+                "-O",
+                "atime=off",
+                "-O",
+                "xattr=sa",
+                "-O",
+                "acltype=posixacl",
+                "-O",
+                "dnodesize=auto",
+                "-m",
+                &path,
+                name,
+            ]
+            .map(String::from)
+            .into();
+            match layout {
+                PoolLayout::Single => {}
+                PoolLayout::Mirror => zpool.push("mirror".into()),
+                PoolLayout::Raidz1 => zpool.push("raidz1".into()),
+                PoolLayout::Raidz2 => zpool.push("raidz2".into()),
+            }
+            zpool.extend(devices);
+            vec![zpool]
+        }
+        PoolKind::Btrfs => {
+            let profile = if layout == PoolLayout::Mirror {
+                ["raid1", "raid1"]
+            } else {
+                ["single", "dup"]
+            };
+            let mut mkfs: Vec<String> = [
+                "mkfs.btrfs",
+                "-q",
+                "-L",
+                name,
+                "-d",
+                profile[0],
+                "-m",
+                profile[1],
+            ]
+            .map(String::from)
+            .into();
+            mkfs.extend(devices);
+            vec![mkfs]
+        }
+    }
+}
+
+fn param_layout(params: &Value) -> Result<(PoolKind, PoolLayout), Refusal> {
+    let kind = serde_json::from_value(params["kind"].clone())
+        .map_err(|_| Refusal("request-invalid", "kind is zfs or btrfs".into()))?;
+    let layout = serde_json::from_value(params["layout"].clone()).map_err(|_| {
+        Refusal(
+            "request-invalid",
+            "layout is single, mirror, raidz1 or raidz2".into(),
+        )
+    })?;
+    Ok((kind, layout))
+}
+
+fn exec(command: &[String]) -> Result<String, Refusal> {
+    let args: Vec<&str> = command[1..].iter().map(String::as_str).collect();
+    run("command-failed", &command[0], &args)
+}
+
+/// `pool-create`: `{kind, name, layout, disks: [id]}`.
+pub struct PoolCreate {
+    pub state: StateFiles,
+}
+
+impl Provider for PoolCreate {
+    fn name(&self) -> &'static str {
+        "pool-create"
+    }
+
+    fn plan(&self, params: &Value) -> Result<Value, Refusal> {
+        let name = param_str(params, "name")?;
+        if !valid_name(name) {
+            return Err(Refusal(
+                "request-invalid",
+                "pool names are lowercase letters, digits, - and _".into(),
+            ));
+        }
+        let (kind, layout) = param_layout(params)?;
+        let durable = self.state.durable();
+        if durable.pools.iter().any(|p| p.name == name)
+            || try_run("zpool", &["list", "-H", "-o", "name"])
+                .is_some_and(|l| l.lines().any(|p| p == name))
+            || std::path::Path::new(POOL_ROOT).join(name).exists()
+        {
+            return Err(Refusal("name-taken", format!("a pool named {name} exists")));
+        }
+        let ids: Vec<String> = serde_json::from_value(params["disks"].clone())
+            .map_err(|_| Refusal("request-invalid", "disks is a list of disk ids".into()))?;
+        let inventory = inventory::gather(&durable)?;
+        let disks = select_empty(&ids, &inventory)?;
+        let sizes: Vec<u64> = disks.iter().map(|d| d.size_bytes).collect();
+        let capacity = capacity(kind, layout, &sizes)?;
+        Ok(json!({
+            "kind": kind,
+            "name": name,
+            "layout": layout,
+            "path": format!("{POOL_ROOT}/{name}"),
+            "capacityBytes": capacity,
+            "disks": disks,
+            "commands": create_commands(kind, layout, name, &disks),
+            "erases": "Everything on these disks is replaced by the new pool.",
+        }))
+    }
+
+    fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
+        let state = self.state.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || create_pool(&state, &plan, &progress))
+                .await
+                .map_err(|e| Refusal("internal", e.to_string()))?
+        })
+    }
+}
+
+fn create_pool(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Value, Refusal> {
+    let name = param_str(plan, "name")?.to_owned();
+    let (kind, layout) = param_layout(plan)?;
+    let disks: Vec<PlannedDisk> = serde_json::from_value(plan["disks"].clone())
+        .map_err(|e| Refusal("plan-invalid", e.to_string()))?;
+    progress("checking-disks");
+    let inventory = inventory::gather(&state.durable())?;
+    check_identities(&disks, &inventory)?;
+    // The commands come from the checked plan values, not from the stored
+    // command list, so a tampered record cannot run anything else.
+    let commands = create_commands(kind, layout, &name, &disks);
+    progress("creating");
+    for command in &commands {
+        exec(command)?;
+    }
+    let mut uuid = String::new();
+    if kind == PoolKind::Btrfs {
+        let _ = try_run("udevadm", &["settle"]);
+        uuid = run(
+            "command-failed",
+            "blkid",
+            &["-s", "UUID", "-o", "value", &disks[0].by_id],
+        )?
+        .trim()
+        .to_owned();
+        mount_btrfs(&name, &uuid)?;
+    }
+    state.update_durable(|s| {
+        s.pools.push(ManagedPool {
+            name: name.clone(),
+            kind,
+            layout,
+            disks: disks.iter().map(|d| d.id.clone()).collect(),
+            uuid,
+            datasets: Vec::new(),
+        });
+        Ok(())
+    })?;
+    Ok(json!({ "pool": name, "path": format!("{POOL_ROOT}/{name}") }))
+}
+
+/// Mounts a btrfs pool now and at every boot through a systemd mount unit.
+fn mount_btrfs(name: &str, uuid: &str) -> Result<(), Refusal> {
+    let path = format!("{POOL_ROOT}/{name}");
+    let unit = run(
+        "command-failed",
+        "systemd-escape",
+        &["--path", "--suffix=mount", &path],
+    )?
+    .trim()
+    .to_owned();
+    let contents = format!(
+        "# Written by enzimOS Server for the pool {name}.\n[Unit]\nDescription=enzimOS Server pool {name}\n\n[Mount]\nWhat=/dev/disk/by-uuid/{uuid}\nWhere={path}\nType=btrfs\nOptions=noatime,compress=zstd:1\n\n[Install]\nWantedBy=local-fs.target\n"
+    );
+    std::fs::create_dir_all(&path).map_err(|e| Refusal("command-failed", e.to_string()))?;
+    std::fs::write(format!("/etc/systemd/system/{unit}"), contents)
+        .map_err(|e| Refusal("command-failed", e.to_string()))?;
+    run("command-failed", "systemctl", &["daemon-reload"])?;
+    run("command-failed", "systemctl", &["enable", "--now", &unit])?;
+    Ok(())
+}
+
+/// `dataset-create`: `{pool, name}`.
+pub struct DatasetCreate {
+    pub state: StateFiles,
+}
+
+fn find_pool<'a>(durable: &'a Durable, name: &str) -> Result<&'a ManagedPool, Refusal> {
+    durable
+        .pools
+        .iter()
+        .find(|p| p.name == name)
+        .ok_or_else(|| Refusal("pool-not-found", name.to_owned()))
+}
+
+impl Provider for DatasetCreate {
+    fn name(&self) -> &'static str {
+        "dataset-create"
+    }
+
+    fn plan(&self, params: &Value) -> Result<Value, Refusal> {
+        let pool_name = param_str(params, "pool")?;
+        let name = param_str(params, "name")?;
+        if !valid_name(name) {
+            return Err(Refusal(
+                "request-invalid",
+                "dataset names are lowercase letters, digits, - and _".into(),
+            ));
+        }
+        let durable = self.state.durable();
+        let pool = find_pool(&durable, pool_name)?;
+        let full = format!("{pool_name}/{name}");
+        let path = format!("{POOL_ROOT}/{full}");
+        if pool.datasets.contains(&full) || std::path::Path::new(&path).exists() {
+            return Err(Refusal("name-taken", format!("{full} exists")));
+        }
+        Ok(
+            json!({ "pool": pool_name, "name": name, "dataset": full, "path": path, "kind": pool.kind }),
+        )
+    }
+
+    fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
+        let state = self.state.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let full = param_str(&plan, "dataset")?.to_owned();
+                let pool_name = param_str(&plan, "pool")?.to_owned();
+                let name = param_str(&plan, "name")?;
+                if !valid_name(name) || full != format!("{pool_name}/{name}") {
+                    return Err(Refusal("plan-invalid", full));
+                }
+                let durable = state.durable();
+                let pool = find_pool(&durable, &pool_name)?;
+                progress("creating");
+                let path = format!("{POOL_ROOT}/{full}");
+                match pool.kind {
+                    PoolKind::Zfs => run("command-failed", "zfs", &["create", &full])?,
+                    PoolKind::Btrfs => {
+                        run("command-failed", "btrfs", &["subvolume", "create", &path])?
+                    }
+                };
+                state.update_durable(|s| {
+                    if let Some(pool) = s.pools.iter_mut().find(|p| p.name == pool_name) {
+                        pool.datasets.push(full.clone());
+                    }
+                    Ok(())
+                })?;
+                Ok(json!({ "dataset": full, "path": path }))
+            })
+            .await
+            .map_err(|e| Refusal("internal", e.to_string()))?
+        })
+    }
+}
+
+/// Bytes total and used of a mounted file system.
+fn usage(path: &str) -> (u64, u64) {
+    let Some(out) = try_run("df", &["-B1", "--output=size,used", path]) else {
+        return (0, 0);
+    };
+    let numbers: Vec<u64> = out
+        .lines()
+        .nth(1)
+        .unwrap_or_default()
+        .split_whitespace()
+        .filter_map(|n| n.parse().ok())
+        .collect();
+    (
+        numbers.first().copied().unwrap_or(0),
+        numbers.get(1).copied().unwrap_or(0),
+    )
+}
+
+/// The managed pools with their current state.
+pub fn list(durable: &Durable) -> Vec<Pool> {
+    durable
+        .pools
+        .iter()
+        .map(|pool| {
+            let path = format!("{POOL_ROOT}/{}", pool.name);
+            let policy = |name: &str| {
+                durable
+                    .snapshot_policies
+                    .get(name)
+                    .copied()
+                    .unwrap_or(SnapshotPolicy::default())
+            };
+            let (health, size_bytes, used_bytes, datasets) = match pool.kind {
+                PoolKind::Zfs => {
+                    let row = try_run(
+                        "zpool",
+                        &["list", "-H", "-p", "-o", "health,size,alloc", &pool.name],
+                    )
+                    .unwrap_or_default();
+                    let fields: Vec<&str> = row.trim().split('\t').collect();
+                    let datasets = try_run(
+                        "zfs",
+                        &[
+                            "list",
+                            "-H",
+                            "-p",
+                            "-r",
+                            "-t",
+                            "filesystem",
+                            "-o",
+                            "name,used,mountpoint",
+                            &pool.name,
+                        ],
+                    )
+                    .unwrap_or_default()
+                    .lines()
+                    .filter_map(|l| {
+                        let f: Vec<&str> = l.split('\t').collect();
+                        (f.len() == 3 && f[0] != pool.name).then(|| Dataset {
+                            name: f[0].to_owned(),
+                            used_bytes: f[1].parse().unwrap_or(0),
+                            path: f[2].to_owned(),
+                            snapshot_policy: policy(f[0]),
+                        })
+                    })
+                    .collect();
+                    (
+                        fields
+                            .first()
+                            .map_or("unavailable".to_owned(), |h| h.to_lowercase()),
+                        fields.get(1).and_then(|n| n.parse().ok()).unwrap_or(0),
+                        fields.get(2).and_then(|n| n.parse().ok()).unwrap_or(0),
+                        datasets,
+                    )
+                }
+                PoolKind::Btrfs => {
+                    let mounted = try_run("findmnt", &["-n", "-o", "TARGET", &path]).is_some();
+                    let (size, used) = usage(&path);
+                    let datasets = pool
+                        .datasets
+                        .iter()
+                        .map(|name| Dataset {
+                            name: name.clone(),
+                            path: format!("{POOL_ROOT}/{name}"),
+                            used_bytes: 0,
+                            snapshot_policy: policy(name),
+                        })
+                        .collect();
+                    (
+                        if mounted { "online" } else { "unavailable" }.to_owned(),
+                        size,
+                        used,
+                        datasets,
+                    )
+                }
+            };
+            Pool {
+                name: pool.name.clone(),
+                kind: pool.kind,
+                layout: pool.layout,
+                health,
+                size_bytes,
+                used_bytes,
+                path,
+                disks: pool.disks.clone(),
+                datasets,
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use enzimos_server_protocol::{Disk, DiskHealth};
+
+    fn storage_disk(id: &str, serial: &str, size: u64, role: DiskRole) -> StorageDisk {
+        StorageDisk {
+            disk: Disk {
+                name: id.into(),
+                id: id.into(),
+                model: "QEMU HARDDISK".into(),
+                serial: serial.into(),
+                size_bytes: size,
+                rotational: true,
+                transport: "virtio".into(),
+                health: DiskHealth::Unknown,
+                health_notes: vec![],
+                temperature_celsius: None,
+                power_on_hours: None,
+            },
+            role,
+            by_id: format!("/dev/disk/by-id/virtio-{serial}"),
+        }
+    }
+
+    #[test]
+    fn only_empty_disks_with_identities_are_selected() {
+        let inventory = vec![
+            storage_disk("a", "A1", 10, DiskRole::Empty),
+            storage_disk(
+                "b",
+                "B1",
+                10,
+                DiskRole::UnraidData {
+                    filesystem: "xfs".into(),
+                },
+            ),
+            StorageDisk {
+                by_id: String::new(),
+                ..storage_disk("c", "C1", 10, DiskRole::Empty)
+            },
+        ];
+        assert_eq!(
+            select_empty(&["a".into()], &inventory).unwrap()[0].serial,
+            "A1"
+        );
+        assert_eq!(
+            select_empty(&["b".into()], &inventory).unwrap_err().0,
+            "disk-not-empty"
+        );
+        assert_eq!(
+            select_empty(&["c".into()], &inventory).unwrap_err().0,
+            "disk-no-identity"
+        );
+        assert_eq!(
+            select_empty(&["x".into()], &inventory).unwrap_err().0,
+            "disk-not-found"
+        );
+        assert_eq!(
+            select_empty(&["a".into(), "a".into()], &inventory)
+                .unwrap_err()
+                .0,
+            "request-invalid"
+        );
+    }
+
+    #[test]
+    fn a_changed_serial_or_size_makes_the_plan_stale() {
+        let before = vec![
+            storage_disk("a", "A1", 10, DiskRole::Empty),
+            storage_disk("b", "B1", 10, DiskRole::Empty),
+        ];
+        let planned = select_empty(&["a".into(), "b".into()], &before).unwrap();
+        assert!(check_identities(&planned, &before).is_ok());
+        // Same device path, different disk behind it.
+        let mut swapped = before.clone();
+        swapped[1].disk.serial = "B2".into();
+        assert_eq!(
+            check_identities(&planned, &swapped).unwrap_err().0,
+            "plan-stale"
+        );
+        let mut resized = before.clone();
+        resized[0].disk.size_bytes = 11;
+        assert_eq!(
+            check_identities(&planned, &resized).unwrap_err().0,
+            "plan-stale"
+        );
+        let mut used = before.clone();
+        used[0].role = DiskRole::PlainData {
+            filesystem: "ext4".into(),
+            label: String::new(),
+        };
+        assert_eq!(
+            check_identities(&planned, &used).unwrap_err().0,
+            "plan-stale"
+        );
+        assert_eq!(
+            check_identities(&planned, &before[..1]).unwrap_err().0,
+            "plan-stale"
+        );
+    }
+
+    #[test]
+    fn capacities_and_layout_limits() {
+        use PoolKind::*;
+        use PoolLayout::*;
+        assert_eq!(capacity(Zfs, Mirror, &[4, 6]).unwrap(), 4);
+        assert_eq!(capacity(Zfs, Raidz1, &[4, 4, 4]).unwrap(), 8);
+        assert_eq!(capacity(Zfs, Raidz2, &[4, 4, 4, 4]).unwrap(), 8);
+        assert_eq!(capacity(Btrfs, Mirror, &[4, 4]).unwrap(), 4);
+        assert_eq!(capacity(Btrfs, Mirror, &[2, 8]).unwrap(), 2);
+        assert_eq!(capacity(Zfs, Single, &[4]).unwrap(), 4);
+        assert!(capacity(Zfs, Single, &[4, 4]).is_err());
+        assert!(capacity(Zfs, Mirror, &[4]).is_err());
+        assert!(capacity(Zfs, Raidz1, &[4, 4]).is_err());
+        assert!(capacity(Zfs, Raidz2, &[4, 4, 4]).is_err());
+        assert!(capacity(Btrfs, Raidz1, &[4, 4, 4]).is_err());
+    }
+
+    #[test]
+    fn commands_use_stable_paths() {
+        let disks = select_empty(
+            &["a".into(), "b".into()],
+            &[
+                storage_disk("a", "A1", 10, DiskRole::Empty),
+                storage_disk("b", "B1", 10, DiskRole::Empty),
+            ],
+        )
+        .unwrap();
+        let zfs = create_commands(PoolKind::Zfs, PoolLayout::Mirror, "tank", &disks);
+        assert_eq!(zfs[0][..2], ["zpool", "create"]);
+        assert!(zfs[0].ends_with(&[
+            "mirror".into(),
+            "/dev/disk/by-id/virtio-A1".into(),
+            "/dev/disk/by-id/virtio-B1".into()
+        ]));
+        let btrfs = create_commands(PoolKind::Btrfs, PoolLayout::Mirror, "fast", &disks);
+        assert!(btrfs[0].windows(2).any(|w| w == ["-d", "raid1"]));
+    }
+}

@@ -66,7 +66,7 @@ pub fn valid_name(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'_')
 }
 
-fn account_view(row: &AccountRow) -> Account {
+pub(crate) fn account_view(row: &AccountRow) -> Account {
     Account {
         name: row.name.clone(),
         role: row.role,
@@ -204,7 +204,7 @@ fn session_cookie(token: &str, max_age: i64) -> HeaderValue {
     .expect("token is URL-safe base64")
 }
 
-async fn audit(
+pub(crate) async fn audit(
     state: &AppState,
     actor: Option<String>,
     action: &'static str,
@@ -280,7 +280,7 @@ async fn setup(
         ));
     }
     password::check_new(&req.password)?;
-    let hash = state.hasher.hash(req.password).await?;
+    let hash = state.hasher.hash(req.password.clone()).await?;
     let name = req.name.clone();
     let account = state
         .store
@@ -303,6 +303,7 @@ async fn setup(
         ));
     };
     state.finish_setup();
+    crate::accounts::sync_share_login(&state, &req.name, &req.password).await;
     audit(&state, Some(req.name), "setup", client.clone(), "ok").await;
     start_session(&state, account, client).await
 }
@@ -511,7 +512,7 @@ async fn change_password(
 ) -> Result<StatusCode> {
     confirm_password(&state, &signed_in, &client, req.current_password).await?;
     password::check_new(&req.new_password)?;
-    let hash = state.hasher.hash(req.new_password).await?;
+    let hash = state.hasher.hash(req.new_password.clone()).await?;
     let (id, keep) = (signed_in.account.id, signed_in.token_hash);
     state
         .store
@@ -520,6 +521,7 @@ async fn change_password(
             store::delete_other_sessions(conn, id, &keep)
         })
         .await?;
+    crate::accounts::sync_share_login(&state, &signed_in.account.name, &req.new_password).await;
     audit(
         &state,
         Some(signed_in.account.name),

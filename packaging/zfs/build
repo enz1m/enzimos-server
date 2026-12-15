@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Builds enzimos-zfs and enzimos-driver-zfs for the current linux-lts in a
+# disposable Arch container: packaging/zfs/build SOURCE_DIR OUTPUT_DIR
+# The module package records the exact kernel release it was built for.
+set -euo pipefail
+source_dir=$(realpath "${1:?usage: build SOURCE_DIR OUTPUT_DIR}")
+output=$(realpath -m "${2:?usage: build SOURCE_DIR OUTPUT_DIR}")
+image=${ENZIMOS_SERVER_ARCH_IMAGE:-enzimos-server-arch:latest}
+work=$(mktemp -d "${TMPDIR:-/tmp}/enzimos-zfs-pkg.XXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+mkdir -p -- "$output"
+if [[ $(id -u) == 0 ]]; then chown 1000:1000 "$output"; fi
+cp "$source_dir/packaging/zfs/PKGBUILD" "$work/"
+chmod -R a+rwX "$work"
+docker run --rm --network host -v "$work:/build" -v "$output:/out" -w /build -u root "$image" bash -euo pipefail -c '
+pacman -Sy --noconfirm --needed linux-lts-headers python libtirpc openssl >/dev/null
+kernver=$(ls /usr/lib/modules | grep -- "-lts$" | head -1)
+kernpkgver=$(pacman -Q linux-lts-headers | cut -d" " -f2)
+sed -i "s/^_kernver=.*/_kernver=$kernver/; s/^_kernpkgver=.*/_kernpkgver=$kernpkgver/" PKGBUILD
+echo "building for linux-lts $kernpkgver ($kernver)"
+su builder -c "gpg --batch --keyserver hkps://keyserver.ubuntu.com --recv-keys C33DF142657ED1F7C328A2960AB9E991C6AF658B 4F3BA9AB6D1F8D683DC2DFB56AD860EED4598027 2>&1 | tail -2
+MAKEFLAGS=-j\$(nproc) makepkg --noconfirm --nodeps -f PKGDEST=/out 2>&1 | grep -E \"Validating|signature|ERROR|==> (Finished|Starting)\" "
+'
+ls -l "$output"/enzimos-*zfs*.pkg.tar.zst

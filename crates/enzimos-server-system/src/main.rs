@@ -2,9 +2,20 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use enzimos_server_system::query::Disks;
+use enzimos_server_system::storage::state::StateFiles;
+use enzimos_server_system::storage::{import, pools, queries, shares, snapshots};
 use enzimos_server_system::{BUS_NAME, OBJECT_PATH, Queries, Registry, Service, Store};
 
-const USAGE: &str = "usage: enzimos-server-system [--state-dir DIR] [--allow-user NAME]...";
+const USAGE: &str = "usage: enzimos-server-system [--state-dir DIR] [--allow-user NAME]...\n       enzimos-server-system --snapshot-tick-at UNIX_SECONDS";
+/// How often the snapshot schedule runs.
+const SNAPSHOT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
 
 /// The uid of a local account, from the password database.
 fn uid_of(name: &str) -> Option<u32> {
@@ -29,6 +40,16 @@ async fn main() -> ExitCode {
         match (arg.as_str(), args.next()) {
             ("--state-dir", Some(dir)) => state_dir = dir.into(),
             ("--allow-user", Some(user)) => users.push(user),
+            // Runs the snapshot schedule once as if it were that time: for
+            // administrators and tests. The running service is not involved.
+            ("--snapshot-tick-at", Some(at)) => {
+                let Ok(at) = at.parse::<i64>() else {
+                    eprintln!("{USAGE}");
+                    return ExitCode::from(2);
+                };
+                println!("{}", snapshots::tick(&StateFiles::system(), at));
+                return ExitCode::SUCCESS;
+            }
             _ => {
                 eprintln!("{USAGE}");
                 return ExitCode::from(2);
@@ -45,10 +66,7 @@ async fn main() -> ExitCode {
             }
         }
     }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+    let now = unix_now();
     let store = match Store::open(&state_dir.join("operations"), now) {
         Ok(store) => store,
         Err(e) => {
@@ -56,10 +74,43 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    // Providers are added as features land.
-    let registry = Registry::default();
+    let storage = StateFiles::system();
+    let registry = Registry::default()
+        .with(pools::PoolCreate {
+            state: storage.clone(),
+        })
+        .with(pools::DatasetCreate {
+            state: storage.clone(),
+        })
+        .with(import::ImportReadOnly {
+            state: storage.clone(),
+        })
+        .with(import::ImportRelease {
+            state: storage.clone(),
+        })
+        .with(shares::ShareSet {
+            state: storage.clone(),
+        })
+        .with(shares::ShareRemove {
+            state: storage.clone(),
+        })
+        .with(snapshots::PolicySet {
+            state: storage.clone(),
+        })
+        .with(snapshots::SnapshotCreate {
+            state: storage.clone(),
+        });
     let (service, worker) = Service::new(store, registry, allowed);
-    let service = service.with_queries(Queries::default().with(Disks));
+    let service = service.with_storage(storage.clone()).with_queries(
+        Queries::default()
+            .with(Disks)
+            .with(queries::Storage {
+                state: storage.clone(),
+            })
+            .with(queries::Snapshots {
+                state: storage.clone(),
+            }),
+    );
     let built = zbus::connection::Builder::system()
         .serve_at(OBJECT_PATH, service)
         .name(BUS_NAME)
@@ -73,8 +124,28 @@ async fn main() -> ExitCode {
         }
     };
     tracing::info!("serving {BUS_NAME}");
+    // Imports do not survive a reboot (they live under /run); bring the
+    // Samba configuration in line with that, after the name is claimed.
+    {
+        let storage = storage.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Err(e) = shares::apply(&storage) {
+                tracing::error!(%e, "cannot apply the share configuration");
+            }
+        });
+    }
     let worker = tokio::spawn(worker.run(connection.clone()));
+    let schedule = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(SNAPSHOT_INTERVAL);
+        loop {
+            interval.tick().await;
+            let storage = storage.clone();
+            let _ =
+                tokio::task::spawn_blocking(move || snapshots::tick(&storage, unix_now())).await;
+        }
+    });
     let _ = tokio::signal::ctrl_c().await;
     worker.abort();
+    schedule.abort();
     ExitCode::SUCCESS
 }

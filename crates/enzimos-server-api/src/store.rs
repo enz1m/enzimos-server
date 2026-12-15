@@ -221,6 +221,27 @@ pub fn insert_account(
     Ok(conn.last_insert_rowid())
 }
 
+/// Every account, by name.
+pub fn accounts(conn: &Connection) -> Result<Vec<AccountRow>> {
+    let mut stmt = conn.prepare("SELECT * FROM accounts ORDER BY name")?;
+    let rows = stmt.query_map([], account_from_row)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Removes an account with its sessions and recovery codes.
+pub fn delete_account(conn: &Connection, id: i64) -> Result<()> {
+    conn.execute("DELETE FROM accounts WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+pub fn admin_count(conn: &Connection) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM accounts WHERE role = 'admin' AND disabled = 0",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
 pub fn set_password(conn: &Connection, id: i64, password_hash: &str) -> Result<()> {
     conn.execute(
         "UPDATE accounts SET password_hash = ?2 WHERE id = ?1",

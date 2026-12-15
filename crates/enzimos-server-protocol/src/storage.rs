@@ -1,0 +1,313 @@
+//! Storage: disks and what is on them, pools, imports, shares and snapshots.
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::Disk;
+
+/// What a disk holds, as the inventory classifies it. Only `empty` disks can
+/// be used for a new pool; everything else is shown and never written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum DiskRole {
+    /// No partitions and no file system signature.
+    Empty,
+    /// Holds the running system (root, boot or swap).
+    System,
+    /// A member of a pool this server manages.
+    Pool { pool: String },
+    /// A member of a ZFS pool this server does not manage, such as one from
+    /// TrueNAS or Proxmox.
+    #[serde(rename_all = "camelCase")]
+    ZfsMember {
+        pool: String,
+        guid: String,
+        /// The host that last imported the pool, from its label.
+        last_host: String,
+    },
+    /// An Unraid array data disk: one XFS or btrfs partition at sector 64
+    /// (or one the Unraid flash drive lists).
+    #[serde(rename_all = "camelCase")]
+    UnraidData { filesystem: String },
+    /// Probably an Unraid parity disk: a partition at sector 64 with no file
+    /// system, at least as large as every Unraid data disk. Never written.
+    UnraidParity,
+    /// The Unraid boot flash drive with its configuration.
+    #[serde(rename_all = "camelCase")]
+    UnraidFlash {
+        server_name: String,
+        shares: Vec<String>,
+    },
+    /// A Proxmox LVM volume group with a thin pool.
+    #[serde(rename_all = "camelCase")]
+    ProxmoxLvmThin { volume_group: String },
+    /// An ordinary file system, such as a single ext4 or NTFS disk.
+    #[serde(rename_all = "camelCase")]
+    PlainData { filesystem: String, label: String },
+    /// Anything else, or ambiguous.
+    Unknown { reason: String },
+}
+
+/// A disk with what is on it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct StorageDisk {
+    pub disk: Disk,
+    pub role: DiskRole,
+    /// The stable device path plans use, under `/dev/disk/by-id`.
+    pub by_id: String,
+}
+
+/// The file system a pool uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub enum PoolKind {
+    Zfs,
+    Btrfs,
+}
+
+/// A pool's redundancy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub enum PoolLayout {
+    /// One disk, no redundancy.
+    Single,
+    /// Every disk holds a full copy (ZFS mirror, btrfs RAID1).
+    Mirror,
+    /// ZFS RAIDZ with one parity disk.
+    Raidz1,
+    /// ZFS RAIDZ with two parity disks.
+    Raidz2,
+}
+
+/// A file system or subvolume inside a pool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct Dataset {
+    /// `pool/name`.
+    pub name: String,
+    pub path: String,
+    #[ts(type = "number")]
+    pub used_bytes: u64,
+    pub snapshot_policy: SnapshotPolicy,
+}
+
+/// A pool this server manages.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct Pool {
+    pub name: String,
+    pub kind: PoolKind,
+    pub layout: PoolLayout,
+    /// `online`, `degraded`, `faulted`, ... as the file system reports it.
+    pub health: String,
+    #[ts(type = "number")]
+    pub size_bytes: u64,
+    #[ts(type = "number")]
+    pub used_bytes: u64,
+    pub path: String,
+    /// Disk ids.
+    pub disks: Vec<String>,
+    pub datasets: Vec<Dataset>,
+}
+
+/// What an import brings in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub enum ImportKind {
+    ZfsPool,
+    UnraidArray,
+}
+
+/// Something to know about an import candidate. The UI words it from `id`;
+/// `value` fills in a name or ZFS's own status text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct ImportNote {
+    /// `last-used-by`, `parity-untouched`, `flash-shares`, `incomplete`,
+    /// `pool-state`, `unsupported-features`, `name-taken` or `zfs-status`.
+    pub id: String,
+    #[serde(default)]
+    pub value: String,
+}
+
+impl ImportNote {
+    pub fn new(id: &str, value: impl Into<String>) -> Self {
+        Self {
+            id: id.to_owned(),
+            value: value.into(),
+        }
+    }
+}
+
+/// Storage from another system that can be shown read-only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct ImportCandidate {
+    /// `zfs-<guid>` or `unraid`.
+    pub id: String,
+    pub kind: ImportKind,
+    pub name: String,
+    /// Data disk ids.
+    pub disks: Vec<String>,
+    /// Disks that are part of it but are never touched (Unraid parity).
+    pub untouched_disks: Vec<String>,
+    /// False when it cannot be imported here; `notes` says why.
+    pub importable: bool,
+    pub notes: Vec<ImportNote>,
+    /// Shown read-only right now.
+    pub imported: bool,
+    /// Shares exposed while imported.
+    pub shares: Vec<String>,
+}
+
+/// How much a user may do on a share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub enum ShareLevel {
+    Read,
+    Write,
+}
+
+/// One user's access to a share.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct ShareAccess {
+    pub user: String,
+    pub level: ShareLevel,
+}
+
+/// A network (SMB) share.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct Share {
+    pub name: String,
+    pub path: String,
+    /// The dataset it shares, or the import it comes from.
+    pub source: String,
+    /// Shares of imported storage are always read-only.
+    pub read_only: bool,
+    pub access: Vec<ShareAccess>,
+}
+
+/// How many automatic snapshots of each kind a dataset keeps. Zero turns
+/// that kind off.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase", default)]
+pub struct SnapshotPolicy {
+    pub hourly: u32,
+    pub daily: u32,
+    pub weekly: u32,
+    pub monthly: u32,
+}
+
+/// A snapshot of a dataset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    pub dataset: String,
+    pub name: String,
+    /// Unix seconds.
+    #[ts(type = "number")]
+    pub created_at: i64,
+    /// Taken by the schedule (and removed by it when it expires).
+    pub automatic: bool,
+}
+
+/// `GET /api/v1/storage`: everything the storage pages show.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct StorageOverview {
+    pub disks: Vec<StorageDisk>,
+    pub pools: Vec<Pool>,
+    pub imports: Vec<ImportCandidate>,
+    pub shares: Vec<Share>,
+}
+
+/// Where a privileged operation is in its lifecycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub enum OperationState {
+    Planned,
+    Queued,
+    Running,
+    Completed,
+    Failed,
+    Cancelled,
+    Uncertain,
+}
+
+/// `POST /api/v1/operations`: plan a change for review.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct OperationRequest {
+    pub operation: String,
+    #[ts(type = "Record<string, unknown>")]
+    pub params: serde_json::Value,
+}
+
+/// `POST /api/v1/operations/{id}/submit`: run the reviewed plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct OperationSubmit {
+    pub plan_sha256: String,
+}
+
+/// A planned or running change, as the root service records it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct Operation {
+    pub id: String,
+    pub operation: String,
+    pub state: OperationState,
+    /// Everything the change will do, for review.
+    #[ts(type = "Record<string, unknown>")]
+    pub plan: serde_json::Value,
+    pub plan_sha256: String,
+    /// The last progress step while it runs.
+    pub progress: String,
+    /// What it did, once completed.
+    #[ts(type = "unknown")]
+    pub result: serde_json::Value,
+    /// A stable error code (and detail) when it failed or is uncertain.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// `POST /api/v1/accounts`: an administrator adds an account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct AccountCreate {
+    pub name: String,
+    pub password: String,
+    pub role: crate::Role,
+}
+
+/// `POST /api/v1/accounts/{name}/password`: an administrator sets a password.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct AccountPassword {
+    pub password: String,
+}

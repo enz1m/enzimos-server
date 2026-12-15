@@ -1,0 +1,191 @@
+//! What the server remembers about storage it manages: its pools, shares and
+//! snapshot policies (durable), and what is imported right now (runtime).
+
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use enzimos_server_protocol::{PoolKind, PoolLayout, ShareAccess, SnapshotPolicy};
+use serde::{Deserialize, Serialize};
+
+use crate::operation::Refusal;
+
+/// A pool created here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedPool {
+    pub name: String,
+    pub kind: PoolKind,
+    pub layout: PoolLayout,
+    /// Disk ids, as planned.
+    pub disks: Vec<String>,
+    /// The btrfs file system UUID; empty for ZFS.
+    #[serde(default)]
+    pub uuid: String,
+    /// Datasets created here, as `pool/name` (btrfs subvolumes).
+    #[serde(default)]
+    pub datasets: Vec<String>,
+}
+
+/// A share as configured.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShareConfig {
+    pub name: String,
+    pub path: String,
+    pub source: String,
+    pub read_only: bool,
+    pub access: Vec<ShareAccess>,
+}
+
+/// The durable part.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Durable {
+    pub pools: Vec<ManagedPool>,
+    pub shares: Vec<ShareConfig>,
+    /// Snapshot policy per dataset (`pool/name`).
+    pub snapshot_policies: BTreeMap<String, SnapshotPolicy>,
+}
+
+/// One import that is mounted right now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveImport {
+    pub id: String,
+    /// ZFS pool name, or empty for Unraid.
+    #[serde(default)]
+    pub zfs_pool: String,
+    /// Mount points, innermost last; released in reverse.
+    pub mounts: Vec<String>,
+    /// Read-only shares exposed from it.
+    pub shares: Vec<ShareConfig>,
+}
+
+/// The runtime part: cleared by a reboot because it lives under `/run`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Runtime {
+    pub imports: Vec<ActiveImport>,
+}
+
+/// Both parts, each saved atomically to its own file.
+#[derive(Clone)]
+pub struct StateFiles {
+    durable: PathBuf,
+    runtime: PathBuf,
+    lock: Arc<Mutex<()>>,
+}
+
+impl StateFiles {
+    pub fn new(durable: impl Into<PathBuf>, runtime: impl Into<PathBuf>) -> Self {
+        Self {
+            durable: durable.into(),
+            runtime: runtime.into(),
+            lock: Arc::default(),
+        }
+    }
+
+    /// The installed locations.
+    pub fn system() -> Self {
+        Self::new(
+            "/var/lib/enzimos-server-system/storage.json",
+            "/run/enzimos-server-system/imports.json",
+        )
+    }
+
+    pub fn durable(&self) -> Durable {
+        read(&self.durable)
+    }
+
+    pub fn runtime(&self) -> Runtime {
+        read(&self.runtime)
+    }
+
+    /// Reads, changes and saves the durable state under one lock.
+    pub fn update_durable<T>(
+        &self,
+        change: impl FnOnce(&mut Durable) -> Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
+        let _guard = self.lock.lock().expect("state lock");
+        let mut state = read(&self.durable);
+        let out = change(&mut state)?;
+        write(&self.durable, &state)?;
+        Ok(out)
+    }
+
+    pub fn update_runtime<T>(
+        &self,
+        change: impl FnOnce(&mut Runtime) -> Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
+        let _guard = self.lock.lock().expect("state lock");
+        let mut state = read(&self.runtime);
+        let out = change(&mut state)?;
+        write(&self.runtime, &state)?;
+        Ok(out)
+    }
+}
+
+fn read<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> T {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+            tracing::error!(path = %path.display(), %e, "unreadable state; starting empty");
+            T::default()
+        }),
+        Err(_) => T::default(),
+    }
+}
+
+fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), Refusal> {
+    let fail =
+        |e: std::io::Error| Refusal("state-write-failed", format!("{}: {e}", path.display()));
+    let dir = path.parent().unwrap_or(Path::new("/"));
+    std::fs::create_dir_all(dir).map_err(fail)?;
+    let temporary = path.with_extension("tmp");
+    {
+        let mut file = std::fs::File::create(&temporary).map_err(fail)?;
+        file.write_all(&serde_json::to_vec_pretty(value).expect("state serializes"))
+            .map_err(fail)?;
+        file.sync_all().map_err(fail)?;
+    }
+    std::fs::rename(&temporary, path).map_err(fail)?;
+    std::fs::File::open(dir)
+        .and_then(|d| d.sync_all())
+        .map_err(fail)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip_and_missing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = StateFiles::new(
+            dir.path().join("a/storage.json"),
+            dir.path().join("b/run.json"),
+        );
+        assert_eq!(files.durable(), Durable::default());
+        files
+            .update_durable(|s| {
+                s.snapshot_policies.insert(
+                    "tank/media".into(),
+                    SnapshotPolicy {
+                        daily: 7,
+                        ..Default::default()
+                    },
+                );
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(files.durable().snapshot_policies["tank/media"].daily, 7);
+        // A refused change saves nothing.
+        let refused: Result<(), Refusal> = files.update_durable(|s| {
+            s.snapshot_policies.clear();
+            Err(Refusal("no", String::new()))
+        });
+        assert!(refused.is_err());
+        assert_eq!(files.durable().snapshot_policies.len(), 1);
+    }
+}

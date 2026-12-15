@@ -51,6 +51,7 @@ pub struct Service {
     store: Arc<Mutex<Store>>,
     registry: Registry,
     queries: Queries,
+    storage: Option<crate::storage::state::StateFiles>,
     allowed_uids: Arc<Vec<u32>>,
     queue: mpsc::UnboundedSender<String>,
     clock: Clock,
@@ -78,6 +79,7 @@ impl Service {
             store: Arc::new(Mutex::new(store)),
             registry,
             queries: Queries::default(),
+            storage: None,
             allowed_uids: Arc::new(allowed_uids),
             queue,
             clock,
@@ -88,6 +90,12 @@ impl Service {
     /// Answers these read-only queries through `Query`.
     pub fn with_queries(mut self, queries: Queries) -> Self {
         self.queries = queries;
+        self
+    }
+
+    /// Manages share logins with this storage state.
+    pub fn with_storage(mut self, state: crate::storage::state::StateFiles) -> Self {
+        self.storage = Some(state);
         self
     }
 
@@ -307,6 +315,41 @@ impl Service {
         Ok(answer.to_string())
     }
 
+    /// Creates or updates the share login of a server account and sets its
+    /// share password. Not an operation: the password must never be stored
+    /// in an operation record.
+    async fn set_share_user(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        name: String,
+        password: String,
+    ) -> Result<(), Error> {
+        self.check_caller(&header, connection).await?;
+        tokio::task::spawn_blocking(move || crate::storage::shares::set_user(&name, &password))
+            .await
+            .map_err(|e| Error::Refused(format!("internal: {e}")))??;
+        Ok(())
+    }
+
+    /// Removes a server account's share login and its access to every share.
+    async fn remove_share_user(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        name: String,
+    ) -> Result<(), Error> {
+        self.check_caller(&header, connection).await?;
+        let state = self
+            .storage
+            .clone()
+            .ok_or_else(|| Error::Refused("unavailable: storage is not managed here".into()))?;
+        tokio::task::spawn_blocking(move || crate::storage::shares::remove_user(&state, &name))
+            .await
+            .map_err(|e| Error::Refused(format!("internal: {e}")))??;
+        Ok(())
+    }
+
     /// An operation changed state.
     #[zbus(signal)]
     async fn changed(
@@ -335,6 +378,8 @@ pub trait ServerSystem {
     fn status(&self, request_id: &str) -> zbus::Result<String>;
     fn cancel(&self, request_id: &str) -> zbus::Result<String>;
     fn query(&self, name: &str, params: &str) -> zbus::Result<String>;
+    fn set_share_user(&self, name: &str, password: &str) -> zbus::Result<()>;
+    fn remove_share_user(&self, name: &str) -> zbus::Result<()>;
     #[zbus(signal)]
     fn changed(&self, request_id: String, state: String) -> zbus::Result<()>;
 }

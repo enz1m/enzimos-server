@@ -1,0 +1,708 @@
+//! The disk inventory: every disk, keyed by WWN or serial, with what is on
+//! it. Gathering reads the system; classifying is a pure function of what
+//! was read, so the rules are tested without disks.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use enzimos_server_protocol::{DiskRole, StorageDisk};
+use serde_json::Value;
+
+use super::state::Durable;
+use super::{IMPORT_ROOT, try_run};
+use crate::operation::Refusal;
+
+/// The sector Unraid starts its data and parity partitions at.
+const UNRAID_START_SECTOR: u64 = 64;
+
+/// One block device as `lsblk` reports it, with its partitions.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Block {
+    pub name: String,
+    pub kind: String,
+    pub size: u64,
+    pub fstype: String,
+    pub label: String,
+    pub uuid: String,
+    pub pttype: String,
+    /// Partition start in 512-byte sectors.
+    pub start: Option<u64>,
+    pub mountpoints: Vec<String>,
+    pub children: Vec<Block>,
+    /// The raw `lsblk` entry, for the disk summary.
+    pub raw: Value,
+}
+
+impl Block {
+    pub fn from_lsblk(entry: &Value) -> Self {
+        let text = |key: &str| entry[key].as_str().unwrap_or_default().trim().to_owned();
+        Self {
+            name: text("name"),
+            kind: text("type"),
+            size: entry["size"].as_u64().unwrap_or(0),
+            fstype: text("fstype"),
+            label: text("label"),
+            uuid: text("uuid"),
+            pttype: text("pttype"),
+            start: entry["start"].as_u64(),
+            mountpoints: entry["mountpoints"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|m| m.as_str().map(str::to_owned))
+                .collect(),
+            children: entry["children"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(Block::from_lsblk)
+                .collect(),
+            raw: entry.clone(),
+        }
+    }
+
+    fn partitions(&self) -> impl Iterator<Item = &Block> {
+        self.children.iter().filter(|c| c.kind == "part")
+    }
+
+    /// This device and everything below it.
+    fn all(&self) -> Vec<&Block> {
+        let mut out = vec![self];
+        for child in &self.children {
+            out.extend(child.all());
+        }
+        out
+    }
+}
+
+/// A ZFS label, from `zdb -l`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ZfsLabel {
+    pub pool: String,
+    pub guid: String,
+    pub host: String,
+}
+
+/// What classification needs besides the disk itself.
+#[derive(Debug, Clone, Default)]
+pub struct Context {
+    /// ZFS labels by device name (`sdb1`).
+    pub zfs_labels: BTreeMap<String, ZfsLabel>,
+    /// LVM physical volumes by device name: the volume group and whether it
+    /// has a thin pool.
+    pub lvm: BTreeMap<String, (String, bool)>,
+    /// Devices of imported ZFS pools by device name, with the pool name.
+    pub zfs_devices: BTreeMap<String, String>,
+    /// Pools this server manages.
+    pub managed: Durable,
+    /// The Unraid flash drive's server name and shares, by device name.
+    pub unraid_flash: BTreeMap<String, (String, Vec<String>)>,
+}
+
+fn is_system_mount(mount: &str) -> bool {
+    matches!(
+        mount,
+        "/" | "/boot" | "/efi" | "/boot/efi" | "/usr" | "/var" | "/home" | "[SWAP]"
+    )
+}
+
+/// Classifies every disk. Unraid parity needs the data disks' sizes, so it
+/// is decided after the first pass.
+pub fn classify_all(disks: &[Block], context: &Context) -> Vec<DiskRole> {
+    let mut roles: Vec<DiskRole> = disks.iter().map(|d| classify(d, context)).collect();
+    let largest_data = disks
+        .iter()
+        .zip(&roles)
+        .filter(|(_, r)| matches!(r, DiskRole::UnraidData { .. }))
+        .map(|(d, _)| d.size)
+        .max();
+    for (disk, role) in disks.iter().zip(roles.iter_mut()) {
+        if *role == DiskRole::UnraidParity && largest_data.is_none_or(|largest| disk.size < largest)
+        {
+            *role = DiskRole::Unknown {
+                reason: "a partition with no file system".into(),
+            };
+        }
+    }
+    roles
+}
+
+/// Classifies one disk. `UnraidParity` here means "shaped like parity"; see
+/// [`classify_all`].
+pub fn classify(disk: &Block, context: &Context) -> DiskRole {
+    let devices = disk.all();
+    if devices
+        .iter()
+        .any(|d| d.mountpoints.iter().any(|m| is_system_mount(m)))
+    {
+        return DiskRole::System;
+    }
+    for pool in &context.managed.pools {
+        let ours_zfs = devices
+            .iter()
+            .any(|d| context.zfs_devices.get(&d.name) == Some(&pool.name));
+        let ours_btrfs = !pool.uuid.is_empty()
+            && devices
+                .iter()
+                .any(|d| d.fstype == "btrfs" && d.uuid == pool.uuid);
+        if ours_zfs || ours_btrfs {
+            return DiskRole::Pool {
+                pool: pool.name.clone(),
+            };
+        }
+    }
+    // Mounted somewhere other than the import area: in use, leave it alone.
+    if let Some(mount) = devices
+        .iter()
+        .flat_map(|d| d.mountpoints.iter())
+        .find(|m| !m.starts_with(IMPORT_ROOT))
+    {
+        return DiskRole::Unknown {
+            reason: format!("in use at {mount}"),
+        };
+    }
+    if let Some(device) = devices.iter().find(|d| d.fstype == "zfs_member") {
+        let label = context
+            .zfs_labels
+            .get(&device.name)
+            .cloned()
+            .unwrap_or_default();
+        return DiskRole::ZfsMember {
+            pool: label.pool,
+            guid: label.guid,
+            last_host: label.host,
+        };
+    }
+    if let Some((vg, thin)) = devices.iter().find_map(|d| context.lvm.get(&d.name)) {
+        return if *thin && vg == "pve" {
+            DiskRole::ProxmoxLvmThin {
+                volume_group: vg.clone(),
+            }
+        } else {
+            DiskRole::Unknown {
+                reason: format!("LVM physical volume in {vg}"),
+            }
+        };
+    }
+    if devices.iter().any(|d| d.fstype == "LVM2_member") {
+        return DiskRole::Unknown {
+            reason: "LVM physical volume".into(),
+        };
+    }
+    if let Some((server_name, shares)) = devices
+        .iter()
+        .find_map(|d| context.unraid_flash.get(&d.name))
+    {
+        return DiskRole::UnraidFlash {
+            server_name: server_name.clone(),
+            shares: shares.clone(),
+        };
+    }
+    if ["crypto_LUKS", "linux_raid_member"].contains(&disk.fstype.as_str())
+        || devices
+            .iter()
+            .skip(1)
+            .any(|d| ["crypto_LUKS", "linux_raid_member"].contains(&d.fstype.as_str()))
+    {
+        let what = devices
+            .iter()
+            .map(|d| d.fstype.as_str())
+            .find(|f| !f.is_empty())
+            .unwrap_or_default();
+        return DiskRole::Unknown {
+            reason: format!("{what} (not supported yet)"),
+        };
+    }
+    let partitions: Vec<&Block> = disk.partitions().collect();
+    if let [only] = partitions.as_slice()
+        && only.start == Some(UNRAID_START_SECTOR)
+    {
+        match only.fstype.as_str() {
+            "xfs" | "btrfs" => {
+                return DiskRole::UnraidData {
+                    filesystem: only.fstype.clone(),
+                };
+            }
+            "" if only.children.is_empty() => return DiskRole::UnraidParity,
+            _ => {}
+        }
+    }
+    if partitions.is_empty() && disk.fstype.is_empty() {
+        return DiskRole::Empty;
+    }
+    let data = std::iter::once(disk)
+        .chain(partitions.iter().copied())
+        .find(|d| {
+            [
+                "ext4", "ext3", "ext2", "xfs", "btrfs", "ntfs", "exfat", "vfat", "f2fs",
+            ]
+            .contains(&d.fstype.as_str())
+        });
+    if let Some(data) = data {
+        return DiskRole::PlainData {
+            filesystem: data.fstype.clone(),
+            label: data.label.clone(),
+        };
+    }
+    DiskRole::Unknown {
+        reason: if partitions.iter().all(|p| p.fstype.is_empty()) {
+            "partitions with no file system".into()
+        } else {
+            let kinds: Vec<&str> = partitions
+                .iter()
+                .map(|p| p.fstype.as_str())
+                .filter(|f| !f.is_empty())
+                .collect();
+            format!("unrecognised contents: {}", kinds.join(", "))
+        },
+    }
+}
+
+/// Parses the first label of `zdb -l DEVICE`.
+pub fn parse_zdb_label(output: &str) -> ZfsLabel {
+    let mut label = ZfsLabel::default();
+    for line in output.lines() {
+        let Some((key, value)) = line.trim().split_once(": ") else {
+            continue;
+        };
+        let value = value.trim().trim_matches('\'').to_owned();
+        match key {
+            "name" if label.pool.is_empty() => label.pool = value,
+            "pool_guid" if label.guid.is_empty() => label.guid = value,
+            "hostname" if label.host.is_empty() => label.host = value,
+            _ => {}
+        }
+    }
+    label
+}
+
+/// Parses `zpool list -v -H -P -L`: device names under each pool.
+pub fn parse_zpool_devices(output: &str) -> BTreeMap<String, String> {
+    let mut devices = BTreeMap::new();
+    let mut pool = String::new();
+    for line in output.lines() {
+        if !line.starts_with('\t') {
+            pool = line.split('\t').next().unwrap_or_default().to_owned();
+        } else if let Some(device) = line.trim_start().split('\t').next()
+            && let Some(name) = device.strip_prefix("/dev/")
+        {
+            devices.insert(name.to_owned(), pool.clone());
+        }
+    }
+    devices
+}
+
+/// The preferred `/dev/disk/by-id` link for each kernel disk name: WWN first,
+/// then the transport's own name with the serial.
+pub fn by_id_links(dir: &Path) -> BTreeMap<String, String> {
+    let rank = |link: &str| {
+        if link.starts_with("wwn-") {
+            0
+        } else if link.starts_with("nvme-eui.") {
+            2
+        } else {
+            1
+        }
+    };
+    let mut best: BTreeMap<String, String> = BTreeMap::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let link = entry.file_name().to_string_lossy().into_owned();
+        if link.contains("-part") {
+            continue;
+        }
+        let Ok(target) = std::fs::canonicalize(entry.path()) else {
+            continue;
+        };
+        let Some(name) = target.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+            continue;
+        };
+        match best.get(&name) {
+            Some(current) if (rank(current), current.as_str()) <= (rank(&link), link.as_str()) => {}
+            _ => {
+                best.insert(name, link);
+            }
+        }
+    }
+    best.into_iter()
+        .map(|(name, link)| (name, format!("{}/{link}", dir.display())))
+        .collect()
+}
+
+/// Reads the Unraid flash drive's server name and share names from a
+/// read-only mount of its first partition.
+fn read_unraid_flash(device: &str) -> Option<(String, Vec<String>)> {
+    let mount = format!("/run/enzimos-server-system/flash-{device}");
+    std::fs::create_dir_all(&mount).ok()?;
+    try_run(
+        "mount",
+        &[
+            "-t",
+            "vfat",
+            "-o",
+            "ro,nosuid,nodev,noexec",
+            &format!("/dev/{device}"),
+            &mount,
+        ],
+    )?;
+    let config = Path::new(&mount).join("config");
+    let has_config = config.is_dir();
+    let server = std::fs::read_to_string(config.join("ident.cfg"))
+        .ok()
+        .and_then(|ident| {
+            ident.lines().find_map(|l| {
+                l.strip_prefix("NAME=")
+                    .map(|v| v.trim().trim_matches('"').to_owned())
+            })
+        })
+        .unwrap_or_default();
+    let mut shares: Vec<String> = std::fs::read_dir(config.join("shares"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            e.file_name()
+                .to_str()?
+                .strip_suffix(".cfg")
+                .map(str::to_owned)
+        })
+        .collect();
+    shares.sort();
+    let _ = try_run("umount", &[&mount]);
+    let _ = std::fs::remove_dir(&mount);
+    has_config.then_some((server, shares))
+}
+
+/// Reads the system and classifies every disk.
+pub fn gather(managed: &Durable) -> Result<Vec<StorageDisk>, Refusal> {
+    let listing = super::run(
+        "lsblk-failed",
+        "lsblk",
+        &[
+            "--json",
+            "--bytes",
+            "--tree",
+            "--output",
+            "NAME,TYPE,SIZE,MODEL,SERIAL,WWN,ROTA,TRAN,FSTYPE,LABEL,UUID,PTTYPE,START,MOUNTPOINTS",
+        ],
+    )?;
+    let listing: Value =
+        serde_json::from_str(&listing).map_err(|e| Refusal("lsblk-failed", e.to_string()))?;
+    let disks: Vec<Block> = listing["blockdevices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(Block::from_lsblk)
+        .filter(|b| b.kind == "disk")
+        .filter(|b| {
+            !["loop", "zram", "sr", "ram"]
+                .iter()
+                .any(|p| b.name.starts_with(p))
+        })
+        .collect();
+    let mut context = Context {
+        managed: managed.clone(),
+        ..Context::default()
+    };
+    for device in disks.iter().flat_map(|d| d.all()) {
+        if device.fstype == "zfs_member"
+            && let Some(out) = try_run("zdb", &["-l", &format!("/dev/{}", device.name)])
+        {
+            context
+                .zfs_labels
+                .insert(device.name.clone(), parse_zdb_label(&out));
+        }
+        if device.fstype == "vfat"
+            && device.label == "UNRAID"
+            && device.mountpoints.is_empty()
+            && let Some(flash) = read_unraid_flash(&device.name)
+        {
+            context.unraid_flash.insert(device.name.clone(), flash);
+        }
+    }
+    if let Some(out) = try_run("zpool", &["list", "-v", "-H", "-P", "-L"]) {
+        context.zfs_devices = parse_zpool_devices(&out);
+    }
+    context.lvm = lvm_volumes();
+    let roles = classify_all(&disks, &context);
+    let links = by_id_links(Path::new("/dev/disk/by-id"));
+    Ok(disks
+        .iter()
+        .zip(roles)
+        .map(|(block, role)| {
+            // smartctl's exit status is a bit mask of findings; its JSON is
+            // what matters.
+            let smart = std::process::Command::new("smartctl")
+                .args(["--json=c", "--all", &format!("/dev/{}", block.name)])
+                .output()
+                .ok()
+                .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
+                .unwrap_or(Value::Null);
+            StorageDisk {
+                disk: crate::query::disk(&block.raw, &smart),
+                role,
+                by_id: links.get(&block.name).cloned().unwrap_or_default(),
+            }
+        })
+        .collect())
+}
+
+/// LVM physical volumes and whether their volume group has a thin pool.
+/// Reading the metadata activates nothing.
+fn lvm_volumes() -> BTreeMap<String, (String, bool)> {
+    let mut out = BTreeMap::new();
+    let Some(pvs) = try_run("pvs", &["--reportformat", "json", "-o", "pv_name,vg_name"]) else {
+        return out;
+    };
+    let lvs =
+        try_run("lvs", &["--reportformat", "json", "-o", "vg_name,segtype"]).unwrap_or_default();
+    let lvs: Value = serde_json::from_str(&lvs).unwrap_or(Value::Null);
+    let thin_groups: Vec<String> = lvs["report"][0]["lv"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|lv| lv["segtype"] == "thin-pool")
+        .filter_map(|lv| lv["vg_name"].as_str().map(str::to_owned))
+        .collect();
+    let pvs: Value = serde_json::from_str(&pvs).unwrap_or(Value::Null);
+    for pv in pvs["report"][0]["pv"].as_array().into_iter().flatten() {
+        let (Some(name), Some(vg)) = (pv["pv_name"].as_str(), pv["vg_name"].as_str()) else {
+            continue;
+        };
+        let name = name.trim_start_matches("/dev/").to_owned();
+        out.insert(name, (vg.to_owned(), thin_groups.iter().any(|g| g == vg)));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::state::ManagedPool;
+    use enzimos_server_protocol::{PoolKind, PoolLayout};
+
+    fn part(name: &str, start: u64, fstype: &str) -> Block {
+        Block {
+            name: name.into(),
+            kind: "part".into(),
+            start: Some(start),
+            fstype: fstype.into(),
+            ..Block::default()
+        }
+    }
+
+    fn disk(name: &str, size: u64, parts: Vec<Block>) -> Block {
+        Block {
+            name: name.into(),
+            kind: "disk".into(),
+            size,
+            pttype: if parts.is_empty() {
+                String::new()
+            } else {
+                "gpt".into()
+            },
+            children: parts,
+            ..Block::default()
+        }
+    }
+
+    const TB: u64 = 1_000_000_000_000;
+
+    /// The classification table from the plan (section 3.1), one row each.
+    #[test]
+    fn classification_table() {
+        let mut context = Context::default();
+        context.zfs_labels.insert(
+            "sdb1".into(),
+            ZfsLabel {
+                pool: "tank".into(),
+                guid: "123".into(),
+                host: "truenas".into(),
+            },
+        );
+        context.lvm.insert("sdf3".into(), ("pve".into(), true));
+        context.lvm.insert("sdg1".into(), ("data".into(), false));
+        context
+            .unraid_flash
+            .insert("sdh1".into(), ("tower".into(), vec!["media".into()]));
+        context.zfs_devices.insert("sdk1".into(), "ours".into());
+        context.managed.pools.push(ManagedPool {
+            name: "ours".into(),
+            kind: PoolKind::Zfs,
+            layout: PoolLayout::Mirror,
+            disks: vec![],
+            uuid: String::new(),
+            datasets: vec![],
+        });
+        context.managed.pools.push(ManagedPool {
+            name: "fast".into(),
+            kind: PoolKind::Btrfs,
+            layout: PoolLayout::Mirror,
+            disks: vec![],
+            uuid: "u-1".into(),
+            datasets: vec![],
+        });
+        let mut root = part("sda2", 2048, "ext4");
+        root.mountpoints = vec!["/".into()];
+        let mut flash = part("sdh1", 2048, "vfat");
+        flash.label = "UNRAID".into();
+        let mut btrfs_member = part("sdl1", 2048, "btrfs");
+        btrfs_member.uuid = "u-1".into();
+        let mut mounted = part("sdm1", 2048, "ext4");
+        mounted.mountpoints = vec!["/mnt/usb".into()];
+        let mut imported = part("sdn1", 64, "xfs");
+        imported.mountpoints = vec![format!("{IMPORT_ROOT}/unraid/disks/1")];
+        let disks = vec![
+            disk("sda", TB, vec![part("sda1", 2048, "vfat"), root]),
+            disk(
+                "sdb",
+                4 * TB,
+                vec![
+                    part("sdb1", 2048, "zfs_member"),
+                    part("sdb9", 7_000_000, ""),
+                ],
+            ),
+            disk("sdc", 8 * TB, vec![part("sdc1", 64, "xfs")]),
+            disk("sdd", 4 * TB, vec![part("sdd1", 64, "btrfs")]),
+            disk("sde", 10 * TB, vec![part("sde1", 64, "")]),
+            disk(
+                "sdf",
+                2 * TB,
+                vec![
+                    part("sdf1", 34, ""),
+                    part("sdf2", 2048, "vfat"),
+                    part("sdf3", 4096, "LVM2_member"),
+                ],
+            ),
+            disk("sdg", 2 * TB, vec![part("sdg1", 2048, "LVM2_member")]),
+            disk("sdh", 32_000_000_000, vec![flash]),
+            disk("sdi", 2 * TB, vec![part("sdi1", 2048, "ntfs")]),
+            disk("sdj", 2 * TB, vec![]),
+            disk(
+                "sdk",
+                2 * TB,
+                vec![part("sdk1", 2048, "zfs_member"), part("sdk9", 1, "")],
+            ),
+            disk("sdl", 2 * TB, vec![btrfs_member]),
+            disk("sdm", 2 * TB, vec![mounted]),
+            disk("sdn", 4 * TB, vec![imported]),
+            disk(
+                "sdo",
+                2 * TB,
+                vec![part("sdo1", 2048, ""), part("sdo2", 9999, "")],
+            ),
+            disk("sdp", 2 * TB, vec![part("sdp1", 2048, "crypto_LUKS")]),
+        ];
+        let roles = classify_all(&disks, &context);
+        let expected = [
+            DiskRole::System,
+            DiskRole::ZfsMember {
+                pool: "tank".into(),
+                guid: "123".into(),
+                last_host: "truenas".into(),
+            },
+            DiskRole::UnraidData {
+                filesystem: "xfs".into(),
+            },
+            DiskRole::UnraidData {
+                filesystem: "btrfs".into(),
+            },
+            DiskRole::UnraidParity,
+            DiskRole::ProxmoxLvmThin {
+                volume_group: "pve".into(),
+            },
+            DiskRole::Unknown {
+                reason: "LVM physical volume in data".into(),
+            },
+            DiskRole::UnraidFlash {
+                server_name: "tower".into(),
+                shares: vec!["media".into()],
+            },
+            DiskRole::PlainData {
+                filesystem: "ntfs".into(),
+                label: String::new(),
+            },
+            DiskRole::Empty,
+            DiskRole::Pool {
+                pool: "ours".into(),
+            },
+            DiskRole::Pool {
+                pool: "fast".into(),
+            },
+            DiskRole::Unknown {
+                reason: "in use at /mnt/usb".into(),
+            },
+            DiskRole::UnraidData {
+                filesystem: "xfs".into(),
+            },
+            DiskRole::Unknown {
+                reason: "partitions with no file system".into(),
+            },
+            DiskRole::Unknown {
+                reason: "crypto_LUKS (not supported yet)".into(),
+            },
+        ];
+        for ((disk, role), expected) in disks.iter().zip(&roles).zip(expected) {
+            assert_eq!(*role, expected, "{}", disk.name);
+        }
+    }
+
+    #[test]
+    fn parity_needs_data_disks_no_larger_than_itself() {
+        let context = Context::default();
+        // Shaped like parity, but no Unraid data disk: unknown.
+        let alone = [disk("sda", 4 * TB, vec![part("sda1", 64, "")])];
+        assert!(matches!(
+            classify_all(&alone, &context)[0],
+            DiskRole::Unknown { .. }
+        ));
+        // Smaller than a data disk: not parity.
+        let small = [
+            disk("sda", 2 * TB, vec![part("sda1", 64, "")]),
+            disk("sdb", 4 * TB, vec![part("sdb1", 64, "xfs")]),
+        ];
+        assert!(matches!(
+            classify_all(&small, &context)[0],
+            DiskRole::Unknown { .. }
+        ));
+    }
+
+    #[test]
+    fn lsblk_tree_entries() {
+        let entry = serde_json::json!({
+            "name": "sdb", "type": "disk", "size": 8_000_000_000_000u64, "pttype": "gpt",
+            "fstype": null, "mountpoints": [null],
+            "children": [{"name": "sdb1", "type": "part", "size": 1, "start": 64, "fstype": "xfs", "mountpoints": [null]}]
+        });
+        let block = Block::from_lsblk(&entry);
+        assert_eq!(block.children[0].start, Some(64));
+        assert!(block.mountpoints.is_empty());
+        assert_eq!(
+            classify(&block, &Context::default()),
+            DiskRole::UnraidData {
+                filesystem: "xfs".into()
+            }
+        );
+    }
+
+    #[test]
+    fn zdb_label_and_zpool_devices() {
+        let label = parse_zdb_label(
+            "------------------------------------\nLABEL 0\n------------------------------------\n    version: 5000\n    name: 'tank'\n    state: 1\n    txg: 4\n    pool_guid: 1234567\n    hostid: 99\n    hostname: 'truenas'\n    vdev_children: 1\n    vdev_tree:\n        type: 'mirror'\n        guid: 77\n",
+        );
+        assert_eq!(
+            label,
+            ZfsLabel {
+                pool: "tank".into(),
+                guid: "1234567".into(),
+                host: "truenas".into()
+            }
+        );
+        let devices = parse_zpool_devices(
+            "tank\t7.50G\t1M\t-\n\tmirror-0\t7.50G\t1M\n\t/dev/vdb1\t-\t-\n\t/dev/vdc1\t-\t-\nfast\t1G\n\t/dev/nvme0n1p1\t-\n",
+        );
+        assert_eq!(devices["vdb1"], "tank");
+        assert_eq!(devices["vdc1"], "tank");
+        assert_eq!(devices["nvme0n1p1"], "fast");
+        assert!(!devices.contains_key("mirror-0"));
+    }
+}

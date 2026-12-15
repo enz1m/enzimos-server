@@ -1,0 +1,53 @@
+//! Read-only storage queries.
+
+use enzimos_server_protocol::StorageOverview;
+use serde_json::Value;
+
+use super::state::StateFiles;
+use super::{import, inventory, pools, shares, snapshots, try_run};
+use crate::operation::Refusal;
+use crate::query::Query;
+
+/// `storage`: disks, pools, import candidates and shares.
+pub struct Storage {
+    pub state: StateFiles,
+}
+
+impl Query for Storage {
+    fn name(&self) -> &'static str {
+        "storage"
+    }
+
+    fn run(&self, _params: &Value) -> Result<Value, Refusal> {
+        let durable = self.state.durable();
+        let runtime = self.state.runtime();
+        let disks = inventory::gather(&durable)?;
+        let scan = try_run("zpool", &["import", "-d", "/dev/disk/by-id"])
+            .map(|o| import::parse_zpool_scan(&o))
+            .unwrap_or_default();
+        let overview = StorageOverview {
+            imports: import::candidates(&disks, &durable, &runtime, &scan),
+            pools: pools::list(&durable),
+            shares: shares::list(&self.state),
+            disks,
+        };
+        serde_json::to_value(overview).map_err(|e| Refusal("internal", e.to_string()))
+    }
+}
+
+/// `snapshots`: `{dataset}`, newest first.
+pub struct Snapshots {
+    pub state: StateFiles,
+}
+
+impl Query for Snapshots {
+    fn name(&self) -> &'static str {
+        "snapshots"
+    }
+
+    fn run(&self, params: &Value) -> Result<Value, Refusal> {
+        let dataset = super::param_str(params, "dataset")?;
+        serde_json::to_value(snapshots::list(&self.state, dataset))
+            .map_err(|e| Refusal("internal", e.to_string()))
+    }
+}

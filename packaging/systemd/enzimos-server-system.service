@@ -10,10 +10,9 @@ StateDirectory=enzimos-server-system
 StateDirectoryMode=0700
 Restart=on-failure
 # Operations change disks, accounts and services, so the service keeps root's
-# reach; it accepts calls only from root and the API's account.
-PrivateTmp=yes
-ProtectClock=yes
-ProtectHostname=yes
+# reach; it accepts calls only from root and the API's account. It must not
+# get a mount namespace (PrivateTmp=, Protect*=): the pools and imports it
+# mounts have to be visible to Samba and the rest of the system.
 LockPersonality=yes
 RestrictRealtime=yes
 

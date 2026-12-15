@@ -58,7 +58,8 @@ package_enzimos-server-api() {
 
 package_enzimos-server-system() {
     pkgdesc='enzimOS Server privileged operations service (dev.enzim.ServerSystem1)'
-    depends=(gcc-libs glibc dbus systemd enzimos-server-api)
+    depends=(gcc-libs glibc dbus systemd enzimos-server-api smartmontools util-linux
+             samba xfsprogs btrfs-progs lvm2 enzimos-zfs)
     cd "enzimos-server-$pkgver"
     install -Dm755 "$srcdir/target/release/enzimos-server-system" "$pkgdir/usr/lib/enzimos-server/enzimos-server-system"
     install -Dm644 packaging/systemd/enzimos-server-system.service -t "$pkgdir/usr/lib/systemd/system"

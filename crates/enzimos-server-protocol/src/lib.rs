@@ -275,6 +275,9 @@ pub struct Notification {
 }
 }
 
+mod storage;
+pub use storage::*;
+
 #[cfg(test)]
 mod tests {
     use super::*;

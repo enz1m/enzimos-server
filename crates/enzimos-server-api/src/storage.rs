@@ -1,0 +1,155 @@
+//! Storage pages and the plan → review → submit flow for privileged changes.
+//! Administrators only. The root service plans and re-checks every change;
+//! the API passes the reviewed plan's digest back unchanged.
+
+use axum::extract::{Path, Query, State};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use enzimos_server_protocol::{
+    Operation, OperationRequest, OperationSubmit, Snapshot, StorageOverview,
+};
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::AppState;
+use crate::auth::{Admin, Client, audit};
+use crate::error::{Error, Result};
+use crate::random;
+use crate::system::Call;
+
+/// The operations the web UI may plan.
+pub const OPERATIONS: &[&str] = &[
+    "pool-create",
+    "dataset-create",
+    "import-readonly",
+    "import-release",
+    "share-set",
+    "share-remove",
+    "snapshot-policy-set",
+    "snapshot-create",
+];
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/storage", get(overview))
+        .route("/storage/snapshots", get(snapshots))
+        .route("/operations", post(plan))
+        .route("/operations/{id}", get(status))
+        .route("/operations/{id}/submit", post(submit))
+}
+
+async fn overview(State(state): State<AppState>, _admin: Admin) -> Result<Json<StorageOverview>> {
+    let answer = state.system.query("storage").await?;
+    Ok(Json(
+        serde_json::from_value(answer).map_err(Error::internal)?,
+    ))
+}
+
+#[derive(Deserialize)]
+struct DatasetQuery {
+    dataset: String,
+}
+
+async fn snapshots(
+    State(state): State<AppState>,
+    _admin: Admin,
+    Query(q): Query<DatasetQuery>,
+) -> Result<Json<Vec<Snapshot>>> {
+    let answer = state
+        .system
+        .call(Call::Query {
+            name: "snapshots".into(),
+            params: json!({ "dataset": q.dataset }),
+        })
+        .await?;
+    Ok(Json(
+        serde_json::from_value(answer).map_err(Error::internal)?,
+    ))
+}
+
+fn operation(record: serde_json::Value) -> Result<Json<Operation>> {
+    Ok(Json(
+        serde_json::from_value(record).map_err(Error::internal)?,
+    ))
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+async fn plan(
+    State(state): State<AppState>,
+    Admin(signed_in): Admin,
+    Client(client): Client,
+    Json(req): Json<OperationRequest>,
+) -> Result<Json<Operation>> {
+    let Some(name) = OPERATIONS.iter().find(|o| **o == req.operation) else {
+        return Err(Error::bad_request("unknown-operation", "no such operation"));
+    };
+    if !req.params.is_object() {
+        return Err(Error::bad_request("request-invalid", "params is an object"));
+    }
+    let id: String = random::bytes::<16>()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let record = state
+        .system
+        .call(Call::Plan {
+            id,
+            operation: req.operation.clone(),
+            params: req.params,
+            actor: signed_in.account.name.clone(),
+        })
+        .await;
+    let outcome = if record.is_ok() { "planned" } else { "refused" };
+    audit(&state, Some(signed_in.account.name), name, client, outcome).await;
+    operation(record?)
+}
+
+async fn submit(
+    State(state): State<AppState>,
+    Admin(signed_in): Admin,
+    Client(client): Client,
+    Path(id): Path<String>,
+    Json(req): Json<OperationSubmit>,
+) -> Result<Json<Operation>> {
+    if !valid_id(&id) {
+        return Err(Error::bad_request("request-invalid", "not an operation id"));
+    }
+    let record = state
+        .system
+        .call(Call::Submit {
+            id,
+            plan_sha256: req.plan_sha256,
+        })
+        .await;
+    let outcome = if record.is_ok() {
+        "submitted"
+    } else {
+        "refused"
+    };
+    audit(
+        &state,
+        Some(signed_in.account.name),
+        "operation-submit",
+        client,
+        outcome,
+    )
+    .await;
+    operation(record?)
+}
+
+async fn status(
+    State(state): State<AppState>,
+    _admin: Admin,
+    Path(id): Path<String>,
+) -> Result<Json<Operation>> {
+    if !valid_id(&id) {
+        return Err(Error::bad_request("request-invalid", "not an operation id"));
+    }
+    operation(state.system.call(Call::Status { id }).await?)
+}

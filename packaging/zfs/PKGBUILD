@@ -1,0 +1,76 @@
+# Maintainer: enzim <hello@enzim.dev>
+# OpenZFS for enzimOS Server: the userland and the module for exactly one
+# linux-lts release. The module package depends on that exact kernel, so
+# pacman refuses a kernel update that arrives without a matching module.
+# Built by packaging/zfs/build; see packaging/README.md.
+pkgbase=enzimos-zfs
+pkgname=(enzimos-zfs enzimos-driver-zfs)
+_zfsver=2.4.5
+# Set by packaging/zfs/build from the installed linux-lts-headers.
+_kernver=0
+_kernpkgver=0
+pkgver=${_zfsver}
+pkgrel=1
+pkgdesc='OpenZFS file system for enzimOS Server'
+arch=(x86_64)
+url='https://openzfs.org'
+license=(CDDL-1.0)
+makedepends=(linux-lts-headers python libtirpc openssl zlib util-linux systemd)
+options=(!lto !debug)
+source=("https://github.com/openzfs/zfs/releases/download/zfs-${_zfsver}/zfs-${_zfsver}.tar.gz"{,.asc})
+sha256sums=(SKIP SKIP)
+# OpenZFS release signers (Brian Behlendorf, Tony Hutter).
+validpgpkeys=(C33DF142657ED1F7C328A2960AB9E991C6AF658B
+              4F3BA9AB6D1F8D683DC2DFB56AD860EED4598027)
+
+prepare() {
+    rm -rf user kernel
+    cp -a "zfs-${_zfsver}" user
+    cp -a "zfs-${_zfsver}" kernel
+}
+
+build() {
+    cd "$srcdir/user"
+    ./configure --prefix=/usr --sysconfdir=/etc --sbindir=/usr/bin --libdir=/usr/lib \
+        --datadir=/usr/share --includedir=/usr/include --libexecdir=/usr/lib \
+        --with-udevdir=/usr/lib/udev --with-mounthelperdir=/usr/bin \
+        --with-zfsexecdir=/usr/lib/zfs --with-config=user --enable-systemd \
+        --enable-pyzfs=no --enable-pam=no --with-python=/usr/bin/python3
+    make
+    cd "$srcdir/kernel"
+    ./configure --prefix=/usr --with-config=kernel \
+        --with-linux="/usr/lib/modules/${_kernver}/build" \
+        --with-linux-obj="/usr/lib/modules/${_kernver}/build"
+    make
+}
+
+package_enzimos-zfs() {
+    pkgdesc='OpenZFS userland tools and services for enzimOS Server'
+    # Any module build of the same OpenZFS release: a kernel update ships a
+    # rebuilt module package with the same ZFS-MODULE version.
+    depends=(glibc libtirpc openssl zlib util-linux systemd "ZFS-MODULE=${_zfsver}")
+    provides=("zfs-utils=${_zfsver}")
+    conflicts=(zfs-utils)
+    backup=(etc/zfs/zed.d/zed.rc etc/default/zfs)
+    cd "$srcdir/user"
+    make DESTDIR="$pkgdir" install
+    # Arch has no /etc/init.d; the systemd units are what we use.
+    rm -rf "$pkgdir/etc/init.d" "$pkgdir/etc/sudoers.d" "$pkgdir/usr/share/initramfs-tools" \
+        "$pkgdir/usr/lib/dracut" "$pkgdir/usr/share/zfs/zfs-tests" "$pkgdir/usr/share/zfs/test-runner" \
+        "$pkgdir/usr/share/zfs/runfiles" "$pkgdir/usr/share/zfs/common.sh" "$pkgdir/usr/share/zfs/zfs-tests.sh" \
+        "$pkgdir/usr/share/zfs/zimport.sh" "$pkgdir/usr/share/zfs/zloop.sh" "$pkgdir/usr/share/zfs/zfs-helpers.sh"
+    rm -f "$pkgdir"/usr/bin/{ztest,raidz_test,zfs_ids_to_path,zinject,zstream_dump} 2>/dev/null || true
+    install -Dm644 COPYRIGHT LICENSE NOTICE -t "$pkgdir/usr/share/licenses/$pkgname"
+}
+
+package_enzimos-driver-zfs() {
+    pkgdesc="OpenZFS kernel modules for linux-lts ${_kernpkgver}"
+    depends=("linux-lts=${_kernpkgver}")
+    provides=("zfs=${_zfsver}" "ZFS-MODULE=${_zfsver}")
+    cd "$srcdir/kernel"
+    make DESTDIR="$pkgdir" INSTALL_MOD_PATH="$pkgdir/usr" INSTALL_MOD_STRIP=1 install
+    # depmod runs from the kmod pacman hook on the installed system.
+    rm -f "$pkgdir/usr/lib/modules/${_kernver}"/modules.*
+    rm -rf "$pkgdir/usr/src"
+    install -Dm644 COPYRIGHT LICENSE NOTICE -t "$pkgdir/usr/share/licenses/$pkgname"
+}
