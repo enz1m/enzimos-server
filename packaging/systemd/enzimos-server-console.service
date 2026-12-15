@@ -14,12 +14,13 @@ TTYReset=yes
 TTYVHangup=yes
 TTYVTDisallocate=yes
 StandardInput=tty-fail
-StandardOutput=journal
+StandardOutput=tty
 StandardError=journal
 UtmpIdentifier=tty1
 UtmpMode=user
 # Nothing the console writes survives: caches live in its runtime directory.
 RuntimeDirectory=enzimos-console
+RuntimeDirectoryMode=0700
 Environment=HOME=/run/enzimos-console XDG_CACHE_HOME=/run/enzimos-console/cache XDG_DATA_HOME=/run/enzimos-console/data
 ExecStart=/usr/lib/enzimos-server/enzimos-server-console-session
 Restart=always

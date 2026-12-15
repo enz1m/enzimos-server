@@ -3,7 +3,25 @@
 # display works, otherwise the text console with the address and QR code.
 set -u
 libexec=/usr/lib/enzimos-server
+# The compositor's socket lives in the unit's own runtime directory; the
+# logind user directory is mounted after the service namespace is set up and
+# may not be visible inside it.
+export XDG_RUNTIME_DIR=/run/enzimos-console
 if ls /dev/dri/card* >/dev/null 2>&1; then
+    # Only GPUs with a Mesa hardware driver get accelerated rendering. Others
+    # (server BMC graphics, virtual GPUs without 3D) would make Mesa allocate
+    # dumb buffers, which only the compositor may do, and the page stays
+    # black. The pixman renderer advertises no dma-buf, so the page then
+    # renders on the CPU into shared memory.
+    accelerated=no
+    for node in /sys/class/drm/renderD*/device/driver; do
+        case $(basename "$(readlink -f "$node")") in
+            i915 | xe | amdgpu | radeon | nouveau) accelerated=yes ;;
+        esac
+    done
+    if [ "$accelerated" = no ]; then
+        export WLR_RENDERER=pixman LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_SKIA_ENABLE_CPU_RENDERING=1
+    fi
     started=$(date +%s)
     cage -s -d -- "$libexec/enzimos-server-kiosk"
     status=$?

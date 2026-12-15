@@ -32,6 +32,7 @@ _licenses() {
 
 package_enzimos-server() {
     pkgdesc='enzimOS Server: the server edition of enzimOS'
+    arch=(any)
     depends=(enzimos-server-api enzimos-server-system enzimos-server-console enzimos-server-policy)
     _licenses "$pkgname"
 }
@@ -68,7 +69,7 @@ package_enzimos-server-system() {
 
 package_enzimos-server-console() {
     pkgdesc='enzimOS Server local console: the dashboard full screen, or a text screen with its address'
-    depends=(cage gcc-libs glib2 glibc wpewebkit enzimos-server-api)
+    depends=(cage gcc-libs glib2 glibc libsoup3 sh wpewebkit enzimos-server-api)
     cd "enzimos-server-$pkgver"
     install -Dm755 "$srcdir/enzimos-server-kiosk" "$pkgdir/usr/lib/enzimos-server/enzimos-server-kiosk"
     install -Dm755 "$srcdir/target/release/enzimos-server-tty" "$pkgdir/usr/lib/enzimos-server/enzimos-server-tty"
@@ -79,6 +80,7 @@ package_enzimos-server-console() {
 
 package_enzimos-server-policy() {
     pkgdesc='enzimOS Server system policy: firewall zone, journal limits and service presets'
+    arch=(any)
     depends=(firewalld networkmanager systemd)
     cd "enzimos-server-$pkgver"
     install -Dm644 packaging/firewalld/enzimos-server-web.xml -t "$pkgdir/usr/lib/firewalld/services"

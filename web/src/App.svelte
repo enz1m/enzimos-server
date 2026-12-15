@@ -34,6 +34,7 @@
   async function start() {
     try {
       const health = await api.health();
+      server = health.hostname;
       if (health.setupRequired) {
         view = { kind: "setup" };
         return;

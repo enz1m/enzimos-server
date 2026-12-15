@@ -6,3 +6,6 @@ disable greetd.service
 enable firewalld.service
 enable enzimos-server-firewall-zone.service
 enable NetworkManager.service
+# The server uses NetworkManager; networkd would wait for links it never manages.
+disable systemd-networkd.service
+disable systemd-networkd-wait-online.service

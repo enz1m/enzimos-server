@@ -15,4 +15,8 @@ version: string,
 /**
  * True until the first administrator has been created.
  */
-setupRequired: boolean, };
+setupRequired: boolean, 
+/**
+ * The server's host name, shown before anyone signs in.
+ */
+hostname: string, };
