@@ -1,11 +1,13 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import Icon from "./Icon.svelte";
 
   // A centred card for sign-in and setup, on the page background.
   let { title, intro, children }: { title: string; intro?: string; children: Snippet } = $props();
 </script>
 
 <div class="page">
+  <div class="brand"><Icon name="server" size={20} /><span>enzimOS Server</span></div>
   <div class="card">
     <h1>{title}</h1>
     {#if intro}<p>{intro}</p>{/if}
@@ -14,7 +16,8 @@
 </div>
 
 <style>
-  .page { min-height: 100vh; display: grid; place-items: center; padding: var(--enz-space-10); }
+  .page { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--enz-space-10); padding: var(--enz-space-10); }
+  .brand { display: flex; align-items: center; gap: var(--enz-space-4); font-size: var(--enz-text-section); font-weight: var(--enz-weight-semibold); color: var(--enz-text-muted); }
   .card {
     width: min(400px, 100%);
     display: flex;

@@ -17,6 +17,7 @@
   let page = $state("overview");
   let stats = $state<SystemStats | null>(null);
   let cpuHistory = $state<number[]>([]);
+  let networkHistory = $state<number[]>([]);
   let notifications = $state<Notification[]>([]);
   let events: EventSource | null = null;
 
@@ -59,6 +60,8 @@
       stats = JSON.parse((e as MessageEvent).data);
       server = stats?.hostname ?? server;
       cpuHistory = [...cpuHistory.slice(-59), stats?.cpuPercent ?? 0];
+      const received = (stats?.network ?? []).reduce((sum, i) => sum + i.receiveBytesPerSecond, 0);
+      networkHistory = [...networkHistory.slice(-59), received];
     });
     events.addEventListener("notification", (e) => {
       const n: Notification = JSON.parse((e as MessageEvent).data);
@@ -104,7 +107,7 @@
       <span class="account">{session?.account.name}</span>
       <IconButton icon="log-out" label={t("sign-out")} onclick={signOut} />
     {/snippet}
-    <Overview {stats} {cpuHistory} {notifications} onread={markRead} />
+    <Overview {stats} {cpuHistory} {networkHistory} {notifications} onread={markRead} />
   </AppShell>
 {/if}
 <Toasts />

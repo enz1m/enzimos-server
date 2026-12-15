@@ -157,7 +157,10 @@ pub async fn check_disks(state: &AppState) -> Result<()> {
             DiskHealth::Attention => Some((
                 NotificationLevel::Warning,
                 format!("Disk {label} needs attention"),
-                format!("{}. Data is still readable; plan a replacement.", notes),
+                format!(
+                    "{}. Your data is still readable: back up and plan a replacement.",
+                    notes
+                ),
             )),
             DiskHealth::Good
                 if previous

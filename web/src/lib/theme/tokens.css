@@ -145,6 +145,10 @@
   --enz-switch-thumb: #fcfcfd;
   --enz-switch-on: #1565ef;
   --enz-switch-on-hover: #135ddc;
+  --enz-accent-filled: #1565ef;
+  --enz-accent-filled-hover: #115bd8;
+  --enz-accent-filled-pressed: #0d50c3;
+  --enz-accent-filled-ink: #ffffff;
   --enz-switch-off: rgb(29 29 31 / 0.18);
   --enz-switch-off-hover: rgb(29 29 31 / 0.24);
   --enz-accent-ink-on-soft: #1561e3;
@@ -205,6 +209,10 @@
   --enz-switch-thumb: #f1f1f3;
   --enz-switch-on: #468af4;
   --enz-switch-on-hover: #4988eb;
+  --enz-accent-filled: #2a6ed6;
+  --enz-accent-filled-hover: #3470c7;
+  --enz-accent-filled-pressed: #266eda;
+  --enz-accent-filled-ink: #ffffff;
   --enz-switch-off: rgb(241 241 243 / 0.24);
   --enz-switch-off-hover: rgb(241 241 243 / 0.3);
   --enz-accent-ink-on-soft: #69a3fd;
@@ -266,6 +274,10 @@
     --enz-switch-thumb: #f1f1f3;
     --enz-switch-on: #468af4;
     --enz-switch-on-hover: #4988eb;
+    --enz-accent-filled: #2a6ed6;
+    --enz-accent-filled-hover: #3470c7;
+    --enz-accent-filled-pressed: #266eda;
+    --enz-accent-filled-ink: #ffffff;
     --enz-switch-off: rgb(241 241 243 / 0.24);
     --enz-switch-off-hover: rgb(241 241 243 / 0.3);
     --enz-accent-ink-on-soft: #69a3fd;

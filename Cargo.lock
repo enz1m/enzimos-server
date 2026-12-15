@@ -484,6 +484,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "if-addrs",
+ "nix",
  "proptest",
  "rcgen",
  "rusqlite",

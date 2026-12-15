@@ -56,17 +56,17 @@
       <TextField label={t("login-name")} bind:value={name} autocomplete="username" />
       <TextField label={t("login-password")} type="password" bind:value={password} autocomplete="current-password" />
       {#if error}<p class="error" role="alert">{error}</p>{/if}
-      <Button type="submit" variant="primary" size="lg" disabled={busy}>{t("login-submit")}</Button>
+      <div class="actions"><Button type="submit" variant="primary" disabled={busy}>{t("login-submit")}</Button></div>
     </form>
   </AuthCard>
 {:else}
-  <AuthCard title={t("login-code-title")}>
+  <AuthCard title={t("login-code-title")} intro={t("login-code-intro", { server })}>
     <form onsubmit={sendCode}>
       <TextField label={t("login-code")} bind:value={code} autocomplete="one-time-code" />
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       <div class="actions">
-        <Button variant="ghost" size="lg" onclick={() => ((pending = ""), (code = ""), (error = ""))}>{t("login-back")}</Button>
-        <Button type="submit" variant="primary" size="lg" disabled={busy}>{t("login-code-submit")}</Button>
+        <Button onclick={() => ((pending = ""), (code = ""), (error = ""))}>{t("login-back")}</Button>
+        <Button type="submit" variant="primary" disabled={busy}>{t("login-code-submit")}</Button>
       </div>
     </form>
   </AuthCard>
@@ -75,5 +75,5 @@
 <style>
   form { display: flex; flex-direction: column; gap: var(--enz-space-7); }
   .error { margin: 0; color: var(--enz-error); }
-  .actions { display: flex; justify-content: space-between; }
+  .actions { display: flex; justify-content: flex-end; gap: var(--enz-space-4); margin-top: var(--enz-space-2); }
 </style>

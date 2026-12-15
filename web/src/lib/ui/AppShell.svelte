@@ -55,9 +55,8 @@
     display: flex;
     flex-direction: column;
     gap: var(--enz-space-12);
-    max-width: 880px;
-    margin-inline: auto;
-    padding: var(--enz-space-6) var(--enz-space-12) var(--enz-space-15);
+    max-width: 920px;
+    padding: var(--enz-space-6) var(--enz-space-10) var(--enz-space-15);
   }
   .menu, .scrim { display: none; }
 

@@ -147,8 +147,8 @@ pub fn health(smart: &Value) -> (DiskHealth, Vec<String>) {
             .unwrap_or(0)
     };
     for (id, what) in [
-        (5, "reallocated sectors"),
-        (197, "sectors waiting to be reallocated"),
+        (5, "bad sectors replaced"),
+        (197, "unstable sectors"),
         (198, "unreadable sectors"),
     ] {
         let count = attribute(id);
@@ -221,7 +221,7 @@ mod tests {
             (d.health, d.health_notes.clone()),
             (
                 DiskHealth::Attention,
-                vec!["12 reallocated sectors".to_owned()]
+                vec!["12 bad sectors replaced".to_owned()]
             )
         );
         assert_eq!(

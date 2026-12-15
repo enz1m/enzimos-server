@@ -384,6 +384,15 @@ fn widget_colors(p: &Palette) -> Vec<(&'static str, Color)> {
             "switch-on-hover",
             raise_to_floor(darken(p.accent, 0.08), thumb, ContrastFloor::NonText).color(),
         ),
+        // Filled controls deepen the accent until white text reaches
+        // 4.5:1 (4.8:1 in dark mode), as enzUI buttons do (Palette::filled_color).
+        ("accent-filled", p.filled_color(p.accent).color),
+        ("accent-filled-hover", p.filled_color(p.accent_hover).color),
+        (
+            "accent-filled-pressed",
+            p.filled_color(p.accent_pressed).color,
+        ),
+        ("accent-filled-ink", p.filled_color(p.accent).text),
         ("switch-off", off),
         ("switch-off-hover", with_alpha(off, (off.a + 0.06).min(1.0))),
         // Accent and destructive text on their usual fills, raised to 4.5:1.
@@ -486,6 +495,7 @@ mod tests {
             assert!(contrast(colors["accent-ink-on-soft"], p.accent_soft) >= 4.5);
             assert!(contrast(colors["destructive-ink-on-button"], p.button_primary_bg) >= 4.5);
             assert!(contrast(colors["switch-on"], colors["switch-thumb"]) >= 3.0);
+            assert!(contrast(colors["accent-filled-ink"], colors["accent-filled"]) >= 4.5);
         }
     }
 

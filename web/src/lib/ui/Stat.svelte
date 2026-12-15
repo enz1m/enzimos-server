@@ -23,6 +23,10 @@
   }
   .label { font-size: var(--enz-text-label); font-weight: var(--enz-weight-semibold); color: var(--enz-text-muted); }
   .value { font-size: var(--enz-text-large-title); font-weight: var(--enz-weight-semibold); font-variant-numeric: tabular-nums; }
-  .detail { font-size: var(--enz-text-label); color: var(--enz-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .detail { margin-top: auto; font-size: var(--enz-text-label); color: var(--enz-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .extra { margin: var(--enz-space-2) 0; }
+  @media (max-width: 720px) {
+    .stat { padding: var(--enz-space-5) var(--enz-space-6); }
+    .value { font-size: var(--enz-text-title); }
+  }
 </style>

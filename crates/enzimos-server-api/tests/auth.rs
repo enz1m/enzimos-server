@@ -494,6 +494,9 @@ async fn the_setup_code_reaches_only_the_console_and_goes_away_after_setup() {
     use enzimos_server_api::{Config, SETUP_TOKEN_FILE};
     use std::os::unix::fs::PermissionsExt;
 
+    // The service runs with a strict umask; the shared code must still be 0640.
+    // umask is process-wide; it is restored below.
+    let previous = nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(0o077));
     let dir = tempfile::tempdir().unwrap();
     let console = dir.path().join("console");
     std::fs::create_dir(&console).unwrap();
@@ -540,6 +543,7 @@ async fn the_setup_code_reaches_only_the_console_and_goes_away_after_setup() {
     assert_eq!(reply.status(), StatusCode::OK);
     assert!(!shared.exists() && !private.exists());
 
+    nix::sys::stat::umask(previous);
     // A restart with an administrator writes no new code.
     AppState::open_with(&config, Hasher::for_tests())
         .await

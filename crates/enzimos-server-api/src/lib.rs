@@ -218,7 +218,16 @@ pub fn write_file(path: &Path, contents: &str, mode: u32) -> Result<(), Error> {
         .open(path)
         .map_err(|e| Error::internal(format_args!("{}: {e}", path.display())))?;
     file.write_all(contents.as_bytes())
-        .map_err(|e| Error::internal(format_args!("{}: {e}", path.display())))
+        .map_err(|e| Error::internal(format_args!("{}: {e}", path.display())))?;
+    // The creation mode is narrowed by the umask (the service runs with
+    // 0077), so set the intended mode explicitly.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(mode))
+            .map_err(|e| Error::internal(format_args!("{}: {e}", path.display())))?;
+    }
+    Ok(())
 }
 
 /// Builds the complete router: API routes first, then the web UI.

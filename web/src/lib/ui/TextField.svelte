@@ -5,6 +5,7 @@
     placeholder,
     type = "text",
     autocomplete,
+    hint,
     error,
   }: {
     value?: string;
@@ -12,6 +13,8 @@
     placeholder?: string;
     type?: "text" | "password" | "email" | "url";
     autocomplete?: AutoFill;
+    /** Help shown under the field until there is an error. */
+    hint?: string;
     error?: string;
   } = $props();
   const id = $props.id();
@@ -19,8 +22,8 @@
 
 <div class="field" class:invalid={!!error}>
   <label for={id}>{label}</label>
-  <input {id} {type} {placeholder} {autocomplete} bind:value aria-invalid={!!error} aria-describedby={error ? `${id}-error` : undefined} />
-  {#if error}<span class="error" id="{id}-error">{error}</span>{/if}
+  <input {id} {type} {placeholder} {autocomplete} bind:value aria-invalid={!!error} aria-describedby={error || hint ? `${id}-note` : undefined} />
+  {#if error}<span class="error" id="{id}-note">{error}</span>{:else if hint}<span class="hint" id="{id}-note">{hint}</span>{/if}
 </div>
 
 <style>
@@ -39,4 +42,5 @@
   input:focus-visible { outline: var(--enz-stroke-focus-ring) solid var(--enz-focus-ring); outline-offset: 0; }
   .invalid input { border-color: var(--enz-error); }
   .error { font-size: var(--enz-text-footnote); color: var(--enz-error); }
+  .hint { font-size: var(--enz-text-footnote); color: var(--enz-text-muted); }
 </style>

@@ -52,9 +52,9 @@
   :global(:root:not([data-theme])) .button.default { border-color: var(--enz-border); }
   .button:hover { background: var(--enz-button-hover-bg); }
   .button:active { background: var(--enz-button-pressed-bg); }
-  .primary { background: var(--enz-accent); color: #fff; box-shadow: none; }
-  .primary:hover { background: var(--enz-accent-hover); }
-  .primary:active { background: var(--enz-accent-pressed); }
+  .primary { background: var(--enz-accent-filled); color: var(--enz-accent-filled-ink); box-shadow: none; }
+  .primary:hover { background: var(--enz-accent-filled-hover); }
+  .primary:active { background: var(--enz-accent-filled-pressed); }
   .ghost { background: transparent; box-shadow: none; }
   .ghost:hover { background: var(--enz-surface-hover); }
   .ghost:active { background: var(--enz-surface-selected); }

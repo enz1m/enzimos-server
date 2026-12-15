@@ -7,7 +7,7 @@
 | `dbus/` | Bus policy and activation for `dev.enzim.ServerSystem1`: only root and `enzimos-server` may call it |
 | `sysusers/`, `tmpfiles/` | The `enzimos-server` account, the `enzimos-console` group and `/run/enzimos-server-console` |
 | `firewalld/` | The `enzimos-server` zone (dashboard, mDNS, DHCPv6) and the `enzimos-server-web` service (TCP 443 and 80) |
-| `policy/` | NetworkManager default zone, journal limits, service presets |
+| `policy/` | Journal limits and service presets; `enzimos-server-firewall-zone.service` makes the server zone the firewall default once |
 
 Build the packages in an Arch container:
 

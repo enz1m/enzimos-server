@@ -4,4 +4,5 @@ enable enzimos-server-system.service
 enable enzimos-server-console.service
 disable greetd.service
 enable firewalld.service
+enable enzimos-server-firewall-zone.service
 enable NetworkManager.service

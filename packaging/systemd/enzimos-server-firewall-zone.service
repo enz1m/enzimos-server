@@ -1,0 +1,18 @@
+[Unit]
+Description=Make the enzimOS Server network zone the default, once
+Documentation=https://github.com/enz1m/enzimos-server
+DefaultDependencies=no
+Before=firewalld.service
+After=local-fs.target
+# Runs once per installation, so a later choice by the administrator stays.
+ConditionPathExists=!/var/lib/enzimos-server-policy/default-zone-set
+
+[Service]
+Type=oneshot
+StateDirectory=enzimos-server-policy
+StateDirectoryMode=0700
+ExecStart=/usr/bin/firewall-offline-cmd --set-default-zone=enzimos-server
+ExecStart=/usr/bin/touch /var/lib/enzimos-server-policy/default-zone-set
+
+[Install]
+WantedBy=firewalld.service
