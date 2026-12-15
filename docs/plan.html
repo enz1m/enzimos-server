@@ -1,0 +1,929 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>enzimOS Server — product plan (Phase 1)</title>
+<style>
+  :root {
+    --page: #F6F6F8; --card: #FFFFFF; --ink: #1D1D1F; --muted: #636368; --line: #DEDEE3;
+    --accent: #1565EF; --accent-soft: #E2EEFF; --ok: #1E7E34; --ok-soft: #E3F6E8;
+    --warn: #9A5B00; --warn-soft: #FFF3D6; --bad: #D70015; --bad-soft: #FFE5E7;
+    /* enzUI dark palette (enzui-theme Palette::dark) for the mock screens */
+    --d-bg: #1D1D1F; --d-surface: #272729; --d-alt: #303032; --d-raised: #38383A;
+    --d-sel: #45454A; --d-text: #F1F1F3; --d-muted: #B3B3B5; --d-subtle: #848486;
+    --d-border: #49494B; --d-accent: #4F94FF; --d-accent-soft: #1B3763;
+    --d-ok: #30D158; --d-warn: #FFB340; --d-bad: #F87171;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--ink);
+         font: 15px/1.55 Inter, "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 1080px; margin: 0 auto; padding: 32px 24px 80px; }
+  h1 { font-size: 30px; margin: 0 0 4px; letter-spacing: -0.01em; }
+  h2 { font-size: 22px; margin: 48px 0 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+  h3 { font-size: 17px; margin: 28px 0 8px; }
+  h4 { font-size: 15px; margin: 18px 0 6px; }
+  p, li { max-width: 78ch; }
+  .sub { color: var(--muted); margin: 0 0 20px; }
+  code { font: 13px/1.4 "JetBrains Mono", ui-monospace, monospace; background: #ECECF0; padding: 1px 5px; border-radius: 5px; }
+  a { color: var(--accent); }
+  table { border-collapse: collapse; width: 100%; margin: 10px 0 18px; background: var(--card);
+          border: 1px solid var(--line); border-radius: 10px; overflow: hidden; font-size: 14px; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  th { background: #EEEEF2; font-weight: 600; }
+  tr:last-child td { border-bottom: 0; }
+  .toc { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 22px; columns: 2; }
+  .toc li { margin: 2px 0; }
+  .callout { background: var(--accent-soft); border-radius: 10px; padding: 12px 16px; margin: 14px 0; }
+  .callout.warn { background: var(--warn-soft); }
+  .callout.bad { background: var(--bad-soft); }
+  .tag { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px; white-space: nowrap; }
+  .must { background: var(--ok-soft); color: var(--ok); }
+  .should { background: var(--accent-soft); color: var(--accent); }
+  .later { background: #ECECF0; color: var(--muted); }
+  .no { background: var(--bad-soft); color: var(--bad); }
+  .yes { color: var(--ok); font-weight: 600; }
+  .part { color: var(--warn); font-weight: 600; }
+  .cite { font-size: 12px; color: var(--muted); }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  @media (max-width: 860px) { .grid2 { grid-template-columns: 1fr; } .toc { columns: 1; } }
+  figure { margin: 18px 0; }
+  figcaption { font-size: 13px; color: var(--muted); margin-top: 6px; }
+  svg text { font-family: Inter, "Segoe UI", system-ui, sans-serif; }
+
+  /* ---------- enzUI-style mock screens ---------- */
+  .mock { background: var(--d-bg); color: var(--d-text); border-radius: 14px; padding: 0; overflow: hidden;
+          font-size: 13px; line-height: 1.4; box-shadow: 0 8px 30px rgba(0,0,0,.18); }
+  .mock .bar { display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: var(--d-surface);
+               border-bottom: 1px solid var(--d-border); }
+  .mock .bar b { font-weight: 600; }
+  .mock .pillbtn { background: var(--d-alt); border-radius: 999px; padding: 4px 12px; color: var(--d-text); }
+  .mock .body { display: flex; min-height: 220px; }
+  .mock .side { width: 170px; background: var(--d-surface); padding: 10px 8px; border-right: 1px solid var(--d-border); }
+  .mock .side div { padding: 6px 10px; border-radius: 8px; color: var(--d-muted); }
+  .mock .side .on { background: var(--d-accent-soft); color: var(--d-text); }
+  .mock .content { flex: 1; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .mock .card { background: var(--d-surface); border-radius: 12px; padding: 12px; }
+  .mock .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 0;
+               border-bottom: 1px solid var(--d-border); }
+  .mock .row:last-child { border-bottom: 0; }
+  .mock .muted { color: var(--d-muted); }
+  .mock .subtle { color: var(--d-subtle); font-size: 12px; }
+  .mock .btn { background: var(--d-raised); border-radius: 8px; padding: 5px 12px; display: inline-block; }
+  .mock .btn.primary { background: var(--d-accent); color: #fff; font-weight: 600; }
+  .mock .btn.danger { color: var(--d-bad); }
+  .mock .sw { width: 34px; height: 20px; border-radius: 999px; background: var(--d-accent); position: relative; flex: none; }
+  .mock .sw::after { content: ""; position: absolute; right: 3px; top: 3px; width: 14px; height: 14px; border-radius: 50%; background: #fff; }
+  .mock .sw.off { background: var(--d-sel); }
+  .mock .sw.off::after { left: 3px; right: auto; }
+  .mock .meter { height: 6px; background: var(--d-alt); border-radius: 999px; overflow: hidden; }
+  .mock .meter i { display: block; height: 100%; background: var(--d-accent); border-radius: 999px; }
+  .mock .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+  .mock .kpi { background: var(--d-surface); border-radius: 12px; padding: 10px 12px; }
+  .mock .kpi .v { font-size: 20px; font-weight: 600; }
+  .mock .chip { display: inline-block; border-radius: 999px; padding: 1px 8px; font-size: 11px; font-weight: 600; }
+  .mock .chip.ok { background: #184628; color: #4ADE80; }
+  .mock .chip.warn { background: #4E3A18; color: #FBBF24; }
+  .mock .chip.info { background: var(--d-accent-soft); color: var(--d-accent); }
+  .mock .apps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .mock .app { background: var(--d-surface); border-radius: 12px; padding: 10px; display: flex; gap: 10px; align-items: center; }
+  .mock .ic { width: 34px; height: 34px; border-radius: 9px; flex: none; }
+  .mock .dialog { background: var(--d-raised); border-radius: 14px; padding: 16px; max-width: 360px; margin: 18px auto;
+                  box-shadow: 0 10px 30px rgba(0,0,0,.45); }
+  .mock .code { font: 600 26px/1 "JetBrains Mono", ui-monospace, monospace; letter-spacing: 6px; text-align: center;
+                background: var(--d-alt); border-radius: 10px; padding: 12px; margin: 10px 0; }
+  .mock .notif { background: rgba(56,56,58,.92); border-radius: 14px; padding: 10px 12px; display: flex; gap: 10px; max-width: 360px; }
+  .mock .disk { display: flex; align-items: center; gap: 8px; padding: 6px 8px; background: var(--d-alt); border-radius: 8px; }
+  .mock .disk .n { width: 28px; color: var(--d-subtle); }
+</style>
+</head>
+<body>
+<main>
+
+<h1>enzimOS Server: product plan</h1>
+<p class="sub">Phase 1 plan for review. Status: draft for the coordinator. Repository: <code>enz1m/enzimos-server</code> (private).</p>
+
+<div class="callout">
+<b>In one paragraph.</b> enzimOS Server is the same Arch-based enzimOS, installed by the same installer and updated through the same
+signed live-update path, with the desktop session swapped for a Rust web service and a full-screen kiosk that shows the same web UI on
+the local console. Storage imports existing Unraid, TrueNAS and Proxmox disks <em>read-only first</em> and adopts them only on request.
+Apps are reviewed, signed compose templates. Every desktop service it can reuse (installer, updates, recovery, System1, inference
+service, Mount, Restic backups, Phone Link pairing ideas, the Flatpak review pipeline) is reused and extended instead of rebuilt.
+A paired enzimOS desktop gets backups, AI offload, server shares in Files and notifications without any manual network setup.
+</div>
+
+<ol class="toc">
+  <li><a href="#features">Feature map: HexOS and Unraid</a></li>
+  <li><a href="#arch">Architecture</a></li>
+  <li><a href="#storage">Storage and migration</a></li>
+  <li><a href="#apps">App store</a></li>
+  <li><a href="#boot">Boot media</a></li>
+  <li><a href="#desktop">Desktop integration (with mock screens)</a></li>
+  <li><a href="#multi">Multiple servers</a></li>
+  <li><a href="#security">Security model</a></li>
+  <li><a href="#alpha">Alpha definition and milestones</a></li>
+  <li><a href="#questions">Open questions</a></li>
+</ol>
+
+<!-- ===================================================================== -->
+<h2 id="features">1. Feature map</h2>
+
+<p>Sources: HexOS <a href="https://hexos.com/features">features</a> and
+<a href="https://hexos.com/anyraid">AnyRAID</a>; Unraid <a href="https://unraid.net/product">product page</a>,
+<a href="https://account.unraid.net/buy">pricing</a> and the Unraid documentation (<a href="https://docs.unraid.net/unraid-os/getting-started/what-is-unraid/">overview</a>, <a href="https://docs.unraid.net/unraid-os/using-unraid-to/manage-storage/array/overview/">array</a>, <a href="https://docs.unraid.net/unraid-os/using-unraid-to/manage-storage/cache-pools/">pools</a>, <a href="https://docs.unraid.net/unraid-os/using-unraid-to/manage-storage/shares/">shares</a>, <a href="https://docs.unraid.net/unraid-os/system-administration/secure-your-server/user-management/">users</a>, <a href="https://docs.unraid.net/unraid-os/using-unraid-to/run-docker-containers/overview/">Docker</a>, <a href="https://docs.unraid.net/unraid-os/using-unraid-to/create-virtual-machines/vm-setup/">VMs</a>, <a href="https://docs.unraid.net/unraid-os/getting-started/set-up-unraid/customize-unraid-settings/">settings: notifications and UPS</a>, <a href="https://docs.unraid.net/unraid-os/using-unraid-to/customize-your-experience/plugins/">plugins</a>, <a href="https://docs.unraid.net/unraid-os/getting-started/set-up-unraid/internal-boot-faq/">internal boot</a>, <a href="https://docs.unraid.net/unraid-connect/overview-and-setup/">Unraid Connect</a>, <a href="https://docs.unraid.net/API/">API</a>, <a href="https://docs.unraid.net/unraid-os/system-administration/secure-your-server/wireguard/">WireGuard</a>, <a href="https://docs.unraid.net/unraid-os/system-administration/secure-your-server/tailscale/">Tailscale</a>). The HexOS pricing page rendered no
+content, so neither product's licensing is compared here beyond Unraid's tiers. Vendor pages are marketing claims, not
+specifications. Cells marked <i>not stated</i> mean the fetched page did not cover the topic, not that the product lacks it.</p>
+
+<p>Priority key: <span class="tag must">Must</span> = required for that milestone;
+<span class="tag should">Should</span> = planned for it but can slip one milestone;
+<span class="tag later">Later</span> = after 1.0 or demand-driven. The three columns give the earliest milestone at each level, so a row
+reading <i>Must · beta</i> means "not needed for alpha, required for beta".</p>
+
+<table>
+<tr><th style="width:15%">Area</th><th style="width:22%">HexOS</th><th style="width:22%">Unraid</th><th style="width:27%">enzimOS Server</th><th>Priority</th></tr>
+
+<tr><td><b>Arrays &amp; parity</b></td>
+<td>ZFS pools only, laid out automatically; "add drives as necessary to expand". Mixed-size pools via <b>AnyRAID</b>, marked
+"In development", new pools only. <span class="cite">features, anyraid</span></td>
+<td>"Mix and match hard drives of any size", "optional parity drives", control of how data is split across drives.
+<span class="cite">product</span> Each data disk has its own filesystem (XFS default; btrfs, ZFS, ext4); "up to two" parity drives, each at least as large as the largest data disk; drives identified by serial; scheduled correcting/non-correcting parity checks; SSDs discouraged in the array (no TRIM). <span class="cite">docs: array</span></td>
+<td><b>Flexible array</b>: independent data disks (XFS/btrfs), mergerfs view, SnapRAID parity (1–2 disks), scheduled sync and
+scrub. Unraid data disks join it unchanged. Real-time parity is evaluated later (§3).</td>
+<td><span class="tag must">Must · alpha</span> read-only Unraid view<br><span class="tag must">Must · beta</span> flexible array with parity</td></tr>
+
+<tr><td><b>ZFS / btrfs pools</b></td>
+<td>ZFS; existing ZFS pools from other NAS platforms imported "as-is". <span class="cite">features FAQ</span></td>
+<td>"single-drive pools, two-drive mirrors, or even more complex ZFS pools"; ZFS, btrfs, XFS. <span class="cite">product, buy</span></td>
+<td>ZFS mirror/RAIDZ1–2 and btrfs single/RAID1 pools; guided layout like HexOS. Import foreign ZFS read-only, adopt on request.</td>
+<td><span class="tag must">Must · alpha</span> create + import ro<br><span class="tag must">Must · beta</span> adopt rw, expand</td></tr>
+
+<tr><td><b>Cache</b></td>
+<td><i>not stated</i></td>
+<td>"cache pools to speed access to your array". <span class="cite">product</span> Up to 34 pools; btrfs default, ZFS RAIDZ1–3; the Mover runs on a schedule with per-share cache→array or array→cache. <span class="cite">docs: pools, shares</span></td>
+<td>SSD pool as share write-cache with a scheduled mover; ZFS special vdev/L2ARC as expert options.</td>
+<td><span class="tag should">Should · beta</span> mover<br><span class="tag later">Later</span> special vdev</td></tr>
+
+<tr><td><b>Shares (SMB/NFS)</b></td>
+<td>Per-user folder visibility; access from Finder/Explorer, Time Machine and Windows Backup; web file manager; "Bring Over" import from cloud/NAS/drives. <span class="cite">features</span></td>
+<td>User shares; shares mountable into VMs. <span class="cite">product</span> User shares merge top-level folders across disks (FUSE, <code>/mnt/user</code>); SMB on by default, NFSv4 and FTP optional; Time Machine export; Public/Secure/Private security modes; split levels and allocation methods. <span class="cite">docs: shares</span></td>
+<td>Samba (SMB3, signing on) and kernel NFS; per-user and per-group access; Time Machine target; web file browser; "Bring Over" via rclone (reuses Mount's rclone handling).</td>
+<td><span class="tag must">Must · alpha</span> SMB<br><span class="tag must">Must · beta</span> NFS, Time Machine, file browser<br><span class="tag should">Should · beta</span> Bring Over</td></tr>
+
+<tr><td><b>Snapshots</b></td>
+<td><i>not stated</i> (apps "backed up nightly")</td>
+<td>ZFS snapshots and clones on ZFS pools; VM snapshots (qcow2) in 7.x. <span class="cite">docs: ZFS storage, VMs</span></td>
+<td>Scheduled ZFS/btrfs snapshots with retention; exposed as Windows "Previous Versions" and in desktop Files history.</td>
+<td><span class="tag must">Must · alpha</span> schedule<br><span class="tag should">Should · beta</span> Previous Versions</td></tr>
+
+<tr><td><b>Drive health</b></td>
+<td>Drive Certification before use; Deep Check; Hardware Advisor matched against reported issues. <span class="cite">features</span></td>
+<td>Parity checks; automatic check after an unsafe shutdown. <span class="cite">docs: array health</span></td>
+<td>SMART summary and alerts, burn-in test before adding a disk, scheduled scrubs/parity checks.</td>
+<td><span class="tag must">Must · alpha</span> SMART<br><span class="tag should">Should · beta</span> burn-in<br><span class="tag later">Later</span> hardware advisor</td></tr>
+
+<tr><td><b>Docker apps &amp; store</b></td>
+<td>One-click install, "hundreds of apps", apps backed up nightly before updates; Arcade game servers. <span class="cite">features</span></td>
+<td>Docker manager; Community Apps "10,000+ apps and plugins", user-submitted; containers isolated. <span class="cite">product, buy</span> Docs: CA offers "over 2,000" containers and plugins; templates are XML on the flash drive; Docker Compose "not natively supported". <span class="cite">docs: Docker, CA</span></td>
+<td>Reviewed, signed compose templates; one-click install with typed settings; pre-update snapshot and rollback; custom compose for experts; import of a user's own Unraid templates.</td>
+<td><span class="tag must">Must · alpha</span> ~10 curated apps<br><span class="tag must">Must · beta</span> submissions, custom compose<br><span class="tag later">Later</span> game servers</td></tr>
+
+<tr><td><b>VMs</b></td>
+<td>VM catalogue (Windows, Linux, HA OS…), browser console "even from your phone", hardware passthrough. <span class="cite">features</span></td>
+<td>"Create any Linux VM", graphics passthrough for gaming/editing. <span class="cite">product</span> QEMU/libvirt, OVMF, VirtIO; 7.x adds VM snapshots, templates, VirGL/QXL, Intel iGPU SR-IOV. <span class="cite">docs: overview, VMs</span></td>
+<td>QEMU/KVM via libvirt, catalogue templates, noVNC/SPICE console in the web UI, Proxmox VM import.</td>
+<td><span class="tag must">Must · beta</span><br><span class="tag should">Should · beta</span> Proxmox import</td></tr>
+
+<tr><td><b>GPU passthrough</b></td>
+<td>"Hardware passthrough" for VMs. <span class="cite">features</span></td>
+<td>Pass a graphics card through to a VM. <span class="cite">product</span> VFIO binding under Tools › System Devices; IOMMU required; ACS override option. <span class="cite">docs: VMs</span></td>
+<td>Device sharing into containers (render node, NVIDIA CDI) for transcoding and AI; VFIO passthrough with IOMMU group check for VMs.</td>
+<td><span class="tag must">Must · alpha</span> GPU in containers/AI<br><span class="tag should">Should · beta</span> VFIO<br><span class="tag must">Must · 1.0</span> VFIO</td></tr>
+
+<tr><td><b>Users &amp; permissions</b></td>
+<td>"Create a user for everyone in your home", per-user folder visibility. <span class="cite">features</span></td>
+<td>Root is the single administrator; share users get SMB/NFS/FTP access only (no web UI); per-share read or read/write. <span class="cite">docs: users</span></td>
+<td>Admin and member roles, per-share read/write, per-user app visibility; TOTP and passkeys.</td>
+<td><span class="tag must">Must · alpha</span> roles + shares + TOTP<br><span class="tag should">Should · beta</span> passkeys</td></tr>
+
+<tr><td><b>Remote access</b></td>
+<td>"Control your server from anywhere… No setup necessary" (technology not named). <span class="cite">features</span></td>
+<td>Tailscale ("zero configuration… Built on WireGuard"); VPN. <span class="cite">product, buy</span> Built-in WireGuard VPN manager with QR peers; Tailscale plugin recommended; Connect can publish the web UI via UPnP or a WAN port; docs advise not exposing the web UI. <span class="cite">docs: WireGuard, Tailscale, Connect</span></td>
+<td>Built-in WireGuard with automatic peer provisioning for paired desktops and phones; optional Tailscale app; a hosted relay later.</td>
+<td><span class="tag must">Must · beta</span> WireGuard<br><span class="tag later">Later</span> relay</td></tr>
+
+<tr><td><b>Notifications</b></td>
+<td>On the Command Deck and "emails for anything critical". <span class="cite">features</span></td>
+<td>Browser, email (SMTP) and agents: Discord, Gotify, ntfy, Pushover, Slack, Telegram and others. <span class="cite">docs: settings</span></td>
+<td>In-UI centre; paired desktop Shell notifications; Phone Link; email (SMTP); ntfy/Gotify/webhook.</td>
+<td><span class="tag must">Must · alpha</span> UI + desktop<br><span class="tag must">Must · beta</span> email, webhook</td></tr>
+
+<tr><td><b>Plugins</b></td>
+<td><i>not stated</i></td>
+<td>Plugins through Community Apps. <span class="cite">product</span> Plugins "integrate directly with Unraid OS"; docs advise containers where possible; safe-mode boot disables them. <span class="cite">docs: plugins</span></td>
+<td>No root plugins. Extension points are apps (containers) and signed system extensions (sysext) for drivers only.</td>
+<td><span class="tag no">No root plugins</span><br><span class="tag should">Should · 1.0</span> UI widgets from apps</td></tr>
+
+<tr><td><b>UPS</b></td>
+<td>USB or network UPS, watches battery, safe shutdown. <span class="cite">features</span></td>
+<td>APC-compatible UPS with shutdown policies. <span class="cite">docs: settings</span></td>
+<td>NUT: USB and network UPS, shutdown policy, server acts as NUT server for paired desktops and other servers.</td>
+<td><span class="tag should">Should · alpha</span><br><span class="tag must">Must · beta</span></td></tr>
+
+<tr><td><b>Backups</b></td>
+<td>"Buddy backups" to a friend's or your own other server, encrypted by default; restore a folder or a whole server. <span class="cite">features</span></td>
+<td>Flash (config) backup as a zip, automated via Unraid Connect (latest only, not encrypted). <span class="cite">docs: Connect</span></td>
+<td>Desktop → server (Restic, append-only); server → second server or cloud; config backup; full-server restore onto new hardware.</td>
+<td><span class="tag must">Must · alpha</span> desktop → server<br><span class="tag must">Must · beta</span> server → server, config<br><span class="tag later">Later</span> buddy backups</td></tr>
+
+<tr><td><b>Dashboard</b></td>
+<td>"Command Deck", customisable, responsive on phones; "TrueNAS UI is always there"; one-tap OS and app updates; 12+ languages. <span class="cite">features</span></td>
+<td>Web UI for array, Docker and VMs. <span class="cite">product</span> Tile dashboard; GraphQL API built in from 7.2 with API keys and OIDC. <span class="cite">docs: web GUI, API</span></td>
+<td>Full-screen web UI on console and LAN in enzUI's design language, responsive, localised through the same Fluent catalogues; documented REST API.</td>
+<td><span class="tag must">Must · alpha</span></td></tr>
+
+<tr><td><b>Boot media</b></td>
+<td>Runs on TrueNAS (installed to a boot drive). <span class="cite">features</span></td>
+<td>USB flash historically; now "Boot from internal storage … with optional mirrored boot". <span class="cite">product</span> Boots from USB into a RAM root filesystem, config on the stick; stick needs a unique GUID, licence moves with it; internal boot (7.3+) optional with ZFS-mirrored boot. <span class="cite">docs: overview, internal boot</span></td>
+<td>Boot-drive install (same installer) and a USB-stick image mode with A/B slots (§5).</td>
+<td><span class="tag must">Must · alpha</span> boot drive<br><span class="tag must">Must · beta</span> USB</td></tr>
+
+<tr><td><b>Desktop integration</b></td>
+<td>Finder/Explorer, Time Machine, Windows Backup. <span class="cite">features</span></td>
+<td><i>not stated</i></td>
+<td>Pairing, backups, AI offload, Files, Photos/media, remote access, Shell notifications (§6). This is our differentiator.</td>
+<td><span class="tag must">Must · alpha</span> pairing, backups, Files, AI, notifications</td></tr>
+
+<tr><td><b>Multiple servers</b></td>
+<td>Backups to "another of your own" server. <span class="cite">features</span></td>
+<td>Tailscale "linking servers". <span class="cite">product</span> Connect: "Manage multiple servers from a single dashboard". <span class="cite">docs: Connect</span></td>
+<td>One trust domain, one dashboard, replicated backups, dataset replication, manual failover (§7).</td>
+<td><span class="tag must">Must · 1.0</span><br><span class="tag should">Should · beta</span> replicated backups</td></tr>
+
+<tr><td><b>AI</b></td>
+<td><i>not stated</i></td>
+<td><i>not stated</i></td>
+<td>Shared inference service for the household; desktop Assistant offload; app integrations (e.g. Immich, Paperless).</td>
+<td><span class="tag must">Must · alpha</span></td></tr>
+
+<tr><td><b>Licensing</b></td>
+<td>Not retrieved (pricing page rendered no content).</td>
+<td>Starter $49 (6 devices), Unleashed $109, Lifetime $249; one year of updates except Lifetime; 30-day trial. <span class="cite">buy</span></td>
+<td>Open source like the rest of enzimOS; see open question Q12.</td>
+<td>—</td></tr>
+</table>
+
+<!-- ===================================================================== -->
+<h2 id="arch">2. Architecture</h2>
+
+<figure>
+<svg viewBox="0 0 1000 470" width="100%" role="img" aria-label="Service layout">
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#636368"/></marker></defs>
+  <!-- clients -->
+  <rect x="10" y="10" width="230" height="140" rx="12" fill="#E2EEFF"/>
+  <text x="24" y="34" font-size="15" font-weight="600">Clients</text>
+  <text x="24" y="58" font-size="13">Browser on the LAN</text>
+  <text x="24" y="78" font-size="13">Local console kiosk</text>
+  <text x="24" y="98" font-size="13">Paired desktops (Server Link)</text>
+  <text x="24" y="118" font-size="13">Phone (Phone Link app)</text>
+  <text x="24" y="138" font-size="13">Other servers (trust domain)</text>
+  <!-- api -->
+  <rect x="300" y="10" width="300" height="140" rx="12" fill="#FFFFFF" stroke="#1565EF" stroke-width="2"/>
+  <text x="314" y="34" font-size="15" font-weight="600">enzimos-server-api</text>
+  <text x="314" y="56" font-size="13">Rust (axum, rustls) · unprivileged user</text>
+  <text x="314" y="76" font-size="13">HTTPS :443 · REST + SSE · static UI</text>
+  <text x="314" y="96" font-size="13">Auth, sessions, device tokens, TOTP</text>
+  <text x="314" y="116" font-size="13">Restic REST endpoint (append-only)</text>
+  <text x="314" y="136" font-size="13">AI proxy to the inference service</text>
+  <line x1="240" y1="80" x2="298" y2="80" stroke="#636368" stroke-width="1.5" marker-end="url(#a)"/>
+  <!-- system service -->
+  <rect x="300" y="190" width="300" height="120" rx="12" fill="#FFFFFF" stroke="#1E7E34" stroke-width="2"/>
+  <text x="314" y="214" font-size="15" font-weight="600">enzimos-server-system (root)</text>
+  <text x="314" y="236" font-size="13">D-Bus dev.enzim.ServerSystem1</text>
+  <text x="314" y="256" font-size="13">plan / submit / status / cancel</text>
+  <text x="314" y="276" font-size="13">pools, shares, users, apps, VMs</text>
+  <text x="314" y="296" font-size="13">only the API's uid may call it</text>
+  <line x1="450" y1="150" x2="450" y2="188" stroke="#636368" stroke-width="1.5" marker-end="url(#a)"/>
+  <!-- reused services -->
+  <rect x="650" y="10" width="340" height="300" rx="12" fill="#E3F6E8"/>
+  <text x="664" y="34" font-size="15" font-weight="600">Reused enzimOS services</text>
+  <text x="664" y="58" font-size="13">System1 backend (updates, backups, power)</text>
+  <text x="664" y="80" font-size="13">enzimos-updates + live-update gate</text>
+  <text x="664" y="102" font-size="13">Recovery env + recovery tools</text>
+  <text x="664" y="124" font-size="13">Inference service (system instance)</text>
+  <text x="664" y="146" font-size="13">Remote Access (SSH host, firewall guard)</text>
+  <text x="664" y="168" font-size="13">oo7 keyring, firewalld, NetworkManager</text>
+  <text x="664" y="190" font-size="13">Installer backend (server plan)</text>
+  <text x="664" y="212" font-size="13">TUF publisher (app catalogue signing)</text>
+  <text x="664" y="240" font-size="13" fill="#636368">Third-party: OpenZFS, Samba, nfsd,</text>
+  <text x="664" y="260" font-size="13" fill="#636368">Docker, libvirt/QEMU, NUT, SnapRAID,</text>
+  <text x="664" y="280" font-size="13" fill="#636368">mergerfs, WireGuard, smartmontools</text>
+  <line x1="600" y1="80" x2="648" y2="80" stroke="#636368" stroke-width="1.5" marker-end="url(#a)"/>
+  <line x1="600" y1="250" x2="648" y2="250" stroke="#636368" stroke-width="1.5" marker-end="url(#a)"/>
+  <!-- console -->
+  <rect x="10" y="190" width="230" height="120" rx="12" fill="#FFF3D6"/>
+  <text x="24" y="214" font-size="15" font-weight="600">Local console</text>
+  <text x="24" y="236" font-size="13">greetd → cage (kiosk) →</text>
+  <text x="24" y="256" font-size="13">enzimos-server-console</text>
+  <text x="24" y="276" font-size="13">(enzim-webkit-rs view)</text>
+  <text x="24" y="296" font-size="13">TTY fallback: IP + QR + PIN</text>
+  <line x1="240" y1="230" x2="298" y2="120" stroke="#636368" stroke-width="1.5" marker-end="url(#a)"/>
+  <!-- data -->
+  <rect x="10" y="350" width="980" height="110" rx="12" fill="#ECECF0"/>
+  <text x="24" y="374" font-size="15" font-weight="600">Disks</text>
+  <rect x="24" y="386" width="220" height="60" rx="8" fill="#fff"/><text x="36" y="410" font-size="13">Boot: drive (btrfs root,</text><text x="36" y="430" font-size="13">generations) or USB (A/B)</text>
+  <rect x="260" y="386" width="220" height="60" rx="8" fill="#fff"/><text x="272" y="410" font-size="13">ZFS / btrfs pools</text><text x="272" y="430" font-size="13">datasets per share and app</text>
+  <rect x="496" y="386" width="220" height="60" rx="8" fill="#fff"/><text x="508" y="410" font-size="13">Flexible array</text><text x="508" y="430" font-size="13">XFS/btrfs + SnapRAID parity</text>
+  <rect x="732" y="386" width="244" height="60" rx="8" fill="#fff"/><text x="744" y="410" font-size="13">Imported (read-only until</text><text x="744" y="430" font-size="13">adopted): Unraid, ZFS, LVM</text>
+  <line x1="450" y1="310" x2="450" y2="348" stroke="#636368" stroke-width="1.5" marker-end="url(#a)"/>
+</svg>
+<figcaption>Figure 1. Service layout. The public-facing HTTP parser runs unprivileged; all privileged work goes through one root service with
+the System1 plan/submit pattern.</figcaption>
+</figure>
+
+<h3>2.1 Base image and what it shares with the desktop</h3>
+<table>
+<tr><th>Layer</th><th>Shared with desktop</th><th>Server-specific</th></tr>
+<tr><td>Arch base, kernels</td><td>Same Arch cohort, same <code>enzimos</code>/<code>enzimos-os</code> repos and keyring</td>
+<td>Default kernel <code>linux-lts</code> only (ZFS and NVIDIA module coupling); regular kernel opt-in</td></tr>
+<tr><td>OS policy</td><td><code>enzimos-native-runtime</code> (System1, live-update gate), <code>enzimos-recovery-env</code>, <code>enzimos-recovery-tools</code>, <code>enzimos-updates</code></td>
+<td><code>enzimos-server-policy</code>: firewall zones, sysctl, journald limits, server tmpfiles, no desktop session; meta package <code>enzimos-server</code></td></tr>
+<tr><td>Update path</td><td>TUF metadata, signed pacman cohort, live transaction, boot/root generations, boot-entry publication</td>
+<td>Separate <code>server</code> channel (same packages plus server ones); maintenance window; apps and VMs are quiesced around reboots; USB mode uses image targets (§5)</td></tr>
+<tr><td>Recovery</td><td>Recovery UKI, snapshot rollback, Restic restore</td><td>Recovery adds "export config" and "import pools read-only" so data is reachable from recovery</td></tr>
+<tr><td>Installer</td><td><code>enzimos-installer</code> + <code>enzimos-installer-ui</code></td><td>"Server" edition in the plan: no desktop payload, hostname and static IP step, boot-drive vs USB image choice, data disks left untouched</td></tr>
+<tr><td>Not installed</td><td colspan="2">Shell, compositor, Flatpak app fleet, Phone Link host, dictation. The console uses a minimal kiosk (§2.3).</td></tr>
+</table>
+<p>The server image is built by <code>enzimos-build</code> from the same verified package inputs with a <code>server</code> profile, so a
+server release never needs a separate Arch snapshot. Pools and app data are never part of OS rollback: rolling back the OS leaves
+<code>/srv</code> datasets alone, exactly as rollback leaves <code>/home</code> alone on the desktop.</p>
+
+<h3>2.2 Web UI stack</h3>
+<ul>
+<li><b>Backend:</b> one Rust binary, <code>enzimos-server-api</code> (tokio, axum, rustls, sqlx/SQLite for its own state). It serves the
+UI's static files from the binary and an OpenAPI-described JSON API. Live data (CPU, disks, jobs, logs) uses server-sent events.</li>
+<li><b>Frontend:</b> TypeScript + Svelte 5 compiled to a static bundle (no Node at runtime, roughly 150–250 KB). API types are generated
+from the Rust types (<code>ts-rs</code>) so client and server cannot drift. Alternative: Leptos (Rust/WASM); see Q2.</li>
+<li><b>Looking like enzUI:</b> a build step in this repo exports <code>enzui-theme</code>'s palettes (light and dark), radius, spacing,
+type ramp and motion tokens as CSS custom properties, pinned to the same enzUI revision as the desktop. A small component kit mirrors
+enzUI widgets one for one: sidebar list, list rows, switches, segmented control, pill buttons, cards, dialogs, toasts, meters. A
+token-parity test fails the build if the exported tokens differ from the pinned crate. Strings live in Fluent <code>.ftl</code>
+catalogues (<code>@fluent/bundle</code>), so translators work exactly as for the desktop apps. The mock screens in this plan use those
+tokens.</li>
+<li><b>Accessibility:</b> semantic HTML, keyboard navigation and focus rings like enzUI, reduced-motion respected.</li>
+</ul>
+
+<h3>2.3 Local console kiosk</h3>
+<p><code>greetd</code> autostarts <code>cage</code> (a single-app Wayland kiosk compositor, in Arch) running
+<code>enzimos-server-console</code>, a small binary that embeds our WebKit engine (<code>enzim-webkit-rs</code>) with no URL bar and
+loads <code>https://localhost</code>. The console is a privileged location, so it can show first-run setup, the pairing code and the
+server's TLS fingerprint. Admin actions still need a sign-in; the console session times out to a status screen (name, address, QR code
+for the LAN URL, health). If no GPU/DRM output works, a text console (<code>enzimos-server-tty</code>) shows the same address, QR code
+and a one-time setup PIN. The kiosk runs as its own user with no access to the API's state.</p>
+<p>Reuse note: the greeter fallback and recovery session already run a private compositor on greetd; the kiosk follows that pattern
+instead of the full Shell. See Q14 for the engine choice.</p>
+
+<h3>2.4 API, authentication and TLS</h3>
+<ul>
+<li><b>API.</b> REST over HTTPS, versioned under <code>/api/v1</code>, OpenAPI document served by the server. Long operations return
+an operation ID with the System1 semantics: plan → review → submit → status, with durable receipts and "uncertain outcome blocks
+replay".</li>
+<li><b>Users.</b> Server accounts are real Unix accounts (no shell, home under <code>/srv/home</code>) so file ownership on shares and
+in SMB/NFS is consistent. The API keeps its own argon2id password hashes and roles; setting a password also updates the Samba
+password database.</li>
+<li><b>Sessions.</b> HttpOnly, Secure, SameSite=Strict cookies, CSRF token on every mutation, idle and absolute timeouts, per-IP and
+per-account rate limits with backoff (not lockout, to avoid the faillock trap we know from the desktop).</li>
+<li><b>Second factor.</b> TOTP at alpha (required for admins once remote access is enabled), WebAuthn passkeys at beta, recovery codes.</li>
+<li><b>Devices.</b> A paired desktop or phone gets an Ed25519 device key and a server-issued client certificate (mutual TLS) bound to one
+server user and a capability set. Revocation is immediate and per device.</li>
+<li><b>TLS.</b> Each server creates a private CA on first boot (key on disk, TPM-sealed where a TPM exists) and issues its own
+certificate for its hostname, <code>.local</code> name and addresses. Desktops pin the CA during pairing, so they never see a warning.
+Browsers see the CA fingerprint on the console and can install the CA from the UI. A public name with a real certificate is Q6.</li>
+</ul>
+
+<h3>2.5 Service layout: reused services and what each needs</h3>
+<table>
+<tr><th>Service</th><th>Role on the server</th><th>Change needed</th><th>Size</th></tr>
+<tr><td>Installer backend + UI</td><td>Install the server edition</td><td>Edition field in the plan; skip desktop payload; boot-drive/USB choice; never touch disks not selected; hostname + static IP</td><td>M</td></tr>
+<tr><td>enzimos-updates, live-update gate</td><td>OS updates</td><td>Server channel; maintenance window + auto-apply; quiesce containers/VMs before reboot; refuse kernel updates the installed ZFS module does not support</td><td>M</td></tr>
+<tr><td>System1 (enzimos-packages)</td><td>Backups of the server's own config, power, firmware</td><td>Expose a server-side caller (the server system service) without a logind session; add <code>server</code> backup destination kind on the <em>desktop</em> side</td><td>M</td></tr>
+<tr><td>Recovery env/tools</td><td>Rollback, restore</td><td>Server recovery menu entries; import pools read-only in recovery</td><td>S</td></tr>
+<tr><td>Inference service</td><td>Household AI</td><td>System instance under a dedicated <code>enzimos-ai</code> user; per-client fair queueing and admission (today: one active + one waiting); model management from the web UI</td><td>M</td></tr>
+<tr><td>AI gateway (desktop)</td><td>Route Assistant to the server</td><td>New provider kind <code>enzimos-server</code> (pinned CA, device cert, OpenAI-compatible); still no silent local→remote fallback</td><td>S</td></tr>
+<tr><td>Mount (desktop)</td><td>Server shares in Files</td><td>"Servers" location source from Server Link; SMB credentials from pairing, kept in oo7</td><td>S</td></tr>
+<tr><td>Remote Access</td><td>SSH to the server, firewall guard</td><td>Run without a desktop session; reuse the reviewed-network firewall guard for the web UI and WireGuard ports</td><td>S</td></tr>
+<tr><td>Phone Link</td><td>Phone sees server status, notifications</td><td>Reuse its pairing pattern (single-use QR secret, pinned TLS); Android app gains a "Servers" tab (Later)</td><td>M</td></tr>
+<tr><td>Flatpak repo tooling, app submissions</td><td>App catalogue pipeline</td><td>Reuse review flow, CI checks and TUF signing ideas for compose templates (§4)</td><td>M</td></tr>
+<tr><td>Store (desktop)</td><td>—</td><td>None at alpha. Later: "Install on my server" for server apps.</td><td>—</td></tr>
+<tr><td>Files (desktop)</td><td>Browse shares, previous versions</td><td>Sidebar entry from Mount; snapshot history from the server's snapshots (beta)</td><td>S</td></tr>
+</table>
+
+<h4>New components (all in <code>enz1m/enzimos-server</code>)</h4>
+<table>
+<tr><th>Name</th><th>Kind</th><th>Runs on</th></tr>
+<tr><td><code>enzimos-server-api</code></td><td>HTTPS API + UI, unprivileged</td><td>server</td></tr>
+<tr><td><code>enzimos-server-system</code></td><td>root D-Bus service <code>dev.enzim.ServerSystem1</code></td><td>server</td></tr>
+<tr><td><code>enzimos-server-console</code>, <code>enzimos-server-tty</code></td><td>kiosk and text console</td><td>server</td></tr>
+<tr><td><code>enzimos-server-cli</code></td><td>admin CLI over the same API</td><td>server</td></tr>
+<tr><td><code>enzimos-server-link</code></td><td>user service <code>dev.enzim.ServerLink1</code>: pairing, discovery, notifications, WireGuard on demand</td><td>desktop</td></tr>
+<tr><td><code>enzimos-server-policy</code>, <code>enzimos-server</code></td><td>policy and meta packages</td><td>server</td></tr>
+<tr><td>Settings › Servers page</td><td>Shell page (lives in <code>enzimos-shell</code>)</td><td>desktop</td></tr>
+</table>
+
+<!-- ===================================================================== -->
+<h2 id="storage">3. Storage and migration</h2>
+
+<div class="callout bad"><b>Rule zero.</b> A disk we did not create is mounted read-only, with log replay disabled, until the user
+explicitly adopts it on a screen that names every disk by model and serial. No automatic action ever writes to a foreign disk.</div>
+
+<h3>3.1 Detection</h3>
+<p>On boot and on hot-plug the system service builds a disk inventory from udev, <code>blkid</code>/<code>lsblk</code> and
+<code>smartctl</code>, keyed by WWN or serial, never by <code>/dev/sdX</code>. It classifies each disk:</p>
+<table>
+<tr><th>Signature</th><th>Classified as</th></tr>
+<tr><td>ZFS label (<code>zpool import</code> scan)</td><td>ZFS pool member; pool name, GUID, last host, feature flags, encryption roots</td></tr>
+<tr><td>XFS/btrfs partition starting at sector 64 or 2048, plus an Unraid flash config if available</td><td>Unraid data disk</td></tr>
+<tr><td>No filesystem, size ≥ largest data disk, same controller set as Unraid data disks</td><td>Probable Unraid parity (P or Q); never written</td></tr>
+<tr><td>LVM PV with VG <code>pve</code> and a thin pool</td><td>Proxmox LVM-thin</td></tr>
+<tr><td>ext4/XFS/btrfs/NTFS/exFAT</td><td>Plain data disk</td></tr>
+<tr><td>Anything else, or ambiguous</td><td>Unknown: shown, never touched</td></tr>
+</table>
+
+<h3>3.2 Unraid arrays</h3>
+<p><b>On-disk format.</b> Each Unraid data disk holds an ordinary XFS, btrfs or ZFS filesystem. Parity disk P is the XOR of all data
+disks at the same offset; Q (dual parity) is a Reed–Solomon syndrome. Parity disks have no filesystem. Disk assignments, share settings
+and Docker templates live on the Unraid flash drive (<code>config/super.dat</code>, <code>config/shares/*.cfg</code>,
+<code>config/plugins/dockerMan/templates-user/*.xml</code>). <span class="cite">This format summary is from our own knowledge and the
+Unraid docs fetch (own filesystem per data disk, at most two parity disks at least as large as the largest data disk, user templates in <code>config/plugins/dockerMan/templates-user</code>, users in <code>config/shadow</code>/<code>config/smbpasswd</code>). The XOR/Reed–Solomon parity layout and partition offsets are from our own knowledge; the import step re-checks it on real disks before adoption is offered.</span></p>
+<ol>
+<li><b>Read-only view (alpha).</b> Mount each data disk read-only (<code>ro,norecovery</code> for XFS, <code>ro,rescue=nologreplay</code>
+for btrfs). Merge their top-level folders with <code>mergerfs</code> into one read-only view per Unraid share. Expose it as read-only
+SMB shares straight away. Parity disks are left alone, so <b>Unraid's parity stays valid</b> and the user can go back to Unraid at any
+time. If the user plugs in the Unraid flash drive, read share names, users and templates from it to pre-fill the adoption plan.</li>
+<li><b>Adopt (beta).</b> Data disks become members of our flexible array <em>in place</em>, with no copying: mergerfs read-write union and
+SnapRAID parity. Because SnapRAID parity is a file on a filesystem, the old parity disk must be formatted, so adoption has a window with
+no parity. Safeguards: offer to run a SnapRAID sync onto a <em>new</em> spare disk first and only then reuse the old parity disk; or
+require a confirmed backup; or accept the risk with typed confirmation. SMART checks gate adoption.</li>
+<li><b>Real-time parity (later).</b> Keeping Unraid-compatible real-time parity would need Unraid's md array driver. A community
+out-of-tree port of the open-source Unraid md driver exists (for example the NonRAID project). Evaluate its licence, maintenance and
+on-disk compatibility before considering it; it is not on the alpha or beta path.</li>
+</ol>
+
+<h3>3.3 TrueNAS ZFS pools</h3>
+<ol>
+<li><b>Compatibility check.</b> Read the pool's feature flags and compare with our OpenZFS version. TrueNAS SCALE and CORE pools both
+import on Linux OpenZFS when no unsupported feature is active. We never run <code>zpool upgrade</code> automatically.</li>
+<li><b>Read-only import (alpha).</b> <code>zpool import -o readonly=on -N -R /run/enzimos-server/import/&lt;guid&gt; &lt;guid&gt;</code>,
+then mount the datasets. Encrypted datasets ask for the passphrase or the key file from the TrueNAS key export. A pool not exported
+from its last host needs <code>-f</code>; we say so, and recommend exporting it in TrueNAS first.</li>
+<li><b>Adopt (beta).</b> Snapshot every dataset (<code>@enzimos-adopt-&lt;time&gt;</code>), import read-write, set our hostid. Map
+datasets to shares. From a TrueNAS configuration export (<code>freenas-v1.db</code>), read SMB/NFS shares and users to propose
+equivalents. TrueNAS 24.10+ apps are Docker compose under <code>.ix-apps</code>: offer to re-create them from our catalogue or as custom
+compose, keeping their data datasets. Older k3s apps (<code>ix-applications</code>) keep their data, but the apps themselves are not
+migrated.</li>
+</ol>
+
+<h3>3.4 Proxmox storage</h3>
+<ul>
+<li><b>ZFS (<code>rpool</code>, <code>local-zfs</code>).</b> Same as TrueNAS. VM disks are zvols named <code>vm-&lt;id&gt;-disk-&lt;n&gt;</code>.</li>
+<li><b>LVM-thin (<code>pve/data</code>).</b> Activate logical volumes read-only (<code>lvchange -ay -pr</code>) and never activate the
+thin pool read-write until adoption. Directory storage with qcow2/raw files is mounted read-only.</li>
+<li><b>VMs (beta).</b> Read VM definitions from <code>/etc/pve/qemu-server/*.conf</code> (or the cluster database
+<code>config.db</code> when only the disk is present) and convert them to libvirt domains. A test boot uses a qcow2 overlay on top of the
+read-only original, so trying a VM changes nothing. Adoption converts or moves disks into one of our pools. LXC containers are listed;
+we keep their data but do not migrate them (Later).</li>
+</ul>
+
+<h3>3.5 Read-only first vs fully adopted</h3>
+<table>
+<tr><th>Source</th><th>Read-only (alpha)</th><th>Adopt (beta)</th><th>Not supported</th></tr>
+<tr><td>Unraid XFS/btrfs data disks</td><td class="yes">Yes, merged view, SMB</td><td class="yes">In place, SnapRAID parity</td><td>Unraid-compatible real-time parity</td></tr>
+<tr><td>Unraid ZFS disks / pools</td><td class="yes">Yes</td><td class="yes">Yes</td><td>—</td></tr>
+<tr><td>Unraid encrypted (LUKS) disks</td><td class="part">With passphrase or keyfile</td><td class="yes">Yes</td><td>—</td></tr>
+<tr><td>TrueNAS ZFS</td><td class="yes">Yes</td><td class="yes">Yes, shares and users proposed</td><td>Pools with newer feature flags than ours</td></tr>
+<tr><td>Proxmox ZFS / LVM-thin / dir</td><td class="yes">Yes, VM disks readable</td><td class="part">VMs at beta</td><td>LXC migration, Ceph</td></tr>
+<tr><td>Single ext4/XFS/btrfs/NTFS disk</td><td class="yes">Yes</td><td class="yes">As a share or pool member</td><td>—</td></tr>
+<tr><td>Hardware RAID, mdraid</td><td class="part">mdraid assembled read-only</td><td class="later">Later</td><td>Conversion in place</td></tr>
+</table>
+
+<h3>3.6 Risks and "never lose data" safeguards</h3>
+<table>
+<tr><th>Risk</th><th>Safeguard</th></tr>
+<tr><td>Writing to the wrong disk</td><td>Disk identity by WWN/serial plus a reviewed plan bound to those identities (System1 pattern); plan is rejected if any identity changes</td></tr>
+<tr><td>Read-only mount still writes (journal replay)</td><td><code>norecovery</code>/<code>nologreplay</code>; ZFS <code>readonly=on</code>; LVM <code>-pr</code>; fixtures verify zero writes by checksumming the raw devices before and after</td></tr>
+<tr><td>Losing parity protection during adoption</td><td>Parity-first sync to a spare, or backup confirmation, or typed acceptance; old parity untouched until new parity verifies</td></tr>
+<tr><td>Irreversible ZFS upgrade</td><td>Never automatic; shown as a separate, explained action</td></tr>
+<tr><td>Kernel update breaks ZFS</td><td>LTS kernel; ZFS module prebuilt per kernel in the same cohort; the update gate refuses a kernel without a matching module</td></tr>
+<tr><td>Failing disk dies during import</td><td>SMART gate; read-only import first; offer copy-off before any adoption</td></tr>
+<tr><td>OS rollback touching data</td><td>Pools live outside root generations; rollback never touches <code>/srv</code></td></tr>
+<tr><td>Interrupted adoption</td><td>Durable step receipts; recovery can resume or roll back to the pre-adoption snapshot</td></tr>
+<tr><td>Going back to the old OS</td><td>Until adoption, the old OS can boot unchanged; the import report says exactly what would change</td></tr>
+</table>
+
+<h3>3.7 Mock: import screen</h3>
+<div class="mock">
+  <div class="bar"><b>Storage</b><span class="muted">› Import disks</span><span style="flex:1"></span><span class="pillbtn">Help</span></div>
+  <div class="body">
+    <div class="side"><div>Overview</div><div>Pools</div><div>Shares</div><div class="on">Import disks</div><div>Snapshots</div><div>Health</div></div>
+    <div class="content">
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center"><b>Unraid array found</b><span class="chip info">Read-only</span></div>
+        <div class="subtle" style="margin:4px 0 10px">4 data disks · 1 parity disk · from flash config “tower”</div>
+        <div style="display:grid;gap:6px">
+          <div class="disk"><span class="n">D1</span>WDC WD80EFZZ · ZA1… · XFS · 8 TB<span style="flex:1"></span><span class="chip ok">Healthy</span></div>
+          <div class="disk"><span class="n">D2</span>ST8000VN004 · WKD… · XFS · 8 TB<span style="flex:1"></span><span class="chip ok">Healthy</span></div>
+          <div class="disk"><span class="n">D3</span>WDC WD40EFRX · WCC… · btrfs · 4 TB<span style="flex:1"></span><span class="chip warn">12 reallocated</span></div>
+          <div class="disk"><span class="n">P</span>ST10000VN · ZA2… · parity · 10 TB<span style="flex:1"></span><span class="subtle">left untouched</span></div>
+        </div>
+        <div class="subtle" style="margin-top:10px">Shares found: media, photos, backups, appdata. Your Unraid parity stays valid while disks are read-only.</div>
+        <div style="margin-top:10px;display:flex;gap:8px"><span class="btn primary">Show shares read-only</span><span class="btn">Plan adoption…</span></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ===================================================================== -->
+<h2 id="apps">4. App store</h2>
+
+<h3>4.1 Format</h3>
+<p>An app is a directory in the catalogue repository: <code>app.toml</code> (identity, version, description, categories, screenshots,
+declared permissions and settings) plus a restricted <code>compose.yaml</code>. The server never runs arbitrary compose from the catalogue;
+it renders the compose file from the template and the user's settings and checks it against the declared permissions.</p>
+<table>
+<tr><th>Declared in app.toml</th><th>Example</th><th>Enforced as</th></tr>
+<tr><td>Images, pinned by digest</td><td><code>ghcr.io/immich-app/immich-server@sha256:…</code></td><td>Pull by digest only</td></tr>
+<tr><td>Storage</td><td><code>photos = { share = true, access = "rw" }</code>, <code>data = { dataset = true }</code></td><td>User picks a share; app data gets its own dataset (snapshot unit)</td></tr>
+<tr><td>Network</td><td><code>web = 2283</code>, <code>lan_ports = []</code></td><td>Per-app bridge network; web UI behind the server's reverse proxy; host network only if declared and reviewed</td></tr>
+<tr><td>Devices</td><td><code>gpu = "optional"</code></td><td>Render node or NVIDIA CDI device only when granted</td></tr>
+<tr><td>Privileges</td><td><code>capabilities = []</code></td><td><code>no-new-privileges</code>, all caps dropped unless listed, never <code>privileged</code> from the catalogue</td></tr>
+<tr><td>Integrations</td><td><code>ai = true</code>, <code>sso = "oidc"</code></td><td>Scoped AI token; optional sign-in through the server (Later)</td></tr>
+</table>
+<p><b>Unraid Community Applications templates.</b> We will not mirror or redistribute the CA feed: it is third-party content of mixed
+quality and licence, and it would bypass review. During migration we <em>do</em> read the user's own installed templates from their
+flash drive (<code>templates-user/*.xml</code>) and convert each to a custom compose app, keeping its appdata path. This gives users
+their exact containers back. A "paste a template URL" import with an "unreviewed" label is Later.</p>
+
+<h3>4.2 Signing and review (reusing the Flatpak submission pipeline)</h3>
+<ul>
+<li>Catalogue repository <code>enz1m/enzimos-server-apps</code> (private until launch), same structure and rules as
+<code>enzimos-app-submissions</code>: pull requests per app, maintainers by numeric GitHub ID, renewed review on permission expansion.</li>
+<li>CI checks the schema, digest pinning, declared vs used permissions, image architecture, licence fields and that the rendered compose
+passes the policy. Like the Flatpak path, CI does not claim the image is safe.</li>
+<li>A reviewer installs the app on a disposable server VM, checks start, web UI and data paths, then approves.</li>
+<li>The approved catalogue is published as TUF-signed metadata with the same tooling as system updates
+(<code>enzimos-updates</code> publisher: separate root/targets/snapshot/timestamp keys, two signatures on root and targets). Servers
+verify expiry, rollback and hashes. Where upstream signs images (cosign/Sigstore) we also verify that signature.</li>
+</ul>
+
+<h3>4.3 Updates and isolation</h3>
+<ul>
+<li>A catalogue update moves the pinned digest. The UI shows the release notes and any permission change; permission expansion always
+asks. Auto-update is per app, off for apps flagged "manual migrations".</li>
+<li>Before every update the app's data dataset is snapshotted; a failed health check rolls back image and data together. This matches
+HexOS's "backed up nightly so you can update anytime" claim and goes one step further.</li>
+<li>Isolation: one bridge network per app, inter-app networking only by declared dependency, dropped capabilities, read-only root where
+the template allows, per-app cgroup memory/CPU limits, user-namespace remapping where images allow it.</li>
+<li>Runtime: Docker Engine with the compose plugin for compatibility with upstream compose files (Q1 discusses Podman).</li>
+</ul>
+
+<h3>4.4 Mock: app store</h3>
+<div class="mock">
+  <div class="bar"><b>Apps</b><span style="flex:1"></span><span class="pillbtn">Search apps</span><span class="pillbtn">Installed (4)</span></div>
+  <div class="content">
+    <div class="subtle">Featured</div>
+    <div class="apps">
+      <div class="app"><div class="ic" style="background:#4F94FF"></div><div><b>Immich</b><div class="subtle">Photos and videos · uses AI</div></div></div>
+      <div class="app"><div class="ic" style="background:#7c5cd6"></div><div><b>Jellyfin</b><div class="subtle">Media server · GPU optional</div></div></div>
+      <div class="app"><div class="ic" style="background:#30D158"></div><div><b>Home Assistant</b><div class="subtle">Home automation</div></div></div>
+      <div class="app"><div class="ic" style="background:#FFB340"></div><div><b>Paperless-ngx</b><div class="subtle">Documents · uses AI</div></div></div>
+      <div class="app"><div class="ic" style="background:#F87171"></div><div><b>Vaultwarden</b><div class="subtle">Passwords</div></div></div>
+      <div class="app"><div class="ic" style="background:#64D2FF"></div><div><b>Open WebUI</b><div class="subtle">Chat with your server's AI</div></div></div>
+    </div>
+    <div class="card"><div class="row"><div><b>Immich</b> · install<div class="subtle">Photos folder: <u>photos</u> (read/write) · App data: new dataset · Web: photos.tower.local</div></div><span class="btn primary">Install</span></div>
+    <div class="row"><span class="muted">Uses the server's AI for search and faces</span><div class="sw"></div></div></div>
+  </div>
+</div>
+
+<!-- ===================================================================== -->
+<h2 id="boot">5. Boot media</h2>
+
+<table>
+<tr><th></th><th>Boot-drive install</th><th>USB stick (image mode)</th></tr>
+<tr><td>Who</td><td>Default. Any SSD or NVMe, 32 GB or more</td><td>Users coming from Unraid, or with no spare SATA/NVMe port</td></tr>
+<tr><td>Root filesystem</td><td>Writable btrfs, root generations, same as desktop</td><td>Read-only SquashFS system image, loaded to RAM at boot (4 GB RAM minimum)</td></tr>
+<tr><td>Layout</td><td>ESP + btrfs root (+ optional LUKS)</td><td>GPT: ESP with two UKI slots (A/B) + images; small <code>ENZIMOS_CFG</code> partition for configuration</td></tr>
+<tr><td>Updates</td><td>Live pacman updates through the TUF channel, rollback by generation</td><td>Whole-image updates to the inactive slot, systemd-boot boot counting; automatic fallback to the previous slot (same A/B design as <code>enzimos-boards</code>)</td></tr>
+<tr><td>Extra drivers</td><td>Packages (ZFS, NVIDIA) through pacman</td><td>Signed system extensions (<code>systemd-sysext</code>) built per image, verified like targets</td></tr>
+<tr><td>Recovery</td><td>Recovery UKI, snapshots, Restic restore</td><td>Previous slot; recovery UKI on the stick; config restore from a pool, a paired desktop or another server</td></tr>
+<tr><td>Writes</td><td>Normal</td><td>Configuration only, batched; journal in RAM with optional copy to a pool; no swap; app data refused on the stick</td></tr>
+</table>
+
+<h3>5.1 USB-stick details</h3>
+<ul>
+<li><b>Read-only image.</b> The image is the same SquashFS system image the shared-system-image installer path already produces, with the
+server profile. The kernel command line names the slot; the image digest is checked against the signed UKI before mounting.</li>
+<li><b>Configuration on the stick.</b> <code>/etc/enzimos-server</code>, users, SSH host keys, network and the API database live on
+<code>ENZIMOS_CFG</code> (ext4 with <code>commit=600</code>, or f2fs) and are bind-mounted at boot. Every config change is also copied
+to the "system dataset" on a pool when one exists, and to paired desktops/other servers as an encrypted config backup.</li>
+<li><b>Wear limits.</b> Expected writes are a few MB per day. The server counts bytes written to the stick (from
+<code>/sys/block/*/stat</code>) and warns if a daily budget is exceeded. Reading the whole image into RAM means the stick is idle after
+boot. Sticks fail anyway; the UI offers "make a spare stick" that writes the current image and config to a second stick.</li>
+<li><b>Identity.</b> No licence binding, so a replacement stick just needs the config restored.</li>
+</ul>
+
+<h3>5.2 Image updates</h3>
+<p>The update publisher gains an image target type: the server channel publishes the image, its UKI and its sysexts as TUF targets
+built from the same package cohort as the pacman channel. This keeps one signed source of truth for both boot modes. The A/B logic is
+copied from the board work, which already implements A/B boot updates for raw images.</p>
+
+<!-- ===================================================================== -->
+<h2 id="desktop">6. Desktop integration</h2>
+
+<p>On the desktop, one user service, <code>enzimos-server-link</code> (<code>dev.enzim.ServerLink1</code>), owns paired servers. It
+handles discovery, pairing, keeping a connection open for events and bringing WireGuard up when the server is not on the LAN. Settings
+gets a <b>Servers</b> page. Every feature is a separate switch after pairing, like Phone Link's permissions.</p>
+
+<h3>6.1 Pairing</h3>
+<ol>
+<li>The server advertises <code>_enzimos-server._tcp</code> over mDNS: name, model and CA fingerprint hash, but no secrets.</li>
+<li>In Settings › Servers the desktop lists servers on the network. The user picks one and signs in with a server account (any member,
+not only admins).</li>
+<li>The server shows a six-digit code on its console and in any open admin session; the desktop shows the same code. Both run a PAKE
+(CPace) keyed by the code over the TLS session, so neither side can be impersonated even before the CA is pinned.</li>
+<li>The desktop pins the server CA, generates a device key, gets a client certificate bound to that server user, and receives the SMB
+credential, AI endpoint and WireGuard peer configuration. Everything is stored in oo7.</li>
+<li>The user picks features: Backups, AI, Files, Photos, Notifications, Remote access.</li>
+</ol>
+<p>Phones use the same flow with a QR code, as Phone Link does today: single-use, expiring secret.</p>
+
+<div class="grid2">
+<div class="mock">
+  <div class="bar"><b>Settings</b><span class="muted">› Servers</span></div>
+  <div class="body">
+    <div class="side"><div>Network</div><div>Phone Link</div><div class="on">Servers</div><div>Backups</div><div>Agents</div></div>
+    <div class="content">
+      <div class="subtle">On this network</div>
+      <div class="card">
+        <div class="row"><div><b>tower</b><div class="subtle">enzimOS Server · 192.168.2.20</div></div><span class="btn primary">Pair…</span></div>
+        <div class="row"><div><b>backup-box</b><div class="subtle">enzimOS Server · 192.168.2.31</div></div><span class="btn">Pair…</span></div>
+      </div>
+      <div class="subtle">Add by address</div>
+    </div>
+  </div>
+</div>
+<div class="mock" style="display:flex;align-items:center">
+  <div class="dialog" style="width:100%">
+    <b>Pair with tower</b>
+    <div class="subtle" style="margin-top:4px">Check that tower shows the same code.</div>
+    <div class="code">482 913</div>
+    <div class="subtle">Signed in as <b style="color:#F1F1F3">anna</b>. tower's certificate will be trusted on this computer.</div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px"><span class="btn">Cancel</span><span class="btn primary">Codes match</span></div>
+  </div>
+</div>
+</div>
+
+<h3>6.2 Backups</h3>
+<p>The desktop already backs up with Restic to a drive or an SMB share, and recovery can restore from HTTPS REST servers. We add a third
+destination kind, <code>server</code>: a Restic REST repository served by <code>enzimos-server-api</code> over the pinned TLS
+connection.</p>
+<ul>
+<li>The Restic repository key stays on the desktop (end-to-end encrypted; the server cannot read the data). The recovery key flow is
+unchanged.</li>
+<li>Device credentials are <b>append-only</b>: a compromised desktop cannot delete its history. Pruning needs a short-lived prune
+lease that the server grants only after confirmation in the server UI (or automatically on a schedule the admin set).</li>
+<li>Per-device quota on a dedicated dataset; the server snapshots it, and with two servers it replicates (§7).</li>
+<li>When the desktop is away, backups wait for the LAN or use WireGuard if the user allowed backups over remote access.</li>
+<li>Restore: from desktop Settings and from installer/recovery media ("restore from my server"), using the recovery key.</li>
+</ul>
+<div class="mock">
+  <div class="bar"><b>Settings</b><span class="muted">› Backups</span></div>
+  <div class="content">
+    <div class="card">
+      <div class="row"><div><b>Back up to tower</b><div class="subtle">Encrypted on this computer · last backup 14 minutes ago · 212 GB of 1 TB quota</div></div><div class="sw"></div></div>
+      <div class="row"><div>Also when away from home<div class="subtle">Uses remote access</div></div><div class="sw off"></div></div>
+      <div class="row"><div>Keep copies on backup-box too<div class="subtle">tower replicates nightly</div></div><span class="chip ok">On</span></div>
+    </div>
+  </div>
+</div>
+
+<h3>6.3 AI offload</h3>
+<ul>
+<li>The server runs the inference service as a system instance with the models the admin chose (larger than a laptop can hold).
+The API exposes an OpenAI-compatible endpoint authenticated by the device certificate, with fair queueing across devices.</li>
+<li>Pairing registers an <code>enzimos-server</code> provider in the desktop AI gateway. The user picks it in Settings › Agents, per
+task (chat, transcription). There is no silent fallback from local to server or back; this follows the gateway's existing rule.</li>
+<li>Prompts stay on the household network. The server logs no prompt contents, only per-device counts.</li>
+</ul>
+<div class="mock">
+  <div class="bar"><b>Settings</b><span class="muted">› Agents › Model</span></div>
+  <div class="content"><div class="card">
+    <div class="row"><div><b>On this computer</b><div class="subtle">MiniCPM 5 · 1B · fast, basic</div></div><span class="muted">○</span></div>
+    <div class="row"><div><b>tower</b> <span class="chip info">Server</span><div class="subtle">Qwen · 32B on RTX 3090 · on your home network</div></div><span style="color:#4F94FF">●</span></div>
+    <div class="row"><div><b>Cloud provider</b><div class="subtle">Signed out</div></div><span class="muted">○</span></div>
+  </div></div>
+</div>
+
+<h3>6.4 Files and shares</h3>
+<ul>
+<li>Server Link tells Mount about paired servers; Files shows them under <b>Servers</b> with their shares. Mount connects with the kernel
+SMB3 client and the credential from pairing, so no password prompt.</li>
+<li>Revoking one device rotates that user's share password and pushes the new one to their other paired devices automatically.</li>
+<li>Beta: "Previous versions" in Files reads the server's snapshots of that share.</li>
+</ul>
+<div class="mock">
+  <div class="bar"><b>Files</b><span class="muted">› tower › photos › 2026</span></div>
+  <div class="body">
+    <div class="side"><div>Home</div><div>Documents</div><div>Downloads</div><div class="subtle" style="padding-top:10px">Servers</div><div class="on">tower</div><div>backup-box</div></div>
+    <div class="content"><div class="card">
+      <div class="row"><span>📁 January</span><span class="subtle">1,204 items</span></div>
+      <div class="row"><span>📁 Holiday</span><span class="subtle">388 items</span></div>
+      <div class="row"><span>📁 Scans</span><span class="subtle">42 items</span></div>
+    </div></div>
+  </div>
+</div>
+
+<h3>6.5 Photos and media</h3>
+<ul>
+<li><b>Alpha:</b> Photos, Music and Video open server shares through Mount like any folder. A "Back up camera imports to tower" switch
+copies new imports to the photos share.</li>
+<li><b>Beta:</b> one-click Immich and Jellyfin from the app store, pre-configured to use the shared photos/media folders and the server's
+AI and GPU. The desktop Photos app can show the Immich library (read-only) through the Immich API.</li>
+<li><b>Later:</b> Photos' own AI index computed on the server for all devices.</li>
+</ul>
+
+<h3>6.6 Remote access</h3>
+<ul>
+<li>The server runs WireGuard. Each paired device gets its own peer and key at pairing; there is no configuration file to copy.</li>
+<li>Server Link brings the tunnel up on demand when the server is unreachable on the LAN and the user enabled remote access.</li>
+<li>Reaching the server from the internet needs a forwarded UDP port (the UI tests it). Without one, the Tailscale app is the fallback
+(beta); our own relay is Later (Q7).</li>
+<li>Remote Access's existing SSH host and firewall guard are reused for admin SSH, off by default.</li>
+</ul>
+
+<h3>6.7 Notifications into the Shell</h3>
+<p>Server Link holds an SSE stream to each paired server and posts freedesktop notifications that the Shell shows like any app's, with
+"Open dashboard" as the default action. Admins get disk, pool, backup and update events; members only get events about their own
+backups and apps.</p>
+<div class="mock" style="padding:16px;background:linear-gradient(135deg,#1f2a3d,#1D1D1F)">
+  <div class="notif"><div class="ic" style="background:#FFB340;width:28px;height:28px"></div>
+  <div><b>tower</b> · Disk needs attention<div class="muted">D3 (WDC WD40EFRX) has 12 reallocated sectors. Data is safe; plan a replacement.</div>
+  <div style="margin-top:6px;display:flex;gap:6px"><span class="btn">Open dashboard</span><span class="btn">Dismiss</span></div></div></div>
+</div>
+
+<h3>6.8 Server dashboard (for reference)</h3>
+<div class="mock">
+  <div class="bar"><b>tower</b><span class="chip ok">Healthy</span><span style="flex:1"></span><span class="pillbtn">anna</span></div>
+  <div class="body">
+    <div class="side"><div class="on">Overview</div><div>Storage</div><div>Shares</div><div>Apps</div><div>VMs</div><div>Devices</div><div>Users</div><div>Backups</div><div>AI</div><div>Settings</div></div>
+    <div class="content">
+      <div class="kpis">
+        <div class="kpi"><div class="subtle">Storage</div><div class="v">18.2 TB</div><div class="meter"><i style="width:61%"></i></div></div>
+        <div class="kpi"><div class="subtle">CPU</div><div class="v">7%</div><div class="meter"><i style="width:7%"></i></div></div>
+        <div class="kpi"><div class="subtle">Memory</div><div class="v">11 / 32 GB</div><div class="meter"><i style="width:34%"></i></div></div>
+        <div class="kpi"><div class="subtle">Network</div><div class="v">48 MB/s</div><div class="meter"><i style="width:40%"></i></div></div>
+      </div>
+      <div class="card"><b>Needs attention</b>
+        <div class="row"><span>Disk D3: 12 reallocated sectors</span><span class="btn">Details</span></div>
+        <div class="row"><span>Update 0.3.1 ready · restarts in tonight's window (03:00)</span><span class="btn">Change</span></div></div>
+      <div class="card"><b>Devices</b>
+        <div class="row"><span>anna-laptop · backed up 14 min ago · AI 32 requests today</span><span class="chip ok">Online</span></div>
+        <div class="row"><span>ben-desktop · backed up yesterday</span><span class="chip warn">Away</span></div></div>
+    </div>
+  </div>
+</div>
+
+<!-- ===================================================================== -->
+<h2 id="multi">7. Multiple servers</h2>
+<ul>
+<li><b>Discovery.</b> mDNS on the LAN, plus each server's peer list (so a server reached over WireGuard still shows its peers).</li>
+<li><b>Trust domain ("Home").</b> The first server creates a domain CA. A second server joins with the same PAKE pairing, done by an
+admin of both; it gets a domain certificate. Desktops paired to one server are offered the others without re-pairing (one click per
+server, still per-device certificates). The domain CA key is held by every member server, and its backup is part of the encrypted
+config backup.</li>
+<li><b>One dashboard.</b> Any server's UI shows all members: the API calls peers with its domain certificate and the user's delegated
+session. Actions on another server always show which server they affect.</li>
+<li><b>Replicated backups.</b> Desktop backup datasets are replicated server-to-server (ZFS send/receive, or <code>restic copy</code>
+when one side is not ZFS). A desktop's backup client knows both repositories; if the primary is unreachable, it backs up to the
+secondary, and the servers reconcile.</li>
+<li><b>Sync.</b> Share replication on a schedule (one-way, with snapshots on the target), chosen per share.</li>
+<li><b>Failover.</b> Manual and explicit. If a server is down, the dashboard offers to start its replicated apps on a peer from the last
+replica. There is no automatic failover in 1.0, because two-node quorum cannot avoid split-brain. A third "witness" (any paired
+desktop or a small server) could enable automatic failover Later.</li>
+</ul>
+<figure>
+<svg viewBox="0 0 1000 200" width="100%" role="img" aria-label="Two-server trust domain">
+  <defs><marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#636368"/></marker></defs>
+  <rect x="10" y="60" width="200" height="80" rx="12" fill="#E2EEFF"/><text x="26" y="92" font-size="14" font-weight="600">Desktops</text><text x="26" y="114" font-size="13">one pairing per domain</text>
+  <rect x="330" y="20" width="260" height="70" rx="12" fill="#fff" stroke="#1565EF" stroke-width="2"/><text x="346" y="50" font-size="14" font-weight="600">tower (primary)</text><text x="346" y="72" font-size="13">backups, apps, AI</text>
+  <rect x="330" y="120" width="260" height="70" rx="12" fill="#fff" stroke="#1E7E34" stroke-width="2"/><text x="346" y="150" font-size="14" font-weight="600">backup-box</text><text x="346" y="172" font-size="13">replicas, failover target</text>
+  <line x1="210" y1="90" x2="328" y2="55" stroke="#636368" stroke-width="1.5" marker-end="url(#b)"/>
+  <line x1="210" y1="110" x2="328" y2="150" stroke="#636368" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#b)"/>
+  <line x1="460" y1="90" x2="460" y2="118" stroke="#636368" stroke-width="1.5" marker-end="url(#b)"/>
+  <text x="470" y="110" font-size="12" fill="#636368">ZFS send / restic copy</text>
+  <rect x="700" y="60" width="290" height="80" rx="12" fill="#ECECF0"/><text x="716" y="92" font-size="14" font-weight="600">Domain CA (Home)</text><text x="716" y="114" font-size="13">held by both, in config backup</text>
+  <line x1="590" y1="100" x2="698" y2="100" stroke="#636368" stroke-width="1.5" marker-end="url(#b)"/>
+</svg>
+<figcaption>Figure 2. Two servers in one trust domain. The dashed line is the backup fallback when the primary is down.</figcaption>
+</figure>
+
+<!-- ===================================================================== -->
+<h2 id="security">8. Security model</h2>
+<table>
+<tr><th>Area</th><th>Design</th></tr>
+<tr><td>Authentication</td><td>Server accounts with argon2id; TOTP (alpha), passkeys (beta), recovery codes; rate limiting with backoff; audit log of sign-ins and admin actions</td></tr>
+<tr><td>Authorisation</td><td>Roles (admin, member); per-share access; device certificates carry a capability set; the root service accepts calls only from the API's uid and re-checks the role it is told about against its own user database</td></tr>
+<tr><td>Privilege split</td><td>Internet-facing parsing in the unprivileged API; root work through typed plans; no shell commands built from user strings; same hardening as System1 (bounded strict JSON, no private command output in errors)</td></tr>
+<tr><td>Per-app isolation</td><td>Per-app networks, dropped capabilities, no privileged containers from the catalogue, scoped share mounts, cgroup limits, digest-pinned and signed catalogue</td></tr>
+<tr><td>Network exposure</td><td>Web UI, SMB and NFS on the LAN zone only; nothing exposed to the internet by default; no UPnP; remote access only via WireGuard (or Tailscale); firewall guard from Remote Access re-applies rules after firewalld reloads</td></tr>
+<tr><td>TLS</td><td>Per-server CA, pinned by paired devices; mutual TLS for devices; HSTS on the UI</td></tr>
+<tr><td>Secrets</td><td>API state and CA key sealed to the TPM where available; otherwise file permissions and an admin-held recovery key; credentials never logged</td></tr>
+<tr><td>Updates</td><td>Same TUF-signed channel as the desktop; security updates auto-apply in the maintenance window; apps update only when allowed; catalogue metadata expires so a frozen mirror is detected</td></tr>
+<tr><td>Data at rest</td><td>Optional LUKS on boot drive; ZFS native encryption or LUKS per pool, with keys unlockable from the console or a paired desktop after boot</td></tr>
+<tr><td>Backups</td><td>Client-side encrypted; append-only device credentials; server-side snapshots of backup datasets; replication to a second server</td></tr>
+</table>
+
+<!-- ===================================================================== -->
+<h2 id="alpha">9. Alpha definition and milestones</h2>
+
+<div class="callout"><b>Alpha = "replace my Unraid/TrueNAS box for files, a few apps and my desktops' backups and AI".</b>
+Demo: install from the enzimOS ISO in server mode onto a VM, import an existing ZFS pool and a set of Unraid data disks read-only,
+create a new ZFS mirror with SMB shares and snapshots, install Immich and Jellyfin, pair an enzimOS desktop, run a backup, ask the
+Assistant a question answered by the server's model, browse shares in Files, and see a disk warning appear as a desktop notification.</div>
+
+<h4>In the alpha</h4>
+<p>Boot-drive install · web UI on LAN and console · admin/member users with TOTP · dashboard with SMART · ZFS/btrfs pool create ·
+read-only import of ZFS and Unraid data disks · SMB shares · scheduled snapshots · ~10 curated signed apps with GPU access · desktop
+pairing, backups, AI offload, Files, notifications · OS updates through the server channel · UPS (Should).</p>
+<h4>Not in the alpha</h4>
+<p>VMs, VFIO, USB-stick boot, flexible array with parity, adoption of imported pools, NFS, remote access, multiple servers, app
+submissions from third parties.</p>
+
+<h3>Milestones and chunks</h3>
+<p>Each chunk is sized for one agent session and ends with the listed verification. VM tests need KVM. Chunks within a milestone can run in parallel where they do not share files.</p>
+<table>
+<tr><th>#</th><th>Chunk</th><th>Verification</th></tr>
+<tr><th colspan="3">M0 · Foundations</th></tr>
+<tr><td>1</td><td>Repo skeleton: Cargo workspace (api, system, cli, link, console), Svelte UI, CI, licence, README</td><td>CI green: <code>cargo test</code>, clippy, UI build, <code>tools/check-names</code>, <code>tools/check-app-ids</code></td></tr>
+<tr><td>2</td><td>enzUI token export + web component kit (sidebar, rows, switch, buttons, cards, dialog, toast, meters)</td><td>Token-parity test; screenshots of a kit gallery beside Settings captures; Opus design review</td></tr>
+<tr><td>3</td><td>Auth: users, argon2id, sessions, CSRF, TOTP, rate limits, audit log</td><td>Integration tests incl. CSRF, replay, lockout-free backoff; fuzzed request parsing</td></tr>
+<tr><td>4</td><td>TLS: server CA, certificate issuance, rotation, fingerprint endpoint</td><td>Tests with rustls client pinning; expiry and rotation tests</td></tr>
+<tr><td>5</td><td>Root service skeleton <code>dev.enzim.ServerSystem1</code> with plan/submit/status and durable receipts (reusing System1 crates where possible)</td><td>Private-bus tests: caller uid check, replay blocked after uncertain outcome</td></tr>
+<tr><th colspan="3">M1 · Base image</th></tr>
+<tr><td>6</td><td><code>enzimos-server</code> meta and <code>enzimos-server-policy</code> packages; server profile in <code>enzimos-build</code></td><td>Packages build in the Arch build image; namcap; profile resolves with the pinned cohort</td></tr>
+<tr><td>7</td><td>Installer "server" edition (backend plan + UI step), on branches with signed merge</td><td>Installer test suites; VM install to boot drive with data disks attached, checksums of data disks unchanged</td></tr>
+<tr><td>8</td><td>Console kiosk (greetd + cage + WebKit view) and TTY fallback</td><td>VM boot screenshot via QMP; TTY fallback with no GPU</td></tr>
+<tr><td>9</td><td>Dashboard: system stats, SMART, SSE stream, notifications centre</td><td>API tests with fixture <code>smartctl</code> JSON; UI screenshot review</td></tr>
+<tr><th colspan="3">M2 · Storage</th></tr>
+<tr><td>10</td><td>Disk inventory and classification (§3.1)</td><td>Fixture images: ZFS, Unraid XFS/btrfs + synthetic parity, LVM-thin, unknown; classification table test</td></tr>
+<tr><td>11</td><td>OpenZFS packaging for the LTS kernel + update-gate coupling</td><td>Build on the build host; VM: kernel update without module refused</td></tr>
+<tr><td>12</td><td>Pool create (ZFS mirror/RAIDZ, btrfs) and datasets</td><td>VM with virtual disks; plan bound to serials; changed serial rejected</td></tr>
+<tr><td>13</td><td>Read-only import: ZFS and Unraid data disks with mergerfs view</td><td>Raw-device checksums before/after import are identical; files readable over SMB</td></tr>
+<tr><td>14</td><td>Shares (Samba) and users, share permissions</td><td><code>smbclient</code> fixture: per-user access, signing required</td></tr>
+<tr><td>15</td><td>Snapshots: schedules and retention</td><td>Time-shifted fixture tests; VM check</td></tr>
+<tr><th colspan="3">M3 · Apps</th></tr>
+<tr><td>16</td><td>Template schema, compose renderer and policy checker</td><td>Golden tests; policy rejects privileged/host network/undeclared mounts</td></tr>
+<tr><td>17</td><td>Docker runtime integration: install, start, logs, update with snapshot and rollback, GPU device grant</td><td>VM: install, break the health check, verify rollback</td></tr>
+<tr><td>18</td><td>Catalogue repo, CI and TUF signing; first ~10 apps</td><td>Signed catalogue verifies; expired metadata refused; every app installs in a VM</td></tr>
+<tr><td>19</td><td>Apps UI (catalogue, install form, installed, update)</td><td>UI screenshots and Opus design review</td></tr>
+<tr><th colspan="3">M4 · Desktop integration</th></tr>
+<tr><td>20</td><td>Pairing protocol (mDNS, CPace, device certs) in API + <code>enzimos-server-link</code></td><td>Two-process tests; wrong code fails both sides; revocation</td></tr>
+<tr><td>21</td><td>Settings › Servers page in the Shell (branch, review, signed merge)</td><td>Nested Shell capture; design review</td></tr>
+<tr><td>22</td><td>Backups: append-only Restic REST endpoint + desktop <code>server</code> destination in System1</td><td>Restic integration test; delete with device credential refused; restore in a VM</td></tr>
+<tr><td>23</td><td>Mount/Files: server shares from Server Link</td><td>Private-session test against a Samba fixture</td></tr>
+<tr><td>24</td><td>AI: inference system instance + API proxy + gateway provider</td><td>Completion from a desktop fixture through the gateway; no fallback on server failure</td></tr>
+<tr><td>25</td><td>Notifications into the Shell</td><td>Event from server fixture shows in nested Shell</td></tr>
+<tr><th colspan="3">M5 · Alpha release</th></tr>
+<tr><td>26</td><td>Server channel in updates; ISO server profile; end-to-end demo script</td><td>Full demo in a KVM VM with a paired desktop VM; signed release</td></tr>
+</table>
+<p>Order: M0 first (1 → 2,3,4,5 in parallel), then M1 and M2 can overlap, M3 after chunk 5, M4 after chunks 3–5 and 14. With two agents in
+parallel this is about 13 agent-session rounds to alpha. Beta then adds: flexible array + adoption, NFS/Time Machine, VMs + Proxmox
+import, WireGuard remote access, USB image mode, UPS (if it slipped), passkeys, server-to-server backups, third-party app submissions.
+1.0 adds multi-server dashboard and failover, VFIO, buddy backups and polish.</p>
+
+<!-- ===================================================================== -->
+<h2 id="questions">10. Open questions (with recommendations)</h2>
+<table>
+<tr><th>#</th><th>Question</th><th>Recommendation</th></tr>
+<tr><td>Q1</td><td>Container runtime: Docker Engine or Podman?</td><td><b>Docker Engine</b> (Arch <code>docker</code> + compose plugin). Upstream compose files and community images assume it, and the PUID/PGID convention keeps share file ownership sane. Revisit rootless/user-namespaced Podman for 1.0.</td></tr>
+<tr><td>Q2</td><td>Web UI framework: Svelte (TypeScript) or Leptos (Rust/WASM)?</td><td><b>Svelte 5</b> with types generated from Rust. Smaller bundles, faster iteration, wider contributor pool; the backend stays Rust.</td></tr>
+<tr><td>Q3</td><td>Alpha boot media: boot drive only?</td><td><b>Yes</b>, boot drive only in alpha; USB image mode Must for beta.</td></tr>
+<tr><td>Q4</td><td>Array engine for mixed disks</td><td><b>SnapRAID + mergerfs</b> for beta (adopts Unraid disks in place); evaluate real-time parity after 1.0.</td></tr>
+<tr><td>Q5</td><td>OpenZFS packaging</td><td><b>Our own prebuilt module for <code>linux-lts</code></b>, built in the same cohort and enforced by the update gate. Server kernel is LTS only. (ZFS is not in Arch's official repos.)</td></tr>
+<tr><td>Q6</td><td>Browser TLS: local CA only, or public names (e.g. <code>&lt;id&gt;.servers.enzim.dev</code> with ACME DNS-01 through a project service)?</td><td><b>Local CA for alpha</b>. Decide public names before beta; it needs a small hosted service and a privacy review.</td></tr>
+<tr><td>Q7</td><td>Remote access: WireGuard only, Tailscale, or our own relay?</td><td><b>Built-in WireGuard</b> at beta, Tailscale as an app; a relay only if users without port forwarding demand it.</td></tr>
+<tr><td>Q8</td><td>D-Bus and package names</td><td><code>dev.enzim.ServerSystem1</code>, <code>dev.enzim.ServerLink1</code>; packages <code>enzimos-server</code>, <code>enzimos-server-policy</code>, <code>enzimos-server-api</code>, <code>enzimos-server-link</code> (desktop side). mDNS <code>_enzimos-server._tcp</code>.</td></tr>
+<tr><td>Q9</td><td>Where does the desktop link agent live?</td><td>In <b><code>enzimos-server</code></b> (one protocol, one repo), packaged separately for the desktop; Settings page in <code>enzimos-shell</code>.</td></tr>
+<tr><td>Q10</td><td>Import Unraid CA templates?</td><td><b>Only the user's own installed templates during migration</b>; no mirroring of the CA feed.</td></tr>
+<tr><td>Q11</td><td>Server accounts vs desktop accounts</td><td>Separate server accounts in alpha; pairing binds a desktop user to a server account. Directory/SSO across the household is Later.</td></tr>
+<tr><td>Q12</td><td>Licensing and price</td><td><b>Free and open source</b> (MIT like other original enzimOS code), consistent with the rest of the project. The user decides.</td></tr>
+<tr><td>Q14</td><td>Kiosk engine</td><td><b>enzim-webkit-rs</b> under cage, to keep one web engine in the project; fall back to WPE <code>cog</code> if the embedding is too heavy for the console.</td></tr>
+<tr><td>Q15</td><td>Do servers get the desktop as an option ("server with a desktop")?</td><td><b>No for 1.0</b>. A desktop install can run Server Link's counterpart later, but mixing roles complicates updates and security.</td></tr>
+<tr><td>Q16</td><td>Minimum hardware</td><td>x86_64, 4 GB RAM (8 GB with ZFS), 32 GB boot drive; ARM64 Later.</td></tr>
+</table>
+
+<p class="cite" style="margin-top:40px">Prepared from the workspace docs (installation and recovery, desktop and apps, release delivery),
+the READMEs of the installer, updates, System1 backend, inference service, AI gateway, Mount, Remote Access, Phone Link, recovery tools,
+Store and app submissions, and the enzUI theme crate (palette, radius, spacing).</p>
+
+</main>
+</body>
+</html>
