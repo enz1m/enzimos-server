@@ -1,0 +1,79 @@
+<script lang="ts">
+  import Icon from "./Icon.svelte";
+  import type { SidebarGroup } from "./types";
+
+  let {
+    title,
+    groups,
+    selected = $bindable(),
+  }: { title: string; groups: SidebarGroup[]; selected: string } = $props();
+</script>
+
+<nav class="sidebar" aria-label={title}>
+  <div class="title">{title}</div>
+  {#each groups as group, index (index)}
+    {#if index > 0}<hr />{/if}
+    {#if group.label}<div class="group">{group.label}</div>{/if}
+    <ul>
+      {#each group.items as item (item.id)}
+        <li>
+          <button
+            type="button"
+            class:selected={selected === item.id}
+            aria-current={selected === item.id ? "page" : undefined}
+            onclick={() => (selected = item.id)}
+          >
+            <Icon name={item.icon} size={16} />
+            <span class="label">{item.label}</span>
+            {#if item.badge}<span class="badge">{item.badge}</span>{/if}
+          </button>
+        </li>
+      {/each}
+    </ul>
+  {/each}
+</nav>
+
+<style>
+  .sidebar {
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-2);
+    width: var(--enz-sidebar-width);
+    padding: var(--enz-space-8) var(--enz-space-4);
+    background: var(--enz-surface);
+    border-right: var(--enz-stroke-hairline) solid var(--enz-border);
+    overflow-y: auto;
+  }
+  .title { padding: 0 var(--enz-space-6) var(--enz-space-4); font-size: var(--enz-text-section); font-weight: var(--enz-weight-semibold); }
+  .group { padding: var(--enz-space-4) var(--enz-space-6) var(--enz-space-2); font-size: var(--enz-text-footnote); font-weight: var(--enz-weight-semibold); color: var(--enz-text-muted); }
+  hr { width: calc(100% - 2 * var(--enz-space-6)); margin: var(--enz-space-4) auto; border: 0; border-top: var(--enz-stroke-hairline) solid var(--enz-border); }
+  ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--enz-space-1); }
+  button {
+    display: flex;
+    align-items: center;
+    gap: var(--enz-space-5);
+    width: 100%;
+    height: var(--enz-sidebar-row-height);
+    padding: 0 var(--enz-space-6);
+    border: 0;
+    border-radius: var(--enz-shape-row);
+    background: transparent;
+    color: var(--enz-text);
+    font: inherit;
+    font-weight: var(--enz-weight-medium);
+    text-align: start;
+    cursor: pointer;
+  }
+  button:hover { background: var(--enz-surface-hover); }
+  .selected, .selected:hover { background: var(--enz-accent-soft); color: var(--enz-accent); }
+  .label { flex: 1; }
+  .badge {
+    min-width: 18px;
+    padding: 0 var(--enz-space-3);
+    border-radius: var(--enz-shape-badge);
+    background: var(--enz-accent);
+    color: #fff;
+    font-size: var(--enz-text-label);
+    text-align: center;
+  }
+</style>

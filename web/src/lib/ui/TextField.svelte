@@ -1,0 +1,42 @@
+<script lang="ts">
+  let {
+    value = $bindable(""),
+    label,
+    placeholder,
+    type = "text",
+    autocomplete,
+    error,
+  }: {
+    value?: string;
+    label: string;
+    placeholder?: string;
+    type?: "text" | "password" | "email" | "url";
+    autocomplete?: AutoFill;
+    error?: string;
+  } = $props();
+  const id = $props.id();
+</script>
+
+<div class="field" class:invalid={!!error}>
+  <label for={id}>{label}</label>
+  <input {id} {type} {placeholder} {autocomplete} bind:value aria-invalid={!!error} aria-describedby={error ? `${id}-error` : undefined} />
+  {#if error}<span class="error" id="{id}-error">{error}</span>{/if}
+</div>
+
+<style>
+  .field { display: flex; flex-direction: column; gap: var(--enz-space-2); }
+  label { font-size: var(--enz-text-footnote); font-weight: var(--enz-weight-medium); color: var(--enz-text-muted); }
+  input {
+    height: var(--enz-field-height);
+    padding: 0 var(--enz-space-6);
+    border: var(--enz-stroke-hairline) solid var(--enz-field-border);
+    border-radius: var(--enz-shape-field);
+    background: var(--enz-field);
+    color: var(--enz-text);
+    font: inherit;
+  }
+  input:hover { border-color: var(--enz-field-border-strong); }
+  input:focus-visible { outline: var(--enz-stroke-focus-ring) solid var(--enz-focus-ring); outline-offset: 0; }
+  .invalid input { border-color: var(--enz-error); }
+  .error { font-size: var(--enz-text-footnote); color: var(--enz-error); }
+</style>

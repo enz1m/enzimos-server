@@ -1,0 +1,20 @@
+export type ToastTone = "info" | "success" | "warning" | "error";
+export type Toast = { id: number; tone: ToastTone; title: string; body?: string };
+
+let next = 1;
+
+/** The visible toasts, newest last. */
+export const toasts = $state<Toast[]>([]);
+
+/** Shows a toast; it dismisses itself after `ms` unless `ms` is 0. */
+export function showToast(tone: ToastTone, title: string, body?: string, ms = 6000): number {
+  const id = next++;
+  toasts.push({ id, tone, title, body });
+  if (ms > 0) setTimeout(() => dismissToast(id), ms);
+  return id;
+}
+
+export function dismissToast(id: number): void {
+  const index = toasts.findIndex((t) => t.id === id);
+  if (index >= 0) toasts.splice(index, 1);
+}

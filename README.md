@@ -31,11 +31,16 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cd web && npm ci && npm run check && npm run build
 ```
 
+The component kit in `web/src/lib/ui/` mirrors the enzUI widgets; `web/kit.html`
+shows every component for design review (append `?theme=light` or
+`?theme=dark`).
+
 `cargo test` regenerates the TypeScript API types in
 `web/src/lib/api/generated/`. After moving the enzUI pin in
 `tools/theme-export/Cargo.toml`, run
 `cargo run -p enzimos-server-theme-export` to regenerate
-`web/src/lib/theme/tokens.css`. CI fails when either is stale.
+`web/src/lib/theme/tokens.css` and the icons listed in
+`web/src/lib/icons/names.txt`. CI fails when either is stale.
 
 Run the API with the built UI:
 

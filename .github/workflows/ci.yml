@@ -21,7 +21,7 @@ jobs:
       - name: Generated files are current
         run: |
           cargo run --locked -q -p enzimos-server-theme-export
-          git diff --exit-code -- web/src/lib/theme/tokens.css web/src/lib/api/generated
+          git diff --exit-code -- web/src/lib/theme/tokens.css web/src/lib/icons/generated.ts web/src/lib/api/generated
 
   web:
     runs-on: ubuntu-latest

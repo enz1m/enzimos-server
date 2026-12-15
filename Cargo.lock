@@ -214,9 +214,15 @@ dependencies = [
 name = "enzimos-server-theme-export"
 version = "0.1.0"
 dependencies = [
+ "enzui-icons",
  "enzui-theme",
  "iced_core",
 ]
+
+[[package]]
+name = "enzui-icons"
+version = "0.3.0-alpha.1"
+source = "git+https://github.com/enz1m/enzui.git?rev=f93efec363f273b5431a85d27416b8c782e30a57#f93efec363f273b5431a85d27416b8c782e30a57"
 
 [[package]]
 name = "enzui-theme"

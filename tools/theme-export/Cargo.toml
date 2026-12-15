@@ -8,8 +8,9 @@ license.workspace = true
 publish.workspace = true
 
 # The pinned enzUI revision is the design source of truth. Move it together
-# with the desktop's enzUI pin and regenerate web/src/lib/theme/tokens.css.
+# with the desktop's enzUI pin and regenerate web/src/lib/theme/tokens.css and web/src/lib/icons/generated.ts.
 [dependencies]
+enzui-icons = { git = "https://github.com/enz1m/enzui.git", rev = "f93efec363f273b5431a85d27416b8c782e30a57" }
 enzui-theme = { git = "https://github.com/enz1m/enzui.git", rev = "f93efec363f273b5431a85d27416b8c782e30a57" }
 iced_core = { git = "https://github.com/enz1m/enzim-iced.git", rev = "2c35c2f0acee4ba6196640b16e3cce02d51b614a", version = "0.15.0-dev" }
 

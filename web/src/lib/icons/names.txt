@@ -1,0 +1,37 @@
+# Icons the web UI uses, by enzUI canonical name. Run
+# `cargo run -p enzimos-server-theme-export` after editing.
+archive
+bell
+box
+check
+chevron-down
+chevron-left
+chevron-right
+circle-check
+cpu
+database
+download
+ellipsis
+folder
+hard-drive
+info
+laptop
+layout-dashboard
+lock
+log-out
+memory-stick
+moon
+network
+package
+plus
+power
+refresh-cw
+search
+server
+settings
+shield
+sparkles
+sun
+triangle-alert
+users
+x

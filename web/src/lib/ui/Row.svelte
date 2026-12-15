@@ -1,0 +1,55 @@
+<script lang="ts">
+  import type { Snippet } from "svelte";
+  import Icon from "./Icon.svelte";
+
+  let {
+    title,
+    subtitle,
+    icon,
+    trailing,
+    onclick,
+  }: { title: string; subtitle?: string; icon?: string; trailing?: Snippet; onclick?: () => void } = $props();
+</script>
+
+{#snippet body()}
+  {#if icon}<span class="leading"><Icon name={icon} size={18} /></span>{/if}
+  <span class="text">
+    <span class="title">{title}</span>
+    {#if subtitle}<span class="subtitle">{subtitle}</span>{/if}
+  </span>
+  {#if trailing}<span class="trailing">{@render trailing()}</span>{/if}
+{/snippet}
+
+{#if onclick}
+  <button type="button" class="row action" {onclick}>
+    {@render body()}
+    <span class="chevron"><Icon name="chevron-right" size={16} /></span>
+  </button>
+{:else}
+  <div class="row">{@render body()}</div>
+{/if}
+
+<style>
+  .row {
+    display: flex;
+    align-items: center;
+    gap: var(--enz-space-7);
+    min-height: 52px;
+    padding: var(--enz-space-4) 0;
+    width: 100%;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+  }
+  .row + :global(.row) { border-top: var(--enz-stroke-hairline) solid var(--enz-border); }
+  .action { cursor: pointer; border-radius: var(--enz-shape-row); }
+  .action:hover .title { color: var(--enz-accent); }
+  .leading { color: var(--enz-text); display: grid; place-items: center; width: 24px; }
+  .text { flex: 1; display: flex; flex-direction: column; gap: var(--enz-space-1); min-width: 0; }
+  .title { font-size: var(--enz-text-body); }
+  .subtitle { font-size: var(--enz-text-footnote); color: var(--enz-text-muted); }
+  .trailing { display: flex; align-items: center; gap: var(--enz-space-4); color: var(--enz-text-muted); }
+  .chevron { color: var(--enz-text-subtle); }
+</style>
