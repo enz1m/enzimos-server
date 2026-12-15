@@ -3,6 +3,8 @@
 //! setup code while there is one, and the CA fingerprint that paired devices
 //! compare.
 
+pub mod rendering;
+
 use std::fmt::Write;
 use std::net::IpAddr;
 use std::path::Path;

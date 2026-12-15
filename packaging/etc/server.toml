@@ -1,0 +1,8 @@
+# enzimOS Server settings. Every key is optional; the commented values are the
+# defaults.
+
+[console]
+# How the local console renders the dashboard: "auto" uses the GPU only when
+# it has a Mesa hardware driver (Intel, AMD, nouveau) and the CPU otherwise;
+# "gpu" or "cpu" forces one. Takes effect when the console restarts.
+# rendering = "auto"

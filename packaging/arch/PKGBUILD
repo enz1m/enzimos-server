@@ -73,6 +73,7 @@ package_enzimos-server-console() {
     cd "enzimos-server-$pkgver"
     install -Dm755 "$srcdir/enzimos-server-kiosk" "$pkgdir/usr/lib/enzimos-server/enzimos-server-kiosk"
     install -Dm755 "$srcdir/target/release/enzimos-server-tty" "$pkgdir/usr/lib/enzimos-server/enzimos-server-tty"
+    install -Dm755 "$srcdir/target/release/enzimos-server-console-render" "$pkgdir/usr/lib/enzimos-server/enzimos-server-console-render"
     install -Dm755 console/enzimos-server-console-session "$pkgdir/usr/lib/enzimos-server/enzimos-server-console-session"
     install -Dm644 packaging/systemd/enzimos-server-console.service -t "$pkgdir/usr/lib/systemd/system"
     _licenses "$pkgname"
@@ -82,11 +83,13 @@ package_enzimos-server-policy() {
     pkgdesc='enzimOS Server system policy: firewall zone, journal limits and service presets'
     arch=(any)
     depends=(firewalld networkmanager systemd)
+    backup=(etc/enzimos-server/server.toml)
     cd "enzimos-server-$pkgver"
     install -Dm644 packaging/firewalld/enzimos-server-web.xml -t "$pkgdir/usr/lib/firewalld/services"
     install -Dm644 packaging/firewalld/enzimos-server.xml -t "$pkgdir/usr/lib/firewalld/zones"
     install -Dm644 packaging/systemd/enzimos-server-firewall-zone.service -t "$pkgdir/usr/lib/systemd/system"
     install -Dm644 packaging/policy/50-enzimos-server-journald.conf -t "$pkgdir/usr/lib/systemd/journald.conf.d"
     install -Dm644 packaging/policy/50-enzimos-server.preset -t "$pkgdir/usr/lib/systemd/system-preset"
+    install -Dm644 packaging/etc/server.toml -t "$pkgdir/etc/enzimos-server"
     _licenses "$pkgname"
 }
