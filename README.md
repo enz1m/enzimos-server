@@ -10,3 +10,35 @@ This repository holds the product plan, the web UI, the server API and system
 service, and the desktop link agent.
 
 Status: planning. See the [product plan](docs/plan.html).
+
+## Layout
+
+| Path | Contents |
+| --- | --- |
+| `crates/enzimos-server-api` | HTTPS API and host of the web UI |
+| `crates/enzimos-server-protocol` | API types; the web UI's TypeScript types are generated from them |
+| `crates/enzimos-server-cli` | Command-line administration |
+| `tools/theme-export` | Exports the enzUI theme as CSS custom properties |
+| `web/` | The web UI (Svelte and TypeScript) |
+
+## Build and test
+
+Requires Linux, Rust 1.95 or newer and Node.js 26.
+
+```sh
+cargo test --locked --workspace
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cd web && npm ci && npm run check && npm run build
+```
+
+`cargo test` regenerates the TypeScript API types in
+`web/src/lib/api/generated/`. After moving the enzUI pin in
+`tools/theme-export/Cargo.toml`, run
+`cargo run -p enzimos-server-theme-export` to regenerate
+`web/src/lib/theme/tokens.css`. CI fails when either is stale.
+
+Run the API with the built UI:
+
+```sh
+cargo run -p enzimos-server-api -- --ui-dir web/dist
+```

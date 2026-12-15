@@ -1,0 +1,17 @@
+[package]
+name = "enzimos-server-theme-export"
+description = "Exports the enzUI theme tokens as CSS custom properties for the web UI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The pinned enzUI revision is the design source of truth. Move it together
+# with the desktop's enzUI pin and regenerate web/src/lib/theme/tokens.css.
+[dependencies]
+enzui-theme = { git = "https://github.com/enz1m/enzui.git", rev = "f93efec363f273b5431a85d27416b8c782e30a57" }
+iced_core = { git = "https://github.com/enz1m/enzim-iced.git", rev = "2c35c2f0acee4ba6196640b16e3cce02d51b614a", version = "0.15.0-dev" }
+
+[lints]
+workspace = true

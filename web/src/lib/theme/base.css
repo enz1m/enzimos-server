@@ -1,0 +1,15 @@
+/* Document defaults built on the exported enzUI tokens. */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  background: var(--enz-background);
+  color: var(--enz-text);
+  font-family: var(--enz-font-ui);
+  font-size: var(--enz-text-body);
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+}
+:focus-visible { outline: var(--enz-stroke-focus-ring) solid var(--enz-focus-ring); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0ms !important; animation-duration: 0ms !important; }
+}
