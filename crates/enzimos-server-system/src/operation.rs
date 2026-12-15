@@ -44,6 +44,28 @@ impl State {
     }
 }
 
+/// Every state change a record may make. This is System1's lifecycle
+/// (enzimos-packages `operation_record::transition`) with one addition:
+/// `running` may end in `failed`, where System1 reports a definite failure as
+/// a completed record with an error result. A running record may also stay
+/// running while its progress step advances.
+pub const TRANSITIONS: &[(State, State)] = &[
+    (State::Planned, State::Queued),
+    (State::Planned, State::Cancelled),
+    (State::Queued, State::Running),
+    (State::Queued, State::Cancelled),
+    (State::Queued, State::Uncertain),
+    (State::Running, State::Running),
+    (State::Running, State::Completed),
+    (State::Running, State::Uncertain),
+    (State::Running, State::Failed),
+];
+
+/// Whether `from` may change to `to`.
+pub fn allowed(from: State, to: State) -> bool {
+    TRANSITIONS.contains(&(from, to))
+}
+
 /// One operation as stored and as reported to the caller.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -153,6 +175,7 @@ impl Store {
             .collect();
         for id in interrupted {
             let mut record = store.records[&id].clone();
+            debug_assert!(allowed(State::Running, State::Uncertain));
             record.state = State::Uncertain;
             record.error = Some("interrupted".into());
             record.updated_at = now;
@@ -343,7 +366,14 @@ impl Store {
         now: i64,
         change: impl FnOnce(&mut Record),
     ) -> Result<Record, Refusal> {
+        let before = record.state;
         change(&mut record);
+        if !allowed(before, record.state) {
+            return Err(refuse(
+                "transition-refused",
+                format!("{before:?} to {:?}", record.state),
+            ));
+        }
         record.updated_at = now;
         self.write(&record)
             .map_err(|e| refuse("storage-failed", e.to_string()))?;
@@ -401,6 +431,97 @@ mod tests {
     use serde_json::json;
 
     const ID: &str = "0123456789abcdef0123456789abcdef";
+
+    /// System1's transition table (enzimos-packages
+    /// `crates/backend/src/operation_record.rs`, `transition`), copied here so
+    /// a change on either side shows up as a failing test. Move both to a
+    /// shared crate rather than editing one copy.
+    const SYSTEM1_TRANSITIONS: &[(&str, &str)] = &[
+        ("planned", "queued"),
+        ("planned", "cancelled"),
+        ("queued", "running"),
+        ("queued", "cancelled"),
+        ("queued", "uncertain"),
+        ("running", "running"),
+        ("running", "completed"),
+        ("running", "uncertain"),
+    ];
+
+    fn name(state: State) -> String {
+        serde_json::to_value(state)
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    #[test]
+    fn lifecycle_matches_system1() {
+        let ours: Vec<(String, String)> = TRANSITIONS
+            .iter()
+            .map(|&(a, b)| (name(a), name(b)))
+            .collect();
+        let theirs: Vec<(String, String)> = SYSTEM1_TRANSITIONS
+            .iter()
+            .map(|&(a, b)| (a.to_owned(), b.to_owned()))
+            .collect();
+        for pair in &theirs {
+            assert!(
+                ours.contains(pair),
+                "System1 allows {pair:?} and ServerSystem1 does not"
+            );
+        }
+        let extra: Vec<_> = ours.iter().filter(|p| !theirs.contains(p)).collect();
+        assert_eq!(
+            extra,
+            [&("running".to_owned(), "failed".to_owned())],
+            "only the documented addition"
+        );
+        // Finished states never change, as in System1.
+        for terminal in [
+            State::Completed,
+            State::Failed,
+            State::Cancelled,
+            State::Uncertain,
+        ] {
+            assert!(
+                TRANSITIONS.iter().all(|&(from, _)| from != terminal),
+                "{terminal:?}"
+            );
+        }
+    }
+
+    /// The review rules System1 enforces: a repeated request id returns the
+    /// first plan, only the reviewed digest submits, and an uncertain
+    /// operation is never submitted again.
+    #[test]
+    fn review_rules_match_system1() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path(), 0).unwrap();
+        let first = store
+            .plan(ID, "noop", "anna", json!({"disk": "A"}), 0)
+            .unwrap();
+        let again = store
+            .plan(ID, "noop", "anna", json!({"disk": "B"}), 1)
+            .unwrap();
+        assert_eq!(again.plan_sha256, first.plan_sha256);
+        assert_eq!(
+            store
+                .submit(ID, &plan_digest(&json!({"disk": "B"})), 2)
+                .unwrap_err()
+                .0,
+            "plan-changed"
+        );
+        store.submit(ID, &first.plan_sha256, 2).unwrap();
+        store.start(ID, 3).unwrap();
+        drop(store);
+        let mut store = Store::open(dir.path(), 4).unwrap();
+        assert_eq!(
+            store.submit(ID, &first.plan_sha256, 5).unwrap_err().0,
+            "operation-uncertain"
+        );
+        assert_eq!(store.start(ID, 5).unwrap_err().0, "transition-refused");
+    }
 
     #[test]
     fn digest_ignores_key_order() {
