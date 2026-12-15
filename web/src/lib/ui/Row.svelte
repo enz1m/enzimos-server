@@ -49,8 +49,16 @@
   .action:active { background: var(--enz-overlay-pressed); }
   .leading { color: var(--enz-text); display: grid; place-items: center; width: 24px; }
   .text { flex: 1; display: flex; flex-direction: column; gap: var(--enz-space-1); min-width: 0; }
-  .title { font-size: var(--enz-text-body); }
-  .subtitle { font-size: var(--enz-text-label); color: var(--enz-text-muted); }
-  .trailing { display: flex; align-items: center; gap: var(--enz-space-4); color: var(--enz-text-muted); }
+  .title { font-size: var(--enz-text-body); overflow-wrap: anywhere; }
+  .subtitle { font-size: var(--enz-text-label); color: var(--enz-text-muted); overflow-wrap: anywhere; }
+  .trailing {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    align-items: center;
+    gap: var(--enz-space-2) var(--enz-space-4);
+    max-width: 55%;
+    color: var(--enz-text-muted);
+  }
   .chevron { color: var(--enz-text-subtle); }
 </style>

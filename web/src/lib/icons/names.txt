@@ -37,3 +37,14 @@ users
 x
 menu
 check-check
+trash-2
+camera
+history
+user-plus
+user
+share-2
+eye
+key-round
+hard-drive-download
+folder-lock
+calendar-clock

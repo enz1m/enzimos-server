@@ -4,6 +4,11 @@ import type { Health } from "./generated/Health";
 import type { LoginResponse } from "./generated/LoginResponse";
 import type { Notification } from "./generated/Notification";
 import type { Session } from "./generated/Session";
+import type { Account } from "./generated/Account";
+import type { Operation } from "./generated/Operation";
+import type { Role } from "./generated/Role";
+import type { Snapshot } from "./generated/Snapshot";
+import type { StorageOverview } from "./generated/StorageOverview";
 
 /** An API failure carrying the server's stable error code. */
 export class ApiFailure extends Error {
@@ -64,4 +69,27 @@ export const api = {
   disks: () => request<Disk[]>("GET", "/disks"),
   notifications: () => request<Notification[]>("GET", "/notifications"),
   markRead: (upTo: number) => request<void>("POST", "/notifications/read", { upTo }),
+  storage: () => request<StorageOverview>("GET", "/storage"),
+  snapshots: (dataset: string) => request<Snapshot[]>("GET", `/storage/snapshots?dataset=${encodeURIComponent(dataset)}`),
+  plan: (operation: string, params: Record<string, unknown>) => request<Operation>("POST", "/operations", { operation, params }),
+  submit: (id: string, planSha256: string) => request<Operation>("POST", `/operations/${id}/submit`, { planSha256 }),
+  operation: (id: string) => request<Operation>("GET", `/operations/${id}`),
+  accounts: () => request<Account[]>("GET", "/accounts"),
+  createAccount: (name: string, password: string, role: Role) => request<Account>("POST", "/accounts", { name, password, role }),
+  setAccountPassword: (name: string, password: string) =>
+    request<void>("POST", `/accounts/${encodeURIComponent(name)}/password`, { password }),
+  removeAccount: (name: string) => request<void>("DELETE", `/accounts/${encodeURIComponent(name)}`),
 };
+
+/** Waits for a submitted operation to finish, reporting its progress step. */
+export async function finished(op: Operation, onprogress?: (step: string) => void): Promise<Operation> {
+  let current = op;
+  let delay = 300;
+  while (!["completed", "failed", "cancelled", "uncertain"].includes(current.state)) {
+    await new Promise((resolve) => setTimeout(resolve, delay));
+    delay = Math.min(delay * 1.5, 2000);
+    current = await api.operation(current.id);
+    if (current.progress) onprogress?.(current.progress);
+  }
+  return current;
+}

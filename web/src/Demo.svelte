@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import type { Disk } from "./lib/api/generated/Disk";
   import type { Notification } from "./lib/api/generated/Notification";
   import type { SystemStats } from "./lib/api/generated/SystemStats";
@@ -7,6 +8,11 @@
   import Login from "./pages/Login.svelte";
   import Overview from "./pages/Overview.svelte";
   import Setup from "./pages/Setup.svelte";
+  import Workspace from "./pages/Workspace.svelte";
+  import { adminGroups } from "./lib/storage/navigation";
+  import PlanReview from "./lib/storage/PlanReview.svelte";
+  import { Button, Dialog } from "./lib/ui";
+  import { storage, accounts, snapshots, poolPlan, importPlan } from "./demo-storage";
 
   let { screen }: { screen: string } = $props();
   const now = Math.floor(Date.now() / 1000);
@@ -34,7 +40,11 @@
     { id: 2, at: now - 7200, level: "success", title: "Update 0.1.0 installed", body: "", read: true },
     { id: 1, at: now - 90000, level: "info", title: "Administrator anna created", body: "", read: true },
   ];
-  let page = $state("overview");
+  // The screen is chosen once, from the address.
+  const initial = untrack(() => screen);
+  let page = $state(["disks", "pools", "shares", "import", "snapshots", "users"].includes(initial) ? initial : "overview");
+  const review = initial === "pool-review" ? poolPlan : initial === "import-review" ? importPlan : null;
+  if (review) page = initial === "pool-review" ? "pools" : "import";
 </script>
 
 {#if screen === "setup"}
@@ -46,14 +56,27 @@
 {:else}
   <AppShell>
     {#snippet sidebar()}
-      <Sidebar title="tower" groups={[{ items: [{ id: "overview", label: t("nav-overview"), icon: "layout-dashboard" }] }]} bind:selected={page} />
+      <Sidebar title="tower" groups={[{ items: [{ id: "overview", label: t("nav-overview"), icon: "layout-dashboard" }] }, ...adminGroups()]} bind:selected={page} />
     {/snippet}
     {#snippet trailing()}
       <span class="account">anna</span>
       <IconButton icon="log-out" label={t("sign-out")} />
     {/snippet}
-    <Overview {stats} {cpuHistory} {networkHistory} {notifications} onread={() => {}} loadDisks={async () => disks} />
+    {#if page === "overview"}
+      <Overview {stats} {cpuHistory} {networkHistory} {notifications} onread={() => {}} loadDisks={async () => disks} />
+    {:else}
+      <Workspace {page} me="anna" server="tower" loadStorage={async () => storage} loadAccounts={async () => accounts} loadSnapshots={async () => snapshots} />
+    {/if}
   </AppShell>
+  {#if review}
+    <Dialog open wide title={screen === "pool-review" ? t("pool-review-title", { count: 2, name: "fast" }) : t("import-show-title", { name: "tower" })}>
+      <PlanReview plan={review} />
+      {#snippet actions()}
+        <Button>{t("change-back")}</Button>
+        <Button variant={screen === "pool-review" ? "destructive" : "primary"}>{screen === "pool-review" ? t("pool-create-confirm", { count: 2 }) : t("import-show")}</Button>
+      {/snippet}
+    </Dialog>
+  {/if}
 {/if}
 
 <style>

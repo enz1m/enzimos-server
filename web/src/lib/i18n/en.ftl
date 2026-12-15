@@ -92,3 +92,261 @@ uptime-hours = { $hours ->
    *[other] { $hours } hours
 }, { $minutes } min
 uptime-minutes = { $minutes } min
+
+## Common
+
+cancel = Cancel
+close = Close
+loading = Loading…
+name-hint = Lowercase letters, digits, - and _
+name-invalid = Start with a lowercase letter; then use lowercase letters, digits, - and _.
+
+## Storage and users navigation
+
+nav-group-storage = Storage
+nav-disks = Disks
+nav-pools = Pools
+nav-shares = Shares
+nav-snapshots = Snapshots
+nav-import = Import
+nav-users = Users
+storage-unavailable = Storage information is unavailable
+
+## Reviewing a change
+
+change-review = Review
+change-back = Back
+change-planning = Checking the disks…
+change-running = Working…
+step-checking-disks = Checking that the disks are the ones you reviewed…
+step-creating = Creating…
+step-importing = Importing read-only…
+step-mounting = Mounting read-only…
+step-merging = Merging the folders…
+step-sharing = Sharing…
+step-unsharing = Stopping the shares…
+step-unmounting = Unmounting…
+step-configuring = Configuring…
+plan-erases = Everything on these disks will be erased. Check that the serial numbers match the disks you mean to use.
+plan-name = Name
+plan-layout = Layout
+plan-layout-value = { $layout } ({ $kind })
+plan-step-zfs-import = Import the pool read-only
+plan-step-zfs-mount = Open its file systems read-only; encrypted ones stay locked
+plan-step-share-folders = Share each top-level folder read-only
+plan-step-unraid-mount = Open each data disk read-only
+plan-step-unraid-merge = Combine each folder across the disks into one view
+plan-step-parity-untouched = Leave the parity disks untouched
+plan-step-unshare = Stop sharing its folders
+plan-step-unmount = Close the disks; nothing on them changes
+plan-writes-nothing = Nothing is written to these disks. You can return them to the system they came from at any time.
+plan-keeps-files = The files stay where they are; only the share goes.
+plan-capacity = Usable space
+plan-path = Location
+plan-disks = { $count ->
+    [one] 1 disk
+   *[other] { $count } disks
+}
+plan-untouched = { $count ->
+    [one] Left untouched
+   *[other] Left untouched ({ $count })
+}
+plan-commands = Commands
+
+## Disks
+
+disks-page-title = Disks
+disks-page-description = Every disk in the server and what is on it. Disks from another system are never written.
+disks-unused-title = Unused
+disks-unused-description = Empty disks, ready for a new pool.
+disks-in-use-title = In use
+disks-foreign-title = From another system
+disks-foreign-description = Never written. Import them to open their files read-only.
+disk-line = { $device } · { $size } · { $transport }
+disk-unnamed = Unnamed disk
+role-empty = Unused
+role-system = System
+role-pool = Pool { $pool }
+role-zfs = ZFS pool { $pool }
+role-unraid-data = Unraid data · { $filesystem }
+role-unraid-parity = Unraid parity
+role-unraid-flash = Unraid flash
+role-proxmox = Proxmox LVM
+role-plain = { $filesystem }
+role-unknown = Unknown
+role-note-zfs-host = Last used by { $host }
+
+## Pools
+
+pools-title = Pools
+pools-description = Pools combine disks into one place for your files, with copies or parity so a failed disk loses nothing.
+pools-new = New pool
+pools-none = No pools yet
+pools-none-hint = { $count ->
+    [one] 1 unused disk is ready for a pool.
+   *[other] { $count } unused disks are ready for a pool.
+}
+pools-none-no-disks = Add an empty disk to create a pool.
+pool-summary = { $kind } · { $layout } · { $disks ->
+    [one] 1 disk
+   *[other] { $disks } disks
+}
+pool-usage = { $used } of { $size } used
+pool-name = Name
+pool-filesystem = File system
+pool-layout = Layout
+pool-disks = { $count ->
+    [one] Disk
+   *[other] Disks (at least { $count })
+}
+pool-create-confirm = { $count ->
+    [one] Erase 1 disk and create
+   *[other] Erase { $count } disks and create
+}
+pool-created = Pool { $name } created
+pool-review-title = { $count ->
+    [one] Erase 1 disk and create “{ $name }”?
+   *[other] Erase { $count } disks and create “{ $name }”?
+}
+kind-zfs = ZFS
+kind-btrfs = btrfs
+layout-single = Single disk
+layout-mirror = Mirror
+layout-raidz1 = RAIDZ1
+layout-raidz2 = RAIDZ2
+layout-single-hint = No redundancy: if the disk fails, its files are lost.
+layout-mirror-hint = Every disk holds a full copy. Survives all but one disk failing.
+layout-raidz1-hint = One disk's worth of parity. Survives one disk failing.
+layout-raidz2-hint = Two disks' worth of parity. Survives two disks failing.
+health-pool-online = Healthy
+health-pool-degraded = Degraded
+health-pool-faulted = Faulted
+health-pool-unavailable = Unavailable
+dataset-new = New dataset
+dataset-new-in = New dataset in { $pool }
+dataset-name = Name
+dataset-hint = A dataset is a folder with its own snapshots, such as media or photos.
+dataset-create-confirm = Create
+dataset-created = Dataset { $name } created
+
+## Shares
+
+shares-title = Shares
+shares-description = Folders people open from their computers at \\{ $server }. Each person signs in with their server account.
+shares-new = New share
+shares-none = Nothing is shared yet
+shares-none-hint = Share a dataset so people can open it from their computers.
+shares-none-no-datasets = Create a pool and a dataset first.
+share-name = Name
+share-name-hint = The name people see on the network.
+share-dataset = Dataset
+share-access = Who can open it
+share-access-for = Access for { $user }
+access-none = No access
+access-read = Read
+access-write = Read and write
+share-nobody = Nobody yet
+share-access-summary-read = { $user } can view
+share-access-summary-write = { $user } can edit
+share-read-only = Read-only
+share-edit = Share { $name }
+share-save = Save
+share-saved = Share { $name } saved
+share-remove = Stop sharing
+share-remove-title = Stop sharing { $name }?
+share-removed = { $name } is no longer shared
+
+## Snapshots
+
+snapshots-title = Snapshots
+snapshots-description = Snapshots keep earlier versions of a dataset, so deleted or changed files can be brought back.
+snapshots-dataset = Dataset
+snapshots-no-datasets = Create a dataset to take snapshots of it.
+snapshots-schedule = Schedule
+snapshots-schedule-hint = Taken automatically; the oldest are removed when there are more than you keep.
+snapshots-schedule-for = Snapshots of { $dataset }
+snapshots-change = Change
+snapshots-off = No automatic snapshots
+snapshots-keep-hint = How many of each to keep. 0 turns that kind off and removes its automatic snapshots.
+snapshots-save = Save
+snapshots-saved = Schedule saved
+snapshots-list = { $count ->
+    [one] 1 snapshot
+   *[other] { $count } snapshots
+}
+snapshots-none = No snapshots yet
+snapshots-latest = Showing the latest { $count }
+snapshots-unavailable = Snapshots are unavailable
+keep-hourly = { $count } hourly
+keep-daily = { $count } daily
+keep-weekly = { $count } weekly
+keep-monthly = { $count } monthly
+kind-label-hourly = Hourly
+kind-label-daily = Daily
+kind-label-weekly = Weekly
+kind-label-monthly = Monthly
+snapshot-manual = Manual
+snapshot-take = Take snapshot
+snapshot-take-confirm = Take snapshot
+snapshot-name = Name
+snapshot-name-hint = Such as before-cleanup. Manual snapshots are never removed automatically.
+snapshot-taken = Snapshot { $name } taken
+
+## Import
+
+import-title = Import disks
+import-description = Disks from Unraid, TrueNAS or Proxmox. Importing read-only changes nothing on them, so you can put them back in the old system at any time.
+import-none = Nothing to import
+import-none-hint = Connect the disks of another system and they appear here.
+import-unraid-found = Unraid array { $name }
+import-zfs-found = ZFS pool { $name }
+import-counts = { $data ->
+    [one] 1 data disk
+   *[other] { $data } data disks
+}{ $untouched ->
+    [0] {""}
+    [one] {" · 1 parity disk"}
+   *[other] {" · "}{ $untouched } parity disks
+}
+import-untouched = Left untouched
+import-read-only = Read-only
+import-shared-as = Shared read-only as { $shares }
+import-show = Import read-only
+import-show-title = Import { $name } read-only?
+import-shown = { $name } imported read-only
+import-release = Stop importing
+import-release-title = Stop importing { $name }?
+import-released = { $name } is no longer imported
+import-note-last-used-by = Last used by { $value }
+import-note-parity-untouched = Parity disks are left untouched, so the array stays valid for Unraid.
+import-note-flash-shares = The flash drive lists the shares { $value }.
+import-note-incomplete = Not all of the pool's disks are connected.
+import-note-pool-state = ZFS reports the pool as { $value }.
+import-note-unsupported-features = The pool uses ZFS features this server does not support yet.
+import-note-name-taken = This server already has a pool named { $value }.
+import-note-zfs-status = { $value }
+
+## Users
+
+users-title = Users
+users-description = Server accounts. Each account also signs in to shares with the same password.
+users-add = New user
+user-name = Name
+user-role = Role
+user-password = Password
+user-password-hint = At least 12 characters
+user-password-title = Set password for { $name }
+user-password-save = Set password
+user-password-set = Password for { $name } set
+user-remove = Remove
+user-remove-title = Remove { $name }?
+user-remove-body = They can no longer sign in to the dashboard or to shares. Their files stay.
+user-added = { $name } added
+user-removed = { $name } removed
+user-you = You
+role-admin = Administrator
+role-member = Member
+snapshot-auto-hourly = Hourly snapshot
+snapshot-auto-daily = Daily snapshot
+snapshot-auto-weekly = Weekly snapshot
+snapshot-auto-monthly = Monthly snapshot

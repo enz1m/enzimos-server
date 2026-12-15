@@ -11,7 +11,7 @@
     value?: string;
     label: string;
     placeholder?: string;
-    type?: "text" | "password" | "email" | "url";
+    type?: "text" | "password" | "email" | "url" | "number";
     autocomplete?: AutoFill;
     /** Help shown under the field until there is an error. */
     hint?: string;

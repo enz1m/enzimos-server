@@ -6,7 +6,18 @@
     title,
     children,
     actions,
-  }: { open?: boolean; title: string; children: Snippet; actions?: Snippet } = $props();
+    dismissible = true,
+    wide = false,
+  }: {
+    open?: boolean;
+    title: string;
+    children: Snippet;
+    actions?: Snippet;
+    /** False while something runs that must not be walked away from. */
+    dismissible?: boolean;
+    /** The medium width, for reviews with lists. */
+    wide?: boolean;
+  } = $props();
   let element: HTMLDialogElement | undefined = $state();
 
   $effect(() => {
@@ -16,7 +27,15 @@
   });
 </script>
 
-<dialog bind:this={element} onclose={() => (open = false)} aria-label={title}>
+<dialog
+  bind:this={element}
+  class:wide
+  onclose={() => (open = false)}
+  oncancel={(e) => {
+    if (!dismissible) e.preventDefault();
+  }}
+  aria-label={title}
+>
   <h2>{title}</h2>
   <div class="body">{@render children()}</div>
   {#if actions}<div class="actions">{@render actions()}</div>{/if}
@@ -32,6 +51,7 @@
     color: var(--enz-text);
     box-shadow: var(--enz-elevation-4);
   }
+  dialog.wide { width: min(var(--enz-dialog-width-md, 460px), calc(100vw - 32px)); }
   dialog::backdrop { background: var(--enz-overlay); }
   h2 { margin: 0 0 var(--enz-space-4); font-size: var(--enz-text-title3); font-weight: var(--enz-weight-semibold); }
   .body { color: var(--enz-text-muted); }

@@ -9,6 +9,8 @@
   import Login from "./pages/Login.svelte";
   import Overview from "./pages/Overview.svelte";
   import Setup from "./pages/Setup.svelte";
+  import Workspace from "./pages/Workspace.svelte";
+  import { adminGroups } from "./lib/storage/navigation";
 
   type View = { kind: "loading" } | { kind: "unreachable" } | { kind: "setup" } | { kind: "login" } | { kind: "app" };
   let view = $state<View>({ kind: "loading" });
@@ -92,6 +94,7 @@
 
   const groups = $derived<SidebarGroup[]>([
     { items: [{ id: "overview", label: t("nav-overview"), icon: "layout-dashboard" }] },
+    ...(session?.account.role === "admin" ? adminGroups() : []),
   ]);
 </script>
 
@@ -108,7 +111,11 @@
       <span class="account">{session?.account.name}</span>
       <IconButton icon="log-out" label={t("sign-out")} onclick={signOut} />
     {/snippet}
-    <Overview {stats} {cpuHistory} {networkHistory} {notifications} onread={markRead} />
+    {#if page === "overview"}
+      <Overview {stats} {cpuHistory} {networkHistory} {notifications} onread={markRead} />
+    {:else}
+      <Workspace {page} me={session.account.name} {server} />
+    {/if}
   </AppShell>
 {/if}
 <Toasts />

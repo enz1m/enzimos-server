@@ -1,0 +1,148 @@
+<script lang="ts">
+  // One privileged change: fill in the form, review the root service's plan,
+  // then run exactly that plan and wait for it.
+  import type { Snippet } from "svelte";
+  import { api, finished } from "../api/client";
+  import type { Operation } from "../api/generated/Operation";
+  import { describe, describeOperationError } from "../errors";
+  import { t } from "../i18n";
+  import { Button, Dialog, showToast } from "../ui";
+  import PlanReview from "./PlanReview.svelte";
+
+  type Request = { operation: string; params: Record<string, unknown> };
+  let {
+    open = $bindable(false),
+    title,
+    reviewTitle,
+    confirm,
+    destructive = false,
+    done,
+    form,
+    request,
+    ondone,
+  }: {
+    open?: boolean;
+    title: string;
+    /** The title while the plan is reviewed, such as "Erase 2 disks and create “fast”?". */
+    reviewTitle?: string;
+    /** The label of the button that runs the reviewed plan. */
+    confirm: string;
+    destructive?: boolean;
+    /** The toast shown when it worked. */
+    done: string;
+    /** Without a form, the dialog plans as soon as it opens. */
+    form?: Snippet;
+    /** The change to plan, or null while the form is incomplete. */
+    request: () => Request | null;
+    ondone?: (op: Operation) => void;
+  } = $props();
+
+  type Stage = { kind: "form" } | { kind: "planning" } | { kind: "review"; op: Operation } | { kind: "running"; step: string };
+  let stage = $state<Stage>({ kind: "form" });
+  let error = $state("");
+  let backButton = $state<HTMLElement>();
+  const busy = $derived(stage.kind === "planning" || stage.kind === "running");
+  // A destructive confirmation starts on the safe button.
+  $effect(() => {
+    if (stage.kind === "review") backButton?.querySelector("button")?.focus();
+  });
+
+  $effect(() => {
+    if (open) {
+      stage = { kind: "form" };
+      error = "";
+      if (!form) plan();
+    }
+  });
+
+  async function plan() {
+    const req = request();
+    if (!req) return;
+    error = "";
+    stage = { kind: "planning" };
+    try {
+      stage = { kind: "review", op: await api.plan(req.operation, req.params) };
+    } catch (e) {
+      error = describe(e);
+      stage = { kind: "form" };
+    }
+  }
+
+  async function run(op: Operation) {
+    stage = { kind: "running", step: "" };
+    try {
+      const submitted = await api.submit(op.id, op.planSha256);
+      const result = await finished(submitted, (step) => (stage = { kind: "running", step }));
+      if (result.state === "completed") {
+        open = false;
+        showToast("success", done);
+        ondone?.(result);
+        return;
+      }
+      error = describeOperationError(result.error);
+      stage = { kind: "review", op };
+    } catch (e) {
+      error = describe(e);
+      stage = { kind: "review", op };
+    }
+  }
+</script>
+
+<Dialog
+  bind:open
+  title={stage.kind === "review" || stage.kind === "running" ? (reviewTitle ?? title) : title}
+  dismissible={!busy}
+  wide={stage.kind !== "form"}
+>
+  <div class="content">
+    {#if stage.kind === "review"}
+      <PlanReview plan={stage.op.plan} />
+    {:else if stage.kind === "running"}
+      <p class="status" role="status" aria-live="polite">{stage.step ? t(`step-${stage.step}`) : t("change-running")}</p>
+    {:else if stage.kind === "planning"}
+      <p class="status" role="status" aria-live="polite">{t("change-planning")}</p>
+    {:else if form}
+      {@render form()}
+    {/if}
+    {#if error}<p class="error" role="alert">{error}</p>{/if}
+  </div>
+  {#snippet actions()}
+    {#if stage.kind === "review"}
+      {@const op = stage.op}
+      <span class="back" bind:this={backButton}>
+        {#if form}<Button onclick={() => (stage = { kind: "form" })}>{t("change-back")}</Button>{:else}<Button onclick={() => (open = false)}>{t("cancel")}</Button>{/if}
+      </span>
+      <Button variant={destructive ? "destructive" : "primary"} onclick={() => run(op)}>{confirm}</Button>
+    {:else if busy}
+      <Button disabled>{t("cancel")}</Button>
+      <Button variant={destructive && stage.kind === "running" ? "destructive" : "primary"} disabled>
+        <span class="spinner" aria-hidden="true"></span>{stage.kind === "running" ? confirm : t("change-review")}
+      </Button>
+    {:else if form}
+      <Button onclick={() => (open = false)}>{t("cancel")}</Button>
+      <Button variant="primary" disabled={!request()} onclick={plan}>{t("change-review")}</Button>
+    {:else}
+      <Button onclick={() => (open = false)}>{t("close")}</Button>
+    {/if}
+  {/snippet}
+</Dialog>
+
+<style>
+  .content { display: flex; flex-direction: column; gap: var(--enz-space-6); }
+  .status { margin: 0; color: var(--enz-text-muted); }
+  .error { margin: 0; color: var(--enz-error); }
+  .back { display: contents; }
+  .spinner {
+    display: inline-block;
+    width: 12px;
+    height: 12px;
+    margin-inline-end: var(--enz-space-3);
+    border: 2px solid currentColor;
+    border-right-color: transparent;
+    border-radius: 50%;
+    vertical-align: -2px;
+    animation: spin 0.8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }
+</style>
