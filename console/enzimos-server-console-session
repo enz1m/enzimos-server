@@ -1,0 +1,17 @@
+#!/bin/sh
+# The local console session: the dashboard in a full-screen kiosk when a
+# display works, otherwise the text console with the address and QR code.
+set -u
+libexec=/usr/lib/enzimos-server
+if ls /dev/dri/card* >/dev/null 2>&1; then
+    started=$(date +%s)
+    cage -s -d -- "$libexec/enzimos-server-kiosk"
+    status=$?
+    # A kiosk that dies at once means the display does not work; fall back
+    # instead of letting systemd restart it in a loop.
+    if [ "$status" -eq 0 ] || [ $(( $(date +%s) - started )) -ge 30 ]; then
+        exit "$status"
+    fi
+    echo "the graphical console failed (status $status); using the text console" >&2
+fi
+exec "$libexec/enzimos-server-tty"

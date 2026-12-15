@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: MIT
+//
+// enzimos-server-kiosk: the server's own dashboard, full screen on the local
+// console. It shows exactly one origin (the API on this machine) and trusts
+// only certificates issued by the server's own CA, which the API shares in
+// /run/enzimos-server-console. Navigation elsewhere is refused.
+//
+// The setup code, readable only by the console account, is passed to the page
+// in the URL fragment, which browsers never send over the network.
+
+#include <wpe/webkit.h>
+#include <wpe/wpe-platform.h>
+
+#define DEFAULT_ORIGIN "https://localhost"
+#define CONSOLE_DIR "/run/enzimos-server-console"
+#define RETRY_SECONDS 2
+
+typedef struct {
+    WebKitWebView *view;
+    GTlsCertificate *ca;
+    char *origin;
+    char *ca_path;
+    char *token_path;
+    guint retry;
+} Kiosk;
+
+static char *read_token(const char *path) {
+    char *contents = NULL;
+    if (!g_file_get_contents(path, &contents, NULL, NULL))
+        return NULL;
+    g_strstrip(contents);
+    // The code is digits and dashes; anything else is ignored.
+    for (const char *c = contents; *c; c++) {
+        if (!g_ascii_isdigit(*c) && *c != '-') {
+            g_free(contents);
+            return NULL;
+        }
+    }
+    return contents;
+}
+
+static char *start_uri(Kiosk *kiosk) {
+    g_autofree char *token = read_token(kiosk->token_path);
+    if (token && *token)
+        return g_strdup_printf("%s/#setup=%s", kiosk->origin, token);
+    return g_strdup_printf("%s/", kiosk->origin);
+}
+
+static gboolean load_ca(Kiosk *kiosk) {
+    if (kiosk->ca)
+        return TRUE;
+    g_autoptr(GError) error = NULL;
+    kiosk->ca = g_tls_certificate_new_from_file(kiosk->ca_path, &error);
+    if (!kiosk->ca)
+        g_message("waiting for the server's certificate: %s", error->message);
+    return kiosk->ca != NULL;
+}
+
+static gboolean retry_load(gpointer data) {
+    Kiosk *kiosk = data;
+    kiosk->retry = 0;
+    if (!load_ca(kiosk)) {
+        kiosk->retry = g_timeout_add_seconds(RETRY_SECONDS, retry_load, kiosk);
+        return G_SOURCE_REMOVE;
+    }
+    g_autofree char *uri = start_uri(kiosk);
+    webkit_web_view_load_uri(kiosk->view, uri);
+    return G_SOURCE_REMOVE;
+}
+
+static void schedule_retry(Kiosk *kiosk) {
+    if (!kiosk->retry)
+        kiosk->retry = g_timeout_add_seconds(RETRY_SECONDS, retry_load, kiosk);
+}
+
+static gboolean same_origin(Kiosk *kiosk, const char *uri) {
+    return g_str_has_prefix(uri, kiosk->origin)
+        && (uri[strlen(kiosk->origin)] == '/' || uri[strlen(kiosk->origin)] == '\0');
+}
+
+// Accepts a certificate only if the server's CA issued it, it is valid now and
+// it names the host, then pins it for that host and loads again.
+static gboolean on_tls_error(WebKitWebView *view, const char *uri, GTlsCertificate *certificate,
+                             GTlsCertificateFlags errors, gpointer data) {
+    Kiosk *kiosk = data;
+    (void) errors;
+    g_autoptr(GUri) parsed = g_uri_parse(uri, G_URI_FLAGS_NONE, NULL);
+    const char *host = parsed ? g_uri_get_host(parsed) : NULL;
+    if (!host || !same_origin(kiosk, uri) || !load_ca(kiosk)) {
+        schedule_retry(kiosk);
+        return TRUE;
+    }
+    g_autoptr(GSocketConnectable) identity = g_network_address_new(host, 443);
+    GTlsCertificateFlags verdict = g_tls_certificate_verify(certificate, identity, kiosk->ca);
+    if (verdict != 0) {
+        g_warning("refusing a certificate the server's CA did not issue (flags 0x%x)", verdict);
+        // The CA may have been replaced; read it again before the next try.
+        g_clear_object(&kiosk->ca);
+        schedule_retry(kiosk);
+        return TRUE;
+    }
+    webkit_network_session_allow_tls_certificate_for_host(webkit_web_view_get_network_session(view), certificate, host);
+    webkit_web_view_load_uri(view, uri);
+    return TRUE;
+}
+
+static gboolean on_load_failed(WebKitWebView *view, WebKitLoadEvent event, const char *uri, GError *error,
+                               gpointer data) {
+    (void) view;
+    (void) event;
+    (void) uri;
+    if (!g_error_matches(error, WEBKIT_NETWORK_ERROR, WEBKIT_NETWORK_ERROR_CANCELLED))
+        schedule_retry(data);
+    return TRUE;
+}
+
+static gboolean on_decide_policy(WebKitWebView *view, WebKitPolicyDecision *decision, WebKitPolicyDecisionType type,
+                                 gpointer data) {
+    Kiosk *kiosk = data;
+    (void) view;
+    if (type == WEBKIT_POLICY_DECISION_TYPE_RESPONSE)
+        return FALSE;
+    WebKitNavigationAction *action =
+        webkit_navigation_policy_decision_get_navigation_action(WEBKIT_NAVIGATION_POLICY_DECISION(decision));
+    const char *uri = webkit_uri_request_get_uri(webkit_navigation_action_get_request(action));
+    // New windows and other origins are refused; the console shows one site.
+    if (type == WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION || !same_origin(kiosk, uri)) {
+        webkit_policy_decision_ignore(decision);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static gboolean on_context_menu(void) {
+    return TRUE;
+}
+
+static void on_process_terminated(WebKitWebView *view, WebKitWebProcessTerminationReason reason, gpointer data) {
+    (void) view;
+    g_warning("the web process ended (reason %d); reloading", reason);
+    schedule_retry(data);
+}
+
+int main(int argc, char **argv) {
+    g_autofree char *origin = NULL;
+    g_autofree char *ca_path = NULL;
+    g_autofree char *token_path = NULL;
+    GOptionEntry entries[] = {
+        {"origin", 0, 0, G_OPTION_ARG_STRING, &origin, "The dashboard origin (default " DEFAULT_ORIGIN ")", "URL"},
+        {"ca", 0, 0, G_OPTION_ARG_FILENAME, &ca_path, "The server's CA certificate", "FILE"},
+        {"setup-token", 0, 0, G_OPTION_ARG_FILENAME, &token_path, "The first-run setup code", "FILE"},
+        G_OPTION_ENTRY_NULL,
+    };
+    g_autoptr(GOptionContext) context = g_option_context_new("- the enzimOS Server console");
+    g_option_context_add_main_entries(context, entries, NULL);
+    g_autoptr(GError) error = NULL;
+    if (!g_option_context_parse(context, &argc, &argv, &error)) {
+        g_printerr("%s\n", error->message);
+        return 2;
+    }
+    Kiosk kiosk = {
+        .origin = origin ? g_strdup(origin) : g_strdup(DEFAULT_ORIGIN),
+        .ca_path = ca_path ? g_strdup(ca_path) : g_strdup(CONSOLE_DIR "/ca.pem"),
+        .token_path = token_path ? g_strdup(token_path) : g_strdup(CONSOLE_DIR "/setup-token"),
+    };
+    if (g_str_has_suffix(kiosk.origin, "/"))
+        kiosk.origin[strlen(kiosk.origin) - 1] = '\0';
+
+    // Nothing persists: no cookies, cache or storage survive a restart.
+    g_autoptr(WebKitNetworkSession) session = webkit_network_session_new_ephemeral();
+    WebKitSettings *settings = webkit_settings_new_with_settings(
+        "enable-developer-extras", FALSE, "javascript-can-open-windows-automatically", FALSE, NULL);
+    kiosk.view = g_object_new(WEBKIT_TYPE_WEB_VIEW, "network-session", session, "settings", settings, NULL);
+    g_object_unref(settings);
+
+    g_signal_connect(kiosk.view, "load-failed-with-tls-errors", G_CALLBACK(on_tls_error), &kiosk);
+    g_signal_connect(kiosk.view, "load-failed", G_CALLBACK(on_load_failed), &kiosk);
+    g_signal_connect(kiosk.view, "decide-policy", G_CALLBACK(on_decide_policy), &kiosk);
+    g_signal_connect(kiosk.view, "context-menu", G_CALLBACK(on_context_menu), NULL);
+    g_signal_connect(kiosk.view, "web-process-terminated", G_CALLBACK(on_process_terminated), &kiosk);
+
+    WPEView *wpe_view = webkit_web_view_get_wpe_view(kiosk.view);
+    WPEToplevel *toplevel = wpe_view_get_toplevel(wpe_view);
+    if (toplevel) {
+        wpe_toplevel_set_title(toplevel, "enzimOS Server");
+        wpe_toplevel_fullscreen(toplevel);
+    }
+    retry_load(&kiosk);
+    g_autoptr(GMainLoop) loop = g_main_loop_new(NULL, FALSE);
+    g_main_loop_run(loop);
+    return 0;
+}

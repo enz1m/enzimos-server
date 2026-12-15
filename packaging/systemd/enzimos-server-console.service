@@ -1,0 +1,33 @@
+[Unit]
+Description=enzimOS Server local console
+Documentation=https://github.com/enz1m/enzimos-server
+After=systemd-user-sessions.service plymouth-quit-wait.service enzimos-server-api.service
+Wants=enzimos-server-api.service
+Conflicts=getty@tty1.service
+After=getty@tty1.service
+
+[Service]
+User=enzimos-console
+PAMName=login
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+StandardInput=tty-fail
+StandardOutput=journal
+StandardError=journal
+UtmpIdentifier=tty1
+UtmpMode=user
+# Nothing the console writes survives: caches live in its runtime directory.
+RuntimeDirectory=enzimos-console
+Environment=HOME=/run/enzimos-console XDG_CACHE_HOME=/run/enzimos-console/cache XDG_DATA_HOME=/run/enzimos-console/data
+ExecStart=/usr/lib/enzimos-server/enzimos-server-console-session
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=graphical.target
+Alias=display-manager.service

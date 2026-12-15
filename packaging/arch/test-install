@@ -18,7 +18,11 @@ check "tmpfiles" systemd-tmpfiles --create /usr/lib/tmpfiles.d/enzimos-server.co
 check "account enzimos-server is in enzimos-console" bash -c "id -nG enzimos-server | grep -qw enzimos-console"
 check "account has no login shell" bash -c "getent passwd enzimos-server | grep -q nologin"
 check "console share is 2750 enzimos-server:enzimos-console" bash -c "[ \"\$(stat -c %a:%U:%G /run/enzimos-server-console)\" = 2750:enzimos-server:enzimos-console ]"
-check "units verify" systemd-analyze verify /usr/lib/systemd/system/enzimos-server-api.service /usr/lib/systemd/system/enzimos-server-system.service
+check "units verify" systemd-analyze verify /usr/lib/systemd/system/enzimos-server-api.service /usr/lib/systemd/system/enzimos-server-system.service /usr/lib/systemd/system/enzimos-server-console.service
+check "console account exists with a runtime home" bash -c "getent passwd enzimos-console | grep -q /run/enzimos-console"
+check "console session and kiosk are installed" test -x /usr/lib/enzimos-server/enzimos-server-kiosk -a -x /usr/lib/enzimos-server/enzimos-server-tty -a -x /usr/lib/enzimos-server/enzimos-server-console-session
+check "kiosk links WPE WebKit" bash -c "ldd /usr/lib/enzimos-server/enzimos-server-kiosk | grep -q libWPEWebKit-2.0 && ! ldd /usr/lib/enzimos-server/enzimos-server-kiosk | grep -q \"not found\""
+check "preset makes the console the display manager" bash -c "grep -qx \"enable enzimos-server-console.service\" /usr/lib/systemd/system-preset/50-enzimos-server.preset"
 check "firewall zone and service are valid" firewall-offline-cmd --check-config
 check "zone allows the dashboard" bash -c "firewall-offline-cmd --zone=enzimos-server --list-services | grep -qw enzimos-server-web"
 check "gallery page is not installed" bash -c "! test -e /usr/share/enzimos-server/web/kit.html"

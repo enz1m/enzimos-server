@@ -1,4 +1,7 @@
 enable enzimos-server-api.service
 enable enzimos-server-system.service
+# The local console is the server's display manager.
+enable enzimos-server-console.service
+disable greetd.service
 enable firewalld.service
 enable NetworkManager.service

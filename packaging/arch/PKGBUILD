@@ -1,14 +1,14 @@
 # Maintainer: enzim <hello@enzim.dev>
 # Built from a source tarball by packaging/arch/build; see packaging/README.md.
 pkgbase=enzimos-server
-pkgname=(enzimos-server enzimos-server-api enzimos-server-system enzimos-server-policy)
+pkgname=(enzimos-server enzimos-server-api enzimos-server-system enzimos-server-console enzimos-server-policy)
 pkgver=0.1.0
 pkgrel=1
 pkgdesc='enzimOS Server'
 arch=(x86_64)
 url='https://github.com/enz1m/enzimos-server'
 license=(MIT)
-makedepends=(rustup cmake nodejs npm pkgconf)
+makedepends=(rustup cmake nodejs npm pkgconf wpewebkit)
 options=(!lto !debug)
 source=("enzimos-server-$pkgver.tar.gz")
 sha256sums=(SKIP)
@@ -16,7 +16,11 @@ sha256sums=(SKIP)
 build() {
     cd "enzimos-server-$pkgver"
     export CARGO_TARGET_DIR="$srcdir/target"
-    cargo build --release --locked -p enzimos-server-api -p enzimos-server-system -p enzimos-server-cli
+    cargo build --release --locked -p enzimos-server-api -p enzimos-server-system -p enzimos-server-cli \
+        -p enzimos-server-console
+    # shellcheck disable=SC2046
+    ${CC:-cc} $CFLAGS -Wall -Wextra -Werror -std=gnu11 -o "$srcdir/enzimos-server-kiosk" console/kiosk.c \
+        $(pkg-config --cflags --libs wpe-webkit-2.0 wpe-platform-2.0) $LDFLAGS
     cd web
     npm ci --no-audit --no-fund
     npm run build
@@ -28,7 +32,7 @@ _licenses() {
 
 package_enzimos-server() {
     pkgdesc='enzimOS Server: the server edition of enzimOS'
-    depends=(enzimos-server-api enzimos-server-system enzimos-server-policy)
+    depends=(enzimos-server-api enzimos-server-system enzimos-server-console enzimos-server-policy)
     _licenses "$pkgname"
 }
 
@@ -59,6 +63,17 @@ package_enzimos-server-system() {
     install -Dm644 packaging/systemd/enzimos-server-system.service -t "$pkgdir/usr/lib/systemd/system"
     install -Dm644 packaging/dbus/dev.enzim.ServerSystem1.conf -t "$pkgdir/usr/share/dbus-1/system.d"
     install -Dm644 packaging/dbus/dev.enzim.ServerSystem1.service -t "$pkgdir/usr/share/dbus-1/system-services"
+    _licenses "$pkgname"
+}
+
+package_enzimos-server-console() {
+    pkgdesc='enzimOS Server local console: the dashboard full screen, or a text screen with its address'
+    depends=(cage gcc-libs glib2 glibc wpewebkit enzimos-server-api)
+    cd "enzimos-server-$pkgver"
+    install -Dm755 "$srcdir/enzimos-server-kiosk" "$pkgdir/usr/lib/enzimos-server/enzimos-server-kiosk"
+    install -Dm755 "$srcdir/target/release/enzimos-server-tty" "$pkgdir/usr/lib/enzimos-server/enzimos-server-tty"
+    install -Dm755 console/enzimos-server-console-session "$pkgdir/usr/lib/enzimos-server/enzimos-server-console-session"
+    install -Dm644 packaging/systemd/enzimos-server-console.service -t "$pkgdir/usr/lib/systemd/system"
     _licenses "$pkgname"
 }
 

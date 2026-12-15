@@ -4,6 +4,7 @@ members = [
     "crates/enzimos-server-protocol",
     "crates/enzimos-server-api",
     "crates/enzimos-server-cli",
+    "crates/enzimos-server-console",
     "crates/enzimos-server-system",
     "tools/theme-export",
 ]
