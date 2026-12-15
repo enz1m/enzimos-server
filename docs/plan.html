@@ -104,8 +104,8 @@
 <p class="sub">Phase 1 plan for review. Status: draft for the coordinator. Repository: <code>enz1m/enzimos-server</code> (private).</p>
 
 <div class="callout">
-<b>In one paragraph.</b> enzimOS Server is the same Arch-based enzimOS, installed by the same installer and updated through the same
-signed live-update path, with the desktop session swapped for a Rust web service and a full-screen kiosk that shows the same web UI on
+<b>In one paragraph.</b> enzimOS Server is the same Arch-based enzimOS, installed from its own server ISO (built from the same
+installer crates and package inputs, never mixed with the desktop media) and updated through the same signed live-update path, with the desktop session swapped for a Rust web service and a full-screen kiosk that shows the same web UI on
 the local console. Storage imports existing Unraid, TrueNAS and Proxmox disks <em>read-only first</em> and adopts them only on request.
 Apps are reviewed, signed compose templates. Every desktop service it can reuse (installer, updates, recovery, System1, inference
 service, Mount, Restic backups, Phone Link pairing ideas, the Flatpak review pipeline) is reused and extended instead of rebuilt.
@@ -244,7 +244,7 @@ scrub. Unraid data disks join it unchanged. Real-time parity is evaluated later 
 <tr><td><b>Boot media</b></td>
 <td>Runs on TrueNAS (installed to a boot drive). <span class="cite">features</span></td>
 <td>USB flash historically; now "Boot from internal storage … with optional mirrored boot". <span class="cite">product</span> Boots from USB into a RAM root filesystem, config on the stick; stick needs a unique GUID, licence moves with it; internal boot (7.3+) optional with ZFS-mirrored boot. <span class="cite">docs: overview, internal boot</span></td>
-<td>Boot-drive install (same installer) and a USB-stick image mode with A/B slots (§5).</td>
+<td>Boot-drive install from the server ISO and a USB-stick image mode with A/B slots (§5).</td>
 <td><span class="tag must">Must · alpha</span> boot drive<br><span class="tag must">Must · beta</span> USB</td></tr>
 
 <tr><td><b>Desktop integration</b></td>
@@ -268,7 +268,7 @@ scrub. Unraid data disks join it unchanged. Real-time parity is evaluated later 
 <tr><td><b>Licensing</b></td>
 <td>Not retrieved (pricing page rendered no content).</td>
 <td>Starter $49 (6 devices), Unleashed $109, Lifetime $249; one year of updates except Lifetime; 30-day trial. <span class="cite">buy</span></td>
-<td>Open source like the rest of enzimOS; see open question Q12.</td>
+<td>Free and open source, like the rest of enzimOS (decided; §10.1).</td>
 <td>—</td></tr>
 </table>
 
@@ -312,7 +312,7 @@ scrub. Unraid data disks join it unchanged. Real-time parity is evaluated later 
   <text x="664" y="124" font-size="13">Inference service (system instance)</text>
   <text x="664" y="146" font-size="13">Remote Access (SSH host, firewall guard)</text>
   <text x="664" y="168" font-size="13">oo7 keyring, firewalld, NetworkManager</text>
-  <text x="664" y="190" font-size="13">Installer backend (server plan)</text>
+  <text x="664" y="190" font-size="13">Installer crates (server ISO flow)</text>
   <text x="664" y="212" font-size="13">TUF publisher (app catalogue signing)</text>
   <text x="664" y="240" font-size="13" fill="#636368">Third-party: OpenZFS, Samba, nfsd,</text>
   <text x="664" y="260" font-size="13" fill="#636368">Docker, libvirt/QEMU, NUT, SnapRAID,</text>
@@ -350,7 +350,7 @@ the System1 plan/submit pattern.</figcaption>
 <tr><td>Update path</td><td>TUF metadata, signed pacman cohort, live transaction, boot/root generations, boot-entry publication</td>
 <td>Separate <code>server</code> channel (same packages plus server ones); maintenance window; apps and VMs are quiesced around reboots; USB mode uses image targets (§5)</td></tr>
 <tr><td>Recovery</td><td>Recovery UKI, snapshot rollback, Restic restore</td><td>Recovery adds "export config" and "import pools read-only" so data is reachable from recovery</td></tr>
-<tr><td>Installer</td><td><code>enzimos-installer</code> + <code>enzimos-installer-ui</code></td><td>"Server" edition in the plan: no desktop payload, hostname and static IP step, boot-drive vs USB image choice, data disks left untouched</td></tr>
+<tr><td>Installer</td><td><code>enzimos-installer</code> + <code>enzimos-installer-ui</code> crates</td><td>A separate server ISO with its own installer flow (no desktop payload, hostname and static IP step, boot-drive vs USB image choice, data disks left untouched). It reuses the installer crates; the desktop installer gets no server option and the two never share media.</td></tr>
 <tr><td>Not installed</td><td colspan="2">Shell, compositor, Flatpak app fleet, Phone Link host, dictation. The console uses a minimal kiosk (§2.3).</td></tr>
 </table>
 <p>The server image is built by <code>enzimos-build</code> from the same verified package inputs with a <code>server</code> profile, so a
@@ -403,7 +403,7 @@ Browsers see the CA fingerprint on the console and can install the CA from the U
 <h3>2.5 Service layout: reused services and what each needs</h3>
 <table>
 <tr><th>Service</th><th>Role on the server</th><th>Change needed</th><th>Size</th></tr>
-<tr><td>Installer backend + UI</td><td>Install the server edition</td><td>Edition field in the plan; skip desktop payload; boot-drive/USB choice; never touch disks not selected; hostname + static IP</td><td>M</td></tr>
+<tr><td>Installer crates</td><td>Install from the server ISO</td><td>A server installer flow built from the shared crates; server media manifest; boot-drive/USB choice; never touch disks not selected; hostname + static IP. No change to the desktop installer's choices</td><td>M</td></tr>
 <tr><td>enzimos-updates, live-update gate</td><td>OS updates</td><td>Server channel; maintenance window + auto-apply; quiesce containers/VMs before reboot; refuse kernel updates the installed ZFS module does not support</td><td>M</td></tr>
 <tr><td>System1 (enzimos-packages)</td><td>Backups of the server's own config, power, firmware</td><td>Expose a server-side caller (the server system service) without a logind session; add <code>server</code> backup destination kind on the <em>desktop</em> side</td><td>M</td></tr>
 <tr><td>Recovery env/tools</td><td>Rollback, restore</td><td>Server recovery menu entries; import pools read-only in recovery</td><td>S</td></tr>
@@ -845,7 +845,7 @@ desktop or a small server) could enable automatic failover Later.</li>
 <h2 id="alpha">9. Alpha definition and milestones</h2>
 
 <div class="callout"><b>Alpha = "replace my Unraid/TrueNAS box for files, a few apps and my desktops' backups and AI".</b>
-Demo: install from the enzimOS ISO in server mode onto a VM, import an existing ZFS pool and a set of Unraid data disks read-only,
+Demo: install from the enzimOS Server ISO onto a VM, import an existing ZFS pool and a set of Unraid data disks read-only,
 create a new ZFS mirror with SMB shares and snapshots, install Immich and Jellyfin, pair an enzimOS desktop, run a backup, ask the
 Assistant a question answered by the server's model, browse shares in Files, and see a disk warning appear as a desktop notification.</div>
 
@@ -868,8 +868,8 @@ submissions from third parties.</p>
 <tr><td>4</td><td>TLS: server CA, certificate issuance, rotation, fingerprint endpoint</td><td>Tests with rustls client pinning; expiry and rotation tests</td></tr>
 <tr><td>5</td><td>Root service skeleton <code>dev.enzim.ServerSystem1</code> with plan/submit/status and durable receipts (reusing System1 crates where possible)</td><td>Private-bus tests: caller uid check, replay blocked after uncertain outcome</td></tr>
 <tr><th colspan="3">M1 · Base image</th></tr>
-<tr><td>6</td><td><code>enzimos-server</code> meta and <code>enzimos-server-policy</code> packages; server profile in <code>enzimos-build</code></td><td>Packages build in the Arch build image; namcap; profile resolves with the pinned cohort</td></tr>
-<tr><td>7</td><td>Installer "server" edition (backend plan + UI step), on branches with signed merge</td><td>Installer test suites; VM install to boot drive with data disks attached, checksums of data disks unchanged</td></tr>
+<tr><td>6</td><td><code>enzimos-server</code> meta and <code>enzimos-server-policy</code> packages <em>(done; the <code>enzimos-build</code> server profile moved to chunk 26)</em></td><td>Packages build in the Arch build image; namcap; profile resolves with the pinned cohort</td></tr>
+<tr><td>7</td><td><em>Moved to chunk 26:</em> the server installer flow, built for the separate server ISO</td><td>—</td></tr>
 <tr><td>8</td><td>Console kiosk (greetd + cage + WebKit view) and TTY fallback</td><td>VM boot screenshot via QMP; TTY fallback with no GPU</td></tr>
 <tr><td>9</td><td>Dashboard: system stats, SMART, SSE stream, notifications centre</td><td>API tests with fixture <code>smartctl</code> JSON; UI screenshot review</td></tr>
 <tr><th colspan="3">M2 · Storage</th></tr>
@@ -892,7 +892,7 @@ submissions from third parties.</p>
 <tr><td>24</td><td>AI: inference system instance + API proxy + gateway provider</td><td>Completion from a desktop fixture through the gateway; no fallback on server failure</td></tr>
 <tr><td>25</td><td>Notifications into the Shell</td><td>Event from server fixture shows in nested Shell</td></tr>
 <tr><th colspan="3">M5 · Alpha release</th></tr>
-<tr><td>26</td><td>Server channel in updates; ISO server profile; end-to-end demo script</td><td>Full demo in a KVM VM with a paired desktop VM; signed release</td></tr>
+<tr><td>26</td><td>Server channel in updates; the separate server ISO (<code>enzimos-build</code> server profile, its own media manifest, a server installer flow from the shared installer crates, on branches with signed merge); end-to-end demo script</td><td>Installer test suites; VM install from the server ISO to a boot drive with data disks attached, data-disk checksums unchanged; the desktop ISO unchanged; full demo in a KVM VM with a paired desktop VM; signed release</td></tr>
 </table>
 <p>Order: M0 first (1 → 2,3,4,5 in parallel), then M1 and M2 can overlap, M3 after chunk 5, M4 after chunks 3–5 and 14. With two agents in
 parallel this is about 13 agent-session rounds to alpha. Beta then adds: flexible array + adoption, NFS/Time Machine, VMs + Proxmox
@@ -914,11 +914,40 @@ import, WireGuard remote access, USB image mode, UPS (if it slipped), passkeys, 
 <tr><td>Q9</td><td>Where does the desktop link agent live?</td><td>In <b><code>enzimos-server</code></b> (one protocol, one repo), packaged separately for the desktop; Settings page in <code>enzimos-shell</code>.</td></tr>
 <tr><td>Q10</td><td>Import Unraid CA templates?</td><td><b>Only the user's own installed templates during migration</b>; no mirroring of the CA feed.</td></tr>
 <tr><td>Q11</td><td>Server accounts vs desktop accounts</td><td>Separate server accounts in alpha; pairing binds a desktop user to a server account. Directory/SSO across the household is Later.</td></tr>
-<tr><td>Q12</td><td>Licensing and price</td><td><b>Free and open source</b> (MIT like other original enzimOS code), consistent with the rest of the project. The user decides.</td></tr>
+<tr><td>Q12</td><td>Licensing and price</td><td><b>Decided: fully free and open source</b> (§10.1).</td></tr>
 <tr><td>Q14</td><td>Kiosk engine</td><td><b>enzim-webkit-rs</b> under cage, to keep one web engine in the project; fall back to WPE <code>cog</code> if the embedding is too heavy for the console.</td></tr>
 <tr><td>Q15</td><td>Do servers get the desktop as an option ("server with a desktop")?</td><td><b>No for 1.0</b>. A desktop install can run Server Link's counterpart later, but mixing roles complicates updates and security.</td></tr>
 <tr><td>Q16</td><td>Minimum hardware</td><td>x86_64, 4 GB RAM (8 GB with ZFS), 32 GB boot drive; ARM64 Later.</td></tr>
 </table>
+
+<h3 id="licensing">10.1 Decisions after review</h3>
+<ul>
+<li><b>Licensing: enzimOS Server is fully free and open source.</b> Its own code (API, root service, console, web UI, packaging, the
+app catalogue tooling) is MIT, like the rest of original enzimOS code. Nothing it depends on is proprietary. What it ships or builds on:
+<table>
+<tr><th>Component</th><th>Licence</th><th>Note</th></tr>
+<tr><td>enzimOS Server code</td><td>MIT</td><td>Same as other original enzimOS code</td></tr>
+<tr><td>OpenZFS (<code>enzimos-zfs</code>, <code>enzimos-driver-zfs</code>)</td><td>CDDL-1.0</td><td>Free software. The CDDL is not GPL-compatible, so the module is built from upstream source as a separate package rather than linked into the kernel; this is how other distributions ship it, but it stays the one licence question to keep in view</td></tr>
+<tr><td>Samba</td><td>GPL-3.0</td><td>Run as a separate service</td></tr>
+<tr><td>WPE WebKit, libsoup</td><td>LGPL-2.1 / BSD</td><td>Console kiosk</td></tr>
+<tr><td>cage, wlroots</td><td>MIT</td><td>Console compositor</td></tr>
+<tr><td>Svelte, Vite, Fluent</td><td>MIT / Apache-2.0</td><td>Web UI (bundled at build time)</td></tr>
+<tr><td>Adwaita Sans</td><td>OFL-1.1</td><td>Bundled UI font</td></tr>
+<tr><td>Lucide icons (through enzUI)</td><td>ISC / MIT</td><td>Bundled icons</td></tr>
+<tr><td>smartmontools, xfsprogs, btrfs-progs, lvm2, util-linux</td><td>GPL-2.0 family</td><td>Arch packages, unmodified</td></tr>
+<tr><td>Docker Engine and Compose (M3)</td><td>Apache-2.0</td><td>Arch packages, unmodified</td></tr>
+</table>
+App store images are third-party software under their own licences; the catalogue records each app's licence (§4.2).</li>
+<li><b>Install media: a separate server ISO.</b> The desktop installer gets no "server" option. At M5 the server gets its own image and
+installer flow: an <code>enzimos-build</code> server profile with its own media manifest, and a server installer flow built from the shared
+installer crates. The two ISOs never share media. Until then, M2–M4 are tested on pacstrapped images.</li>
+<li><b>Console rendering.</b> The kiosk renders on the GPU only for drivers Mesa accelerates (i915, xe, amdgpu, radeon, nouveau) and on
+the CPU otherwise, including NVIDIA's proprietary driver. <code>[console] rendering</code> in <code>/etc/enzimos-server/server.toml</code>
+forces either path; the console logs which one it chose.</li>
+<li><b>Earlier answers to Q1–Q16</b> follow the recommendations in the table above, except Q13 (the build host was cleaned) and Q14
+(the alpha kiosk uses WPE WebKit through a small C launcher; moving to enzim-webkit-rs stays open).</li>
+</ul>
+
 
 <p class="cite" style="margin-top:40px">Prepared from the workspace docs (installation and recovery, desktop and apps, release delivery),
 the READMEs of the installer, updates, System1 backend, inference service, AI gateway, Mount, Remote Access, Phone Link, recovery tools,

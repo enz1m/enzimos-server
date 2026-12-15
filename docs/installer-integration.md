@@ -1,82 +1,75 @@
-# Installing enzimOS Server from the enzimOS media
+# Installing enzimOS Server from its own ISO
 
-enzimOS Server is installed by the same installer as the desktop. This note
-describes the changes needed in the installer, the ISO builder and the release
-tooling. Those repositories own the media format, so the changes land there as
-reviewed branches.
+enzimOS Server ships on its own installer ISO. The desktop ISO and its
+installer get no server option, and the two never share media. The server
+ISO reuses the installer crates and the `enzimos-build` code, so disk
+handling, verification and boot setup are the same well-tested code; what it
+installs and the questions it asks are its own. This note describes the work,
+planned for milestone 5 (chunk 26).
 
-## What already exists
+## What can be reused
 
-- The installer answer `ENZIMOS_DESKTOP` accepts `preview` (install the desktop
-  overlay) and `none` (no desktop). `ENZIMOS_FLATPAKS=no` skips the offline apps.
-- The desktop is an overlay payload, separate from the shared system image, and
-  the installer configures it in `desktop_configuration.rs` (greetd, PAM,
-  graphical target).
-- The media manifest is a strict, versioned contract. The installer admits only
-  the fields it knows and verifies every package row against the media signer.
+- The installer backend crates: the disk plan with its retained identities,
+  erasing only the selected boot disk, extracting the shared system image,
+  boot entries and the encrypted root. A server install uses them unchanged.
+- The media verification: the manifest is a strict, versioned contract, and
+  every package row is checked against the media signer before installation.
+- `enzimos-build`'s image pipeline: verified package inputs, the shared
+  system image, signing and ISO assembly.
 
-## Proposed changes
+## What is new
 
-### Installer backend (`enzimos-installer`)
+### A server profile in `enzimos-build`
 
-1. `ENZIMOS_DESKTOP=server`: no desktop overlay and no Flatpaks, plus a server
-   configuration step.
-2. A new `server_configuration.rs`, beside `desktop_configuration.rs`, with the
-   same receipt and recheck discipline. It:
-   - installs the server packages from the medium's offline pool, or verifies
-     they are in the image;
-   - enables `enzimos-server-api`, `enzimos-server-system` and
-     `enzimos-server-console` (the console is the display manager), plus
-     firewalld and NetworkManager;
-   - sets `graphical.target`;
-   - records the result in `server-config.json`.
-3. In `erase.rs`, refuse `server` before touching any disk when the medium has
-   no server payload. This mirrors the existing check for a missing desktop
-   payload.
-4. The capacity check counts the server payload, which is small (about 160 MB
-   with WPE WebKit).
+A `server` profile builds `enzimos-server-<version>.iso`:
 
-### Media manifest (`enzimos-build` and the installer)
+- the shared system image, with no desktop overlay and no offline Flatpaks;
+- the server packages (`enzimos-server` and its split packages,
+  `enzimos-zfs` and `enzimos-driver-zfs` for the image's exact `linux-lts`)
+  and their Arch dependencies (`cage`, `wpewebkit`, `samba`, ...);
+- a server media manifest. It reuses the manifest schema with a `server`
+  payload section and its own media kind, so the desktop installer refuses
+  server media and the server installer refuses desktop media.
 
-A new optional manifest field `server`, written by `build_install_iso.py` and
-admitted by `media_plan::manifest`:
+The ISO builder checks the ZFS module against the image's kernel and refuses
+to build if they differ.
 
-```json
-"server": {"packages": [{"name": "enzimos-server-api", "version": "0.1.0-1",
-                          "sha256": "…", "release": "…"}, …],
-           "arch_packages": ["cage", "wpewebkit", …]}
-```
+### A server installer flow
 
-The rows use the same `Declared` admission as `surface_touch`
-(`native_media::image_extras`), so each package is verified by digest and
-signature before it is installed. The server packages stay out of the shared
-system image, so desktop installs do not carry them.
+A server installer (`enzimos-server-installer`, from the installer crates)
+asks only what a server needs:
+
+1. The boot disk. Every other disk is listed by model and serial, marked
+   "left untouched", and the plan refuses to touch it. Disks the inventory
+   recognises (Unraid, TrueNAS, Proxmox) say so, as a reassurance that
+   they can be imported read-only after installation.
+2. Hostname, and the network (DHCP or a static address).
+3. Boot drive, or (beta) the USB image mode.
+
+It then installs the server packages from the medium, enables the server's
+units (the API, the root service, the console as the display manager,
+firewalld, NetworkManager), sets `graphical.target`, and records the result
+in its receipt. The first administrator is created later, on the dashboard,
+with the setup code the console shows.
 
 ### Release tooling (`enzimos-arch`)
 
-`tools/build-os-repo` lists the server packages in `SYSTEM` (optional until
-the first server release), so they are published to `enzimos-os` with the
-rest of the system. `build_iso.py` then picks them up like other optional
-components.
-
-### Installer UI (`enzimos-installer-ui`)
-
-- An edition choice near the start (Desktop or Server).
-- With Server, the desktop and app steps are hidden, and the final page shows
-  the dashboard address and explains that the setup code appears on the
-  server's own screen.
+The server packages and the ZFS packages are published to `enzimos-os` with
+the rest of the system. A kernel update and its rebuilt ZFS module are
+published in the same snapshot; `enzimos-driver-zfs` depends on the exact
+kernel, so pacman refuses a kernel that arrives alone.
 
 ## Order of work
 
-1. The release allowlist and a first signed server package release in
-   `enzimos-os`.
-2. The manifest field in the ISO builder and the installer, behind the server
-   answer.
-3. The server configuration step and its tests.
-4. The installer UI edition step, with a design review.
-5. Qualification: install from the media in a KVM VM with data disks attached,
-   check that the data disks' raw checksums are unchanged, and check the
-   console, the dashboard and the firewall zone after the first boot.
+1. Publish the server and ZFS packages in `enzimos-os`.
+2. The `server` profile and the server media manifest in `enzimos-build`.
+3. The server installer flow and its tests, on branches with signed merges,
+   after the installer's own suites pass; a design review of its screens.
+4. Qualification: install from the server ISO in a KVM VM with data disks
+   attached, check that the data disks' raw checksums are unchanged, and check
+   the console, the dashboard and the firewall zone after the first boot.
+   Check that the desktop ISO is byte-for-byte unaffected by the server
+   profile and that each installer refuses the other's media.
 
 Until then, `packaging/arch/build`, `packaging/arch/test-install` and a
 disposable VM image built with `pacstrap` exercise the same packages on a real
