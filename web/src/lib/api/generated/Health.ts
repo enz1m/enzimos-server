@@ -11,4 +11,8 @@ status: string,
 /**
  * The server's version string.
  */
-version: string, };
+version: string, 
+/**
+ * True until the first administrator has been created.
+ */
+setupRequired: boolean, };

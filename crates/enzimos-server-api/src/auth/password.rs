@@ -1,0 +1,138 @@
+//! Argon2id password hashing with a bound on concurrent hashes, so a burst of
+//! sign-in attempts cannot exhaust memory.
+
+use std::sync::Arc;
+
+use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::{Algorithm, Argon2, Params, Version};
+use tokio::sync::Semaphore;
+
+use crate::error::{Error, Result};
+use crate::random;
+
+/// Shortest accepted password, in characters.
+pub const MIN_LENGTH: usize = 12;
+/// Longest accepted password, in bytes; longer input is refused before hashing.
+pub const MAX_LENGTH: usize = 1024;
+
+#[derive(Clone)]
+pub struct Hasher {
+    params: Params,
+    permits: Arc<Semaphore>,
+    /// A valid hash of a random password, verified for unknown accounts so a
+    /// response does not reveal whether an account exists.
+    decoy: Arc<String>,
+}
+
+impl Hasher {
+    /// Production cost: 64 MiB, three passes, one lane; two hashes at a time.
+    pub fn production() -> Self {
+        Self::with(
+            Params::new(64 * 1024, 3, 1, None).expect("valid argon2 parameters"),
+            2,
+        )
+    }
+
+    /// Cheap parameters for tests.
+    pub fn for_tests() -> Self {
+        Self::with(
+            Params::new(256, 1, 1, None).expect("valid argon2 parameters"),
+            4,
+        )
+    }
+
+    fn with(params: Params, concurrency: usize) -> Self {
+        let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params.clone());
+        let salt = SaltString::encode_b64(&random::bytes::<16>()).expect("valid salt");
+        let decoy = argon
+            .hash_password(random::token().as_bytes(), &salt)
+            .expect("hashing works")
+            .to_string();
+        Self {
+            params,
+            permits: Arc::new(Semaphore::new(concurrency)),
+            decoy: Arc::new(decoy),
+        }
+    }
+
+    pub async fn hash(&self, password: String) -> Result<String> {
+        let _permit = self.permits.acquire().await.map_err(Error::internal)?;
+        let params = self.params.clone();
+        tokio::task::spawn_blocking(move || {
+            let salt = SaltString::encode_b64(&random::bytes::<16>()).map_err(Error::internal)?;
+            Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+                .hash_password(password.as_bytes(), &salt)
+                .map(|h| h.to_string())
+                .map_err(Error::internal)
+        })
+        .await
+        .map_err(Error::internal)?
+    }
+
+    /// Verifies against `stored`, or against the decoy when `stored` is None.
+    /// The decoy never matches.
+    pub async fn verify(&self, password: String, stored: Option<String>) -> Result<bool> {
+        if password.len() > MAX_LENGTH {
+            return Ok(false);
+        }
+        let _permit = self.permits.acquire().await.map_err(Error::internal)?;
+        let known = stored.is_some();
+        let stored = stored.unwrap_or_else(|| self.decoy.as_str().to_owned());
+        let ok = tokio::task::spawn_blocking(move || {
+            let hash = PasswordHash::new(&stored).map_err(Error::internal)?;
+            // The stored hash carries its own parameters.
+            Ok::<_, Error>(
+                Argon2::default()
+                    .verify_password(password.as_bytes(), &hash)
+                    .is_ok(),
+            )
+        })
+        .await
+        .map_err(Error::internal)??;
+        Ok(known && ok)
+    }
+}
+
+/// Checks a new password against the length policy.
+pub fn check_new(password: &str) -> Result<()> {
+    if password.chars().count() < MIN_LENGTH {
+        return Err(Error::bad_request(
+            "password-too-short",
+            format!("use at least {MIN_LENGTH} characters"),
+        ));
+    }
+    if password.len() > MAX_LENGTH {
+        return Err(Error::bad_request(
+            "password-too-long",
+            "password is too long",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn round_trip_and_decoy() {
+        let hasher = Hasher::for_tests();
+        let hash = hasher.hash("correct horse battery".into()).await.unwrap();
+        assert!(hash.starts_with("$argon2id$"));
+        assert!(
+            hasher
+                .verify("correct horse battery".into(), Some(hash.clone()))
+                .await
+                .unwrap()
+        );
+        assert!(!hasher.verify("wrong".into(), Some(hash)).await.unwrap());
+        assert!(!hasher.verify("anything".into(), None).await.unwrap());
+    }
+
+    #[test]
+    fn length_policy() {
+        assert!(check_new("short").is_err());
+        assert!(check_new("twelve chars").is_ok());
+        assert!(check_new(&"x".repeat(MAX_LENGTH + 1)).is_err());
+    }
+}

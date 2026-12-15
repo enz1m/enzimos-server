@@ -1,0 +1,622 @@
+//! Sign-in, sessions, second factor and first-run setup.
+
+pub mod limiter;
+pub mod password;
+pub mod totp;
+
+use std::net::SocketAddr;
+
+use axum::extract::{ConnectInfo, FromRequestParts, State};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use enzimos_server_protocol::{
+    Account, CSRF_HEADER, LoginRequest, LoginResponse, PasswordChangeRequest, RecoveryCodes, Role,
+    Session, SetupRequest, TotpCodeRequest, TotpLoginRequest, TotpSetup,
+};
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+
+use crate::error::{Error, Result};
+use crate::store::{self, AccountRow};
+use crate::{AppState, random};
+
+/// The session cookie. `__Host-` makes browsers require Secure, Path=/ and no Domain.
+pub const COOKIE: &str = "__Host-enzimos-session";
+/// A session ends after this long without a request.
+pub const IDLE_SECONDS: i64 = 60 * 60;
+/// A session ends this long after sign-in regardless of use.
+pub const ABSOLUTE_SECONDS: i64 = 12 * 60 * 60;
+/// A password step is valid this long for its second factor.
+const PENDING_SECONDS: i64 = 5 * 60;
+/// Wrong codes allowed per pending sign-in before it is discarded.
+const PENDING_ATTEMPTS: u32 = 5;
+const RECOVERY_CODE_COUNT: usize = 10;
+const ISSUER: &str = "enzimOS Server";
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/setup", post(setup))
+        .route("/session", get(session))
+        .route("/auth/login", post(login))
+        .route("/auth/login/totp", post(login_totp))
+        .route("/auth/logout", post(logout))
+        .route("/auth/password", post(change_password))
+        .route("/auth/totp/setup", post(totp_setup))
+        .route("/auth/totp/enable", post(totp_enable))
+        .route("/auth/totp/disable", post(totp_disable))
+}
+
+fn sha256(data: &[u8]) -> [u8; 32] {
+    Sha256::digest(data).into()
+}
+
+/// Lowercase letters, digits, `-` and `_`, starting with a letter, at most 32.
+/// Server accounts become Unix accounts, so this follows the safe subset of
+/// Unix login names.
+pub fn valid_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 32
+        && bytes[0].is_ascii_lowercase()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'_')
+}
+
+fn account_view(row: &AccountRow) -> Account {
+    Account {
+        name: row.name.clone(),
+        role: row.role,
+        totp_enabled: row.totp_secret.is_some(),
+    }
+}
+
+/// The client's address as the listener saw it.
+pub struct Client(pub String);
+
+impl<S: Send + Sync> FromRequestParts<S> for Client {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        _: &S,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        let addr = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|c| c.0.ip().to_string());
+        Ok(Client(addr.unwrap_or_else(|| "local".into())))
+    }
+}
+
+fn session_token(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(name, _)| *name == COOKIE)
+        .map(|(_, value)| value.to_owned())
+}
+
+/// A signed-in request. For any method other than GET and HEAD it also
+/// requires the session's CSRF token and a same-origin request.
+pub struct SignedIn {
+    pub account: AccountRow,
+    pub token_hash: [u8; 32],
+    pub csrf_token: String,
+}
+
+impl FromRequestParts<AppState> for SignedIn {
+    type Rejection = Error;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self> {
+        let token = session_token(&parts.headers).ok_or_else(Error::unauthorized)?;
+        let token_hash = sha256(token.as_bytes());
+        let now = state.now();
+        let row = state
+            .store
+            .run(move |conn| {
+                let Some(row) = store::session(conn, &token_hash)? else {
+                    return Ok(None);
+                };
+                if row.last_seen < now - IDLE_SECONDS
+                    || row.created_at < now - ABSOLUTE_SECONDS
+                    || row.account.disabled
+                {
+                    store::delete_session(conn, &token_hash)?;
+                    return Ok(None);
+                }
+                if now - row.last_seen >= 60 {
+                    store::touch_session(conn, &token_hash, now)?;
+                }
+                Ok(Some(row))
+            })
+            .await?
+            .ok_or_else(Error::unauthorized)?;
+        if !matches!(parts.method, Method::GET | Method::HEAD) {
+            check_same_origin(&parts.headers)?;
+            let sent = parts
+                .headers
+                .get(CSRF_HEADER)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            if !bool::from(sent.as_bytes().ct_eq(row.csrf_token.as_bytes())) {
+                return Err(Error::forbidden("missing or wrong CSRF token"));
+            }
+        }
+        Ok(SignedIn {
+            account: row.account,
+            token_hash,
+            csrf_token: row.csrf_token,
+        })
+    }
+}
+
+/// An administrator's signed-in request.
+pub struct Admin(pub SignedIn);
+
+impl FromRequestParts<AppState> for Admin {
+    type Rejection = Error;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self> {
+        let signed_in = SignedIn::from_request_parts(parts, state).await?;
+        if signed_in.account.role != Role::Admin {
+            return Err(Error::forbidden("administrators only"));
+        }
+        Ok(Admin(signed_in))
+    }
+}
+
+/// Refuses cross-site requests: a browser always sends `Sec-Fetch-Site`, and
+/// sends `Origin` on cross-origin and on non-GET requests. Non-browser clients
+/// that send neither are allowed; they cannot carry a victim's cookie.
+fn check_same_origin(headers: &HeaderMap) -> Result<()> {
+    if let Some(site) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok())
+        && site != "same-origin"
+        && site != "none"
+    {
+        return Err(Error::forbidden("cross-site request refused"));
+    }
+    if let (Some(origin), Some(host)) = (
+        headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()),
+        headers.get(header::HOST).and_then(|v| v.to_str().ok()),
+    ) {
+        let origin_host = origin
+            .split_once("://")
+            .map(|(_, rest)| rest)
+            .unwrap_or(origin);
+        if origin_host != host {
+            return Err(Error::forbidden("cross-origin request refused"));
+        }
+    }
+    Ok(())
+}
+
+fn session_cookie(token: &str, max_age: i64) -> HeaderValue {
+    HeaderValue::from_str(&format!(
+        "{COOKIE}={token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={max_age}"
+    ))
+    .expect("token is URL-safe base64")
+}
+
+async fn audit(
+    state: &AppState,
+    actor: Option<String>,
+    action: &'static str,
+    client: String,
+    outcome: &'static str,
+) {
+    let now = state.now();
+    let result = state
+        .store
+        .run(move |conn| store::audit(conn, now, actor.as_deref(), action, &client, outcome))
+        .await;
+    if let Err(e) = result {
+        tracing::error!(?e, "audit write failed");
+    }
+}
+
+/// Creates a session and returns the response that sets its cookie.
+async fn start_session(state: &AppState, account: AccountRow, client: String) -> Result<Response> {
+    let token = random::token();
+    let token_hash = sha256(token.as_bytes());
+    let csrf_token = random::token();
+    let now = state.now();
+    let (id, csrf, c) = (account.id, csrf_token.clone(), client.clone());
+    state
+        .store
+        .run(move |conn| {
+            store::expire_sessions(conn, now - IDLE_SECONDS, now - ABSOLUTE_SECONDS)?;
+            store::insert_session(conn, &token_hash, id, &csrf, now, &c)
+        })
+        .await?;
+    audit(state, Some(account.name.clone()), "sign-in", client, "ok").await;
+    let body = LoginResponse::SignedIn {
+        session: Session {
+            account: account_view(&account),
+            csrf_token,
+        },
+    };
+    let mut response = Json(body).into_response();
+    response
+        .headers_mut()
+        .insert(header::SET_COOKIE, session_cookie(&token, ABSOLUTE_SECONDS));
+    Ok(response)
+}
+
+async fn setup(
+    State(state): State<AppState>,
+    Client(client): Client,
+    Json(req): Json<SetupRequest>,
+) -> Result<Response> {
+    let keys = vec![format!("client:{client}"), "setup".to_owned()];
+    let now = state.now();
+    let wait = state.limiter.wait(&keys, now);
+    if wait > 0 {
+        return Err(Error::too_many(wait as u64));
+    }
+    let expected = state.setup_token.lock().expect("setup token lock").clone();
+    let Some(expected) = expected else {
+        return Err(Error::new(
+            StatusCode::CONFLICT,
+            "already-set-up",
+            "the server already has an administrator",
+        ));
+    };
+    if !bool::from(req.setup_token.trim().as_bytes().ct_eq(expected.as_bytes())) {
+        state.limiter.fail(&keys, now);
+        audit(&state, None, "setup", client, "wrong-token").await;
+        return Err(Error::forbidden("wrong setup code"));
+    }
+    if !valid_name(&req.name) {
+        return Err(Error::bad_request(
+            "invalid-name",
+            "use lowercase letters, digits, - and _",
+        ));
+    }
+    password::check_new(&req.password)?;
+    let hash = state.hasher.hash(req.password).await?;
+    let name = req.name.clone();
+    let account = state
+        .store
+        .run(move |conn| {
+            let tx = conn.transaction()?;
+            if store::account_count(&tx)? > 0 {
+                return Ok(None);
+            }
+            let id = store::insert_account(&tx, &name, Role::Admin, &hash, now)?;
+            let row = store::account_by_id(&tx, id)?;
+            tx.commit()?;
+            Ok(row)
+        })
+        .await?;
+    let Some(account) = account else {
+        return Err(Error::new(
+            StatusCode::CONFLICT,
+            "already-set-up",
+            "the server already has an administrator",
+        ));
+    };
+    state.finish_setup();
+    audit(&state, Some(req.name), "setup", client.clone(), "ok").await;
+    start_session(&state, account, client).await
+}
+
+async fn session(signed_in: SignedIn) -> Json<Session> {
+    Json(Session {
+        account: account_view(&signed_in.account),
+        csrf_token: signed_in.csrf_token,
+    })
+}
+
+async fn login(
+    State(state): State<AppState>,
+    Client(client): Client,
+    Json(req): Json<LoginRequest>,
+) -> Result<Response> {
+    let name = req.name.trim().to_ascii_lowercase();
+    let keys = vec![format!("account:{name}"), format!("client:{client}")];
+    let now = state.now();
+    let wait = state.limiter.wait(&keys, now);
+    if wait > 0 {
+        return Err(Error::too_many(wait as u64));
+    }
+    let lookup = name.clone();
+    let account = if valid_name(&name) {
+        state
+            .store
+            .run(move |conn| store::account_by_name(conn, &lookup))
+            .await?
+    } else {
+        None
+    };
+    let stored = account.as_ref().map(|a| a.password_hash.clone());
+    let ok = state.hasher.verify(req.password, stored).await?;
+    let Some(account) = account.filter(|a| ok && !a.disabled) else {
+        state.limiter.fail(&keys, now);
+        audit(&state, Some(name), "sign-in", client, "wrong-password").await;
+        return Err(Error::new(
+            StatusCode::UNAUTHORIZED,
+            "wrong-credentials",
+            "wrong name or password",
+        ));
+    };
+    if account.totp_secret.is_some() {
+        let pending = random::token();
+        state
+            .pending
+            .lock()
+            .expect("pending lock")
+            .insert(pending.clone(), (account.id, now, 0));
+        return Ok(Json(LoginResponse::TotpRequired {
+            pending_token: pending,
+        })
+        .into_response());
+    }
+    state.limiter.succeed(&keys);
+    start_session(&state, account, client).await
+}
+
+fn recovery_hash(code: &str) -> [u8; 32] {
+    let normalized: String = code
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    sha256(normalized.as_bytes())
+}
+
+async fn login_totp(
+    State(state): State<AppState>,
+    Client(client): Client,
+    Json(req): Json<TotpLoginRequest>,
+) -> Result<Response> {
+    let now = state.now();
+    let entry = {
+        let mut pending = state.pending.lock().expect("pending lock");
+        pending.retain(|_, (_, at, _)| now - *at < PENDING_SECONDS);
+        pending.get(&req.pending_token).copied()
+    };
+    let Some((account_id, _, attempts)) = entry else {
+        return Err(Error::new(
+            StatusCode::UNAUTHORIZED,
+            "sign-in-expired",
+            "start signing in again",
+        ));
+    };
+    let account = state
+        .store
+        .run(move |conn| store::account_by_id(conn, account_id))
+        .await?
+        .filter(|a| !a.disabled)
+        .ok_or_else(Error::unauthorized)?;
+    let keys = vec![
+        format!("account:{}", account.name),
+        format!("client:{client}"),
+    ];
+    let wait = state.limiter.wait(&keys, now);
+    if wait > 0 {
+        return Err(Error::too_many(wait as u64));
+    }
+    let secret = account.totp_secret.clone().unwrap_or_default();
+    let code = req.code.clone();
+    let accepted = state
+        .store
+        .run(move |conn| {
+            if let Some(step) = totp::matching_step(&secret, &code, now) {
+                return store::claim_totp_step(conn, account_id, step);
+            }
+            store::consume_recovery_code(conn, account_id, &recovery_hash(&code))
+        })
+        .await?;
+    if !accepted {
+        state.limiter.fail(&keys, now);
+        {
+            let mut pending = state.pending.lock().expect("pending lock");
+            if attempts + 1 >= PENDING_ATTEMPTS {
+                pending.remove(&req.pending_token);
+            } else if let Some(entry) = pending.get_mut(&req.pending_token) {
+                entry.2 = attempts + 1;
+            }
+        }
+        audit(
+            &state,
+            Some(account.name),
+            "sign-in-code",
+            client,
+            "wrong-code",
+        )
+        .await;
+        return Err(Error::new(
+            StatusCode::UNAUTHORIZED,
+            "wrong-code",
+            "wrong code",
+        ));
+    }
+    state
+        .pending
+        .lock()
+        .expect("pending lock")
+        .remove(&req.pending_token);
+    state.limiter.succeed(&keys);
+    start_session(&state, account, client).await
+}
+
+async fn logout(
+    State(state): State<AppState>,
+    Client(client): Client,
+    signed_in: SignedIn,
+) -> Result<Response> {
+    let hash = signed_in.token_hash;
+    state
+        .store
+        .run(move |conn| store::delete_session(conn, &hash))
+        .await?;
+    audit(
+        &state,
+        Some(signed_in.account.name),
+        "sign-out",
+        client,
+        "ok",
+    )
+    .await;
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    response
+        .headers_mut()
+        .insert(header::SET_COOKIE, session_cookie("", 0));
+    Ok(response)
+}
+
+/// Re-checks the current password for a sensitive change.
+async fn confirm_password(
+    state: &AppState,
+    signed_in: &SignedIn,
+    client: &str,
+    password: String,
+) -> Result<()> {
+    let keys = vec![
+        format!("account:{}", signed_in.account.name),
+        format!("client:{client}"),
+    ];
+    let now = state.now();
+    let wait = state.limiter.wait(&keys, now);
+    if wait > 0 {
+        return Err(Error::too_many(wait as u64));
+    }
+    if !state
+        .hasher
+        .verify(password, Some(signed_in.account.password_hash.clone()))
+        .await?
+    {
+        state.limiter.fail(&keys, now);
+        return Err(Error::new(
+            StatusCode::FORBIDDEN,
+            "wrong-password",
+            "the current password is wrong",
+        ));
+    }
+    Ok(())
+}
+
+async fn change_password(
+    State(state): State<AppState>,
+    Client(client): Client,
+    signed_in: SignedIn,
+    Json(req): Json<PasswordChangeRequest>,
+) -> Result<StatusCode> {
+    confirm_password(&state, &signed_in, &client, req.current_password).await?;
+    password::check_new(&req.new_password)?;
+    let hash = state.hasher.hash(req.new_password).await?;
+    let (id, keep) = (signed_in.account.id, signed_in.token_hash);
+    state
+        .store
+        .run(move |conn| {
+            store::set_password(conn, id, &hash)?;
+            store::delete_other_sessions(conn, id, &keep)
+        })
+        .await?;
+    audit(
+        &state,
+        Some(signed_in.account.name),
+        "password-change",
+        client,
+        "ok",
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn totp_setup(State(state): State<AppState>, signed_in: SignedIn) -> Result<Json<TotpSetup>> {
+    let secret = random::bytes::<{ totp::SECRET_BYTES }>();
+    let id = signed_in.account.id;
+    state
+        .store
+        .run(move |conn| store::set_totp_pending(conn, id, Some(&secret)))
+        .await?;
+    Ok(Json(TotpSetup {
+        secret: totp::encode_secret(&secret),
+        uri: totp::uri(ISSUER, &signed_in.account.name, &secret),
+    }))
+}
+
+async fn totp_enable(
+    State(state): State<AppState>,
+    Client(client): Client,
+    signed_in: SignedIn,
+    Json(req): Json<TotpCodeRequest>,
+) -> Result<Json<RecoveryCodes>> {
+    let Some(secret) = signed_in.account.totp_pending.clone() else {
+        return Err(Error::bad_request(
+            "no-pending-secret",
+            "start two-factor setup first",
+        ));
+    };
+    let Some(step) = totp::matching_step(&secret, &req.code, state.now()) else {
+        return Err(Error::bad_request("wrong-code", "wrong code"));
+    };
+    let codes: Vec<String> = (0..RECOVERY_CODE_COUNT)
+        .map(|_| {
+            let raw = data_encoding::BASE32_NOPAD
+                .encode(&random::bytes::<10>())
+                .to_ascii_lowercase();
+            format!("{}-{}", &raw[..8], &raw[8..16])
+        })
+        .collect();
+    let hashes: Vec<[u8; 32]> = codes.iter().map(|c| recovery_hash(c)).collect();
+    let id = signed_in.account.id;
+    state
+        .store
+        .run(move |conn| store::enable_totp(conn, id, step, &hashes))
+        .await?;
+    audit(
+        &state,
+        Some(signed_in.account.name),
+        "two-factor-enable",
+        client,
+        "ok",
+    )
+    .await;
+    Ok(Json(RecoveryCodes { codes }))
+}
+
+async fn totp_disable(
+    State(state): State<AppState>,
+    Client(client): Client,
+    signed_in: SignedIn,
+    Json(req): Json<TotpCodeRequest>,
+) -> Result<StatusCode> {
+    let Some(secret) = signed_in.account.totp_secret.clone() else {
+        return Ok(StatusCode::NO_CONTENT);
+    };
+    let id = signed_in.account.id;
+    let now = state.now();
+    let code = req.code.clone();
+    let accepted = state
+        .store
+        .run(move |conn| match totp::matching_step(&secret, &code, now) {
+            Some(step) => store::claim_totp_step(conn, id, step),
+            None => Ok(false),
+        })
+        .await?;
+    if !accepted {
+        return Err(Error::bad_request("wrong-code", "wrong code"));
+    }
+    state
+        .store
+        .run(move |conn| store::disable_totp(conn, id))
+        .await?;
+    audit(
+        &state,
+        Some(signed_in.account.name),
+        "two-factor-disable",
+        client,
+        "ok",
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
+}

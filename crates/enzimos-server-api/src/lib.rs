@@ -1,69 +1,221 @@
 //! The enzimOS Server API: routes, the static web UI and their shared state.
 
-use std::path::PathBuf;
+pub mod auth;
+pub mod error;
+mod random;
+pub mod store;
 
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use enzimos_server_protocol::{API_PREFIX, ApiError, Health};
+use enzimos_server_protocol::{API_PREFIX, Health};
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::set_header::SetResponseHeaderLayer;
 
-/// Settings the router needs at startup.
+use crate::auth::limiter::Limiter;
+use crate::auth::password::Hasher;
+use crate::error::Error;
+use crate::store::Store;
+
+/// Largest accepted request body. API requests are small JSON documents.
+const BODY_LIMIT: usize = 64 * 1024;
+/// File in the state directory holding the first-run setup code; the local
+/// console shows it so that only someone at the server can claim it.
+pub const SETUP_TOKEN_FILE: &str = "setup-token";
+
+/// Settings the service needs at startup.
 #[derive(Debug, Clone)]
 pub struct Config {
     /// The built web UI (`index.html` and its assets). Without one the API
     /// still answers and every other path returns 404.
     pub ui_dir: Option<PathBuf>,
+    /// Private directory for the database and the setup code.
+    pub state_dir: PathBuf,
+}
+
+/// Where the current time comes from; tests move it by hand.
+#[derive(Clone)]
+pub enum Clock {
+    System,
+    Manual(Arc<AtomicI64>),
+}
+
+impl Clock {
+    pub fn now(&self) -> i64 {
+        match self {
+            Clock::System => std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0),
+            Clock::Manual(t) => t.load(Ordering::SeqCst),
+        }
+    }
+}
+
+/// A password step waiting for its second factor: account id, start time,
+/// wrong codes so far.
+type Pending = HashMap<String, (i64, i64, u32)>;
+
+/// State shared by every request.
+#[derive(Clone)]
+pub struct AppState {
+    pub store: Store,
+    pub hasher: Hasher,
+    pub limiter: Arc<Limiter>,
+    pub pending: Arc<Mutex<Pending>>,
+    pub setup_token: Arc<Mutex<Option<String>>>,
+    setup_token_path: Option<PathBuf>,
+    pub clock: Clock,
+    ui_dir: Option<PathBuf>,
+}
+
+impl AppState {
+    /// Opens the database in `config.state_dir` and, while the server has no
+    /// accounts, writes a fresh setup code next to it.
+    pub async fn open(config: &Config) -> Result<Self, Error> {
+        prepare_private_dir(&config.state_dir)?;
+        let store = Store::open(&config.state_dir.join("server.db"))?;
+        let count = store.run(|conn| store::account_count(conn)).await?;
+        let path = config.state_dir.join(SETUP_TOKEN_FILE);
+        let setup_token = if count == 0 {
+            let token = setup_code();
+            write_private(&path, &format!("{token}\n"))?;
+            Some(token)
+        } else {
+            let _ = std::fs::remove_file(&path);
+            None
+        };
+        Ok(Self {
+            store,
+            hasher: Hasher::production(),
+            limiter: Arc::default(),
+            pending: Arc::default(),
+            setup_token: Arc::new(Mutex::new(setup_token)),
+            setup_token_path: Some(path),
+            clock: Clock::System,
+            ui_dir: config.ui_dir.clone(),
+        })
+    }
+
+    /// An in-memory server with cheap hashing, a manual clock and the setup
+    /// code `test-setup-code`.
+    pub fn for_tests(ui_dir: Option<PathBuf>) -> (Self, Arc<AtomicI64>) {
+        let time = Arc::new(AtomicI64::new(1_700_000_000));
+        let state = Self {
+            store: Store::in_memory().expect("in-memory database"),
+            hasher: Hasher::for_tests(),
+            limiter: Arc::default(),
+            pending: Arc::default(),
+            setup_token: Arc::new(Mutex::new(Some("test-setup-code".into()))),
+            setup_token_path: None,
+            clock: Clock::Manual(time.clone()),
+            ui_dir,
+        };
+        (state, time)
+    }
+
+    pub fn now(&self) -> i64 {
+        self.clock.now()
+    }
+
+    /// Forgets the setup code once the first administrator exists.
+    pub(crate) fn finish_setup(&self) {
+        *self.setup_token.lock().expect("setup token lock") = None;
+        if let Some(path) = &self.setup_token_path {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// A setup code people can type from the console: 12 digits in groups of four.
+fn setup_code() -> String {
+    let n = u64::from_le_bytes(random::bytes::<8>()) % 1_000_000_000_000;
+    let digits = format!("{n:012}");
+    format!("{}-{}-{}", &digits[..4], &digits[4..8], &digits[8..])
+}
+
+fn prepare_private_dir(dir: &Path) -> Result<(), Error> {
+    std::fs::create_dir_all(dir)
+        .map_err(|e| Error::internal(format_args!("{}: {e}", dir.display())))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| Error::internal(format_args!("{}: {e}", dir.display())))?;
+    }
+    Ok(())
+}
+
+fn write_private(path: &Path, contents: &str) -> Result<(), Error> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(path)
+        .map_err(|e| Error::internal(format_args!("{}: {e}", path.display())))?;
+    file.write_all(contents.as_bytes())
+        .map_err(|e| Error::internal(format_args!("{}: {e}", path.display())))
 }
 
 /// Builds the complete router: API routes first, then the web UI.
-pub fn router(config: &Config) -> Router {
+pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/health", get(health))
-        .fallback(api_not_found);
-    let mut app = Router::new().nest(API_PREFIX, api);
-    if let Some(dir) = &config.ui_dir {
+        .merge(auth::routes())
+        .fallback(api_not_found)
+        .layer(DefaultBodyLimit::max(BODY_LIMIT))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-store"),
+        ));
+    let ui_dir = state.ui_dir.clone();
+    let mut app = Router::new().nest(API_PREFIX, api).with_state(state);
+    if let Some(dir) = ui_dir {
         // Client-side routes resolve to index.html; real assets are served as files.
         let index = ServeFile::new(dir.join("index.html"));
-        app = app.fallback_service(ServeDir::new(dir).fallback(index));
+        app = app.fallback_service(ServeDir::new(&dir).fallback(index));
     }
     app.layer(SetResponseHeaderLayer::overriding(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     ))
+    .layer(SetResponseHeaderLayer::overriding(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY")))
+    .layer(SetResponseHeaderLayer::overriding(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer")))
     .layer(SetResponseHeaderLayer::overriding(
-        header::X_FRAME_OPTIONS,
-        HeaderValue::from_static("DENY"),
-    ))
-    .layer(SetResponseHeaderLayer::overriding(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(
+            "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        ),
     ))
 }
 
-async fn health() -> Json<Health> {
+async fn health(State(state): State<AppState>) -> Json<Health> {
+    let setup_required = state
+        .setup_token
+        .lock()
+        .expect("setup token lock")
+        .is_some();
     Json(Health {
         status: "ok".into(),
         version: env!("CARGO_PKG_VERSION").into(),
+        setup_required,
     })
 }
 
 async fn api_not_found() -> Response {
-    error(StatusCode::NOT_FOUND, "not-found", "no such API route")
-}
-
-/// An error response in the API's JSON shape.
-pub fn error(status: StatusCode, code: &str, message: &str) -> Response {
-    (
-        status,
-        Json(ApiError {
-            code: code.into(),
-            message: message.into(),
-        }),
-    )
-        .into_response()
+    Error::new(StatusCode::NOT_FOUND, "not-found", "no such API route").into_response()
 }
 
 #[cfg(test)]
@@ -71,6 +223,7 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::Request;
+    use enzimos_server_protocol::ApiError;
     use http_body_util::BodyExt;
     use tower::ServiceExt;
 
@@ -94,7 +247,7 @@ mod tests {
 
     #[tokio::test]
     async fn health_answers_without_ui() {
-        let (status, body) = get_path(router(&Config { ui_dir: None }), "/api/v1/health").await;
+        let (status, body) = get_path(router(AppState::for_tests(None).0), "/api/v1/health").await;
         assert_eq!(status, StatusCode::OK);
         let health: Health = serde_json::from_slice(&body).unwrap();
         assert_eq!(health.status, "ok");
@@ -102,7 +255,7 @@ mod tests {
 
     #[tokio::test]
     async fn unknown_api_route_is_json_404() {
-        let (status, body) = get_path(router(&Config { ui_dir: None }), "/api/v1/nope").await;
+        let (status, body) = get_path(router(AppState::for_tests(None).0), "/api/v1/nope").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         let error: ApiError = serde_json::from_slice(&body).unwrap();
         assert_eq!(error.code, "not-found");
@@ -112,9 +265,7 @@ mod tests {
     async fn client_routes_fall_back_to_index() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("index.html"), "<!DOCTYPE html>ui").unwrap();
-        let app = router(&Config {
-            ui_dir: Some(dir.path().into()),
-        });
+        let app = router(AppState::for_tests(Some(dir.path().into())).0);
         let (status, body) = get_path(app, "/storage/pools").await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body, b"<!DOCTYPE html>ui");

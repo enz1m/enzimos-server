@@ -11,4 +11,8 @@ code: string,
 /**
  * A short English description for logs; the UI shows its own text per code.
  */
-message: string, };
+message: string, 
+/**
+ * Seconds to wait before retrying, for `too-many-attempts`.
+ */
+retryAfter?: bigint, };
