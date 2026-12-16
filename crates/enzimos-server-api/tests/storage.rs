@@ -422,6 +422,45 @@ async fn the_time_zone_comes_from_setup_and_settings() {
         (status, body["code"].as_str()),
         (StatusCode::BAD_REQUEST, Some("request-invalid"))
     );
+
+    // The boot as the root service reports it, and binding the TPM with the
+    // recovery key: passed through, never echoed.
+    system.set("boot-security", json!({"secureBoot": true, "lockdown": "integrity", "encryption": "luks2", "tpmUnlock": "sealed"}));
+    let (_, settings) = send(&state, "GET", "/settings", None, &anna).await;
+    assert_eq!(settings["bootSecurity"]["tpmUnlock"], "sealed");
+    let key = "fcbiklrk-jtlejufc-ltlrrhrv-khvdbuhh-fbkkdgfn-utkdklhb-iejtgfil-vfkcuild";
+    let (status, body) = send(
+        &state,
+        "POST",
+        "/settings/tpm",
+        Some(json!({"recoveryKey": key})),
+        &anna,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(
+        system.calls().last(),
+        Some(&Call::BindTpm {
+            recovery_key: key.into()
+        })
+    );
+    system.set(
+        "bind-tpm",
+        json!("refused:recovery-key-refused: the recovery key did not unlock the system partition"),
+    );
+    let (status, body) = send(
+        &state,
+        "POST",
+        "/settings/tpm",
+        Some(json!({"recoveryKey": "wrong"})),
+        &anna,
+    )
+    .await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::CONFLICT, Some("recovery-key-refused"))
+    );
+    assert!(!body.to_string().contains("wrong"));
 }
 
 #[tokio::test]

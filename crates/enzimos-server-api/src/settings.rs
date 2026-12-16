@@ -2,9 +2,9 @@
 
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::routing::{get, put};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use enzimos_server_protocol::{ServerSettings, TimeZoneRequest};
+use enzimos_server_protocol::{ServerSettings, TimeZoneRequest, TpmBindRequest};
 
 use crate::AppState;
 use crate::auth::{Admin, Client, audit};
@@ -15,6 +15,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/settings", get(read))
         .route("/settings/time-zone", put(set_time_zone))
+        .route("/settings/tpm", post(bind_tpm))
 }
 
 async fn read(State(state): State<AppState>, _admin: Admin) -> Result<Json<ServerSettings>> {
@@ -48,5 +49,32 @@ async fn set_time_zone(
         "ok",
     )
     .await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Binds the disk's TPM key to this start (after the server asked for its
+/// recovery key, such as after turning on Secure Boot). The recovery key
+/// goes straight to the root service; it is neither logged nor stored.
+async fn bind_tpm(
+    State(state): State<AppState>,
+    Admin(signed_in): Admin,
+    Client(client): Client,
+    Json(req): Json<TpmBindRequest>,
+) -> Result<StatusCode> {
+    let result = state
+        .system
+        .call(Call::BindTpm {
+            recovery_key: req.recovery_key,
+        })
+        .await;
+    audit(
+        &state,
+        Some(signed_in.account.name),
+        "tpm-bind",
+        client,
+        if result.is_ok() { "ok" } else { "refused" },
+    )
+    .await;
+    result?;
     Ok(StatusCode::NO_CONTENT)
 }

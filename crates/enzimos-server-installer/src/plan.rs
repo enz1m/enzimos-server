@@ -242,11 +242,28 @@ pub fn partition(device: &str, number: u32) -> String {
     }
 }
 
-/// The kernel command line in the unified kernel image. Lockdown keeps root
-/// from changing the running kernel, so Secure Boot protects the system
-/// after boot too.
-pub fn kernel_options(partuuid: &str) -> String {
-    format!("root=PARTUUID={partuuid} rw quiet lockdown=integrity\n")
+/// The name of the unlocked system partition.
+pub const ROOT_MAPPING: &str = "enzimos-root";
+
+/// The kernel command line in the unified kernel image: unlock the encrypted
+/// system partition `luks_uuid` through the TPM (or the recovery key), and
+/// lock the kernel down so root can't change it, keeping Secure Boot's
+/// protection after boot.
+pub fn kernel_options(luks_uuid: &str) -> String {
+    format!(
+        "rd.luks.name={luks_uuid}={ROOT_MAPPING} rd.luks.options={luks_uuid}=tpm2-device=auto,discard \
+         root=/dev/mapper/{ROOT_MAPPING} rw quiet lockdown=integrity\n"
+    )
+}
+
+/// The recovery key in `systemd-cryptenroll --recovery-key` output: eight
+/// groups of eight modhex characters.
+pub fn recovery_key(output: &str) -> Option<String> {
+    output.split_whitespace().find_map(|word| {
+        let groups: Vec<&str> = word.split('-').collect();
+        let modhex = |g: &&str| g.len() == 8 && g.bytes().all(|b| b"cbdefghijklnrtuv".contains(&b));
+        (groups.len() == 8 && groups.iter().all(modhex)).then(|| word.to_owned())
+    })
 }
 
 /// The NetworkManager profile for a fixed address; `None` for automatic.
@@ -427,8 +444,13 @@ mod tests {
         assert_eq!(partition("/dev/vda", 1), "/dev/vda1");
         assert_eq!(
             kernel_options("abc"),
-            "root=PARTUUID=abc rw quiet lockdown=integrity\n"
+            "rd.luks.name=abc=enzimos-root rd.luks.options=abc=tpm2-device=auto,discard \
+             root=/dev/mapper/enzimos-root rw quiet lockdown=integrity\n"
         );
+        let key = "fcbiklrk-jtlejufc-ltlrrhrv-khvdbuhh-fbkkdgfn-utkdklhb-iejtgfil-vfkcuild";
+        let output = format!("A key:\n\n    \u{1f510} {key}\n\nSave it.");
+        assert_eq!(recovery_key(&output).as_deref(), Some(key));
+        assert_eq!(recovery_key("no key here"), None);
         assert!(PARTITIONS.starts_with("label: gpt"));
         assert_eq!(connection(&Network::Automatic), None);
         let text = connection(&Network::Fixed {

@@ -1,4 +1,5 @@
-# One signed unified kernel image; systemd-boot finds it in EFI/Linux.
+# The initramfs stays on the encrypted system partition; the post hook builds
+# one signed unified kernel image from it, which systemd-boot finds in EFI/Linux.
 ALL_kver="/boot/vmlinuz-linux-lts"
 PRESETS=('default')
-default_uki="/boot/EFI/Linux/enzimos-server.efi"
+default_image="/var/lib/enzimos-server/boot/initramfs-linux-lts.img"

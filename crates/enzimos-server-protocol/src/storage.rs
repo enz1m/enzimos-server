@@ -322,14 +322,48 @@ pub struct ServerSettings {
     pub boot_security: BootSecurity,
 }
 
-/// Whether the firmware enforced Secure Boot, and the kernel's lockdown mode
-/// (`none`, `integrity` or `confidentiality`). Each is absent when unknown.
+/// How the server boots and what protects its disk. Each field is absent
+/// when unknown (an older system service, or a server installed without it).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
 pub struct BootSecurity {
+    /// Whether the firmware enforced Secure Boot on this start.
     pub secure_boot: Option<bool>,
+    /// The kernel's lockdown mode: `none`, `integrity` or `confidentiality`.
     pub lockdown: Option<String>,
+    /// `luks2` when the system partition is encrypted.
+    #[serde(default)]
+    pub encryption: Option<String>,
+    /// Whether the server has a TPM.
+    #[serde(default)]
+    pub tpm: Option<bool>,
+    /// What the TPM unlocks: `sealed` (bound to the boot chain and this
+    /// server's signed kernel images), `first-start` (sealed on the next
+    /// start), `custom` or `none`.
+    #[serde(default)]
+    pub tpm_unlock: Option<String>,
+    /// Whether the disk has a recovery key.
+    #[serde(default)]
+    pub recovery_key: Option<bool>,
+    /// The owner certificate's SHA-1 fingerprint, as the MOK manager shows it.
+    #[serde(default)]
+    pub owner_certificate_sha1: Option<String>,
+}
+
+/// `POST /api/v1/settings/tpm`: bind the TPM to this start, unlocking with
+/// the disk's recovery key.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct TpmBindRequest {
+    pub recovery_key: String,
+}
+
+impl std::fmt::Debug for TpmBindRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TpmBindRequest { .. }")
+    }
 }
 
 /// `PUT /api/v1/settings/time-zone`.

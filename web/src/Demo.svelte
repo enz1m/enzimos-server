@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
+  import type { BootSecurity } from "./lib/api/generated/BootSecurity";
   import type { Disk } from "./lib/api/generated/Disk";
   import type { Notification } from "./lib/api/generated/Notification";
   import type { SystemStats } from "./lib/api/generated/SystemStats";
@@ -46,6 +47,8 @@
     { id: 2, at: now - 7200, level: "success", title: "Update 0.1.0 installed", body: "", read: true },
     { id: 1, at: now - 90000, level: "info", title: "Administrator anna created", body: "", read: true },
   ];
+  const bootOn: BootSecurity = { secureBoot: true, lockdown: "integrity", encryption: "luks2", tpm: true, tpmUnlock: "sealed", recoveryKey: true, ownerCertificateSha1: "89:67:01:80:56:0C:EC:DD:C0:16:A3:E4:D4:B1:B9:F9:54:8C:30:9A" };
+  const bootOff: BootSecurity = { ...bootOn, secureBoot: false, lockdown: "none" };
   // The screen is chosen once, from the address.
   const initial = untrack(() => screen);
   let page = $state(["disks", "pools", "shares", "import", "snapshots", "users", "account", "settings", "apps", "devices"].includes(initial) ? initial : "overview");
@@ -54,6 +57,7 @@
   if (review) page = initial === "pool-review" ? "pools" : initial === "import-review" ? "import" : "apps";
   if (initial === "apps-store" || initial === "app-details" || initial === "app-manage") page = "apps";
   if (initial === "user-dialog") page = "users";
+  if (initial === "settings-boot-off") page = "settings";
   if (initial.startsWith("share-")) page = "account";
 </script>
 
@@ -77,11 +81,11 @@
     {:else if page === "devices"}
       <Devices admin server="tower" load={async () => (initial === "devices-setup" ? { ...demoDevices, backupsReady: false } : demoDevices)} loadStorage={async () => (initial === "devices-setup" ? storage : { ...storage, backups: "tank/backups" })} />
     {:else if page === "settings"}
-      <Settings server="tower" load={async () => ({ timeZone: "Europe/Dublin", timeZones: ["America/New_York", "Europe/Dublin", "UTC"], bootSecurity: { secureBoot: true, lockdown: "integrity" } })} save={async () => {}} loadApps={async () => ({ plainWebPorts: true })} loadAi={async () => ({ available: true, models: ["qwen-32b", "whisper-base"] })} />
+      <Settings server="tower" load={async () => ({ timeZone: "Europe/Dublin", timeZones: ["America/New_York", "Europe/Dublin", "UTC"], bootSecurity: initial === "settings-boot-off" ? bootOff : bootOn })} save={async () => {}} loadApps={async () => ({ plainWebPorts: true })} loadAi={async () => ({ available: true, models: ["qwen-32b", "whisper-base"] })} />
     {:else if page === "overview"}
       <Overview {stats} {cpuHistory} {networkHistory} {notifications} onread={() => {}} loadDisks={async () => disks} />
     {:else}
-      <Workspace {page} me="anna" server="tower" loadStorage={async () => storage} loadAccounts={async () => accounts} loadSnapshots={async () => snapshots} loadSettings={async () => ({ timeZone: "Europe/Dublin", timeZones: ["America/New_York", "Europe/Dublin", "UTC"], bootSecurity: { secureBoot: true, lockdown: "integrity" } })} showApp={initial === "app-details" ? "immich" : undefined} manageApp={initial === "app-manage" ? "jellyfin" : undefined} openUser={initial === "user-dialog" ? "ben" : undefined} loadApps={async () => (initial === "apps-store" || initial === "app-review" || initial === "app-details" ? { ...demoApps, installed: [] } : demoApps)} loadAppDetails={async () => immichDetails} loadAppLogs={async () => ({ logs: "" })} />
+      <Workspace {page} me="anna" server="tower" loadStorage={async () => storage} loadAccounts={async () => accounts} loadSnapshots={async () => snapshots} loadSettings={async () => ({ timeZone: "Europe/Dublin", timeZones: ["America/New_York", "Europe/Dublin", "UTC"], bootSecurity: initial === "settings-boot-off" ? bootOff : bootOn })} showApp={initial === "app-details" ? "immich" : undefined} manageApp={initial === "app-manage" ? "jellyfin" : undefined} openUser={initial === "user-dialog" ? "ben" : undefined} loadApps={async () => (initial === "apps-store" || initial === "app-review" || initial === "app-details" ? { ...demoApps, installed: [] } : demoApps)} loadAppDetails={async () => immichDetails} loadAppLogs={async () => ({ logs: "" })} />
     {/if}
   </AppShell>
   {#if initial === "pairing-code"}

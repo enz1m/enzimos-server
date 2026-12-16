@@ -74,6 +74,7 @@ export const api = {
   appDetails: (id: string) => request<AppDetails>("GET", `/apps/${encodeURIComponent(id)}/details`),
   appLogs: (id: string, lines = 300) => request<{ logs: string }>("GET", `/apps/${encodeURIComponent(id)}/logs?lines=${lines}`),
   setTimeZone: (timeZone: string) => request<void>("PUT", "/settings/time-zone", { timeZone }),
+  bindTpm: (recoveryKey: string) => request<void>("POST", "/settings/tpm", { recoveryKey }),
   login: (name: string, password: string) => request<LoginResponse>("POST", "/auth/login", { name, password }),
   loginCode: (pendingToken: string, code: string) =>
     request<LoginResponse>("POST", "/auth/login/totp", { pendingToken, code }),

@@ -6,6 +6,7 @@
   import { describe } from "../lib/errors";
   import { t } from "../lib/i18n";
   import ChangeDialog from "../lib/storage/ChangeDialog.svelte";
+  import BootSecurity from "../lib/settings/BootSecurity.svelte";
   import { zoneLabel } from "../lib/timezones";
   import { Badge, PageHeader, Row, Section, Select, Switch, showToast } from "../lib/ui";
 
@@ -87,6 +88,10 @@
     </Row>
   {/if}
 </Section>
+
+{#if settings?.bootSecurity}
+  <BootSecurity boot={settings.bootSecurity} onchanged={() => load().then((s) => (settings = s)).catch(() => {})} />
+{/if}
 
 {#if plain !== null}
   <Section title={t("settings-apps-title")}>

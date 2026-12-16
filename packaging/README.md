@@ -99,13 +99,35 @@ signed unified kernel image with `lockdown=integrity`.
   systemd-boot and the kernel image. The installer shows the key's
   fingerprint and puts its certificate on the boot disk as
   `ENROLL_THIS_KEY.cer`, to enroll on the first start.
-- **Updates keep it signed.** mkinitcpio builds the unified kernel image for
-  every kernel (`/usr/share/enzimos-server/linux-lts.preset`), and its post hook
-  signs it. A pacman hook signs systemd-boot again when systemd updates it.
+- **Updates keep it signed.** mkinitcpio builds the initramfs for every
+  kernel (`/usr/share/enzimos-server/linux-lts.preset`; it stays on the
+  encrypted partition), and its post hook builds and signs the unified kernel
+  image with `ukify`. A pacman hook signs systemd-boot again when systemd
+  updates it.
 - **ZFS** comes signed with the media key, which a server keeps in MokList
   from booting the medium. A server installed with Secure Boot off that turns
   it on later must enroll both certificates.
 - Without Secure Boot, the same files boot unchanged.
 
-The owner key is on the boot disk, which isn't encrypted yet. Someone with
-physical access to the disk can read it.
+## Disk encryption
+
+The system partition is LUKS2, with the system and the server's keys on it;
+only the ESP (shim, the boot loader, the signed kernel image) is plain.
+
+- **The installer** adds a recovery key, shown once on screen and never
+  written down by the server, and, with a TPM, a key the TPM releases to any
+  kernel image signed with this server's PCR key (PCR 11, a signed policy
+  that `ukify` embeds in each image). Then it wipes the temporary key it
+  installed with.
+- **The first start** (`enzimos-server-tpm-seal.service`) binds the TPM key
+  to the boot chain as well (PCR 7): the installer can't, because shim
+  measures the owner certificate, which is enrolled only at that start.
+- **Every start after that** unlocks unattended while the boot chain is the
+  same and the kernel image is the server's own, including after kernel
+  updates. If the boot chain changes (Secure Boot turned on or off, a
+  firmware or key-database change), the console asks for the recovery key.
+  Then Settings › Boot and disk security binds the TPM to the new boot with
+  the recovery key.
+- **Without a TPM**, type the recovery key at every start.
+
+Storage pools on other disks are not encrypted by this.

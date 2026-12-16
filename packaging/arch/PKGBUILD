@@ -84,10 +84,10 @@ package_enzimos-server-console() {
 }
 
 package_enzimos-server-policy() {
-    pkgdesc='enzimOS Server system policy: firewall zone, journal limits, service presets and Secure Boot signing'
+    pkgdesc='enzimOS Server system policy: firewall zone, journal limits, service presets, Secure Boot and disk unlocking'
     arch=(any)
-    depends=(avahi firewalld networkmanager openssl sbsigntools systemd)
-    backup=(etc/enzimos-server/server.toml)
+    depends=(avahi cryptsetup firewalld networkmanager openssl sbsigntools systemd systemd-ukify tpm2-tss)
+    backup=(etc/enzimos-server/server.toml etc/mkinitcpio.conf.d/enzimos-server.conf)
     cd "enzimos-server-$pkgver"
     install -Dm644 packaging/firewalld/enzimos-server-web.xml -t "$pkgdir/usr/lib/firewalld/services"
     install -Dm644 packaging/firewalld/enzimos-server.xml -t "$pkgdir/usr/lib/firewalld/zones"
@@ -100,6 +100,8 @@ package_enzimos-server-policy() {
     install -Dm755 packaging/secure-boot/enzimos-server-sign-uki -t "$pkgdir/usr/lib/initcpio/post"
     install -Dm644 packaging/secure-boot/90-enzimos-server-boot-loader.hook -t "$pkgdir/usr/share/libalpm/hooks"
     install -Dm644 packaging/secure-boot/linux-lts.preset -t "$pkgdir/usr/share/enzimos-server"
+    install -Dm644 packaging/secure-boot/enzimos-server.mkinitcpio.conf "$pkgdir/etc/mkinitcpio.conf.d/enzimos-server.conf"
+    install -Dm644 packaging/secure-boot/enzimos-server-tpm-seal.service -t "$pkgdir/usr/lib/systemd/system"
     _licenses "$pkgname"
 }
 
@@ -120,7 +122,7 @@ package_enzimos-server-link() {
 
 package_enzimos-server-installer() {
     pkgdesc='Installs enzimOS Server from its installer medium onto one boot disk'
-    depends=(arch-install-scripts dosfstools e2fsprogs efibootmgr gcc-libs glibc lvm2 smartmontools systemd util-linux)
+    depends=(arch-install-scripts cryptsetup dosfstools e2fsprogs efibootmgr gcc-libs glibc lvm2 smartmontools systemd tpm2-tss util-linux)
     optdepends=('enzimos-zfs: name the ZFS pools on disks it leaves untouched')
     cd "enzimos-server-$pkgver"
     install -Dm755 "$srcdir/target/release/enzimos-server-installer" "$pkgdir/usr/bin/enzimos-server-installer"

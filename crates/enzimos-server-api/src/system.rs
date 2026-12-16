@@ -43,6 +43,9 @@ pub enum Call {
     RemoveShareUser {
         name: String,
     },
+    BindTpm {
+        recovery_key: String,
+    },
 }
 
 /// Talks to the root service; tests substitute a fixture.
@@ -60,6 +63,9 @@ pub trait SystemClient: Send + Sync {
 
 /// Refusal codes the root service uses, as static strings for [`Error`].
 const CODES: &[&str] = &[
+    "no-tpm",
+    "not-encrypted",
+    "recovery-key-refused",
     "already-imported",
     "already-set-up",
     "already-shared",
@@ -178,6 +184,10 @@ impl SystemClient for BusSystem {
                 Call::SetTimeZone { zone } => {
                     proxy.set_time_zone(&zone).await.map(|()| "null".to_owned())
                 }
+                Call::BindTpm { recovery_key } => proxy
+                    .bind_tpm(&recovery_key)
+                    .await
+                    .map(|()| "null".to_owned()),
             }
             .map_err(bus_error)?;
             serde_json::from_str(&answer).map_err(Error::internal)
@@ -221,6 +231,7 @@ impl SystemClient for FixedSystem {
             Call::Status { .. } => "status".into(),
             Call::SetShareUser { .. } | Call::RemoveShareUser { .. } => "share-user".into(),
             Call::SetTimeZone { .. } => "set-time-zone".into(),
+            Call::BindTpm { .. } => "bind-tpm".into(),
         };
         self.calls.lock().expect("fixture lock").push(call);
         let answer = self
@@ -236,7 +247,9 @@ impl SystemClient for FixedSystem {
                 }
                 Some(answer) => Ok(answer),
                 // Share logins succeed unless a test says otherwise.
-                None if key == "share-user" || key == "set-time-zone" => Ok(Value::Null),
+                None if key == "share-user" || key == "set-time-zone" || key == "bind-tpm" => {
+                    Ok(Value::Null)
+                }
                 None => Err(Error::internal(format_args!("no fixture for {key}"))),
             }
         })

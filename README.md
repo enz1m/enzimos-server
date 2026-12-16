@@ -31,8 +31,10 @@ copy of anything you store on it.
 
 Download the installer image from [enzim.dev](https://enzim.dev) and write it
 to a USB stick, then start the server from it. The installer asks for the boot
-disk, the hostname and the network. Then open the address the console shows
-and create the first administrator with the setup code.
+disk, the hostname and the network, then encrypts the system disk and shows
+its recovery key once: write it down. With a TPM, the server unlocks its disk
+by itself at every start. Then open the address the console shows and create
+the first administrator with the setup code.
 
 The server needs UEFI. With Secure Boot on, the first start of the medium,
 and then of the installed server, shows the MOK manager: choose "Enroll key

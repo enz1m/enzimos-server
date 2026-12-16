@@ -29,7 +29,8 @@ const FW_CFG_ANSWERS: &str = "/sys/firmware/qemu_fw_cfg/by_name/opt/enzimos/serv
 const TARGET: &str = "/mnt";
 const LOG: &str = "/run/enzimos-server-installer.log";
 /// Units the installed server starts.
-const UNITS: [&str; 5] = [
+const UNITS: [&str; 6] = [
+    "enzimos-server-tpm-seal.service",
     "NetworkManager.service",
     "firewalld.service",
     "enzimos-server-api.service",
@@ -269,15 +270,6 @@ fn recheck(plan: &Plan) -> Result<(), String> {
     Ok(())
 }
 
-fn partuuid(device: &str) -> Result<String, String> {
-    let id = run("blkid", &["-s", "PARTUUID", "-o", "value", device])?;
-    let id = id.trim();
-    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
-        return Err(format!("no partition identity for {device}"));
-    }
-    Ok(id.to_owned())
-}
-
 fn write(path: &str, text: &str, mode: u32) -> Result<(), String> {
     use std::os::unix::fs::OpenOptionsExt;
     let path = format!("{TARGET}{path}");
@@ -312,8 +304,11 @@ fn install(plan: &Plan, media: &Value) -> Result<(), String> {
         Some(plan::PARTITIONS),
     )?;
     run("udevadm", &["settle"])?;
-    let (esp, root) = (plan::partition(device, 1), plan::partition(device, 2));
+    let (esp, system) = (plan::partition(device, 1), plan::partition(device, 2));
     run("mkfs.fat", &["-F", "32", "-n", "ESP", &esp])?;
+    say("Encrypting the system partition…");
+    encrypt(&system)?;
+    let root = format!("/dev/mapper/{}", plan::ROOT_MAPPING);
     run("mkfs.ext4", &["-q", "-F", "-L", "enzimos-server", &root])?;
     run("mount", &[&root, TARGET])?;
     std::fs::create_dir_all(format!("{TARGET}/boot")).map_err(|e| e.to_string())?;
@@ -371,7 +366,9 @@ fn install(plan: &Plan, media: &Value) -> Result<(), String> {
         &["--root", TARGET, "set-default", "graphical.target"],
     )?;
     say("Making the disk bootable…");
-    make_bootable(plan, &root)?;
+    make_bootable(plan, &system)?;
+    say("Protecting the disk key…");
+    let protection = protect(&system)?;
     if let Some(fingerprint) = owner_fingerprint() {
         say(&format!(
             "\nWith Secure Boot on, the first start shows the blue MOK manager. Choose \
@@ -397,6 +394,8 @@ fn install(plan: &Plan, media: &Value) -> Result<(), String> {
     );
     run("sync", &[])?;
     run("umount", &["-R", TARGET])?;
+    run("cryptsetup", &["close", plan::ROOT_MAPPING])?;
+    show_recovery_key(&protection);
     Ok(())
 }
 
@@ -420,12 +419,15 @@ const SECURE_BOOT: &str = "/usr/lib/enzimos-server/secure-boot";
 /// Shim → systemd-boot → one unified kernel image, all signed: shim by the
 /// Microsoft UEFI CA, the rest by this server's own owner key. With Secure
 /// Boot on, the owner certificate is enrolled in MokList on the first start.
-fn make_bootable(plan: &Plan, root: &str) -> Result<(), String> {
+fn make_bootable(plan: &Plan, system: &str) -> Result<(), String> {
+    let uuid = run("cryptsetup", &["luksUUID", system])?;
     write(
         "/etc/kernel/cmdline",
-        &plan::kernel_options(&partuuid(root)?),
+        &plan::kernel_options(uuid.trim()),
         0o644,
     )?;
+    std::fs::create_dir_all(format!("{TARGET}/var/lib/enzimos-server/boot"))
+        .map_err(|e| e.to_string())?;
     std::fs::copy(
         format!("{TARGET}/usr/share/enzimos-server/linux-lts.preset"),
         format!("{TARGET}/etc/mkinitcpio.d/linux-lts.preset"),
@@ -468,12 +470,15 @@ fn make_bootable(plan: &Plan, root: &str) -> Result<(), String> {
     run("arch-chroot", &[TARGET, SECURE_BOOT, "loader"])?;
     write("/boot/loader/loader.conf", "timeout 3\neditor no\n", 0o644)?;
     // Firmware that keeps no entry starts the fallback path instead.
-    if let Err(e) = run(
+    // efibootmgr wants the disk's own node, not a /dev/disk/by-id link.
+    let disk = std::fs::canonicalize(&plan.device)
+        .map_or_else(|_| plan.device.clone(), |p| p.display().to_string());
+    match run(
         "efibootmgr",
         &[
             "--create",
             "--disk",
-            &plan.device,
+            &disk,
             "--part",
             "1",
             "--label",
@@ -482,9 +487,131 @@ fn make_bootable(plan: &Plan, root: &str) -> Result<(), String> {
             "\\EFI\\enzimos\\shimx64.efi",
         ],
     ) {
-        log(&format!("no firmware boot entry: {e}"));
+        Ok(entries) => {
+            let entry = entries
+                .lines()
+                .find(|l| l.contains("enzimOS Server"))
+                .unwrap_or("none listed");
+            say(&format!("Firmware boot entry: {}", entry.trim()));
+        }
+        // The fallback path still starts the server.
+        Err(e) => say(&format!(
+            "No firmware boot entry ({e}); the server starts from the fallback path."
+        )),
     }
     Ok(())
+}
+
+/// The system partition's temporary key, used only while installing: the
+/// installer replaces it with a recovery key and the TPM, then wipes it.
+const INSTALL_KEY: &str = "/run/enzimos-server-install.key";
+
+fn encrypt(system: &str) -> Result<(), String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut key = [0u8; 64];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut key))
+        .map_err(|e| format!("random key: {e}"))?;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(INSTALL_KEY)
+        .and_then(|mut f| f.write_all(&key))
+        .map_err(|e| format!("{INSTALL_KEY}: {e}"))?;
+    run(
+        "cryptsetup",
+        &[
+            "luksFormat",
+            "--type",
+            "luks2",
+            "--batch-mode",
+            "--label",
+            "enzimos-server",
+            "--key-file",
+            INSTALL_KEY,
+            system,
+        ],
+    )?;
+    run(
+        "cryptsetup",
+        &[
+            "open",
+            "--key-file",
+            INSTALL_KEY,
+            system,
+            plan::ROOT_MAPPING,
+        ],
+    )?;
+    Ok(())
+}
+
+/// How the disk key is protected once installed.
+struct Protection {
+    recovery_key: String,
+    tpm: bool,
+}
+
+/// Adds the recovery key and, with a TPM, a key the TPM releases to this
+/// server's own signed kernel images; then wipes the temporary key. The
+/// first start binds the TPM key to the boot chain (PCR 7) as well.
+fn protect(system: &str) -> Result<Protection, String> {
+    // Not through run(): its output is logged, and the log is kept.
+    let output = Command::new("systemd-cryptenroll")
+        .args(["--unlock-key-file", INSTALL_KEY, "--recovery-key", system])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("systemd-cryptenroll: {e}"))?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let recovery_key = match plan::recovery_key(&text) {
+        Some(key) if output.status.success() => key,
+        _ => return Err("the recovery key could not be added".into()),
+    };
+    log("recovery key added");
+    let tpm = Path::new("/dev/tpmrm0").exists();
+    if tpm {
+        let public = format!("{TARGET}/etc/enzimos-server/secure-boot/pcr-public.pem");
+        run(
+            "systemd-cryptenroll",
+            &[
+                "--unlock-key-file",
+                INSTALL_KEY,
+                "--tpm2-device=auto",
+                "--tpm2-pcrs=",
+                "--tpm2-public-key",
+                &public,
+                "--tpm2-public-key-pcrs=11",
+                system,
+            ],
+        )?;
+        write("/var/lib/enzimos-server/tpm-seal-pending", "", 0o600)?;
+    }
+    run(
+        "systemd-cryptenroll",
+        &["--unlock-key-file", INSTALL_KEY, "--wipe-slot=0", system],
+    )?;
+    let _ = std::fs::remove_file(INSTALL_KEY);
+    Ok(Protection { recovery_key, tpm })
+}
+
+/// The recovery key, once, on screen only: it is never written to the log.
+fn show_recovery_key(protection: &Protection) {
+    println!(
+        "\nThe system partition is encrypted. Its recovery key unlocks it if the TPM can't:\n\n    {}\n",
+        protection.recovery_key
+    );
+    if protection.tpm {
+        println!("The TPM unlocks it at every start, as long as the boot chain is unchanged.");
+    } else {
+        println!("This computer has no TPM: type the recovery key at every start.");
+    }
+    println!(
+        "Write the recovery key down and keep it away from the server. It is not shown again."
+    );
 }
 
 /// The owner certificate's SHA-1 fingerprint, as the MOK manager shows it.

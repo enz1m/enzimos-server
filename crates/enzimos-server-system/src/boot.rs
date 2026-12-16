@@ -1,5 +1,6 @@
-//! How the server booted: whether the firmware enforced Secure Boot and the
-//! kernel's lockdown mode. Read-only; the API shows it to administrators.
+//! How the server booted: whether the firmware enforced Secure Boot, the
+//! kernel's lockdown mode, and what protects the encrypted system
+//! partition's key. Read-only; the API shows it to administrators.
 
 use serde_json::Value;
 
@@ -48,7 +49,135 @@ pub fn describe(secure: Option<bool>, lockdown: Option<&str>) -> String {
     )
 }
 
-/// `boot-security`: `{secureBoot, lockdown}`, each null when unknown.
+const ROOT_MAPPING: &str = "enzimos-root";
+const SEAL_PENDING: &str = "/var/lib/enzimos-server/tpm-seal-pending";
+const OWNER_CERTIFICATE: &str = "/etc/enzimos-server/secure-boot/owner.crt";
+
+fn tokens<'a>(metadata: &'a Value, kind: &'a str) -> impl Iterator<Item = &'a Value> + 'a {
+    metadata["tokens"]
+        .as_object()
+        .into_iter()
+        .flat_map(|tokens| tokens.values())
+        .filter(move |token| token["type"] == kind)
+}
+
+fn numbers(value: &Value) -> Vec<u64> {
+    value
+        .as_array()
+        .map(|items| items.iter().filter_map(Value::as_u64).collect())
+        .unwrap_or_default()
+}
+
+/// What the TPM unlocks, from LUKS2 metadata (`cryptsetup luksDump
+/// --dump-json-metadata`): `sealed` when bound to the boot chain (PCR 7) and
+/// this server's signed kernel images (PCR 11), `first-start` while only the
+/// signed images bind it, `custom` for anything else, `none` without a TPM key.
+pub fn tpm_unlock(metadata: &Value, pending: bool) -> &'static str {
+    let mut found = false;
+    for token in tokens(metadata, "systemd-tpm2") {
+        found = true;
+        let pcrs = numbers(&token["tpm2-pcrs"]);
+        let signed = numbers(&token["tpm2_pubkey_pcrs"]);
+        if pcrs.contains(&7) && signed.contains(&11) {
+            return "sealed";
+        }
+    }
+    match (found, pending) {
+        (false, _) => "none",
+        (true, true) => "first-start",
+        (true, false) => "custom",
+    }
+}
+
+/// Whether the partition has a recovery key.
+pub fn recovery_key(metadata: &Value) -> bool {
+    tokens(metadata, "systemd-recovery").next().is_some()
+}
+
+fn output(program: &str, args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new(program)
+        .args(args)
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The encrypted system partition behind `enzimos-root`, if any.
+fn system_partition() -> Option<String> {
+    let status = output("cryptsetup", &["status", ROOT_MAPPING])?;
+    status.lines().find_map(|line| {
+        let line = line.trim();
+        line.strip_prefix("device:").map(|d| d.trim().to_owned())
+    })
+}
+
+/// The owner certificate's SHA-1 fingerprint, as the MOK manager shows it.
+fn owner_fingerprint() -> Option<String> {
+    let out = output(
+        "openssl",
+        &[
+            "x509",
+            "-noout",
+            "-fingerprint",
+            "-sha1",
+            "-in",
+            OWNER_CERTIFICATE,
+        ],
+    )?;
+    out.trim().split_once('=').map(|(_, f)| f.to_owned())
+}
+
+const PCR_PUBLIC_KEY: &str = "/etc/enzimos-server/secure-boot/pcr-public.pem";
+
+/// Binds the TPM key of the system partition to this start's boot chain
+/// (PCR 7) and to this server's signed kernel images (PCR 11), replacing the
+/// previous TPM key. Unlocked with the recovery key, which only the owner
+/// has: a changed boot chain is accepted only on the owner's word. Used
+/// after the server asked for its recovery key at start, such as after
+/// turning on Secure Boot or a firmware update.
+pub fn bind_tpm(recovery_key: &str) -> Result<(), Refusal> {
+    let device = system_partition().ok_or_else(|| {
+        Refusal(
+            "not-encrypted",
+            "the system partition is not encrypted".into(),
+        )
+    })?;
+    if !std::path::Path::new("/dev/tpmrm0").exists() {
+        return Err(Refusal("no-tpm", "this server has no TPM".into()));
+    }
+    let key = recovery_key.trim();
+    if key.is_empty() || key.len() > 128 {
+        return Err(Refusal("request-invalid", "recovery key".into()));
+    }
+    let out = std::process::Command::new("systemd-cryptenroll")
+        .args([
+            "--tpm2-device=auto",
+            "--tpm2-pcrs=7",
+            &format!("--tpm2-public-key={PCR_PUBLIC_KEY}"),
+            "--tpm2-public-key-pcrs=11",
+            "--wipe-slot=tpm2",
+            &device,
+        ])
+        // systemd-cryptenroll unlocks with $PASSWORD; it never reaches a log.
+        .env("PASSWORD", key)
+        .env("SYSTEMD_LOG_LEVEL", "err")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| Refusal("internal", e.to_string()))?;
+    if !out.status.success() {
+        return Err(Refusal(
+            "recovery-key-refused",
+            "the recovery key did not unlock the system partition".into(),
+        ));
+    }
+    let _ = std::fs::remove_file(SEAL_PENDING);
+    Ok(())
+}
+
+/// `boot-security`: Secure Boot, lockdown, disk encryption and TPM unlock;
+/// each null when unknown.
 pub struct BootSecurity;
 
 impl Query for BootSecurity {
@@ -58,7 +187,19 @@ impl Query for BootSecurity {
 
     fn run(&self, _params: &Value) -> Result<Value, Refusal> {
         let (secure, mode) = current();
-        Ok(serde_json::json!({ "secureBoot": secure, "lockdown": mode }))
+        let metadata = system_partition()
+            .and_then(|device| output("cryptsetup", &["luksDump", "--dump-json-metadata", &device]))
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        let pending = std::path::Path::new(SEAL_PENDING).exists();
+        Ok(serde_json::json!({
+            "secureBoot": secure,
+            "lockdown": mode,
+            "encryption": metadata.as_ref().map(|_| "luks2"),
+            "tpm": std::path::Path::new("/dev/tpmrm0").exists(),
+            "tpmUnlock": metadata.as_ref().map(|m| tpm_unlock(m, pending)),
+            "recoveryKey": metadata.as_ref().map(recovery_key),
+            "ownerCertificateSha1": owner_fingerprint(),
+        }))
     }
 }
 
@@ -84,6 +225,26 @@ mod tests {
             describe(None, None),
             "Secure Boot: not available · kernel lockdown: unknown"
         );
+    }
+
+    #[test]
+    fn the_tpm_key_is_described_by_what_it_is_bound_to() {
+        let metadata = |pcrs: &str, signed: &str| -> Value {
+            serde_json::from_str(&format!(
+                r#"{{"tokens": {{"0": {{"type": "systemd-recovery", "keyslots": ["1"]}},
+                    "1": {{"type": "systemd-tpm2", "keyslots": ["2"], "tpm2-pcrs": {pcrs}, "tpm2_pubkey_pcrs": {signed}}}}}}}"#
+            ))
+            .unwrap()
+        };
+        assert_eq!(tpm_unlock(&metadata("[7]", "[11]"), false), "sealed");
+        assert_eq!(tpm_unlock(&metadata("[]", "[11]"), true), "first-start");
+        assert_eq!(tpm_unlock(&metadata("[0, 7]", "[]"), false), "custom");
+        assert_eq!(
+            tpm_unlock(&serde_json::json!({"tokens": {}}), false),
+            "none"
+        );
+        assert!(recovery_key(&metadata("[7]", "[11]")));
+        assert!(!recovery_key(&serde_json::json!({"tokens": {}})));
     }
 
     #[test]

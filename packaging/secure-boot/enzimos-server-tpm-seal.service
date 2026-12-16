@@ -1,0 +1,12 @@
+[Unit]
+Description=Bind the disk key to this server's boot chain
+ConditionPathExists=/var/lib/enzimos-server/tpm-seal-pending
+After=local-fs.target systemd-pcrphase-sysinit.service
+Wants=tpm2.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/enzimos-server/secure-boot seal
+
+[Install]
+WantedBy=multi-user.target

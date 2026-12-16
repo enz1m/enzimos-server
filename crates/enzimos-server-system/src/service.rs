@@ -346,6 +346,21 @@ impl Service {
         Ok(())
     }
 
+    /// Binds the system partition's TPM key to this start, unlocking with the
+    /// recovery key. Not an operation: the key must never be stored.
+    async fn bind_tpm(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        recovery_key: String,
+    ) -> Result<(), Error> {
+        self.check_caller(&header, connection).await?;
+        tokio::task::spawn_blocking(move || crate::boot::bind_tpm(&recovery_key))
+            .await
+            .map_err(|e| Error::Refused(format!("internal: {e}")))??;
+        Ok(())
+    }
+
     /// Removes a server account's share login and its access to every share.
     async fn remove_share_user(
         &self,
@@ -395,6 +410,7 @@ pub trait ServerSystem {
     fn set_share_user(&self, name: &str, password: &str) -> zbus::Result<()>;
     fn remove_share_user(&self, name: &str) -> zbus::Result<()>;
     fn set_time_zone(&self, zone: &str) -> zbus::Result<()>;
+    fn bind_tpm(&self, recovery_key: &str) -> zbus::Result<()>;
     #[zbus(signal)]
     fn changed(&self, request_id: String, state: String) -> zbus::Result<()>;
 }
