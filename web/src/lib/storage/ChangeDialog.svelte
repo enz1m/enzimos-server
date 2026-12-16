@@ -82,7 +82,7 @@
         ondone?.(result);
         return;
       }
-      error = describeOperationError(result.error);
+      error = describeOperationError(result.error, result.result);
       stage = { kind: "review", op };
     } catch (e) {
       error = describe(e);
@@ -133,7 +133,7 @@
 <style>
   .content { display: flex; flex-direction: column; gap: var(--enz-space-6); }
   .status { margin: 0; color: var(--enz-text-muted); }
-  .error { margin: 0; color: var(--enz-error); }
+  .error { margin: 0; color: var(--enz-error); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow: auto; }
   .back { display: contents; }
   .spinner {
     display: inline-block;

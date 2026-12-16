@@ -24,8 +24,11 @@ export function describe(error: unknown): string {
   return t("error-generic", { code: String(error) });
 }
 
-/** A sentence for an operation that ended badly: its error is `code: detail`. */
-export function describeOperationError(error: string | undefined): string {
+/** A sentence for an operation that ended badly: the root service puts
+ * its explanation in `result.detail` and the stable code in `error`. */
+export function describeOperationError(error: string | undefined, result?: unknown): string {
+  const detail = (result as { detail?: unknown } | null | undefined)?.detail;
+  if (typeof detail === "string" && detail.trim()) return detail.trim();
   if (!error) return t("error-generic", { code: "unknown" });
   const [code, ...rest] = error.split(": ");
   return rest.length ? rest.join(": ") : t("error-generic", { code });
