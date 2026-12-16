@@ -9,6 +9,10 @@
 //!   check APPS_DIR
 //!   init --repository REPO --keys KEYS
 //!   publish --apps APPS_DIR --repository REPO --keys KEYS [--days N] [--timestamp-days N]
+//!   renew-timestamp --repository REPO --keys KEYS [--days N]
+//!
+//! `renew-timestamp` needs only the timestamp key, so a daily job can keep a
+//! published catalogue fresh while the other keys stay offline.
 
 use std::collections::HashMap;
 use std::num::NonZeroU64;
@@ -405,6 +409,36 @@ async fn publish(
     Ok(())
 }
 
+/// Signs a new `timestamp.json` naming the same snapshot, valid for `days`.
+async fn renew_timestamp(repo: &Path, keys: &Path, days: i64) -> Result<()> {
+    if !(1..=7).contains(&days) {
+        return fail("the timestamp lives 1 to 7 days");
+    }
+    let root: Signed<Root> =
+        serde_json::from_slice(&std::fs::read(repo.join("metadata/root.json"))?)?;
+    root.signed.verify_role(&root)?;
+    let old: Signed<Timestamp> =
+        serde_json::from_slice(&std::fs::read(repo.join("metadata/timestamp.json"))?)?;
+    root.signed.verify_role(&old)?;
+    let mut timestamp = old.signed;
+    timestamp.version = NonZeroU64::new(timestamp.version.get() + 1).ok_or("timestamp version")?;
+    timestamp.expires = in_days(days)?;
+    let signed = SignedRole::new(
+        timestamp,
+        &KeyHolder::Root(root.signed),
+        &role_keys(keys, "timestamp")?,
+        &SystemRandom::new(),
+    )
+    .await?;
+    write_public(&repo.join("metadata/timestamp.json"), signed.buffer())?;
+    println!(
+        "timestamp {} valid until {}",
+        signed.signed().signed.version,
+        signed.signed().signed.expires
+    );
+    Ok(())
+}
+
 fn flag(args: &[String], name: &str) -> Option<String> {
     args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone())
 }
@@ -437,8 +471,17 @@ async fn main() -> ExitCode {
             }
             (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => fail(e),
         },
+        Some("renew-timestamp") => match (path("--repository"), path("--keys")) {
+            (Ok(repo), Ok(keys)) => {
+                let days = flag(&args, "--days")
+                    .and_then(|d| d.parse().ok())
+                    .unwrap_or(2);
+                renew_timestamp(&repo, &keys, days).await
+            }
+            (Err(e), _) | (_, Err(e)) => fail(e),
+        },
         _ => fail(
-            "usage: check APPS | init --repository R --keys K | publish --apps A --repository R --keys K [--days N] [--timestamp-days N]",
+            "usage: check APPS | init --repository R --keys K | publish --apps A --repository R --keys K [--days N] [--timestamp-days N] | renew-timestamp --repository R --keys K [--days N]",
         ),
     };
     match result {
@@ -453,6 +496,56 @@ async fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A daily renewal with only the timestamp key keeps the catalogue
+    /// loadable by the server's client, with the same targets.
+    #[tokio::test]
+    async fn a_renewed_timestamp_verifies_against_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, keys) = (dir.path().join("repo"), dir.path().join("keys"));
+        init(&repo, &keys).await.unwrap();
+        let apps = dir.path().join("apps");
+        std::fs::create_dir_all(apps.join("gallery")).unwrap();
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../crates/enzimos-server-apps/tests/apps/gallery.toml"),
+            apps.join("gallery/app.toml"),
+        )
+        .unwrap();
+        publish(&apps, &repo, &keys, 30, 1).await.unwrap();
+        let before = std::fs::read(repo.join("metadata/snapshot.json")).unwrap();
+        // Only the timestamp key is at hand.
+        let online = dir.path().join("online");
+        std::fs::create_dir(&online).unwrap();
+        std::fs::set_permissions(&online, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::rename(keys.join("timestamp"), online.join("timestamp")).unwrap();
+        renew_timestamp(&repo, &online, 2).await.unwrap();
+        assert!(renew_timestamp(&repo, &online, 30).await.is_err());
+        assert_eq!(
+            std::fs::read(repo.join("metadata/snapshot.json")).unwrap(),
+            before
+        );
+        let timestamp: Signed<Timestamp> =
+            serde_json::from_slice(&std::fs::read(repo.join("metadata/timestamp.json")).unwrap())
+                .unwrap();
+        assert_eq!(timestamp.signed.version.get(), 2);
+        let url = |p: &str| url::Url::from_directory_path(repo.join(p)).unwrap();
+        let loaded = tough::RepositoryLoader::new(
+            &std::fs::read(repo.join("metadata/root.json")).unwrap(),
+            url("metadata"),
+            url("targets"),
+        )
+        .load()
+        .await
+        .unwrap();
+        assert!(
+            loaded
+                .targets()
+                .signed
+                .targets
+                .contains_key(&TargetName::new(CATALOGUE_TARGET).unwrap())
+        );
+    }
 
     #[test]
     fn icons() {
