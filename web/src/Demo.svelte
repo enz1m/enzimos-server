@@ -15,6 +15,10 @@
   import { Button, Dialog } from "./lib/ui";
   import { storage, accounts, snapshots, poolPlan, importPlan } from "./demo-storage";
   import { apps as demoApps, immichDetails, installPlan } from "./demo-apps";
+  import { devices as demoDevices, pairing as demoPairing } from "./demo-devices";
+  import Devices from "./pages/Devices.svelte";
+  import Settings from "./pages/Settings.svelte";
+  import PairingCode from "./lib/devices/PairingCode.svelte";
 
   let { screen }: { screen: string } = $props();
   const now = Math.floor(Date.now() / 1000);
@@ -44,7 +48,8 @@
   ];
   // The screen is chosen once, from the address.
   const initial = untrack(() => screen);
-  let page = $state(["disks", "pools", "shares", "import", "snapshots", "users", "account", "settings", "apps"].includes(initial) ? initial : "overview");
+  let page = $state(["disks", "pools", "shares", "import", "snapshots", "users", "account", "settings", "apps", "devices"].includes(initial) ? initial : "overview");
+  if (initial === "devices-setup") page = "devices";
   const review = initial === "pool-review" ? poolPlan : initial === "import-review" ? importPlan : initial === "app-review" ? installPlan : null;
   if (review) page = initial === "pool-review" ? "pools" : initial === "import-review" ? "import" : "apps";
   if (initial === "apps-store" || initial === "app-details" || initial === "app-manage") page = "apps";
@@ -61,7 +66,7 @@
 {:else}
   <AppShell>
     {#snippet sidebar()}
-      <Sidebar title="tower" groups={[{ items: [{ id: "overview", label: t("nav-overview"), icon: "layout-dashboard" }, { id: "account", label: t("nav-account"), icon: "user" }] }, ...adminGroups()]} bind:selected={page} />
+      <Sidebar title="tower" groups={[{ items: [{ id: "overview", label: t("nav-overview"), icon: "layout-dashboard" }, { id: "account", label: t("nav-account"), icon: "user" }, { id: "devices", label: t("nav-devices"), icon: "laptop" }] }, ...adminGroups()]} bind:selected={page} />
     {/snippet}
     {#snippet trailing()}
       <span class="account">anna</span>
@@ -69,12 +74,19 @@
     {/snippet}
     {#if page === "account"}
       <AccountPage account={{ ...accounts[0], sharePassword: initial !== "account" }} onchanged={() => {}} preview={initial === "share-generated" ? "generated" : initial === "share-change" ? "change" : initial === "share-off" ? "off" : undefined} />
+    {:else if page === "devices"}
+      <Devices admin server="tower" load={async () => demoDevices} loadStorage={async () => (initial === "devices-setup" ? storage : { ...storage, backups: "tank/backups" })} />
+    {:else if page === "settings"}
+      <Settings server="tower" load={async () => ({ timeZone: "Europe/Dublin", timeZones: ["America/New_York", "Europe/Dublin", "UTC"] })} save={async () => {}} loadApps={async () => ({ plainWebPorts: true })} loadAi={async () => ({ available: true, models: ["qwen-32b", "whisper-base"] })} />
     {:else if page === "overview"}
       <Overview {stats} {cpuHistory} {networkHistory} {notifications} onread={() => {}} loadDisks={async () => disks} />
     {:else}
       <Workspace {page} me="anna" server="tower" loadStorage={async () => storage} loadAccounts={async () => accounts} loadSnapshots={async () => snapshots} loadSettings={async () => ({ timeZone: "Europe/Dublin", timeZones: ["America/New_York", "Europe/Dublin", "UTC"] })} showApp={initial === "app-details" ? "immich" : undefined} manageApp={initial === "app-manage" ? "jellyfin" : undefined} openUser={initial === "user-dialog" ? "ben" : undefined} loadApps={async () => (initial === "apps-store" || initial === "app-review" || initial === "app-details" ? { ...demoApps, installed: [] } : demoApps)} loadAppDetails={async () => immichDetails} loadAppLogs={async () => ({ logs: "" })} />
     {/if}
   </AppShell>
+  {#if initial === "pairing-code"}
+    <PairingCode pending={[demoPairing]} ondismiss={() => {}} />
+  {/if}
   {#if review}
     <Dialog open wide title={initial === "pool-review" ? t("pool-review-title", { count: 2, name: "fast" }) : initial === "app-review" ? t("apps-install-review", { name: "Immich" }) : t("import-show-title", { name: "tower" })}>
       <PlanReview plan={review} />

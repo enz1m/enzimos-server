@@ -38,6 +38,8 @@ pub struct AppNames {
     /// Published Avahi entry groups by name, with the addresses they carry.
     groups: Mutex<HashMap<String, (OwnedObjectPath, Vec<IpAddr>)>>,
     issued: Mutex<HashMap<String, Arc<rustls::sign::CertifiedKey>>>,
+    /// Avahi keeps a client's records only while its connection lasts.
+    bus: tokio::sync::OnceCell<zbus::Connection>,
 }
 
 impl AppNames {
@@ -120,7 +122,7 @@ async fn refresh(state: &AppState, certificates: &Certificates) {
     drop(issued);
     *names.hosts.write().expect("app names lock") = hosts.clone();
     if let Err(e) = announce(names, &hosts).await {
-        tracing::debug!(%e, "app names not announced");
+        tracing::warn!(%e, "app names not announced");
     }
 }
 
@@ -128,7 +130,7 @@ async fn refresh(state: &AppState, certificates: &Certificates) {
 /// removed apps.
 async fn announce(names: &AppNames, hosts: &HashMap<String, u16>) -> zbus::Result<()> {
     let addresses = crate::tls::Identity::current().addresses;
-    let connection = zbus::Connection::system().await?;
+    let connection = names.bus.get_or_try_init(zbus::Connection::system).await?;
     let mut groups = names.groups.lock().await;
     let stale: Vec<String> = groups
         .iter()
