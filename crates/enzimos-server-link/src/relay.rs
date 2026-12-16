@@ -54,10 +54,10 @@ pub fn upstream_path(
             KINDS.contains(kind)
                 && name.len() == 64
                 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-                && matches!(
-                    *method,
-                    Method::GET | Method::HEAD | Method::POST | Method::DELETE
-                )
+                && (matches!(*method, Method::GET | Method::HEAD | Method::POST)
+                    // Restic removes only its own locks; the server refuses
+                    // other deletes anyway.
+                    || (*method == Method::DELETE && *kind == "locks"))
         }
         _ => false,
     };
@@ -174,6 +174,10 @@ pub async unsafe fn run(
     if rustix::process::geteuid().is_root() || rustix::process::getuid().is_root() {
         return Err("the backup relay does not run as root".into());
     }
+    // The device key is in memory: no core dumps, no ptrace by other
+    // processes of the same account.
+    rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable)
+        .map_err(|e| format!("dumpable: {e}"))?;
     if !repository_name(repository) {
         return Err(format!("bad repository name {repository}"));
     }
@@ -248,6 +252,16 @@ mod tests {
             (Method::PUT, "/config", None),
             (Method::GET, "/config", Some("x=1")),
             (Method::GET, "", None),
+            (
+                Method::DELETE,
+                "/data/0000000000000000000000000000000000000000000000000000000000000000",
+                None,
+            ),
+            (
+                Method::DELETE,
+                "/snapshots/0000000000000000000000000000000000000000000000000000000000000000",
+                None,
+            ),
         ] {
             assert!(
                 upstream_path(r, &method, path, query).is_none(),
