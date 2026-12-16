@@ -1,0 +1,17 @@
+[package]
+name = "enzimos-server-installer"
+description = "Installs enzimOS Server from its installer medium onto one boot disk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+enzimos-server-protocol.workspace = true
+enzimos-server-system = { path = "../enzimos-server-system" }
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

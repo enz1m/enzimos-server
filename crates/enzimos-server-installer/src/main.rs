@@ -1,0 +1,475 @@
+//! `enzimos-server-installer`: installs enzimOS Server from its installer
+//! medium onto one boot disk.
+//!
+//! It asks for the boot disk, the host name and the network, and nothing
+//! else; the first administrator is created later on the dashboard with the
+//! setup code the console shows. Every other disk is listed with what it
+//! holds and left untouched: the installer reads their labels and never opens
+//! them for writing. A disk that holds data is erased only after its serial
+//! number is typed. Packages come from the signed repository on the medium.
+//!
+//! `--answers FILE` (or the QEMU firmware file
+//! `opt/enzimos/server-answers`) installs without questions, for tests.
+
+mod plan;
+
+use std::io::{BufRead, Write};
+use std::path::Path;
+use std::process::{Command, ExitCode, Stdio};
+
+use enzimos_server_protocol::StorageDisk;
+use plan::{Answers, Eligibility, Network, Plan};
+use serde_json::Value;
+
+/// The medium's description, written by the ISO builder.
+const MEDIA: &str = "/opt/enzimos-server/media.json";
+const MEDIA_KIND: &str = "enzimos-server-media";
+const PACMAN_CONF: &str = "/opt/enzimos-server/pacman.conf";
+const FW_CFG_ANSWERS: &str = "/sys/firmware/qemu_fw_cfg/by_name/opt/enzimos/server-answers/raw";
+const TARGET: &str = "/mnt";
+const LOG: &str = "/run/enzimos-server-installer.log";
+/// Units the installed server starts.
+const UNITS: [&str; 5] = [
+    "NetworkManager.service",
+    "firewalld.service",
+    "enzimos-server-api.service",
+    "enzimos-server-console.service",
+    "systemd-timesyncd.service",
+];
+
+fn log(line: &str) {
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(LOG)
+    {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
+fn say(line: &str) {
+    println!("{line}");
+    log(line);
+}
+
+/// Runs a program, logging its output; fails on a non-zero exit.
+fn run(program: &str, args: &[&str]) -> Result<String, String> {
+    run_input(program, args, None)
+}
+
+fn run_input(program: &str, args: &[&str], input: Option<&str>) -> Result<String, String> {
+    log(&format!("$ {program} {}", args.join(" ")));
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("{program}: {e}"))?;
+    if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
+        stdin
+            .write_all(text.as_bytes())
+            .map_err(|e| format!("{program}: {e}"))?;
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("{program}: {e}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    log(&stdout);
+    log(&stderr);
+    if output.status.success() {
+        Ok(stdout)
+    } else {
+        Err(format!(
+            "{program} failed: {}",
+            stderr.lines().last().unwrap_or("no message")
+        ))
+    }
+}
+
+/// Disk names with anything mounted on them or their partitions.
+fn mounted_disks() -> Result<Vec<String>, String> {
+    let listing = run(
+        "lsblk",
+        &["--json", "--tree", "--output", "NAME,MOUNTPOINTS"],
+    )?;
+    let listing: Value = serde_json::from_str(&listing).map_err(|e| e.to_string())?;
+    fn any_mount(entry: &Value) -> bool {
+        entry["mountpoints"]
+            .as_array()
+            .is_some_and(|m| m.iter().any(|p| p.as_str().is_some_and(|p| !p.is_empty())))
+            || entry["children"]
+                .as_array()
+                .is_some_and(|c| c.iter().any(any_mount))
+    }
+    Ok(listing["blockdevices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|d| any_mount(d))
+        .filter_map(|d| d["name"].as_str().map(str::to_owned))
+        .collect())
+}
+
+fn inventory() -> Result<Vec<(StorageDisk, bool)>, String> {
+    let disks = enzimos_server_system::storage::inventory::gather(&Default::default())
+        .map_err(|e| e.to_string())?;
+    let mounted = mounted_disks()?;
+    Ok(disks
+        .into_iter()
+        .map(|d| {
+            let busy = mounted.contains(&d.disk.name);
+            (d, busy)
+        })
+        .collect())
+}
+
+fn gigabytes(bytes: u64) -> String {
+    format!("{:.0} GB", bytes as f64 / 1e9)
+}
+
+fn ask(prompt: &str) -> String {
+    print!("{prompt}");
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+    let _ = std::io::stdin().lock().read_line(&mut line);
+    line.trim().to_owned()
+}
+
+/// Asks the person, one question at a time.
+fn interview(disks: &[(StorageDisk, bool)]) -> Answers {
+    say("\nenzimOS Server installer\n");
+    say("Choose the boot disk. Only that disk is changed; every other disk is left untouched.\n");
+    for (i, (d, mounted)) in disks.iter().enumerate() {
+        let note = match plan::eligibility(d, *mounted) {
+            Eligibility::Empty => "empty".to_owned(),
+            Eligibility::HasData(holds) => format!("holds {holds}"),
+            Eligibility::Refused(why) => format!("cannot be used: {why}"),
+        };
+        say(&format!(
+            "  {}. {} {} · {} · serial {} · {note}",
+            i + 1,
+            d.disk.model,
+            gigabytes(d.disk.size_bytes),
+            d.disk.name,
+            if d.disk.serial.is_empty() {
+                "unknown"
+            } else {
+                &d.disk.serial
+            }
+        ));
+    }
+    let disk = loop {
+        let n: usize = ask("\nBoot disk number: ").parse().unwrap_or(0);
+        if let Some((d, mounted)) = n.checked_sub(1).and_then(|i| disks.get(i)) {
+            if let Eligibility::Refused(why) = plan::eligibility(d, *mounted) {
+                say(&format!("That disk cannot be used: {why}."));
+                continue;
+            }
+            break d;
+        }
+    };
+    let erase = match plan::eligibility(disk, false) {
+        Eligibility::HasData(holds) => {
+            say(&format!(
+                "\nThis disk holds {holds}. Installing erases it completely."
+            ));
+            Some(ask("Type the disk's serial number to erase it: "))
+        }
+        _ => None,
+    };
+    let hostname = loop {
+        let typed = ask("\nServer name [tower]: ");
+        match plan::hostname(if typed.is_empty() { "tower" } else { &typed }) {
+            Ok(name) => break name,
+            Err(e) => say(&e),
+        }
+    };
+    let network = loop {
+        let choice = ask("\nNetwork: 1. automatic (recommended)  2. fixed address [1]: ");
+        if choice != "2" {
+            break Network::Automatic;
+        }
+        let fixed = Network::Fixed {
+            address: ask("Address with prefix, such as 192.168.2.20/24: "),
+            gateway: ask("Gateway (router), such as 192.168.2.1: "),
+            dns: ask("DNS servers, separated by spaces [the gateway]: ")
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect(),
+        };
+        match plan::check_network(&fixed) {
+            Ok(()) => break fixed,
+            Err(e) => say(&e),
+        }
+    };
+    Answers {
+        disk: disk.by_id.clone(),
+        hostname,
+        network,
+        erase,
+        after: None,
+    }
+}
+
+fn review(plan: &Plan) -> bool {
+    say("\nReview");
+    say(&format!(
+        "  Boot disk: {} {} ({}) — {}",
+        plan.model,
+        gigabytes(plan.size_bytes),
+        plan.serial,
+        match &plan.erases {
+            Some(holds) => format!("ERASES {holds}"),
+            None => "empty".into(),
+        }
+    ));
+    say(&format!("  Server name: {}", plan.hostname));
+    say(&format!(
+        "  Network: {}",
+        match &plan.network {
+            Network::Automatic => "automatic".to_owned(),
+            Network::Fixed { address, .. } => format!("fixed, {address}"),
+        }
+    ));
+    for disk in &plan.untouched {
+        say(&format!(
+            "  Left untouched: {} ({}) — {}",
+            disk.model, disk.serial, disk.holds
+        ));
+    }
+    ask("\nType INSTALL to begin: ") == "INSTALL"
+}
+
+/// The disk at `plan.by_id` is still the reviewed one and nothing on it is
+/// mounted.
+fn recheck(plan: &Plan) -> Result<(), String> {
+    let resolved = std::fs::canonicalize(&plan.by_id).map_err(|e| e.to_string())?;
+    let disks = inventory()?;
+    let (disk, mounted) = disks
+        .iter()
+        .find(|(d, _)| d.by_id == plan.by_id)
+        .ok_or("the boot disk is gone")?;
+    if resolved != Path::new(&plan.device)
+        || disk.disk.serial != plan.serial
+        || disk.disk.size_bytes != plan.size_bytes
+        || *mounted
+    {
+        return Err("the boot disk changed since the review".into());
+    }
+    Ok(())
+}
+
+fn partuuid(device: &str) -> Result<String, String> {
+    let id = run("blkid", &["-s", "PARTUUID", "-o", "value", device])?;
+    let id = id.trim();
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+        return Err(format!("no partition identity for {device}"));
+    }
+    Ok(id.to_owned())
+}
+
+fn write(path: &str, text: &str, mode: u32) -> Result<(), String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = format!("{TARGET}{path}");
+    if let Some(parent) = Path::new(&path).parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(mode)
+        .open(&path)
+        .map_err(|e| format!("{path}: {e}"))?;
+    file.write_all(text.as_bytes())
+        .map_err(|e| format!("{path}: {e}"))
+}
+
+fn install(plan: &Plan, media: &Value) -> Result<(), String> {
+    let packages: Vec<&str> = media["packages"]
+        .as_array()
+        .ok_or("the medium lists no packages")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    say("\nChecking the boot disk again…");
+    recheck(plan)?;
+    let device = plan.device.as_str();
+    say("Partitioning the boot disk…");
+    run_input(
+        "sfdisk",
+        &["--wipe", "always", "--wipe-partitions", "always", device],
+        Some(plan::PARTITIONS),
+    )?;
+    run("udevadm", &["settle"])?;
+    let (esp, root) = (plan::partition(device, 1), plan::partition(device, 2));
+    run("mkfs.fat", &["-F", "32", "-n", "ESP", &esp])?;
+    run("mkfs.ext4", &["-q", "-F", "-L", "enzimos-server", &root])?;
+    run("mount", &[&root, TARGET])?;
+    std::fs::create_dir_all(format!("{TARGET}/boot")).map_err(|e| e.to_string())?;
+    run(
+        "mount",
+        &["-o", "umask=0077", &esp, &format!("{TARGET}/boot")],
+    )?;
+    say("Installing the system (this takes a few minutes)…");
+    let mut args = vec!["-C", PACMAN_CONF, TARGET];
+    args.extend(&packages);
+    run("pacstrap", &args)?;
+    let fstab = run("genfstab", &["-U", TARGET])?;
+    write("/etc/fstab", &fstab, 0o644)?;
+    say("Setting up the server…");
+    write("/etc/hostname", &format!("{}\n", plan.hostname), 0o644)?;
+    write(
+        "/etc/hosts",
+        &format!(
+            "127.0.0.1 localhost\n::1 localhost\n127.0.1.1 {0}.local {0}\n",
+            plan.hostname
+        ),
+        0o644,
+    )?;
+    write("/etc/locale.conf", "LANG=C.UTF-8\n", 0o644)?;
+    let _ = std::fs::remove_file(format!("{TARGET}/etc/localtime"));
+    std::os::unix::fs::symlink("/usr/share/zoneinfo/UTC", format!("{TARGET}/etc/localtime"))
+        .map_err(|e| e.to_string())?;
+    if let Some(profile) = plan::connection(&plan.network) {
+        write(
+            "/etc/NetworkManager/system-connections/enzimos-server.nmconnection",
+            &profile,
+            0o600,
+        )?;
+    }
+    run("systemd-sysusers", &["--root", TARGET])?;
+    run("systemctl", &["--root", TARGET, "preset-all"])?;
+    let mut enable = vec!["--root", TARGET, "enable"];
+    enable.extend(UNITS);
+    run("systemctl", &enable)?;
+    run(
+        "systemctl",
+        &["--root", TARGET, "set-default", "graphical.target"],
+    )?;
+    say("Making the disk bootable…");
+    run("arch-chroot", &[TARGET, "bootctl", "install"])?;
+    write(
+        "/boot/loader/entries/enzimos-server.conf",
+        &plan::loader_entry(&partuuid(&root)?),
+        0o644,
+    )?;
+    write(
+        "/boot/loader/loader.conf",
+        "default enzimos-server.conf\ntimeout 3\n",
+        0o644,
+    )?;
+    let finished = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let receipt = plan::receipt(plan, media, finished);
+    write(
+        "/var/lib/enzimos-server/install.json",
+        &format!(
+            "{}\n",
+            serde_json::to_string_pretty(&receipt).map_err(|e| e.to_string())?
+        ),
+        0o644,
+    )?;
+    let _ = std::fs::copy(
+        LOG,
+        format!("{TARGET}/var/log/enzimos-server-installer.log"),
+    );
+    run("sync", &[])?;
+    run("umount", &["-R", TARGET])?;
+    Ok(())
+}
+
+fn media() -> Result<Value, String> {
+    let text = std::fs::read_to_string(MEDIA)
+        .map_err(|_| "This is not an enzimOS Server installer medium.".to_owned())?;
+    let media: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    if media["kind"] != MEDIA_KIND || media["schema"] != 1 {
+        return Err("This medium is not an enzimOS Server installer medium.".into());
+    }
+    Ok(media)
+}
+
+fn answers_file(args: &[String]) -> Result<Option<Answers>, String> {
+    let path = match args {
+        [flag, path] if flag == "--answers" => path.clone(),
+        [] if Path::new(FW_CFG_ANSWERS).exists() => FW_CFG_ANSWERS.to_owned(),
+        [] => return Ok(None),
+        _ => return Err("usage: enzimos-server-installer [--answers FILE]".into()),
+    };
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+    serde_json::from_str(&text)
+        .map(Some)
+        .map_err(|e| format!("{path}: {e}"))
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = (|| {
+        if !effective_root() {
+            return Err("The installer must run as root.".to_owned());
+        }
+        let media = media()?;
+        if !Path::new("/sys/firmware/efi").is_dir() {
+            return Err(
+                "This computer started the installer without UEFI. enzimOS Server needs UEFI; \
+                 turn it on in the firmware settings."
+                    .into(),
+            );
+        }
+        let unattended = answers_file(&args)?;
+        let disks = inventory()?;
+        let answers = match &unattended {
+            Some(answers) => answers.clone(),
+            None => interview(&disks),
+        };
+        let plan = plan::plan(&disks, &answers)?;
+        log(&serde_json::to_string(&plan).unwrap_or_default());
+        if unattended.is_none() && !review(&plan) {
+            return Err("Nothing was changed.".into());
+        }
+        install(&plan, &media)?;
+        say("\nenzimOS Server is installed.");
+        Ok(answers.after)
+    })();
+    match result {
+        Ok(after) => {
+            match after.as_deref() {
+                Some("poweroff") => {
+                    let _ = Command::new("systemctl").arg("poweroff").status();
+                }
+                Some("reboot") => {
+                    let _ = Command::new("systemctl").arg("reboot").status();
+                }
+                _ => {
+                    ask("Remove the installer medium, then press Enter to restart.");
+                    let _ = Command::new("systemctl").arg("reboot").status();
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        Err(message) => {
+            say(&format!("\n{message}"));
+            say(&format!("The installer's log is {LOG}."));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn effective_root() -> bool {
+    // The effective user of this process, without a libc dependency.
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("Uid:"))
+                .and_then(|l| l.split_whitespace().nth(2).map(|u| u == "0"))
+        })
+        .unwrap_or(false)
+}

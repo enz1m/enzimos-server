@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Builds the enzimOS Server installer ISO in a disposable, privileged Arch
+# container. The medium carries a package repository signed with KEY_ID, so
+# the installation needs no network.
+# usage: packaging/iso/build PACKAGE_DIR OUTPUT_DIR GNUPG_HOME KEY_ID
+# PACKAGE_DIR holds the server packages (from packaging/arch/build) and the
+# ZFS packages for the exact linux-lts they were built for.
+set -euo pipefail
+usage='usage: build PACKAGE_DIR OUTPUT_DIR GNUPG_HOME KEY_ID'
+packages=$(realpath "${1:?$usage}")
+output=$(realpath -m "${2:?$usage}")
+gnupg=$(realpath "${3:?$usage}")
+key=${4:?$usage}
+here=$(dirname "$(realpath "$0")")
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$here/../../Cargo.toml" | head -1)
+mkdir -p -- "$output"
+docker run --rm --privileged \
+    -v "$packages:/pkgs:ro" -v "$output:/out" -v "$gnupg:/gnupg-source:ro" -v "$here:/iso:ro" \
+    -e KEY="$key" -e VERSION="$version" \
+    archlinux:base bash /iso/build-in-container
+ls -l "$output"/*.iso

@@ -1,0 +1,15 @@
+[Unit]
+Description=enzimOS Server installation from an answers file
+Documentation=https://github.com/enz1m/enzimos-server
+After=pacman-init.service
+Requires=pacman-init.service
+
+[Service]
+Type=oneshot
+# Only a virtual machine that supplies answers installs unattended.
+ExecStart=/bin/sh -c 'modprobe -q qemu_fw_cfg; [ -e /sys/firmware/qemu_fw_cfg/by_name/opt/enzimos/server-answers/raw ] || exit 0; exec /usr/bin/enzimos-server-installer'
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

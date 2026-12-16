@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# The steps of packaging/iso/build, inside the Arch container.
+set -euo pipefail
+pacman -Syu --noconfirm --needed archiso >/dev/null
+export GNUPGHOME=/root/gnupg
+cp -a /gnupg-source "$GNUPGHOME"
+chmod 700 "$GNUPGHOME"
+work=/work
+profile=$work/profile
+mkdir -p "$work"
+cp -r /usr/share/archiso/configs/releng "$profile"
+media=$profile/airootfs/opt/enzimos-server
+repo=$media/repo
+mkdir -p "$repo" "$work/db" "$work/cache"
+
+# What the installer puts on the boot disk.
+target=(base linux-lts linux-firmware intel-ucode amd-ucode mkinitcpio networkmanager firewalld
+        openssh smartmontools nvme-cli dosfstools sudo enzimos-server enzimos-zfs enzimos-driver-zfs)
+
+# The server and ZFS packages, signed with the media key.
+for f in /pkgs/*.pkg.tar.zst; do
+    case $(basename "$f") in enzimos-server-link-*) continue ;; esac
+    cp "$f" "$repo/"
+    gpg --batch --yes --quiet -u "$KEY" --detach-sign "$repo/$(basename "$f")"
+done
+repo-add -q "$repo/enzimos-server-media.db.tar.zst" "$repo"/*.pkg.tar.zst
+
+# Their Arch dependencies, with Arch's own signatures.
+resolve=$work/resolve.conf
+{
+    sed '/^\[core\]/,$d' /etc/pacman.conf
+    printf '[enzimos-server-media]\nSigLevel = Optional TrustAll\nServer = file://%s\n\n' "$repo"
+    printf '[core]\nInclude = /etc/pacman.d/mirrorlist\n\n[extra]\nInclude = /etc/pacman.d/mirrorlist\n'
+} >"$resolve"
+pacman --config "$resolve" --dbpath "$work/db" -Sy >/dev/null
+pacman --config "$resolve" --dbpath "$work/db" -Sw --noconfirm --cachedir "$work/cache" "${target[@]}" \
+    enzimos-server-installer >/dev/null
+mirror=$(sed -n 's/^#\?Server = //p' /etc/pacman.d/mirrorlist | head -1)
+for f in "$work/cache"/*.pkg.tar.zst; do
+    name=$(basename "$f")
+    [[ -e $repo/$name ]] && continue
+    cp "$f" "$repo/"
+    if [[ -e $f.sig ]]; then
+        cp "$f.sig" "$repo/"
+    else
+        # pacman keeps no signature for a cached package; fetch Arch's.
+        db=$(pacman --config "$resolve" --dbpath "$work/db" -Sp --print-format '%r' \
+            "$(tar -xOf "$f" .PKGINFO | sed -n 's/^pkgname = //p')" | head -1)
+        url=${mirror//\$repo/$db}
+        url=${url//\$arch/x86_64}
+        curl -sfL -o "$repo/$name.sig" "$url/$name.sig"
+    fi
+done
+rm -f "$repo"/enzimos-server-media.*
+repo-add -q --sign --key "$KEY" "$repo/enzimos-server-media.db.tar.zst" "$repo"/*.pkg.tar.zst
+for f in "$repo"/*.pkg.tar.zst; do
+    [[ -s $f.sig ]] || { echo "unsigned package $f" >&2; exit 1; }
+done
+
+# The ZFS module must be for the exact kernel the installation gets.
+kernel=$(ls "$repo" | sed -n 's/^linux-lts-\([0-9][^-]*-[0-9]*\)-x86_64.pkg.tar.zst$/\1/p')
+wanted=$(tar -xOf "$repo"/enzimos-driver-zfs-*.pkg.tar.zst .PKGINFO | sed -n 's/^depend = linux-lts=//p')
+if [[ $kernel != "$wanted" ]]; then
+    echo "the ZFS module is for linux-lts $wanted, but the medium has $kernel" >&2
+    exit 1
+fi
+
+# The media key, trusted by the live system and copied to the installation.
+fingerprint=$(gpg --with-colons --fingerprint "$KEY" | awk -F: '/^fpr/ {print $10; exit}')
+mkdir -p "$profile/airootfs/usr/share/pacman/keyrings"
+gpg --export "$KEY" >"$profile/airootfs/usr/share/pacman/keyrings/enzimos-server-media.gpg"
+echo "$fingerprint:4:" >"$profile/airootfs/usr/share/pacman/keyrings/enzimos-server-media-trusted"
+cat >"$media/pacman.conf" <<CONF
+[options]
+Architecture = auto
+SigLevel = Required DatabaseRequired
+LocalFileSigLevel = Optional
+
+[enzimos-server-media]
+Server = file:///opt/enzimos-server/repo
+CONF
+printf '{"schema":1,"kind":"enzimos-server-media","version":"%s","signer":"%s","packages":[%s]}\n' \
+    "$VERSION" "$fingerprint" "$(printf '"%s",' "${target[@]}" | sed 's/,$//')" >"$media/media.json"
+
+# The live system: the long-term kernel (the ZFS module's), the installer
+# and the tools it reads disks with.
+sed -i 's/^linux$/linux-lts/' "$profile/packages.x86_64"
+printf '%s\n' enzimos-server-installer enzimos-zfs enzimos-driver-zfs smartmontools lvm2 >>"$profile/packages.x86_64"
+printf '\n[enzimos-server-media]\nSigLevel = Optional TrustAll\nServer = file://%s\n' "$repo" >>"$profile/pacman.conf"
+mv "$profile/airootfs/etc/mkinitcpio.d/linux.preset" "$profile/airootfs/etc/mkinitcpio.d/linux-lts.preset"
+sed -i 's/vmlinuz-linux\b/vmlinuz-linux-lts/g; s/initramfs-linux\.img/initramfs-linux-lts.img/g' \
+    "$profile/airootfs/etc/mkinitcpio.d/linux-lts.preset"
+grep -rl 'vmlinuz-linux' "$profile/efiboot" "$profile/syslinux" "$profile/grub" | xargs sed -i \
+    -e 's/vmlinuz-linux\b/vmlinuz-linux-lts/g' -e 's/initramfs-linux\.img/initramfs-linux-lts.img/g' \
+    -e 's/\(archisosearchuuid=%ARCHISO_UUID%\)/\1 console=tty0 console=ttyS0,115200/'
+cp -r /iso/airootfs/. "$profile/airootfs/"
+ln -sf ../enzimos-server-installer.service \
+    "$profile/airootfs/etc/systemd/system/multi-user.target.wants/enzimos-server-installer.service"
+cat >>"$profile/airootfs/root/.zlogin" <<'ZLOGIN'
+
+# The installer starts on the first console unless a test supplies answers.
+if [[ $(tty) == /dev/tty1 && ! -e /sys/firmware/qemu_fw_cfg/by_name/opt/enzimos/server-answers ]]; then
+    enzimos-server-installer
+fi
+ZLOGIN
+sed -i -e "s/^iso_name=.*/iso_name=\"enzimos-server\"/" \
+    -e "s/^iso_label=.*/iso_label=\"ENZIMOS_SRV\"/" \
+    -e "s/^iso_publisher=.*/iso_publisher=\"enzimOS <https:\/\/enzim.dev>\"/" \
+    -e "s/^iso_application=.*/iso_application=\"enzimOS Server installer\"/" \
+    -e "s/^iso_version=.*/iso_version=\"$VERSION\"/" "$profile/profiledef.sh"
+mkarchiso -v -w "$work/build" -o /out "$profile" 2>&1 | tail -5
