@@ -1257,7 +1257,10 @@ mod tests {
     #[test]
     fn web_addresses() {
         assert_eq!(url_for("tower", 8000, "/"), "http://tower.local:8000");
-        assert_eq!(url_for("tower", 8096, "/web/"), "http://tower.local:8096/web/");
+        assert_eq!(
+            url_for("tower", 8096, "/web/"),
+            "http://tower.local:8096/web/"
+        );
     }
 
     #[test]
