@@ -17,6 +17,6 @@ caFingerprint: string,
 caPem: string, 
 /**
  * The authority of apps' own names (`SERVER-APP.local`), limited to
- * `.local`.
+ * `.local`. Empty from servers that predate it.
  */
 appsCaPem: string, };

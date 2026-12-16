@@ -173,7 +173,8 @@ pub struct TlsInfo {
     /// constraints cover the server's own names and private addresses.
     pub ca_pem: String,
     /// The authority of apps' own names (`SERVER-APP.local`), limited to
-    /// `.local`.
+    /// `.local`. Empty from servers that predate it.
+    #[serde(default)]
     pub apps_ca_pem: String,
 }
 }
