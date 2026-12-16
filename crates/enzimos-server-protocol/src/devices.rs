@@ -223,3 +223,12 @@ pub struct DeviceList {
     pub pending: Vec<PendingPairing>,
 }
 }
+
+api_type! {
+/// `GET /api/v1/ai`: the server's AI as paired computers and apps see it.
+pub struct AiStatus {
+    /// The inference service answers.
+    pub available: bool,
+    pub models: Vec<String>,
+}
+}

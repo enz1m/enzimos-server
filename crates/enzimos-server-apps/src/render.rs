@@ -26,6 +26,18 @@ pub struct Install {
     pub gpu: Option<u32>,
     /// The port on the server where the web interface is published.
     pub web_port: Option<u16>,
+    /// The server's AI for apps that use it: an OpenAI-compatible address
+    /// and this install's own token.
+    pub ai_url: String,
+    pub ai_token: String,
+    /// The address the web port is published on: every address, or only
+    /// loopback when the administrator closed the plain web ports and the
+    /// app is reached through its HTTPS name.
+    pub web_loopback: bool,
+}
+
+fn app_ai(install: &Install) -> bool {
+    !install.ai_url.is_empty()
 }
 
 fn substitute(value: &str, install: &Install) -> Result<String, String> {
@@ -39,6 +51,8 @@ fn substitute(value: &str, install: &Install) -> Result<String, String> {
         let replacement = match name {
             "time_zone" => install.time_zone.clone(),
             "web_url" => install.web_url.clone(),
+            "ai_url" if app_ai(install) => install.ai_url.clone(),
+            "ai_token" if app_ai(install) => install.ai_token.clone(),
             "uid" => install.uid.to_string(),
             "gid" => install.gid.to_string(),
             _ => {
@@ -66,13 +80,20 @@ fn seconds(n: u32) -> String {
     format!("{n}s")
 }
 
-fn port(target: u16, published: u16, protocol: Protocol) -> Value {
-    json!({
+fn port(target: u16, published: u16, protocol: Protocol, loopback: bool) -> Value {
+    let mut port = json!({
         "target": target,
         "published": published.to_string(),
         "protocol": match protocol { Protocol::Tcp => "tcp", Protocol::Udp => "udp" },
-    })
+    });
+    if loopback {
+        port["host_ip"] = "127.0.0.1".into();
+    }
+    port
 }
+
+/// The secret holding an app's token for the server's AI.
+pub const AI_TOKEN: &str = "ai-token";
 
 /// The secret names a template uses, so an install can generate them.
 pub fn secret_names(app: &App) -> Vec<String> {
@@ -86,6 +107,9 @@ pub fn secret_names(app: &App) -> Vec<String> {
                 .filter_map(|r| r.split_once("}}").map(|(n, _)| n.to_owned()))
         })
         .collect();
+    if app.integrations.ai {
+        names.push(AI_TOKEN.to_owned());
+    }
     names.sort();
     names.dedup();
     names
@@ -189,6 +213,20 @@ pub fn render(app: &App, install: &Install) -> Result<Value, String> {
             s.insert("shm_size".into(), format!("{mb}m").into());
         }
         s.insert("pids_limit".into(), 4096.into());
+        if app.integrations.ai
+            && host != Some(name.as_str())
+            && service
+                .environment
+                .values()
+                .any(|v| v.contains("{{ai_url}}"))
+        {
+            // The server's AI endpoint listens on the host, reached through
+            // Docker's host gateway.
+            s.insert(
+                "extra_hosts".into(),
+                json!(["host.docker.internal:host-gateway"]),
+            );
+        }
         s.insert(
             "logging".into(),
             json!({ "driver": "local", "options": { "max-size": "10m", "max-file": "3" } }),
@@ -201,10 +239,15 @@ pub fn render(app: &App, install: &Install) -> Result<Value, String> {
         if let (Some(web), Some(published)) = (&app.web, install.web_port)
             && &web.service == name
         {
-            ports.push(port(web.port, published, Protocol::Tcp));
+            ports.push(port(
+                web.port,
+                published,
+                Protocol::Tcp,
+                install.web_loopback,
+            ));
         }
         for lan in app.network.lan_ports.iter().filter(|p| &p.service == name) {
-            ports.push(port(lan.port, lan.port, lan.protocol));
+            ports.push(port(lan.port, lan.port, lan.protocol, false));
         }
         if host == Some(name.as_str()) {
             // On the host network the app's ports are the host's.

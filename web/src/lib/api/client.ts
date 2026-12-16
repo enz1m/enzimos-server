@@ -1,3 +1,6 @@
+import type { AiStatus } from "./generated/AiStatus";
+import type { Device } from "./generated/Device";
+import type { DeviceList } from "./generated/DeviceList";
 import type { ApiError } from "./generated/ApiError";
 import type { Disk } from "./generated/Disk";
 import type { Health } from "./generated/Health";
@@ -92,6 +95,11 @@ export const api = {
   setSharePassword: (name: string, password?: string) =>
     request<SharePasswordReply>("POST", `/accounts/${encodeURIComponent(name)}/share-password`, password ? { password } : {}),
   clearSharePassword: (name: string) => request<void>("DELETE", `/accounts/${encodeURIComponent(name)}/share-password`),
+  devices: () => request<DeviceList>("GET", "/devices"),
+  ai: () => request<AiStatus>("GET", "/ai"),
+  removeDevice: (id: string) => request<void>("DELETE", `/devices/${encodeURIComponent(id)}`),
+  allowCleanup: (id: string) => request<Device>("POST", `/devices/${encodeURIComponent(id)}/cleanup`, {}),
+  setDeviceQuota: (id: string, quotaBytes: number) => request<Device>("PUT", `/devices/${encodeURIComponent(id)}/quota`, { quotaBytes }),
 };
 
 /** Waits for a submitted operation to finish, reporting its progress step. */

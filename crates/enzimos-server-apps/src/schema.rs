@@ -134,7 +134,7 @@ pub struct HostNetwork {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Integrations {
-    /// Uses the server's AI (a scoped token, later).
+    /// Uses the server's AI through `{{ai_url}}` with its own `{{ai_token}}`.
     #[serde(default)]
     pub ai: bool,
 }

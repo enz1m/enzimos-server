@@ -238,15 +238,112 @@ fn hostname() -> String {
 
 fn web_url(app: &App, port: Option<u16>) -> Option<String> {
     let web = app.web.as_ref()?;
-    Some(url_for(&hostname(), port?, &web.path))
+    port?;
+    Some(url_for(&hostname(), &app.id, &web.path))
 }
 
-/// Where people open an app. An interface at the root is the bare origin:
-/// apps use this as their own address, and some (Django's CORS checks)
-/// refuse an origin with a path.
-pub fn url_for(host: &str, port: u16, path: &str) -> String {
+fn plain_url(app: &App, port: Option<u16>) -> Option<String> {
+    let web = app.web.as_ref()?;
+    Some(plain_url_for(&hostname(), port?, &web.path))
+}
+
+/// Where people open an app: its own HTTPS name on the home network, which
+/// the dashboard's API serves with a certificate from the server's CA. An
+/// interface at the root is the bare origin: apps use this as their own
+/// address, and some (Django's CORS checks) refuse an origin with a path.
+pub fn url_for(host: &str, app: &str, path: &str) -> String {
+    let path = if path == "/" { "" } else { path };
+    format!("https://{host}-{app}.local{path}")
+}
+
+/// The app's plain-HTTP address on its own port.
+pub fn plain_url_for(host: &str, port: u16, path: &str) -> String {
     let path = if path == "/" { "" } else { path };
     format!("http://{host}.local:{port}{path}")
+}
+
+/// Whether apps' plain web ports are open to the home network.
+const WEB_PORTS_FILE: &str = "web-ports-closed";
+
+impl Apps {
+    pub fn plain_web_ports(&self) -> bool {
+        !self.state.join(WEB_PORTS_FILE).exists()
+    }
+
+    fn set_plain_web_ports(&self, open: bool) -> Result<(), Refusal> {
+        let path = self.state.join(WEB_PORTS_FILE);
+        let result = if open {
+            match std::fs::remove_file(&path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                other => other,
+            }
+        } else {
+            std::fs::create_dir_all(&self.state).and_then(|()| std::fs::write(&path, b""))
+        };
+        result.map_err(|e| Refusal("state-write-failed", e.to_string()))
+    }
+}
+
+/// Web ports of apps on the host network: Docker does not publish these, so
+/// the server's firewall zone opens them while plain web ports are open.
+fn host_network_web_ports(apps: &Apps) -> Vec<u16> {
+    apps.installed()
+        .into_iter()
+        .filter_map(|(installed, app)| {
+            let host = app.network.host.as_ref()?;
+            let web = app.web.as_ref()?;
+            (web.service == host.service).then_some(installed.web_port?)
+        })
+        .collect()
+}
+
+/// Opens or closes the firewall for host-network apps' web ports.
+fn sync_firewall(apps: &Apps) {
+    let open = apps.plain_web_ports();
+    let wanted: Vec<u16> = if open {
+        host_network_web_ports(apps)
+    } else {
+        Vec::new()
+    };
+    let active = try_run("systemctl", &["is-active", "--quiet", "firewalld.service"]).is_some();
+    let listed = if active {
+        try_run(
+            "firewall-cmd",
+            &["--permanent", "--zone=enzimos-server", "--list-ports"],
+        )
+    } else {
+        try_run(
+            "firewall-offline-cmd",
+            &["--zone=enzimos-server", "--list-ports"],
+        )
+    }
+    .unwrap_or_default();
+    let current: Vec<String> = listed.split_whitespace().map(str::to_owned).collect();
+    let change = |flag: String| {
+        if active {
+            let _ = try_run("firewall-cmd", &["--zone=enzimos-server", &flag]);
+            let _ = try_run(
+                "firewall-cmd",
+                &["--permanent", "--zone=enzimos-server", &flag],
+            );
+        } else {
+            let _ = try_run("firewall-offline-cmd", &["--zone=enzimos-server", &flag]);
+        }
+    };
+    for port in &wanted {
+        let entry = format!("{port}/tcp");
+        if !current.contains(&entry) {
+            change(format!("--add-port={entry}"));
+        }
+    }
+    for entry in current {
+        let port = entry
+            .strip_suffix("/tcp")
+            .and_then(|p| p.parse::<u16>().ok());
+        if port.is_some_and(|p| p >= 1024 && !wanted.contains(&p)) {
+            change(format!("--remove-port={entry}"));
+        }
+    }
 }
 
 fn gpu_available() -> bool {
@@ -332,6 +429,12 @@ impl Query for AppsQuery {
                     version: installed.version.clone(),
                     status: status.name().into(),
                     web_url: web_url(&app, installed.web_port),
+                    web_port: installed.web_port,
+                    plain_url: if apps.plain_web_ports() {
+                        plain_url(&app, installed.web_port)
+                    } else {
+                        None
+                    },
                     dataset: installed.dataset.clone(),
                     gpu: installed.gpu,
                     storage: installed
@@ -382,6 +485,7 @@ impl Query for AppsQuery {
                 .collect(),
             catalogue_problem: problem,
             installed,
+            plain_web_ports: self.0.plain_web_ports(),
         };
         serde_json::to_value(overview).map_err(|e| Refusal("internal", e.to_string()))
     }
@@ -424,6 +528,40 @@ impl Query for IconQuery {
         let entry = self.0.entry(param_str(params, "id")?)?;
         let svg = block(self.0.client().icon(&entry))?;
         Ok(json!({ "svg": String::from_utf8_lossy(&svg) }))
+    }
+}
+
+/// Where apps reach the server's AI: the API's app endpoint on the host,
+/// through Docker's host gateway. The server's firewall keeps the port off
+/// the home network.
+pub const APP_AI_URL: &str = "http://host.docker.internal:8471/v1";
+
+/// `app-ai-tokens`: the SHA-256 of each AI-using app's token, by app id, so
+/// the API can tell apps apart without holding their tokens.
+pub struct AiTokensQuery(pub Apps);
+
+impl Query for AiTokensQuery {
+    fn name(&self) -> &'static str {
+        "app-ai-tokens"
+    }
+
+    fn run(&self, _params: &Value) -> Result<Value, Refusal> {
+        use sha2::Digest;
+        let tokens: serde_json::Map<String, Value> = self
+            .0
+            .installed()
+            .into_iter()
+            .filter(|(_, app)| app.integrations.ai)
+            .filter_map(|(installed, _)| {
+                let token = installed.secrets.get(render::AI_TOKEN)?;
+                let digest: String = sha2::Sha256::digest(token.as_bytes())
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                Some((installed.id, Value::String(digest)))
+            })
+            .collect();
+        Ok(Value::Object(tokens))
     }
 }
 
@@ -697,7 +835,7 @@ fn prepare_folders(app: &App, installed: &Installed, uid: u32, gid: u32) -> Resu
     Ok(())
 }
 
-fn render_for(app: &App, installed: &Installed) -> Result<Value, Refusal> {
+fn render_for(apps: &Apps, app: &App, installed: &Installed) -> Result<Value, Refusal> {
     let uid = ids(APPS_USER, false)
         .ok_or_else(|| Refusal("internal", format!("no {APPS_USER} account")))?;
     let gid = ids(SHARE_GROUP, true)
@@ -716,6 +854,21 @@ fn render_for(app: &App, installed: &Installed) -> Result<Value, Refusal> {
             None
         },
         web_port: installed.web_port,
+        web_loopback: !apps.plain_web_ports(),
+        ai_url: if app.integrations.ai {
+            APP_AI_URL.to_owned()
+        } else {
+            String::new()
+        },
+        ai_token: if app.integrations.ai {
+            installed
+                .secrets
+                .get(render::AI_TOKEN)
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            String::new()
+        },
     };
     let compose = render(app, &install).map_err(|e| Refusal("policy", e))?;
     let allowed: Vec<String> = installed
@@ -798,7 +951,7 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
         let gid = ids(SHARE_GROUP, true)
             .ok_or_else(|| Refusal("internal", format!("no {SHARE_GROUP} group")))?;
         prepare_folders(&app, &installed, uid, gid)?;
-        let compose = render_for(&app, &installed)?;
+        let compose = render_for(apps, &app, &installed)?;
         apps.save(&installed, &template, &compose)?;
         docker_storage(apps, pool)?;
         runtime::ensure_docker()?;
@@ -823,6 +976,7 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
         undo(apps, &installed);
         return Err(e);
     }
+    sync_firewall(apps);
     Ok(
         json!({ "installed": id, "version": app.version, "webUrl": web_url(&app, installed.web_port) }),
     )
@@ -1049,7 +1203,7 @@ fn update(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Ref
     let file = apps.compose_file(&id);
     let services: Vec<String> = new.services.keys().cloned().collect();
     let attempt = (|| {
-        let compose = render_for(&new, &next)?;
+        let compose = render_for(apps, &new, &next)?;
         let uid = ids(APPS_USER, false).unwrap_or(0);
         let gid = ids(SHARE_GROUP, true).unwrap_or(0);
         prepare_folders(&new, &next, uid, gid)?;
@@ -1190,6 +1344,7 @@ impl Provider for AppRemove {
                 }
                 std::fs::remove_dir_all(apps.dir(&id))
                     .map_err(|e| Refusal("state-write-failed", e.to_string()))?;
+                sync_firewall(&apps);
                 Ok(json!({ "removed": id, "dataKept": plan["keepData"] != false }))
             })
             .await
@@ -1199,6 +1354,65 @@ impl Provider for AppRemove {
 }
 
 /// `app-control`: `{id, action: start | stop | restart}`.
+/// `apps-web-ports`: `{open}`. Opens or closes apps' plain web ports to the
+/// home network. Closed, each app is reached only through its HTTPS name;
+/// every app's compose file is rendered again and running apps restart.
+pub struct AppsWebPorts(pub Apps);
+
+impl Provider for AppsWebPorts {
+    fn name(&self) -> &'static str {
+        "apps-web-ports"
+    }
+
+    fn plan(&self, params: &Value) -> Result<Value, Refusal> {
+        let open = params["open"]
+            .as_bool()
+            .ok_or_else(|| Refusal("request-invalid", "open must be true or false".into()))?;
+        let apps: Vec<String> = self.0.installed().into_iter().map(|(i, _)| i.id).collect();
+        Ok(json!({ "open": open, "apps": apps }))
+    }
+
+    fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
+        let apps = self.0.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let open = plan["open"]
+                    .as_bool()
+                    .ok_or_else(|| Refusal("plan-invalid", "open".into()))?;
+                apps.set_plain_web_ports(open)?;
+                progress("app-start");
+                let mut failed = Vec::new();
+                for (installed, app) in apps.installed() {
+                    let template = std::fs::read(apps.dir(&installed.id).join("app.toml"))
+                        .map_err(|e| Refusal("state-read-failed", e.to_string()))?;
+                    let compose = render_for(&apps, &app, &installed)?;
+                    apps.save(&installed, &template, &compose)?;
+                    let services: Vec<String> = app.services.keys().cloned().collect();
+                    let file = apps.compose_file(&installed.id);
+                    if runtime::status(&installed.id, &file, &services) != runtime::Status::Stopped
+                        && runtime::compose(
+                            &installed.id,
+                            &file,
+                            &["up", "--detach", "--remove-orphans"],
+                        )
+                        .is_err()
+                    {
+                        failed.push(installed.id.clone());
+                    }
+                }
+                sync_firewall(&apps);
+                if failed.is_empty() {
+                    Ok(json!({ "open": open }))
+                } else {
+                    Err(Refusal("app-runtime-failed", failed.join(", ")))
+                }
+            })
+            .await
+            .map_err(|e| Refusal("internal", e.to_string()))?
+        })
+    }
+}
+
 pub struct AppControl(pub Apps);
 
 impl Provider for AppControl {
@@ -1256,11 +1470,15 @@ mod tests {
 
     #[test]
     fn web_addresses() {
-        assert_eq!(url_for("tower", 8000, "/"), "http://tower.local:8000");
         assert_eq!(
-            url_for("tower", 8096, "/web/"),
-            "http://tower.local:8096/web/"
+            url_for("tower", "paperless-ngx", "/"),
+            "https://tower-paperless-ngx.local"
         );
+        assert_eq!(
+            url_for("tower", "jellyfin", "/web/"),
+            "https://tower-jellyfin.local/web/"
+        );
+        assert_eq!(plain_url_for("tower", 8000, "/"), "http://tower.local:8000");
     }
 
     #[test]

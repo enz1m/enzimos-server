@@ -2,6 +2,7 @@
 
 pub mod accounts;
 pub mod ai;
+pub mod app_names;
 pub mod apps;
 pub mod auth;
 pub mod dashboard;
@@ -106,6 +107,8 @@ pub struct AppState {
     pub backups: Arc<restic::Backups>,
     /// The server's AI for paired devices.
     pub ai: Arc<ai::Ai>,
+    /// Installed apps' HTTPS names.
+    pub app_names: Arc<app_names::AppNames>,
     /// The root service's read-only queries.
     pub system: Arc<dyn system::SystemClient>,
     /// Live updates for the event stream.
@@ -158,6 +161,7 @@ impl AppState {
             pairings: Arc::default(),
             backups: Arc::new(restic::Backups::new(config.backup_dir.clone())),
             ai: Arc::new(ai::Ai::new(config.ai_socket.clone())),
+            app_names: Arc::default(),
             system: Arc::new(system::BusSystem::default()),
             updates: tokio::sync::broadcast::channel(64).0,
             latest_stats: Arc::default(),
@@ -183,6 +187,7 @@ impl AppState {
             pairings: Arc::default(),
             backups: Arc::default(),
             ai: Arc::default(),
+            app_names: Arc::default(),
             system: Arc::new(system::FixedSystem::default()),
             updates: tokio::sync::broadcast::channel(64).0,
             latest_stats: Arc::default(),
@@ -303,6 +308,7 @@ pub fn router(state: AppState) -> Router {
             HeaderValue::from_static("no-store"),
         ));
     let ui_dir = state.ui_dir.clone();
+    let proxy_state = state.clone();
     let mut app = Router::new().nest(API_PREFIX, api).with_state(state);
     if let Some(dir) = ui_dir {
         // Client-side routes resolve to index.html; real assets are served as files.
@@ -321,6 +327,12 @@ pub fn router(state: AppState) -> Router {
         HeaderValue::from_static(
             "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
         ),
+    ))
+    // Outermost: requests for an app's own name go to the app, untouched by
+    // the dashboard's headers.
+    .layer(axum::middleware::from_fn_with_state(
+        proxy_state,
+        app_names::route,
     ))
 }
 

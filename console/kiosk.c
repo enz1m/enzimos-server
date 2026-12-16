@@ -6,7 +6,10 @@
 // /run/enzimos-server-console. Navigation elsewhere is refused.
 //
 // The setup code, readable only by the console account, is passed to the page
-// in the URL fragment, which browsers never send over the network.
+// in the URL fragment, which browsers never send over the network. A pairing
+// code, which the API writes to a file only the console can read, is handed
+// to the page directly, so it shows on this screen even when nobody is
+// signed in.
 
 #include <wpe/webkit.h>
 #include <wpe/wpe-platform.h>
@@ -21,6 +24,8 @@ typedef struct {
     char *origin;
     char *ca_path;
     char *token_path;
+    char *pairing_path;
+    char *pairing_shown;
     guint retry;
 } Kiosk;
 
@@ -37,6 +42,46 @@ static char *read_token(const char *path) {
         }
     }
     return contents;
+}
+
+// The API writes the pending pairing as one JSON object; anything else
+// counts as none.
+static char *read_pairing(const char *path) {
+    char *contents = NULL;
+    if (!g_file_get_contents(path, &contents, NULL, NULL))
+        return g_strdup("null");
+    g_strstrip(contents);
+    gboolean plain = contents[0] == '{' && g_str_has_suffix(contents, "}") && strlen(contents) < 2048;
+    for (const char *c = contents; plain && *c; c++)
+        plain = (unsigned char) *c >= 0x20;
+    if (!plain) {
+        g_free(contents);
+        return g_strdup("null");
+    }
+    return contents;
+}
+
+static gboolean show_pairing(gpointer data) {
+    Kiosk *kiosk = data;
+    g_autofree char *pairing = read_pairing(kiosk->pairing_path);
+    if (g_strcmp0(pairing, kiosk->pairing_shown) == 0)
+        return G_SOURCE_CONTINUE;
+    g_autofree char *script =
+        g_strdup_printf("window.enzimosConsolePairing && window.enzimosConsolePairing(%s)", pairing);
+    webkit_web_view_evaluate_javascript(kiosk->view, script, -1, NULL, NULL, NULL, NULL, NULL);
+    g_free(kiosk->pairing_shown);
+    kiosk->pairing_shown = g_strdup(pairing);
+    return G_SOURCE_CONTINUE;
+}
+
+static void on_load_changed(WebKitWebView *view, WebKitLoadEvent event, gpointer data) {
+    Kiosk *kiosk = data;
+    (void) view;
+    // A new page has not seen the current pairing yet.
+    if (event == WEBKIT_LOAD_FINISHED) {
+        g_clear_pointer(&kiosk->pairing_shown, g_free);
+        show_pairing(kiosk);
+    }
 }
 
 static char *start_uri(Kiosk *kiosk) {
@@ -162,6 +207,7 @@ int main(int argc, char **argv) {
         .origin = origin ? g_strdup(origin) : g_strdup(DEFAULT_ORIGIN),
         .ca_path = ca_path ? g_strdup(ca_path) : g_strdup(CONSOLE_DIR "/ca.pem"),
         .token_path = token_path ? g_strdup(token_path) : g_strdup(CONSOLE_DIR "/setup-token"),
+        .pairing_path = g_strdup(CONSOLE_DIR "/pairing"),
     };
     if (g_str_has_suffix(kiosk.origin, "/"))
         kiosk.origin[strlen(kiosk.origin) - 1] = '\0';
@@ -178,6 +224,8 @@ int main(int argc, char **argv) {
     g_signal_connect(kiosk.view, "decide-policy", G_CALLBACK(on_decide_policy), &kiosk);
     g_signal_connect(kiosk.view, "context-menu", G_CALLBACK(on_context_menu), NULL);
     g_signal_connect(kiosk.view, "web-process-terminated", G_CALLBACK(on_process_terminated), &kiosk);
+    g_signal_connect(kiosk.view, "load-changed", G_CALLBACK(on_load_changed), &kiosk);
+    g_timeout_add_seconds(1, show_pairing, &kiosk);
 
     WPEView *wpe_view = webkit_web_view_get_wpe_view(kiosk.view);
     WPEToplevel *toplevel = wpe_view_get_toplevel(wpe_view);

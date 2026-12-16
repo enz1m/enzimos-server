@@ -21,10 +21,11 @@ export const apps: AppsOverview = {
     { id: "uptime-kuma", name: "Uptime Kuma", version: "2", summary: "Know when your websites and devices go down", categories: ["monitoring"], license: "MIT", hasIcon: false, manualMigrations: false, permissions: p({ storage: [data("Monitors and history")] }) },
   ],
   installed: [
-    { id: "jellyfin", name: "Jellyfin", version: "12.3", status: "running", webUrl: "http://tower.local:8096/", dataset: "tank/app-jellyfin", gpu: true, storage: [["media", "media"], ["data", "/srv/pools/tank/app-jellyfin/data"]], update: "12.4", updateExpansions: [{ kind: "port", value: "1900/udp" }, { kind: "capability", value: "NET_BIND_SERVICE" }], manualMigrations: false, hasIcon: false },
-    { id: "vaultwarden", name: "Vaultwarden", version: "1.37.5", status: "running", webUrl: "http://tower.local:8080/", dataset: "tank/app-vaultwarden", gpu: false, storage: [], updateExpansions: [], manualMigrations: false, hasIcon: false },
-    { id: "uptime-kuma", name: "Uptime Kuma", version: "2", status: "unhealthy", webUrl: "http://tower.local:3001/", dataset: "tank/app-uptime-kuma", gpu: false, storage: [], updateExpansions: [], manualMigrations: false, hasIcon: false },
+    { id: "jellyfin", name: "Jellyfin", version: "12.3", status: "running", webUrl: "https://tower-jellyfin.local", webPort: 8096, plainUrl: "http://tower.local:8096", dataset: "tank/app-jellyfin", gpu: true, storage: [["media", "media"], ["data", "/srv/pools/tank/app-jellyfin/data"]], update: "12.4", updateExpansions: [{ kind: "port", value: "1900/udp" }, { kind: "capability", value: "NET_BIND_SERVICE" }], manualMigrations: false, hasIcon: false },
+    { id: "vaultwarden", name: "Vaultwarden", version: "1.37.5", status: "running", webUrl: "https://tower-vaultwarden.local", webPort: 8080, plainUrl: "http://tower.local:8080", dataset: "tank/app-vaultwarden", gpu: false, storage: [], updateExpansions: [], manualMigrations: false, hasIcon: false },
+    { id: "uptime-kuma", name: "Uptime Kuma", version: "2", status: "unhealthy", webUrl: "https://tower-uptime-kuma.local", webPort: 3001, plainUrl: "http://tower.local:3001", dataset: "tank/app-uptime-kuma", gpu: false, storage: [], updateExpansions: [], manualMigrations: false, hasIcon: false },
   ],
+  plainWebPorts: true,
 };
 
 export const immichDetails: AppDetails = {
@@ -51,7 +52,7 @@ export const installPlan = {
   ],
   gpu: true,
   webPort: 2283,
-  webUrl: "http://tower.local:2283/",
+  webUrl: "https://tower-immich.local",
   lanPorts: [],
   capabilities: [],
   images: [

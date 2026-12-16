@@ -7,7 +7,7 @@ After=network-online.target
 [Service]
 User=enzimos-server
 Group=enzimos-server
-ExecStart=/usr/lib/enzimos-server/enzimos-server-api --listen [::]:443 --redirect-listen [::]:80 --ui-dir /usr/share/enzimos-server/web --state-dir /var/lib/enzimos-server --console-dir /run/enzimos-server-console
+ExecStart=/usr/lib/enzimos-server/enzimos-server-api --listen [::]:443 --redirect-listen [::]:80 --ui-dir /usr/share/enzimos-server/web --state-dir /var/lib/enzimos-server --console-dir /run/enzimos-server-console --app-ai-listen 0.0.0.0:8471
 StateDirectory=enzimos-server
 StateDirectoryMode=0700
 Restart=on-failure

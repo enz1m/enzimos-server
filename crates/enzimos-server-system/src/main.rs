@@ -103,6 +103,7 @@ async fn main() -> ExitCode {
         .with(apps::AppUpdate(apps.clone()))
         .with(apps::AppRemove(apps.clone()))
         .with(apps::AppControl(apps.clone()))
+        .with(apps::AppsWebPorts(apps.clone()))
         .with(snapshots::SnapshotCreate {
             state: storage.clone(),
         })
@@ -121,6 +122,7 @@ async fn main() -> ExitCode {
             .with(apps::DetailsQuery(apps.clone()))
             .with(apps::IconQuery(apps.clone()))
             .with(apps::LogsQuery(apps.clone()))
+            .with(apps::AiTokensQuery(apps.clone()))
             .with(queries::Snapshots {
                 state: storage.clone(),
             }),

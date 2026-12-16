@@ -8,7 +8,19 @@ export type InstalledApp = { id: string, name: string, version: string,
 /**
  * `running`, `starting`, `unhealthy` or `stopped`.
  */
-status: string, webUrl?: string, 
+status: string, 
+/**
+ * Its HTTPS name, `https://SERVER-APP.local/…`.
+ */
+webUrl?: string, 
+/**
+ * The port its web interface listens on, on loopback at least.
+ */
+webPort?: number, 
+/**
+ * Plain HTTP on the home network, while plain web ports are open.
+ */
+plainUrl?: string, 
 /**
  * The dataset that holds its data.
  */

@@ -88,9 +88,18 @@ pub struct InstalledApp {
     pub version: String,
     /// `running`, `starting`, `unhealthy` or `stopped`.
     pub status: String,
+    /// Its HTTPS name, `https://SERVER-APP.local/…`.
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_url: Option<String>,
+    /// The port its web interface listens on, on loopback at least.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_port: Option<u16>,
+    /// Plain HTTP on the home network, while plain web ports are open.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plain_url: Option<String>,
     /// The dataset that holds its data.
     pub dataset: String,
     pub gpu: bool,
@@ -118,4 +127,7 @@ pub struct AppsOverview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalogue_problem: Option<String>,
     pub installed: Vec<InstalledApp>,
+    /// Apps' web interfaces are also reachable over plain HTTP on their own
+    /// ports from the home network.
+    pub plain_web_ports: bool,
 }

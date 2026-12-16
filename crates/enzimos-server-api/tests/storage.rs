@@ -428,7 +428,7 @@ async fn the_time_zone_comes_from_setup_and_settings() {
 async fn apps_routes() {
     let (state, system) = fixture();
     let anna = admin(&state).await;
-    system.set("apps", json!({"catalogue": [], "installed": [], "catalogueProblem": "catalogue-unavailable: offline"}));
+    system.set("apps", json!({"catalogue": [], "installed": [], "catalogueProblem": "catalogue-unavailable: offline", "plainWebPorts": true}));
     let (status, body) = send(&state, "GET", "/apps?refresh=true", None, &anna).await;
     assert_eq!(
         (status, body["catalogueProblem"].as_str()),

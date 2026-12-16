@@ -1,18 +1,43 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { api } from "../lib/api/client";
+  import type { AiStatus } from "../lib/api/generated/AiStatus";
   import type { ServerSettings } from "../lib/api/generated/ServerSettings";
   import { describe } from "../lib/errors";
   import { t } from "../lib/i18n";
+  import ChangeDialog from "../lib/storage/ChangeDialog.svelte";
   import { zoneLabel } from "../lib/timezones";
-  import { PageHeader, Row, Section, Select, showToast } from "../lib/ui";
+  import { PageHeader, Row, Section, Select, Switch, showToast } from "../lib/ui";
 
-  let { load = api.settings, save = api.setTimeZone }: { load?: () => Promise<ServerSettings>; save?: (zone: string) => Promise<void> } = $props();
+  let {
+    load = api.settings,
+    save = api.setTimeZone,
+    loadApps = () => api.apps(false),
+    loadAi = api.ai,
+    server = "",
+  }: {
+    load?: () => Promise<ServerSettings>;
+    save?: (zone: string) => Promise<void>;
+    loadApps?: () => Promise<{ plainWebPorts: boolean }>;
+    loadAi?: () => Promise<AiStatus>;
+    server?: string;
+  } = $props();
   let settings = $state<ServerSettings | null>(null);
   let zone = $state("");
   let error = $state("");
+  let plain = $state<boolean | null>(null);
+  let ai = $state<AiStatus | null>(null);
 
+  async function refreshApps() {
+    try {
+      plain = (await loadApps()).plainWebPorts;
+    } catch {
+      plain = null;
+    }
+  }
   onMount(async () => {
+    refreshApps();
+    loadAi().then((s) => (ai = s)).catch(() => {});
     try {
       settings = await load();
       zone = settings.timeZone;
@@ -34,6 +59,19 @@
   $effect(() => {
     if (zone) change(zone);
   });
+
+  // Opening or closing apps' plain web addresses restarts running apps, so
+  // it is reviewed like other changes.
+  let switching = $state(false);
+  let wanted = $state(true);
+  function toggle(next: boolean) {
+    wanted = next;
+    switching = true;
+  }
+  // Cancelled or done, the switch shows the server's state again.
+  $effect(() => {
+    if (!switching) untrack(refreshApps);
+  });
 </script>
 
 <PageHeader title={t("settings-title")} description={t("settings-description")} />
@@ -49,3 +87,32 @@
     </Row>
   {/if}
 </Section>
+
+{#if plain !== null}
+  <Section title={t("settings-apps-title")}>
+    <Row icon="globe" title={t("settings-plain-ports")} subtitle={t("settings-plain-ports-hint", { server: server || "server" })}>
+      {#snippet trailing()}{#key plain}<Switch size="row" label={t("settings-plain-ports")} checked={plain!} onchange={toggle} />{/key}{/snippet}
+    </Row>
+  </Section>
+{/if}
+
+{#if ai}
+  <Section title={t("settings-ai-title")}>
+    {#if ai.available && ai.models.length}
+      <Row icon="sparkles" title={t("settings-ai-ready")} subtitle={t("settings-ai-models", { models: ai.models.join(", ") })} />
+    {:else if ai.available}
+      <Row icon="sparkles" title={t("settings-ai-no-models")} subtitle={t("settings-ai-no-models-hint")} />
+    {:else}
+      <Row icon="sparkles" title={t("settings-ai-off")} subtitle={t("settings-ai-off-hint")} />
+    {/if}
+  </Section>
+{/if}
+
+<ChangeDialog
+  bind:open={switching}
+  title={wanted ? t("settings-plain-ports-open-title") : t("settings-plain-ports-close-title")}
+  confirm={wanted ? t("settings-plain-ports-open") : t("settings-plain-ports-close")}
+  done={wanted ? t("settings-plain-ports-opened") : t("settings-plain-ports-closed")}
+  request={() => ({ operation: "apps-web-ports", params: { open: wanted } })}
+  ondone={refreshApps}
+/>

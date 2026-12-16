@@ -10,4 +10,9 @@ export type AppsOverview = { catalogue: Array<CatalogueApp>,
  * Why the catalogue could not be fetched, if it could not; the last
  * verified one is shown meanwhile.
  */
-catalogueProblem?: string, installed: Array<InstalledApp>, };
+catalogueProblem?: string, installed: Array<InstalledApp>, 
+/**
+ * Apps' web interfaces are also reachable over plain HTTP on their own
+ * ports from the home network.
+ */
+plainWebPorts: boolean, };

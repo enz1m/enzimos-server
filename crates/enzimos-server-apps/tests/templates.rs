@@ -10,7 +10,7 @@ fn install(gpu: bool) -> Install {
     Install {
         project: "enzimos-app-gallery".into(),
         time_zone: "Europe/Dublin".into(),
-        web_url: "http://tower.local:2283".into(),
+        web_url: "https://tower-gallery.local".into(),
         uid: 20100,
         gid: 961,
         storage: BTreeMap::from([
@@ -20,6 +20,9 @@ fn install(gpu: bool) -> Install {
         secrets: BTreeMap::from([("db".to_owned(), "generated-secret".to_owned())]),
         gpu: gpu.then_some(989),
         web_port: Some(2283),
+        web_loopback: false,
+        ai_url: String::new(),
+        ai_token: String::new(),
     }
 }
 
@@ -53,7 +56,36 @@ fn the_sample_passes_and_renders() {
         );
         golden(if gpu { "gallery-gpu" } else { "gallery" }, &compose);
     }
-    assert_eq!(enzimos_server_apps::render::secret_names(&app), ["db"]);
+    // The sample uses the server's AI, so it gets a token of its own.
+    assert_eq!(
+        enzimos_server_apps::render::secret_names(&app),
+        ["ai-token", "db"]
+    );
+}
+
+#[test]
+fn ai_address_needs_the_ai_integration() {
+    let uses_ai = GALLERY.replace(
+        "PUBLIC_URL = \"{{web_url}}\" }",
+        "PUBLIC_URL = \"{{web_url}}\", AI_URL = \"{{ai_url}}\", AI_KEY = \"{{ai_token}}\" }",
+    );
+    assert_ne!(uses_ai, GALLERY, "the sample sets PUBLIC_URL");
+    let app = parse(&uses_ai).unwrap();
+    assert_eq!(policy::check(&app), Vec::<String>::new());
+    let mut install = install(false);
+    install.ai_url = "http://host.docker.internal:8471/v1".into();
+    install.ai_token = "token".into();
+    let compose = render(&app, &install).unwrap().to_string();
+    assert!(compose.contains("http://host.docker.internal:8471/v1"));
+    assert!(compose.contains("host.docker.internal:host-gateway"));
+    let without = parse(&uses_ai.replace("ai = true", "ai = false")).unwrap();
+    assert!(
+        policy::check(&without)
+            .iter()
+            .any(|e| e.contains("needs integrations.ai")),
+        "{:?}",
+        policy::check(&without)
+    );
 }
 
 /// Each edit to the sample breaks one rule.
@@ -229,4 +261,26 @@ fn catalogue_entries_match_their_package() {
         ..list
     };
     assert!(twice.validate().is_err());
+}
+
+#[test]
+fn closed_web_ports_publish_on_loopback_only() {
+    let app = parse(GALLERY).unwrap();
+    let mut closed = install(false);
+    closed.web_loopback = true;
+    let compose = render(&app, &closed).unwrap();
+    let ports: Vec<&serde_json::Value> = compose["services"]
+        .as_object()
+        .unwrap()
+        .values()
+        .flat_map(|s| s["ports"].as_array().into_iter().flatten())
+        .collect();
+    // The web port moves to loopback; LAN protocol ports stay on the network.
+    assert!(!ports.is_empty());
+    for port in ports {
+        let loopback = port["host_ip"] == "127.0.0.1";
+        assert_eq!(loopback, port["published"] == "2283", "{port}");
+    }
+    let open = render(&app, &install(false)).unwrap();
+    assert!(!open.to_string().contains("host_ip"));
 }

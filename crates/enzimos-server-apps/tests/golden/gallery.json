@@ -112,7 +112,7 @@
       },
       "environment": {
         "DB_URL": "postgres://gallery:generated-secret@db/gallery",
-        "PUBLIC_URL": "http://tower.local:2283",
+        "PUBLIC_URL": "https://tower-gallery.local",
         "TZ": "Europe/Dublin"
       },
       "healthcheck": {

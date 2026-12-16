@@ -39,7 +39,7 @@ pub const CATEGORIES: &[&str] = &[
 ];
 
 /// Placeholders a template may use in environment values.
-const PLACEHOLDERS: &[&str] = &["time_zone", "web_url", "uid", "gid"];
+const PLACEHOLDERS: &[&str] = &["time_zone", "web_url", "uid", "gid", "ai_url", "ai_token"];
 
 fn valid_id(id: &str) -> bool {
     let mut bytes = id.bytes();
@@ -228,6 +228,9 @@ pub fn check(app: &App) -> Vec<String> {
             match placeholders(value) {
                 Ok(found) => {
                     for p in found {
+                        if (p == "ai_url" || p == "ai_token") && !app.integrations.ai {
+                            fail(format!("service {name}: {{{{{p}}}}} needs integrations.ai"));
+                        }
                         if let Some(other) = p.strip_prefix("service:")
                             && !names.contains(other)
                         {

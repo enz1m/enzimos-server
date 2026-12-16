@@ -12,6 +12,9 @@
   import Workspace from "./pages/Workspace.svelte";
   import AccountPage from "./pages/Account.svelte";
   import { adminGroups } from "./lib/storage/navigation";
+  import type { PendingPairing } from "./lib/api/generated/PendingPairing";
+  import PairingCode from "./lib/devices/PairingCode.svelte";
+  import Devices from "./pages/Devices.svelte";
 
   type View = { kind: "loading" } | { kind: "unreachable" } | { kind: "setup" } | { kind: "login" } | { kind: "app" };
   let view = $state<View>({ kind: "loading" });
@@ -23,6 +26,17 @@
   let networkHistory = $state<number[]>([]);
   let notifications = $state<Notification[]>([]);
   let events: EventSource | null = null;
+  // Codes computers are waiting for, newest first.
+  let pairings = $state<PendingPairing[]>([]);
+  let hidden = $state<string[]>([]);
+  let devicesVersion = $state(0);
+  const visiblePairings = $derived(pairings.filter((p) => !hidden.includes(p.id)));
+
+  // The server's own screen shows codes without anyone signed in: the
+  // console reads them from a file only it can read and hands them over here.
+  (window as unknown as { enzimosConsolePairing?: (p: PendingPairing | null) => void }).enzimosConsolePairing = (p) => {
+    pairings = p ? [p] : [];
+  };
 
   // The local console passes the setup code in the fragment, which never
   // leaves the machine; it is removed from the address bar at once.
@@ -67,6 +81,16 @@
       const received = (stats?.network ?? []).reduce((sum, i) => sum + i.receiveBytesPerSecond, 0);
       networkHistory = [...networkHistory.slice(-59), received];
     });
+    api.devices().then((d) => (pairings = d.pending)).catch(() => {});
+    events.addEventListener("pairing", (e) => {
+      const p: PendingPairing = JSON.parse((e as MessageEvent).data);
+      pairings = [p, ...pairings.filter((q) => q.id !== p.id)];
+    });
+    events.addEventListener("pairing-done", (e) => {
+      const id = (e as MessageEvent).data;
+      pairings = pairings.filter((p) => p.id !== id);
+    });
+    events.addEventListener("devices", () => devicesVersion++);
     events.addEventListener("notification", (e) => {
       const n: Notification = JSON.parse((e as MessageEvent).data);
       notifications = [n, ...notifications];
@@ -98,6 +122,7 @@
       items: [
         { id: "overview", label: t("nav-overview"), icon: "layout-dashboard" },
         { id: "account", label: t("nav-account"), icon: "user" },
+        { id: "devices", label: t("nav-devices"), icon: "laptop" },
       ],
     },
     ...(session?.account.role === "admin" ? adminGroups() : []),
@@ -119,6 +144,8 @@
     {/snippet}
     {#if page === "overview"}
       <Overview {stats} {cpuHistory} {networkHistory} {notifications} onread={markRead} />
+    {:else if page === "devices"}
+      <Devices admin={session.account.role === "admin"} {server} version={devicesVersion} />
     {:else if page === "account"}
       <AccountPage account={session.account} onchanged={() => api.session().then((s) => (session = s)).catch(() => {})} />
     {:else}
@@ -126,6 +153,7 @@
     {/if}
   </AppShell>
 {/if}
+<PairingCode pending={visiblePairings} ondismiss={(id) => (hidden = [...hidden, id])} />
 <Toasts />
 
 <style>

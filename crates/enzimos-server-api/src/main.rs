@@ -10,13 +10,15 @@ use enzimos_server_api::tls::{Identity, Pki, Renewal};
 use enzimos_server_api::{AppState, Config, router};
 
 const USAGE: &str = "usage: enzimos-server-api [--listen ADDR:PORT] [--redirect-listen ADDR:PORT] \
-[--ui-dir DIR] [--state-dir DIR] [--console-dir DIR] [--backup-dir DIR] [--ai-socket PATH] [--plain-http]";
+[--ui-dir DIR] [--state-dir DIR] [--console-dir DIR] [--backup-dir DIR] [--ai-socket PATH] [--app-ai-listen ADDR:PORT] [--plain-http]";
 
 /// How often the HTTPS certificate is checked for renewal.
 const RENEW_CHECK: Duration = Duration::from_secs(60 * 60);
 
 struct Args {
     listen: SocketAddr,
+    /// Plain HTTP for apps' AI requests; the firewall keeps it off the network.
+    app_ai: Option<SocketAddr>,
     redirect: Option<SocketAddr>,
     plain_http: bool,
     config: Config,
@@ -25,6 +27,7 @@ struct Args {
 fn parse_args() -> Result<Args, String> {
     let mut args = Args {
         listen: SocketAddr::from(([0, 0, 0, 0], 443)),
+        app_ai: None,
         redirect: None,
         plain_http: false,
         config: Config {
@@ -52,6 +55,13 @@ fn parse_args() -> Result<Args, String> {
             "--console-dir" => args.config.console_dir = Some(value()?.into()),
             "--backup-dir" => args.config.backup_dir = Some(value()?.into()),
             "--ai-socket" => args.config.ai_socket = Some(value()?.into()),
+            "--app-ai-listen" => {
+                args.app_ai = Some(
+                    value()?
+                        .parse()
+                        .map_err(|e| format!("--app-ai-listen: {e}"))?,
+                )
+            }
             "--plain-http" => args.plain_http = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
@@ -120,6 +130,22 @@ async fn main() -> ExitCode {
 
     if args.plain_http {
         tracing::warn!(address = %args.listen, "serving plain HTTP for development");
+        if let Some(address) = args.app_ai {
+            match tokio::net::TcpListener::bind(address).await {
+                Ok(listener) => {
+                    let app = enzimos_server_api::ai::app_routes(state.clone());
+                    tokio::spawn(async move {
+                        if let Err(e) = axum::serve(listener, app)
+                            .with_graceful_shutdown(shutdown_signal())
+                            .await
+                        {
+                            tracing::error!(%e, "app AI listener stopped");
+                        }
+                    });
+                }
+                Err(e) => tracing::error!(%e, %address, "cannot listen for apps' AI requests"),
+            }
+        }
         let listener = match tokio::net::TcpListener::bind(args.listen).await {
             Ok(listener) => listener,
             Err(e) => {
@@ -178,6 +204,7 @@ async fn main() -> ExitCode {
             }
         };
     state = state.with_pki(pki.clone());
+    enzimos_server_api::app_names::spawn(state.clone(), certificates.clone());
 
     // Renews the certificate before expiry or when names or addresses change,
     // and swaps it in without dropping connections.
@@ -229,6 +256,22 @@ async fn main() -> ExitCode {
                 });
             }
             Err(e) => tracing::error!(%e, address = %redirect_addr, "cannot listen for HTTP"),
+        }
+    }
+    if let Some(address) = args.app_ai {
+        match tokio::net::TcpListener::bind(address).await {
+            Ok(listener) => {
+                let app = enzimos_server_api::ai::app_routes(state.clone());
+                tokio::spawn(async move {
+                    if let Err(e) = axum::serve(listener, app)
+                        .with_graceful_shutdown(shutdown_signal())
+                        .await
+                    {
+                        tracing::error!(%e, "app AI listener stopped");
+                    }
+                });
+            }
+            Err(e) => tracing::error!(%e, %address, "cannot listen for apps' AI requests"),
         }
     }
     let listener = match tokio::net::TcpListener::bind(args.listen).await {

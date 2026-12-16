@@ -83,7 +83,7 @@
 </script>
 
 {#if page === "settings"}
-  <Settings load={loadSettings} />
+  <Settings load={loadSettings} {server} />
 {:else if error && !storage}
   <Section><Row icon="triangle-alert" title={t("storage-unavailable")} subtitle={error} /></Section>
 {:else if page === "users"}

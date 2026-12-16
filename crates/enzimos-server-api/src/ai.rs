@@ -41,6 +41,8 @@ const ANSWER: Duration = Duration::from_secs(10 * 60);
 /// The connection to the inference service and the per-device bookkeeping.
 pub struct Ai {
     socket: Option<PathBuf>,
+    /// Apps' token digests by app id, from the root service.
+    app_tokens: Mutex<(i64, HashMap<String, String>)>,
     service: Arc<Semaphore>,
     devices: Mutex<HashMap<String, Arc<Semaphore>>>,
     /// Requests per device on `day` (days since the epoch).
@@ -57,6 +59,7 @@ impl Ai {
     pub fn new(socket: Option<PathBuf>) -> Self {
         Self {
             socket,
+            app_tokens: Mutex::default(),
             service: Arc::new(Semaphore::new(SERVICE_SLOTS)),
             devices: Mutex::default(),
             counts: Mutex::default(),
@@ -154,10 +157,23 @@ pub async fn models(state: &AppState) -> Vec<String> {
 
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .route("/ai", get(status))
         .route("/device/ai/v1/models", get(list_models))
         .route("/device/ai/v1/chat/completions", post(chat))
         .route("/device/ai/v1/audio/transcriptions", post(transcribe))
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
+}
+
+async fn status(
+    State(state): State<AppState>,
+    _admin: crate::auth::Admin,
+) -> axum::Json<enzimos_server_protocol::AiStatus> {
+    let models = models(&state).await;
+    let available = match state.ai.socket.as_deref() {
+        Some(socket) => tokio::net::UnixStream::connect(socket).await.is_ok(),
+        None => false,
+    };
+    axum::Json(enzimos_server_protocol::AiStatus { available, models })
 }
 
 async fn list_models(State(state): State<AppState>, auth: DeviceAuth) -> Result<Response> {
@@ -165,6 +181,82 @@ async fn list_models(State(state): State<AppState>, auth: DeviceAuth) -> Result<
     let socket = state.ai.socket.clone().ok_or_else(unavailable)?;
     let response = forward(&socket, "GET", "/v1/models", None, Bytes::new()).await?;
     relay(response, Vec::new())
+}
+
+/// The endpoint apps use, on its own plain-HTTP listener on the host:
+/// `{{ai_url}}` in a template. Each app authenticates with its own token.
+pub fn app_routes(state: AppState) -> Router {
+    Router::new()
+        .route("/v1/models", get(app_models))
+        .route("/v1/chat/completions", post(app_chat))
+        .layer(DefaultBodyLimit::max(BODY_LIMIT))
+        .with_state(state)
+}
+
+/// Which app a bearer token belongs to.
+async fn app_for(state: &AppState, headers: &axum::http::HeaderMap) -> Result<String> {
+    use sha2::Digest;
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .ok_or_else(Error::unauthorized)?;
+    let digest: String = sha2::Sha256::digest(token.trim().as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let find = |tokens: &HashMap<String, String>| {
+        tokens
+            .iter()
+            .find(|(_, d)| subtle::ConstantTimeEq::ct_eq(d.as_bytes(), digest.as_bytes()).into())
+            .map(|(id, _)| id.clone())
+    };
+    let now = state.now();
+    {
+        let cached = state.ai.app_tokens.lock().expect("ai lock");
+        if let Some(id) = find(&cached.1) {
+            return Ok(id);
+        }
+        if now - cached.0 < 10 {
+            return Err(Error::unauthorized());
+        }
+    }
+    let fresh: HashMap<String, String> = state
+        .system
+        .query("app-ai-tokens")
+        .await
+        .ok()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    let found = find(&fresh);
+    *state.ai.app_tokens.lock().expect("ai lock") = (now, fresh);
+    found.ok_or_else(Error::unauthorized)
+}
+
+async fn app_models(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> Result<Response> {
+    app_for(&state, &headers).await?;
+    let socket = state.ai.socket.clone().ok_or_else(unavailable)?;
+    let response = forward(&socket, "GET", "/v1/models", None, Bytes::new()).await?;
+    relay(response, Vec::new())
+}
+
+async fn app_chat(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
+) -> Result<Response> {
+    let app = app_for(&state, &headers).await?;
+    turn(
+        &state,
+        &format!("app:{app}"),
+        "/v1/chat/completions",
+        headers,
+        body,
+    )
+    .await
 }
 
 async fn chat(
@@ -196,11 +288,23 @@ async fn queued(
     body: Bytes,
 ) -> Result<Response> {
     auth.require(DeviceFeature::Ai)?;
+    turn(state, &auth.device.id, path, headers, body).await
+}
+
+/// Waits for `client`'s turn (a device or an app) and a free slot, then
+/// relays the service's answer.
+async fn turn(
+    state: &AppState,
+    client: &str,
+    path: &str,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
+) -> Result<Response> {
     let socket = state.ai.socket.clone().ok_or_else(unavailable)?;
     let turn = tokio::time::timeout(ANSWER, async {
         let device = state
             .ai
-            .device_turn(&auth.device.id)
+            .device_turn(client)
             .acquire_owned()
             .await
             .map_err(Error::internal)?;
@@ -215,7 +319,7 @@ async fn queued(
     })
     .await
     .map_err(|_| unavailable())??;
-    state.ai.count(&auth.device.id, state.now());
+    state.ai.count(client, state.now());
     let content_type = headers.get(header::CONTENT_TYPE).cloned();
     let response = forward(&socket, "POST", path, content_type, body).await?;
     relay(response, vec![turn])

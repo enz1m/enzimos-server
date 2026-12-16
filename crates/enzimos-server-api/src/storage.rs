@@ -28,6 +28,7 @@ pub const OPERATIONS: &[&str] = &[
     "snapshot-policy-set",
     "snapshot-create",
     "backups-setup",
+    "apps-web-ports",
     "app-install",
     "app-update",
     "app-remove",
