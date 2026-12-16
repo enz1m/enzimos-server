@@ -45,9 +45,9 @@ fn install() -> Result<(), String> {
             .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
             .open(&partial)
             .map_err(|e| format!("{}: {e}", partial.display()))?;
-        // Only the certificate, re-encoded from its DER: nothing else in the
-        // input reaches the trust store.
-        file.write_all(checked.pem.as_bytes())
+        // Only the certificate, re-encoded from its DER and limited to server
+        // authentication: nothing else in the input reaches the trust store.
+        file.write_all(checked.anchor.as_bytes())
             .and_then(|()| file.sync_all())
             .map_err(|e| format!("{}: {e}", partial.display()))?;
     }

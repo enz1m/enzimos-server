@@ -42,7 +42,7 @@ const RANGES: [(IpAddr, u8); 9] = [
 
 /// The anchor file for a CA with SHA-256 `fingerprint`.
 pub fn anchor_path(fingerprint: &str) -> PathBuf {
-    PathBuf::from(ANCHORS).join(format!("enzimos-server-{fingerprint}.pem"))
+    PathBuf::from(ANCHORS).join(format!("enzimos-server-{fingerprint}.p11-kit"))
 }
 
 /// Whether the CA with `fingerprint` is installed.
@@ -118,8 +118,12 @@ fn ip_allowed(bytes: &[u8]) -> bool {
 pub struct Checked {
     /// SHA-256 of the certificate, lowercase hex.
     pub fingerprint: String,
-    /// The certificate re-encoded from its DER: the only bytes installed.
+    /// The certificate re-encoded from its DER.
     pub pem: String,
+    /// The anchor as installed: the certificate, trusted as an authority,
+    /// with an extended key usage stapled to its public key that limits it to
+    /// server authentication (no email, no code signing).
+    pub anchor: String,
     /// The server's host name, the one label its DNS subtrees share.
     pub host: String,
 }
@@ -191,14 +195,48 @@ pub fn check(pem: &str) -> Result<Checked, String> {
         canonical.push('\n');
     }
     canonical.push_str("-----END CERTIFICATE-----\n");
+    let anchor = anchor(&host, &canonical, cert.public_key().raw);
     Ok(Checked {
         fingerprint: Sha256::digest(&block.contents)
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect(),
         pem: canonical,
+        anchor,
         host,
     })
+}
+
+/// `Extension { extnID id-ce-extKeyUsage, extnValue { id-kp-serverAuth } }`.
+const SERVER_AUTH_ONLY: [u8; 21] = [
+    0x30, 0x13, 0x06, 0x03, 0x55, 0x1d, 0x25, 0x04, 0x0c, 0x30, 0x0a, 0x06, 0x08, 0x2b, 0x06, 0x01,
+    0x05, 0x05, 0x07, 0x03, 0x01,
+];
+
+fn pem_block(label: &str, der: &[u8]) -> String {
+    let body = data_encoding::BASE64.encode(der);
+    let mut out = format!("-----BEGIN {label}-----\n");
+    for line in body.as_bytes().chunks(64) {
+        out.push_str(std::str::from_utf8(line).expect("base64 is ASCII"));
+        out.push('\n');
+    }
+    out.push_str(&format!("-----END {label}-----\n"));
+    out
+}
+
+/// The p11-kit object file for the anchor; `host` is a checked label.
+fn anchor(host: &str, certificate: &str, public_key_info: &[u8]) -> String {
+    let value: String = SERVER_AUTH_ONLY
+        .iter()
+        .map(|b| format!("%{b:02x}"))
+        .collect();
+    format!(
+        "[p11-kit-object-v1]\nclass: certificate\nlabel: \"enzimOS Server {host}\"\ntrusted: true\n\
+         certificate-category: authority\n{certificate}\n\
+         [p11-kit-object-v1]\nclass: x-certificate-extension\nlabel: \"enzimOS Server {host}\"\n\
+         object-id: 2.5.29.37\nvalue: \"{value}\"\n{}",
+        pem_block("PUBLIC KEY", public_key_info)
+    )
 }
 
 /// Whether `host`, the address a computer paired with, belongs to the
