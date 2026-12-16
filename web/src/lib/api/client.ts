@@ -7,6 +7,8 @@ import type { Session } from "./generated/Session";
 import type { Account } from "./generated/Account";
 import type { Operation } from "./generated/Operation";
 import type { Role } from "./generated/Role";
+import type { ServerSettings } from "./generated/ServerSettings";
+import type { SharePasswordReply } from "./generated/SharePasswordReply";
 import type { Snapshot } from "./generated/Snapshot";
 import type { StorageOverview } from "./generated/StorageOverview";
 
@@ -60,8 +62,10 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 export const api = {
   health: () => request<Health>("GET", "/health"),
   session: () => request<Session>("GET", "/session"),
-  setup: (setupToken: string, name: string, password: string) =>
-    request<LoginResponse>("POST", "/setup", { setupToken, name, password }),
+  setup: (setupToken: string, name: string, password: string, timeZone?: string) =>
+    request<LoginResponse>("POST", "/setup", { setupToken, name, password, timeZone }),
+  settings: () => request<ServerSettings>("GET", "/settings"),
+  setTimeZone: (timeZone: string) => request<void>("PUT", "/settings/time-zone", { timeZone }),
   login: (name: string, password: string) => request<LoginResponse>("POST", "/auth/login", { name, password }),
   loginCode: (pendingToken: string, code: string) =>
     request<LoginResponse>("POST", "/auth/login/totp", { pendingToken, code }),
@@ -79,6 +83,10 @@ export const api = {
   setAccountPassword: (name: string, password: string) =>
     request<void>("POST", `/accounts/${encodeURIComponent(name)}/password`, { password }),
   removeAccount: (name: string) => request<void>("DELETE", `/accounts/${encodeURIComponent(name)}`),
+  /** Without `password` the server generates one and returns it once. */
+  setSharePassword: (name: string, password?: string) =>
+    request<SharePasswordReply>("POST", `/accounts/${encodeURIComponent(name)}/share-password`, password ? { password } : {}),
+  clearSharePassword: (name: string) => request<void>("DELETE", `/accounts/${encodeURIComponent(name)}/share-password`),
 };
 
 /** Waits for a submitted operation to finish, reporting its progress step. */

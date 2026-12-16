@@ -12,6 +12,7 @@ export { default as SearchField } from "./SearchField.svelte";
 export { default as Section } from "./Section.svelte";
 export { default as Segmented } from "./Segmented.svelte";
 export { default as Select } from "./Select.svelte";
+export { default as SelectField } from "./SelectField.svelte";
 export { default as Sidebar } from "./Sidebar.svelte";
 export { default as Sparkline } from "./Sparkline.svelte";
 export { default as Stat } from "./Stat.svelte";

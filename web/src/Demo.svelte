@@ -9,6 +9,7 @@
   import Overview from "./pages/Overview.svelte";
   import Setup from "./pages/Setup.svelte";
   import Workspace from "./pages/Workspace.svelte";
+  import AccountPage from "./pages/Account.svelte";
   import { adminGroups } from "./lib/storage/navigation";
   import PlanReview from "./lib/storage/PlanReview.svelte";
   import { Button, Dialog } from "./lib/ui";
@@ -42,7 +43,7 @@
   ];
   // The screen is chosen once, from the address.
   const initial = untrack(() => screen);
-  let page = $state(["disks", "pools", "shares", "import", "snapshots", "users"].includes(initial) ? initial : "overview");
+  let page = $state(["disks", "pools", "shares", "import", "snapshots", "users", "account", "settings"].includes(initial) ? initial : "overview");
   const review = initial === "pool-review" ? poolPlan : initial === "import-review" ? importPlan : null;
   if (review) page = initial === "pool-review" ? "pools" : "import";
 </script>
@@ -56,16 +57,18 @@
 {:else}
   <AppShell>
     {#snippet sidebar()}
-      <Sidebar title="tower" groups={[{ items: [{ id: "overview", label: t("nav-overview"), icon: "layout-dashboard" }] }, ...adminGroups()]} bind:selected={page} />
+      <Sidebar title="tower" groups={[{ items: [{ id: "overview", label: t("nav-overview"), icon: "layout-dashboard" }, { id: "account", label: t("nav-account"), icon: "user" }] }, ...adminGroups()]} bind:selected={page} />
     {/snippet}
     {#snippet trailing()}
       <span class="account">anna</span>
       <IconButton icon="log-out" label={t("sign-out")} />
     {/snippet}
-    {#if page === "overview"}
+    {#if page === "account"}
+      <AccountPage account={accounts[1]} onchanged={() => {}} />
+    {:else if page === "overview"}
       <Overview {stats} {cpuHistory} {networkHistory} {notifications} onread={() => {}} loadDisks={async () => disks} />
     {:else}
-      <Workspace {page} me="anna" server="tower" loadStorage={async () => storage} loadAccounts={async () => accounts} loadSnapshots={async () => snapshots} />
+      <Workspace {page} me="anna" server="tower" loadStorage={async () => storage} loadAccounts={async () => accounts} loadSnapshots={async () => snapshots} loadSettings={async () => ({ timeZone: "Europe/Dublin", timeZones: ["America/New_York", "Europe/Dublin", "UTC"] })} />
     {/if}
   </AppShell>
   {#if review}

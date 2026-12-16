@@ -10,6 +10,7 @@
   import Overview from "./pages/Overview.svelte";
   import Setup from "./pages/Setup.svelte";
   import Workspace from "./pages/Workspace.svelte";
+  import AccountPage from "./pages/Account.svelte";
   import { adminGroups } from "./lib/storage/navigation";
 
   type View = { kind: "loading" } | { kind: "unreachable" } | { kind: "setup" } | { kind: "login" } | { kind: "app" };
@@ -93,7 +94,12 @@
   }
 
   const groups = $derived<SidebarGroup[]>([
-    { items: [{ id: "overview", label: t("nav-overview"), icon: "layout-dashboard" }] },
+    {
+      items: [
+        { id: "overview", label: t("nav-overview"), icon: "layout-dashboard" },
+        { id: "account", label: t("nav-account"), icon: "user" },
+      ],
+    },
     ...(session?.account.role === "admin" ? adminGroups() : []),
   ]);
 </script>
@@ -113,6 +119,8 @@
     {/snippet}
     {#if page === "overview"}
       <Overview {stats} {cpuHistory} {networkHistory} {notifications} onread={markRead} />
+    {:else if page === "account"}
+      <AccountPage account={session.account} onchanged={() => api.session().then((s) => (session = s)).catch(() => {})} />
     {:else}
       <Workspace {page} me={session.account.name} {server} />
     {/if}

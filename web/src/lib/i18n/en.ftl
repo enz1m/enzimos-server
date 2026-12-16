@@ -263,7 +263,7 @@ snapshots-description = Snapshots keep earlier versions of a dataset, so deleted
 snapshots-dataset = Dataset
 snapshots-no-datasets = Create a dataset to take snapshots of it.
 snapshots-schedule = Schedule
-snapshots-schedule-hint = Taken automatically; the oldest are removed when there are more than you keep.
+snapshots-schedule-hint = Taken automatically on the server’s local hours and days; the oldest are removed when there are more than you keep.
 snapshots-schedule-for = Snapshots of { $dataset }
 snapshots-change = Change
 snapshots-off = No automatic snapshots
@@ -329,7 +329,7 @@ import-note-zfs-status = { $value }
 ## Users
 
 users-title = Users
-users-description = Server accounts. Each account also signs in to shares with the same password.
+users-description = Server accounts. Each account signs in to shares with its own share password.
 users-add = New user
 user-name = Name
 user-role = Role
@@ -350,3 +350,44 @@ snapshot-auto-hourly = Hourly snapshot
 snapshot-auto-daily = Daily snapshot
 snapshot-auto-weekly = Weekly snapshot
 snapshot-auto-monthly = Monthly snapshot
+
+## Account and share passwords
+
+nav-account = Account
+account-title = Account
+account-description = Your server account.
+account-shares-title = Shares
+share-password = Share password
+share-password-why = Shares use their own password because the file-sharing protocol stores passwords far less safely than your sign-in password.
+share-password-none = Not set: no access to shares
+share-password-none-short = No share password
+share-password-set = Set: can open the shares they are allowed
+share-password-set-self = Set: you can open the shares you are allowed
+share-password-generate = Generate
+share-password-new = New password
+share-password-choose = Choose…
+share-password-choose-title = Choose a share password
+share-password-save = Save
+share-password-turn-off = Turn off
+share-password-generated-title = New share password
+share-password-generated-body = Use this password with the name { $name } when your computer asks to sign in to a share. It is shown only now.
+share-password-copy = Copy
+share-password-copied = Copied
+share-password-copy-failed = Copying is not available here; select the password instead.
+share-password-done = Done
+share-password-saved = Share password saved
+share-password-removed = Share access turned off
+share-password-failed = The share password was not changed
+
+## Settings and time zone
+
+nav-settings = Settings
+settings-title = Settings
+settings-description = Settings for the whole server.
+settings-unavailable = Settings are unavailable
+settings-time-zone = Time zone
+settings-time-zone-hint = Daily, weekly and monthly snapshots follow this zone's days, including daylight-saving changes.
+settings-time-zone-saved = Time zone set to { $zone }
+settings-time-zone-failed = The time zone was not changed
+setup-time-zone = Time zone
+setup-time-zone-hint = Snapshot schedules follow this zone's days. You can change it later in Settings.

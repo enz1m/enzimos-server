@@ -13,7 +13,9 @@
   import Pools from "./storage/Pools.svelte";
   import Shares from "./storage/Shares.svelte";
   import Snapshots from "./storage/Snapshots.svelte";
+  import Settings from "./Settings.svelte";
   import Users from "./Users.svelte";
+  import type { ServerSettings } from "../lib/api/generated/ServerSettings";
 
   let {
     page,
@@ -22,6 +24,7 @@
     loadStorage = api.storage,
     loadAccounts = api.accounts,
     loadSnapshots = api.snapshots,
+    loadSettings = api.settings,
   }: {
     page: string;
     me: string;
@@ -29,6 +32,7 @@
     loadStorage?: () => Promise<StorageOverview>;
     loadAccounts?: () => Promise<Account[]>;
     loadSnapshots?: (dataset: string) => Promise<Snapshot[]>;
+    loadSettings?: () => Promise<ServerSettings>;
   } = $props();
 
   let storage = $state<StorageOverview | null>(null);
@@ -49,7 +53,9 @@
   });
 </script>
 
-{#if error && !storage}
+{#if page === "settings"}
+  <Settings load={loadSettings} />
+{:else if error && !storage}
   <Section><Row icon="triangle-alert" title={t("storage-unavailable")} subtitle={error} /></Section>
 {:else if page === "users"}
   <Users {accounts} {me} onchanged={refresh} />

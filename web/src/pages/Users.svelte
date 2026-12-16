@@ -3,6 +3,7 @@
   import type { Account } from "../lib/api/generated/Account";
   import { describe } from "../lib/errors";
   import { t } from "../lib/i18n";
+  import SharePassword from "../lib/storage/SharePassword.svelte";
   import { Badge, Button, Dialog, PageHeader, Row, Section, Segmented, TextField, showToast } from "../lib/ui";
 
   let { accounts, me, onchanged }: { accounts: Account[]; me: string; onchanged: () => void } = $props();
@@ -64,7 +65,7 @@
     <Row
       icon="user"
       title={account.name}
-      subtitle={account.name === me ? t("user-you") : undefined}
+      subtitle={[account.name === me ? t("user-you") : "", account.sharePassword ? "" : t("share-password-none-short")].filter(Boolean).join(" · ") || undefined}
       onclick={() => start({ kind: "password", name: account.name })}
     >
       {#snippet trailing()}
@@ -87,6 +88,13 @@
         </div>
       {/if}
       <TextField label={t("user-password")} type="password" autocomplete="new-password" bind:value={password} hint={t("user-password-hint")} />
+      {#if mode.kind === "password"}
+        {@const who = mode.name}
+        {@const target = accounts.find((a) => a.name === who)}
+        {#if target}
+          <div class="shares"><SharePassword name={target.name} has={target.sharePassword} self={target.name === me} {onchanged} /></div>
+        {/if}
+      {/if}
       {#if mode.kind === "password" && mode.name !== me}
         {@const name = mode.name}
         <div class="remove"><Button variant="ghost" icon="trash-2" onclick={() => (mode = { kind: "remove", name })}>{t("user-remove")}</Button></div>
@@ -108,4 +116,5 @@
   p { margin: 0; color: var(--enz-text-muted); }
   .error { color: var(--enz-error); }
   .remove { display: flex; }
+  .shares { margin: 0 calc(var(--enz-space-5) * -1); }
 </style>

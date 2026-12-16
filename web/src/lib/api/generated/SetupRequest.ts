@@ -4,4 +4,9 @@
  * `POST /api/v1/setup`: creates the first administrator. The token is shown
  * on the server's own console, so only someone at the server can claim it.
  */
-export type SetupRequest = { setupToken: string, name: string, password: string, };
+export type SetupRequest = { setupToken: string, name: string, password: string, 
+/**
+ * The server's time zone, usually the browser's. Left as it is when
+ * absent.
+ */
+timeZone?: string, };

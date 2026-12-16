@@ -14,6 +14,12 @@ export function adminGroups(): SidebarGroup[] {
         { id: "import", label: t("nav-import"), icon: "hard-drive-download" },
       ],
     },
-    { label: t("nav-group-system"), items: [{ id: "users", label: t("nav-users"), icon: "users" }] },
+    {
+      label: t("nav-group-system"),
+      items: [
+        { id: "users", label: t("nav-users"), icon: "users" },
+        { id: "settings", label: t("nav-settings"), icon: "settings" },
+      ],
+    },
   ];
 }

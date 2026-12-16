@@ -12,4 +12,9 @@ name: string, role: Role,
 /**
  * Whether sign-in asks for an authenticator code.
  */
-totpEnabled: boolean, };
+totpEnabled: boolean, 
+/**
+ * Whether the account has a share password; without one it has no
+ * SMB access.
+ */
+sharePassword: boolean, };

@@ -65,8 +65,8 @@ export const storage: StorageOverview = {
 };
 
 export const accounts: Account[] = [
-  { name: "anna", role: "admin", totpEnabled: true },
-  { name: "ben", role: "member", totpEnabled: false },
+  { name: "anna", role: "admin", totpEnabled: true, sharePassword: true },
+  { name: "ben", role: "member", totpEnabled: false, sharePassword: false },
 ];
 
 const now = Math.floor(Date.now() / 1000);

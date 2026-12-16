@@ -48,3 +48,5 @@ key-round
 hard-drive-download
 folder-lock
 calendar-clock
+copy
+clock
