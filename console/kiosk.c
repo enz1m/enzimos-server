@@ -176,6 +176,18 @@ static gboolean on_decide_policy(WebKitWebView *view, WebKitPolicyDecision *deci
     return FALSE;
 }
 
+// The API asks for an optional device certificate, which paired computers
+// present. The console has none: it goes on without one.
+static gboolean on_authenticate(WebKitWebView *view, WebKitAuthenticationRequest *request, gpointer data) {
+    (void) view;
+    (void) data;
+    if (webkit_authentication_request_get_scheme(request) == WEBKIT_AUTHENTICATION_SCHEME_CLIENT_CERTIFICATE_REQUESTED) {
+        webkit_authentication_request_authenticate(request, NULL);
+        return TRUE;
+    }
+    return FALSE;
+}
+
 static gboolean on_context_menu(void) {
     return TRUE;
 }
@@ -223,6 +235,7 @@ int main(int argc, char **argv) {
     g_signal_connect(kiosk.view, "load-failed", G_CALLBACK(on_load_failed), &kiosk);
     g_signal_connect(kiosk.view, "decide-policy", G_CALLBACK(on_decide_policy), &kiosk);
     g_signal_connect(kiosk.view, "context-menu", G_CALLBACK(on_context_menu), NULL);
+    g_signal_connect(kiosk.view, "authenticate", G_CALLBACK(on_authenticate), NULL);
     g_signal_connect(kiosk.view, "web-process-terminated", G_CALLBACK(on_process_terminated), &kiosk);
     g_signal_connect(kiosk.view, "load-changed", G_CALLBACK(on_load_changed), &kiosk);
     g_timeout_add_seconds(1, show_pairing, &kiosk);
