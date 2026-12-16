@@ -1,0 +1,11 @@
+[Unit]
+Description=Nightly SnapRAID parity update
+Documentation=https://github.com/enz1m/enzimos-server
+
+[Timer]
+OnCalendar=*-*-* 03:30
+RandomizedDelaySec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

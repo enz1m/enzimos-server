@@ -753,6 +753,15 @@ impl Provider for AppInstall {
             return Err(Refusal("policy", problems.join("; ")));
         }
         let pool = param_str(params, "pool")?;
+        if apps
+            .storage
+            .durable()
+            .pools
+            .iter()
+            .any(|p| p.name == pool && p.kind == PoolKind::Array)
+        {
+            return Err(array_refusal());
+        }
         let choices: BTreeMap<String, String> =
             serde_json::from_value(params["storage"].clone()).unwrap_or_default();
         let placement = place(apps, &app, pool, &choices)?;
@@ -852,6 +861,7 @@ fn create_dataset(apps: &Apps, pool: &str, dataset: &str, path: &str) -> Result<
     match kind {
         PoolKind::Zfs => run("command-failed", "zfs", &["create", dataset])?,
         PoolKind::Btrfs => run("command-failed", "btrfs", &["subvolume", "create", path])?,
+        PoolKind::Array => return Err(array_refusal()),
     };
     apps.storage.update_durable(|s| {
         if let Some(p) = s.pools.iter_mut().find(|p| p.name == pool)
@@ -1083,7 +1093,7 @@ fn remove_dataset(apps: &Apps, pool: &str, dataset: &str, path: &str) {
         Some(PoolKind::Btrfs) => {
             let _ = try_run("btrfs", &["subvolume", "delete", path]);
         }
-        None => {}
+        Some(PoolKind::Array) | None => {}
     }
     let _ = apps.storage.update_durable(|s| {
         for p in &mut s.pools {
@@ -1221,6 +1231,7 @@ fn update(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Ref
         installed.pool
     );
     match kind {
+        PoolKind::Array => return Err(array_refusal()),
         PoolKind::Zfs => run(
             "snapshot-failed",
             "zfs",
@@ -1292,6 +1303,7 @@ fn update(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Ref
     progress("app-rollback");
     let _ = runtime::compose(&id, &file, &["down", "--remove-orphans"]);
     let restored = match kind {
+        PoolKind::Array => Err(array_refusal()),
         PoolKind::Zfs => run(
             "rollback-failed",
             "zfs",
@@ -1544,6 +1556,16 @@ impl Provider for AppControl {
             .map_err(|e| Refusal("internal", e.to_string()))?
         })
     }
+}
+
+/// Apps keep their data on a ZFS or btrfs pool, which can snapshot it before
+/// every update; an array's disks cannot.
+fn array_refusal() -> Refusal {
+    Refusal(
+        "pool-unsupported",
+        "apps need a ZFS or btrfs pool, which keeps a snapshot of their data before every update"
+            .into(),
+    )
 }
 
 #[cfg(test)]

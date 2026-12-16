@@ -128,6 +128,9 @@ const CODES: &[&str] = &[
     "source-invalid",
     "key-invalid",
     "state-write-failed",
+    "pool-unsupported",
+    "mount-failed",
+    "parity-sync-failed",
 ];
 
 /// Turns the root service's `Refused` error (`code: detail`) into an API

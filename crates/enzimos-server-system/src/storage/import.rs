@@ -203,7 +203,7 @@ pub struct ImportDisk {
     pub filesystem: String,
 }
 
-fn import_disk(disk: &StorageDisk) -> ImportDisk {
+pub fn import_disk(disk: &StorageDisk) -> ImportDisk {
     ImportDisk {
         id: disk.disk.id.clone(),
         by_id: disk.by_id.clone(),

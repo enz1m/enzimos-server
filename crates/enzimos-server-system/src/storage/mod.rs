@@ -4,6 +4,7 @@
 //! the inventory classifies as empty can join a new pool, and imports mount
 //! read-only with journal and log replay disabled.
 
+pub mod array;
 pub mod backups;
 pub mod import;
 pub mod inventory;

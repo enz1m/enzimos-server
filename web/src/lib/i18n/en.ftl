@@ -127,7 +127,11 @@ step-sharing = Sharing…
 step-unsharing = Stopping the shares…
 step-unmounting = Unmounting…
 step-configuring = Configuring…
+step-erasing = Erasing the parity disk…
+step-formatting = Formatting…
+step-syncing = Computing parity; this can take hours on large disks…
 plan-erases = Everything on these disks will be erased. Check that the serial numbers match the disks you mean to use.
+plan-erases-parity = The old Unraid parity on { $serial } is erased. The files on the data disks are not touched. Check that the serial number matches the disk you mean to use.
 plan-name = Name
 plan-layout = Layout
 plan-layout-value = { $layout } ({ $kind })
@@ -139,6 +143,14 @@ plan-step-unraid-merge = Combine each folder across the disks into one view
 plan-step-parity-untouched = Leave the parity disks untouched
 plan-step-unshare = Stop sharing its folders
 plan-step-unmount = Close the disks; nothing on them changes
+plan-step-array-mount = Open each data disk read-write, at every start
+plan-step-array-merge = Combine the disks into one pool; new files go to the disk with the most free space
+plan-step-array-shares = Share each top-level folder
+plan-step-parity-erase = Erase the old parity disk
+plan-step-parity-format = Format it for SnapRAID parity
+plan-step-parity-config = Protect every data disk with it
+plan-step-parity-sync = Compute the parity now, then again every night
+plan-adopts = Writing to these disks makes Unraid's parity out of date. The array has no parity until you set it up here. The disks can go back to Unraid later, but Unraid must then rebuild its parity.
 plan-writes-nothing = Nothing is written to these disks. You can return them to the system they came from at any time.
 plan-keeps-files = The files stay where they are; only the share goes.
 plan-capacity = Usable space
@@ -179,7 +191,7 @@ role-note-zfs-host = Last used by { $host }
 ## Pools
 
 pools-title = Pools
-pools-description = Pools combine disks into one place for your files, with copies or parity so a failed disk loses nothing.
+pools-description = Pools combine disks into one place for your files. Most keep copies or parity, so a failed disk loses nothing.
 pools-new = New pool
 pools-none = No pools yet
 pools-none-hint = { $count ->
@@ -210,6 +222,21 @@ pool-review-title = { $count ->
 }
 kind-zfs = ZFS
 kind-btrfs = btrfs
+kind-array = Adopted array
+layout-independent = No parity
+layout-snapraid = SnapRAID parity
+array-no-parity = No parity
+array-no-parity-hint = If a disk fails, the files on it are lost. The old parity disk is not used.
+array-unprotected = Unprotected
+array-parity-setup = Set up parity…
+array-parity-snapraid = Protected by SnapRAID parity
+array-parity-synced = Parity last updated { $when }
+array-parity-not-synced = Parity not computed yet
+array-parity-title = Set up parity for { $name }
+array-parity-intro = SnapRAID keeps parity on the old parity disk and updates it every night. If one disk fails, it can rebuild the files as they were at the last update; changes since then are not protected. Unraid's parity on that disk is erased.
+array-parity-review = Erase the parity disk and set up SnapRAID?
+array-parity-confirm = Erase and set up parity
+array-parity-done = { $name } is protected by SnapRAID parity
 layout-single = Single disk
 layout-mirror = Mirror
 layout-raidz1 = RAIDZ1
@@ -295,7 +322,7 @@ snapshot-taken = Snapshot { $name } taken
 ## Import
 
 import-title = Import disks
-import-description = Disks from Unraid, TrueNAS or Proxmox. Importing read-only changes nothing on them, so you can put them back in the old system at any time.
+import-description = Disks from Unraid, TrueNAS or Proxmox. Importing read-only changes nothing on them, so you can put them back in the old system at any time. An Unraid array can also be adopted, so you can write to it here.
 import-none = Nothing to import
 import-none-hint = Connect the disks of another system and they appear here.
 import-unraid-found = Unraid array { $name }
@@ -318,13 +345,23 @@ import-release = Stop importing
 import-release-title = Stop importing { $name }?
 import-released = { $name } is no longer imported
 import-note-last-used-by = Last used by { $value }
-import-note-parity-untouched = Parity disks are left untouched, so the array stays valid for Unraid.
+import-note-parity-untouched = Importing read-only leaves the parity disk untouched, so the array stays valid for Unraid.
 import-note-flash-shares = The flash drive lists the shares { $value }.
 import-note-incomplete = Not all of the pool's disks are connected.
 import-note-pool-state = ZFS reports the pool as { $value }.
 import-note-unsupported-features = The pool uses ZFS features this server does not support yet.
 import-note-name-taken = This server already has a pool named { $value }.
 import-note-zfs-status = { $value }
+import-adopt = Adopt read-write…
+import-adopt-title = Adopt { $name } read-write
+import-adopt-intro = Unlike a read-only import, this server writes to the array: its data disks become one pool and each top-level folder becomes a share. The files stay where they are. There is no parity until you set it up.
+import-adopt-unwell = { $disks } { $count ->
+    [one] is reporting errors.
+   *[other] are reporting errors.
+} Without parity, a failing disk loses the files on it. Copy them elsewhere first, or set up parity right after adopting.
+import-adopt-review = Adopt the array as { $name }?
+import-adopt-confirm = Adopt
+import-adopted = The array is now the pool { $name }
 
 ## Users
 

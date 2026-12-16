@@ -425,6 +425,8 @@ pub fn gather(managed: &Durable) -> Result<Vec<StorageDisk>, Refusal> {
     context.lvm = lvm_volumes();
     let roles = classify_all(&disks, &context);
     let links = by_id_links(Path::new("/dev/disk/by-id"));
+    // An adopted array's disks, its kept parity disk included, belong to it.
+    let arrays = super::array::member_disks(&managed.pools);
     Ok(disks
         .iter()
         .zip(roles)
@@ -437,8 +439,13 @@ pub fn gather(managed: &Durable) -> Result<Vec<StorageDisk>, Refusal> {
                 .ok()
                 .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
                 .unwrap_or(Value::Null);
+            let disk = crate::query::disk(&block.raw, &smart);
+            let role = match arrays.get(&disk.id) {
+                Some(pool) => DiskRole::Pool { pool: pool.clone() },
+                None => role,
+            };
             StorageDisk {
-                disk: crate::query::disk(&block.raw, &smart),
+                disk,
                 role,
                 by_id: links.get(&block.name).cloned().unwrap_or_default(),
             }
@@ -532,6 +539,7 @@ mod tests {
             disks: vec![],
             uuid: String::new(),
             datasets: vec![],
+            array: None,
         });
         context.managed.pools.push(ManagedPool {
             name: "fast".into(),
@@ -540,6 +548,7 @@ mod tests {
             disks: vec![],
             uuid: "u-1".into(),
             datasets: vec![],
+            array: None,
         });
         let mut root = part("sda2", 2048, "ext4");
         root.mountpoints = vec!["/".into()];

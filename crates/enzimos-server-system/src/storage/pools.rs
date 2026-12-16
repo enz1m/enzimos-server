@@ -113,6 +113,10 @@ pub fn capacity(kind: PoolKind, layout: PoolLayout, sizes: &[u64]) -> Result<u64
         ))
     };
     match (kind, layout) {
+        (PoolKind::Array, _) | (_, PoolLayout::Independent | PoolLayout::Snapraid) => Err(Refusal(
+            "request-invalid",
+            "arrays are adopted from another system, not created".into(),
+        )),
         (_, PoolLayout::Single) if n == 1 => Ok(total),
         (_, PoolLayout::Single) => bad("exactly one disk"),
         (PoolKind::Zfs, PoolLayout::Mirror) if n >= 2 => Ok(smallest),
@@ -169,6 +173,7 @@ pub fn create_commands(
                 PoolLayout::Mirror => zpool.push("mirror".into()),
                 PoolLayout::Raidz1 => zpool.push("raidz1".into()),
                 PoolLayout::Raidz2 => zpool.push("raidz2".into()),
+                PoolLayout::Independent | PoolLayout::Snapraid => {}
             }
             zpool.extend(devices);
             vec![zpool]
@@ -194,6 +199,7 @@ pub fn create_commands(
             mkfs.extend(devices);
             vec![mkfs]
         }
+        PoolKind::Array => Vec::new(),
     }
 }
 
@@ -304,6 +310,7 @@ fn create_pool(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Resul
             disks: disks.iter().map(|d| d.id.clone()).collect(),
             uuid,
             datasets: Vec::new(),
+            array: None,
         });
         Ok(())
     })?;
@@ -388,6 +395,12 @@ impl Provider for DatasetCreate {
                     PoolKind::Zfs => run("command-failed", "zfs", &["create", &full])?,
                     PoolKind::Btrfs => {
                         run("command-failed", "btrfs", &["subvolume", "create", &path])?
+                    }
+                    // An array's datasets are top-level folders of its merged view.
+                    PoolKind::Array => {
+                        std::fs::create_dir(&path)
+                            .map_err(|e| Refusal("command-failed", e.to_string()))?;
+                        String::new()
                     }
                 };
                 state.update_durable(|s| {
@@ -499,6 +512,25 @@ pub fn list(durable: &Durable) -> Vec<Pool> {
                         datasets,
                     )
                 }
+                PoolKind::Array => {
+                    let health = super::array::health(pool);
+                    // Unmounted, the path is a folder on the system disk.
+                    let (size, used) = if health == "unavailable" {
+                        (0, 0)
+                    } else {
+                        usage(&path)
+                    };
+                    let datasets = super::array::folders(&pool.name)
+                        .into_iter()
+                        .map(|name| Dataset {
+                            path: format!("{POOL_ROOT}/{name}"),
+                            name,
+                            used_bytes: 0,
+                            snapshot_policy: SnapshotPolicy::default(),
+                        })
+                        .collect();
+                    (health, size, used, datasets)
+                }
             };
             Pool {
                 name: pool.name.clone(),
@@ -510,6 +542,7 @@ pub fn list(durable: &Durable) -> Vec<Pool> {
                 path,
                 disks: pool.disks.clone(),
                 datasets,
+                parity: pool.array.as_ref().map(super::array::parity_status),
             }
         })
         .collect()

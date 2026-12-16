@@ -11,6 +11,17 @@
 | `policy/` | Journal limits, service presets and mDNS left to avahi (systemd-resolved's turned off); `enzimos-server-firewall-zone.service` makes the server zone the firewall default once |
 | `etc/server.toml` | `/etc/enzimos-server/server.toml`, the administrator's settings (all commented defaults) |
 | `zfs/PKGBUILD` | `enzimos-zfs` (OpenZFS userland, `provides=zfs-utils`) and `enzimos-driver-zfs` (the module for one exact `linux-lts` release) |
+| `storage-tools/` | `enzimos-mergerfs` and `enzimos-snapraid`, for adopted Unraid arrays |
+
+## mergerfs and SnapRAID
+
+An adopted Unraid array keeps its data disks as they are and merges them with
+mergerfs; SnapRAID can then keep parity on the old parity disk. Arch does not
+ship either, so the server builds both from their upstream releases:
+
+```sh
+packaging/storage-tools/build . storage-tools-out/
+```
 
 ## ZFS
 

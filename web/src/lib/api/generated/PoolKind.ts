@@ -3,4 +3,4 @@
 /**
  * The file system a pool uses.
  */
-export type PoolKind = "zfs" | "btrfs";
+export type PoolKind = "zfs" | "btrfs" | "array";

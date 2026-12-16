@@ -1,0 +1,29 @@
+# Maintainer: enzim <hello@enzim.dev>
+# mergerfs for enzimOS Server: merges an adopted array's data disks into one
+# pool. Arch carries no mergerfs package. Built by packaging/storage-tools/build.
+pkgname=enzimos-mergerfs
+_name=mergerfs
+pkgver=2.42.0
+pkgrel=1
+pkgdesc='Union file system that merges several disks into one view, for enzimOS Server'
+arch=(x86_64)
+url='https://github.com/trapexit/mergerfs'
+license=(ISC)
+depends=(gcc-libs glibc)
+makedepends=(git)
+provides=(mergerfs)
+conflicts=(mergerfs)
+options=(!lto !debug)
+source=("https://github.com/trapexit/mergerfs/releases/download/${pkgver}/${_name}-${pkgver}.tar.gz")
+sha256sums=('546d6eed694d48ef13e058a46c6fb3da34dc9dfc48ee51af6487f353787780bd')
+
+build() {
+    cd "${_name}-${pkgver}"
+    make
+}
+
+package() {
+    cd "${_name}-${pkgver}"
+    make DESTDIR="$pkgdir" PREFIX=/usr SBINDIR=/usr/bin install
+    install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname"
+}

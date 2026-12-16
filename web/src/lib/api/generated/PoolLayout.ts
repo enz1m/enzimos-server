@@ -3,4 +3,4 @@
 /**
  * A pool's redundancy.
  */
-export type PoolLayout = "single" | "mirror" | "raidz1" | "raidz2";
+export type PoolLayout = "single" | "mirror" | "raidz1" | "raidz2" | "independent" | "snapraid";

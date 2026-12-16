@@ -242,7 +242,7 @@ pub fn list_snapshots(durable: &Durable, dataset: &str) -> Vec<(String, i64)> {
                 Some((name, created))
             })
             .collect(),
-        None => Vec::new(),
+        Some(PoolKind::Array) | None => Vec::new(),
     }
 }
 
@@ -270,6 +270,7 @@ fn create_snapshot(kind: PoolKind, dataset: &str, name: &str) -> Result<(), Refu
             )
             .map(drop)
         }
+        PoolKind::Array => Err(array_refusal()),
     }
 }
 
@@ -295,7 +296,16 @@ fn destroy_snapshot(kind: PoolKind, dataset: &str, name: &str) -> Result<(), Ref
             ],
         )
         .map(drop),
+        PoolKind::Array => Err(array_refusal()),
     }
+}
+
+/// An array's disks are plain file systems without snapshots.
+fn array_refusal() -> Refusal {
+    Refusal(
+        "pool-unsupported",
+        "an array has no snapshots: its disks are plain file systems".into(),
+    )
 }
 
 /// Runs the schedule once for every dataset with a policy. Returns what it
@@ -346,6 +356,7 @@ fn known_dataset(durable: &Durable, dataset: &str) -> Result<PoolKind, Refusal> 
         .find(|p| p.name == pool)
         .ok_or_else(|| Refusal("pool-not-found", pool.into()))?;
     let exists = match managed.kind {
+        PoolKind::Array => return Err(array_refusal()),
         PoolKind::Btrfs => managed.datasets.iter().any(|d| d == dataset),
         PoolKind::Zfs => try_run("zfs", &["list", "-H", "-o", "name", dataset])
             .is_some_and(|o| o.trim() == dataset),

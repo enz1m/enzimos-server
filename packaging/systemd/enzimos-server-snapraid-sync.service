@@ -1,0 +1,13 @@
+[Unit]
+Description=Update the SnapRAID parity of an adopted array
+Documentation=https://github.com/enz1m/enzimos-server
+ConditionPathExists=/etc/snapraid.conf
+After=local-fs.target
+
+[Service]
+Type=oneshot
+# SnapRAID refuses to sync when a data disk is missing or most of its files
+# were deleted, so a failed disk is never written into the parity.
+ExecStart=/usr/bin/snapraid --conf /etc/snapraid.conf sync
+Nice=10
+IOSchedulingClass=idle

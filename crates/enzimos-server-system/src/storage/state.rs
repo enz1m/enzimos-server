@@ -26,6 +26,36 @@ pub struct ManagedPool {
     /// Datasets created here, as `pool/name` (btrfs subvolumes).
     #[serde(default)]
     pub datasets: Vec<String>,
+    /// For an adopted array: its disks and parity.
+    #[serde(default)]
+    pub array: Option<ArrayConfig>,
+}
+
+/// An adopted array: independent data disks, merged by mergerfs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArrayConfig {
+    /// Where it came from: `unraid`.
+    pub source: String,
+    pub disks: Vec<ArrayDisk>,
+    /// `none` or `snapraid`.
+    pub parity_mode: String,
+    /// With `none`, the old parity disk, never opened until a parity mode is
+    /// chosen; with `snapraid`, SnapRAID's parity disk.
+    pub parity_disk: Option<ArrayDisk>,
+}
+
+/// One disk of an array.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArrayDisk {
+    pub id: String,
+    pub by_id: String,
+    /// `xfs` or `btrfs`; empty for an untouched parity disk.
+    pub filesystem: String,
+    pub size_bytes: u64,
+    /// Where its file system is mounted.
+    pub mount: String,
 }
 
 /// A share as configured.

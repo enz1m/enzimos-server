@@ -67,6 +67,9 @@ pub struct StorageDisk {
 pub enum PoolKind {
     Zfs,
     Btrfs,
+    /// An adopted array (from Unraid): independent disks, each with its own
+    /// file system, merged into one view by mergerfs.
+    Array,
 }
 
 /// A pool's redundancy.
@@ -82,6 +85,11 @@ pub enum PoolLayout {
     Raidz1,
     /// ZFS RAIDZ with two parity disks.
     Raidz2,
+    /// An array's independent disks without parity: a failed disk loses its
+    /// files.
+    Independent,
+    /// An array's independent disks with one SnapRAID parity disk.
+    Snapraid,
 }
 
 /// A file system or subvolume inside a pool.
@@ -115,6 +123,24 @@ pub struct Pool {
     /// Disk ids.
     pub disks: Vec<String>,
     pub datasets: Vec<Dataset>,
+    /// For an array: its parity.
+    #[serde(default)]
+    pub parity: Option<ArrayParity>,
+}
+
+/// An adopted array's parity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct ArrayParity {
+    /// `none` (unprotected) or `snapraid`.
+    pub mode: String,
+    /// The parity disk: SnapRAID's, or with `none` the array's old parity
+    /// disk, left as it was and offered for SnapRAID.
+    pub disk: Option<String>,
+    /// When parity was last brought up to date (Unix seconds).
+    #[ts(type = "number | null")]
+    pub last_sync: Option<i64>,
 }
 
 /// What an import brings in.

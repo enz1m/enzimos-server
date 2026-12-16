@@ -14,7 +14,7 @@
   import { adminGroups } from "./lib/storage/navigation";
   import PlanReview from "./lib/storage/PlanReview.svelte";
   import { Button, Dialog } from "./lib/ui";
-  import { storage, accounts, snapshots, poolPlan, importPlan } from "./demo-storage";
+  import { storage as plainStorage, accounts, snapshots, poolPlan, importPlan, adoptPlan, parityPlan, adopted } from "./demo-storage";
   import { apps as demoApps, immichDetails, installPlan } from "./demo-apps";
   import { devices as demoDevices, pairing as demoPairing } from "./demo-devices";
   import { rollbackPlan, unsupported, upToDate, updatePlan, updates as demoUpdates } from "./demo-updates";
@@ -54,8 +54,18 @@
   const initial = untrack(() => screen);
   let page = $state(["disks", "pools", "shares", "import", "snapshots", "users", "account", "settings", "apps", "devices"].includes(initial) ? initial : "overview");
   if (initial === "devices-setup") page = "devices";
-  const review = initial === "pool-review" ? poolPlan : initial === "import-review" ? importPlan : initial === "app-review" ? installPlan : null;
-  if (review) page = initial === "pool-review" ? "pools" : initial === "import-review" ? "import" : "apps";
+  const reviews: Record<string, { plan: Record<string, unknown>; page: string; title: string; confirm: string; destructive?: boolean }> = {
+    "pool-review": { plan: poolPlan, page: "pools", title: t("pool-review-title", { count: 2, name: "fast" }), confirm: t("pool-create-confirm", { count: 2 }), destructive: true },
+    "import-review": { plan: importPlan, page: "import", title: t("import-show-title", { name: "tower" }), confirm: t("import-show") },
+    "adopt-review": { plan: adoptPlan, page: "import", title: t("import-adopt-review", { name: "tower" }), confirm: t("import-adopt-confirm") },
+    "parity-review": { plan: parityPlan, page: "pools", title: t("array-parity-review", { name: "tower" }), confirm: t("array-parity-confirm"), destructive: true },
+    "app-review": { plan: installPlan, page: "apps", title: t("apps-install-review", { name: "Immich" }), confirm: t("apps-install") },
+  };
+  const review = reviews[initial] ?? null;
+  if (review) page = review.page;
+  // Pools after adopting the Unraid array: "pools-array" without parity, "pools-snapraid" with it.
+  if (initial === "pools-array" || initial === "pools-snapraid") page = "pools";
+  const storage = initial === "pools-snapraid" ? adopted("snapraid") : initial === "pools-array" || initial === "parity-review" ? adopted("none") : plainStorage;
   if (initial === "apps-store" || initial === "app-details" || initial === "app-manage") page = "apps";
   if (initial === "user-dialog") page = "users";
   if (initial === "settings-boot-off" || initial.startsWith("updates")) page = "settings";
@@ -104,11 +114,11 @@
     </Dialog>
   {/if}
   {#if review}
-    <Dialog open wide title={initial === "pool-review" ? t("pool-review-title", { count: 2, name: "fast" }) : initial === "app-review" ? t("apps-install-review", { name: "Immich" }) : t("import-show-title", { name: "tower" })}>
-      <PlanReview plan={review} />
+    <Dialog open wide title={review.title}>
+      <PlanReview plan={review.plan} />
       {#snippet actions()}
         <Button autofocus>{t("change-back")}</Button>
-        <Button variant={initial === "pool-review" ? "destructive" : "primary"}>{initial === "pool-review" ? t("pool-create-confirm", { count: 2 }) : initial === "app-review" ? t("apps-install") : t("import-show")}</Button>
+        <Button variant={review.destructive ? "destructive" : "primary"}>{review.confirm}</Button>
       {/snippet}
     </Dialog>
   {/if}

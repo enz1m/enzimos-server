@@ -34,6 +34,7 @@ export const storage: StorageOverview = {
       kind: "zfs",
       layout: "mirror",
       health: "online",
+      parity: null,
       sizeBytes: 11_900_000_000_000,
       usedBytes: 2_310_000_000_000,
       path: "/srv/pools/tank",
@@ -102,4 +103,52 @@ export const importPlan = {
   untouchedDisks: [{ model: "ST10000VN0008", serial: "ZA2Q7R8S", sizeBytes: 10 * TB }],
   stepIds: ["unraid-mount", "unraid-merge", "share-folders", "parity-untouched"],
   commands: [["mount", "-t", "xfs", "-o", "ro,norecovery,nouuid"], ["mount", "-t", "btrfs", "-o", "ro,rescue=nologreplay"]],
+};
+
+export const adoptPlan = {
+  candidate: "unraid",
+  name: "tower",
+  path: "/srv/pools/tower",
+  adopts: true,
+  disks: importPlan.disks,
+  untouchedDisks: importPlan.untouchedDisks,
+  stepIds: ["array-mount", "array-merge", "array-shares", "parity-untouched"],
+};
+
+/** The same server after adopting the Unraid array, with or without parity. */
+export function adopted(mode: "none" | "snapraid"): StorageOverview {
+  const members = ["wwn-ZA1K2L3M", "wwn-WKD1A2B3", "wwn-WCC4N5P6", "wwn-ZA2Q7R8S"];
+  return {
+    ...storage,
+    disks: storage.disks.map((d) => (members.includes(d.disk.id) ? { ...d, role: { kind: "pool", pool: "tower" } } : d)),
+    imports: [],
+    pools: [
+      ...storage.pools,
+      {
+        name: "tower",
+        kind: "array",
+        layout: mode === "none" ? "independent" : "snapraid",
+        health: "online",
+        parity: { mode, disk: "wwn-ZA2Q7R8S", lastSync: mode === "none" ? null : now - 5 * 3600 },
+        sizeBytes: 19_900_000_000_000,
+        usedBytes: 13_400_000_000_000,
+        path: "/srv/pools/tower",
+        disks: members.slice(0, mode === "none" ? 3 : 4),
+        datasets: ["appdata", "backups", "media", "photos"].map((f) => ({
+          name: `tower/${f}`,
+          path: `/srv/pools/tower/${f}`,
+          usedBytes: 0,
+          snapshotPolicy: { hourly: 0, daily: 0, weekly: 0, monthly: 0 },
+        })),
+      },
+    ],
+  };
+}
+
+export const parityPlan = {
+  pool: "tower",
+  mode: "snapraid",
+  erases: "parity",
+  disks: [{ model: "ST10000VN0008", serial: "ZA2Q7R8S", sizeBytes: 10 * TB }],
+  stepIds: ["parity-erase", "parity-format", "parity-config", "parity-sync"],
 };

@@ -1,11 +1,11 @@
 <script lang="ts">
   import type { Pool } from "../../lib/api/generated/Pool";
   import type { StorageOverview } from "../../lib/api/generated/StorageOverview";
-  import { bytes } from "../../lib/format";
+  import { bytes, relativeTime } from "../../lib/format";
   import { t } from "../../lib/i18n";
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
   import { transportName } from "../../lib/storage/roles";
-  import { Badge, Button, Meter, PageHeader, Row, Section, Segmented, Select, TextField } from "../../lib/ui";
+  import { Badge, Button, Icon, Meter, PageHeader, Row, Section, Segmented, Select, TextField } from "../../lib/ui";
 
   let { storage, onchanged }: { storage: StorageOverview; onchanged: () => void } = $props();
 
@@ -49,6 +49,9 @@
     datasetName = "";
     datasetOpen = true;
   }
+  // Parity for an adopted array.
+  let parityPool = $state<Pool | null>(null);
+  let parityOpen = $state(false);
   const healthTone = (h: string) => (h === "online" ? "success" : h === "degraded" ? "warning" : "error");
 </script>
 
@@ -67,9 +70,29 @@
 {#each storage.pools as pool (pool.name)}
   <Section title={pool.name} description={t("pool-summary", { kind: t(`kind-${pool.kind}`), layout: t(`layout-${pool.layout}`), disks: pool.disks.length })}>
     <Row icon="database" title={t("pool-usage", { used: bytes(pool.usedBytes), size: bytes(pool.sizeBytes) })} subtitle={pool.path}>
-      {#snippet trailing()}<Badge tone={healthTone(pool.health)}>{t(`health-pool-${pool.health}`)}</Badge>{/snippet}
+      {#snippet trailing()}
+        {#if pool.parity?.mode === "none" && pool.health === "online"}
+          <Badge tone="warning">{t("array-unprotected")}</Badge>
+        {:else}
+          <Badge tone={healthTone(pool.health)}>{t(`health-pool-${pool.health}`)}</Badge>
+        {/if}
+      {/snippet}
     </Row>
     <div class="meter"><Meter label={pool.name} value={pool.usedBytes} max={Math.max(pool.sizeBytes, 1)} /></div>
+    {#if pool.parity?.mode === "none"}
+      <Row title={t("array-no-parity")} subtitle={t("array-no-parity-hint")}>
+        {#snippet leading()}<span class="warn-icon"><Icon name="triangle-alert" size={18} /></span>{/snippet}
+        {#snippet trailing()}
+          {#if pool.parity?.disk}<Button onclick={() => { parityPool = pool; parityOpen = true; }}>{t("array-parity-setup")}</Button>{/if}
+        {/snippet}
+      </Row>
+    {:else if pool.parity?.mode === "snapraid"}
+      <Row
+        icon="shield"
+        title={t("array-parity-snapraid")}
+        subtitle={pool.parity.lastSync ? t("array-parity-synced", { when: relativeTime(Number(pool.parity.lastSync)) }) : t("array-parity-not-synced")}
+      />
+    {/if}
     {#each pool.datasets as dataset (dataset.name)}
       <Row icon="folder" title={dataset.name.split("/").slice(1).join("/")} subtitle={dataset.path}>
         {#snippet trailing()}{dataset.usedBytes ? bytes(dataset.usedBytes) : ""}{/snippet}
@@ -124,7 +147,24 @@
   {/snippet}
 </ChangeDialog>
 
+<ChangeDialog
+  bind:open={parityOpen}
+  title={t("array-parity-title", { name: parityPool?.name ?? "" })}
+  reviewTitle={t("array-parity-review", { name: parityPool?.name ?? "" })}
+  confirm={t("array-parity-confirm")}
+  destructive
+  done={t("array-parity-done", { name: parityPool?.name ?? "" })}
+  request={() => (parityPool ? { operation: "array-parity", params: { pool: parityPool.name, mode: "snapraid" } } : null)}
+  ondone={onchanged}
+>
+  {#snippet form()}
+    <div class="form"><p class="intro">{t("array-parity-intro")}</p></div>
+  {/snippet}
+</ChangeDialog>
+
 <style>
+  .intro { margin: 0; color: var(--enz-text-muted); }
+  .warn-icon { display: flex; justify-content: center; width: 24px; color: var(--enz-tone-warning-fg); }
   .meter { padding: 0 var(--enz-space-5) var(--enz-space-3) calc(var(--enz-space-5) * 2 + 24px); }
   .footer { display: flex; justify-content: flex-end; padding: var(--enz-space-2) var(--enz-space-5) 0 0; }
   .form { display: flex; flex-direction: column; gap: var(--enz-space-6); color: var(--enz-text); }

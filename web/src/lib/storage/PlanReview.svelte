@@ -61,8 +61,13 @@
     <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-rollback-undoes")}</span></p>
     <p class="note warning"><Icon name="power" size={16} /><span>{stoppedApps.length ? t("plan-rollback-restart-apps", { apps: stoppedApps.join(", ") }) : t("plan-rollback-restart")}</span></p>
   {/if}
-  {#if typeof plan.erases === "string"}
+  {#if plan.erases === "parity"}
+    <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-erases-parity", { serial: disks[0]?.serial ?? "" })}</span></p>
+  {:else if typeof plan.erases === "string"}
     <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-erases")}</span></p>
+  {/if}
+  {#if plan.adopts === true}
+    <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-adopts")}</span></p>
   {/if}
   {#if typeof plan.writes === "string"}
     <p class="note safe"><Icon name="shield" size={16} /><span>{t("plan-writes-nothing")}</span></p>

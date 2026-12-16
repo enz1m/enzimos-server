@@ -49,6 +49,12 @@ impl Provider for BackupsSetup {
             .iter()
             .find(|p| p.name == pool_name)
             .ok_or_else(|| Refusal("pool-not-found", pool_name.to_owned()))?;
+        if pool.kind == PoolKind::Array {
+            return Err(Refusal(
+                "pool-unsupported",
+                "backups need a ZFS or btrfs pool, which keeps daily snapshots of them".into(),
+            ));
+        }
         let dataset = format!("{pool_name}/backups");
         if pool.datasets.contains(&dataset) {
             return Err(Refusal("name-taken", format!("{dataset} exists")));
@@ -104,6 +110,9 @@ impl Provider for BackupsSetup {
                         let source = format!("{POOL_ROOT}/{dataset}");
                         run("command-failed", "btrfs", &["subvolume", "create", &source])?;
                         bind_mount(&source)?;
+                    }
+                    PoolKind::Array => {
+                        return Err(Refusal("pool-unsupported", pool_name.clone()));
                     }
                 }
                 prepare(BACKUPS_PATH)?;

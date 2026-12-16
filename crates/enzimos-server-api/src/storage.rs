@@ -23,6 +23,8 @@ pub const OPERATIONS: &[&str] = &[
     "dataset-create",
     "import-readonly",
     "import-release",
+    "import-adopt",
+    "array-parity",
     "share-set",
     "share-remove",
     "snapshot-policy-set",

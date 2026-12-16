@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use enzimos_server_system::apps;
 use enzimos_server_system::query::Disks;
 use enzimos_server_system::storage::state::StateFiles;
-use enzimos_server_system::storage::{backups, import, pools, queries, shares, snapshots};
+use enzimos_server_system::storage::{array, backups, import, pools, queries, shares, snapshots};
 use enzimos_server_system::{BUS_NAME, OBJECT_PATH, Queries, Registry, Service, Store, update};
 
 const USAGE: &str = "usage: enzimos-server-system [--state-dir DIR] [--allow-user NAME]...\n       enzimos-server-system --snapshot-tick-at UNIX_SECONDS\n       enzimos-server-system --update-recover | --update-boot-check";
@@ -117,6 +117,12 @@ async fn main() -> ExitCode {
             state: storage.clone(),
         })
         .with(import::ImportRelease {
+            state: storage.clone(),
+        })
+        .with(array::ImportAdopt {
+            state: storage.clone(),
+        })
+        .with(array::ArrayParitySet {
             state: storage.clone(),
         })
         .with(shares::ShareSet {
