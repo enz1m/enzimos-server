@@ -16,6 +16,7 @@
     reviewTitle,
     confirm,
     destructive = false,
+    confirmFor,
     done,
     form,
     request,
@@ -28,6 +29,8 @@
     /** The label of the button that runs the reviewed plan. */
     confirm: string;
     destructive?: boolean;
+    /** The confirm label for a particular plan, such as "Allow and update". */
+    confirmFor?: (op: Operation) => string | undefined;
     /** The toast shown when it worked. */
     done: string;
     /** Without a form, the dialog plans as soon as it opens. */
@@ -44,7 +47,7 @@
   const busy = $derived(stage.kind === "planning" || stage.kind === "running");
   // A destructive confirmation starts on the safe button.
   $effect(() => {
-    if (stage.kind === "review") backButton?.querySelector("button")?.focus();
+    if (stage.kind === "review") backButton?.querySelector<HTMLElement>("[data-autofocus]")?.focus();
   });
 
   $effect(() => {
@@ -110,9 +113,9 @@
     {#if stage.kind === "review"}
       {@const op = stage.op}
       <span class="back" bind:this={backButton}>
-        {#if form}<Button onclick={() => (stage = { kind: "form" })}>{t("change-back")}</Button>{:else}<Button onclick={() => (open = false)}>{t("cancel")}</Button>{/if}
+        {#if form}<Button autofocus onclick={() => (stage = { kind: "form" })}>{t("change-back")}</Button>{:else}<Button autofocus onclick={() => (open = false)}>{t("cancel")}</Button>{/if}
       </span>
-      <Button variant={destructive ? "destructive" : "primary"} onclick={() => run(op)}>{confirm}</Button>
+      <Button variant={destructive ? "destructive" : "primary"} onclick={() => run(op)}>{confirmFor?.(op) ?? confirm}</Button>
     {:else if busy}
       <Button disabled>{t("cancel")}</Button>
       <Button variant={destructive && stage.kind === "running" ? "destructive" : "primary"} disabled>

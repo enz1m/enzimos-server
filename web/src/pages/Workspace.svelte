@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   // The administrator pages that need the storage overview or the account
   // list, loaded when shown and again after every change.
   import { api } from "../lib/api/client";
@@ -14,6 +15,9 @@
   import Shares from "./storage/Shares.svelte";
   import Snapshots from "./storage/Snapshots.svelte";
   import Settings from "./Settings.svelte";
+  import Apps from "./apps/Apps.svelte";
+  import type { AppsOverview } from "../lib/api/generated/AppsOverview";
+  import type { AppDetails } from "../lib/api/generated/AppDetails";
   import Users from "./Users.svelte";
   import type { ServerSettings } from "../lib/api/generated/ServerSettings";
 
@@ -25,6 +29,13 @@
     loadAccounts = api.accounts,
     loadSnapshots = api.snapshots,
     loadSettings = api.settings,
+    loadApps = api.apps,
+    loadAppDetails = api.appDetails,
+    loadAppLogs = api.appLogs,
+    showApp,
+    manageApp,
+    openUser,
+    onnavigate,
   }: {
     page: string;
     me: string;
@@ -33,11 +44,27 @@
     loadAccounts?: () => Promise<Account[]>;
     loadSnapshots?: (dataset: string) => Promise<Snapshot[]>;
     loadSettings?: () => Promise<ServerSettings>;
+    loadApps?: (refresh?: boolean) => Promise<AppsOverview>;
+    loadAppDetails?: (id: string) => Promise<AppDetails>;
+    loadAppLogs?: (id: string) => Promise<{ logs: string }>;
+    showApp?: string;
+    manageApp?: string;
+    openUser?: string;
+    onnavigate?: (page: string) => void;
   } = $props();
 
   let storage = $state<StorageOverview | null>(null);
   let accounts = $state<Account[]>([]);
   let error = $state("");
+  let apps = $state<AppsOverview | null>(null);
+
+  async function refreshApps(fresh = false) {
+    try {
+      apps = await loadApps(fresh);
+    } catch (e) {
+      error = describe(e);
+    }
+  }
 
   async function refresh() {
     try {
@@ -50,6 +77,8 @@
   $effect(() => {
     void page;
     refresh();
+    // The first visit fetches the catalogue; later ones use the last one.
+    if (page === "apps") refreshApps(untrack(() => apps === null));
   });
 </script>
 
@@ -58,9 +87,15 @@
 {:else if error && !storage}
   <Section><Row icon="triangle-alert" title={t("storage-unavailable")} subtitle={error} /></Section>
 {:else if page === "users"}
-  <Users {accounts} {me} onchanged={refresh} />
+  <Users {accounts} {me} onchanged={refresh} open={openUser} />
 {:else if !storage}
   <p class="loading">{t("loading")}</p>
+{:else if page === "apps"}
+  {#if apps}
+    <Apps {apps} {storage} onchanged={(fresh) => { refresh(); refreshApps(fresh); }} loadDetails={loadAppDetails} loadLogs={loadAppLogs} show={showApp} manageId={manageApp} {onnavigate} />
+  {:else}
+    <p class="loading">{t("loading")}</p>
+  {/if}
 {:else if page === "disks"}
   <Disks {storage} />
 {:else if page === "pools"}

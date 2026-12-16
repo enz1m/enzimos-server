@@ -10,6 +10,7 @@
     size = "md",
     icon,
     disabled = false,
+    autofocus = false,
     type = "button",
     onclick,
     children,
@@ -18,13 +19,15 @@
     size?: Size;
     icon?: string;
     disabled?: boolean;
+    /** Receives focus when its dialog opens or changes step. */
+    autofocus?: boolean;
     type?: "button" | "submit";
     onclick?: (event: MouseEvent) => void;
     children?: Snippet;
   } = $props();
 </script>
 
-<button class="button {variant} {size}" {type} {disabled} {onclick}>
+<button class="button {variant} {size}" {type} {disabled} {onclick} data-autofocus={autofocus || undefined}>
   {#if icon}<Icon name={icon} size={size === "lg" ? 16 : 14} />{/if}
   {#if children}<span>{@render children()}</span>{/if}
 </button>

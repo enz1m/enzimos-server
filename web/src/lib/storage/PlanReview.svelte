@@ -3,6 +3,8 @@
   // returned. Every operation's plan uses some of these fields.
   import { bytes } from "../format";
   import { t } from "../i18n";
+  import type { AppExpansion } from "../api/generated/AppExpansion";
+  import { describeExpansion } from "../apps/permissions";
   import { Icon } from "../ui";
 
   type PlanDisk = { model: string; serial: string; sizeBytes: number; filesystem?: string };
@@ -12,6 +14,26 @@
   const steps = $derived((plan.stepIds as string[] | undefined) ?? []);
   const commands = $derived((plan.commands as string[][] | undefined) ?? []);
   const layout = $derived(typeof plan.layout === "string" && typeof plan.kind === "string" ? plan.layout : null);
+  type AppStorage = { key: string; label: string; kind: string; access: string; share?: string | null };
+  const appStorage = $derived(Array.isArray(plan.storage) ? (plan.storage as AppStorage[]) : []);
+  const images = $derived((plan.images as string[] | undefined) ?? []);
+  const expansions = $derived((plan.expansions as AppExpansion[] | undefined) ?? []);
+  const isApp = $derived(Array.isArray(plan.images));
+  // What an app will be allowed to do, as the details dialog words it.
+  const allowed = $derived.by(() => {
+    if (!isApp) return [];
+    const out = appStorage.map((s) =>
+      s.kind === "share" ? t(`plan-app-share-${s.access}`, { label: s.label, share: s.share ?? "" }) : t("plan-app-data", { label: s.label, dataset: String(plan.dataset ?? "") }),
+    );
+    if (plan.gpu === true) out.push(t("permission-gpu-required"));
+    if (lanPorts.length) out.push(t("permission-lan-ports", { ports: lanPorts.join(", ") }));
+    if (capabilities.length) out.push(t("permission-capabilities", { capabilities: capabilities.join(", ") }));
+    if (typeof plan.hostNetwork === "string") out.push(t("permission-host-network"));
+    if (plan.ai === true) out.push(t("permission-ai"));
+    return out;
+  });
+  const lanPorts = $derived((plan.lanPorts as string[] | undefined) ?? []);
+  const capabilities = $derived((plan.capabilities as string[] | undefined) ?? []);
 </script>
 
 <div class="review">
@@ -24,6 +46,35 @@
   {#if typeof plan.keeps === "string"}
     <p class="note safe"><Icon name="shield" size={16} /><span>{t("plan-keeps-files")}</span></p>
   {/if}
+  {#if plan.keepData === false}
+    <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-app-delete-data", { dataset: String(plan.dataset ?? "") })}</span></p>
+  {:else if plan.keepData === true}
+    <p class="note safe"><Icon name="shield" size={16} /><span>{t("plan-app-keep-data", { dataset: String(plan.dataset ?? "") })}</span></p>
+  {/if}
+  {#if typeof plan.hostNetwork === "string"}
+    <p class="note warning"><Icon name="network" size={16} /><span>{t("plan-app-host-network", { reason: plan.hostNetwork })}</span></p>
+  {/if}
+  {#if expansions.length}
+    <div class="note warning">
+      <Icon name="triangle-alert" size={16} />
+      <div><span>{t("plan-app-expansions")}</span><ul>{#each expansions as x, i (i)}<li>{describeExpansion(x)}</li>{/each}</ul></div>
+    </div>
+  {/if}
+  {#if plan.manualMigrations === true && typeof plan.to === "string"}
+    <p class="note warning"><Icon name="info" size={16} /><span>{t("plan-app-migrations")}</span></p>
+  {/if}
+  {#if typeof plan.from === "string" && typeof plan.to === "string"}
+    <dl><dt>{t("plan-app-version")}</dt><dd>{plan.from} → {plan.to}</dd></dl>
+  {:else if typeof plan.version === "string"}
+    <dl><dt>{t("plan-app-version")}</dt><dd>{plan.version}</dd></dl>
+  {/if}
+  {#if typeof plan.webUrl === "string"}
+    <dl><dt>{t("plan-app-web")}</dt><dd>{plan.webUrl}</dd></dl>
+  {/if}
+  {#if allowed.length}
+    <h3>{t("plan-app-allowed")}</h3>
+    <ul class="allowed">{#each allowed as line, i (i)}<li>{line}</li>{/each}</ul>
+  {/if}
   {#if typeof plan.name === "string" && layout}
     <dl><dt>{t("plan-name")}</dt><dd>{plan.name}</dd></dl>
     <dl>
@@ -34,7 +85,7 @@
   {#if typeof plan.capacityBytes === "number"}
     <dl><dt>{t("plan-capacity")}</dt><dd>{bytes(plan.capacityBytes)}</dd></dl>
   {/if}
-  {#if typeof plan.path === "string"}
+  {#if typeof plan.path === "string" && !isApp}
     <dl><dt>{t("plan-path")}</dt><dd>{plan.path}</dd></dl>
   {/if}
   {#if layout}<p class="hint">{t(`layout-${layout}-hint`)}</p>{/if}
@@ -65,6 +116,12 @@
   {#if steps.length}
     <ol class="steps">{#each steps as step (step)}<li>{t(`plan-step-${step}`)}</li>{/each}</ol>
   {/if}
+  {#if images.length}
+    <details>
+      <summary>{t("plan-app-images", { count: images.length })}</summary>
+      {#each images as image (image)}<pre>{image}</pre>{/each}
+    </details>
+  {/if}
   {#if commands.length}
     <details>
       <summary>{t("plan-commands")}</summary>
@@ -88,6 +145,8 @@
   .disks { list-style: none; display: flex; flex-direction: column; gap: var(--enz-space-3); }
   .disks li { display: grid; grid-template-columns: 20px 1fr; column-gap: var(--enz-space-3); align-items: center; }
   .disks strong { font-weight: var(--enz-weight-semibold); }
+  .allowed { padding-inline-start: var(--enz-space-8); display: flex; flex-direction: column; gap: var(--enz-space-2); }
+  .note ul { margin: var(--enz-space-2) 0 0; padding-inline-start: var(--enz-space-7); }
   .disks .detail { grid-column: 2; font-size: var(--enz-text-label); color: var(--enz-text-muted); }
   .steps { padding-inline-start: var(--enz-space-8); display: flex; flex-direction: column; gap: var(--enz-space-2); }
   details { font-size: var(--enz-text-label); color: var(--enz-text-muted); }

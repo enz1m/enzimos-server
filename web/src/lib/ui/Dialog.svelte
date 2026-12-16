@@ -8,6 +8,7 @@
     actions,
     dismissible = true,
     wide = false,
+    heading,
   }: {
     open?: boolean;
     title: string;
@@ -17,12 +18,18 @@
     dismissible?: boolean;
     /** The medium width, for reviews with lists. */
     wide?: boolean;
+    /** Replaces the plain title, such as with an app's tile beside it. */
+    heading?: Snippet;
   } = $props();
   let element: HTMLDialogElement | undefined = $state();
 
   $effect(() => {
     if (!element) return;
-    if (open && !element.open) element.showModal();
+    if (open && !element.open) {
+      element.showModal();
+      // The browser focuses the first control; a marked one is meant instead.
+      element.querySelector<HTMLElement>("[data-autofocus]")?.focus();
+    }
     if (!open && element.open) element.close();
   });
 </script>
@@ -36,7 +43,7 @@
   }}
   aria-label={title}
 >
-  <h2>{title}</h2>
+  {#if heading}<div class="heading">{@render heading()}</div>{:else}<h2>{title}</h2>{/if}
   <div class="body">{@render children()}</div>
   {#if actions}<div class="actions">{@render actions()}</div>{/if}
 </dialog>
@@ -52,6 +59,8 @@
     box-shadow: var(--enz-elevation-4);
   }
   dialog.wide { width: min(var(--enz-dialog-width-md, 460px), calc(100vw - 32px)); }
+  .heading { margin: 0 0 var(--enz-space-6); }
+  .heading :global(h2) { margin: 0; }
   dialog::backdrop { background: var(--enz-overlay); }
   h2 { margin: 0 0 var(--enz-space-4); font-size: var(--enz-text-title3); font-weight: var(--enz-weight-semibold); }
   .body { color: var(--enz-text-muted); }

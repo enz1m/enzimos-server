@@ -1,16 +1,37 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   // An account's share password: separate from the sign-in password,
-  // generated (shown once) or chosen, and removable.
+  // generated (shown once) or chosen, changeable and removable.
   import { api } from "../api/client";
   import { describe } from "../errors";
   import { t } from "../i18n";
   import { Button, Dialog, Row, TextField, showToast } from "../ui";
 
-  let { name, has, self = false, onchanged }: { name: string; has: boolean; self?: boolean; onchanged: () => void } = $props();
+  let {
+    name,
+    has,
+    self = false,
+    explain = true,
+    onchanged,
+    preview,
+  }: {
+    name: string;
+    has: boolean;
+    self?: boolean;
+    /** Shows why share passwords are separate, under the row. */
+    explain?: boolean;
+    onchanged: () => void;
+    /** Opens a dialog at once, for screenshots. */
+    preview?: "generated" | "change" | "off";
+  } = $props();
 
-  let generated = $state("");
-  let showGenerated = $state(false);
+  // A screenshot preview opens one dialog, once.
+  const initial = untrack(() => preview);
+  let generated = $state(initial === "generated" ? "k7mq-2xpa-hd9w-r4tz-nb3e-u8vc" : "");
+  let showGenerated = $state(initial === "generated");
+  let changing = $state(initial === "change");
   let choosing = $state(false);
+  let turningOff = $state(initial === "off");
   let chosen = $state("");
   let error = $state("");
   let busy = $state(false);
@@ -31,6 +52,7 @@
   const generate = () =>
     act(async () => {
       generated = (await api.setSharePassword(name)).generated ?? "";
+      changing = false;
       showGenerated = true;
     });
   const choose = () =>
@@ -42,8 +64,15 @@
   const turnOff = () =>
     act(async () => {
       await api.clearSharePassword(name);
+      turningOff = false;
       showToast("success", t("share-password-removed"));
     });
+  function startChoosing() {
+    chosen = "";
+    error = "";
+    changing = false;
+    choosing = true;
+  }
   async function copy() {
     try {
       await navigator.clipboard.writeText(generated);
@@ -54,18 +83,27 @@
   }
 </script>
 
-<Row
-  icon="key-round"
-  title={t("share-password")}
-  subtitle={has ? t(self ? "share-password-set-self" : "share-password-set") : t("share-password-none")}
->
+<Row icon="key-round" title={t("share-password")} subtitle={has ? t(self ? "share-password-set-self" : "share-password-set") : t(self ? "share-password-none-self" : "share-password-none")}>
   {#snippet trailing()}
-    {#if has}<Button disabled={busy} onclick={turnOff}>{t("share-password-turn-off")}</Button>{/if}
-    <Button disabled={busy} onclick={() => { chosen = ""; error = ""; choosing = true; }}>{t("share-password-choose")}</Button>
-    <Button variant="primary" disabled={busy} onclick={generate}>{has ? t("share-password-new") : t("share-password-generate")}</Button>
+    {#if has}
+      <Button disabled={busy} onclick={() => (turningOff = true)}>{t("share-password-turn-off")}</Button>
+      <Button disabled={busy} onclick={() => (changing = true)}>{t("share-password-change")}</Button>
+    {:else}
+      <Button disabled={busy} onclick={startChoosing}>{t("share-password-choose")}</Button>
+      <Button variant="primary" disabled={busy} onclick={generate}>{t("share-password-generate")}</Button>
+    {/if}
   {/snippet}
 </Row>
-<p class="why">{t("share-password-why")}</p>
+{#if explain}<p class="why">{t("share-password-why")}</p>{/if}
+
+<Dialog bind:open={changing} title={t("share-password-change-title")}>
+  <p class="body">{t("share-password-change-body")}</p>
+  {#snippet actions()}
+    <Button autofocus onclick={() => (changing = false)}>{t("cancel")}</Button>
+    <Button onclick={startChoosing}>{t("share-password-choose")}</Button>
+    <Button variant="primary" disabled={busy} onclick={generate}>{t("share-password-generate")}</Button>
+  {/snippet}
+</Dialog>
 
 <Dialog bind:open={showGenerated} title={t("share-password-generated-title")}>
   <div class="generated">
@@ -74,7 +112,7 @@
   </div>
   {#snippet actions()}
     <Button icon="copy" onclick={copy}>{t("share-password-copy")}</Button>
-    <Button variant="primary" onclick={() => { generated = ""; showGenerated = false; }}>{t("share-password-done")}</Button>
+    <Button variant="primary" autofocus onclick={() => { generated = ""; showGenerated = false; }}>{t("share-password-done")}</Button>
   {/snippet}
 </Dialog>
 
@@ -89,8 +127,17 @@
   {/snippet}
 </Dialog>
 
+<Dialog bind:open={turningOff} title={t("share-password-off-title", { name })}>
+  <p class="body">{t("share-password-off-body")}</p>
+  {#snippet actions()}
+    <Button autofocus onclick={() => (turningOff = false)}>{t("cancel")}</Button>
+    <Button variant="destructive" disabled={busy} onclick={turnOff}>{t("share-password-turn-off")}</Button>
+  {/snippet}
+</Dialog>
+
 <style>
   .why { margin: 0; padding: 0 var(--enz-space-5) var(--enz-space-3) calc(var(--enz-space-5) * 2 + 24px); font-size: var(--enz-text-label); color: var(--enz-text-muted); }
+  .body { margin: 0; }
   .generated { display: flex; flex-direction: column; gap: var(--enz-space-5); }
   code { display: block; padding: var(--enz-space-5); border-radius: var(--enz-shape-row); background: var(--enz-surface); color: var(--enz-text); font-size: var(--enz-text-title3); text-align: center; letter-spacing: 0.04em; user-select: all; overflow-wrap: anywhere; }
   .generated p { margin: 0; }

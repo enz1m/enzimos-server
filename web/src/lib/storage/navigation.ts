@@ -4,6 +4,7 @@ import type { SidebarGroup } from "../ui";
 /** The sidebar groups administrators see below the overview. */
 export function adminGroups(): SidebarGroup[] {
   return [
+    { items: [{ id: "apps", label: t("nav-apps"), icon: "package" }] },
     {
       label: t("nav-group-storage"),
       items: [

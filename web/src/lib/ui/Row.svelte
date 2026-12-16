@@ -6,13 +6,25 @@
     title,
     subtitle,
     icon,
+    leading,
     trailing,
+    aside,
     onclick,
-  }: { title: string; subtitle?: string; icon?: string; trailing?: Snippet; onclick?: () => void } = $props();
+  }: {
+    title: string;
+    subtitle?: string;
+    icon?: string;
+    /** Replaces the icon, such as an app's tile. */
+    leading?: Snippet;
+    trailing?: Snippet;
+    /** A control of its own next to a clickable row, outside its button. */
+    aside?: Snippet;
+    onclick?: () => void;
+  } = $props();
 </script>
 
 {#snippet body()}
-  {#if icon}<span class="leading"><Icon name={icon} size={18} /></span>{/if}
+  {#if leading}<span class="leading custom">{@render leading()}</span>{:else if icon}<span class="leading"><Icon name={icon} size={18} /></span>{/if}
   <span class="text">
     <span class="title">{title}</span>
     {#if subtitle}<span class="subtitle">{subtitle}</span>{/if}
@@ -20,7 +32,15 @@
   {#if trailing}<span class="trailing">{@render trailing()}</span>{/if}
 {/snippet}
 
-{#if onclick}
+{#if onclick && aside}
+  <div class="line">
+    <button type="button" class="row action" {onclick}>
+      {@render body()}
+      <span class="chevron"><Icon name="chevron-right" size={16} /></span>
+    </button>
+    <span class="aside">{@render aside()}</span>
+  </div>
+{:else if onclick}
   <button type="button" class="row action" {onclick}>
     {@render body()}
     <span class="chevron"><Icon name="chevron-right" size={16} /></span>
@@ -61,4 +81,8 @@
     color: var(--enz-text-muted);
   }
   .chevron { color: var(--enz-text-subtle); }
+  .leading.custom { width: auto; }
+  .line { display: flex; align-items: center; gap: var(--enz-space-3); }
+  .line .row { flex: 1; min-width: 0; }
+  .aside { flex: none; padding-inline-end: var(--enz-space-5); }
 </style>

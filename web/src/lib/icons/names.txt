@@ -50,3 +50,4 @@ folder-lock
 calendar-clock
 copy
 clock
+external-link

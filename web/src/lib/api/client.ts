@@ -5,6 +5,8 @@ import type { LoginResponse } from "./generated/LoginResponse";
 import type { Notification } from "./generated/Notification";
 import type { Session } from "./generated/Session";
 import type { Account } from "./generated/Account";
+import type { AppDetails } from "./generated/AppDetails";
+import type { AppsOverview } from "./generated/AppsOverview";
 import type { Operation } from "./generated/Operation";
 import type { Role } from "./generated/Role";
 import type { ServerSettings } from "./generated/ServerSettings";
@@ -65,6 +67,9 @@ export const api = {
   setup: (setupToken: string, name: string, password: string, timeZone?: string) =>
     request<LoginResponse>("POST", "/setup", { setupToken, name, password, timeZone }),
   settings: () => request<ServerSettings>("GET", "/settings"),
+  apps: (refresh = false) => request<AppsOverview>("GET", `/apps${refresh ? "?refresh=true" : ""}`),
+  appDetails: (id: string) => request<AppDetails>("GET", `/apps/${encodeURIComponent(id)}/details`),
+  appLogs: (id: string, lines = 300) => request<{ logs: string }>("GET", `/apps/${encodeURIComponent(id)}/logs?lines=${lines}`),
   setTimeZone: (timeZone: string) => request<void>("PUT", "/settings/time-zone", { timeZone }),
   login: (name: string, password: string) => request<LoginResponse>("POST", "/auth/login", { name, password }),
   loginCode: (pendingToken: string, code: string) =>

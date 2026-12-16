@@ -122,7 +122,7 @@
     {:else if page === "account"}
       <AccountPage account={session.account} onchanged={() => api.session().then((s) => (session = s)).catch(() => {})} />
     {:else}
-      <Workspace {page} me={session.account.name} {server} />
+      <Workspace {page} me={session.account.name} {server} onnavigate={(next) => (page = next)} />
     {/if}
   </AppShell>
 {/if}

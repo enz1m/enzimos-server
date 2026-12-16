@@ -14,6 +14,7 @@
   import PlanReview from "./lib/storage/PlanReview.svelte";
   import { Button, Dialog } from "./lib/ui";
   import { storage, accounts, snapshots, poolPlan, importPlan } from "./demo-storage";
+  import { apps as demoApps, immichDetails, installPlan } from "./demo-apps";
 
   let { screen }: { screen: string } = $props();
   const now = Math.floor(Date.now() / 1000);
@@ -43,9 +44,12 @@
   ];
   // The screen is chosen once, from the address.
   const initial = untrack(() => screen);
-  let page = $state(["disks", "pools", "shares", "import", "snapshots", "users", "account", "settings"].includes(initial) ? initial : "overview");
-  const review = initial === "pool-review" ? poolPlan : initial === "import-review" ? importPlan : null;
-  if (review) page = initial === "pool-review" ? "pools" : "import";
+  let page = $state(["disks", "pools", "shares", "import", "snapshots", "users", "account", "settings", "apps"].includes(initial) ? initial : "overview");
+  const review = initial === "pool-review" ? poolPlan : initial === "import-review" ? importPlan : initial === "app-review" ? installPlan : null;
+  if (review) page = initial === "pool-review" ? "pools" : initial === "import-review" ? "import" : "apps";
+  if (initial === "apps-store" || initial === "app-details" || initial === "app-manage") page = "apps";
+  if (initial === "user-dialog") page = "users";
+  if (initial.startsWith("share-")) page = "account";
 </script>
 
 {#if screen === "setup"}
@@ -64,19 +68,19 @@
       <IconButton icon="log-out" label={t("sign-out")} />
     {/snippet}
     {#if page === "account"}
-      <AccountPage account={accounts[1]} onchanged={() => {}} />
+      <AccountPage account={{ ...accounts[0], sharePassword: initial !== "account" }} onchanged={() => {}} preview={initial === "share-generated" ? "generated" : initial === "share-change" ? "change" : initial === "share-off" ? "off" : undefined} />
     {:else if page === "overview"}
       <Overview {stats} {cpuHistory} {networkHistory} {notifications} onread={() => {}} loadDisks={async () => disks} />
     {:else}
-      <Workspace {page} me="anna" server="tower" loadStorage={async () => storage} loadAccounts={async () => accounts} loadSnapshots={async () => snapshots} loadSettings={async () => ({ timeZone: "Europe/Dublin", timeZones: ["America/New_York", "Europe/Dublin", "UTC"] })} />
+      <Workspace {page} me="anna" server="tower" loadStorage={async () => storage} loadAccounts={async () => accounts} loadSnapshots={async () => snapshots} loadSettings={async () => ({ timeZone: "Europe/Dublin", timeZones: ["America/New_York", "Europe/Dublin", "UTC"] })} showApp={initial === "app-details" ? "immich" : undefined} manageApp={initial === "app-manage" ? "jellyfin" : undefined} openUser={initial === "user-dialog" ? "ben" : undefined} loadApps={async () => (initial === "apps-store" || initial === "app-review" || initial === "app-details" ? { ...demoApps, installed: [] } : demoApps)} loadAppDetails={async () => immichDetails} loadAppLogs={async () => ({ logs: "" })} />
     {/if}
   </AppShell>
   {#if review}
-    <Dialog open wide title={screen === "pool-review" ? t("pool-review-title", { count: 2, name: "fast" }) : t("import-show-title", { name: "tower" })}>
+    <Dialog open wide title={initial === "pool-review" ? t("pool-review-title", { count: 2, name: "fast" }) : initial === "app-review" ? t("apps-install-review", { name: "Immich" }) : t("import-show-title", { name: "tower" })}>
       <PlanReview plan={review} />
       {#snippet actions()}
-        <Button>{t("change-back")}</Button>
-        <Button variant={screen === "pool-review" ? "destructive" : "primary"}>{screen === "pool-review" ? t("pool-create-confirm", { count: 2 }) : t("import-show")}</Button>
+        <Button autofocus>{t("change-back")}</Button>
+        <Button variant={initial === "pool-review" ? "destructive" : "primary"}>{initial === "pool-review" ? t("pool-create-confirm", { count: 2 }) : initial === "app-review" ? t("apps-install") : t("import-show")}</Button>
       {/snippet}
     </Dialog>
   {/if}

@@ -41,6 +41,7 @@
     color: var(--enz-text-muted);
     font: inherit;
     font-weight: var(--enz-weight-medium);
+    white-space: nowrap;
     cursor: pointer;
   }
   button:hover { color: var(--enz-text); }
