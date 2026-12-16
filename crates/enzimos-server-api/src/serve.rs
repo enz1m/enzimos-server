@@ -1,0 +1,196 @@
+//! The HTTPS listener. One TLS configuration serves the dashboard, the apps'
+//! HTTPS names and paired devices: the certificate is chosen by the name the
+//! client asks for, and a client may present a device certificate, which the
+//! request then carries as [`PeerCertificate`].
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+use axum::Router;
+use axum::extract::ConnectInfo;
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::server::conn::auto::Builder;
+use rustls::crypto::CryptoProvider;
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::server::{ClientHello, ResolvesServerCert, WebPkiClientVerifier};
+use rustls::sign::CertifiedKey;
+use rustls::{RootCertStore, ServerConfig};
+use sha2::{Digest, Sha256};
+use tokio::net::TcpListener;
+use tokio_rustls::TlsAcceptor;
+use tower::ServiceExt;
+
+use crate::error::{Error, Result};
+
+/// A TLS handshake must finish within this time.
+const HANDSHAKE: Duration = Duration::from_secs(15);
+
+/// The SHA-256 of the client certificate the connection presented, if any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeerCertificate(pub Option<[u8; 32]>);
+
+/// The name the client asked for in TLS (SNI), lowercase.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerName(pub Option<String>);
+
+fn provider() -> Arc<CryptoProvider> {
+    CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+}
+
+/// Loads a certificate chain and key in PEM.
+pub fn certified_key(chain: &[u8], key: &[u8]) -> Result<CertifiedKey> {
+    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(chain)
+        .collect::<std::result::Result<_, _>>()
+        .map_err(|e| Error::internal(format_args!("certificate chain: {e}")))?;
+    let key = PrivateKeyDer::from_pem_slice(key)
+        .map_err(|e| Error::internal(format_args!("certificate key: {e}")))?;
+    let signing = provider()
+        .key_provider
+        .load_private_key(key)
+        .map_err(|e| Error::internal(format_args!("certificate key: {e}")))?;
+    Ok(CertifiedKey::new(certs, signing))
+}
+
+/// Picks the certificate by the requested name: an app's own name gets its
+/// certificate, everything else the server's.
+#[derive(Debug)]
+pub struct Certificates {
+    server: RwLock<Arc<CertifiedKey>>,
+    names: RwLock<HashMap<String, Arc<CertifiedKey>>>,
+}
+
+impl Certificates {
+    pub fn new(server: CertifiedKey) -> Self {
+        Self {
+            server: RwLock::new(Arc::new(server)),
+            names: RwLock::default(),
+        }
+    }
+
+    pub fn set_server(&self, key: CertifiedKey) {
+        *self.server.write().expect("certificate lock") = Arc::new(key);
+    }
+
+    /// Replaces the certificates for named hosts.
+    pub fn set_names(&self, names: HashMap<String, Arc<CertifiedKey>>) {
+        *self.names.write().expect("certificate lock") = names;
+    }
+
+    pub fn has_name(&self, name: &str) -> bool {
+        self.names
+            .read()
+            .expect("certificate lock")
+            .contains_key(name)
+    }
+}
+
+impl ResolvesServerCert for Certificates {
+    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        if let Some(name) = hello.server_name()
+            && let Some(key) = self
+                .names
+                .read()
+                .expect("certificate lock")
+                .get(&name.to_ascii_lowercase())
+        {
+            return Some(key.clone());
+        }
+        Some(self.server.read().expect("certificate lock").clone())
+    }
+}
+
+/// The TLS configuration: certificates by name, and optional client
+/// certificates signed by the device authority in `device_ca`.
+pub fn server_config(certificates: Arc<Certificates>, device_ca: Vec<u8>) -> Result<ServerConfig> {
+    let mut roots = RootCertStore::empty();
+    roots
+        .add(CertificateDer::from(device_ca))
+        .map_err(|e| Error::internal(format_args!("device authority: {e}")))?;
+    let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider())
+        .allow_unauthenticated()
+        .build()
+        .map_err(|e| Error::internal(format_args!("device verifier: {e}")))?;
+    let mut config = ServerConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| Error::internal(format_args!("TLS: {e}")))?
+        .with_client_cert_verifier(verifier)
+        .with_cert_resolver(certificates);
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(config)
+}
+
+/// Serves `app` over TLS on `listener` until `shutdown` completes, then lets
+/// open connections finish for up to ten seconds.
+pub async fn serve(
+    listener: TcpListener,
+    config: Arc<ServerConfig>,
+    app: Router,
+    shutdown: impl Future<Output = ()>,
+) {
+    let acceptor = TlsAcceptor::from(config);
+    let graceful = hyper_util::server::graceful::GracefulShutdown::new();
+    tokio::pin!(shutdown);
+    loop {
+        let (tcp, addr) = tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok(accepted) => accepted,
+                Err(e) => {
+                    tracing::warn!(%e, "accept failed");
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
+            },
+            () = &mut shutdown => break,
+        };
+        let acceptor = acceptor.clone();
+        let app = app.clone();
+        let watcher = graceful.watcher();
+        tokio::spawn(async move {
+            let Ok(Ok(tls)) = tokio::time::timeout(HANDSHAKE, acceptor.accept(tcp)).await else {
+                return;
+            };
+            let (_, session) = tls.get_ref();
+            let peer = PeerCertificate(
+                session
+                    .peer_certificates()
+                    .and_then(|certs| certs.first())
+                    .map(|cert| Sha256::digest(cert.as_ref()).into()),
+            );
+            let name = ServerName(session.server_name().map(str::to_ascii_lowercase));
+            let service = hyper::service::service_fn(
+                move |mut req: hyper::Request<hyper::body::Incoming>| {
+                    req.extensions_mut().insert(ConnectInfo(addr));
+                    req.extensions_mut().insert(peer);
+                    req.extensions_mut().insert(name.clone());
+                    app.clone().oneshot(req.map(axum::body::Body::new))
+                },
+            );
+            let builder = Builder::new(TokioExecutor::new());
+            let connection = builder.serve_connection_with_upgrades(TokioIo::new(tls), service);
+            let _ = watcher.watch(connection.into_owned()).await;
+        });
+    }
+    drop(listener);
+    tokio::select! {
+        () = graceful.shutdown() => {}
+        () = tokio::time::sleep(Duration::from_secs(10)) => {}
+    }
+}
+
+/// The certificates and TLS configuration for `pki`: the server's current
+/// certificate, and the device authority, created if missing.
+pub fn https_config(
+    pki: &crate::tls::Pki,
+    identity: &crate::tls::Identity,
+) -> Result<(Arc<Certificates>, Arc<ServerConfig>)> {
+    pki.ensure_device_ca(identity, time::OffsetDateTime::now_utc())?;
+    let (chain, key) = pki.leaf_pem()?;
+    let certificates = Arc::new(Certificates::new(certified_key(&chain, &key)?));
+    let config = server_config(certificates.clone(), pki.device_ca_der()?)?;
+    Ok((certificates, Arc::new(config)))
+}

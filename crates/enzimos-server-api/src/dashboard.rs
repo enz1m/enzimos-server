@@ -29,6 +29,16 @@ pub const DISK_CHECK_INTERVAL: Duration = Duration::from_secs(15 * 60);
 pub enum Update {
     Stats(SystemStats),
     Notification(Notification),
+    /// A pairing is showing its code.
+    Pairing(enzimos_server_protocol::PendingPairing),
+    /// A pairing finished or expired, by id.
+    PairingDone(String),
+    /// The device list changed.
+    Devices,
+    /// An account's share password changed, by account name.
+    Credentials(String),
+    /// A device was removed, by id; its event stream ends.
+    DeviceRemoved(String),
 }
 
 pub fn routes() -> Router<AppState> {
@@ -39,18 +49,28 @@ pub fn routes() -> Router<AppState> {
         .route("/disks", get(disks))
 }
 
-/// `GET /api/v1/events`: `stats` and `notification` events for signed-in users.
+/// `GET /api/v1/events`: `stats` and `notification` events for signed-in
+/// users; pairing codes for the account that is pairing and for
+/// administrators; `devices` when the device list changes.
 async fn events(
     State(state): State<AppState>,
-    _signed_in: SignedIn,
+    signed_in: SignedIn,
 ) -> Sse<impl Stream<Item = std::result::Result<Event, Infallible>>> {
+    let admin = signed_in.account.role == enzimos_server_protocol::Role::Admin;
+    let account = signed_in.account.name.clone();
     let latest = state.latest_stats.lock().expect("stats lock").clone();
     let first = tokio_stream::iter(latest.map(Update::Stats));
     let live = BroadcastStream::new(state.updates.subscribe()).filter_map(|u| u.ok());
-    let stream = first.chain(live).filter_map(|update| {
+    let stream = first.chain(live).filter_map(move |update| {
         let event = match update {
             Update::Stats(stats) => Event::default().event("stats").json_data(stats),
             Update::Notification(n) => Event::default().event("notification").json_data(n),
+            Update::Pairing(p) if admin || p.account == account => {
+                Event::default().event("pairing").json_data(p)
+            }
+            Update::PairingDone(id) => Ok(Event::default().event("pairing-done").data(id)),
+            Update::Devices => Ok(Event::default().event("devices").data("changed")),
+            _ => return None,
         };
         event.ok().map(Ok)
     });

@@ -97,6 +97,75 @@ pub fn generate_share_password() -> String {
         .join("-")
 }
 
+/// Sets or clears an account's share password in Samba and in the database,
+/// where it is kept sealed so paired devices can receive it, and tells the
+/// account's devices.
+pub async fn apply_share_password(
+    state: &AppState,
+    id: i64,
+    name: &str,
+    password: Option<String>,
+) -> Result<()> {
+    state
+        .system
+        .call(Call::SetShareUser {
+            name: name.to_owned(),
+            password: password.clone().unwrap_or_default(),
+        })
+        .await?;
+    let now = state.now();
+    let sealed = password.map(|p| state.sealer.seal(p.as_bytes()));
+    state
+        .store
+        .run(move |conn| {
+            store::set_share_password_at(
+                conn,
+                id,
+                sealed.is_some().then_some(now),
+                sealed.as_deref(),
+            )
+        })
+        .await?;
+    let _ = state
+        .updates
+        .send(crate::dashboard::Update::Credentials(name.to_owned()));
+    Ok(())
+}
+
+/// Gives the account a share password its devices can receive, unless it
+/// already has one the server can hand out.
+pub async fn ensure_device_share_password(state: &AppState, id: i64) -> Result<()> {
+    let row = state
+        .store
+        .run(move |conn| store::account_by_id(conn, id))
+        .await?
+        .ok_or_else(Error::unauthorized)?;
+    let usable = row
+        .share_password_sealed
+        .as_deref()
+        .and_then(|sealed| state.sealer.open_sealed(sealed))
+        .is_some();
+    if usable {
+        return Ok(());
+    }
+    apply_share_password(state, id, &row.name, Some(generate_share_password())).await
+}
+
+/// After a device that could open shares is removed: a new share password,
+/// which the account's other devices receive.
+pub async fn rotate_share_password(state: &AppState, id: i64) -> Result<()> {
+    let row = state
+        .store
+        .run(move |conn| store::account_by_id(conn, id))
+        .await?;
+    match row {
+        Some(row) if row.share_password_at.is_some() => {
+            apply_share_password(state, id, &row.name, Some(generate_share_password())).await
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Administrators manage every account's share password; others only their own.
 fn may_manage(signed_in: &SignedIn, name: &str) -> Result<()> {
     if signed_in.account.role == Role::Admin || signed_in.account.name == name {
@@ -134,18 +203,7 @@ async fn set_share_password(
         }
         None => (generate_share_password(), true),
     };
-    state
-        .system
-        .call(Call::SetShareUser {
-            name: name.clone(),
-            password: password.clone(),
-        })
-        .await?;
-    let now = state.now();
-    state
-        .store
-        .run(move |conn| store::set_share_password_at(conn, id, Some(now)))
-        .await?;
+    apply_share_password(&state, id, &name, Some(password.clone())).await?;
     audit(
         &state,
         Some(signed_in.account.name),
@@ -167,17 +225,7 @@ async fn clear_share_password(
 ) -> Result<StatusCode> {
     may_manage(&signed_in, &name)?;
     let id = account_id(&state, &name).await?;
-    state
-        .system
-        .call(Call::SetShareUser {
-            name: name.clone(),
-            password: String::new(),
-        })
-        .await?;
-    state
-        .store
-        .run(move |conn| store::set_share_password_at(conn, id, None))
-        .await?;
+    apply_share_password(&state, id, &name, None).await?;
     audit(
         &state,
         Some(signed_in.account.name),

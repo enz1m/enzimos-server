@@ -1,0 +1,254 @@
+//! HTTPS to one server: unverified only to read the server's certificate
+//! authority before pairing, then always pinned to that authority, with the
+//! device certificate once paired.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper::body::Incoming;
+use hyper_util::rt::TokioIo;
+use rustls::client::WebPkiServerVerifier;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
+use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use sha2::{Digest, Sha256};
+
+use crate::Error;
+
+const CONNECT: Duration = Duration::from_secs(10);
+const REQUEST: Duration = Duration::from_secs(60);
+
+fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+}
+
+/// The SHA-256 of the first certificate in `pem`, lowercase hex.
+pub fn fingerprint(pem: &str) -> Result<String, Error> {
+    let cert = CertificateDer::pem_slice_iter(pem.as_bytes())
+        .next()
+        .ok_or_else(|| Error::Protocol("no certificate".into()))?
+        .map_err(|e| Error::Protocol(format!("certificate: {e}")))?;
+    Ok(Sha256::digest(cert.as_ref())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+/// Accepts any certificate. Used once, to read the CA a server offers before
+/// pairing; nothing secret is sent over it, and the pairing handshake is
+/// bound to that CA, so a substituted one makes pairing fail.
+#[derive(Debug)]
+struct AcceptAny;
+
+impl ServerCertVerifier for AcceptAny {
+    fn verify_server_cert(
+        &self,
+        _: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &provider().signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &provider().signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        provider()
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+/// A device's certificate and key in PEM.
+#[derive(Clone)]
+pub struct Identity {
+    pub certificate: String,
+    pub key: String,
+}
+
+/// One server address with its TLS settings.
+#[derive(Clone)]
+pub struct Client {
+    host: String,
+    port: u16,
+    config: Arc<ClientConfig>,
+}
+
+impl Client {
+    /// Unverified, for reading the CA before pairing only.
+    pub fn unverified(host: &str, port: u16) -> Self {
+        let config = ClientConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .expect("default protocol versions")
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(AcceptAny))
+            .with_no_client_auth();
+        Self {
+            host: host.to_owned(),
+            port,
+            config: Arc::new(config),
+        }
+    }
+
+    /// Pinned to `ca_pem`, optionally presenting a device identity.
+    pub fn pinned(
+        host: &str,
+        port: u16,
+        ca_pem: &str,
+        identity: Option<&Identity>,
+    ) -> Result<Self, Error> {
+        let mut roots = RootCertStore::empty();
+        for cert in CertificateDer::pem_slice_iter(ca_pem.as_bytes()) {
+            roots
+                .add(cert.map_err(|e| Error::Protocol(format!("CA: {e}")))?)
+                .map_err(|e| Error::Protocol(format!("CA: {e}")))?;
+        }
+        let verifier = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider())
+            .build()
+            .map_err(|e| Error::Protocol(format!("CA: {e}")))?;
+        let builder = ClientConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .expect("default protocol versions")
+            .with_webpki_verifier(verifier);
+        let config = match identity {
+            Some(identity) => {
+                let certs = CertificateDer::pem_slice_iter(identity.certificate.as_bytes())
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| Error::Protocol(format!("device certificate: {e}")))?;
+                let key = PrivateKeyDer::from_pem_slice(identity.key.as_bytes())
+                    .map_err(|e| Error::Protocol(format!("device key: {e}")))?;
+                builder
+                    .with_client_auth_cert(certs, key)
+                    .map_err(|e| Error::Protocol(format!("device identity: {e}")))?
+            }
+            None => builder.with_no_client_auth(),
+        };
+        Ok(Self {
+            host: host.to_owned(),
+            port,
+            config: Arc::new(config),
+        })
+    }
+
+    fn authority(&self) -> String {
+        let host = if self.host.contains(':') {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        };
+        if self.port == 443 {
+            host
+        } else {
+            format!("{host}:{}", self.port)
+        }
+    }
+
+    /// Sends one request on a fresh connection and returns the response.
+    pub async fn send(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Vec<u8>>,
+    ) -> Result<hyper::Response<Incoming>, Error> {
+        let tcp = tokio::time::timeout(
+            CONNECT,
+            tokio::net::TcpStream::connect((self.host.as_str(), self.port)),
+        )
+        .await
+        .map_err(|_| Error::Unreachable("timed out".into()))?
+        .map_err(|e| Error::Unreachable(e.to_string()))?;
+        let name = ServerName::try_from(self.host.clone())
+            .map_err(|_| Error::Protocol(format!("bad host name {}", self.host)))?;
+        let tls = tokio::time::timeout(
+            CONNECT,
+            tokio_rustls::TlsConnector::from(self.config.clone()).connect(name, tcp),
+        )
+        .await
+        .map_err(|_| Error::Unreachable("TLS timed out".into()))?
+        .map_err(|e| Error::Tls(e.to_string()))?;
+        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+            .await
+            .map_err(|e| Error::Unreachable(e.to_string()))?;
+        tokio::spawn(connection);
+        let mut request = hyper::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", self.authority());
+        if body.is_some() {
+            request = request.header("content-type", "application/json");
+        }
+        let request = request
+            .body(Full::new(Bytes::from(body.unwrap_or_default())))
+            .map_err(|e| Error::Protocol(e.to_string()))?;
+        tokio::time::timeout(REQUEST, sender.send_request(request))
+            .await
+            .map_err(|_| Error::Unreachable("no answer".into()))?
+            .map_err(|e| Error::Unreachable(e.to_string()))
+    }
+
+    /// A JSON request; an error status becomes [`Error::Refused`].
+    pub async fn json<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&impl Serialize>,
+    ) -> Result<T, Error> {
+        let body = body
+            .map(serde_json::to_vec)
+            .transpose()
+            .map_err(|e| Error::Protocol(e.to_string()))?;
+        let response = self.send(method, path, body).await?;
+        let status = response.status();
+        let bytes = tokio::time::timeout(REQUEST, response.into_body().collect())
+            .await
+            .map_err(|_| Error::Unreachable("no answer".into()))?
+            .map_err(|e| Error::Unreachable(e.to_string()))?
+            .to_bytes();
+        if !status.is_success() {
+            let error: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+            return Err(Error::Refused {
+                status: status.as_u16(),
+                code: error["code"].as_str().unwrap_or("refused").to_owned(),
+            });
+        }
+        let bytes = if bytes.is_empty() {
+            Bytes::from_static(b"null")
+        } else {
+            bytes
+        };
+        serde_json::from_slice(&bytes).map_err(|e| Error::Protocol(e.to_string()))
+    }
+}

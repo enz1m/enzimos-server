@@ -172,17 +172,21 @@ async fn serves_https_pinned_to_the_ca() {
     let pki = Arc::new(Pki::new(dir.path()));
     pki.ensure_current(&identity(&[]), OffsetDateTime::now_utc())
         .unwrap();
-    let (chain, key) = pki.leaf_pem().unwrap();
-    let config = axum_server::tls_rustls::RustlsConfig::from_pem(chain, key)
+    let (_, config) = enzimos_server_api::serve::https_config(&pki, &identity(&[])).unwrap();
+    let state = AppState::for_tests(None).0.with_pki(pki.clone());
+    let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
         .await
         .unwrap();
-    let state = AppState::for_tests(None).0.with_pki(pki.clone());
-    let handle = axum_server::Handle::new();
-    let server = axum_server::bind_rustls(SocketAddr::from(([127, 0, 0, 1], 0)), config)
-        .handle(handle.clone())
-        .serve(router(state).into_make_service_with_connect_info::<SocketAddr>());
-    tokio::spawn(server);
-    let addr = handle.listening().await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(enzimos_server_api::serve::serve(
+        listener,
+        config,
+        router(state),
+        async {
+            let _ = stopped.await;
+        },
+    ));
 
     let mut roots = RootCertStore::empty();
     roots
@@ -218,5 +222,5 @@ async fn serves_https_pinned_to_the_ca() {
             .unwrap()
             .starts_with("-----BEGIN CERTIFICATE-----")
     );
-    handle.shutdown();
+    let _ = stop.send(());
 }

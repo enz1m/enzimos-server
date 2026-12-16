@@ -11,7 +11,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::{Error, Result};
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 const SCHEMA: &str = "
 CREATE TABLE accounts (
@@ -75,6 +75,29 @@ CREATE TABLE settings (
 );
 ";
 
+/// Changes from schema 3 to 4: paired devices, and the share password kept
+/// sealed so paired devices can receive it.
+const SCHEMA_4: &str = "
+ALTER TABLE accounts ADD COLUMN share_password_sealed BLOB;
+CREATE TABLE devices (
+    id TEXT PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    features TEXT NOT NULL,
+    cert_sha256 BLOB NOT NULL UNIQUE,
+    paired_at INTEGER NOT NULL,
+    last_seen INTEGER NOT NULL DEFAULT 0,
+    cleanup_until INTEGER NOT NULL DEFAULT 0,
+    quota_bytes INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE repositories (
+    id TEXT PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    device_name TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+";
+
 /// Set by the upgrade to schema 3: share logins made from sign-in passwords
 /// must be cleared once the root service can be reached.
 pub const CLEAR_SHARE_LOGINS: &str = "share-logins-to-clear";
@@ -92,6 +115,8 @@ pub struct AccountRow {
     pub disabled: bool,
     /// When the share password was last set; `None` means no SMB access.
     pub share_password_at: Option<i64>,
+    /// The share password sealed with the server's key, for paired devices.
+    pub share_password_sealed: Option<Vec<u8>>,
 }
 
 /// A session row joined with its account.
@@ -133,6 +158,7 @@ fn account_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AccountRow> {
         totp_last_step: row.get("totp_last_step")?,
         disabled: row.get::<_, i64>("disabled")? != 0,
         share_password_at: row.get("share_password_at")?,
+        share_password_sealed: row.get("share_password_sealed")?,
     })
 }
 
@@ -168,7 +194,7 @@ impl Store {
         let upgrade_3 = format!(
             "{SCHEMA_3} INSERT INTO settings (key, value) VALUES ('{CLEAR_SHARE_LOGINS}', '1');"
         );
-        let steps: [(i64, &str); 3] = [(1, SCHEMA), (2, SCHEMA_2), (3, &upgrade_3)];
+        let steps: [(i64, &str); 4] = [(1, SCHEMA), (2, SCHEMA_2), (3, &upgrade_3), (4, SCHEMA_4)];
         for (to, sql) in steps {
             if version < to {
                 // A fresh database has no share logins to clear.
@@ -241,12 +267,178 @@ pub fn insert_account(
     Ok(conn.last_insert_rowid())
 }
 
-pub fn set_share_password_at(conn: &Connection, id: i64, at: Option<i64>) -> Result<()> {
+pub fn set_share_password_at(
+    conn: &Connection,
+    id: i64,
+    at: Option<i64>,
+    sealed: Option<&[u8]>,
+) -> Result<()> {
     conn.execute(
-        "UPDATE accounts SET share_password_at = ?2 WHERE id = ?1",
-        params![id, at],
+        "UPDATE accounts SET share_password_at = ?2, share_password_sealed = ?3 WHERE id = ?1",
+        params![id, at, sealed],
     )?;
     Ok(())
+}
+
+/// A paired device row.
+#[derive(Debug, Clone)]
+pub struct DeviceRow {
+    pub id: String,
+    pub account_id: i64,
+    pub account: String,
+    pub name: String,
+    pub features: Vec<enzimos_server_protocol::DeviceFeature>,
+    pub cert_sha256: Vec<u8>,
+    pub paired_at: i64,
+    pub last_seen: i64,
+    pub cleanup_until: i64,
+    pub quota_bytes: i64,
+}
+
+fn device_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DeviceRow> {
+    let features: String = row.get("features")?;
+    Ok(DeviceRow {
+        id: row.get("id")?,
+        account_id: row.get("account_id")?,
+        account: row.get("account")?,
+        name: row.get("name")?,
+        features: features
+            .split(',')
+            .filter_map(enzimos_server_protocol::DeviceFeature::parse)
+            .collect(),
+        cert_sha256: row.get("cert_sha256")?,
+        paired_at: row.get("paired_at")?,
+        last_seen: row.get("last_seen")?,
+        cleanup_until: row.get("cleanup_until")?,
+        quota_bytes: row.get("quota_bytes")?,
+    })
+}
+
+const DEVICE_SELECT: &str = "SELECT devices.*, accounts.name AS account FROM devices JOIN accounts ON accounts.id = devices.account_id";
+
+pub fn insert_device(conn: &Connection, device: &DeviceRow) -> Result<()> {
+    let features: Vec<&str> = device.features.iter().map(|f| f.as_str()).collect();
+    conn.execute(
+        "INSERT INTO devices (id, account_id, name, features, cert_sha256, paired_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            device.id,
+            device.account_id,
+            device.name,
+            features.join(","),
+            device.cert_sha256,
+            device.paired_at
+        ],
+    )?;
+    Ok(())
+}
+
+/// Every paired device, newest first; only `account`'s when given.
+pub fn devices(conn: &Connection, account: Option<i64>) -> Result<Vec<DeviceRow>> {
+    let mut stmt = conn.prepare(&format!(
+        "{DEVICE_SELECT} WHERE ?1 IS NULL OR devices.account_id = ?1 ORDER BY paired_at DESC"
+    ))?;
+    let rows = stmt.query_map([account], device_from_row)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn device(conn: &Connection, id: &str) -> Result<Option<DeviceRow>> {
+    Ok(conn
+        .query_row(
+            &format!("{DEVICE_SELECT} WHERE devices.id = ?1"),
+            [id],
+            device_from_row,
+        )
+        .optional()?)
+}
+
+pub fn device_by_certificate(conn: &Connection, sha256: &[u8]) -> Result<Option<DeviceRow>> {
+    Ok(conn
+        .query_row(
+            &format!("{DEVICE_SELECT} WHERE devices.cert_sha256 = ?1"),
+            [sha256],
+            device_from_row,
+        )
+        .optional()?)
+}
+
+pub fn touch_device(conn: &Connection, id: &str, now: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE devices SET last_seen = ?2 WHERE id = ?1",
+        params![id, now],
+    )?;
+    Ok(())
+}
+
+pub fn set_device_cleanup(conn: &Connection, id: &str, until: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE devices SET cleanup_until = ?2 WHERE id = ?1",
+        params![id, until],
+    )?;
+    Ok(())
+}
+
+pub fn set_device_quota(conn: &Connection, id: &str, bytes: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE devices SET quota_bytes = ?2 WHERE id = ?1",
+        params![id, bytes],
+    )?;
+    Ok(())
+}
+
+/// A backup repository. It outlives the device that made it, so another
+/// device of the same account can restore from it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepositoryRow {
+    pub id: String,
+    pub account_id: i64,
+    pub device_name: String,
+    pub created_at: i64,
+}
+
+pub fn ensure_repository(conn: &Connection, row: &RepositoryRow) -> Result<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO repositories (id, account_id, device_name, created_at) VALUES (?1, ?2, ?3, ?4)",
+        params![row.id, row.account_id, row.device_name, row.created_at],
+    )?;
+    Ok(())
+}
+
+pub fn repository(conn: &Connection, id: &str) -> Result<Option<RepositoryRow>> {
+    Ok(conn
+        .query_row(
+            "SELECT id, account_id, device_name, created_at FROM repositories WHERE id = ?1",
+            [id],
+            |r| {
+                Ok(RepositoryRow {
+                    id: r.get(0)?,
+                    account_id: r.get(1)?,
+                    device_name: r.get(2)?,
+                    created_at: r.get(3)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// The account's repositories, newest first.
+pub fn repositories(conn: &Connection, account_id: i64) -> Result<Vec<RepositoryRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, account_id, device_name, created_at FROM repositories WHERE account_id = ?1 ORDER BY created_at DESC",
+    )?;
+    let rows = stmt.query_map([account_id], |r| {
+        Ok(RepositoryRow {
+            id: r.get(0)?,
+            account_id: r.get(1)?,
+            device_name: r.get(2)?,
+            created_at: r.get(3)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Forgets a device; its certificate stops working at once.
+pub fn delete_device(conn: &Connection, id: &str) -> Result<bool> {
+    Ok(conn.execute("DELETE FROM devices WHERE id = ?1", [id])? > 0)
 }
 
 pub fn setting(conn: &Connection, key: &str) -> Result<Option<String>> {
@@ -581,7 +773,7 @@ mod tests {
         let conn = store.conn.lock().unwrap();
         assert_eq!(setting(&conn, CLEAR_SHARE_LOGINS).unwrap(), None);
         let id = insert_account(&conn, "anna", Role::Admin, "hash", 0).unwrap();
-        set_share_password_at(&conn, id, Some(5)).unwrap();
+        set_share_password_at(&conn, id, Some(5), None).unwrap();
         assert_eq!(
             account_by_id(&conn, id).unwrap().unwrap().share_password_at,
             Some(5)

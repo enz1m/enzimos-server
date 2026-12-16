@@ -1,11 +1,16 @@
 //! The enzimOS Server API: routes, the static web UI and their shared state.
 
 pub mod accounts;
+pub mod ai;
 pub mod apps;
 pub mod auth;
 pub mod dashboard;
+pub mod devices;
 pub mod error;
 mod random;
+pub mod restic;
+pub mod seal;
+pub mod serve;
 pub mod settings;
 pub mod stats;
 pub mod storage;
@@ -50,6 +55,9 @@ pub struct Config {
     /// API copies the CA certificate there and, until the first administrator
     /// exists, the setup code. Nothing else can read it.
     pub console_dir: Option<PathBuf>,
+    /// Where devices' backup repositories live: a dataset the root service
+    /// mounts here when an administrator sets up backups.
+    pub backup_dir: Option<PathBuf>,
 }
 
 /// Where the current time comes from; tests move it by hand.
@@ -86,7 +94,14 @@ pub struct AppState {
     setup_token_paths: Vec<PathBuf>,
     pub clock: Clock,
     ui_dir: Option<PathBuf>,
-    pki: Option<Arc<tls::Pki>>,
+    pub(crate) console_dir: Option<PathBuf>,
+    pub(crate) pki: Option<Arc<tls::Pki>>,
+    /// Seals share passwords for paired devices.
+    pub sealer: Arc<seal::Sealer>,
+    /// Pairings waiting for their code.
+    pub pairings: Arc<Mutex<devices::Pairings>>,
+    /// Devices' backup repositories.
+    pub backups: Arc<restic::Backups>,
     /// The root service's read-only queries.
     pub system: Arc<dyn system::SystemClient>,
     /// Live updates for the event stream.
@@ -133,7 +148,11 @@ impl AppState {
             setup_token_paths: paths,
             clock: Clock::System,
             ui_dir: config.ui_dir.clone(),
+            console_dir: config.console_dir.clone(),
             pki: None,
+            sealer: Arc::new(seal::Sealer::open(&config.state_dir.join("share-key"))?),
+            pairings: Arc::default(),
+            backups: Arc::new(restic::Backups::new(config.backup_dir.clone())),
             system: Arc::new(system::BusSystem::default()),
             updates: tokio::sync::broadcast::channel(64).0,
             latest_stats: Arc::default(),
@@ -153,7 +172,11 @@ impl AppState {
             setup_token_paths: Vec::new(),
             clock: Clock::Manual(time.clone()),
             ui_dir,
+            console_dir: None,
             pki: None,
+            sealer: Arc::new(seal::Sealer::for_tests()),
+            pairings: Arc::default(),
+            backups: Arc::default(),
             system: Arc::new(system::FixedSystem::default()),
             updates: tokio::sync::broadcast::channel(64).0,
             latest_stats: Arc::default(),
@@ -169,6 +192,19 @@ impl AppState {
     pub fn with_system(mut self, system: Arc<dyn system::SystemClient>) -> Self {
         self.system = system;
         self
+    }
+
+    /// Keeps devices' backups under `dir`.
+    pub fn with_backups(mut self, dir: PathBuf) -> Self {
+        self.backups = Arc::new(restic::Backups::new(Some(dir)));
+        self
+    }
+
+    /// The most bytes the repository of device `id` may hold; 0 for no limit.
+    pub async fn device_quota(&self, id: &str) -> Result<u64, Error> {
+        let id = id.to_owned();
+        let row = self.store.run(move |conn| store::device(conn, &id)).await?;
+        Ok(row.map_or(0, |d| d.quota_bytes.max(0) as u64))
     }
 
     /// Serves this certificate authority at `/api/v1/tls`.
@@ -245,6 +281,9 @@ pub fn router(state: AppState) -> Router {
         .merge(accounts::routes())
         .merge(settings::routes())
         .merge(apps::routes())
+        .merge(devices::routes())
+        .merge(ai::routes())
+        .merge(restic::routes())
         .fallback(api_not_found)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(SetResponseHeaderLayer::overriding(
@@ -273,6 +312,13 @@ pub fn router(state: AppState) -> Router {
     ))
 }
 
+/// This machine's host name.
+pub fn hostname() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .map(|name| name.trim().to_owned())
+        .unwrap_or_default()
+}
+
 async fn health(State(state): State<AppState>) -> Json<Health> {
     let setup_required = state
         .setup_token
@@ -283,9 +329,7 @@ async fn health(State(state): State<AppState>) -> Json<Health> {
         status: "ok".into(),
         version: env!("CARGO_PKG_VERSION").into(),
         setup_required,
-        hostname: std::fs::read_to_string("/proc/sys/kernel/hostname")
-            .map(|name| name.trim().to_owned())
-            .unwrap_or_default(),
+        hostname: hostname(),
     })
 }
 

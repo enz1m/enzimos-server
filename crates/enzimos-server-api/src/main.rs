@@ -6,12 +6,11 @@ use std::time::Duration;
 
 use axum::http::{StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use axum_server::tls_rustls::RustlsConfig;
 use enzimos_server_api::tls::{Identity, Pki, Renewal};
 use enzimos_server_api::{AppState, Config, router};
 
 const USAGE: &str = "usage: enzimos-server-api [--listen ADDR:PORT] [--redirect-listen ADDR:PORT] \
-[--ui-dir DIR] [--state-dir DIR] [--console-dir DIR] [--plain-http]";
+[--ui-dir DIR] [--state-dir DIR] [--console-dir DIR] [--backup-dir DIR] [--plain-http]";
 
 /// How often the HTTPS certificate is checked for renewal.
 const RENEW_CHECK: Duration = Duration::from_secs(60 * 60);
@@ -32,6 +31,7 @@ fn parse_args() -> Result<Args, String> {
             ui_dir: None,
             state_dir: PathBuf::from("/var/lib/enzimos-server"),
             console_dir: None,
+            backup_dir: Some(PathBuf::from("/srv/backups")),
         },
     };
     let mut it = std::env::args().skip(1);
@@ -49,6 +49,7 @@ fn parse_args() -> Result<Args, String> {
             "--ui-dir" => args.config.ui_dir = Some(value()?.into()),
             "--state-dir" => args.config.state_dir = value()?.into(),
             "--console-dir" => args.config.console_dir = Some(value()?.into()),
+            "--backup-dir" => args.config.backup_dir = Some(value()?.into()),
             "--plain-http" => args.plain_http = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
@@ -166,24 +167,19 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    let tls_config = match pki.leaf_pem() {
-        Ok((chain, key)) => match RustlsConfig::from_pem(chain, key).await {
+    let (certificates, tls_config) =
+        match enzimos_server_api::serve::https_config(&pki, &Identity::current()) {
             Ok(config) => config,
             Err(e) => {
-                eprintln!("cannot load the HTTPS certificate: {e}");
+                eprintln!("cannot load the HTTPS certificate: {}", e.message);
                 return ExitCode::FAILURE;
             }
-        },
-        Err(e) => {
-            eprintln!("cannot read the HTTPS certificate: {}", e.message);
-            return ExitCode::FAILURE;
-        }
-    };
+        };
     state = state.with_pki(pki.clone());
 
     // Renews the certificate before expiry or when names or addresses change,
     // and swaps it in without dropping connections.
-    let renew_config = tls_config.clone();
+    let renewing = certificates.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(RENEW_CHECK);
         interval.tick().await;
@@ -197,9 +193,14 @@ async fn main() -> ExitCode {
             .await;
             match renewed {
                 Ok(Ok((Renewal::Issued, (chain, key)))) => {
-                    match renew_config.reload_from_pem(chain, key).await {
-                        Ok(()) => tracing::info!("renewed the HTTPS certificate"),
-                        Err(e) => tracing::error!(%e, "cannot load the renewed HTTPS certificate"),
+                    match enzimos_server_api::serve::certified_key(&chain, &key) {
+                        Ok(key) => {
+                            renewing.set_server(key);
+                            tracing::info!("renewed the HTTPS certificate");
+                        }
+                        Err(e) => {
+                            tracing::error!(message = %e.message, "cannot load the renewed HTTPS certificate")
+                        }
                     }
                 }
                 Ok(Ok((Renewal::Unchanged, _))) => {}
@@ -209,42 +210,36 @@ async fn main() -> ExitCode {
         }
     });
 
-    let handle = axum_server::Handle::new();
     if let Some(redirect_addr) = args.redirect {
         let https_port = args.listen.port();
         let app = axum::Router::new().fallback(move |uri: Uri, headers: axum::http::HeaderMap| {
             redirect(https_port, uri, headers)
         });
-        let handle = handle.clone();
-        tokio::spawn(async move {
-            if let Err(e) = axum_server::bind(redirect_addr)
-                .handle(handle)
-                .serve(app.into_make_service())
-                .await
-            {
-                tracing::error!(%e, address = %redirect_addr, "HTTP redirect listener stopped");
+        match tokio::net::TcpListener::bind(redirect_addr).await {
+            Ok(listener) => {
+                tokio::spawn(async move {
+                    if let Err(e) = axum::serve(listener, app)
+                        .with_graceful_shutdown(shutdown_signal())
+                        .await
+                    {
+                        tracing::error!(%e, address = %redirect_addr, "HTTP redirect listener stopped");
+                    }
+                });
             }
-        });
-    }
-    let shutdown_handle = handle.clone();
-    tokio::spawn(async move {
-        shutdown_signal().await;
-        shutdown_handle.graceful_shutdown(Some(Duration::from_secs(10)));
-    });
-    tracing::info!(address = %args.listen, "listening");
-    enzimos_server_api::dashboard::spawn_background(state.clone());
-    let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
-    match axum_server::bind_rustls(args.listen, tls_config)
-        .handle(handle)
-        .serve(app)
-        .await
-    {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("cannot serve on {}: {e}", args.listen);
-            ExitCode::FAILURE
+            Err(e) => tracing::error!(%e, address = %redirect_addr, "cannot listen for HTTP"),
         }
     }
+    let listener = match tokio::net::TcpListener::bind(args.listen).await {
+        Ok(listener) => listener,
+        Err(e) => {
+            eprintln!("cannot listen on {}: {e}", args.listen);
+            return ExitCode::FAILURE;
+        }
+    };
+    tracing::info!(address = %args.listen, "listening");
+    enzimos_server_api::dashboard::spawn_background(state.clone());
+    enzimos_server_api::serve::serve(listener, tls_config, router(state), shutdown_signal()).await;
+    ExitCode::SUCCESS
 }
 
 async fn shutdown_signal() {

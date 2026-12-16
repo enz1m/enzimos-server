@@ -35,6 +35,10 @@ const CA_CERT: &str = "ca.pem";
 const CA_KEY: &str = "ca.key";
 const LEAF_CHAIN: &str = "server.pem";
 const LEAF_KEY: &str = "server.key";
+const DEVICE_CA_CERT: &str = "device-ca.pem";
+const DEVICE_CA_KEY: &str = "device-ca.key";
+/// Device certificates last long; removing the device revokes them at once.
+const DEVICE_YEARS: i64 = 10;
 
 /// Address ranges a home server can have: loopback, private IPv4, link-local
 /// and unique-local IPv6. The CA may vouch for addresses in these only.
@@ -239,6 +243,114 @@ impl Pki {
         }
         self.issue_leaf(&names, identity, now)?;
         Ok(Renewal::Issued)
+    }
+
+    /// Creates the authority that signs device certificates, if missing. It is
+    /// separate from the server's CA: it vouches for paired devices only, and
+    /// only to this server.
+    pub fn ensure_device_ca(&self, identity: &Identity, now: OffsetDateTime) -> Result<()> {
+        create_private_dir(&self.dir)?;
+        if self.path(DEVICE_CA_CERT).exists() && self.path(DEVICE_CA_KEY).exists() {
+            return Ok(());
+        }
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(tls_error)?;
+        let mut params = CertificateParams::default();
+        let mut dn = DistinguishedName::new();
+        dn.push(DnType::OrganizationName, "enzimOS Server");
+        dn.push(
+            DnType::CommonName,
+            format!("enzimOS Server devices of {}", identity.hostname),
+        );
+        params.distinguished_name = dn;
+        params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+        params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        params.not_before = now - Duration::hours(1);
+        params.not_after = now + Duration::days(365 * CA_YEARS);
+        params.serial_number = Some(crate::random::bytes::<16>().to_vec().into());
+        let cert = params.self_signed(&key).map_err(tls_error)?;
+        write_atomic(
+            &self.path(DEVICE_CA_KEY),
+            key.serialize_pem().as_bytes(),
+            0o600,
+        )?;
+        write_atomic(&self.path(DEVICE_CA_CERT), cert.pem().as_bytes(), 0o644)
+    }
+
+    /// The device authority's certificate in DER, for verifying devices.
+    pub fn device_ca_der(&self) -> Result<Vec<u8>> {
+        let path = self.path(DEVICE_CA_CERT);
+        let pem = std::fs::read(&path).map_err(|e| io_error(&path, e))?;
+        let (_, parsed) = x509_parser::pem::parse_x509_pem(&pem).map_err(tls_error)?;
+        Ok(parsed.contents)
+    }
+
+    /// Signs a device's certificate request. Only the request's key is used:
+    /// the certificate names the device by `device_id` and allows client
+    /// authentication and nothing else. Returns the PEM and the SHA-256 of
+    /// the DER, which identifies the device.
+    pub fn issue_device(
+        &self,
+        request_pem: &str,
+        device_id: &str,
+        now: OffsetDateTime,
+    ) -> Result<(String, [u8; 32])> {
+        let mut request = rcgen::CertificateSigningRequestParams::from_pem(request_pem)
+            .map_err(|e| Error::bad_request("bad-request", format!("certificate request: {e}")))?;
+        let key_path = self.path(DEVICE_CA_KEY);
+        let key_pem = std::fs::read_to_string(&key_path).map_err(|e| io_error(&key_path, e))?;
+        let key = KeyPair::from_pem(&key_pem).map_err(tls_error)?;
+        let cert_path = self.path(DEVICE_CA_CERT);
+        let ca_pem = std::fs::read_to_string(&cert_path).map_err(|e| io_error(&cert_path, e))?;
+        let issuer = Issuer::from_ca_cert_pem(&ca_pem, &key).map_err(tls_error)?;
+        let mut params = CertificateParams::default();
+        let mut dn = DistinguishedName::new();
+        dn.push(DnType::CommonName, device_id);
+        params.distinguished_name = dn;
+        params.not_before = now - Duration::hours(1);
+        params.not_after = now + Duration::days(365 * DEVICE_YEARS);
+        params.is_ca = IsCa::ExplicitNoCa;
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+        params.use_authority_key_identifier_extension = true;
+        params.serial_number = Some(crate::random::bytes::<16>().to_vec().into());
+        request.params = params;
+        let cert = request.signed_by(&issuer).map_err(tls_error)?;
+        Ok((cert.pem(), Sha256::digest(cert.der()).into()))
+    }
+
+    /// A certificate from the server's CA for exactly `names`, kept in memory:
+    /// apps' HTTPS names. Returns the chain and key in PEM.
+    pub fn issue_names(&self, names: &[String], now: OffsetDateTime) -> Result<(Vec<u8>, Vec<u8>)> {
+        let ca_key_path = self.path(CA_KEY);
+        let ca_key_pem =
+            std::fs::read_to_string(&ca_key_path).map_err(|e| io_error(&ca_key_path, e))?;
+        let ca_key = KeyPair::from_pem(&ca_key_pem).map_err(tls_error)?;
+        let ca_pem = self.ca_pem()?;
+        let issuer = Issuer::from_ca_cert_pem(&ca_pem, &ca_key).map_err(tls_error)?;
+        let mut params = CertificateParams::default();
+        let mut dn = DistinguishedName::new();
+        dn.push(
+            DnType::CommonName,
+            names.first().cloned().unwrap_or_default(),
+        );
+        params.distinguished_name = dn;
+        params.subject_alt_names = names
+            .iter()
+            .filter_map(|n| n.clone().try_into().ok().map(SanType::DnsName))
+            .collect();
+        params.not_before = now - Duration::hours(1);
+        params.not_after = now + Duration::days(LEAF_DAYS);
+        params.is_ca = IsCa::ExplicitNoCa;
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        params.use_authority_key_identifier_extension = true;
+        params.serial_number = Some(crate::random::bytes::<16>().to_vec().into());
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(tls_error)?;
+        let cert = params.signed_by(&key, &issuer).map_err(tls_error)?;
+        Ok((
+            format!("{}{}", cert.pem(), ca_pem).into_bytes(),
+            key.serialize_pem().into_bytes(),
+        ))
     }
 
     fn create_ca(&self, identity: &Identity, now: OffsetDateTime) -> Result<()> {

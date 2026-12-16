@@ -1,0 +1,222 @@
+//! Paired devices and the pairing exchange.
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::Role;
+
+macro_rules! api_type {
+    ($item:item) => {
+        #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+        #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+        #[serde(rename_all = "camelCase")]
+        $item
+    };
+}
+
+/// What a paired device may use. The person picks these when pairing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub enum DeviceFeature {
+    /// Encrypted backups to the server.
+    Backups,
+    /// The server's AI models.
+    Ai,
+    /// The account's shares in Files.
+    Files,
+    /// Server events as desktop notifications.
+    Notifications,
+}
+
+impl DeviceFeature {
+    pub const ALL: [DeviceFeature; 4] = [
+        DeviceFeature::Backups,
+        DeviceFeature::Ai,
+        DeviceFeature::Files,
+        DeviceFeature::Notifications,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DeviceFeature::Backups => "backups",
+            DeviceFeature::Ai => "ai",
+            DeviceFeature::Files => "files",
+            DeviceFeature::Notifications => "notifications",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|f| f.as_str() == value)
+    }
+}
+
+api_type! {
+/// `POST /api/v1/pairing`: a desktop signs in to start pairing.
+pub struct PairingStart {
+    pub name: String,
+    pub password: String,
+    /// The second factor, for accounts that have one.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub totp_code: Option<String>,
+    /// How the device calls itself, such as its host name.
+    pub device_name: String,
+}
+}
+
+api_type! {
+/// The server is showing a code for this pairing.
+pub struct PairingStarted {
+    pub pairing_id: String,
+    /// Unix seconds.
+    #[ts(type = "number")]
+    pub expires_at: i64,
+}
+}
+
+api_type! {
+/// `POST /api/v1/pairing/{id}/exchange`: the desktop's first handshake
+/// message, base64.
+pub struct PairingExchange {
+    pub message: String,
+}
+}
+
+api_type! {
+/// The server's handshake answer and its proof that it knew the code, base64.
+pub struct PairingAnswer {
+    pub message: String,
+    pub tag: String,
+}
+}
+
+api_type! {
+/// `POST /api/v1/pairing/{id}/finish`: the device's certificate request and
+/// its proof over it.
+pub struct PairingFinish {
+    /// A PKCS#10 certificate request in PEM.
+    pub request: String,
+    /// base64.
+    pub tag: String,
+    pub features: Vec<DeviceFeature>,
+}
+}
+
+api_type! {
+/// An SMB share the device's account can open.
+pub struct DeviceShare {
+    pub name: String,
+    pub read_only: bool,
+}
+}
+
+api_type! {
+/// The secrets a paired device keeps for its account.
+pub struct DeviceCredentials {
+    /// The SMB login, the account name.
+    pub share_user: String,
+    /// The account's share password, when it has one.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_password: Option<String>,
+    pub shares: Vec<DeviceShare>,
+}
+}
+
+api_type! {
+/// What a paired device learns about itself and the server.
+pub struct DeviceInfo {
+    pub device: Device,
+    /// The server's host name.
+    pub server: String,
+    pub role: Role,
+    pub credentials: DeviceCredentials,
+    /// Models the server offers, when the device has the AI feature.
+    pub ai_models: Vec<String>,
+    /// The account's backup repositories, when the device has the backups
+    /// feature and the server has a place for backups.
+    pub backups: Vec<BackupRepository>,
+    /// True once an administrator has chosen where backups are kept.
+    pub backups_ready: bool,
+}
+}
+
+api_type! {
+/// Pairing succeeded.
+pub struct PairingResult {
+    /// The device certificate in PEM, signed by the server's device authority.
+    pub certificate: String,
+    /// The server's certificate authority in PEM, for pinning.
+    pub ca_pem: String,
+    pub info: DeviceInfo,
+}
+}
+
+api_type! {
+/// A paired device.
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    pub account: String,
+    pub features: Vec<DeviceFeature>,
+    /// Unix seconds.
+    #[ts(type = "number")]
+    pub paired_at: i64,
+    /// Unix seconds; 0 when never seen after pairing.
+    #[ts(type = "number")]
+    pub last_seen: i64,
+    /// Bytes its backups use.
+    #[ts(type = "number")]
+    pub backup_bytes: u64,
+    /// Unix seconds until which the device may delete old backups; 0 when it may not.
+    #[ts(type = "number")]
+    pub cleanup_until: i64,
+    /// Most bytes its backups may use; 0 for no limit but the pool's space.
+    #[ts(type = "number")]
+    pub quota_bytes: u64,
+}
+}
+
+api_type! {
+/// A backup repository of the account, possibly made by a device that is
+/// no longer paired. Devices of the same account can restore from it.
+pub struct BackupRepository {
+    pub id: String,
+    pub device_name: String,
+    /// True for this device's own repository, the only one it can add to.
+    pub own: bool,
+    #[ts(type = "number")]
+    pub used_bytes: u64,
+}
+}
+
+api_type! {
+/// `PUT /api/v1/devices/{id}/quota`.
+pub struct DeviceQuota {
+    #[ts(type = "number")]
+    pub quota_bytes: u64,
+}
+}
+
+api_type! {
+/// A pairing waiting for its code, shown to the account and to administrators.
+pub struct PendingPairing {
+    pub id: String,
+    pub account: String,
+    pub device_name: String,
+    /// Six digits, shown as `123 456`.
+    pub code: String,
+    /// Unix seconds.
+    #[ts(type = "number")]
+    pub expires_at: i64,
+}
+}
+
+api_type! {
+/// `GET /api/v1/devices`.
+pub struct DeviceList {
+    pub devices: Vec<Device>,
+    pub pending: Vec<PendingPairing>,
+}
+}
