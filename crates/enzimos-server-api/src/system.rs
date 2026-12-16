@@ -37,6 +37,9 @@ pub enum Call {
         name: String,
         password: String,
     },
+    SetTimeZone {
+        zone: String,
+    },
     RemoveShareUser {
         name: String,
     },
@@ -83,6 +86,21 @@ const CODES: &[&str] = &[
     "plan-invalid",
     "plan-changed",
     "request-id-reused",
+    "timezone-failed",
+    "catalogue-unavailable",
+    "already-installed",
+    "policy",
+    "no-gpu",
+    "port-taken",
+    "up-to-date",
+    "storage-added",
+    "permissions-expanded",
+    "app-runtime-failed",
+    "app-unhealthy",
+    "update-rolled-back",
+    "update-rollback-failed",
+    "docker-unavailable",
+    "rollback-failed",
     "operation-cancelled",
     "operation-running",
     "operation-uncertain",
@@ -156,6 +174,9 @@ impl SystemClient for BusSystem {
                     .remove_share_user(&name)
                     .await
                     .map(|()| "null".to_owned()),
+                Call::SetTimeZone { zone } => {
+                    proxy.set_time_zone(&zone).await.map(|()| "null".to_owned())
+                }
             }
             .map_err(bus_error)?;
             serde_json::from_str(&answer).map_err(Error::internal)
@@ -198,6 +219,7 @@ impl SystemClient for FixedSystem {
             Call::Submit { .. } => "submit".into(),
             Call::Status { .. } => "status".into(),
             Call::SetShareUser { .. } | Call::RemoveShareUser { .. } => "share-user".into(),
+            Call::SetTimeZone { .. } => "set-time-zone".into(),
         };
         self.calls.lock().expect("fixture lock").push(call);
         let answer = self
@@ -213,7 +235,7 @@ impl SystemClient for FixedSystem {
                 }
                 Some(answer) => Ok(answer),
                 // Share logins succeed unless a test says otherwise.
-                None if key == "share-user" => Ok(Value::Null),
+                None if key == "share-user" || key == "set-time-zone" => Ok(Value::Null),
                 None => Err(Error::internal(format_args!("no fixture for {key}"))),
             }
         })

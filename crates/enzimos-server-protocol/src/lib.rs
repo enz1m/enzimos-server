@@ -69,6 +69,9 @@ pub struct Account {
     pub role: Role,
     /// Whether sign-in asks for an authenticator code.
     pub totp_enabled: bool,
+    /// Whether the account has a share password; without one it has no
+    /// SMB access.
+    pub share_password: bool,
 }
 }
 
@@ -88,6 +91,11 @@ pub struct SetupRequest {
     pub setup_token: String,
     pub name: String,
     pub password: String,
+    /// The server's time zone, usually the browser's. Left as it is when
+    /// absent.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_zone: Option<String>,
 }
 }
 
@@ -275,7 +283,9 @@ pub struct Notification {
 }
 }
 
+mod apps;
 mod storage;
+pub use apps::*;
 pub use storage::*;
 
 #[cfg(test)]

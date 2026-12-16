@@ -332,6 +332,20 @@ impl Service {
         Ok(())
     }
 
+    /// Sets the server's time zone (an IANA name from the `time-zone` query).
+    async fn set_time_zone(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        zone: String,
+    ) -> Result<(), Error> {
+        self.check_caller(&header, connection).await?;
+        tokio::task::spawn_blocking(move || crate::timezone::set(&zone))
+            .await
+            .map_err(|e| Error::Refused(format!("internal: {e}")))??;
+        Ok(())
+    }
+
     /// Removes a server account's share login and its access to every share.
     async fn remove_share_user(
         &self,
@@ -380,6 +394,7 @@ pub trait ServerSystem {
     fn query(&self, name: &str, params: &str) -> zbus::Result<String>;
     fn set_share_user(&self, name: &str, password: &str) -> zbus::Result<()>;
     fn remove_share_user(&self, name: &str) -> zbus::Result<()>;
+    fn set_time_zone(&self, zone: &str) -> zbus::Result<()>;
     #[zbus(signal)]
     fn changed(&self, request_id: String, state: String) -> zbus::Result<()>;
 }

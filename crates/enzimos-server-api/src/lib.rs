@@ -1,10 +1,12 @@
 //! The enzimOS Server API: routes, the static web UI and their shared state.
 
 pub mod accounts;
+pub mod apps;
 pub mod auth;
 pub mod dashboard;
 pub mod error;
 mod random;
+pub mod settings;
 pub mod stats;
 pub mod storage;
 pub mod store;
@@ -241,6 +243,8 @@ pub fn router(state: AppState) -> Router {
         .merge(dashboard::routes())
         .merge(storage::routes())
         .merge(accounts::routes())
+        .merge(settings::routes())
+        .merge(apps::routes())
         .fallback(api_not_found)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(SetResponseHeaderLayer::overriding(
@@ -260,7 +264,8 @@ pub fn router(state: AppState) -> Router {
     ))
     .layer(SetResponseHeaderLayer::overriding(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY")))
     .layer(SetResponseHeaderLayer::overriding(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer")))
-    .layer(SetResponseHeaderLayer::overriding(
+    // Responses that set a stricter policy (app icons) keep it.
+    .layer(SetResponseHeaderLayer::if_not_present(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(
             "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",

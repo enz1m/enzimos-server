@@ -1,0 +1,186 @@
+{
+  "name": "enzimos-app-gallery",
+  "networks": {
+    "app": {
+      "driver": "bridge"
+    }
+  },
+  "services": {
+    "db": {
+      "cap_add": [
+        "CHOWN",
+        "SETUID",
+        "SETGID",
+        "DAC_OVERRIDE",
+        "FOWNER"
+      ],
+      "cap_drop": [
+        "ALL"
+      ],
+      "environment": {
+        "POSTGRES_PASSWORD": "generated-secret",
+        "POSTGRES_USER": "gallery"
+      },
+      "healthcheck": {
+        "interval": "10s",
+        "retries": 5,
+        "start_period": "0s",
+        "test": [
+          "CMD-SHELL",
+          "pg_isready -U gallery"
+        ],
+        "timeout": "10s"
+      },
+      "image": "docker.io/library/postgres:16@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "labels": {
+        "dev.enzim.server.app": "gallery",
+        "dev.enzim.server.version": "2.4.1"
+      },
+      "logging": {
+        "driver": "local",
+        "options": {
+          "max-file": "3",
+          "max-size": "10m"
+        }
+      },
+      "networks": [
+        "app"
+      ],
+      "pids_limit": 4096,
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "shm_size": "128m",
+      "volumes": [
+        {
+          "bind": {
+            "create_host_path": false
+          },
+          "read_only": false,
+          "source": "/srv/pools/tank/app-gallery/postgres",
+          "target": "/var/lib/postgresql/data",
+          "type": "bind"
+        }
+      ]
+    },
+    "ml": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "image": "ghcr.io/example/gallery-ml:v2.4.1@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "labels": {
+        "dev.enzim.server.app": "gallery",
+        "dev.enzim.server.version": "2.4.1"
+      },
+      "logging": {
+        "driver": "local",
+        "options": {
+          "max-file": "3",
+          "max-size": "10m"
+        }
+      },
+      "mem_limit": "4096m",
+      "networks": [
+        "app"
+      ],
+      "pids_limit": 4096,
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "volumes": [
+        {
+          "bind": {
+            "create_host_path": false
+          },
+          "read_only": false,
+          "source": "/srv/pools/tank/app-gallery/models",
+          "target": "/cache",
+          "type": "bind"
+        }
+      ]
+    },
+    "server": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "depends_on": {
+        "db": {
+          "condition": "service_healthy"
+        }
+      },
+      "environment": {
+        "DB_URL": "postgres://gallery:generated-secret@db/gallery",
+        "PUBLIC_URL": "http://tower.local:2283",
+        "TZ": "Europe/Dublin"
+      },
+      "healthcheck": {
+        "interval": "30s",
+        "retries": 5,
+        "start_period": "60s",
+        "test": [
+          "CMD",
+          "wget",
+          "-q",
+          "-O-",
+          "http://localhost:2283/health"
+        ],
+        "timeout": "10s"
+      },
+      "image": "ghcr.io/example/gallery-server:v2.4.1@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "labels": {
+        "dev.enzim.server.app": "gallery",
+        "dev.enzim.server.version": "2.4.1"
+      },
+      "logging": {
+        "driver": "local",
+        "options": {
+          "max-file": "3",
+          "max-size": "10m"
+        }
+      },
+      "networks": [
+        "app"
+      ],
+      "pids_limit": 4096,
+      "ports": [
+        {
+          "protocol": "tcp",
+          "published": "2283",
+          "target": 2283
+        },
+        {
+          "protocol": "udp",
+          "published": "2284",
+          "target": 2284
+        }
+      ],
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "user": "20100:961",
+      "volumes": [
+        {
+          "bind": {
+            "create_host_path": false
+          },
+          "read_only": false,
+          "source": "/srv/pools/tank/photos",
+          "target": "/photos",
+          "type": "bind"
+        },
+        {
+          "bind": {
+            "create_host_path": false
+          },
+          "read_only": false,
+          "source": "/srv/pools/tank/app-gallery/upload",
+          "target": "/data",
+          "type": "bind"
+        }
+      ]
+    }
+  }
+}

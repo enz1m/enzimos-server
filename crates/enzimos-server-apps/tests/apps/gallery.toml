@@ -1,0 +1,60 @@
+id = "gallery"
+name = "Gallery"
+version = "2.4.1"
+summary = "Photos and videos, with search"
+description = "A sample app with a web service, a database and a GPU worker."
+categories = ["photos"]
+license = "AGPL-3.0-only"
+homepage = "https://example.org/gallery"
+manual_migrations = true
+
+[web]
+service = "server"
+port = 2283
+
+[storage.photos]
+kind = "share"
+access = "rw"
+label = "Photos folder"
+
+[storage.data]
+kind = "data"
+access = "rw"
+label = "App data"
+
+[devices]
+gpu = "optional"
+
+[network]
+lan_ports = [{ service = "server", port = 2284, protocol = "udp", purpose = "Discovery by the phone app" }]
+
+[integrations]
+ai = true
+
+[health]
+timeout_seconds = 600
+
+[services.server]
+image = "ghcr.io/example/gallery-server:v2.4.1@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+environment = { TZ = "{{time_zone}}", DB_URL = "postgres://gallery:{{secret:db}}@{{service:db}}/gallery", PUBLIC_URL = "{{web_url}}" }
+mounts = [
+  { storage = "photos", target = "/photos" },
+  { storage = "data", path = "upload", target = "/data" },
+]
+depends_on = ["db"]
+user = "{{uid}}:{{gid}}"
+healthcheck = { test = ["CMD", "wget", "-q", "-O-", "http://localhost:2283/health"], start_period_seconds = 60 }
+
+[services.ml]
+image = "ghcr.io/example/gallery-ml:v2.4.1@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+gpu = true
+memory_mb = 4096
+mounts = [{ storage = "data", path = "models", target = "/cache" }]
+
+[services.db]
+image = "docker.io/library/postgres:16@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+environment = { POSTGRES_PASSWORD = "{{secret:db}}", POSTGRES_USER = "gallery" }
+mounts = [{ storage = "data", path = "postgres", target = "/var/lib/postgresql/data" }]
+capabilities = ["CHOWN", "SETUID", "SETGID", "DAC_OVERRIDE", "FOWNER"]
+shm_mb = 128
+healthcheck = { test = ["CMD-SHELL", "pg_isready -U gallery"], interval_seconds = 10 }

@@ -6,3 +6,11 @@
 # it has a Mesa hardware driver (Intel, AMD, nouveau) and the CPU otherwise;
 # "gpu" or "cpu" forces one. Takes effect when the console restarts.
 # rendering = "auto"
+
+[apps]
+# Where the signed app catalogue comes from. The trusted root is shipped in
+# the package; plain-HTTP addresses need lab_http = true (test setups only).
+# root = "/usr/share/enzimos-server/app-catalogue-root.json"
+# metadata_url = "https://apps.enzim.dev/server/metadata/"
+# targets_url = "https://apps.enzim.dev/server/targets/"
+# lab_http = false

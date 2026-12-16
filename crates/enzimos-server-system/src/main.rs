@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use enzimos_server_system::apps;
 use enzimos_server_system::query::Disks;
 use enzimos_server_system::storage::state::StateFiles;
 use enzimos_server_system::storage::{import, pools, queries, shares, snapshots};
@@ -75,6 +76,7 @@ async fn main() -> ExitCode {
         }
     };
     let storage = StateFiles::system();
+    let apps = apps::Apps::system(storage.clone());
     let registry = Registry::default()
         .with(pools::PoolCreate {
             state: storage.clone(),
@@ -97,6 +99,10 @@ async fn main() -> ExitCode {
         .with(snapshots::PolicySet {
             state: storage.clone(),
         })
+        .with(apps::AppInstall(apps.clone()))
+        .with(apps::AppUpdate(apps.clone()))
+        .with(apps::AppRemove(apps.clone()))
+        .with(apps::AppControl(apps.clone()))
         .with(snapshots::SnapshotCreate {
             state: storage.clone(),
         });
@@ -107,6 +113,11 @@ async fn main() -> ExitCode {
             .with(queries::Storage {
                 state: storage.clone(),
             })
+            .with(queries::TimeZone)
+            .with(apps::AppsQuery(apps.clone()))
+            .with(apps::DetailsQuery(apps.clone()))
+            .with(apps::IconQuery(apps.clone()))
+            .with(apps::LogsQuery(apps.clone()))
             .with(queries::Snapshots {
                 state: storage.clone(),
             }),

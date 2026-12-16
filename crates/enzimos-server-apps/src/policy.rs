@@ -1,0 +1,415 @@
+//! What a template may ask for, checked in the catalogue's CI and again by
+//! the server before installing; and what a rendered compose file may
+//! contain, checked by the server before running it.
+
+use std::collections::BTreeSet;
+
+use serde_json::Value;
+
+use crate::schema::{Access, App, GpuUse, StorageKind};
+
+/// Capabilities an app may request. Everything else is dropped; nothing
+/// that reaches the host (SYS_ADMIN, NET_ADMIN, SYS_MODULE, ...) is listed.
+pub const ALLOWED_CAPABILITIES: &[&str] = &[
+    "CHOWN",
+    "DAC_OVERRIDE",
+    "FOWNER",
+    "FSETID",
+    "KILL",
+    "NET_BIND_SERVICE",
+    "SETGID",
+    "SETUID",
+];
+
+pub const CATEGORIES: &[&str] = &[
+    "ai",
+    "backup",
+    "development",
+    "documents",
+    "files",
+    "home",
+    "media",
+    "monitoring",
+    "music",
+    "network",
+    "passwords",
+    "photos",
+    "productivity",
+    "security",
+];
+
+/// Placeholders a template may use in environment values.
+const PLACEHOLDERS: &[&str] = &["time_zone", "web_url", "uid", "gid"];
+
+fn valid_id(id: &str) -> bool {
+    let mut bytes = id.bytes();
+    matches!(bytes.next(), Some(b'a'..=b'z'))
+        && id.len() <= 32
+        && !id.ends_with('-')
+        && bytes.all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+}
+
+fn valid_key(key: &str) -> bool {
+    let mut bytes = key.bytes();
+    matches!(bytes.next(), Some(b'a'..=b'z'))
+        && key.len() <= 32
+        && bytes.all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
+}
+
+/// `registry/repository[:tag]@sha256:<64 hex>`, with an explicit registry.
+pub fn pinned_image(image: &str) -> bool {
+    let Some((name, digest)) = image.split_once("@sha256:") else {
+        return false;
+    };
+    let Some((registry, path)) = name.split_once('/') else {
+        return false;
+    };
+    let path = path.rsplit_once(':').map_or(path, |(p, tag)| {
+        if tag.is_empty() || tag.contains('/') {
+            ""
+        } else {
+            p
+        }
+    });
+    digest.len() == 64
+        && digest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && (registry.contains('.') || registry.contains(':'))
+        && registry
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-:".contains(&b))
+        && !path.is_empty()
+        && path
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-/".contains(&b))
+}
+
+fn clean_path(path: &str, absolute: bool) -> bool {
+    path.starts_with('/') == absolute
+        && !path.split('/').any(|c| c == ".." || c == ".")
+        && !path.contains("//")
+        && !path.contains('\0')
+        && path.len() <= 256
+}
+
+/// Placeholders used in a value, or the unknown one.
+fn placeholders(value: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    let mut rest = value;
+    while let Some(start) = rest.find("{{") {
+        let after = &rest[start + 2..];
+        let end = after
+            .find("}}")
+            .ok_or_else(|| format!("unclosed placeholder in {value:?}"))?;
+        let name = &after[..end];
+        let known = PLACEHOLDERS.contains(&name)
+            || name.strip_prefix("secret:").is_some_and(valid_key)
+            || name.strip_prefix("service:").is_some_and(valid_key);
+        if !known {
+            return Err(format!("unknown placeholder {{{{{name}}}}}"));
+        }
+        out.push(name.to_owned());
+        rest = &after[end + 2..];
+    }
+    Ok(out)
+}
+
+/// Every problem with a template; empty means it passes.
+pub fn check(app: &App) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut fail = |p: String| problems.push(p);
+    if !valid_id(&app.id) {
+        fail(format!("id {:?}: lowercase letters, digits and -", app.id));
+    }
+    for (field, value, max) in [
+        ("name", &app.name, 40),
+        ("version", &app.version, 40),
+        ("summary", &app.summary, 80),
+        ("description", &app.description, 2000),
+        ("license", &app.license, 80),
+        ("homepage", &app.homepage, 200),
+    ] {
+        if value.trim().is_empty() || value.len() > max {
+            fail(format!("{field} must be set and at most {max} characters"));
+        }
+    }
+    if !app.homepage.starts_with("https://") {
+        fail("homepage must be an https:// address".into());
+    }
+    if app.categories.is_empty() {
+        fail("at least one category".into());
+    }
+    for category in &app.categories {
+        if !CATEGORIES.contains(&category.as_str()) {
+            fail(format!("unknown category {category}"));
+        }
+    }
+    if app.services.is_empty() || app.services.len() > 8 {
+        fail("one to eight services".into());
+    }
+    if !(30..=1800).contains(&app.health.timeout_seconds) {
+        fail("health timeout between 30 and 1800 seconds".into());
+    }
+    if let Some(web) = &app.web {
+        if !app.services.contains_key(&web.service) {
+            fail(format!("web service {} does not exist", web.service));
+        }
+        if web.port == 0 || !clean_path(&web.path, true) {
+            fail("web port and path".into());
+        }
+    }
+    for (key, storage) in &app.storage {
+        if !valid_key(key) {
+            fail(format!("storage key {key:?}"));
+        }
+        if storage.kind == StorageKind::Data && storage.access != Access::Rw {
+            fail(format!("storage {key}: app data is read-write"));
+        }
+        if storage.label.trim().is_empty() {
+            fail(format!("storage {key} needs a label"));
+        }
+    }
+    let mut used = BTreeSet::new();
+    let mut gpu_used = false;
+    let names: BTreeSet<&str> = app.services.keys().map(String::as_str).collect();
+    for (name, service) in &app.services {
+        if !valid_key(name) {
+            fail(format!("service name {name:?}"));
+        }
+        if !pinned_image(&service.image) {
+            fail(format!(
+                "service {name}: image must name its registry and be pinned by sha256 digest"
+            ));
+        }
+        for mount in &service.mounts {
+            let Some(storage) = app.storage.get(&mount.storage) else {
+                fail(format!(
+                    "service {name}: mount of undeclared storage {}",
+                    mount.storage
+                ));
+                continue;
+            };
+            used.insert(mount.storage.clone());
+            if storage.access == Access::Ro && !mount.read_only {
+                fail(format!(
+                    "service {name}: {} is declared read-only but mounted writable",
+                    mount.storage
+                ));
+            }
+            if !clean_path(&mount.target, true) || mount.target == "/" {
+                fail(format!("service {name}: mount target {:?}", mount.target));
+            }
+            if !mount.path.is_empty() && !clean_path(&mount.path, false) {
+                fail(format!("service {name}: mount path {:?}", mount.path));
+            }
+        }
+        for cap in &service.capabilities {
+            if !ALLOWED_CAPABILITIES.contains(&cap.as_str()) {
+                fail(format!("service {name}: capability {cap} is not allowed"));
+            }
+        }
+        for target in &service.tmpfs {
+            if !clean_path(target, true) {
+                fail(format!("service {name}: tmpfs {target:?}"));
+            }
+        }
+        for dependency in &service.depends_on {
+            if !names.contains(dependency.as_str()) || dependency == name {
+                fail(format!(
+                    "service {name}: depends on unknown service {dependency}"
+                ));
+            }
+        }
+        for (key, value) in &service.environment {
+            if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                fail(format!("service {name}: environment name {key:?}"));
+            }
+            match placeholders(value) {
+                Ok(found) => {
+                    for p in found {
+                        if let Some(other) = p.strip_prefix("service:")
+                            && !names.contains(other)
+                        {
+                            fail(format!("service {name}: {{{{{p}}}}} names no service"));
+                        }
+                    }
+                }
+                Err(e) => fail(format!("service {name}: {e}")),
+            }
+        }
+        if service.gpu {
+            gpu_used = true;
+            if app.devices.gpu == GpuUse::None {
+                fail(format!(
+                    "service {name} wants the GPU, but [devices] gpu is none"
+                ));
+            }
+        }
+        if let Some(health) = &service.healthcheck
+            && health.test.first().map(String::as_str) != Some("CMD")
+            && health.test.first().map(String::as_str) != Some("CMD-SHELL")
+        {
+            fail(format!(
+                "service {name}: healthcheck test starts with CMD or CMD-SHELL"
+            ));
+        }
+        if service
+            .user
+            .as_deref()
+            .is_some_and(|u| u == "root" || u == "0" || u.starts_with("0:"))
+        {
+            fail(format!(
+                "service {name}: say nothing rather than asking for root explicitly"
+            ));
+        }
+    }
+    if app.devices.gpu != GpuUse::None && !gpu_used {
+        fail("[devices] gpu is declared, but no service uses it".into());
+    }
+    for key in app.storage.keys() {
+        if !used.contains(key) {
+            fail(format!("storage {key} is declared but never mounted"));
+        }
+    }
+    if let Some(host) = &app.network.host {
+        if !names.contains(host.service.as_str()) {
+            fail(format!("host network for unknown service {}", host.service));
+        }
+        if host.reason.trim().len() < 20 {
+            fail("host network needs a reason for reviewers".into());
+        }
+    }
+    let mut ports = BTreeSet::new();
+    if let Some(web) = &app.web {
+        ports.insert((web.port, crate::schema::Protocol::Tcp));
+    }
+    for port in &app.network.lan_ports {
+        if !names.contains(port.service.as_str()) {
+            fail(format!(
+                "LAN port {} of unknown service {}",
+                port.port, port.service
+            ));
+        }
+        if port.port == 0 || port.purpose.trim().is_empty() {
+            fail(format!("LAN port {}: a port and its purpose", port.port));
+        }
+        if !ports.insert((port.port, port.protocol)) {
+            fail(format!("LAN port {} is listed twice", port.port));
+        }
+    }
+    problems
+}
+
+/// Checks a rendered compose file: the last line of defence, run by the
+/// server on exactly what it is about to start. `allowed_paths` are the host
+/// folders this install may mount.
+pub fn check_rendered(app: &App, compose: &Value, allowed_paths: &[String]) -> Vec<String> {
+    let mut problems = Vec::new();
+    let Some(services) = compose["services"].as_object() else {
+        return vec!["no services".into()];
+    };
+    for (name, service) in services {
+        let Some(declared) = app.services.get(name) else {
+            problems.push(format!("{name}: not in the template"));
+            continue;
+        };
+        if service["image"].as_str() != Some(declared.image.as_str()) {
+            problems.push(format!("{name}: image differs from the template"));
+        }
+        for forbidden in [
+            "privileged",
+            "pid",
+            "ipc",
+            "userns_mode",
+            "cgroup_parent",
+            "volumes_from",
+            "devices_cgroup_rules",
+            "sysctls",
+            "build",
+        ] {
+            if !service[forbidden].is_null() && service[forbidden] != Value::Bool(false) {
+                problems.push(format!("{name}: {forbidden} is not allowed"));
+            }
+        }
+        if service["cap_drop"] != serde_json::json!(["ALL"]) {
+            problems.push(format!("{name}: must drop every capability"));
+        }
+        for cap in service["cap_add"].as_array().into_iter().flatten() {
+            if !cap.as_str().is_some_and(|c| {
+                declared.capabilities.iter().any(|d| d == c) && ALLOWED_CAPABILITIES.contains(&c)
+            }) {
+                problems.push(format!("{name}: capability {cap}"));
+            }
+        }
+        if !service["security_opt"]
+            .as_array()
+            .is_some_and(|o| o.contains(&Value::from("no-new-privileges:true")))
+        {
+            problems.push(format!("{name}: no-new-privileges is required"));
+        }
+        let host = app
+            .network
+            .host
+            .as_ref()
+            .is_some_and(|h| &h.service == name);
+        match service["network_mode"].as_str() {
+            None => {}
+            Some("host") if host => {}
+            Some(other) => problems.push(format!("{name}: network mode {other}")),
+        }
+        for volume in service["volumes"].as_array().into_iter().flatten() {
+            let source = volume["source"].as_str().unwrap_or_default();
+            let inside = allowed_paths
+                .iter()
+                .any(|p| source == p || source.starts_with(&format!("{p}/")));
+            if volume["type"] != "bind" || !inside || source.contains("/../") {
+                problems.push(format!("{name}: volume {source}"));
+            }
+        }
+        for device in service["devices"].as_array().into_iter().flatten() {
+            let ok = declared.gpu && device.as_str().is_some_and(|d| d.starts_with("/dev/dri"));
+            if !ok {
+                problems.push(format!("{name}: device {device}"));
+            }
+        }
+    }
+    problems
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_pinning() {
+        let digest = "a".repeat(64);
+        for good in [
+            format!("docker.io/jellyfin/jellyfin@sha256:{digest}"),
+            format!("ghcr.io/immich-app/immich-server:v2.4.1@sha256:{digest}"),
+            format!("localhost:5000/test/app@sha256:{digest}"),
+        ] {
+            assert!(pinned_image(&good), "{good}");
+        }
+        for bad in [
+            "docker.io/jellyfin/jellyfin:latest".to_owned(),
+            format!("jellyfin/jellyfin@sha256:{digest}"),
+            format!("docker.io/jellyfin/jellyfin@sha256:{}", "a".repeat(63)),
+            format!("docker.io/Jellyfin/jellyfin@sha256:{digest}"),
+            format!("docker.io/jellyfin/jellyfin@sha512:{digest}"),
+        ] {
+            assert!(!pinned_image(&bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn placeholder_names() {
+        assert_eq!(
+            placeholders("{{time_zone}}x{{secret:db}}").unwrap(),
+            ["time_zone", "secret:db"]
+        );
+        assert!(placeholders("{{home}}").is_err());
+        assert!(placeholders("{{secret:../x}}").is_err());
+        assert!(placeholders("{{time_zone").is_err());
+    }
+}

@@ -1,0 +1,110 @@
+//! Apps: the catalogue as the dashboard shows it, and installed apps.
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+/// How an app uses a piece of storage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct AppStorage {
+    pub key: String,
+    /// `share` (the administrator picks one) or `data` (the app's dataset).
+    pub kind: String,
+    /// `ro` or `rw`.
+    pub access: String,
+    pub label: String,
+}
+
+/// What an app may use, for review.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct AppPermissions {
+    pub storage: Vec<AppStorage>,
+    /// `none`, `optional` or `required`.
+    pub gpu: String,
+    pub host_network: bool,
+    /// Ports reachable from the home network besides the web interface,
+    /// such as `2284/udp`.
+    pub lan_ports: Vec<String>,
+    pub capabilities: Vec<String>,
+    pub ai: bool,
+}
+
+/// An app in the catalogue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogueApp {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub summary: String,
+    pub categories: Vec<String>,
+    pub license: String,
+    pub has_icon: bool,
+    pub manual_migrations: bool,
+    pub permissions: AppPermissions,
+}
+
+/// The parts of an app's template the install form needs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct AppDetails {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub homepage: String,
+    pub permissions: AppPermissions,
+    /// The web interface's port inside the app, if it has one.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_port: Option<u16>,
+    /// The server has a GPU the app could use.
+    pub gpu_available: bool,
+}
+
+/// An installed app.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledApp {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    /// `running`, `starting`, `unhealthy` or `stopped`.
+    pub status: String,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_url: Option<String>,
+    /// The dataset that holds its data.
+    pub dataset: String,
+    pub gpu: bool,
+    /// Storage key to the share or folder it uses.
+    pub storage: Vec<(String, String)>,
+    /// The catalogue's newer version, if any.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<String>,
+    /// What the update would newly allow, which needs consent.
+    pub update_expansions: Vec<String>,
+    pub manual_migrations: bool,
+    pub has_icon: bool,
+}
+
+/// `GET /api/v1/apps`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct AppsOverview {
+    pub catalogue: Vec<CatalogueApp>,
+    /// Why the catalogue could not be fetched, if it could not; the last
+    /// verified one is shown meanwhile.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalogue_problem: Option<String>,
+    pub installed: Vec<InstalledApp>,
+}

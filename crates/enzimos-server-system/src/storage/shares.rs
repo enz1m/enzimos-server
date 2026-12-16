@@ -144,12 +144,13 @@ fn is_ours(name: &str) -> Option<bool> {
     Some(entry.split(':').nth(4) == Some(COMMENT))
 }
 
-/// Creates the share login if needed and sets its Samba password.
+/// Creates the share login if needed and sets its Samba password. An empty
+/// password removes the Samba password, so the login has no SMB access.
 pub fn set_user(name: &str, password: &str) -> Result<(), Refusal> {
     if !valid_user(name) {
         return Err(Refusal("request-invalid", "not an account name".into()));
     }
-    if password.is_empty() || password.len() > 1024 || password.contains(['\n', '\r', '\0']) {
+    if password.len() > 1024 || password.contains(['\n', '\r', '\0']) {
         return Err(Refusal("request-invalid", "unusable password".into()));
     }
     match is_ours(name) {
@@ -182,6 +183,13 @@ pub fn set_user(name: &str, password: &str) -> Result<(), Refusal> {
                 ],
             )?;
         }
+    }
+    if password.is_empty() {
+        // `pdbedit -L -u` fails when there is no Samba entry: nothing to do.
+        if try_run("pdbedit", &["-L", "-u", name]).is_some() {
+            run("user-failed", "smbpasswd", &["-x", name])?;
+        }
+        return Ok(());
     }
     let mut child = Command::new("smbpasswd")
         .args(["-s", "-a", name])

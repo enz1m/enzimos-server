@@ -11,7 +11,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::{Error, Result};
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA: &str = "
 CREATE TABLE accounts (
@@ -65,6 +65,20 @@ CREATE TABLE disk_health (
 );
 ";
 
+/// Changes from schema 2 to 3: a share password separate from the sign-in
+/// password, and a small key-value table for one-off work.
+const SCHEMA_3: &str = "
+ALTER TABLE accounts ADD COLUMN share_password_at INTEGER;
+CREATE TABLE settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+";
+
+/// Set by the upgrade to schema 3: share logins made from sign-in passwords
+/// must be cleared once the root service can be reached.
+pub const CLEAR_SHARE_LOGINS: &str = "share-logins-to-clear";
+
 /// An account row.
 #[derive(Debug, Clone)]
 pub struct AccountRow {
@@ -76,6 +90,8 @@ pub struct AccountRow {
     pub totp_pending: Option<Vec<u8>>,
     pub totp_last_step: i64,
     pub disabled: bool,
+    /// When the share password was last set; `None` means no SMB access.
+    pub share_password_at: Option<i64>,
 }
 
 /// A session row joined with its account.
@@ -116,6 +132,7 @@ fn account_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AccountRow> {
         totp_pending: row.get("totp_pending")?,
         totp_last_step: row.get("totp_last_step")?,
         disabled: row.get::<_, i64>("disabled")? != 0,
+        share_password_at: row.get("share_password_at")?,
     })
 }
 
@@ -142,22 +159,25 @@ impl Store {
             "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;",
         )?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        match version {
-            0 => {
-                conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA} {SCHEMA_2} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
-                ))?;
-            }
-            1 => {
-                conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_2} PRAGMA user_version = 2; COMMIT;"
-                ))?;
-            }
-            SCHEMA_VERSION => {}
-            newer => {
-                return Err(Error::internal(format_args!(
-                    "database schema {newer} is newer than this server ({SCHEMA_VERSION})"
-                )));
+        if version > SCHEMA_VERSION {
+            return Err(Error::internal(format_args!(
+                "database schema {version} is newer than this server ({SCHEMA_VERSION})"
+            )));
+        }
+        // Each step runs in its own transaction, oldest first.
+        let upgrade_3 = format!(
+            "{SCHEMA_3} INSERT INTO settings (key, value) VALUES ('{CLEAR_SHARE_LOGINS}', '1');"
+        );
+        let steps: [(i64, &str); 3] = [(1, SCHEMA), (2, SCHEMA_2), (3, &upgrade_3)];
+        for (to, sql) in steps {
+            if version < to {
+                // A fresh database has no share logins to clear.
+                let sql = if version == 0 && to == 3 {
+                    SCHEMA_3
+                } else {
+                    sql
+                };
+                conn.execute_batch(&format!("BEGIN; {sql} PRAGMA user_version = {to}; COMMIT;"))?;
             }
         }
         Ok(Self {
@@ -219,6 +239,33 @@ pub fn insert_account(
         params![name, role_name(role), password_hash, now],
     )?;
     Ok(conn.last_insert_rowid())
+}
+
+pub fn set_share_password_at(conn: &Connection, id: i64, at: Option<i64>) -> Result<()> {
+    conn.execute(
+        "UPDATE accounts SET share_password_at = ?2 WHERE id = ?1",
+        params![id, at],
+    )?;
+    Ok(())
+}
+
+pub fn setting(conn: &Connection, key: &str) -> Result<Option<String>> {
+    Ok(conn
+        .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+            r.get(0)
+        })
+        .optional()?)
+}
+
+pub fn set_setting(conn: &Connection, key: &str, value: Option<&str>) -> Result<()> {
+    match value {
+        Some(v) => conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = ?2",
+            params![key, v],
+        )?,
+        None => conn.execute("DELETE FROM settings WHERE key = ?1", [key])?,
+    };
+    Ok(())
 }
 
 /// Every account, by name.
@@ -518,7 +565,26 @@ mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
-        assert!(account_by_name(&conn, "anna").unwrap().is_some());
+        let anna = account_by_name(&conn, "anna").unwrap().unwrap();
+        assert_eq!(anna.share_password_at, None);
         insert_notification(&conn, 1, NotificationLevel::Info, "t", "b").unwrap();
+        // Share logins from before schema 3 used sign-in passwords.
+        assert_eq!(
+            setting(&conn, CLEAR_SHARE_LOGINS).unwrap().as_deref(),
+            Some("1")
+        );
+    }
+
+    #[test]
+    fn a_fresh_database_has_no_share_logins_to_clear() {
+        let store = Store::in_memory().unwrap();
+        let conn = store.conn.lock().unwrap();
+        assert_eq!(setting(&conn, CLEAR_SHARE_LOGINS).unwrap(), None);
+        let id = insert_account(&conn, "anna", Role::Admin, "hash", 0).unwrap();
+        set_share_password_at(&conn, id, Some(5)).unwrap();
+        assert_eq!(
+            account_by_id(&conn, id).unwrap().unwrap().share_password_at,
+            Some(5)
+        );
     }
 }

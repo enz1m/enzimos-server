@@ -209,6 +209,8 @@ pub fn spawn_background(state: AppState) {
         let mut interval = tokio::time::interval(DISK_CHECK_INTERVAL);
         loop {
             interval.tick().await;
+            // Retried every round until it has run once completely.
+            crate::accounts::clear_legacy_share_logins(&state).await;
             if let Err(e) = check_disks(&state).await {
                 tracing::warn!(message = %e.message, "disk health check failed");
             }

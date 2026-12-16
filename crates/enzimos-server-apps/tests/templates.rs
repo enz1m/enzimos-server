@@ -1,0 +1,224 @@
+//! Templates: the policy's accepts and rejects, and golden rendered output.
+
+use std::collections::BTreeMap;
+
+use enzimos_server_apps::{Install, catalogue, parse, policy, render};
+
+const GALLERY: &str = include_str!("apps/gallery.toml");
+
+fn install(gpu: bool) -> Install {
+    Install {
+        project: "enzimos-app-gallery".into(),
+        time_zone: "Europe/Dublin".into(),
+        web_url: "http://tower.local:2283".into(),
+        uid: 20100,
+        gid: 961,
+        storage: BTreeMap::from([
+            ("photos".to_owned(), "/srv/pools/tank/photos".to_owned()),
+            ("data".to_owned(), "/srv/pools/tank/app-gallery".to_owned()),
+        ]),
+        secrets: BTreeMap::from([("db".to_owned(), "generated-secret".to_owned())]),
+        gpu: gpu.then_some(989),
+        web_port: Some(2283),
+    }
+}
+
+/// Compares with `tests/golden/NAME.json`; `UPDATE_GOLDEN=1` rewrites it.
+fn golden(name: &str, value: &serde_json::Value) {
+    let path = format!("{}/tests/golden/{name}.json", env!("CARGO_MANIFEST_DIR"));
+    let text = serde_json::to_string_pretty(value).unwrap() + "\n";
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        std::fs::write(&path, &text).unwrap();
+    }
+    let expected = std::fs::read_to_string(&path).unwrap_or_default();
+    assert_eq!(
+        text, expected,
+        "{name} differs from {path}; rerun with UPDATE_GOLDEN=1 after review"
+    );
+}
+
+#[test]
+fn the_sample_passes_and_renders() {
+    let app = parse(GALLERY).unwrap();
+    assert_eq!(policy::check(&app), Vec::<String>::new());
+    let allowed = vec![
+        "/srv/pools/tank/photos".to_owned(),
+        "/srv/pools/tank/app-gallery".to_owned(),
+    ];
+    for gpu in [true, false] {
+        let compose = render(&app, &install(gpu)).unwrap();
+        assert_eq!(
+            policy::check_rendered(&app, &compose, &allowed),
+            Vec::<String>::new()
+        );
+        golden(if gpu { "gallery-gpu" } else { "gallery" }, &compose);
+    }
+    assert_eq!(enzimos_server_apps::render::secret_names(&app), ["db"]);
+}
+
+/// Each edit to the sample breaks one rule.
+#[test]
+fn the_policy_rejects() {
+    let digest = "a".repeat(64);
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "an unpinned image",
+            &format!("ghcr.io/example/gallery-server:v2.4.1@sha256:{digest}"),
+            "ghcr.io/example/gallery-server:latest",
+        ),
+        (
+            "a registry-less image",
+            &format!("ghcr.io/example/gallery-server:v2.4.1@sha256:{digest}"),
+            &format!("example/gallery-server@sha256:{digest}"),
+        ),
+        (
+            "a capability that reaches the host",
+            r#"capabilities = ["CHOWN","#,
+            r#"capabilities = ["SYS_ADMIN", "CHOWN","#,
+        ),
+        (
+            "an undeclared storage",
+            r#"{ storage = "photos", target = "/photos" }"#,
+            r#"{ storage = "documents", target = "/photos" }"#,
+        ),
+        (
+            "a writable mount of read-only storage",
+            "access = \"rw\"\nlabel = \"Photos folder\"",
+            "access = \"ro\"\nlabel = \"Photos folder\"",
+        ),
+        (
+            "a path that climbs out",
+            r#"path = "upload""#,
+            r#"path = "../../etc""#,
+        ),
+        (
+            "the GPU without declaring it",
+            "[devices]\ngpu = \"optional\"",
+            "[devices]\ngpu = \"none\"",
+        ),
+        ("an unknown placeholder", "{{web_url}}", "{{home}}"),
+        (
+            "explicit root",
+            r#"user = "{{uid}}:{{gid}}""#,
+            r#"user = "0:0""#,
+        ),
+        (
+            "an unknown dependency",
+            r#"depends_on = ["db"]"#,
+            r#"depends_on = ["cache"]"#,
+        ),
+        (
+            "an unknown key",
+            "manual_migrations = true",
+            "manual_migrations = true\nprivileged = true",
+        ),
+        (
+            "host network without a reason",
+            "[integrations]",
+            "[network.host]\nservice = \"server\"\nreason = \"x\"\n\n[integrations]",
+        ),
+    ];
+    for (what, from, to) in cases {
+        assert!(GALLERY.contains(from), "{what}: the sample has no {from:?}");
+        let text = GALLERY.replacen(from, to, 1);
+        let rejected = match parse(&text) {
+            Err(_) => true,
+            Ok(app) => !policy::check(&app).is_empty(),
+        };
+        assert!(rejected, "accepted {what}");
+    }
+}
+
+#[test]
+fn rendered_files_are_checked_again() {
+    let app = parse(GALLERY).unwrap();
+    let allowed = vec![
+        "/srv/pools/tank/photos".to_owned(),
+        "/srv/pools/tank/app-gallery".to_owned(),
+    ];
+    let good = render(&app, &install(true)).unwrap();
+    let tamper = |edit: &dyn Fn(&mut serde_json::Value)| {
+        let mut compose = good.clone();
+        edit(&mut compose);
+        policy::check_rendered(&app, &compose, &allowed)
+    };
+    assert!(!tamper(&|c| c["services"]["server"]["privileged"] = true.into()).is_empty());
+    assert!(!tamper(&|c| c["services"]["server"]["network_mode"] = "host".into()).is_empty());
+    assert!(
+        !tamper(&|c| c["services"]["db"]["cap_add"] = serde_json::json!(["NET_ADMIN"])).is_empty()
+    );
+    assert!(
+        !tamper(&|c| c["services"]["server"]["volumes"][0]["source"] = "/etc".into()).is_empty()
+    );
+    assert!(
+        !tamper(&|c| c["services"]["server"]["volumes"][0]["source"] =
+            "/srv/pools/tank/photos-other".into())
+        .is_empty()
+    );
+    assert!(
+        !tamper(&|c| c["services"]["server"]["devices"] = serde_json::json!(["/dev/sda"]))
+            .is_empty()
+    );
+    assert!(
+        !tamper(&|c| c["services"]["server"]["image"] = "docker.io/evil/x@sha256:00".into())
+            .is_empty()
+    );
+    assert!(!tamper(&|c| c["services"]["extra"] = serde_json::json!({"image": "x"})).is_empty());
+    assert!(
+        !tamper(&|c| c["services"]["server"]
+            .as_object_mut()
+            .unwrap()
+            .remove("security_opt")
+            .map(drop)
+            .unwrap_or(()))
+        .is_empty()
+    );
+}
+
+#[test]
+fn permission_expansion_on_update() {
+    let old = parse(GALLERY).unwrap().permissions();
+    let same = parse(&GALLERY.replace("2.4.1", "2.5.0"))
+        .unwrap()
+        .permissions();
+    assert!(old.expansions(&same).is_empty());
+    let wider = parse(&GALLERY.replace(
+        r#"capabilities = ["CHOWN","#,
+        r#"capabilities = ["KILL", "CHOWN","#,
+    ))
+    .unwrap()
+    .permissions();
+    assert_eq!(old.expansions(&wider), ["capability KILL"]);
+    let gpu_required = parse(&GALLERY.replace("gpu = \"optional\"", "gpu = \"required\""))
+        .unwrap()
+        .permissions();
+    assert_eq!(old.expansions(&gpu_required), ["gpu"]);
+    // Narrowing needs no consent.
+    assert!(gpu_required.expansions(&old).is_empty());
+}
+
+#[test]
+fn catalogue_entries_match_their_package() {
+    let (_, entry) = catalogue::entry(GALLERY.as_bytes(), None).unwrap();
+    assert_eq!(entry.target, "apps/gallery/app.toml");
+    assert!(catalogue::verify(&entry, GALLERY.as_bytes()).is_ok());
+    let changed = GALLERY.replace("Photos and videos", "Photos and video");
+    assert!(catalogue::verify(&entry, changed.as_bytes()).is_err());
+    let list = catalogue::Catalogue {
+        schema: 1,
+        sequence: 7,
+        apps: vec![entry.clone()],
+    };
+    assert!(list.validate().is_ok());
+    let older = catalogue::Catalogue {
+        sequence: 6,
+        ..list.clone()
+    };
+    assert!(older.follows(&list).is_err());
+    assert!(list.follows(&older).is_ok());
+    let twice = catalogue::Catalogue {
+        apps: vec![entry.clone(), entry],
+        ..list
+    };
+    assert!(twice.validate().is_err());
+}

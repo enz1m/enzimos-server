@@ -35,6 +35,22 @@ impl Query for Storage {
     }
 }
 
+/// `time-zone`: the server's zone and the zones it can use.
+pub struct TimeZone;
+
+impl Query for TimeZone {
+    fn name(&self) -> &'static str {
+        "time-zone"
+    }
+
+    fn run(&self, _params: &Value) -> Result<Value, Refusal> {
+        Ok(serde_json::json!({
+            "timeZone": crate::timezone::name(),
+            "timeZones": crate::timezone::available(),
+        }))
+    }
+}
+
 /// `snapshots`: `{dataset}`, newest first.
 pub struct Snapshots {
     pub state: StateFiles,

@@ -27,6 +27,10 @@ pub const OPERATIONS: &[&str] = &[
     "share-remove",
     "snapshot-policy-set",
     "snapshot-create",
+    "app-install",
+    "app-update",
+    "app-remove",
+    "app-control",
 ];
 
 pub fn routes() -> Router<AppState> {

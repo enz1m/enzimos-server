@@ -304,6 +304,46 @@ pub struct AccountCreate {
     pub role: crate::Role,
 }
 
+/// `GET /api/v1/settings`: server-wide settings for administrators.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct ServerSettings {
+    /// The IANA time zone snapshot schedules follow, such as `Europe/Dublin`.
+    pub time_zone: String,
+    /// Every zone the server can use.
+    pub time_zones: Vec<String>,
+}
+
+/// `PUT /api/v1/settings/time-zone`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct TimeZoneRequest {
+    pub time_zone: String,
+}
+
+/// `POST /api/v1/accounts/{name}/share-password`: set the share password,
+/// or generate one when `password` is absent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct SharePasswordRequest {
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+}
+
+/// The generated share password, shown once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct SharePasswordReply {
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generated: Option<String>,
+}
+
 /// `POST /api/v1/accounts/{name}/password`: an administrator sets a password.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]

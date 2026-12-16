@@ -1,11 +1,16 @@
 //! Scheduled snapshots with retention, and manual ones.
 //!
-//! Automatic snapshots are named `auto-<kind>-<UTC time>`; the schedule only
-//! ever removes snapshots with that prefix, so manual snapshots and the ones
-//! taken before an adoption are never pruned. Periods are UTC: hours, days,
-//! ISO weeks (from Monday) and calendar months.
+//! Automatic snapshots are named `auto-<kind>-<UTC time>`, so names stay
+//! unique across daylight-saving changes; the schedule only ever removes
+//! snapshots with that prefix, so manual snapshots and the ones taken before
+//! an adoption are never pruned. Periods follow the server's time zone: local
+//! hours, days, ISO weeks (from Monday) and calendar months. A day of 23 or 25
+//! hours still gets exactly one daily snapshot, and a repeated hour in autumn
+//! counts as its own hour.
 
 use enzimos_server_protocol::{PoolKind, Snapshot, SnapshotPolicy};
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, ToSpan};
 use serde_json::{Value, json};
 
 use super::state::{Durable, StateFiles};
@@ -42,19 +47,30 @@ impl Kind {
         }
     }
 
-    /// The start of the period that contains `t`.
-    pub fn period_start(self, t: i64) -> i64 {
-        let day = t.div_euclid(86_400);
-        match self {
-            Kind::Hourly => t - t.rem_euclid(3_600),
-            Kind::Daily => day * 86_400,
-            // 1970-01-01 was a Thursday.
-            Kind::Weekly => (day - (day + 3).rem_euclid(7)) * 86_400,
-            Kind::Monthly => {
-                let (y, m, _) = civil_from_days(day);
-                days_from_civil(y, m, 1) * 86_400
-            }
+    /// The start of the period that contains `t`, in time zone `tz`.
+    pub fn period_start(self, t: i64, tz: &TimeZone) -> i64 {
+        let Ok(at) = Timestamp::from_second(t) else {
+            return t;
+        };
+        if self == Kind::Hourly {
+            // Local hours begin where the local clock shows :00 at this
+            // instant's offset; zone offsets are whole quarter hours.
+            let offset = i64::from(tz.to_offset(at).seconds());
+            return t - (t + offset).rem_euclid(3_600);
         }
+        let date = at.to_zoned(tz.clone()).date();
+        let first = match self {
+            Kind::Daily => Some(date),
+            Kind::Weekly => date
+                .checked_sub(i64::from(date.weekday().to_monday_zero_offset()).days())
+                .ok(),
+            Kind::Monthly => Some(date.first_of_month()),
+            Kind::Hourly => unreachable!(),
+        };
+        // `to_zoned` moves past a midnight that does not exist that day.
+        first
+            .and_then(|d| d.to_zoned(tz.clone()).ok())
+            .map_or(t, |z| z.timestamp().as_second())
     }
 }
 
@@ -125,7 +141,12 @@ pub struct TickPlan {
 
 /// Decides which automatic snapshots to take and remove at `now`, given the
 /// names of the dataset's snapshots. Pure, so it can be tested across time.
-pub fn plan_tick(now: i64, policy: &SnapshotPolicy, existing: &[String]) -> TickPlan {
+pub fn plan_tick(
+    now: i64,
+    tz: &TimeZone,
+    policy: &SnapshotPolicy,
+    existing: &[String],
+) -> TickPlan {
     let mut plan = TickPlan::default();
     for kind in Kind::ALL {
         let keep = kind.keep(policy) as usize;
@@ -142,7 +163,7 @@ pub fn plan_tick(now: i64, policy: &SnapshotPolicy, existing: &[String]) -> Tick
         if keep > 0
             && !ours
                 .iter()
-                .any(|(t, _)| *t >= kind.period_start(now) && *t <= now)
+                .any(|(t, _)| *t >= kind.period_start(now, tz) && *t <= now)
         {
             plan.create.push(auto_name(kind, now));
             kept = 1;
@@ -197,7 +218,10 @@ pub fn list_snapshots(durable: &Durable, dataset: &str) -> Vec<(String, i64)> {
         .filter_map(|l| {
             let (name, created) = l.split_once('\t')?;
             let short = name.strip_prefix(dataset)?.strip_prefix('@')?;
-            Some((short.to_owned(), created.trim().parse().unwrap_or(0)))
+            // An automatic snapshot is dated by its schedule, as on btrfs.
+            let created =
+                parse_auto(short).map_or_else(|| created.trim().parse().unwrap_or(0), |(_, t)| t);
+            Some((short.to_owned(), created))
         })
         .collect(),
         Some(PoolKind::Btrfs) => std::fs::read_dir(btrfs_snapshot_dir(dataset))
@@ -278,6 +302,7 @@ fn destroy_snapshot(kind: PoolKind, dataset: &str, name: &str) -> Result<(), Ref
 /// did, per dataset.
 pub fn tick(state: &StateFiles, now: i64) -> Value {
     let durable = state.durable();
+    let tz = crate::timezone::current();
     let mut report = serde_json::Map::new();
     for (dataset, policy) in &durable.snapshot_policies {
         let Some(kind) = pool_kind(&durable, dataset) else {
@@ -287,7 +312,7 @@ pub fn tick(state: &StateFiles, now: i64) -> Value {
             .into_iter()
             .map(|(n, _)| n)
             .collect();
-        let plan = plan_tick(now, policy, &existing);
+        let plan = plan_tick(now, &tz, policy, &existing);
         let mut errors = Vec::new();
         for name in &plan.create {
             if let Err(e) = create_snapshot(kind, dataset, name) {
@@ -478,25 +503,28 @@ mod tests {
             );
         }
         assert_eq!(
-            auto_name(Kind::Hourly, Kind::Weekly.period_start(T)),
+            auto_name(Kind::Hourly, Kind::Weekly.period_start(T, &TimeZone::UTC)),
             "auto-hourly-20261214T000000Z"
         );
         assert_eq!(
-            auto_name(Kind::Hourly, Kind::Monthly.period_start(T)),
+            auto_name(Kind::Hourly, Kind::Monthly.period_start(T, &TimeZone::UTC)),
             "auto-hourly-20261201T000000Z"
         );
         assert_eq!(
-            auto_name(Kind::Hourly, Kind::Daily.period_start(T)),
+            auto_name(Kind::Hourly, Kind::Daily.period_start(T, &TimeZone::UTC)),
             "auto-hourly-20261215T000000Z"
         );
-        assert_eq!(Kind::Hourly.period_start(T), T - 30 * 60);
+        assert_eq!(Kind::Hourly.period_start(T, &TimeZone::UTC), T - 30 * 60);
         // Leap day and year boundaries.
         assert_eq!(
             auto_name(Kind::Daily, 951_782_400),
             "auto-daily-20000229T000000Z"
         );
         assert_eq!(
-            auto_name(Kind::Hourly, Kind::Monthly.period_start(4_102_444_800 - 1)),
+            auto_name(
+                Kind::Hourly,
+                Kind::Monthly.period_start(4_102_444_800 - 1, &TimeZone::UTC)
+            ),
             "auto-hourly-20991201T000000Z"
         );
     }
@@ -506,7 +534,7 @@ mod tests {
     fn simulate(policy: SnapshotPolicy, span: i64, mut existing: Vec<String>) -> Vec<String> {
         let mut now = T;
         while now <= T + span {
-            let plan = plan_tick(now, &policy, &existing);
+            let plan = plan_tick(now, &TimeZone::UTC, &policy, &existing);
             existing.retain(|n| !plan.destroy.contains(n));
             existing.extend(plan.create);
             now += 15 * 60;
@@ -561,10 +589,10 @@ mod tests {
             daily: 3,
             ..SnapshotPolicy::default()
         };
-        let first = plan_tick(T, &policy, &[]);
+        let first = plan_tick(T, &TimeZone::UTC, &policy, &[]);
         assert_eq!(first.create, ["auto-daily-20261215T223000Z"]);
         // Later the same day: nothing new.
-        let again = plan_tick(T + HOUR, &policy, &first.create);
+        let again = plan_tick(T + HOUR, &TimeZone::UTC, &policy, &first.create);
         assert_eq!(again, TickPlan::default());
         // Daily turned off: its snapshots go, hourly ones are not affected.
         let existing = vec![
@@ -573,6 +601,7 @@ mod tests {
         ];
         let off = plan_tick(
             T + HOUR,
+            &TimeZone::UTC,
             &SnapshotPolicy {
                 hourly: 5,
                 ..SnapshotPolicy::default()
@@ -594,8 +623,148 @@ mod tests {
             .collect();
         // The clock jumps back a year: one new snapshot, and only the oldest
         // beyond the count of two goes.
-        let plan = plan_tick(T - 365 * DAY, &policy, &existing);
+        let plan = plan_tick(T - 365 * DAY, &TimeZone::UTC, &policy, &existing);
         assert_eq!(plan.create.len(), 1);
         assert_eq!(plan.destroy, [auto_name(Kind::Daily, T)]);
+    }
+
+    /// Runs the schedule every 10 minutes from `from` to `to` in `zone` and
+    /// returns the automatic snapshots taken (nothing is removed: the counts
+    /// are large).
+    fn run_in(
+        zone: &str,
+        from: &str,
+        to: &str,
+        policy: SnapshotPolicy,
+    ) -> (TimeZone, Vec<(Kind, i64)>) {
+        let tz = jiff::tz::db().get(zone).unwrap();
+        let start = from
+            .parse::<jiff::civil::DateTime>()
+            .unwrap()
+            .to_zoned(tz.clone())
+            .unwrap()
+            .timestamp()
+            .as_second();
+        let end = to
+            .parse::<jiff::civil::DateTime>()
+            .unwrap()
+            .to_zoned(tz.clone())
+            .unwrap()
+            .timestamp()
+            .as_second();
+        let mut existing: Vec<String> = Vec::new();
+        let mut now = start;
+        while now < end {
+            let plan = plan_tick(now, &tz, &policy, &existing);
+            assert!(plan.destroy.is_empty());
+            existing.extend(plan.create);
+            now += 600;
+        }
+        (tz, existing.iter().filter_map(|n| parse_auto(n)).collect())
+    }
+
+    fn local_days(tz: &TimeZone, taken: &[(Kind, i64)], kind: Kind) -> Vec<String> {
+        taken
+            .iter()
+            .filter(|(k, _)| *k == kind)
+            .map(|(_, t)| {
+                Timestamp::from_second(*t)
+                    .unwrap()
+                    .to_zoned(tz.clone())
+                    .date()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn one_daily_snapshot_per_local_day_across_daylight_saving_changes() {
+        let policy = SnapshotPolicy {
+            hourly: 1000,
+            daily: 1000,
+            weekly: 0,
+            monthly: 0,
+        };
+        // Autumn: 1 November 2026 has 25 hours in New York.
+        let (tz, taken) = run_in(
+            "America/New_York",
+            "2026-10-31T00:00",
+            "2026-11-03T00:00",
+            policy,
+        );
+        assert_eq!(
+            local_days(&tz, &taken, Kind::Daily),
+            ["2026-10-31", "2026-11-01", "2026-11-02"]
+        );
+        let hourly =
+            |taken: &[(Kind, i64)]| taken.iter().filter(|(k, _)| *k == Kind::Hourly).count();
+        assert_eq!(
+            hourly(&taken),
+            24 + 25 + 24,
+            "the repeated hour is its own hour"
+        );
+        // Spring: 8 March 2026 has 23 hours.
+        let (tz, taken) = run_in(
+            "America/New_York",
+            "2026-03-07T00:00",
+            "2026-03-10T00:00",
+            policy,
+        );
+        assert_eq!(
+            local_days(&tz, &taken, Kind::Daily),
+            ["2026-03-07", "2026-03-08", "2026-03-09"]
+        );
+        assert_eq!(hourly(&taken), 24 + 23 + 24);
+        // Daily snapshots are taken at local midnight, not UTC midnight.
+        let first = taken.iter().find(|(k, _)| *k == Kind::Daily).unwrap().1;
+        let local = Timestamp::from_second(first).unwrap().to_zoned(tz.clone());
+        assert_eq!((local.hour(), local.minute()), (0, 0));
+    }
+
+    #[test]
+    fn a_day_without_a_midnight_still_gets_one_snapshot() {
+        // Santiago moves its clocks forward at midnight: 6 September 2026
+        // starts at 01:00.
+        let policy = SnapshotPolicy {
+            hourly: 0,
+            daily: 1000,
+            weekly: 1000,
+            monthly: 1000,
+        };
+        let (tz, taken) = run_in(
+            "America/Santiago",
+            "2026-09-04T00:00",
+            "2026-09-08T00:00",
+            policy,
+        );
+        assert_eq!(
+            local_days(&tz, &taken, Kind::Daily),
+            ["2026-09-04", "2026-09-05", "2026-09-06", "2026-09-07"]
+        );
+        // A new ISO week starts on Monday 7 September; the month on the 1st.
+        assert_eq!(
+            local_days(&tz, &taken, Kind::Weekly),
+            ["2026-09-04", "2026-09-07"]
+        );
+        assert_eq!(local_days(&tz, &taken, Kind::Monthly), ["2026-09-04"]);
+    }
+
+    #[test]
+    fn names_stay_unique_in_the_repeated_hour() {
+        let policy = SnapshotPolicy {
+            hourly: 1000,
+            ..SnapshotPolicy::default()
+        };
+        let (_, taken) = run_in(
+            "Europe/Dublin",
+            "2026-10-25T00:00",
+            "2026-10-25T04:00",
+            policy,
+        );
+        let mut times: Vec<i64> = taken.iter().map(|(_, t)| *t).collect();
+        times.dedup();
+        assert_eq!(times.len(), taken.len());
+        // 00:00 to 04:00 local spans five real hours on that day.
+        assert_eq!(taken.len(), 5);
     }
 }

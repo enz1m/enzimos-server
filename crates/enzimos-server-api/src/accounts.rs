@@ -1,49 +1,192 @@
-//! Account management for administrators, and keeping each account's share
-//! login in step with its password.
+//! Account management for administrators, and share passwords.
+//!
+//! An account's share password is separate from its sign-in password: SMB
+//! keeps passwords as unsalted NT hashes, which must never exist for the
+//! password that guards the dashboard, 2FA and the API. An account without a
+//! share password has no SMB access.
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use enzimos_server_protocol::{Account, AccountCreate, AccountPassword, NotificationLevel};
+use enzimos_server_protocol::{
+    Account, AccountCreate, AccountPassword, Role, SharePasswordReply, SharePasswordRequest,
+};
 
-use crate::auth::{Admin, Client, account_view, audit, password, valid_name};
+use crate::auth::{Admin, Client, SignedIn, account_view, audit, password, valid_name};
 use crate::error::{Error, Result};
 use crate::system::Call;
-use crate::{AppState, dashboard, store};
+use crate::{AppState, random, store};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/accounts", get(list).post(create))
         .route("/accounts/{name}", axum::routing::delete(remove))
         .route("/accounts/{name}/password", post(set_password))
+        .route(
+            "/accounts/{name}/share-password",
+            post(set_share_password).delete(clear_share_password),
+        )
 }
 
-/// Sets the account's share login to `password`. Shares are secondary to the
-/// account itself, so a failure is reported as a notification, not an error.
-pub async fn sync_share_login(state: &AppState, name: &str, password: &str) {
+/// Makes sure the account has a share login, without SMB access until a
+/// share password is set. Shares are secondary to the account, so a failure
+/// is logged; the next share-password change retries it.
+pub async fn ensure_share_login(state: &AppState, name: &str) {
     let call = Call::SetShareUser {
         name: name.to_owned(),
-        password: password.to_owned(),
+        password: String::new(),
     };
     if let Err(e) = state.system.call(call).await {
         tracing::warn!(
             name,
             code = e.code,
             message = e.message,
-            "share login not updated"
+            "share login not created"
         );
-        let _ = dashboard::notify(
-            state,
-            NotificationLevel::Warning,
-            "Share sign-in not updated".into(),
-            format!(
-                "{name} cannot sign in to shares with the new password yet: {}",
-                e.message
-            ),
-        )
-        .await;
     }
+}
+
+/// Clears share logins made from sign-in passwords before share passwords
+/// existed. Runs at start-up until every account is done.
+pub async fn clear_legacy_share_logins(state: &AppState) {
+    let pending = state
+        .store
+        .run(|conn| store::setting(conn, store::CLEAR_SHARE_LOGINS))
+        .await;
+    if !matches!(pending, Ok(Some(_))) {
+        return;
+    }
+    let Ok(accounts) = state.store.run(|conn| store::accounts(conn)).await else {
+        return;
+    };
+    for account in accounts {
+        let call = Call::SetShareUser {
+            name: account.name.clone(),
+            password: String::new(),
+        };
+        if let Err(e) = state.system.call(call).await {
+            tracing::warn!(
+                name = account.name,
+                code = e.code,
+                "old share login not cleared yet"
+            );
+            return;
+        }
+    }
+    let _ = state
+        .store
+        .run(|conn| store::set_setting(conn, store::CLEAR_SHARE_LOGINS, None))
+        .await;
+    tracing::info!("old share logins cleared");
+}
+
+/// A generated share password: 24 letters and digits without look-alikes,
+/// in groups of four, about 120 bits.
+pub fn generate_share_password() -> String {
+    const ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
+    let bytes = random::bytes::<24>();
+    let chars: Vec<char> = bytes
+        .iter()
+        .map(|b| ALPHABET[usize::from(*b) % ALPHABET.len()] as char)
+        .collect();
+    chars
+        .chunks(4)
+        .map(|c| c.iter().collect::<String>())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+/// Administrators manage every account's share password; others only their own.
+fn may_manage(signed_in: &SignedIn, name: &str) -> Result<()> {
+    if signed_in.account.role == Role::Admin || signed_in.account.name == name {
+        Ok(())
+    } else {
+        Err(Error::forbidden(
+            "you can change only your own share password",
+        ))
+    }
+}
+
+async fn account_id(state: &AppState, name: &str) -> Result<i64> {
+    let target = name.to_owned();
+    state
+        .store
+        .run(move |conn| store::account_by_name(conn, &target))
+        .await?
+        .map(|row| row.id)
+        .ok_or_else(|| Error::new(StatusCode::NOT_FOUND, "not-found", "no such account"))
+}
+
+async fn set_share_password(
+    State(state): State<AppState>,
+    signed_in: SignedIn,
+    Client(client): Client,
+    Path(name): Path<String>,
+    Json(req): Json<SharePasswordRequest>,
+) -> Result<Json<SharePasswordReply>> {
+    may_manage(&signed_in, &name)?;
+    let id = account_id(&state, &name).await?;
+    let (password, generated) = match req.password {
+        Some(password) => {
+            password::check_new(&password)?;
+            (password, false)
+        }
+        None => (generate_share_password(), true),
+    };
+    state
+        .system
+        .call(Call::SetShareUser {
+            name: name.clone(),
+            password: password.clone(),
+        })
+        .await?;
+    let now = state.now();
+    state
+        .store
+        .run(move |conn| store::set_share_password_at(conn, id, Some(now)))
+        .await?;
+    audit(
+        &state,
+        Some(signed_in.account.name),
+        "share-password-set",
+        client,
+        "ok",
+    )
+    .await;
+    Ok(Json(SharePasswordReply {
+        generated: generated.then_some(password),
+    }))
+}
+
+async fn clear_share_password(
+    State(state): State<AppState>,
+    signed_in: SignedIn,
+    Client(client): Client,
+    Path(name): Path<String>,
+) -> Result<StatusCode> {
+    may_manage(&signed_in, &name)?;
+    let id = account_id(&state, &name).await?;
+    state
+        .system
+        .call(Call::SetShareUser {
+            name: name.clone(),
+            password: String::new(),
+        })
+        .await?;
+    state
+        .store
+        .run(move |conn| store::set_share_password_at(conn, id, None))
+        .await?;
+    audit(
+        &state,
+        Some(signed_in.account.name),
+        "share-password-clear",
+        client,
+        "ok",
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn list(State(state): State<AppState>, _admin: Admin) -> Result<Json<Vec<Account>>> {
@@ -64,7 +207,7 @@ async fn create(
         ));
     }
     password::check_new(&req.password)?;
-    let hash = state.hasher.hash(req.password.clone()).await?;
+    let hash = state.hasher.hash(req.password).await?;
     let (name, role, now) = (req.name.clone(), req.role, state.now());
     let row = state
         .store
@@ -91,7 +234,7 @@ async fn create(
         "ok",
     )
     .await;
-    sync_share_login(&state, &req.name, &req.password).await;
+    ensure_share_login(&state, &req.name).await;
     Ok((StatusCode::CREATED, Json(account_view(&row))))
 }
 
@@ -103,7 +246,7 @@ async fn set_password(
     Json(req): Json<AccountPassword>,
 ) -> Result<StatusCode> {
     password::check_new(&req.password)?;
-    let hash = state.hasher.hash(req.password.clone()).await?;
+    let hash = state.hasher.hash(req.password).await?;
     let target = name.clone();
     let changed = state
         .store
@@ -132,7 +275,6 @@ async fn set_password(
         "ok",
     )
     .await;
-    sync_share_login(&state, &name, &req.password).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -184,7 +184,7 @@ async fn setup_needs_the_console_code_and_happens_once() {
     let session = server.get("/session", &auth).await;
     assert_eq!(
         session.json["account"],
-        json!({"name": "anna", "role": "admin", "totpEnabled": false})
+        json!({"name": "anna", "role": "admin", "totpEnabled": false, "sharePassword": false})
     );
     assert_eq!(
         server.get("/health", &Auth::default()).await.json["setupRequired"],

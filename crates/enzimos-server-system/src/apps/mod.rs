@@ -1,0 +1,1213 @@
+//! Apps from the signed catalogue, run with Docker.
+//!
+//! Each installed app keeps, in a root-only folder: the verified `app.toml`,
+//! its install choices (`install.json`, with generated secrets) and the
+//! rendered `compose.json` that was checked against the policy. Its data
+//! lives in its own dataset, `<pool>/app-<id>`, which is snapshotted before
+//! every update; an update that does not come up healthy is rolled back,
+//! image and data together.
+
+pub mod catalogue;
+pub mod runtime;
+
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use enzimos_server_apps::catalogue::Entry;
+use enzimos_server_apps::schema::{Access, GpuUse, Permissions, Protocol, StorageKind};
+use enzimos_server_apps::{App, Install, policy, render};
+use enzimos_server_protocol::{
+    AppDetails, AppPermissions, AppStorage, AppsOverview, CatalogueApp, InstalledApp, PoolKind,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::operation::Refusal;
+use crate::provider::{ProgressFn, Provider, RunFuture};
+use crate::query::Query;
+use crate::storage::state::StateFiles;
+use crate::storage::{POOL_ROOT, param_str, run, try_run};
+
+/// The account app files belong to; its group is the share group.
+pub const APPS_USER: &str = "enzimos-apps";
+const SHARE_GROUP: &str = "enzimos-shares";
+/// Ports the server itself uses.
+const RESERVED_PORTS: &[u16] = &[22, 53, 80, 443, 445, 5353, 8443];
+
+fn block<F: std::future::Future>(future: F) -> F::Output {
+    tokio::runtime::Handle::current().block_on(future)
+}
+
+/// What the server remembers about one installed app.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Installed {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    /// The digest of the installed `app.toml`.
+    pub sha256: String,
+    pub pool: String,
+    pub dataset: String,
+    pub data_path: String,
+    /// Host folder per storage key.
+    pub storage: BTreeMap<String, String>,
+    /// The share chosen per share-kind storage key.
+    pub shares: BTreeMap<String, String>,
+    pub gpu: bool,
+    pub web_port: Option<u16>,
+    pub secrets: BTreeMap<String, String>,
+}
+
+/// The apps feature: its state folder and the storage it builds on.
+#[derive(Clone)]
+pub struct Apps {
+    pub state: PathBuf,
+    pub storage: StateFiles,
+}
+
+impl Apps {
+    pub fn system(storage: StateFiles) -> Self {
+        Self {
+            state: PathBuf::from("/var/lib/enzimos-server-system/apps"),
+            storage,
+        }
+    }
+
+    fn client(&self) -> catalogue::Client {
+        catalogue::Client::new(&self.state, crate::settings::apps())
+    }
+
+    fn dir(&self, id: &str) -> PathBuf {
+        self.state.join("installed").join(id)
+    }
+
+    fn compose_file(&self, id: &str) -> PathBuf {
+        self.dir(id).join("compose.json")
+    }
+
+    pub fn installed(&self) -> Vec<(Installed, App)> {
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(self.state.join("installed"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let id = entry.file_name().to_string_lossy().into_owned();
+            if let Some(found) = self.read(&id) {
+                out.push(found);
+            }
+        }
+        out.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+        out
+    }
+
+    fn read(&self, id: &str) -> Option<(Installed, App)> {
+        let dir = self.dir(id);
+        let installed: Installed =
+            serde_json::from_slice(&std::fs::read(dir.join("install.json")).ok()?).ok()?;
+        let app = enzimos_server_apps::parse(&std::fs::read_to_string(dir.join("app.toml")).ok()?)
+            .ok()?;
+        Some((installed, app))
+    }
+
+    /// Writes an install's files: template, choices and compose file.
+    fn save(&self, installed: &Installed, template: &[u8], compose: &Value) -> Result<(), Refusal> {
+        let dir = self.dir(&installed.id);
+        private_dir(&dir)?;
+        write_private(&dir.join("app.toml"), template)?;
+        write_private(
+            &dir.join("compose.json"),
+            &serde_json::to_vec_pretty(compose).expect("json"),
+        )?;
+        write_private(
+            &dir.join("install.json"),
+            &serde_json::to_vec_pretty(installed).expect("json"),
+        )
+    }
+
+    /// The catalogue: freshly fetched when `refresh` or when none is held.
+    fn catalogue(
+        &self,
+        refresh: bool,
+    ) -> (
+        Option<enzimos_server_apps::catalogue::Catalogue>,
+        Option<String>,
+    ) {
+        let client = self.client();
+        let saved = client.saved();
+        if !refresh && saved.is_some() {
+            return (saved, None);
+        }
+        match block(client.refresh()) {
+            Ok(fresh) => (Some(fresh), None),
+            Err(e) => (saved, Some(e.1)),
+        }
+    }
+
+    fn entry(&self, id: &str) -> Result<Entry, Refusal> {
+        let (catalogue, problem) = self.catalogue(false);
+        catalogue.and_then(|c| c.get(id).cloned()).ok_or_else(|| {
+            Refusal(
+                "not-found",
+                problem.unwrap_or_else(|| format!("{id} is not in the catalogue")),
+            )
+        })
+    }
+}
+
+fn private_dir(dir: &Path) -> Result<(), Refusal> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(dir).map_err(|e| Refusal("state-write-failed", e.to_string()))?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+        .map_err(|e| Refusal("state-write-failed", e.to_string()))
+}
+
+fn write_private(path: &Path, body: &[u8]) -> Result<(), Refusal> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let fail =
+        |e: std::io::Error| Refusal("state-write-failed", format!("{}: {e}", path.display()));
+    let temporary = path.with_extension("tmp");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&temporary)
+        .map_err(fail)?;
+    file.write_all(body)
+        .and_then(|()| file.sync_all())
+        .map_err(fail)?;
+    std::fs::rename(&temporary, path).map_err(fail)
+}
+
+fn permissions_view(p: &Permissions, app: Option<&App>) -> AppPermissions {
+    AppPermissions {
+        storage: p
+            .storage
+            .iter()
+            .map(|(key, (kind, access))| AppStorage {
+                key: key.clone(),
+                kind: if *kind == StorageKind::Share {
+                    "share"
+                } else {
+                    "data"
+                }
+                .into(),
+                access: if *access == Access::Rw { "rw" } else { "ro" }.into(),
+                label: app
+                    .and_then(|a| a.storage.get(key))
+                    .map(|s| s.label.clone())
+                    .unwrap_or_else(|| key.clone()),
+            })
+            .collect(),
+        gpu: match p.gpu {
+            GpuUse::None => "none",
+            GpuUse::Optional => "optional",
+            GpuUse::Required => "required",
+        }
+        .into(),
+        host_network: p.host_network,
+        lan_ports: p
+            .lan_ports
+            .iter()
+            .map(|(port, proto)| {
+                format!(
+                    "{port}/{}",
+                    if *proto == Protocol::Udp {
+                        "udp"
+                    } else {
+                        "tcp"
+                    }
+                )
+            })
+            .collect(),
+        capabilities: p.capabilities.clone(),
+        ai: p.ai,
+    }
+}
+
+fn hostname() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .map(|h| h.trim().to_owned())
+        .unwrap_or_else(|_| "server".into())
+}
+
+fn web_url(app: &App, port: Option<u16>) -> Option<String> {
+    let web = app.web.as_ref()?;
+    Some(format!("http://{}.local:{}{}", hostname(), port?, web.path))
+}
+
+fn gpu_available() -> bool {
+    std::fs::read_dir("/dev/dri")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().starts_with("renderD"))
+}
+
+fn ids(name: &str, group: bool) -> Option<u32> {
+    if group {
+        nix::unistd::Group::from_name(name)
+            .ok()
+            .flatten()
+            .map(|g| g.gid.as_raw())
+    } else {
+        nix::unistd::User::from_name(name)
+            .ok()
+            .flatten()
+            .map(|u| u.uid.as_raw())
+    }
+}
+
+/// TCP ports something listens on now.
+fn listening() -> Vec<u16> {
+    try_run("ss", &["-Hltnu"])
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            l.split_whitespace()
+                .nth(4)?
+                .rsplit_once(':')?
+                .1
+                .parse()
+                .ok()
+        })
+        .collect()
+}
+
+/// The web interface's port on the server: the app's own when free.
+pub fn choose_port(wanted: u16, taken: &[u16]) -> u16 {
+    let free = |p: u16| !taken.contains(&p) && !RESERVED_PORTS.contains(&p);
+    if free(wanted) {
+        return wanted;
+    }
+    (30000..=39999).find(|p| free(*p)).unwrap_or(wanted)
+}
+
+fn random_secret() -> Result<String, Refusal> {
+    let mut bytes = [0u8; 24];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .map_err(|e| Refusal("internal", e.to_string()))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// `apps`: `{refresh}`. The catalogue and the installed apps.
+pub struct AppsQuery(pub Apps);
+
+impl Query for AppsQuery {
+    fn name(&self) -> &'static str {
+        "apps"
+    }
+
+    fn run(&self, params: &Value) -> Result<Value, Refusal> {
+        let apps = &self.0;
+        let (catalogue, problem) = apps.catalogue(params["refresh"] == true);
+        let entries: Vec<Entry> = catalogue.map(|c| c.apps).unwrap_or_default();
+        let installed = apps
+            .installed()
+            .into_iter()
+            .map(|(installed, app)| {
+                let services: Vec<String> = app.services.keys().cloned().collect();
+                let status =
+                    runtime::status(&installed.id, &apps.compose_file(&installed.id), &services);
+                let newer = entries
+                    .iter()
+                    .find(|e| e.id == installed.id && e.sha256 != installed.sha256);
+                InstalledApp {
+                    id: installed.id.clone(),
+                    name: installed.name.clone(),
+                    version: installed.version.clone(),
+                    status: status.name().into(),
+                    web_url: web_url(&app, installed.web_port),
+                    dataset: installed.dataset.clone(),
+                    gpu: installed.gpu,
+                    storage: installed
+                        .storage
+                        .iter()
+                        .map(|(k, path)| {
+                            (
+                                k.clone(),
+                                installed
+                                    .shares
+                                    .get(k)
+                                    .cloned()
+                                    .unwrap_or_else(|| path.clone()),
+                            )
+                        })
+                        .collect(),
+                    update: newer.map(|e| e.version.clone()),
+                    update_expansions: newer
+                        .map(|e| app.permissions().expansions(&e.permissions))
+                        .unwrap_or_default(),
+                    manual_migrations: newer.is_some_and(|e| e.manual_migrations),
+                    has_icon: entries
+                        .iter()
+                        .any(|e| e.id == installed.id && e.icon.is_some()),
+                }
+            })
+            .collect();
+        let overview = AppsOverview {
+            catalogue: entries
+                .iter()
+                .map(|e| CatalogueApp {
+                    id: e.id.clone(),
+                    name: e.name.clone(),
+                    version: e.version.clone(),
+                    summary: e.summary.clone(),
+                    categories: e.categories.clone(),
+                    license: e.license.clone(),
+                    has_icon: e.icon.is_some(),
+                    manual_migrations: e.manual_migrations,
+                    permissions: permissions_view(&e.permissions, None),
+                })
+                .collect(),
+            catalogue_problem: problem,
+            installed,
+        };
+        serde_json::to_value(overview).map_err(|e| Refusal("internal", e.to_string()))
+    }
+}
+
+/// `app-details`: `{id}`. What the install form needs.
+pub struct DetailsQuery(pub Apps);
+
+impl Query for DetailsQuery {
+    fn name(&self) -> &'static str {
+        "app-details"
+    }
+
+    fn run(&self, params: &Value) -> Result<Value, Refusal> {
+        let entry = self.0.entry(param_str(params, "id")?)?;
+        let (app, _) = block(self.0.client().app(&entry))?;
+        let details = AppDetails {
+            id: app.id.clone(),
+            name: app.name.clone(),
+            version: app.version.clone(),
+            description: app.description.clone(),
+            homepage: app.homepage.clone(),
+            permissions: permissions_view(&app.permissions(), Some(&app)),
+            web_port: app.web.as_ref().map(|w| w.port),
+            gpu_available: gpu_available(),
+        };
+        serde_json::to_value(details).map_err(|e| Refusal("internal", e.to_string()))
+    }
+}
+
+/// `app-icon`: `{id}`. The icon's SVG text.
+pub struct IconQuery(pub Apps);
+
+impl Query for IconQuery {
+    fn name(&self) -> &'static str {
+        "app-icon"
+    }
+
+    fn run(&self, params: &Value) -> Result<Value, Refusal> {
+        let entry = self.0.entry(param_str(params, "id")?)?;
+        let svg = block(self.0.client().icon(&entry))?;
+        Ok(json!({ "svg": String::from_utf8_lossy(&svg) }))
+    }
+}
+
+/// `app-logs`: `{id, lines}`.
+pub struct LogsQuery(pub Apps);
+
+impl Query for LogsQuery {
+    fn name(&self) -> &'static str {
+        "app-logs"
+    }
+
+    fn run(&self, params: &Value) -> Result<Value, Refusal> {
+        let id = param_str(params, "id")?;
+        if self.0.read(id).is_none() {
+            return Err(Refusal("not-found", format!("{id} is not installed")));
+        }
+        let lines = params["lines"]
+            .as_u64()
+            .unwrap_or(200)
+            .clamp(1, 2000)
+            .to_string();
+        let out = runtime::compose(
+            id,
+            &self.0.compose_file(id),
+            &["logs", "--no-color", "--timestamps", "--tail", &lines],
+        )?;
+        Ok(json!({ "logs": out }))
+    }
+}
+
+/// Where each storage key goes, from the choices.
+struct Placement {
+    storage: BTreeMap<String, String>,
+    shares: BTreeMap<String, String>,
+    data_path: String,
+    dataset: String,
+}
+
+fn place(
+    apps: &Apps,
+    app: &App,
+    pool: &str,
+    choices: &BTreeMap<String, String>,
+) -> Result<Placement, Refusal> {
+    let durable = apps.storage.durable();
+    let runtime = apps.storage.runtime();
+    let managed = durable
+        .pools
+        .iter()
+        .find(|p| p.name == pool)
+        .ok_or_else(|| Refusal("pool-not-found", pool.into()))?;
+    let dataset = format!("{}/app-{}", managed.name, app.id);
+    let data_path = format!("{POOL_ROOT}/{dataset}");
+    let mut storage = BTreeMap::new();
+    let mut shares = BTreeMap::new();
+    for (key, declared) in &app.storage {
+        match declared.kind {
+            StorageKind::Data => {
+                storage.insert(key.clone(), format!("{data_path}/{key}"));
+            }
+            StorageKind::Share => {
+                let name = choices.get(key).ok_or_else(|| {
+                    Refusal(
+                        "request-invalid",
+                        format!("choose a share for {}", declared.label),
+                    )
+                })?;
+                let durable_share = durable.shares.iter().find(|s| &s.name == name);
+                let imported = runtime
+                    .imports
+                    .iter()
+                    .flat_map(|i| &i.shares)
+                    .find(|s| &s.name == name);
+                let (path, read_only) = match (durable_share, imported) {
+                    (Some(s), _) => (s.path.clone(), s.read_only),
+                    (None, Some(s)) => (s.path.clone(), true),
+                    _ => return Err(Refusal("not-found", format!("no share named {name}"))),
+                };
+                if read_only && declared.access == Access::Rw {
+                    return Err(Refusal(
+                        "read-only",
+                        format!("{name} is read-only, and {} needs to write", app.name),
+                    ));
+                }
+                storage.insert(key.clone(), path);
+                shares.insert(key.clone(), name.clone());
+            }
+        }
+    }
+    Ok(Placement {
+        storage,
+        shares,
+        data_path,
+        dataset,
+    })
+}
+
+fn taken_ports(apps: &Apps, except: &str) -> Vec<u16> {
+    let mut taken = listening();
+    for (installed, app) in apps.installed() {
+        if installed.id != except {
+            taken.extend(installed.web_port);
+            taken.extend(app.network.lan_ports.iter().map(|p| p.port));
+        }
+    }
+    taken
+}
+
+/// `app-install`: `{id, pool, storage: {key: share}, gpu}`.
+pub struct AppInstall(pub Apps);
+
+impl Provider for AppInstall {
+    fn name(&self) -> &'static str {
+        "app-install"
+    }
+
+    fn plan(&self, params: &Value) -> Result<Value, Refusal> {
+        let apps = &self.0;
+        let id = param_str(params, "id")?;
+        if apps.read(id).is_some() {
+            return Err(Refusal("already-installed", format!("{id} is installed")));
+        }
+        let entry = apps.entry(id)?;
+        let (app, _) = block(apps.client().app(&entry))?;
+        let problems = policy::check(&app);
+        if !problems.is_empty() {
+            return Err(Refusal("policy", problems.join("; ")));
+        }
+        let pool = param_str(params, "pool")?;
+        let choices: BTreeMap<String, String> =
+            serde_json::from_value(params["storage"].clone()).unwrap_or_default();
+        let placement = place(apps, &app, pool, &choices)?;
+        let want_gpu = params["gpu"] == true;
+        let gpu = match app.devices.gpu {
+            GpuUse::None => false,
+            GpuUse::Optional => want_gpu && gpu_available(),
+            GpuUse::Required if gpu_available() => true,
+            GpuUse::Required => {
+                return Err(Refusal(
+                    "no-gpu",
+                    format!(
+                        "{} needs a GPU, and this server has none it can use",
+                        app.name
+                    ),
+                ));
+            }
+        };
+        let taken = taken_ports(apps, id);
+        for port in &app.network.lan_ports {
+            if taken.contains(&port.port) || RESERVED_PORTS.contains(&port.port) {
+                return Err(Refusal(
+                    "port-taken",
+                    format!("port {} is in use", port.port),
+                ));
+            }
+        }
+        let on_host = |service: &str| {
+            app.network
+                .host
+                .as_ref()
+                .is_some_and(|h| h.service == service)
+        };
+        let web_port = match &app.web {
+            // On the host network the app's own port is the only one it has.
+            Some(web) if on_host(&web.service) => {
+                if taken.contains(&web.port) || RESERVED_PORTS.contains(&web.port) {
+                    return Err(Refusal(
+                        "port-taken",
+                        format!("port {} is in use", web.port),
+                    ));
+                }
+                Some(web.port)
+            }
+            Some(web) => Some(choose_port(web.port, &taken)),
+            None => None,
+        };
+        Ok(json!({
+            "id": app.id,
+            "name": app.name,
+            "version": app.version,
+            "sha256": entry.sha256,
+            "pool": pool,
+            "dataset": placement.dataset,
+            "path": placement.data_path,
+            "storage": app.storage.iter().map(|(k, s)| json!({
+                "key": k, "label": s.label,
+                "kind": if s.kind == StorageKind::Share { "share" } else { "data" },
+                "access": if s.access == Access::Rw { "rw" } else { "ro" },
+                "share": placement.shares.get(k),
+                "hostPath": placement.storage.get(k),
+            })).collect::<Vec<_>>(),
+            "choices": choices,
+            "gpu": gpu,
+            "webPort": web_port,
+            "webUrl": web_url(&app, web_port),
+            "lanPorts": permissions_view(&app.permissions(), Some(&app)).lan_ports,
+            "images": app.services.values().map(|s| s.image.clone()).collect::<Vec<_>>(),
+            "capabilities": app.permissions().capabilities,
+            "hostNetwork": app.network.host.as_ref().map(|h| &h.reason),
+            "stepIds": ["app-dataset", "app-pull", "app-start", "app-health"],
+        }))
+    }
+
+    fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
+        let apps = self.0.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || install(&apps, &plan, &progress))
+                .await
+                .map_err(|e| Refusal("internal", e.to_string()))?
+        })
+    }
+}
+
+fn create_dataset(apps: &Apps, pool: &str, dataset: &str, path: &str) -> Result<(), Refusal> {
+    let durable = apps.storage.durable();
+    let kind = durable
+        .pools
+        .iter()
+        .find(|p| p.name == pool)
+        .map(|p| p.kind)
+        .ok_or_else(|| Refusal("pool-not-found", pool.into()))?;
+    if Path::new(path).exists() {
+        return Err(Refusal("name-taken", format!("{dataset} exists")));
+    }
+    match kind {
+        PoolKind::Zfs => run("command-failed", "zfs", &["create", dataset])?,
+        PoolKind::Btrfs => run("command-failed", "btrfs", &["subvolume", "create", path])?,
+    };
+    apps.storage.update_durable(|s| {
+        if let Some(p) = s.pools.iter_mut().find(|p| p.name == pool)
+            && !p.datasets.iter().any(|d| d == dataset)
+        {
+            p.datasets.push(dataset.to_owned());
+        }
+        Ok(())
+    })
+}
+
+/// Makes the folders the mounts need, owned by the apps account.
+fn prepare_folders(app: &App, installed: &Installed, uid: u32, gid: u32) -> Result<(), Refusal> {
+    let mut folders = vec![installed.data_path.clone()];
+    for service in app.services.values() {
+        for mount in &service.mounts {
+            let Some(base) = installed.storage.get(&mount.storage) else {
+                continue;
+            };
+            let declared = &app.storage[&mount.storage];
+            if declared.kind == StorageKind::Data {
+                folders.push(base.clone());
+            }
+            if !mount.path.is_empty()
+                && !(declared.kind == StorageKind::Share && declared.access == Access::Ro)
+            {
+                folders.push(format!("{base}/{}", mount.path));
+            }
+        }
+    }
+    for folder in folders {
+        std::fs::create_dir_all(&folder)
+            .map_err(|e| Refusal("command-failed", format!("{folder}: {e}")))?;
+        if folder.starts_with(&installed.data_path) {
+            run(
+                "command-failed",
+                "chown",
+                &[&format!("{uid}:{gid}"), &folder],
+            )?;
+            run("command-failed", "chmod", &["2770", &folder])?;
+        }
+    }
+    Ok(())
+}
+
+fn render_for(app: &App, installed: &Installed) -> Result<Value, Refusal> {
+    let uid = ids(APPS_USER, false)
+        .ok_or_else(|| Refusal("internal", format!("no {APPS_USER} account")))?;
+    let gid = ids(SHARE_GROUP, true)
+        .ok_or_else(|| Refusal("internal", format!("no {SHARE_GROUP} group")))?;
+    let install = Install {
+        project: runtime::project(&installed.id),
+        time_zone: crate::timezone::name(),
+        web_url: web_url(app, installed.web_port).unwrap_or_default(),
+        uid,
+        gid,
+        storage: installed.storage.clone(),
+        secrets: installed.secrets.clone(),
+        gpu: if installed.gpu {
+            ids("render", true)
+        } else {
+            None
+        },
+        web_port: installed.web_port,
+    };
+    let compose = render(app, &install).map_err(|e| Refusal("policy", e))?;
+    let allowed: Vec<String> = installed
+        .storage
+        .values()
+        .cloned()
+        .chain([installed.data_path.clone()])
+        .collect();
+    let problems = policy::check_rendered(app, &compose, &allowed);
+    if !problems.is_empty() {
+        return Err(Refusal("policy", problems.join("; ")));
+    }
+    Ok(compose)
+}
+
+fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Refusal> {
+    let id = param_str(plan, "id")?.to_owned();
+    if id.is_empty()
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    {
+        return Err(Refusal("plan-invalid", id));
+    }
+    progress("checking");
+    let entry = apps.entry(&id)?;
+    if Some(entry.sha256.as_str()) != plan["sha256"].as_str() {
+        return Err(Refusal(
+            "plan-stale",
+            "the catalogue changed since the review".into(),
+        ));
+    }
+    let (app, template) = block(apps.client().app(&entry))?;
+    let pool = param_str(plan, "pool")?;
+    let choices: BTreeMap<String, String> =
+        serde_json::from_value(plan["choices"].clone()).unwrap_or_default();
+    let placement = place(apps, &app, pool, &choices)?;
+    if Some(placement.dataset.as_str()) != plan["dataset"].as_str() {
+        return Err(Refusal(
+            "plan-stale",
+            "the storage changed since the review".into(),
+        ));
+    }
+    let mut secrets = BTreeMap::new();
+    for name in render::secret_names(&app) {
+        secrets.insert(name, random_secret()?);
+    }
+    let installed = Installed {
+        id: id.clone(),
+        name: app.name.clone(),
+        version: app.version.clone(),
+        sha256: entry.sha256.clone(),
+        pool: pool.to_owned(),
+        dataset: placement.dataset.clone(),
+        data_path: placement.data_path.clone(),
+        storage: placement.storage,
+        shares: placement.shares,
+        gpu: plan["gpu"] == true,
+        web_port: plan["webPort"].as_u64().and_then(|p| u16::try_from(p).ok()),
+        secrets,
+    };
+    progress("app-dataset");
+    create_dataset(apps, pool, &installed.dataset, &installed.data_path)?;
+    let undo = |apps: &Apps, installed: &Installed| {
+        let file = apps.compose_file(&installed.id);
+        if file.exists() {
+            let _ = runtime::compose(&installed.id, &file, &["down", "--remove-orphans"]);
+        }
+        let _ = std::fs::remove_dir_all(apps.dir(&installed.id));
+        remove_dataset(
+            apps,
+            &installed.pool,
+            &installed.dataset,
+            &installed.data_path,
+        );
+    };
+    let outcome = (|| {
+        let uid = ids(APPS_USER, false)
+            .ok_or_else(|| Refusal("internal", format!("no {APPS_USER} account")))?;
+        let gid = ids(SHARE_GROUP, true)
+            .ok_or_else(|| Refusal("internal", format!("no {SHARE_GROUP} group")))?;
+        prepare_folders(&app, &installed, uid, gid)?;
+        let compose = render_for(&app, &installed)?;
+        apps.save(&installed, &template, &compose)?;
+        runtime::ensure_docker()?;
+        progress("app-pull");
+        runtime::compose(&id, &apps.compose_file(&id), &["pull", "--quiet"])?;
+        progress("app-start");
+        runtime::compose(
+            &id,
+            &apps.compose_file(&id),
+            &["up", "--detach", "--remove-orphans"],
+        )?;
+        progress("app-health");
+        let services: Vec<String> = app.services.keys().cloned().collect();
+        runtime::wait_healthy(
+            &id,
+            &apps.compose_file(&id),
+            &services,
+            Duration::from_secs(u64::from(app.health.timeout_seconds)),
+        )
+    })();
+    if let Err(e) = outcome {
+        undo(apps, &installed);
+        return Err(e);
+    }
+    Ok(
+        json!({ "installed": id, "version": app.version, "webUrl": web_url(&app, installed.web_port) }),
+    )
+}
+
+fn remove_dataset(apps: &Apps, pool: &str, dataset: &str, path: &str) {
+    let kind = apps
+        .storage
+        .durable()
+        .pools
+        .iter()
+        .find(|p| p.name == pool)
+        .map(|p| p.kind);
+    match kind {
+        Some(PoolKind::Zfs) => {
+            let _ = try_run("zfs", &["destroy", "-r", dataset]);
+        }
+        Some(PoolKind::Btrfs) => {
+            let _ = try_run("btrfs", &["subvolume", "delete", path]);
+        }
+        None => {}
+    }
+    let _ = apps.storage.update_durable(|s| {
+        for p in &mut s.pools {
+            p.datasets.retain(|d| d != dataset);
+        }
+        s.snapshot_policies.remove(dataset);
+        Ok(())
+    });
+}
+
+/// `app-update`: `{id, acceptPermissions}`.
+pub struct AppUpdate(pub Apps);
+
+impl Provider for AppUpdate {
+    fn name(&self) -> &'static str {
+        "app-update"
+    }
+
+    fn plan(&self, params: &Value) -> Result<Value, Refusal> {
+        let apps = &self.0;
+        let id = param_str(params, "id")?;
+        let (installed, old) = apps
+            .read(id)
+            .ok_or_else(|| Refusal("not-found", format!("{id} is not installed")))?;
+        let (catalogue, problem) = apps.catalogue(true);
+        let entry = catalogue.and_then(|c| c.get(id).cloned()).ok_or_else(|| {
+            Refusal(
+                "not-found",
+                problem.unwrap_or_else(|| format!("{id} left the catalogue")),
+            )
+        })?;
+        if entry.sha256 == installed.sha256 {
+            return Err(Refusal(
+                "up-to-date",
+                format!("{} {} is the newest", installed.name, installed.version),
+            ));
+        }
+        let (new, _) = block(apps.client().app(&entry))?;
+        if new.storage.keys().any(|k| !old.storage.contains_key(k)) {
+            return Err(Refusal(
+                "storage-added",
+                format!(
+                    "{} {} needs new storage; reinstall it to choose",
+                    new.name, new.version
+                ),
+            ));
+        }
+        let expansions = old.permissions().expansions(&new.permissions());
+        if !expansions.is_empty() && params["acceptPermissions"] != true {
+            return Err(Refusal("permissions-expanded", expansions.join(", ")));
+        }
+        Ok(json!({
+            "id": id,
+            "name": new.name,
+            "from": installed.version,
+            "to": new.version,
+            "sha256": entry.sha256,
+            "expansions": expansions,
+            "manualMigrations": new.manual_migrations,
+            "dataset": installed.dataset,
+            "stepIds": ["app-snapshot", "app-pull", "app-start", "app-health", "app-rollback-on-failure"],
+        }))
+    }
+
+    fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
+        let apps = self.0.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || update(&apps, &plan, &progress))
+                .await
+                .map_err(|e| Refusal("internal", e.to_string()))?
+        })
+    }
+}
+
+fn snapshot_name(from: &str) -> String {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let version: String = from
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    format!("update-{version}-{stamp}")
+}
+
+fn update(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Refusal> {
+    let id = param_str(plan, "id")?.to_owned();
+    let (installed, old) = apps
+        .read(&id)
+        .ok_or_else(|| Refusal("not-found", id.clone()))?;
+    progress("checking");
+    let entry = apps.entry(&id)?;
+    if Some(entry.sha256.as_str()) != plan["sha256"].as_str() {
+        return Err(Refusal(
+            "plan-stale",
+            "the catalogue changed since the review".into(),
+        ));
+    }
+    let (new, template) = block(apps.client().app(&entry))?;
+    let expansions = old.permissions().expansions(&new.permissions());
+    if expansions
+        != serde_json::from_value::<Vec<String>>(plan["expansions"].clone()).unwrap_or_default()
+    {
+        return Err(Refusal(
+            "plan-stale",
+            "the permissions changed since the review".into(),
+        ));
+    }
+    let kind = apps
+        .storage
+        .durable()
+        .pools
+        .iter()
+        .find(|p| p.name == installed.pool)
+        .map(|p| p.kind)
+        .ok_or_else(|| Refusal("pool-not-found", installed.pool.clone()))?;
+    progress("app-snapshot");
+    let snapshot = snapshot_name(&installed.version);
+    let btrfs_snapshot = format!(
+        "{POOL_ROOT}/{}/.snapshots/app-{id}/{snapshot}",
+        installed.pool
+    );
+    match kind {
+        PoolKind::Zfs => run(
+            "snapshot-failed",
+            "zfs",
+            &[
+                "snapshot",
+                "-r",
+                &format!("{}@{snapshot}", installed.dataset),
+            ],
+        )?,
+        PoolKind::Btrfs => {
+            std::fs::create_dir_all(Path::new(&btrfs_snapshot).parent().expect("parent"))
+                .map_err(|e| Refusal("snapshot-failed", e.to_string()))?;
+            run(
+                "snapshot-failed",
+                "btrfs",
+                &[
+                    "subvolume",
+                    "snapshot",
+                    "-r",
+                    &installed.data_path,
+                    &btrfs_snapshot,
+                ],
+            )?
+        }
+    };
+    let dir = apps.dir(&id);
+    let previous = dir.join("previous");
+    private_dir(&previous)?;
+    for file in ["app.toml", "install.json", "compose.json"] {
+        std::fs::copy(dir.join(file), previous.join(file))
+            .map_err(|e| Refusal("state-write-failed", e.to_string()))?;
+    }
+    let mut next = installed.clone();
+    next.version = new.version.clone();
+    next.sha256 = entry.sha256.clone();
+    next.name = new.name.clone();
+    for name in render::secret_names(&new) {
+        if let std::collections::btree_map::Entry::Vacant(slot) = next.secrets.entry(name) {
+            slot.insert(random_secret()?);
+        }
+    }
+    let file = apps.compose_file(&id);
+    let services: Vec<String> = new.services.keys().cloned().collect();
+    let attempt = (|| {
+        let compose = render_for(&new, &next)?;
+        let uid = ids(APPS_USER, false).unwrap_or(0);
+        let gid = ids(SHARE_GROUP, true).unwrap_or(0);
+        prepare_folders(&new, &next, uid, gid)?;
+        progress("app-pull");
+        // Pull with the new file before stopping anything.
+        apps.save(&next, &template, &compose)?;
+        runtime::compose(&id, &file, &["pull", "--quiet"])?;
+        progress("app-start");
+        runtime::compose(&id, &file, &["up", "--detach", "--remove-orphans"])?;
+        progress("app-health");
+        runtime::wait_healthy(
+            &id,
+            &file,
+            &services,
+            Duration::from_secs(u64::from(new.health.timeout_seconds)),
+        )
+    })();
+    let Err(failure) = attempt else {
+        return Ok(
+            json!({ "updated": id, "from": installed.version, "to": new.version, "snapshot": snapshot }),
+        );
+    };
+    // Roll back: the previous images and the data as they were.
+    progress("app-rollback");
+    let _ = runtime::compose(&id, &file, &["down", "--remove-orphans"]);
+    let restored = match kind {
+        PoolKind::Zfs => run(
+            "rollback-failed",
+            "zfs",
+            &[
+                "rollback",
+                "-r",
+                &format!("{}@{snapshot}", installed.dataset),
+            ],
+        )
+        .map(drop),
+        PoolKind::Btrfs => run(
+            "rollback-failed",
+            "btrfs",
+            &["subvolume", "delete", &installed.data_path],
+        )
+        .and_then(|_| {
+            run(
+                "rollback-failed",
+                "btrfs",
+                &[
+                    "subvolume",
+                    "snapshot",
+                    &btrfs_snapshot,
+                    &installed.data_path,
+                ],
+            )
+        })
+        .map(drop),
+    };
+    for name in ["app.toml", "install.json", "compose.json"] {
+        let _ = std::fs::copy(previous.join(name), dir.join(name));
+    }
+    let services_old: Vec<String> = old.services.keys().cloned().collect();
+    let back = restored
+        .and_then(|()| {
+            runtime::compose(&id, &file, &["up", "--detach", "--remove-orphans"]).map(drop)
+        })
+        .and_then(|()| {
+            runtime::wait_healthy(
+                &id,
+                &file,
+                &services_old,
+                Duration::from_secs(u64::from(old.health.timeout_seconds)),
+            )
+        });
+    match back {
+        Ok(()) => Err(Refusal(
+            "update-rolled-back",
+            format!(
+                "{} {} did not start ({}); {} is running again with its data from before the update",
+                new.name, new.version, failure.1, installed.version
+            ),
+        )),
+        Err(e) => Err(Refusal(
+            "update-rollback-failed",
+            format!(
+                "{} {} did not start ({}), and going back failed too: {}. The snapshot {snapshot} holds the data.",
+                new.name, new.version, failure.1, e.1
+            ),
+        )),
+    }
+}
+
+/// `app-remove`: `{id, keepData}`.
+pub struct AppRemove(pub Apps);
+
+impl Provider for AppRemove {
+    fn name(&self) -> &'static str {
+        "app-remove"
+    }
+
+    fn plan(&self, params: &Value) -> Result<Value, Refusal> {
+        let id = param_str(params, "id")?;
+        let (installed, _) = self
+            .0
+            .read(id)
+            .ok_or_else(|| Refusal("not-found", format!("{id} is not installed")))?;
+        let keep = params["keepData"] != false;
+        Ok(json!({
+            "id": id,
+            "name": installed.name,
+            "keepData": keep,
+            "dataset": installed.dataset,
+            "stepIds": if keep { json!(["app-stop", "app-keep-data"]) } else { json!(["app-stop", "app-delete-data"]) },
+        }))
+    }
+
+    fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
+        let apps = self.0.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let id = param_str(&plan, "id")?.to_owned();
+                let (installed, _) = apps
+                    .read(&id)
+                    .ok_or_else(|| Refusal("not-found", id.clone()))?;
+                progress("app-stop");
+                runtime::compose(&id, &apps.compose_file(&id), &["down", "--remove-orphans"])?;
+                if plan["keepData"] == false {
+                    progress("app-delete-data");
+                    remove_dataset(
+                        &apps,
+                        &installed.pool,
+                        &installed.dataset,
+                        &installed.data_path,
+                    );
+                }
+                std::fs::remove_dir_all(apps.dir(&id))
+                    .map_err(|e| Refusal("state-write-failed", e.to_string()))?;
+                Ok(json!({ "removed": id, "dataKept": plan["keepData"] != false }))
+            })
+            .await
+            .map_err(|e| Refusal("internal", e.to_string()))?
+        })
+    }
+}
+
+/// `app-control`: `{id, action: start | stop | restart}`.
+pub struct AppControl(pub Apps);
+
+impl Provider for AppControl {
+    fn name(&self) -> &'static str {
+        "app-control"
+    }
+
+    fn plan(&self, params: &Value) -> Result<Value, Refusal> {
+        let id = param_str(params, "id")?;
+        let action = param_str(params, "action")?;
+        if !["start", "stop", "restart"].contains(&action) {
+            return Err(Refusal(
+                "request-invalid",
+                "action is start, stop or restart".into(),
+            ));
+        }
+        let (installed, _) = self
+            .0
+            .read(id)
+            .ok_or_else(|| Refusal("not-found", format!("{id} is not installed")))?;
+        Ok(json!({ "id": id, "name": installed.name, "action": action }))
+    }
+
+    fn run(&self, plan: Value, _progress: ProgressFn) -> RunFuture {
+        let apps = self.0.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let id = param_str(&plan, "id")?.to_owned();
+                let file = apps.compose_file(&id);
+                match param_str(&plan, "action")? {
+                    "start" => runtime::compose(&id, &file, &["up", "--detach"])?,
+                    "stop" => runtime::compose(&id, &file, &["stop"])?,
+                    "restart" => runtime::compose(&id, &file, &["restart"])?,
+                    other => return Err(Refusal("plan-invalid", other.into())),
+                };
+                Ok(json!({ "id": id, "action": plan["action"] }))
+            })
+            .await
+            .map_err(|e| Refusal("internal", e.to_string()))?
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ports() {
+        assert_eq!(choose_port(8096, &[]), 8096);
+        assert_eq!(choose_port(8096, &[8096]), 30000);
+        assert_eq!(choose_port(443, &[]), 30000);
+        assert_eq!(choose_port(8096, &[8096, 30000]), 30001);
+    }
+
+    #[test]
+    fn snapshot_names_are_valid() {
+        let name = snapshot_name("v2.4.1+build");
+        assert!(name.starts_with("update-v2.4.1-build-"), "{name}");
+        assert!(
+            name.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-.".contains(c))
+        );
+    }
+}

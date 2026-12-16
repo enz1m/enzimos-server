@@ -9,11 +9,14 @@
 //! `uncertain` and is never repeated automatically: the caller must read back
 //! the system's state and plan again.
 
+pub mod apps;
 pub mod operation;
 pub mod provider;
 pub mod query;
 pub mod service;
+pub mod settings;
 pub mod storage;
+pub mod timezone;
 
 pub use operation::{Record, State, Store};
 pub use provider::{Provider, Registry};

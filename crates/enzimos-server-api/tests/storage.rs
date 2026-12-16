@@ -91,13 +91,17 @@ fn record(state: &str) -> Value {
 }
 
 #[tokio::test]
-async fn setup_creates_the_share_login() {
+async fn setup_creates_a_share_login_without_smb_access() {
     let (state, system) = fixture();
     admin(&state).await;
-    assert!(system.calls().contains(&Call::SetShareUser {
-        name: "anna".into(),
-        password: PASSWORD.into()
-    }));
+    // The sign-in password never reaches Samba.
+    assert_eq!(
+        system.calls(),
+        [Call::SetShareUser {
+            name: "anna".into(),
+            password: String::new()
+        }]
+    );
 }
 
 #[tokio::test]
@@ -221,7 +225,7 @@ async fn refusals_keep_their_code() {
 }
 
 #[tokio::test]
-async fn accounts_and_their_share_logins() {
+async fn accounts_and_their_share_passwords() {
     let (state, system) = fixture();
     let anna = admin(&state).await;
     let (status, _) = send(
@@ -235,7 +239,7 @@ async fn accounts_and_their_share_logins() {
     assert_eq!(status, StatusCode::CREATED);
     assert!(system.calls().contains(&Call::SetShareUser {
         name: "ben".into(),
-        password: PASSWORD.into()
+        password: String::new()
     }));
     let (status, _) = send(
         &state,
@@ -249,35 +253,102 @@ async fn accounts_and_their_share_logins() {
 
     let (_, list) = send(&state, "GET", "/accounts", None, &anna).await;
     assert_eq!(list.as_array().unwrap().len(), 2);
+    assert_eq!(list[1]["sharePassword"], false);
 
-    let new_password = "another long passphrase";
+    // A new sign-in password does not touch shares.
+    let before = system.calls().len();
     let (status, _) = send(
         &state,
         "POST",
         "/accounts/ben/password",
-        Some(json!({"password": new_password})),
+        Some(json!({"password": "another long passphrase"})),
         &anna,
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(system.calls().len(), before);
+
+    // A generated share password is returned once and reaches Samba.
+    let (status, reply) = send(
+        &state,
+        "POST",
+        "/accounts/ben/share-password",
+        Some(json!({})),
+        &anna,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let generated = reply["generated"].as_str().unwrap().to_owned();
+    assert_eq!(generated.len(), 29);
     assert!(system.calls().contains(&Call::SetShareUser {
         name: "ben".into(),
-        password: new_password.into()
+        password: generated.clone()
     }));
+    let (_, list) = send(&state, "GET", "/accounts", None, &anna).await;
+    assert_eq!(list[1]["sharePassword"], true);
 
-    // A failed share login leaves the account working and says so.
+    // Ben rotates his own with one he chose; he cannot touch anna's.
+    let (_, reply) = send(
+        &state,
+        "POST",
+        "/auth/login",
+        Some(json!({"name": "ben", "password": "another long passphrase"})),
+        &Auth::default(),
+    )
+    .await;
+    let ben = auth_of(&reply);
+    let (status, reply) = send(
+        &state,
+        "POST",
+        "/accounts/ben/share-password",
+        Some(json!({"password": "bens own share pass"})),
+        &ben,
+    )
+    .await;
+    assert_eq!((status, reply.get("generated")), (StatusCode::OK, None));
+    let (status, _) = send(
+        &state,
+        "POST",
+        "/accounts/anna/share-password",
+        Some(json!({})),
+        &ben,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = send(
+        &state,
+        "POST",
+        "/accounts/ben/share-password",
+        Some(json!({"password": "short"})),
+        &ben,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Turning it off removes SMB access.
+    let (status, _) = send(&state, "DELETE", "/accounts/ben/share-password", None, &ben).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        system.calls().last(),
+        Some(&Call::SetShareUser {
+            name: "ben".into(),
+            password: String::new()
+        })
+    );
+
+    // A failure in the root service is reported, and nothing is recorded.
     system.set("share-user", json!("refused:user-failed: smbpasswd failed"));
     let (status, _) = send(
         &state,
         "POST",
-        "/accounts/ben/password",
-        Some(json!({"password": PASSWORD})),
+        "/accounts/ben/share-password",
+        Some(json!({})),
         &anna,
     )
     .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    let (_, notifications) = send(&state, "GET", "/notifications", None, &anna).await;
-    assert_eq!(notifications[0]["title"], "Share sign-in not updated");
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (_, list) = send(&state, "GET", "/accounts", None, &anna).await;
+    assert_eq!(list[1]["sharePassword"], false);
     system.set("share-user", Value::Null);
 
     let (status, body) = send(&state, "DELETE", "/accounts/anna", None, &anna).await;
@@ -294,4 +365,120 @@ async fn accounts_and_their_share_logins() {
     );
     let (status, _) = send(&state, "DELETE", "/accounts/ben", None, &anna).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_time_zone_comes_from_setup_and_settings() {
+    let (state, system) = fixture();
+    let (status, reply) = send(
+        &state,
+        "POST",
+        "/setup",
+        Some(json!({"setupToken": "test-setup-code", "name": "anna", "password": PASSWORD, "timeZone": "Europe/Dublin"})),
+        &Auth::default(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let anna = auth_of(&reply);
+    assert!(system.calls().contains(&Call::SetTimeZone {
+        zone: "Europe/Dublin".into()
+    }));
+
+    system.set(
+        "time-zone",
+        json!({"timeZone": "Europe/Dublin", "timeZones": ["Europe/Dublin", "UTC"]}),
+    );
+    let (status, settings) = send(&state, "GET", "/settings", None, &anna).await;
+    assert_eq!(
+        (status, settings["timeZone"].as_str()),
+        (StatusCode::OK, Some("Europe/Dublin"))
+    );
+    let (status, _) = send(
+        &state,
+        "PUT",
+        "/settings/time-zone",
+        Some(json!({"timeZone": "UTC"})),
+        &anna,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        system.calls().last(),
+        Some(&Call::SetTimeZone { zone: "UTC".into() })
+    );
+    system.set(
+        "set-time-zone",
+        json!("refused:request-invalid: unknown time zone Mars/Olympus"),
+    );
+    let (status, body) = send(
+        &state,
+        "PUT",
+        "/settings/time-zone",
+        Some(json!({"timeZone": "Mars/Olympus"})),
+        &anna,
+    )
+    .await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("request-invalid"))
+    );
+}
+
+#[tokio::test]
+async fn apps_routes() {
+    let (state, system) = fixture();
+    let anna = admin(&state).await;
+    system.set("apps", json!({"catalogue": [], "installed": [], "catalogueProblem": "catalogue-unavailable: offline"}));
+    let (status, body) = send(&state, "GET", "/apps?refresh=true", None, &anna).await;
+    assert_eq!(
+        (status, body["catalogueProblem"].as_str()),
+        (StatusCode::OK, Some("catalogue-unavailable: offline"))
+    );
+    assert!(system.calls().contains(&Call::Query {
+        name: "apps".into(),
+        params: json!({"refresh": true})
+    }));
+    let (status, _) = send(&state, "GET", "/apps", None, &Auth::default()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = send(&state, "GET", "/apps/..%2Fetc/details", None, &anna).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    system.set(
+        "app-icon",
+        json!({"svg": "<svg xmlns=\"http://www.w3.org/2000/svg\"/>"}),
+    );
+    let response = router(state.clone())
+        .oneshot(
+            Request::get("/api/v1/apps/jellyfin/icon")
+                .header(header::COOKIE, &anna.cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "image/svg+xml");
+    assert!(
+        response.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap()
+            .contains("sandbox")
+    );
+
+    system.set(
+        "plan",
+        json!("refused:permissions-expanded: capability KILL"),
+    );
+    let (status, body) = send(
+        &state,
+        "POST",
+        "/operations",
+        Some(json!({"operation": "app-update", "params": {"id": "jellyfin"}})),
+        &anna,
+    )
+    .await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::CONFLICT, Some("permissions-expanded"))
+    );
 }
