@@ -11,7 +11,7 @@
   import { bytes, relativeTime } from "../lib/format";
   import { t } from "../lib/i18n";
   import ChangeDialog from "../lib/storage/ChangeDialog.svelte";
-  import { Badge, Button, Dialog, PageHeader, Row, Section, Select, TextField, showToast } from "../lib/ui";
+  import { Button, Dialog, PageHeader, Row, Section, Select, TextField, showToast } from "../lib/ui";
 
   let {
     admin,
@@ -82,6 +82,14 @@
       showToast("error", t("device-cleanup-failed"), describe(e));
     }
   }
+  async function stopCleanup(device: Device) {
+    try {
+      await api.stopCleanup(device.id);
+      await refresh();
+    } catch (e) {
+      showToast("error", t("device-cleanup-failed"), describe(e));
+    }
+  }
 
   // Backup space.
   let quotaFor = $state<Device | null>(null);
@@ -118,7 +126,8 @@
   }
   function usage(d: Device): string {
     const parts = [];
-    if (d.features.includes("backups")) {
+    if (d.cleanupUntil) parts.push(t("device-cleanup-until", { time: clock(d.cleanupUntil) }));
+    if (d.features.includes("backups") && list?.backupsReady) {
       parts.push(d.quotaBytes ? t("device-backups-of", { used: bytes(d.backupBytes), quota: bytes(d.quotaBytes) }) : t("device-backups", { used: bytes(d.backupBytes) }));
     }
     if (d.features.includes("ai")) parts.push(t("device-ai-today", { count: d.aiRequestsToday }));
@@ -148,22 +157,21 @@
 
   <Section title={t("devices-list-title")}>
     {#each list.devices as device (device.id)}
-      <Row icon="laptop" title={device.name} subtitle={subtitle(device)}>
+      <Row icon="laptop" title={device.name} subtitle={subtitle(device)} detail={usage(device) || undefined}>
         {#snippet trailing()}
           <span class="actions">
-            {#if device.cleanupUntil}
-              <Badge tone="warning">{t("device-cleanup-until", { time: clock(device.cleanupUntil) })}</Badge>
-            {:else if admin && device.features.includes("backups")}
-              <Button variant="ghost" onclick={() => allowCleanup(device)}>{t("device-cleanup")}</Button>
+            {#if admin && list?.backupsReady && device.features.includes("backups")}
+              {#if device.cleanupUntil}
+                <Button onclick={() => stopCleanup(device)}>{t("device-cleanup-stop")}</Button>
+              {:else}
+                <Button onclick={() => allowCleanup(device)}>{t("device-cleanup")}</Button>
+              {/if}
+              <Button onclick={() => startQuota(device)}>{t("device-quota")}</Button>
             {/if}
-            {#if admin && device.features.includes("backups")}
-              <Button variant="ghost" onclick={() => startQuota(device)}>{t("device-quota")}</Button>
-            {/if}
-            <Button variant="ghost" onclick={() => { removing = device; removeOpen = true; }}>{t("device-remove")}</Button>
+            <Button variant="destructive" onclick={() => { removing = device; removeOpen = true; }}>{t("device-remove")}</Button>
           </span>
         {/snippet}
       </Row>
-      {#if usage(device)}<p class="usage">{usage(device)}</p>{/if}
     {:else}
       <Row icon="laptop" title={t("devices-none")} subtitle={t("devices-none-hint", { server })} />
     {/each}
@@ -213,12 +221,6 @@
 
 <style>
   .actions { display: inline-flex; align-items: center; gap: var(--enz-space-2); }
-  .usage {
-    margin: calc(var(--enz-space-2) * -1) 0 var(--enz-space-2);
-    padding-inline-start: calc(var(--enz-space-5) * 2 + 18px);
-    font-size: var(--enz-text-footnote);
-    color: var(--enz-text-muted);
-  }
   .loading { color: var(--enz-text-muted); }
   .form { display: flex; flex-direction: column; gap: var(--enz-space-6); color: var(--enz-text); }
   .line { display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-6); }

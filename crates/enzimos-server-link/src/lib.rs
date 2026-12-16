@@ -142,6 +142,8 @@ pub struct Pairing {
     ca_fingerprint: String,
     pub pairing_id: String,
     pub expires_at: i64,
+    /// The server's host name.
+    pub server: String,
 }
 
 impl Pairing {
@@ -185,6 +187,7 @@ pub async fn start(
         ca_fingerprint,
         pairing_id: started.pairing_id,
         expires_at: started.expires_at,
+        server: started.server,
     })
 }
 

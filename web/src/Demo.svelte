@@ -75,7 +75,7 @@
     {#if page === "account"}
       <AccountPage account={{ ...accounts[0], sharePassword: initial !== "account" }} onchanged={() => {}} preview={initial === "share-generated" ? "generated" : initial === "share-change" ? "change" : initial === "share-off" ? "off" : undefined} />
     {:else if page === "devices"}
-      <Devices admin server="tower" load={async () => demoDevices} loadStorage={async () => (initial === "devices-setup" ? storage : { ...storage, backups: "tank/backups" })} />
+      <Devices admin server="tower" load={async () => (initial === "devices-setup" ? { ...demoDevices, backupsReady: false } : demoDevices)} loadStorage={async () => (initial === "devices-setup" ? storage : { ...storage, backups: "tank/backups" })} />
     {:else if page === "settings"}
       <Settings server="tower" load={async () => ({ timeZone: "Europe/Dublin", timeZones: ["America/New_York", "Europe/Dublin", "UTC"] })} save={async () => {}} loadApps={async () => ({ plainWebPorts: true })} loadAi={async () => ({ available: true, models: ["qwen-32b", "whisper-base"] })} />
     {:else if page === "overview"}

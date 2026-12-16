@@ -8,6 +8,7 @@ use std::process::Output;
 use common::Server;
 use enzimos_server_link::Paired;
 use enzimos_server_protocol::DeviceFeature;
+use serde_json::Value;
 
 fn restic_available() -> bool {
     let found = std::process::Command::new("restic")
@@ -114,6 +115,17 @@ async fn backs_up_append_only_and_restores_on_another_device() {
         )
         .await;
     ok(&restic(&laptop, &tls, None, &["forget", &first, "--prune"]).await);
+    // The administrator can end the window early.
+    server
+        .admin(
+            "DELETE",
+            &format!("/api/v1/devices/{}/cleanup", laptop.info.device.id),
+            None,
+        )
+        .await;
+    let devices: Value = server.admin("GET", "/api/v1/devices", None).await;
+    assert_eq!(devices["devices"][0]["cleanupUntil"], 0);
+    assert_eq!(devices["backupsReady"], true);
     let listed = ok(&restic(&laptop, &tls, None, &["snapshots", "--json"]).await);
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&listed)

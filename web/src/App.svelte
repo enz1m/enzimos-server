@@ -153,7 +153,7 @@
     {/if}
   </AppShell>
 {/if}
-<PairingCode pending={visiblePairings} ondismiss={(id) => (hidden = [...hidden, id])} />
+<PairingCode pending={visiblePairings} cancellable={view.kind === "app"} ondismiss={(id) => (hidden = [...hidden, id])} />
 <Toasts />
 
 <style>

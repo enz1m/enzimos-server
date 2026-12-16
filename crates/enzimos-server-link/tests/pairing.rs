@@ -261,3 +261,31 @@ async fn removing_a_device_revokes_it_and_rotates_the_share_password() {
     assert_ne!(before, after);
     assert_eq!(server.devices().await.devices.len(), 1);
 }
+
+#[tokio::test]
+async fn a_pairing_can_be_cancelled_from_the_dashboard() {
+    let server = Server::start().await;
+    let pairing = enzimos_server_link::start(
+        "localhost",
+        server.addr.port(),
+        "anna",
+        "correct horse battery",
+        None,
+        "laptop",
+    )
+    .await
+    .unwrap();
+    let (id, code) = server.pending_code().await;
+    assert_eq!(id, pairing.pairing_id);
+    server
+        .admin("DELETE", &format!("/api/v1/pairing/{id}"), None)
+        .await;
+    assert!(server.devices().await.pending.is_empty());
+    let result = enzimos_server_link::finish(pairing, &code, &[]).await;
+    assert!(
+        matches!(&result, Err(Error::Refused { status: 404, code }) if code == "pairing-not-found"),
+        "{:?}",
+        result.err()
+    );
+    assert!(server.devices().await.devices.is_empty());
+}

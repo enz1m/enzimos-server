@@ -63,9 +63,13 @@ pub fn routes() -> Router<AppState> {
         .route("/pairing", post(start))
         .route("/pairing/{id}/exchange", post(exchange))
         .route("/pairing/{id}/finish", post(finish))
+        .route("/pairing/{id}", axum::routing::delete(cancel))
         .route("/devices", get(list))
         .route("/devices/{id}", axum::routing::delete(remove))
-        .route("/devices/{id}/cleanup", post(allow_cleanup))
+        .route(
+            "/devices/{id}/cleanup",
+            post(allow_cleanup).delete(stop_cleanup),
+        )
         .route("/devices/{id}/quota", axum::routing::put(set_quota))
         .route("/device", get(info).delete(unpair_self))
         .route("/device/features", axum::routing::put(set_features))
@@ -226,6 +230,7 @@ async fn start(
         StatusCode::CREATED,
         Json(PairingStarted {
             pairing_id: id,
+            server: crate::hostname(),
             expires_at,
         }),
     ))
@@ -687,6 +692,7 @@ async fn list(State(state): State<AppState>, signed_in: SignedIn) -> Result<Json
             .map(|r| device_view(r, &usage, now, &state.ai))
             .collect(),
         pending,
+        backups_ready: state.backups.ready_root().is_some(),
     }))
 }
 
@@ -754,6 +760,66 @@ async fn allow_cleanup(
     );
     view.cleanup_until = until;
     Ok(Json(view))
+}
+
+/// Ends a cleanup window early.
+async fn stop_cleanup(
+    State(state): State<AppState>,
+    signed_in: SignedIn,
+    Client(client): Client,
+    Path(id): Path<String>,
+) -> Result<StatusCode> {
+    if signed_in.account.role != Role::Admin {
+        return Err(Error::forbidden(
+            "only administrators can change backup cleanup",
+        ));
+    }
+    device_for(&state, &signed_in, id.clone()).await?;
+    state
+        .store
+        .run(move |conn| store::set_device_cleanup(conn, &id, 0))
+        .await?;
+    audit(
+        &state,
+        Some(signed_in.account.name.clone()),
+        "backup-cleanup-stop",
+        client,
+        "ok",
+    )
+    .await;
+    let _ = state.updates.send(Update::Devices);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Ends a pairing that is waiting for its code: the account that started it
+/// or an administrator can, when they did not expect it.
+async fn cancel(
+    State(state): State<AppState>,
+    signed_in: SignedIn,
+    Client(client): Client,
+    Path(id): Path<String>,
+) -> Result<StatusCode> {
+    let admin = signed_in.account.role == Role::Admin;
+    {
+        let mut pairings = state.pairings.lock().expect("pairing lock");
+        match pairings.get(&id) {
+            Some(p) if admin || p.account_id == signed_in.account.id => {
+                pairings.remove(&id);
+                show_on_console(&state, &pairings);
+            }
+            _ => return Err(no_pairing()),
+        }
+    }
+    let _ = state.updates.send(Update::PairingDone(id));
+    audit(
+        &state,
+        Some(signed_in.account.name.clone()),
+        "pairing-cancel",
+        client,
+        "ok",
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn set_quota(

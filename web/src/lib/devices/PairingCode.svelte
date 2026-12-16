@@ -3,10 +3,29 @@
   // dashboard to the account that is pairing and to administrators, and on
   // the server's own screen.
   import type { PendingPairing } from "../api/generated/PendingPairing";
+  import { api } from "../api/client";
+  import { describe } from "../errors";
   import { t } from "../i18n";
-  import { Button, Dialog } from "../ui";
+  import { Button, Dialog, Icon, showToast } from "../ui";
 
-  let { pending, ondismiss }: { pending: PendingPairing[]; ondismiss: (id: string) => void } = $props();
+  let {
+    pending,
+    ondismiss,
+    cancellable = true,
+  }: {
+    pending: PendingPairing[];
+    ondismiss: (id: string) => void;
+    /** False on the server's own screen, where nobody is signed in. */
+    cancellable?: boolean;
+  } = $props();
+  async function cancel(id: string) {
+    try {
+      await api.cancelPairing(id);
+      ondismiss(id);
+    } catch (e) {
+      showToast("error", t("pairing-cancel-failed"), describe(e));
+    }
+  }
   const shown = $derived(pending[0]);
   let now = $state(Date.now() / 1000);
   $effect(() => {
@@ -26,9 +45,10 @@
     <p class="body">{t("pairing-code-body", { account: shown.account, device: shown.deviceName })}</p>
     <p class="code" aria-label={t("pairing-code-label")}>{shown.code}</p>
     <p class="expires">{t("pairing-code-expires", { time: minutes })}</p>
-    <p class="hint">{t("pairing-code-hint")}</p>
+    <p class="hint"><Icon name="shield" size={16} /><span>{t("pairing-code-hint")}</span></p>
     {#snippet actions()}
-      <Button variant="primary" autofocus onclick={() => ondismiss(shown.id)}>{t("pairing-code-hide")}</Button>
+      {#if cancellable}<Button onclick={() => cancel(shown.id)}>{t("pairing-code-cancel")}</Button>{/if}
+      <Button variant="primary" autofocus onclick={() => ondismiss(shown.id)}>{t("close")}</Button>
     {/snippet}
   </Dialog>
 {/if}
@@ -49,5 +69,14 @@
     color: var(--enz-text);
   }
   .expires { text-align: center; color: var(--enz-text-muted); font-size: var(--enz-text-footnote); margin-bottom: var(--enz-space-6); }
-  .hint { color: var(--enz-text-muted); font-size: var(--enz-text-footnote); }
+  .hint {
+    display: flex;
+    gap: var(--enz-space-3);
+    align-items: flex-start;
+    padding: var(--enz-space-4);
+    border-radius: var(--enz-shape-row);
+    background: var(--enz-surface);
+    color: var(--enz-text);
+    font-size: var(--enz-text-footnote);
+  }
 </style>

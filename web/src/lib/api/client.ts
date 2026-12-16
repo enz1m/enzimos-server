@@ -99,6 +99,8 @@ export const api = {
   ai: () => request<AiStatus>("GET", "/ai"),
   removeDevice: (id: string) => request<void>("DELETE", `/devices/${encodeURIComponent(id)}`),
   allowCleanup: (id: string) => request<Device>("POST", `/devices/${encodeURIComponent(id)}/cleanup`, {}),
+  stopCleanup: (id: string) => request<void>("DELETE", `/devices/${encodeURIComponent(id)}/cleanup`),
+  cancelPairing: (id: string) => request<void>("DELETE", `/pairing/${encodeURIComponent(id)}`),
   setDeviceQuota: (id: string, quotaBytes: number) => request<Device>("PUT", `/devices/${encodeURIComponent(id)}/quota`, { quotaBytes }),
 };
 

@@ -7,7 +7,7 @@
   import { t } from "../lib/i18n";
   import ChangeDialog from "../lib/storage/ChangeDialog.svelte";
   import { zoneLabel } from "../lib/timezones";
-  import { PageHeader, Row, Section, Select, Switch, showToast } from "../lib/ui";
+  import { Badge, PageHeader, Row, Section, Select, Switch, showToast } from "../lib/ui";
 
   let {
     load = api.settings,
@@ -99,11 +99,15 @@
 {#if ai}
   <Section title={t("settings-ai-title")}>
     {#if ai.available && ai.models.length}
-      <Row icon="sparkles" title={t("settings-ai-ready")} subtitle={t("settings-ai-models", { models: ai.models.join(", ") })} />
+      <Row icon="sparkles" title={t("settings-ai-ready")} subtitle={t("settings-ai-models", { models: ai.models.join(", ") })}>
+        {#snippet trailing()}<Badge tone="success">{t("settings-ai-running")}</Badge>{/snippet}
+      </Row>
     {:else if ai.available}
       <Row icon="sparkles" title={t("settings-ai-no-models")} subtitle={t("settings-ai-no-models-hint")} />
     {:else}
-      <Row icon="sparkles" title={t("settings-ai-off")} subtitle={t("settings-ai-off-hint")} />
+      <Row icon="sparkles" title={t("settings-ai-off")} subtitle={t("settings-ai-off-hint")}>
+        {#snippet trailing()}<Badge tone="neutral">{t("settings-ai-stopped")}</Badge>{/snippet}
+      </Row>
     {/if}
   </Section>
 {/if}

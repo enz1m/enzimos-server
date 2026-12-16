@@ -471,6 +471,7 @@ impl<S: Store + 'static> Link<S> {
             "pairingId": pairing.pairing_id,
             "fingerprint": pairing.ca_fingerprint(),
             "expiresAt": pairing.expires_at,
+            "server": pairing.server,
         });
         let mut pairings = self.inner.pairings.lock().await;
         if pairings.len() >= 8 {

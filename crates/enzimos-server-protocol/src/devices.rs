@@ -69,6 +69,8 @@ api_type! {
 /// The server is showing a code for this pairing.
 pub struct PairingStarted {
     pub pairing_id: String,
+    /// The server's host name, to name it while the person types the code.
+    pub server: String,
     /// Unix seconds.
     #[ts(type = "number")]
     pub expires_at: i64,
@@ -221,6 +223,8 @@ api_type! {
 pub struct DeviceList {
     pub devices: Vec<Device>,
     pub pending: Vec<PendingPairing>,
+    /// An administrator has chosen where backups are kept.
+    pub backups_ready: bool,
 }
 }
 

@@ -5,4 +5,8 @@ import type { PendingPairing } from "./PendingPairing";
 /**
  * `GET /api/v1/devices`.
  */
-export type DeviceList = { devices: Array<Device>, pending: Array<PendingPairing>, };
+export type DeviceList = { devices: Array<Device>, pending: Array<PendingPairing>, 
+/**
+ * An administrator has chosen where backups are kept.
+ */
+backupsReady: boolean, };

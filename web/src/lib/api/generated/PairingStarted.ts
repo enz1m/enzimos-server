@@ -5,6 +5,10 @@
  */
 export type PairingStarted = { pairingId: string, 
 /**
+ * The server's host name, to name it while the person types the code.
+ */
+server: string, 
+/**
  * Unix seconds.
  */
 expiresAt: number, };

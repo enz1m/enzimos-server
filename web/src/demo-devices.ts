@@ -11,6 +11,7 @@ export const devices: DeviceList = {
     { id: "c3", name: "kitchen-tablet", account: "anna", features: ["notifications"], pairedAt: now - 3 * 86400, lastSeen: now - 3 * 86400, backupBytes: 0, cleanupUntil: 0, quotaBytes: 0, aiRequestsToday: 0 },
   ],
   pending: [],
+  backupsReady: true,
 };
 
 export const pairing: PendingPairing = { id: "p1", account: "anna", deviceName: "anna-laptop", code: "482 913", expiresAt: now + 272 };

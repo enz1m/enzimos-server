@@ -328,11 +328,65 @@ async fn pairs_over_dbus_and_sets_up_files_and_ai() {
     }
     assert!(online);
 
+    // Pairing the same server again replaces the pairing and reconnects.
+    let reply: String = call(
+        &connection,
+        "StartPairing",
+        &(
+            address.as_str(),
+            "anna",
+            zbus::Fd::from(&password),
+            "",
+            "anna-laptop",
+        ),
+    )
+    .await
+    .unwrap()
+    .body()
+    .deserialize()
+    .unwrap();
+    let started: Value = serde_json::from_str(&reply).unwrap();
+    let (_, code) = server.pending_code().await;
+    let again: String = call(
+        &connection,
+        "FinishPairing",
+        &(
+            started["pairingId"].as_str().unwrap(),
+            code.as_str(),
+            vec!["files", "ai"],
+        ),
+    )
+    .await
+    .unwrap()
+    .body()
+    .deserialize()
+    .unwrap();
+    assert_eq!(again, id);
+    let mut online = false;
+    for _ in 0..100 {
+        let list: String = call(&connection, "List", &())
+            .await
+            .unwrap()
+            .body()
+            .deserialize()
+            .unwrap();
+        let list: Value = serde_json::from_str(&list).unwrap();
+        assert_eq!(list.as_array().unwrap().len(), 1);
+        if list[0]["online"] == true {
+            online = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(online, "the new pairing connects");
+
     // Forgetting removes this computer from the server and undoes everything.
     call(&connection, "ForgetServer", &(id.as_str(),))
         .await
         .unwrap();
-    assert!(server.devices().await.devices.is_empty());
+    // The device of the replaced pairing stays until an administrator removes
+    // it; the one Server Link knew is gone.
+    assert_eq!(server.devices().await.devices.len(), 1);
     assert!(
         !dir.path()
             .join(format!("config/enzimos/ai-providers.d/server-{id}.json"))

@@ -5,6 +5,7 @@
   let {
     title,
     subtitle,
+    detail,
     icon,
     leading,
     trailing,
@@ -13,6 +14,8 @@
   }: {
     title: string;
     subtitle?: string;
+    /** A second line under the subtitle, in the same style. */
+    detail?: string;
     icon?: string;
     /** Replaces the icon, such as an app's tile. */
     leading?: Snippet;
@@ -28,6 +31,7 @@
   <span class="text">
     <span class="title">{title}</span>
     {#if subtitle}<span class="subtitle">{subtitle}</span>{/if}
+    {#if detail}<span class="subtitle">{detail}</span>{/if}
   </span>
   {#if trailing}<span class="trailing">{@render trailing()}</span>{/if}
 {/snippet}
