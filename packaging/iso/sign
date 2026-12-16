@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Runs the signing steps on the machine that holds the keys, in a disposable
+# Arch container with no network. Keys are mounted read-only.
+#   sign repo REPO_DIR GNUPG_HOME KEY_ID SB_KEY SB_CERT [PASSPHRASE_FILE]
+#     sign the ZFS modules with the Secure Boot key, then the packages and
+#     the repository with the pacman key
+#   sign boot STAGE_DIR SHIM_DIR SB_KEY SB_CERT
+#     sign the medium's boot files (see sign-boot)
+set -euo pipefail
+here=$(dirname "$(realpath "$0")")
+image=enzimos-server-signer
+if ! docker image inspect "$image" >/dev/null 2>&1; then
+    docker build -q -t "$image" - >/dev/null <<'DOCKERFILE'
+FROM archlinux:base
+RUN pacman -Syu --noconfirm --needed sbsigntools zstd libarchive openssl gnupg python && pacman -Scc --noconfirm
+DOCKERFILE
+fi
+run() {
+    docker run --rm --network none -e OWNER="$(id -u):$(id -g)" -v "$here:/iso:ro" "$@"
+}
+case ${1:-} in
+repo)
+    repo=$(realpath "$2") gnupg=$(realpath "$3") key=$4 sb_key=$(realpath "$5") sb_cert=$(realpath "$6")
+    passphrase=()
+    [[ -n ${7:-} ]] && passphrase=(-v "$(realpath "$7"):/passphrase:ro" -e GPG_PASSPHRASE_FILE=/passphrase)
+    run -v "$repo:/repo" -v "$gnupg:/gnupg-source:ro" -v "$sb_key:/sb/key:ro" -v "$sb_cert:/sb/cert:ro" \
+        "${passphrase[@]}" -e KEY="$key" "$image" bash -c '
+        set -euo pipefail
+        cp -a /gnupg-source /root/gnupg && chown -R root:root /root/gnupg && chmod 700 /root/gnupg
+        python3 /iso/sign-modules /repo /sb/key /sb/cert
+        GNUPGHOME=/root/gnupg /iso/sign-repo /repo "$KEY"
+        chown -R "$OWNER" /repo'
+    ;;
+boot)
+    stage=$(realpath "$2") shim=$(realpath "$3") sb_key=$(realpath "$4") sb_cert=$(realpath "$5")
+    run -v "$stage:/stage" -v "$shim:/shim:ro" -v "$sb_key:/sb/key:ro" -v "$sb_cert:/sb/cert:ro" "$image" bash -c '
+        set -euo pipefail
+        /iso/sign-boot /stage /shim /sb/key /sb/cert
+        chown -R "$OWNER" /stage/efi /stage/efi.sha256'
+    ;;
+*)
+    sed -n '2,9p' "$0" >&2
+    exit 2
+    ;;
+esac

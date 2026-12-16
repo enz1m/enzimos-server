@@ -118,6 +118,7 @@ async fn main() -> ExitCode {
                 state: storage.clone(),
             })
             .with(queries::TimeZone)
+            .with(enzimos_server_system::boot::BootSecurity)
             .with(apps::AppsQuery(apps.clone()))
             .with(apps::DetailsQuery(apps.clone()))
             .with(apps::IconQuery(apps.clone()))

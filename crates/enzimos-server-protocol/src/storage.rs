@@ -317,6 +317,19 @@ pub struct ServerSettings {
     pub time_zone: String,
     /// Every zone the server can use.
     pub time_zones: Vec<String>,
+    /// How the server booted.
+    #[serde(default)]
+    pub boot_security: BootSecurity,
+}
+
+/// Whether the firmware enforced Secure Boot, and the kernel's lockdown mode
+/// (`none`, `integrity` or `confidentiality`). Each is absent when unknown.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct BootSecurity {
+    pub secure_boot: Option<bool>,
+    pub lockdown: Option<String>,
 }
 
 /// `PUT /api/v1/settings/time-zone`.

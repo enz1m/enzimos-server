@@ -57,20 +57,55 @@ packaging/arch/test-install out/ zfs-out/
 
 ## Installer image
 
-`iso/build` makes the installer ISO in three steps. Only the middle step needs
-the private media key, so it can run on the machine that holds the key:
+`iso/build` and `iso/sign` make the installer ISO in five steps. The two
+signing steps need private keys, so they run on the machine that holds them,
+in a container without network; the others see public keys only:
 
 ```sh
-packaging/iso/build repo PACKAGE_DIR REPO_DIR            # resolve and download, no keys
-GNUPGHOME=… packaging/iso/sign-repo REPO_DIR KEY_ID      # sign the server packages and the database
-packaging/iso/build image REPO_DIR PUBLIC_KEY OUT_DIR    # assemble the ISO with the public key only
+packaging/iso/build repo PACKAGE_DIR REPO_DIR                  # resolve and download
+packaging/iso/sign repo REPO_DIR GNUPG_HOME KEY_ID SB_KEY SB_CERT [PASSPHRASE_FILE]
+packaging/iso/build image REPO_DIR PUBLIC_KEY SHIM_DIR STAGE_DIR   # live system, unsigned boot files
+packaging/iso/sign boot STAGE_DIR SHIM_DIR SB_KEY SB_CERT
+packaging/iso/build assemble STAGE_DIR OUTPUT_DIR              # the UEFI-only ISO
 ```
 
-`PACKAGE_DIR` holds the packages from `arch/build` and the ZFS packages built
-for the current `linux-lts`. The repository step checks Arch's own signatures
-and refuses a ZFS module built for another kernel. The image step refuses a
-repository signed by any key other than `PUBLIC_KEY`. For a test key,
-`packaging/iso/build all PACKAGE_DIR OUT_DIR GNUPG_HOME KEY_ID` runs all three.
+- `PACKAGE_DIR` holds the packages from `arch/build` and the ZFS packages
+  built for the current `linux-lts`. The repository step checks Arch's own
+  signatures and refuses a ZFS module built for another kernel.
+- `sign repo` signs the ZFS kernel modules with the Secure Boot key (a kernel
+  in lockdown loads only signed modules), then the server packages and the
+  repository database with the pacman key. The image step refuses a
+  repository signed by any key other than `PUBLIC_KEY`.
+- `SHIM_DIR` holds the reviewed `shimx64.efi.signed` and `mmx64.efi.signed`.
+  `sign boot` checks them and signs systemd-boot and the unified kernel image
+  (kernel, microcode, initramfs and a command line with
+  `lockdown=integrity`).
+- For test keys, `build all PACKAGE_DIR OUT_DIR GNUPG_HOME KEY_ID SB_KEY
+  SB_CERT SHIM_DIR` runs every step.
 
-The installed system trusts the media key only while it installs: the
+The installed system trusts the pacman media key only while it installs: the
 installer removes it from the new system's keyring.
+
+## Secure Boot
+
+The medium and the installed server boot the same way: shim, signed for the
+Microsoft UEFI CA, starts systemd-boot (as `grubx64.efi`), which starts one
+signed unified kernel image with `lockdown=integrity`.
+
+- **The medium** is signed with the media key. With Secure Boot on, its first
+  start shows the MOK manager: enroll `ENROLL_THIS_KEY.cer` from the medium.
+- **The installed server** gets its own owner key
+  (`/etc/enzimos-server/secure-boot`, readable by root only). It signs
+  systemd-boot and the kernel image. The installer shows the key's
+  fingerprint and puts its certificate on the boot disk as
+  `ENROLL_THIS_KEY.cer`, to enroll on the first start.
+- **Updates keep it signed.** mkinitcpio builds the unified kernel image for
+  every kernel (`/usr/share/enzimos-server/linux-lts.preset`), and its post hook
+  signs it. A pacman hook signs systemd-boot again when systemd updates it.
+- **ZFS** comes signed with the media key, which a server keeps in MokList
+  from booting the medium. A server installed with Secure Boot off that turns
+  it on later must enroll both certificates.
+- Without Secure Boot, the same files boot unchanged.
+
+The owner key is on the boot disk, which isn't encrypted yet. Someone with
+physical access to the disk can read it.

@@ -242,14 +242,11 @@ pub fn partition(device: &str, number: u32) -> String {
     }
 }
 
-/// The boot loader entry for a root partition with `partuuid`.
-pub fn loader_entry(partuuid: &str) -> String {
-    format!(
-        "title   enzimOS Server\n\
-linux   /vmlinuz-linux-lts\n\
-initrd  /initramfs-linux-lts.img\n\
-options root=PARTUUID={partuuid} rw quiet\n"
-    )
+/// The kernel command line in the unified kernel image. Lockdown keeps root
+/// from changing the running kernel, so Secure Boot protects the system
+/// after boot too.
+pub fn kernel_options(partuuid: &str) -> String {
+    format!("root=PARTUUID={partuuid} rw quiet lockdown=integrity\n")
 }
 
 /// The NetworkManager profile for a fixed address; `None` for automatic.
@@ -428,7 +425,10 @@ mod tests {
         assert_eq!(partition("/dev/sda", 2), "/dev/sda2");
         assert_eq!(partition("/dev/nvme0n1", 1), "/dev/nvme0n1p1");
         assert_eq!(partition("/dev/vda", 1), "/dev/vda1");
-        assert!(loader_entry("abc").contains("root=PARTUUID=abc rw"));
+        assert_eq!(
+            kernel_options("abc"),
+            "root=PARTUUID=abc rw quiet lockdown=integrity\n"
+        );
         assert!(PARTITIONS.starts_with("label: gpt"));
         assert_eq!(connection(&Network::Automatic), None);
         let text = connection(&Network::Fixed {

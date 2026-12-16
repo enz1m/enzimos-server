@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Signs the installer medium's boot files with the Secure Boot media key and
+# lays out its EFI system partition: shim (signed for the Microsoft UEFI CA)
+# starts systemd-boot (as grubx64.efi), which starts the unified kernel image.
+# usage: sign-boot STAGE_DIR SHIM_DIR KEY CERTIFICATE
+# STAGE_DIR comes from `build image` (uki.efi, systemd-bootx64.efi); the
+# signed tree is written to STAGE_DIR/efi.
+set -euo pipefail
+usage='usage: sign-boot STAGE_DIR SHIM_DIR KEY CERTIFICATE'
+stage=${1:?$usage} shim=${2:?$usage} key=${3:?$usage} certificate=${4:?$usage}
+efi=$stage/efi
+[[ ! -e $efi ]] || { echo "$efi exists" >&2; exit 1; }
+# The reviewed Debian shim build the desktop media use.
+sha256sum --quiet -c - <<SUMS
+637d7916c0b0b9cb505612f39e8c47b47894957f15a1e711b22a2ae5bbec286d  $shim/shimx64.efi.signed
+3480a42892865d356a15759cb2271bfeb009d5687c153896d3983c354cd2d949  $shim/mmx64.efi.signed
+SUMS
+mkdir -p "$efi/EFI/BOOT" "$efi/EFI/Linux" "$efi/loader"
+signed() {
+    sbsign --key "$key" --cert "$certificate" --output "$2" "$1" 2>/dev/null
+    sbverify --cert "$certificate" "$2" >/dev/null
+}
+signed "$stage/uki.efi" "$efi/EFI/Linux/enzimos-server.efi"
+signed "$stage/systemd-bootx64.efi" "$efi/EFI/BOOT/grubx64.efi"
+cp "$shim/shimx64.efi.signed" "$efi/EFI/BOOT/BOOTX64.EFI"
+cp "$shim/mmx64.efi.signed" "$efi/EFI/BOOT/mmx64.efi"
+openssl x509 -in "$certificate" -outform DER -out "$efi/ENROLL_THIS_KEY.cer"
+printf 'timeout 3\neditor no\n' >"$efi/loader/loader.conf"
+(cd "$efi" && find . -type f -printf '%P\n' | LC_ALL=C sort | xargs sha256sum) >"$stage/efi.sha256"
+openssl x509 -in "$certificate" -noout -fingerprint -sha1

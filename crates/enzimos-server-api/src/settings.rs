@@ -19,9 +19,13 @@ pub fn routes() -> Router<AppState> {
 
 async fn read(State(state): State<AppState>, _admin: Admin) -> Result<Json<ServerSettings>> {
     let answer = state.system.query("time-zone").await?;
-    Ok(Json(
-        serde_json::from_value(answer).map_err(Error::internal)?,
-    ))
+    let mut settings: ServerSettings = serde_json::from_value(answer).map_err(Error::internal)?;
+    // A system service from before the query answers it with an error;
+    // the settings still load, with the boot unknown.
+    if let Ok(boot) = state.system.query("boot-security").await {
+        settings.boot_security = serde_json::from_value(boot).unwrap_or_default();
+    }
+    Ok(Json(settings))
 }
 
 async fn set_time_zone(

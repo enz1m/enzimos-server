@@ -10,6 +10,7 @@
 //! the system's state and plan again.
 
 pub mod apps;
+pub mod boot;
 pub mod operation;
 pub mod provider;
 pub mod query;

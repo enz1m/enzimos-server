@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Signs the kernel modules in enzimOS Server's ZFS packages with the Secure
+Boot media key, so kernels in lockdown (and any Secure Boot machine that
+enrolled the media certificate) load them. Repacks each package the way
+makepkg builds one; run it before the packages get their pacman signatures.
+
+usage: sign-modules REPO_DIR KEY CERTIFICATE
+Needs bsdtar, zstd and openssl. Run it as root so file owners survive.
+"""
+import gzip
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+MAGIC = b"~Module signature appended~\n"
+MTREE_OPTIONS = "!all,use-set,type,uid,gid,mode,time,size,md5,sha256,link"
+
+
+def run(*args, **kw):
+    return subprocess.run(args, check=True, **kw)
+
+
+def sign(module: Path, key: Path, certificate: Path) -> None:
+    """Appends a PKCS#7 signature in the kernel's module signature format."""
+    data = module.read_bytes()
+    if data.endswith(MAGIC):
+        raise SystemExit(f"{module} is already signed")
+    signature = run("openssl", "cms", "-sign", "-binary", "-noattr", "-nocerts", "-md", "sha512",
+                    "-signer", str(certificate), "-inkey", str(key), "-outform", "DER",
+                    "-in", str(module), capture_output=True).stdout
+    # struct module_signature: algo, hash, id_type (2 = PKCS#7), signer_len,
+    # key_id_len, three padding bytes, then the signature length (big endian).
+    trailer = struct.pack(">BBBBB3xI", 0, 0, 2, 0, 0, len(signature))
+    module.write_bytes(data + signature + trailer + MAGIC)
+
+
+def files(root: Path):
+    """The package's members in makepkg's order: C collation, dotfiles first."""
+    names = sorted(str(p.relative_to(root)) for p in root.rglob("*"))
+    return [n for n in names if n != ".MTREE"]
+
+
+def repack(package: Path, key: Path, certificate: Path) -> int:
+    with tempfile.TemporaryDirectory(dir=package.parent) as work:
+        root = Path(work)
+        run("bsdtar", "-xpf", str(package), "-C", work)
+        modules = sorted(root.glob("usr/lib/modules/*/**/*.ko.zst"))
+        for compressed in modules:
+            plain = compressed.with_suffix("")
+            run("zstd", "-q", "-d", "--rm", str(compressed))
+            sign(plain, key, certificate)
+            run("zstd", "-q", "-19", "--rm", str(plain))
+        size = sum(p.stat().st_size for p in root.rglob("*") if p.is_file() and not p.name.startswith("."))
+        info = root / ".PKGINFO"
+        lines = [f"size = {size}" if l.startswith("size = ") else l for l in info.read_text().splitlines()]
+        info.write_text("\n".join(lines) + "\n")
+        listing = "\0".join(files(root)).encode() + b"\0"
+        mtree = run("bsdtar", "-cnf", "-", "--format=mtree", f"--options={MTREE_OPTIONS}", "--null",
+                    "--files-from", "-", "--exclude", ".MTREE", cwd=work, input=listing,
+                    capture_output=True, env=dict(os.environ, LANG="C")).stdout
+        (root / ".MTREE").write_bytes(gzip.compress(mtree, mtime=0))
+        listing = "\0".join(sorted([".MTREE", *files(root)])).encode() + b"\0"
+        archive = run("bsdtar", "--no-fflags", "-cnf", "-", "--null", "--files-from", "-", cwd=work,
+                      input=listing, capture_output=True, env=dict(os.environ, LANG="C")).stdout
+        compressed = run("zstd", "-q", "-c", "-T0", "--ultra", "-20", "-", input=archive,
+                         capture_output=True).stdout
+        package.with_suffix(".new").write_bytes(compressed)
+        os.replace(package.with_suffix(".new"), package)
+        return len(modules)
+
+
+def main():
+    repo, key, certificate = (Path(a) for a in sys.argv[1:4])
+    packages = sorted(repo.glob("enzimos-driver-zfs-*.pkg.tar.zst"))
+    if not packages:
+        raise SystemExit("no ZFS module package to sign")
+    for package in packages:
+        if (package.parent / (package.name + ".sig")).exists():
+            raise SystemExit(f"{package.name} already has a pacman signature; sign modules first")
+        count = repack(package, key, certificate)
+        if count == 0:
+            raise SystemExit(f"{package.name} has no modules")
+        print(f"{package.name}: {count} modules signed")
+
+
+if __name__ == "__main__":
+    main()

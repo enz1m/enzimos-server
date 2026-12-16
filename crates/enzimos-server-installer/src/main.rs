@@ -371,17 +371,14 @@ fn install(plan: &Plan, media: &Value) -> Result<(), String> {
         &["--root", TARGET, "set-default", "graphical.target"],
     )?;
     say("Making the disk bootable…");
-    run("arch-chroot", &[TARGET, "bootctl", "install"])?;
-    write(
-        "/boot/loader/entries/enzimos-server.conf",
-        &plan::loader_entry(&partuuid(&root)?),
-        0o644,
-    )?;
-    write(
-        "/boot/loader/loader.conf",
-        "default enzimos-server.conf\ntimeout 3\n",
-        0o644,
-    )?;
+    make_bootable(plan, &root)?;
+    if let Some(fingerprint) = owner_fingerprint() {
+        say(&format!(
+            "\nWith Secure Boot on, the first start shows the blue MOK manager. Choose \
+             \"Enroll key from disk\", pick ENROLL_THIS_KEY.cer on the boot disk, and check \
+             that its fingerprint is\n  {fingerprint}\nWith Secure Boot off, nothing is needed."
+        ));
+    }
     let finished = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -401,6 +398,124 @@ fn install(plan: &Plan, media: &Value) -> Result<(), String> {
     run("sync", &[])?;
     run("umount", &["-R", TARGET])?;
     Ok(())
+}
+
+/// Shim, signed for the Microsoft UEFI CA, and its MOK manager: the medium
+/// carries the reviewed builds the desktop uses.
+const SHIM: [(&str, &str, &str); 2] = [
+    (
+        "shimx64.efi.signed",
+        "shimx64.efi",
+        "637d7916c0b0b9cb505612f39e8c47b47894957f15a1e711b22a2ae5bbec286d",
+    ),
+    (
+        "mmx64.efi.signed",
+        "mmx64.efi",
+        "3480a42892865d356a15759cb2271bfeb009d5687c153896d3983c354cd2d949",
+    ),
+];
+const SHIM_SOURCE: &str = "/opt/enzimos-server/shim";
+const SECURE_BOOT: &str = "/usr/lib/enzimos-server/secure-boot";
+
+/// Shim → systemd-boot → one unified kernel image, all signed: shim by the
+/// Microsoft UEFI CA, the rest by this server's own owner key. With Secure
+/// Boot on, the owner certificate is enrolled in MokList on the first start.
+fn make_bootable(plan: &Plan, root: &str) -> Result<(), String> {
+    write(
+        "/etc/kernel/cmdline",
+        &plan::kernel_options(&partuuid(root)?),
+        0o644,
+    )?;
+    std::fs::copy(
+        format!("{TARGET}/usr/share/enzimos-server/linux-lts.preset"),
+        format!("{TARGET}/etc/mkinitcpio.d/linux-lts.preset"),
+    )
+    .map_err(|e| format!("kernel preset: {e}"))?;
+    for stale in [
+        "initramfs-linux-lts.img",
+        "initramfs-linux-lts-fallback.img",
+    ] {
+        let _ = std::fs::remove_file(format!("{TARGET}/boot/{stale}"));
+    }
+    run(
+        "arch-chroot",
+        &[TARGET, SECURE_BOOT, "setup", &plan.hostname],
+    )?;
+    run("arch-chroot", &[TARGET, "mkinitcpio", "-P"])?;
+    for directory in ["EFI/enzimos", "EFI/BOOT"] {
+        std::fs::create_dir_all(format!("{TARGET}/boot/{directory}")).map_err(|e| e.to_string())?;
+    }
+    for (source, name, digest) in SHIM {
+        let source = format!("{SHIM_SOURCE}/{source}");
+        let sum = run("sha256sum", &[&source])?;
+        if sum.split_whitespace().next() != Some(digest) {
+            return Err(format!("{source} is not the reviewed build"));
+        }
+        let bytes = std::fs::read(&source).map_err(|e| format!("{source}: {e}"))?;
+        // The fallback path is what firmware starts when it has no entry.
+        let fallback = if name == "shimx64.efi" {
+            "BOOTX64.EFI"
+        } else {
+            name
+        };
+        for target in [
+            format!("/boot/EFI/enzimos/{name}"),
+            format!("/boot/EFI/BOOT/{fallback}"),
+        ] {
+            write_bytes(&target, &bytes, 0o644)?;
+        }
+    }
+    run("arch-chroot", &[TARGET, SECURE_BOOT, "loader"])?;
+    write("/boot/loader/loader.conf", "timeout 3\neditor no\n", 0o644)?;
+    // Firmware that keeps no entry starts the fallback path instead.
+    if let Err(e) = run(
+        "efibootmgr",
+        &[
+            "--create",
+            "--disk",
+            &plan.device,
+            "--part",
+            "1",
+            "--label",
+            "enzimOS Server",
+            "--loader",
+            "\\EFI\\enzimos\\shimx64.efi",
+        ],
+    ) {
+        log(&format!("no firmware boot entry: {e}"));
+    }
+    Ok(())
+}
+
+/// The owner certificate's SHA-1 fingerprint, as the MOK manager shows it.
+fn owner_fingerprint() -> Option<String> {
+    let out = run(
+        "openssl",
+        &[
+            "x509",
+            "-noout",
+            "-fingerprint",
+            "-sha1",
+            "-in",
+            &format!("{TARGET}/etc/enzimos-server/secure-boot/owner.crt"),
+        ],
+    )
+    .ok()?;
+    out.trim().split_once('=').map(|(_, f)| f.to_owned())
+}
+
+fn write_bytes(path: &str, bytes: &[u8], mode: u32) -> Result<(), String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = format!("{TARGET}{path}");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(mode)
+        .open(&path)
+        .map_err(|e| format!("{path}: {e}"))?;
+    file.write_all(bytes).map_err(|e| format!("{path}: {e}"))?;
+    file.sync_all().map_err(|e| format!("{path}: {e}"))
 }
 
 fn media() -> Result<Value, String> {
@@ -440,6 +555,11 @@ fn main() -> ExitCode {
                     .into(),
             );
         }
+        let (secure, lockdown) = enzimos_server_system::boot::current();
+        say(&enzimos_server_system::boot::describe(
+            secure,
+            lockdown.as_deref(),
+        ));
         let unattended = answers_file(&args)?;
         let disks = inventory()?;
         let answers = match &unattended {

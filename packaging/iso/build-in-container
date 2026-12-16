@@ -2,7 +2,11 @@
 # The steps of packaging/iso/build, inside the Arch container.
 # STAGE=repo: /pkgs → /repo (unsigned server packages, Arch packages with
 # Arch's signatures, and unsigned.txt listing what sign-repo must sign).
-# STAGE=image: /repo-source (signed) and /media-key.gpg → the ISO in /out.
+# STAGE=image: /repo-source (signed), /media-key.gpg and /shim → in /out, the
+# medium's file tree (isofs/) and its unsigned boot files (uki.efi,
+# systemd-bootx64.efi) for sign-boot.
+# STAGE=assemble: /stage with the signed EFI tree from sign-boot → the
+# UEFI-only ISO in /out.
 set -euo pipefail
 
 # What the installer puts on the boot disk.
@@ -66,7 +70,7 @@ stage_repo() {
 }
 
 stage_image() {
-    pacman -Syu --noconfirm --needed archiso >/dev/null
+    pacman -Syu --noconfirm --needed archiso systemd-ukify >/dev/null
     local fingerprint work=/work profile=/work/profile
     fingerprint=$(gpg --batch --show-keys --with-colons /media-key.gpg | awk -F: '/^fpr/ {print $10; exit}')
     [[ -n $fingerprint ]] || { echo "no media key" >&2; exit 1; }
@@ -115,6 +119,8 @@ CONF
     # The live system never assembles RAID arrays or activates LVM volumes on
     # the disks it leaves untouched (rules masked in /iso/airootfs).
     cp -r /iso/airootfs/. "$profile/airootfs/"
+    # The installer puts shim on the server's own disk.
+    install -Dm644 -t "$profile/airootfs/opt/enzimos-server/shim" /shim/shimx64.efi.signed /shim/mmx64.efi.signed
     ln -sf ../enzimos-server-installer.service \
         "$profile/airootfs/etc/systemd/system/multi-user.target.wants/enzimos-server-installer.service"
     cat >>"$profile/airootfs/root/.zlogin" <<'ZLOGIN'
@@ -130,11 +136,52 @@ ZLOGIN
         -e "s/^iso_publisher=.*/iso_publisher=\"enzimOS <https:\/\/enzim.dev>\"/" \
         -e "s/^iso_application=.*/iso_application=\"enzimOS Server installer\"/" \
         -e "s/^iso_version=.*/iso_version=\"$VERSION\"/" "$profile/profiledef.sh"
-    mkarchiso -v -w "$work/build" -o /out "$profile" 2>&1 | tail -5
+    mkarchiso -v -w "$work/build" -o "$work/unsigned" "$profile" 2>&1 | tail -3
+    # The medium boots one unified kernel image (signed later by sign-boot):
+    # the live kernel, microcode and initramfs, and a command line that
+    # finds the medium by its label and locks the kernel down.
+    local tree=$work/build/iso boot=$work/build/iso/arch/boot
+    local initrds=()
+    for ucode in "$boot/intel-ucode.img" "$boot/amd-ucode.img"; do
+        [[ -e $ucode ]] && initrds+=(--initrd "$ucode")
+    done
+    /usr/lib/systemd/ukify build --linux "$boot/x86_64/vmlinuz-linux-lts" "${initrds[@]}" \
+        --initrd "$boot/x86_64/initramfs-linux-lts.img" \
+        --cmdline "archisobasedir=arch archisolabel=ENZIMOS_SRV console=tty0 console=ttyS0,115200 lockdown=integrity" \
+        --os-release "@$work/build/x86_64/airootfs/etc/os-release" --output /out/uki.efi >/dev/null
+    cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi /out/
+    mkdir -p /out/isofs/arch
+    cp -a "$tree/arch/x86_64" /out/isofs/arch/
+    echo "stage ready: $(du -sh /out/isofs | cut -f1) tree, uki $(du -h /out/uki.efi | cut -f1)"
+}
+
+stage_assemble() {
+    pacman -Syu --noconfirm --needed libisoburn mtools >/dev/null
+    local work=/work
+    (cd /stage/efi && sha256sum --quiet -c /stage/efi.sha256)
+    mkdir -p "$work/isofs"
+    cp -a /stage/isofs/. "$work/isofs/"
+    cp -a /stage/efi/. "$work/isofs/"
+    # The EFI system partition: what the firmware starts from a CD or a
+    # USB stick. The certificate goes first, so the MOK manager lists it
+    # at the top.
+    local image=$work/efiboot.img bytes mib=$((1024 * 1024))
+    bytes=$(du -sb /stage/efi | cut -f1)
+    truncate -s $(((bytes / mib + 16) * mib)) "$image"
+    mformat -i "$image" -v ENZIMOS_EFI -F ::
+    mcopy -i "$image" /stage/efi/ENROLL_THIS_KEY.cer ::/
+    mcopy -s -i "$image" /stage/efi/EFI /stage/efi/loader ::/
+    xorriso -as mkisofs -iso-level 3 -full-iso9660-filenames -joliet -joliet-long -rational-rock \
+        -volid ENZIMOS_SRV -appid "enzimOS Server installer" -publisher "enzimOS <https://enzim.dev>" \
+        -preparer "enzimOS Server packaging/iso" \
+        -partition_offset 16 -append_partition 2 C12A7328-F81F-11D2-BA4B-00A0C93EC93B "$image" \
+        -appended_part_as_gpt -e --interval:appended_partition_2:all:: -no-emul-boot \
+        -output "/out/enzimos-server-$VERSION-x86_64.iso" "$work/isofs" 2>&1 | tail -2
 }
 
 case $STAGE in
 repo) stage_repo ;;
 image) stage_image ;;
+assemble) stage_assemble ;;
 *) echo "unknown stage $STAGE" >&2; exit 2 ;;
 esac

@@ -84,9 +84,9 @@ package_enzimos-server-console() {
 }
 
 package_enzimos-server-policy() {
-    pkgdesc='enzimOS Server system policy: firewall zone, journal limits and service presets'
+    pkgdesc='enzimOS Server system policy: firewall zone, journal limits, service presets and Secure Boot signing'
     arch=(any)
-    depends=(avahi firewalld networkmanager systemd)
+    depends=(avahi firewalld networkmanager openssl sbsigntools systemd)
     backup=(etc/enzimos-server/server.toml)
     cd "enzimos-server-$pkgver"
     install -Dm644 packaging/firewalld/enzimos-server-web.xml -t "$pkgdir/usr/lib/firewalld/services"
@@ -96,6 +96,10 @@ package_enzimos-server-policy() {
     install -Dm644 packaging/policy/50-enzimos-server.preset -t "$pkgdir/usr/lib/systemd/system-preset"
     install -Dm644 packaging/etc/server.toml -t "$pkgdir/etc/enzimos-server"
     install -Dm644 packaging/avahi/enzimos-server.service -t "$pkgdir/etc/avahi/services"
+    install -Dm755 packaging/secure-boot/enzimos-server-secure-boot "$pkgdir/usr/lib/enzimos-server/secure-boot"
+    install -Dm755 packaging/secure-boot/enzimos-server-sign-uki -t "$pkgdir/usr/lib/initcpio/post"
+    install -Dm644 packaging/secure-boot/90-enzimos-server-boot-loader.hook -t "$pkgdir/usr/share/libalpm/hooks"
+    install -Dm644 packaging/secure-boot/linux-lts.preset -t "$pkgdir/usr/share/enzimos-server"
     _licenses "$pkgname"
 }
 
@@ -116,7 +120,7 @@ package_enzimos-server-link() {
 
 package_enzimos-server-installer() {
     pkgdesc='Installs enzimOS Server from its installer medium onto one boot disk'
-    depends=(arch-install-scripts dosfstools e2fsprogs gcc-libs glibc lvm2 smartmontools systemd util-linux)
+    depends=(arch-install-scripts dosfstools e2fsprogs efibootmgr gcc-libs glibc lvm2 smartmontools systemd util-linux)
     optdepends=('enzimos-zfs: name the ZFS pools on disks it leaves untouched')
     cd "enzimos-server-$pkgver"
     install -Dm755 "$srcdir/target/release/enzimos-server-installer" "$pkgdir/usr/bin/enzimos-server-installer"

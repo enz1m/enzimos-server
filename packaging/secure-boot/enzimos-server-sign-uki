@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# mkinitcpio post hook: $1 kernel, $2 initramfs, $3 unified kernel image.
+[[ -n ${3:-} ]] || exit 0
+exec /usr/lib/enzimos-server/secure-boot sign "$3"

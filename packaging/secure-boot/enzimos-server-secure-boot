@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Secure Boot on an installed enzimOS Server. Each server has its own owner
+# key. It signs the boot loader and every unified kernel image (UKI). Shim,
+# which the firmware trusts through the Microsoft UEFI CA, starts them once
+# the owner certificate is enrolled in MokList.
+#   setup HOSTNAME   create the owner key once; put its certificate on the ESP
+#   sign UKI         sign a freshly built UKI (from the mkinitcpio post hook)
+#   loader           sign systemd-boot as shim's second stage
+set -euo pipefail
+dir=/etc/enzimos-server/secure-boot
+key=$dir/owner.key
+certificate=$dir/owner.crt
+esp=/boot
+stub_loader=/usr/lib/systemd/boot/efi/systemd-bootx64.efi
+
+# FAT keeps a renamed file's size only once the file itself is written back,
+# so sync the file after the rename as well.
+place() {
+    mv -f -- "$1" "$2"
+    sync -- "$2"
+}
+
+signed() {
+    local source=$1 target=$2
+    sbsign --key "$key" --cert "$certificate" --output "$target.new" "$source" >/dev/null
+    sbverify --cert "$certificate" "$target.new" >/dev/null
+    place "$target.new" "$target"
+}
+
+case ${1:-} in
+setup)
+    name=${2:?usage: setup HOSTNAME}
+    install -d -m 0700 "$dir"
+    if [[ ! -e $key ]]; then
+        # RSA 2048: some TPMs and older firmware refuse larger keys.
+        (umask 077 && openssl req -new -x509 -newkey rsa:2048 -nodes -sha256 -days 36500 \
+            -subj "/CN=enzimOS Server owner key ($name)" -keyout "$key.new" -out "$certificate.new" 2>/dev/null)
+        chmod 0644 "$certificate.new"
+        mv -f -- "$certificate.new" "$certificate"
+        mv -f -- "$key.new" "$key"
+    fi
+    openssl x509 -in "$certificate" -outform DER -out "$esp/ENROLL_THIS_KEY.cer.new"
+    place "$esp/ENROLL_THIS_KEY.cer.new" "$esp/ENROLL_THIS_KEY.cer"
+    ;;
+sign)
+    uki=${2:?usage: sign UKI}
+    [[ -e $key ]] || exit 0
+    signed "$uki" "$uki"
+    ;;
+loader)
+    [[ -e $key ]] || exit 0
+    for directory in "$esp/EFI/enzimos" "$esp/EFI/BOOT"; do
+        [[ -e $directory/shimx64.efi || -e $directory/BOOTX64.EFI ]] || continue
+        signed "$stub_loader" "$directory/grubx64.efi"
+    done
+    ;;
+*)
+    echo "usage: enzimos-server-secure-boot setup HOSTNAME | sign UKI | loader" >&2
+    exit 2
+    ;;
+esac
