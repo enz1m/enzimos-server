@@ -1,21 +1,54 @@
 #!/usr/bin/env bash
-# Builds the enzimOS Server installer ISO in a disposable, privileged Arch
-# container. The medium carries a package repository signed with KEY_ID, so
-# the installation needs no network.
-# usage: packaging/iso/build PACKAGE_DIR OUTPUT_DIR GNUPG_HOME KEY_ID
+# Builds the enzimOS Server installer ISO. The medium carries a package
+# repository signed with the media key, so the installation needs no network.
+# Signing is a separate step, so the private key can stay on the machine that
+# holds it:
+#   build repo PACKAGE_DIR REPO_DIR             resolve and download (no keys)
+#   sign-repo REPO_DIR KEY_ID                   sign (on the signing machine)
+#   build image REPO_DIR PUBLIC_KEY OUTPUT_DIR  assemble the ISO (public key only)
+#   build all PACKAGE_DIR OUTPUT_DIR GNUPG_HOME KEY_ID   all three, for test keys
 # PACKAGE_DIR holds the server packages (from packaging/arch/build) and the
-# ZFS packages for the exact linux-lts they were built for.
+# ZFS packages for the exact linux-lts they were built for. Each step runs in
+# a disposable, privileged Arch container.
 set -euo pipefail
-usage='usage: build PACKAGE_DIR OUTPUT_DIR GNUPG_HOME KEY_ID'
-packages=$(realpath "${1:?$usage}")
-output=$(realpath -m "${2:?$usage}")
-gnupg=$(realpath "${3:?$usage}")
-key=${4:?$usage}
+usage='usage: build repo PACKAGE_DIR REPO_DIR | image REPO_DIR PUBLIC_KEY OUTPUT_DIR | all PACKAGE_DIR OUTPUT_DIR GNUPG_HOME KEY_ID'
 here=$(dirname "$(realpath "$0")")
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$here/../../Cargo.toml" | head -1)
-mkdir -p -- "$output"
-docker run --rm --privileged \
-    -v "$packages:/pkgs:ro" -v "$output:/out" -v "$gnupg:/gnupg-source:ro" -v "$here:/iso:ro" \
-    -e KEY="$key" -e VERSION="$version" \
-    archlinux:base bash /iso/build-in-container
-ls -l "$output"/*.iso
+container() {
+    docker run --rm --privileged -v "$here:/iso:ro" -e VERSION="$version" "$@"
+}
+repo() {
+    local packages repo
+    packages=$(realpath "$1")
+    repo=$(realpath -m "$2")
+    mkdir -p -- "$repo"
+    [[ -z $(ls -A -- "$repo") ]] || { echo "$repo is not empty" >&2; exit 1; }
+    container -v "$packages:/pkgs:ro" -v "$repo:/repo" -e STAGE=repo archlinux:base bash /iso/build-in-container
+}
+image() {
+    local repo key output
+    repo=$(realpath "$1")
+    key=$(realpath "$2")
+    output=$(realpath -m "$3")
+    mkdir -p -- "$output"
+    container -v "$repo:/repo-source:ro" -v "$key:/media-key.gpg:ro" -v "$output:/out" -e STAGE=image \
+        archlinux:base bash /iso/build-in-container
+    ls -l "$output"/*.iso
+}
+case ${1:-} in
+repo) repo "${2:?$usage}" "${3:?$usage}" ;;
+image) image "${2:?$usage}" "${3:?$usage}" "${4:?$usage}" ;;
+all)
+    output=$(realpath -m "${3:?$usage}")
+    gnupg=$(realpath "${4:?$usage}")
+    key=${5:?$usage}
+    repo "${2:?$usage}" "$output/repo"
+    container -v "$output:/out" -v "$gnupg:/gnupg-source:ro" -e KEY="$key" archlinux:base bash -c '
+        set -euo pipefail
+        cp -a /gnupg-source /root/gnupg && chown -R root:root /root/gnupg && chmod 700 /root/gnupg
+        GNUPGHOME=/root/gnupg /iso/sign-repo /out/repo "$KEY"
+        GNUPGHOME=/root/gnupg gpg --export "$KEY" >/out/media-key.gpg'
+    image "$output/repo" "$output/media-key.gpg" "$output"
+    ;;
+*) echo "$usage" >&2; exit 2 ;;
+esac

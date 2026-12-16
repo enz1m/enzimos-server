@@ -1,82 +1,98 @@
 #!/usr/bin/env bash
 # The steps of packaging/iso/build, inside the Arch container.
+# STAGE=repo: /pkgs → /repo (unsigned server packages, Arch packages with
+# Arch's signatures, and unsigned.txt listing what sign-repo must sign).
+# STAGE=image: /repo-source (signed) and /media-key.gpg → the ISO in /out.
 set -euo pipefail
-pacman -Syu --noconfirm --needed archiso >/dev/null
-export GNUPGHOME=/root/gnupg
-cp -a /gnupg-source "$GNUPGHOME"
-chown -R root:root "$GNUPGHOME"
-chmod 700 "$GNUPGHOME"
-# The build's own pacman verifies the media packages it installs.
-gpg --export "$KEY" >/root/media-key.gpg
-pacman-key --init >/dev/null 2>&1
-pacman-key --add /root/media-key.gpg >/dev/null
-pacman-key --lsign-key "$(gpg --with-colons --fingerprint "$KEY" | awk -F: '/^fpr/ {print $10; exit}')" >/dev/null
-work=/work
-profile=$work/profile
-mkdir -p "$work"
-cp -r /usr/share/archiso/configs/releng "$profile"
-media=$profile/airootfs/opt/enzimos-server
-repo=$media/repo
-mkdir -p "$repo" "$work/db" "$work/cache"
 
 # What the installer puts on the boot disk.
 target=(base linux-lts linux-firmware intel-ucode amd-ucode mkinitcpio networkmanager firewalld
         openssh smartmontools nvme-cli dosfstools sudo enzimos-server enzimos-zfs enzimos-driver-zfs)
 
-# The server and ZFS packages, signed with the media key.
-for f in /pkgs/*.pkg.tar.zst; do
-    case $(basename "$f") in enzimos-server-link-*) continue ;; esac
-    cp "$f" "$repo/"
-    gpg --batch --yes --quiet -u "$KEY" --detach-sign "$repo/$(basename "$f")"
-done
-repo-add -q "$repo/enzimos-server-media.db.tar.zst" "$repo"/*.pkg.tar.zst
-
-# Their Arch dependencies, with Arch's own signatures.
-resolve=$work/resolve.conf
-{
-    sed '/^\[core\]/,$d' /etc/pacman.conf
-    printf '[enzimos-server-media]\nSigLevel = Optional TrustAll\nServer = file://%s\n\n' "$repo"
-    printf '[core]\nInclude = /etc/pacman.d/mirrorlist\n\n[extra]\nInclude = /etc/pacman.d/mirrorlist\n'
-} >"$resolve"
-pacman --config "$resolve" --dbpath "$work/db" -Sy >/dev/null
-pacman --config "$resolve" --dbpath "$work/db" -Sw --noconfirm --cachedir "$work/cache" "${target[@]}" \
-    enzimos-server-installer >/dev/null
-mirror=$(sed -n 's/^#\?Server = //p' /etc/pacman.d/mirrorlist | head -1)
-for f in "$work/cache"/*.pkg.tar.zst; do
-    name=$(basename "$f")
-    [[ -e $repo/$name ]] && continue
-    cp "$f" "$repo/"
-    if [[ -e $f.sig ]]; then
-        cp "$f.sig" "$repo/"
-    else
-        # pacman keeps no signature for a cached package; fetch Arch's.
-        db=$(pacman --config "$resolve" --dbpath "$work/db" -Sp --print-format '%r' \
-            "$(tar -xOf "$f" .PKGINFO | sed -n 's/^pkgname = //p')" | head -1)
-        url=${mirror//\$repo/$db}
-        url=${url//\$arch/x86_64}
-        curl -sfL -o "$repo/$name.sig" "$url/$name.sig"
+stage_repo() {
+    pacman -Syu --noconfirm --needed pacman-contrib >/dev/null
+    local work=/work repo=/repo
+    mkdir -p "$work/db" "$work/cache" "$work/input"
+    for f in /pkgs/*.pkg.tar.zst; do
+        case $(basename "$f") in enzimos-server-link-*) continue ;; esac
+        cp "$f" "$repo/"
+        basename "$f" >>"$repo/unsigned.txt"
+    done
+    # A local repository of the server packages, to resolve their Arch dependencies.
+    cp "$repo"/*.pkg.tar.zst "$work/input/"
+    repo-add -q "$work/input/server-input.db.tar.zst" "$work/input"/*.pkg.tar.zst
+    local resolve=$work/resolve.conf
+    {
+        sed '/^\[core\]/,$d' /etc/pacman.conf
+        printf '[server-input]\nSigLevel = Optional TrustAll\nServer = file://%s\n\n' "$work/input"
+        printf '[core]\nInclude = /etc/pacman.d/mirrorlist\n\n[extra]\nInclude = /etc/pacman.d/mirrorlist\n'
+    } >"$resolve"
+    pacman --config "$resolve" --dbpath "$work/db" -Sy >/dev/null
+    pacman --config "$resolve" --dbpath "$work/db" -Sw --noconfirm --cachedir "$work/cache" "${target[@]}" \
+        enzimos-server-installer >/dev/null
+    local mirror name db url
+    mirror=$(sed -n 's/^#\?Server = //p' /etc/pacman.d/mirrorlist | head -1)
+    for f in "$work/cache"/*.pkg.tar.zst; do
+        name=$(basename "$f")
+        [[ -e $repo/$name ]] && continue
+        cp "$f" "$repo/"
+        if [[ -e $f.sig ]]; then
+            cp "$f.sig" "$repo/"
+        else
+            # pacman keeps no signature for a cached package; fetch Arch's.
+            db=$(pacman --config "$resolve" --dbpath "$work/db" -Sp --print-format '%r' \
+                "$(tar -xOf "$f" .PKGINFO | sed -n 's/^pkgname = //p')" | head -1)
+            url=${mirror//\$repo/$db}
+            url=${url//\$arch/x86_64}
+            curl -sfL -o "$repo/$name.sig" "$url/$name.sig"
+        fi
+    done
+    # Arch's packages must carry Arch's signatures before they are trusted.
+    pacman-key --init >/dev/null 2>&1
+    pacman-key --populate archlinux >/dev/null 2>&1
+    for f in "$repo"/*.pkg.tar.zst; do
+        grep -qx "$(basename "$f")" "$repo/unsigned.txt" && continue
+        pacman-key --verify "$f.sig" "$f" >/dev/null 2>&1 || { echo "bad Arch signature on $f" >&2; exit 1; }
+    done
+    # The ZFS module must be for the exact kernel the installation gets.
+    local kernel wanted
+    kernel=$(ls "$repo" | sed -n 's/^linux-lts-\([0-9][^-]*-[0-9]*\)-x86_64.pkg.tar.zst$/\1/p')
+    wanted=$(tar -xOf "$repo"/enzimos-driver-zfs-*.pkg.tar.zst .PKGINFO | sed -n 's/^depend = linux-lts=//p')
+    if [[ $kernel != "$wanted" ]]; then
+        echo "the ZFS module is for linux-lts $wanted, but the medium has $kernel" >&2
+        exit 1
     fi
-done
-rm -f "$repo"/enzimos-server-media.*
-repo-add -q --sign --key "$KEY" "$repo/enzimos-server-media.db.tar.zst" "$repo"/*.pkg.tar.zst
-for f in "$repo"/*.pkg.tar.zst; do
-    [[ -s $f.sig ]] || { echo "unsigned package $f" >&2; exit 1; }
-done
+    echo "repository ready: $(ls "$repo"/*.pkg.tar.zst | wc -l) packages, $(wc -l <"$repo/unsigned.txt") to sign"
+}
 
-# The ZFS module must be for the exact kernel the installation gets.
-kernel=$(ls "$repo" | sed -n 's/^linux-lts-\([0-9][^-]*-[0-9]*\)-x86_64.pkg.tar.zst$/\1/p')
-wanted=$(tar -xOf "$repo"/enzimos-driver-zfs-*.pkg.tar.zst .PKGINFO | sed -n 's/^depend = linux-lts=//p')
-if [[ $kernel != "$wanted" ]]; then
-    echo "the ZFS module is for linux-lts $wanted, but the medium has $kernel" >&2
-    exit 1
-fi
+stage_image() {
+    pacman -Syu --noconfirm --needed archiso >/dev/null
+    local fingerprint work=/work profile=/work/profile
+    fingerprint=$(gpg --batch --show-keys --with-colons /media-key.gpg | awk -F: '/^fpr/ {print $10; exit}')
+    [[ -n $fingerprint ]] || { echo "no media key" >&2; exit 1; }
+    [[ $(cat /repo-source/signer) == "$fingerprint" ]] || { echo "the repository was signed by another key" >&2; exit 1; }
+    # The build's own pacman verifies the media packages it installs.
+    pacman-key --init >/dev/null 2>&1
+    pacman-key --populate archlinux >/dev/null 2>&1
+    pacman-key --add /media-key.gpg >/dev/null 2>&1
+    pacman-key --lsign-key "$fingerprint" >/dev/null 2>&1
+    mkdir -p "$work"
+    cp -r /usr/share/archiso/configs/releng "$profile"
+    local media=$profile/airootfs/opt/enzimos-server
+    local repo=$media/repo
+    mkdir -p "$media"
+    cp -a /repo-source "$repo"
+    rm -f "$repo/unsigned.txt" "$repo/signer"
+    # Every package and the database must carry a good signature.
+    for f in "$repo"/*.pkg.tar.zst "$repo"/enzimos-server-media.db.tar.zst; do
+        pacman-key --verify "$f.sig" "$f" >/dev/null 2>&1 || { echo "bad signature on $f" >&2; exit 1; }
+    done
 
-# The media key, trusted by the live system and copied to the installation.
-fingerprint=$(gpg --with-colons --fingerprint "$KEY" | awk -F: '/^fpr/ {print $10; exit}')
-mkdir -p "$profile/airootfs/usr/share/pacman/keyrings"
-gpg --export "$KEY" >"$profile/airootfs/usr/share/pacman/keyrings/enzimos-server-media.gpg"
-echo "$fingerprint:4:" >"$profile/airootfs/usr/share/pacman/keyrings/enzimos-server-media-trusted"
-cat >"$media/pacman.conf" <<CONF
+    # The media key, trusted by the live system and copied to the installation.
+    mkdir -p "$profile/airootfs/usr/share/pacman/keyrings"
+    cp /media-key.gpg "$profile/airootfs/usr/share/pacman/keyrings/enzimos-server-media.gpg"
+    echo "$fingerprint:4:" >"$profile/airootfs/usr/share/pacman/keyrings/enzimos-server-media-trusted"
+    cat >"$media/pacman.conf" <<CONF
 [options]
 Architecture = auto
 SigLevel = Required DatabaseRequired
@@ -85,23 +101,23 @@ LocalFileSigLevel = Optional
 [enzimos-server-media]
 Server = file:///opt/enzimos-server/repo
 CONF
-printf '{"schema":1,"kind":"enzimos-server-media","version":"%s","signer":"%s","packages":[%s]}\n' \
-    "$VERSION" "$fingerprint" "$(printf '"%s",' "${target[@]}" | sed 's/,$//')" >"$media/media.json"
+    printf '{"schema":1,"kind":"enzimos-server-media","version":"%s","signer":"%s","packages":[%s]}\n' \
+        "$VERSION" "$fingerprint" "$(printf '"%s",' "${target[@]}" | sed 's/,$//')" >"$media/media.json"
 
-# The live system: the long-term kernel (the ZFS module's), the installer
-# and the tools it reads disks with.
-sed -i 's/^linux$/linux-lts/' "$profile/packages.x86_64"
-printf '%s\n' enzimos-server-installer enzimos-zfs enzimos-driver-zfs smartmontools lvm2 >>"$profile/packages.x86_64"
-printf '\n[enzimos-server-media]\nSigLevel = Optional TrustAll\nServer = file://%s\n' "$repo" >>"$profile/pacman.conf"
-grep -rl 'vmlinuz-linux' "$profile/efiboot" "$profile/syslinux" "$profile/grub" | xargs sed -i \
-    -e 's/vmlinuz-linux\b/vmlinuz-linux-lts/g' -e 's/initramfs-linux\.img/initramfs-linux-lts.img/g' \
-    -e 's/\(archisosearchuuid=%ARCHISO_UUID%\)/\1 console=tty0 console=ttyS0,115200/'
-# The live system never assembles RAID arrays or activates LVM volumes on
-# the disks it leaves untouched (rules masked in /iso/airootfs).
-cp -r /iso/airootfs/. "$profile/airootfs/"
-ln -sf ../enzimos-server-installer.service \
-    "$profile/airootfs/etc/systemd/system/multi-user.target.wants/enzimos-server-installer.service"
-cat >>"$profile/airootfs/root/.zlogin" <<'ZLOGIN'
+    # The live system: the long-term kernel (the ZFS module's), the installer
+    # and the tools it reads disks with.
+    sed -i 's/^linux$/linux-lts/' "$profile/packages.x86_64"
+    printf '%s\n' enzimos-server-installer enzimos-zfs enzimos-driver-zfs smartmontools lvm2 >>"$profile/packages.x86_64"
+    printf '\n[enzimos-server-media]\nSigLevel = Required DatabaseRequired\nServer = file://%s\n' "$repo" >>"$profile/pacman.conf"
+    grep -rl 'vmlinuz-linux' "$profile/efiboot" "$profile/syslinux" "$profile/grub" | xargs sed -i \
+        -e 's/vmlinuz-linux\b/vmlinuz-linux-lts/g' -e 's/initramfs-linux\.img/initramfs-linux-lts.img/g' \
+        -e 's/\(archisosearchuuid=%ARCHISO_UUID%\)/\1 console=tty0 console=ttyS0,115200/'
+    # The live system never assembles RAID arrays or activates LVM volumes on
+    # the disks it leaves untouched (rules masked in /iso/airootfs).
+    cp -r /iso/airootfs/. "$profile/airootfs/"
+    ln -sf ../enzimos-server-installer.service \
+        "$profile/airootfs/etc/systemd/system/multi-user.target.wants/enzimos-server-installer.service"
+    cat >>"$profile/airootfs/root/.zlogin" <<'ZLOGIN'
 
 # The installer starts on the first console unless a test supplies answers.
 modprobe -q qemu_fw_cfg 2>/dev/null
@@ -109,9 +125,16 @@ if [[ $(tty) == /dev/tty1 && ! -e /sys/firmware/qemu_fw_cfg/by_name/opt/enzimos/
     enzimos-server-installer
 fi
 ZLOGIN
-sed -i -e "s/^iso_name=.*/iso_name=\"enzimos-server\"/" \
-    -e "s/^iso_label=.*/iso_label=\"ENZIMOS_SRV\"/" \
-    -e "s/^iso_publisher=.*/iso_publisher=\"enzimOS <https:\/\/enzim.dev>\"/" \
-    -e "s/^iso_application=.*/iso_application=\"enzimOS Server installer\"/" \
-    -e "s/^iso_version=.*/iso_version=\"$VERSION\"/" "$profile/profiledef.sh"
-mkarchiso -v -w "$work/build" -o /out "$profile" 2>&1 | tail -5
+    sed -i -e "s/^iso_name=.*/iso_name=\"enzimos-server\"/" \
+        -e "s/^iso_label=.*/iso_label=\"ENZIMOS_SRV\"/" \
+        -e "s/^iso_publisher=.*/iso_publisher=\"enzimOS <https:\/\/enzim.dev>\"/" \
+        -e "s/^iso_application=.*/iso_application=\"enzimOS Server installer\"/" \
+        -e "s/^iso_version=.*/iso_version=\"$VERSION\"/" "$profile/profiledef.sh"
+    mkarchiso -v -w "$work/build" -o /out "$profile" 2>&1 | tail -5
+}
+
+case $STAGE in
+repo) stage_repo ;;
+image) stage_image ;;
+*) echo "unknown stage $STAGE" >&2; exit 2 ;;
+esac

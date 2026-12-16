@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Signs the server packages in an installer repository made by `build repo`,
+# then the repository database. Arch's own packages keep Arch's signatures.
+# GNUPGHOME selects the keyring; GPG_PASSPHRASE_FILE, if set, unlocks the key.
+# usage: sign-repo REPO_DIR KEY_ID
+set -euo pipefail
+repo=${1:?usage: sign-repo REPO_DIR KEY_ID}
+key=${2:?usage: sign-repo REPO_DIR KEY_ID}
+sign=(gpg --batch --yes --quiet --local-user "$key" --detach-sign)
+if [[ -n ${GPG_PASSPHRASE_FILE:-} ]]; then
+    sign+=(--pinentry-mode loopback --passphrase-file "$GPG_PASSPHRASE_FILE")
+fi
+cd "$repo"
+while read -r name; do
+    "${sign[@]}" "$name"
+done <unsigned.txt
+for f in *.pkg.tar.zst; do
+    [[ -s $f.sig ]] || { echo "unsigned package $f" >&2; exit 1; }
+done
+rm -f enzimos-server-media.*
+repo-add -q enzimos-server-media.db.tar.zst ./*.pkg.tar.zst
+for db in db files; do
+    "${sign[@]}" "enzimos-server-media.$db.tar.zst"
+    ln -sf "enzimos-server-media.$db.tar.zst.sig" "enzimos-server-media.$db.sig"
+done
+gpg --batch --with-colons --fingerprint "$key" | awk -F: '/^fpr/ {print $10; exit}' >signer

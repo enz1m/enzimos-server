@@ -54,3 +54,23 @@ Check the installed packages in a fresh container:
 ```sh
 packaging/arch/test-install out/ zfs-out/
 ```
+
+## Installer image
+
+`iso/build` makes the installer ISO in three steps. Only the middle step needs
+the private media key, so it can run on the machine that holds the key:
+
+```sh
+packaging/iso/build repo PACKAGE_DIR REPO_DIR            # resolve and download, no keys
+GNUPGHOME=… packaging/iso/sign-repo REPO_DIR KEY_ID      # sign the server packages and the database
+packaging/iso/build image REPO_DIR PUBLIC_KEY OUT_DIR    # assemble the ISO with the public key only
+```
+
+`PACKAGE_DIR` holds the packages from `arch/build` and the ZFS packages built
+for the current `linux-lts`. The repository step checks Arch's own signatures
+and refuses a ZFS module built for another kernel. The image step refuses a
+repository signed by any key other than `PUBLIC_KEY`. For a test key,
+`packaging/iso/build all PACKAGE_DIR OUT_DIR GNUPG_HOME KEY_ID` runs all three.
+
+The installed system trusts the media key only while it installs: the
+installer removes it from the new system's keyring.
