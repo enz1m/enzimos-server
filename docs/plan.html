@@ -895,7 +895,7 @@ submissions from third parties.</p>
 <tr><td>26</td><td>Server channel in updates; the separate server ISO (<code>enzimos-build</code> server profile, its own media manifest, a server installer flow from the shared installer crates, on branches with signed merge); end-to-end demo script</td><td>Installer test suites; VM install from the server ISO to a boot drive with data disks attached, data-disk checksums unchanged; the desktop ISO unchanged; full demo in a KVM VM with a paired desktop VM; signed release</td></tr>
 </table>
 <p>Order: M0 first (1 → 2,3,4,5 in parallel), then M1 and M2 can overlap, M3 after chunk 5, M4 after chunks 3–5 and 14. With two agents in
-parallel this is about 13 agent-session rounds to alpha. Beta then adds: flexible array + adoption, NFS/Time Machine, VMs + Proxmox
+parallel this is about 13 agent-session rounds to alpha. Beta then adds: flexible array + adoption (with mergerfs packaged for the read-write union), unlocking encrypted imports (ZFS native encryption with a passphrase or key file, LUKS Unraid disks), NFS/Time Machine, VMs + Proxmox
 import, WireGuard remote access, USB image mode, UPS (if it slipped), passkeys, server-to-server backups, third-party app submissions.
 1.0 adds multi-server dashboard and failover, VFIO, buddy backups and polish.</p>
 
