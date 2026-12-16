@@ -238,7 +238,15 @@ fn hostname() -> String {
 
 fn web_url(app: &App, port: Option<u16>) -> Option<String> {
     let web = app.web.as_ref()?;
-    Some(format!("http://{}.local:{}{}", hostname(), port?, web.path))
+    Some(url_for(&hostname(), port?, &web.path))
+}
+
+/// Where people open an app. An interface at the root is the bare origin:
+/// apps use this as their own address, and some (Django's CORS checks)
+/// refuse an origin with a path.
+pub fn url_for(host: &str, port: u16, path: &str) -> String {
+    let path = if path == "/" { "" } else { path };
+    format!("http://{host}.local:{port}{path}")
 }
 
 fn gpu_available() -> bool {
@@ -1244,6 +1252,12 @@ mod tests {
         assert_eq!(choose_port(8096, &[8096]), 30000);
         assert_eq!(choose_port(443, &[]), 30000);
         assert_eq!(choose_port(8096, &[8096, 30000]), 30001);
+    }
+
+    #[test]
+    fn web_addresses() {
+        assert_eq!(url_for("tower", 8000, "/"), "http://tower.local:8000");
+        assert_eq!(url_for("tower", 8096, "/web/"), "http://tower.local:8096/web/");
     }
 
     #[test]
