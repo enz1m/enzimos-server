@@ -7,6 +7,7 @@
 
 pub mod client;
 pub mod integrations;
+pub mod relay;
 pub mod service;
 pub mod store;
 

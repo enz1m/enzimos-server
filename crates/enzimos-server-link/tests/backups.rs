@@ -217,3 +217,95 @@ async fn the_quota_stops_uploads() {
         String::from_utf8_lossy(&refused.stderr)
     );
 }
+
+async fn through_relay(socket: &Path, home: &Path, args: &[&str]) -> Output {
+    tokio::process::Command::new("restic")
+        .env(
+            "RESTIC_REPOSITORY",
+            format!("rest:http+unix://{}:/", socket.display()),
+        )
+        .env("RESTIC_PASSWORD", "kept on the computer")
+        .env("HOME", home)
+        .arg("--no-cache")
+        .args(args)
+        .output()
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(unsafe_code, reason = "Hands descriptors to the relay.")]
+async fn the_relay_carries_restic_from_a_unix_socket() {
+    use std::os::fd::IntoRawFd;
+    if !restic_available() || rustix::process::geteuid().is_root() {
+        return;
+    }
+    let server = Server::start().await;
+    let laptop = pair(&server, "anna-laptop").await;
+    let work = tempfile::tempdir().unwrap();
+    let source = work.path().join("documents");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::write(source.join("one.txt"), "first letter").unwrap();
+    let socket = work.path().join("rest.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket)
+        .unwrap()
+        .into_raw_fd();
+    let pem = |name: &str, text: String| {
+        let path = work.path().join(name);
+        std::fs::write(&path, text).unwrap();
+        std::fs::File::open(path).unwrap().into_raw_fd()
+    };
+    let ca = pem("ca.pem", laptop.ca_pem.clone());
+    let identity = pem(
+        "identity.pem",
+        format!("{}{}", laptop.certificate, laptop.identity().key),
+    );
+    let (host, port, repository) = (
+        laptop.host.clone(),
+        laptop.device_port,
+        laptop.info.device.id.clone(),
+    );
+    tokio::spawn(async move {
+        // SAFETY: the three descriptors were just created for the relay alone.
+        unsafe {
+            enzimos_server_link::relay::run(&host, port, &repository, listener, ca, identity).await
+        }
+    });
+    let home = work.path();
+    ok(&through_relay(&socket, home, &["init"]).await);
+    ok(&through_relay(&socket, home, &["backup", source.to_str().unwrap()]).await);
+    let listed = ok(&through_relay(&socket, home, &["snapshots", "--json"]).await);
+    let snapshots: Value = serde_json::from_str(&listed).unwrap();
+    let first = snapshots[0]["short_id"].as_str().unwrap().to_owned();
+    // Still append-only: the relay adds no rights.
+    let refused = through_relay(&socket, home, &["forget", &first, "--prune"]).await;
+    assert!(!refused.status.success());
+    let target = work.path().join("restored");
+    ok(&through_relay(
+        &socket,
+        home,
+        &["restore", &first, "--target", target.to_str().unwrap()],
+    )
+    .await);
+    let restored = target
+        .join(source.strip_prefix("/").unwrap())
+        .join("one.txt");
+    assert_eq!(std::fs::read_to_string(restored).unwrap(), "first letter");
+    // The backups ended up in the device's own repository on the server.
+    std::fs::create_dir_all(work.path().join("tls")).unwrap();
+    let direct = ok(&restic(
+        &laptop,
+        &work.path().join("tls"),
+        None,
+        &["snapshots", "--json"],
+    )
+    .await);
+    assert_eq!(
+        serde_json::from_str::<Value>(&direct)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}

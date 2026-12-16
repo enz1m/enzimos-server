@@ -153,6 +153,36 @@ fn parse_features(names: &[String]) -> Result<Vec<DeviceFeature>, LinkError> {
         .collect()
 }
 
+/// The `share` of a `BackupRemoteShareSetup` call for `paired`.
+pub fn destination(paired: &Paired) -> Value {
+    json!({
+        "kind": "server",
+        "host": paired.host,
+        "port": paired.device_port,
+        "repository": paired.info.device.id,
+        "ca_pem": paired.ca_pem,
+    })
+}
+
+/// A sealed, private, read-only memory file holding `text`.
+fn sealed(text: &str) -> std::io::Result<std::os::fd::OwnedFd> {
+    use rustix::fs::{MemfdFlags, Mode, SealFlags};
+    use std::io::{Seek, SeekFrom, Write};
+    let fd = rustix::fs::memfd_create(
+        "enzimos-server-identity",
+        MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
+    )?;
+    rustix::fs::fchmod(&fd, Mode::RUSR | Mode::WUSR)?;
+    let mut file = std::fs::File::from(fd);
+    file.write_all(text.as_bytes())?;
+    file.seek(SeekFrom::Start(0))?;
+    rustix::fs::fcntl_add_seals(
+        &file,
+        SealFlags::SEAL | SealFlags::GROW | SealFlags::SHRINK | SealFlags::WRITE,
+    )?;
+    Ok(file.into())
+}
+
 fn server_json(id: &str, s: &Server) -> Value {
     let info = &s.paired.info;
     json!({
@@ -534,6 +564,29 @@ impl<S: Store + 'static> Link<S> {
         Ok(())
     }
 
+    /// What the system backup service needs to back this computer up to the
+    /// server: the destination for `BackupRemoteShareSetup` and the device
+    /// certificate with its key as a sealed private memory file. The
+    /// backups feature must be on.
+    async fn system_backup_destination(&self, id: String) -> Result<(String, OwnedFd), LinkError> {
+        let paired = self
+            .paired(&id)
+            .await
+            .ok_or_else(|| LinkError::NotFound(id.clone()))?;
+        if !paired
+            .info
+            .device
+            .features
+            .contains(&DeviceFeature::Backups)
+        {
+            return Err(LinkError::Invalid("backups are off for this server".into()));
+        }
+        let identity = paired.identity();
+        let fd = sealed(&format!("{}{}", identity.certificate, identity.key))
+            .map_err(|e| LinkError::Failed(e.to_string()))?;
+        Ok((destination(&paired).to_string(), fd.into()))
+    }
+
     /// Removes this computer from the server and forgets the server.
     async fn forget_server(&self, id: String) -> Result<(), LinkError> {
         self.forget(&id).await
@@ -575,5 +628,24 @@ mod tests {
         assert_eq!(parse_address("[fd00::5]:444"), Ok(("fd00::5".into(), 444)));
         assert_eq!(parse_address("fd00::5"), Ok(("fd00::5".into(), 443)));
         assert!(parse_address(" ").is_err());
+    }
+
+    #[test]
+    fn the_identity_reaches_the_system_service_sealed() {
+        use std::io::Read;
+        use std::os::unix::fs::MetadataExt;
+        let fd = sealed("certificate and key").unwrap();
+        let seals = rustix::fs::fcntl_get_seals(&fd).unwrap();
+        assert!(seals.contains(
+            rustix::fs::SealFlags::SEAL
+                | rustix::fs::SealFlags::GROW
+                | rustix::fs::SealFlags::SHRINK
+                | rustix::fs::SealFlags::WRITE
+        ));
+        let mut file = std::fs::File::from(fd);
+        assert_eq!(file.metadata().unwrap().mode() & 0o777, 0o600);
+        let mut text = String::new();
+        file.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "certificate and key");
     }
 }

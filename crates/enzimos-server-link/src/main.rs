@@ -15,7 +15,8 @@ const USAGE: &str = "usage:
   enzimos-server-link service
   enzimos-server-link pair HOST[:PORT] ACCOUNT DEVICE-NAME FILE [FEATURE...]
   enzimos-server-link info FILE
-  enzimos-server-link unpair FILE";
+  enzimos-server-link unpair FILE
+  enzimos-server-link relay HOST PORT REPOSITORY   (descriptors 3, 4, 5: socket, CA, identity)";
 
 fn host_port(value: &str) -> (String, u16) {
     match value.rsplit_once(':') {
@@ -109,6 +110,7 @@ mod tokio_stream_shim {
     }
 }
 
+#[allow(unsafe_code, reason = "The relay takes over inherited descriptors.")]
 async fn run(args: &[String]) -> Result<(), String> {
     match args {
         [cmd] if cmd == "service" => service().await,
@@ -147,6 +149,12 @@ async fn run(args: &[String]) -> Result<(), String> {
                 serde_json::to_string_pretty(&paired.info).map_err(|e| e.to_string())?
             );
             Ok(())
+        }
+        [cmd, host, port, repository] if cmd == "relay" => {
+            let port = port.parse().map_err(|_| format!("bad port {port}"))?;
+            // SAFETY: the system backup service hands over exactly these
+            // three descriptors and keeps no other use of them.
+            unsafe { enzimos_server_link::relay::run(host, port, repository, 3, 4, 5).await }
         }
         [cmd, file] if cmd == "unpair" => {
             read_paired(file)?.unpair().await.map_err(|e| e.to_string())

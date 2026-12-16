@@ -31,7 +31,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal
 ts-rs = "11"
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+# Allowed only where a process takes over inherited descriptors.
+unsafe_code = "deny"
 
 [workspace.lints.clippy]
 dbg_macro = "deny"

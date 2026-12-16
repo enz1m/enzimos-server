@@ -163,7 +163,31 @@ impl Client {
         })
     }
 
-    fn authority(&self) -> String {
+    /// A new TLS connection to the server.
+    pub async fn connect(
+        &self,
+    ) -> Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>, Error> {
+        let tcp = tokio::time::timeout(
+            CONNECT,
+            tokio::net::TcpStream::connect((self.host.as_str(), self.port)),
+        )
+        .await
+        .map_err(|_| Error::Unreachable("timed out".into()))?
+        .map_err(|e| Error::Unreachable(e.to_string()))?;
+        let name = ServerName::try_from(self.host.clone())
+            .map_err(|_| Error::Protocol(format!("bad host name {}", self.host)))?;
+        let tls = tokio::time::timeout(
+            CONNECT,
+            tokio_rustls::TlsConnector::from(self.config.clone()).connect(name, tcp),
+        )
+        .await
+        .map_err(|_| Error::Unreachable("TLS timed out".into()))?
+        .map_err(|e| Error::Tls(e.to_string()))?;
+        Ok(tls)
+    }
+
+    /// The `host` header value for requests to this server.
+    pub fn authority(&self) -> String {
         let host = if self.host.contains(':') {
             format!("[{}]", self.host)
         } else {
@@ -183,22 +207,7 @@ impl Client {
         path: &str,
         body: Option<Vec<u8>>,
     ) -> Result<hyper::Response<Incoming>, Error> {
-        let tcp = tokio::time::timeout(
-            CONNECT,
-            tokio::net::TcpStream::connect((self.host.as_str(), self.port)),
-        )
-        .await
-        .map_err(|_| Error::Unreachable("timed out".into()))?
-        .map_err(|e| Error::Unreachable(e.to_string()))?;
-        let name = ServerName::try_from(self.host.clone())
-            .map_err(|_| Error::Protocol(format!("bad host name {}", self.host)))?;
-        let tls = tokio::time::timeout(
-            CONNECT,
-            tokio_rustls::TlsConnector::from(self.config.clone()).connect(name, tcp),
-        )
-        .await
-        .map_err(|_| Error::Unreachable("TLS timed out".into()))?
-        .map_err(|e| Error::Tls(e.to_string()))?;
+        let tls = self.connect().await?;
         let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
             .await
             .map_err(|e| Error::Unreachable(e.to_string()))?;
