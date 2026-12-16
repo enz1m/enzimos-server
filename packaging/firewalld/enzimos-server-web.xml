@@ -2,7 +2,8 @@
 <!-- SPDX-License-Identifier: MIT -->
 <service>
   <short>enzimOS Server dashboard</short>
-  <description>The server's web dashboard over HTTPS, with plain HTTP redirecting to it.</description>
+  <description>The server's web dashboard over HTTPS, with plain HTTP redirecting to it, and the port paired computers use with their device certificates.</description>
   <port protocol="tcp" port="443"/>
+  <port protocol="tcp" port="8443"/>
   <port protocol="tcp" port="80"/>
 </service>

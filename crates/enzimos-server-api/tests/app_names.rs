@@ -71,7 +71,8 @@ async fn serves_an_app_under_its_own_name() {
     };
     pki.ensure_current(&identity, time::OffsetDateTime::now_utc())
         .unwrap();
-    let (certificates, config) = enzimos_server_api::serve::https_config(&pki, &identity).unwrap();
+    let https = enzimos_server_api::serve::https_config(&pki, &identity).unwrap();
+    let (certificates, config) = (https.certificates, https.browser);
     let (chain, key) = pki
         .issue_names(
             &["tower-demo.local".into()],

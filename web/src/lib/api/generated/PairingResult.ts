@@ -12,4 +12,8 @@ certificate: string,
 /**
  * The server's certificate authority in PEM, for pinning.
  */
-caPem: string, info: DeviceInfo, };
+caPem: string, 
+/**
+ * The port that takes device certificates; the dashboard's port does not.
+ */
+devicePort: number, info: DeviceInfo, };

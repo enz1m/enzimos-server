@@ -157,7 +157,7 @@ impl Integrations {
                         "kind": "enzimos-server",
                         "enabled": true,
                         "label": paired.info.server,
-                        "base_url": format!("https://{host}:{}/api/v1/device/ai/v1", paired.port),
+                        "base_url": format!("https://{host}:{}/api/v1/device/ai/v1", paired.device_port),
                         "ca_file": ca,
                         "identity_file": identity,
                         "capabilities": ["chat"],

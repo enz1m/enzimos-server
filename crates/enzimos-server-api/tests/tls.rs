@@ -172,7 +172,9 @@ async fn serves_https_pinned_to_the_ca() {
     let pki = Arc::new(Pki::new(dir.path()));
     pki.ensure_current(&identity(&[]), OffsetDateTime::now_utc())
         .unwrap();
-    let (_, config) = enzimos_server_api::serve::https_config(&pki, &identity(&[])).unwrap();
+    let config = enzimos_server_api::serve::https_config(&pki, &identity(&[]))
+        .unwrap()
+        .browser;
     let state = AppState::for_tests(None).0.with_pki(pki.clone());
     let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
         .await

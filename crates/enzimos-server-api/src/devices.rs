@@ -399,6 +399,7 @@ async fn finish(
         StatusCode::CREATED,
         Json(PairingResult {
             certificate,
+            device_port: state.device_port,
             ca_pem: state
                 .pki
                 .as_ref()

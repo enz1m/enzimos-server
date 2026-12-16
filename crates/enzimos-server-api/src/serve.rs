@@ -1,7 +1,9 @@
-//! The HTTPS listener. One TLS configuration serves the dashboard, the apps'
-//! HTTPS names and paired devices: the certificate is chosen by the name the
-//! client asks for, and a client may present a device certificate, which the
-//! request then carries as [`PeerCertificate`].
+//! The HTTPS listeners. Both serve the same routes with the certificate
+//! chosen by the name the client asks for. The browser port never asks for a
+//! client certificate; the device port requires one from the device
+//! authority, which each request then carries as [`PeerCertificate`]. Asking
+//! browsers for an optional certificate would make some of them prompt, or
+//! fail the page load.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -104,15 +106,26 @@ impl ResolvesServerCert for Certificates {
     }
 }
 
-/// The TLS configuration: certificates by name, and optional client
-/// certificates signed by the device authority in `device_ca`.
-pub fn server_config(certificates: Arc<Certificates>, device_ca: Vec<u8>) -> Result<ServerConfig> {
+/// The browser port's TLS configuration: certificates by name, no client
+/// certificates.
+pub fn browser_config(certificates: Arc<Certificates>) -> Result<ServerConfig> {
+    let mut config = ServerConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| Error::internal(format_args!("TLS: {e}")))?
+        .with_no_client_auth()
+        .with_cert_resolver(certificates);
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(config)
+}
+
+/// The device port's TLS configuration: the same certificates, and a client
+/// certificate signed by the device authority in `device_ca` is required.
+pub fn device_config(certificates: Arc<Certificates>, device_ca: Vec<u8>) -> Result<ServerConfig> {
     let mut roots = RootCertStore::empty();
     roots
         .add(CertificateDer::from(device_ca))
         .map_err(|e| Error::internal(format_args!("device authority: {e}")))?;
     let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider())
-        .allow_unauthenticated()
         .build()
         .map_err(|e| Error::internal(format_args!("device verifier: {e}")))?;
     let mut config = ServerConfig::builder_with_provider(provider())
@@ -122,6 +135,13 @@ pub fn server_config(certificates: Arc<Certificates>, device_ca: Vec<u8>) -> Res
         .with_cert_resolver(certificates);
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(config)
+}
+
+/// Both TLS configurations.
+pub struct Https {
+    pub certificates: Arc<Certificates>,
+    pub browser: Arc<ServerConfig>,
+    pub device: Arc<ServerConfig>,
 }
 
 /// Serves `app` over TLS on `listener` until `shutdown` completes, then lets
@@ -182,15 +202,15 @@ pub async fn serve(
     }
 }
 
-/// The certificates and TLS configuration for `pki`: the server's current
+/// The certificates and TLS configurations for `pki`: the server's current
 /// certificate, and the device authority, created if missing.
-pub fn https_config(
-    pki: &crate::tls::Pki,
-    identity: &crate::tls::Identity,
-) -> Result<(Arc<Certificates>, Arc<ServerConfig>)> {
+pub fn https_config(pki: &crate::tls::Pki, identity: &crate::tls::Identity) -> Result<Https> {
     pki.ensure_device_ca(identity, time::OffsetDateTime::now_utc())?;
     let (chain, key) = pki.leaf_pem()?;
     let certificates = Arc::new(Certificates::new(certified_key(&chain, &key)?));
-    let config = server_config(certificates.clone(), pki.device_ca_der()?)?;
-    Ok((certificates, Arc::new(config)))
+    Ok(Https {
+        browser: Arc::new(browser_config(certificates.clone())?),
+        device: Arc::new(device_config(certificates.clone(), pki.device_ca_der()?)?),
+        certificates,
+    })
 }

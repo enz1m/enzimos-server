@@ -151,6 +151,8 @@ pub struct PairingResult {
     pub certificate: String,
     /// The server's certificate authority in PEM, for pinning.
     pub ca_pem: String,
+    /// The port that takes device certificates; the dashboard's port does not.
+    pub device_port: u16,
     pub info: DeviceInfo,
 }
 }

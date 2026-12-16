@@ -9,7 +9,7 @@ use axum::response::{IntoResponse, Response};
 use enzimos_server_api::tls::{Identity, Pki, Renewal};
 use enzimos_server_api::{AppState, Config, router};
 
-const USAGE: &str = "usage: enzimos-server-api [--listen ADDR:PORT] [--redirect-listen ADDR:PORT] \
+const USAGE: &str = "usage: enzimos-server-api [--listen ADDR:PORT] [--device-listen ADDR:PORT] [--redirect-listen ADDR:PORT] \
 [--ui-dir DIR] [--state-dir DIR] [--console-dir DIR] [--backup-dir DIR] [--ai-socket PATH] [--app-ai-listen ADDR:PORT] [--plain-http]";
 
 /// How often the HTTPS certificate is checked for renewal.
@@ -17,6 +17,8 @@ const RENEW_CHECK: Duration = Duration::from_secs(60 * 60);
 
 struct Args {
     listen: SocketAddr,
+    /// Where paired devices connect with their certificates.
+    device_listen: SocketAddr,
     /// Plain HTTP for apps' AI requests; the firewall keeps it off the network.
     app_ai: Option<SocketAddr>,
     redirect: Option<SocketAddr>,
@@ -27,6 +29,7 @@ struct Args {
 fn parse_args() -> Result<Args, String> {
     let mut args = Args {
         listen: SocketAddr::from(([0, 0, 0, 0], 443)),
+        device_listen: SocketAddr::from(([0, 0, 0, 0], enzimos_server_api::DEVICE_PORT)),
         app_ai: None,
         redirect: None,
         plain_http: false,
@@ -43,6 +46,11 @@ fn parse_args() -> Result<Args, String> {
         let mut value = || it.next().ok_or_else(|| format!("{arg} needs a value"));
         match arg.as_str() {
             "--listen" => args.listen = value()?.parse().map_err(|e| format!("--listen: {e}"))?,
+            "--device-listen" => {
+                args.device_listen = value()?
+                    .parse()
+                    .map_err(|e| format!("--device-listen: {e}"))?
+            }
             "--redirect-listen" => {
                 args.redirect = Some(
                     value()?
@@ -195,15 +203,17 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    let (certificates, tls_config) =
-        match enzimos_server_api::serve::https_config(&pki, &Identity::current()) {
-            Ok(config) => config,
-            Err(e) => {
-                eprintln!("cannot load the HTTPS certificate: {}", e.message);
-                return ExitCode::FAILURE;
-            }
-        };
-    state = state.with_pki(pki.clone());
+    let https = match enzimos_server_api::serve::https_config(&pki, &Identity::current()) {
+        Ok(config) => config,
+        Err(e) => {
+            eprintln!("cannot load the HTTPS certificate: {}", e.message);
+            return ExitCode::FAILURE;
+        }
+    };
+    let certificates = https.certificates.clone();
+    state = state
+        .with_pki(pki.clone())
+        .with_device_port(args.device_listen.port());
     enzimos_server_api::app_names::spawn(state.clone(), certificates.clone());
 
     // Renews the certificate before expiry or when names or addresses change,
@@ -281,9 +291,23 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    tracing::info!(address = %args.listen, "listening");
+    let devices = match tokio::net::TcpListener::bind(args.device_listen).await {
+        Ok(listener) => listener,
+        Err(e) => {
+            eprintln!("cannot listen on {}: {e}", args.device_listen);
+            return ExitCode::FAILURE;
+        }
+    };
+    tracing::info!(address = %args.listen, devices = %args.device_listen, "listening");
     enzimos_server_api::dashboard::spawn_background(state.clone());
-    enzimos_server_api::serve::serve(listener, tls_config, router(state), shutdown_signal()).await;
+    tokio::spawn(enzimos_server_api::serve::serve(
+        devices,
+        https.device,
+        router(state.clone()),
+        shutdown_signal(),
+    ));
+    enzimos_server_api::serve::serve(listener, https.browser, router(state), shutdown_signal())
+        .await;
     ExitCode::SUCCESS
 }
 

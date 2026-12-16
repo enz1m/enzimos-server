@@ -38,7 +38,7 @@ impl Server {
         };
         pki.ensure_current(&identity, time::OffsetDateTime::now_utc())
             .unwrap();
-        let (_, config) = enzimos_server_api::serve::https_config(&pki, &identity).unwrap();
+        let https = enzimos_server_api::serve::https_config(&pki, &identity).unwrap();
         let system = Arc::new(FixedSystem::default());
         system.set(
             "storage",
@@ -65,9 +65,17 @@ impl Server {
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let devices = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let state = state.with_device_port(devices.local_addr().unwrap().port());
+        tokio::spawn(enzimos_server_api::serve::serve(
+            devices,
+            https.device,
+            router(state.clone()),
+            std::future::pending(),
+        ));
         tokio::spawn(enzimos_server_api::serve::serve(
             listener,
-            config,
+            https.browser,
             router(state),
             std::future::pending(),
         ));

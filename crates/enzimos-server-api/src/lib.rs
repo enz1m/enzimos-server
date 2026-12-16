@@ -38,6 +38,8 @@ use crate::auth::password::Hasher;
 use crate::error::Error;
 use crate::store::Store;
 
+/// The port paired devices connect to with their certificates.
+pub const DEVICE_PORT: u16 = 8443;
 /// Largest accepted request body. API requests are small JSON documents.
 const BODY_LIMIT: usize = 64 * 1024;
 /// File in the state directory holding the first-run setup code; the local
@@ -107,6 +109,8 @@ pub struct AppState {
     pub backups: Arc<restic::Backups>,
     /// The server's AI for paired devices.
     pub ai: Arc<ai::Ai>,
+    /// The port devices connect to with their certificates.
+    pub device_port: u16,
     /// Installed apps' HTTPS names.
     pub app_names: Arc<app_names::AppNames>,
     /// The root service's read-only queries.
@@ -161,6 +165,7 @@ impl AppState {
             pairings: Arc::default(),
             backups: Arc::new(restic::Backups::new(config.backup_dir.clone())),
             ai: Arc::new(ai::Ai::new(config.ai_socket.clone())),
+            device_port: DEVICE_PORT,
             app_names: Arc::default(),
             system: Arc::new(system::BusSystem::default()),
             updates: tokio::sync::broadcast::channel(64).0,
@@ -187,6 +192,7 @@ impl AppState {
             pairings: Arc::default(),
             backups: Arc::default(),
             ai: Arc::default(),
+            device_port: DEVICE_PORT,
             app_names: Arc::default(),
             system: Arc::new(system::FixedSystem::default()),
             updates: tokio::sync::broadcast::channel(64).0,
@@ -222,6 +228,12 @@ impl AppState {
         let id = id.to_owned();
         let row = self.store.run(move |conn| store::device(conn, &id)).await?;
         Ok(row.map_or(0, |d| d.quota_bytes.max(0) as u64))
+    }
+
+    /// Devices connect to `port` with their certificates.
+    pub fn with_device_port(mut self, port: u16) -> Self {
+        self.device_port = port;
+        self
     }
 
     /// Serves this certificate authority at `/api/v1/tls`.

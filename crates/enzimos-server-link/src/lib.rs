@@ -57,7 +57,10 @@ impl std::error::Error for Error {}
 #[serde(rename_all = "camelCase")]
 pub struct Paired {
     pub host: String,
+    /// The dashboard's port, for opening it in a browser.
     pub port: u16,
+    /// The port that takes this device's certificate.
+    pub device_port: u16,
     pub ca_pem: String,
     pub certificate: String,
     pub key: String,
@@ -74,7 +77,12 @@ impl Paired {
 
     /// A client pinned to the server with this device's certificate.
     pub fn client(&self) -> Result<Client, Error> {
-        Client::pinned(&self.host, self.port, &self.ca_pem, Some(&self.identity()))
+        Client::pinned(
+            &self.host,
+            self.device_port,
+            &self.ca_pem,
+            Some(&self.identity()),
+        )
     }
 
     /// The device's current information and credentials.
@@ -95,7 +103,7 @@ impl Paired {
         };
         format!(
             "rest:https://{host}:{}/api/v1/device/backups/{}/",
-            self.port,
+            self.device_port,
             repository.unwrap_or(&self.info.device.id)
         )
     }
@@ -249,6 +257,7 @@ pub async fn finish(
     Ok(Paired {
         host: pairing.host,
         port: pairing.port,
+        device_port: result.device_port,
         ca_pem: pairing.ca_pem,
         certificate: result.certificate,
         key: key.serialize_pem(),
