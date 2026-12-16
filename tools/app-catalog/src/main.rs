@@ -334,13 +334,23 @@ async fn publish(
     let root: Signed<Root> =
         serde_json::from_slice(&std::fs::read(repo.join("metadata/root.json"))?)?;
     root.signed.verify_role(&root)?;
-    let version = match std::fs::read(repo.join("metadata/timestamp.json")) {
+    // Targets and snapshot count publishes; the timestamp, which a daily job
+    // also renews, is numbered by time (see `timestamp_version`).
+    let version = match std::fs::read(repo.join("metadata/snapshot.json")) {
         Ok(body) => {
-            let old: Signed<Timestamp> = serde_json::from_slice(&body)?;
+            let old: Signed<tough::schema::Snapshot> = serde_json::from_slice(&body)?;
             root.signed.verify_role(&old)?;
             old.signed.version.get() + 1
         }
         Err(_) => 1,
+    };
+    let old_timestamp = match std::fs::read(repo.join("metadata/timestamp.json")) {
+        Ok(body) => {
+            let old: Signed<Timestamp> = serde_json::from_slice(&body)?;
+            root.signed.verify_role(&old)?;
+            old.signed.version.get()
+        }
+        Err(_) => 0,
     };
     let mut editor = RepositoryEditor::new(repo.join("metadata/root.json")).await?;
     let mut entries = Vec::new();
@@ -378,7 +388,7 @@ async fn publish(
     editor
         .snapshot_version(version)
         .snapshot_expires(expires)
-        .timestamp_version(version)
+        .timestamp_version(timestamp_version(old_timestamp)?)
         .timestamp_expires(in_days(timestamp_days)?);
     let mut signing = Vec::new();
     for role in ["targets", "snapshot", "timestamp"] {
@@ -409,6 +419,14 @@ async fn publish(
     Ok(())
 }
 
+/// The next timestamp version: the minutes since 1970, or one more than
+/// `previous`. Publishing offline and renewing online both move forward,
+/// whichever copy of the repository they start from.
+fn timestamp_version(previous: u64) -> Result<NonZeroU64> {
+    let minutes = jiff::Timestamp::now().as_second().max(0) as u64 / 60;
+    Ok(NonZeroU64::new(minutes.max(previous + 1)).ok_or("timestamp version")?)
+}
+
 /// Signs a new `timestamp.json` naming the same snapshot, valid for `days`.
 async fn renew_timestamp(repo: &Path, keys: &Path, days: i64) -> Result<()> {
     if !(1..=7).contains(&days) {
@@ -420,9 +438,16 @@ async fn renew_timestamp(repo: &Path, keys: &Path, days: i64) -> Result<()> {
     let old: Signed<Timestamp> =
         serde_json::from_slice(&std::fs::read(repo.join("metadata/timestamp.json"))?)?;
     root.signed.verify_role(&old)?;
+    let snapshot: Signed<tough::schema::Snapshot> =
+        serde_json::from_slice(&std::fs::read(repo.join("metadata/snapshot.json"))?)?;
+    root.signed.verify_role(&snapshot)?;
+    let expires = in_days(days)?;
+    if snapshot.signed.expires < expires {
+        return fail("the snapshot expires before the new timestamp: publish the catalogue again");
+    }
     let mut timestamp = old.signed;
-    timestamp.version = NonZeroU64::new(timestamp.version.get() + 1).ok_or("timestamp version")?;
-    timestamp.expires = in_days(days)?;
+    timestamp.version = timestamp_version(timestamp.version.get())?;
+    timestamp.expires = expires;
     let signed = SignedRole::new(
         timestamp,
         &KeyHolder::Root(root.signed),
@@ -519,16 +544,23 @@ mod tests {
         std::fs::create_dir(&online).unwrap();
         std::fs::set_permissions(&online, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::rename(keys.join("timestamp"), online.join("timestamp")).unwrap();
+        let version = |repo: &Path| {
+            serde_json::from_slice::<Signed<Timestamp>>(
+                &std::fs::read(repo.join("metadata/timestamp.json")).unwrap(),
+            )
+            .unwrap()
+            .signed
+            .version
+            .get()
+        };
+        let published = version(&repo);
         renew_timestamp(&repo, &online, 2).await.unwrap();
         assert!(renew_timestamp(&repo, &online, 30).await.is_err());
         assert_eq!(
             std::fs::read(repo.join("metadata/snapshot.json")).unwrap(),
             before
         );
-        let timestamp: Signed<Timestamp> =
-            serde_json::from_slice(&std::fs::read(repo.join("metadata/timestamp.json")).unwrap())
-                .unwrap();
-        assert_eq!(timestamp.signed.version.get(), 2);
+        assert!(version(&repo) > published);
         let url = |p: &str| url::Url::from_directory_path(repo.join(p)).unwrap();
         let loaded = tough::RepositoryLoader::new(
             &std::fs::read(repo.join("metadata/root.json")).unwrap(),
