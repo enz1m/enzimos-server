@@ -128,8 +128,8 @@ pub fn status(id: &str, file: &Path, services: &[String]) -> Status {
     }
 }
 
-/// Waits for every service to run and pass its health check. A restarting
-/// container is given until the timeout; an unhealthy one fails at once.
+/// Waits for every service to run and pass its health check, until the
+/// app's timeout.
 pub fn wait_healthy(
     id: &str,
     file: &Path,
@@ -141,15 +141,32 @@ pub fn wait_healthy(
     while start.elapsed() < timeout {
         let out = compose(id, file, &["ps", "--all", "--format", "json"])?;
         last = summarise(services, &parse_ps(&out));
-        match last {
-            Status::Running => return Ok(()),
-            Status::Unhealthy => break,
-            _ => std::thread::sleep(Duration::from_secs(3)),
+        // An app that is slow to start can be marked unhealthy by its image's
+        // own check before it is ready; only the app's timeout decides.
+        if last == Status::Running {
+            return Ok(());
         }
+        std::thread::sleep(Duration::from_secs(3));
     }
+    // The last lines of its logs say why, and the containers may be gone
+    // once an install is undone.
+    let logs = compose(id, file, &["logs", "--no-color", "--tail", "12"]).unwrap_or_default();
+    let tail: String = logs
+        .chars()
+        .rev()
+        .take(1500)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
     Err(Refusal(
         "app-unhealthy",
-        format!("{} after {} s", last.name(), start.elapsed().as_secs()),
+        format!(
+            "{} after {} s. Last log lines:\n{}",
+            last.name(),
+            start.elapsed().as_secs(),
+            tail.trim()
+        ),
     ))
 }
 
