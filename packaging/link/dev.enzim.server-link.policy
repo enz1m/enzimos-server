@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>enzimOS</vendor>
+  <action id="dev.enzim.server-link.trust">
+    <description>Trust a paired enzimOS Server's certificates</description>
+    <message>Authentication is required to let this computer trust the server's certificates for its own names and private addresses</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/enzimos-server/enzimos-server-trust</annotate>
+  </action>
+</policyconfig>

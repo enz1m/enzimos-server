@@ -65,7 +65,6 @@ fn issues_once_and_covers_the_servers_names() {
 
     let (chain, _) = pki.leaf_pem().unwrap();
     for name in [
-        "tower",
         "tower.local",
         "tower.lan",
         "tower.home.arpa",
@@ -76,6 +75,9 @@ fn issues_once_and_covers_the_servers_names() {
         verify(&pki, &chain, name, now).unwrap_or_else(|e| panic!("{name}: {e}"));
     }
     assert!(verify(&pki, &chain, "tower.example.com", now).is_err());
+    // Only the server's own names: not other devices on the home network.
+    assert!(verify(&pki, &chain, "tower", now).is_err());
+    assert!(verify(&pki, &chain, "nas.local", now).is_err());
     assert!(verify(&pki, &chain, "192.168.2.21", now).is_err());
 
     use std::os::unix::fs::PermissionsExt;
@@ -110,18 +112,17 @@ fn renews_before_expiry_and_on_address_change_keeping_the_ca() {
         "pinned devices keep trusting the server"
     );
 
-    // A renamed server keeps its home-network names under the same CA.
+    // A renamed server keeps the names and addresses its CA covers; the new
+    // name is outside the CA's constraints.
     let renamed = Identity {
         hostname: "attic".into(),
         addresses: moved.addresses.clone(),
     };
     pki.ensure_current(&renamed, due).unwrap();
     let (chain, _) = pki.leaf_pem().unwrap();
-    verify(&pki, &chain, "attic.local", due).unwrap();
-    assert!(
-        verify(&pki, &chain, "attic", due).is_err(),
-        "the bare name is outside the CA's constraints"
-    );
+    verify(&pki, &chain, "tower.local", due).unwrap();
+    verify(&pki, &chain, "10.0.0.5", due).unwrap();
+    assert!(verify(&pki, &chain, "attic.local", due).is_err());
 }
 
 /// Even someone holding the CA key cannot make a certificate a browser that

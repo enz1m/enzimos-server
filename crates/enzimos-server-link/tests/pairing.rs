@@ -289,3 +289,12 @@ async fn a_pairing_can_be_cancelled_from_the_dashboard() {
     );
     assert!(server.devices().await.devices.is_empty());
 }
+
+/// The CA a server makes can become a trust anchor on the computer: its name
+/// constraints cover only the server's own names and private addresses.
+#[tokio::test]
+async fn the_servers_ca_is_limited_enough_to_trust() {
+    let server = Server::start().await;
+    let pem = server.pki.ca_pem().unwrap();
+    assert_eq!(enzimos_server_link::trust::check(&pem).unwrap().len(), 64);
+}

@@ -89,6 +89,11 @@ impl Integrations {
     }
 
     /// Brings every integration up to date with `paired`.
+    /// Whether these integrations act on a real desktop session.
+    pub fn desktop(&self) -> bool {
+        self.session.is_some()
+    }
+
     pub async fn apply(&self, id: &str, paired: &Paired) {
         let _guard = self.lock.lock().await;
         let files = self.tls_files(id, paired);
@@ -374,14 +379,16 @@ async fn remove_location(session: &zbus::Connection, location: &str) {
         .await;
 }
 
-/// A sealed memory file holding `bytes`, the way Files takes passwords.
+/// A sealed, private memory file holding `bytes`, the way Files and the
+/// system backup service take secrets.
 pub fn sealed(bytes: &[u8]) -> std::io::Result<std::os::fd::OwnedFd> {
-    use rustix::fs::{MemfdFlags, SealFlags};
+    use rustix::fs::{MemfdFlags, Mode, SealFlags};
     use std::io::{Seek, SeekFrom, Write};
     let fd = rustix::fs::memfd_create(
         "enzimos-server-link-secret",
         MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
     )?;
+    rustix::fs::fchmod(&fd, Mode::RUSR | Mode::WUSR)?;
     let mut file = std::fs::File::from(fd);
     file.write_all(bytes)?;
     file.seek(SeekFrom::Start(0))?;

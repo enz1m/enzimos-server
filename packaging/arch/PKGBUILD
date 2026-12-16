@@ -101,11 +101,13 @@ package_enzimos-server-policy() {
 
 package_enzimos-server-link() {
     pkgdesc='Desktop side of enzimOS Server: pairing, notifications, backups, AI and shares'
-    depends=(gcc-libs glibc systemd xdg-utils)
+    depends=(ca-certificates-utils gcc-libs glibc polkit systemd xdg-utils)
     optdepends=('restic: back up to a paired server'
                 'enzimos-ai-gateway: use the AI models of a paired server')
     cd "enzimos-server-$pkgver"
     install -Dm755 "$srcdir/target/release/enzimos-server-link" "$pkgdir/usr/bin/enzimos-server-link"
+    install -Dm755 "$srcdir/target/release/enzimos-server-trust" "$pkgdir/usr/lib/enzimos-server/enzimos-server-trust"
+    install -Dm644 packaging/link/dev.enzim.server-link.policy -t "$pkgdir/usr/share/polkit-1/actions"
     install -Dm644 packaging/link/enzimos-server-link.service -t "$pkgdir/usr/lib/systemd/user"
     install -Dm644 packaging/link/50-enzimos-server-link.preset -t "$pkgdir/usr/lib/systemd/user-preset"
     install -Dm644 packaging/link/dev.enzim.ServerLink1.service -t "$pkgdir/usr/share/dbus-1/services"

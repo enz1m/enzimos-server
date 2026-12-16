@@ -164,25 +164,6 @@ pub fn destination(paired: &Paired) -> Value {
     })
 }
 
-/// A sealed, private, read-only memory file holding `text`.
-fn sealed(text: &str) -> std::io::Result<std::os::fd::OwnedFd> {
-    use rustix::fs::{MemfdFlags, Mode, SealFlags};
-    use std::io::{Seek, SeekFrom, Write};
-    let fd = rustix::fs::memfd_create(
-        "enzimos-server-identity",
-        MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
-    )?;
-    rustix::fs::fchmod(&fd, Mode::RUSR | Mode::WUSR)?;
-    let mut file = std::fs::File::from(fd);
-    file.write_all(text.as_bytes())?;
-    file.seek(SeekFrom::Start(0))?;
-    rustix::fs::fcntl_add_seals(
-        &file,
-        SealFlags::SEAL | SealFlags::GROW | SealFlags::SHRINK | SealFlags::WRITE,
-    )?;
-    Ok(file.into())
-}
-
 fn server_json(id: &str, s: &Server) -> Value {
     let info = &s.paired.info;
     json!({
@@ -201,6 +182,8 @@ fn server_json(id: &str, s: &Server) -> Value {
         "aiModels": info.ai_models,
         "backupsReady": info.backups_ready,
         "backups": info.backups,
+        "trusted": crate::trust::check(&s.paired.ca_pem)
+            .is_ok_and(|fingerprint| crate::trust::trusted(&fingerprint)),
     })
 }
 
@@ -404,6 +387,11 @@ impl<S: Store + 'static> Link<S> {
             eprintln!("enzimos-server-link: the server was not told: {e}");
         }
         self.inner.integrations.withdraw(id).await;
+        if self.inner.integrations.desktop()
+            && let Err(e) = crate::trust::remove(&server.paired.ca_pem).await
+        {
+            eprintln!("enzimos-server-link: the server's CA is still trusted: {e}");
+        }
         self.inner
             .store
             .remove(id)
@@ -537,6 +525,18 @@ impl<S: Store + 'static> Link<S> {
         self.add(id.clone(), paired.clone()).await;
         self.inner.integrations.apply(&id, &paired).await;
         self.changed().await;
+        // Browsers trust the server's own names once an administrator agrees;
+        // pairing does not wait for the answer.
+        if self.inner.integrations.desktop() {
+            let link = self.clone();
+            let ca = paired.ca_pem.clone();
+            tokio::spawn(async move {
+                if let Err(e) = crate::trust::install(&ca).await {
+                    eprintln!("enzimos-server-link: the server's CA is not trusted: {e}");
+                }
+                link.changed().await;
+            });
+        }
         Ok(id)
     }
 
@@ -582,8 +582,10 @@ impl<S: Store + 'static> Link<S> {
             return Err(LinkError::Invalid("backups are off for this server".into()));
         }
         let identity = paired.identity();
-        let fd = sealed(&format!("{}{}", identity.certificate, identity.key))
-            .map_err(|e| LinkError::Failed(e.to_string()))?;
+        let fd = crate::integrations::sealed(
+            format!("{}{}", identity.certificate, identity.key).as_bytes(),
+        )
+        .map_err(|e| LinkError::Failed(e.to_string()))?;
         Ok((destination(&paired).to_string(), fd.into()))
     }
 
@@ -634,7 +636,7 @@ mod tests {
     fn the_identity_reaches_the_system_service_sealed() {
         use std::io::Read;
         use std::os::unix::fs::MetadataExt;
-        let fd = sealed("certificate and key").unwrap();
+        let fd = crate::integrations::sealed(b"certificate and key").unwrap();
         let seals = rustix::fs::fcntl_get_seals(&fd).unwrap();
         assert!(seals.contains(
             rustix::fs::SealFlags::SEAL

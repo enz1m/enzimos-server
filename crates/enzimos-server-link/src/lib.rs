@@ -10,6 +10,7 @@ pub mod integrations;
 pub mod relay;
 pub mod service;
 pub mod store;
+pub mod trust;
 
 use data_encoding::BASE64;
 use enzimos_server_pairing::DeviceStart;

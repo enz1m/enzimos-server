@@ -27,8 +27,8 @@ pub const LEAF_DAYS: i64 = 90;
 /// Renew the HTTPS certificate when fewer days than this remain.
 pub const RENEW_DAYS: i64 = 30;
 const CA_YEARS: i64 = 20;
-/// DNS suffixes home networks use. The CA may vouch for names under these,
-/// for `localhost` and for the hostname it was created with.
+/// DNS suffixes home networks use. The CA may vouch for the hostname it was
+/// created with under each of these, and for `localhost`.
 const HOME_SUFFIXES: [&str; 4] = ["local", "lan", "home.arpa", "internal"];
 
 const CA_CERT: &str = "ca.pem";
@@ -117,16 +117,22 @@ impl Identity {
         names
     }
 
-    /// The candidate names the CA's name constraints allow.
+    /// The candidate names the CA's name constraints allow, and the names
+    /// the CA was made for, which a renamed server keeps.
     fn dns_names(&self, permitted: &[String]) -> Vec<String> {
-        self.candidate_names()
+        let mut names: Vec<String> = self
+            .candidate_names()
             .into_iter()
             .filter(|name| {
                 permitted
                     .iter()
                     .any(|p| name == p || name.ends_with(&format!(".{p}")))
             })
-            .collect()
+            .chain(permitted.iter().cloned())
+            .collect();
+        names.sort();
+        names.dedup();
+        names
     }
 
     fn all_addresses(&self) -> Vec<IpAddr> {
@@ -469,9 +475,12 @@ fn ca_params(identity: &Identity, now: OffsetDateTime) -> CertificateParams {
     params
 }
 
+/// The server's own names under each home-network suffix, and `localhost`
+/// for its own console. A computer that trusts the CA trusts it for these
+/// names and private addresses only, not for other devices on the network.
 fn ca_dns_subtrees(hostname: &str) -> Vec<String> {
-    let mut names = vec![hostname.to_owned(), "localhost".to_owned()];
-    names.extend(HOME_SUFFIXES.iter().map(|s| (*s).to_owned()));
+    let mut names = vec!["localhost".to_owned()];
+    names.extend(HOME_SUFFIXES.iter().map(|s| format!("{hostname}.{s}")));
     names
 }
 
