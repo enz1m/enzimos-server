@@ -183,7 +183,7 @@ fn server_json(id: &str, s: &Server) -> Value {
         "backupsReady": info.backups_ready,
         "backups": info.backups,
         "trusted": crate::trust::check(&s.paired.ca_pem)
-            .is_ok_and(|fingerprint| crate::trust::trusted(&fingerprint)),
+            .is_ok_and(|checked| crate::trust::trusted(&checked.fingerprint)),
     })
 }
 
@@ -374,6 +374,17 @@ impl<S: Store + 'static> Link<S> {
     }
 
     async fn forget(&self, id: &str) -> Result<(), LinkError> {
+        // The server's CA goes first: a pairing whose CA could not be removed
+        // stays, so it can be forgotten again.
+        let ca = self.paired(id).await.map(|p| p.ca_pem);
+        if self.inner.integrations.desktop()
+            && let Some(ca) = ca
+            && let Err(e) = crate::trust::remove(&ca).await
+        {
+            return Err(LinkError::Failed(format!(
+                "the server's certificate is still trusted: {e}"
+            )));
+        }
         let server = self.inner.servers.lock().await.remove(id);
         let Some(server) = server else {
             return Err(LinkError::NotFound(id.to_owned()));
@@ -387,11 +398,6 @@ impl<S: Store + 'static> Link<S> {
             eprintln!("enzimos-server-link: the server was not told: {e}");
         }
         self.inner.integrations.withdraw(id).await;
-        if self.inner.integrations.desktop()
-            && let Err(e) = crate::trust::remove(&server.paired.ca_pem).await
-        {
-            eprintln!("enzimos-server-link: the server's CA is still trusted: {e}");
-        }
         self.inner
             .store
             .remove(id)
@@ -529,9 +535,9 @@ impl<S: Store + 'static> Link<S> {
         // pairing does not wait for the answer.
         if self.inner.integrations.desktop() {
             let link = self.clone();
-            let ca = paired.ca_pem.clone();
+            let (ca, host) = (paired.ca_pem.clone(), paired.host.clone());
             tokio::spawn(async move {
-                if let Err(e) = crate::trust::install(&ca).await {
+                if let Err(e) = crate::trust::install(&ca, &host).await {
                     eprintln!("enzimos-server-link: the server's CA is not trusted: {e}");
                 }
                 link.changed().await;

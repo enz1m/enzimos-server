@@ -57,14 +57,8 @@ fn dns_allowed(name: &str) -> bool {
     }
     HOME_SUFFIXES.iter().any(|suffix| {
         name.strip_suffix(suffix).is_some_and(|host| {
-            !host.is_empty()
-                && host.split('.').all(|label| {
-                    !label.is_empty()
-                        && label.len() <= 63
-                        && label
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                })
+            (1..=63).contains(&host.len())
+                && host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
         })
     })
 }
@@ -119,12 +113,29 @@ fn ip_allowed(bytes: &[u8]) -> bool {
         .any(|(range, range_length)| within(address, length, *range, *range_length))
 }
 
-/// Checks that `pem` is one CA certificate with critical name constraints
-/// that permit only a server's own home-network names, `localhost` and
-/// private or loopback addresses. Returns its SHA-256 fingerprint.
-pub fn check(pem: &str) -> Result<String, String> {
-    if pem.len() > PEM_LIMIT || pem.matches("-----BEGIN").count() != 1 {
-        return Err("expected exactly one certificate".into());
+/// A CA certificate that passed [`check`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checked {
+    /// SHA-256 of the certificate, lowercase hex.
+    pub fingerprint: String,
+    /// The certificate re-encoded from its DER: the only bytes installed.
+    pub pem: String,
+    /// The server's host name, the one label its DNS subtrees share.
+    pub host: String,
+}
+
+/// Checks that `pem` is exactly one CA certificate with critical name
+/// constraints that permit only one server's own home-network names
+/// (`HOST.local`, `HOST.lan`, …), `localhost` and private or loopback
+/// addresses.
+pub fn check(pem: &str) -> Result<Checked, String> {
+    let trimmed = pem.trim();
+    if pem.len() > PEM_LIMIT
+        || pem.matches("-----BEGIN").count() != 1
+        || !trimmed.starts_with("-----BEGIN CERTIFICATE-----")
+        || !trimmed.ends_with("-----END CERTIFICATE-----")
+    {
+        return Err("expected exactly one certificate and nothing else".into());
     }
     let (_, block) = parse_x509_pem(pem.as_bytes()).map_err(|e| format!("certificate: {e}"))?;
     if block.label != "CERTIFICATE" {
@@ -152,45 +163,78 @@ pub fn check(pem: &str) -> Result<String, String> {
         .as_ref()
         .filter(|p| !p.is_empty())
         .ok_or("the name constraints permit nothing specific")?;
-    let mut names = 0;
+    let mut host: Option<String> = None;
     for subtree in permitted {
         match &subtree.base {
+            GeneralName::DNSName(name) if name.eq_ignore_ascii_case("localhost") => {}
             GeneralName::DNSName(name) if dns_allowed(name) => {
-                if *name != "localhost" {
-                    names += 1;
+                let label = name
+                    .split('.')
+                    .next()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                // One server: every name shares the same host label.
+                if host.as_ref().is_some_and(|h| *h != label) {
+                    return Err(format!("the certificate authority may vouch for {name}"));
                 }
+                host = Some(label);
             }
             GeneralName::IPAddress(bytes) if ip_allowed(bytes) => {}
             other => return Err(format!("the certificate authority may vouch for {other}")),
         }
     }
-    if names == 0 {
-        return Err("the name constraints name no server".into());
+    let host = host.ok_or("the name constraints name no server")?;
+    let body = data_encoding::BASE64.encode(&block.contents);
+    let mut canonical = String::from("-----BEGIN CERTIFICATE-----\n");
+    for line in body.as_bytes().chunks(64) {
+        canonical.push_str(std::str::from_utf8(line).expect("base64 is ASCII"));
+        canonical.push('\n');
     }
-    Ok(Sha256::digest(&block.contents)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect())
+    canonical.push_str("-----END CERTIFICATE-----\n");
+    Ok(Checked {
+        fingerprint: Sha256::digest(&block.contents)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+        pem: canonical,
+        host,
+    })
 }
 
-/// Asks for an administrator and installs the CA. Returns whether it is
-/// installed now.
-pub async fn install(pem: &str) -> Result<bool, String> {
-    let fingerprint = check(pem)?;
-    if trusted(&fingerprint) {
+/// Whether `host`, the address a computer paired with, belongs to the
+/// server `checked` names: an address, or a name with its host label.
+pub fn names_host(checked: &Checked, host: &str) -> bool {
+    host.parse::<IpAddr>().is_ok()
+        || host
+            .split('.')
+            .next()
+            .is_some_and(|label| label.eq_ignore_ascii_case(&checked.host))
+}
+
+/// Asks for an administrator and installs the CA of the server at `host`.
+/// Returns whether it is installed now.
+pub async fn install(pem: &str, host: &str) -> Result<bool, String> {
+    let checked = check(pem)?;
+    if !names_host(&checked, host) {
+        return Err(format!("the certificate authority is not for {host}"));
+    }
+    if trusted(&checked.fingerprint) {
         return Ok(true);
     }
-    helper(&["install"], Some(pem)).await?;
-    Ok(trusted(&fingerprint))
+    helper(&["install"], Some(&checked.pem)).await?;
+    Ok(trusted(&checked.fingerprint))
 }
 
-/// Asks for an administrator and removes the CA, if it is installed.
+/// Removes the CA, if it is installed. A CA that fails [`check`] was never
+/// installed by this program.
 pub async fn remove(pem: &str) -> Result<(), String> {
-    let fingerprint = check(pem)?;
-    if !trusted(&fingerprint) {
+    let Ok(checked) = check(pem) else {
+        return Ok(());
+    };
+    if !trusted(&checked.fingerprint) {
         return Ok(());
     }
-    helper(&["remove", &fingerprint], None).await
+    helper(&["remove", &checked.fingerprint], None).await
 }
 
 async fn helper(args: &[&str], input: Option<&str>) -> Result<(), String> {
@@ -257,7 +301,17 @@ mod tests {
     #[test]
     fn a_ca_limited_to_the_server_is_accepted() {
         let pem = ca(Some(own()));
-        assert_eq!(check(&pem).unwrap().len(), 64);
+        let checked = check(&pem).unwrap();
+        assert_eq!(checked.fingerprint.len(), 64);
+        assert_eq!(checked.host, "tower");
+        assert!(names_host(&checked, "tower.local"));
+        assert!(names_host(&checked, "192.168.2.20"));
+        assert!(!names_host(&checked, "nas.local"));
+        // Only the certificate is installed, re-encoded from its DER.
+        assert_eq!(
+            check(&checked.pem).unwrap().fingerprint,
+            checked.fingerprint
+        );
     }
 
     #[test]
@@ -272,6 +326,8 @@ mod tests {
             GeneralSubtree::DnsName("example.com".into()),
             GeneralSubtree::DnsName("tower".into()),
             GeneralSubtree::DnsName(".local".into()),
+            GeneralSubtree::DnsName("nas.local".into()),
+            GeneralSubtree::DnsName("printer.tower.local".into()),
             GeneralSubtree::IpAddress(CidrSubnet::from_v4_prefix([8, 8, 8, 0], 24)),
             GeneralSubtree::IpAddress(CidrSubnet::from_v4_prefix([0, 0, 0, 0], 0)),
             GeneralSubtree::IpAddress(CidrSubnet::from_v4_prefix([192, 0, 0, 0], 8)),
@@ -288,6 +344,20 @@ mod tests {
             )])))
             .is_err()
         );
+    }
+
+    #[test]
+    fn nothing_but_the_certificate_is_accepted() {
+        let pem = ca(Some(own()));
+        // Anything before or after the block could be read by the trust
+        // store in another format.
+        for wrapped in [
+            format!("[p11-kit-object-v1]\nclass: certificate\n{pem}"),
+            format!("{pem}trusted: true\n"),
+        ] {
+            assert!(check(&wrapped).is_err());
+        }
+        assert!(check(&format!("\n{pem}\n")).is_ok());
     }
 
     #[test]

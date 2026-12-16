@@ -31,8 +31,8 @@ fn install() -> Result<(), String> {
         .take(trust::PEM_LIMIT as u64 + 1)
         .read_to_string(&mut pem)
         .map_err(|e| format!("standard input: {e}"))?;
-    let fingerprint = trust::check(&pem)?;
-    let path = trust::anchor_path(&fingerprint);
+    let checked = trust::check(&pem)?;
+    let path = trust::anchor_path(&checked.fingerprint);
     let partial = path.with_extension("partial");
     let _ = std::fs::remove_file(&partial);
     {
@@ -45,7 +45,9 @@ fn install() -> Result<(), String> {
             .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
             .open(&partial)
             .map_err(|e| format!("{}: {e}", partial.display()))?;
-        file.write_all(pem.as_bytes())
+        // Only the certificate, re-encoded from its DER: nothing else in the
+        // input reaches the trust store.
+        file.write_all(checked.pem.as_bytes())
             .and_then(|()| file.sync_all())
             .map_err(|e| format!("{}: {e}", partial.display()))?;
     }

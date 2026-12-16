@@ -296,5 +296,6 @@ async fn a_pairing_can_be_cancelled_from_the_dashboard() {
 async fn the_servers_ca_is_limited_enough_to_trust() {
     let server = Server::start().await;
     let pem = server.pki.ca_pem().unwrap();
-    assert_eq!(enzimos_server_link::trust::check(&pem).unwrap().len(), 64);
+    let checked = enzimos_server_link::trust::check(&pem).unwrap();
+    assert_eq!(checked.host, "tower");
 }
