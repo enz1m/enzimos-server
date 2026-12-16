@@ -1,31 +1,62 @@
 # enzimOS Server
 
-enzimOS Server is the server edition of enzimOS. It uses the desktop's
-installer, update path and recovery, and replaces the desktop session with a
-web dashboard. The dashboard is served on the local network and shown full
-screen on the server's own console. A paired enzimOS desktop gets backups, AI
-offload, server shares in Files and notifications.
+enzimOS Server is the server edition of enzimOS. It installs from its own
+installer image onto one boot disk and leaves every other disk untouched. You
+run it from a web dashboard on your home network, and its own screen shows the
+same dashboard full screen. A paired enzimOS desktop backs up to it, opens its
+shares in Files, sends AI requests to it and receives its notifications.
 
-This repository holds the product plan, the web UI, the server API and system
-service, and the desktop link agent.
+Status: alpha. Expect missing features and breaking changes, and keep another
+copy of anything you store on it.
 
-Status: planning. See the [product plan](docs/plan.html).
+## What it does
+
+- **Storage.** It creates ZFS pools on the disks you choose and imports
+  existing Unraid, TrueNAS and Proxmox storage read-only first. Shares are
+  served over SMB, and you can schedule snapshots.
+- **Desktop backups.** A paired desktop backs up through the desktop's own
+  Backups settings. Each desktop has a separate repository that only it can
+  open.
+- **Apps.** Apps come from a signed catalogue
+  ([enzimos-server-apps](https://github.com/enz1m/enzimos-server-apps)) and
+  run in Docker under policies the server enforces. Images are pinned by
+  digest, and each app's data is snapshotted before it updates.
+- **AI offload.** Paired desktops can send AI requests to models that run on
+  the server.
+- **Pairing.** The server's console shows a setup code and a pairing code. A
+  desktop pins the server's own certificate authority, which may only name
+  the server on the local network.
+
+## Install
+
+Download the installer image from [enzim.dev](https://enzim.dev) and write it
+to a USB stick. Boot the server from it with Secure Boot turned off. The
+installer asks for the boot disk, the hostname and the network. Then open the
+address the console shows and create the first administrator with the setup
+code.
 
 ## Layout
 
 | Path | Contents |
 | --- | --- |
 | `crates/enzimos-server-api` | HTTPS API and host of the web UI |
+| `crates/enzimos-server-system` | Root service `dev.enzim.ServerSystem1` that performs reviewed operations (storage, shares, backups, apps) |
 | `crates/enzimos-server-protocol` | API types; the web UI's TypeScript types are generated from them |
+| `crates/enzimos-server-apps` | App template schema, policy checks and the compose renderer |
+| `crates/enzimos-server-console` | The text console: address, QR code, setup code and certificate fingerprint |
+| `crates/enzimos-server-installer` | The installer on the installer image |
+| `crates/enzimos-server-pairing` | The pairing handshake shared by the server and its desktops |
+| `crates/enzimos-server-link` | The desktop side: discovery, pairing, notifications and server features |
 | `crates/enzimos-server-cli` | Command-line administration |
-| `crates/enzimos-server-system` | Root service `dev.enzim.ServerSystem1` that performs reviewed operations |
+| `tools/app-catalog` | Checks and publishes the signed app catalogue |
 | `tools/theme-export` | Exports the enzUI theme as CSS custom properties |
 | `web/` | The web UI (Svelte and TypeScript) |
+| `packaging/` | Arch packages, units, the ZFS packages and the installer image; see [packaging/README.md](packaging/README.md) |
 
 ## Build and test
 
-Requires Linux, Rust 1.95 or newer, Node.js 26 and `dbus-daemon` for the
-private-bus tests.
+Requires Linux, the Rust toolchain in `rust-toolchain.toml`, Node.js 26, and
+`dbus-daemon` and `restic` for the tests.
 
 ```sh
 cargo test --locked --workspace
@@ -33,9 +64,9 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cd web && npm ci && npm run check && npm run build
 ```
 
-The component kit in `web/src/lib/ui/` mirrors the enzUI widgets; `web/kit.html`
-shows every component for design review (append `?theme=light` or
-`?theme=dark`), and `web/demo.html` shows the real pages with sample data
+The component kit in `web/src/lib/ui/` mirrors the enzUI widgets. `web/kit.html`
+shows every component (append `?theme=light` or `?theme=dark`), and
+`web/demo.html` shows the real pages with sample data
 (`?screen=setup|login|code|overview`). Neither is installed.
 
 UI strings live in Fluent catalogues under `web/src/lib/i18n/`.
@@ -44,11 +75,25 @@ UI strings live in Fluent catalogues under `web/src/lib/i18n/`.
 `web/src/lib/api/generated/`. After moving the enzUI pin in
 `tools/theme-export/Cargo.toml`, run
 `cargo run -p enzimos-server-theme-export` to regenerate
-`web/src/lib/theme/tokens.css` (including colours enzUI widgets derive at runtime) and the icons listed in
-`web/src/lib/icons/names.txt`. CI fails when either is stale.
+`web/src/lib/theme/tokens.css` (including colours enzUI widgets derive at
+runtime) and the icons listed in `web/src/lib/icons/names.txt`. CI fails when
+either is stale.
 
 Run the API with the built UI:
 
 ```sh
 cargo run -p enzimos-server-api -- --ui-dir web/dist
 ```
+
+## Licence
+
+enzimOS Server's own code is under the [MIT licence](LICENSE). The web UI
+bundles Lucide icons (ISC) and Adwaita Sans (SIL Open Font License 1.1); see
+[web/THIRD_PARTY.md](web/THIRD_PARTY.md). The ZFS packages are built from
+unmodified OpenZFS sources, which are under the CDDL-1.0. Samba, Docker and the
+other system components come from Arch Linux unmodified, under their own
+licences. Apps in the catalogue are third-party software under their own
+licences.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) to contribute and
+[SECURITY.md](SECURITY.md) to report a vulnerability.
