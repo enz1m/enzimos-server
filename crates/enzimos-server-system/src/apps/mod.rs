@@ -792,6 +792,7 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
         prepare_folders(&app, &installed, uid, gid)?;
         let compose = render_for(&app, &installed)?;
         apps.save(&installed, &template, &compose)?;
+        docker_storage(apps, pool)?;
         runtime::ensure_docker()?;
         progress("app-pull");
         runtime::compose(&id, &apps.compose_file(&id), &["pull", "--quiet"])?;
@@ -817,6 +818,30 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
     Ok(
         json!({ "installed": id, "version": app.version, "webUrl": web_url(&app, installed.web_port) }),
     )
+}
+
+/// Docker's own files (images, container layers) live in a dataset on the
+/// pool of the first app, never on the boot drive: images alone can fill a
+/// small system disk. Set once, before Docker first starts.
+const DOCKER_CONFIG: &str = "/etc/docker/daemon.json";
+
+fn docker_storage(apps: &Apps, pool: &str) -> Result<(), Refusal> {
+    if Path::new(DOCKER_CONFIG).exists() {
+        return Ok(());
+    }
+    let dataset = format!("{pool}/docker");
+    let path = format!("{POOL_ROOT}/{dataset}");
+    if !Path::new(&path).exists() {
+        create_dataset(apps, pool, &dataset, &path)?;
+    }
+    std::fs::create_dir_all("/etc/docker")
+        .map_err(|e| Refusal("state-write-failed", e.to_string()))?;
+    let config = json!({ "data-root": path, "log-driver": "local", "storage-driver": "overlay2" });
+    std::fs::write(
+        DOCKER_CONFIG,
+        serde_json::to_vec_pretty(&config).expect("json"),
+    )
+    .map_err(|e| Refusal("state-write-failed", e.to_string()))
 }
 
 fn remove_dataset(apps: &Apps, pool: &str, dataset: &str, path: &str) {
@@ -1140,6 +1165,12 @@ impl Provider for AppRemove {
                     .ok_or_else(|| Refusal("not-found", id.clone()))?;
                 progress("app-stop");
                 runtime::compose(&id, &apps.compose_file(&id), &["down", "--remove-orphans"])?;
+                // Its images go too, unless another app still uses them.
+                if let Some((_, app)) = apps.read(&id) {
+                    for service in app.services.values() {
+                        let _ = try_run("docker", &["image", "rm", &service.image]);
+                    }
+                }
                 if plan["keepData"] == false {
                     progress("app-delete-data");
                     remove_dataset(
