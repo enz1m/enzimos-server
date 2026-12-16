@@ -96,12 +96,15 @@ printf '\n[enzimos-server-media]\nSigLevel = Optional TrustAll\nServer = file://
 grep -rl 'vmlinuz-linux' "$profile/efiboot" "$profile/syslinux" "$profile/grub" | xargs sed -i \
     -e 's/vmlinuz-linux\b/vmlinuz-linux-lts/g' -e 's/initramfs-linux\.img/initramfs-linux-lts.img/g' \
     -e 's/\(archisosearchuuid=%ARCHISO_UUID%\)/\1 console=tty0 console=ttyS0,115200/'
+# The live system never assembles RAID arrays or activates LVM volumes on
+# the disks it leaves untouched (rules masked in /iso/airootfs).
 cp -r /iso/airootfs/. "$profile/airootfs/"
 ln -sf ../enzimos-server-installer.service \
     "$profile/airootfs/etc/systemd/system/multi-user.target.wants/enzimos-server-installer.service"
 cat >>"$profile/airootfs/root/.zlogin" <<'ZLOGIN'
 
 # The installer starts on the first console unless a test supplies answers.
+modprobe -q qemu_fw_cfg 2>/dev/null
 if [[ $(tty) == /dev/tty1 && ! -e /sys/firmware/qemu_fw_cfg/by_name/opt/enzimos/server-answers ]]; then
     enzimos-server-installer
 fi

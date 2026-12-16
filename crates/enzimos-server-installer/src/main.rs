@@ -137,7 +137,10 @@ fn ask(prompt: &str) -> String {
     print!("{prompt}");
     let _ = std::io::stdout().flush();
     let mut line = String::new();
-    let _ = std::io::stdin().lock().read_line(&mut line);
+    if matches!(std::io::stdin().lock().read_line(&mut line), Ok(0) | Err(_)) {
+        say("\nNo more input; nothing was changed.");
+        std::process::exit(1);
+    }
     line.trim().to_owned()
 }
 
@@ -237,6 +240,7 @@ fn review(plan: &Plan) -> bool {
             Network::Fixed { address, .. } => format!("fixed, {address}"),
         }
     ));
+    say("  The computer will start from this disk from now on.");
     for disk in &plan.untouched {
         say(&format!(
             "  Left untouched: {} ({}) — {}",
@@ -321,6 +325,19 @@ fn install(plan: &Plan, media: &Value) -> Result<(), String> {
     let mut args = vec!["-C", PACMAN_CONF, TARGET];
     args.extend(&packages);
     run("pacstrap", &args)?;
+    // pacstrap copies the medium's keyring; the installed system must not
+    // keep trusting the media key for packages from anywhere.
+    if let Some(signer) = media["signer"].as_str() {
+        run(
+            "pacman-key",
+            &[
+                "--gpgdir",
+                &format!("{TARGET}/etc/pacman.d/gnupg"),
+                "--delete",
+                signer,
+            ],
+        )?;
+    }
     let fstab = run("genfstab", &["-U", TARGET])?;
     write("/etc/fstab", &fstab, 0o644)?;
     say("Setting up the server…");
