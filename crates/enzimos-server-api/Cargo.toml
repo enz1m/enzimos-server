@@ -19,6 +19,7 @@ hyper-util = { version = "0.1", features = ["tokio", "server-auto", "server-grac
 data-encoding = "2"
 getrandom = "0.3"
 hmac = "0.12"
+http-body-util = "0.1"
 if-addrs = "0.13"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "aws_lc_rs", "pem", "x509-parser"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
@@ -43,7 +44,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 [dev-dependencies]
 nix = { version = "0.30", default-features = false, features = ["fs"] }
 bytes = "1"
-http-body-util = "0.1"
 data-encoding = "2"
 proptest = "1"
 tempfile = "3"

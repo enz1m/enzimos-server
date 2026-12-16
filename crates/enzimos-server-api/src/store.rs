@@ -377,6 +377,19 @@ pub fn set_device_cleanup(conn: &Connection, id: &str, until: i64) -> Result<()>
     Ok(())
 }
 
+pub fn set_device_features(
+    conn: &Connection,
+    id: &str,
+    features: &[enzimos_server_protocol::DeviceFeature],
+) -> Result<()> {
+    let names: Vec<&str> = features.iter().map(|f| f.as_str()).collect();
+    conn.execute(
+        "UPDATE devices SET features = ?2 WHERE id = ?1",
+        params![id, names.join(",")],
+    )?;
+    Ok(())
+}
+
 pub fn set_device_quota(conn: &Connection, id: &str, bytes: i64) -> Result<()> {
     conn.execute(
         "UPDATE devices SET quota_bytes = ?2 WHERE id = ?1",

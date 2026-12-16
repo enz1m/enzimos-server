@@ -1,0 +1,153 @@
+//! Where paired devices' backups live: one dataset on a pool, mounted at
+//! [`BACKUPS_PATH`] for the API, which serves the devices' repositories.
+
+use std::os::unix::fs::PermissionsExt;
+
+use enzimos_server_protocol::{PoolKind, SnapshotPolicy};
+use serde_json::{Value, json};
+
+use super::state::StateFiles;
+use super::{POOL_ROOT, param_str, run};
+use crate::operation::Refusal;
+use crate::provider::{ProgressFn, Provider, RunFuture};
+
+/// Where the API finds the repositories.
+pub const BACKUPS_PATH: &str = "/srv/backups";
+/// The API writes nothing unless this file is present, so it never fills the
+/// boot drive when the dataset is not mounted.
+pub const MARKER: &str = ".enzimos-backups";
+/// The account the API runs as, which owns the repositories.
+const API_USER: &str = "enzimos-server";
+/// Backups are already compressed and encrypted; the dataset keeps two weeks
+/// of daily and two months of weekly snapshots, so even a cleanup an
+/// administrator allowed can be undone for a while.
+const POLICY: SnapshotPolicy = SnapshotPolicy {
+    hourly: 0,
+    daily: 14,
+    weekly: 8,
+    monthly: 0,
+};
+
+/// `backups-setup`: `{pool}`.
+pub struct BackupsSetup {
+    pub state: StateFiles,
+}
+
+impl Provider for BackupsSetup {
+    fn name(&self) -> &'static str {
+        "backups-setup"
+    }
+
+    fn plan(&self, params: &Value) -> Result<Value, Refusal> {
+        let pool_name = param_str(params, "pool")?;
+        let durable = self.state.durable();
+        if let Some(existing) = &durable.backups {
+            return Err(Refusal("already-set-up", existing.clone()));
+        }
+        let pool = durable
+            .pools
+            .iter()
+            .find(|p| p.name == pool_name)
+            .ok_or_else(|| Refusal("pool-not-found", pool_name.to_owned()))?;
+        let dataset = format!("{pool_name}/backups");
+        if pool.datasets.contains(&dataset) {
+            return Err(Refusal("name-taken", format!("{dataset} exists")));
+        }
+        Ok(json!({
+            "pool": pool_name,
+            "dataset": dataset,
+            "path": BACKUPS_PATH,
+            "kind": pool.kind,
+            "snapshotPolicy": POLICY,
+        }))
+    }
+
+    fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
+        let state = self.state.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let pool_name = param_str(&plan, "pool")?.to_owned();
+                let dataset = format!("{pool_name}/backups");
+                if param_str(&plan, "dataset")? != dataset {
+                    return Err(Refusal("plan-invalid", dataset));
+                }
+                let durable = state.durable();
+                if durable.backups.is_some() {
+                    return Err(Refusal("plan-stale", "backups are already set up".into()));
+                }
+                let kind = durable
+                    .pools
+                    .iter()
+                    .find(|p| p.name == pool_name)
+                    .map(|p| p.kind)
+                    .ok_or_else(|| Refusal("pool-not-found", pool_name.clone()))?;
+                progress("creating");
+                std::fs::create_dir_all(BACKUPS_PATH)
+                    .map_err(|e| Refusal("command-failed", e.to_string()))?;
+                match kind {
+                    PoolKind::Zfs => {
+                        let mountpoint = format!("mountpoint={BACKUPS_PATH}");
+                        run(
+                            "command-failed",
+                            "zfs",
+                            &[
+                                "create",
+                                "-o",
+                                &mountpoint,
+                                "-o",
+                                "compression=off",
+                                &dataset,
+                            ],
+                        )?;
+                    }
+                    PoolKind::Btrfs => {
+                        let source = format!("{POOL_ROOT}/{dataset}");
+                        run("command-failed", "btrfs", &["subvolume", "create", &source])?;
+                        bind_mount(&source)?;
+                    }
+                }
+                prepare(BACKUPS_PATH)?;
+                state.update_durable(|s| {
+                    if let Some(pool) = s.pools.iter_mut().find(|p| p.name == pool_name) {
+                        pool.datasets.push(dataset.clone());
+                    }
+                    s.snapshot_policies.insert(dataset.clone(), POLICY);
+                    s.backups = Some(dataset.clone());
+                    Ok(())
+                })?;
+                Ok(json!({ "dataset": dataset, "path": BACKUPS_PATH }))
+            })
+            .await
+            .map_err(|e| Refusal("internal", e.to_string()))?
+        })
+    }
+}
+
+/// Mounts a btrfs subvolume at the backups path now and at every boot.
+fn bind_mount(source: &str) -> Result<(), Refusal> {
+    let unit = "srv-backups.mount";
+    let contents = format!(
+        "# Written by enzimOS Server.\n[Unit]\nDescription=enzimOS Server device backups\nRequiresMountsFor={source}\n\n[Mount]\nWhat={source}\nWhere={BACKUPS_PATH}\nType=none\nOptions=bind\n\n[Install]\nWantedBy=local-fs.target\n"
+    );
+    std::fs::write(format!("/etc/systemd/system/{unit}"), contents)
+        .map_err(|e| Refusal("command-failed", e.to_string()))?;
+    run("command-failed", "systemctl", &["daemon-reload"])?;
+    run("command-failed", "systemctl", &["enable", "--now", unit])?;
+    Ok(())
+}
+
+/// Gives the mounted dataset to the API's account, private to it, with the
+/// marker that tells the API it is the real dataset.
+fn prepare(path: &str) -> Result<(), Refusal> {
+    let user = nix::unistd::User::from_name(API_USER)
+        .ok()
+        .flatten()
+        .ok_or_else(|| Refusal("user-not-found", API_USER.into()))?;
+    let fail = |e: std::io::Error| Refusal("command-failed", e.to_string());
+    std::fs::write(format!("{path}/{MARKER}"), b"").map_err(fail)?;
+    for target in [path.to_owned(), format!("{path}/{MARKER}")] {
+        std::os::unix::fs::chown(&target, Some(user.uid.as_raw()), Some(user.gid.as_raw()))
+            .map_err(fail)?;
+    }
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).map_err(fail)
+}

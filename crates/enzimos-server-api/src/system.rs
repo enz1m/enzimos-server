@@ -61,6 +61,7 @@ pub trait SystemClient: Send + Sync {
 /// Refusal codes the root service uses, as static strings for [`Error`].
 const CODES: &[&str] = &[
     "already-imported",
+    "already-set-up",
     "already-shared",
     "dataset-not-found",
     "disk-no-identity",

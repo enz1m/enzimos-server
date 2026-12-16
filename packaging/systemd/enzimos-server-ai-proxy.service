@@ -1,0 +1,16 @@
+[Unit]
+Description=enzimOS Server AI socket relay
+Documentation=https://github.com/enz1m/enzimos-server
+Requires=enzimos-server-ai.service enzimos-server-ai-proxy.socket
+After=enzimos-server-ai.service
+
+[Service]
+User=enzimos-ai
+Group=enzimos-ai
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd --exit-idle-time=10min /run/enzimos-server-ai/private/service.sock
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX

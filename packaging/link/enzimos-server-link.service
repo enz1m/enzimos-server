@@ -1,0 +1,17 @@
+[Unit]
+Description=enzimOS Server Link: paired servers, their notifications and features
+Documentation=https://github.com/enz1m/enzimos-server
+PartOf=enzimos-session.target
+After=enzimos-session.target
+
+[Service]
+Type=dbus
+BusName=dev.enzim.ServerLink1
+ExecStart=/usr/bin/enzimos-server-link service
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=enzimos-session.target

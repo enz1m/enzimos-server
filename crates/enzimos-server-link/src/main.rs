@@ -1,9 +1,9 @@
 //! `enzimos-server-link`: pairs this computer with an enzimOS Server.
 //!
-//! `pair` reads the account password and then the code from standard input,
-//! one per line, and writes the pairing to a private file. Settings uses the
-//! `dev.enzim.ServerLink1` service instead; this command is for scripts and
-//! tests.
+//! `service` runs the session service `dev.enzim.ServerLink1` that Settings
+//! uses. `pair` reads the account password and then the code from standard
+//! input, one per line, and writes the pairing to a private file; it is for
+//! scripts and tests.
 
 use std::io::BufRead;
 use std::process::ExitCode;
@@ -12,6 +12,7 @@ use enzimos_server_link::{Error, PORT, Paired};
 use enzimos_server_protocol::DeviceFeature;
 
 const USAGE: &str = "usage:
+  enzimos-server-link service
   enzimos-server-link pair HOST[:PORT] ACCOUNT DEVICE-NAME FILE [FEATURE...]
   enzimos-server-link info FILE
   enzimos-server-link unpair FILE";
@@ -47,8 +48,70 @@ fn read_paired(path: &str) -> Result<Paired, String> {
     serde_json::from_slice(&bytes).map_err(|e| format!("{path}: {e}"))
 }
 
+/// Runs the session service until the session ends. Pairings live in the
+/// keyring, or in `ENZIMOS_SERVER_LINK_STORE` (a private file) when set.
+async fn service() -> Result<(), String> {
+    use enzimos_server_link::integrations::Integrations;
+    use enzimos_server_link::service::{Link, NAME, PATH};
+    use tokio_stream_shim::next_signal;
+
+    let session = zbus::Connection::session()
+        .await
+        .map_err(|e| format!("session bus: {e}"))?;
+    let integrations = Integrations::session(session.clone());
+    macro_rules! serve {
+        ($store:expr) => {{
+            let link = Link::new($store, integrations);
+            session
+                .object_server()
+                .at(PATH, link.clone())
+                .await
+                .map_err(|e| e.to_string())?;
+            session
+                .request_name(NAME)
+                .await
+                .map_err(|e| format!("{NAME}: {e}"))?;
+            link.start(session.clone()).await;
+            let rule = zbus::MatchRule::builder()
+                .msg_type(zbus::message::Type::Signal)
+                .interface("org.freedesktop.Notifications")
+                .member("ActionInvoked")
+                .build()
+                .map_err(|e| e.to_string())?;
+            let mut actions = zbus::MessageStream::for_match_rule(rule, &session, None)
+                .await
+                .map_err(|e| e.to_string())?;
+            while let Some(message) = next_signal(&mut actions).await {
+                if let Ok((id, action)) = message.body().deserialize::<(u32, String)>() {
+                    link.integrations().action_invoked(id, &action).await;
+                }
+            }
+            Ok(())
+        }};
+    }
+    match std::env::var_os("ENZIMOS_SERVER_LINK_STORE") {
+        Some(path) => serve!(enzimos_server_link::store::File(path.into())),
+        None => serve!(enzimos_server_link::store::Keyring),
+    }
+}
+
+mod tokio_stream_shim {
+    /// The next message, waiting forever when the stream is quiet.
+    pub async fn next_signal(stream: &mut zbus::MessageStream) -> Option<zbus::Message> {
+        use futures_util::StreamExt;
+        loop {
+            match stream.next().await {
+                Some(Ok(message)) => return Some(message),
+                Some(Err(_)) => continue,
+                None => return None,
+            }
+        }
+    }
+}
+
 async fn run(args: &[String]) -> Result<(), String> {
     match args {
+        [cmd] if cmd == "service" => service().await,
         [cmd, address, account, device, file, features @ ..] if cmd == "pair" => {
             let features = features
                 .iter()
@@ -92,7 +155,7 @@ async fn run(args: &[String]) -> Result<(), String> {
     }
 }
 
-#[tokio::main(flavor = "current_thread")]
+#[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args).await {

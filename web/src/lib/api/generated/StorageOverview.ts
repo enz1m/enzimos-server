@@ -7,4 +7,8 @@ import type { StorageDisk } from "./StorageDisk";
 /**
  * `GET /api/v1/storage`: everything the storage pages show.
  */
-export type StorageOverview = { disks: Array<StorageDisk>, pools: Array<Pool>, imports: Array<ImportCandidate>, shares: Array<Share>, };
+export type StorageOverview = { disks: Array<StorageDisk>, pools: Array<Pool>, imports: Array<ImportCandidate>, shares: Array<Share>, 
+/**
+ * The dataset holding paired devices' backups, once set up.
+ */
+backups?: string, };

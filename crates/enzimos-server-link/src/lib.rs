@@ -6,6 +6,9 @@
 //! desktop notifications, backups, AI and shares.
 
 pub mod client;
+pub mod integrations;
+pub mod service;
+pub mod store;
 
 use data_encoding::BASE64;
 use enzimos_server_pairing::DeviceStart;

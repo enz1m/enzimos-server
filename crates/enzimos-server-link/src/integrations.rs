@@ -1,0 +1,393 @@
+//! What a pairing changes on the desktop: the TLS files other programs use to
+//! reach the server, the server's shares in Files, the server as an AI
+//! provider, and notifications.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+
+use enzimos_server_protocol::DeviceFeature;
+use serde_json::json;
+use tokio::sync::Mutex;
+use zbus::Variant;
+
+use crate::Paired;
+
+const MOUNT: &str = "dev.enzim.Mount1";
+const MOUNT_PATH: &str = "/dev/enzim/Mount1";
+const GATEWAY_UNIT: &str = "enzimos-ai-gateway.service";
+
+/// The dashboard's address.
+pub fn dashboard_url(paired: &Paired) -> String {
+    let host = if paired.host.contains(':') {
+        format!("[{}]", paired.host)
+    } else {
+        paired.host.clone()
+    };
+    if paired.port == crate::PORT {
+        format!("https://{host}/")
+    } else {
+        format!("https://{host}:{}/", paired.port)
+    }
+}
+
+pub fn open_url(url: &str) {
+    if let Err(e) = std::process::Command::new("xdg-open").arg(url).spawn() {
+        eprintln!("enzimos-server-link: cannot open {url}: {e}");
+    }
+}
+
+/// The session's own folders and bus.
+pub struct Integrations {
+    /// `$XDG_RUNTIME_DIR/enzimos-server-link`: TLS files while the session runs.
+    runtime: Option<PathBuf>,
+    /// `$XDG_CONFIG_HOME/enzimos/ai-providers.d`: the AI gateway's providers.
+    providers: Option<PathBuf>,
+    /// `$XDG_STATE_HOME/enzimos-server-link/locations.json`: the Files
+    /// locations each server added.
+    locations: Option<PathBuf>,
+    session: Option<zbus::Connection>,
+    /// Notification ids and the dashboard each opens.
+    notifications: Mutex<HashMap<u32, String>>,
+    lock: Mutex<()>,
+}
+
+fn env_dir(var: &str, home_fallback: &str) -> Option<PathBuf> {
+    std::env::var_os(var)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(home_fallback)))
+}
+
+impl Integrations {
+    /// Nothing outside the service; for tests.
+    pub fn none() -> Self {
+        Self {
+            runtime: None,
+            providers: None,
+            locations: None,
+            session: None,
+            notifications: Mutex::default(),
+            lock: Mutex::default(),
+        }
+    }
+
+    /// The real session.
+    pub fn session(session: zbus::Connection) -> Self {
+        Self {
+            runtime: std::env::var_os("XDG_RUNTIME_DIR")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .map(|p| p.join("enzimos-server-link")),
+            providers: env_dir("XDG_CONFIG_HOME", ".config")
+                .map(|p| p.join("enzimos/ai-providers.d")),
+            locations: env_dir("XDG_STATE_HOME", ".local/state")
+                .map(|p| p.join("enzimos-server-link/locations.json")),
+            session: Some(session),
+            notifications: Mutex::default(),
+            lock: Mutex::default(),
+        }
+    }
+
+    /// Brings every integration up to date with `paired`.
+    pub async fn apply(&self, id: &str, paired: &Paired) {
+        let _guard = self.lock.lock().await;
+        let files = self.tls_files(id, paired);
+        let features = &paired.info.device.features;
+        let ai = features.contains(&DeviceFeature::Ai) && files.is_some();
+        self.provider(
+            id,
+            if ai {
+                files.as_ref().map(|f| (paired, f))
+            } else {
+                None
+            },
+        )
+        .await;
+        if features.contains(&DeviceFeature::Files) {
+            self.shares(id, paired).await;
+        } else {
+            self.remove_shares(id).await;
+        }
+    }
+
+    /// Removes everything a server added.
+    pub async fn withdraw(&self, id: &str) {
+        let _guard = self.lock.lock().await;
+        if let Some(dir) = &self.runtime {
+            let _ = std::fs::remove_dir_all(dir.join(id));
+        }
+        self.provider(id, None).await;
+        self.remove_shares(id).await;
+    }
+
+    fn tls_files(&self, id: &str, paired: &Paired) -> Option<(PathBuf, PathBuf)> {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let dir = self.runtime.as_ref()?.join(id);
+        let made = std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .and_then(|()| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)));
+        match made.and_then(|()| paired.write_tls_files(&dir)) {
+            Ok(files) => Some(files),
+            Err(e) => {
+                eprintln!("enzimos-server-link: TLS files not written: {e}");
+                None
+            }
+        }
+    }
+
+    /// Registers the server as an AI provider, or removes it, and restarts
+    /// the gateway when that changed what it would read.
+    async fn provider(&self, id: &str, server: Option<(&Paired, &(PathBuf, PathBuf))>) {
+        let Some(dir) = &self.providers else {
+            return;
+        };
+        let path = dir.join(format!("server-{id}.json"));
+        let wanted = server.map(|(paired, (ca, identity))| {
+            let host = if paired.host.contains(':') {
+                format!("[{}]", paired.host)
+            } else {
+                paired.host.clone()
+            };
+            let name = format!("server-{id}");
+            serde_json::to_vec_pretty(&json!({
+                "providers": {
+                    name: {
+                        "kind": "enzimos-server",
+                        "enabled": true,
+                        "label": paired.info.server,
+                        "base_url": format!("https://{host}:{}/api/v1/device/ai/v1", paired.port),
+                        "ca_file": ca,
+                        "identity_file": identity,
+                        "capabilities": ["chat"],
+                    }
+                }
+            }))
+            .unwrap_or_default()
+        });
+        let current = std::fs::read(&path).ok();
+        if current == wanted {
+            return;
+        }
+        let written = match &wanted {
+            Some(contents) => std::fs::create_dir_all(dir).and_then(|()| {
+                use std::io::Write;
+                use std::os::unix::fs::OpenOptionsExt;
+                let tmp = path.with_extension("tmp");
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .mode(0o600)
+                    .open(&tmp)?;
+                file.write_all(contents)?;
+                std::fs::rename(&tmp, &path)
+            }),
+            None => std::fs::remove_file(&path),
+        };
+        if let Err(e) = written {
+            eprintln!("enzimos-server-link: AI provider not updated: {e}");
+            return;
+        }
+        let _ = tokio::process::Command::new("systemctl")
+            .args(["--user", "try-restart", GATEWAY_UNIT])
+            .status()
+            .await;
+    }
+
+    fn read_locations(&self) -> BTreeMap<String, BTreeMap<String, String>> {
+        self.locations
+            .as_ref()
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    fn write_locations(&self, all: &BTreeMap<String, BTreeMap<String, String>>) {
+        let Some(path) = &self.locations else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(path, serde_json::to_vec(all).unwrap_or_default());
+    }
+
+    /// Adds each share as a saved location in Files with the share password,
+    /// and removes the ones the account lost.
+    async fn shares(&self, id: &str, paired: &Paired) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        let credentials = &paired.info.credentials;
+        let mut all = self.read_locations();
+        let mut mine = all.remove(id).unwrap_or_default();
+        let host = if paired.host.contains(':') {
+            format!("[{}]", paired.host)
+        } else {
+            paired.host.clone()
+        };
+        for share in &credentials.shares {
+            let uri = format!("smb://{}@{host}/{}", credentials.share_user, share.name);
+            let label = format!("{} on {}", share.name, paired.info.server);
+            let mut options: HashMap<&str, Variant<'_>> = HashMap::new();
+            options.insert("save", Variant::from(true));
+            options.insert("group", Variant::from(paired.info.server.as_str()));
+            let added: zbus::Result<String> = session
+                .call_method(
+                    Some(MOUNT),
+                    MOUNT_PATH,
+                    Some(MOUNT),
+                    "AddLocation",
+                    &(uri.as_str(), label.as_str(), options),
+                )
+                .await
+                .and_then(|m| m.body().deserialize());
+            let location = match added {
+                Ok(location) => location,
+                Err(e) => {
+                    eprintln!(
+                        "enzimos-server-link: share {} not added to Files: {e}",
+                        share.name
+                    );
+                    continue;
+                }
+            };
+            if let Some(password) = &credentials.share_password
+                && let Err(e) =
+                    set_password(session, &location, &credentials.share_user, password).await
+            {
+                eprintln!("enzimos-server-link: share password not given to Files: {e}");
+            }
+            mine.insert(share.name.clone(), location);
+        }
+        let gone: Vec<String> = mine
+            .keys()
+            .filter(|name| !credentials.shares.iter().any(|s| &s.name == *name))
+            .cloned()
+            .collect();
+        for name in gone {
+            if let Some(location) = mine.remove(&name) {
+                remove_location(session, &location).await;
+            }
+        }
+        all.insert(id.to_owned(), mine);
+        self.write_locations(&all);
+    }
+
+    async fn remove_shares(&self, id: &str) {
+        let mut all = self.read_locations();
+        let Some(mine) = all.remove(id) else {
+            return;
+        };
+        if let Some(session) = &self.session {
+            for location in mine.values() {
+                remove_location(session, location).await;
+            }
+        }
+        self.write_locations(&all);
+    }
+
+    /// Shows a server event as a desktop notification whose default action
+    /// opens the dashboard.
+    pub async fn notify(&self, paired: &Paired, title: &str, body: &str) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        let summary = format!("{} · {title}", paired.info.server);
+        let actions = vec!["default", "Open dashboard"];
+        let hints: HashMap<&str, Variant<'_>> =
+            HashMap::from([("desktop-entry", Variant::from("dev.enzim.Settings"))]);
+        let reply: zbus::Result<u32> = session
+            .call_method(
+                Some("org.freedesktop.Notifications"),
+                "/org/freedesktop/Notifications",
+                Some("org.freedesktop.Notifications"),
+                "Notify",
+                &(
+                    "enzimOS Server",
+                    0u32,
+                    "network-server",
+                    summary.as_str(),
+                    body,
+                    actions,
+                    hints,
+                    -1i32,
+                ),
+            )
+            .await
+            .and_then(|m| m.body().deserialize());
+        match reply {
+            Ok(id) => {
+                let mut open = self.notifications.lock().await;
+                if open.len() > 64 {
+                    open.clear();
+                }
+                open.insert(id, dashboard_url(paired));
+            }
+            Err(e) => eprintln!("enzimos-server-link: notification not shown: {e}"),
+        }
+    }
+
+    /// Opens the dashboard when a notification's default action is invoked.
+    pub async fn action_invoked(&self, id: u32, action: &str) {
+        if action != "default" {
+            self.notifications.lock().await.remove(&id);
+            return;
+        }
+        if let Some(url) = self.notifications.lock().await.remove(&id) {
+            open_url(&url);
+        }
+    }
+}
+
+async fn set_password(
+    session: &zbus::Connection,
+    location: &str,
+    user: &str,
+    password: &str,
+) -> Result<(), String> {
+    let fd = sealed(password.as_bytes()).map_err(|e| e.to_string())?;
+    session
+        .call_method(
+            Some(MOUNT),
+            MOUNT_PATH,
+            Some(MOUNT),
+            "SetPassword",
+            &(location, user, "", zbus::Fd::from(&fd)),
+        )
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+async fn remove_location(session: &zbus::Connection, location: &str) {
+    let _ = session
+        .call_method(
+            Some(MOUNT),
+            MOUNT_PATH,
+            Some(MOUNT),
+            "RemoveLocation",
+            &(location,),
+        )
+        .await;
+}
+
+/// A sealed memory file holding `bytes`, the way Files takes passwords.
+pub fn sealed(bytes: &[u8]) -> std::io::Result<std::os::fd::OwnedFd> {
+    use rustix::fs::{MemfdFlags, SealFlags};
+    use std::io::{Seek, SeekFrom, Write};
+    let fd = rustix::fs::memfd_create(
+        "enzimos-server-link-secret",
+        MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
+    )?;
+    let mut file = std::fs::File::from(fd);
+    file.write_all(bytes)?;
+    file.seek(SeekFrom::Start(0))?;
+    rustix::fs::fcntl_add_seals(
+        &file,
+        SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL,
+    )?;
+    Ok(std::os::fd::OwnedFd::from(file))
+}

@@ -24,4 +24,8 @@ cleanupUntil: number,
 /**
  * Most bytes its backups may use; 0 for no limit but the pool's space.
  */
-quotaBytes: number, };
+quotaBytes: number, 
+/**
+ * AI requests it made today. The server keeps no prompts.
+ */
+aiRequestsToday: number, };

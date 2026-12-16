@@ -68,6 +68,7 @@ pub fn routes() -> Router<AppState> {
         .route("/devices/{id}/cleanup", post(allow_cleanup))
         .route("/devices/{id}/quota", axum::routing::put(set_quota))
         .route("/device", get(info).delete(unpair_self))
+        .route("/device/features", axum::routing::put(set_features))
         .route("/device/events", get(device_events))
 }
 
@@ -469,7 +470,12 @@ async fn backup_usage(state: &AppState, rows: &[DeviceRow]) -> HashMap<String, u
     .unwrap_or_default()
 }
 
-fn device_view(row: &DeviceRow, usage: &HashMap<String, u64>, now: i64) -> Device {
+fn device_view(
+    row: &DeviceRow,
+    usage: &HashMap<String, u64>,
+    now: i64,
+    ai: &crate::ai::Ai,
+) -> Device {
     Device {
         id: row.id.clone(),
         name: row.name.clone(),
@@ -484,6 +490,7 @@ fn device_view(row: &DeviceRow, usage: &HashMap<String, u64>, now: i64) -> Devic
             0
         },
         quota_bytes: row.quota_bytes.max(0) as u64,
+        ai_requests_today: ai.requests_today(&row.id, now),
     }
 }
 
@@ -567,7 +574,7 @@ pub async fn device_info(state: &AppState, row: &DeviceRow) -> Result<DeviceInfo
         Vec::new()
     };
     Ok(DeviceInfo {
-        device: device_view(row, &usage, state.now()),
+        device: device_view(row, &usage, state.now(), &state.ai),
         server: crate::hostname(),
         role: account.role,
         credentials,
@@ -579,6 +586,44 @@ pub async fn device_info(state: &AppState, row: &DeviceRow) -> Result<DeviceInfo
 
 async fn info(State(state): State<AppState>, auth: DeviceAuth) -> Result<Json<DeviceInfo>> {
     Ok(Json(device_info(&state, &auth.device).await?))
+}
+
+#[derive(serde::Deserialize)]
+struct FeaturesRequest {
+    features: Vec<DeviceFeature>,
+}
+
+/// The person turned features on or off in the desktop's settings.
+async fn set_features(
+    State(state): State<AppState>,
+    Client(client): Client,
+    auth: DeviceAuth,
+    Json(req): Json<FeaturesRequest>,
+) -> Result<Json<DeviceInfo>> {
+    let mut features = req.features;
+    features.sort();
+    features.dedup();
+    let id = auth.device.id.clone();
+    let stored = features.clone();
+    state
+        .store
+        .run(move |conn| store::set_device_features(conn, &id, &stored))
+        .await?;
+    if features.contains(&DeviceFeature::Files) {
+        crate::accounts::ensure_device_share_password(&state, auth.device.account_id).await?;
+    }
+    audit(
+        &state,
+        Some(auth.account.name.clone()),
+        "device-features",
+        client,
+        "ok",
+    )
+    .await;
+    let _ = state.updates.send(Update::Devices);
+    let mut row = auth.device;
+    row.features = features;
+    Ok(Json(device_info(&state, &row).await?))
 }
 
 async fn unpair_self(
@@ -637,7 +682,10 @@ async fn list(State(state): State<AppState>, signed_in: SignedIn) -> Result<Json
             .collect()
     };
     Ok(Json(DeviceList {
-        devices: rows.iter().map(|r| device_view(r, &usage, now)).collect(),
+        devices: rows
+            .iter()
+            .map(|r| device_view(r, &usage, now, &state.ai))
+            .collect(),
         pending,
     }))
 }
@@ -702,6 +750,7 @@ async fn allow_cleanup(
         &row,
         &backup_usage(&state, std::slice::from_ref(&row)).await,
         state.now(),
+        &state.ai,
     );
     view.cleanup_until = until;
     Ok(Json(view))
@@ -740,6 +789,7 @@ async fn set_quota(
         &row,
         &backup_usage(&state, std::slice::from_ref(&row)).await,
         state.now(),
+        &state.ai,
     )))
 }
 

@@ -237,6 +237,10 @@ pub struct StorageOverview {
     pub pools: Vec<Pool>,
     pub imports: Vec<ImportCandidate>,
     pub shares: Vec<Share>,
+    /// The dataset holding paired devices' backups, once set up.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backups: Option<String>,
 }
 
 /// Where a privileged operation is in its lifecycle.

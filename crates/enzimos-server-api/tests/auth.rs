@@ -505,6 +505,7 @@ async fn the_setup_code_reaches_only_the_console_and_goes_away_after_setup() {
         state_dir: dir.path().join("state"),
         console_dir: Some(console.clone()),
         backup_dir: None,
+        ai_socket: None,
     };
     let state = AppState::open_with(&config, Hasher::for_tests())
         .await

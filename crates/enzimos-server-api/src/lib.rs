@@ -58,6 +58,8 @@ pub struct Config {
     /// Where devices' backup repositories live: a dataset the root service
     /// mounts here when an administrator sets up backups.
     pub backup_dir: Option<PathBuf>,
+    /// The inference service's socket for paired devices' AI requests.
+    pub ai_socket: Option<PathBuf>,
 }
 
 /// Where the current time comes from; tests move it by hand.
@@ -102,6 +104,8 @@ pub struct AppState {
     pub pairings: Arc<Mutex<devices::Pairings>>,
     /// Devices' backup repositories.
     pub backups: Arc<restic::Backups>,
+    /// The server's AI for paired devices.
+    pub ai: Arc<ai::Ai>,
     /// The root service's read-only queries.
     pub system: Arc<dyn system::SystemClient>,
     /// Live updates for the event stream.
@@ -153,6 +157,7 @@ impl AppState {
             sealer: Arc::new(seal::Sealer::open(&config.state_dir.join("share-key"))?),
             pairings: Arc::default(),
             backups: Arc::new(restic::Backups::new(config.backup_dir.clone())),
+            ai: Arc::new(ai::Ai::new(config.ai_socket.clone())),
             system: Arc::new(system::BusSystem::default()),
             updates: tokio::sync::broadcast::channel(64).0,
             latest_stats: Arc::default(),
@@ -177,6 +182,7 @@ impl AppState {
             sealer: Arc::new(seal::Sealer::for_tests()),
             pairings: Arc::default(),
             backups: Arc::default(),
+            ai: Arc::default(),
             system: Arc::new(system::FixedSystem::default()),
             updates: tokio::sync::broadcast::channel(64).0,
             latest_stats: Arc::default(),
@@ -197,6 +203,12 @@ impl AppState {
     /// Keeps devices' backups under `dir`.
     pub fn with_backups(mut self, dir: PathBuf) -> Self {
         self.backups = Arc::new(restic::Backups::new(Some(dir)));
+        self
+    }
+
+    /// Sends paired devices' AI requests to the inference service at `socket`.
+    pub fn with_ai(mut self, socket: PathBuf) -> Self {
+        self.ai = Arc::new(ai::Ai::new(Some(socket)));
         self
     }
 

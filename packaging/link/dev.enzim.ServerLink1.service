@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=dev.enzim.ServerLink1
+Exec=/usr/bin/enzimos-server-link service
+SystemdService=enzimos-server-link.service

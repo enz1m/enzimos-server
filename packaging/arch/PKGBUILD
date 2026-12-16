@@ -1,7 +1,8 @@
 # Maintainer: enzim <hello@enzim.dev>
 # Built from a source tarball by packaging/arch/build; see packaging/README.md.
 pkgbase=enzimos-server
-pkgname=(enzimos-server enzimos-server-api enzimos-server-system enzimos-server-console enzimos-server-policy)
+pkgname=(enzimos-server enzimos-server-api enzimos-server-system enzimos-server-console enzimos-server-policy
+         enzimos-server-link)
 pkgver=0.1.0
 pkgrel=1
 pkgdesc='enzimOS Server'
@@ -17,7 +18,7 @@ build() {
     cd "enzimos-server-$pkgver"
     export CARGO_TARGET_DIR="$srcdir/target"
     cargo build --release --locked -p enzimos-server-api -p enzimos-server-system -p enzimos-server-cli \
-        -p enzimos-server-console
+        -p enzimos-server-console -p enzimos-server-link
     # shellcheck disable=SC2046
     ${CC:-cc} $CFLAGS -Wall -Wextra -Werror -std=gnu11 -o "$srcdir/enzimos-server-kiosk" console/kiosk.c \
         $(pkg-config --cflags --libs wpe-webkit-2.0 wpe-platform-2.0) $LDFLAGS
@@ -49,6 +50,7 @@ package_enzimos-server-api() {
     rm -f "$pkgdir/usr/share/enzimos-server/web/kit.html" "$pkgdir/usr/share/enzimos-server/web/demo.html"
     find "$pkgdir/usr/share/enzimos-server/web" -type d -exec chmod 755 {} + -o -type f -exec chmod 644 {} +
     install -Dm644 packaging/systemd/enzimos-server-api.service -t "$pkgdir/usr/lib/systemd/system"
+    install -Dm644 packaging/systemd/enzimos-server-ai{.service,-proxy.socket,-proxy.service} -t "$pkgdir/usr/lib/systemd/system"
     install -Dm644 packaging/sysusers/enzimos-server.conf "$pkgdir/usr/lib/sysusers.d/enzimos-server.conf"
     install -Dm644 packaging/tmpfiles/enzimos-server.conf "$pkgdir/usr/lib/tmpfiles.d/enzimos-server.conf"
     install -Dm644 web/THIRD_PARTY.md "$pkgdir/usr/share/licenses/$pkgname/THIRD_PARTY.md"
@@ -84,7 +86,7 @@ package_enzimos-server-console() {
 package_enzimos-server-policy() {
     pkgdesc='enzimOS Server system policy: firewall zone, journal limits and service presets'
     arch=(any)
-    depends=(firewalld networkmanager systemd)
+    depends=(avahi firewalld networkmanager systemd)
     backup=(etc/enzimos-server/server.toml)
     cd "enzimos-server-$pkgver"
     install -Dm644 packaging/firewalld/enzimos-server-web.xml -t "$pkgdir/usr/lib/firewalld/services"
@@ -93,5 +95,19 @@ package_enzimos-server-policy() {
     install -Dm644 packaging/policy/50-enzimos-server-journald.conf -t "$pkgdir/usr/lib/systemd/journald.conf.d"
     install -Dm644 packaging/policy/50-enzimos-server.preset -t "$pkgdir/usr/lib/systemd/system-preset"
     install -Dm644 packaging/etc/server.toml -t "$pkgdir/etc/enzimos-server"
+    install -Dm644 packaging/avahi/enzimos-server.service -t "$pkgdir/etc/avahi/services"
+    _licenses "$pkgname"
+}
+
+package_enzimos-server-link() {
+    pkgdesc='Desktop side of enzimOS Server: pairing, notifications, backups, AI and shares'
+    depends=(gcc-libs glibc systemd xdg-utils)
+    optdepends=('restic: back up to a paired server'
+                'enzimos-ai-gateway: use the AI models of a paired server')
+    cd "enzimos-server-$pkgver"
+    install -Dm755 "$srcdir/target/release/enzimos-server-link" "$pkgdir/usr/bin/enzimos-server-link"
+    install -Dm644 packaging/link/enzimos-server-link.service -t "$pkgdir/usr/lib/systemd/user"
+    install -Dm644 packaging/link/50-enzimos-server-link.preset -t "$pkgdir/usr/lib/systemd/user-preset"
+    install -Dm644 packaging/link/dev.enzim.ServerLink1.service -t "$pkgdir/usr/share/dbus-1/services"
     _licenses "$pkgname"
 }

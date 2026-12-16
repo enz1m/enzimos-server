@@ -30,6 +30,7 @@ impl Query for Storage {
             pools: pools::list(&durable),
             shares: shares::list(&self.state),
             disks,
+            backups: durable.backups.clone(),
         };
         serde_json::to_value(overview).map_err(|e| Refusal("internal", e.to_string()))
     }

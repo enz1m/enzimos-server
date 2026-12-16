@@ -1,0 +1,15 @@
+[Unit]
+Description=enzimOS Server AI socket for the dashboard API
+Documentation=https://github.com/enz1m/enzimos-server
+
+[Socket]
+# The inference service keeps its own socket private to its account; the
+# API reaches it through this one, which only the API's group can open.
+ListenStream=/run/enzimos-server-ai/api.sock
+SocketUser=enzimos-ai
+SocketGroup=enzimos-server
+SocketMode=0660
+DirectoryMode=0755
+
+[Install]
+WantedBy=sockets.target

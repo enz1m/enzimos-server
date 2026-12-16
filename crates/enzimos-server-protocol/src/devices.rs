@@ -175,6 +175,9 @@ pub struct Device {
     /// Most bytes its backups may use; 0 for no limit but the pool's space.
     #[ts(type = "number")]
     pub quota_bytes: u64,
+    /// AI requests it made today. The server keeps no prompts.
+    #[ts(type = "number")]
+    pub ai_requests_today: u64,
 }
 }
 

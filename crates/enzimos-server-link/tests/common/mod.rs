@@ -24,6 +24,11 @@ pub struct Server {
 
 impl Server {
     pub async fn start() -> Self {
+        Self::start_with_ai(None).await
+    }
+
+    /// A server whose AI requests go to the inference socket `ai`.
+    pub async fn start_with_ai(ai: Option<std::path::PathBuf>) -> Self {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let dir = tempfile::tempdir().unwrap();
         let pki = Arc::new(Pki::new(dir.path().join("tls")));
@@ -54,6 +59,10 @@ impl Server {
             .with_pki(pki.clone())
             .with_system(system.clone())
             .with_backups(backups);
+        let state = match ai {
+            Some(socket) => state.with_ai(socket),
+            None => state,
+        };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(enzimos_server_api::serve::serve(

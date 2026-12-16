@@ -47,6 +47,8 @@ pub struct Durable {
     pub shares: Vec<ShareConfig>,
     /// Snapshot policy per dataset (`pool/name`).
     pub snapshot_policies: BTreeMap<String, SnapshotPolicy>,
+    /// The dataset holding paired devices' backups, once set up.
+    pub backups: Option<String>,
 }
 
 /// One import that is mounted right now.

@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use enzimos_server_system::apps;
 use enzimos_server_system::query::Disks;
 use enzimos_server_system::storage::state::StateFiles;
-use enzimos_server_system::storage::{import, pools, queries, shares, snapshots};
+use enzimos_server_system::storage::{backups, import, pools, queries, shares, snapshots};
 use enzimos_server_system::{BUS_NAME, OBJECT_PATH, Queries, Registry, Service, Store};
 
 const USAGE: &str = "usage: enzimos-server-system [--state-dir DIR] [--allow-user NAME]...\n       enzimos-server-system --snapshot-tick-at UNIX_SECONDS";
@@ -104,6 +104,9 @@ async fn main() -> ExitCode {
         .with(apps::AppRemove(apps.clone()))
         .with(apps::AppControl(apps.clone()))
         .with(snapshots::SnapshotCreate {
+            state: storage.clone(),
+        })
+        .with(backups::BackupsSetup {
             state: storage.clone(),
         });
     let (service, worker) = Service::new(store, registry, allowed);

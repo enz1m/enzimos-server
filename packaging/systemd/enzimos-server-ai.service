@@ -1,0 +1,36 @@
+[Unit]
+Description=enzimOS Server AI models for paired devices
+Documentation=https://github.com/enz1m/enzimos-server
+# Installed with enzimos-inference-service; set up from the dashboard.
+ConditionPathExists=/usr/bin/enzimos-inference
+ConditionPathExists=/var/lib/enzimos-server-ai/config/enzimos/inference.json
+
+[Service]
+Type=simple
+User=enzimos-ai
+Group=enzimos-ai
+Environment=HOME=/var/lib/enzimos-server-ai
+Environment=XDG_CONFIG_HOME=/var/lib/enzimos-server-ai/config
+Environment=XDG_DATA_HOME=/var/lib/enzimos-server-ai/data
+Environment=XDG_STATE_HOME=/var/lib/enzimos-server-ai/state
+Environment=XDG_RUNTIME_DIR=/run/enzimos-server-ai/private
+ExecStart=/usr/bin/enzimos-inference --config /var/lib/enzimos-server-ai/config/enzimos/inference.json --state /var/lib/enzimos-server-ai/state --socket /run/enzimos-server-ai/private/service.sock
+RuntimeDirectory=enzimos-server-ai/private
+RuntimeDirectoryMode=0700
+StateDirectory=enzimos-server-ai
+StateDirectoryMode=0700
+UMask=0077
+Nice=10
+MemorySwapMax=0
+Delegate=yes
+OOMScoreAdjust=100
+TasksMax=64
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+KillMode=control-group
+TimeoutStopSec=10
+Restart=on-failure
+RestartSec=2
