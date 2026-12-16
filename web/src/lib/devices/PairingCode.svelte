@@ -45,7 +45,7 @@
     <p class="body">{t("pairing-code-body", { account: shown.account, device: shown.deviceName })}</p>
     <p class="code" aria-label={t("pairing-code-label")}>{shown.code}</p>
     <p class="expires">{t("pairing-code-expires", { time: minutes })}</p>
-    <p class="hint"><Icon name="shield" size={16} /><span>{t("pairing-code-hint")}</span></p>
+    <p class="hint"><Icon name="shield" size={16} /><span>{t(cancellable ? "pairing-code-hint" : "pairing-code-hint-console")}</span></p>
     {#snippet actions()}
       {#if cancellable}<Button onclick={() => cancel(shown.id)}>{t("pairing-code-cancel")}</Button>{/if}
       <Button variant="primary" autofocus onclick={() => ondismiss(shown.id)}>{t("close")}</Button>

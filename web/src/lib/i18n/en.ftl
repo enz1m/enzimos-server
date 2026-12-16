@@ -573,6 +573,7 @@ pairing-code-body = { $account } is pairing { $device }. Type this code on { $de
 pairing-code-label = Pairing code
 pairing-code-expires = Expires in { $time }
 pairing-code-hint = If you did not start this, do not share the code, and cancel the pairing. The code works for one try only.
+pairing-code-hint-console = If you did not start this, do not share the code. The code works for one try only.
 pairing-code-cancel = Cancel pairing
 pairing-cancel-failed = The pairing was not cancelled
 
