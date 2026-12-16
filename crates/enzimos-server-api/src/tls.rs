@@ -35,6 +35,11 @@ const CA_CERT: &str = "ca.pem";
 const CA_KEY: &str = "ca.key";
 const LEAF_CHAIN: &str = "server.pem";
 const LEAF_KEY: &str = "server.key";
+/// Apps' own names (`SERVER-APP.local`) lie outside the server CA's
+/// constraints, so a separate authority limited to `.local` signs them. It is
+/// never installed on computers automatically.
+const APPS_CA_CERT: &str = "apps-ca.pem";
+const APPS_CA_KEY: &str = "apps-ca.key";
 const DEVICE_CA_CERT: &str = "device-ca.pem";
 const DEVICE_CA_KEY: &str = "device-ca.key";
 /// Device certificates last long; removing the device revokes them at once.
@@ -324,14 +329,45 @@ impl Pki {
         Ok((cert.pem(), Sha256::digest(cert.der()).into()))
     }
 
-    /// A certificate from the server's CA for exactly `names`, kept in memory:
-    /// apps' HTTPS names. Returns the chain and key in PEM.
+    /// The apps' authority in PEM, created if missing.
+    pub fn apps_ca_pem(&self, now: OffsetDateTime) -> Result<String> {
+        create_private_dir(&self.dir)?;
+        if !self.path(APPS_CA_CERT).exists() || !self.path(APPS_CA_KEY).exists() {
+            let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(tls_error)?;
+            let mut params = CertificateParams::default();
+            let mut dn = DistinguishedName::new();
+            dn.push(DnType::OrganizationName, "enzimOS Server");
+            dn.push(DnType::CommonName, "enzimOS Server apps");
+            params.distinguished_name = dn;
+            params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+            params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+            params.not_before = now - Duration::hours(1);
+            params.not_after = now + Duration::days(365 * CA_YEARS);
+            params.serial_number = Some(crate::random::bytes::<16>().to_vec().into());
+            params.name_constraints = Some(NameConstraints {
+                permitted_subtrees: vec![GeneralSubtree::DnsName("local".into())],
+                excluded_subtrees: vec![],
+            });
+            let cert = params.self_signed(&key).map_err(tls_error)?;
+            write_atomic(
+                &self.path(APPS_CA_KEY),
+                key.serialize_pem().as_bytes(),
+                0o600,
+            )?;
+            write_atomic(&self.path(APPS_CA_CERT), cert.pem().as_bytes(), 0o644)?;
+        }
+        let path = self.path(APPS_CA_CERT);
+        std::fs::read_to_string(&path).map_err(|e| io_error(&path, e))
+    }
+
+    /// A certificate from the apps' authority for exactly `names`, kept in
+    /// memory: apps' HTTPS names. Returns the chain and key in PEM.
     pub fn issue_names(&self, names: &[String], now: OffsetDateTime) -> Result<(Vec<u8>, Vec<u8>)> {
-        let ca_key_path = self.path(CA_KEY);
+        let ca_pem = self.apps_ca_pem(now)?;
+        let ca_key_path = self.path(APPS_CA_KEY);
         let ca_key_pem =
             std::fs::read_to_string(&ca_key_path).map_err(|e| io_error(&ca_key_path, e))?;
         let ca_key = KeyPair::from_pem(&ca_key_pem).map_err(tls_error)?;
-        let ca_pem = self.ca_pem()?;
         let issuer = Issuer::from_ca_cert_pem(&ca_pem, &ca_key).map_err(tls_error)?;
         let mut params = CertificateParams::default();
         let mut dn = DistinguishedName::new();

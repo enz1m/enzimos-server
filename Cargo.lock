@@ -735,6 +735,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tough",
+ "url",
  "zeroize",
 ]
 
@@ -770,6 +771,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "enzimos-server-installer"
+version = "0.1.0"
+dependencies = [
+ "enzimos-server-protocol",
+ "enzimos-server-system",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "enzimos-server-link"
 version = "0.1.0"
 dependencies = [
@@ -795,6 +806,7 @@ dependencies = [
  "time",
  "tokio",
  "tokio-rustls",
+ "x509-parser",
  "zbus",
 ]
 

@@ -104,6 +104,16 @@ async fn serves_an_app_under_its_own_name() {
                 .unwrap(),
         )
         .unwrap();
+    roots
+        .add(
+            rustls::pki_types::CertificateDer::from_pem_slice(
+                pki.apps_ca_pem(time::OffsetDateTime::now_utc())
+                    .unwrap()
+                    .as_bytes(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
     let client = rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::aws_lc_rs::default_provider(),
     ))

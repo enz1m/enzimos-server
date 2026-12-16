@@ -380,6 +380,7 @@ async fn tls_info(State(state): State<AppState>) -> Result<Json<TlsInfo>, Error>
     Ok(Json(TlsInfo {
         ca_fingerprint: pki.ca_fingerprint()?,
         ca_pem: pki.ca_pem()?,
+        apps_ca_pem: pki.apps_ca_pem(time::OffsetDateTime::now_utc())?,
     }))
 }
 

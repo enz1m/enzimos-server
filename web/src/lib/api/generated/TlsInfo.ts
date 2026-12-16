@@ -11,6 +11,12 @@ export type TlsInfo = {
  */
 caFingerprint: string, 
 /**
- * The CA certificate in PEM, for installing in a browser.
+ * The CA certificate in PEM, for installing in a browser. Its name
+ * constraints cover the server's own names and private addresses.
  */
-caPem: string, };
+caPem: string, 
+/**
+ * The authority of apps' own names (`SERVER-APP.local`), limited to
+ * `.local`.
+ */
+appsCaPem: string, };
