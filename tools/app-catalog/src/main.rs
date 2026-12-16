@@ -343,7 +343,7 @@ async fn publish(
     for (name, source) in &sources {
         let icon_target = match &source.icon {
             Some(svg) => {
-                let target = format!("apps/{name}/icon.svg");
+                let target = catalogue::icon_target(name);
                 add_target(repo, &mut editor, &target, svg).await?;
                 Some(target)
             }

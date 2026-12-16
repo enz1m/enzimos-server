@@ -188,11 +188,19 @@ fn permission_expansion_on_update() {
     ))
     .unwrap()
     .permissions();
-    assert_eq!(old.expansions(&wider), ["capability KILL"]);
+    let kill = enzimos_server_apps::schema::Expansion {
+        kind: "capability".into(),
+        value: "KILL".into(),
+    };
+    assert_eq!(old.expansions(&wider), [kill]);
     let gpu_required = parse(&GALLERY.replace("gpu = \"optional\"", "gpu = \"required\""))
         .unwrap()
         .permissions();
-    assert_eq!(old.expansions(&gpu_required), ["gpu"]);
+    let gpu = enzimos_server_apps::schema::Expansion {
+        kind: "gpu".into(),
+        value: "required".into(),
+    };
+    assert_eq!(old.expansions(&gpu_required), [gpu]);
     // Narrowing needs no consent.
     assert!(gpu_required.expansions(&old).is_empty());
 }
@@ -200,7 +208,7 @@ fn permission_expansion_on_update() {
 #[test]
 fn catalogue_entries_match_their_package() {
     let (_, entry) = catalogue::entry(GALLERY.as_bytes(), None).unwrap();
-    assert_eq!(entry.target, "apps/gallery/app.toml");
+    assert_eq!(entry.target, "app-gallery.toml");
     assert!(catalogue::verify(&entry, GALLERY.as_bytes()).is_ok());
     let changed = GALLERY.replace("Photos and videos", "Photos and video");
     assert!(catalogue::verify(&entry, changed.as_bytes()).is_err());

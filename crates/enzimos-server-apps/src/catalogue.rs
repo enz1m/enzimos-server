@@ -1,6 +1,7 @@
 //! The catalogue: one signed `catalogue.json` target listing every app, and
-//! each app's `app.toml` and `icon.svg` as targets (TUF's consistent
-//! snapshots store each version under its digest). TUF signs
+//! each app's `app.toml` and `icon.svg` as the targets `app-<id>.toml` and
+//! `icon-<id>.svg` (TUF's consistent snapshots store each version under its
+//! digest). TUF signs
 //! and freshens the targets; this module checks that what was fetched is
 //! what the catalogue lists.
 
@@ -47,6 +48,17 @@ pub struct Entry {
     pub manual_migrations: bool,
 }
 
+/// Target names are flat: TUF clients put the digest in front of the whole
+/// name under consistent snapshots, so a name with folders would not match
+/// where a publisher stores it.
+pub fn app_target(id: &str) -> String {
+    format!("app-{id}.toml")
+}
+
+pub fn icon_target(id: &str) -> String {
+    format!("icon-{id}.svg")
+}
+
 pub fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
@@ -73,7 +85,7 @@ pub fn entry(app_toml: &[u8], icon_target: Option<String>) -> Result<(App, Entry
         summary: app.summary.clone(),
         categories: app.categories.clone(),
         license: app.license.clone(),
-        target: format!("apps/{}/app.toml", app.id),
+        target: app_target(&app.id),
         sha256,
         bytes: app_toml.len() as u64,
         icon: icon_target,
@@ -98,14 +110,8 @@ impl Catalogue {
             return Err("an app is listed twice".into());
         }
         for app in &self.apps {
-            let icon_ok = app
-                .icon
-                .as_ref()
-                .is_none_or(|i| *i == format!("apps/{}/icon.svg", app.id));
-            if app.target != format!("apps/{}/app.toml", app.id)
-                || app.bytes > MAX_APP_BYTES
-                || !icon_ok
-            {
+            let icon_ok = app.icon.as_ref().is_none_or(|i| *i == icon_target(&app.id));
+            if app.target != app_target(&app.id) || app.bytes > MAX_APP_BYTES || !icon_ok {
                 return Err(format!("entry {} is malformed", app.id));
             }
         }

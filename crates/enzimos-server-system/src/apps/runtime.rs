@@ -14,6 +14,11 @@ pub fn project(id: &str) -> String {
 
 /// Starts Docker on first use; the server does not run it otherwise.
 pub fn ensure_docker() -> Result<(), Refusal> {
+    // Loaded explicitly: on-demand loading is not always there when Docker
+    // first mounts its layers.
+    for module in ["overlay", "br_netfilter", "veth"] {
+        let _ = try_run("modprobe", &[module]);
+    }
     run(
         "docker-unavailable",
         "systemctl",

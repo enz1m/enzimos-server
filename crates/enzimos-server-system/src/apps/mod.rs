@@ -343,7 +343,13 @@ impl Query for AppsQuery {
                     update: newer.map(|e| e.version.clone()),
                     update_expansions: newer
                         .map(|e| app.permissions().expansions(&e.permissions))
-                        .unwrap_or_default(),
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|x| enzimos_server_protocol::AppExpansion {
+                            kind: x.kind,
+                            value: x.value,
+                        })
+                        .collect(),
                     manual_migrations: newer.is_some_and(|e| e.manual_migrations),
                     has_icon: entries
                         .iter()
@@ -609,6 +615,7 @@ impl Provider for AppInstall {
             "images": app.services.values().map(|s| s.image.clone()).collect::<Vec<_>>(),
             "capabilities": app.permissions().capabilities,
             "hostNetwork": app.network.host.as_ref().map(|h| &h.reason),
+            "ai": app.integrations.ai,
             "stepIds": ["app-dataset", "app-pull", "app-start", "app-health"],
         }))
     }
@@ -877,7 +884,11 @@ impl Provider for AppUpdate {
         }
         let expansions = old.permissions().expansions(&new.permissions());
         if !expansions.is_empty() && params["acceptPermissions"] != true {
-            return Err(Refusal("permissions-expanded", expansions.join(", ")));
+            let what: Vec<String> = expansions
+                .iter()
+                .map(|x| format!("{} {}", x.kind, x.value).trim().to_owned())
+                .collect();
+            return Err(Refusal("permissions-expanded", what.join(", ")));
         }
         Ok(json!({
             "id": id,
@@ -936,7 +947,10 @@ fn update(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Ref
     let (new, template) = block(apps.client().app(&entry))?;
     let expansions = old.permissions().expansions(&new.permissions());
     if expansions
-        != serde_json::from_value::<Vec<String>>(plan["expansions"].clone()).unwrap_or_default()
+        != serde_json::from_value::<Vec<enzimos_server_apps::schema::Expansion>>(
+            plan["expansions"].clone(),
+        )
+        .unwrap_or_default()
     {
         return Err(Refusal(
             "plan-stale",

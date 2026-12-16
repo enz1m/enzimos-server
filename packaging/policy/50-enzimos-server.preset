@@ -14,6 +14,9 @@ enable zfs-import.target
 enable zfs.target
 enable zfs-zed.service
 disable zfs-import-scan.service
+# Docker starts when the first app is installed.
+disable docker.service
+disable docker.socket
 # Samba starts when the first share is created.
 disable smb.service
 disable nmb.service

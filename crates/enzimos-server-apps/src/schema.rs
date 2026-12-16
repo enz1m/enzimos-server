@@ -282,36 +282,71 @@ impl App {
 impl Permissions {
     /// What `new` may do that `self` could not. Empty means the update needs
     /// no new consent.
-    pub fn expansions(&self, new: &Permissions) -> Vec<String> {
+    pub fn expansions(&self, new: &Permissions) -> Vec<Expansion> {
         let mut out = Vec::new();
+        let mut add = |kind: &str, value: String| {
+            out.push(Expansion {
+                kind: kind.into(),
+                value,
+            })
+        };
         for (key, (kind, access)) in &new.storage {
             match self.storage.get(key) {
-                None => out.push(format!("storage {key}")),
+                None => add("storage", key.clone()),
                 Some((old_kind, old_access)) if old_kind != kind || old_access < access => {
-                    out.push(format!("storage {key} access"));
+                    add("storage-access", key.clone())
                 }
                 _ => {}
             }
         }
         if new.gpu > self.gpu {
-            out.push("gpu".into());
+            add(
+                "gpu",
+                if new.gpu == GpuUse::Required {
+                    "required"
+                } else {
+                    "optional"
+                }
+                .into(),
+            );
         }
         if new.host_network && !self.host_network {
-            out.push("host network".into());
+            add("host-network", String::new());
         }
         for port in &new.lan_ports {
             if !self.lan_ports.contains(port) {
-                out.push(format!("port {}", port.0));
+                add(
+                    "port",
+                    format!(
+                        "{}/{}",
+                        port.0,
+                        if port.1 == Protocol::Udp {
+                            "udp"
+                        } else {
+                            "tcp"
+                        }
+                    ),
+                );
             }
         }
         for cap in &new.capabilities {
             if !self.capabilities.contains(cap) {
-                out.push(format!("capability {cap}"));
+                add("capability", cap.clone());
             }
         }
         if new.ai && !self.ai {
-            out.push("ai".into());
+            add("ai", String::new());
         }
         out
     }
+}
+
+/// One thing an update would newly allow.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Expansion {
+    /// `storage`, `storage-access`, `gpu`, `host-network`, `port`,
+    /// `capability` or `ai`.
+    pub kind: String,
+    /// The storage key, GPU use, `port/protocol` or capability.
+    pub value: String,
 }

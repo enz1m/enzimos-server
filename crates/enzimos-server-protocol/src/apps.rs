@@ -67,6 +67,17 @@ pub struct AppDetails {
     pub gpu_available: bool,
 }
 
+/// One thing an update would newly allow.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct AppExpansion {
+    /// `storage`, `storage-access`, `gpu`, `host-network`, `port`,
+    /// `capability` or `ai`.
+    pub kind: String,
+    pub value: String,
+}
+
 /// An installed app.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
@@ -90,7 +101,7 @@ pub struct InstalledApp {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<String>,
     /// What the update would newly allow, which needs consent.
-    pub update_expansions: Vec<String>,
+    pub update_expansions: Vec<AppExpansion>,
     pub manual_migrations: bool,
     pub has_icon: bool,
 }
