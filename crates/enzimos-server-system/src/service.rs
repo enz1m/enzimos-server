@@ -346,6 +346,25 @@ impl Service {
         Ok(())
     }
 
+    /// Changes the UPS settings. Not an operation: a network UPS's password
+    /// must never be stored in an operation record.
+    async fn configure_ups(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        params: String,
+    ) -> Result<String, Error> {
+        self.check_caller(&header, connection).await?;
+        let params: Value = serde_json::from_str(&params)
+            .map_err(|e| Error::Refused(format!("request-invalid: {e}")))?;
+        let view = tokio::task::spawn_blocking(move || {
+            crate::ups::configure(&crate::ups::Store::system(), &params)
+        })
+        .await
+        .map_err(|e| Error::Refused(format!("internal: {e}")))??;
+        Ok(view.to_string())
+    }
+
     /// Binds the system partition's TPM key to this start, unlocking with the
     /// recovery key. Not an operation: the key must never be stored.
     async fn bind_tpm(
@@ -520,6 +539,7 @@ pub trait ServerSystem {
     fn set_share_user(&self, name: &str, password: &str) -> zbus::Result<()>;
     fn remove_share_user(&self, name: &str) -> zbus::Result<()>;
     fn set_time_zone(&self, zone: &str) -> zbus::Result<()>;
+    fn configure_ups(&self, params: &str) -> zbus::Result<String>;
     fn bind_tpm(&self, recovery_key: &str) -> zbus::Result<()>;
     fn unlock_disks(&self, target: &str, passphrase: &str, writable: bool) -> zbus::Result<String>;
     fn lock_disks(&self, target: &str) -> zbus::Result<()>;

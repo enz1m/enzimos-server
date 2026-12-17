@@ -18,6 +18,33 @@ pub fn routes() -> Router<AppState> {
         .route("/settings/tpm", post(bind_tpm))
         .route("/settings/logs", get(logs))
         .route("/settings/diagnostics", get(diagnostics))
+        .route("/settings/ups", get(ups).put(set_ups))
+}
+
+/// `GET /api/v1/settings/ups`: the UPS settings and its state now.
+async fn ups(State(state): State<AppState>, _admin: Admin) -> Result<Json<serde_json::Value>> {
+    Ok(Json(state.system.query("ups").await?))
+}
+
+/// `PUT /api/v1/settings/ups`: changes how the server watches its UPS. The
+/// network UPS's password goes straight to the root service.
+async fn set_ups(
+    State(state): State<AppState>,
+    Admin(signed_in): Admin,
+    Client(client): Client,
+    Json(params): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>> {
+    let result = state.system.call(Call::ConfigureUps { params }).await;
+    let outcome = if result.is_ok() { "ok" } else { "refused" };
+    audit(
+        &state,
+        Some(signed_in.account.name),
+        "ups-set",
+        client,
+        outcome,
+    )
+    .await;
+    Ok(Json(result?))
 }
 
 /// `GET /api/v1/settings/diagnostics`: the anonymised support bundle.

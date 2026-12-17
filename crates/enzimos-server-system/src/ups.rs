@@ -1,0 +1,629 @@
+//! The UPS: a battery the server runs on when the power fails, watched
+//! through NUT. The server either talks to a UPS on its own USB port or
+//! follows one another machine (a NAS, a router) shares over the network.
+//! When the battery gets low by the owner's rules, the server shuts down
+//! cleanly; paired desktops are told so they can shut down too. It can also
+//! share its UPS with other machines on the home network, with a password.
+//!
+//! The settings hold passwords, so they live in their own root-only file,
+//! never in the storage state that the diagnostics bundle includes.
+
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::operation::Refusal;
+use crate::query::Query;
+use crate::storage::{param_str, try_run};
+
+const NUT: &str = "/etc/nut";
+/// Where `upsd` listens when it shares the UPS.
+pub const NUT_PORT: u16 = 3493;
+const MONITOR_USER: &str = "enzimos-monitor";
+const SHARE_USER: &str = "enzimos-share";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Settings {
+    /// `off`, `usb` or `network`.
+    pub mode: String,
+    /// A network UPS: the NUT server and the UPS's name there.
+    pub host: String,
+    pub port: u16,
+    pub name: String,
+    pub user: String,
+    pub password: String,
+    /// Shut down at this battery charge, percent (0 for never).
+    pub charge: u8,
+    /// … or with this many minutes of battery left (0 for never).
+    pub runtime_minutes: u32,
+    /// … or after this long on battery (0 for never).
+    pub after_minutes: u32,
+    /// Share this server's UPS with other machines on the network.
+    pub share: bool,
+    pub share_password: String,
+    /// The password `upsmon` uses with the local `upsd`.
+    pub monitor_password: String,
+    /// Paired computers on the same UPS, by device id: they shut down with
+    /// the server.
+    pub devices: Vec<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            mode: "off".into(),
+            host: String::new(),
+            port: NUT_PORT,
+            name: "ups".into(),
+            user: String::new(),
+            password: String::new(),
+            charge: 30,
+            runtime_minutes: 5,
+            after_minutes: 0,
+            share: false,
+            share_password: String::new(),
+            monitor_password: String::new(),
+            devices: Vec::new(),
+        }
+    }
+}
+
+impl Settings {
+    /// The settings for the dashboard: no passwords, except the share
+    /// password the owner types into other machines.
+    pub fn view(&self) -> Value {
+        json!({
+            "mode": self.mode, "host": self.host, "port": self.port, "name": self.name, "user": self.user,
+            "passwordSet": !self.password.is_empty(), "charge": self.charge, "runtimeMinutes": self.runtime_minutes,
+            "afterMinutes": self.after_minutes, "share": self.share, "shareUser": SHARE_USER,
+            "sharePassword": if self.share { Value::String(self.share_password.clone()) } else { Value::Null },
+            "devices": self.devices,
+        })
+    }
+
+    /// `ups@localhost` or `name@host:port`.
+    pub fn target(&self) -> Option<String> {
+        match self.mode.as_str() {
+            "usb" => Some("ups@localhost".into()),
+            "network" => Some(format!("{}@{}:{}", self.name, self.host, self.port)),
+            _ => None,
+        }
+    }
+}
+
+pub struct Store {
+    path: PathBuf,
+}
+
+impl Store {
+    pub fn system() -> Self {
+        Self {
+            path: PathBuf::from("/var/lib/enzimos-server-system/ups.json"),
+        }
+    }
+
+    pub fn at(path: &Path) -> Self {
+        Self {
+            path: path.to_owned(),
+        }
+    }
+
+    pub fn read(&self) -> Settings {
+        std::fs::read(&self.path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    fn write(&self, settings: &Settings) -> Result<(), Refusal> {
+        write_private(
+            &self.path,
+            &serde_json::to_vec_pretty(settings).expect("json"),
+            0o600,
+        )
+    }
+}
+
+fn write_private(path: &Path, body: &[u8], mode: u32) -> Result<(), Refusal> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let fail =
+        |e: std::io::Error| Refusal("state-write-failed", format!("{}: {e}", path.display()));
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(fail)?;
+    }
+    let temporary = path.with_extension("tmp");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(mode)
+        .open(&temporary)
+        .map_err(fail)?;
+    file.write_all(body)
+        .and_then(|()| file.sync_all())
+        .map_err(fail)?;
+    std::fs::rename(&temporary, path).map_err(fail)
+}
+
+fn random_secret() -> Result<String, Refusal> {
+    let mut bytes = [0u8; 12];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .map_err(|e| Refusal("internal", e.to_string()))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn valid_word(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+}
+
+/// NUT's configuration files for these settings.
+pub fn config_files(s: &Settings) -> BTreeMap<&'static str, String> {
+    let mut files = BTreeMap::new();
+    let header = "# Written by enzimOS Server; changes here are replaced.\n";
+    let mode = match (s.mode.as_str(), s.share) {
+        ("usb", false) => "standalone",
+        ("usb", true) => "netserver",
+        ("network", _) => "netclient",
+        _ => "none",
+    };
+    files.insert("nut.conf", format!("{header}MODE={mode}\n"));
+    if s.mode == "usb" {
+        files.insert("ups.conf", format!("{header}maxretry = 3\n\n[ups]\n\tdriver = usbhid-ups\n\tport = auto\n\tdesc = \"UPS\"\n"));
+        let mut listen = format!("LISTEN 127.0.0.1 {NUT_PORT}\nLISTEN ::1 {NUT_PORT}\n");
+        if s.share {
+            listen = format!("LISTEN 0.0.0.0 {NUT_PORT}\nLISTEN :: {NUT_PORT}\n");
+        }
+        files.insert("upsd.conf", format!("{header}{listen}"));
+        let mut users = format!(
+            "{header}[{MONITOR_USER}]\n\tpassword = {}\n\tupsmon primary\n",
+            s.monitor_password
+        );
+        if s.share {
+            users.push_str(&format!(
+                "\n[{SHARE_USER}]\n\tpassword = {}\n\tupsmon secondary\n",
+                s.share_password
+            ));
+        }
+        files.insert("upsd.users", users);
+    }
+    if let Some(target) = s.target() {
+        let (user, password, role) = if s.mode == "usb" {
+            (
+                MONITOR_USER.to_owned(),
+                s.monitor_password.clone(),
+                "primary",
+            )
+        } else {
+            (s.user.clone(), s.password.clone(), "secondary")
+        };
+        files.insert(
+            "upsmon.conf",
+            format!(
+                "{header}MONITOR {target} 1 {user} {password} {role}\nMINSUPPLIES 1\nSHUTDOWNCMD \"/usr/bin/systemctl poweroff\"\nPOLLFREQ 5\nPOLLFREQALERT 5\nDEADTIME 25\nFINALDELAY 5\n{}",
+                ["ONLINE", "ONBATT", "LOWBATT", "FSD", "COMMOK", "COMMBAD", "SHUTDOWN", "REPLBATT", "NOCOMM"]
+                    .iter()
+                    .map(|f| format!("NOTIFYFLAG {f} SYSLOG\n"))
+                    .collect::<String>()
+            ),
+        );
+    }
+    files
+}
+
+/// The UPS's variables, from `upsc`.
+pub fn read_status(target: &str) -> Option<BTreeMap<String, String>> {
+    let out = Command::new("upsc").arg(target).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| {
+                l.split_once(": ")
+                    .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
+            })
+            .collect(),
+    )
+}
+
+/// What the dashboard shows, from the variables.
+pub fn summary(vars: &BTreeMap<String, String>) -> Value {
+    let status = vars.get("ups.status").cloned().unwrap_or_default();
+    let flags: Vec<&str> = status.split_whitespace().collect();
+    let state = if flags.contains(&"OB") {
+        if flags.contains(&"LB") {
+            "low"
+        } else {
+            "battery"
+        }
+    } else if flags.contains(&"OL") {
+        "mains"
+    } else {
+        "unknown"
+    };
+    let number = |k: &str| vars.get(k).and_then(|v| v.parse::<f64>().ok());
+    let model = [
+        vars.get("device.mfr").or(vars.get("ups.mfr")),
+        vars.get("device.model").or(vars.get("ups.model")),
+    ]
+    .into_iter()
+    .flatten()
+    .cloned()
+    .collect::<Vec<_>>()
+    .join(" ");
+    json!({
+        "state": state,
+        "status": status,
+        "charge": number("battery.charge"),
+        "runtimeSeconds": number("battery.runtime"),
+        "load": number("ups.load"),
+        "model": model,
+        "replaceBattery": flags.contains(&"RB"),
+    })
+}
+
+/// Whether the owner's rules say to shut down now.
+pub fn should_shut_down(
+    s: &Settings,
+    status: &Value,
+    on_battery_since: Option<i64>,
+    now: i64,
+) -> Option<String> {
+    let state = status["state"].as_str().unwrap_or("");
+    if state != "battery" && state != "low" {
+        return None;
+    }
+    if state == "low" {
+        return Some("the UPS reports its battery is low".into());
+    }
+    if s.charge > 0
+        && status["charge"]
+            .as_f64()
+            .is_some_and(|c| c <= f64::from(s.charge))
+    {
+        return Some(format!(
+            "the battery is down to {}%",
+            status["charge"].as_f64().unwrap_or(0.0)
+        ));
+    }
+    if s.runtime_minutes > 0
+        && status["runtimeSeconds"]
+            .as_f64()
+            .is_some_and(|r| r <= f64::from(s.runtime_minutes) * 60.0)
+    {
+        return Some(format!(
+            "{} minutes of battery left",
+            (status["runtimeSeconds"].as_f64().unwrap_or(0.0) / 60.0).round()
+        ));
+    }
+    if s.after_minutes > 0
+        && on_battery_since.is_some_and(|t| now - t >= i64::from(s.after_minutes) * 60)
+    {
+        return Some(format!("on battery for {} minutes", s.after_minutes));
+    }
+    None
+}
+
+fn apply(s: &Settings) -> Result<(), Refusal> {
+    let files = config_files(s);
+    let nut_gid = nix::unistd::Group::from_name("nut")
+        .ok()
+        .flatten()
+        .map(|g| g.gid);
+    for (name, body) in &files {
+        let path = Path::new(NUT).join(name);
+        write_private(&path, body.as_bytes(), 0o640)?;
+        if let Some(gid) = nut_gid {
+            let _ = nix::unistd::chown(&path, None, Some(gid));
+        }
+    }
+    let units: &[&str] = match s.mode.as_str() {
+        "usb" => &[
+            "nut-driver-enumerator.service",
+            "nut-server.service",
+            "nut-monitor.service",
+        ],
+        "network" => &["nut-monitor.service"],
+        _ => &[],
+    };
+    for unit in [
+        "nut-monitor.service",
+        "nut-server.service",
+        "nut-driver-enumerator.service",
+        "nut-driver.target",
+    ] {
+        if !units.contains(&unit) {
+            let _ = try_run("systemctl", &["disable", "--now", unit]);
+        }
+    }
+    for unit in units {
+        let _ = try_run("systemctl", &["enable", unit]);
+        try_run("systemctl", &["restart", unit])
+            .ok_or_else(|| Refusal("ups-failed", format!("{unit} did not start; see the logs")))?;
+    }
+    Ok(())
+}
+
+fn parse(params: &Value, old: &Settings) -> Result<Settings, Refusal> {
+    let bad = |what: &str| Refusal("request-invalid", what.into());
+    let mut s = old.clone();
+    s.mode = param_str(params, "mode")?.to_owned();
+    if !["off", "usb", "network"].contains(&s.mode.as_str()) {
+        return Err(bad("mode is off, usb or network"));
+    }
+    let text = |k: &str| params[k].as_str().unwrap_or("").trim().to_owned();
+    if s.mode == "network" {
+        s.host = text("host");
+        s.name = if text("name").is_empty() {
+            "ups".into()
+        } else {
+            text("name")
+        };
+        s.user = text("user");
+        s.port = params["port"].as_u64().map_or(NUT_PORT, |p| p as u16);
+        if !text("password").is_empty() {
+            s.password = text("password");
+        }
+        let host_ok = !s.host.is_empty()
+            && s.host.len() <= 253
+            && s.host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || ".-:".contains(c));
+        if !host_ok
+            || !valid_word(&s.name)
+            || !valid_word(&s.user)
+            || s.password.is_empty()
+            || s.password.contains(char::is_whitespace)
+        {
+            return Err(bad(
+                "a network UPS needs its server, name, user and password",
+            ));
+        }
+    }
+    s.charge = params["charge"].as_u64().map_or(s.charge, |c| c as u8);
+    s.runtime_minutes = params["runtimeMinutes"]
+        .as_u64()
+        .map_or(s.runtime_minutes, |m| m as u32);
+    s.after_minutes = params["afterMinutes"]
+        .as_u64()
+        .map_or(s.after_minutes, |m| m as u32);
+    if s.charge > 90 || s.runtime_minutes > 120 || s.after_minutes > 1440 {
+        return Err(bad(
+            "a charge up to 90%, up to 120 minutes left, or up to a day on battery",
+        ));
+    }
+    s.share = params["share"] == true && s.mode == "usb";
+    if let Some(devices) = params["devices"].as_array() {
+        s.devices = devices
+            .iter()
+            .filter_map(|d| d.as_str())
+            .filter(|d| d.len() <= 64 && valid_word(d))
+            .map(String::from)
+            .collect();
+    }
+    Ok(s)
+}
+
+/// Changes the UPS settings and restarts NUT. A direct call, not an
+/// operation, so the network UPS's password is never kept in an operation
+/// record. An empty password keeps the stored one.
+pub fn configure(store: &Store, params: &Value) -> Result<Value, Refusal> {
+    let mut s = parse(params, &store.read())?;
+    if s.monitor_password.is_empty() {
+        s.monitor_password = random_secret()?;
+    }
+    if s.share && s.share_password.is_empty() {
+        s.share_password = random_secret()?;
+    }
+    apply(&s)?;
+    store.write(&s)?;
+    Ok(s.view())
+}
+
+/// `ups`: the settings (without passwords) and, when a UPS is set, its
+/// state now.
+pub struct StatusQuery(pub std::sync::Arc<Store>);
+
+impl Query for StatusQuery {
+    fn name(&self) -> &'static str {
+        "ups"
+    }
+
+    fn run(&self, _params: &Value) -> Result<Value, Refusal> {
+        let s = self.0.read();
+        let mut out = json!({ "settings": s.view() });
+        if let Some(target) = s.target() {
+            out["status"] =
+                read_status(&target).map_or(json!({ "state": "unreachable" }), |v| summary(&v));
+            if let Some(shutdown) = WATCH.lock().expect("ups lock").shutdown.clone() {
+                out["shuttingDown"] = Value::String(shutdown);
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Default)]
+struct Watch {
+    on_battery_since: Option<i64>,
+    shutdown: Option<String>,
+}
+
+static WATCH: Mutex<Watch> = Mutex::new(Watch {
+    on_battery_since: None,
+    shutdown: None,
+});
+
+/// Every few seconds: applies the owner's rules. When they say so, the
+/// server says why (for the dashboard and paired desktops, which watch the
+/// `ups` query) and shuts down a minute later.
+pub fn tick(store: &Store, now: i64) {
+    let s = store.read();
+    let Some(target) = s.target() else { return };
+    let Some(vars) = read_status(&target) else {
+        return;
+    };
+    let status = summary(&vars);
+    let mut watch = WATCH.lock().expect("ups lock");
+    match status["state"].as_str() {
+        Some("battery" | "low") => {
+            watch.on_battery_since.get_or_insert(now);
+        }
+        _ => watch.on_battery_since = None,
+    }
+    if watch.shutdown.is_some() {
+        return;
+    }
+    if let Some(reason) = should_shut_down(&s, &status, watch.on_battery_since, now) {
+        tracing::warn!(%reason, "shutting down on UPS battery");
+        watch.shutdown = Some(reason);
+        // A minute for paired desktops to hear it and for the notification
+        // to leave.
+        let _ = Command::new("systemd-run")
+            .args([
+                "--on-active=60",
+                "--unit=enzimos-server-ups-shutdown",
+                "systemctl",
+                "poweroff",
+            ])
+            .output();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nut_files_for_each_mode() {
+        let mut s = Settings {
+            mode: "usb".into(),
+            monitor_password: "m0n".into(),
+            ..Settings::default()
+        };
+        let f = config_files(&s);
+        assert_eq!(f["nut.conf"].lines().last(), Some("MODE=standalone"));
+        assert!(
+            f["upsd.conf"].contains("LISTEN 127.0.0.1 3493") && !f["upsd.conf"].contains("0.0.0.0")
+        );
+        assert!(f["upsmon.conf"].contains("MONITOR ups@localhost 1 enzimos-monitor m0n primary"));
+        assert!(!f["upsd.users"].contains("enzimos-share"));
+        s.share = true;
+        s.share_password = "sh4re".into();
+        let f = config_files(&s);
+        assert!(
+            f["nut.conf"].contains("MODE=netserver")
+                && f["upsd.conf"].contains("LISTEN 0.0.0.0 3493")
+        );
+        assert!(
+            f["upsd.users"].contains("[enzimos-share]\n\tpassword = sh4re\n\tupsmon secondary")
+        );
+        let net = Settings {
+            mode: "network".into(),
+            host: "nas.local".into(),
+            name: "apc".into(),
+            user: "monuser".into(),
+            password: "secret".into(),
+            ..Settings::default()
+        };
+        let f = config_files(&net);
+        assert!(f["nut.conf"].contains("MODE=netclient") && !f.contains_key("upsd.conf"));
+        assert!(f["upsmon.conf"].contains("MONITOR apc@nas.local:3493 1 monuser secret secondary"));
+        assert_eq!(
+            config_files(&Settings::default())["nut.conf"]
+                .lines()
+                .last(),
+            Some("MODE=none")
+        );
+    }
+
+    #[test]
+    fn the_rules_decide_when_to_shut_down() {
+        let s = Settings {
+            charge: 30,
+            runtime_minutes: 5,
+            after_minutes: 10,
+            ..Settings::default()
+        };
+        let vars = |status: &str, charge: &str, runtime: &str| -> Value {
+            summary(
+                &[
+                    ("ups.status", status),
+                    ("battery.charge", charge),
+                    ("battery.runtime", runtime),
+                ]
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            )
+        };
+        assert!(should_shut_down(&s, &vars("OL", "20", "60"), None, 0).is_none());
+        assert!(should_shut_down(&s, &vars("OB DISCHRG", "80", "3000"), Some(0), 60).is_none());
+        assert!(
+            should_shut_down(&s, &vars("OB DISCHRG", "29", "3000"), Some(0), 60)
+                .unwrap()
+                .contains("29%")
+        );
+        assert!(
+            should_shut_down(&s, &vars("OB DISCHRG", "80", "240"), Some(0), 60)
+                .unwrap()
+                .contains("4 minutes")
+        );
+        assert!(
+            should_shut_down(&s, &vars("OB DISCHRG", "80", "3000"), Some(0), 600)
+                .unwrap()
+                .contains("10 minutes")
+        );
+        assert!(
+            should_shut_down(&s, &vars("OB LB", "80", "3000"), Some(0), 1)
+                .unwrap()
+                .contains("low")
+        );
+        assert_eq!(vars("OL CHRG RB", "100", "3000")["replaceBattery"], true);
+    }
+
+    #[test]
+    fn settings_are_checked() {
+        let old = Settings::default();
+        assert!(
+            parse(
+                &json!({"mode": "network", "host": "nas.local", "user": "u", "password": "p"}),
+                &old
+            )
+            .is_ok()
+        );
+        assert!(
+            parse(
+                &json!({"mode": "network", "host": "nas.local; rm", "user": "u", "password": "p"}),
+                &old
+            )
+            .is_err()
+        );
+        assert!(
+            parse(
+                &json!({"mode": "network", "host": "nas", "user": "u", "password": ""}),
+                &old
+            )
+            .is_err()
+        );
+        assert!(parse(&json!({"mode": "usb", "charge": 95}), &old).is_err());
+        let s = parse(
+            &json!({"mode": "network", "host": "nas", "user": "u", "password": "p", "share": true}),
+            &old,
+        )
+        .unwrap();
+        assert!(!s.share, "only a USB UPS is shared");
+    }
+}

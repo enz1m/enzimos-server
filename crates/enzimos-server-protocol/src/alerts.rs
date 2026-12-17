@@ -19,6 +19,7 @@ pub const EVENTS: &[&str] = &[
     "burn-in",
     "pools",
     "checks",
+    "power",
     "apps",
     "updates",
     "backups",

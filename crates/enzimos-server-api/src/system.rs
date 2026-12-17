@@ -54,6 +54,11 @@ pub enum Call {
     LockDisks {
         target: String,
     },
+    /// Changes the UPS settings; the answer is the settings without the
+    /// UPS's password.
+    ConfigureUps {
+        params: Value,
+    },
     /// A file browser action for an account.
     Files {
         account: String,
@@ -119,6 +124,7 @@ const CODES: &[&str] = &[
     "plan-changed",
     "request-id-reused",
     "timezone-failed",
+    "ups-failed",
     "catalogue-unavailable",
     "already-installed",
     "policy",
@@ -256,6 +262,7 @@ impl SystemClient for BusSystem {
                     action,
                     params,
                 } => proxy.files(&account, &action, &params.to_string()).await,
+                Call::ConfigureUps { params } => proxy.configure_ups(&params.to_string()).await,
             }
             .map_err(bus_error)?;
             serde_json::from_str(&answer).map_err(Error::internal)
@@ -322,6 +329,7 @@ impl SystemClient for FixedSystem {
             Call::UnlockDisks { .. } => "unlock-disks".into(),
             Call::LockDisks { .. } => "lock-disks".into(),
             Call::Files { action, .. } => format!("files-{action}"),
+            Call::ConfigureUps { .. } => "configure-ups".into(),
         };
         self.calls.lock().expect("fixture lock").push(call);
         let answer = self

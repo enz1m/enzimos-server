@@ -29,7 +29,7 @@
     webhook: [{ key: "url", placeholder: "https://example.com/hook" }, { key: "secret", secret: true, optional: true }],
   };
   const KINDS = Object.keys(FIELDS);
-  const EVENTS = ["disks", "temperature", "smart", "burn-in", "pools", "checks", "apps", "updates", "backups", "devices", "system", "summary"];
+  const EVENTS = ["disks", "temperature", "smart", "burn-in", "pools", "checks", "power", "apps", "updates", "backups", "devices", "system", "summary"];
   const DEFAULT_EVENTS = EVENTS.filter((e) => e !== "summary");
 
   let { load = api.agents, preview }: { load?: () => Promise<NotificationAgent[]>; /** Opens the first agent at once (screenshots). */ preview?: boolean } = $props();

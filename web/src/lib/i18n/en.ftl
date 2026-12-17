@@ -1360,6 +1360,7 @@ alerts-event-smart = SMART tests
 alerts-event-burn-in = Disk burn-in
 alerts-event-pools = Pool health
 alerts-event-checks = Scrubs and parity checks
+alerts-event-power = UPS and power
 alerts-event-apps = Apps
 alerts-event-updates = Updates
 alerts-event-backups = Backups

@@ -211,6 +211,9 @@ async fn main() -> ExitCode {
             .with(apps::ScreenshotQuery(apps.clone()))
             .with(enzimos_server_system::power::LogsQuery)
             .with(burnin::List)
+            .with(enzimos_server_system::ups::StatusQuery(
+                std::sync::Arc::new(enzimos_server_system::ups::Store::system()),
+            ))
             .with(enzimos_server_system::diagnostics::DiagnosticsQuery {
                 state: storage.clone(),
             })
@@ -273,8 +276,22 @@ async fn main() -> ExitCode {
             .await;
         }
     });
+    let ups_watch = tokio::spawn(async move {
+        let store = enzimos_server_system::ups::Store::system();
+        let store = std::sync::Arc::new(store);
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
+        loop {
+            interval.tick().await;
+            let store = store.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                enzimos_server_system::ups::tick(&store, unix_now())
+            })
+            .await;
+        }
+    });
     let _ = tokio::signal::ctrl_c().await;
     worker.abort();
     schedule.abort();
+    ups_watch.abort();
     ExitCode::SUCCESS
 }

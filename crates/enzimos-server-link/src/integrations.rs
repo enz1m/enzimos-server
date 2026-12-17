@@ -48,6 +48,9 @@ pub struct Integrations {
     session: Option<zbus::Connection>,
     /// Notification ids and the dashboard each opens.
     notifications: Mutex<HashMap<u32, String>>,
+    /// The notification of a shutdown this computer follows, until the user
+    /// keeps the computer on.
+    power_off: Mutex<Option<u32>>,
     lock: Mutex<()>,
 }
 
@@ -67,6 +70,7 @@ impl Integrations {
             locations: None,
             session: None,
             notifications: Mutex::default(),
+            power_off: Mutex::default(),
             lock: Mutex::default(),
         }
     }
@@ -84,6 +88,7 @@ impl Integrations {
                 .map(|p| p.join("enzimos-server-link/locations.json")),
             session: Some(session),
             notifications: Mutex::default(),
+            power_off: Mutex::default(),
             lock: Mutex::default(),
         }
     }
@@ -297,11 +302,69 @@ impl Integrations {
     /// Shows a server event as a desktop notification whose default action
     /// opens the dashboard.
     pub async fn notify(&self, paired: &Paired, title: &str, body: &str) {
-        let Some(session) = &self.session else {
+        self.show(paired, title, body, &[]).await;
+    }
+
+    /// The server shuts down on UPS battery and this computer is on the
+    /// same UPS: shows why and whether this computer follows. Returns
+    /// whether to power off after the warning; a computer running on its own
+    /// battery stays on.
+    pub async fn power_warning(&self, paired: &Paired, reason: &str, in_seconds: u64) -> bool {
+        if self.session.is_none() {
+            return false;
+        }
+        if on_own_battery() {
+            self.show(
+                paired,
+                "Shutting down on UPS battery",
+                &format!("{reason}. This computer runs on its own battery, so it stays on."),
+                &[],
+            )
+            .await;
+            return false;
+        }
+        let id = self
+            .show(
+                paired,
+                "Shutting down on UPS battery",
+                &format!("{reason}. Save your work: this computer shuts down in {in_seconds} seconds too."),
+                &["stay-on", "Keep this computer on"],
+            )
+            .await;
+        *self.power_off.lock().await = id;
+        id.is_some()
+    }
+
+    /// Powers off unless the user kept the computer on.
+    pub async fn power_off(&self) {
+        if self.power_off.lock().await.take().is_none() {
             return;
+        }
+        let system = match zbus::Connection::system().await {
+            Ok(c) => c,
+            Err(e) => return eprintln!("enzimos-server-link: cannot reach logind: {e}"),
+        };
+        if let Err(e) = system
+            .call_method(
+                Some("org.freedesktop.login1"),
+                "/org/freedesktop/login1",
+                Some("org.freedesktop.login1.Manager"),
+                "PowerOff",
+                &(false,),
+            )
+            .await
+        {
+            eprintln!("enzimos-server-link: cannot power off: {e}");
+        }
+    }
+
+    async fn show(&self, paired: &Paired, title: &str, body: &str, extra: &[&str]) -> Option<u32> {
+        let Some(session) = &self.session else {
+            return None;
         };
         let summary = format!("{} · {title}", paired.info.server);
-        let actions = vec!["default", "Open dashboard"];
+        let mut actions = vec!["default", "Open dashboard"];
+        actions.extend_from_slice(extra);
         let hints: HashMap<&str, Variant<'_>> =
             HashMap::from([("desktop-entry", Variant::from("dev.enzim.Settings"))]);
         let reply: zbus::Result<u32> = session
@@ -330,13 +393,23 @@ impl Integrations {
                     open.clear();
                 }
                 open.insert(id, dashboard_url(paired));
+                Some(id)
             }
-            Err(e) => eprintln!("enzimos-server-link: notification not shown: {e}"),
+            Err(e) => {
+                eprintln!("enzimos-server-link: notification not shown: {e}");
+                None
+            }
         }
     }
 
     /// Opens the dashboard when a notification's default action is invoked.
     pub async fn action_invoked(&self, id: u32, action: &str) {
+        if action == "stay-on" {
+            let mut pending = self.power_off.lock().await;
+            if *pending == Some(id) {
+                *pending = None;
+            }
+        }
         if action != "default" {
             self.notifications.lock().await.remove(&id);
             return;
@@ -397,4 +470,21 @@ pub fn sealed(bytes: &[u8]) -> std::io::Result<std::os::fd::OwnedFd> {
         SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL,
     )?;
     Ok(std::os::fd::OwnedFd::from(file))
+}
+
+/// Whether this computer has a battery and no mains power now.
+fn on_own_battery() -> bool {
+    let Ok(entries) = std::fs::read_dir("/sys/class/power_supply") else {
+        return false;
+    };
+    let mut battery = false;
+    for entry in entries.flatten() {
+        let read = |f: &str| std::fs::read_to_string(entry.path().join(f)).unwrap_or_default();
+        match read("type").trim() {
+            "Mains" if read("online").trim() == "1" => return false,
+            "Battery" if read("scope").trim() != "Device" => battery = true,
+            _ => {}
+        }
+    }
+    battery
 }

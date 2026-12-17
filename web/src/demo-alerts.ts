@@ -1,7 +1,7 @@
 // Notification services for the demo screens.
 import type { NotificationAgent } from "./lib/api/generated/NotificationAgent";
 
-const all = ["disks", "temperature", "smart", "burn-in", "pools", "checks", "apps", "updates", "backups", "devices", "system"];
+const all = ["disks", "temperature", "smart", "burn-in", "pools", "checks", "power", "apps", "updates", "backups", "devices", "system"];
 export const agents: NotificationAgent[] = [
   { id: 1, name: "Anna's phone", kind: "ntfy", enabled: true, minLevel: "warning", events: [...all, "summary"], config: { server: "https://ntfy.sh", topic: "tower-7f3k2q" }, secretsSet: [] },
   { id: 2, name: "Email", kind: "smtp", enabled: true, minLevel: "error", events: all, config: { host: "smtp.fastmail.com", port: "587", security: "starttls", user: "anna@example.com", from: "tower@example.com", to: "anna@example.com" }, secretsSet: ["password"] },

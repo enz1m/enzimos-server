@@ -357,6 +357,26 @@ impl<S: Store + 'static> Link<S> {
                     eprintln!("enzimos-server-link: refresh after a credential change failed: {e}");
                 }
             }
+            "power" => {
+                let Ok(p) = serde_json::from_str::<Value>(&data) else {
+                    return;
+                };
+                let reason = p["reason"].as_str().unwrap_or("The UPS battery is low");
+                // Half the server's own warning, so this computer is off first.
+                let wait = (p["inSeconds"].as_u64().unwrap_or(60) / 2).clamp(10, 60);
+                if self
+                    .inner
+                    .integrations
+                    .power_warning(paired, reason, wait)
+                    .await
+                {
+                    let this = self.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_secs(wait)).await;
+                        this.inner.integrations.power_off().await;
+                    });
+                }
+            }
             "notification" => {
                 if let Ok(n) = serde_json::from_str::<Value>(&data) {
                     self.inner

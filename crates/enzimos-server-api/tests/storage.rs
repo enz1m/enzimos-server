@@ -564,3 +564,45 @@ async fn files_go_to_the_root_service_as_the_signed_in_account() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn ups_settings_go_straight_to_the_root_service() {
+    let (state, system) = fixture();
+    let anna = admin(&state).await;
+    system.set("ups", json!({"settings": {"mode": "off"}}));
+    let (status, reply) = send(&state, "GET", "/settings/ups", None, &anna).await;
+    assert_eq!(
+        (status, reply["settings"]["mode"].as_str()),
+        (StatusCode::OK, Some("off"))
+    );
+
+    let params =
+        json!({"mode": "network", "host": "nas.lan", "user": "monuser", "password": "secret"});
+    system.set(
+        "configure-ups",
+        json!({"mode": "network", "passwordSet": true}),
+    );
+    let (status, reply) = send(&state, "PUT", "/settings/ups", Some(params.clone()), &anna).await;
+    assert_eq!(
+        (status, reply["passwordSet"].as_bool()),
+        (StatusCode::OK, Some(true))
+    );
+    assert_eq!(system.calls().last(), Some(&Call::ConfigureUps { params }));
+
+    system.set(
+        "configure-ups",
+        json!("refused:ups-failed: nut-monitor.service did not start"),
+    );
+    let (status, reply) = send(
+        &state,
+        "PUT",
+        "/settings/ups",
+        Some(json!({"mode": "usb"})),
+        &anna,
+    )
+    .await;
+    assert_eq!(
+        (status, reply["code"].as_str()),
+        (StatusCode::CONFLICT, Some("ups-failed"))
+    );
+}

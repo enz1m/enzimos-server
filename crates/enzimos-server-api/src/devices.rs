@@ -904,7 +904,8 @@ async fn set_quota(
 }
 
 /// `GET /api/v1/device/events`: server notifications for administrators'
-/// devices, and changes to this device's own credentials. The stream ends
+/// devices, changes to this device's own credentials, and a shutdown on UPS
+/// battery for devices on the same UPS. The stream ends
 /// when the device is removed.
 async fn device_events(
     State(state): State<AppState>,
@@ -914,6 +915,7 @@ async fn device_events(
     let notifications = auth.device.features.contains(&DeviceFeature::Notifications);
     let account = auth.account.name.clone();
     let device = auth.device.id.clone();
+    let this_device = device.clone();
     let live = BroadcastStream::new(state.updates.subscribe()).filter_map(|u| u.ok());
     let stream = live
         .take_while(move |update| !matches!(update, Update::DeviceRemoved(id) if *id == device))
@@ -921,6 +923,16 @@ async fn device_events(
             let event = match update {
                 Update::Notification(n) if admin && notifications => {
                     Event::default().event("notification").json_data(n)
+                }
+                // Only computers the owner put on the same UPS shut down.
+                Update::Power(p)
+                    if p["devices"]
+                        .as_array()
+                        .is_some_and(|d| d.iter().any(|d| *d == *this_device)) =>
+                {
+                    Event::default().event("power").json_data(
+                        serde_json::json!({ "reason": p["reason"], "inSeconds": p["inSeconds"] }),
+                    )
                 }
                 Update::Credentials(name) if name == account => {
                     Ok(Event::default().event("credentials").data("changed"))

@@ -42,6 +42,9 @@ pub enum Update {
     Credentials(String),
     /// A device was removed, by id; its event stream ends.
     DeviceRemoved(String),
+    /// The server shuts down on UPS battery: `{reason, inSeconds, devices}`.
+    /// The listed paired computers, on the same UPS, shut down too.
+    Power(serde_json::Value),
 }
 
 pub fn routes() -> Router<AppState> {
@@ -181,6 +184,83 @@ pub fn temperature_level(
     } else {
         "ok"
     }
+}
+
+/// What a change of the UPS's state is worth telling, if anything.
+pub fn ups_message(
+    before: &str,
+    now: &str,
+    charge: Option<f64>,
+) -> Option<(NotificationLevel, String, String)> {
+    let charge = charge
+        .map(|c| format!(" The battery is at {c:.0}%."))
+        .unwrap_or_default();
+    match (before, now) {
+        (b, "battery") if b != "battery" && b != "low" => Some((
+            NotificationLevel::Warning,
+            "The server is running on its UPS battery".into(),
+            format!("The power seems to be out.{charge}"),
+        )),
+        (_, "low") if before != "low" => Some((
+            NotificationLevel::Error,
+            "The UPS battery is low".into(),
+            format!("The server shuts down before it runs out.{charge}"),
+        )),
+        ("battery" | "low", "mains") => Some((
+            NotificationLevel::Success,
+            "The power is back".into(),
+            format!("The server runs on mains power again.{charge}"),
+        )),
+        (b, "unreachable") if b != "unreachable" && !b.is_empty() => Some((
+            NotificationLevel::Warning,
+            "The server can't reach its UPS".into(),
+            "Check the UPS's cable or network connection.".into(),
+        )),
+        _ => None,
+    }
+}
+
+/// Every five seconds: tells about the UPS changing state, and when the
+/// server decides to shut down on battery, tells everyone and every paired
+/// device once.
+fn spawn_ups_watch(state: AppState) {
+    tokio::spawn(async move {
+        let mut before = String::new();
+        let mut told_shutdown = false;
+        let mut interval = tokio::time::interval(Duration::from_secs(5));
+        loop {
+            interval.tick().await;
+            let Ok(ups) = state.system.query("ups").await else {
+                continue;
+            };
+            let Some(now) = ups["status"]["state"].as_str().map(String::from) else {
+                before.clear();
+                continue;
+            };
+            if let Some((level, title, body)) =
+                ups_message(&before, &now, ups["status"]["charge"].as_f64())
+            {
+                let _ = notify_about(&state, "power", level, title, body).await;
+            }
+            before = now;
+            if let (Some(reason), false) = (ups["shuttingDown"].as_str(), told_shutdown) {
+                told_shutdown = true;
+                let _ = notify_about(
+                    &state,
+                    "power",
+                    NotificationLevel::Error,
+                    "The server is shutting down on UPS battery".into(),
+                    format!(
+                        "In a minute: {reason}. Paired computers on the same UPS shut down too."
+                    ),
+                )
+                .await;
+                let _ = state.updates.send(Update::Power(
+                    serde_json::json!({ "reason": reason, "inSeconds": 60, "devices": ups["settings"]["devices"] }),
+                ));
+            }
+        }
+    });
 }
 
 /// Tells once when each disk burn-in ends.
@@ -478,6 +558,7 @@ pub async fn check_pools(state: &AppState) -> Result<()> {
 /// [`DISK_CHECK_INTERVAL`] for as long as the service runs.
 pub fn spawn_background(state: AppState) {
     crate::alerts::spawn_summary(state.clone());
+    spawn_ups_watch(state.clone());
     // A finished burn-in is told within a minute.
     let burn_in_state = state.clone();
     tokio::spawn(async move {
@@ -522,6 +603,29 @@ pub fn spawn_background(state: AppState) {
 mod tests {
     use super::*;
     use enzimos_server_protocol::{PoolKind, PoolLayout};
+
+    #[test]
+    fn ups_changes_worth_telling() {
+        let level = |b: &str, n: &str| ups_message(b, n, Some(80.0)).map(|m| m.0);
+        assert_eq!(level("mains", "battery"), Some(NotificationLevel::Warning));
+        assert_eq!(level("", "battery"), Some(NotificationLevel::Warning));
+        assert_eq!(level("battery", "battery"), None);
+        assert_eq!(level("battery", "low"), Some(NotificationLevel::Error));
+        assert_eq!(level("low", "battery"), None);
+        assert_eq!(level("low", "mains"), Some(NotificationLevel::Success));
+        assert_eq!(level("", "mains"), None);
+        assert_eq!(
+            level("mains", "unreachable"),
+            Some(NotificationLevel::Warning)
+        );
+        assert_eq!(level("", "unreachable"), None);
+        assert!(
+            ups_message("mains", "battery", Some(80.0))
+                .unwrap()
+                .2
+                .contains("80%")
+        );
+    }
 
     fn pool(health: &str, replaceable: &[&str]) -> Pool {
         Pool {
