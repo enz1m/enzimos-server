@@ -169,6 +169,7 @@ async fn main() -> ExitCode {
         .with(smart::TestNow {
             state: storage.clone(),
         })
+        .with(enzimos_server_system::network::Change)
         .with(enzimos_server_system::power_settings::SettingsSet {
             state: storage.clone(),
         })
@@ -227,6 +228,8 @@ async fn main() -> ExitCode {
                     apps.clone(),
                 ))
                 .with(enzimos_server_system::config_backup::StatusQuery)
+                .with(enzimos_server_system::network::NetworkQuery)
+                .with(enzimos_server_system::network::BridgesQuery)
                 .with(enzimos_server_system::ups::StatusQuery(
                     std::sync::Arc::new(enzimos_server_system::ups::Store::system()),
                 ))

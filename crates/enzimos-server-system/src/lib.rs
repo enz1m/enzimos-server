@@ -14,6 +14,7 @@ pub mod boot;
 pub mod config_backup;
 pub mod diagnostics;
 pub mod files;
+pub mod network;
 pub mod operation;
 pub mod power;
 pub mod power_settings;

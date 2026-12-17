@@ -367,6 +367,24 @@ impl Service {
         Ok(())
     }
 
+    /// Keeps (`keep`) or undoes the network change waiting for the
+    /// dashboard. A direct call: it must not queue behind other operations
+    /// while the countdown runs.
+    async fn network_confirm(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        keep: bool,
+    ) -> Result<String, Error> {
+        self.check_caller(&header, connection).await?;
+        let out = if keep {
+            crate::network::confirm().await?
+        } else {
+            crate::network::undo().await?
+        };
+        Ok(out.to_string())
+    }
+
     /// The root service's part of a configuration backup. It holds secrets,
     /// so it is a direct call the API encrypts at once, never an operation.
     async fn export_config(
@@ -675,6 +693,7 @@ pub trait ServerSystem {
     fn close_setup(&self) -> zbus::Result<()>;
     fn begin_setup(&self) -> zbus::Result<()>;
     fn abandon_restore(&self, code: &str) -> zbus::Result<()>;
+    fn network_confirm(&self, keep: bool) -> zbus::Result<String>;
     fn bind_tpm(&self, recovery_key: &str) -> zbus::Result<()>;
     fn unlock_disks(&self, target: &str, passphrase: &str, writable: bool) -> zbus::Result<String>;
     fn lock_disks(&self, target: &str) -> zbus::Result<()>;

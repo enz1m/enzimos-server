@@ -11,6 +11,7 @@ pub mod dashboard;
 pub mod devices;
 pub mod error;
 pub mod files;
+pub mod network;
 pub mod peers;
 mod random;
 pub mod restic;
@@ -403,6 +404,7 @@ pub fn router(state: AppState) -> Router {
         .merge(accounts::routes())
         .merge(settings::routes())
         .merge(config_backup::routes())
+        .merge(network::routes())
         .merge(apps::routes())
         .merge(files::routes())
         .merge(alerts::routes())

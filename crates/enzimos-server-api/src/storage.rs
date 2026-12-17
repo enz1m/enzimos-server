@@ -37,6 +37,7 @@ pub const OPERATIONS: &[&str] = &[
     "disk-burn-in-stop",
     "smart-settings-set",
     "power-settings-set",
+    "network-change",
     "disk-replace",
     "share-set",
     "share-remove",

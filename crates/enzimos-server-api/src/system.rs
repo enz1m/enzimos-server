@@ -61,6 +61,10 @@ pub enum Call {
     },
     /// The root service's part of a configuration backup.
     ExportConfig,
+    /// Keeps or undoes the network change waiting for the dashboard.
+    NetworkConfirm {
+        keep: bool,
+    },
     /// Restores the root service's part of a configuration backup.
     RestoreConfig {
         bundle: Value,
@@ -158,6 +162,8 @@ const CODES: &[&str] = &[
     "setup-running",
     "disk-busy",
     "pool-in-use",
+    "network-failed",
+    "network-pending",
     "catalogue-unavailable",
     "already-installed",
     "policy",
@@ -315,6 +321,7 @@ impl SystemClient for BusSystem {
                     .abandon_restore(&code)
                     .await
                     .map(|()| "null".to_owned()),
+                Call::NetworkConfirm { keep } => proxy.network_confirm(keep).await,
             }
             .map_err(bus_error)?;
             serde_json::from_str(&answer).map_err(Error::internal)
@@ -383,6 +390,12 @@ impl SystemClient for FixedSystem {
             Call::Files { action, .. } => format!("files-{action}"),
             Call::ConfigureUps { .. } => "configure-ups".into(),
             Call::ExportConfig => "export-config".into(),
+            Call::NetworkConfirm { keep } => if *keep {
+                "network-keep"
+            } else {
+                "network-undo"
+            }
+            .into(),
             Call::RestoreConfig { .. } => "restore-config".into(),
             Call::RestoreFinish { .. } => "restore-finish".into(),
             Call::CloseSetup => "close-setup".into(),
