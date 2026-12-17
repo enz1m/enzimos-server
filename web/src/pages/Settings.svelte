@@ -38,7 +38,7 @@
     showUpdates?: boolean;
     loadLogs?: (source: string, opts?: { since?: string; search?: string }) => Promise<{ logs: string }>;
     /** The Notifications section's loader (demo data). */
-    notifications?: { load?: () => Promise<NotificationAgent[]> };
+    notifications?: { load?: () => Promise<NotificationAgent[]>; preview?: boolean };
     /** The Disk checks section's loader (demo data). */
     diskChecks?: { load?: () => Promise<SmartSettings> };
   } = $props();
@@ -100,6 +100,12 @@
     } catch (e) {
       logs = describe(e);
     }
+  }
+  function downloadDiagnostics() {
+    const a = document.createElement("a");
+    a.href = "/api/v1/settings/diagnostics";
+    a.download = "";
+    a.click();
   }
   function saveLogs() {
     const a = document.createElement("a");
@@ -171,7 +177,7 @@
   </Section>
 {/if}
 
-<Section title={t("settings-maintenance")}>
+<Section title={t("settings-maintenance")} description={t("settings-maintenance-description")}>
   <Row icon="scroll-text" title={t("settings-logs")} subtitle={t("settings-logs-hint")}>
     {#snippet trailing()}
       <Select label={t("settings-logs-source")} bind:value={source} options={sources.map((value) => ({ value, label: t(`settings-logs-${value}`) }))} />
@@ -179,7 +185,7 @@
     {/snippet}
   </Row>
   <Row icon="archive" title={t("settings-diagnostics")} subtitle={t("settings-diagnostics-hint")}>
-    {#snippet trailing()}<a class="button-link" href="/api/v1/settings/diagnostics" download>{t("settings-diagnostics-download")}</a>{/snippet}
+    {#snippet trailing()}<Button icon="download" onclick={downloadDiagnostics}>{t("settings-diagnostics-download")}</Button>{/snippet}
   </Row>
   <Row icon="refresh-cw" title={t("settings-restart")} subtitle={t("settings-restart-hint")}>
     {#snippet trailing()}<Button onclick={() => askPower("restart")}>{t("settings-restart-button")}</Button>{/snippet}
@@ -224,7 +230,5 @@
 <style>
   .log-tools { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--enz-space-6); margin-bottom: var(--enz-space-5); }
   .log-tools .search { flex: 1; min-width: 220px; }
-  .button-link { display: inline-flex; align-items: center; height: 24px; padding: 0 var(--enz-space-6); border-radius: var(--enz-shape-button); background: var(--enz-overlay-hover); color: var(--enz-text); font-size: var(--enz-text-label); font-weight: var(--enz-weight-medium); text-decoration: none; }
-  .button-link:hover { background: var(--enz-overlay-pressed); }
   .logs { margin: 0; max-height: 65vh; overflow: auto; padding: var(--enz-space-5); border-radius: var(--enz-shape-row); background: var(--enz-surface-alt); color: var(--enz-text); font-family: var(--enz-font-mono); font-size: var(--enz-text-footnote); white-space: pre-wrap; word-break: break-all; }
 </style>

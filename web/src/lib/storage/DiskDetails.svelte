@@ -55,64 +55,25 @@
   let mode = $state("write");
   const hours = (seconds: number) => Math.max(1, Math.round(seconds / 3600));
   const counters = ["reallocated", "pending", "uncorrectable", "crcErrors", "mediaErrors"] as const;
+  const testName = (kind: string) => (/short/i.test(kind) ? t("disk-test-quick") : /extended|long/i.test(kind) ? t("disk-test-full") : kind);
+  // Tests are logged at the disk's power-on hours.
+  function ago(hours?: number) {
+    if (hours == null || smart?.powerOnHours == null) return "";
+    const h = Math.max(0, smart.powerOnHours - hours);
+    return h < 1 ? t("disk-test-just-now") : h < 48 ? t("disk-test-hours-ago", { hours: h }) : t("disk-test-days-ago", { days: Math.round(h / 24) });
+  }
 </script>
 
 <Dialog bind:open title={disk.disk.model || disk.disk.name} wide>
   <div class="body">
     <p class="meta">{[disk.disk.name, bytes(disk.disk.sizeBytes), transportName(disk.disk.transport), disk.disk.serial].filter(Boolean).join(" · ")}</p>
-    {#if error}
-      <p class="error" role="alert">{error}</p>
-    {:else if !smart}
-      <p class="meta">{t("loading")}</p>
-    {:else if !smart.available}
-      <Row icon="info" title={t("disk-smart-none")} subtitle={t("disk-smart-none-hint")} />
-    {:else}
-      <div class="facts">
-        <div><span>{t("disk-temperature")}</span><strong>{smart.temperature != null ? `${smart.temperature} °C` : "–"}</strong></div>
-        <div><span>{t("disk-hours")}</span><strong>{smart.powerOnHours != null ? t("disk-hours-value", { hours: smart.powerOnHours, years: (smart.powerOnHours / 8766).toFixed(1) }) : "–"}</strong></div>
-        <div><span>{t("disk-health")}</span><strong>{t(`health-${disk.disk.health}`)}</strong></div>
-      </div>
-      {#if smart.testRemainingPercent}
-        <Row icon="scan-search" title={t("disk-test-running", { remaining: smart.testRemainingPercent })} />
-      {/if}
-      <div class="buttons">
-        <Button icon="scan-search" disabled={!smart.canTest || !!smart.testRemainingPercent} onclick={() => test("short")}>{t("disk-test-short")}</Button>
-        <Button icon="scan-search" disabled={!smart.canTest || !!smart.testRemainingPercent} onclick={() => test("long")}>{t("disk-test-long")}</Button>
-        {#if !smart.canTest}<span class="meta">{t("disk-test-unsupported")}</span>{/if}
-      </div>
-      <h3>{t("disk-tests")}</h3>
-      {#if smart.tests.length === 0}
-        <p class="meta">{t("disk-tests-none")}</p>
-      {:else}
-        <table>
-          <thead><tr><th>{t("disk-test-kind")}</th><th>{t("disk-test-result")}</th><th class="num">{t("disk-test-at")}</th></tr></thead>
-          <tbody>
-            {#each smart.tests.slice(0, 6) as test, i (i)}
-              <tr class:bad={!test.passed}><td>{test.kind}</td><td>{test.result}</td><td class="num">{test.hours != null ? t("disk-test-hours", { hours: test.hours }) : ""}</td></tr>
-            {/each}
-          </tbody>
-        </table>
-      {/if}
-      <details>
-        <summary>{t("disk-attributes", { count: smart.attributes.length })}</summary>
-        <table>
-          <thead><tr><th>ID</th><th>{t("disk-attribute")}</th><th class="num">{t("disk-attribute-value")}</th><th class="num">{t("disk-attribute-worst")}</th><th class="num">{t("disk-attribute-threshold")}</th><th>{t("disk-attribute-raw")}</th></tr></thead>
-          <tbody>
-            {#each smart.attributes as a, i (i)}
-              <tr class:bad={a.failing}><td>{a.id ?? ""}</td><td>{a.name}</td><td class="num">{a.value ?? ""}</td><td class="num">{a.worst ?? ""}</td><td class="num">{a.threshold ?? ""}</td><td>{a.raw}</td></tr>
-            {/each}
-          </tbody>
-        </table>
-      </details>
-    {/if}
-
     {#if empty || burnIn}
       <h3>{t("burn-in")}</h3>
       {#if running && burnIn}
-        <Row icon="refresh-cw" title={t(`burn-in-phase-${burnIn.phase}`, { percent: burnIn.percent })} subtitle={t("burn-in-started", { when: relativeTime(burnIn.started), mode: t(`burn-in-mode-${burnIn.mode}`) })}>
+        <Row icon="refresh-cw" title={t(`burn-in-phase-${burnIn.phase}`)} subtitle={t("burn-in-started", { when: relativeTime(burnIn.started), mode: t(`burn-in-mode-${burnIn.mode}`) })}>
           {#snippet trailing()}<Button variant="destructive" onclick={() => (stopOpen = true)}>{t("burn-in-stop")}</Button>{/snippet}
         </Row>
-        <div class="meter"><Meter label={t("burn-in")} value={burnIn.percent} max={100} /></div>
+        <div class="meter"><Meter label={t("burn-in")} value={burnIn.percent} max={100} /><span>{burnIn.percent}%</span></div>
       {:else if burnIn && burnIn.finished}
         <Row icon={burnIn.result === "passed" ? "circle-check" : "triangle-alert"} title={t(`burn-in-result-${burnIn.result ?? "failed"}`)} subtitle={`${relativeTime(burnIn.finished)} · ${burnIn.detail}`}>
           {#snippet trailing()}<Badge tone={burnIn.result === "passed" ? "success" : burnIn.result === "stopped" ? "warning" : "error"}>{t(`burn-in-badge-${burnIn.result ?? "failed"}`)}</Badge>{/snippet}
@@ -135,6 +96,52 @@
         </Row>
       {/if}
     {/if}
+    {#if error}
+      <p class="error" role="alert">{error}</p>
+    {:else if !smart}
+      <p class="meta">{t("loading")}</p>
+    {:else if !smart.available}
+      <Row icon="info" title={t("disk-smart-none")} subtitle={t("disk-smart-none-hint")} />
+    {:else}
+      <div class="facts">
+        <div><span>{t("disk-temperature")}</span><strong>{smart.temperature != null ? `${smart.temperature} °C` : "–"}</strong></div>
+        <div><span>{t("disk-hours")}</span><strong>{smart.powerOnHours != null ? t("disk-years", { years: (smart.powerOnHours / 8766).toFixed(1) }) : "–"}</strong>{#if smart.powerOnHours != null}<small>{t("disk-hours-value", { hours: smart.powerOnHours })}</small>{/if}</div>
+        <div><span>{t("disk-health")}</span><strong>{t(`health-${disk.disk.health}`)}</strong></div>
+      </div>
+      {#if smart.testRemainingPercent}
+        <Row icon="scan-search" title={t("disk-test-running", { remaining: smart.testRemainingPercent })} />
+      {/if}
+      <div class="buttons">
+        <Button icon="scan-search" disabled={!smart.canTest || !!smart.testRemainingPercent} onclick={() => test("short")}>{t("disk-test-short")}</Button>
+        <Button icon="scan-search" disabled={!smart.canTest || !!smart.testRemainingPercent} onclick={() => test("long")}>{t("disk-test-long")}</Button>
+        {#if !smart.canTest}<span class="meta">{t("disk-test-unsupported")}</span>{/if}
+      </div>
+      <h3>{t("disk-tests")}</h3>
+      {#if smart.tests.length === 0}
+        <p class="meta">{t("disk-tests-none")}</p>
+      {:else}
+        <table>
+          <thead><tr><th>{t("disk-test-kind")}</th><th>{t("disk-test-result")}</th><th class="num">{t("disk-test-at")}</th></tr></thead>
+          <tbody>
+            {#each smart.tests.slice(0, 6) as test, i (i)}
+              <tr class:bad={!test.passed}><td>{testName(test.kind)}</td><td>{test.passed ? t("disk-test-passed") : test.result}</td><td class="num">{ago(test.hours)}</td></tr>
+            {/each}
+          </tbody>
+        </table>
+      {/if}
+      <details>
+        <summary>{t("disk-attributes", { count: smart.attributes.length })}</summary>
+        <table>
+          <thead><tr><th>ID</th><th>{t("disk-attribute")}</th><th class="num">{t("disk-attribute-value")}</th><th class="num">{t("disk-attribute-worst")}</th><th class="num">{t("disk-attribute-threshold")}</th><th>{t("disk-attribute-raw")}</th></tr></thead>
+          <tbody>
+            {#each smart.attributes as a, i (i)}
+              <tr class:bad={a.failing}><td>{a.id ?? ""}</td><td>{a.name}</td><td class="num">{a.value ?? ""}</td><td class="num">{a.worst ?? ""}</td><td class="num">{a.threshold ?? ""}</td><td>{a.raw}</td></tr>
+            {/each}
+          </tbody>
+        </table>
+      </details>
+    {/if}
+
   </div>
   {#snippet actions()}<Button autofocus onclick={() => (open = false)}>{t("close")}</Button>{/snippet}
 </Dialog>
@@ -183,7 +190,9 @@
   .num { text-align: end; font-variant-numeric: tabular-nums; }
   tr.bad td { color: var(--enz-tone-error-fg); font-weight: var(--enz-weight-semibold); }
   details summary { cursor: pointer; color: var(--enz-text-muted); font-size: var(--enz-text-label); margin-bottom: var(--enz-space-3); }
-  .meter { padding: 0 0 var(--enz-space-2); }
+  .meter { display: flex; align-items: center; gap: var(--enz-space-4); padding: 0 0 var(--enz-space-2); font-variant-numeric: tabular-nums; }
+  .meter :global(:first-child) { flex: 1; }
+  .facts small { color: var(--enz-text-muted); font-size: var(--enz-text-footnote); }
   .form { display: flex; flex-direction: column; gap: var(--enz-space-5); color: var(--enz-text); }
   .line { display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-6); }
 </style>

@@ -5,7 +5,7 @@
   import { api, finished, type SmartSettings } from "../api/client";
   import { describe, describeOperationError } from "../errors";
   import { t } from "../i18n";
-  import { Button, Row, Section, Select, TextField, showToast } from "../ui";
+  import { Button, Row, Section, Select, showToast } from "../ui";
 
   let { load = api.smartSettings }: { load?: () => Promise<SmartSettings> } = $props();
   let settings = $state<SmartSettings | null>(null);
@@ -14,7 +14,7 @@
   let busy = $state(false);
   // The limits as typed, in °C.
   const KEYS = ["hddWarning", "hddCritical", "ssdWarning", "ssdCritical"] as const;
-  let temps = $state<Record<string, string>>({});
+  let temps = $state<Record<string, number | string>>({});
   onMount(async () => {
     try {
       settings = await load();
@@ -27,6 +27,8 @@
   const current = $derived(settings ? { ...settings, ...Object.fromEntries(KEYS.map((k) => [k, Number(temps[k]) || 0])) } : null);
   const schedules = (kinds: string[]) => kinds.map((value) => ({ value, label: t(`check-schedule-${value}`) }));
   const changed = $derived(current !== null && JSON.stringify(current) !== saved);
+  const okPair = (w: number, c: number) => w >= 25 && w < c && c <= 95;
+  const invalid = $derived(!!current && !(okPair(current.hddWarning, current.hddCritical) && okPair(current.ssdWarning, current.ssdCritical)));
   async function save() {
     if (!current) return;
     const next = current;
@@ -58,24 +60,24 @@
     <Row icon="scan-search" title={t("disk-checks-long")} subtitle={t("disk-checks-long-hint")}>
       {#snippet trailing()}<Select label={t("disk-checks-long")} bind:value={settings!.long} options={schedules(["weekly", "monthly", "off"])} />{/snippet}
     </Row>
-    <div class="limits">
-      <span class="legend">{t("disk-checks-temperatures")}</span>
-      <div class="grid">
-        <TextField label={t("disk-checks-hdd-warning")} bind:value={temps.hddWarning} />
-        <TextField label={t("disk-checks-hdd-critical")} bind:value={temps.hddCritical} />
-        <TextField label={t("disk-checks-ssd-warning")} bind:value={temps.ssdWarning} />
-        <TextField label={t("disk-checks-ssd-critical")} bind:value={temps.ssdCritical} />
-      </div>
-    </div>
+    {#each [["hdd", "hard-drive"], ["ssd", "zap"]] as [kind, icon] (kind)}
+      <Row {icon} title={t(`disk-checks-${kind}`)} subtitle={t("disk-checks-temperature-hint")}>
+        {#snippet trailing()}
+          <label class="degrees">{t("disk-checks-warm")}<input type="number" inputmode="numeric" min="25" max="95" bind:value={temps[`${kind}Warning`]} />°C</label>
+          <label class="degrees">{t("disk-checks-hot")}<input type="number" inputmode="numeric" min="25" max="95" bind:value={temps[`${kind}Critical`]} />°C</label>
+        {/snippet}
+      </Row>
+    {/each}
+    {#if invalid}<p class="error">{t("disk-checks-invalid")}</p>{/if}
     {#if changed}
-      <div class="save"><Button variant="primary" disabled={busy} onclick={save}>{t("disk-checks-save")}</Button></div>
+      <div class="save"><Button variant="primary" disabled={busy || invalid} onclick={save}>{t("disk-checks-save")}</Button></div>
     {/if}
   {/if}
 </Section>
 
 <style>
-  .limits { display: flex; flex-direction: column; gap: var(--enz-space-4); padding: var(--enz-space-4) var(--enz-space-5); }
-  .legend { font-size: var(--enz-text-footnote); font-weight: var(--enz-weight-medium); color: var(--enz-text-muted); }
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: var(--enz-space-5); }
+  .degrees { display: inline-flex; align-items: center; gap: var(--enz-space-3); font-size: var(--enz-text-label); color: var(--enz-text-muted); }
+  .degrees input { width: 64px; height: 28px; padding: 0 var(--enz-space-3); border: var(--enz-stroke-hairline) solid var(--enz-border); border-radius: var(--enz-shape-field); background: var(--enz-surface); color: var(--enz-text); font: inherit; text-align: end; }
+  .error { margin: 0; padding: 0 var(--enz-space-5); color: var(--enz-error); font-size: var(--enz-text-label); }
   .save { display: flex; justify-content: flex-end; padding: var(--enz-space-2) var(--enz-space-5) var(--enz-space-3); }
 </style>

@@ -32,7 +32,7 @@
   const EVENTS = ["disks", "temperature", "smart", "burn-in", "pools", "checks", "apps", "updates", "backups", "devices", "system", "summary"];
   const DEFAULT_EVENTS = EVENTS.filter((e) => e !== "summary");
 
-  let { load = api.agents }: { load?: () => Promise<NotificationAgent[]> } = $props();
+  let { load = api.agents, preview }: { load?: () => Promise<NotificationAgent[]>; /** Opens the first agent at once (screenshots). */ preview?: boolean } = $props();
   let agents = $state<NotificationAgent[] | null>(null);
   let summaryHour = $state("off");
   let error = $state("");
@@ -46,7 +46,8 @@
     }
   }
   onMount(async () => {
-    refresh();
+    await refresh();
+    if (preview && agents?.[1]) start(agents[1]);
     try {
       const s = await api.alertSettings();
       summaryHour = s.summaryHour === undefined ? "off" : String(s.summaryHour);
@@ -121,7 +122,9 @@
       busy = false;
     }
   }
+  let confirmRemove = $state(false);
   async function remove() {
+    confirmRemove = false;
     if (!editing) return;
     try {
       await api.removeAgent(editing.id);
@@ -162,16 +165,18 @@
     >
       {#snippet trailing()}
         {#if agent.lastError}<Badge tone="error">{t("alerts-failing")}</Badge>{:else if !agent.enabled}<Badge>{t("alerts-off")}</Badge>{/if}
-        <Button onclick={() => test(agent)}>{t("alerts-test")}</Button>
       {/snippet}
+      {#snippet aside()}<Button onclick={() => test(agent)}>{t("alerts-test")}</Button>{/snippet}
     </Row>
   {/each}
   <Row icon="calendar-clock" title={t("alerts-summary")} subtitle={t("alerts-summary-hint")}>
-    {#snippet trailing()}<Select label={t("alerts-summary")} value={summaryHour} options={hours} onchange={saveSummary} />{/snippet}
+    {#snippet trailing()}
+      {#if agents && agents.length === 0}<span class="muted">{t("alerts-summary-needs-service")}</span>{:else}<Select label={t("alerts-summary")} value={summaryHour} options={hours} onchange={saveSummary} />{/if}
+    {/snippet}
   </Row>
 </Section>
 
-<Dialog bind:open title={editing ? editing.name : t("alerts-add")} wide>
+<Dialog bind:open title={editing ? t("alerts-change", { name: editing.name }) : t("alerts-add")} wide>
   <div class="form">
     {#if !editing}
       <div class="line"><span>{t("alerts-kind")}</span><Select label={t("alerts-kind")} bind:value={kind} options={KINDS.map((k) => ({ value: k, label: t(`alerts-kind-${k}`) }))} /></div>
@@ -204,13 +209,22 @@
       </div>
     </fieldset>
     <div class="line"><span>{t("alerts-enabled")}</span><Switch label={t("alerts-enabled")} bind:checked={enabled} /></div>
+    {#if missing || events.length === 0}<p class="muted">{events.length === 0 ? t("alerts-needs-event") : t("alerts-needs-fields")}</p>{/if}
     {#if formError}<p class="error" role="alert">{formError}</p>{/if}
   </div>
   {#snippet actions()}
-    {#if editing}<Button variant="destructive" icon="trash-2" onclick={remove}>{t("alerts-remove")}</Button>{/if}
+    {#if editing}<Button variant="destructive" icon="trash-2" onclick={() => (confirmRemove = true)}>{t("alerts-remove")}</Button><span class="spacer"></span>{/if}
     <Button onclick={() => (open = false)}>{t("cancel")}</Button>
     <Button disabled={busy || missing || events.length === 0} onclick={() => save(true)}>{t("alerts-save-test")}</Button>
     <Button variant="primary" disabled={busy || missing || events.length === 0} onclick={() => save(false)}>{t("alerts-save")}</Button>
+  {/snippet}
+</Dialog>
+
+<Dialog bind:open={confirmRemove} title={t("alerts-remove-title", { name: editing?.name ?? "" })}>
+  <p class="muted">{t("alerts-remove-body")}</p>
+  {#snippet actions()}
+    <Button autofocus onclick={() => (confirmRemove = false)}>{t("cancel")}</Button>
+    <Button variant="destructive" onclick={remove}>{t("alerts-remove")}</Button>
   {/snippet}
 </Dialog>
 
@@ -223,4 +237,6 @@
   .events { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: var(--enz-space-3) var(--enz-space-6); }
   .events label { display: flex; align-items: center; gap: var(--enz-space-3); cursor: pointer; }
   .error { margin: 0; color: var(--enz-error); }
+  .muted { margin: 0; color: var(--enz-text-muted); font-size: var(--enz-text-label); }
+  .spacer { flex: 1; }
 </style>
