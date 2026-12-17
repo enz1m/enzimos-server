@@ -31,7 +31,7 @@
     /** The VPN section's loaders (demo data). */
     vpn?: { load?: () => Promise<VpnOverview>; addPeer?: typeof api.addVpnPeer; preview?: { settings?: boolean; added?: VpnPeerAdded } };
     /** Opens a dialog at once (demo). */
-    preview?: "address" | "bond" | "rename" | "renamed";
+    preview?: "address" | "bond" | "rename" | "renamed" | "share";
   } = $props();
 
   let net = $state<NetworkOverview | null>(null);
@@ -60,6 +60,7 @@
     }, 2000);
     return () => clearInterval(timer);
   });
+  const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
   const left = $derived(net?.pending ? Math.max(0, net.pending.revertAt - now) : 0);
   let deciding = $state(false);
   async function decide(keepIt: boolean) {
@@ -141,6 +142,7 @@
 
   // Sharing the wired connection, and removing what this server made.
   let shareOpen = $state(false);
+  let shareShown = false;
   let removeOpen = $state(false);
   let removing = $state<NetInterface | null>(null);
   function toggleSharing(on: boolean) {
@@ -184,16 +186,17 @@
     if (!net) return;
     if (preview === "address" && !addressOpen && !editing) editAddress(shown.find((i) => i.primary) ?? shown[0]);
     if (preview === "bond" && !bondOpen && !bondMembers.length) startBond();
+    if (preview === "share" && !shareOpen && !shareShown) ((shareShown = true), (shareOpen = true));
   });
 </script>
 
 <PageHeader title={t("net-title")} description={t("net-description")} />
 
 {#if net?.pending}
-  <div class="pending" role="alert">
+  <div class="pending">
     <div>
-      <strong>{unreachable ? t("net-reconnecting") : t("net-pending-title", { what: net.pending.what })}</strong>
-      <p>{t("net-pending-body", { seconds: left })}</p>
+      <strong role="alert">{unreachable ? t("net-reconnecting") : t("net-pending-title")}</strong>
+      <p aria-live="off">{t("net-pending-body", { what: net.pending.what, time: clock(left) })}</p>
     </div>
     <div class="buttons">
       <Button disabled={deciding || unreachable} onclick={() => decide(false)}>{t("net-undo")}</Button>
@@ -213,8 +216,8 @@
 
   <Section title={t("net-interfaces")} description={t("net-interfaces-hint")}>
     {#snippet actions()}
-      {#if freeWired.length >= 2}<Button onclick={startBond}>{t("net-bond-add")}</Button>{/if}
-      {#if vlanParents.length}<Button onclick={startVlan}>{t("net-vlan-add")}</Button>{/if}
+      {#if freeWired.length >= 2}<Button icon="plus" onclick={startBond}>{t("net-bond-add")}</Button>{/if}
+      {#if vlanParents.length}<Button icon="plus" onclick={startVlan}>{t("net-vlan-add")}</Button>{/if}
     {/snippet}
     {#each shown as i (i.name)}
       <Row icon={i.kind === "wifi" ? "network" : "network"} title={`${i.name} · ${kindLabel(i)}`} subtitle={subtitle(i)} detail={i.addresses.filter((a) => a.includes(":") && !a.startsWith("fe80")).join(", ") || undefined}>
@@ -236,7 +239,7 @@
   <Vpn {server} {...vpn} />
 
   <Section title={t("net-tailscale-title")}>
-    <Row icon="globe" title="Tailscale" subtitle={t("net-tailscale-hint")}>
+    <Row icon="key-round" title="Tailscale" subtitle={t("net-tailscale-hint")}>
       {#snippet trailing()}<Button onclick={() => onnavigate?.("apps")}>{t("net-tailscale-open")}</Button>{/snippet}
     </Row>
   </Section>
@@ -254,7 +257,10 @@
   {#snippet form()}
     <IpFields bind:value={ip} />
     {#if canMtu}
-      <TextField label={t("net-mtu")} type="number" bind:value={mtu} placeholder="1500" hint={t("net-mtu-hint")} />
+      <details class="advanced" open={!!mtu}>
+        <summary>{t("net-advanced")}</summary>
+        <TextField label={t("net-mtu")} type="number" bind:value={mtu} placeholder="1500" hint={t("net-mtu-hint")} />
+      </details>
     {/if}
     <p class="note">{t("net-revert-note")}</p>
   {/snippet}
@@ -278,7 +284,7 @@
     <fieldset>
       <legend>{t("net-bond-members")}</legend>
       {#each freeWired as i (i.name)}
-        <label class="check"><input type="checkbox" checked={bondMembers.includes(i.name)} onchange={() => toggleMember(i.name)} />{i.name}<span class="muted">{subtitle(i)}</span></label>
+        <label class="check"><input type="checkbox" checked={bondMembers.includes(i.name)} onchange={() => toggleMember(i.name)} /><span class="member"><span>{i.name}</span><span class="muted">{subtitle(i)}</span></span></label>
       {/each}
     </fieldset>
     <p class="note">{t("net-revert-note")}</p>
@@ -315,7 +321,17 @@
   done={t("net-applied")}
   request={() => ({ operation: "network-change", params: { change: "lan-bridge" } })}
   ondone={refresh}
-/>
+>
+  {#snippet form()}
+    <p>{t("net-share-explain")}</p>
+    <ul class="effects">
+      <li>{t("net-share-effect-move")}</li>
+      <li>{t("net-share-effect-drop")}</li>
+      <li>{t("net-share-effect-vms")}</li>
+    </ul>
+    <p class="note">{t("net-revert-note")}</p>
+  {/snippet}
+</ChangeDialog>
 
 <ChangeDialog
   bind:open={removeOpen}
@@ -339,7 +355,7 @@
     </div>
   {:else}
     <form onsubmit={(e) => { e.preventDefault(); doRename(); }}>
-      <TextField label={t("net-rename-name")} bind:value={newName} placeholder={net?.hostname ?? ""} hint={t("net-rename-hint")} autocomplete="off" error={renameError} />
+      <TextField label={t("net-rename-name")} bind:value={newName} hint={t("net-rename-hint")} autocomplete="off" error={renameError} />
       <ul class="effects">
         <li>{t("net-rename-effect-address")}</li>
         <li>{t("net-rename-effect-certificate")}</li>
@@ -349,10 +365,11 @@
   {/if}
   {#snippet actions()}
     {#if renamed}
+      <Button onclick={() => (renameOpen = false)}>{t("close")}</Button>
       <Button variant="primary" autofocus onclick={() => (location.href = `https://${renamed!.host}${port}/`)}>{t("net-renamed-open", { host: renamed.host })}</Button>
     {:else}
       <Button onclick={() => (renameOpen = false)}>{t("cancel")}</Button>
-      <Button variant="primary" disabled={renaming || !newName.trim()} onclick={doRename}>{t("net-rename")}</Button>
+      <Button variant="primary" disabled={renaming || !newName.trim()} onclick={doRename}>{t("net-rename-confirm")}</Button>
     {/if}
   {/snippet}
 </Dialog>
@@ -360,7 +377,8 @@
 <style>
   .pending {
     display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-6);
-    margin-bottom: var(--enz-space-8); padding: var(--enz-space-6) var(--enz-space-7);
+    position: sticky; top: var(--enz-space-4); z-index: 1;
+    padding: var(--enz-space-6) var(--enz-space-7);
     border-radius: var(--enz-shape-row); background: var(--enz-warning-soft); color: var(--enz-text);
   }
   .pending p { margin: var(--enz-space-2) 0 0; color: var(--enz-text-muted); }
@@ -370,7 +388,11 @@
   .hint, .note { margin: 0; color: var(--enz-text-muted); font-size: var(--enz-text-label); }
   fieldset { display: flex; flex-direction: column; gap: var(--enz-space-3); margin: 0; padding: 0; border: 0; }
   legend { margin-bottom: var(--enz-space-2); padding: 0; font-weight: var(--enz-weight-semibold); color: var(--enz-text); }
-  .check { display: flex; align-items: center; gap: var(--enz-space-3); cursor: pointer; }
+  .check { display: flex; align-items: flex-start; gap: var(--enz-space-4); cursor: pointer; }
+  .check input { margin-top: 3px; }
+  .member { display: flex; flex-direction: column; gap: var(--enz-space-1); }
+  .line :global(.select) { flex: none; }
+  .advanced summary { cursor: pointer; color: var(--enz-text-muted); font-size: var(--enz-text-label); margin-bottom: var(--enz-space-4); }
   .muted { color: var(--enz-text-muted); font-size: var(--enz-text-label); }
   form, .renamed { display: flex; flex-direction: column; gap: var(--enz-space-5); }
   .renamed p { margin: 0; }

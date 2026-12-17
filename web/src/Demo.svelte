@@ -151,7 +151,7 @@
       <Network
         server="tower"
         load={async () => (initial === "network-pending" ? networkPending : demoNetwork)}
-        preview={initial === "network-address" ? "address" : initial === "network-bond" ? "bond" : initial === "network-rename" ? "rename" : initial === "network-renamed" ? "renamed" : undefined}
+        preview={initial === "network-address" ? "address" : initial === "network-bond" ? "bond" : initial === "network-rename" ? "rename" : initial === "network-renamed" ? "renamed" : initial === "network-share" ? "share" : undefined}
         vpn={{
           load: async () => (initial === "network-vpn-off" ? vpnOff : demoVpn),
           addPeer: async () => vpnAdded,

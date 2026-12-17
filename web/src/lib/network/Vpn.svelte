@@ -8,7 +8,7 @@
   import { bytes, relativeTime } from "../format";
   import { t } from "../i18n";
   import ChangeDialog from "../storage/ChangeDialog.svelte";
-  import { Badge, Button, Dialog, Row, Section, Switch, TextField } from "../ui";
+  import { Badge, Button, Dialog, Icon, Row, Section, Switch, TextField } from "../ui";
 
   let {
     load = api.vpn,
@@ -113,12 +113,13 @@
         <Button onclick={editSettings}>{t("vpn-change")}</Button>
       {/snippet}
     </Row>
-    <Row icon="globe" title={t("vpn-router")} subtitle={t("vpn-router-hint", { port: String(vpn.port) })} />
+    <Row icon="info" title={t("vpn-router")} subtitle={t("vpn-router-hint", { port: String(vpn.port) })} />
+    {#if vpn.peers.length}<p class="subhead">{t("vpn-peers")}</p>{/if}
     {#each vpn.peers as peer (peer.id)}
       <Row icon={peer.device ? "laptop" : "smartphone"} title={peer.name} subtitle={peerLine(peer)}>
         {#snippet trailing()}
           {#if peer.device}<Badge>{t("vpn-peer-paired")}</Badge>{/if}
-          <Button onclick={() => ((removing = peer), (removeOpen = true))}>{t("vpn-peer-remove")}</Button>
+          <Button onclick={() => ((removing = peer), (removeOpen = true))}>{t("vpn-peer-remove-button")}</Button>
         {/snippet}
       </Row>
     {:else}
@@ -136,12 +137,12 @@
   ondone={refresh}
 >
   {#snippet form()}
-    <div class="line"><span><strong>{t("vpn-enabled")}</strong></span><Switch label={t("vpn-enabled")} bind:checked={enabled} /></div>
+    <div class="line"><span>{t("vpn-enabled")}</span><Switch label={t("vpn-enabled")} bind:checked={enabled} /></div>
     {#if enabled}
       <TextField label={t("vpn-endpoint")} bind:value={endpoint} placeholder="home.example.net" hint={t("vpn-endpoint-hint")} autocomplete="off" />
       <TextField label={t("vpn-port")} type="number" bind:value={port} hint={t("vpn-port-hint")} />
       <div class="line">
-        <span><strong>{t("vpn-lan")}</strong><small>{t("vpn-lan-hint")}</small></span>
+        <span>{t("vpn-lan")}<small>{t("vpn-lan-hint")}</small></span>
         <Switch label={t("vpn-lan")} bind:checked={lanAccess} />
       </div>
     {/if}
@@ -164,7 +165,7 @@
       <div class="qr" aria-label={t("vpn-qr")}>{@html added.qrSvg}</div>
       <div class="steps">
         <p>{t("vpn-added-scan")}</p>
-        <p class="warning">{t("vpn-added-once")}</p>
+        <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("vpn-added-once")}</span></p>
         <Button icon="download" onclick={saveConfig}>{t("vpn-added-download")}</Button>
       </div>
     </div>
@@ -186,16 +187,17 @@
 </Dialog>
 
 <style>
+  .subhead { margin: var(--enz-space-4) 0 var(--enz-space-1); padding: 0 var(--enz-space-5); font-size: var(--enz-text-footnote); font-weight: var(--enz-weight-medium); color: var(--enz-text-muted); }
   .line { display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-6); }
   .line span { display: flex; flex-direction: column; gap: var(--enz-space-1); }
-  .line strong { font-weight: var(--enz-weight-semibold); }
   .line small, .hint { margin: 0; color: var(--enz-text-muted); font-size: var(--enz-text-label); }
   form { display: flex; flex-direction: column; gap: var(--enz-space-5); }
   .added { display: grid; grid-template-columns: 240px 1fr; gap: var(--enz-space-8); align-items: center; }
-  .qr { width: 240px; height: 240px; border-radius: var(--enz-shape-row); overflow: hidden; background: #fff; }
+  .qr { width: 240px; height: 240px; padding: 8px; box-sizing: border-box; border-radius: var(--enz-shape-row); overflow: hidden; background: #fff; }
   .qr :global(svg) { display: block; width: 100%; height: 100%; }
   .steps { display: flex; flex-direction: column; align-items: flex-start; gap: var(--enz-space-4); }
   .steps p { margin: 0; }
-  .warning { color: var(--enz-tone-warning-fg); }
+  .note { display: flex; gap: var(--enz-space-3); align-items: flex-start; color: var(--enz-text); }
+  .note :global(.icon) { flex: none; margin-top: 2px; color: var(--enz-tone-warning-fg); }
   .error { margin: 0; color: var(--enz-error); }
 </style>
