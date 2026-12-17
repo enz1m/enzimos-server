@@ -112,6 +112,22 @@ const CODES: &[&str] = &[
     "operation-running",
     "operation-uncertain",
     "transition-refused",
+    "update-unsupported",
+    "check-first",
+    "channel-invalid",
+    "channel-expired",
+    "channel-older",
+    "channel-unreachable",
+    "channel-signature",
+    "update-unresolvable",
+    "update-download-failed",
+    "update-install-failed",
+    "boot-update-failed",
+    "restore-failed",
+    "no-restore-point",
+    "source-invalid",
+    "key-invalid",
+    "state-write-failed",
 ];
 
 /// Turns the root service's `Refused` error (`code: detail`) into an API

@@ -86,7 +86,7 @@ package_enzimos-server-console() {
 package_enzimos-server-policy() {
     pkgdesc='enzimOS Server system policy: firewall zone, journal limits, service presets, Secure Boot and disk unlocking'
     arch=(any)
-    depends=(avahi cryptsetup firewalld networkmanager openssl sbsigntools systemd systemd-ukify tpm2-tss)
+    depends=(avahi btrfs-progs cryptsetup curl firewalld gnupg networkmanager openssl pacman sbsigntools systemd systemd-ukify tpm2-tss)
     backup=(etc/enzimos-server/server.toml etc/mkinitcpio.conf.d/enzimos-server.conf)
     cd "enzimos-server-$pkgver"
     install -Dm644 packaging/firewalld/enzimos-server-web.xml -t "$pkgdir/usr/lib/firewalld/services"
@@ -103,6 +103,12 @@ package_enzimos-server-policy() {
     install -Dm644 packaging/secure-boot/linux-lts.preset -t "$pkgdir/usr/share/enzimos-server"
     install -Dm644 packaging/secure-boot/enzimos-server.mkinitcpio.conf "$pkgdir/etc/mkinitcpio.conf.d/enzimos-server.conf"
     install -Dm644 packaging/secure-boot/enzimos-server-tpm-seal.service -t "$pkgdir/usr/lib/systemd/system"
+    install -Dm644 packaging/systemd/enzimos-server-update-recover.service -t "$pkgdir/usr/lib/systemd/system"
+    install -Dm644 packaging/systemd/enzimos-server-boot-check.service -t "$pkgdir/usr/lib/systemd/system"
+    # The archive key: pacman trusts it for the server's repository, and the
+    # update channel is signed with it.
+    install -Dm644 packaging/update/enzimos-server.gpg packaging/update/enzimos-server-trusted -t "$pkgdir/usr/share/pacman/keyrings"
+    install -Dm644 packaging/update/enzimos-server.gpg "$pkgdir/usr/share/enzimos-server/update-keyring.gpg"
     _licenses "$pkgname"
 }
 

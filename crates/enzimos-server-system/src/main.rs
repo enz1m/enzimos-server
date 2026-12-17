@@ -5,9 +5,9 @@ use enzimos_server_system::apps;
 use enzimos_server_system::query::Disks;
 use enzimos_server_system::storage::state::StateFiles;
 use enzimos_server_system::storage::{backups, import, pools, queries, shares, snapshots};
-use enzimos_server_system::{BUS_NAME, OBJECT_PATH, Queries, Registry, Service, Store};
+use enzimos_server_system::{BUS_NAME, OBJECT_PATH, Queries, Registry, Service, Store, update};
 
-const USAGE: &str = "usage: enzimos-server-system [--state-dir DIR] [--allow-user NAME]...\n       enzimos-server-system --snapshot-tick-at UNIX_SECONDS";
+const USAGE: &str = "usage: enzimos-server-system [--state-dir DIR] [--allow-user NAME]...\n       enzimos-server-system --snapshot-tick-at UNIX_SECONDS\n       enzimos-server-system --update-recover | --update-boot-check";
 /// How often the snapshot schedule runs.
 const SNAPSHOT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
@@ -38,6 +38,35 @@ async fn main() -> ExitCode {
     let mut users = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
+        match arg.as_str() {
+            // Early in boot, before the services: after starting from the
+            // restore point, make it the system.
+            "--update-recover" => {
+                return match update::recover() {
+                    Ok(outcome) => {
+                        if let Some(outcome) = outcome {
+                            println!("returned to the restore point: {outcome:?}");
+                        }
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("{e}");
+                        ExitCode::FAILURE
+                    }
+                };
+            }
+            // Required by boot-complete.target: the system counts as started
+            // once the dashboard answers.
+            "--update-boot-check" => {
+                return if update::wait_until_healthy(std::time::Duration::from_secs(300)) {
+                    ExitCode::SUCCESS
+                } else {
+                    eprintln!("the dashboard did not answer");
+                    ExitCode::FAILURE
+                };
+            }
+            _ => {}
+        }
         match (arg.as_str(), args.next()) {
             ("--state-dir", Some(dir)) => state_dir = dir.into(),
             ("--allow-user", Some(user)) => users.push(user),
@@ -109,7 +138,10 @@ async fn main() -> ExitCode {
         })
         .with(backups::BackupsSetup {
             state: storage.clone(),
-        });
+        })
+        .with(update::SystemUpdate(std::sync::Arc::new(apps.clone())))
+        .with(update::SystemRollback(std::sync::Arc::new(apps.clone())))
+        .with(update::UpdateSource);
     let (service, worker) = Service::new(store, registry, allowed);
     let service = service.with_storage(storage.clone()).with_queries(
         Queries::default()
@@ -119,6 +151,8 @@ async fn main() -> ExitCode {
             })
             .with(queries::TimeZone)
             .with(enzimos_server_system::boot::BootSecurity)
+            .with(update::UpdateStatus)
+            .with(update::UpdateCheck)
             .with(apps::AppsQuery(apps.clone()))
             .with(apps::DetailsQuery(apps.clone()))
             .with(apps::IconQuery(apps.clone()))
@@ -150,6 +184,12 @@ async fn main() -> ExitCode {
                 tracing::error!(%e, "cannot apply the share configuration");
             }
         });
+    }
+    // After an update or a return to the restore point, start the apps that
+    // were running before it.
+    {
+        let apps = apps.clone();
+        tokio::task::spawn_blocking(move || update::finish_start(|id| apps.start(id)));
     }
     let worker = tokio::spawn(worker.run(connection.clone()));
     let schedule = tokio::spawn(async move {

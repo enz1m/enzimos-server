@@ -2,11 +2,11 @@
   import Icon from "./Icon.svelte";
 
   type Option = { value: string; label: string };
-  let { value = $bindable(), options, label }: { value: string; options: Option[]; label: string } = $props();
+  let { value = $bindable(), options, label, disabled = false }: { value: string; options: Option[]; label: string; disabled?: boolean } = $props();
 </script>
 
 <span class="select">
-  <select bind:value aria-label={label}>
+  <select bind:value aria-label={label} {disabled}>
     {#each options as option (option.value)}<option value={option.value}>{option.label}</option>{/each}
   </select>
   <Icon name="chevron-down" size={14} />
@@ -26,6 +26,7 @@
     text-align: end;
     cursor: pointer;
   }
-  select:hover { background: var(--enz-surface-hover); }
+  select:hover:enabled { background: var(--enz-surface-hover); }
+  select:disabled { color: var(--enz-text-muted); cursor: default; opacity: 0.6; }
   .select :global(.icon) { position: absolute; right: var(--enz-space-2); pointer-events: none; }
 </style>

@@ -24,6 +24,7 @@ use serde_json::Value;
 /// The medium's description, written by the ISO builder.
 const MEDIA: &str = "/opt/enzimos-server/media.json";
 const MEDIA_KIND: &str = "enzimos-server-media";
+const MEDIA_REPO: &str = "/opt/enzimos-server/repo";
 const PACMAN_CONF: &str = "/opt/enzimos-server/pacman.conf";
 const FW_CFG_ANSWERS: &str = "/sys/firmware/qemu_fw_cfg/by_name/opt/enzimos/server-answers/raw";
 const TARGET: &str = "/mnt";
@@ -309,8 +310,29 @@ fn install(plan: &Plan, media: &Value) -> Result<(), String> {
     say("Encrypting the system partition…");
     encrypt(&system)?;
     let root = format!("/dev/mapper/{}", plan::ROOT_MAPPING);
-    run("mkfs.ext4", &["-q", "-F", "-L", "enzimos-server", &root])?;
+    // btrfs, so an update can keep the system as it was (a restore point).
+    run("mkfs.btrfs", &["-q", "-f", "-L", "enzimos-server", &root])?;
     run("mount", &[&root, TARGET])?;
+    for (name, _) in plan::SUBVOLUMES {
+        run(
+            "btrfs",
+            &["subvolume", "create", &format!("{TARGET}/{name}")],
+        )?;
+    }
+    run("umount", &[TARGET])?;
+    for (name, path) in plan::SUBVOLUMES {
+        let point = format!("{TARGET}{path}");
+        std::fs::create_dir_all(&point).map_err(|e| e.to_string())?;
+        run(
+            "mount",
+            &[
+                "-o",
+                &format!("compress=zstd:1,subvol={name}"),
+                &root,
+                &point,
+            ],
+        )?;
+    }
     std::fs::create_dir_all(format!("{TARGET}/boot")).map_err(|e| e.to_string())?;
     run(
         "mount",
@@ -333,8 +355,16 @@ fn install(plan: &Plan, media: &Value) -> Result<(), String> {
             ],
         )?;
     }
-    let fstab = run("genfstab", &["-U", TARGET])?;
-    write("/etc/fstab", &fstab, 0o644)?;
+    let uuid = |device: &str| {
+        run("blkid", &["-s", "UUID", "-o", "value", device]).map(|u| u.trim().to_owned())
+    };
+    write(
+        "/etc/fstab",
+        &plan::fstab(&uuid(&root)?, &uuid(&esp)?),
+        0o644,
+    )?;
+    say("Setting up updates…");
+    set_up_updates()?;
     say("Setting up the server…");
     write("/etc/hostname", &format!("{}\n", plan.hostname), 0o644)?;
     write(
@@ -643,6 +673,54 @@ fn write_bytes(path: &str, bytes: &[u8], mode: u32) -> Result<(), String> {
         .map_err(|e| format!("{path}: {e}"))?;
     file.write_all(bytes).map_err(|e| format!("{path}: {e}"))?;
     file.sync_all().map_err(|e| format!("{path}: {e}"))
+}
+
+/// Updates come from the channel the medium was built from, signed with the
+/// archive key; pacman trusts that key for the server's own repository.
+fn set_up_updates() -> Result<(), String> {
+    run(
+        "arch-chroot",
+        &[TARGET, "pacman-key", "--populate", "enzimos-server"],
+    )?;
+    write("/etc/pacman.conf", plan::PACMAN_CONF, 0o644)?;
+    let channel = format!("{MEDIA_REPO}/channel.json");
+    if !Path::new(&channel).exists() {
+        // A development medium: no channel until an administrator sets one.
+        for include in [
+            "/etc/pacman.d/enzimos-server-repository",
+            "/etc/pacman.d/enzimos-server-archive",
+        ] {
+            write(include, "# Set by enzimOS Server updates.\n", 0o644)?;
+        }
+        return Ok(());
+    }
+    run(
+        "gpgv",
+        &[
+            "--keyring",
+            &format!("{TARGET}/usr/share/enzimos-server/update-keyring.gpg"),
+            &format!("{channel}.sig"),
+            &channel,
+        ],
+    )
+    .map_err(|_| "the medium's update channel is not signed by the archive key".to_owned())?;
+    let text = std::fs::read_to_string(&channel).map_err(|e| e.to_string())?;
+    let value: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let (repository, archive, installed) = plan::channel_files(&value)?;
+    write(
+        "/etc/pacman.d/enzimos-server-repository",
+        &repository,
+        0o644,
+    )?;
+    write("/etc/pacman.d/enzimos-server-archive", &archive, 0o644)?;
+    write(
+        "/var/lib/enzimos-server-system/update/installed.json",
+        &format!(
+            "{}\n",
+            serde_json::to_string_pretty(&installed).map_err(|e| e.to_string())?
+        ),
+        0o644,
+    )
 }
 
 fn media() -> Result<Value, String> {

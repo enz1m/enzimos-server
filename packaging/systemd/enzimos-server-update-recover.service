@@ -1,0 +1,19 @@
+[Unit]
+Description=enzimOS Server: return to the restore point when it was started
+Documentation=https://github.com/enz1m/enzimos-server
+# Starting the restore point (an administrator's roll back, an update that
+# did not start, or one cut off) makes it the system again, before any
+# service uses it.
+DefaultDependencies=no
+After=local-fs.target
+Before=sysinit.target shutdown.target
+Conflicts=shutdown.target
+ConditionPathExists=/boot/EFI/Linux/enzimos-server-restore.efi
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/enzimos-server/enzimos-server-system --update-recover
+RemainAfterExit=yes
+
+[Install]
+WantedBy=sysinit.target

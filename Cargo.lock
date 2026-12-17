@@ -698,6 +698,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "if-addrs 0.13.4",
+ "jiff",
  "nix",
  "proptest",
  "rcgen",

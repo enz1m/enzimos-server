@@ -18,6 +18,7 @@ pub mod service;
 pub mod settings;
 pub mod storage;
 pub mod timezone;
+pub mod update;
 
 pub use operation::{Record, State, Store};
 pub use provider::{Provider, Registry};

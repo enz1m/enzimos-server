@@ -33,6 +33,9 @@ pub const OPERATIONS: &[&str] = &[
     "app-update",
     "app-remove",
     "app-control",
+    "system-update",
+    "system-rollback",
+    "update-source",
 ];
 
 pub fn routes() -> Router<AppState> {

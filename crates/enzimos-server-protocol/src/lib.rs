@@ -291,9 +291,11 @@ pub struct Notification {
 mod apps;
 mod devices;
 mod storage;
+mod updates;
 pub use apps::*;
 pub use devices::*;
 pub use storage::*;
+pub use updates::*;
 
 #[cfg(test)]
 mod tests {

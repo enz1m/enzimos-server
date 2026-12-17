@@ -1,7 +1,7 @@
 <script lang="ts">
   // Shows what a planned change will do, from the plan the root service
   // returned. Every operation's plan uses some of these fields.
-  import { bytes } from "../format";
+  import { bytes, day } from "../format";
   import { t } from "../i18n";
   import type { AppExpansion } from "../api/generated/AppExpansion";
   import { describeExpansion } from "../apps/permissions";
@@ -33,10 +33,34 @@
     return out;
   });
   const lanPorts = $derived((plan.lanPorts as string[] | undefined) ?? []);
+  // A system update or a return to the restore point.
+  type Change = { name: string; from?: string; to: string };
+  const changes = $derived(Array.isArray(plan.changes) ? (plan.changes as Change[]) : null);
+  const stoppedApps = $derived((Array.isArray(plan.apps) && !isApp ? (plan.apps as string[]) : []));
+  type Release = { sequence: number; released: string };
+  const point = $derived(plan.restorePoint as { createdAt: number; before?: Release } | undefined);
   const capabilities = $derived((plan.capabilities as string[] | undefined) ?? []);
 </script>
 
 <div class="review">
+  {#if changes}
+    <dl><dt>{t("plan-update-released")}</dt><dd>{day(String(plan.released ?? ""))}</dd></dl>
+    {#if typeof plan.summary === "string" && plan.summary}<p class="hint">{plan.summary}</p>{/if}
+    <p class="note safe"><Icon name="shield" size={16} /><span>{t(plan.replacesRestorePoint === true ? "plan-update-restore-point-replaced" : "plan-update-restore-point")}</span></p>
+    <p class="note warning"><Icon name="power" size={16} /><span>{stoppedApps.length ? t("plan-update-restart-apps", { apps: stoppedApps.join(", ") }) : t("plan-update-restart")}</span></p>
+    <details>
+      <summary>{t("plan-update-packages", { count: changes.length })}</summary>
+      <ul class="packages">
+        {#each changes as change (change.name)}<li><span>{change.name}</span><span class="detail">{change.from ? `${change.from} → ${change.to}` : t("plan-update-new", { version: change.to })}</span></li>{/each}
+      </ul>
+    </details>
+  {/if}
+  {#if point}
+    <dl><dt>{t("plan-rollback-target")}</dt><dd>{point.before ? t("updates-release", { sequence: point.before.sequence, released: day(point.before.released) }) : t("plan-rollback-to-unknown")}</dd></dl>
+    <p class="note safe"><Icon name="shield" size={16} /><span>{t("plan-rollback-keeps")}</span></p>
+    <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-rollback-undoes")}</span></p>
+    <p class="note warning"><Icon name="power" size={16} /><span>{stoppedApps.length ? t("plan-rollback-restart-apps", { apps: stoppedApps.join(", ") }) : t("plan-rollback-restart")}</span></p>
+  {/if}
   {#if typeof plan.erases === "string"}
     <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-erases")}</span></p>
   {/if}
@@ -137,6 +161,9 @@
   .warning { background: var(--enz-warning-soft); color: var(--enz-tone-warning-fg); }
   .safe { background: var(--enz-success-soft); color: var(--enz-tone-success-fg); }
   .hint { margin: 0; font-size: var(--enz-text-label); color: var(--enz-text-muted); }
+  .packages { margin: var(--enz-space-3) 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--enz-space-2); max-height: 30vh; overflow: auto; }
+  .packages li { display: flex; justify-content: space-between; gap: var(--enz-space-6); }
+  .packages .detail { font-size: var(--enz-text-label); color: var(--enz-text-muted); font-variant-numeric: tabular-nums; }
   dl { margin: 0; display: flex; justify-content: space-between; gap: var(--enz-space-6); }
   dt { color: var(--enz-text-muted); }
   dd { margin: 0; text-align: end; overflow-wrap: anywhere; }

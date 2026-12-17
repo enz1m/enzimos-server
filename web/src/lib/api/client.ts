@@ -1,3 +1,5 @@
+import type { UpdateSchedule } from "./generated/UpdateSchedule";
+import type { UpdateStatus } from "./generated/UpdateStatus";
 import type { AiStatus } from "./generated/AiStatus";
 import type { Device } from "./generated/Device";
 import type { DeviceList } from "./generated/DeviceList";
@@ -103,6 +105,9 @@ export const api = {
   stopCleanup: (id: string) => request<void>("DELETE", `/devices/${encodeURIComponent(id)}/cleanup`),
   cancelPairing: (id: string) => request<void>("DELETE", `/pairing/${encodeURIComponent(id)}`),
   setDeviceQuota: (id: string, quotaBytes: number) => request<Device>("PUT", `/devices/${encodeURIComponent(id)}/quota`, { quotaBytes }),
+  updates: () => request<UpdateStatus>("GET", "/updates"),
+  checkUpdates: () => request<UpdateStatus>("POST", "/updates/check", {}),
+  setUpdateSchedule: (schedule: UpdateSchedule) => request<UpdateSchedule>("PUT", "/updates/schedule", schedule),
 };
 
 /** Waits for a submitted operation to finish, reporting its progress step. */

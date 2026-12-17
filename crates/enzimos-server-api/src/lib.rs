@@ -18,6 +18,7 @@ pub mod storage;
 pub mod store;
 pub mod system;
 pub mod tls;
+pub mod updates;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -313,6 +314,7 @@ pub fn router(state: AppState) -> Router {
         .merge(devices::routes())
         .merge(ai::routes())
         .merge(restic::routes())
+        .merge(updates::routes())
         .fallback(api_not_found)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(SetResponseHeaderLayer::overriding(

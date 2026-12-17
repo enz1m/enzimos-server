@@ -252,8 +252,77 @@ pub const ROOT_MAPPING: &str = "enzimos-root";
 pub fn kernel_options(luks_uuid: &str) -> String {
     format!(
         "rd.luks.name={luks_uuid}={ROOT_MAPPING} rd.luks.options={luks_uuid}=tpm2-device=auto,discard \
-         root=/dev/mapper/{ROOT_MAPPING} rw quiet lockdown=integrity\n"
+         root=/dev/mapper/{ROOT_MAPPING} rootflags=subvol=@ rw quiet lockdown=integrity\n"
     )
+}
+
+/// The btrfs subvolumes of the system partition, with where they are
+/// mounted. `@` is the operating system and the only one a restore point
+/// copies; logs and caches keep their own history.
+pub const SUBVOLUMES: [(&str, &str); 3] = [
+    ("@", "/"),
+    ("@var-log", "/var/log"),
+    ("@var-cache", "/var/cache"),
+];
+
+const BTRFS_OPTIONS: &str = "rw,relatime,compress=zstd:1";
+
+/// `/etc/fstab`. The root line names no subvolume: the kernel command line
+/// does (`rootflags=subvol=…`), so the restore point mounts as `/` too.
+pub fn fstab(root_uuid: &str, esp_uuid: &str) -> String {
+    let mut out = format!("UUID={root_uuid} / btrfs {BTRFS_OPTIONS} 0 0\n");
+    for (name, path) in &SUBVOLUMES[1..] {
+        out.push_str(&format!(
+            "UUID={root_uuid} {path} btrfs {BTRFS_OPTIONS},subvol=/{name} 0 0\n"
+        ));
+    }
+    out.push_str(&format!(
+        "UUID={esp_uuid} /boot vfat rw,relatime,umask=0077 0 2\n"
+    ));
+    out
+}
+
+/// `/etc/pacman.conf`: the server's own repository first, then Arch's from
+/// the archive snapshot of the installed release. Updates change only the
+/// two included files.
+pub const PACMAN_CONF: &str = "[options]\nArchitecture = auto\nSigLevel = Required DatabaseOptional\n\
+LocalFileSigLevel = Optional\nHoldPkg = pacman glibc\n\n\
+[enzimos-server]\nSigLevel = Required DatabaseRequired\nInclude = /etc/pacman.d/enzimos-server-repository\n\n\
+[core]\nInclude = /etc/pacman.d/enzimos-server-archive\n\n\
+[extra]\nInclude = /etc/pacman.d/enzimos-server-archive\n";
+
+fn url_ok(url: &str) -> bool {
+    url.strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .is_some_and(|r| {
+            !r.is_empty()
+                && r.len() < 400
+                && r.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-._~/:%$".contains(c))
+        })
+}
+
+/// From the medium's verified channel file: the two pacman includes and the
+/// installed release record.
+pub fn channel_files(channel: &serde_json::Value) -> Result<(String, String, Value), String> {
+    let text = |key: &str| {
+        channel[key]
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .ok_or(format!("the channel has no {key}"))
+    };
+    let (arch, repository) = (text("arch")?, text("repository")?);
+    if channel["schema"] != 1 || !url_ok(arch) || !url_ok(repository) {
+        return Err("the medium's update channel is not valid".into());
+    }
+    let sequence = channel["sequence"]
+        .as_u64()
+        .ok_or("the channel has no sequence")?;
+    Ok((
+        format!("Server = {}\n", repository.trim_end_matches('/')),
+        format!("Server = {}/$repo/os/$arch\n", arch.trim_end_matches('/')),
+        serde_json::json!({ "channel": text("channel")?, "sequence": sequence, "released": text("released")? }),
+    ))
 }
 
 /// The recovery key in `systemd-cryptenroll --recovery-key` output: eight
@@ -445,8 +514,31 @@ mod tests {
         assert_eq!(
             kernel_options("abc"),
             "rd.luks.name=abc=enzimos-root rd.luks.options=abc=tpm2-device=auto,discard \
-             root=/dev/mapper/enzimos-root rw quiet lockdown=integrity\n"
+             root=/dev/mapper/enzimos-root rootflags=subvol=@ rw quiet lockdown=integrity\n"
         );
+        assert_eq!(
+            fstab("R", "E"),
+            "UUID=R / btrfs rw,relatime,compress=zstd:1 0 0\n\
+             UUID=R /var/log btrfs rw,relatime,compress=zstd:1,subvol=/@var-log 0 0\n\
+             UUID=R /var/cache btrfs rw,relatime,compress=zstd:1,subvol=/@var-cache 0 0\n\
+             UUID=E /boot vfat rw,relatime,umask=0077 0 2\n"
+        );
+        let channel = serde_json::json!({"schema": 1, "channel": "alpha", "sequence": 1, "released": "2030-03-01",
+            "expires": 2, "arch": "https://archive.archlinux.org/repos/2030/03/01", "repository": "https://packages.enzim.dev/server/repo/x86_64/"});
+        let (repo, archive, installed) = channel_files(&channel).unwrap();
+        assert_eq!(
+            repo,
+            "Server = https://packages.enzim.dev/server/repo/x86_64\n"
+        );
+        assert_eq!(
+            archive,
+            "Server = https://archive.archlinux.org/repos/2030/03/01/$repo/os/$arch\n"
+        );
+        assert_eq!(installed["sequence"], 1);
+        let mut bad = channel.clone();
+        bad["arch"] = "https://x\nServer = y".into();
+        assert!(channel_files(&bad).is_err());
+        assert!(PACMAN_CONF.find("[enzimos-server]") < PACMAN_CONF.find("[core]"));
         let key = "fcbiklrk-jtlejufc-ltlrrhrv-khvdbuhh-fbkkdgfn-utkdklhb-iejtgfil-vfkcuild";
         let output = format!("A key:\n\n    \u{1f510} {key}\n\nSave it.");
         assert_eq!(recovery_key(&output).as_deref(), Some(key));

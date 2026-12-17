@@ -43,3 +43,9 @@ export function relativeTime(unixSeconds: number, now = Date.now() / 1000): stri
   if (age < 86400) return format.format(-Math.floor(age / 3600), "hour");
   return format.format(-Math.floor(age / 86400), "day");
 }
+
+/** A `YYYY-MM-DD` date as the reader writes dates: 16 Dec 2026. */
+export function day(iso: string): string {
+  const date = new Date(`${iso}T12:00:00Z`);
+  return Number.isNaN(date.getTime()) ? iso : new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(date);
+}

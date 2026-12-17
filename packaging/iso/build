@@ -3,7 +3,7 @@
 # repository signed with the pacman key, and boots with Secure Boot through
 # shim and files signed with the Secure Boot media key. Signing is a separate
 # step, so private keys stay on the machine that holds them (see `sign`):
-#   build repo PACKAGE_DIR REPO_DIR                  resolve and download (no keys)
+#   build repo PACKAGE_DIR REPO_DIR [CHANNEL_DIR]    resolve and download (no keys)
 #   sign repo REPO_DIR GNUPG_HOME KEY_ID SB_KEY SB_CERT [PASSPHRASE_FILE]
 #   build image REPO_DIR PUBLIC_KEY SHIM_DIR STAGE_DIR    live system and unsigned boot files
 #   sign boot STAGE_DIR SHIM_DIR SB_KEY SB_CERT
@@ -11,7 +11,9 @@
 #   build all PACKAGE_DIR OUTPUT_DIR GNUPG_HOME KEY_ID SB_KEY SB_CERT SHIM_DIR
 #                                                    every step, for test keys
 # PACKAGE_DIR holds the server packages (from packaging/arch/build) and the
-# ZFS packages for the exact linux-lts they were built for. SHIM_DIR holds the
+# ZFS packages for the exact linux-lts they were built for. CHANNEL_DIR holds
+# the release's signed channel.json(.sig): the Arch packages come from the
+# archive snapshot it names, and installations take updates from it. SHIM_DIR holds the
 # reviewed shimx64.efi.signed and mmx64.efi.signed. Each step runs in a
 # disposable, privileged Arch container.
 set -euo pipefail
@@ -26,11 +28,12 @@ fresh() {
     [[ -z $(ls -A -- "$1") ]] || { echo "$1 is not empty" >&2; exit 1; }
 }
 repo() {
-    local packages repo
+    local packages repo channel=()
     packages=$(realpath "$1")
     repo=$(realpath -m "$2")
+    [[ -n ${3:-} ]] && channel=(-v "$(realpath "$3"):/channel:ro")
     fresh "$repo"
-    container -v "$packages:/pkgs:ro" -v "$repo:/repo" -e STAGE=repo archlinux:base bash /iso/build-in-container
+    container -v "$packages:/pkgs:ro" -v "$repo:/repo" "${channel[@]}" -e STAGE=repo archlinux:base bash /iso/build-in-container
 }
 image() {
     local repo key shim stage
@@ -47,7 +50,7 @@ assemble() {
     ls -l "$output"/*.iso
 }
 case ${1:-} in
-repo) repo "${2:?$usage}" "${3:?$usage}" ;;
+repo) repo "${2:?$usage}" "${3:?$usage}" "${4:-}" ;;
 image) image "${2:?$usage}" "${3:?$usage}" "${4:?$usage}" "${5:?$usage}" ;;
 assemble) assemble "${2:?$usage}" "${3:?$usage}" ;;
 all)

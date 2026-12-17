@@ -23,6 +23,11 @@ copy of anything you store on it.
   digest, and each app's data is snapshotted before it updates.
 - **AI offload.** Paired desktops can send AI requests to models that run on
   the server.
+- **Updates.** The server installs releases from its signed update channel,
+  after keeping the system as it was as a restore point. If the updated
+  system does not start, the server returns to the restore point by itself,
+  and an administrator can return to it from Settings. Pools are never
+  rolled back.
 - **Pairing.** The server's console shows a setup code and a pairing code. A
   desktop pins the server's own certificate authority, which may only name
   the server on the local network.
@@ -91,6 +96,26 @@ Run the API with the built UI:
 ```sh
 cargo run -p enzimos-server-api -- --ui-dir web/dist
 ```
+
+## Releases and updates
+
+An installed server follows an update channel: a channel file signed with the
+archive key names a release number, the server's package repository for that
+release, and the dated Arch archive snapshot its other packages come from.
+The kernel and the ZFS module for it always change in one transaction. A ZFS
+module built for a new `linux-lts` needs a higher `pkgrel` in
+`packaging/zfs/PKGBUILD` than the one before, or servers keep the old module.
+
+```sh
+packaging/update/make-channel OUT PACKAGE_DIR alpha SEQUENCE YYYY-MM-DD \
+  https://archive.archlinux.org/repos/YYYY/MM/DD https://packages.enzim.dev/server
+packaging/iso/sign channel OUT GNUPG_HOME KEY_ID SB_KEY SB_CERT
+```
+
+`OUT/server` is then uploaded as it is. An installer medium is built from the
+same release: pass the signed channel file (as `channel.json`, with
+`channel.json.sig`) to `packaging/iso/build repo`, which takes the medium's
+Arch packages from the same snapshot.
 
 ## Licence
 

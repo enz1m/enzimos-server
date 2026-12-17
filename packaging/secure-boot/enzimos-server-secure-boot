@@ -7,7 +7,11 @@
 # - the PCR key signs each UKI's expected TPM measurements (PCR 11), so the
 #   TPM releases the disk key to any kernel image this server built itself.
 #   setup HOSTNAME          create the keys once; put the owner certificate on the ESP
-#   uki KERNEL INITRAMFS    build and sign the UKI (from the mkinitcpio post hook)
+#   uki KERNEL INITRAMFS    build and sign the UKI (from the mkinitcpio post hook);
+#                           during an update it is staged outside the boot menu
+#   trial                   put the staged UKI in the menu with three tries
+#   restore-uki KERNEL INITRAMFS
+#                           build the signed image that starts the restore point
 #   loader                  sign systemd-boot as shim's second stage
 #   seal                    on the first start, bind the disk key to PCR 7 too
 set -euo pipefail
@@ -18,7 +22,13 @@ pcr_key=$dir/pcr-private.pem
 pcr_public=$dir/pcr-public.pem
 pending=/var/lib/enzimos-server/tpm-seal-pending
 esp=/boot
-uki=$esp/EFI/Linux/enzimos-server.efi
+linux=$esp/EFI/Linux
+uki=$linux/enzimos-server.efi
+restore_uki=$linux/enzimos-server-restore.efi
+# While a system update installs packages, the new image waits outside the
+# menu until the update is recorded, then gets three tries (boot counting).
+trial=/run/enzimos-server/update-trial
+staged=$esp/EFI/enzimos-server-staged.efi
 stub_loader=/usr/lib/systemd/boot/efi/systemd-bootx64.efi
 
 # FAT keeps a renamed file's size only once the file itself is written back,
@@ -26,6 +36,24 @@ stub_loader=/usr/lib/systemd/boot/efi/systemd-bootx64.efi
 place() {
     mv -f -- "$1" "$2"
     sync -- "$2"
+}
+
+# The menu shows the restore point below the system; systemd-boot sorts
+# images of one IMAGE_ID by IMAGE_VERSION, newest first, and those out of
+# tries last.
+os_release() {
+    printf 'NAME="enzimOS Server"\nPRETTY_NAME="%s"\nID=enzimos-server\nID_LIKE=arch\nIMAGE_ID=enzimos-server\nIMAGE_VERSION=%s\n' "$1" "$2"
+}
+
+build() {
+    local kernel=$1 initramfs=$2 cmdline=$3 osrel=$4 output=$5
+    args=(--linux "$kernel" --initrd "$initramfs" --cmdline "$cmdline" --os-release "@$osrel")
+    [[ -e $key ]] && args+=(--signtool sbsign --secureboot-private-key "$key" --secureboot-certificate "$certificate")
+    [[ -e $pcr_key ]] && args+=(--pcr-private-key "$pcr_key" --pcr-public-key "$pcr_public")
+    mkdir -p "$linux"
+    /usr/lib/systemd/ukify build "${args[@]}" --output "$output.new" >/dev/null 2>&1
+    [[ -e $key ]] && sbverify --cert "$certificate" "$output.new" >/dev/null 2>&1
+    place "$output.new" "$output"
 }
 
 case ${1:-} in
@@ -50,13 +78,35 @@ setup)
     ;;
 uki)
     kernel=${2:?usage: uki KERNEL INITRAMFS} initramfs=${3:?usage: uki KERNEL INITRAMFS}
-    args=(--linux "$kernel" --initrd "$initramfs" --cmdline @/etc/kernel/cmdline --os-release @/etc/os-release)
-    [[ -e $key ]] && args+=(--signtool sbsign --secureboot-private-key "$key" --secureboot-certificate "$certificate")
-    [[ -e $pcr_key ]] && args+=(--pcr-private-key "$pcr_key" --pcr-public-key "$pcr_public")
-    mkdir -p "$(dirname "$uki")"
-    /usr/lib/systemd/ukify build "${args[@]}" --output "$uki.new" >/dev/null 2>&1
-    [[ -e $key ]] && sbverify --cert "$certificate" "$uki.new" >/dev/null 2>&1
-    place "$uki.new" "$uki"
+    osrel=$(mktemp) && trap 'rm -f -- "$osrel"' EXIT
+    os_release "enzimOS Server" 2 >"$osrel"
+    if [[ -e $trial ]]; then
+        build "$kernel" "$initramfs" "@/etc/kernel/cmdline" "$osrel" "$staged"
+        exit 0
+    fi
+    build "$kernel" "$initramfs" "@/etc/kernel/cmdline" "$osrel" "$uki"
+    # One image for the system: drop the others (a trial, the one put aside
+    # while an update installed).
+    for other in "$linux"/enzimos-server+*.efi; do
+        [[ -e $other ]] && rm -f -- "$other"
+    done
+    sync -- "$linux"
+    ;;
+trial)
+    [[ -e $staged ]] || { echo "no staged kernel image" >&2; exit 1; }
+    place "$staged" "$linux/enzimos-server+3.efi"
+    for other in "$linux"/enzimos-server.efi "$linux"/enzimos-server+*.efi; do
+        [[ -e $other && $other != "$linux/enzimos-server+3.efi" ]] && rm -f -- "$other"
+    done
+    sync -- "$linux"
+    ;;
+restore-uki)
+    kernel=${2:?usage: restore-uki KERNEL INITRAMFS} initramfs=${3:?usage: restore-uki KERNEL INITRAMFS}
+    osrel=$(mktemp) && trap 'rm -f -- "$osrel"' EXIT
+    os_release "enzimOS Server (before the last update)" 1 >"$osrel"
+    cmdline=$(sed 's/rootflags=subvol=@\( \|$\)/rootflags=subvol=@restore\1/' /etc/kernel/cmdline)
+    [[ $cmdline == *rootflags=subvol=@restore* ]] || { echo "the kernel command line names no system subvolume" >&2; exit 1; }
+    build "$kernel" "$initramfs" "$cmdline" "$osrel" "$restore_uki"
     ;;
 loader)
     [[ -e $key ]] || exit 0

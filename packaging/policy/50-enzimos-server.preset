@@ -8,6 +8,10 @@ enable enzimos-server-firewall-zone.service
 enable NetworkManager.service
 # Desktops find the server and its apps' names over mDNS.
 enable avahi-daemon.service
+# System updates: return to the restore point when it was started, and count
+# an updated system as started once the dashboard answers.
+enable enzimos-server-update-recover.service
+enable enzimos-server-boot-check.service
 # ZFS imports only the pools in its cache file: the pools this server created.
 # A scan at boot would import any pool it finds, including another system's.
 enable zfs-import-cache.service

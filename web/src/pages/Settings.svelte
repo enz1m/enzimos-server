@@ -7,6 +7,8 @@
   import { t } from "../lib/i18n";
   import ChangeDialog from "../lib/storage/ChangeDialog.svelte";
   import BootSecurity from "../lib/settings/BootSecurity.svelte";
+  import Updates from "../lib/settings/Updates.svelte";
+  import type { UpdateStatus } from "../lib/api/generated/UpdateStatus";
   import { zoneLabel } from "../lib/timezones";
   import { Badge, PageHeader, Row, Section, Select, Switch, showToast } from "../lib/ui";
 
@@ -16,12 +18,17 @@
     loadApps = () => api.apps(false),
     loadAi = api.ai,
     server = "",
+    updates = {},
+    showUpdates = true,
   }: {
     load?: () => Promise<ServerSettings>;
     save?: (zone: string) => Promise<void>;
     loadApps?: () => Promise<{ plainWebPorts: boolean }>;
     loadAi?: () => Promise<AiStatus>;
     server?: string;
+    /** The Updates section's loaders (demo data). */
+    updates?: { load?: () => Promise<UpdateStatus>; check?: () => Promise<UpdateStatus> };
+    showUpdates?: boolean;
   } = $props();
   let settings = $state<ServerSettings | null>(null);
   let zone = $state("");
@@ -88,6 +95,8 @@
     </Row>
   {/if}
 </Section>
+
+{#if showUpdates}<Updates {...updates} />{/if}
 
 {#if settings?.bootSecurity}
   <BootSecurity boot={settings.bootSecurity} onchanged={() => load().then((s) => (settings = s)).catch(() => {})} />

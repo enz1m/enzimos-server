@@ -1413,6 +1413,34 @@ impl Provider for AppsWebPorts {
     }
 }
 
+/// For system updates: apps stop cleanly before the update and start again
+/// after the restart.
+impl crate::update::AppControl for Apps {
+    fn running(&self) -> Vec<String> {
+        self.installed()
+            .into_iter()
+            .filter(|(installed, app)| {
+                let services: Vec<String> = app.services.keys().cloned().collect();
+                runtime::status(&installed.id, &self.compose_file(&installed.id), &services)
+                    != runtime::Status::Stopped
+            })
+            .map(|(installed, _)| installed.id)
+            .collect()
+    }
+
+    fn stop(&self, id: &str) -> bool {
+        runtime::compose(id, &self.compose_file(id), &["stop"]).is_ok()
+    }
+}
+
+impl Apps {
+    /// Starts an installed app again.
+    pub fn start(&self, id: &str) -> bool {
+        self.read(id).is_some()
+            && runtime::compose(id, &self.compose_file(id), &["up", "--detach"]).is_ok()
+    }
+}
+
 pub struct AppControl(pub Apps);
 
 impl Provider for AppControl {

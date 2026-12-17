@@ -11,7 +11,7 @@ set -euo pipefail
 
 # What the installer puts on the boot disk.
 target=(base linux-lts linux-firmware intel-ucode amd-ucode mkinitcpio networkmanager firewalld
-        openssh smartmontools nvme-cli dosfstools sudo enzimos-server enzimos-zfs enzimos-driver-zfs)
+        openssh smartmontools nvme-cli dosfstools btrfs-progs sudo enzimos-server enzimos-zfs enzimos-driver-zfs)
 
 stage_repo() {
     pacman -Syu --noconfirm --needed pacman-contrib >/dev/null
@@ -25,17 +25,27 @@ stage_repo() {
     # A local repository of the server packages, to resolve their Arch dependencies.
     cp "$repo"/*.pkg.tar.zst "$work/input/"
     repo-add -q "$work/input/server-input.db.tar.zst" "$work/input"/*.pkg.tar.zst
-    local resolve=$work/resolve.conf
+    local resolve=$work/resolve.conf arch_servers=/etc/pacman.d/mirrorlist
+    # A release takes its Arch packages from the archive snapshot its channel
+    # names, the same packages its installations then update from.
+    if [[ -e /channel/channel.json ]]; then
+        local snapshot
+        snapshot=$(sed -n 's/.*"arch": *"\(https:\/\/[^"]*\)".*/\1/p' /channel/channel.json | head -1)
+        [[ -n $snapshot ]] || { echo "the channel names no archive snapshot" >&2; exit 1; }
+        arch_servers=$work/archive
+        printf 'Server = %s/$repo/os/$arch\n' "${snapshot%/}" >"$arch_servers"
+        cp /channel/channel.json /channel/channel.json.sig "$repo/"
+    fi
     {
         sed '/^\[core\]/,$d' /etc/pacman.conf
         printf '[server-input]\nSigLevel = Optional TrustAll\nServer = file://%s\n\n' "$work/input"
-        printf '[core]\nInclude = /etc/pacman.d/mirrorlist\n\n[extra]\nInclude = /etc/pacman.d/mirrorlist\n'
+        printf '[core]\nInclude = %s\n\n[extra]\nInclude = %s\n' "$arch_servers" "$arch_servers"
     } >"$resolve"
     pacman --config "$resolve" --dbpath "$work/db" -Sy >/dev/null
     pacman --config "$resolve" --dbpath "$work/db" -Sw --noconfirm --cachedir "$work/cache" "${target[@]}" \
         enzimos-server-installer >/dev/null
     local mirror name db url
-    mirror=$(sed -n 's/^#\?Server = //p' /etc/pacman.d/mirrorlist | head -1)
+    mirror=$(sed -n 's/^#\?Server = //p' "$arch_servers" | head -1)
     for f in "$work/cache"/*.pkg.tar.zst; do
         name=$(basename "$f")
         [[ -e $repo/$name ]] && continue
@@ -105,14 +115,24 @@ LocalFileSigLevel = Optional
 [enzimos-server-media]
 Server = file:///opt/enzimos-server/repo
 CONF
-    printf '{"schema":1,"kind":"enzimos-server-media","version":"%s","signer":"%s","packages":[%s]}\n' \
-        "$VERSION" "$fingerprint" "$(printf '"%s",' "${target[@]}" | sed 's/,$//')" >"$media/media.json"
+    printf '{"schema":1,"kind":"enzimos-server-media","version":"%s","signer":"%s","channel":%s,"packages":[%s]}\n' \
+        "$VERSION" "$fingerprint" "$([[ -e $repo/channel.json ]] && echo true || echo false)" \
+        "$(printf '"%s",' "${target[@]}" | sed 's/,$//')" >"$media/media.json"
 
     # The live system: the long-term kernel (the ZFS module's), the installer
     # and the tools it reads disks with.
     sed -i 's/^linux$/linux-lts/' "$profile/packages.x86_64"
     printf '%s\n' enzimos-server-installer enzimos-zfs enzimos-driver-zfs smartmontools lvm2 >>"$profile/packages.x86_64"
     printf '\n[enzimos-server-media]\nSigLevel = Required DatabaseRequired\nServer = file://%s\n' "$repo" >>"$profile/pacman.conf"
+    # The live system's Arch packages come from the release's archive
+    # snapshot too, so its kernel is the one the medium's ZFS module is for.
+    if [[ -e $repo/channel.json ]]; then
+        local snapshot
+        snapshot=$(sed -n 's/.*"arch": *"\(https:\/\/[^"]*\)".*/\1/p' "$repo/channel.json" | head -1)
+        printf 'Server = %s/$repo/os/$arch\n' "${snapshot%/}" >"$work/archive"
+        sed -i "s|^Include = /etc/pacman.d/mirrorlist$|Include = $work/archive|" "$profile/pacman.conf"
+        grep -q "Include = $work/archive" "$profile/pacman.conf" || { echo "the live system's mirrors were not pinned" >&2; exit 1; }
+    fi
     grep -rl 'vmlinuz-linux' "$profile/efiboot" "$profile/syslinux" "$profile/grub" | xargs sed -i \
         -e 's/vmlinuz-linux\b/vmlinuz-linux-lts/g' -e 's/initramfs-linux\.img/initramfs-linux-lts.img/g' \
         -e 's/\(archisosearchuuid=%ARCHISO_UUID%\)/\1 console=tty0 console=ttyS0,115200/'

@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Lays out one release of an update channel, unsigned, for `sign channel`
+# (packaging/iso/sign) and then upload:
+#   OUT/server/CHANNEL/SEQUENCE/x86_64/   the enzimos-server repository
+#   OUT/server/channel/CHANNEL.json       what servers on CHANNEL install
+# Each release has its own repository directory, so a channel file always
+# names exactly the packages it was made with.
+# usage: make-channel OUT PACKAGE_DIR CHANNEL SEQUENCE RELEASED ARCH_SNAPSHOT BASE_URL [EXPIRES_DAYS] [SUMMARY]
+#   PACKAGE_DIR   the server and ZFS packages (Server Link is for desktops)
+#   RELEASED      YYYY-MM-DD
+#   ARCH_SNAPSHOT https://archive.archlinux.org/repos/YYYY/MM/DD
+#   BASE_URL      where OUT/server is served, such as https://packages.enzim.dev/server
+set -euo pipefail
+usage() { sed -n '8,12p' "$0" >&2; exit 2; }
+[[ $# -ge 7 ]] || usage
+out=$1 packages=$2 channel=$3 sequence=$4 released=$5 arch=$6 base=${7%/}
+expires_days=${8:-30} summary=${9:-}
+[[ $channel =~ ^[a-z0-9-]+$ && $sequence =~ ^[0-9]+$ && $released =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || usage
+[[ $arch == https://* && $base == http*://* && $expires_days =~ ^[0-9]+$ ]] || usage
+repo=$out/server/$channel/$sequence/x86_64
+mkdir -p "$repo" "$out/server/channel"
+[[ -z $(ls -A "$repo") ]] || { echo "$repo is not empty" >&2; exit 1; }
+for f in "$packages"/*.pkg.tar.zst; do
+    case $(basename "$f") in enzimos-server-link-*) continue ;; esac
+    cp "$f" "$repo/"
+    basename "$f" >>"$repo/unsigned.txt"
+done
+python3 - "$out/server/channel/$channel.json" "$channel" "$sequence" "$released" "$arch" \
+    "$base/$channel/$sequence/x86_64" "$expires_days" "$summary" <<'PY'
+import json, sys, time
+path, channel, sequence, released, arch, repository, days, summary = sys.argv[1:]
+with open(path, "w") as f:
+    json.dump({"schema": 1, "channel": channel, "sequence": int(sequence), "released": released,
+               "expires": int(time.time()) + int(days) * 86400, "arch": arch.rstrip("/"),
+               "repository": repository, "summary": summary}, f, indent=1)
+    f.write("\n")
+PY
+echo "release $channel $sequence: $(wc -l <"$repo/unsigned.txt") packages in $repo"

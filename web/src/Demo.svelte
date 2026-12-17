@@ -17,6 +17,7 @@
   import { storage, accounts, snapshots, poolPlan, importPlan } from "./demo-storage";
   import { apps as demoApps, immichDetails, installPlan } from "./demo-apps";
   import { devices as demoDevices, pairing as demoPairing } from "./demo-devices";
+  import { rollbackPlan, unsupported, upToDate, updatePlan, updates as demoUpdates } from "./demo-updates";
   import Devices from "./pages/Devices.svelte";
   import Settings from "./pages/Settings.svelte";
   import PairingCode from "./lib/devices/PairingCode.svelte";
@@ -57,7 +58,9 @@
   if (review) page = initial === "pool-review" ? "pools" : initial === "import-review" ? "import" : "apps";
   if (initial === "apps-store" || initial === "app-details" || initial === "app-manage") page = "apps";
   if (initial === "user-dialog") page = "users";
-  if (initial === "settings-boot-off") page = "settings";
+  if (initial === "settings-boot-off" || initial.startsWith("updates")) page = "settings";
+  const updateReview = initial === "updates-review" ? updatePlan : initial === "updates-rollback" ? rollbackPlan : null;
+  const updateState = initial === "updates-current" ? upToDate : initial === "updates-unsupported" ? unsupported : demoUpdates;
   if (initial.startsWith("share-")) page = "account";
 </script>
 
@@ -81,7 +84,7 @@
     {:else if page === "devices"}
       <Devices admin server="tower" load={async () => (initial === "devices-setup" ? { ...demoDevices, backupsReady: false } : demoDevices)} loadStorage={async () => (initial === "devices-setup" ? storage : { ...storage, backups: "tank/backups" })} />
     {:else if page === "settings"}
-      <Settings server="tower" load={async () => ({ timeZone: "Europe/Dublin", timeZones: ["America/New_York", "Europe/Dublin", "UTC"], bootSecurity: initial === "settings-boot-off" ? bootOff : bootOn })} save={async () => {}} loadApps={async () => ({ plainWebPorts: true })} loadAi={async () => ({ available: true, models: ["qwen-32b", "whisper-base"] })} />
+      <Settings server="tower" load={async () => ({ timeZone: "Europe/Dublin", timeZones: ["America/New_York", "Europe/Dublin", "UTC"], bootSecurity: initial === "settings-boot-off" ? bootOff : bootOn })} save={async () => {}} loadApps={async () => ({ plainWebPorts: true })} loadAi={async () => ({ available: true, models: ["qwen-32b", "whisper-base"] })} updates={{ load: async () => updateState, check: async () => updateState }} />
     {:else if page === "overview"}
       <Overview {stats} {cpuHistory} {networkHistory} {notifications} onread={() => {}} loadDisks={async () => disks} />
     {:else}
@@ -90,6 +93,15 @@
   </AppShell>
   {#if initial === "pairing-code"}
     <PairingCode pending={[demoPairing]} ondismiss={() => {}} />
+  {/if}
+  {#if updateReview}
+    <Dialog open wide title={initial === "updates-review" ? t("updates-install-title", { sequence: 2 }) : t("updates-roll-back-title")}>
+      <PlanReview plan={updateReview} />
+      {#snippet actions()}
+        <Button autofocus>{t("cancel")}</Button>
+        <Button variant={initial === "updates-review" ? "primary" : "destructive"}>{initial === "updates-review" ? t("updates-install-confirm") : t("updates-roll-back-confirm")}</Button>
+      {/snippet}
+    </Dialog>
   {/if}
   {#if review}
     <Dialog open wide title={initial === "pool-review" ? t("pool-review-title", { count: 2, name: "fast" }) : initial === "app-review" ? t("apps-install-review", { name: "Immich" }) : t("import-show-title", { name: "tower" })}>
