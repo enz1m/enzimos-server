@@ -156,3 +156,48 @@ let assets: Assets = {
 export const useAssets = (next: Assets) => (assets = next);
 export const iconUrl = (id: string) => assets.icon(id);
 export const screenshotUrl = (id: string, index: number) => assets.screenshot(id, index);
+
+/** A share the signed-in person can open in the file browser. */
+export type FileShare = { name: string; level: "read" | "write"; readOnly: boolean; snapshots: boolean };
+export type FileEntry = { name: string; kind: "folder" | "file" | "other"; size: number; modified: number };
+export type FileListing = { share: string; path: string; writable: boolean; entries: FileEntry[] };
+export type FileSnapshot = { name: string; createdAt: number };
+
+const at = (share: string) => `/files/${encodeURIComponent(share)}`;
+const query = (params: Record<string, string | undefined>) =>
+  new URLSearchParams(Object.entries(params).filter((e): e is [string, string] => e[1] !== undefined && e[1] !== "")).toString();
+
+export const files = {
+  shares: () => request<FileShare[]>("GET", "/files"),
+  list: (share: string, path: string, snapshot?: string) => request<FileListing>("GET", `${at(share)}/list?${query({ path, snapshot })}`),
+  snapshots: (share: string) => request<FileSnapshot[]>("GET", `${at(share)}/snapshots`),
+  mkdir: (share: string, path: string, name: string) => request<unknown>("POST", `${at(share)}/mkdir`, { path, name }),
+  rename: (share: string, path: string, name: string) => request<unknown>("POST", `${at(share)}/rename`, { path, name }),
+  move: (share: string, paths: string[], to: string) => request<unknown>("POST", `${at(share)}/move`, { paths, to }),
+  remove: (share: string, paths: string[]) => request<unknown>("POST", `${at(share)}/delete`, { paths }),
+  restore: (share: string, snapshot: string, paths: string[]) => request<{ restored: string[] }>("POST", `${at(share)}/restore`, { snapshot, paths }),
+  /** The address of a file, to download or (inline) to show. */
+  url: (share: string, path: string, opts: { snapshot?: string; inline?: boolean } = {}) =>
+    `/api/v1${at(share)}/download?${query({ path, snapshot: opts.snapshot, inline: opts.inline ? "true" : undefined })}`,
+  /** Uploads one file into a folder, reporting progress from 0 to 1. */
+  upload: (share: string, path: string, file: File, progress: (done: number) => void) =>
+    new Promise<{ name: string }>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", `/api/v1${at(share)}/upload?${query({ path, name: file.name })}`);
+      xhr.setRequestHeader("X-CSRF-Token", csrfToken);
+      xhr.setRequestHeader("Content-Type", "application/octet-stream");
+      xhr.upload.onprogress = (e) => e.lengthComputable && progress(e.loaded / e.total);
+      xhr.onload = () => {
+        let body: { code?: string; message?: string; name?: string } = {};
+        try {
+          body = JSON.parse(xhr.responseText);
+        } catch {
+          // Non-JSON answers keep the generic error.
+        }
+        if (xhr.status >= 200 && xhr.status < 300) resolve({ name: body.name ?? file.name });
+        else reject(new ApiFailure(xhr.status, body.code ?? "http-error", body.message ?? xhr.statusText));
+      };
+      xhr.onerror = () => reject(new ApiFailure(0, "unreachable", "network error"));
+      xhr.send(file);
+    }),
+};

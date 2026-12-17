@@ -439,6 +439,56 @@ impl Service {
         Ok(())
     }
 
+    /// A file browser action for `account` in the shares it may open (see
+    /// `files::handle`). The API names the signed-in account.
+    async fn files(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        account: String,
+        action: String,
+        params: String,
+    ) -> Result<String, Error> {
+        self.check_caller(&header, connection).await?;
+        let state = self
+            .storage
+            .clone()
+            .ok_or_else(|| Error::Refused("unavailable: storage is not managed here".into()))?;
+        let params: Value = serde_json::from_str(&params)
+            .map_err(|e| Error::Refused(format!("request-invalid: {e}")))?;
+        let answer = tokio::task::spawn_blocking(move || {
+            crate::files::handle(&state, &account, &action, &params)
+        })
+        .await
+        .map_err(|e| Error::Refused(format!("internal: {e}")))??;
+        Ok(answer.to_string())
+    }
+
+    /// Opens a file for `account` to read, or a new upload to write, and
+    /// hands over the descriptor with its details as JSON.
+    async fn open_file(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        account: String,
+        mode: String,
+        params: String,
+    ) -> Result<(zbus::OwnedFd, String), Error> {
+        self.check_caller(&header, connection).await?;
+        let state = self
+            .storage
+            .clone()
+            .ok_or_else(|| Error::Refused("unavailable: storage is not managed here".into()))?;
+        let params: Value = serde_json::from_str(&params)
+            .map_err(|e| Error::Refused(format!("request-invalid: {e}")))?;
+        let (fd, details) = tokio::task::spawn_blocking(move || {
+            crate::files::open(&state, &account, &mode, &params)
+        })
+        .await
+        .map_err(|e| Error::Refused(format!("internal: {e}")))??;
+        Ok((zbus::OwnedFd::from(fd), details.to_string()))
+    }
+
     /// An operation changed state.
     #[zbus(signal)]
     async fn changed(
@@ -473,6 +523,13 @@ pub trait ServerSystem {
     fn bind_tpm(&self, recovery_key: &str) -> zbus::Result<()>;
     fn unlock_disks(&self, target: &str, passphrase: &str, writable: bool) -> zbus::Result<String>;
     fn lock_disks(&self, target: &str) -> zbus::Result<()>;
+    fn files(&self, account: &str, action: &str, params: &str) -> zbus::Result<String>;
+    fn open_file(
+        &self,
+        account: &str,
+        mode: &str,
+        params: &str,
+    ) -> zbus::Result<(zbus::OwnedFd, String)>;
     #[zbus(signal)]
     fn changed(&self, request_id: String, state: String) -> zbus::Result<()>;
 }

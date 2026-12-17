@@ -521,3 +521,46 @@ async fn apps_routes() {
         (StatusCode::CONFLICT, Some("permissions-expanded"))
     );
 }
+
+#[tokio::test]
+async fn files_go_to_the_root_service_as_the_signed_in_account() {
+    let (state, system) = fixture();
+    let anna = admin(&state).await;
+    system.set(
+        "files-shares",
+        json!([{"name": "photos", "level": "write", "readOnly": false, "snapshots": true}]),
+    );
+    let (status, body) = send(&state, "GET", "/files", None, &anna).await;
+    assert_eq!(
+        (status, body[0]["name"].as_str()),
+        (StatusCode::OK, Some("photos"))
+    );
+    let (status, _) = send(&state, "GET", "/files", None, &Auth::default()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    system.set("files-delete", json!({"deleted": 1}));
+    let (status, _) = send(
+        &state,
+        "POST",
+        "/files/photos/delete",
+        Some(json!({"paths": ["a.jpg"], "share": "other"})),
+        &anna,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    // The share comes from the address, and the account from the session.
+    assert!(system.calls().contains(&Call::Files {
+        account: "anna".into(),
+        action: "delete".into(),
+        params: json!({"paths": ["a.jpg"], "share": "photos"}),
+    }));
+    let (status, _) = send(
+        &state,
+        "POST",
+        "/files/photos/chmod",
+        Some(json!({})),
+        &anna,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}

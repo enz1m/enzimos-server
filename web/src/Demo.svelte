@@ -11,6 +11,9 @@
   import Setup from "./pages/Setup.svelte";
   import Workspace from "./pages/Workspace.svelte";
   import Users from "./pages/Users.svelte";
+  import Files from "./pages/Files.svelte";
+  import { demoFiles } from "./demo-files";
+  import { screenshotUrl } from "./lib/api/client";
   import VirtualMachines from "./pages/VirtualMachines.svelte";
   import { navigation } from "./lib/storage/navigation";
   import PlanReview from "./lib/storage/PlanReview.svelte";
@@ -60,6 +63,7 @@
   const member = initial === "account" || initial.startsWith("share-");
   let poolTab = $state(initial === "disks" ? "disks" : "pools");
   if (initial === "disks") page = "pools";
+  if (initial.startsWith("files")) page = "files";
   // "pool-chooser", "pool-cache", "pool-special", "pool-delete": the pools page with that change open.
   const poolPreview = initial.startsWith("pool-") && !["pool-review"].includes(initial) ? initial.slice(5) : undefined;
   if (poolPreview) page = "pools";
@@ -118,7 +122,9 @@
       <span class="account">{member ? accounts[1].name : "anna"}</span>
       <IconButton icon="log-out" label={t("sign-out")} />
     {/snippet}
-    {#if member}
+    {#if page === "files"}
+      <Files api={demoFiles(screenshotUrl("immich", 0))} preview={initial === "files-preview" ? "preview" : initial === "files-snapshots" ? "snapshots" : initial === "files-delete" ? "delete" : undefined} />
+    {:else if member}
       <Users account={{ ...accounts[1], sharePassword: initial !== "account" }} admin={false} onchanged={() => {}} preview={initial === "share-generated" ? "generated" : initial === "share-change" ? "change" : initial === "share-off" ? "off" : undefined} />
     {:else if page === "vms"}
       <VirtualMachines />

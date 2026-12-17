@@ -54,11 +54,28 @@ pub enum Call {
     LockDisks {
         target: String,
     },
+    /// A file browser action for an account.
+    Files {
+        account: String,
+        action: String,
+        params: Value,
+    },
 }
+
+/// A file the root service opened, with its details.
+pub type OpenedFuture<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<(std::os::fd::OwnedFd, Value)>> + Send + 'a>,
+>;
 
 /// Talks to the root service; tests substitute a fixture.
 pub trait SystemClient: Send + Sync {
     fn call(&self, call: Call) -> QueryFuture<'_>;
+
+    /// Opens a file for `account` (`read`, or `upload` into a folder).
+    fn open_file<'a>(&'a self, account: &'a str, mode: &'a str, params: Value) -> OpenedFuture<'a> {
+        let _ = (account, mode, params);
+        Box::pin(async { Err(Error::internal("files are not available here")) })
+    }
 
     /// A read-only query without parameters.
     fn query<'a>(&'a self, name: &'a str) -> QueryFuture<'a> {
@@ -138,6 +155,8 @@ const CODES: &[&str] = &[
     "state-write-failed",
     "pool-unsupported",
     "passphrase-refused",
+    "exists",
+    "upload-failed",
     "locked",
     "array-incomplete",
     "replace-failed",
@@ -229,9 +248,33 @@ impl SystemClient for BusSystem {
                 Call::LockDisks { target } => {
                     proxy.lock_disks(&target).await.map(|()| "null".to_owned())
                 }
+                Call::Files {
+                    account,
+                    action,
+                    params,
+                } => proxy.files(&account, &action, &params.to_string()).await,
             }
             .map_err(bus_error)?;
             serde_json::from_str(&answer).map_err(Error::internal)
+        })
+    }
+
+    fn open_file<'a>(&'a self, account: &'a str, mode: &'a str, params: Value) -> OpenedFuture<'a> {
+        Box::pin(async move {
+            let connection = self
+                .connection
+                .get_or_try_init(zbus::Connection::system)
+                .await
+                .map_err(|e| Error::internal(format_args!("system bus: {e}")))?;
+            let proxy = enzimos_server_system::ServerSystemProxy::new(connection)
+                .await
+                .map_err(|e| Error::internal(format_args!("system service: {e}")))?;
+            let (fd, details) = proxy
+                .open_file(account, mode, &params.to_string())
+                .await
+                .map_err(bus_error)?;
+            let details = serde_json::from_str(&details).map_err(Error::internal)?;
+            Ok((std::os::fd::OwnedFd::from(fd), details))
         })
     }
 }
@@ -275,6 +318,7 @@ impl SystemClient for FixedSystem {
             Call::BindTpm { .. } => "bind-tpm".into(),
             Call::UnlockDisks { .. } => "unlock-disks".into(),
             Call::LockDisks { .. } => "lock-disks".into(),
+            Call::Files { action, .. } => format!("files-{action}"),
         };
         self.calls.lock().expect("fixture lock").push(call);
         let answer = self

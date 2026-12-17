@@ -1156,3 +1156,78 @@ plan-removes-snapshots = { $count ->
 }
 plan-upgrade = The old disk stays in the pool until the new one holds a full copy.
 plan-removed-disks = Disk emptied
+
+## Files
+
+files-title = Files
+files-description = The files in the shares you can open, as your computers see them over the network.
+files-share = Share
+files-location = Location
+files-upload = Upload
+files-new-folder = New folder
+files-no-shares = No shares to open yet
+files-no-shares-hint = An administrator gives you access on the Shares page.
+files-read-only = You can view and download from { $share }, but not change it.
+files-empty = This folder is empty.
+files-empty-writable = This folder is empty. Drop files here or use Upload.
+files-drop-hint = Drop files here to upload them to this folder.
+files-name = Name
+files-size = Size
+files-modified = Modified
+files-select-all = Select everything
+files-select = Select { $name }
+files-selected = { $count ->
+    [one] 1 selected
+   *[other] { $count } selected
+}
+files-download = Download
+files-rename = Rename
+files-move = Move
+files-delete = Delete
+files-restore = Restore
+files-snapshots = Earlier versions
+files-other-snapshot = Another time
+files-snapshots-title = Earlier versions of { $share }
+files-snapshots-hint = Snapshots keep the share as it was. Open one to look around and restore files from it.
+files-snapshots-none = No snapshots yet. Turn them on for this share's dataset on the Snapshots page.
+files-in-snapshot = You are looking at this share as it was on { $when }. It is read-only; select files and restore them.
+files-back-to-now = Back to now
+files-uploads = Uploading
+files-move-to = Move to
+files-move-no-folders = No folders here.
+files-mkdir-title = New folder
+files-mkdir-confirm = Create
+files-mkdir-done = Folder created
+files-rename-title = Rename “{ $name }”
+files-rename-confirm = Rename
+files-rename-done = Renamed
+files-move-title = { $count ->
+    [one] Move “{ $name }”
+   *[other] Move { $count } items
+}
+files-move-confirm = Move here
+files-move-done = { $count ->
+    [one] Moved
+   *[other] { $count } items moved
+}
+files-delete-title = { $count ->
+    [one] Delete “{ $name }”?
+   *[other] Delete { $count } items?
+}
+files-delete-body = Deleted files are gone for good.
+files-delete-body-snapshots = You can get them back from an earlier version while its snapshot is kept.
+files-delete-confirm = Delete
+files-delete-done = { $count ->
+    [one] Deleted
+   *[other] { $count } items deleted
+}
+files-restore-title = { $count ->
+    [one] Restore “{ $name }”?
+   *[other] Restore { $count } items?
+}
+files-restore-body = They are copied back as they were on { $when }. Files with the same name now are kept; the restored copies get a number.
+files-restore-confirm = Restore
+files-restored = { $count ->
+    [one] Restored
+   *[other] { $count } items restored
+}

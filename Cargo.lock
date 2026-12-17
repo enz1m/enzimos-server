@@ -842,6 +842,7 @@ dependencies = [
  "enzimos-server-protocol",
  "futures-util",
  "jiff",
+ "libc",
  "nix",
  "serde",
  "serde_json",

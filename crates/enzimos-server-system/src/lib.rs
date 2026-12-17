@@ -11,6 +11,7 @@
 
 pub mod apps;
 pub mod boot;
+pub mod files;
 pub mod operation;
 pub mod provider;
 pub mod query;

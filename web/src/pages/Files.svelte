@@ -1,0 +1,418 @@
+<script lang="ts">
+  // The file browser: the shares this person may open, their folders and
+  // files, uploads, and getting files back from snapshots. The server checks
+  // every step against the person's access to the share.
+  import { onMount, untrack } from "svelte";
+  import { files as liveFiles, type FileEntry, type FileListing, type FileShare, type FileSnapshot } from "../lib/api/client";
+  import { describe } from "../lib/errors";
+  import { bytes, relativeTime } from "../lib/format";
+  import { t } from "../lib/i18n";
+  import { Button, Dialog, Icon, PageHeader, Row, Section, Select, TextField, showToast } from "../lib/ui";
+
+  type FilesApi = typeof liveFiles;
+  let { api = liveFiles, preview: initialPreview }: { api?: FilesApi; preview?: string } = $props();
+
+  let shares = $state<FileShare[] | null>(null);
+  let share = $state("");
+  let path = $state("");
+  let snapshot = $state<FileSnapshot | null>(null);
+  let listing = $state<FileListing | null>(null);
+  let selected = $state<string[]>([]);
+  let error = $state("");
+  const current = $derived(shares?.find((s) => s.name === share));
+  const writable = $derived(!!listing?.writable && !snapshot);
+  const crumbs = $derived(path ? path.split("/") : []);
+  const join = (...parts: string[]) => parts.filter(Boolean).join("/");
+
+  onMount(async () => {
+    try {
+      shares = await api.shares();
+      if (shares.length) open(shares[0].name, "");
+    } catch (e) {
+      error = describe(e);
+      shares = [];
+    }
+  });
+
+  async function load() {
+    try {
+      listing = await api.list(share, path, snapshot?.name);
+      selected = [];
+      error = "";
+    } catch (e) {
+      error = describe(e);
+      listing = null;
+    }
+  }
+  function open(nextShare: string, nextPath: string) {
+    if (nextShare !== share) snapshot = null;
+    share = nextShare;
+    path = nextPath;
+    load();
+  }
+
+  const kindOf = (e: FileEntry) => {
+    if (e.kind === "folder") return "folder";
+    const ext = e.name.split(".").pop()?.toLowerCase() ?? "";
+    if (["jpg", "jpeg", "png", "gif", "webp", "avif"].includes(ext)) return "image";
+    if (["mp4", "m4v", "webm", "mov"].includes(ext)) return "video";
+    if (["mp3", "m4a", "ogg", "opus", "flac", "wav"].includes(ext)) return "audio";
+    if (["txt", "md", "log", "csv", "json", "toml", "yaml", "yml", "ini", "conf", "srt"].includes(ext)) return "text";
+    return "file";
+  };
+  const iconOf = { folder: "folder", image: "image", video: "film", audio: "film", text: "file-text", file: "file" } as const;
+
+  function activate(e: FileEntry) {
+    if (e.kind === "folder") return open(share, join(path, e.name));
+    const kind = kindOf(e);
+    if (kind === "file") return download(e.name);
+    show(e);
+  }
+  function download(name: string) {
+    const a = document.createElement("a");
+    a.href = api.url(share, join(path, name), { snapshot: snapshot?.name });
+    a.download = name;
+    a.click();
+  }
+  const toggle = (name: string) => (selected = selected.includes(name) ? selected.filter((n) => n !== name) : [...selected, name]);
+  const allSelected = $derived(!!listing && listing.entries.length > 0 && selected.length === listing.entries.length);
+
+  // Preview.
+  let previewing = $state<FileEntry | null>(null);
+  let previewOpen = $state(false);
+  let previewText = $state("");
+  async function show(e: FileEntry) {
+    previewing = e;
+    previewText = "";
+    previewOpen = true;
+    if (kindOf(e) === "text") {
+      try {
+        const response = await fetch(api.url(share, join(path, e.name), { snapshot: snapshot?.name, inline: true }), { headers: { Range: "bytes=0-262143" } });
+        previewText = await response.text();
+      } catch (err) {
+        previewText = describe(err);
+      }
+    }
+  }
+
+  // Changes.
+  type Change = "mkdir" | "rename" | "delete" | "move" | "restore";
+  let change = $state<Change | null>(null);
+  let changeOpen = $state(false);
+  let newName = $state("");
+  let busy = $state(false);
+  let changeError = $state("");
+  function start(next: Change) {
+    change = next;
+    changeError = "";
+    newName = next === "rename" ? selected[0] : "";
+    if (next === "move") browse("");
+    changeOpen = true;
+  }
+  async function confirm() {
+    const c = change;
+    if (!c) return;
+    busy = true;
+    changeError = "";
+    try {
+      const paths = selected.map((n) => join(path, n));
+      if (c === "mkdir") await api.mkdir(share, path, newName.trim());
+      if (c === "rename") await api.rename(share, paths[0], newName.trim());
+      if (c === "delete") await api.remove(share, paths);
+      if (c === "move") await api.move(share, paths, movePath);
+      if (c === "restore" && snapshot) {
+        const { restored } = await api.restore(share, snapshot.name, paths);
+        showToast("success", t("files-restored", { count: restored.length }), restored.join(", "));
+        snapshot = null;
+      } else {
+        showToast("success", t(`files-${c}-done`, { count: paths.length }));
+      }
+      changeOpen = false;
+      await load();
+    } catch (e) {
+      changeError = describe(e);
+    } finally {
+      busy = false;
+    }
+  }
+  const nameOk = $derived(newName.trim().length > 0 && !newName.includes("/") && newName.trim() !== "." && newName.trim() !== "..");
+
+  // Moving: a small folder browser inside the share.
+  let movePath = $state("");
+  let moveFolders = $state<string[]>([]);
+  async function browse(to: string) {
+    movePath = to;
+    try {
+      const l = await api.list(share, to);
+      moveFolders = l.entries.filter((e) => e.kind === "folder").map((e) => e.name);
+    } catch (e) {
+      changeError = describe(e);
+    }
+  }
+  const moveBlocked = $derived(selected.some((n) => movePath === join(path, n) || movePath.startsWith(join(path, n) + "/")) || movePath === path);
+
+  // Snapshots.
+  let snapshots = $state<FileSnapshot[]>([]);
+  let snapshotsOpen = $state(false);
+  async function chooseSnapshot() {
+    snapshotsOpen = true;
+    try {
+      snapshots = (await api.snapshots(share)).sort((a, b) => b.createdAt - a.createdAt);
+    } catch (e) {
+      snapshots = [];
+      error = describe(e);
+    }
+  }
+  function useSnapshot(s: FileSnapshot | null) {
+    snapshot = s;
+    snapshotsOpen = false;
+    load();
+  }
+  const when = (at: number) => new Date(at * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+  // Uploads, one at a time, with progress.
+  type Upload = { name: string; done: number; failed?: string };
+  let uploads = $state<Upload[]>([]);
+  let picker = $state<HTMLInputElement>();
+  let dragging = $state(false);
+  async function upload(list: FileList | File[]) {
+    const items = Array.from(list);
+    const into = { share, path };
+    uploads = [...uploads, ...items.map((f) => ({ name: f.name, done: 0 }))];
+    for (const file of items) {
+      const entry = uploads.find((u) => u.name === file.name && u.done === 0 && !u.failed);
+      try {
+        await api.upload(into.share, into.path, file, (d) => entry && (entry.done = d));
+        if (entry) entry.done = 1;
+      } catch (e) {
+        if (entry) entry.failed = describe(e);
+      }
+    }
+    if (into.share === share && into.path === path) await load();
+    uploads = uploads.filter((u) => u.failed || u.done < 1);
+  }
+  function drop(event: DragEvent) {
+    event.preventDefault();
+    dragging = false;
+    if (writable && event.dataTransfer?.files.length) upload(event.dataTransfer.files);
+  }
+
+  // Screenshots: open a dialog at once.
+  $effect(() => {
+    if (!initialPreview || !listing) return;
+    untrack(() => {
+      const first = listing?.entries.find((e) => kindOf(e) === "image");
+      if (initialPreview === "preview" && first) show(first);
+      if (initialPreview === "snapshots") chooseSnapshot();
+      if (initialPreview === "delete" && listing?.entries[0]) {
+        selected = [listing.entries[0].name];
+        start("delete");
+      }
+    });
+  });
+</script>
+
+<PageHeader title={t("files-title")} description={t("files-description")}>
+  {#snippet actions()}
+    {#if shares && shares.length > 1}
+      <Select label={t("files-share")} value={share} options={shares.map((s) => ({ value: s.name, label: s.name }))} onchange={(v) => open(v, "")} />
+    {/if}
+    {#if writable}
+      <Button icon="folder-plus" onclick={() => start("mkdir")}>{t("files-new-folder")}</Button>
+      <Button variant="primary" size="lg" icon="upload" onclick={() => picker?.click()}>{t("files-upload")}</Button>
+      <input class="hidden" type="file" multiple bind:this={picker} onchange={(e) => { const f = e.currentTarget.files; if (f) upload(f); e.currentTarget.value = ""; }} />
+    {/if}
+  {/snippet}
+</PageHeader>
+
+{#if shares && shares.length === 0}
+  <Section><Row icon="folder-lock" title={t("files-no-shares")} subtitle={error || t("files-no-shares-hint")} /></Section>
+{:else if shares}
+  <div class="bar">
+    <nav class="crumbs" aria-label={t("files-location")}>
+      <button type="button" onclick={() => open(share, "")}><Icon name="share-2" size={14} />{share}</button>
+      {#each crumbs as crumb, i (i)}
+        <Icon name="chevron-right" size={14} />
+        <button type="button" onclick={() => open(share, crumbs.slice(0, i + 1).join("/"))}>{crumb}</button>
+      {/each}
+    </nav>
+    <div class="tools">
+      {#if selected.length}
+        <span class="count">{t("files-selected", { count: selected.length })}</span>
+        {#if selected.length === 1 && listing?.entries.find((e) => e.name === selected[0])?.kind === "file"}
+          <Button icon="download" onclick={() => download(selected[0])}>{t("files-download")}</Button>
+        {/if}
+        {#if snapshot}
+          <Button variant="primary" icon="rotate-ccw" onclick={() => start("restore")}>{t("files-restore")}</Button>
+        {:else if writable}
+          {#if selected.length === 1}<Button icon="pencil" onclick={() => start("rename")}>{t("files-rename")}</Button>{/if}
+          <Button icon="folder-input" onclick={() => start("move")}>{t("files-move")}</Button>
+          <Button variant="ghost" icon="trash-2" onclick={() => start("delete")}>{t("files-delete")}</Button>
+        {/if}
+      {:else if current?.snapshots}
+        <Button icon="history" onclick={chooseSnapshot}>{snapshot ? t("files-other-snapshot") : t("files-snapshots")}</Button>
+      {/if}
+    </div>
+  </div>
+
+  {#if snapshot}
+    <div class="banner">
+      <Icon name="history" size={16} />
+      <span>{t("files-in-snapshot", { when: when(snapshot.createdAt) })}</span>
+      <Button variant="ghost" onclick={() => useSnapshot(null)}>{t("files-back-to-now")}</Button>
+    </div>
+  {:else if current && current.level === "read"}
+    <p class="note">{t("files-read-only", { share })}</p>
+  {/if}
+
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="list" class:dragging ondragover={(e) => { if (writable) { e.preventDefault(); dragging = true; } }} ondragleave={() => (dragging = false)} ondrop={drop}>
+    {#if error}
+      <p class="error" role="alert">{error}</p>
+    {:else if !listing}
+      <p class="muted">{t("loading")}</p>
+    {:else if listing.entries.length === 0}
+      <p class="muted">{writable ? t("files-empty-writable") : t("files-empty")}</p>
+    {:else}
+      <div class="head" role="row">
+        <input type="checkbox" aria-label={t("files-select-all")} checked={allSelected} onchange={() => (selected = allSelected ? [] : listing!.entries.map((e) => e.name))} />
+        <span>{t("files-name")}</span><span class="right">{t("files-size")}</span><span class="right">{t("files-modified")}</span>
+      </div>
+      {#each listing.entries as entry (entry.name)}
+        <div class="entry" class:on={selected.includes(entry.name)} role="row">
+          <input type="checkbox" aria-label={t("files-select", { name: entry.name })} checked={selected.includes(entry.name)} onchange={() => toggle(entry.name)} />
+          <button type="button" class="name" ondblclick={() => activate(entry)} onclick={() => (entry.kind === "folder" || kindOf(entry) !== "file" ? activate(entry) : toggle(entry.name))}>
+            <span class="icon {kindOf(entry)}"><Icon name={iconOf[kindOf(entry)]} size={18} /></span>
+            <span class="label">{entry.name}</span>
+          </button>
+          <span class="right muted">{entry.kind === "folder" ? "" : bytes(entry.size)}</span>
+          <span class="right muted">{relativeTime(entry.modified)}</span>
+        </div>
+      {/each}
+    {/if}
+    {#if writable}<p class="drop-hint">{t("files-drop-hint")}</p>{/if}
+  </div>
+
+  {#if uploads.length}
+    <Section title={t("files-uploads")}>
+      {#each uploads as u, i (i)}
+        <Row icon={u.failed ? "triangle-alert" : "upload"} title={u.name} subtitle={u.failed ?? `${Math.round(u.done * 100)}%`} />
+      {/each}
+    </Section>
+  {/if}
+{:else}
+  <p class="muted">{t("loading")}</p>
+{/if}
+
+<Dialog bind:open={previewOpen} title={previewing?.name ?? ""} wide>
+  {#if previewing}
+    {@const url = api.url(share, join(path, previewing.name), { snapshot: snapshot?.name, inline: true })}
+    {@const kind = kindOf(previewing)}
+    {#if kind === "image"}
+      <img class="preview" src={url} alt={previewing.name} />
+    {:else if kind === "video"}
+      <!-- svelte-ignore a11y_media_has_caption -->
+      <video class="preview" src={url} controls></video>
+    {:else if kind === "audio"}
+      <audio src={url} controls></audio>
+    {:else if kind === "text"}
+      <pre class="text">{previewText || t("loading")}</pre>
+    {/if}
+  {/if}
+  {#snippet actions()}
+    {#if previewing}{@const name = previewing.name}<Button icon="download" onclick={() => download(name)}>{t("files-download")}</Button>{/if}
+    <Button autofocus onclick={() => (previewOpen = false)}>{t("close")}</Button>
+  {/snippet}
+</Dialog>
+
+<Dialog bind:open={changeOpen} title={change ? t(`files-${change}-title`, { count: selected.length, name: selected[0] ?? "" }) : ""}>
+  <div class="form">
+    {#if change === "mkdir" || change === "rename"}
+      <TextField label={t("files-name")} bind:value={newName} autocomplete="off" />
+    {:else if change === "delete"}
+      <p>{current?.snapshots ? t("files-delete-body-snapshots") : t("files-delete-body")}</p>
+      <ul>{#each selected.slice(0, 8) as n (n)}<li>{n}</li>{/each}{#if selected.length > 8}<li>…</li>{/if}</ul>
+    {:else if change === "restore" && snapshot}
+      <p>{t("files-restore-body", { when: when(snapshot.createdAt) })}</p>
+      <ul>{#each selected.slice(0, 8) as n (n)}<li>{n}</li>{/each}{#if selected.length > 8}<li>…</li>{/if}</ul>
+    {:else if change === "move"}
+      <nav class="crumbs small" aria-label={t("files-move-to")}>
+        <button type="button" onclick={() => browse("")}><Icon name="share-2" size={14} />{share}</button>
+        {#each movePath ? movePath.split("/") : [] as crumb, i (i)}
+          <Icon name="chevron-right" size={14} />
+          <button type="button" onclick={() => browse(movePath.split("/").slice(0, i + 1).join("/"))}>{crumb}</button>
+        {/each}
+      </nav>
+      <div class="folders">
+        {#each moveFolders as f (f)}
+          <Row icon="folder" title={f} onclick={() => browse(join(movePath, f))} />
+        {:else}
+          <p class="muted">{t("files-move-no-folders")}</p>
+        {/each}
+      </div>
+    {/if}
+    {#if changeError}<p class="error" role="alert">{changeError}</p>{/if}
+  </div>
+  {#snippet actions()}
+    <Button autofocus onclick={() => (changeOpen = false)}>{t("cancel")}</Button>
+    <Button
+      variant={change === "delete" ? "destructive" : "primary"}
+      disabled={busy || ((change === "mkdir" || change === "rename") && !nameOk) || (change === "move" && moveBlocked)}
+      onclick={confirm}
+    >
+      {change ? t(`files-${change}-confirm`, { count: selected.length }) : ""}
+    </Button>
+  {/snippet}
+</Dialog>
+
+<Dialog bind:open={snapshotsOpen} title={t("files-snapshots-title", { share })}>
+  <p class="muted">{t("files-snapshots-hint")}</p>
+  <div class="folders">
+    {#each snapshots as s (s.name)}
+      <Row icon="history" title={when(s.createdAt)} subtitle={`${relativeTime(s.createdAt)} · ${s.name}`} onclick={() => useSnapshot(s)} />
+    {:else}
+      <p class="muted">{t("files-snapshots-none")}</p>
+    {/each}
+  </div>
+  {#snippet actions()}<Button autofocus onclick={() => (snapshotsOpen = false)}>{t("close")}</Button>{/snippet}
+</Dialog>
+
+<style>
+  .hidden { display: none; }
+  .bar { display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-6); flex-wrap: wrap; min-height: 36px; }
+  .crumbs { display: flex; align-items: center; gap: var(--enz-space-2); flex-wrap: wrap; color: var(--enz-text-muted); }
+  .crumbs button { display: inline-flex; align-items: center; gap: var(--enz-space-2); padding: var(--enz-space-2) var(--enz-space-3); border: 0; border-radius: var(--enz-shape-row); background: transparent; color: var(--enz-text); font: inherit; font-weight: var(--enz-weight-medium); cursor: pointer; }
+  .crumbs button:hover { background: var(--enz-overlay-hover); }
+  .crumbs.small { font-size: var(--enz-text-label); }
+  .tools { display: flex; align-items: center; gap: var(--enz-space-3); flex-wrap: wrap; }
+  .count { color: var(--enz-text-muted); font-size: var(--enz-text-label); margin-inline-end: var(--enz-space-2); }
+  .banner { display: flex; align-items: center; gap: var(--enz-space-4); padding: var(--enz-space-3) var(--enz-space-6); border-radius: var(--enz-shape-card); background: var(--enz-warning-soft); color: var(--enz-tone-warning-fg); }
+  .banner span { flex: 1; }
+  .note { margin: 0; color: var(--enz-text-muted); font-size: var(--enz-text-label); }
+  .list { display: flex; flex-direction: column; padding: var(--enz-space-3) var(--enz-space-5); border-radius: var(--enz-shape-card); background: var(--enz-surface); border: 2px solid transparent; }
+  .list.dragging { border-color: var(--enz-accent); border-style: dashed; }
+  .head, .entry { display: grid; grid-template-columns: 24px minmax(0, 1fr) 110px 140px; align-items: center; gap: var(--enz-space-5); padding: 0 var(--enz-space-3); }
+  .head { min-height: 36px; font-size: var(--enz-text-label); font-weight: var(--enz-weight-semibold); color: var(--enz-text-muted); border-bottom: var(--enz-stroke-hairline) solid var(--enz-border); }
+  .entry { min-height: 44px; border-radius: var(--enz-shape-row); }
+  .entry:hover { background: var(--enz-overlay-hover); }
+  .entry.on { background: var(--enz-sidebar-selected-bg); }
+  .name { display: flex; align-items: center; gap: var(--enz-space-4); min-width: 0; padding: 0; border: 0; background: transparent; color: var(--enz-text); font: inherit; text-align: start; cursor: pointer; }
+  .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .icon { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 8px; background: var(--enz-overlay-hover); color: var(--enz-text-muted); flex: none; }
+  .icon.folder { color: var(--enz-accent); }
+  .right { text-align: end; font-size: var(--enz-text-label); white-space: nowrap; }
+  .muted { color: var(--enz-text-muted); }
+  .list > .muted, .list > .error { margin: var(--enz-space-6) var(--enz-space-3); }
+  .error { color: var(--enz-error); }
+  .drop-hint { margin: var(--enz-space-4) var(--enz-space-3) var(--enz-space-2); font-size: var(--enz-text-footnote); color: var(--enz-text-muted); text-align: center; }
+  .preview { display: block; width: 100%; max-height: 70vh; object-fit: contain; border-radius: var(--enz-shape-card); background: #000; }
+  .text { margin: 0; max-height: 60vh; overflow: auto; padding: var(--enz-space-5); border-radius: var(--enz-shape-row); background: var(--enz-surface-alt); font-family: var(--enz-font-mono); font-size: var(--enz-text-label); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .form { display: flex; flex-direction: column; gap: var(--enz-space-5); color: var(--enz-text); }
+  .form p { margin: 0; color: var(--enz-text-muted); }
+  .form ul { margin: 0; padding-inline-start: var(--enz-space-8); }
+  .folders { display: flex; flex-direction: column; max-height: 40vh; overflow: auto; margin: 0 calc(var(--enz-space-5) * -1); }
+  @media (max-width: 720px) {
+    .head, .entry { grid-template-columns: 24px minmax(0, 1fr) 80px; }
+    .head > :last-child, .entry > :last-child { display: none; }
+  }
+</style>
