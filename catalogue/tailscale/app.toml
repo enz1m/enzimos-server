@@ -1,0 +1,24 @@
+id = "tailscale"
+name = "Tailscale"
+version = "1.106.6"
+summary = "Reach this server from anywhere over your tailnet"
+description = "Joins the server to your Tailscale network, so your other devices reach the dashboard, shares and apps from anywhere without opening ports on the router. After installing, open the app's logs and follow the sign-in link. It runs in userspace mode: no extra privileges, and connections from the tailnet arrive at the server's own ports."
+categories = ["network", "security"]
+license = "BSD-3-Clause"
+homepage = "https://tailscale.com"
+
+[storage.data]
+kind = "data"
+access = "rw"
+label = "Tailscale state"
+
+[network.host]
+service = "tailscale"
+reason = "Connections from the tailnet are delivered to the server's own ports (the dashboard, shares and apps), which needs the host's network."
+
+[services.tailscale]
+image = "docker.io/tailscale/tailscale:v1.106.6@sha256:b6f00ab1c0a8423591e587847c58ac21f64c043fc644a161a7f85791dbd94f45"
+# Userspace mode needs no root; its state belongs to the share owner.
+user = "{{uid}}:{{gid}}"
+environment = { TS_USERSPACE = "true", TS_STATE_DIR = "/var/lib/tailscale", TS_SOCKET = "/var/lib/tailscale/tailscaled.sock", TS_ACCEPT_DNS = "false", TS_AUTH_ONCE = "true", HOME = "/var/lib/tailscale", TZ = "{{time_zone}}" }
+mounts = [{ storage = "data", target = "/var/lib/tailscale" }]

@@ -31,5 +31,6 @@ the pinned image.
 | Open WebUI | open-webui/open-webui `static/static/favicon.svg` | captured | Open WebUI License |
 | Paperless-ngx | paperless-ngx/paperless-ngx `docs/assets/logo_leaf.svg` | `docs/assets/screenshots/dashboard.png`, `documents-largecards.png` | GPL-3.0 |
 | Syncthing | syncthing/syncthing `assets/logo-only.svg` | | MPL-2.0 |
+| Tailscale | tailscale/tailscale `client/web/src/assets/icons/tailscale-icon.svg` | | BSD-3-Clause |
 | Uptime Kuma | louislam/uptime-kuma `public/icon.svg` | | MIT |
 | Vaultwarden | dani-garcia/vaultwarden `resources/vaultwarden-icon.svg` | | AGPL-3.0 |
