@@ -16,8 +16,10 @@
   import { Button, Dialog } from "./lib/ui";
   import { storage as plainStorage, accounts, snapshots, poolPlan, importPlan, adoptPlan, parityPlan, adopted, incompleteImport, troubled, replacePlan, arrayReplacePlan, realImports } from "./demo-storage";
   import { apps as demoApps, immichDetails, installPlan } from "./demo-apps";
-  import { devices as demoDevices, pairing as demoPairing } from "./demo-devices";
+  import { devices as demoDevices, linkPairing as demoLinkPairing, pairing as demoPairing } from "./demo-devices";
   import { rollbackPlan, unsupported, upToDate, updatePlan, updates as demoUpdates } from "./demo-updates";
+  import { nearby as demoNearby, peers as demoPeers } from "./demo-servers";
+  import Servers from "./pages/Servers.svelte";
   import Devices from "./pages/Devices.svelte";
   import Settings from "./pages/Settings.svelte";
   import PairingCode from "./lib/devices/PairingCode.svelte";
@@ -52,8 +54,9 @@
   const bootOff: BootSecurity = { ...bootOn, secureBoot: false, lockdown: "none" };
   // The screen is chosen once, from the address.
   const initial = untrack(() => screen);
-  let page = $state(["disks", "pools", "shares", "import", "snapshots", "users", "account", "settings", "apps", "devices"].includes(initial) ? initial : "overview");
+  let page = $state(["disks", "pools", "shares", "import", "snapshots", "users", "account", "settings", "apps", "devices", "servers"].includes(initial) ? initial : "overview");
   if (initial === "devices-setup") page = "devices";
+  if (initial === "servers-link" || initial === "servers-none") page = "servers";
   const reviews: Record<string, { plan: Record<string, unknown>; page: string; title: string; confirm: string; destructive?: boolean }> = {
     "pool-review": { plan: poolPlan, page: "pools", title: t("pool-review-title", { count: 2, name: "fast" }), confirm: t("pool-create-confirm", { count: 2 }), destructive: true },
     "import-review": { plan: importPlan, page: "import", title: t("import-show-title", { name: "tower" }), confirm: t("import-show") },
@@ -109,6 +112,8 @@
       <AccountPage account={{ ...accounts[0], sharePassword: initial !== "account" }} onchanged={() => {}} preview={initial === "share-generated" ? "generated" : initial === "share-change" ? "change" : initial === "share-off" ? "off" : undefined} />
     {:else if page === "devices"}
       <Devices admin server="tower" load={async () => (initial === "devices-setup" ? { ...demoDevices, backupsReady: false } : demoDevices)} loadStorage={async () => (initial === "devices-setup" ? storage : { ...storage, backups: "tank/backups" })} />
+    {:else if page === "servers"}
+      <Servers server="tower" load={async () => (initial === "servers-none" ? { ...demoPeers, peers: [] } : demoPeers)} loadNearby={async () => demoNearby} linkOpen={initial === "servers-link"} />
     {:else if page === "settings"}
       <Settings server="tower" load={async () => ({ timeZone: "Europe/Dublin", timeZones: ["America/New_York", "Europe/Dublin", "UTC"], bootSecurity: initial === "settings-boot-off" ? bootOff : bootOn })} save={async () => {}} loadApps={async () => ({ plainWebPorts: true })} loadAi={async () => ({ available: true, models: ["qwen-32b", "whisper-base"] })} updates={{ load: async () => updateState, check: async () => updateState }} />
     {:else if page === "overview"}
@@ -119,6 +124,8 @@
   </AppShell>
   {#if initial === "pairing-code"}
     <PairingCode pending={[demoPairing]} ondismiss={() => {}} />
+  {:else if initial === "link-code"}
+    <PairingCode pending={[demoLinkPairing]} ondismiss={() => {}} />
   {/if}
   {#if updateReview}
     <Dialog open wide title={initial === "updates-review" ? t("updates-install-title", { sequence: 2 }) : t("updates-roll-back-title")}>

@@ -35,6 +35,56 @@ use crate::serve::PeerCertificate;
 use crate::store::{self, AccountRow, DeviceRow};
 use crate::{AppState, random};
 
+/// Starts a pairing for `account` and returns its id, code and expiry. An
+/// `internal` one is made for a linked server and is not shown anywhere.
+pub(crate) fn begin(
+    state: &AppState,
+    account: &AccountRow,
+    device_name: String,
+    server_link: bool,
+    internal: bool,
+) -> Result<(String, String, i64)> {
+    let id = random::token();
+    let code = format!(
+        "{:06}",
+        u32::from_le_bytes(random::bytes::<4>()) % 1_000_000
+    );
+    let expires_at = state.now() + PAIRING_SECONDS;
+    let mut pairings = state.pairings.lock().expect("pairing lock");
+    prune(state, &mut pairings);
+    if pairings
+        .values()
+        .filter(|p| p.account_id == account.id)
+        .count()
+        >= PAIRINGS_PER_ACCOUNT
+    {
+        return Err(Error::new(
+            StatusCode::CONFLICT,
+            "too-many-pairings",
+            "finish or let other pairings expire first",
+        ));
+    }
+    let pairing = Pairing {
+        account_id: account.id,
+        account: account.name.clone(),
+        device_name,
+        code: code.clone(),
+        expires_at,
+        keys: None,
+        exchanged: false,
+        server_link,
+        internal,
+    };
+    let view = (!internal).then(|| pending_view(&id, &pairing));
+    pairings.insert(id.clone(), pairing);
+    show_on_console(state, &pairings);
+    drop(pairings);
+    if let Some(view) = view {
+        let _ = state.updates.send(Update::Pairing(view));
+    }
+    Ok((id, code, expires_at))
+}
+
 /// A code is valid this long.
 pub const PAIRING_SECONDS: i64 = 5 * 60;
 /// Pairings one account may have waiting at once.
@@ -54,6 +104,11 @@ pub struct Pairing {
     /// The keys after the one exchange this code allows.
     keys: Option<pairing::ServerKeys>,
     exchanged: bool,
+    /// Another server is linking to this one (the `peer` feature).
+    server_link: bool,
+    /// This server made the pairing to hand its code to a linked server
+    /// itself; nobody types it, so it is not shown.
+    internal: bool,
 }
 
 pub type Pairings = HashMap<String, Pairing>;
@@ -83,6 +138,7 @@ fn pending_view(id: &str, p: &Pairing) -> PendingPairing {
         device_name: p.device_name.clone(),
         code: pairing::format_code(&p.code),
         expires_at: p.expires_at,
+        server_link: p.server_link,
     }
 }
 
@@ -108,7 +164,7 @@ fn show_on_console(state: &AppState, pairings: &Pairings) {
     let path = dir.join(CONSOLE_FILE);
     let newest = pairings
         .iter()
-        .filter(|(_, p)| !p.exchanged)
+        .filter(|(_, p)| !p.exchanged && !p.internal)
         .max_by_key(|(_, p)| p.expires_at);
     match newest {
         Some((id, p)) => {
@@ -189,48 +245,18 @@ async fn start(
         }
     };
     state.limiter.succeed(&keys);
-    let id = random::token();
-    let code = format!(
-        "{:06}",
-        u32::from_le_bytes(random::bytes::<4>()) % 1_000_000
-    );
-    let expires_at = now + PAIRING_SECONDS;
-    let view = {
-        let mut pairings = state.pairings.lock().expect("pairing lock");
-        prune(&state, &mut pairings);
-        if pairings
-            .values()
-            .filter(|p| p.account_id == account.id)
-            .count()
-            >= PAIRINGS_PER_ACCOUNT
-        {
-            return Err(Error::new(
-                StatusCode::CONFLICT,
-                "too-many-pairings",
-                "finish or let other pairings expire first",
-            ));
-        }
-        let pairing = Pairing {
-            account_id: account.id,
-            account: account.name.clone(),
-            device_name,
-            code,
-            expires_at,
-            keys: None,
-            exchanged: false,
-        };
-        let view = pending_view(&id, &pairing);
-        pairings.insert(id.clone(), pairing);
-        show_on_console(&state, &pairings);
-        view
-    };
-    let _ = state.updates.send(Update::Pairing(view));
+    if req.server_link && account.role != Role::Admin {
+        return Err(Error::forbidden(
+            "only an administrator can link another server",
+        ));
+    }
+    let (id, _, expires_at) = begin(&state, &account, device_name, req.server_link, false)?;
     audit(&state, Some(account.name), "pairing-start", client, "ok").await;
     Ok((
         StatusCode::CREATED,
         Json(PairingStarted {
             pairing_id: id,
-            server: crate::hostname(),
+            server: state.name(),
             expires_at,
         }),
     ))
@@ -365,6 +391,12 @@ async fn finish(
     let mut features = req.features.clone();
     features.sort();
     features.dedup();
+    let peer = features.contains(&DeviceFeature::Peer);
+    if peer != pairing.server_link || (peer && features.len() != 1) {
+        return Err(Error::forbidden(
+            "a linked server has the peer feature alone, and only it",
+        ));
+    }
     let row = DeviceRow {
         id: device_id.clone(),
         account_id: pairing.account_id,
@@ -394,6 +426,13 @@ async fn finish(
     )
     .await;
     let _ = state.updates.send(Update::Devices);
+    if pairing.server_link {
+        state
+            .linked_devices
+            .lock()
+            .expect("linked devices lock")
+            .insert(id.clone(), device_id.clone());
+    }
     let info = device_info(&state, &row).await?;
     Ok((
         StatusCode::CREATED,
@@ -581,7 +620,7 @@ pub async fn device_info(state: &AppState, row: &DeviceRow) -> Result<DeviceInfo
     };
     Ok(DeviceInfo {
         device: device_view(row, &usage, state.now(), &state.ai),
-        server: crate::hostname(),
+        server: state.name(),
         role: account.role,
         credentials,
         ai_models,
@@ -683,13 +722,17 @@ async fn list(State(state): State<AppState>, signed_in: SignedIn) -> Result<Json
         prune(&state, &mut pairings);
         pairings
             .iter()
-            .filter(|(_, p)| !p.exchanged && (admin || p.account_id == signed_in.account.id))
+            .filter(|(_, p)| {
+                !p.exchanged && !p.internal && (admin || p.account_id == signed_in.account.id)
+            })
             .map(|(id, p)| pending_view(id, p))
             .collect()
     };
     Ok(Json(DeviceList {
         devices: rows
             .iter()
+            // Linked servers are listed with the servers, not as devices.
+            .filter(|r| !r.features.contains(&DeviceFeature::Peer))
             .map(|r| device_view(r, &usage, now, &state.ai))
             .collect(),
         pending,

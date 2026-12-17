@@ -41,13 +41,13 @@
 </script>
 
 {#if shown}
-  <Dialog bind:open title={t("pairing-code-title", { device: shown.deviceName })} dismissible>
-    <p class="body">{t("pairing-code-body", { account: shown.account, device: shown.deviceName })}</p>
+  <Dialog bind:open title={t(shown.serverLink ? "pairing-link-title" : "pairing-code-title", { device: shown.deviceName })} dismissible>
+    <p class="body">{t(shown.serverLink ? "pairing-link-body" : "pairing-code-body", { account: shown.account, device: shown.deviceName })}</p>
     <p class="code" aria-label={t("pairing-code-label")}>{shown.code}</p>
     <p class="expires">{t("pairing-code-expires", { time: minutes })}</p>
-    <p class="hint"><Icon name="shield" size={16} /><span>{t(cancellable ? "pairing-code-hint" : "pairing-code-hint-console")}</span></p>
+    <p class="hint"><Icon name="shield" size={16} /><span>{t(shown.serverLink ? (cancellable ? "pairing-link-hint" : "pairing-link-hint-console") : cancellable ? "pairing-code-hint" : "pairing-code-hint-console")}</span></p>
     {#snippet actions()}
-      {#if cancellable}<Button onclick={() => cancel(shown.id)}>{t("pairing-code-cancel")}</Button>{/if}
+      {#if cancellable}<Button onclick={() => cancel(shown.id)}>{t(shown.serverLink ? "pairing-link-cancel" : "pairing-code-cancel")}</Button>{/if}
       <Button variant="primary" autofocus onclick={() => ondismiss(shown.id)}>{t("close")}</Button>
     {/snippet}
   </Dialog>

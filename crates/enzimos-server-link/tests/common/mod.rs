@@ -27,8 +27,17 @@ impl Server {
         Self::start_with_ai(None).await
     }
 
+    /// A server called `name`, which linked servers reach at its own port.
+    pub async fn start_named(name: &str) -> Self {
+        Self::start_inner(None, Some(name)).await
+    }
+
     /// A server whose AI requests go to the inference socket `ai`.
     pub async fn start_with_ai(ai: Option<std::path::PathBuf>) -> Self {
+        Self::start_inner(ai, None).await
+    }
+
+    async fn start_inner(ai: Option<std::path::PathBuf>, name: Option<&str>) -> Self {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let dir = tempfile::tempdir().unwrap();
         let pki = Arc::new(Pki::new(dir.path().join("tls")));
@@ -65,6 +74,10 @@ impl Server {
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let state = match name {
+            Some(name) => state.with_identity(name, "localhost", addr.port()),
+            None => state,
+        };
         let devices = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let state = state.with_device_port(devices.local_addr().unwrap().port());
         tokio::spawn(enzimos_server_api::serve::serve(

@@ -1,3 +1,5 @@
+import { t } from "./i18n";
+
 const UNITS = ["B", "KB", "MB", "GB", "TB", "PB"];
 const BINARY_UNITS = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
 
@@ -48,4 +50,14 @@ export function relativeTime(unixSeconds: number, now = Date.now() / 1000): stri
 export function day(iso: string): string {
   const date = new Date(`${iso}T12:00:00Z`);
   return Number.isNaN(date.getTime()) ? iso : new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(date);
+}
+
+/** How long a server has been running: 4 days, 7 hours. */
+export function uptime(seconds: number): string {
+  const days = Math.floor(seconds / 86400);
+  const hours = Math.floor((seconds % 86400) / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  if (days > 0) return t("uptime-days", { days, hours });
+  if (hours > 0) return t("uptime-hours", { hours, minutes });
+  return t("uptime-minutes", { minutes });
 }

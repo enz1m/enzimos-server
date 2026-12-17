@@ -1,0 +1,157 @@
+<script lang="ts">
+  // Links another server to this one: pick it or type its address, sign in
+  // as one of its administrators, then type the code it shows.
+  import { api, ApiFailure } from "../api/client";
+  import type { NearbyServer } from "../api/generated/NearbyServer";
+  import type { Peer } from "../api/generated/Peer";
+  import type { PeerJoinStart } from "../api/generated/PeerJoinStart";
+  import type { PeerJoinStarted } from "../api/generated/PeerJoinStarted";
+  import { describe } from "../errors";
+  import { t } from "../i18n";
+  import { Button, Dialog, Icon, Row, TextField } from "../ui";
+
+  let {
+    open = $bindable(false),
+    server,
+    loadNearby = api.nearbyServers,
+    start = api.startLink,
+    finish = api.finishLink,
+    onlinked,
+  }: {
+    open?: boolean;
+    /** This server's name. */
+    server: string;
+    loadNearby?: () => Promise<NearbyServer[]>;
+    start?: (body: PeerJoinStart) => Promise<PeerJoinStarted>;
+    finish?: (id: string, code: string) => Promise<Peer>;
+    onlinked: (peer: Peer) => void;
+  } = $props();
+
+  let step = $state<"sign-in" | "code">("sign-in");
+  let nearby = $state<NearbyServer[] | null>(null);
+  let address = $state("");
+  let name = $state("");
+  let password = $state("");
+  let totp = $state("");
+  let needsTotp = $state(false);
+  let code = $state("");
+  let started = $state<PeerJoinStarted | null>(null);
+  let error = $state("");
+  let busy = $state(false);
+
+  $effect(() => {
+    if (!open) return;
+    step = "sign-in";
+    address = name = password = totp = code = error = "";
+    needsTotp = false;
+    started = null;
+    nearby = null;
+    loadNearby()
+      .then((found) => (nearby = found))
+      .catch(() => (nearby = []));
+  });
+
+  function explain(e: unknown): string {
+    if (e instanceof ApiFailure && ["unreachable", "link-failed"].includes(e.code)) return t("servers-link-unreachable");
+    return describe(e);
+  }
+
+  const canStart = $derived(address.trim() !== "" && name.trim() !== "" && password !== "" && (!needsTotp || totp.trim() !== ""));
+  const canFinish = $derived(/^\d{6}$/.test(code.replace(/[\s-]/g, "")));
+
+  async function signIn() {
+    if (!canStart) return;
+    busy = true;
+    error = "";
+    try {
+      started = await start({ address: address.trim(), name: name.trim(), password, ...(needsTotp ? { totpCode: totp.trim() } : {}) });
+      step = "code";
+    } catch (e) {
+      if (e instanceof ApiFailure && e.code === "totp-required") {
+        needsTotp = true;
+        error = t("servers-link-totp");
+      } else {
+        error = explain(e);
+      }
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function link() {
+    if (!started || !canFinish) return;
+    busy = true;
+    error = "";
+    try {
+      const peer = await finish(started.joinId, code.replace(/[\s-]/g, ""));
+      open = false;
+      onlinked(peer);
+    } catch (e) {
+      error = explain(e);
+      // A wrong code ends the attempt on the other server.
+      if (e instanceof ApiFailure && ["code-mismatch", "no-link"].includes(e.code)) {
+        step = "sign-in";
+        started = null;
+        code = "";
+      }
+    } finally {
+      busy = false;
+    }
+  }
+</script>
+
+<Dialog bind:open title={step === "code" && started ? t("servers-link-code-title", { server: started.server }) : t("servers-link-title")} dismissible={!busy}>
+  {#if step === "sign-in"}
+    <div class="form">
+      <p class="body">{t("servers-link-body", { server })}</p>
+      {#if nearby === null}
+        <p class="muted">{t("servers-link-looking")}</p>
+      {:else if nearby.some((n) => !n.linked)}
+        <span class="list-label" id="nearby-label">{t("servers-link-nearby")}</span>
+        <div class="nearby" aria-labelledby="nearby-label">
+          {#each nearby.filter((n) => !n.linked) as found (found.name)}
+            <Row
+              icon="server"
+              title={found.name}
+              subtitle={found.host}
+              chevron={false}
+              onclick={() => (address = found.port === 443 ? found.host : `${found.host}:${found.port}`)}
+            >
+              {#snippet trailing()}
+                {#if address === found.host || address === `${found.host}:${found.port}`}<Icon name="check" size={18} />{/if}
+              {/snippet}
+            </Row>
+          {/each}
+        </div>
+      {/if}
+      <TextField label={t("servers-link-address")} bind:value={address} hint={t("servers-link-address-hint")} />
+      <TextField label={t("servers-link-account")} bind:value={name} autocomplete="off" hint={t("servers-link-account-hint")} />
+      <TextField label={t("login-password")} type="password" bind:value={password} autocomplete="off" />
+      {#if needsTotp}<TextField label={t("servers-link-totp-label")} bind:value={totp} autocomplete="one-time-code" />{/if}
+      {#if error}<p class="error" role="alert">{error}</p>{/if}
+    </div>
+  {:else}
+    <div class="form">
+      <p class="body">{t("servers-link-code-body", { server: started?.server ?? "" })}</p>
+      <TextField label={t("servers-link-code")} bind:value={code} autocomplete="one-time-code" placeholder="123 456" />
+      {#if error}<p class="error" role="alert">{error}</p>{/if}
+    </div>
+  {/if}
+  {#snippet actions()}
+    <Button disabled={busy} onclick={() => (open = false)}>{t("cancel")}</Button>
+    {#if step === "sign-in"}
+      <Button variant="primary" disabled={busy || !canStart} onclick={signIn}>{t("servers-link-continue")}</Button>
+    {:else}
+      <Button variant="primary" disabled={busy || !canFinish} onclick={link}>{t("servers-link-confirm")}</Button>
+    {/if}
+  {/snippet}
+</Dialog>
+
+<style>
+  .form { display: flex; flex-direction: column; gap: var(--enz-space-5); color: var(--enz-text); }
+  .body, .muted, .error { margin: 0; }
+  .muted { color: var(--enz-text-muted); }
+  .error { color: var(--enz-danger); }
+  .list-label { font-size: var(--enz-text-footnote); font-weight: var(--enz-weight-medium); color: var(--enz-text-muted); margin-bottom: calc(-1 * var(--enz-space-3)); }
+  .nearby { display: flex; flex-direction: column; border-radius: var(--enz-radius-md); background: var(--enz-surface-alt); padding: var(--enz-space-1) var(--enz-space-3); }
+</style>

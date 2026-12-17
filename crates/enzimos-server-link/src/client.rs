@@ -21,6 +21,9 @@ use sha2::{Digest, Sha256};
 use crate::Error;
 
 const CONNECT: Duration = Duration::from_secs(10);
+/// One address's share of [`CONNECT`], so an unreachable address leaves
+/// time for the next.
+const ATTEMPT: Duration = Duration::from_secs(4);
 const REQUEST: Duration = Duration::from_secs(60);
 
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
@@ -167,13 +170,7 @@ impl Client {
     pub async fn connect(
         &self,
     ) -> Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>, Error> {
-        let tcp = tokio::time::timeout(
-            CONNECT,
-            tokio::net::TcpStream::connect((self.host.as_str(), self.port)),
-        )
-        .await
-        .map_err(|_| Error::Unreachable("timed out".into()))?
-        .map_err(|e| Error::Unreachable(e.to_string()))?;
+        let tcp = self.tcp().await?;
         let name = ServerName::try_from(self.host.clone())
             .map_err(|_| Error::Protocol(format!("bad host name {}", self.host)))?;
         let tls = tokio::time::timeout(
@@ -184,6 +181,30 @@ impl Client {
         .map_err(|_| Error::Unreachable("TLS timed out".into()))?
         .map_err(|e| Error::Tls(e.to_string()))?;
         Ok(tls)
+    }
+
+    /// A TCP connection to the first of the server's addresses that answers.
+    async fn tcp(&self) -> Result<tokio::net::TcpStream, Error> {
+        let addresses = crate::resolve::addresses(&self.host, self.port).await;
+        if addresses.is_empty() {
+            return Err(Error::Unreachable(format!("{} was not found", self.host)));
+        }
+        let deadline = tokio::time::Instant::now() + CONNECT;
+        let mut failed = Vec::new();
+        for address in addresses {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            match tokio::time::timeout(left.min(ATTEMPT), tokio::net::TcpStream::connect(address))
+                .await
+            {
+                Ok(Ok(tcp)) => return Ok(tcp),
+                Ok(Err(e)) => failed.push(format!("{address}: {e}")),
+                Err(_) => failed.push(format!("{address}: timed out")),
+            }
+        }
+        Err(Error::Unreachable(failed.join("; ")))
     }
 
     /// The `host` header value for requests to this server.

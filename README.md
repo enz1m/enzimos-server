@@ -31,6 +31,8 @@ copy of anything you store on it.
 - **Pairing.** The server's console shows a setup code and a pairing code. A
   desktop pins the server's own certificate authority, which may only name
   the server on the local network.
+- **Several servers.** An administrator of two servers can link them once.
+  Each server's Servers page then shows how every linked server is doing.
 
 ## Install
 

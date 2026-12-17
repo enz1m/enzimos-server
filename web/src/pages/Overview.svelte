@@ -4,7 +4,7 @@
   import type { Disk } from "../lib/api/generated/Disk";
   import type { Notification } from "../lib/api/generated/Notification";
   import type { SystemStats } from "../lib/api/generated/SystemStats";
-  import { binaryBytes, bytes, relativeTime } from "../lib/format";
+  import { binaryBytes, bytes, relativeTime, uptime } from "../lib/format";
   import { t } from "../lib/i18n";
   import { Badge, Button, Meter, PageHeader, Row, Section, Sparkline, Stat } from "../lib/ui";
 
@@ -34,14 +34,6 @@
   );
   const healthTone = { good: "success", attention: "warning", failing: "error", unknown: "neutral" } as const;
   const levelIcon = { info: "info", success: "circle-check", warning: "triangle-alert", error: "triangle-alert" } as const;
-  function uptime(seconds: number): string {
-    const days = Math.floor(seconds / 86400);
-    const hours = Math.floor((seconds % 86400) / 3600);
-    const minutes = Math.floor((seconds % 3600) / 60);
-    if (days > 0) return t("uptime-days", { days, hours });
-    if (hours > 0) return t("uptime-hours", { hours, minutes });
-    return t("uptime-minutes", { minutes });
-  }
   const unread = $derived(notifications.filter((n) => !n.read).length);
   const TRANSPORTS: Record<string, string> = { nvme: "NVMe", sata: "SATA", sas: "SAS", usb: "USB", virtio: "VirtIO", ata: "ATA" };
   const transportName = (t: string) => TRANSPORTS[t] ?? t.toUpperCase();

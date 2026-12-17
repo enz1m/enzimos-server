@@ -18,6 +18,7 @@ export function adminGroups(): SidebarGroup[] {
     {
       label: t("nav-group-system"),
       items: [
+        { id: "servers", label: t("nav-servers"), icon: "server" },
         { id: "users", label: t("nav-users"), icon: "users" },
         { id: "settings", label: t("nav-settings"), icon: "settings" },
       ],

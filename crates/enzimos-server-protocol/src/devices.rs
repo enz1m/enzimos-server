@@ -27,6 +27,9 @@ pub enum DeviceFeature {
     Files,
     /// Server events as desktop notifications.
     Notifications,
+    /// Another enzimOS Server linked to this one. Only a server link asks
+    /// for it, alone; desktops are never offered it.
+    Peer,
 }
 
 impl DeviceFeature {
@@ -43,11 +46,15 @@ impl DeviceFeature {
             DeviceFeature::Ai => "ai",
             DeviceFeature::Files => "files",
             DeviceFeature::Notifications => "notifications",
+            DeviceFeature::Peer => "peer",
         }
     }
 
     pub fn parse(value: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|f| f.as_str() == value)
+        Self::ALL
+            .into_iter()
+            .chain([DeviceFeature::Peer])
+            .find(|f| f.as_str() == value)
     }
 }
 
@@ -62,6 +69,9 @@ pub struct PairingStart {
     pub totp_code: Option<String>,
     /// How the device calls itself, such as its host name.
     pub device_name: String,
+    /// Another server links to this one, instead of a desktop pairing.
+    #[serde(default)]
+    pub server_link: bool,
 }
 }
 
@@ -217,6 +227,9 @@ pub struct PendingPairing {
     /// Unix seconds.
     #[ts(type = "number")]
     pub expires_at: i64,
+    /// Another server is linking to this one.
+    #[serde(default)]
+    pub server_link: bool,
 }
 }
 

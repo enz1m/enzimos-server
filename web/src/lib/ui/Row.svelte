@@ -11,6 +11,7 @@
     trailing,
     aside,
     onclick,
+    chevron = true,
   }: {
     title: string;
     subtitle?: string;
@@ -23,6 +24,8 @@
     /** A control of its own next to a clickable row, outside its button. */
     aside?: Snippet;
     onclick?: () => void;
+    /** False when clicking picks the row instead of opening something. */
+    chevron?: boolean;
   } = $props();
 </script>
 
@@ -47,7 +50,7 @@
 {:else if onclick}
   <button type="button" class="row action" {onclick}>
     {@render body()}
-    <span class="chevron"><Icon name="chevron-right" size={16} /></span>
+    {#if chevron}<span class="chevron"><Icon name="chevron-right" size={16} /></span>{/if}
   </button>
 {:else}
   <div class="row">{@render body()}</div>

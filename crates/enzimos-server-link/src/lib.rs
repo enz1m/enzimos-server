@@ -6,9 +6,13 @@
 //! desktop notifications, backups, AI and shares.
 
 pub mod client;
+#[cfg(feature = "desktop")]
 pub mod integrations;
 pub mod relay;
+pub mod resolve;
+#[cfg(feature = "desktop")]
 pub mod service;
+#[cfg(feature = "desktop")]
 pub mod store;
 pub mod trust;
 
@@ -173,6 +177,20 @@ pub async fn start(
     totp_code: Option<&str>,
     device_name: &str,
 ) -> Result<Pairing, Error> {
+    start_with(host, port, name, password, totp_code, device_name, false).await
+}
+
+/// [`start`], for a desktop (`server_link` false) or for another server
+/// linking to this one.
+pub async fn start_with(
+    host: &str,
+    port: u16,
+    name: &str,
+    password: &str,
+    totp_code: Option<&str>,
+    device_name: &str,
+    server_link: bool,
+) -> Result<Pairing, Error> {
     let tls: TlsInfo = Client::unverified(host, port)
         .json("GET", "/api/v1/tls", None::<&()>)
         .await?;
@@ -187,6 +205,7 @@ pub async fn start(
                 password: password.to_owned(),
                 totp_code: totp_code.map(str::to_owned),
                 device_name: device_name.to_owned(),
+                server_link,
             }),
         )
         .await?;
@@ -199,6 +218,32 @@ pub async fn start(
         expires_at: started.expires_at,
         server: started.server,
     })
+}
+
+/// Completes a pairing someone else started on the server, from its id and
+/// code. Like [`start`] it reads the server's CA first, and a substituted CA
+/// makes the handshake fail.
+pub async fn finish_started(
+    host: &str,
+    port: u16,
+    pairing_id: &str,
+    code: &str,
+    features: &[DeviceFeature],
+) -> Result<Paired, Error> {
+    let tls: TlsInfo = Client::unverified(host, port)
+        .json("GET", "/api/v1/tls", None::<&()>)
+        .await?;
+    let ca_fingerprint = client::fingerprint(&tls.ca_pem)?;
+    let pairing = Pairing {
+        host: host.to_owned(),
+        port,
+        ca_pem: tls.ca_pem,
+        ca_fingerprint,
+        pairing_id: pairing_id.to_owned(),
+        expires_at: 0,
+        server: String::new(),
+    };
+    finish(pairing, code, features).await
 }
 
 /// Runs the handshake with the code the person typed, then sends a

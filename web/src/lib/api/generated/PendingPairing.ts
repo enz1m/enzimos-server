@@ -11,4 +11,8 @@ code: string,
 /**
  * Unix seconds.
  */
-expiresAt: number, };
+expiresAt: number, 
+/**
+ * Another server is linking to this one.
+ */
+serverLink: boolean, };

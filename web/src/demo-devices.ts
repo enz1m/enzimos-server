@@ -14,4 +14,5 @@ export const devices: DeviceList = {
   backupsReady: true,
 };
 
-export const pairing: PendingPairing = { id: "p1", account: "anna", deviceName: "anna-laptop", code: "482 913", expiresAt: now + 272 };
+export const pairing: PendingPairing = { id: "p1", account: "anna", deviceName: "anna-laptop", code: "482 913", expiresAt: now + 272, serverLink: false };
+export const linkPairing: PendingPairing = { id: "p2", account: "anna", deviceName: "backup-box", code: "730 258", expiresAt: now + 281, serverLink: true };

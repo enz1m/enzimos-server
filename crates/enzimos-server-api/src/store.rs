@@ -11,7 +11,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::{Error, Result};
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 const SCHEMA: &str = "
 CREATE TABLE accounts (
@@ -95,6 +95,21 @@ CREATE TABLE repositories (
     account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
     device_name TEXT NOT NULL,
     created_at INTEGER NOT NULL
+);
+";
+
+/// Linked servers. `device_id` is the other server's device row here, so
+/// removing that device also removes the link. `paired` holds this server's
+/// certificate and key there, sealed.
+const SCHEMA_5: &str = "
+CREATE TABLE peers (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    device_id TEXT NOT NULL UNIQUE REFERENCES devices(id) ON DELETE CASCADE,
+    linked_at INTEGER NOT NULL,
+    linked_by TEXT NOT NULL,
+    paired_sealed BLOB NOT NULL,
+    last_seen INTEGER NOT NULL DEFAULT 0
 );
 ";
 
@@ -194,7 +209,13 @@ impl Store {
         let upgrade_3 = format!(
             "{SCHEMA_3} INSERT INTO settings (key, value) VALUES ('{CLEAR_SHARE_LOGINS}', '1');"
         );
-        let steps: [(i64, &str); 4] = [(1, SCHEMA), (2, SCHEMA_2), (3, &upgrade_3), (4, SCHEMA_4)];
+        let steps: [(i64, &str); 5] = [
+            (1, SCHEMA),
+            (2, SCHEMA_2),
+            (3, &upgrade_3),
+            (4, SCHEMA_4),
+            (5, SCHEMA_5),
+        ];
         for (to, sql) in steps {
             if version < to {
                 // A fresh database has no share logins to clear.
@@ -452,6 +473,67 @@ pub fn repositories(conn: &Connection, account_id: i64) -> Result<Vec<Repository
 /// Forgets a device; its certificate stops working at once.
 pub fn delete_device(conn: &Connection, id: &str) -> Result<bool> {
     Ok(conn.execute("DELETE FROM devices WHERE id = ?1", [id])? > 0)
+}
+
+/// A linked server.
+#[derive(Debug, Clone)]
+pub struct PeerRow {
+    pub id: String,
+    pub name: String,
+    pub device_id: String,
+    pub linked_at: i64,
+    pub linked_by: String,
+    pub paired_sealed: Vec<u8>,
+    /// When it last answered, Unix seconds; 0 before it ever did.
+    pub last_seen: i64,
+}
+
+fn peer_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PeerRow> {
+    Ok(PeerRow {
+        id: row.get("id")?,
+        name: row.get("name")?,
+        device_id: row.get("device_id")?,
+        linked_at: row.get("linked_at")?,
+        linked_by: row.get("linked_by")?,
+        paired_sealed: row.get("paired_sealed")?,
+        last_seen: row.get("last_seen")?,
+    })
+}
+
+pub fn touch_peer(conn: &Connection, id: &str, now: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE peers SET last_seen = ?2 WHERE id = ?1",
+        params![id, now],
+    )?;
+    Ok(())
+}
+
+pub fn insert_peer(conn: &Connection, peer: &PeerRow) -> Result<()> {
+    conn.execute(
+        "INSERT INTO peers (id, name, device_id, linked_at, linked_by, paired_sealed)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![
+            peer.id,
+            peer.name,
+            peer.device_id,
+            peer.linked_at,
+            peer.linked_by,
+            peer.paired_sealed
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn peers(conn: &Connection) -> Result<Vec<PeerRow>> {
+    let mut stmt = conn.prepare("SELECT * FROM peers ORDER BY name")?;
+    let rows = stmt.query_map([], peer_from_row)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn peer(conn: &Connection, id: &str) -> Result<Option<PeerRow>> {
+    Ok(conn
+        .query_row("SELECT * FROM peers WHERE id = ?1", [id], peer_from_row)
+        .optional()?)
 }
 
 pub fn setting(conn: &Connection, key: &str) -> Result<Option<String>> {

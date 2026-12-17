@@ -8,6 +8,7 @@ pub mod auth;
 pub mod dashboard;
 pub mod devices;
 pub mod error;
+pub mod peers;
 mod random;
 pub mod restic;
 pub mod seal;
@@ -106,6 +107,14 @@ pub struct AppState {
     pub sealer: Arc<seal::Sealer>,
     /// Pairings waiting for their code.
     pub pairings: Arc<Mutex<devices::Pairings>>,
+    /// Server-link pairings that finished, by pairing id: the device row
+    /// made for the other server.
+    pub linked_devices: Arc<Mutex<HashMap<String, String>>>,
+    /// Links to other servers waiting for their code.
+    pub peer_joins: Arc<Mutex<peers::Joins>>,
+    /// The name and the address linked servers reach this one at, when not
+    /// the host name and `NAME.local:443` (tests).
+    identity: Option<(String, String, u16)>,
     /// Devices' backup repositories.
     pub backups: Arc<restic::Backups>,
     /// The server's AI for paired devices.
@@ -164,6 +173,9 @@ impl AppState {
             pki: None,
             sealer: Arc::new(seal::Sealer::open(&config.state_dir.join("share-key"))?),
             pairings: Arc::default(),
+            linked_devices: Arc::default(),
+            peer_joins: Arc::default(),
+            identity: None,
             backups: Arc::new(restic::Backups::new(config.backup_dir.clone())),
             ai: Arc::new(ai::Ai::new(config.ai_socket.clone())),
             device_port: DEVICE_PORT,
@@ -191,6 +203,9 @@ impl AppState {
             pki: None,
             sealer: Arc::new(seal::Sealer::for_tests()),
             pairings: Arc::default(),
+            linked_devices: Arc::default(),
+            peer_joins: Arc::default(),
+            identity: None,
             backups: Arc::default(),
             ai: Arc::default(),
             device_port: DEVICE_PORT,
@@ -235,6 +250,28 @@ impl AppState {
     pub fn with_device_port(mut self, port: u16) -> Self {
         self.device_port = port;
         self
+    }
+
+    /// Names this server `name`, reached by linked servers at `host:port`.
+    pub fn with_identity(mut self, name: &str, host: &str, port: u16) -> Self {
+        self.identity = Some((name.to_owned(), host.to_owned(), port));
+        self
+    }
+
+    /// This server's name.
+    pub fn name(&self) -> String {
+        match &self.identity {
+            Some((name, _, _)) => name.clone(),
+            None => hostname(),
+        }
+    }
+
+    /// Where linked servers reach this server.
+    pub fn reach(&self) -> (String, u16) {
+        match &self.identity {
+            Some((_, host, port)) => (host.clone(), *port),
+            None => (format!("{}.local", hostname()), 443),
+        }
     }
 
     /// Serves this certificate authority at `/api/v1/tls`.
@@ -312,6 +349,7 @@ pub fn router(state: AppState) -> Router {
         .merge(settings::routes())
         .merge(apps::routes())
         .merge(devices::routes())
+        .merge(peers::routes())
         .merge(ai::routes())
         .merge(restic::routes())
         .merge(updates::routes())

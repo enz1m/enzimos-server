@@ -15,6 +15,7 @@
   import type { PendingPairing } from "./lib/api/generated/PendingPairing";
   import PairingCode from "./lib/devices/PairingCode.svelte";
   import Devices from "./pages/Devices.svelte";
+  import Servers from "./pages/Servers.svelte";
 
   type View = { kind: "loading" } | { kind: "unreachable" } | { kind: "setup" } | { kind: "login" } | { kind: "app" };
   let view = $state<View>({ kind: "loading" });
@@ -146,6 +147,8 @@
       <Overview {stats} {cpuHistory} {networkHistory} {notifications} onread={markRead} />
     {:else if page === "devices"}
       <Devices admin={session.account.role === "admin"} {server} version={devicesVersion} />
+    {:else if page === "servers" && session.account.role === "admin"}
+      <Servers {server} version={devicesVersion} />
     {:else if page === "account"}
       <AccountPage account={session.account} onchanged={() => api.session().then((s) => (session = s)).catch(() => {})} />
     {:else}

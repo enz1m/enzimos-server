@@ -1,5 +1,10 @@
 import type { UpdateSchedule } from "./generated/UpdateSchedule";
 import type { UpdateStatus } from "./generated/UpdateStatus";
+import type { NearbyServer } from "./generated/NearbyServer";
+import type { Peer } from "./generated/Peer";
+import type { PeerJoinStart } from "./generated/PeerJoinStart";
+import type { PeerJoinStarted } from "./generated/PeerJoinStarted";
+import type { PeerList } from "./generated/PeerList";
 import type { AiStatus } from "./generated/AiStatus";
 import type { Device } from "./generated/Device";
 import type { DeviceList } from "./generated/DeviceList";
@@ -112,6 +117,12 @@ export const api = {
   updates: () => request<UpdateStatus>("GET", "/updates"),
   checkUpdates: () => request<UpdateStatus>("POST", "/updates/check", {}),
   setUpdateSchedule: (schedule: UpdateSchedule) => request<UpdateSchedule>("PUT", "/updates/schedule", schedule),
+  peers: () => request<PeerList>("GET", "/peers"),
+  nearbyServers: () => request<NearbyServer[]>("GET", "/peers/nearby"),
+  startLink: (body: PeerJoinStart) => request<PeerJoinStarted>("POST", "/peers/join", body),
+  finishLink: (id: string, code: string) => request<Peer>("POST", `/peers/join/${encodeURIComponent(id)}`, { code }),
+  cancelLink: (id: string) => request<void>("DELETE", `/peers/join/${encodeURIComponent(id)}`),
+  unlinkServer: (id: string) => request<void>("DELETE", `/peers/${encodeURIComponent(id)}`),
 };
 
 /** Waits for a submitted operation to finish, reporting its progress step. */

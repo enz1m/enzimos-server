@@ -11,4 +11,8 @@ totpCode?: string,
 /**
  * How the device calls itself, such as its host name.
  */
-deviceName: string, };
+deviceName: string, 
+/**
+ * Another server links to this one, instead of a desktop pairing.
+ */
+serverLink: boolean, };

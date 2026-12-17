@@ -3,4 +3,4 @@
 /**
  * What a paired device may use. The person picks these when pairing.
  */
-export type DeviceFeature = "backups" | "ai" | "files" | "notifications";
+export type DeviceFeature = "backups" | "ai" | "files" | "notifications" | "peer";
