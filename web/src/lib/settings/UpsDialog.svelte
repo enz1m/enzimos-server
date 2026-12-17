@@ -7,7 +7,7 @@
   import type { DeviceList } from "../api/generated/DeviceList";
   import { describe } from "../errors";
   import { t } from "../i18n";
-  import { Button, Dialog, Segmented, Select, Switch, TextField, showToast } from "../ui";
+  import { Button, Dialog, IconButton, Segmented, Select, Switch, TextField, showToast } from "../ui";
 
   let {
     open = $bindable(false),
@@ -65,6 +65,12 @@
   const minutes = (list: number[]) => list.map((n) => ({ value: String(n), label: n ? t("power-minutes", { n }) : t("power-ups-rule-off") }));
   const missing = $derived(mode === "network" && (!host.trim() || !user.trim() || (!password && !overview.settings.passwordSet)));
   const noRule = $derived(mode !== "off" && charge === "0" && runtime === "0" && after === "0");
+
+  let reveal = $state(false);
+  async function copy() {
+    await navigator.clipboard?.writeText(overview.settings.sharePassword ?? "").catch(() => {});
+    showToast("success", t("power-ups-copied"));
+  }
 
   function toggle(id: string) {
     devices = devices.includes(id) ? devices.filter((d) => d !== id) : [...devices, id];
@@ -152,7 +158,7 @@
     {/if}
     {#if mode === "usb"}
       <div class="line">
-        <span>{t("power-ups-share")}<small>{t("power-ups-share-hint")}</small></span>
+        <span><strong>{t("power-ups-share")}</strong><small>{t("power-ups-share-hint")}</small></span>
         <Switch label={t("power-ups-share")} bind:checked={share} />
       </div>
       {#if share && overview.settings.share && overview.settings.sharePassword}
@@ -160,7 +166,12 @@
           <dt>{t("power-ups-share-server")}</dt><dd>{(server || "server") + ".local:3493"}</dd>
           <dt>{t("power-ups-share-ups")}</dt><dd>ups</dd>
           <dt>{t("power-ups-user")}</dt><dd>{overview.settings.shareUser}</dd>
-          <dt>{t("power-ups-password")}</dt><dd><code>{overview.settings.sharePassword}</code></dd>
+          <dt>{t("power-ups-password")}</dt>
+          <dd class="secret">
+            <code>{reveal ? overview.settings.sharePassword : "••••••••••••"}</code>
+            <IconButton icon={reveal ? "eye-off" : "eye"} label={reveal ? t("power-ups-hide") : t("power-ups-show")} onclick={() => (reveal = !reveal)} />
+            <IconButton icon="copy" label={t("power-ups-copy")} onclick={copy} />
+          </dd>
         </dl>
       {:else if share}
         <p class="hint">{t("power-ups-share-after-save")}</p>
@@ -179,16 +190,18 @@
   .pair { display: grid; grid-template-columns: 2fr 1fr; gap: var(--enz-space-5); }
   .line { display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-6); }
   .line span { display: flex; flex-direction: column; gap: var(--enz-space-1); }
+  .line strong { font-weight: var(--enz-weight-semibold); }
   .line small { color: var(--enz-text-muted); font-size: var(--enz-text-label); }
   .hint { margin: 0; color: var(--enz-text-muted); font-size: var(--enz-text-label); }
   .warning { margin: 0; color: var(--enz-warning); font-size: var(--enz-text-label); }
   fieldset { display: flex; flex-direction: column; gap: var(--enz-space-3); margin: 0; padding: 0; border: 0; }
-  legend { margin-bottom: var(--enz-space-2); font-size: var(--enz-text-footnote); font-weight: var(--enz-weight-medium); color: var(--enz-text-muted); }
+  legend { margin-bottom: var(--enz-space-2); padding: 0; font-weight: var(--enz-weight-semibold); color: var(--enz-text); }
   .computers { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: var(--enz-space-3) var(--enz-space-6); }
   .computers label { display: flex; align-items: center; gap: var(--enz-space-3); cursor: pointer; }
   .computers .muted { color: var(--enz-text-muted); font-size: var(--enz-text-label); }
   .share { display: grid; grid-template-columns: max-content 1fr; gap: var(--enz-space-2) var(--enz-space-6); margin: 0; padding: var(--enz-space-5); border-radius: var(--enz-shape-row); background: var(--enz-surface-alt); }
   .share dt { color: var(--enz-text-muted); }
   .share dd { margin: 0; }
+  .secret { display: flex; align-items: center; gap: var(--enz-space-2); }
   .error { margin: 0; color: var(--enz-error); }
 </style>

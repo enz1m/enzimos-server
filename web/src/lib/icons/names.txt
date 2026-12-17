@@ -21,6 +21,7 @@ download
 ellipsis
 external-link
 eye
+eye-off
 file
 file-lock
 file-text

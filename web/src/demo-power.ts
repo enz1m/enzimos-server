@@ -27,11 +27,11 @@ export const power: PowerOverview = {
   minutes: [0, 10, 15, 20, 30, 60, 120, 180, 240, 300],
   buttons: ["poweroff", "reboot", "ignore"],
   disks: [
-    { id: "wwn-5QG4ABCD", name: "sda", model: "WDC WD120EFBX", minutes: 30, own: false, asleep: false, refused: false },
-    { id: "wwn-5QG4EFGH", name: "sdb", model: "WDC WD120EFBX", minutes: 30, own: false, asleep: false, refused: false },
-    { id: "wwn-ZA2Q7R8S", name: "sdf", model: "ST10000VN0008", minutes: 0, own: true, asleep: false, refused: false },
-    { id: "wwn-ZGY9T1U2", name: "sdh", model: "ST4000VN008", minutes: 30, own: false, asleep: true, refused: false },
-    { id: "wwn-ZGY9V3W4", name: "sdi", model: "ST4000VN008", minutes: 30, own: false, asleep: true, refused: false },
+    { id: "wwn-5QG4ABCD", name: "sda", model: "WDC WD120EFBX", sizeBytes: 12e12, pool: "tank", minutes: 30, own: false, asleep: false, refused: false },
+    { id: "wwn-5QG4EFGH", name: "sdb", model: "WDC WD120EFBX", sizeBytes: 12e12, pool: "tank", minutes: 30, own: false, asleep: false, refused: false },
+    { id: "wwn-ZA2Q7R8S", name: "sdf", model: "ST10000VN0008", sizeBytes: 10e12, pool: null, minutes: 0, own: true, asleep: false, refused: false },
+    { id: "wwn-ZGY9T1U2", name: "sdh", model: "ST4000VN008", sizeBytes: 4e12, pool: null, minutes: 30, own: false, asleep: false, refused: false },
+    { id: "wwn-ZGY9V3W4", name: "sdi", model: "ST4000VN008", sizeBytes: 4e12, pool: null, minutes: 30, own: false, asleep: true, refused: false },
   ],
 };
 
@@ -44,6 +44,7 @@ export const restoreSummary: RestoreSummary = {
   apps: ["Immich", "Jellyfin", "Paperless-ngx"],
   notifications: ["Phone (ntfy)", "Email"],
   ups: "usb",
+  poolStates: { tank: "found", cold: "missing" },
 };
 
 export const restoreReport: RestoreReport = {

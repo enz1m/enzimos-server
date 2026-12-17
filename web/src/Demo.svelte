@@ -118,7 +118,7 @@
     code="4821-9930-1274"
     onsignedin={() => {}}
     restoring
-    restorePreview={screen === "restore-check" ? { summary: restoreSummary } : screen === "restore-done" ? { report: restoreReport } : undefined}
+    restorePreview={screen === "restore-check" ? { summary: restoreSummary } : screen === "restore-done" ? { summary: restoreSummary, report: restoreReport } : undefined}
   />
 {:else if screen === "login"}
   <Login server="tower" onsignedin={() => {}} />
@@ -144,7 +144,7 @@
     {:else if page === "servers"}
       <Servers server="tower" load={async () => (initial === "servers-none" ? { ...demoPeers, peers: [] } : demoPeers)} loadNearby={async () => demoNearby} linkOpen={initial === "servers-link"} />
     {:else if page === "settings"}
-      <Settings server="tower" load={async () => ({ timeZone: "Europe/Dublin", timeZones: ["America/New_York", "Europe/Dublin", "UTC"], bootSecurity: initial === "settings-boot-off" ? bootOff : bootOn })} save={async () => {}} loadApps={async () => ({ plainWebPorts: true })} loadAi={async () => ({ available: true, models: ["qwen-32b", "whisper-base"] })} updates={{ load: async () => updateState, check: async () => updateState }} notifications={{ load: async () => demoAgents, preview: initial === "settings-agent" }} powerSection={{ preview: initial === "settings-ups" }} configBackup={{ preview: initial === "settings-backup" }} />
+      <Settings server="tower" load={async () => ({ timeZone: "Europe/Dublin", timeZones: ["America/New_York", "Europe/Dublin", "UTC"], bootSecurity: initial === "settings-boot-off" ? bootOff : bootOn })} save={async () => {}} loadApps={async () => ({ plainWebPorts: true })} loadAi={async () => ({ available: true, models: ["qwen-32b", "whisper-base"] })} updates={{ load: async () => updateState, check: async () => updateState }} notifications={{ load: async () => demoAgents, preview: initial === "settings-agent" }} powerSection={{ preview: initial === "settings-ups", drives: initial === "settings-power" }} configBackup={{ preview: initial === "settings-backup" }} />
     {:else if page === "overview"}
       <Overview {stats} {cpuHistory} {networkHistory} {notifications} onread={() => {}} admin={!member} loadDisks={async () => storage.disks.map((d) => d.disk)} loadStorage={async () => storage} loadApps={async () => demoApps.installed.map((a) => ({ id: a.id, name: a.name, status: a.status, webUrl: a.webUrl, hasIcon: a.hasIcon }))} onnavigate={(next) => { poolTab = next === "disks" ? "disks" : "pools"; page = next === "disks" ? "pools" : next; }} />
     {:else}

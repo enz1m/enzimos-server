@@ -85,39 +85,54 @@
 
   const when = (s: number) => new Date(s * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
   const list = (items: string[]) => (items.length ? items.join(", ") : t("restore-none"));
+  const missingNow = $derived(summary ? summary.pools.filter((p) => summary!.poolStates?.[p] === "missing") : []);
+  function missingText(m: { name: string; kind: string; why: string }): string {
+    if (m.kind === "array") return t("restore-array-again", { pool: m.name });
+    if (/not connected|no such pool/i.test(m.why)) return t("restore-pool-not-connected", { pool: m.name });
+    return t("restore-pool-failed", { pool: m.name, why: m.why });
+  }
 </script>
+
+{#snippet facts(sum: RestoreSummary, done: RestoreReport | null)}
+  <dl class="facts">
+    <dt>{t("restore-accounts")}</dt><dd>{list(sum.accounts.map((a) => (a.role === "admin" ? t("restore-admin", { name: a.name }) : a.name)))}</dd>
+    <dt>{t("restore-pools")}</dt>
+    <dd>
+      {#if sum.pools.length === 0}{t("restore-none")}{/if}
+      {#each sum.pools as pool (pool)}
+        {@const state = done ? (done.system.pools.includes(pool) ? "restored" : "skipped") : (sum.poolStates?.[pool] ?? "")}
+        <span class="pool">{pool}{#if state}<span class="state {state}">{t(`restore-pool-${state}`)}</span>{/if}</span>
+      {/each}
+    </dd>
+    <dt>{t("restore-shares")}</dt><dd>{list(sum.shares)}</dd>
+    <dt>{t("restore-apps")}</dt><dd>{done && done.system.apps.length ? t("restore-apps-starting", { apps: done.system.apps.join(", ") }) : list(sum.apps)}</dd>
+    <dt>{t("restore-notifications")}</dt><dd>{list(sum.notifications)}</dd>
+    <dt>{t("restore-ups")}</dt><dd>{t(`power-ups-mode-${sum.ups || "off"}`)}</dd>
+  </dl>
+{/snippet}
 
 {#if report}
   <AuthCard title={t("restore-done-title")} intro={t("restore-done-intro")}>
-    <dl class="facts">
-      <dt>{t("restore-accounts")}</dt><dd>{list(report.accounts)}</dd>
-      <dt>{t("restore-pools")}</dt><dd>{list(report.system.pools)}</dd>
-      <dt>{t("restore-shares")}</dt><dd>{report.system.shares}</dd>
-      <dt>{t("restore-apps")}</dt><dd>{report.system.apps.length ? t("restore-apps-starting", { apps: report.system.apps.join(", ") }) : t("restore-none")}</dd>
-    </dl>
-    {#if report.system.missing.length || report.system.notes.length}
-      <div class="notes" role="status">
-        <strong>{t("restore-needs-attention")}</strong>
-        <ul>
-          {#each report.system.missing as m (m.name)}<li>{t("restore-pool-missing", { pool: m.name, why: m.why })}</li>{/each}
-          {#each report.system.notes as note (note)}<li>{note}</li>{/each}
-        </ul>
-      </div>
-    {/if}
-    <p class="hint">{t("restore-pair-again")}</p>
+    {#if summary}{@render facts(summary, report)}{/if}
+    <div class="notes" role="status">
+      <strong>{t("restore-needs-attention")}</strong>
+      <ul>
+        {#each report.system.missing as m (m.name)}<li>{missingText(m)}</li>{/each}
+        {#each report.system.notes as note (note)}<li>{note}</li>{/each}
+        <li>{t("restore-pair-again")}</li>
+      </ul>
+    </div>
     <div class="actions"><Button variant="primary" autofocus onclick={onrestored}>{t("restore-sign-in")}</Button></div>
   </AuthCard>
 {:else if summary}
   <AuthCard title={t("restore-check-title")} intro={t("restore-check-intro", { server: summary.server, date: when(summary.createdAt) })}>
-    <dl class="facts">
-      <dt>{t("restore-accounts")}</dt><dd>{list(summary.accounts.map((a) => (a.role === "admin" ? t("restore-admin", { name: a.name }) : a.name)))}</dd>
-      <dt>{t("restore-pools")}</dt><dd>{list(summary.pools)}</dd>
-      <dt>{t("restore-shares")}</dt><dd>{list(summary.shares)}</dd>
-      <dt>{t("restore-apps")}</dt><dd>{list(summary.apps)}</dd>
-      <dt>{t("restore-notifications")}</dt><dd>{list(summary.notifications)}</dd>
-      <dt>{t("restore-ups")}</dt><dd>{t(`power-ups-mode-${summary.ups || "off"}`)}</dd>
-    </dl>
-    <p class="hint">{t("restore-check-hint")}</p>
+    {@render facts(summary, null)}
+    {#if missingNow.length}
+      <div class="notes" role="status">
+        <strong>{t("restore-disks-missing", { pools: missingNow.join(", ") })}</strong>
+        <p>{t("restore-disks-missing-hint")}</p>
+      </div>
+    {/if}
     {#if errors.form}<p class="error" role="alert">{errors.form}</p>{/if}
     <div class="actions">
       <Button onclick={() => (summary = null)} disabled={busy}>{t("restore-back")}</Button>
@@ -138,6 +153,7 @@
         {#if errors.file}<span class="error">{errors.file}</span>{/if}
       </label>
       <TextField label={t("restore-passphrase")} type="password" bind:value={passphrase} autocomplete="off" error={errors.passphrase} />
+      <p class="hint">{t("restore-connect-first")}</p>
       {#if errors.form}<p class="error" role="alert">{errors.form}</p>{/if}
       <div class="actions">
         <Button onclick={oncancel}>{t("restore-new-instead")}</Button>
@@ -161,6 +177,12 @@
   .facts dt { color: var(--enz-text-muted); }
   .facts dd { margin: 0; overflow-wrap: anywhere; }
   .notes { padding: var(--enz-space-5); border-radius: var(--enz-shape-row); background: var(--enz-warning-soft); color: var(--enz-text); }
+  .notes p { margin: var(--enz-space-2) 0 0; color: var(--enz-text-muted); }
+  .pool { display: inline-flex; align-items: baseline; gap: var(--enz-space-3); margin-right: var(--enz-space-5); }
+  .state { font-size: var(--enz-text-label); }
+  .state.found, .state.restored { color: var(--enz-tone-success-fg); }
+  .state.missing, .state.skipped { color: var(--enz-tone-warning-fg); }
+  .state.array { color: var(--enz-text-muted); }
   .notes ul { margin: var(--enz-space-3) 0 0; padding-left: var(--enz-space-7); }
   .hint { margin: 0; color: var(--enz-text-muted); font-size: var(--enz-text-label); }
   .error { margin: 0; color: var(--enz-error); font-size: var(--enz-text-label); }

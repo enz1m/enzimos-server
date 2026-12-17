@@ -9,7 +9,7 @@ import type { StorageOverview } from "./lib/api/generated/StorageOverview";
 const TB = 1_000_000_000_000;
 const now = Math.floor(Date.now() / 1000);
 // Hard drives spun down in the demo.
-const RESTING = ["ZGY9T1U2", "ZGY9V3W4"];
+const RESTING = ["ZGY9V3W4"];
 function disk(name: string, model: string, serial: string, size: number, transport: string, role: StorageDisk["role"], health: Disk["health"] = "good", notes: string[] = []): StorageDisk {
   return {
     disk: { name, id: `wwn-${serial}`, model, serial, sizeBytes: size, rotational: transport !== "nvme", transport, health, healthNotes: notes, temperatureCelsius: 34, asleep: RESTING.includes(serial) },

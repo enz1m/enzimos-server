@@ -1482,7 +1482,7 @@ alerts-remove-body = The server stops sending notifications there. Its settings 
 alerts-needs-fields = Fill in the fields that aren't optional.
 alerts-needs-event = Tick at least one thing to send.
 alerts-summary-needs-service = Add a service first
-settings-maintenance-description = Logs, help and power.
+settings-maintenance-description = Logs, backups, restart and shut down.
 disk-checks-hdd = Hard disks
 disk-checks-ssd = SSDs
 disk-checks-temperature-hint = Warm warns; too hot is an error.
@@ -1532,7 +1532,7 @@ power-ups-mode-usb-hint = The UPS's USB cable is plugged into this server. Most 
 power-ups-mode-network-hint = Another machine (a NAS, a router or another server) is connected to the UPS and shares it with NUT.
 power-ups-host = Machine sharing the UPS
 power-ups-port = Port
-power-ups-name = UPS name there
+power-ups-name = UPS name on that machine
 power-ups-name-hint = Often “ups”. The other machine's settings show it.
 power-ups-user = User
 power-ups-password = Password
@@ -1547,7 +1547,7 @@ power-ups-computers = Computers on the same UPS
 power-ups-computers-hint = These paired computers are told to shut down too, a little before the server. A laptop running on its own battery stays on.
 power-ups-computers-none = No paired computers yet.
 power-ups-share = Share this UPS on the network
-power-ups-share-hint = Other machines on the same UPS can watch it with NUT and shut down in time.
+power-ups-share-hint = Other machines on the same UPS can watch it and shut down in time (NUT, port 3493).
 power-ups-share-server = Server
 power-ups-share-ups = UPS name
 power-ups-share-after-save = The address and password appear here once you save.
@@ -1579,7 +1579,7 @@ disk-asleep = Resting
 
 ## Settings backup
 config-backup = Settings backup
-config-backup-hint = Accounts, shares, pools, apps and notifications in one encrypted file, to set up a new system disk the same way. Your files stay on the pools.
+config-backup-hint = Saves accounts, shares, pools, apps and notifications in one encrypted file, so a new system disk can be set up the same way. Files on the pools aren't included.
 config-backup-download = Download…
 config-backup-title = Download a settings backup
 config-backup-intro = Choose a passphrase to encrypt the file. You'll need it to restore; nobody can recover it for you.
@@ -1613,16 +1613,40 @@ restore-apps = Apps
 restore-notifications = Notifications
 restore-ups = UPS
 restore-none = None
-restore-check-hint = Connect the pools' disks first. Pools whose disks aren't connected are left out, with their shares.
 restore-apply = Restore
 restore-restoring = Restoring…
 restore-done-title = Settings restored
 restore-done-intro = Sign in with your account's old password.
 restore-apps-starting = { $apps } (starting, which can take a few minutes)
 restore-needs-attention = Needs your attention
-restore-pool-missing = Pool { $pool } wasn't restored: { $why }.
 restore-pair-again = Paired computers and linked servers need to pair again.
 restore-sign-in = Sign in
 restore-back = Back
 restore-choose = Choose file…
 restore-no-file = No file chosen
+power-drives = { $n ->
+    [one] 1 hard drive
+   *[other] { $n } hard drives
+}
+power-drives-own = { $n } with { $n ->
+    [one] its own setting
+   *[other] their own settings
+}
+power-drives-resting = { $n } resting now
+power-disk-pool = Pool { $pool }
+power-ups-show = Show password
+power-ups-hide = Hide password
+power-ups-copy = Copy password
+power-ups-copied = Password copied
+restore-connect-first = Connect the disks of your pools before you start: pools whose disks aren't connected are left out, with their shares.
+restore-pool-found = disks found
+restore-pool-missing = disks not connected
+restore-pool-array = adopt again after setup
+restore-pool-restored = restored
+restore-pool-skipped = not restored
+restore-disks-missing = The disks of { $pools } aren't connected
+restore-disks-missing-hint = Connect them and read the backup again, or restore without them and import them later from Import.
+restore-pool-not-connected = Pool { $pool } wasn't restored because its disks aren't connected. Connect them, then add it from Import.
+restore-array-again = Array { $pool } comes back when you adopt it again from Import.
+restore-pool-failed = Pool { $pool } couldn't be imported ({ $why }).
+config-backup-done-file = Saved as { $file }.

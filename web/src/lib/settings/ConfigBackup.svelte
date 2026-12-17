@@ -4,7 +4,7 @@
   import { ApiFailure, api } from "../api/client";
   import { describe } from "../errors";
   import { t } from "../i18n";
-  import { Button, Dialog, Row, TextField, showToast } from "../ui";
+  import { Button, Dialog, Row, TextField } from "../ui";
 
   let { download = api.configBackup, preview = false }: { download?: typeof api.configBackup; preview?: boolean } = $props();
   // svelte-ignore state_referenced_locally
@@ -15,7 +15,9 @@
   let busy = $state(false);
   let errors = $state<{ passphrase?: string; confirm?: string; password?: string; form?: string }>({});
 
+  let done = $state("");
   function start() {
+    done = "";
     passphrase = confirm = password = "";
     errors = {};
     open = true;
@@ -40,8 +42,7 @@
       a.download = name;
       a.click();
       URL.revokeObjectURL(a.href);
-      open = false;
-      showToast("success", t("config-backup-done"), t("config-backup-done-hint"));
+      done = name;
     } catch (e) {
       const message = describe(e);
       if (e instanceof ApiFailure && e.code === "wrong-password") errors = { password: message };
@@ -58,6 +59,13 @@
 </Row>
 
 <Dialog bind:open title={t("config-backup-title")}>
+  {#if done}
+    <div class="done" role="status">
+      <strong>{t("config-backup-done")}</strong>
+      <p>{t("config-backup-done-file", { file: done })}</p>
+      <p>{t("config-backup-done-hint")}</p>
+    </div>
+  {:else}
   <form onsubmit={submit}>
     <p class="hint">{t("config-backup-intro")}</p>
     <TextField label={t("config-backup-passphrase")} type="password" bind:value={passphrase} autocomplete="new-password" hint={t("config-backup-passphrase-hint")} error={errors.passphrase} />
@@ -65,9 +73,14 @@
     <TextField label={t("config-backup-password")} type="password" bind:value={password} autocomplete="current-password" error={errors.password} />
     {#if errors.form}<p class="error" role="alert">{errors.form}</p>{/if}
   </form>
+  {/if}
   {#snippet actions()}
-    <Button onclick={() => (open = false)}>{t("cancel")}</Button>
-    <Button variant="primary" onclick={() => submit()} icon="download" disabled={busy || !passphrase || !password}>{t("config-backup-download")}</Button>
+    {#if done}
+      <Button variant="primary" autofocus onclick={() => (open = false)}>{t("close")}</Button>
+    {:else}
+      <Button onclick={() => (open = false)}>{t("cancel")}</Button>
+      <Button variant="primary" onclick={() => submit()} icon="download" disabled={busy || !passphrase || !password}>{t("config-backup-download")}</Button>
+    {/if}
   {/snippet}
 </Dialog>
 
@@ -75,4 +88,6 @@
   form { display: flex; flex-direction: column; gap: var(--enz-space-6); }
   .hint { margin: 0; color: var(--enz-text-muted); font-size: var(--enz-text-label); }
   .error { margin: 0; color: var(--enz-error); }
+  .done { display: flex; flex-direction: column; gap: var(--enz-space-3); }
+  .done p { margin: 0; color: var(--enz-text-muted); }
 </style>

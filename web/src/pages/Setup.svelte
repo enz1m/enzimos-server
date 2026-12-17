@@ -78,7 +78,7 @@
 <style>
   form { display: flex; flex-direction: column; gap: var(--enz-space-7); }
   .error { margin: 0; color: var(--enz-error); }
-  .restore { margin: 0; color: var(--enz-text-muted); font-size: var(--enz-text-label); text-align: center; }
+  .restore { margin: var(--enz-space-4) 0 0; padding-top: var(--enz-space-6); border-top: var(--enz-stroke-hairline) solid var(--enz-border); color: var(--enz-text-muted); text-align: center; }
   .link { padding: 0; border: 0; background: none; color: var(--enz-accent); font: inherit; cursor: pointer; }
   .link:hover { text-decoration: underline; }
   .actions { display: flex; justify-content: flex-end; gap: var(--enz-space-4); margin-top: var(--enz-space-2); }

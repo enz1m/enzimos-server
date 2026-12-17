@@ -2,11 +2,12 @@
   // The UPS the server runs on when the power fails, what the power button
   // does, and when idle spinning disks spin down.
   import { onMount } from "svelte";
-  import { api, finished, type PowerOverview, type UpsOverview } from "../api/client";
+  import { api, finished, type PowerDisk, type PowerOverview, type UpsOverview } from "../api/client";
+  import { bytes } from "../format";
   import type { DeviceList } from "../api/generated/DeviceList";
   import { describe, describeOperationError } from "../errors";
   import { t } from "../i18n";
-  import { Badge, Button, Row, Section, Select, showToast } from "../ui";
+  import { Badge, Button, Icon, Row, Section, Select, showToast } from "../ui";
   import UpsDialog from "./UpsDialog.svelte";
 
   let {
@@ -16,6 +17,7 @@
     saveUps = api.setUps,
     server = "",
     preview = false,
+    drives = false,
   }: {
     loadUps?: () => Promise<UpsOverview>;
     loadPower?: () => Promise<PowerOverview>;
@@ -24,6 +26,8 @@
     server?: string;
     /** Opens the UPS dialog at once (demo). */
     preview?: boolean;
+    /** Shows the per-drive list at once (demo). */
+    drives?: boolean;
   } = $props();
 
   let ups = $state<UpsOverview | null>(null);
@@ -75,6 +79,14 @@
   const upsBadge = (o: UpsOverview) =>
     o.shuttingDown ? t("power-ups-shutting-down") : o.status?.replaceBattery ? t("power-ups-replace") : t(`power-ups-badge-${o.status?.state ?? "unknown"}`);
 
+  // Only states that need the owner's attention get a badge.
+  const needsAttention = (o: UpsOverview) => o.settings.mode !== "off" && (!!o.shuttingDown || !!o.status?.replaceBattery || o.status?.state !== "mains");
+  // svelte-ignore state_referenced_locally
+  let perDrive = $state(drives);
+  const own = $derived(power ? Object.keys(power.settings.disks).length : 0);
+  const resting = $derived(power ? power.disks.filter((d) => d.asleep).length : 0);
+  const driveLine = (d: PowerDisk) => [d.name, bytes(d.sizeBytes), d.pool ? t("power-disk-pool", { pool: d.pool }) : ""].filter(Boolean).join(" · ");
+
   function setDisk(id: string, value: string) {
     if (!power) return;
     const disks = { ...power.settings.disks };
@@ -112,7 +124,7 @@
   {#if ups}
     <Row icon="battery-charging" title={t("power-ups")} subtitle={upsSubtitle(ups)}>
       {#snippet trailing()}
-        {#if ups!.settings.mode !== "off"}<Badge tone={upsTone(ups!)}>{upsBadge(ups!)}</Badge>{/if}
+        {#if needsAttention(ups!)}<Badge tone={upsTone(ups!)}>{upsBadge(ups!)}</Badge>{/if}
         <Button onclick={() => (upsOpen = true)}>{ups!.settings.mode === "off" ? t("power-ups-set-up") : t("power-ups-change")}</Button>
       {/snippet}
     </Row>
@@ -133,19 +145,29 @@
         />
       {/snippet}
     </Row>
-    {#each power.disks as disk (disk.id)}
-      <Row icon="hard-drive" title={disk.model || disk.name} subtitle={disk.refused ? t("power-disk-refused") : disk.name}>
-        {#snippet trailing()}
-          {#if disk.asleep}<Badge tone="neutral">{t("power-disk-asleep")}</Badge>{/if}
-          <Select
-            label={t("power-disk-spin-down", { disk: disk.model || disk.name })}
-            value={disk.id in power!.settings.disks ? String(power!.settings.disks[disk.id]) : "default"}
-            options={[{ value: "default", label: t("power-disk-default", { time: minutesLabel(power!.settings.spinDownMinutes) }) }, ...minuteOptions]}
-            onchange={(v: string) => setDisk(disk.id, v)}
-          />
-        {/snippet}
-      </Row>
-    {/each}
+    {#if power.disks.length}
+      <div class="drives">
+        <button type="button" class="toggle" aria-expanded={perDrive} onclick={() => (perDrive = !perDrive)}>
+          <Icon name={perDrive ? "chevron-down" : "chevron-right"} size={14} />
+          {t("power-drives", { n: power.disks.length })}{#if own > 0}<span class="muted"> · {t("power-drives-own", { n: own })}</span>{/if}{#if resting > 0}<span class="muted"> · {t("power-drives-resting", { n: resting })}</span>{/if}
+        </button>
+        {#if perDrive}
+          {#each power.disks as disk (disk.id)}
+            <Row title={disk.model || disk.name} subtitle={disk.refused ? t("power-disk-refused") : driveLine(disk)}>
+              {#snippet trailing()}
+                {#if disk.asleep}<Badge tone="neutral">{t("power-disk-asleep")}</Badge>{/if}
+                <Select
+                  label={t("power-disk-spin-down", { disk: disk.model || disk.name })}
+                  value={disk.id in power!.settings.disks ? String(power!.settings.disks[disk.id]) : "default"}
+                  options={[{ value: "default", label: t("power-disk-default", { time: minutesLabel(power!.settings.spinDownMinutes) }) }, ...minuteOptions]}
+                  onchange={(v: string) => setDisk(disk.id, v)}
+                />
+              {/snippet}
+            </Row>
+          {/each}
+        {/if}
+      </div>
+    {/if}
     {#if changed}
       <div class="save"><Button variant="primary" disabled={busy} onclick={save}>{t("power-save")}</Button></div>
     {/if}
@@ -157,5 +179,9 @@
 {/if}
 
 <style>
+  .drives { display: flex; flex-direction: column; margin-left: 44px; }
+  .toggle { display: inline-flex; align-items: center; gap: var(--enz-space-2); align-self: flex-start; margin: 0 0 var(--enz-space-2); padding: var(--enz-space-2) var(--enz-space-3); border: 0; border-radius: var(--enz-shape-row); background: none; color: var(--enz-text); font: inherit; font-size: var(--enz-text-label); cursor: pointer; }
+  .toggle:hover { background: var(--enz-surface-hover); }
+  .muted { color: var(--enz-text-muted); }
   .save { display: flex; justify-content: flex-end; padding: var(--enz-space-2) var(--enz-space-5) var(--enz-space-3); }
 </style>
