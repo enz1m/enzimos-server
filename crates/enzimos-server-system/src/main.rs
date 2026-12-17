@@ -5,7 +5,7 @@ use enzimos_server_system::apps;
 use enzimos_server_system::query::Disks;
 use enzimos_server_system::storage::state::StateFiles;
 use enzimos_server_system::storage::{
-    array, backups, health, import, pools, queries, replace, shares, snapshots,
+    array, backups, health, import, layout, pools, queries, replace, shares, snapshots,
 };
 use enzimos_server_system::{BUS_NAME, OBJECT_PATH, Queries, Registry, Service, Store, update};
 
@@ -135,6 +135,19 @@ async fn main() -> ExitCode {
         })
         .with(replace::DiskReplace {
             state: storage.clone(),
+        })
+        .with(layout::PoolAdd {
+            state: storage.clone(),
+        })
+        .with(layout::PoolAttach {
+            state: storage.clone(),
+        })
+        .with(layout::PoolRemoveDevice {
+            state: storage.clone(),
+        })
+        .with(layout::PoolDestroy {
+            state: storage.clone(),
+            apps: apps.clone(),
         })
         .with(shares::ShareSet {
             state: storage.clone(),

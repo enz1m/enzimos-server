@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick, untrack } from "svelte";
   import type { Pool } from "../../lib/api/generated/Pool";
   import type { StorageOverview } from "../../lib/api/generated/StorageOverview";
   import type { PoolCheck } from "../../lib/api/generated/PoolCheck";
@@ -10,9 +11,21 @@
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
   import { transportName } from "../../lib/storage/roles";
   import Disks from "./Disks.svelte";
-  import { Badge, Button, Icon, Meter, PageHeader, Row, Section, Segmented, Select, TextField, showToast } from "../../lib/ui";
+  import PoolChange, { type Mode as ChangeMode } from "../../lib/storage/PoolChange.svelte";
+  import { Badge, Button, Dialog, Icon, Meter, PageHeader, Row, Section, Segmented, Select, TextField, showToast } from "../../lib/ui";
 
-  let { storage, onchanged, tab = $bindable("pools") }: { storage: StorageOverview; onchanged: () => void; tab?: string } = $props();
+  let {
+    storage,
+    onchanged,
+    tab = $bindable("pools"),
+    preview,
+  }: {
+    storage: StorageOverview;
+    onchanged: () => void;
+    tab?: string;
+    /** Opens the change chooser, or one change, on the first pool (screenshots). */
+    preview?: string;
+  } = $props();
 
   const NAME = /^[a-z][a-z0-9_-]{0,31}$/;
   const empty = $derived(storage.disks.filter((d) => d.role.kind === "empty"));
@@ -87,6 +100,54 @@
     return `${[t(`health-${d.disk.health}`), ...d.disk.healthNotes].join(" · ")}. ${risk}`;
   }
 
+  // Changing how a pool is built.
+  let changePool = $state<Pool | null>(null);
+  let changeMode = $state<ChangeMode>("cache");
+  let changeTarget = $state("");
+  let changeOpen = $state(false);
+  let chooserOpen = $state(false);
+  async function startChange(pool: Pool, mode: ChangeMode, target = "") {
+    changePool = pool;
+    changeMode = mode;
+    changeTarget = target;
+    chooserOpen = false;
+    // The dialog mounts with the pool; it opens once it is there.
+    await tick();
+    changeOpen = true;
+  }
+  function choose(pool: Pool) {
+    changePool = pool;
+    chooserOpen = true;
+  }
+  const vdevDisks = (paths: string[]) =>
+    paths.map((p) => storage.disks.find((d) => d.byId === p)).map((d, i) => (d ? `${d.disk.model || d.disk.name} (${bytes(d.disk.sizeBytes)})` : paths[i].split("/").pop())).join(", ");
+  const vdevTitle = (kind: string, count: number) => t(`vdev-${kind}`, { count });
+  // What each pool offers in the chooser.
+  function changes(pool: Pool): { mode: ChangeMode; icon: string; advanced?: boolean }[] {
+    if (pool.kind === "array") return [];
+    const zfs = pool.kind === "zfs";
+    const data = pool.vdevs.filter((v) => v.role === "data");
+    const oneVdev = data.length === 1;
+    const attachable = zfs && oneVdev && (data[0].kind.startsWith("raidz") || data[0].kind === "disk" || data[0].kind === "mirror");
+    return [
+      ...(zfs ? [{ mode: "cache" as const, icon: "zap" }] : []),
+      { mode: "space" as const, icon: "plus" },
+      ...(attachable ? [{ mode: "attach" as const, icon: "hard-drive-upload" }] : []),
+      ...(zfs && pool.layout !== "single" ? [{ mode: "upgrade" as const, icon: "arrow-right-left" }] : []),
+      ...(zfs ? [{ mode: "special" as const, icon: "layers", advanced: true }] : []),
+      { mode: "delete" as const, icon: "trash-2", advanced: true },
+    ];
+  }
+  $effect(() => {
+    const first = untrack(() => storage.pools[0]);
+    if (!preview || !first) return;
+    untrack(() => (preview === "chooser" ? choose(first) : startChange(first, preview as ChangeMode)));
+  });
+  const attachMode = (pool: Pool) => {
+    const data = pool.vdevs.filter((v) => v.role === "data");
+    return data.length === 1 && data[0].kind.startsWith("raidz") ? "attach-raidz" : "attach-mirror";
+  };
+
   // Scheduled checks.
   const schedules = ["daily", "weekly", "monthly", "off"].map((value) => ({ value, label: t(`check-schedule-${value}`) }));
   function checkStatus(check: PoolCheck): string {
@@ -151,6 +212,23 @@
       {/snippet}
     </Row>
     {#if pool.health !== "locked"}<div class="meter"><Meter label={pool.name} value={pool.usedBytes} max={Math.max(pool.sizeBytes, 1)} /></div>{/if}
+    {#if pool.activity}
+      <Row icon="refresh-cw" title={t("pool-activity")} subtitle={pool.activity} />
+    {/if}
+    {#each pool.vdevs as vdev (vdev.name)}
+      <Row
+        icon={vdev.role === "cache" ? "zap" : vdev.role === "special" ? "layers" : "hard-drive"}
+        title={t(`vdev-role-${vdev.role}`, { kind: vdevTitle(vdev.kind, vdev.disks.length) })}
+        subtitle={vdevDisks(vdev.disks)}
+      >
+        {#snippet trailing()}
+          {#if vdev.role === "cache"}
+            {@const disk = storage.disks.find((d) => d.byId === vdev.disks[0])}
+            {#if disk}<Button variant="ghost" onclick={() => startChange(pool, "remove-cache", disk.disk.id)}>{t("pool-cache-remove")}</Button>{/if}
+          {/if}
+        {/snippet}
+      </Row>
+    {/each}
     {#if pool.health === "locked"}
       <Row icon="lock" title={t("pool-locked")} subtitle={t("pool-locked-hint", { name: pool.name })}>
         {#snippet trailing()}<Button variant="primary" onclick={() => { unlockPool = pool; unlockOpen = true; }}>{t("pool-unlock")}</Button>{/snippet}
@@ -205,7 +283,10 @@
       </Row>
     {/each}
     {#if pool.health !== "locked"}
-      <div class="footer"><Button variant="ghost" icon="plus" onclick={() => startDataset(pool)}>{t("dataset-new")}</Button></div>
+      <div class="footer">
+        <Button variant="ghost" icon="plus" onclick={() => startDataset(pool)}>{t("dataset-new")}</Button>
+        {#if changes(pool).length}<Button variant="ghost" icon="sliders-horizontal" onclick={() => choose(pool)}>{t("pool-change")}</Button>{/if}
+      </div>
     {/if}
   </Section>
 {/each}
@@ -309,7 +390,30 @@
   {/snippet}
 </ChangeDialog>
 
+<Dialog bind:open={chooserOpen} title={t("pool-change-title", { name: changePool?.name ?? "" })}>
+  {#if changePool}
+    {@const pool = changePool}
+    <div class="choices">
+      {#each changes(pool) as c, i (c.mode)}
+        {#if c.advanced && !changes(pool)[i - 1]?.advanced}<p class="group">{t("pool-change-advanced")}</p>{/if}
+        <Row
+          icon={c.icon}
+          title={t(c.mode === "attach" ? `pool-change-${attachMode(pool)}` : `pool-change-${c.mode}`)}
+          subtitle={t(c.mode === "attach" ? `pool-change-${attachMode(pool)}-why` : `pool-change-${c.mode}-why`)}
+          onclick={() => startChange(pool, c.mode)}
+        />
+      {/each}
+    </div>
+  {/if}
+  {#snippet actions()}<Button autofocus onclick={() => (chooserOpen = false)}>{t("close")}</Button>{/snippet}
+</Dialog>
+
+{#if changePool}
+  <PoolChange bind:open={changeOpen} mode={changeMode} pool={changePool} {storage} target={changeTarget} {onchanged} />
+{/if}
+
 <style>
+  .choices { margin: 0 calc(var(--enz-space-5) * -1); }
   .bad-icon { display: flex; justify-content: center; width: 24px; color: var(--enz-error); }
   .plain-icon, .warn-icon { display: flex; justify-content: center; width: 24px; }
   .warn-icon { color: var(--enz-tone-warning-fg); }

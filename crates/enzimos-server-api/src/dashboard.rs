@@ -393,6 +393,8 @@ mod tests {
             parity: None,
             checks: vec![],
             replaceable: replaceable.iter().map(|s| s.to_string()).collect(),
+            vdevs: vec![],
+            activity: None,
         }
     }
 

@@ -38,6 +38,7 @@
     onnavigate,
     onaccount,
     poolTab = $bindable("pools"),
+    poolPreview,
   }: {
     page: string;
     account: Account;
@@ -58,6 +59,8 @@
     onaccount?: () => void;
     /** The pools page's view: its pools or the disks. */
     poolTab?: string;
+    /** Opens a pool change at once (screenshots). */
+    poolPreview?: string;
   } = $props();
   const me = $derived(account.name);
 
@@ -105,7 +108,7 @@
     <p class="loading">{t("loading")}</p>
   {/if}
 {:else if page === "pools"}
-  <Pools {storage} onchanged={refresh} bind:tab={poolTab} />
+  <Pools {storage} onchanged={refresh} bind:tab={poolTab} preview={poolPreview} />
 {:else if page === "shares"}
   <Shares {storage} {accounts} {server} onchanged={refresh} open={openShare} />
 {:else if page === "import"}

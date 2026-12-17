@@ -129,7 +129,19 @@ impl Provider for DiskReplace {
             ));
         }
         let inventory = inventory::gather(&durable)?;
-        if !health::replaceable(pool, &inventory)
+        // An upgrade swaps a working ZFS member for a larger disk while the
+        // pool keeps its redundancy; with autoexpand the pool grows once
+        // every disk of a vdev is larger.
+        let upgrade = params["upgrade"] == true;
+        if upgrade {
+            let present = inventory.iter().any(|d| d.disk.id == old_id);
+            if pool.kind != PoolKind::Zfs || !pool.disks.iter().any(|d| d == old_id) || !present {
+                return Err(Refusal(
+                    "request-invalid",
+                    format!("{old_id} is not a working disk of the ZFS pool {pool_name}"),
+                ));
+            }
+        } else if !health::replaceable(pool, &inventory)
             .iter()
             .any(|d| d == old_id)
         {
@@ -181,6 +193,7 @@ impl Provider for DiskReplace {
                 "byId": old.map(|d| d.by_id.clone()).unwrap_or_default(),
             },
             "disks": [import_disk(new)],
+            "upgrade": upgrade,
             "erases": "replace",
             "fromParity": pool.kind == PoolKind::Array,
             "lastParityUpdate": last_parity_update(&durable, pool),
@@ -283,7 +296,21 @@ fn replace(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Va
     check_import_identities(std::slice::from_ref(new), &inventory)?;
     let old_by_id = plan["old"]["byId"].as_str().unwrap_or_default().to_owned();
     match pool.kind {
-        PoolKind::Zfs => replace_zfs(&pool, &old_id, &old_by_id, new, progress)?,
+        PoolKind::Zfs => {
+            if plan["upgrade"] == true {
+                let _ = try_run("zpool", &["set", "autoexpand=on", &pool.name]);
+            }
+            replace_zfs(&pool, &old_id, &old_by_id, new, progress)?;
+            // The old disk left the pool working; clear its labels so it
+            // shows as empty, ready for another use.
+            if plan["upgrade"] == true && !old_by_id.is_empty() {
+                let _ = try_run(
+                    "zpool",
+                    &["labelclear", "-f", &format!("{old_by_id}-part1")],
+                );
+                let _ = try_run("wipefs", &["--all", "--force", &old_by_id]);
+            }
+        }
         PoolKind::Btrfs => replace_btrfs(&pool, &old_by_id, new, progress)?,
         PoolKind::Array => {
             let member = replace_array(&pool, &old_id, new, progress)?;

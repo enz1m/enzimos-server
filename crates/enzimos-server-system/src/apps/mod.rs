@@ -1515,6 +1515,27 @@ fn configure(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, 
     ))
 }
 
+/// Stops an app and removes its images, unless another app still uses them.
+fn stop_and_forget_images(apps: &Apps, id: &str) -> Result<(), Refusal> {
+    runtime::compose(id, &apps.compose_file(id), &["down", "--remove-orphans"])?;
+    if let Some((_, app)) = apps.read(id) {
+        for service in app.services.values() {
+            let _ = try_run("docker", &["image", "rm", &service.image]);
+        }
+    }
+    Ok(())
+}
+
+/// Uninstalls an app whose storage is going away with its pool: stops it and
+/// forgets it. Its data is left to the caller.
+pub fn uninstall(apps: &Apps, id: &str) -> Result<(), Refusal> {
+    stop_and_forget_images(apps, id)?;
+    std::fs::remove_dir_all(apps.dir(id))
+        .map_err(|e| Refusal("state-write-failed", e.to_string()))?;
+    sync_firewall(apps);
+    Ok(())
+}
+
 /// `app-remove`: `{id, keepData}`.
 pub struct AppRemove(pub Apps);
 
@@ -1548,13 +1569,7 @@ impl Provider for AppRemove {
                     .read(&id)
                     .ok_or_else(|| Refusal("not-found", id.clone()))?;
                 progress("app-stop");
-                runtime::compose(&id, &apps.compose_file(&id), &["down", "--remove-orphans"])?;
-                // Its images go too, unless another app still uses them.
-                if let Some((_, app)) = apps.read(&id) {
-                    for service in app.services.values() {
-                        let _ = try_run("docker", &["image", "rm", &service.image]);
-                    }
-                }
+                stop_and_forget_images(&apps, &id)?;
                 if plan["keepData"] == false {
                     progress("app-delete-data");
                     remove_dataset(

@@ -4,6 +4,7 @@ import type { Dataset } from "./Dataset";
 import type { PoolCheck } from "./PoolCheck";
 import type { PoolKind } from "./PoolKind";
 import type { PoolLayout } from "./PoolLayout";
+import type { PoolVdev } from "./PoolVdev";
 
 /**
  * A pool this server manages.
@@ -28,4 +29,12 @@ checks: Array<PoolCheck>,
 /**
  * Member disks that are missing or failed and can be replaced.
  */
-replaceable: Array<string>, };
+replaceable: Array<string>, 
+/**
+ * ZFS: how the pool is built, by role; empty for other kinds.
+ */
+vdevs: Array<PoolVdev>, 
+/**
+ * ZFS: a resilver or RAIDZ expansion running now, as ZFS words it.
+ */
+activity?: string, };

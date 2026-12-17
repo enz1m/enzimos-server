@@ -20,6 +20,10 @@ use crate::system::Call;
 /// The operations the web UI may plan.
 pub const OPERATIONS: &[&str] = &[
     "pool-create",
+    "pool-add",
+    "pool-attach",
+    "pool-remove-device",
+    "pool-destroy",
     "dataset-create",
     "import-readonly",
     "import-release",

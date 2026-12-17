@@ -48,6 +48,9 @@
   type ShareChange = { label: string; from?: string | null; to?: string | null };
   const shareChanges = $derived(!isApp && Array.isArray(plan.storage) ? (plan.storage as ShareChange[]).filter((c) => "to" in c) : []);
   const gpu = $derived(plan.gpu && typeof plan.gpu === "object" ? (plan.gpu as { from: boolean; to: boolean }) : null);
+  type Dependents = { shares: string[]; apps: { id: string; name: string }[]; backups: string | null; datasets: string[]; snapshots: number };
+  const dependents = $derived(plan.dependents as Dependents | undefined);
+  const removedDisks = $derived((plan.removedDisks as PlanDisk[] | undefined) ?? []);
   const configureLines = $derived([
     ...shareChanges.map((c) => t("plan-app-share-change", { label: c.label, from: c.from ?? "–", to: c.to ?? "–" })),
     ...(gpu && gpu.from !== gpu.to ? [t(gpu.to ? "plan-app-gpu-on" : "plan-app-gpu-off")] : []),
@@ -79,6 +82,44 @@
     <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-erases-parity", { serial: disks[0]?.serial ?? "" })}</span></p>
   {:else if typeof plan.erases === "string"}
     <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-erases")}</span></p>
+  {/if}
+  {#if plan.destroys === true}
+    <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-destroys")}</span></p>
+    {#if dependents}
+      <ul class="allowed">
+        {#if dependents.shares.length}<li>{t("plan-removes-shares", { shares: dependents.shares.join(", ") })}</li>{/if}
+        {#if dependents.apps.length}<li>{t("plan-removes-apps", { apps: dependents.apps.map((a) => a.name).join(", ") })}</li>{/if}
+        {#if dependents.backups}<li>{t("plan-removes-backups", { dataset: dependents.backups })}</li>{/if}
+        {#if dependents.datasets.length}<li>{t("plan-removes-datasets", { datasets: dependents.datasets.join(", ") })}</li>{/if}
+        {#if dependents.snapshots}<li>{t("plan-removes-snapshots", { count: dependents.snapshots })}</li>{/if}
+      </ul>
+    {/if}
+  {/if}
+  {#if plan.cacheSafe === true}
+    <p class="note safe"><Icon name="shield" size={16} /><span>{t("plan-cache-safe")}</span></p>
+  {/if}
+  {#if plan.specialRisk === true}
+    <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-special-risk")}</span></p>
+  {/if}
+  {#if plan.noRedundancy === true}
+    <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-no-redundancy")}</span></p>
+  {/if}
+  {#if plan.expands === true}
+    <p class="note warning"><Icon name="info" size={16} /><span>{t("plan-expands")}</span></p>
+  {/if}
+  {#if plan.upgrade === true}
+    <p class="note safe"><Icon name="shield" size={16} /><span>{t("plan-upgrade")}</span></p>
+  {/if}
+  {#if typeof plan.addedBytes === "number" && plan.addedBytes > 0}
+    <dl><dt>{t("plan-added")}</dt><dd>{bytes(plan.addedBytes)}</dd></dl>
+  {/if}
+  {#if removedDisks.length}
+    <h3>{t("plan-removed-disks")}</h3>
+    <ul class="disks">
+      {#each removedDisks as disk (disk.serial + disk.model)}
+        <li><Icon name="hard-drive" size={16} /><span>{disk.model || t("disk-unnamed")} · <strong>{disk.serial || "–"}</strong></span><span class="detail">{bytes(disk.sizeBytes)}</span></li>
+      {/each}
+    </ul>
   {/if}
   {#if plan.guest === "read" || plan.guest === "write"}
     <p class="note warning"><Icon name="globe" size={16} /><span>{t(`plan-guest-${plan.guest}`)}</span></p>

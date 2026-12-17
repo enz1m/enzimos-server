@@ -1048,3 +1048,111 @@ pairing-link-body = { $account } is linking the server { $device } to this one. 
 pairing-link-hint = If you did not start this, do not share the code, and cancel the link. The code works for one try only.
 pairing-link-hint-console = If you did not start this, do not share the code. The code works for one try only.
 pairing-link-cancel = Don't link
+
+## Changing a pool's layout
+
+vdev-mirror = Mirror of { $count } disks
+vdev-raidz1 = RAIDZ1 of { $count } disks
+vdev-raidz2 = RAIDZ2 of { $count } disks
+vdev-raidz3 = RAIDZ3 of { $count } disks
+vdev-disk = One disk
+vdev-role-data = Data · { $kind }
+vdev-role-special = Special (metadata and small files) · { $kind }
+vdev-role-cache = Read cache · { $kind }
+vdev-role-log = Write log · { $kind }
+vdev-role-spare = Spare · { $kind }
+vdev-role-dedup = Dedup table · { $kind }
+pool-activity = Working in the background
+pool-cache-remove = Remove
+pool-change = Change pool…
+pool-change-title = Change { $name }
+pool-change-advanced = Advanced
+pool-change-disks = { $count ->
+    [one] Choose a disk
+   *[other] Choose { $count } disks or more
+}
+pool-change-no-disks = No empty disks. Add a disk to the server first.
+pool-change-cache = Add an SSD read cache
+pool-change-cache-why = Keeps copies of often-read files on a fast disk. Safe: if the disk fails, nothing is lost, so one disk is enough.
+pool-change-cache-title = Add a read cache to { $name }
+pool-change-cache-hint = Choose a fast disk, such as an NVMe SSD. It speeds up reading files you open often; writes are not faster.
+pool-change-cache-confirm = Erase and add as cache
+pool-change-cache-done = Read cache added to { $name }
+pool-change-space = Add disks for more space
+pool-change-space-why = Adds a group of disks with the same protection as the rest of the pool.
+pool-change-space-title = Add disks to { $name }
+pool-change-space-hint = { $count ->
+    [one] Add one disk. The pool spreads new files over all its disks.
+   *[other] Add { $count } disks or more, kept the same way as the pool's other disks. Disks of the same size waste no space.
+}
+pool-change-space-single-warning = This pool has no copies. Adding a disk adds space, but losing either disk loses the whole pool. Add a mirror disk instead to keep a copy.
+pool-change-space-confirm = Erase and add
+pool-change-space-done = Disks added to { $name }
+pool-change-attach-raidz = Add one disk to the RAIDZ
+pool-change-attach-raidz-why = RAIDZ expansion: the pool grows by about one disk's space while it stays online. Files written before keep their old parity layout until rewritten.
+pool-change-attach-mirror = Add a mirror disk
+pool-change-attach-mirror-why = Keeps a full copy of everything on another disk, so the pool survives losing one.
+pool-change-attach-title = Add a disk to { $name }
+pool-change-attach-hint = Choose a disk at least as large as the pool's disks. Copying runs in the background; the pool stays usable.
+pool-change-attach-confirm = Erase and add
+pool-change-attach-done = { $name } is taking the new disk in
+pool-change-upgrade = Replace a disk with a larger one
+pool-change-upgrade-why = Swap disks one at a time while the pool keeps its protection. Once every disk in a group is larger, the pool grows by itself.
+pool-change-upgrade-title = Replace a disk of { $name } with a larger one
+pool-change-upgrade-hint = The old disk stays in use until the new one holds a full copy, then it is emptied. Replace the others the same way.
+pool-change-upgrade-old = Disk to take out
+pool-change-upgrade-new = Larger disk to put in
+pool-change-upgrade-confirm = Erase the new disk and replace
+pool-change-upgrade-done = { $name } now uses the larger disk
+pool-change-special = Add a special vdev for metadata and small files
+pool-change-special-why = Puts the pool's metadata and files up to 64 KB on fast SSDs. Mirrored only: if it is lost, the whole pool is lost.
+pool-change-special-title = Add a special vdev to { $name }
+pool-change-special-hint = Choose two or three SSDs; they become a mirror. Folder listings and small files get faster.
+pool-change-special-warning = The special vdev becomes part of the pool for good. If all its disks fail, every file in { $name } is lost, even on the other disks. Use good SSDs, never USB disks.
+pool-change-special-confirm = Erase and add special vdev
+pool-change-special-done = Special vdev added to { $name }
+pool-change-remove-cache-title = Remove the read cache from { $name }?
+pool-change-remove-cache-hint = Nothing is lost: the cache only holds copies. The disk becomes empty.
+pool-change-remove-cache-confirm = Remove
+pool-change-remove-cache-done = Read cache removed from { $name }
+pool-change-delete = Delete this pool
+pool-change-delete-why = Erases everything in it and frees its disks.
+pool-change-delete-title = Delete { $name }?
+pool-change-delete-hint = The review lists what depends on { $name }. Its shares and the apps that use it are removed first.
+pool-change-delete-warning = Every file, snapshot and backup in { $name } is deleted for good. Copy anything you need first.
+pool-change-delete-type = Type { $name } to confirm
+pool-change-delete-confirm = Delete pool
+pool-change-delete-done = { $name } deleted; its disks are empty
+step-pool-add = Adding the disks…
+step-pool-expand = Starting the expansion…
+step-pool-mirror = Attaching the disk…
+step-pool-remove-device = Removing the disk…
+step-pool-stop-apps = Stopping and removing its apps…
+step-pool-remove-shares = Removing its shares…
+step-pool-destroy = Deleting the pool…
+step-pool-wipe = Emptying its disks…
+plan-step-checking-disks = Check that the disks are the ones you chose
+plan-step-pool-add = Add the disks to the pool
+plan-step-pool-expand = Widen the RAIDZ by one disk; it finishes in the background
+plan-step-pool-mirror = Attach the disk; the copy finishes in the background
+plan-step-pool-remove-device = Remove the cache disk and empty it
+plan-step-pool-stop-apps = Stop and remove the apps that use it
+plan-step-pool-remove-shares = Remove its shares
+plan-step-pool-destroy = Delete the pool
+plan-step-pool-wipe = Empty its disks
+plan-added = Adds
+plan-cache-safe = A cache only holds copies: losing it never loses data.
+plan-special-risk = Losing this special vdev loses the whole pool. It is a mirror, so one of its disks can fail safely.
+plan-no-redundancy = The pool keeps no copies: losing any of its disks loses everything.
+plan-expands = Files written before the expansion keep their old parity layout until they are rewritten.
+plan-destroys = Everything in the pool is deleted.
+plan-removes-shares = Shares removed: { $shares }
+plan-removes-apps = Apps removed (their data in this pool is deleted): { $apps }
+plan-removes-backups = Device backups kept here are deleted: { $dataset }
+plan-removes-datasets = Datasets deleted: { $datasets }
+plan-removes-snapshots = { $count ->
+    [one] One snapshot deleted
+   *[other] { $count } snapshots deleted
+}
+plan-upgrade = The old disk stays in the pool until the new one holds a full copy.
+plan-removed-disks = Disk emptied

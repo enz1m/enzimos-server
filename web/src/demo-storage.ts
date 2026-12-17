@@ -28,6 +28,8 @@ export const storage: StorageOverview = {
     disk("sdg", "SanDisk Cruzer Fit", "4C530001", 16_000_000_000, "usb", { kind: "unraidFlash", serverName: "tower", shares: ["appdata", "backups", "media", "photos"], arrayDisks: [], parityDisks: [] }, "unknown"),
     disk("sdh", "ST4000VN008", "ZGY9T1U2", 4 * TB, "sata", { kind: "empty" }),
     disk("sdi", "ST4000VN008", "ZGY9V3W4", 4 * TB, "sata", { kind: "empty" }),
+    disk("nvme1n1", "WD_BLACK SN850X 1TB", "23101A800123", 1_000_204_886_016, "nvme", { kind: "pool", pool: "tank" }),
+    disk("nvme2n1", "Samsung SSD 990 EVO 1TB", "S7M3NS0X400211", 1_000_204_886_016, "nvme", { kind: "empty" }),
   ],
   pools: [
     {
@@ -41,7 +43,11 @@ export const storage: StorageOverview = {
       sizeBytes: 11_900_000_000_000,
       usedBytes: 2_310_000_000_000,
       path: "/srv/pools/tank",
-      disks: ["wwn-5QG4ABCD", "wwn-5QG4EFGH"],
+      disks: ["wwn-5QG4ABCD", "wwn-5QG4EFGH", "wwn-23101A800123"],
+      vdevs: [
+        { role: "data", kind: "mirror", name: "mirror-0", disks: ["/dev/disk/by-id/ata-WDC_WD120EFBX_5QG4ABCD", "/dev/disk/by-id/ata-WDC_WD120EFBX_5QG4EFGH"] },
+        { role: "cache", kind: "disk", name: "/dev/disk/by-id/ata-WD_BLACK_SN850X_1TB_23101A800123", disks: ["/dev/disk/by-id/ata-WD_BLACK_SN850X_1TB_23101A800123"] },
+      ],
       datasets: [
         { name: "tank/media", path: "/srv/pools/tank/media", usedBytes: 1_920_000_000_000, snapshotPolicy: { hourly: 0, daily: 7, weekly: 4, monthly: 6 } },
         { name: "tank/photos", path: "/srv/pools/tank/photos", usedBytes: 384_000_000_000, snapshotPolicy: { hourly: 24, daily: 30, weekly: 8, monthly: 12 } },
@@ -144,6 +150,7 @@ export function adopted(mode: "none" | "snapraid"): StorageOverview {
                 { kind: "scrub", schedule: "weekly", running: false, lastStarted: now - 2 * 86400, lastFinished: now - 2 * 86400 + 3600, lastResult: "ok", detail: "", nextDue: now + 5 * 86400 },
               ],
         replaceable: [],
+        vdevs: [],
         sizeBytes: 19_900_000_000_000,
         usedBytes: 13_400_000_000_000,
         path: "/srv/pools/tower",
@@ -298,3 +305,38 @@ export function realImports(): StorageOverview {
     ],
   };
 }
+
+/** Adding an SSD read cache to tank. */
+export const cachePlan = {
+  pool: "tank",
+  role: "cache",
+  disks: [{ id: "wwn-S7M3NS0X400211", byId: "/dev/disk/by-id/nvme-Samsung_SSD_990_EVO_1TB_S7M3NS0X400211", model: "Samsung SSD 990 EVO 1TB", serial: "S7M3NS0X400211", sizeBytes: 1_000_204_886_016 }],
+  addedBytes: 0,
+  erases: "Everything on these disks is replaced.",
+  noRedundancy: false,
+  specialRisk: false,
+  cacheSafe: true,
+  commands: [["zpool", "add", "-o", "ashift=12", "tank", "cache", "/dev/disk/by-id/nvme-Samsung_SSD_990_EVO_1TB_S7M3NS0X400211"]],
+  stepIds: ["checking-disks", "pool-add"],
+};
+
+/** Deleting tank, with what depends on it. */
+export const destroyPlan = {
+  name: "tank",
+  confirm: "tank",
+  kind: "zfs",
+  destroys: true,
+  dependents: {
+    shares: ["media", "photos"],
+    apps: [{ id: "jellyfin", name: "Jellyfin" }, { id: "immich", name: "Immich" }, { id: "vaultwarden", name: "Vaultwarden" }],
+    backups: "tank/backups",
+    datasets: ["tank/media", "tank/photos", "tank/backups"],
+    snapshots: 142,
+  },
+  disks: [
+    { id: "wwn-5QG4ABCD", byId: "", model: "WDC WD120EFBX", serial: "5QG4ABCD", sizeBytes: 12 * TB },
+    { id: "wwn-5QG4EFGH", byId: "", model: "WDC WD120EFBX", serial: "5QG4EFGH", sizeBytes: 12 * TB },
+    { id: "wwn-23101A800123", byId: "", model: "WD_BLACK SN850X 1TB", serial: "23101A800123", sizeBytes: 1_000_204_886_016 },
+  ],
+  stepIds: ["pool-stop-apps", "pool-remove-shares", "pool-destroy", "pool-wipe"],
+};

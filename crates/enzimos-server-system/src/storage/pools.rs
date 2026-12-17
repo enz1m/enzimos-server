@@ -152,6 +152,8 @@ pub fn create_commands(
                 "create",
                 "-o",
                 "ashift=12",
+                "-o",
+                "autoexpand=on",
                 "-O",
                 "compression=lz4",
                 "-O",
@@ -451,12 +453,28 @@ pub fn list(durable: &Durable) -> Vec<Pool> {
             };
             let (health, size_bytes, used_bytes, datasets) = match pool.kind {
                 PoolKind::Zfs => {
-                    let row = try_run(
-                        "zpool",
-                        &["list", "-H", "-p", "-o", "health,size,alloc", &pool.name],
-                    )
-                    .unwrap_or_default();
-                    let fields: Vec<&str> = row.trim().split('\t').collect();
+                    let health = try_run("zpool", &["list", "-H", "-o", "health", &pool.name])
+                        .unwrap_or_default();
+                    // What files can use: parity and the special vdev's
+                    // reserve are not space.
+                    let space =
+                        try_run("zfs", &["list", "-H", "-p", "-o", "used,avail", &pool.name])
+                            .unwrap_or_default();
+                    let space: Vec<u64> = space
+                        .trim()
+                        .split('\t')
+                        .filter_map(|n| n.parse().ok())
+                        .collect();
+                    let fields = [
+                        health.trim().to_owned(),
+                        space.iter().sum::<u64>().to_string(),
+                        space.first().copied().unwrap_or(0).to_string(),
+                    ];
+                    let fields: Vec<&str> = if health.trim().is_empty() {
+                        Vec::new()
+                    } else {
+                        fields.iter().map(String::as_str).collect()
+                    };
                     let datasets = try_run(
                         "zfs",
                         &[
@@ -543,7 +561,14 @@ pub fn list(durable: &Durable) -> Vec<Pool> {
                     (health, size, used, datasets)
                 }
             };
+            let (vdevs, activity) = if pool.kind == PoolKind::Zfs && health != "unavailable" {
+                super::layout::vdevs(&pool.name)
+            } else {
+                (Vec::new(), None)
+            };
             Pool {
+                vdevs,
+                activity,
                 name: pool.name.clone(),
                 kind: pool.kind,
                 layout: pool.layout,

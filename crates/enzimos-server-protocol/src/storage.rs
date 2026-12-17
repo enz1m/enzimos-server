@@ -147,6 +147,29 @@ pub struct Pool {
     /// Member disks that are missing or failed and can be replaced.
     #[serde(default)]
     pub replaceable: Vec<String>,
+    /// ZFS: how the pool is built, by role; empty for other kinds.
+    #[serde(default)]
+    pub vdevs: Vec<PoolVdev>,
+    /// ZFS: a resilver or RAIDZ expansion running now, as ZFS words it.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<String>,
+}
+
+/// One part of a ZFS pool: a group of disks with a role.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct PoolVdev {
+    /// `data`, `special` (metadata and small files), `cache` (read cache),
+    /// `log` or `spare`.
+    pub role: String,
+    /// `mirror`, `raidz1`, `raidz2`, `raidz3` or `disk` (one disk alone).
+    pub kind: String,
+    /// ZFS's name for it, such as `raidz1-0`, or the disk's path.
+    pub name: String,
+    /// Member disks, as `/dev/disk/by-id` paths.
+    pub disks: Vec<String>,
 }
 
 /// An adopted array's parity.
