@@ -174,15 +174,24 @@ impl Provider for SettingsSet {
     }
 }
 
-fn start_test(name: &str, kind: &str) -> Result<(), Refusal> {
+pub fn start_test(name: &str, kind: &str) -> Result<(), Refusal> {
     let out = Command::new("smartctl")
-        .args(["-t", kind, &format!("/dev/{name}")])
+        .args(["-t", kind])
+        .arg(if name.starts_with('/') {
+            name.to_owned()
+        } else {
+            format!("/dev/{name}")
+        })
         .output()
         .map_err(|e| Refusal("command-failed", e.to_string()))?;
-    // smartctl's exit status is a bit mask; bit 1 is "the device can't do it".
+    // smartctl's exit status is a bit mask, and some disks accept the
+    // command without starting anything: only its own words count.
+    let text = String::from_utf8_lossy(&out.stdout);
+    let begun = text.contains("Testing has begun")
+        || text.contains("Self-test has begun")
+        || text.contains("self-test has begun");
     let code = out.status.code().unwrap_or(-1);
-    if code < 0 || code & 0b11 != 0 {
-        let text = String::from_utf8_lossy(&out.stdout);
+    if code < 0 || code & 0b111 != 0 || !begun {
         let reason = text
             .lines()
             .rev()
@@ -190,7 +199,10 @@ fn start_test(name: &str, kind: &str) -> Result<(), Refusal> {
             .unwrap_or("smartctl failed")
             .trim()
             .to_owned();
-        return Err(Refusal("smart-unsupported", reason));
+        return Err(Refusal(
+            "smart-unsupported",
+            format!("this disk can't run a self-test ({reason})"),
+        ));
     }
     Ok(())
 }
@@ -215,6 +227,12 @@ impl Provider for TestNow {
             .into_iter()
             .find(|d| d.disk.id == id)
             .ok_or_else(|| Refusal("disk-not-found", id.into()))?;
+        if details(&report(&disk.disk.name))["canTest"] != true {
+            return Err(Refusal(
+                "smart-unsupported",
+                format!("{} can't run self-tests", disk.disk.model),
+            ));
+        }
         Ok(
             json!({ "disk": id, "kind": kind, "smartTest": kind, "model": disk.disk.model, "serial": disk.disk.serial, "stepIds": ["smart-test"] }),
         )

@@ -416,11 +416,7 @@ pub fn run_cli(id: &str, device: &str, mode: &str) -> i32 {
     b.phase = "smart".into();
     write(&b);
     let smart = super::smart::details(&report(device));
-    if smart["canTest"].as_bool() == Some(true)
-        && Command::new("smartctl")
-            .args(["-t", "long", device])
-            .output()
-            .is_ok_and(|o| o.status.code().is_some_and(|c| c & 0b11 == 0))
+    if smart["canTest"].as_bool() == Some(true) && super::smart::start_test(device, "long").is_ok()
     {
         std::thread::sleep(Duration::from_secs(60));
         loop {
