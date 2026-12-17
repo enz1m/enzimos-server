@@ -140,12 +140,14 @@
               {#if app.status === "stopped"}
                 <IconButton icon="play" label={t("overview-app-start", { name: app.name })} onclick={() => control(app, "start")} />
               {:else}
-                <IconButton icon="square" label={t("overview-app-stop", { name: app.name })} onclick={() => control(app, "stop")} />
+                <IconButton icon="circle-stop" label={t("overview-app-stop", { name: app.name })} onclick={() => control(app, "stop")} />
               {/if}
             {/if}
             {#if app.webUrl && app.status === "running"}
               {@const url = app.webUrl}
               <IconButton icon="external-link" label={t("overview-app-open", { name: app.name })} onclick={() => open(url)} />
+            {:else}
+              <span class="slot" aria-hidden="true"></span>
             {/if}
           </div>
         </div>
@@ -229,6 +231,7 @@
   .app-text { display: flex; flex-direction: column; align-items: flex-start; gap: var(--enz-space-1); flex: 1; min-width: 0; }
   .app-name { font-weight: var(--enz-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
   .app-actions { display: flex; gap: var(--enz-space-1); }
+  .slot { width: 32px; }
   .meter { padding: 0 var(--enz-space-5) var(--enz-space-3) calc(var(--enz-space-5) * 2 + 24px); }
   .when { font-size: var(--enz-text-label); white-space: nowrap; }
   .unread :global(.title) { font-weight: var(--enz-weight-semibold); }

@@ -56,7 +56,7 @@
       <TextField label={t("login-name")} bind:value={name} autocomplete="username" />
       <TextField label={t("login-password")} type="password" bind:value={password} autocomplete="current-password" />
       {#if error}<p class="error" role="alert">{error}</p>{/if}
-      <div class="actions"><Button type="submit" variant="primary" disabled={busy}>{t("login-submit")}</Button></div>
+      <div class="actions"><Button type="submit" variant="primary" size="lg" disabled={busy}>{t("login-submit")}</Button></div>
     </form>
   </AuthCard>
 {:else}

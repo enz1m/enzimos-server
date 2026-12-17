@@ -84,22 +84,21 @@
 </script>
 
 {#if admin}
-  <PageHeader title={t("users-title")} description={t("users-description")}>
-    {#snippet actions()}<Button variant="primary" size="lg" icon="user-plus" onclick={() => start({ kind: "add" })}>{t("users-add")}</Button>{/snippet}
-  </PageHeader>
+  <PageHeader title={t("users-title")} description={t("users-description")} />
 {:else}
   <PageHeader title={t("account-title")} description={t("account-description")} />
 {/if}
 
-<OwnAccount {account} {onchanged} {preview} />
+<OwnAccount {account} {onchanged} {preview} titled={admin} />
 
 {#if admin}
   <Section title={t("users-everyone")}>
+    {#snippet actions()}<Button variant="primary" icon="user-plus" onclick={() => start({ kind: "add" })}>{t("users-add")}</Button>{/snippet}
     {#each accounts as other (other.name)}
       <Row
         icon="user"
         title={other.name}
-        subtitle={[other.name === me ? t("user-you") : "", other.totpEnabled ? t("account-totp-badge") : "", other.sharePassword ? "" : t("share-password-none-short")].filter(Boolean).join(" · ") || undefined}
+        subtitle={[other.name === me ? t("user-you") : "", other.totpEnabled ? t("account-totp-short") : "", other.sharePassword ? "" : t("share-password-none-short")].filter(Boolean).join(" · ") || undefined}
         onclick={() => start({ kind: "user", name: other.name })}
       >
         {#snippet trailing()}

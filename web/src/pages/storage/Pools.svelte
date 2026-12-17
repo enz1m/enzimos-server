@@ -122,6 +122,9 @@
   const vdevDisks = (paths: string[]) =>
     paths.map((p) => storage.disks.find((d) => d.byId === p)).map((d, i) => (d ? `${d.disk.model || d.disk.name} (${bytes(d.disk.sizeBytes)})` : paths[i].split("/").pop())).join(", ");
   const vdevTitle = (kind: string, count: number) => t(`vdev-${kind}`, { count });
+  // The disks that hold data: not a cache, special vdev or spare.
+  const dataDisks = (pool: Pool) =>
+    pool.vdevs.length ? pool.vdevs.filter((v) => v.role === "data").reduce((n, v) => n + v.disks.length, 0) : pool.disks.length;
   // What each pool offers in the chooser.
   function changes(pool: Pool): { mode: ChangeMode; icon: string; advanced?: boolean }[] {
     if (pool.kind === "array") return [];
@@ -175,7 +178,7 @@
   }
 </script>
 
-<PageHeader title={t("pools-title")} description={tab === "disks" ? t("disks-page-description") : t("pools-description")}>
+<PageHeader title={t("pools-title")} description={t("pools-description")}>
   {#snippet actions()}
     <Segmented
       label={t("pools-view")}
@@ -201,7 +204,7 @@
 {/if}
 
 {#each storage.pools as pool (pool.name)}
-  <Section title={pool.name} description={t("pool-summary", { kind: t(`kind-${pool.kind}`), layout: t(`layout-${pool.layout}`), disks: pool.disks.length })}>
+  <Section title={pool.name} description={t("pool-summary", { kind: t(`kind-${pool.kind}`), layout: t(`layout-${pool.layout}`), disks: dataDisks(pool) })}>
     <Row icon="database" title={pool.health === "locked" ? t("pool-size-locked") : t("pool-usage", { used: bytes(pool.usedBytes), size: bytes(pool.sizeBytes) })} subtitle={pool.path}>
       {#snippet trailing()}
         {#if pool.parity?.mode === "none" && pool.health === "online"}
@@ -224,7 +227,7 @@
         {#snippet trailing()}
           {#if vdev.role === "cache"}
             {@const disk = storage.disks.find((d) => d.byId === vdev.disks[0])}
-            {#if disk}<Button variant="ghost" onclick={() => startChange(pool, "remove-cache", disk.disk.id)}>{t("pool-cache-remove")}</Button>{/if}
+            {#if disk}<Button onclick={() => startChange(pool, "remove-cache", disk.disk.id)}>{t("pool-cache-remove")}</Button>{/if}
           {/if}
         {/snippet}
       </Row>
@@ -277,6 +280,7 @@
         {/snippet}
       </Row>
     {/each}
+    {#if pool.datasets.length}<p class="group">{t("pool-datasets")}</p>{/if}
     {#each pool.datasets as dataset (dataset.name)}
       <Row icon="folder" title={dataset.name.split("/").slice(1).join("/")} subtitle={dataset.path}>
         {#snippet trailing()}{dataset.usedBytes ? bytes(dataset.usedBytes) : ""}{/snippet}
@@ -395,13 +399,15 @@
     {@const pool = changePool}
     <div class="choices">
       {#each changes(pool) as c, i (c.mode)}
-        {#if c.advanced && !changes(pool)[i - 1]?.advanced}<p class="group">{t("pool-change-advanced")}</p>{/if}
-        <Row
-          icon={c.icon}
-          title={t(c.mode === "attach" ? `pool-change-${attachMode(pool)}` : `pool-change-${c.mode}`)}
-          subtitle={t(c.mode === "attach" ? `pool-change-${attachMode(pool)}-why` : `pool-change-${c.mode}-why`)}
-          onclick={() => startChange(pool, c.mode)}
-        />
+        {#if c.mode === "delete"}<hr />{:else if c.advanced && !changes(pool)[i - 1]?.advanced}<p class="group">{t("pool-change-advanced")}</p>{/if}
+        <div class:danger={c.mode === "delete"}>
+          <Row
+            icon={c.icon}
+            title={t(c.mode === "attach" ? `pool-change-${attachMode(pool)}` : `pool-change-${c.mode}`)}
+            subtitle={t(c.mode === "attach" ? `pool-change-${attachMode(pool)}-why` : `pool-change-${c.mode}-why`)}
+            onclick={() => startChange(pool, c.mode)}
+          />
+        </div>
       {/each}
     </div>
   {/if}
@@ -414,6 +420,8 @@
 
 <style>
   .choices { margin: 0 calc(var(--enz-space-5) * -1); }
+  .choices hr { margin: var(--enz-space-3) var(--enz-space-5); border: 0; border-top: var(--enz-stroke-hairline) solid var(--enz-border); }
+  .danger :global(.title), .danger :global(.leading) { color: var(--enz-error); }
   .bad-icon { display: flex; justify-content: center; width: 24px; color: var(--enz-error); }
   .plain-icon, .warn-icon { display: flex; justify-content: center; width: 24px; }
   .warn-icon { color: var(--enz-tone-warning-fg); }

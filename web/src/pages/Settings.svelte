@@ -159,7 +159,7 @@
     {#snippet trailing()}<Button onclick={() => askPower("restart")}>{t("settings-restart-button")}</Button>{/snippet}
   </Row>
   <Row icon="power" title={t("settings-shutdown")} subtitle={t("settings-shutdown-hint")}>
-    {#snippet trailing()}<Button variant="ghost" onclick={() => askPower("shutdown")}>{t("settings-shutdown-button")}</Button>{/snippet}
+    {#snippet trailing()}<Button variant="destructive" onclick={() => askPower("shutdown")}>{t("settings-shutdown-button")}</Button>{/snippet}
   </Row>
 </Section>
 

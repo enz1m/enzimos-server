@@ -19,9 +19,9 @@
 
 <style>
   section { display: flex; flex-direction: column; gap: var(--enz-space-6); }
-  header { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--enz-space-6); }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: var(--enz-space-6); }
   .heading { display: flex; flex-direction: column; gap: var(--enz-space-1); min-width: 0; }
-  .actions { display: flex; gap: var(--enz-space-3); flex: none; margin-bottom: calc(var(--enz-space-2) * -1); }
+  .actions { display: flex; gap: var(--enz-space-3); flex: none; }
   h2 { margin: 0; font-size: var(--enz-text-title); font-weight: var(--enz-weight-semibold); }
   p { margin: 0; color: var(--enz-text-muted); }
   .card {

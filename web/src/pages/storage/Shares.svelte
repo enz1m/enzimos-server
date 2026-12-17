@@ -129,6 +129,12 @@
       {/if}
       <div class="access">
         <span class="legend">{t("share-access")}</span>
+        {#each accounts as account (account.name)}
+          <div class="line">
+            <span>{account.name}</span>
+            <Select label={t("share-access-for", { user: account.name })} bind:value={levels[account.name]} options={levelOptions(!!editing?.readOnly)} />
+          </div>
+        {/each}
         <div class="line">
           <span class="anyone"><Icon name="globe" size={16} />{t("share-anyone")}</span>
           <Select label={t("share-anyone")} bind:value={anyone} options={levelOptions(!!editing?.readOnly)} />
@@ -136,12 +142,6 @@
         {#if anyone !== "none"}
           <p class="warning"><Icon name="triangle-alert" size={16} /><span>{t(anyone === "write" ? "share-anyone-warning-write" : "share-anyone-warning-read")}</span></p>
         {/if}
-        {#each accounts as account (account.name)}
-          <div class="line">
-            <span>{account.name}</span>
-            <Select label={t("share-access-for", { user: account.name })} bind:value={levels[account.name]} options={levelOptions(!!editing?.readOnly)} />
-          </div>
-        {/each}
       </div>
       {#if !editing?.readOnly}
         <div class="nfs">
@@ -178,7 +178,7 @@
         </div>
       {/if}
       {#if editing && !editing.readOnly}
-        <div class="remove"><Button variant="ghost" icon="trash-2" onclick={() => { removing = editing; open = false; removeOpen = true; }}>{t("share-remove")}</Button></div>
+        <div class="remove"><Button variant="destructive" icon="trash-2" onclick={() => { removing = editing; open = false; removeOpen = true; }}>{t("share-remove")}</Button></div>
       {/if}
     </div>
   {/snippet}

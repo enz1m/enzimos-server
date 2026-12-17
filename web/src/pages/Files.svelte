@@ -218,7 +218,7 @@
       <Select label={t("files-share")} value={share} options={shares.map((s) => ({ value: s.name, label: s.name }))} onchange={(v) => open(v, "")} />
     {/if}
     {#if writable}
-      <Button icon="folder-plus" onclick={() => start("mkdir")}>{t("files-new-folder")}</Button>
+      <Button size="lg" icon="folder-plus" onclick={() => start("mkdir")}>{t("files-new-folder")}</Button>
       <Button variant="primary" size="lg" icon="upload" onclick={() => picker?.click()}>{t("files-upload")}</Button>
       <input class="hidden" type="file" multiple bind:this={picker} onchange={(e) => { const f = e.currentTarget.files; if (f) upload(f); e.currentTarget.value = ""; }} />
     {/if}
@@ -247,7 +247,7 @@
         {:else if writable}
           {#if selected.length === 1}<Button icon="pencil" onclick={() => start("rename")}>{t("files-rename")}</Button>{/if}
           <Button icon="folder-input" onclick={() => start("move")}>{t("files-move")}</Button>
-          <Button variant="ghost" icon="trash-2" onclick={() => start("delete")}>{t("files-delete")}</Button>
+          <Button variant="destructive" icon="trash-2" onclick={() => start("delete")}>{t("files-delete")}</Button>
         {/if}
       {:else if current?.snapshots}
         <Button icon="history" onclick={chooseSnapshot}>{snapshot ? t("files-other-snapshot") : t("files-snapshots")}</Button>
@@ -369,7 +369,8 @@
   <p class="muted">{t("files-snapshots-hint")}</p>
   <div class="folders">
     {#each snapshots as s (s.name)}
-      <Row icon="history" title={when(s.createdAt)} subtitle={`${relativeTime(s.createdAt)} · ${s.name}`} onclick={() => useSnapshot(s)} />
+      {@const kind = /^auto-(hourly|daily|weekly|monthly)-/.exec(s.name)?.[1]}
+      <Row icon="history" title={when(s.createdAt)} subtitle={`${relativeTime(s.createdAt)} · ${kind ? t(`snapshot-auto-${kind}`) : t("files-snapshot-manual", { name: s.name })}`} onclick={() => useSnapshot(s)} />
     {:else}
       <p class="muted">{t("files-snapshots-none")}</p>
     {/each}

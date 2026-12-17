@@ -237,7 +237,7 @@
         <AppTile id={chosen.id} name={chosen.name} hasIcon={chosen.hasIcon} size={48} />
         <div>
           <h2>{chosen.name}</h2>
-          <p class="meta">{chosen.summary} · {t("apps-version-licence", { version: chosen.version, licence: chosen.license })}</p>
+          <p class="meta">{chosen.summary} · {t("apps-version", { version: chosen.version })}</p>
         </div>
       </div>
     {/if}
@@ -260,7 +260,7 @@
         <h3>{t("apps-it-may")}</h3>
         <ul>{#each describePermissions(details.permissions) as line, i (i)}<li>{line}</li>{/each}</ul>
         {#if chosen.manualMigrations}<p class="info">{t("apps-manual-migrations")}</p>{/if}
-        <a href={details.homepage} target="_blank" rel="noopener noreferrer">{t("apps-homepage")}</a>
+        <p class="meta"><a href={details.homepage} target="_blank" rel="noopener noreferrer">{t("apps-homepage")}</a> · {t("apps-licence", { licence: chosen.license })}</p>
         {#if storage.pools.length === 0 && !installedIds.has(chosen.id)}<p class="meta">{t("apps-need-pool-hint")}</p>{/if}
       {:else}
         <p class="meta">{t("loading")}</p>
@@ -269,7 +269,10 @@
   {/if}
   {#snippet actions()}
     <Button onclick={() => (detailsOpen = false)}>{t("close")}</Button>
-    {#if chosen && !installedIds.has(chosen.id)}
+    {#if chosen && installedIds.has(chosen.id)}
+      {@const app = apps.installed.find((a) => a.id === chosen?.id)}
+      {#if app}<Button variant="primary" autofocus onclick={() => { detailsOpen = false; manage(app); }}>{t("apps-manage")}</Button>{/if}
+    {:else if chosen}
       {#if storage.pools.length === 0}
         <Button variant="primary" autofocus onclick={() => { detailsOpen = false; onnavigate?.("pools"); }}>{t("apps-create-pool")}</Button>
       {:else}
@@ -333,7 +336,7 @@
         {/if}
         <Button icon="sliders-horizontal" onclick={startConfigure}>{t("apps-settings")}</Button>
         <Button icon="scroll-text" onclick={showLogs}>{t("apps-logs")}</Button>
-        <Button variant="ghost" icon="trash-2" onclick={() => { keepData = true; manageOpen = false; removeOpen = true; }}>{t("apps-remove")}</Button>
+        <Button variant="destructive" icon="trash-2" onclick={() => { keepData = true; manageOpen = false; removeOpen = true; }}>{t("apps-remove")}</Button>
       </div>
     </div>
   {/if}
@@ -442,10 +445,12 @@
   }
   .chip:hover { background: var(--enz-surface-hover); }
   .chip.on { border-color: transparent; background: var(--enz-sidebar-selected-bg); color: var(--enz-sidebar-selected-ink); font-weight: var(--enz-weight-semibold); }
-  .category { font-size: var(--enz-text-footnote); color: var(--enz-text-muted); }
+  .category { font-size: var(--enz-text-label); color: var(--enz-text-muted); line-height: 20px; }
   .shots { display: flex; gap: var(--enz-space-4); overflow-x: auto; scroll-snap-type: x mandatory; padding-bottom: var(--enz-space-2); }
   .shot { flex: none; padding: 0; border: 0; border-radius: var(--enz-shape-card); overflow: hidden; background: var(--enz-surface-alt); cursor: zoom-in; scroll-snap-align: start; }
+  .shot:only-child { flex: 1; }
   .shot img { display: block; height: 220px; width: auto; max-width: 520px; object-fit: cover; }
+  .shot:only-child img { width: 100%; max-width: none; height: auto; max-height: 360px; object-fit: contain; }
   .large { display: block; width: 100%; height: auto; max-height: 70vh; object-fit: contain; border-radius: var(--enz-shape-card); }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: var(--enz-space-6); }
   .card {

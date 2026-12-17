@@ -74,3 +74,4 @@ hard-drive-upload
 layers
 zap
 sliders-horizontal
+circle-stop

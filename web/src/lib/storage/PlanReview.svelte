@@ -89,7 +89,7 @@
     {#if apps.length}<p class="hint">{t(`plan-power-apps-${plan.power}`, { apps: apps.join(", ") })}</p>{/if}
   {/if}
   {#if plan.destroys === true}
-    <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-destroys")}</span></p>
+    <p class="note danger"><Icon name="triangle-alert" size={16} /><span>{t("plan-destroys")}</span></p>
     {#if dependents}
       <ul class="allowed">
         {#if dependents.shares.length}<li>{t("plan-removes-shares", { shares: dependents.shares.join(", ") })}</li>{/if}
@@ -257,6 +257,7 @@
   .note :global(.icon) { flex: none; margin-top: 2px; }
   .warning { background: var(--enz-warning-soft); color: var(--enz-tone-warning-fg); }
   .safe { background: var(--enz-success-soft); color: var(--enz-tone-success-fg); }
+  .danger { background: var(--enz-danger-soft); color: var(--enz-tone-error-fg); font-weight: var(--enz-weight-semibold); }
   .hint { margin: 0; font-size: var(--enz-text-label); color: var(--enz-text-muted); }
   .packages { margin: var(--enz-space-3) 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--enz-space-2); max-height: 30vh; overflow: auto; }
   .packages li { display: flex; justify-content: space-between; gap: var(--enz-space-6); }

@@ -9,7 +9,12 @@
   import SharePassword from "../storage/SharePassword.svelte";
   import { Badge, Button, Dialog, Row, Section, TextField, showToast } from "../ui";
 
-  let { account, onchanged, preview }: { account: Account; onchanged: () => void; preview?: "generated" | "change" | "off" } = $props();
+  let {
+    account,
+    onchanged,
+    preview,
+    titled = true,
+  }: { account: Account; onchanged: () => void; preview?: "generated" | "change" | "off"; titled?: boolean } = $props();
 
   type Mode = { kind: "password" } | { kind: "totp-on"; setup: TotpSetup } | { kind: "totp-codes"; codes: string[] } | { kind: "totp-off" };
   let mode = $state<Mode | null>(null);
@@ -89,19 +94,20 @@
   );
 </script>
 
-<Section title={t("account-yours")}>
+<Section title={titled ? t("account-yours") : undefined}>
   <Row icon="user" title={account.name} subtitle={t("account-signed-in")}>
     {#snippet trailing()}<Badge tone={account.role === "admin" ? "accent" : "neutral"}>{t(`role-${account.role}`)}</Badge>{/snippet}
   </Row>
   <Row icon="lock" title={t("user-sign-in-password")} subtitle={t("account-password-hint")}>
     {#snippet trailing()}<Button onclick={() => show({ kind: "password" })}>{t("user-change")}</Button>{/snippet}
   </Row>
-  <Row icon="shield-check" title={t("account-totp")} subtitle={account.totpEnabled ? t("account-totp-on") : t("account-totp-off")}>
+  <Row icon="shield-check" title={t("account-totp")} subtitle={t("account-totp-hint")}>
     {#snippet trailing()}
       {#if account.totpEnabled}
-        <Badge tone="success">{t("account-totp-badge")}</Badge>
+        <Badge tone="success">{t("account-totp-on-badge")}</Badge>
         <Button onclick={() => show({ kind: "totp-off" })}>{t("account-totp-turn-off")}</Button>
       {:else}
+        <Badge>{t("account-totp-off-badge")}</Badge>
         <Button disabled={busy} onclick={startTotp}>{t("account-totp-turn-on")}</Button>
       {/if}
     {/snippet}

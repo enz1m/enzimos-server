@@ -11,9 +11,16 @@ export function describePermissions(p: AppPermissions): string[] {
   if (p.gpu !== "none") out.push(t(`permission-gpu-${p.gpu}`));
   if (p.hostNetwork) out.push(t("permission-host-network"));
   if (p.lanPorts.length) out.push(t("permission-lan-ports", { ports: p.lanPorts.join(", ") }));
-  if (p.capabilities.length) out.push(t("permission-capabilities", { capabilities: p.capabilities.join(", ") }));
+  for (const c of p.capabilities) out.push(capability(c));
   if (p.ai) out.push(t("permission-ai"));
   return out;
+}
+
+/** A Linux capability in plain words, with its name for those who know it. */
+function capability(name: string): string {
+  const key = `capability-${name.toLowerCase().replace(/_/g, "-")}`;
+  const plain = t(key);
+  return plain === key ? t("permission-capabilities", { capabilities: name }) : `${plain} (${name})`;
 }
 
 /** One thing an update would newly allow, as a short sentence. */
@@ -30,7 +37,7 @@ export function describeExpansion(x: AppExpansion): string {
     case "port":
       return t("permission-lan-ports", { ports: x.value });
     case "capability":
-      return t("permission-capabilities", { capabilities: x.value });
+      return capability(x.value);
     case "ai":
       return t("permission-ai");
     default:

@@ -28,7 +28,9 @@
     onchanged: () => void;
   } = $props();
 
-  const empty = $derived(storage.disks.filter((d) => d.role.kind === "empty"));
+  // A cache and a special vdev only help on SSDs.
+  const fastOnly = $derived(mode === "cache" || mode === "special");
+  const empty = $derived(storage.disks.filter((d) => d.role.kind === "empty" && (!fastOnly || !d.disk.rotational)));
   const members = $derived(storage.disks.filter((d) => pool.disks.includes(d.disk.id)));
   const dataVdevs = $derived(pool.vdevs.filter((v) => v.role === "data"));
   let chosen = $state<string[]>([]);
@@ -111,9 +113,9 @@
       {/if}
       {#if mode !== "remove-cache" && mode !== "delete"}
         <fieldset>
-          <legend>{mode === "upgrade" ? t("pool-change-upgrade-new") : t("pool-change-disks", { count: need.min })}</legend>
+          <legend>{mode === "upgrade" ? t("pool-change-upgrade-new") : mode === "special" ? t("pool-change-special-disks") : mode === "cache" ? t("pool-change-cache-disks") : t("pool-change-disks", { count: need.min })}</legend>
           {#if empty.length === 0}
-            <p class="hint">{t("pool-change-no-disks")}</p>
+            <p class="hint">{fastOnly ? t("pool-change-no-ssds") : t("pool-change-no-disks")}</p>
           {/if}
           {#each empty as d (d.disk.id)}
             <label class="disk">
