@@ -6,6 +6,7 @@ pub mod alerts;
 pub mod app_names;
 pub mod apps;
 pub mod auth;
+pub mod config_backup;
 pub mod dashboard;
 pub mod devices;
 pub mod error;
@@ -349,6 +350,7 @@ pub fn router(state: AppState) -> Router {
         .merge(storage::routes())
         .merge(accounts::routes())
         .merge(settings::routes())
+        .merge(config_backup::routes())
         .merge(apps::routes())
         .merge(files::routes())
         .merge(alerts::routes())

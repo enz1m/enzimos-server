@@ -59,6 +59,12 @@ pub enum Call {
     ConfigureUps {
         params: Value,
     },
+    /// The root service's part of a configuration backup.
+    ExportConfig,
+    /// Restores the root service's part of a configuration backup.
+    RestoreConfig {
+        bundle: Value,
+    },
     /// A file browser action for an account.
     Files {
         account: String,
@@ -125,6 +131,7 @@ const CODES: &[&str] = &[
     "request-id-reused",
     "timezone-failed",
     "ups-failed",
+    "backup-invalid",
     "catalogue-unavailable",
     "already-installed",
     "policy",
@@ -263,6 +270,8 @@ impl SystemClient for BusSystem {
                     params,
                 } => proxy.files(&account, &action, &params.to_string()).await,
                 Call::ConfigureUps { params } => proxy.configure_ups(&params.to_string()).await,
+                Call::ExportConfig => proxy.export_config().await,
+                Call::RestoreConfig { bundle } => proxy.restore_config(&bundle.to_string()).await,
             }
             .map_err(bus_error)?;
             serde_json::from_str(&answer).map_err(Error::internal)
@@ -330,6 +339,8 @@ impl SystemClient for FixedSystem {
             Call::LockDisks { .. } => "lock-disks".into(),
             Call::Files { action, .. } => format!("files-{action}"),
             Call::ConfigureUps { .. } => "configure-ups".into(),
+            Call::ExportConfig => "export-config".into(),
+            Call::RestoreConfig { .. } => "restore-config".into(),
         };
         self.calls.lock().expect("fixture lock").push(call);
         let answer = self

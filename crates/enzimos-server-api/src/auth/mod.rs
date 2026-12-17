@@ -489,7 +489,7 @@ async fn logout(
 }
 
 /// Re-checks the current password for a sensitive change.
-async fn confirm_password(
+pub(crate) async fn confirm_password(
     state: &AppState,
     signed_in: &SignedIn,
     client: &str,

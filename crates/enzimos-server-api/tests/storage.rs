@@ -606,3 +606,141 @@ async fn ups_settings_go_straight_to_the_root_service() {
         (StatusCode::CONFLICT, Some("ups-failed"))
     );
 }
+
+async fn download(state: &AppState, body: Value, auth: &Auth) -> (StatusCode, Vec<u8>) {
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/settings/config-backup")
+        .header(header::COOKIE, &auth.cookie)
+        .header("x-csrf-token", &auth.csrf)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let response = router(state.clone()).oneshot(req).await.unwrap();
+    let status = response.status();
+    (
+        status,
+        response
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+}
+
+#[tokio::test]
+async fn a_configuration_backup_sets_up_a_new_server() {
+    let (state, system) = fixture();
+    let anna = admin(&state).await;
+    let root_part = json!({"version": 1, "storage": {"pools": [{"name": "tank"}], "shares": [{"name": "media"}]}, "apps": [], "ups": {"mode": "usb"}});
+    system.set("export-config", root_part.clone());
+    let passphrase = "a long backup passphrase";
+    let (status, _) = download(
+        &state,
+        json!({"passphrase": "short", "currentPassword": PASSWORD}),
+        &anna,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = download(
+        &state,
+        json!({"passphrase": passphrase, "currentPassword": "not the password"}),
+        &anna,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, file) = download(
+        &state,
+        json!({"passphrase": passphrase, "currentPassword": PASSWORD}),
+        &anna,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(file.starts_with(b"ENZSCFG1") && !String::from_utf8_lossy(&file).contains("anna"));
+    let data = data_encoding::BASE64.encode(&file);
+
+    // A new system disk: the backup is read, then restored.
+    let (fresh, fresh_system) = fixture();
+    let restore = |apply: bool, passphrase: &str| json!({"setupToken": "test-setup-code", "passphrase": passphrase, "data": data, "apply": apply});
+    let (status, reply) = send(
+        &fresh,
+        "POST",
+        "/setup/restore",
+        Some(restore(false, "wrong passphrase!!")),
+        &Auth::default(),
+    )
+    .await;
+    assert_eq!(
+        (status, reply["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("backup-unreadable"))
+    );
+    fresh_system.set("restore-pools", json!({"tank": "found"}));
+    let (status, reply) = send(
+        &fresh,
+        "POST",
+        "/setup/restore",
+        Some(restore(false, passphrase)),
+        &Auth::default(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(
+        reply["accounts"],
+        json!([{"name": "anna", "role": "admin"}])
+    );
+    assert_eq!(
+        (
+            reply["pools"].clone(),
+            reply["shares"].clone(),
+            reply["ups"].clone()
+        ),
+        (json!(["tank"]), json!(["media"]), json!("usb"))
+    );
+    assert_eq!(reply["poolStates"], json!({"tank": "found"}));
+    // Reading only asks which pools' disks are connected; nothing changes.
+    assert!(
+        fresh_system
+            .calls()
+            .iter()
+            .all(|c| matches!(c, Call::Query { name, .. } if name == "restore-pools"))
+    );
+
+    fresh_system.set("restore-config", json!({"pools": ["tank"], "missing": []}));
+    let (status, reply) = send(
+        &fresh,
+        "POST",
+        "/setup/restore",
+        Some(restore(true, passphrase)),
+        &Auth::default(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["accounts"], json!(["anna"]));
+    assert_eq!(reply["system"]["pools"], json!(["tank"]));
+    assert!(
+        fresh_system
+            .calls()
+            .contains(&Call::RestoreConfig { bundle: root_part })
+    );
+    // The old password signs in; the setup code is spent.
+    let (status, _) = send(
+        &fresh,
+        "POST",
+        "/auth/login",
+        Some(json!({"name": "anna", "password": PASSWORD})),
+        &Auth::default(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = send(
+        &fresh,
+        "POST",
+        "/setup/restore",
+        Some(restore(true, passphrase)),
+        &Auth::default(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}

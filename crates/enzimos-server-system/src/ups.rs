@@ -121,7 +121,7 @@ impl Store {
             .unwrap_or_default()
     }
 
-    fn write(&self, settings: &Settings) -> Result<(), Refusal> {
+    pub fn write(&self, settings: &Settings) -> Result<(), Refusal> {
         write_private(
             &self.path,
             &serde_json::to_vec_pretty(settings).expect("json"),
@@ -430,6 +430,14 @@ pub fn configure(store: &Store, params: &Value) -> Result<Value, Refusal> {
     apply(&s)?;
     store.write(&s)?;
     Ok(s.view())
+}
+
+/// Brings back settings from a configuration backup.
+pub fn restore(store: &Store, s: Settings) -> Result<(), Refusal> {
+    if s.mode != "off" {
+        apply(&s)?;
+    }
+    store.write(&s)
 }
 
 /// `ups`: the settings (without passwords) and, when a UPS is set, its

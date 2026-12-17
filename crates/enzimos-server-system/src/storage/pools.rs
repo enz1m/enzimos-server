@@ -329,7 +329,7 @@ fn create_pool(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Resul
 }
 
 /// Mounts a btrfs pool now and at every boot through a systemd mount unit.
-fn mount_btrfs(name: &str, uuid: &str) -> Result<(), Refusal> {
+pub fn mount_btrfs(name: &str, uuid: &str) -> Result<(), Refusal> {
     let path = format!("{POOL_ROOT}/{name}");
     let unit = run(
         "command-failed",

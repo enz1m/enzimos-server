@@ -113,6 +113,21 @@ impl Apps {
         Some((installed, app))
     }
 
+    /// Writes an install's files as a configuration backup kept them.
+    pub fn restore_files(&self, id: &str, files: &BTreeMap<String, String>) -> Result<(), Refusal> {
+        let dir = self.dir(id);
+        private_dir(&dir)?;
+        for (name, body) in files {
+            if ["app.toml", "install.json", "compose.json"].contains(&name.as_str()) {
+                write_private(&dir.join(name), body.as_bytes())?;
+            }
+        }
+        if self.read(id).is_none() {
+            return Err(Refusal("backup-invalid", "unreadable app settings".into()));
+        }
+        Ok(())
+    }
+
     /// Writes an install's files: template, choices and compose file.
     fn save(&self, installed: &Installed, template: &[u8], compose: &Value) -> Result<(), Refusal> {
         let dir = self.dir(&installed.id);

@@ -260,28 +260,7 @@ pub fn set_user(name: &str, password: &str) -> Result<(), Refusal> {
                 format!("{name} is a system account; choose another account name"),
             ));
         }
-        None => {
-            run(
-                "user-failed",
-                "useradd",
-                &[
-                    "--no-create-home",
-                    "--home-dir",
-                    "/nonexistent",
-                    "--shell",
-                    "/usr/bin/nologin",
-                    "--gid",
-                    GROUP,
-                    "--comment",
-                    COMMENT,
-                    "--key",
-                    "UID_MIN=20000",
-                    "--key",
-                    "UID_MAX=29999",
-                    name,
-                ],
-            )?;
-        }
+        None => add_user(name, None)?,
     }
     if password.is_empty() {
         // `pdbedit -L -u` fails when there is no Samba entry: nothing to do.
@@ -315,6 +294,32 @@ pub fn set_user(name: &str, password: &str) -> Result<(), Refusal> {
     // Keep the Samba database private whatever smbpasswd's defaults are.
     let _ = try_run("chmod", &["0600", "/var/lib/samba/private/passdb.tdb"]);
     Ok(())
+}
+
+/// Makes the system account behind a share login, with `uid` when a
+/// restore brings an account back with the id its files carry.
+pub fn add_user(name: &str, uid: Option<u32>) -> Result<(), Refusal> {
+    let uid = uid.map(|u| u.to_string());
+    let mut args = vec![
+        "--no-create-home",
+        "--home-dir",
+        "/nonexistent",
+        "--shell",
+        "/usr/bin/nologin",
+        "--gid",
+        GROUP,
+        "--comment",
+        COMMENT,
+        "--key",
+        "UID_MIN=20000",
+        "--key",
+        "UID_MAX=29999",
+    ];
+    if let Some(uid) = &uid {
+        args.extend(["--uid", uid.as_str()]);
+    }
+    args.push(name);
+    run("user-failed", "useradd", &args).map(drop)
 }
 
 /// Removes a share login and its access to every share.

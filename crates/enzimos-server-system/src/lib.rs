@@ -11,6 +11,7 @@
 
 pub mod apps;
 pub mod boot;
+pub mod config_backup;
 pub mod diagnostics;
 pub mod files;
 pub mod operation;

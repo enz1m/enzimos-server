@@ -198,43 +198,47 @@ async fn main() -> ExitCode {
         .with(update::SystemRollback(std::sync::Arc::new(apps.clone())))
         .with(update::UpdateSource);
     let (service, worker) = Service::new(store, registry, allowed);
-    let service = service.with_storage(storage.clone()).with_queries(
-        Queries::default()
-            .with(Disks)
-            .with(queries::Storage {
-                state: storage.clone(),
-            })
-            .with(queries::TimeZone)
-            .with(enzimos_server_system::boot::BootSecurity)
-            .with(update::UpdateStatus)
-            .with(update::UpdateCheck)
-            .with(apps::AppsQuery(apps.clone()))
-            .with(apps::DetailsQuery(apps.clone()))
-            .with(apps::IconQuery(apps.clone()))
-            .with(apps::ScreenshotQuery(apps.clone()))
-            .with(enzimos_server_system::power::LogsQuery)
-            .with(burnin::List)
-            .with(enzimos_server_system::ups::StatusQuery(
-                std::sync::Arc::new(enzimos_server_system::ups::Store::system()),
-            ))
-            .with(enzimos_server_system::diagnostics::DiagnosticsQuery {
-                state: storage.clone(),
-            })
-            .with(smart::DetailsQuery {
-                state: storage.clone(),
-            })
-            .with(enzimos_server_system::power_settings::SettingsQuery {
-                state: storage.clone(),
-            })
-            .with(smart::SettingsQuery {
-                state: storage.clone(),
-            })
-            .with(apps::LogsQuery(apps.clone()))
-            .with(apps::AiTokensQuery(apps.clone()))
-            .with(queries::Snapshots {
-                state: storage.clone(),
-            }),
-    );
+    let service = service
+        .with_storage(storage.clone())
+        .with_apps(apps.clone())
+        .with_queries(
+            Queries::default()
+                .with(Disks)
+                .with(queries::Storage {
+                    state: storage.clone(),
+                })
+                .with(queries::TimeZone)
+                .with(enzimos_server_system::boot::BootSecurity)
+                .with(update::UpdateStatus)
+                .with(update::UpdateCheck)
+                .with(apps::AppsQuery(apps.clone()))
+                .with(apps::DetailsQuery(apps.clone()))
+                .with(apps::IconQuery(apps.clone()))
+                .with(apps::ScreenshotQuery(apps.clone()))
+                .with(enzimos_server_system::power::LogsQuery)
+                .with(burnin::List)
+                .with(enzimos_server_system::config_backup::PoolsQuery)
+                .with(enzimos_server_system::ups::StatusQuery(
+                    std::sync::Arc::new(enzimos_server_system::ups::Store::system()),
+                ))
+                .with(enzimos_server_system::diagnostics::DiagnosticsQuery {
+                    state: storage.clone(),
+                })
+                .with(smart::DetailsQuery {
+                    state: storage.clone(),
+                })
+                .with(enzimos_server_system::power_settings::SettingsQuery {
+                    state: storage.clone(),
+                })
+                .with(smart::SettingsQuery {
+                    state: storage.clone(),
+                })
+                .with(apps::LogsQuery(apps.clone()))
+                .with(apps::AiTokensQuery(apps.clone()))
+                .with(queries::Snapshots {
+                    state: storage.clone(),
+                }),
+        );
     let built = zbus::connection::Builder::system()
         .serve_at(OBJECT_PATH, service)
         .name(BUS_NAME)

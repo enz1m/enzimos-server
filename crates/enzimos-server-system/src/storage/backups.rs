@@ -7,7 +7,7 @@ use enzimos_server_protocol::{PoolKind, SnapshotPolicy};
 use serde_json::{Value, json};
 
 use super::state::StateFiles;
-use super::{POOL_ROOT, param_str, run};
+use super::{POOL_ROOT, param_str, run, try_run};
 use crate::operation::Refusal;
 use crate::provider::{ProgressFn, Provider, RunFuture};
 
@@ -130,6 +130,27 @@ impl Provider for BackupsSetup {
             .map_err(|e| Refusal("internal", e.to_string()))?
         })
     }
+}
+
+/// After a restore: mounts the backups dataset again (a ZFS dataset keeps
+/// its mount point; a btrfs subvolume needs its bind mount) and gives it to
+/// the API's account, whose id is new.
+pub fn restore_mount(state: &StateFiles, dataset: &str) -> Result<(), Refusal> {
+    let kind = state
+        .durable()
+        .pools
+        .iter()
+        .find(|p| Some(p.name.as_str()) == dataset.split('/').next())
+        .map(|p| p.kind);
+    std::fs::create_dir_all(BACKUPS_PATH).map_err(|e| Refusal("command-failed", e.to_string()))?;
+    match kind {
+        Some(PoolKind::Btrfs) => bind_mount(&format!("{POOL_ROOT}/{dataset}"))?,
+        Some(PoolKind::Zfs) => {
+            let _ = try_run("zfs", &["mount", dataset]);
+        }
+        _ => return Err(Refusal("pool-not-found", dataset.into())),
+    }
+    prepare(BACKUPS_PATH)
 }
 
 /// Mounts a btrfs subvolume at the backups path now and at every boot.

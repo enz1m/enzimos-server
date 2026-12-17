@@ -52,6 +52,7 @@ pub struct Service {
     registry: Registry,
     queries: Queries,
     storage: Option<crate::storage::state::StateFiles>,
+    apps: Option<crate::apps::Apps>,
     allowed_uids: Arc<Vec<u32>>,
     queue: mpsc::UnboundedSender<String>,
     clock: Clock,
@@ -80,6 +81,7 @@ impl Service {
             registry,
             queries: Queries::default(),
             storage: None,
+            apps: None,
             allowed_uids: Arc::new(allowed_uids),
             queue,
             clock,
@@ -93,10 +95,25 @@ impl Service {
         self
     }
 
+    /// Exports and restores configuration backups with these apps.
+    pub fn with_apps(mut self, apps: crate::apps::Apps) -> Self {
+        self.apps = Some(apps);
+        self
+    }
+
     /// Manages share logins with this storage state.
     pub fn with_storage(mut self, state: crate::storage::state::StateFiles) -> Self {
         self.storage = Some(state);
         self
+    }
+
+    fn backup_parts(
+        &self,
+    ) -> Result<(crate::storage::state::StateFiles, crate::apps::Apps), Error> {
+        match (&self.storage, &self.apps) {
+            (Some(s), Some(a)) => Ok((s.clone(), a.clone())),
+            _ => Err(Error::Refused("unavailable: no storage here".into())),
+        }
     }
 
     async fn check_caller(
@@ -346,6 +363,43 @@ impl Service {
         Ok(())
     }
 
+    /// The root service's part of a configuration backup. It holds secrets,
+    /// so it is a direct call the API encrypts at once, never an operation.
+    async fn export_config(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+    ) -> Result<String, Error> {
+        self.check_caller(&header, connection).await?;
+        let (storage, apps) = self.backup_parts()?;
+        let bundle = tokio::task::spawn_blocking(move || {
+            crate::config_backup::export(&storage, &apps, &crate::ups::Store::system())
+        })
+        .await
+        .map_err(|e| Error::Refused(format!("internal: {e}")))?;
+        Ok(bundle.to_string())
+    }
+
+    /// Restores the root service's part of a configuration backup on a
+    /// server with no pools or shares yet.
+    async fn restore_config(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        bundle: String,
+    ) -> Result<String, Error> {
+        self.check_caller(&header, connection).await?;
+        let (storage, apps) = self.backup_parts()?;
+        let bundle: Value = serde_json::from_str(&bundle)
+            .map_err(|e| Error::Refused(format!("backup-invalid: {e}")))?;
+        let report = tokio::task::spawn_blocking(move || {
+            crate::config_backup::restore(&storage, &apps, &crate::ups::Store::system(), &bundle)
+        })
+        .await
+        .map_err(|e| Error::Refused(format!("internal: {e}")))??;
+        Ok(report.to_string())
+    }
+
     /// Changes the UPS settings. Not an operation: a network UPS's password
     /// must never be stored in an operation record.
     async fn configure_ups(
@@ -540,6 +594,8 @@ pub trait ServerSystem {
     fn remove_share_user(&self, name: &str) -> zbus::Result<()>;
     fn set_time_zone(&self, zone: &str) -> zbus::Result<()>;
     fn configure_ups(&self, params: &str) -> zbus::Result<String>;
+    fn export_config(&self) -> zbus::Result<String>;
+    fn restore_config(&self, bundle: &str) -> zbus::Result<String>;
     fn bind_tpm(&self, recovery_key: &str) -> zbus::Result<()>;
     fn unlock_disks(&self, target: &str, passphrase: &str, writable: bool) -> zbus::Result<String>;
     fn lock_disks(&self, target: &str) -> zbus::Result<()>;
