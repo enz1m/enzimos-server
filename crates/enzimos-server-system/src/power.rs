@@ -1,0 +1,139 @@
+//! Restarting and shutting the server down, and reading its logs.
+
+use std::process::Command;
+
+use serde_json::{Value, json};
+
+use crate::apps::Apps;
+use crate::operation::Refusal;
+use crate::provider::{ProgressFn, Provider, RunFuture};
+use crate::query::Query;
+use crate::storage::param_str;
+
+/// `system-power`: `{action: restart | shutdown}`. Apps and shares stop
+/// cleanly; apps start again by themselves after a restart.
+pub struct SystemPower(pub Apps);
+
+impl Provider for SystemPower {
+    fn name(&self) -> &'static str {
+        "system-power"
+    }
+
+    fn plan(&self, params: &Value) -> Result<Value, Refusal> {
+        let action = param_str(params, "action")?;
+        if action != "restart" && action != "shutdown" {
+            return Err(Refusal(
+                "request-invalid",
+                "action is restart or shutdown".into(),
+            ));
+        }
+        let apps: Vec<String> = self
+            .0
+            .installed()
+            .into_iter()
+            .map(|(i, _)| i.name)
+            .collect();
+        Ok(json!({
+            "action": action,
+            "power": action,
+            "apps": apps,
+            "stepIds": [format!("power-{action}")],
+        }))
+    }
+
+    fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
+        Box::pin(async move {
+            let action = param_str(&plan, "action")?;
+            let verb = match action {
+                "restart" => "reboot",
+                "shutdown" => "poweroff",
+                _ => return Err(Refusal("plan-invalid", action.to_owned())),
+            };
+            progress(&format!("power-{action}"));
+            // A few seconds later, so the outcome reaches the dashboard.
+            let started = Command::new("systemd-run")
+                .args([
+                    "--on-active=5",
+                    "--unit=enzimos-server-power",
+                    "systemctl",
+                    verb,
+                ])
+                .output()
+                .map_err(|e| Refusal("command-failed", e.to_string()))?;
+            if !started.status.success() {
+                return Err(Refusal(
+                    "command-failed",
+                    String::from_utf8_lossy(&started.stderr).trim().to_owned(),
+                ));
+            }
+            Ok(json!({ "power": action }))
+        })
+    }
+}
+
+/// What each log source reads from the journal.
+fn journal_args(source: &str) -> Option<Vec<&'static str>> {
+    let units: &[&str] = match source {
+        "server" => &[
+            "enzimos-server-api.service",
+            "enzimos-server-system.service",
+            "enzimos-server-console.service",
+            "enzimos-server-boot-check.service",
+        ],
+        "shares" => &["smb.service", "nfs-server.service", "avahi-daemon.service"],
+        "storage" => &[
+            "zfs-zed.service",
+            "zfs-import-cache.service",
+            "zfs-mount.service",
+            "smartd.service",
+        ],
+        "apps" => &["docker.service", "enzimos-server-ai.service"],
+        "updates" => &[
+            "enzimos-server-update-recover.service",
+            "enzimos-server-update-restart.service",
+        ],
+        // Every warning and error since the server started.
+        "problems" => return Some(vec!["-b", "-p", "warning"]),
+        _ => return None,
+    };
+    Some(units.iter().flat_map(|u| ["-u", *u]).collect())
+}
+
+/// `logs`: `{source, lines}`. The newest lines of one part of the server.
+pub struct LogsQuery;
+
+impl Query for LogsQuery {
+    fn name(&self) -> &'static str {
+        "logs"
+    }
+
+    fn run(&self, params: &Value) -> Result<Value, Refusal> {
+        let source = param_str(params, "source")?;
+        let args = journal_args(source)
+            .ok_or_else(|| Refusal("request-invalid", format!("no log source {source}")))?;
+        let lines = params["lines"]
+            .as_u64()
+            .unwrap_or(300)
+            .clamp(10, 5000)
+            .to_string();
+        let out = Command::new("journalctl")
+            .args(["--no-pager", "-o", "short-iso", "-n", &lines])
+            .args(args)
+            .output()
+            .map_err(|e| Refusal("command-failed", e.to_string()))?;
+        Ok(json!({ "logs": String::from_utf8_lossy(&out.stdout) }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn log_sources_name_units_only() {
+        assert_eq!(journal_args("problems").unwrap(), ["-b", "-p", "warning"]);
+        let shares = journal_args("shares").unwrap();
+        assert_eq!(&shares[..2], ["-u", "smb.service"]);
+        assert!(journal_args("../etc").is_none());
+    }
+}

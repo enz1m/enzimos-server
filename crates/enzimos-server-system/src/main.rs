@@ -161,6 +161,7 @@ async fn main() -> ExitCode {
         .with(apps::AppInstall(apps.clone()))
         .with(apps::AppUpdate(apps.clone()))
         .with(apps::AppConfigure(apps.clone()))
+        .with(enzimos_server_system::power::SystemPower(apps.clone()))
         .with(apps::AppRemove(apps.clone()))
         .with(apps::AppControl(apps.clone()))
         .with(apps::AppsWebPorts(apps.clone()))
@@ -188,6 +189,7 @@ async fn main() -> ExitCode {
             .with(apps::DetailsQuery(apps.clone()))
             .with(apps::IconQuery(apps.clone()))
             .with(apps::ScreenshotQuery(apps.clone()))
+            .with(enzimos_server_system::power::LogsQuery)
             .with(apps::LogsQuery(apps.clone()))
             .with(apps::AiTokensQuery(apps.clone()))
             .with(queries::Snapshots {

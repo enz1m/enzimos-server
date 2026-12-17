@@ -82,6 +82,7 @@ export const api = {
   settings: () => request<ServerSettings>("GET", "/settings"),
   apps: (refresh = false) => request<AppsOverview>("GET", `/apps${refresh ? "?refresh=true" : ""}`),
   appDetails: (id: string) => request<AppDetails>("GET", `/apps/${encodeURIComponent(id)}/details`),
+  logs: (source: string, lines = 400) => request<{ logs: string }>("GET", `/settings/logs?source=${encodeURIComponent(source)}&lines=${lines}`),
   runningApps: () => request<RunningApp[]>("GET", "/apps/running"),
   appLogs: (id: string, lines = 300) => request<{ logs: string }>("GET", `/apps/${encodeURIComponent(id)}/logs?lines=${lines}`),
   setTimeZone: (timeZone: string) => request<void>("PUT", "/settings/time-zone", { timeZone }),

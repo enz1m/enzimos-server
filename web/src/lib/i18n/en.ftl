@@ -1231,3 +1231,37 @@ files-restored = { $count ->
     [one] Restored
    *[other] { $count } items restored
 }
+
+## Maintenance
+
+settings-maintenance = Maintenance
+settings-logs = Logs
+settings-logs-hint = What the server wrote down, newest last. Useful when something does not work.
+settings-logs-source = Which logs
+settings-logs-show = Show
+settings-logs-refresh = Refresh
+settings-logs-empty = Nothing logged.
+settings-logs-problems = Warnings and errors
+settings-logs-server = enzimOS Server
+settings-logs-storage = Pools and disks
+settings-logs-shares = Shares
+settings-logs-apps = Apps
+settings-logs-updates = Updates
+settings-restart = Restart
+settings-restart-hint = Apps and shares stop cleanly and start again by themselves.
+settings-restart-button = Restart
+settings-restart-title = Restart { $server }?
+settings-restart-done = Restarting; the dashboard comes back in a minute or two
+settings-shutdown = Shut down
+settings-shutdown-hint = Turns the server off. Start it again with its power button.
+settings-shutdown-button = Shut down
+settings-shutdown-title = Shut down { $server }?
+settings-shutdown-done = Shutting down
+step-power-restart = Restarting…
+step-power-shutdown = Shutting down…
+plan-step-power-restart = Restart in a few seconds
+plan-step-power-shutdown = Shut down in a few seconds
+plan-power-restart = Shares and apps are unavailable until the server is back, usually in a minute or two.
+plan-power-shutdown = Shares, apps and backups stop until someone turns the server on again with its power button.
+plan-power-apps-restart = These apps stop and start again: { $apps }
+plan-power-apps-shutdown = These apps stop: { $apps }

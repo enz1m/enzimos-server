@@ -1,6 +1,6 @@
 //! Server-wide settings for administrators.
 
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
@@ -16,6 +16,31 @@ pub fn routes() -> Router<AppState> {
         .route("/settings", get(read))
         .route("/settings/time-zone", put(set_time_zone))
         .route("/settings/tpm", post(bind_tpm))
+        .route("/settings/logs", get(logs))
+}
+
+#[derive(serde::Deserialize)]
+struct LogsRequest {
+    source: String,
+    #[serde(default)]
+    lines: Option<u32>,
+}
+
+/// `GET /api/v1/settings/logs?source=…`: the newest lines of one part of
+/// the server's journal.
+async fn logs(
+    State(state): State<AppState>,
+    _admin: Admin,
+    Query(q): Query<LogsRequest>,
+) -> Result<Json<serde_json::Value>> {
+    let answer = state
+        .system
+        .call(Call::Query {
+            name: "logs".into(),
+            params: serde_json::json!({ "source": q.source, "lines": q.lines.unwrap_or(300) }),
+        })
+        .await?;
+    Ok(Json(answer))
 }
 
 async fn read(State(state): State<AppState>, _admin: Admin) -> Result<Json<ServerSettings>> {

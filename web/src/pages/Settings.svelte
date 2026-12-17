@@ -10,7 +10,7 @@
   import Updates from "../lib/settings/Updates.svelte";
   import type { UpdateStatus } from "../lib/api/generated/UpdateStatus";
   import { zoneLabel } from "../lib/timezones";
-  import { Badge, PageHeader, Row, Section, Select, Switch, showToast } from "../lib/ui";
+  import { Badge, Button, Dialog, PageHeader, Row, Section, Select, Switch, showToast } from "../lib/ui";
 
   let {
     load = api.settings,
@@ -20,6 +20,7 @@
     server = "",
     updates = {},
     showUpdates = true,
+    loadLogs = api.logs,
   }: {
     load?: () => Promise<ServerSettings>;
     save?: (zone: string) => Promise<void>;
@@ -29,6 +30,7 @@
     /** The Updates section's loaders (demo data). */
     updates?: { load?: () => Promise<UpdateStatus>; check?: () => Promise<UpdateStatus> };
     showUpdates?: boolean;
+    loadLogs?: (source: string) => Promise<{ logs: string }>;
   } = $props();
   let settings = $state<ServerSettings | null>(null);
   let zone = $state("");
@@ -67,6 +69,26 @@
   $effect(() => {
     if (zone) change(zone);
   });
+
+  // Restarting and shutting down, reviewed like other changes.
+  let power = $state<"restart" | "shutdown">("restart");
+  let powerOpen = $state(false);
+  const askPower = (action: "restart" | "shutdown") => ((power = action), (powerOpen = true));
+
+  // Logs.
+  const sources = ["problems", "server", "storage", "shares", "apps", "updates"];
+  let source = $state("problems");
+  let logs = $state("");
+  let logsOpen = $state(false);
+  async function showLogs() {
+    logs = t("loading");
+    logsOpen = true;
+    try {
+      logs = (await loadLogs(source)).logs.trim() || t("settings-logs-empty");
+    } catch (e) {
+      logs = describe(e);
+    }
+  }
 
   // Opening or closing apps' plain web addresses restarts running apps, so
   // it is reviewed like other changes.
@@ -126,6 +148,38 @@
   </Section>
 {/if}
 
+<Section title={t("settings-maintenance")}>
+  <Row icon="scroll-text" title={t("settings-logs")} subtitle={t("settings-logs-hint")}>
+    {#snippet trailing()}
+      <Select label={t("settings-logs-source")} bind:value={source} options={sources.map((value) => ({ value, label: t(`settings-logs-${value}`) }))} />
+      <Button onclick={showLogs}>{t("settings-logs-show")}</Button>
+    {/snippet}
+  </Row>
+  <Row icon="refresh-cw" title={t("settings-restart")} subtitle={t("settings-restart-hint")}>
+    {#snippet trailing()}<Button onclick={() => askPower("restart")}>{t("settings-restart-button")}</Button>{/snippet}
+  </Row>
+  <Row icon="power" title={t("settings-shutdown")} subtitle={t("settings-shutdown-hint")}>
+    {#snippet trailing()}<Button variant="ghost" onclick={() => askPower("shutdown")}>{t("settings-shutdown-button")}</Button>{/snippet}
+  </Row>
+</Section>
+
+<ChangeDialog
+  bind:open={powerOpen}
+  title={t(`settings-${power}-title`, { server: server || "server" })}
+  confirm={t(`settings-${power}-button`)}
+  destructive={power === "shutdown"}
+  done={t(`settings-${power}-done`)}
+  request={() => ({ operation: "system-power", params: { action: power } })}
+/>
+
+<Dialog bind:open={logsOpen} title={t(`settings-logs-${source}`)} wide>
+  <pre class="logs">{logs}</pre>
+  {#snippet actions()}
+    <Button onclick={showLogs}>{t("settings-logs-refresh")}</Button>
+    <Button autofocus onclick={() => (logsOpen = false)}>{t("close")}</Button>
+  {/snippet}
+</Dialog>
+
 <ChangeDialog
   bind:open={switching}
   title={wanted ? t("settings-plain-ports-open-title") : t("settings-plain-ports-close-title")}
@@ -134,3 +188,7 @@
   request={() => ({ operation: "apps-web-ports", params: { open: wanted } })}
   ondone={refreshApps}
 />
+
+<style>
+  .logs { margin: 0; max-height: 65vh; overflow: auto; padding: var(--enz-space-5); border-radius: var(--enz-shape-row); background: var(--enz-surface-alt); color: var(--enz-text); font-family: var(--enz-font-mono); font-size: var(--enz-text-footnote); white-space: pre-wrap; word-break: break-all; }
+</style>

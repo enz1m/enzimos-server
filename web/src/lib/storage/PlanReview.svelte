@@ -83,6 +83,11 @@
   {:else if typeof plan.erases === "string"}
     <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-erases")}</span></p>
   {/if}
+  {#if plan.power === "restart" || plan.power === "shutdown"}
+    {@const apps = (plan.apps as string[] | undefined) ?? []}
+    <p class="note warning"><Icon name="power" size={16} /><span>{t(`plan-power-${plan.power}`)}</span></p>
+    {#if apps.length}<p class="hint">{t(`plan-power-apps-${plan.power}`, { apps: apps.join(", ") })}</p>{/if}
+  {/if}
   {#if plan.destroys === true}
     <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-destroys")}</span></p>
     {#if dependents}

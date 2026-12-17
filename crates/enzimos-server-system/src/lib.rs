@@ -13,6 +13,7 @@ pub mod apps;
 pub mod boot;
 pub mod files;
 pub mod operation;
+pub mod power;
 pub mod provider;
 pub mod query;
 pub mod service;
