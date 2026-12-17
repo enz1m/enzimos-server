@@ -26,7 +26,7 @@ pub const GROUP: &str = "enzimos-shares";
 /// files they write stay readable by share users.
 pub const GUEST: &str = "enzimos-guest";
 /// Marks system users this server created.
-const COMMENT: &str = "enzimOS Server account";
+pub const COMMENT: &str = "enzimOS Server account";
 const SMB_CONF: &str = "/etc/samba/smb.conf";
 
 /// Account names, as the API accepts them.

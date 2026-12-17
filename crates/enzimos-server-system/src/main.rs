@@ -211,6 +211,9 @@ async fn main() -> ExitCode {
             .with(apps::ScreenshotQuery(apps.clone()))
             .with(enzimos_server_system::power::LogsQuery)
             .with(burnin::List)
+            .with(enzimos_server_system::diagnostics::DiagnosticsQuery {
+                state: storage.clone(),
+            })
             .with(smart::DetailsQuery {
                 state: storage.clone(),
             })

@@ -17,6 +17,45 @@ pub fn routes() -> Router<AppState> {
         .route("/settings/time-zone", put(set_time_zone))
         .route("/settings/tpm", post(bind_tpm))
         .route("/settings/logs", get(logs))
+        .route("/settings/diagnostics", get(diagnostics))
+}
+
+/// `GET /api/v1/settings/diagnostics`: the anonymised support bundle.
+async fn diagnostics(
+    State(state): State<AppState>,
+    Admin(admin): Admin,
+    Client(client): Client,
+) -> Result<axum::response::Response> {
+    use axum::http::{HeaderValue, header};
+    use axum::response::IntoResponse;
+    let answer = state.system.query("diagnostics").await?;
+    let data = data_encoding::BASE64
+        .decode(answer["data"].as_str().unwrap_or_default().as_bytes())
+        .map_err(Error::internal)?;
+    let name = answer["name"]
+        .as_str()
+        .unwrap_or("diagnostics.tar.gz")
+        .to_owned();
+    audit(
+        &state,
+        Some(admin.account.name),
+        "diagnostics-download",
+        client,
+        "ok",
+    )
+    .await;
+    let mut response = data.into_response();
+    let h = response.headers_mut();
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/gzip"),
+    );
+    h.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_str(&format!("attachment; filename=\"{name}\""))
+            .map_err(Error::internal)?,
+    );
+    Ok(response)
 }
 
 #[derive(serde::Deserialize)]
