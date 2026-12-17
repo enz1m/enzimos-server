@@ -290,11 +290,13 @@ pub struct Notification {
 }
 }
 
+mod alerts;
 mod apps;
 mod devices;
 mod peers;
 mod storage;
 mod updates;
+pub use alerts::*;
 pub use apps::*;
 pub use devices::*;
 pub use peers::*;

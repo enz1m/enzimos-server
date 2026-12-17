@@ -119,9 +119,22 @@ async fn fetch_disks(state: &AppState) -> Result<Vec<Disk>> {
     serde_json::from_value(answer).map_err(Error::internal)
 }
 
-/// Records a notification and pushes it to everyone watching.
+/// Records a notification about the system and pushes it to everyone
+/// watching.
 pub async fn notify(
     state: &AppState,
+    level: NotificationLevel,
+    title: String,
+    body: String,
+) -> Result<Notification> {
+    notify_about(state, "system", level, title, body).await
+}
+
+/// Records a notification about `event` (one of the protocol's `EVENTS`),
+/// pushes it to everyone watching and hands it to the notification agents.
+pub async fn notify_about(
+    state: &AppState,
+    event: &str,
     level: NotificationLevel,
     title: String,
     body: String,
@@ -135,6 +148,7 @@ pub async fn notify(
     let _: std::result::Result<usize, _> = state
         .updates
         .send(Update::Notification(notification.clone()));
+    crate::alerts::dispatch(state, event, &notification);
     Ok(notification)
 }
 
@@ -199,7 +213,7 @@ pub async fn check_disks(state: &AppState) -> Result<()> {
             _ => None,
         };
         if let Some((level, title, body)) = message {
-            notify(state, level, title, body).await?;
+            notify_about(state, "disks", level, title, body).await?;
         }
         let (h, n) = (health.to_owned(), notes.clone());
         state
@@ -305,7 +319,7 @@ pub async fn check_pools(state: &AppState) -> Result<()> {
         let previous_health = previous.as_ref().map(|(h, _)| h.as_str());
         if previous_health != Some(pool.health.as_str()) {
             if let Some((level, title, body)) = pool_health_message(previous_health, pool) {
-                notify(state, level, title, body).await?;
+                notify_about(state, "pools", level, title, body).await?;
             }
             let health = pool.health.clone();
             state
@@ -328,7 +342,7 @@ pub async fn check_pools(state: &AppState) -> Result<()> {
                 continue;
             }
             if let Some((level, title, body)) = check_message(&pool.name, check) {
-                notify(state, level, title, body).await?;
+                notify_about(state, "checks", level, title, body).await?;
             }
             let result = check.last_result.clone().unwrap_or_default();
             state
@@ -343,6 +357,7 @@ pub async fn check_pools(state: &AppState) -> Result<()> {
 /// Samples /proc every [`STATS_INTERVAL`] and checks disks every
 /// [`DISK_CHECK_INTERVAL`] for as long as the service runs.
 pub fn spawn_background(state: AppState) {
+    crate::alerts::spawn_summary(state.clone());
     let stats_state = state.clone();
     tokio::spawn(async move {
         let mut sampler = Sampler::default();

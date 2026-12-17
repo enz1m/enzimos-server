@@ -2,12 +2,14 @@
   import { onMount, untrack } from "svelte";
   import { api } from "../lib/api/client";
   import type { AiStatus } from "../lib/api/generated/AiStatus";
+  import type { NotificationAgent } from "../lib/api/generated/NotificationAgent";
   import type { ServerSettings } from "../lib/api/generated/ServerSettings";
   import { describe } from "../lib/errors";
   import { t } from "../lib/i18n";
   import ChangeDialog from "../lib/storage/ChangeDialog.svelte";
   import BootSecurity from "../lib/settings/BootSecurity.svelte";
   import Updates from "../lib/settings/Updates.svelte";
+  import Notifications from "../lib/settings/Notifications.svelte";
   import type { UpdateStatus } from "../lib/api/generated/UpdateStatus";
   import { zoneLabel } from "../lib/timezones";
   import { Badge, Button, Dialog, PageHeader, Row, Section, Select, Switch, showToast } from "../lib/ui";
@@ -21,6 +23,7 @@
     updates = {},
     showUpdates = true,
     loadLogs = api.logs,
+    notifications = {},
   }: {
     load?: () => Promise<ServerSettings>;
     save?: (zone: string) => Promise<void>;
@@ -31,6 +34,8 @@
     updates?: { load?: () => Promise<UpdateStatus>; check?: () => Promise<UpdateStatus> };
     showUpdates?: boolean;
     loadLogs?: (source: string) => Promise<{ logs: string }>;
+    /** The Notifications section's loader (demo data). */
+    notifications?: { load?: () => Promise<NotificationAgent[]> };
   } = $props();
   let settings = $state<ServerSettings | null>(null);
   let zone = $state("");
@@ -119,6 +124,8 @@
 </Section>
 
 {#if showUpdates}<Updates {...updates} />{/if}
+
+<Notifications {...notifications} />
 
 {#if settings?.bootSecurity}
   <BootSecurity boot={settings.bootSecurity} onchanged={() => load().then((s) => (settings = s)).catch(() => {})} />

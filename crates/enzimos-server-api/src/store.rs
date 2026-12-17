@@ -11,7 +11,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::{Error, Result};
 
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 const SCHEMA: &str = "
 CREATE TABLE accounts (
@@ -209,12 +209,13 @@ impl Store {
         let upgrade_3 = format!(
             "{SCHEMA_3} INSERT INTO settings (key, value) VALUES ('{CLEAR_SHARE_LOGINS}', '1');"
         );
-        let steps: [(i64, &str); 5] = [
+        let steps: [(i64, &str); 6] = [
             (1, SCHEMA),
             (2, SCHEMA_2),
             (3, &upgrade_3),
             (4, SCHEMA_4),
             (5, SCHEMA_5),
+            (6, crate::alerts::SCHEMA),
         ];
         for (to, sql) in steps {
             if version < to {

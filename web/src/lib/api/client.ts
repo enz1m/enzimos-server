@@ -11,6 +11,9 @@ import type { DeviceList } from "./generated/DeviceList";
 import type { ApiError } from "./generated/ApiError";
 import type { Disk } from "./generated/Disk";
 import type { TotpSetup } from "./generated/TotpSetup";
+import type { NotificationAgent } from "./generated/NotificationAgent";
+import type { AgentRequest } from "./generated/AgentRequest";
+import type { AlertSettings } from "./generated/AlertSettings";
 import type { RunningApp } from "./generated/RunningApp";
 import type { RecoveryCodes } from "./generated/RecoveryCodes";
 import type { Health } from "./generated/Health";
@@ -80,6 +83,13 @@ export const api = {
   setup: (setupToken: string, name: string, password: string, timeZone?: string) =>
     request<LoginResponse>("POST", "/setup", { setupToken, name, password, timeZone }),
   settings: () => request<ServerSettings>("GET", "/settings"),
+  agents: () => request<NotificationAgent[]>("GET", "/alerts/agents"),
+  addAgent: (agent: AgentRequest) => request<NotificationAgent>("POST", "/alerts/agents", agent),
+  changeAgent: (id: number, agent: AgentRequest) => request<NotificationAgent>("PUT", `/alerts/agents/${id}`, agent),
+  removeAgent: (id: number) => request<void>("DELETE", `/alerts/agents/${id}`),
+  testAgent: (id: number) => request<{ sent: boolean }>("POST", `/alerts/agents/${id}/test`, {}),
+  alertSettings: () => request<AlertSettings>("GET", "/alerts/settings"),
+  setAlertSettings: (settings: AlertSettings) => request<AlertSettings>("PUT", "/alerts/settings", settings),
   apps: (refresh = false) => request<AppsOverview>("GET", `/apps${refresh ? "?refresh=true" : ""}`),
   appDetails: (id: string) => request<AppDetails>("GET", `/apps/${encodeURIComponent(id)}/details`),
   logs: (source: string, lines = 400) => request<{ logs: string }>("GET", `/settings/logs?source=${encodeURIComponent(source)}&lines=${lines}`),
