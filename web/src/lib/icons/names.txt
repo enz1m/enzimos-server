@@ -1,6 +1,7 @@
 # Icons the web UI uses, by enzUI canonical name. Run
 # `cargo run -p enzimos-server-theme-export` after editing.
 archive
+arrow-right-left
 bell
 box
 calendar-clock
@@ -30,6 +31,7 @@ key-round
 laptop
 layout-dashboard
 lock
+lock-open
 log-out
 memory-stick
 menu
@@ -39,11 +41,13 @@ package
 plus
 power
 refresh-cw
+scan-search
 search
 server
 settings
 share-2
 shield
+shield-check
 sparkles
 sun
 trash-2

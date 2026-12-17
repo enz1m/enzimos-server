@@ -25,6 +25,9 @@ pub const OPERATIONS: &[&str] = &[
     "import-release",
     "import-adopt",
     "array-parity",
+    "pool-check-set",
+    "pool-check-run",
+    "disk-replace",
     "share-set",
     "share-remove",
     "snapshot-policy-set",
@@ -47,6 +50,104 @@ pub fn routes() -> Router<AppState> {
         .route("/operations", post(plan))
         .route("/operations/{id}", get(status))
         .route("/operations/{id}/submit", post(submit))
+        .route("/storage/unraid/unlock", post(unlock_unraid))
+        .route("/storage/unraid/lock", post(lock_unraid))
+        .route("/storage/pools/{name}/unlock", post(unlock_pool))
+}
+
+/// An encrypted disk passphrase. It goes straight to the root service and
+/// is neither logged nor stored.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UnlockRequest {
+    passphrase: String,
+    /// For an Unraid array: unlock for adoption rather than a read-only
+    /// import.
+    #[serde(default)]
+    writable: bool,
+}
+
+async fn unlock(
+    state: &AppState,
+    account: String,
+    client: String,
+    target: String,
+    req: UnlockRequest,
+) -> Result<Json<serde_json::Value>> {
+    if req.passphrase.is_empty() || req.passphrase.len() > 512 {
+        return Err(Error::bad_request(
+            "request-invalid",
+            "the passphrase is 1 to 512 bytes",
+        ));
+    }
+    let result = state
+        .system
+        .call(Call::UnlockDisks {
+            target,
+            passphrase: req.passphrase,
+            writable: req.writable,
+        })
+        .await;
+    let outcome = if result.is_ok() { "ok" } else { "refused" };
+    audit(state, Some(account), "disks-unlock", client, outcome).await;
+    Ok(Json(result?))
+}
+
+async fn unlock_unraid(
+    State(state): State<AppState>,
+    Admin(signed_in): Admin,
+    Client(client): Client,
+    Json(req): Json<UnlockRequest>,
+) -> Result<Json<serde_json::Value>> {
+    unlock(&state, signed_in.account.name, client, "unraid".into(), req).await
+}
+
+async fn unlock_pool(
+    State(state): State<AppState>,
+    Admin(signed_in): Admin,
+    Client(client): Client,
+    Path(name): Path<String>,
+    Json(req): Json<UnlockRequest>,
+) -> Result<Json<serde_json::Value>> {
+    let valid = name.len() <= 32
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_');
+    if !valid {
+        return Err(Error::bad_request("request-invalid", "not a pool name"));
+    }
+    unlock(
+        &state,
+        signed_in.account.name,
+        client,
+        format!("pool:{name}"),
+        req,
+    )
+    .await
+}
+
+async fn lock_unraid(
+    State(state): State<AppState>,
+    Admin(signed_in): Admin,
+    Client(client): Client,
+) -> Result<axum::http::StatusCode> {
+    let result = state
+        .system
+        .call(Call::LockDisks {
+            target: "unraid".into(),
+        })
+        .await;
+    let outcome = if result.is_ok() { "ok" } else { "refused" };
+    audit(
+        &state,
+        Some(signed_in.account.name),
+        "disks-lock",
+        client,
+        outcome,
+    )
+    .await;
+    result?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
 async fn overview(State(state): State<AppState>, _admin: Admin) -> Result<Json<StorageOverview>> {

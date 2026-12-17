@@ -27,9 +27,17 @@ pub enum DiskRole {
         last_host: String,
     },
     /// An Unraid array data disk: one XFS or btrfs partition at sector 64
-    /// (or one the Unraid flash drive lists).
+    /// (or one the Unraid flash drive lists). An encrypted one is a LUKS
+    /// partition: its file system is known once it is unlocked.
     #[serde(rename_all = "camelCase")]
-    UnraidData { filesystem: String },
+    UnraidData {
+        filesystem: String,
+        #[serde(default)]
+        encrypted: bool,
+        /// Unlocked: `read-only` or `read-write`; empty while locked.
+        #[serde(default)]
+        unlocked: String,
+    },
     /// Probably an Unraid parity disk: a partition at sector 64 with no file
     /// system, at least as large as every Unraid data disk. Never written.
     UnraidParity,
@@ -38,6 +46,10 @@ pub enum DiskRole {
     UnraidFlash {
         server_name: String,
         shares: Vec<String>,
+        /// The array's disks as its configuration names them
+        /// (`MODEL_SERIAL`).
+        #[serde(default)]
+        array_disks: Vec<String>,
     },
     /// A Proxmox LVM volume group with a thin pool.
     #[serde(rename_all = "camelCase")]
@@ -126,6 +138,12 @@ pub struct Pool {
     /// For an array: its parity.
     #[serde(default)]
     pub parity: Option<ArrayParity>,
+    /// Scheduled checks and their last results.
+    #[serde(default)]
+    pub checks: Vec<PoolCheck>,
+    /// Member disks that are missing or failed and can be replaced.
+    #[serde(default)]
+    pub replaceable: Vec<String>,
 }
 
 /// An adopted array's parity.
@@ -141,6 +159,47 @@ pub struct ArrayParity {
     /// When parity was last brought up to date (Unix seconds).
     #[ts(type = "number | null")]
     pub last_sync: Option<i64>,
+    /// The array's data disks are encrypted.
+    #[serde(default)]
+    pub encrypted: bool,
+}
+
+/// A scheduled check of a pool: a scrub, or a SnapRAID sync or scrub.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct PoolCheck {
+    /// `scrub` or `sync`.
+    pub kind: String,
+    /// `daily`, `weekly`, `monthly` or `off`.
+    pub schedule: String,
+    pub running: bool,
+    #[ts(type = "number | null")]
+    pub last_started: Option<i64>,
+    #[ts(type = "number | null")]
+    pub last_finished: Option<i64>,
+    /// `ok`, `repaired` (errors found and fixed) or `failed`; absent before
+    /// the first run.
+    pub last_result: Option<String>,
+    /// What the last run reported, such as the errors it found.
+    #[serde(default)]
+    pub detail: String,
+    #[ts(type = "number | null")]
+    pub next_due: Option<i64>,
+}
+
+/// A disk an Unraid array's configuration names that is not usable here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct MissingDisk {
+    /// The disk as the configuration names it (`MODEL_SERIAL`).
+    pub name: String,
+    /// `missing` (not connected), `zfs`, `reiserfs` or `unrecognised`.
+    pub reason: String,
+    /// What was found instead, such as the file system.
+    #[serde(default)]
+    pub detail: String,
 }
 
 /// What an import brings in.
@@ -194,6 +253,17 @@ pub struct ImportCandidate {
     pub imported: bool,
     /// Shares exposed while imported.
     pub shares: Vec<String>,
+    /// Disks the array's configuration names that are missing or not
+    /// recognised: importing shows only the rest, adopting is refused.
+    #[serde(default)]
+    pub missing: Vec<MissingDisk>,
+    /// Some data disks are encrypted.
+    #[serde(default)]
+    pub encrypted: bool,
+    /// How the encrypted disks are unlocked: empty (locked), `read-only` or
+    /// `read-write`.
+    #[serde(default)]
+    pub unlocked: String,
 }
 
 /// How much a user may do on a share.

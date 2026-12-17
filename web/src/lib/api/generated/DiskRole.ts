@@ -8,4 +8,13 @@ export type DiskRole = { "kind": "empty" } | { "kind": "system" } | { "kind": "p
 /**
  * The host that last imported the pool, from its label.
  */
-lastHost: string, } | { "kind": "unraidData", filesystem: string, } | { "kind": "unraidParity" } | { "kind": "unraidFlash", serverName: string, shares: Array<string>, } | { "kind": "proxmoxLvmThin", volumeGroup: string, } | { "kind": "plainData", filesystem: string, label: string, } | { "kind": "unknown", reason: string, };
+lastHost: string, } | { "kind": "unraidData", filesystem: string, encrypted: boolean, 
+/**
+ * Unlocked: `read-only` or `read-write`; empty while locked.
+ */
+unlocked: string, } | { "kind": "unraidParity" } | { "kind": "unraidFlash", serverName: string, shares: Array<string>, 
+/**
+ * The array's disks as its configuration names them
+ * (`MODEL_SERIAL`).
+ */
+arrayDisks: Array<string>, } | { "kind": "proxmoxLvmThin", volumeGroup: string, } | { "kind": "plainData", filesystem: string, label: string, } | { "kind": "unknown", reason: string, };

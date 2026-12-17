@@ -130,8 +130,24 @@ step-configuring = Configuring…
 step-erasing = Erasing the parity disk…
 step-formatting = Formatting…
 step-syncing = Computing parity; this can take hours on large disks…
+step-replacing = Replacing…
+step-resilvering = Copying the data onto the new disk; this can take hours…
+step-balancing = Mirroring everything again…
+step-replace-format = Formatting the new disk…
+step-replace-rebuild = Rebuilding files from parity; this can take hours…
+step-replace-check = Checking the rebuilt files…
+step-replace-sync = Updating the parity…
 plan-erases = Everything on these disks will be erased. Check that the serial numbers match the disks you mean to use.
 plan-erases-parity = The old Unraid parity on { $serial } is erased. The files on the data disks are not touched. Check that the serial number matches the disk you mean to use.
+plan-erases-replace = Everything on { $serial } is erased. The disk it replaces isn't written to.
+plan-from-parity = Parity was last updated { $when }. Changes to files on { $serial } since then are lost.
+plan-replaces = Replaces
+plan-replacement = New disk
+plan-old-missing = missing
+plan-old-missing-disk = Missing disk
+plan-from-parity-never = Parity has not been brought up to date yet, so the files can't all be rebuilt.
+plan-from-parity-failed = The last parity update failed, so more recent changes may also be lost.
+plan-replace-encrypted = The new disk is encrypted too. The array still unlocks with the same Unraid passphrase.
 plan-name = Name
 plan-layout = Layout
 plan-layout-value = { $layout } ({ $kind })
@@ -150,6 +166,14 @@ plan-step-parity-erase = Erase the old parity disk
 plan-step-parity-format = Format it for SnapRAID parity
 plan-step-parity-config = Protect every data disk with it
 plan-step-parity-sync = Compute the parity now, then again every night
+plan-step-replace-zfs = Add the new disk in place of the old one
+plan-step-replace-resilver = Copy the data onto it from the other disks. Until this finishes the pool has no second copy, so keep the other disks connected
+plan-step-replace-btrfs = Copy the data onto the new disk from the other one
+plan-step-replace-balance = Make sure everything is mirrored again
+plan-step-replace-format = Format the new disk in place of the old one
+plan-step-replace-rebuild = Rebuild its files from parity
+plan-step-replace-check = Check the rebuilt files against parity
+plan-step-replace-sync = Update the parity
 plan-adopts = Writing to these disks makes Unraid's parity out of date. The array has no parity until you set it up here. The disks can go back to Unraid later, but Unraid must then rebuild its parity.
 plan-writes-nothing = Nothing is written to these disks. You can return them to the system they came from at any time.
 plan-keeps-files = The files stay where they are; only the share goes.
@@ -181,6 +205,8 @@ role-system = System
 role-pool = Pool { $pool }
 role-zfs = ZFS pool { $pool }
 role-unraid-data = Unraid data · { $filesystem }
+role-unraid-data-encrypted = Unraid data · encrypted { $filesystem }
+role-unraid-data-locked = Unraid data · encrypted
 role-unraid-parity = Unraid parity
 role-unraid-flash = Unraid flash
 role-proxmox = Proxmox LVM
@@ -237,6 +263,53 @@ array-parity-intro = SnapRAID keeps parity on the old parity disk and updates it
 array-parity-review = Erase the parity disk and set up SnapRAID?
 array-parity-confirm = Erase and set up parity
 array-parity-done = { $name } is protected by SnapRAID parity
+pool-locked = Encrypted disks are locked
+pool-locked-hint = The disks lock at every restart. Until you unlock them, the files, shares and scheduled checks on { $name } are unavailable.
+pool-unlock = Unlock…
+pool-unlock-title = Unlock { $name }
+pool-unlock-body = Enter the passphrase you use to start the array in Unraid. It isn't stored.
+pool-unlock-confirm = Unlock
+pool-disk-missing-title = Missing disk · { $serial }
+pool-disk-missing = Missing: not connected or not detected.
+pool-disk-risk = { $name } has no second copy until it's replaced.
+pool-disk-risk-array = { $name }'s files are unavailable until it's replaced; its files are rebuilt from parity.
+pool-size-locked = Size shown after unlocking
+pool-checks = Checks
+import-adopt-incomplete-title = Not all of the array's disks are here
+pool-replace = Replace…
+pool-replace-title = Replace a disk in { $name }
+pool-replace-intro = { $old } will be replaced. The pool copies its data onto the new disk from the other disks.
+pool-replace-intro-array = { $old } will be replaced. Its files are rebuilt onto the new disk from parity.
+pool-replace-with = Replace with
+pool-replace-no-disk = Connect an empty disk at least as large as the one it replaces.
+pool-replace-review = Erase the new disk and replace?
+pool-replace-confirm = Erase and replace
+pool-replaced = The disk in { $name } is replaced
+pool-degraded-unprotected = A disk is missing
+pool-degraded-unprotected-hint = This pool keeps no copies or parity, so the disk can't be rebuilt. Reconnect it to reach its files.
+check-scrub = Scrub
+check-sync = Parity update
+check-schedule = { $check } schedule
+check-schedule-daily = Daily
+check-schedule-weekly = Weekly
+check-schedule-monthly = Monthly
+check-schedule-off = Off
+check-schedule-saved = Schedule saved
+check-now = Check now
+check-started = Started. It keeps running in the background.
+check-running = Running…
+check-never = Not run yet
+check-next = next { $when }
+check-due-now = due now
+check-due-days = in { $days ->
+    [one] 1 day
+   *[other] { $days } days
+}
+check-last-ok = Last run { $when }: no problems
+check-last-repaired = Last run { $when }: damaged data repaired
+check-last-failed = Last run { $when }: failed
+check-failed = Failed
+check-repaired = Repaired
 layout-single = Single disk
 layout-mirror = Mirror
 layout-raidz1 = RAIDZ1
@@ -249,6 +322,7 @@ health-pool-online = Healthy
 health-pool-degraded = Degraded
 health-pool-faulted = Faulted
 health-pool-unavailable = Unavailable
+health-pool-locked = Locked
 dataset-new = New dataset
 dataset-new-in = New dataset in { $pool }
 dataset-name = Name
@@ -330,6 +404,9 @@ import-zfs-found = ZFS pool { $name }
 import-counts = { $data ->
     [one] 1 data disk
    *[other] { $data } data disks
+}{ $missing ->
+    [0] {""}
+   *[other] {" ("}{ $missing } missing{")"}
 }{ $untouched ->
     [0] {""}
     [one] {" · 1 parity disk"}
@@ -352,6 +429,7 @@ import-note-pool-state = ZFS reports the pool as { $value }.
 import-note-unsupported-features = The pool uses ZFS features this server does not support yet.
 import-note-name-taken = This server already has a pool named { $value }.
 import-note-zfs-status = { $value }
+import-note-missing-disks = Missing from the array: { $value }
 import-adopt = Adopt read-write…
 import-adopt-title = Adopt { $name } read-write
 import-adopt-intro = Unlike a read-only import, this server writes to the array: its data disks become one pool and each top-level folder becomes a share. The files stay where they are. There is no parity until you set it up.
@@ -362,6 +440,32 @@ import-adopt-unwell = { $disks } { $count ->
 import-adopt-review = Adopt the array as { $name }?
 import-adopt-confirm = Adopt
 import-adopted = The array is now the pool { $name }
+import-missing = Missing
+import-unusable = Not usable
+import-missing-missing = Named in the array's configuration but not connected.
+import-missing-zfs = Holds ZFS, which an adopted array can't use.
+import-missing-reiserfs = Holds ReiserFS, which this server can't read.
+import-missing-unrecognised = Its contents aren't recognised{ $detail ->
+    [none] .
+   *[other] : { $detail }.
+}
+import-adopt-incomplete = Every disk the array's configuration names is needed to adopt it. Connect the missing disks, or import read-only to see the files on the others.
+import-encrypted = Encrypted disks
+import-encrypted-hint = Locked. You'll be asked for the Unraid passphrase.
+import-unlocked-read-only = Unlocked read-only
+import-unlocked-read-write = Unlocked for adoption
+import-lock = Lock
+import-locked = The disks are locked again
+import-unlock = Unlock
+import-unlock-title = Unlock { $name }
+import-unlock-import = Enter the passphrase you use to start the array in Unraid. The disks are opened read-only; nothing on them changes. The passphrase isn't stored. Key files aren't supported yet.
+import-unlock-adopt = Enter the passphrase you use to start the array in Unraid. The disks are opened read-write for adoption. The passphrase isn't stored, so you'll enter it again after each restart. Key files aren't supported yet.
+unlock-passphrase = Passphrase
+unlock-passphrase-hint = Case-sensitive, exactly as you enter it in Unraid
+plan-missing-disks = { $count ->
+    [one] { $disks } is missing or not usable, so its files won't appear.
+   *[other] { $disks } are missing or not usable, so their files won't appear.
+}
 
 ## Users
 

@@ -9,7 +9,12 @@
 //! and keeps SnapRAID parity on it.
 //!
 //! The mounts are systemd units, so the array comes back at every start
-//! without this service.
+//! without this service. An array with encrypted disks stays locked after a
+//! start until the user unlocks it with the Unraid passphrase, which is
+//! never stored: its units are started by the unlock, not at boot. Disks this
+//! server encrypts itself (SnapRAID's parity disk, replacement disks) get a
+//! random key that is kept on every passphrase disk, so it is only readable
+//! while the array is unlocked.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -27,7 +32,9 @@ pub const ARRAY_ROOT: &str = "/srv/arrays";
 const UNITS: &str = "/etc/systemd/system";
 const SNAPRAID_CONF: &str = "/etc/snapraid.conf";
 const SNAPRAID_STATE: &str = "/var/lib/enzimos-server-system/snapraid";
-const SYNC_TIMER: &str = "enzimos-server-snapraid-sync.timer";
+/// Where keys for disks this server encrypted are kept on each passphrase
+/// disk.
+const KEY_DIR: &str = ".enzimos/keys";
 /// mergerfs places new files on the disk with the most free space.
 const MERGERFS_OPTIONS: &str =
     "allow_other,cache.files=off,dropcacheonclose=true,category.create=mfs,moveonenospc=true";
@@ -68,20 +75,44 @@ fn mounted(path: &str) -> bool {
     try_run("findmnt", &["-n", "-o", "TARGET", "--mountpoint", path]).is_some()
 }
 
-/// `online` with every disk and the merged view mounted, `degraded` when a
-/// data disk is missing, `unavailable` without the merged view.
+/// `online` with every disk and the merged view mounted; `locked` while
+/// encrypted disks wait for the passphrase; `degraded` when a data disk is
+/// missing (the merged view stays down until it is replaced, so nothing is
+/// written in its place); otherwise `unavailable`.
 pub fn health(pool: &ManagedPool) -> String {
     let Some(array) = &pool.array else {
         return "unavailable".into();
     };
-    if !mounted(&format!("{POOL_ROOT}/{}", pool.name)) {
-        return "unavailable".into();
+    if mounted(&format!("{POOL_ROOT}/{}", pool.name))
+        && array.disks.iter().all(|d| mounted(&d.mount))
+    {
+        return "online".into();
     }
-    if array.disks.iter().all(|d| mounted(&d.mount)) {
-        "online".into()
+    let present = |d: &ArrayDisk| Path::new(&d.by_id).exists();
+    if array.disks.iter().any(|d| !present(d)) {
+        return "degraded".into();
+    }
+    if array
+        .disks
+        .iter()
+        .any(|d| d.encrypted && !Path::new(&format!("/dev/mapper/{}", d.mapper)).exists())
+    {
+        return "locked".into();
+    }
+    "unavailable".into()
+}
+
+/// The block device holding an array disk's file system.
+pub fn device(disk: &ArrayDisk) -> String {
+    if disk.encrypted {
+        format!("/dev/mapper/{}", disk.mapper)
     } else {
-        "degraded".into()
+        format!("{}-part1", disk.by_id)
     }
+}
+
+fn encrypted(array: &ArrayConfig) -> bool {
+    array.disks.iter().any(|d| d.encrypted)
 }
 
 /// The array's parity as the dashboard shows it.
@@ -99,6 +130,7 @@ pub fn parity_status(array: &ArrayConfig) -> ArrayParity {
         mode: array.parity_mode.clone(),
         disk: array.parity_disk.as_ref().map(|d| d.id.clone()),
         last_sync,
+        encrypted: encrypted(array),
     }
 }
 
@@ -113,8 +145,9 @@ fn unit_name(path: &str) -> Result<String, Refusal> {
     .to_owned())
 }
 
-/// A disk's mount unit: its partition by its stable name.
-pub fn disk_unit(device: &str, mount: &str, filesystem: &str) -> String {
+/// A disk's mount unit: its partition by its stable name, or its mapping.
+/// `at_boot` is false for an encrypted array, whose units the unlock starts.
+pub fn disk_unit(device: &str, mount: &str, filesystem: &str, at_boot: bool) -> String {
     // nouuid: Unraid can leave XFS disks with the same file system UUID.
     let options = match filesystem {
         "xfs" => "nouuid,nodev,nosuid",
@@ -123,23 +156,37 @@ pub fn disk_unit(device: &str, mount: &str, filesystem: &str) -> String {
     format!(
         "# Written by enzimOS Server: a disk of an adopted array.\n\
          [Unit]\nDescription=Array disk {mount}\n\
-         [Mount]\nWhat={device}\nWhere={mount}\nType={filesystem}\nOptions={options}\n\
-         [Install]\nWantedBy=multi-user.target\n"
+         [Mount]\nWhat={device}\nWhere={mount}\nType={filesystem}\nOptions={options}\n{install}",
+        install = install(at_boot),
     )
+}
+
+fn install(at_boot: bool) -> &'static str {
+    if at_boot {
+        "[Install]\nWantedBy=multi-user.target\n"
+    } else {
+        ""
+    }
 }
 
 /// The merged view's mount unit: needs every data disk. The type is
 /// `mergerfs`, which runs mergerfs's own mount helper; `fuse.mergerfs` would
 /// need a `mount.fuse` helper the system does not have.
-pub fn merged_unit(pool: &str, disks: &[String], disk_units: &[String], min_free: u64) -> String {
+pub fn merged_unit(
+    pool: &str,
+    disks: &[String],
+    disk_units: &[String],
+    min_free: u64,
+    at_boot: bool,
+) -> String {
     let units = disk_units.join(" ");
     format!(
         "# Written by enzimOS Server: the merged view of an adopted array.\n\
          [Unit]\nDescription=Array {pool}\nRequires={units}\nAfter={units}\n\
          [Mount]\nWhat={what}\nWhere={POOL_ROOT}/{pool}\nType=mergerfs\n\
-         Options={MERGERFS_OPTIONS},minfreespace={min_free},fsname={pool}\n\
-         [Install]\nWantedBy=multi-user.target\n",
+         Options={MERGERFS_OPTIONS},minfreespace={min_free},fsname={pool}\n{install}",
         what = disks.join(":"),
+        install = install(at_boot),
     )
 }
 
@@ -157,7 +204,9 @@ pub fn snapraid_conf(pool: &str, parity_mount: &str, disks: &[ArrayDisk]) -> Str
     for (n, disk) in disks.iter().enumerate() {
         out.push_str(&format!("data d{} {}\n", n + 1, disk.mount));
     }
-    out.push_str("exclude /lost+found/\nexclude *.unrecoverable\nexclude /tmp/\n");
+    out.push_str(
+        "exclude /lost+found/\nexclude *.unrecoverable\nexclude /tmp/\nexclude /.enzimos/\n",
+    );
     out
 }
 
@@ -167,6 +216,184 @@ fn write_file(path: &str, text: &str) -> Result<(), Refusal> {
 
 fn largest(disks: &[ArrayDisk]) -> u64 {
     disks.iter().map(|d| d.size_bytes).max().unwrap_or(0)
+}
+
+/// Erases a disk and gives it one partition with XFS for an array: plain, or
+/// in an encrypted array LUKS with a new random key that is kept on every
+/// unlocked passphrase disk. The mapping is left open.
+pub fn prepare_disk(
+    array: &ArrayConfig,
+    id: &str,
+    by_id: &str,
+    size_bytes: u64,
+    mount: &str,
+    label: &str,
+) -> Result<ArrayDisk, Refusal> {
+    run("command-failed", "wipefs", &["--all", by_id])?;
+    run(
+        "command-failed",
+        "sh",
+        &[
+            "-c",
+            "printf 'label: gpt\\ntype=linux\\n' | sfdisk --quiet \"$1\"",
+            "sfdisk",
+            by_id,
+        ],
+    )?;
+    run("command-failed", "udevadm", &["settle"])?;
+    let partition = format!("{by_id}-part1");
+    let mut disk = ArrayDisk {
+        id: id.to_owned(),
+        by_id: by_id.to_owned(),
+        filesystem: "xfs".into(),
+        size_bytes,
+        mount: mount.to_owned(),
+        encrypted: false,
+        key: String::new(),
+        mapper: String::new(),
+    };
+    if encrypted(array) {
+        let clean: String = id
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        disk.mapper = format!("enzimos-array-{clean}");
+        let mut key = vec![0u8; 64];
+        std::fs::File::open("/dev/urandom")
+            .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut key))
+            .map_err(|e| Refusal("command-failed", e.to_string()))?;
+        store_key(array, &disk.mapper, &key)?;
+        super::unraid::format(&partition, &key)?;
+        super::unraid::close(&disk.mapper)?;
+        super::unraid::open(&partition, &disk.mapper, &key, false)?;
+        disk.encrypted = true;
+        disk.key = "keyfile".into();
+    }
+    run(
+        "command-failed",
+        "mkfs.xfs",
+        &["-f", "-q", "-L", label, &device(&disk)],
+    )?;
+    Ok(disk)
+}
+
+/// Keeps a key on every mounted passphrase disk, readable only by root.
+fn store_key(array: &ArrayConfig, mapper: &str, key: &[u8]) -> Result<(), Refusal> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let mut kept = 0;
+    for disk in array
+        .disks
+        .iter()
+        .filter(|d| d.key == "passphrase" && mounted(&d.mount))
+    {
+        let dir = format!("{}/{KEY_DIR}", disk.mount);
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|e| Refusal("command-failed", format!("{dir}: {e}")))?;
+        let path = format!("{dir}/{mapper}.key");
+        let temporary = format!("{path}.tmp");
+        let written = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o400)
+            .open(&temporary)
+            .and_then(|mut f| {
+                std::io::Write::write_all(&mut f, key)?;
+                f.sync_all()
+            })
+            .and_then(|()| std::fs::rename(&temporary, &path));
+        written.map_err(|e| Refusal("command-failed", format!("{path}: {e}")))?;
+        kept += 1;
+    }
+    if kept == 0 {
+        return Err(Refusal(
+            "locked",
+            "no unlocked passphrase disk to keep the new disk's key on".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Reads a disk's key from any mounted passphrase disk.
+fn read_key(array: &ArrayConfig, mapper: &str) -> Option<Vec<u8>> {
+    array
+        .disks
+        .iter()
+        .filter(|d| d.key == "passphrase" && mounted(&d.mount))
+        .find_map(|d| std::fs::read(format!("{}/{KEY_DIR}/{mapper}.key", d.mount)).ok())
+}
+
+/// Opens an encrypted array's disks and starts its mounts: the passphrase
+/// disks with the user's passphrase, then the disks keyed by this server
+/// with the keys kept on them. A missing disk is skipped.
+pub fn unlock(state: &StateFiles, pool: &str, passphrase: &str) -> Result<Value, Refusal> {
+    let durable = state.durable();
+    let managed = durable
+        .pools
+        .iter()
+        .find(|p| p.name == pool)
+        .ok_or_else(|| Refusal("pool-not-found", pool.into()))?;
+    let array = managed
+        .array
+        .as_ref()
+        .filter(|a| encrypted(a))
+        .ok_or_else(|| Refusal("request-invalid", format!("{pool} is not encrypted")))?;
+    let open_now = |d: &ArrayDisk| Path::new(&format!("/dev/mapper/{}", d.mapper)).exists();
+    let mut opened: Vec<String> = Vec::new();
+    for disk in array.disks.iter().filter(|d| d.key == "passphrase") {
+        if open_now(disk) || !Path::new(&disk.by_id).exists() {
+            continue;
+        }
+        let partition = format!("{}-part1", disk.by_id);
+        if let Err(e) = super::unraid::open(&partition, &disk.mapper, passphrase.as_bytes(), false)
+        {
+            for name in &opened {
+                let _ = super::unraid::close(name);
+            }
+            return Err(e);
+        }
+        opened.push(disk.mapper.clone());
+    }
+    let start = |disk: &ArrayDisk| -> Result<(), Refusal> {
+        if open_now(disk) && !mounted(&disk.mount) {
+            run(
+                "mount-failed",
+                "systemctl",
+                &["start", &unit_name(&disk.mount)?],
+            )?;
+        }
+        Ok(())
+    };
+    for disk in array.disks.iter().filter(|d| d.key == "passphrase") {
+        start(disk)?;
+    }
+    let keyed: Vec<&ArrayDisk> = array
+        .disks
+        .iter()
+        .chain(
+            array
+                .parity_disk
+                .iter()
+                .filter(|_| array.parity_mode == "snapraid"),
+        )
+        .filter(|d| d.key == "keyfile")
+        .collect();
+    for disk in keyed {
+        if !open_now(disk) && Path::new(&disk.by_id).exists() {
+            let key = read_key(array, &disk.mapper)
+                .ok_or_else(|| Refusal("locked", format!("no key found for {}", disk.mount)))?;
+            super::unraid::open(&format!("{}-part1", disk.by_id), &disk.mapper, &key, false)?;
+        }
+        start(disk)?;
+    }
+    if array.disks.iter().all(|d| mounted(&d.mount)) {
+        let merged = unit_name(&format!("{POOL_ROOT}/{pool}"))?;
+        run("mount-failed", "systemctl", &["start", &merged])?;
+    }
+    Ok(json!({ "pool": pool, "health": health(managed) }))
 }
 
 /// `import-adopt`: `{candidate: "unraid", name, access: [{user, level}]}`.
@@ -216,6 +443,34 @@ impl Provider for ImportAdopt {
             .iter()
             .find(|c| c.id == id && c.kind == ImportKind::UnraidArray)
             .ok_or_else(|| Refusal("not-found", format!("no Unraid array named {id}")))?;
+        if !candidate.missing.is_empty() {
+            let list: Vec<String> = candidate
+                .missing
+                .iter()
+                .map(|m| match m.reason.as_str() {
+                    "missing" => format!("{} is not connected", m.name),
+                    "zfs" => format!("{} holds ZFS, which an array can't use", m.name),
+                    "reiserfs" => {
+                        format!("{} holds ReiserFS, which this server can't read", m.name)
+                    }
+                    _ if m.detail.is_empty() => format!("{} is not recognised", m.name),
+                    _ => format!("{} is not recognised ({})", m.name, m.detail),
+                })
+                .collect();
+            return Err(Refusal(
+                "array-incomplete",
+                format!(
+                    "the array's configuration names disks that can't be used: {}",
+                    list.join("; ")
+                ),
+            ));
+        }
+        if candidate.encrypted && candidate.unlocked != "read-write" {
+            return Err(Refusal(
+                "locked",
+                "unlock the encrypted disks for adoption with the Unraid passphrase first".into(),
+            ));
+        }
         let disks: Vec<ImportDisk> = inventory
             .iter()
             .filter(|d| candidate.disks.contains(&d.disk.id))
@@ -293,24 +548,37 @@ fn adopt(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Valu
     for module in ["xfs", "btrfs", "fuse"] {
         let _ = try_run("modprobe", &[module]);
     }
+    let at_boot = !disks.iter().any(|d| d.encrypted);
     let mut members = Vec::new();
     let mut units = Vec::new();
     for (n, disk) in disks.iter().enumerate() {
         let mount = format!("{ARRAY_ROOT}/{name}/disk{}", n + 1);
         std::fs::create_dir_all(&mount).map_err(|e| Refusal("command-failed", e.to_string()))?;
-        let unit = unit_name(&mount)?;
-        write_file(
-            &format!("{UNITS}/{unit}"),
-            &disk_unit(&format!("{}-part1", disk.by_id), &mount, &disk.filesystem),
-        )?;
-        units.push(unit);
-        members.push(ArrayDisk {
+        let member = ArrayDisk {
             id: disk.id.clone(),
             by_id: disk.by_id.clone(),
             filesystem: disk.filesystem.clone(),
             size_bytes: disk.size_bytes,
-            mount,
-        });
+            mount: mount.clone(),
+            encrypted: disk.encrypted,
+            key: if disk.encrypted {
+                "passphrase".into()
+            } else {
+                String::new()
+            },
+            mapper: if disk.encrypted {
+                super::unraid::mapper_name(&disk.serial)
+            } else {
+                String::new()
+            },
+        };
+        let unit = unit_name(&mount)?;
+        write_file(
+            &format!("{UNITS}/{unit}"),
+            &disk_unit(&device(&member), &mount, &disk.filesystem, at_boot),
+        )?;
+        units.push(unit);
+        members.push(member);
     }
     let merged = format!("{POOL_ROOT}/{name}");
     std::fs::create_dir_all(&merged).map_err(|e| Refusal("command-failed", e.to_string()))?;
@@ -318,16 +586,21 @@ fn adopt(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Valu
     let mounts: Vec<String> = members.iter().map(|d| d.mount.clone()).collect();
     write_file(
         &format!("{UNITS}/{merged_unit_name}"),
-        &merged_unit(&name, &mounts, &units, min_free(&members)),
+        &merged_unit(&name, &mounts, &units, min_free(&members), at_boot),
     )?;
     run("command-failed", "systemctl", &["daemon-reload"])?;
     let mut all = units.clone();
     all.push(merged_unit_name.clone());
+    let verb: &[&str] = if at_boot {
+        &["enable", "--now"]
+    } else {
+        &["start"]
+    };
     let started = run(
         "mount-failed",
         "systemctl",
         &[
-            &["enable", "--now"][..],
+            verb,
             &all.iter().map(String::as_str).collect::<Vec<_>>()[..],
         ]
         .concat(),
@@ -375,6 +648,9 @@ fn adopt(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Valu
         filesystem: String::new(),
         size_bytes: d.size_bytes,
         mount: String::new(),
+        encrypted: false,
+        key: String::new(),
+        mapper: String::new(),
     });
     state.update_durable(|s| {
         s.pools.push(ManagedPool {
@@ -512,36 +788,30 @@ fn set_parity(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result
         return Err(Refusal("disk-not-found", disk.id.clone()));
     }
     progress("erasing");
-    run("command-failed", "wipefs", &["--all", &disk.by_id])?;
-    run(
-        "command-failed",
-        "sh",
-        &[
-            "-c",
-            "printf 'label: gpt\\ntype=linux, name=\"snapraid-parity\"\\n' | sfdisk --quiet \"$1\"",
-            "sfdisk",
-            &disk.by_id,
-        ],
-    )?;
-    run("command-failed", "udevadm", &["settle"])?;
-    progress("formatting");
-    let partition = format!("{}-part1", disk.by_id);
-    run(
-        "command-failed",
-        "mkfs.xfs",
-        &["-f", "-q", "-L", "snapraid", &partition],
-    )?;
     let mount = format!("{ARRAY_ROOT}/{pool}/parity");
     std::fs::create_dir_all(&mount).map_err(|e| Refusal("command-failed", e.to_string()))?;
+    disk = prepare_disk(
+        &array,
+        &disk.id,
+        &disk.by_id,
+        disk.size_bytes,
+        &mount,
+        "snapraid",
+    )?;
+    progress("formatting");
     let unit = unit_name(&mount)?;
+    let at_boot = !encrypted(&array);
     write_file(
         &format!("{UNITS}/{unit}"),
-        &disk_unit(&partition, &mount, "xfs"),
+        &disk_unit(&device(&disk), &mount, "xfs", at_boot),
     )?;
     run("command-failed", "systemctl", &["daemon-reload"])?;
-    run("mount-failed", "systemctl", &["enable", "--now", &unit])?;
-    disk.filesystem = "xfs".into();
-    disk.mount = mount.clone();
+    let verb = if at_boot { "enable" } else { "start" };
+    if at_boot {
+        run("mount-failed", "systemctl", &[verb, "--now", &unit])?;
+    } else {
+        run("mount-failed", "systemctl", &[verb, &unit])?;
+    }
     progress("configuring");
     std::fs::create_dir_all(SNAPRAID_STATE)
         .map_err(|e| Refusal("command-failed", e.to_string()))?;
@@ -565,11 +835,20 @@ fn set_parity(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result
         "snapraid",
         &["--conf", SNAPRAID_CONF, "sync"],
     )?;
-    run(
-        "command-failed",
-        "systemctl",
-        &["enable", "--now", SYNC_TIMER],
-    )?;
+    // The first sync counts as the schedule's first run.
+    let now = super::now();
+    state.update_durable(|s| {
+        let record = s.checks.entry(format!("{pool}/sync")).or_default();
+        record.first_seen = now;
+        record.last_started = Some(now);
+        record.last_finished = Some(super::now());
+        record.last_result = Some("ok".into());
+        s.checks
+            .entry(format!("{pool}/scrub"))
+            .or_default()
+            .first_seen = now;
+        Ok(())
+    })?;
     Ok(json!({ "pool": pool, "parity": "snapraid" }))
 }
 
@@ -598,6 +877,9 @@ mod tests {
             filesystem: "xfs".into(),
             size_bytes: size,
             mount: format!("{ARRAY_ROOT}/tower/disk{n}"),
+            encrypted: false,
+            key: String::new(),
+            mapper: String::new(),
         }
     }
 
@@ -607,11 +889,15 @@ mod tests {
             "/dev/disk/by-id/ata-D1-part1",
             "/srv/arrays/tower/disk1",
             "xfs",
+            true,
         );
         assert!(unit.contains("What=/dev/disk/by-id/ata-D1-part1\n"));
+        assert!(unit.contains("WantedBy=multi-user.target"));
         assert!(unit.contains("Type=xfs\nOptions=nouuid,nodev,nosuid\n"));
-        let btrfs = disk_unit("/dev/x", "/srv/arrays/tower/disk2", "btrfs");
+        // An encrypted array's units wait for the unlock.
+        let btrfs = disk_unit("/dev/mapper/x", "/srv/arrays/tower/disk2", "btrfs", false);
         assert!(btrfs.contains("Options=nodev,nosuid\n"));
+        assert!(!btrfs.contains("[Install]"));
         let merged = merged_unit(
             "tower",
             &[
@@ -620,6 +906,7 @@ mod tests {
             ],
             &["a.mount".into(), "b.mount".into()],
             1 << 30,
+            true,
         );
         assert!(merged.contains("Requires=a.mount b.mount\nAfter=a.mount b.mount\n"));
         assert!(merged.contains("What=/srv/arrays/tower/disk1:/srv/arrays/tower/disk2\n"));
@@ -646,6 +933,7 @@ mod tests {
         assert!(
             conf.contains("data d1 /srv/arrays/tower/disk1\ndata d2 /srv/arrays/tower/disk2\n")
         );
+        assert!(conf.contains("exclude /.enzimos/\n"));
     }
 
     #[test]

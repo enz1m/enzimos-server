@@ -56,6 +56,16 @@ pub struct ArrayDisk {
     pub size_bytes: u64,
     /// Where its file system is mounted.
     pub mount: String,
+    /// LUKS-encrypted: its file system is in the mapping `mapper`.
+    #[serde(default)]
+    pub encrypted: bool,
+    /// How an encrypted disk is unlocked: `passphrase` (the user's Unraid
+    /// passphrase) or `keyfile` (a key kept on the passphrase disks, for
+    /// disks this server encrypted itself).
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub mapper: String,
 }
 
 /// A share as configured.
@@ -79,6 +89,24 @@ pub struct Durable {
     pub snapshot_policies: BTreeMap<String, SnapshotPolicy>,
     /// The dataset holding paired devices' backups, once set up.
     pub backups: Option<String>,
+    /// Scheduled checks by `pool/kind` (`tank/scrub`, `tower/sync`).
+    pub checks: BTreeMap<String, CheckRecord>,
+}
+
+/// A scheduled check's settings and last run.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CheckRecord {
+    /// `daily`, `weekly`, `monthly` or `off`; empty for the default.
+    pub schedule: String,
+    /// When the schedule first saw this check: the first run is one interval
+    /// later.
+    pub first_seen: i64,
+    pub last_started: Option<i64>,
+    pub last_finished: Option<i64>,
+    /// `ok`, `repaired` or `failed`.
+    pub last_result: Option<String>,
+    pub detail: String,
 }
 
 /// One import that is mounted right now.

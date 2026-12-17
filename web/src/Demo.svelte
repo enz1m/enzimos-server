@@ -14,7 +14,7 @@
   import { adminGroups } from "./lib/storage/navigation";
   import PlanReview from "./lib/storage/PlanReview.svelte";
   import { Button, Dialog } from "./lib/ui";
-  import { storage as plainStorage, accounts, snapshots, poolPlan, importPlan, adoptPlan, parityPlan, adopted } from "./demo-storage";
+  import { storage as plainStorage, accounts, snapshots, poolPlan, importPlan, adoptPlan, parityPlan, adopted, incompleteImport, troubled, replacePlan, arrayReplacePlan } from "./demo-storage";
   import { apps as demoApps, immichDetails, installPlan } from "./demo-apps";
   import { devices as demoDevices, pairing as demoPairing } from "./demo-devices";
   import { rollbackPlan, unsupported, upToDate, updatePlan, updates as demoUpdates } from "./demo-updates";
@@ -59,13 +59,26 @@
     "import-review": { plan: importPlan, page: "import", title: t("import-show-title", { name: "tower" }), confirm: t("import-show") },
     "adopt-review": { plan: adoptPlan, page: "import", title: t("import-adopt-review", { name: "tower" }), confirm: t("import-adopt-confirm") },
     "parity-review": { plan: parityPlan, page: "pools", title: t("array-parity-review", { name: "tower" }), confirm: t("array-parity-confirm"), destructive: true },
+    "replace-review": { plan: replacePlan, page: "pools", title: t("pool-replace-review", { name: "tank" }), confirm: t("pool-replace-confirm"), destructive: true },
+    "array-replace-review": { plan: arrayReplacePlan, page: "pools", title: t("pool-replace-review", { name: "tower" }), confirm: t("pool-replace-confirm"), destructive: true },
     "app-review": { plan: installPlan, page: "apps", title: t("apps-install-review", { name: "Immich" }), confirm: t("apps-install") },
   };
   const review = reviews[initial] ?? null;
   if (review) page = review.page;
   // Pools after adopting the Unraid array: "pools-array" without parity, "pools-snapraid" with it.
-  if (initial === "pools-array" || initial === "pools-snapraid") page = "pools";
-  const storage = initial === "pools-snapraid" ? adopted("snapraid") : initial === "pools-array" || initial === "parity-review" ? adopted("none") : plainStorage;
+  // Trouble: "pools-troubled" (a lost disk, a locked array, a failed parity update), "import-incomplete" (a missing, encrypted array).
+  if (initial === "pools-array" || initial === "pools-snapraid" || initial === "pools-troubled") page = "pools";
+  if (initial === "import-incomplete") page = "import";
+  const storage =
+    initial === "pools-snapraid"
+      ? adopted("snapraid")
+      : initial === "pools-array" || initial === "parity-review"
+        ? adopted("none")
+        : initial === "pools-troubled" || initial === "replace-review" || initial === "array-replace-review"
+          ? troubled()
+          : initial === "import-incomplete"
+            ? incompleteImport()
+            : plainStorage;
   if (initial === "apps-store" || initial === "app-details" || initial === "app-manage") page = "apps";
   if (initial === "user-dialog") page = "users";
   if (initial === "settings-boot-off" || initial.startsWith("updates")) page = "settings";

@@ -1,11 +1,15 @@
 <script lang="ts">
   import type { Pool } from "../../lib/api/generated/Pool";
   import type { StorageOverview } from "../../lib/api/generated/StorageOverview";
+  import type { PoolCheck } from "../../lib/api/generated/PoolCheck";
+  import { api, finished } from "../../lib/api/client";
+  import { describe, describeOperationError } from "../../lib/errors";
+  import UnlockDialog from "../../lib/storage/UnlockDialog.svelte";
   import { bytes, relativeTime } from "../../lib/format";
   import { t } from "../../lib/i18n";
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
   import { transportName } from "../../lib/storage/roles";
-  import { Badge, Button, Icon, Meter, PageHeader, Row, Section, Segmented, Select, TextField } from "../../lib/ui";
+  import { Badge, Button, Icon, Meter, PageHeader, Row, Section, Segmented, Select, TextField, showToast } from "../../lib/ui";
 
   let { storage, onchanged }: { storage: StorageOverview; onchanged: () => void } = $props();
 
@@ -52,7 +56,61 @@
   // Parity for an adopted array.
   let parityPool = $state<Pool | null>(null);
   let parityOpen = $state(false);
-  const healthTone = (h: string) => (h === "online" ? "success" : h === "degraded" ? "warning" : "error");
+  const healthTone = (h: string) => (h === "online" ? "success" : h === "degraded" || h === "locked" ? "warning" : "error");
+
+  // Unlocking an encrypted array after a start.
+  let unlockPool = $state<Pool | null>(null);
+  let unlockOpen = $state(false);
+
+  // Replacing a missing or failing disk.
+  let replacePool = $state<Pool | null>(null);
+  let replaceOld = $state("");
+  let replaceNew = $state("");
+  let replaceOpen = $state(false);
+  function startReplace(pool: Pool, old: string) {
+    replacePool = pool;
+    replaceOld = old;
+    replaceNew = "";
+    replaceOpen = true;
+  }
+  const member = (id: string) => storage.disks.find((d) => d.disk.id === id);
+  const shortId = (id: string) => id.replace(/^(serial|wwn)-/, "");
+  function memberTitle(id: string) {
+    const d = member(id);
+    return d ? `${d.disk.model || d.disk.name} · ${d.disk.serial}` : t("pool-disk-missing-title", { serial: shortId(id) });
+  }
+  function memberProblem(pool: Pool, id: string) {
+    const d = member(id);
+    const risk = t(pool.kind === "array" ? "pool-disk-risk-array" : "pool-disk-risk", { name: pool.name });
+    if (!d) return `${t("pool-disk-missing")} ${risk}`;
+    return `${[t(`health-${d.disk.health}`), ...d.disk.healthNotes].join(" · ")}. ${risk}`;
+  }
+
+  // Scheduled checks.
+  const schedules = ["daily", "weekly", "monthly", "off"].map((value) => ({ value, label: t(`check-schedule-${value}`) }));
+  function checkStatus(check: PoolCheck): string {
+    if (check.running) return t("check-running");
+    const next = check.nextDue && check.schedule !== "off" ? t("check-next", { when: dueIn(Number(check.nextDue)) }) : "";
+    if (!check.lastFinished) return [t("check-never"), next].filter(Boolean).join(" · ");
+    const last = t(`check-last-${check.lastResult ?? "ok"}`, { when: relativeTime(Number(check.lastFinished)) });
+    const detail = check.lastResult !== "ok" && check.detail ? (check.detail.split("\n").pop() ?? "").replace(/\.$/, "") : "";
+    return [last, detail, next].filter(Boolean).join(" · ");
+  }
+  function dueIn(at: number): string {
+    const days = Math.round((at - Date.now() / 1000) / 86400);
+    return days <= 0 ? t("check-due-now") : t("check-due-days", { days });
+  }
+  async function quietly(operation: string, params: Record<string, unknown>, done: string) {
+    try {
+      const op = await api.plan(operation, params);
+      const result = await finished(await api.submit(op.id, op.planSha256));
+      if (result.state === "completed") showToast("success", done);
+      else showToast("error", describeOperationError(result.error, result.result));
+    } catch (e) {
+      showToast("error", describe(e));
+    }
+    onchanged();
+  }
 </script>
 
 <PageHeader title={t("pools-title")} description={t("pools-description")}>
@@ -69,7 +127,7 @@
 
 {#each storage.pools as pool (pool.name)}
   <Section title={pool.name} description={t("pool-summary", { kind: t(`kind-${pool.kind}`), layout: t(`layout-${pool.layout}`), disks: pool.disks.length })}>
-    <Row icon="database" title={t("pool-usage", { used: bytes(pool.usedBytes), size: bytes(pool.sizeBytes) })} subtitle={pool.path}>
+    <Row icon="database" title={pool.health === "locked" ? t("pool-size-locked") : t("pool-usage", { used: bytes(pool.usedBytes), size: bytes(pool.sizeBytes) })} subtitle={pool.path}>
       {#snippet trailing()}
         {#if pool.parity?.mode === "none" && pool.health === "online"}
           <Badge tone="warning">{t("array-unprotected")}</Badge>
@@ -78,7 +136,23 @@
         {/if}
       {/snippet}
     </Row>
-    <div class="meter"><Meter label={pool.name} value={pool.usedBytes} max={Math.max(pool.sizeBytes, 1)} /></div>
+    {#if pool.health !== "locked"}<div class="meter"><Meter label={pool.name} value={pool.usedBytes} max={Math.max(pool.sizeBytes, 1)} /></div>{/if}
+    {#if pool.health === "locked"}
+      <Row icon="lock" title={t("pool-locked")} subtitle={t("pool-locked-hint", { name: pool.name })}>
+        {#snippet trailing()}<Button variant="primary" onclick={() => { unlockPool = pool; unlockOpen = true; }}>{t("pool-unlock")}</Button>{/snippet}
+      </Row>
+    {/if}
+    {#each pool.replaceable as id (id)}
+      <Row title={memberTitle(id)} subtitle={memberProblem(pool, id)}>
+        {#snippet leading()}<span class="bad-icon"><Icon name="triangle-alert" size={18} /></span>{/snippet}
+        {#snippet trailing()}<Button variant="primary" icon="arrow-right-left" onclick={() => startReplace(pool, id)}>{t("pool-replace")}</Button>{/snippet}
+      </Row>
+    {/each}
+    {#if pool.health === "degraded" && pool.replaceable.length === 0}
+      <Row title={t("pool-degraded-unprotected")} subtitle={t("pool-degraded-unprotected-hint")}>
+        {#snippet leading()}<span class="bad-icon"><Icon name="triangle-alert" size={18} /></span>{/snippet}
+      </Row>
+    {/if}
     {#if pool.parity?.mode === "none"}
       <Row title={t("array-no-parity")} subtitle={t("array-no-parity-hint")}>
         {#snippet leading()}<span class="warn-icon"><Icon name="triangle-alert" size={18} /></span>{/snippet}
@@ -93,12 +167,32 @@
         subtitle={pool.parity.lastSync ? t("array-parity-synced", { when: relativeTime(Number(pool.parity.lastSync)) }) : t("array-parity-not-synced")}
       />
     {/if}
+    {#if pool.checks.length}<p class="group">{t("pool-checks")}</p>{/if}
+    {#each pool.checks as check (check.kind)}
+      {@const tone = check.running ? "" : check.lastResult === "failed" ? "bad-icon" : check.lastResult === "repaired" ? "warn-icon" : "plain-icon"}
+      <Row title={t(`check-${check.kind}`)} subtitle={checkStatus(check)}>
+        {#snippet leading()}<span class={tone}><Icon name={check.kind === "sync" ? "refresh-cw" : "scan-search"} size={18} /></span>{/snippet}
+        {#snippet trailing()}
+          <Select
+            label={t("check-schedule", { check: t(`check-${check.kind}`) })}
+            value={check.schedule}
+            options={schedules}
+            onchange={(schedule) => quietly("pool-check-set", { pool: pool.name, kind: check.kind, schedule }, t("check-schedule-saved"))}
+          />
+          {#if pool.health === "online"}
+            <Button disabled={check.running} onclick={() => quietly("pool-check-run", { pool: pool.name, kind: check.kind }, t("check-started"))}>{t("check-now")}</Button>
+          {/if}
+        {/snippet}
+      </Row>
+    {/each}
     {#each pool.datasets as dataset (dataset.name)}
       <Row icon="folder" title={dataset.name.split("/").slice(1).join("/")} subtitle={dataset.path}>
         {#snippet trailing()}{dataset.usedBytes ? bytes(dataset.usedBytes) : ""}{/snippet}
       </Row>
     {/each}
-    <div class="footer"><Button variant="ghost" icon="plus" onclick={() => startDataset(pool)}>{t("dataset-new")}</Button></div>
+    {#if pool.health !== "locked"}
+      <div class="footer"><Button variant="ghost" icon="plus" onclick={() => startDataset(pool)}>{t("dataset-new")}</Button></div>
+    {/if}
   </Section>
 {/each}
 
@@ -162,9 +256,52 @@
   {/snippet}
 </ChangeDialog>
 
+<UnlockDialog
+  bind:open={unlockOpen}
+  title={t("pool-unlock-title", { name: unlockPool?.name ?? "" })}
+  body={t("pool-unlock-body")}
+  confirm={t("pool-unlock-confirm")}
+  unlock={(passphrase) => api.unlockPool(unlockPool?.name ?? "", passphrase)}
+  ondone={onchanged}
+/>
+
+<ChangeDialog
+  bind:open={replaceOpen}
+  title={t("pool-replace-title", { name: replacePool?.name ?? "" })}
+  reviewTitle={t("pool-replace-review", { name: replacePool?.name ?? "" })}
+  confirm={t("pool-replace-confirm")}
+  destructive
+  done={t("pool-replaced", { name: replacePool?.name ?? "" })}
+  request={() => (replacePool && replaceOld && replaceNew ? { operation: "disk-replace", params: { pool: replacePool.name, old: replaceOld, new: replaceNew } } : null)}
+  ondone={onchanged}
+>
+  {#snippet form()}
+    <div class="form">
+      <p class="intro">{t(replacePool?.kind === "array" ? "pool-replace-intro-array" : "pool-replace-intro", { old: memberTitle(replaceOld) })}</p>
+      <fieldset>
+        <legend>{t("pool-replace-with")}</legend>
+        {#each empty as d (d.disk.id)}
+          <label class="disk">
+            <input type="radio" name="replace-new" value={d.disk.id} bind:group={replaceNew} />
+            <span class="model">{d.disk.model || d.disk.name}</span>
+            <span class="detail">{bytes(d.disk.sizeBytes)} · {transportName(d.disk.transport)} · {d.disk.serial}</span>
+          </label>
+        {:else}
+          <p class="hint-text">{t("pool-replace-no-disk")}</p>
+        {/each}
+      </fieldset>
+    </div>
+  {/snippet}
+</ChangeDialog>
+
 <style>
+  .bad-icon { display: flex; justify-content: center; width: 24px; color: var(--enz-error); }
+  .plain-icon, .warn-icon { display: flex; justify-content: center; width: 24px; }
+  .warn-icon { color: var(--enz-tone-warning-fg); }
+  .plain-icon { color: var(--enz-text); }
+  .group { margin: var(--enz-space-4) var(--enz-space-5) var(--enz-space-1); font-size: var(--enz-text-footnote); font-weight: var(--enz-weight-medium); color: var(--enz-text-muted); }
+  .hint-text { margin: 0; color: var(--enz-text-muted); }
   .intro { margin: 0; color: var(--enz-text-muted); }
-  .warn-icon { display: flex; justify-content: center; width: 24px; color: var(--enz-tone-warning-fg); }
   .meter { padding: 0 var(--enz-space-5) var(--enz-space-3) calc(var(--enz-space-5) * 2 + 24px); }
   .footer { display: flex; justify-content: flex-end; padding: var(--enz-space-2) var(--enz-space-5) 0 0; }
   .form { display: flex; flex-direction: column; gap: var(--enz-space-6); color: var(--enz-text); }

@@ -1,11 +1,14 @@
 <script lang="ts">
   import type { ImportCandidate } from "../../lib/api/generated/ImportCandidate";
   import type { StorageOverview } from "../../lib/api/generated/StorageOverview";
+  import { api } from "../../lib/api/client";
   import { bytes } from "../../lib/format";
   import { t } from "../../lib/i18n";
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
+  import UnlockDialog from "../../lib/storage/UnlockDialog.svelte";
   import { roleLabel } from "../../lib/storage/roles";
-  import { Badge, Button, Icon, PageHeader, Row, Section, TextField } from "../../lib/ui";
+  import { Badge, Button, Icon, PageHeader, Row, Section, TextField, showToast } from "../../lib/ui";
+  import { describe } from "../../lib/errors";
 
   let { storage, account, onchanged }: { storage: StorageOverview; account: string; onchanged: () => void } = $props();
 
@@ -22,6 +25,49 @@
     adoptOpen = true;
   }
   const disk = (id: string) => storage.disks.find((d) => d.disk.id === id);
+
+  // Encrypted Unraid disks are unlocked first: read-only for an import,
+  // read-write for adoption. Then the chosen dialog opens.
+  let unlockOpen = $state(false);
+  let unlockWritable = $state(false);
+  function needsUnlock(candidate: ImportCandidate, writable: boolean): boolean {
+    return candidate.encrypted && (writable ? candidate.unlocked !== "read-write" : !candidate.unlocked);
+  }
+  function startImport(candidate: ImportCandidate) {
+    chosen = candidate;
+    if (needsUnlock(candidate, false)) {
+      unlockWritable = false;
+      unlockOpen = true;
+    } else importOpen = true;
+  }
+  function beginAdopt(candidate: ImportCandidate) {
+    if (needsUnlock(candidate, true)) {
+      chosen = candidate;
+      unlockWritable = true;
+      unlockOpen = true;
+    } else startAdopt(candidate);
+  }
+  async function unlocked() {
+    onchanged();
+    if (!chosen) return;
+    if (unlockWritable) startAdopt(chosen);
+    else importOpen = true;
+  }
+  async function lock() {
+    try {
+      await api.lockUnraid();
+      showToast("success", t("import-locked"));
+      onchanged();
+    } catch (e) {
+      showToast("error", describe(e));
+    }
+  }
+  const missingReason = (reason: string, detail: string) => t(`import-missing-${reason}`, { detail: detail || "none" });
+  // Unraid names a disk MODEL_SERIAL.
+  function splitName(name: string): [string, string] {
+    const at = name.lastIndexOf("_");
+    return at > 0 ? [name.slice(0, at).replace(/_/g, " "), name.slice(at + 1)] : [name, ""];
+  }
   // Data disks reporting errors: without parity, their files are at risk.
   const unwell = $derived(
     (chosen?.disks ?? [])
@@ -42,7 +88,7 @@
 {#each storage.imports as candidate (candidate.id)}
   <Section
     title={t(candidate.kind === "unraidArray" ? "import-unraid-found" : "import-zfs-found", { name: candidate.name })}
-    description={t("import-counts", { data: candidate.disks.length, untouched: candidate.untouchedDisks.length })}
+    description={t("import-counts", { data: candidate.disks.length + candidate.missing.length, missing: candidate.missing.length, untouched: candidate.untouchedDisks.length })}
   >
     {#each candidate.disks as id (id)}
       {@const d = disk(id)}
@@ -69,9 +115,28 @@
         </Row>
       {/if}
     {/each}
-    {#each candidate.notes as note, i (i)}
+    {#each candidate.missing as m (m.name)}
+      {@const [model, serial] = splitName(m.name)}
+      <Row title={model} subtitle={[serial, missingReason(m.reason, m.detail)].filter(Boolean).join(" · ")}>
+        {#snippet leading()}<span class="warn-icon"><Icon name="triangle-alert" size={18} /></span>{/snippet}
+        {#snippet trailing()}<Badge tone="warning">{t(m.reason === "missing" ? "import-missing" : "import-unusable")}</Badge>{/snippet}
+      </Row>
+    {/each}
+    {#each candidate.notes.filter((n) => n.id !== "missing-disks") as note, i (i)}
       <Row icon="info" title={t(`import-note-${note.id}`, { value: note.value })} />
     {/each}
+    {#if candidate.missing.length > 0 && !candidate.imported}
+      <Row title={t("import-adopt-incomplete-title")} subtitle={t("import-adopt-incomplete")}>
+        {#snippet leading()}<span class="warn-icon"><Icon name="triangle-alert" size={18} /></span>{/snippet}
+      </Row>
+    {/if}
+    {#if candidate.encrypted}
+      <Row icon={candidate.unlocked ? "lock-open" : "lock"} title={t("import-encrypted")} subtitle={t(candidate.unlocked ? `import-unlocked-${candidate.unlocked}` : "import-encrypted-hint")}>
+        {#snippet trailing()}
+          {#if candidate.unlocked && !candidate.imported}<Button variant="ghost" onclick={lock}>{t("import-lock")}</Button>{/if}
+        {/snippet}
+      </Row>
+    {/if}
     {#if candidate.imported}
       <Row icon="folder-lock" title={t("import-shared-as", { shares: candidate.shares.join(", ") || "–" })}>
         {#snippet trailing()}<Badge tone="success">{t("import-read-only")}</Badge>{/snippet}
@@ -82,13 +147,14 @@
         <Button onclick={() => { chosen = candidate; releaseOpen = true; }}>{t("import-release")}</Button>
       {:else}
         {#if candidate.kind === "unraidArray"}
-          <Button disabled={!candidate.importable} onclick={() => startAdopt(candidate)}>{t("import-adopt")}</Button>
+          <Button disabled={!candidate.importable || candidate.missing.length > 0} onclick={() => beginAdopt(candidate)}>{t("import-adopt")}</Button>
         {/if}
-        <Button variant="primary" icon="eye" disabled={!candidate.importable} onclick={() => { chosen = candidate; importOpen = true; }}>
+        <Button variant="primary" icon="eye" disabled={!candidate.importable} onclick={() => startImport(candidate)}>
           {t("import-show")}
         </Button>
       {/if}
     </div>
+
   </Section>
 {/each}
 
@@ -133,7 +199,17 @@
   {/snippet}
 </ChangeDialog>
 
+<UnlockDialog
+  bind:open={unlockOpen}
+  title={t("import-unlock-title", { name: chosen?.name ?? "" })}
+  body={t(unlockWritable ? "import-unlock-adopt" : "import-unlock-import")}
+  confirm={t("import-unlock")}
+  unlock={(passphrase) => api.unlockUnraid(passphrase, unlockWritable)}
+  ondone={unlocked}
+/>
+
 <style>
+  .warn-icon { display: flex; justify-content: center; width: 24px; color: var(--enz-tone-warning-fg); }
   .form { display: flex; flex-direction: column; gap: var(--enz-space-6); color: var(--enz-text); }
   .intro { margin: 0; color: var(--enz-text-muted); }
   .warning { margin: 0; display: flex; gap: var(--enz-space-3); align-items: flex-start; padding: var(--enz-space-4) var(--enz-space-5); border-radius: var(--enz-shape-row); background: var(--enz-warning-soft); color: var(--enz-tone-warning-fg); }

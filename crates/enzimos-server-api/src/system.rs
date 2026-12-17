@@ -46,6 +46,14 @@ pub enum Call {
     BindTpm {
         recovery_key: String,
     },
+    UnlockDisks {
+        target: String,
+        passphrase: String,
+        writable: bool,
+    },
+    LockDisks {
+        target: String,
+    },
 }
 
 /// Talks to the root service; tests substitute a fixture.
@@ -129,6 +137,12 @@ const CODES: &[&str] = &[
     "key-invalid",
     "state-write-failed",
     "pool-unsupported",
+    "passphrase-refused",
+    "locked",
+    "array-incomplete",
+    "replace-failed",
+    "rebuild-failed",
+    "pool-unavailable",
     "mount-failed",
     "parity-sync-failed",
 ];
@@ -207,6 +221,14 @@ impl SystemClient for BusSystem {
                     .bind_tpm(&recovery_key)
                     .await
                     .map(|()| "null".to_owned()),
+                Call::UnlockDisks {
+                    target,
+                    passphrase,
+                    writable,
+                } => proxy.unlock_disks(&target, &passphrase, writable).await,
+                Call::LockDisks { target } => {
+                    proxy.lock_disks(&target).await.map(|()| "null".to_owned())
+                }
             }
             .map_err(bus_error)?;
             serde_json::from_str(&answer).map_err(Error::internal)
@@ -251,6 +273,8 @@ impl SystemClient for FixedSystem {
             Call::SetShareUser { .. } | Call::RemoveShareUser { .. } => "share-user".into(),
             Call::SetTimeZone { .. } => "set-time-zone".into(),
             Call::BindTpm { .. } => "bind-tpm".into(),
+            Call::UnlockDisks { .. } => "unlock-disks".into(),
+            Call::LockDisks { .. } => "lock-disks".into(),
         };
         self.calls.lock().expect("fixture lock").push(call);
         let answer = self
@@ -266,7 +290,11 @@ impl SystemClient for FixedSystem {
                 }
                 Some(answer) => Ok(answer),
                 // Share logins succeed unless a test says otherwise.
-                None if key == "share-user" || key == "set-time-zone" || key == "bind-tpm" => {
+                None if key == "share-user"
+                    || key == "set-time-zone"
+                    || key == "bind-tpm"
+                    || key == "lock-disks" =>
+                {
                     Ok(Value::Null)
                 }
                 None => Err(Error::internal(format_args!("no fixture for {key}"))),

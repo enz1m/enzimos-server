@@ -9,7 +9,10 @@ use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use enzimos_server_protocol::{Disk, DiskHealth, Notification, NotificationLevel, SystemStats};
+use enzimos_server_protocol::{
+    Disk, DiskHealth, Notification, NotificationLevel, Pool, PoolCheck, StorageOverview,
+    SystemStats,
+};
 use serde::Deserialize;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::{Stream, StreamExt};
@@ -207,6 +210,136 @@ pub async fn check_disks(state: &AppState) -> Result<()> {
     Ok(())
 }
 
+/// What to say when a pool's health changes from `previous` (`None` the
+/// first time it is seen).
+pub fn pool_health_message(
+    previous: Option<&str>,
+    pool: &Pool,
+) -> Option<(NotificationLevel, String, String)> {
+    let name = &pool.name;
+    let was_bad = previous.is_some_and(|p| p != "online");
+    match pool.health.as_str() {
+        "online" if was_bad => Some((
+            NotificationLevel::Success,
+            format!("Pool {name} is healthy again"),
+            "All of its disks are working.".into(),
+        )),
+        "online" => None,
+        "locked" => Some((
+            NotificationLevel::Warning,
+            format!("Pool {name} is locked"),
+            "Its disks are encrypted. Unlock it on the Pools page with the Unraid passphrase."
+                .into(),
+        )),
+        "degraded" if pool.replaceable.is_empty() => Some((
+            NotificationLevel::Error,
+            format!("Pool {name} is degraded"),
+            "A disk is missing or failing. Check the Pools page.".into(),
+        )),
+        "degraded" => Some((
+            NotificationLevel::Error,
+            format!("Pool {name} is degraded"),
+            "A disk is missing or failing. Replace it on the Pools page; nothing is lost yet."
+                .into(),
+        )),
+        // Never seen working: nothing changed for the worse.
+        _ if previous.is_none() => None,
+        other => Some((
+            NotificationLevel::Error,
+            format!("Pool {name} is {other}"),
+            "Its files can't be reached. Check its disks on the Pools page.".into(),
+        )),
+    }
+}
+
+/// What to say about a check that finished, unless it went well.
+pub fn check_message(pool: &str, check: &PoolCheck) -> Option<(NotificationLevel, String, String)> {
+    let what = match check.kind.as_str() {
+        "sync" => "Parity update",
+        _ => "Scrub",
+    };
+    let detail = if check.detail.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " {}.",
+            check
+                .detail
+                .lines()
+                .last()
+                .unwrap_or_default()
+                .trim_end_matches('.')
+        )
+    };
+    match check.last_result.as_deref()? {
+        "failed" => Some((
+            NotificationLevel::Error,
+            format!("{what} of {pool} failed"),
+            format!("{}{detail}", "Check the pool's disks on the Pools page.")
+                .trim()
+                .to_owned(),
+        )),
+        "repaired" => Some((
+            NotificationLevel::Warning,
+            format!("{what} of {pool} repaired damaged data"),
+            format!("The data is intact again.{detail} A disk may be starting to fail.")
+                .trim()
+                .to_owned(),
+        )),
+        _ => None,
+    }
+}
+
+/// Notifies about pools whose health changed and checks that finished
+/// badly since the last look.
+pub async fn check_pools(state: &AppState) -> Result<()> {
+    let answer = state.system.query("storage").await?;
+    let overview: StorageOverview = serde_json::from_value(answer).map_err(Error::internal)?;
+    for pool in &overview.pools {
+        let key = format!("pool:{}", pool.name);
+        let lookup = key.clone();
+        let previous = state
+            .store
+            .run(move |conn| store::disk_health(conn, &lookup))
+            .await?;
+        let previous_health = previous.as_ref().map(|(h, _)| h.as_str());
+        if previous_health != Some(pool.health.as_str()) {
+            if let Some((level, title, body)) = pool_health_message(previous_health, pool) {
+                notify(state, level, title, body).await?;
+            }
+            let health = pool.health.clone();
+            state
+                .store
+                .run(move |conn| store::set_disk_health(conn, &key, &health, ""))
+                .await?;
+        }
+        for check in &pool.checks {
+            let Some(finished) = check.last_finished else {
+                continue;
+            };
+            let key = format!("check:{}/{}", pool.name, check.kind);
+            let lookup = key.clone();
+            let seen = state
+                .store
+                .run(move |conn| store::disk_health(conn, &lookup))
+                .await?;
+            let stamp = finished.to_string();
+            if seen.as_ref().is_some_and(|(at, _)| *at == stamp) {
+                continue;
+            }
+            if let Some((level, title, body)) = check_message(&pool.name, check) {
+                notify(state, level, title, body).await?;
+            }
+            let result = check.last_result.clone().unwrap_or_default();
+            state
+                .store
+                .run(move |conn| store::set_disk_health(conn, &key, &stamp, &result))
+                .await?;
+        }
+    }
+    Ok(())
+}
+
 /// Samples /proc every [`STATS_INTERVAL`] and checks disks every
 /// [`DISK_CHECK_INTERVAL`] for as long as the service runs.
 pub fn spawn_background(state: AppState) {
@@ -234,6 +367,83 @@ pub fn spawn_background(state: AppState) {
             if let Err(e) = check_disks(&state).await {
                 tracing::warn!(message = %e.message, "disk health check failed");
             }
+            if let Err(e) = check_pools(&state).await {
+                tracing::warn!(message = %e.message, "pool health check failed");
+            }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use enzimos_server_protocol::{PoolKind, PoolLayout};
+
+    fn pool(health: &str, replaceable: &[&str]) -> Pool {
+        Pool {
+            name: "tank".into(),
+            kind: PoolKind::Zfs,
+            layout: PoolLayout::Mirror,
+            health: health.into(),
+            size_bytes: 0,
+            used_bytes: 0,
+            path: String::new(),
+            disks: vec![],
+            datasets: vec![],
+            parity: None,
+            checks: vec![],
+            replaceable: replaceable.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn pool_health_changes_worth_telling() {
+        assert_eq!(pool_health_message(None, &pool("online", &[])), None);
+        let (level, title, body) =
+            pool_health_message(Some("online"), &pool("degraded", &["d"])).unwrap();
+        assert_eq!(level, NotificationLevel::Error);
+        assert_eq!(title, "Pool tank is degraded");
+        assert!(body.contains("Replace it"));
+        assert_eq!(
+            pool_health_message(Some("degraded"), &pool("online", &[]))
+                .unwrap()
+                .0,
+            NotificationLevel::Success
+        );
+        // Never seen working: not news.
+        assert_eq!(pool_health_message(None, &pool("unavailable", &[])), None);
+        assert_eq!(
+            pool_health_message(Some("online"), &pool("locked", &[]))
+                .unwrap()
+                .0,
+            NotificationLevel::Warning
+        );
+    }
+
+    #[test]
+    fn only_bad_check_results_are_told() {
+        let mut check = PoolCheck {
+            kind: "sync".into(),
+            schedule: "daily".into(),
+            running: false,
+            last_started: Some(1),
+            last_finished: Some(2),
+            last_result: Some("ok".into()),
+            detail: String::new(),
+            next_due: None,
+        };
+        assert_eq!(check_message("tower", &check), None);
+        check.last_result = Some("failed".into());
+        check.detail = "Disk 'd2' is missing.".into();
+        let (level, title, body) = check_message("tower", &check).unwrap();
+        assert_eq!(level, NotificationLevel::Error);
+        assert_eq!(title, "Parity update of tower failed");
+        assert!(body.ends_with("Disk 'd2' is missing."), "{body}");
+        check.kind = "scrub".into();
+        check.last_result = Some("repaired".into());
+        assert_eq!(
+            check_message("tank", &check).unwrap().1,
+            "Scrub of tank repaired damaged data"
+        );
+    }
 }

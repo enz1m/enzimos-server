@@ -361,6 +361,61 @@ impl Service {
         Ok(())
     }
 
+    /// Unlocks encrypted disks with the user's passphrase: `unraid` (a
+    /// connected Unraid array, read-only or read-write) or `pool:NAME` (an
+    /// adopted array after a start). Not an operation: the passphrase must
+    /// never be stored.
+    async fn unlock_disks(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        target: String,
+        passphrase: String,
+        writable: bool,
+    ) -> Result<String, Error> {
+        self.check_caller(&header, connection).await?;
+        let state = self
+            .storage
+            .clone()
+            .ok_or_else(|| Error::Refused("unavailable: storage is not managed here".into()))?;
+        let answer = tokio::task::spawn_blocking(move || match target.strip_prefix("pool:") {
+            Some(pool) => crate::storage::array::unlock(&state, pool, &passphrase),
+            None if target == "unraid" => {
+                crate::storage::unraid::unlock_candidate(&state, &passphrase, writable)
+            }
+            None => Err(crate::operation::Refusal(
+                "request-invalid",
+                format!("nothing to unlock named {target}"),
+            )),
+        })
+        .await
+        .map_err(|e| Error::Refused(format!("internal: {e}")))??;
+        Ok(answer.to_string())
+    }
+
+    /// Locks a connected Unraid array's encrypted disks again.
+    async fn lock_disks(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        target: String,
+    ) -> Result<(), Error> {
+        self.check_caller(&header, connection).await?;
+        let state = self
+            .storage
+            .clone()
+            .ok_or_else(|| Error::Refused("unavailable: storage is not managed here".into()))?;
+        if target != "unraid" {
+            return Err(Error::Refused(format!(
+                "request-invalid: nothing to lock named {target}"
+            )));
+        }
+        tokio::task::spawn_blocking(move || crate::storage::unraid::lock_candidate(&state))
+            .await
+            .map_err(|e| Error::Refused(format!("internal: {e}")))??;
+        Ok(())
+    }
+
     /// Removes a server account's share login and its access to every share.
     async fn remove_share_user(
         &self,
@@ -411,6 +466,8 @@ pub trait ServerSystem {
     fn remove_share_user(&self, name: &str) -> zbus::Result<()>;
     fn set_time_zone(&self, zone: &str) -> zbus::Result<()>;
     fn bind_tpm(&self, recovery_key: &str) -> zbus::Result<()>;
+    fn unlock_disks(&self, target: &str, passphrase: &str, writable: bool) -> zbus::Result<String>;
+    fn lock_disks(&self, target: &str) -> zbus::Result<()>;
     #[zbus(signal)]
     fn changed(&self, request_id: String, state: String) -> zbus::Result<()>;
 }

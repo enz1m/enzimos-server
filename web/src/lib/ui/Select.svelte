@@ -2,11 +2,17 @@
   import Icon from "./Icon.svelte";
 
   type Option = { value: string; label: string };
-  let { value = $bindable(), options, label, disabled = false }: { value: string; options: Option[]; label: string; disabled?: boolean } = $props();
+  let {
+    value = $bindable(),
+    options,
+    label,
+    disabled = false,
+    onchange,
+  }: { value: string; options: Option[]; label: string; disabled?: boolean; onchange?: (value: string) => void } = $props();
 </script>
 
 <span class="select">
-  <select bind:value aria-label={label} {disabled}>
+  <select bind:value aria-label={label} {disabled} onchange={() => onchange?.(value)}>
     {#each options as option (option.value)}<option value={option.value}>{option.label}</option>{/each}
   </select>
   <Icon name="chevron-down" size={14} />

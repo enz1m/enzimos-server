@@ -6,13 +6,16 @@
 
 pub mod array;
 pub mod backups;
+pub mod health;
 pub mod import;
 pub mod inventory;
 pub mod pools;
 pub mod queries;
+pub mod replace;
 pub mod shares;
 pub mod snapshots;
 pub mod state;
+pub mod unraid;
 
 use std::process::Command;
 
@@ -41,6 +44,14 @@ pub fn run(code: &'static str, program: &str, args: &[&str]) -> Result<String, R
             format!("{program} {}: {}", args.join(" "), stderr.trim()),
         ))
     }
+}
+
+/// Seconds since the Unix epoch.
+pub fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 /// Like [`run`], but a missing program or a failure yields `None`.

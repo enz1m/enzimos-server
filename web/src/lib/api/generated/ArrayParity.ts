@@ -16,4 +16,8 @@ disk: string | null,
 /**
  * When parity was last brought up to date (Unix seconds).
  */
-lastSync: number | null, };
+lastSync: number | null, 
+/**
+ * The array's data disks are encrypted.
+ */
+encrypted: boolean, };

@@ -30,7 +30,10 @@ pub fn describe(role: &DiskRole) -> String {
         DiskRole::ZfsMember { pool, .. } => {
             format!("the ZFS pool “{pool}” (TrueNAS, Proxmox or similar)")
         }
-        DiskRole::UnraidData { filesystem } => format!("an Unraid data disk ({filesystem})"),
+        DiskRole::UnraidData {
+            encrypted: true, ..
+        } => "an encrypted Unraid data disk".into(),
+        DiskRole::UnraidData { filesystem, .. } => format!("an Unraid data disk ({filesystem})"),
         DiskRole::UnraidParity => "probably an Unraid parity disk".into(),
         DiskRole::UnraidFlash { server_name, .. } => {
             format!("the Unraid flash drive of “{server_name}”")

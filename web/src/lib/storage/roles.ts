@@ -15,6 +15,8 @@ export function roleLabel(role: DiskRole): { label: string; tone: Tone } {
     case "zfsMember":
       return { label: t("role-zfs", { pool: role.pool || "?" }), tone: "neutral" };
     case "unraidData":
+      if (role.encrypted && !role.unlocked) return { label: t("role-unraid-data-locked"), tone: "neutral" };
+      if (role.encrypted) return { label: t("role-unraid-data-encrypted", { filesystem: role.filesystem }), tone: "neutral" };
       return { label: t("role-unraid-data", { filesystem: role.filesystem }), tone: "neutral" };
     case "unraidParity":
       return { label: t("role-unraid-parity"), tone: "neutral" };

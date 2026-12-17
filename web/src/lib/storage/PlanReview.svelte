@@ -1,7 +1,7 @@
 <script lang="ts">
   // Shows what a planned change will do, from the plan the root service
   // returned. Every operation's plan uses some of these fields.
-  import { bytes, day } from "../format";
+  import { bytes, day, relativeTime } from "../format";
   import { t } from "../i18n";
   import type { AppExpansion } from "../api/generated/AppExpansion";
   import { describeExpansion } from "../apps/permissions";
@@ -12,6 +12,10 @@
   const disks = $derived((plan.disks as PlanDisk[] | undefined) ?? []);
   const untouched = $derived((plan.untouchedDisks as PlanDisk[] | undefined) ?? []);
   const steps = $derived((plan.stepIds as string[] | undefined) ?? []);
+  type OldDisk = { model: string; serial: string; sizeBytes: number; present: boolean };
+  const old = $derived(plan.old as OldDisk | undefined);
+  const lastParity = $derived(plan.lastParityUpdate as { at: number | null; failed: boolean } | undefined);
+  const missing = $derived(((plan.missing as { name: string }[] | undefined) ?? []).map((m) => m.name));
   const commands = $derived((plan.commands as string[][] | undefined) ?? []);
   const layout = $derived(typeof plan.layout === "string" && typeof plan.kind === "string" ? plan.layout : null);
   type AppStorage = { key: string; label: string; kind: string; access: string; share?: string | null };
@@ -61,13 +65,30 @@
     <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-rollback-undoes")}</span></p>
     <p class="note warning"><Icon name="power" size={16} /><span>{stoppedApps.length ? t("plan-rollback-restart-apps", { apps: stoppedApps.join(", ") }) : t("plan-rollback-restart")}</span></p>
   {/if}
-  {#if plan.erases === "parity"}
+  {#if plan.erases === "replace"}
+    <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-erases-replace", { serial: disks[0]?.serial ?? "" })}</span></p>
+  {:else if plan.erases === "parity"}
     <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-erases-parity", { serial: disks[0]?.serial ?? "" })}</span></p>
   {:else if typeof plan.erases === "string"}
     <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-erases")}</span></p>
   {/if}
   {#if plan.adopts === true}
     <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-adopts")}</span></p>
+  {/if}
+  {#if missing.length}
+    <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-missing-disks", { disks: missing.join(", "), count: missing.length })}</span></p>
+  {/if}
+  {#if plan.fromParity === true}
+    <div class="note warning">
+      <Icon name="triangle-alert" size={16} />
+      <div>
+        <span>{lastParity?.at ? t("plan-from-parity", { when: relativeTime(Number(lastParity.at)), serial: old?.serial ?? "" }) : t("plan-from-parity-never")}</span>
+        {#if lastParity?.failed}<span> {t("plan-from-parity-failed")}</span>{/if}
+      </div>
+    </div>
+  {/if}
+  {#if plan.fromParity === true && plan.encrypted === true}
+    <p class="note safe"><Icon name="lock" size={16} /><span>{t("plan-replace-encrypted")}</span></p>
   {/if}
   {#if typeof plan.writes === "string"}
     <p class="note safe"><Icon name="shield" size={16} /><span>{t("plan-writes-nothing")}</span></p>
@@ -118,8 +139,18 @@
     <dl><dt>{t("plan-path")}</dt><dd>{plan.path}</dd></dl>
   {/if}
   {#if layout}<p class="hint">{t(`layout-${layout}-hint`)}</p>{/if}
+  {#if old}
+    <h3>{t("plan-replaces")}</h3>
+    <ul class="disks">
+      <li>
+        <Icon name="triangle-alert" size={16} />
+        <span>{old.present ? old.model || t("disk-unnamed") : t("plan-old-missing-disk")} · <strong>{old.serial || "–"}</strong></span>
+        <span class="detail">{old.present ? bytes(old.sizeBytes) : t("plan-old-missing")}</span>
+      </li>
+    </ul>
+  {/if}
   {#if disks.length}
-    <h3>{t("plan-disks", { count: disks.length })}</h3>
+    <h3>{old ? t("plan-replacement") : t("plan-disks", { count: disks.length })}</h3>
     <ul class="disks">
       {#each disks as disk (disk.serial + disk.model)}
         <li>

@@ -25,9 +25,11 @@ impl Query for Storage {
         let scan = try_run("zpool", &["import", "-d", "/dev/disk/by-id"])
             .map(|o| import::parse_zpool_scan(&o))
             .unwrap_or_default();
+        let mut listed = pools::list(&durable);
+        super::health::annotate(&mut listed, &durable, &disks, super::now());
         let overview = StorageOverview {
             imports: import::candidates(&disks, &durable, &runtime, &scan),
-            pools: pools::list(&durable),
+            pools: listed,
             shares: shares::list(&self.state),
             disks,
             backups: durable.backups.clone(),

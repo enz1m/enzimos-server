@@ -4,7 +4,9 @@ use std::process::ExitCode;
 use enzimos_server_system::apps;
 use enzimos_server_system::query::Disks;
 use enzimos_server_system::storage::state::StateFiles;
-use enzimos_server_system::storage::{array, backups, import, pools, queries, shares, snapshots};
+use enzimos_server_system::storage::{
+    array, backups, health, import, pools, queries, replace, shares, snapshots,
+};
 use enzimos_server_system::{BUS_NAME, OBJECT_PATH, Queries, Registry, Service, Store, update};
 
 const USAGE: &str = "usage: enzimos-server-system [--state-dir DIR] [--allow-user NAME]...\n       enzimos-server-system --snapshot-tick-at UNIX_SECONDS\n       enzimos-server-system --update-recover | --update-boot-check";
@@ -125,6 +127,15 @@ async fn main() -> ExitCode {
         .with(array::ArrayParitySet {
             state: storage.clone(),
         })
+        .with(health::CheckSchedule {
+            state: storage.clone(),
+        })
+        .with(health::CheckNow {
+            state: storage.clone(),
+        })
+        .with(replace::DiskReplace {
+            state: storage.clone(),
+        })
         .with(shares::ShareSet {
             state: storage.clone(),
         })
@@ -207,8 +218,11 @@ async fn main() -> ExitCode {
         loop {
             interval.tick().await;
             let storage = storage.clone();
-            let _ =
-                tokio::task::spawn_blocking(move || snapshots::tick(&storage, unix_now())).await;
+            let _ = tokio::task::spawn_blocking(move || {
+                snapshots::tick(&storage, unix_now());
+                health::tick(&storage, unix_now());
+            })
+            .await;
         }
     });
     let _ = tokio::signal::ctrl_c().await;

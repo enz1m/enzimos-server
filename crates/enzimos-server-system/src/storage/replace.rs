@@ -1,0 +1,586 @@
+//! Replacing a failed disk of a redundant pool with an empty one.
+//!
+//! - ZFS (mirror, RAIDZ): `zpool replace`, then the resilver is waited for.
+//! - btrfs mirror: mounted degraded if the disk is gone, `btrfs replace`,
+//!   then a balance converts anything written while degraded back to
+//!   mirrored chunks.
+//! - An array with SnapRAID parity: the new disk gets XFS (encrypted like
+//!   the rest of an encrypted array) at the old disk's place, SnapRAID
+//!   rebuilds its files from parity, checks them, and syncs.
+//!
+//! The plan names both disks; only the new disk is written to.
+
+use std::path::Path;
+
+use enzimos_server_protocol::{DiskRole, PoolKind, StorageDisk};
+use serde_json::{Value, json};
+
+use super::array;
+use super::health;
+use super::import::{ImportDisk, check_import_identities, import_disk};
+use super::state::{ArrayDisk, ManagedPool, StateFiles};
+use super::{POOL_ROOT, inventory, param_str, run, try_run};
+use crate::operation::Refusal;
+use crate::provider::{ProgressFn, Provider, RunFuture};
+
+const SNAPRAID_CONF: &str = "/etc/snapraid.conf";
+
+/// The part of a disk id that also appears in its `/dev/disk/by-id` names.
+fn id_needle(id: &str) -> &str {
+    id.strip_prefix("serial-").unwrap_or(id)
+}
+
+/// The vdev to name in `zpool replace` for a member: its path, or the GUID
+/// ZFS shows for a device that is gone (`was /dev/...`).
+pub fn zfs_vdev(status: &str, needles: &[&str]) -> Option<String> {
+    let mut in_config = false;
+    for line in status.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("config:") {
+            in_config = true;
+            continue;
+        }
+        if trimmed.starts_with("errors:") {
+            break;
+        }
+        if !in_config || trimmed.is_empty() || trimmed.starts_with("NAME") {
+            continue;
+        }
+        let name = trimmed.split_whitespace().next().unwrap_or_default();
+        if needles.iter().any(|n| !n.is_empty() && trimmed.contains(n)) {
+            return Some(name.to_owned());
+        }
+    }
+    None
+}
+
+/// The btrfs device id of a member: the one at `device`, or with `None` the
+/// one btrfs reports missing.
+pub fn btrfs_devid(show: &str, device: Option<&str>) -> Option<String> {
+    show.lines().find_map(|line| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if words.first() != Some(&"devid") {
+            return None;
+        }
+        let devid = words.get(1)?.to_string();
+        let path = words
+            .iter()
+            .position(|w| *w == "path")
+            .map(|i| words[i + 1..].join(" "))
+            .unwrap_or_default();
+        let missing = path.contains("missing") || line.contains("MISSING");
+        match device {
+            None if missing => Some(devid),
+            Some(dev) if !missing && canonical(&path) == canonical(dev) => Some(devid),
+            _ => None,
+        }
+    })
+}
+
+fn canonical(path: &str) -> String {
+    std::fs::canonicalize(path)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| path.to_owned())
+}
+
+/// Where a member sits in an array: SnapRAID's disk name and the record.
+fn array_slot(pool: &ManagedPool, id: &str) -> Option<(String, ArrayDisk)> {
+    let array = pool.array.as_ref()?;
+    if let Some(i) = array.disks.iter().position(|d| d.id == id) {
+        return Some((format!("d{}", i + 1), array.disks[i].clone()));
+    }
+    array
+        .parity_disk
+        .as_ref()
+        .filter(|d| d.id == id && array.parity_mode == "snapraid")
+        .map(|d| ("parity".to_owned(), d.clone()))
+}
+
+/// `disk-replace`: `{pool, old, new}` (disk ids).
+pub struct DiskReplace {
+    pub state: StateFiles,
+}
+
+impl Provider for DiskReplace {
+    fn name(&self) -> &'static str {
+        "disk-replace"
+    }
+
+    fn plan(&self, params: &Value) -> Result<Value, Refusal> {
+        let pool_name = param_str(params, "pool")?;
+        let old_id = param_str(params, "old")?;
+        let new_id = param_str(params, "new")?;
+        let durable = self.state.durable();
+        let pool = durable
+            .pools
+            .iter()
+            .find(|p| p.name == pool_name)
+            .ok_or_else(|| Refusal("pool-not-found", pool_name.into()))?;
+        if !health::redundant(pool) {
+            return Err(Refusal(
+                "pool-unsupported",
+                format!("{pool_name} keeps no copies or parity, so a lost disk can't be rebuilt"),
+            ));
+        }
+        if health::pool_busy(pool_name) {
+            return Err(Refusal(
+                "operation-running",
+                format!("{pool_name} is busy with a check or a replacement"),
+            ));
+        }
+        let inventory = inventory::gather(&durable)?;
+        if !health::replaceable(pool, &inventory)
+            .iter()
+            .any(|d| d == old_id)
+        {
+            return Err(Refusal(
+                "request-invalid",
+                format!("{old_id} is not a missing or failing disk of {pool_name}"),
+            ));
+        }
+        let new = inventory
+            .iter()
+            .find(|d| d.disk.id == new_id)
+            .ok_or_else(|| Refusal("disk-not-found", new_id.into()))?;
+        if new.role != DiskRole::Empty {
+            return Err(Refusal(
+                "disk-not-empty",
+                format!("{} is not empty", new.disk.model),
+            ));
+        }
+        if new.by_id.is_empty() {
+            return Err(Refusal("disk-no-identity", new.disk.model.clone()));
+        }
+        let old = inventory.iter().find(|d| d.disk.id == old_id);
+        let needed = needed_size(pool, old_id, old, &inventory);
+        if new.disk.size_bytes < needed {
+            return Err(Refusal(
+                "request-invalid",
+                format!("{} is smaller than the disk it replaces", new.disk.model),
+            ));
+        }
+        let steps: &[&str] = match pool.kind {
+            PoolKind::Zfs => &["replace-zfs", "replace-resilver"],
+            PoolKind::Btrfs => &["replace-btrfs", "replace-balance"],
+            PoolKind::Array => &[
+                "replace-format",
+                "replace-rebuild",
+                "replace-check",
+                "replace-sync",
+            ],
+        };
+        Ok(json!({
+            "pool": pool_name,
+            "kind": pool.kind,
+            "old": {
+                "id": old_id,
+                "model": old.map(|d| d.disk.model.clone()).unwrap_or_default(),
+                "serial": old.map(|d| d.disk.serial.clone()).unwrap_or_else(|| id_needle(old_id).to_owned()),
+                "sizeBytes": old.map(|d| d.disk.size_bytes).unwrap_or(needed),
+                "present": old.is_some(),
+                "byId": old.map(|d| d.by_id.clone()).unwrap_or_default(),
+            },
+            "disks": [import_disk(new)],
+            "erases": "replace",
+            "fromParity": pool.kind == PoolKind::Array,
+            "lastParityUpdate": last_parity_update(&durable, pool),
+            "encrypted": pool.array.as_ref().is_some_and(|a| a.disks.iter().any(|d| d.encrypted)),
+            "stepIds": steps,
+        }))
+    }
+
+    fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
+        let state = self.state.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let pool = param_str(&plan, "pool")?.to_owned();
+                let key = format!("{pool}/replace");
+                if health::pool_busy(&pool) || !health::claim(&key) {
+                    return Err(Refusal(
+                        "operation-running",
+                        format!("{pool} is busy with a check or a replacement"),
+                    ));
+                }
+                let result = replace(&state, &plan, &progress);
+                health::release(&key);
+                result
+            })
+            .await
+            .map_err(|e| Refusal("internal", e.to_string()))?
+        })
+    }
+}
+
+/// When an array's parity was last brought up to date, and whether the
+/// latest update failed.
+fn last_parity_update(durable: &super::state::Durable, pool: &ManagedPool) -> Value {
+    let Some(array) = pool.array.as_ref() else {
+        return Value::Null;
+    };
+    let status = array::parity_status(array);
+    let failed = durable
+        .checks
+        .get(&format!("{}/sync", pool.name))
+        .and_then(|r| r.last_result.as_deref())
+        == Some("failed");
+    json!({ "at": status.last_sync, "failed": failed })
+}
+
+/// The smallest size a replacement may have.
+fn needed_size(
+    pool: &ManagedPool,
+    old_id: &str,
+    old: Option<&StorageDisk>,
+    inventory: &[StorageDisk],
+) -> u64 {
+    if let Some((slot, disk)) = array_slot(pool, old_id) {
+        let array = pool.array.as_ref().expect("an array");
+        return if slot == "parity" {
+            array.disks.iter().map(|d| d.size_bytes).max().unwrap_or(0)
+        } else {
+            disk.size_bytes
+        };
+    }
+    if let Some(old) = old {
+        return old.disk.size_bytes;
+    }
+    // A missing member of a mirror or RAIDZ: as large as the smallest other
+    // member.
+    pool.disks
+        .iter()
+        .filter_map(|id| inventory.iter().find(|d| &d.disk.id == id))
+        .map(|d| d.disk.size_bytes)
+        .min()
+        .unwrap_or(0)
+}
+
+fn replace(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Value, Refusal> {
+    let pool_name = param_str(plan, "pool")?.to_owned();
+    let old_id = plan["old"]["id"]
+        .as_str()
+        .ok_or_else(|| Refusal("plan-invalid", "old".into()))?
+        .to_owned();
+    let new: Vec<ImportDisk> = serde_json::from_value(plan["disks"].clone())
+        .map_err(|e| Refusal("plan-invalid", e.to_string()))?;
+    let [new] = new.as_slice() else {
+        return Err(Refusal("plan-invalid", "one new disk".into()));
+    };
+    progress("checking-disks");
+    let durable = state.durable();
+    let pool = durable
+        .pools
+        .iter()
+        .find(|p| p.name == pool_name)
+        .cloned()
+        .ok_or_else(|| Refusal("pool-not-found", pool_name.clone()))?;
+    if !pool.disks.contains(&old_id) {
+        return Err(Refusal(
+            "plan-stale",
+            format!("{old_id} is no longer in the pool"),
+        ));
+    }
+    let inventory = inventory::gather(&durable)?;
+    check_import_identities(std::slice::from_ref(new), &inventory)?;
+    let old_by_id = plan["old"]["byId"].as_str().unwrap_or_default().to_owned();
+    match pool.kind {
+        PoolKind::Zfs => replace_zfs(&pool, &old_id, &old_by_id, new, progress)?,
+        PoolKind::Btrfs => replace_btrfs(&pool, &old_by_id, new, progress)?,
+        PoolKind::Array => {
+            let member = replace_array(&pool, &old_id, new, progress)?;
+            state.update_durable(|s| {
+                if let Some(p) = s.pools.iter_mut().find(|p| p.name == pool_name)
+                    && let Some(a) = p.array.as_mut()
+                {
+                    for d in a.disks.iter_mut().chain(a.parity_disk.iter_mut()) {
+                        if d.id == old_id {
+                            *d = member.clone();
+                        }
+                    }
+                }
+                Ok(())
+            })?;
+        }
+    }
+    state.update_durable(|s| {
+        if let Some(p) = s.pools.iter_mut().find(|p| p.name == pool_name) {
+            for id in p.disks.iter_mut() {
+                if *id == old_id {
+                    *id = new.id.clone();
+                }
+            }
+        }
+        Ok(())
+    })?;
+    Ok(json!({ "pool": pool_name, "replaced": old_id, "with": new.id }))
+}
+
+fn replace_zfs(
+    pool: &ManagedPool,
+    old_id: &str,
+    old_by_id: &str,
+    new: &ImportDisk,
+    progress: &ProgressFn,
+) -> Result<(), Refusal> {
+    let status = run("command-failed", "zpool", &["status", "-P", &pool.name])?;
+    let link = old_by_id.rsplit('/').next().unwrap_or_default();
+    let vdev = zfs_vdev(&status, &[link, id_needle(old_id)]).ok_or_else(|| {
+        Refusal(
+            "plan-stale",
+            format!("ZFS does not list {old_id} in {}", pool.name),
+        )
+    })?;
+    progress("replacing");
+    run("command-failed", "wipefs", &["--all", &new.by_id])?;
+    run(
+        "replace-failed",
+        "zpool",
+        &["replace", "-f", &pool.name, &vdev, &new.by_id],
+    )?;
+    progress("resilvering");
+    run(
+        "replace-failed",
+        "zpool",
+        &["wait", "-t", "resilver,replace", &pool.name],
+    )?;
+    let health = run(
+        "command-failed",
+        "zpool",
+        &["list", "-H", "-o", "health", &pool.name],
+    )?;
+    if health.trim() != "ONLINE" {
+        return Err(Refusal(
+            "replace-failed",
+            format!("after the resilver the pool is {}", health.trim()),
+        ));
+    }
+    Ok(())
+}
+
+fn replace_btrfs(
+    pool: &ManagedPool,
+    old_by_id: &str,
+    new: &ImportDisk,
+    progress: &ProgressFn,
+) -> Result<(), Refusal> {
+    let path = format!("{POOL_ROOT}/{}", pool.name);
+    let mounted = try_run("findmnt", &["-n", "--mountpoint", &path]).is_some();
+    // A mirror missing a disk only mounts degraded, and only for the
+    // replacement.
+    if !mounted {
+        run(
+            "mount-failed",
+            "mount",
+            &[
+                "-t",
+                "btrfs",
+                "-o",
+                "degraded,noatime,compress=zstd:1",
+                &format!("/dev/disk/by-uuid/{}", pool.uuid),
+                &path,
+            ],
+        )?;
+    }
+    let show = run(
+        "command-failed",
+        "btrfs",
+        &["filesystem", "show", "--raw", &path],
+    )?;
+    let present = !old_by_id.is_empty() && Path::new(old_by_id).exists();
+    let devid = btrfs_devid(&show, present.then_some(old_by_id))
+        .ok_or_else(|| Refusal("plan-stale", "btrfs does not list the old disk".into()))?;
+    progress("replacing");
+    run("command-failed", "wipefs", &["--all", &new.by_id])?;
+    run(
+        "replace-failed",
+        "btrfs",
+        &["replace", "start", "-B", "-f", &devid, &new.by_id, &path],
+    )?;
+    progress("balancing");
+    run(
+        "replace-failed",
+        "btrfs",
+        &[
+            "balance",
+            "start",
+            "-dconvert=raid1,soft",
+            "-mconvert=raid1,soft",
+            &path,
+        ],
+    )?;
+    if !mounted {
+        run("command-failed", "umount", &[&path])?;
+        let unit = run(
+            "command-failed",
+            "systemd-escape",
+            &["--path", "--suffix=mount", &path],
+        )?;
+        run("mount-failed", "systemctl", &["restart", unit.trim()])?;
+    }
+    Ok(())
+}
+
+fn replace_array(
+    pool: &ManagedPool,
+    old_id: &str,
+    new: &ImportDisk,
+    progress: &ProgressFn,
+) -> Result<ArrayDisk, Refusal> {
+    let array_config = pool.array.as_ref().expect("an array");
+    let (slot, old) =
+        array_slot(pool, old_id).ok_or_else(|| Refusal("plan-stale", old_id.into()))?;
+    let merged = format!("{POOL_ROOT}/{}", pool.name);
+    let unit = |path: &str| -> Result<String, Refusal> {
+        Ok(run(
+            "command-failed",
+            "systemd-escape",
+            &["--path", "--suffix=mount", path],
+        )?
+        .trim()
+        .to_owned())
+    };
+    progress("replace-format");
+    // Nothing may write to the old disk's place until it is rebuilt.
+    let _ = try_run("systemctl", &["stop", &unit(&merged)?]);
+    let _ = try_run("systemctl", &["stop", &unit(&old.mount)?]);
+    if old.encrypted {
+        let _ = super::unraid::close(&old.mapper);
+    }
+    let label = if slot == "parity" {
+        "snapraid"
+    } else {
+        "array"
+    };
+    let disk = array::prepare_disk(
+        array_config,
+        &new.id,
+        &new.by_id,
+        new.size_bytes,
+        &old.mount,
+        label,
+    )?;
+    let at_boot = !array_config
+        .disks
+        .iter()
+        .chain(std::iter::once(&disk))
+        .any(|d| d.encrypted);
+    let unit_name = unit(&old.mount)?;
+    std::fs::write(
+        format!("/etc/systemd/system/{unit_name}"),
+        array::disk_unit(&array::device(&disk), &disk.mount, "xfs", at_boot),
+    )
+    .map_err(|e| Refusal("command-failed", e.to_string()))?;
+    run("command-failed", "systemctl", &["daemon-reload"])?;
+    if at_boot {
+        run("command-failed", "systemctl", &["reenable", &unit_name])?;
+    }
+    run("mount-failed", "systemctl", &["start", &unit_name])?;
+    progress("replace-rebuild");
+    let log = format!("/var/lib/enzimos-server-system/snapraid/fix-{slot}.log");
+    run(
+        "rebuild-failed",
+        "snapraid",
+        &["--conf", SNAPRAID_CONF, "-d", &slot, "-l", &log, "fix"],
+    )?;
+    progress("replace-check");
+    run(
+        "rebuild-failed",
+        "snapraid",
+        &["--conf", SNAPRAID_CONF, "-d", &slot, "-a", "check"],
+    )?;
+    if slot != "parity" {
+        share_rebuilt(&disk.mount)?;
+    }
+    progress("replace-sync");
+    run(
+        "parity-sync-failed",
+        "snapraid",
+        &["--conf", SNAPRAID_CONF, "sync"],
+    )?;
+    let data_mounted = array_config
+        .disks
+        .iter()
+        .all(|d| try_run("findmnt", &["-n", "--mountpoint", &d.mount]).is_some());
+    if data_mounted {
+        run("mount-failed", "systemctl", &["start", &unit(&merged)?])?;
+    }
+    Ok(disk)
+}
+
+/// SnapRAID keeps no owners or permissions, so `fix` recreates files as
+/// root that the shares can't open. The rebuilt folders get the shares'
+/// group, as new files on a share do.
+fn share_rebuilt(mount: &str) -> Result<(), Refusal> {
+    for entry in std::fs::read_dir(mount)
+        .map_err(|e| Refusal("command-failed", format!("{mount}: {e}")))?
+        .flatten()
+    {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !array::folder_name(&name) || !entry.path().is_dir() {
+            continue;
+        }
+        let path = entry.path().to_string_lossy().into_owned();
+        run(
+            "command-failed",
+            "chgrp",
+            &["-R", super::shares::GROUP, &path],
+        )?;
+        run("command-failed", "chmod", &["-R", "g+rwX", &path])?;
+        run(
+            "command-failed",
+            "find",
+            &[&path, "-type", "d", "-exec", "chmod", "g+s", "{}", "+"],
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DEGRADED: &str = "  pool: tank
+ state: DEGRADED
+status: One or more devices could not be used because the label is missing or
+\tinvalid.
+config:
+
+\tNAME                                                STATE     READ WRITE CKSUM
+\ttank                                                DEGRADED     0     0     0
+\t  mirror-0                                          DEGRADED     0     0     0
+\t    /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_ZA-part1  ONLINE       0     0     0
+\t    5309481432837046519                             UNAVAIL      0     0     0  was /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_ZB-part1
+
+errors: No known data errors
+";
+
+    #[test]
+    fn zfs_names_a_gone_disk_by_its_guid() {
+        assert_eq!(
+            zfs_vdev(DEGRADED, &["", "QEMU_QEMU_HARDDISK_ZB"]).as_deref(),
+            Some("5309481432837046519")
+        );
+        assert_eq!(
+            zfs_vdev(DEGRADED, &["scsi-0QEMU_QEMU_HARDDISK_ZA", "ZA"]).as_deref(),
+            Some("/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_ZA-part1")
+        );
+        assert_eq!(zfs_vdev(DEGRADED, &["", "NOPE"]), None);
+    }
+
+    #[test]
+    fn btrfs_finds_the_missing_device() {
+        let show = "Label: 'fast'  uuid: 1234\n\tTotal devices 2 FS bytes used 1048576\n\tdevid    1 size 21474836480 used 2147483648 path /dev/sdb\n\tdevid    2 size 21474836480 used 2147483648 path <missing disk>\n";
+        assert_eq!(btrfs_devid(show, None).as_deref(), Some("2"));
+        assert_eq!(btrfs_devid(show, Some("/dev/sdb")).as_deref(), Some("1"));
+        let all = show.replace("<missing disk>", "/dev/sdc");
+        assert_eq!(btrfs_devid(&all, None), None);
+    }
+
+    #[test]
+    fn ids_match_their_by_id_names() {
+        assert_eq!(id_needle("serial-ZB"), "ZB");
+        assert_eq!(
+            id_needle("wwn-0x5000c500a1b2c3d4"),
+            "wwn-0x5000c500a1b2c3d4"
+        );
+    }
+}

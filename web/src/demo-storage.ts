@@ -7,6 +7,7 @@ import type { StorageDisk } from "./lib/api/generated/StorageDisk";
 import type { StorageOverview } from "./lib/api/generated/StorageOverview";
 
 const TB = 1_000_000_000_000;
+const now = Math.floor(Date.now() / 1000);
 function disk(name: string, model: string, serial: string, size: number, transport: string, role: StorageDisk["role"], health: Disk["health"] = "good", notes: string[] = []): StorageDisk {
   return {
     disk: { name, id: `wwn-${serial}`, model, serial, sizeBytes: size, rotational: transport !== "nvme", transport, health, healthNotes: notes, temperatureCelsius: 34 },
@@ -20,11 +21,11 @@ export const storage: StorageOverview = {
     disk("nvme0n1", "Samsung SSD 980 PRO 1TB", "S5GXNF0R123456", 1_000_204_886_016, "nvme", { kind: "system" }),
     disk("sda", "WDC WD120EFBX", "5QG4ABCD", 12 * TB, "sata", { kind: "pool", pool: "tank" }),
     disk("sdb", "WDC WD120EFBX", "5QG4EFGH", 12 * TB, "sata", { kind: "pool", pool: "tank" }),
-    disk("sdc", "WDC WD80EFZZ", "ZA1K2L3M", 8 * TB, "sata", { kind: "unraidData", filesystem: "xfs" }),
-    disk("sdd", "ST8000VN004", "WKD1A2B3", 8 * TB, "sata", { kind: "unraidData", filesystem: "xfs" }),
-    disk("sde", "WDC WD40EFRX", "WCC4N5P6", 4 * TB, "sata", { kind: "unraidData", filesystem: "btrfs" }, "attention", ["12 bad sectors replaced"]),
+    disk("sdc", "WDC WD80EFZZ", "ZA1K2L3M", 8 * TB, "sata", { kind: "unraidData", filesystem: "xfs", encrypted: false, unlocked: "" }),
+    disk("sdd", "ST8000VN004", "WKD1A2B3", 8 * TB, "sata", { kind: "unraidData", filesystem: "xfs", encrypted: false, unlocked: "" }),
+    disk("sde", "WDC WD40EFRX", "WCC4N5P6", 4 * TB, "sata", { kind: "unraidData", filesystem: "btrfs", encrypted: false, unlocked: "" }, "attention", ["12 bad sectors replaced"]),
     disk("sdf", "ST10000VN0008", "ZA2Q7R8S", 10 * TB, "sata", { kind: "unraidParity" }),
-    disk("sdg", "SanDisk Cruzer Fit", "4C530001", 16_000_000_000, "usb", { kind: "unraidFlash", serverName: "tower", shares: ["appdata", "backups", "media", "photos"] }, "unknown"),
+    disk("sdg", "SanDisk Cruzer Fit", "4C530001", 16_000_000_000, "usb", { kind: "unraidFlash", serverName: "tower", shares: ["appdata", "backups", "media", "photos"], arrayDisks: [] }, "unknown"),
     disk("sdh", "ST4000VN008", "ZGY9T1U2", 4 * TB, "sata", { kind: "empty" }),
     disk("sdi", "ST4000VN008", "ZGY9V3W4", 4 * TB, "sata", { kind: "empty" }),
   ],
@@ -35,6 +36,8 @@ export const storage: StorageOverview = {
       layout: "mirror",
       health: "online",
       parity: null,
+      checks: [{ kind: "scrub", schedule: "monthly", running: false, lastStarted: now - 9 * 86400, lastFinished: now - 9 * 86400 + 5400, lastResult: "ok", detail: "", nextDue: now + 21 * 86400 }],
+      replaceable: [],
       sizeBytes: 11_900_000_000_000,
       usedBytes: 2_310_000_000_000,
       path: "/srv/pools/tank",
@@ -57,6 +60,9 @@ export const storage: StorageOverview = {
       notes: [{ id: "parity-untouched", value: "" }, { id: "flash-shares", value: "appdata, backups, media, photos" }],
       imported: false,
       shares: [],
+      missing: [],
+      encrypted: false,
+      unlocked: "",
     },
   ],
   shares: [
@@ -70,7 +76,6 @@ export const accounts: Account[] = [
   { name: "ben", role: "member", totpEnabled: false, sharePassword: false },
 ];
 
-const now = Math.floor(Date.now() / 1000);
 const stamp = (t: number) => new Date(t * 1000).toISOString().replace(/[-:]/g, "").replace(/\.\d+/, "");
 export const snapshots: Snapshot[] = [
   ...[0, 1, 2, 3].map((h) => ({ dataset: "tank/media", name: `auto-hourly-${stamp(now - h * 3600 - 900)}`, createdAt: now - h * 3600 - 900, automatic: true })),
@@ -129,7 +134,15 @@ export function adopted(mode: "none" | "snapraid"): StorageOverview {
         kind: "array",
         layout: mode === "none" ? "independent" : "snapraid",
         health: "online",
-        parity: { mode, disk: "wwn-ZA2Q7R8S", lastSync: mode === "none" ? null : now - 5 * 3600 },
+        parity: { mode, disk: "wwn-ZA2Q7R8S", lastSync: mode === "none" ? null : now - 5 * 3600, encrypted: false },
+        checks:
+          mode === "none"
+            ? []
+            : [
+                { kind: "sync", schedule: "daily", running: false, lastStarted: now - 5 * 3600, lastFinished: now - 5 * 3600 + 1200, lastResult: "ok", detail: "", nextDue: now + 19 * 3600 },
+                { kind: "scrub", schedule: "weekly", running: false, lastStarted: now - 2 * 86400, lastFinished: now - 2 * 86400 + 3600, lastResult: "ok", detail: "", nextDue: now + 5 * 86400 },
+              ],
+        replaceable: [],
         sizeBytes: 19_900_000_000_000,
         usedBytes: 13_400_000_000_000,
         path: "/srv/pools/tower",
@@ -151,4 +164,66 @@ export const parityPlan = {
   erases: "parity",
   disks: [{ model: "ST10000VN0008", serial: "ZA2Q7R8S", sizeBytes: 10 * TB }],
   stepIds: ["parity-erase", "parity-format", "parity-config", "parity-sync"],
+};
+
+/** An Unraid array whose configuration names a disk that isn't connected, with encrypted, locked disks. */
+export function incompleteImport(): StorageOverview {
+  const locked = { kind: "unraidData" as const, filesystem: "", encrypted: true, unlocked: "" };
+  return {
+    ...storage,
+    disks: storage.disks.map((d) => (d.role.kind === "unraidData" ? { ...d, role: locked } : d)),
+    imports: [
+      {
+        ...storage.imports[0],
+        notes: storage.imports[0].notes,
+        missing: [{ name: "WDC_WD80EFAX-68KNBN0_VAJ5T6Y7", reason: "missing", detail: "" }],
+        encrypted: true,
+        unlocked: "",
+      },
+    ],
+  };
+}
+
+/** Pools with trouble: tank lost a disk, tower is locked after a restart and its last parity update failed. */
+export function troubled(): StorageOverview {
+  const base = adopted("snapraid");
+  return {
+    ...base,
+    disks: base.disks.filter((d) => d.disk.id !== "wwn-5QG4EFGH"),
+    pools: base.pools.map((p) =>
+      p.name === "tank"
+        ? { ...p, health: "degraded", replaceable: ["wwn-5QG4EFGH"] }
+        : {
+            ...p,
+            health: "locked",
+            sizeBytes: 0,
+            usedBytes: 0,
+            datasets: [],
+            parity: p.parity ? { ...p.parity, encrypted: true } : null,
+            checks: p.checks.map((c) =>
+              c.kind === "sync" ? { ...c, lastResult: "failed", detail: "Disk WKD1A2B3 is not mounted." } : c,
+            ),
+          },
+    ),
+  };
+}
+
+export const replacePlan = {
+  pool: "tank",
+  kind: "zfs",
+  old: { id: "wwn-5QG4EFGH", model: "", serial: "5QG4EFGH", sizeBytes: 12 * TB, present: false, byId: "" },
+  disks: [{ id: "wwn-ZGY9T1U2", byId: "/dev/disk/by-id/ata-ST4000VN008_ZGY9T1U2", model: "WDC WD120EFBX", serial: "ZGY9T1U2", sizeBytes: 12 * TB }],
+  erases: "replace",
+  stepIds: ["replace-zfs", "replace-resilver"],
+};
+
+export const arrayReplacePlan = {
+  ...replacePlan,
+  pool: "tower",
+  kind: "array",
+  old: { id: "wwn-WKD1A2B3", model: "ST8000VN004", serial: "WKD1A2B3", sizeBytes: 8 * TB, present: true, byId: "" },
+  fromParity: true,
+  lastParityUpdate: { at: now - 5 * 3600, failed: true },
+  encrypted: true,
+  stepIds: ["replace-format", "replace-rebuild", "replace-check", "replace-sync"],
 };

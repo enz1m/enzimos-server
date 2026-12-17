@@ -25,6 +25,7 @@ pub struct Block {
     pub label: String,
     pub uuid: String,
     pub pttype: String,
+    pub read_only: bool,
     /// Partition start in 512-byte sectors.
     pub start: Option<u64>,
     pub mountpoints: Vec<String>,
@@ -44,6 +45,7 @@ impl Block {
             label: text("label"),
             uuid: text("uuid"),
             pttype: text("pttype"),
+            read_only: entry["ro"].as_bool().unwrap_or(false),
             start: entry["start"].as_u64(),
             mountpoints: entry["mountpoints"]
                 .as_array()
@@ -95,8 +97,17 @@ pub struct Context {
     pub zfs_devices: BTreeMap<String, String>,
     /// Pools this server manages.
     pub managed: Durable,
-    /// The Unraid flash drive's server name and shares, by device name.
-    pub unraid_flash: BTreeMap<String, (String, Vec<String>)>,
+    /// The Unraid flash drive's configuration, by device name.
+    pub unraid_flash: BTreeMap<String, UnraidFlash>,
+}
+
+/// What the Unraid flash drive says about its array.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnraidFlash {
+    pub server_name: String,
+    pub shares: Vec<String>,
+    /// The array's disks as `super.dat` names them.
+    pub array_disks: Vec<String>,
 }
 
 fn is_system_mount(mount: &str) -> bool {
@@ -189,13 +200,31 @@ pub fn classify(disk: &Block, context: &Context) -> DiskRole {
             reason: "LVM physical volume".into(),
         };
     }
-    if let Some((server_name, shares)) = devices
+    if let Some(flash) = devices
         .iter()
         .find_map(|d| context.unraid_flash.get(&d.name))
     {
         return DiskRole::UnraidFlash {
-            server_name: server_name.clone(),
-            shares: shares.clone(),
+            server_name: flash.server_name.clone(),
+            shares: flash.shares.clone(),
+            array_disks: flash.array_disks.clone(),
+        };
+    }
+    // An encrypted Unraid data disk: a LUKS partition at sector 64. Once
+    // unlocked, its mapping holds the file system.
+    if let [only] = disk.partitions().collect::<Vec<_>>().as_slice()
+        && only.start == Some(UNRAID_START_SECTOR)
+        && only.fstype == "crypto_LUKS"
+    {
+        let mapping = only.children.iter().find(|c| c.kind == "crypt");
+        return DiskRole::UnraidData {
+            filesystem: mapping.map(|m| m.fstype.clone()).unwrap_or_default(),
+            encrypted: true,
+            unlocked: match mapping {
+                None => String::new(),
+                Some(m) if m.read_only => "read-only".into(),
+                Some(_) => "read-write".into(),
+            },
         };
     }
     if ["crypto_LUKS", "linux_raid_member"].contains(&disk.fstype.as_str())
@@ -221,6 +250,8 @@ pub fn classify(disk: &Block, context: &Context) -> DiskRole {
             "xfs" | "btrfs" => {
                 return DiskRole::UnraidData {
                     filesystem: only.fstype.clone(),
+                    encrypted: false,
+                    unlocked: String::new(),
                 };
             }
             "" if only.children.is_empty() => return DiskRole::UnraidParity,
@@ -330,7 +361,7 @@ pub fn by_id_links(dir: &Path) -> BTreeMap<String, String> {
 
 /// Reads the Unraid flash drive's server name and share names from a
 /// read-only mount of its first partition.
-fn read_unraid_flash(device: &str) -> Option<(String, Vec<String>)> {
+fn read_unraid_flash(device: &str) -> Option<UnraidFlash> {
     let mount = format!("/run/enzimos-server-system/flash-{device}");
     std::fs::create_dir_all(&mount).ok()?;
     try_run(
@@ -367,9 +398,16 @@ fn read_unraid_flash(device: &str) -> Option<(String, Vec<String>)> {
         })
         .collect();
     shares.sort();
+    let array_disks = std::fs::read(config.join("super.dat"))
+        .map(|bytes| super::unraid::parse_super_dat(&bytes))
+        .unwrap_or_default();
     let _ = try_run("umount", &[&mount]);
     let _ = std::fs::remove_dir(&mount);
-    has_config.then_some((server, shares))
+    has_config.then_some(UnraidFlash {
+        server_name: server,
+        shares,
+        array_disks,
+    })
 }
 
 /// Reads the system and classifies every disk.
@@ -382,7 +420,7 @@ pub fn gather(managed: &Durable) -> Result<Vec<StorageDisk>, Refusal> {
             "--bytes",
             "--tree",
             "--output",
-            "NAME,TYPE,SIZE,MODEL,SERIAL,WWN,ROTA,TRAN,FSTYPE,LABEL,UUID,PTTYPE,START,MOUNTPOINTS",
+            "NAME,TYPE,SIZE,MODEL,SERIAL,WWN,ROTA,TRAN,FSTYPE,LABEL,UUID,PTTYPE,START,RO,MOUNTPOINTS",
         ],
     )?;
     let listing: Value =
@@ -528,9 +566,14 @@ mod tests {
         );
         context.lvm.insert("sdf3".into(), ("pve".into(), true));
         context.lvm.insert("sdg1".into(), ("data".into(), false));
-        context
-            .unraid_flash
-            .insert("sdh1".into(), ("tower".into(), vec!["media".into()]));
+        context.unraid_flash.insert(
+            "sdh1".into(),
+            UnraidFlash {
+                server_name: "tower".into(),
+                shares: vec!["media".into()],
+                array_disks: vec![],
+            },
+        );
         context.zfs_devices.insert("sdk1".into(), "ours".into());
         context.managed.pools.push(ManagedPool {
             name: "ours".into(),
@@ -611,9 +654,13 @@ mod tests {
             },
             DiskRole::UnraidData {
                 filesystem: "xfs".into(),
+                encrypted: false,
+                unlocked: String::new(),
             },
             DiskRole::UnraidData {
                 filesystem: "btrfs".into(),
+                encrypted: false,
+                unlocked: String::new(),
             },
             DiskRole::UnraidParity,
             DiskRole::ProxmoxLvmThin {
@@ -625,6 +672,7 @@ mod tests {
             DiskRole::UnraidFlash {
                 server_name: "tower".into(),
                 shares: vec!["media".into()],
+                array_disks: vec![],
             },
             DiskRole::PlainData {
                 filesystem: "ntfs".into(),
@@ -642,6 +690,8 @@ mod tests {
             },
             DiskRole::UnraidData {
                 filesystem: "xfs".into(),
+                encrypted: false,
+                unlocked: String::new(),
             },
             DiskRole::Unknown {
                 reason: "partitions with no file system".into(),
@@ -688,7 +738,9 @@ mod tests {
         assert_eq!(
             classify(&block, &Context::default()),
             DiskRole::UnraidData {
-                filesystem: "xfs".into()
+                filesystem: "xfs".into(),
+                encrypted: false,
+                unlocked: String::new(),
             }
         );
     }

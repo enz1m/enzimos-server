@@ -494,6 +494,10 @@ pub fn list(durable: &Durable) -> Vec<Pool> {
                 }
                 PoolKind::Btrfs => {
                     let mounted = try_run("findmnt", &["-n", "-o", "TARGET", &path]).is_some();
+                    // A mirror with a disk gone does not mount by itself.
+                    let missing = !mounted
+                        && try_run("btrfs", &["filesystem", "show", &pool.uuid])
+                            .is_some_and(|o| o.contains("missing"));
                     let (size, used) = usage(&path);
                     let datasets = pool
                         .datasets
@@ -506,7 +510,14 @@ pub fn list(durable: &Durable) -> Vec<Pool> {
                         })
                         .collect();
                     (
-                        if mounted { "online" } else { "unavailable" }.to_owned(),
+                        if mounted {
+                            "online"
+                        } else if missing {
+                            "degraded"
+                        } else {
+                            "unavailable"
+                        }
+                        .to_owned(),
                         size,
                         used,
                         datasets,
@@ -543,6 +554,8 @@ pub fn list(durable: &Durable) -> Vec<Pool> {
                 disks: pool.disks.clone(),
                 datasets,
                 parity: pool.array.as_ref().map(super::array::parity_status),
+                checks: Vec::new(),
+                replaceable: Vec::new(),
             }
         })
         .collect()
@@ -583,6 +596,8 @@ mod tests {
                 10,
                 DiskRole::UnraidData {
                     filesystem: "xfs".into(),
+                    encrypted: false,
+                    unlocked: String::new(),
                 },
             ),
             StorageDisk {

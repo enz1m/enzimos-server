@@ -144,6 +144,9 @@ pub fn candidates(
             shares: active
                 .map(|a| a.shares.iter().map(|s| s.name.clone()).collect())
                 .unwrap_or_default(),
+            missing: Vec::new(),
+            encrypted: false,
+            unlocked: String::new(),
         });
     }
     let data: Vec<String> = inventory
@@ -161,12 +164,38 @@ pub fn candidates(
             DiskRole::UnraidFlash {
                 server_name,
                 shares,
-            } => Some((server_name.clone(), shares.clone())),
+                array_disks,
+            } => Some((server_name.clone(), shares.clone(), array_disks.clone())),
             _ => None,
         });
+        let missing = flash
+            .as_ref()
+            .map(|f| super::unraid::missing(&f.2, inventory))
+            .unwrap_or_default();
+        // Encrypted data disks, and how they are unlocked: a mode only when
+        // every one of them is unlocked the same way.
+        let modes: Vec<&str> = inventory
+            .iter()
+            .filter_map(|d| match &d.role {
+                DiskRole::UnraidData {
+                    encrypted: true,
+                    unlocked,
+                    ..
+                } => Some(unlocked.as_str()),
+                _ => None,
+            })
+            .collect();
+        let unlocked = match modes.first() {
+            Some(first) if modes.iter().all(|m| m == first) => first.to_string(),
+            _ => String::new(),
+        };
         let active = runtime.imports.iter().find(|i| i.id == "unraid");
         let mut notes = vec![ImportNote::new("parity-untouched", "")];
-        if let Some((_, shares)) = &flash
+        if !missing.is_empty() {
+            let names: Vec<&str> = missing.iter().map(|m| m.name.as_str()).collect();
+            notes.insert(0, ImportNote::new("missing-disks", names.join(", ")));
+        }
+        if let Some((_, shares, _)) = &flash
             && !shares.is_empty()
         {
             notes.push(ImportNote::new("flash-shares", shares.join(", ")));
@@ -186,6 +215,9 @@ pub fn candidates(
             shares: active
                 .map(|a| a.shares.iter().map(|s| s.name.clone()).collect())
                 .unwrap_or_default(),
+            missing,
+            encrypted: !modes.is_empty(),
+            unlocked,
         });
     }
     out
@@ -201,6 +233,9 @@ pub struct ImportDisk {
     pub serial: String,
     pub size_bytes: u64,
     pub filesystem: String,
+    /// A LUKS-encrypted Unraid disk, used through its mapping.
+    #[serde(default)]
+    pub encrypted: bool,
 }
 
 pub fn import_disk(disk: &StorageDisk) -> ImportDisk {
@@ -210,8 +245,15 @@ pub fn import_disk(disk: &StorageDisk) -> ImportDisk {
         model: disk.disk.model.clone(),
         serial: disk.disk.serial.clone(),
         size_bytes: disk.disk.size_bytes,
+        encrypted: matches!(
+            disk.role,
+            DiskRole::UnraidData {
+                encrypted: true,
+                ..
+            }
+        ),
         filesystem: match &disk.role {
-            DiskRole::UnraidData { filesystem } => filesystem.clone(),
+            DiskRole::UnraidData { filesystem, .. } => filesystem.clone(),
             DiskRole::ZfsMember { .. } => "zfs".into(),
             _ => String::new(),
         },
@@ -309,6 +351,12 @@ impl Provider for ImportReadOnly {
             .iter()
             .find(|c| c.id == id)
             .ok_or_else(|| Refusal("not-found", format!("nothing to import named {id}")))?;
+        if candidate.encrypted && candidate.unlocked.is_empty() {
+            return Err(Refusal(
+                "locked",
+                "unlock the encrypted disks with the Unraid passphrase first".into(),
+            ));
+        }
         if !candidate.importable {
             let why: Vec<String> = candidate
                 .notes
@@ -364,6 +412,7 @@ impl Provider for ImportReadOnly {
             "name": candidate.name,
             "disks": disks,
             "untouchedDisks": untouched,
+            "missing": candidate.missing,
             "readers": readers,
             "stepIds": steps,
             "commands": commands,
@@ -503,7 +552,8 @@ fn import(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Val
                 let target = format!("{root}/disks/{}", n + 1);
                 std::fs::create_dir_all(&target)
                     .map_err(|e| Refusal("command-failed", e.to_string()))?;
-                let partition = format!("{}-part1", disk.by_id);
+                let partition =
+                    super::unraid::data_device(&disk.by_id, &disk.serial, disk.encrypted);
                 let (fs, options) = match disk.filesystem.as_str() {
                     "xfs" => ("xfs", "ro,norecovery,nouuid,nodev,nosuid,noexec"),
                     "btrfs" => ("btrfs", "ro,rescue=nologreplay,nodev,nosuid,noexec"),
@@ -667,6 +717,10 @@ impl Provider for ImportRelease {
                 shares::apply(&state)?;
                 progress("unmounting");
                 let problems = release_mounts(&active);
+                // Encrypted disks unlocked for the import are locked again.
+                if id == "unraid" && problems.is_empty() {
+                    let _ = super::unraid::lock_candidate(&state);
+                }
                 if problems.is_empty() {
                     Ok(json!({ "released": id }))
                 } else {
@@ -756,12 +810,16 @@ mod tests {
                 "d",
                 DiskRole::UnraidData {
                     filesystem: "xfs".into(),
+                    encrypted: false,
+                    unlocked: String::new(),
                 },
             ),
             disk(
                 "e",
                 DiskRole::UnraidData {
                     filesystem: "btrfs".into(),
+                    encrypted: false,
+                    unlocked: String::new(),
                 },
             ),
             disk("f", DiskRole::UnraidParity),
@@ -770,6 +828,7 @@ mod tests {
                 DiskRole::UnraidFlash {
                     server_name: "tower".into(),
                     shares: vec!["media".into()],
+                    array_disks: vec![],
                 },
             ),
             disk("h", DiskRole::Empty),
@@ -826,6 +885,8 @@ mod tests {
             "d",
             DiskRole::UnraidData {
                 filesystem: "xfs".into(),
+                encrypted: false,
+                unlocked: String::new(),
             },
         )];
         let planned = vec![import_disk(&inventory[0])];
@@ -833,6 +894,8 @@ mod tests {
         let mut changed = inventory.clone();
         changed[0].role = DiskRole::UnraidData {
             filesystem: "btrfs".into(),
+            encrypted: false,
+            unlocked: String::new(),
         };
         assert_eq!(
             check_import_identities(&planned, &changed).unwrap_err().0,

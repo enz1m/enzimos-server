@@ -77,6 +77,9 @@ export const api = {
   appLogs: (id: string, lines = 300) => request<{ logs: string }>("GET", `/apps/${encodeURIComponent(id)}/logs?lines=${lines}`),
   setTimeZone: (timeZone: string) => request<void>("PUT", "/settings/time-zone", { timeZone }),
   bindTpm: (recoveryKey: string) => request<void>("POST", "/settings/tpm", { recoveryKey }),
+  unlockUnraid: (passphrase: string, writable: boolean) => request<{ unlocked: string }>("POST", "/storage/unraid/unlock", { passphrase, writable }),
+  lockUnraid: () => request<void>("POST", "/storage/unraid/lock"),
+  unlockPool: (pool: string, passphrase: string) => request<{ health: string }>("POST", `/storage/pools/${encodeURIComponent(pool)}/unlock`, { passphrase }),
   login: (name: string, password: string) => request<LoginResponse>("POST", "/auth/login", { name, password }),
   loginCode: (pendingToken: string, code: string) =>
     request<LoginResponse>("POST", "/auth/login/totp", { pendingToken, code }),
