@@ -65,6 +65,37 @@
 </script>
 
 <div class="review">
+  {#if typeof plan.revertSeconds === "number"}
+    {@const v4 = plan.ipv4 as { method?: string; address?: string; gateway?: string } | undefined}
+    {@const v6 = plan.ipv6 as { method?: string; address?: string } | undefined}
+    <dl>
+      {#if plan.change === "address"}
+        <dt>{t("plan-net-interface")}</dt><dd>{String(plan.interface)}</dd>
+        <dt>IPv4</dt><dd>{v4?.method === "manual" ? t("plan-net-fixed", { address: v4.address ?? "", gateway: v4.gateway || "–" }) : t("net-auto")}</dd>
+        <dt>IPv6</dt><dd>{v6?.method === "manual" ? (v6.address ?? "") : t(v6?.method === "off" ? "net-off" : "net-auto")}</dd>
+        {#if typeof plan.mtu === "number"}<dt>{t("net-mtu")}</dt><dd>{plan.mtu === 0 ? t("net-auto") : plan.mtu}</dd>{/if}
+      {:else if plan.change === "bond"}
+        <dt>{t("plan-net-bond")}</dt><dd>{String(plan.name)} · {t(`net-bond-${plan.mode}`)}</dd>
+        <dt>{t("net-bond-members")}</dt><dd>{(plan.members as string[]).join(", ")}</dd>
+        {#if plan.takesAddressFrom}<dt>{t("plan-net-address-from")}</dt><dd>{String(plan.takesAddressFrom)}</dd>{/if}
+      {:else if plan.change === "vlan"}
+        <dt>VLAN</dt><dd>{t("net-vlan-on", { id: Number(plan.id), parent: String(plan.parent) })} · {String(plan.name)}</dd>
+        <dt>IPv4</dt><dd>{v4?.method === "manual" ? (v4.address ?? "") : t("net-auto")}</dd>
+      {:else if plan.change === "lan-bridge"}
+        <dt>{t("plan-net-bridge")}</dt><dd>{t("plan-net-bridge-detail", { name: String(plan.name), port: String(plan.port) })}</dd>
+      {:else if plan.change === "remove"}
+        <dt>{t("plan-net-remove")}</dt><dd>{String(plan.interface)}{(plan.ports as string[] | undefined)?.length ? ` · ${t("plan-net-ports-back", { ports: (plan.ports as string[]).join(", ") })}` : ""}</dd>
+      {/if}
+    </dl>
+    {#if plan.cutsOff === true}<p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-net-cuts-off")}</span></p>{/if}
+    <p class="note safe"><Icon name="shield" size={16} /><span>{t("plan-net-revert", { seconds: Number(plan.revertSeconds) })}</span></p>
+  {/if}
+  {#if typeof plan.lanAccess === "boolean" && "endpoint" in plan}
+    <dl>
+      <dt>{t("vpn-title")}</dt><dd>{plan.enabled ? t("plan-vpn-on", { endpoint: String(plan.endpoint), port: String(plan.port) }) : t("plan-vpn-off")}</dd>
+      {#if plan.enabled}<dt>{t("vpn-lan")}</dt><dd>{plan.lanAccess ? t("plan-vpn-lan-yes") : t("plan-vpn-lan-no")}</dd>{/if}
+    </dl>
+  {/if}
   {#if changes}
     <dl><dt>{t("plan-update-released")}</dt><dd>{day(String(plan.released ?? ""))}</dd></dl>
     {#if typeof plan.summary === "string" && plan.summary}<p class="hint">{plan.summary}</p>{/if}

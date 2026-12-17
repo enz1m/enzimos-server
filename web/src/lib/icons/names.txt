@@ -67,6 +67,7 @@ share-2
 shield
 shield-check
 sliders-horizontal
+smartphone
 sparkles
 square
 sun

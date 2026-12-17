@@ -102,6 +102,12 @@ export const api = {
   restoreStatus: () => request<{ phase: string; apps: Record<string, string> } | null>("GET", "/settings/restore-status"),
   appLogs: (id: string, lines = 300) => request<{ logs: string }>("GET", `/apps/${encodeURIComponent(id)}/logs?lines=${lines}`),
   setTimeZone: (timeZone: string) => request<void>("PUT", "/settings/time-zone", { timeZone }),
+  network: () => request<NetworkOverview>("GET", "/network"),
+  keepNetwork: () => request<{ kept: string }>("POST", "/network/confirm", {}),
+  undoNetwork: () => request<{ undone: string }>("POST", "/network/undo", {}),
+  rename: (name: string) => request<{ name: string; host: string; caPem: string }>("PUT", "/settings/name", { name }),
+  vpn: () => request<VpnOverview>("GET", "/vpn"),
+  addVpnPeer: (name: string) => request<VpnPeerAdded>("POST", "/vpn/peers", { name }),
   ups: () => request<UpsOverview>("GET", "/settings/ups"),
   setUps: (settings: UpsRequest) => request<UpsSettings>("PUT", "/settings/ups", settings),
   powerSettings: () => request<PowerOverview>("GET", "/settings/power"),
@@ -294,3 +300,28 @@ export type RestoreReport = {
   /** Per app id: `queued`, `running` or `failed: …`. */
   apps?: Record<string, string>;
 };
+
+export type NetProfile = {
+  uuid: string; id: string; kind: string; master: string;
+  ipv4Method: string; ipv4Addresses: string[]; ipv4Gateway: string; ipv4Dns: string[];
+  ipv6Method: string; ipv6Addresses: string[]; ipv6Gateway: string; mac: string;
+};
+export type NetInterface = {
+  name: string; kind: "ethernet" | "bond" | "bridge" | "vlan" | "wifi" | "wireguard"; state: string; mac: string; mtu: number;
+  speedMbps: number | null; carrier: boolean | null; addresses: string[]; gateway4: string; gateway6: string; dns: string[];
+  portOf: string; ports: string[]; vlan: { id: number | null; parent: string | null } | null; primary: boolean; managed: boolean;
+  profile: NetProfile | null;
+};
+export type NetBridge = { name: string; ports: string[]; addresses: string[]; purpose: "lan" | "vlan" | "other"; managed: boolean };
+export type NetworkOverview = {
+  hostname: string; interfaces: NetInterface[]; bridges: NetBridge[]; pending: { what: string; revertAt: number } | null;
+};
+export type VpnPeer = {
+  id: string; name: string; publicKey: string; address: string; created: number; device: string | null;
+  latestHandshake?: number | null; received?: number; sent?: number;
+};
+export type VpnOverview = {
+  enabled: boolean; port: number; endpoint: string; lanAccess: boolean; subnet: string; serverAddress: string; publicKey: string;
+  peers: VpnPeer[]; running: boolean; lanSubnets: string[];
+};
+export type VpnPeerAdded = { peer: VpnPeer; config: string; qrSvg: string };

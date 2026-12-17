@@ -27,6 +27,8 @@
   import Servers from "./pages/Servers.svelte";
   import Devices from "./pages/Devices.svelte";
   import Settings from "./pages/Settings.svelte";
+  import Network from "./pages/Network.svelte";
+  import { network as demoNetwork, networkPending, vpn as demoVpn, vpnAdded, vpnOff } from "./demo-network";
   import { restoreReport, restoreSummary } from "./demo-power";
   import PairingCode from "./lib/devices/PairingCode.svelte";
 
@@ -73,6 +75,7 @@
   if (poolPreview) page = "pools";
   if (member) page = "users";
   if (initial === "devices-setup") page = "devices";
+  if (initial.startsWith("network")) page = "network";
   if (initial === "servers-link" || initial === "servers-none") page = "servers";
   const reviews: Record<string, { plan: Record<string, unknown>; page: string; title: string; confirm: string; destructive?: boolean }> = {
     "pool-review": { plan: poolPlan, page: "pools", title: t("pool-review-title", { count: 2, name: "fast" }), confirm: t("pool-create-confirm", { count: 2 }), destructive: true },
@@ -144,6 +147,17 @@
       <Devices admin server="tower" load={async () => (initial === "devices-setup" ? { ...demoDevices, backupsReady: false } : demoDevices)} loadStorage={async () => (initial === "devices-setup" ? storage : { ...storage, backups: "tank/backups" })} />
     {:else if page === "servers"}
       <Servers server="tower" load={async () => (initial === "servers-none" ? { ...demoPeers, peers: [] } : demoPeers)} loadNearby={async () => demoNearby} linkOpen={initial === "servers-link"} />
+    {:else if page === "network"}
+      <Network
+        server="tower"
+        load={async () => (initial === "network-pending" ? networkPending : demoNetwork)}
+        preview={initial === "network-address" ? "address" : initial === "network-bond" ? "bond" : initial === "network-rename" ? "rename" : initial === "network-renamed" ? "renamed" : undefined}
+        vpn={{
+          load: async () => (initial === "network-vpn-off" ? vpnOff : demoVpn),
+          addPeer: async () => vpnAdded,
+          preview: initial === "network-vpn-settings" ? { settings: true } : initial === "network-vpn-added" ? { added: vpnAdded } : undefined,
+        }}
+      />
     {:else if page === "settings"}
       <Settings server="tower" load={async () => ({ timeZone: "Europe/Dublin", timeZones: ["America/New_York", "Europe/Dublin", "UTC"], bootSecurity: initial === "settings-boot-off" ? bootOff : bootOn })} save={async () => {}} loadApps={async () => ({ plainWebPorts: true })} loadAi={async () => ({ available: true, models: ["qwen-32b", "whisper-base"] })} updates={{ load: async () => updateState, check: async () => updateState }} notifications={{ load: async () => demoAgents, preview: initial === "settings-agent" }} powerSection={{ preview: initial === "settings-ups", drives: initial === "settings-power" }} configBackup={{ preview: initial === "settings-backup" }} />
     {:else if page === "overview"}

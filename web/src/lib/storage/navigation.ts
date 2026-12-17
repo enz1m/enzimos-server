@@ -42,6 +42,7 @@ export function navigation(admin: boolean): SidebarGroup[] {
       label: t("nav-group-system"),
       items: [
         { id: "vms", label: t("nav-vms"), icon: "monitor" },
+        { id: "network", label: t("nav-network"), icon: "network" },
         { id: "servers", label: t("nav-servers"), icon: "server" },
         { id: "users", label: t("nav-users"), icon: "users" },
         { id: "settings", label: t("nav-settings"), icon: "settings" },
