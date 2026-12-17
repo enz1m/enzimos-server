@@ -116,9 +116,49 @@ impl Query for LogsQuery {
             .unwrap_or(300)
             .clamp(10, 5000)
             .to_string();
-        let out = Command::new("journalctl")
+        let mut command = Command::new("journalctl");
+        command
             .args(["--no-pager", "-o", "short-iso", "-n", &lines])
-            .args(args)
+            .args(args);
+        // `boot`, `hour`, `day` or `week`; the whole journal otherwise.
+        match params["since"].as_str().unwrap_or("") {
+            "boot" => {
+                command.arg("-b");
+            }
+            "hour" => {
+                command.args(["--since", "-1h"]);
+            }
+            "day" => {
+                command.args(["--since", "-1d"]);
+            }
+            "week" => {
+                command.args(["--since", "-7d"]);
+            }
+            "" | "all" => {}
+            other => return Err(Refusal("request-invalid", format!("since {other}"))),
+        }
+        // Plain words, matched without regard to case.
+        if let Some(search) = params["search"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if search.len() > 100 {
+                return Err(Refusal("request-invalid", "a shorter search".into()));
+            }
+            let literal: String = search
+                .chars()
+                .map(|c| {
+                    if c.is_alphanumeric() || c == ' ' {
+                        c.to_string()
+                    } else {
+                        format!("\\{c}")
+                    }
+                })
+                .collect();
+            command.args(["--case-sensitive=false", "-g", &literal]);
+        }
+        let out = command
             .output()
             .map_err(|e| Refusal("command-failed", e.to_string()))?;
         Ok(json!({ "logs": String::from_utf8_lossy(&out.stdout) }))

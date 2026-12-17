@@ -63,6 +63,10 @@ struct LogsRequest {
     source: String,
     #[serde(default)]
     lines: Option<u32>,
+    #[serde(default)]
+    since: Option<String>,
+    #[serde(default)]
+    search: Option<String>,
 }
 
 /// `GET /api/v1/settings/logs?source=…`: the newest lines of one part of
@@ -76,7 +80,7 @@ async fn logs(
         .system
         .call(Call::Query {
             name: "logs".into(),
-            params: serde_json::json!({ "source": q.source, "lines": q.lines.unwrap_or(300) }),
+            params: serde_json::json!({ "source": q.source, "lines": q.lines.unwrap_or(300), "since": q.since, "search": q.search }),
         })
         .await?;
     Ok(Json(answer))

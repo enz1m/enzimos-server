@@ -115,6 +115,9 @@
   {#if plan.upgrade === true}
     <p class="note safe"><Icon name="shield" size={16} /><span>{t("plan-upgrade")}</span></p>
   {/if}
+  {#if typeof plan.estimateSeconds === "number"}
+    <dl><dt>{t("plan-takes")}</dt><dd>{t("plan-burn-in-estimate", { hours: Math.max(1, Math.round(plan.estimateSeconds / 3600)) })}</dd></dl>
+  {/if}
   {#if typeof plan.addedBytes === "number" && plan.addedBytes > 0}
     <dl><dt>{t("plan-added")}</dt><dd>{bytes(plan.addedBytes)}</dd></dl>
   {/if}

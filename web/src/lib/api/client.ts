@@ -92,7 +92,11 @@ export const api = {
   setAlertSettings: (settings: AlertSettings) => request<AlertSettings>("PUT", "/alerts/settings", settings),
   apps: (refresh = false) => request<AppsOverview>("GET", `/apps${refresh ? "?refresh=true" : ""}`),
   appDetails: (id: string) => request<AppDetails>("GET", `/apps/${encodeURIComponent(id)}/details`),
-  logs: (source: string, lines = 400) => request<{ logs: string }>("GET", `/settings/logs?source=${encodeURIComponent(source)}&lines=${lines}`),
+  logs: (source: string, opts: { lines?: number; since?: string; search?: string } = {}) =>
+    request<{ logs: string }>("GET", `/settings/logs?${new URLSearchParams({ source, lines: String(opts.lines ?? 500), since: opts.since ?? "", search: opts.search ?? "" })}`),
+  smart: (disk: string) => request<SmartDetails>("GET", `/storage/disks/${encodeURIComponent(disk)}/smart`),
+  smartSettings: () => request<SmartSettings>("GET", "/storage/smart-settings"),
+  burnIns: () => request<BurnIn[]>("GET", "/storage/burn-ins"),
   runningApps: () => request<RunningApp[]>("GET", "/apps/running"),
   appLogs: (id: string, lines = 300) => request<{ logs: string }>("GET", `/apps/${encodeURIComponent(id)}/logs?lines=${lines}`),
   setTimeZone: (timeZone: string) => request<void>("PUT", "/settings/time-zone", { timeZone }),
@@ -211,4 +215,23 @@ export const files = {
       xhr.onerror = () => reject(new ApiFailure(0, "unreachable", "network error"));
       xhr.send(file);
     }),
+};
+
+/** A disk's SMART report, as the server reads it. */
+export type SmartDetails = {
+  available: boolean;
+  attributes: { id?: number; name: string; value?: number; worst?: number; threshold?: number; raw: string; failing?: boolean }[];
+  tests: { kind: string; result: string; passed: boolean; hours?: number }[];
+  testRemainingPercent?: number | null;
+  temperature?: number | null;
+  powerOnHours?: number | null;
+  shortMinutes?: number | null;
+  longMinutes?: number | null;
+  canTest: boolean;
+};
+export type SmartSettings = { short: string; long: string; hddWarning: number; hddCritical: number; ssdWarning: number; ssdCritical: number };
+export type BurnInCounters = { reallocated: number; pending: number; uncorrectable: number; crcErrors: number; mediaErrors: number };
+export type BurnIn = {
+  disk: string; model: string; serial: string; sizeBytes: number; mode: string; started: number; phase: string; percent: number;
+  badBlocks: number; before: BurnInCounters; after?: BurnInCounters | null; smartTest?: string | null; finished?: number | null; result?: string | null; detail: string;
 };

@@ -3,6 +3,9 @@ import "./lib/theme/tokens.css";
 import "./lib/theme/base.css";
 import Demo from "./Demo.svelte";
 import { useAssets } from "./lib/api/client";
+import { answerDemoCalls } from "./demo-disks";
+
+answerDemoCalls();
 
 // The catalogue's own logos and screenshots, bundled into the demo page.
 const icons = import.meta.glob("../../catalogue/*/icon.svg", { query: "?url", import: "default", eager: true }) as Record<string, string>;

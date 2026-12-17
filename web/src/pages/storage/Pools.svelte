@@ -19,12 +19,15 @@
     onchanged,
     tab = $bindable("pools"),
     preview,
+    openDisk,
   }: {
     storage: StorageOverview;
     onchanged: () => void;
     tab?: string;
     /** Opens the change chooser, or one change, on the first pool (screenshots). */
     preview?: string;
+    /** Opens this disk's details on the disks tab (screenshots). */
+    openDisk?: string;
   } = $props();
 
   const NAME = /^[a-z][a-z0-9_-]{0,31}$/;
@@ -195,7 +198,7 @@
 </PageHeader>
 
 {#if tab === "disks"}
-  <Disks {storage} />
+  <Disks {storage} {onchanged} open={openDisk} />
 {:else}
 {#if storage.pools.length === 0}
   <Section>

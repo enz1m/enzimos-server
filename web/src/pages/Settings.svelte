@@ -3,6 +3,7 @@
   import { api } from "../lib/api/client";
   import type { AiStatus } from "../lib/api/generated/AiStatus";
   import type { NotificationAgent } from "../lib/api/generated/NotificationAgent";
+  import type { SmartSettings } from "../lib/api/client";
   import type { ServerSettings } from "../lib/api/generated/ServerSettings";
   import { describe } from "../lib/errors";
   import { t } from "../lib/i18n";
@@ -10,9 +11,10 @@
   import BootSecurity from "../lib/settings/BootSecurity.svelte";
   import Updates from "../lib/settings/Updates.svelte";
   import Notifications from "../lib/settings/Notifications.svelte";
+  import DiskChecks from "../lib/settings/DiskChecks.svelte";
   import type { UpdateStatus } from "../lib/api/generated/UpdateStatus";
   import { zoneLabel } from "../lib/timezones";
-  import { Badge, Button, Dialog, PageHeader, Row, Section, Select, Switch, showToast } from "../lib/ui";
+  import { Badge, Button, Dialog, PageHeader, Row, Section, Select, Switch, TextField, showToast } from "../lib/ui";
 
   let {
     load = api.settings,
@@ -24,6 +26,7 @@
     showUpdates = true,
     loadLogs = api.logs,
     notifications = {},
+    diskChecks = {},
   }: {
     load?: () => Promise<ServerSettings>;
     save?: (zone: string) => Promise<void>;
@@ -33,9 +36,11 @@
     /** The Updates section's loaders (demo data). */
     updates?: { load?: () => Promise<UpdateStatus>; check?: () => Promise<UpdateStatus> };
     showUpdates?: boolean;
-    loadLogs?: (source: string) => Promise<{ logs: string }>;
+    loadLogs?: (source: string, opts?: { since?: string; search?: string }) => Promise<{ logs: string }>;
     /** The Notifications section's loader (demo data). */
     notifications?: { load?: () => Promise<NotificationAgent[]> };
+    /** The Disk checks section's loader (demo data). */
+    diskChecks?: { load?: () => Promise<SmartSettings> };
   } = $props();
   let settings = $state<ServerSettings | null>(null);
   let zone = $state("");
@@ -83,16 +88,25 @@
   // Logs.
   const sources = ["problems", "server", "storage", "shares", "apps", "updates"];
   let source = $state("problems");
+  let since = $state("boot");
+  let search = $state("");
   let logs = $state("");
   let logsOpen = $state(false);
   async function showLogs() {
     logs = t("loading");
     logsOpen = true;
     try {
-      logs = (await loadLogs(source)).logs.trim() || t("settings-logs-empty");
+      logs = (await loadLogs(source, { since, search })).logs.trim() || t("settings-logs-empty");
     } catch (e) {
       logs = describe(e);
     }
+  }
+  function saveLogs() {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([logs], { type: "text/plain" }));
+    a.download = `${server || "server"}-${source}-logs.txt`;
+    a.click();
+    URL.revokeObjectURL(a.href);
   }
 
   // Opening or closing apps' plain web addresses restarts running apps, so
@@ -126,6 +140,8 @@
 {#if showUpdates}<Updates {...updates} />{/if}
 
 <Notifications {...notifications} />
+
+<DiskChecks {...diskChecks} />
 
 {#if settings?.bootSecurity}
   <BootSecurity boot={settings.bootSecurity} onchanged={() => load().then((s) => (settings = s)).catch(() => {})} />
@@ -162,6 +178,9 @@
       <Button onclick={showLogs}>{t("settings-logs-show")}</Button>
     {/snippet}
   </Row>
+  <Row icon="archive" title={t("settings-diagnostics")} subtitle={t("settings-diagnostics-hint")}>
+    {#snippet trailing()}<a class="button-link" href="/api/v1/settings/diagnostics" download>{t("settings-diagnostics-download")}</a>{/snippet}
+  </Row>
   <Row icon="refresh-cw" title={t("settings-restart")} subtitle={t("settings-restart-hint")}>
     {#snippet trailing()}<Button onclick={() => askPower("restart")}>{t("settings-restart-button")}</Button>{/snippet}
   </Row>
@@ -180,8 +199,14 @@
 />
 
 <Dialog bind:open={logsOpen} title={t(`settings-logs-${source}`)} wide>
+  <div class="log-tools">
+    <Select label={t("settings-logs-source")} bind:value={source} options={sources.map((value) => ({ value, label: t(`settings-logs-${value}`) }))} onchange={showLogs} />
+    <Select label={t("settings-logs-since")} bind:value={since} options={["hour", "day", "boot", "week", "all"].map((value) => ({ value, label: t(`settings-logs-since-${value}`) }))} onchange={showLogs} />
+    <form class="search" onsubmit={(e) => { e.preventDefault(); showLogs(); }}><TextField label={t("settings-logs-search")} bind:value={search} placeholder={t("settings-logs-search-hint")} /></form>
+  </div>
   <pre class="logs">{logs}</pre>
   {#snippet actions()}
+    <Button icon="download" onclick={saveLogs}>{t("settings-logs-save")}</Button>
     <Button onclick={showLogs}>{t("settings-logs-refresh")}</Button>
     <Button autofocus onclick={() => (logsOpen = false)}>{t("close")}</Button>
   {/snippet}
@@ -197,5 +222,9 @@
 />
 
 <style>
+  .log-tools { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--enz-space-6); margin-bottom: var(--enz-space-5); }
+  .log-tools .search { flex: 1; min-width: 220px; }
+  .button-link { display: inline-flex; align-items: center; height: 24px; padding: 0 var(--enz-space-6); border-radius: var(--enz-shape-button); background: var(--enz-overlay-hover); color: var(--enz-text); font-size: var(--enz-text-label); font-weight: var(--enz-weight-medium); text-decoration: none; }
+  .button-link:hover { background: var(--enz-overlay-pressed); }
   .logs { margin: 0; max-height: 65vh; overflow: auto; padding: var(--enz-space-5); border-radius: var(--enz-shape-row); background: var(--enz-surface-alt); color: var(--enz-text); font-family: var(--enz-font-mono); font-size: var(--enz-text-footnote); white-space: pre-wrap; word-break: break-all; }
 </style>
