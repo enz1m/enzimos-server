@@ -9,6 +9,10 @@ body {
   line-height: 1.4;
   -webkit-font-smoothing: antialiased;
 }
+/* The enzimOS brand allows only ink on light surfaces and paper on dark ones. */
+:root, :root[data-theme="light"] { --enz-brand-ink: #1c1c1c; }
+:root[data-theme="dark"] { --enz-brand-ink: #f1f0ee; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --enz-brand-ink: #f1f0ee; } }
 :focus-visible { outline: var(--enz-stroke-focus-ring) solid var(--enz-focus-ring); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0ms !important; animation-duration: 0ms !important; }

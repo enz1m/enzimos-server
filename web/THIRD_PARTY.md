@@ -26,3 +26,11 @@ PERFORMANCE OF THIS SOFTWARE.
 `src/lib/theme/fonts/AdwaitaSans-LatinExt.woff2` is a Latin subset of Adwaita
 Sans 51.0 (GNOME), built by `tools/font-subset.sh`. It is licensed under the SIL
 Open Font License 1.1; see `src/lib/theme/fonts/AdwaitaSans-LICENSE.txt`.
+
+## The "SERVER" lettering in the logo
+
+`src/lib/brand/*.svg` and `public/favicon.svg` combine the enzimOS mark and
+wordmark with "SERVER" outlined from the Archivo typeface (weight 600, width
+125) by `tools/brand/make-brand.py`. Archivo is licensed under the SIL Open
+Font License 1.1, Copyright 2020 The Archivo Project Authors
+(https://github.com/Omnibus-Type/Archivo).
