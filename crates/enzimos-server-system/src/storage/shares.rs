@@ -50,8 +50,23 @@ pub fn render(shares: &[ShareConfig]) -> String {
          \tprintcap name = /dev/null\n\
          \tdisable spoolss = yes\n\
          \tunix extensions = no\n\
+         \tmulticast dns register = no\n\
          \tlog level = 1\n",
     );
+    // Macs negotiate Apple's SMB extensions on their first connection, so
+    // with a Time Machine share they are on for every share.
+    if shares.iter().any(|s| s.time_machine.is_some()) {
+        out.push_str(
+            "\tvfs objects = catia fruit streams_xattr\n\
+             \tfruit:metadata = stream\n\
+             \tfruit:model = MacSamba\n\
+             \tfruit:posix_rename = yes\n\
+             \tfruit:veto_appledouble = no\n\
+             \tfruit:nfs_aces = no\n\
+             \tfruit:wipe_intentionally_left_blank_rfork = yes\n\
+             \tfruit:delete_empty_adfiles = yes\n",
+        );
+    }
     for share in shares {
         let users = |level: Option<ShareLevel>| {
             share
@@ -86,9 +101,52 @@ pub fn render(shares: &[ShareConfig]) -> String {
             out.push_str(&format!(
                 "\tforce group = {GROUP}\n\tcreate mask = 0660\n\tdirectory mask = 2770\n"
             ));
+            if let Some(tm) = &share.time_machine {
+                out.push_str("\tfruit:time machine = yes\n");
+                if let Some(max) = tm.max_bytes {
+                    out.push_str(&format!("\tfruit:time machine max size = {max}\n"));
+                }
+            }
         }
     }
     out
+}
+
+const AVAHI_SMB: &str = "/etc/avahi/services/enzimos-server-smb.service";
+
+/// The mDNS services for the shares: SMB while anything is shared, and the
+/// records Time Machine looks for while a share is a Time Machine
+/// destination.
+pub fn avahi(shares: &[ShareConfig]) -> Option<String> {
+    if shares.is_empty() {
+        return None;
+    }
+    let mut out = String::from(
+        "<?xml version=\"1.0\" standalone='no'?>\n\
+         <!DOCTYPE service-group SYSTEM \"avahi-service.dtd\">\n\
+         <!-- Written by enzimOS Server; changes here are replaced. -->\n\
+         <service-group>\n  <name replace-wildcards=\"yes\">%h</name>\n\
+         \x20 <service><type>_smb._tcp</type><port>445</port></service>\n",
+    );
+    let machines: Vec<&ShareConfig> = shares.iter().filter(|s| s.time_machine.is_some()).collect();
+    if !machines.is_empty() {
+        out.push_str(
+            "  <service><type>_device-info._tcp</type><port>0</port>\
+             <txt-record>model=TimeCapsule8,119</txt-record></service>\n\
+             \x20 <service><type>_adisk._tcp</type><port>9</port>\n\
+             \x20   <txt-record>sys=waMa=0,adVF=0x100</txt-record>\n",
+        );
+        for (n, share) in machines.iter().enumerate() {
+            // Share names are lowercase letters, digits, - and _.
+            out.push_str(&format!(
+                "    <txt-record>dk{n}=adVN={},adVF=0x82</txt-record>\n",
+                share.name
+            ));
+        }
+        out.push_str("  </service>\n");
+    }
+    out.push_str("</service-group>\n");
+    Some(out)
 }
 
 /// Writes `smb.conf` from the durable and imported shares and makes Samba
@@ -134,6 +192,22 @@ pub fn apply(state: &StateFiles) -> Result<(), Refusal> {
             &["enable", "--now", "smb.service"],
         )?;
         let _ = try_run("smbcontrol", &["smbd", "reload-config"]);
+    }
+    // avahi-daemon reloads service files when they change. Replace the file
+    // whole, and only when it differs: a half-written file makes avahi
+    // withdraw and re-announce the services, and it can then take its own
+    // records for another host's and rename this server ("tower-2").
+    match avahi(&shares) {
+        Some(text) if std::fs::read_to_string(AVAHI_SMB).ok().as_deref() != Some(text.as_str()) => {
+            let temporary = "/etc/avahi/services/.enzimos-server-smb.new";
+            if std::fs::write(temporary, &text).is_ok() {
+                let _ = std::fs::rename(temporary, AVAHI_SMB);
+            }
+        }
+        Some(_) => {}
+        None => {
+            let _ = std::fs::remove_file(AVAHI_SMB);
+        }
     }
     super::nfs::apply(&shares)
 }
@@ -289,6 +363,7 @@ impl Provider for ShareSet {
         }
         let access = parse_access(params)?;
         let nfs = parse_nfs(params)?;
+        let time_machine = parse_time_machine(params)?;
         let durable = self.state.durable();
         let runtime = self.state.runtime();
         if let Some(imported) = runtime
@@ -300,10 +375,10 @@ impl Provider for ShareSet {
             if access.iter().any(|a| a.level == ShareLevel::Write) {
                 return Err(Refusal("read-only", "imported storage is read-only".into()));
             }
-            if nfs.is_some() {
+            if nfs.is_some() || time_machine.is_some() {
                 return Err(Refusal(
                     "request-invalid",
-                    "imported storage is shared over SMB only".into(),
+                    "imported storage is shared read-only over SMB only".into(),
                 ));
             }
             return Ok(
@@ -345,6 +420,7 @@ impl Provider for ShareSet {
             "readOnly": false,
             "access": access,
             "nfs": nfs,
+            "timeMachine": time_machine,
             "replaces": durable.shares.iter().find(|s| s.name == name).map(|s| &s.source),
         }))
     }
@@ -356,6 +432,7 @@ impl Provider for ShareSet {
                 let name = param_str(&plan, "name")?.to_owned();
                 let access = parse_access(&plan)?;
                 let nfs = parse_nfs(&plan)?;
+                let time_machine = parse_time_machine(&plan)?;
                 for entry in &access {
                     if is_ours(&entry.user) != Some(true) {
                         return Err(Refusal(
@@ -393,6 +470,7 @@ impl Provider for ShareSet {
                             read_only: false,
                             access: access.clone(),
                             nfs: nfs.clone(),
+                            time_machine: time_machine.clone(),
                         });
                         s.shares.sort_by(|a, b| a.name.cmp(&b.name));
                         Ok(())
@@ -405,6 +483,26 @@ impl Provider for ShareSet {
             .map_err(|e| Refusal("internal", e.to_string()))?
         })
     }
+}
+
+/// `timeMachine`: absent or null, or `{maxBytes}` (null for no limit, else at
+/// least 10 GiB).
+fn parse_time_machine(
+    params: &Value,
+) -> Result<Option<enzimos_server_protocol::TimeMachine>, Refusal> {
+    if params["timeMachine"].is_null() {
+        return Ok(None);
+    }
+    let tm: enzimos_server_protocol::TimeMachine =
+        serde_json::from_value(params["timeMachine"].clone())
+            .map_err(|_| Refusal("request-invalid", "timeMachine is {maxBytes}".into()))?;
+    if tm.max_bytes.is_some_and(|m| m < 10 << 30) {
+        return Err(Refusal(
+            "request-invalid",
+            "a Time Machine limit is at least 10 GB".into(),
+        ));
+    }
+    Ok(Some(tm))
 }
 
 /// `nfs`: absent or null for SMB only, or `{clients, readOnly}`.
@@ -481,6 +579,7 @@ pub fn list(state: &StateFiles) -> Vec<Share> {
             read_only: c.read_only,
             access: c.access,
             nfs: c.nfs,
+            time_machine: c.time_machine,
         })
         .collect()
 }
@@ -496,6 +595,7 @@ mod tests {
             source: format!("tank/{name}"),
             read_only,
             nfs: None,
+            time_machine: None,
             access: access
                 .iter()
                 .map(|(u, l)| ShareAccess {
@@ -504,6 +604,43 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn time_machine_turns_on_apple_extensions_and_advertises_the_share() {
+        let plain = vec![share("media", false, &[("anna", ShareLevel::Write)])];
+        assert!(!render(&plain).contains("fruit"));
+        let avahi_plain = avahi(&plain).unwrap();
+        assert!(avahi_plain.contains("<type>_smb._tcp</type><port>445</port>"));
+        assert!(!avahi_plain.contains("_adisk"));
+        assert_eq!(avahi(&[]), None);
+
+        let mut backups = share("macs", false, &[("anna", ShareLevel::Write)]);
+        backups.time_machine = Some(enzimos_server_protocol::TimeMachine {
+            max_bytes: Some(500 << 30),
+        });
+        let shares = vec![plain[0].clone(), backups];
+        let conf = render(&shares);
+        assert!(conf.contains("\tvfs objects = catia fruit streams_xattr\n"));
+        assert!(conf.contains("\tmulticast dns register = no\n"));
+        let macs = conf.split("[macs]").nth(1).unwrap();
+        assert!(macs.contains("\tfruit:time machine = yes\n"));
+        assert!(macs.contains(&format!(
+            "\tfruit:time machine max size = {}\n",
+            500u64 << 30
+        )));
+        let media = conf
+            .split("[media]")
+            .nth(1)
+            .unwrap()
+            .split("[macs]")
+            .next()
+            .unwrap();
+        assert!(!media.contains("time machine"));
+        let avahi = avahi(&shares).unwrap();
+        assert!(avahi.contains("<txt-record>dk0=adVN=macs,adVF=0x82</txt-record>"));
+        assert!(avahi.contains("<txt-record>sys=waMa=0,adVF=0x100</txt-record>"));
+        assert!(avahi.contains("model=TimeCapsule8,119"));
     }
 
     #[test]

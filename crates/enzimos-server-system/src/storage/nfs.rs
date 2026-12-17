@@ -153,6 +153,7 @@ mod tests {
             read_only: false,
             access: vec![],
             nfs,
+            time_machine: None,
         }
     }
 

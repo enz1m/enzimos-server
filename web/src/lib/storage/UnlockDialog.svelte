@@ -10,6 +10,10 @@
     title,
     body,
     confirm,
+    label,
+    hint,
+    keyFile = false,
+    validate,
     unlock,
     ondone,
   }: {
@@ -17,6 +21,13 @@
     title: string;
     body: string;
     confirm: string;
+    /** The field's label and hint; the Unraid passphrase's by default. */
+    label?: string;
+    hint?: string;
+    /** Offer to read the secret from a key file (TrueNAS's exported key). */
+    keyFile?: boolean;
+    /** Checks the secret first; returns what is wrong with it, or null. */
+    validate?: (secret: string) => string | null;
     unlock: (passphrase: string) => Promise<unknown>;
     ondone?: () => void;
   } = $props();
@@ -31,9 +42,23 @@
     }
   });
 
+  let fileName = $state("");
+  let fileInput = $state<HTMLInputElement>();
+  async function chooseFile(event: Event) {
+    const file = (event.currentTarget as HTMLInputElement).files?.[0];
+    if (!file || file.size > 64 * 1024) return;
+    passphrase = (await file.text()).trim();
+    fileName = file.name;
+  }
+
   async function submit(event?: Event) {
     event?.preventDefault();
     if (!passphrase || busy) return;
+    const problem = validate?.(passphrase);
+    if (problem) {
+      error = problem;
+      return;
+    }
     busy = true;
     error = "";
     try {
@@ -52,7 +77,17 @@
 <Dialog bind:open {title} dismissible={!busy}>
   <form class="form" onsubmit={submit}>
     <p class="intro">{body}</p>
-    <TextField label={t("unlock-passphrase")} type="password" autocomplete="off" bind:value={passphrase} hint={t("unlock-passphrase-hint")} />
+    {#if keyFile}
+      <input type="file" hidden bind:this={fileInput} accept=".json,.txt,application/json,text/plain" onchange={chooseFile} />
+      <div class="file"><Button icon="key-round" onclick={() => fileInput?.click()}>{t("unlock-key-file")}</Button></div>
+    {/if}
+    <TextField
+      label={label ?? t("unlock-passphrase")}
+      type={keyFile ? "text" : "password"}
+      autocomplete="off"
+      bind:value={passphrase}
+      hint={fileName ? t("unlock-key-file-chosen", { name: fileName }) : (hint ?? t("unlock-passphrase-hint"))}
+    />
     {#if error}<p class="error" role="alert">{error}</p>{/if}
   </form>
   {#snippet actions()}
@@ -67,6 +102,7 @@
   .form { display: flex; flex-direction: column; gap: var(--enz-space-6); color: var(--enz-text); }
   .intro { margin: 0; color: var(--enz-text-muted); }
   .error { margin: 0; color: var(--enz-error); }
+  .file { align-self: flex-start; }
   .spinner {
     display: inline-block;
     width: 12px;

@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { ImportCandidate } from "../../lib/api/generated/ImportCandidate";
+  import type { LockedDataset } from "../../lib/api/generated/LockedDataset";
   import type { StorageOverview } from "../../lib/api/generated/StorageOverview";
   import { api } from "../../lib/api/client";
   import { bytes } from "../../lib/format";
@@ -62,6 +63,9 @@
       showToast("error", describe(e));
     }
   }
+  // An encrypted dataset of an imported ZFS pool.
+  let datasetOpen = $state(false);
+  let lockedDataset = $state<LockedDataset | null>(null);
   const missingReason = (reason: string, detail: string) => t(`import-missing-${reason}`, { detail: detail || "none" });
   // Unraid names a disk MODEL_SERIAL.
   function splitName(name: string): [string, string] {
@@ -150,6 +154,17 @@
         {/snippet}
       </Row>
     {/if}
+    {#each candidate.lockedDatasets as locked (locked.name)}
+      <Row
+        icon="lock"
+        title={locked.name}
+        subtitle={t(locked.children ? "import-dataset-locked-children" : "import-dataset-locked", { children: locked.children })}
+      >
+        {#snippet trailing()}
+          <Button onclick={() => { lockedDataset = locked; datasetOpen = true; }}>{t("import-dataset-unlock")}</Button>
+        {/snippet}
+      </Row>
+    {/each}
     {#if candidate.imported}
       <Row icon="folder-lock" title={t("import-shared-as", { shares: candidate.shares.join(", ") || "–" })}>
         {#snippet trailing()}<Badge tone="success">{t("import-read-only")}</Badge>{/snippet}
@@ -211,6 +226,28 @@
     </div>
   {/snippet}
 </ChangeDialog>
+
+<UnlockDialog
+  bind:open={datasetOpen}
+  title={t("import-dataset-unlock-title", { name: lockedDataset?.name ?? "" })}
+  body={t(lockedDataset?.keyFormat === "hex" ? "import-dataset-unlock-key" : "import-dataset-unlock-passphrase")}
+  confirm={t("import-unlock")}
+  label={t(lockedDataset?.keyFormat === "hex" ? "unlock-key" : "unlock-passphrase")}
+  hint={t(lockedDataset?.keyFormat === "hex" ? "unlock-key-hint" : "unlock-dataset-passphrase-hint")}
+  keyFile={lockedDataset?.keyFormat === "hex"}
+  validate={(secret) => {
+    // TrueNAS's exported key file: JSON mapping dataset names to keys.
+    if (!secret.trim().startsWith("{")) return null;
+    try {
+      const keys = JSON.parse(secret);
+      return lockedDataset && typeof keys[lockedDataset.name] === "string" ? null : t("unlock-key-file-wrong", { name: lockedDataset?.name ?? "" });
+    } catch {
+      return t("unlock-key-file-unreadable");
+    }
+  }}
+  unlock={(secret) => api.unlockDataset(lockedDataset?.name ?? "", secret.trim())}
+  ondone={onchanged}
+/>
 
 <UnlockDialog
   bind:open={unlockOpen}

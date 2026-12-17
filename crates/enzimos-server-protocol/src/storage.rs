@@ -274,6 +274,22 @@ pub struct ImportCandidate {
     /// `read-write`.
     #[serde(default)]
     pub unlocked: String,
+    /// While imported: encrypted ZFS datasets still waiting for their key.
+    #[serde(default)]
+    pub locked_datasets: Vec<LockedDataset>,
+}
+
+/// An encrypted ZFS dataset (an encryption root) whose key isn't loaded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct LockedDataset {
+    pub name: String,
+    /// `passphrase`, `hex` or `raw`.
+    pub key_format: String,
+    /// Encrypted datasets below it that its key unlocks too.
+    #[serde(default)]
+    pub children: u32,
 }
 
 /// How much a user may do on a share.
@@ -309,6 +325,19 @@ pub struct Share {
     /// Also exported over NFS.
     #[serde(default)]
     pub nfs: Option<NfsExport>,
+    /// A Time Machine backup destination for Macs.
+    #[serde(default)]
+    pub time_machine: Option<TimeMachine>,
+}
+
+/// A share's Time Machine settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct TimeMachine {
+    /// The most the backups may use; none for no limit.
+    #[ts(type = "number | null")]
+    pub max_bytes: Option<u64>,
 }
 
 /// A share's NFS export (NFSv4). NFS has no passwords: the listed addresses

@@ -152,6 +152,7 @@ pub fn candidates(
             missing: Vec::new(),
             encrypted: false,
             unlocked: String::new(),
+            locked_datasets: active.map(|a| a.locked.clone()).unwrap_or_default(),
         });
     }
     let data: Vec<String> = inventory
@@ -229,6 +230,7 @@ pub fn candidates(
             missing,
             encrypted: !modes.is_empty(),
             unlocked,
+            locked_datasets: Vec::new(),
         });
     }
     out.extend(super::lvm::candidates(inventory, runtime));
@@ -479,6 +481,8 @@ fn import(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Val
         mounts: Vec::new(),
         loops: Vec::new(),
         volume_group: String::new(),
+        readers: readers.clone(),
+        locked: Vec::new(),
         shares: Vec::new(),
     };
     let mut taken: Vec<String> = durable.shares.iter().map(|s| s.name.clone()).collect();
@@ -532,6 +536,7 @@ fn import(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Val
                 })
                 .ok_or_else(|| Refusal("import-failed", "the pool did not appear".into()))?;
             active.zfs_pool = pool.clone();
+            active.locked = super::zfs_keys::locked(&pool)?;
             progress("mounting");
             let listing = run(
                 "import-failed",
@@ -674,6 +679,7 @@ fn import(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Val
                 read_only: true,
                 access: access.clone(),
                 nfs: None,
+                time_machine: None,
             });
         }
     }
@@ -917,6 +923,8 @@ mod tests {
                 mounts: vec![],
                 loops: vec![],
                 volume_group: String::new(),
+                readers: vec![],
+                locked: vec![],
                 shares: vec![],
             }],
         };

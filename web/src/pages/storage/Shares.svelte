@@ -24,6 +24,9 @@
   let name = $state("");
   let dataset = $state("");
   let levels = $state<Record<string, string>>({});
+  let tmOn = $state(false);
+  let tmLimit = $state("");
+  const tmLimitOk = $derived(tmLimit.trim() === "" || (/^\d+$/.test(tmLimit.trim()) && Number(tmLimit) >= 10));
   let nfsOn = $state(false);
   let nfsClients = $state("");
   let nfsReadOnly = $state(false);
@@ -43,6 +46,8 @@
     name = share?.name ?? "";
     dataset = share?.source ?? unshared[0] ?? "";
     levels = Object.fromEntries(accounts.map((a) => [a.name, share?.access.find((x) => x.user === a.name)?.level ?? "none"]));
+    tmOn = !!share?.timeMachine;
+    tmLimit = share?.timeMachine?.maxBytes ? String(Math.round(Number(share.timeMachine.maxBytes) / 1e9)) : "";
     nfsOn = !!share?.nfs;
     nfsClients = share?.nfs?.clients.join(" ") ?? "";
     nfsReadOnly = share?.nfs?.readOnly ?? false;
@@ -55,8 +60,10 @@
       .map(([user, level]) => ({ user, level }));
     if (editing?.readOnly) return { operation: "share-set", params: { name, access } };
     if (nfsOn && !clientsOk) return null;
+    if (tmOn && (!tmLimitOk || !Object.values(levels).includes("write"))) return null;
     const nfs = nfsOn ? { clients: clientList, readOnly: nfsReadOnly } : null;
-    return dataset ? { operation: "share-set", params: { name, dataset, access, nfs } } : null;
+    const timeMachine = tmOn ? { maxBytes: tmLimit.trim() ? Number(tmLimit) * 1e9 : null } : null;
+    return dataset ? { operation: "share-set", params: { name, dataset, access, nfs, timeMachine } } : null;
   }
   const levelOptions = (readOnly: boolean) => [
     { value: "none", label: t("access-none") },
@@ -83,10 +90,11 @@
     <Row
       icon={share.readOnly ? "folder-lock" : "share-2"}
       title={share.name}
-      subtitle={[`\\\\${server}\\${share.name}`, accessSummary(share), share.nfs ? t("share-nfs-summary", { clients: share.nfs.clients.join(", ") }) : ""].filter(Boolean).join(" · ")}
+      subtitle={[`\\\\${server}\\${share.name}`, accessSummary(share), share.timeMachine ? t("share-tm-badge") : "", share.nfs ? t("share-nfs-summary", { clients: share.nfs.clients.join(", ") }) : ""].filter(Boolean).join(" · ")}
       onclick={() => start(share)}
     >
       {#snippet trailing()}
+        {#if share.timeMachine}<Badge>{t("share-tm-badge")}</Badge>{/if}
         {#if share.nfs}<Badge>{t("share-nfs-badge")}</Badge>{/if}
         {#if share.readOnly}<Badge>{t("share-read-only")}</Badge>{/if}
       {/snippet}
@@ -123,6 +131,19 @@
         {/each}
       </div>
       {#if !editing?.readOnly}
+        <div class="nfs">
+          <div class="line"><span>{t("share-tm")}</span><Switch label={t("share-tm")} bind:checked={tmOn} /></div>
+          {#if tmOn}
+            <p class="hint-text">{t("share-tm-hint")}</p>
+            {#if !Object.values(levels).includes("write")}<p class="error-text">{t("share-tm-no-writer")}</p>{/if}
+            <TextField
+              label={t("share-tm-limit")}
+              bind:value={tmLimit}
+              hint={t("share-tm-limit-hint")}
+              error={!tmLimitOk ? t("share-tm-limit-invalid") : undefined}
+            />
+          {/if}
+        </div>
         <div class="nfs">
           <div class="line"><span>{t("share-nfs")}</span><Switch label={t("share-nfs")} bind:checked={nfsOn} /></div>
           {#if nfsOn}
@@ -168,6 +189,9 @@
   .path { margin: 0; font-size: var(--enz-text-label); color: var(--enz-text-muted); }
   .remove { display: flex; justify-content: flex-start; }
   .nfs { display: flex; flex-direction: column; gap: var(--enz-space-4); }
+  .hint-text { margin: 0; font-size: var(--enz-text-footnote); color: var(--enz-text-muted); }
+  .error-text { margin: 0; font-size: var(--enz-text-footnote); color: var(--enz-error); }
+  .nfs + .nfs { margin-top: var(--enz-space-3); }
   .warning { margin: 0; display: flex; gap: var(--enz-space-3); align-items: flex-start; padding: var(--enz-space-4) var(--enz-space-5); border-radius: var(--enz-shape-row); background: var(--enz-warning-soft); color: var(--enz-tone-warning-fg); }
   .warning :global(.icon) { flex: none; margin-top: 2px; }
   .mount { display: flex; flex-direction: column; gap: var(--enz-space-2); }

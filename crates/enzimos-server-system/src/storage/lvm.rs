@@ -56,6 +56,7 @@ pub fn candidates(inventory: &[StorageDisk], runtime: &Runtime) -> Vec<ImportCan
                 missing: Vec::new(),
                 encrypted: false,
                 unlocked: String::new(),
+                locked_datasets: Vec::new(),
             }
         })
         .collect()

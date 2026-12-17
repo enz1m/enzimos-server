@@ -63,11 +63,12 @@ export const storage: StorageOverview = {
       missing: [],
       encrypted: false,
       unlocked: "",
+      lockedDatasets: [],
     },
   ],
   shares: [
-    { name: "media", path: "/srv/pools/tank/media", source: "tank/media", readOnly: false, access: [{ user: "anna", level: "write" }, { user: "ben", level: "read" }], nfs: { clients: ["192.168.1.0/24"], readOnly: false } },
-    { name: "photos", path: "/srv/pools/tank/photos", source: "tank/photos", readOnly: false, access: [{ user: "anna", level: "write" }, { user: "ben", level: "write" }], nfs: null },
+    { name: "media", path: "/srv/pools/tank/media", source: "tank/media", readOnly: false, access: [{ user: "anna", level: "write" }, { user: "ben", level: "read" }], nfs: { clients: ["192.168.1.0/24"], readOnly: false }, timeMachine: null },
+    { name: "photos", path: "/srv/pools/tank/photos", source: "tank/photos", readOnly: false, access: [{ user: "anna", level: "write" }, { user: "ben", level: "write" }], nfs: null, timeMachine: { maxBytes: 1000000000000 } },
   ],
 };
 
@@ -179,6 +180,7 @@ export function incompleteImport(): StorageOverview {
         missing: [{ name: "WDC_WD80EFAX-68KNBN0_VAJ5T6Y7", reason: "missing", detail: "", parity: false }],
         encrypted: true,
         unlocked: "",
+        lockedDatasets: [],
       },
     ],
   };
@@ -248,11 +250,15 @@ export function realImports(): StorageOverview {
         untouchedDisks: [],
         importable: true,
         notes: [{ id: "last-used-by", value: "pve" }],
-        imported: false,
-        shares: [],
+        imported: true,
+        shares: ["media"],
         missing: [],
         encrypted: false,
         unlocked: "",
+        lockedDatasets: [
+          { name: "tank/secret", keyFormat: "passphrase", children: 0 },
+          { name: "tank/vault", keyFormat: "hex", children: 2 },
+        ],
       },
       {
         id: "lvm-pve",
@@ -267,6 +273,7 @@ export function realImports(): StorageOverview {
         missing: [],
         encrypted: false,
         unlocked: "",
+        lockedDatasets: [],
       },
       {
         id: "zfs-18196618279186048768",
@@ -281,6 +288,7 @@ export function realImports(): StorageOverview {
         missing: [],
         encrypted: false,
         unlocked: "",
+        lockedDatasets: [],
       },
       {
         ...storage.imports[0],

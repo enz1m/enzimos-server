@@ -53,6 +53,7 @@ pub fn routes() -> Router<AppState> {
         .route("/storage/unraid/unlock", post(unlock_unraid))
         .route("/storage/unraid/lock", post(lock_unraid))
         .route("/storage/pools/{name}/unlock", post(unlock_pool))
+        .route("/storage/datasets/unlock", post(unlock_dataset))
 }
 
 /// An encrypted disk passphrase. It goes straight to the root service and
@@ -122,6 +123,43 @@ async fn unlock_pool(
         client,
         format!("pool:{name}"),
         req,
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+struct DatasetUnlockRequest {
+    dataset: String,
+    passphrase: String,
+}
+
+/// Unlocks an encrypted dataset of an imported ZFS pool with its passphrase
+/// or hex key, which goes straight to the root service.
+async fn unlock_dataset(
+    State(state): State<AppState>,
+    Admin(signed_in): Admin,
+    Client(client): Client,
+    Json(req): Json<DatasetUnlockRequest>,
+) -> Result<Json<serde_json::Value>> {
+    let valid = !req.dataset.is_empty()
+        && req.dataset.len() <= 255
+        && req
+            .dataset
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-.:/ ".contains(&b));
+    if !valid {
+        return Err(Error::bad_request("request-invalid", "not a dataset name"));
+    }
+    let target = format!("dataset:{}", req.dataset);
+    unlock(
+        &state,
+        signed_in.account.name,
+        client,
+        target,
+        UnlockRequest {
+            passphrase: req.passphrase,
+            writable: false,
+        },
     )
     .await
 }

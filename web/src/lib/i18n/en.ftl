@@ -358,6 +358,13 @@ share-saved = Share { $name } saved
 share-remove = Stop sharing
 share-remove-title = Stop sharing { $name }?
 share-removed = { $name } is no longer shared
+share-tm = Use for Time Machine backups
+share-tm-badge = Time Machine
+share-tm-no-writer = Give at least one person Read and write so they can back up.
+share-tm-hint = Macs on your network find this share in Time Machine settings. People who can edit this share can back up to it and can see each other's backups, so turn on Encrypt backups on each Mac.
+share-tm-limit = Space for all backups (GB)
+share-tm-limit-hint = Leave empty to use the whole share. Time Machine removes old backups when it's full.
+share-tm-limit-invalid = Use a whole number of at least 10, or leave it empty
 share-nfs = Also share over NFS
 share-nfs-badge = NFS
 share-nfs-summary = NFS: { $clients }
@@ -467,6 +474,23 @@ import-adopt-confirm = Adopt
 import-adopted = The array is now the pool { $name }
 import-missing = Missing
 import-not-connected = Not connected
+import-dataset-locked = Encrypted · locked. Its files aren't shown until you unlock it.
+import-dataset-locked-children = Encrypted · locked. Its files and the { $children ->
+    [one] dataset inside
+   *[other] { $children } datasets inside
+} aren't shown until you unlock it.
+}, so their files aren't shown
+import-dataset-unlock = Unlock…
+import-dataset-unlock-title = Unlock { $name }
+import-dataset-unlock-passphrase = Enter the passphrase you set for this dataset. Its files become read-only shares; nothing on the disks changes. The passphrase isn't stored, so you'll enter it again after the server restarts.
+import-dataset-unlock-key = This dataset uses a generated key. Choose the key file you exported from TrueNAS (Datasets › Export Key), or paste the key (64 characters, 0–9 and a–f). Its files become read-only shares; nothing on the disks changes. The key isn't stored, so you'll enter it again after the server restarts.
+unlock-key = Key
+unlock-key-file = Choose the key file…
+unlock-key-file-wrong = This file has no key for { $name }.
+unlock-key-file-unreadable = This file isn't a TrueNAS key file.
+unlock-key-file-chosen = From { $name }
+unlock-key-hint = 64 characters, 0–9 and a–f
+unlock-dataset-passphrase-hint = Case-sensitive, at least 8 characters
 import-system-badge = TrueNAS system
 import-missing-parity = Parity disk, not connected. Importing or adopting doesn't need it.
 import-unusable = Not usable

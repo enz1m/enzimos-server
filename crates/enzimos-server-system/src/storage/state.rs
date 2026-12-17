@@ -79,6 +79,8 @@ pub struct ShareConfig {
     pub access: Vec<ShareAccess>,
     #[serde(default)]
     pub nfs: Option<enzimos_server_protocol::NfsExport>,
+    #[serde(default)]
+    pub time_machine: Option<enzimos_server_protocol::TimeMachine>,
 }
 
 /// The durable part.
@@ -127,6 +129,12 @@ pub struct ActiveImport {
     /// An LVM volume group activated for the import.
     #[serde(default)]
     pub volume_group: String,
+    /// Who may read its shares.
+    #[serde(default)]
+    pub readers: Vec<String>,
+    /// Encrypted ZFS datasets whose keys aren't loaded.
+    #[serde(default)]
+    pub locked: Vec<enzimos_server_protocol::LockedDataset>,
     /// Read-only shares exposed from it.
     pub shares: Vec<ShareConfig>,
 }

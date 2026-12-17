@@ -18,6 +18,7 @@ pub mod shares;
 pub mod snapshots;
 pub mod state;
 pub mod unraid;
+pub mod zfs_keys;
 
 use std::process::Command;
 

@@ -78,6 +78,7 @@ export const api = {
   setTimeZone: (timeZone: string) => request<void>("PUT", "/settings/time-zone", { timeZone }),
   bindTpm: (recoveryKey: string) => request<void>("POST", "/settings/tpm", { recoveryKey }),
   unlockUnraid: (passphrase: string, writable: boolean) => request<{ unlocked: string }>("POST", "/storage/unraid/unlock", { passphrase, writable }),
+  unlockDataset: (dataset: string, passphrase: string) => request<{ shares: string[] }>("POST", "/storage/datasets/unlock", { dataset, passphrase }),
   lockUnraid: () => request<void>("POST", "/storage/unraid/lock"),
   unlockPool: (pool: string, passphrase: string) => request<{ health: string }>("POST", `/storage/pools/${encodeURIComponent(pool)}/unlock`, { passphrase }),
   login: (name: string, password: string) => request<LoginResponse>("POST", "/auth/login", { name, password }),
