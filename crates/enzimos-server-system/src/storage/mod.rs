@@ -9,6 +9,8 @@ pub mod backups;
 pub mod health;
 pub mod import;
 pub mod inventory;
+pub mod lvm;
+pub mod nfs;
 pub mod pools;
 pub mod queries;
 pub mod replace;

@@ -156,6 +156,8 @@ plan-step-zfs-mount = Open its file systems read-only; encrypted ones stay locke
 plan-step-share-folders = Share each top-level folder read-only
 plan-step-unraid-mount = Open each data disk read-only
 plan-step-unraid-merge = Combine each folder across the disks into one view
+plan-step-lvm-activate = Open the volume group and make every volume read-only
+plan-step-lvm-mount = Open each volume's file systems read-only; VM disks through a read-only loop device
 plan-step-parity-untouched = Leave the parity disks untouched
 plan-step-unshare = Stop sharing its folders
 plan-step-unmount = Close the disks; nothing on them changes
@@ -333,7 +335,7 @@ dataset-created = Dataset { $name } created
 ## Shares
 
 shares-title = Shares
-shares-description = Folders people open from their computers at \\{ $server }. Each person signs in with their server account.
+shares-description = Folders people open from their computers at \\{ $server }. Each person signs in with their server account. Shares marked NFS can also be opened without signing in from the computers you list.
 shares-new = New share
 shares-none = Nothing is shared yet
 shares-none-hint = Share a dataset so people can open it from their computers.
@@ -356,7 +358,15 @@ share-saved = Share { $name } saved
 share-remove = Stop sharing
 share-remove-title = Stop sharing { $name }?
 share-removed = { $name } is no longer shared
-
+share-nfs = Also share over NFS
+share-nfs-badge = NFS
+share-nfs-summary = NFS: { $clients }
+share-nfs-clients = Computers that may mount it
+share-nfs-clients-hint = One or more addresses separated by spaces. 192.168.1.0/24 means every device from 192.168.1.1 to 192.168.1.254.
+share-nfs-clients-invalid = Use addresses or networks such as 192.168.1.20 or 192.168.1.0/24. Sharing with every address on the internet isn't allowed.
+share-nfs-read-only = Read-only over NFS
+share-nfs-warning = NFS has no passwords and ignores the people listed above. Every device at these addresses, including guests on your Wi-Fi, can open the share and change its files unless Read-only over NFS is on. Files written over NFS belong to the share group, not to a person.
+share-nfs-mount = On a Linux computer, mount it with:
 ## Snapshots
 
 snapshots-title = Snapshots
@@ -400,10 +410,23 @@ import-description = Disks from Unraid, TrueNAS or Proxmox. Importing read-only 
 import-none = Nothing to import
 import-none-hint = Connect the disks of another system and they appear here.
 import-unraid-found = Unraid array { $name }
+import-lvm-found = Proxmox storage { $name } (LVM)
 import-zfs-found = ZFS pool { $name }
 import-counts = { $data ->
     [one] 1 data disk
    *[other] { $data } data disks
+}{ $missing ->
+    [0] {""}
+   *[other] {" ("}{ $missing } missing{")"}
+}{ $untouched ->
+    [0] {""}
+    [one] {" · 1 parity disk"}
+   *[other] {" · "}{ $untouched } parity disks
+}{ $gone ->
+    [0] {""}
+    [one] {" · 1 parity disk (not connected)"}
+   *[other] {" · "}{ $gone } parity disks (not connected)
+}
 }{ $missing ->
     [0] {""}
    *[other] {" ("}{ $missing } missing{")"}
@@ -429,6 +452,8 @@ import-note-pool-state = ZFS reports the pool as { $value }.
 import-note-unsupported-features = The pool uses ZFS features this server does not support yet.
 import-note-name-taken = This server already has a pool named { $value }.
 import-note-zfs-status = { $value }
+import-note-lvm-volumes = Each volume becomes its own read-only share: root is the Proxmox system itself, and there is one per VM or container disk. The number in vm-101 is the VM's ID in Proxmox; part2 is its second partition.
+import-note-system-pool = This is TrueNAS's own system disk, not your files. Your files are on the other pools, so you usually don't need to import this one.
 import-note-missing-disks = Missing from the array: { $value }
 import-adopt = Adopt read-write…
 import-adopt-title = Adopt { $name } read-write
@@ -441,6 +466,9 @@ import-adopt-review = Adopt the array as { $name }?
 import-adopt-confirm = Adopt
 import-adopted = The array is now the pool { $name }
 import-missing = Missing
+import-not-connected = Not connected
+import-system-badge = TrueNAS system
+import-missing-parity = Parity disk, not connected. Importing or adopting doesn't need it.
 import-unusable = Not usable
 import-missing-missing = Named in the array's configuration but not connected.
 import-missing-zfs = Holds ZFS, which an adopted array can't use.

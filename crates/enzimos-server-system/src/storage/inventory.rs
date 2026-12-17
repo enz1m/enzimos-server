@@ -106,8 +106,9 @@ pub struct Context {
 pub struct UnraidFlash {
     pub server_name: String,
     pub shares: Vec<String>,
-    /// The array's disks as `super.dat` names them.
+    /// The array's data and parity disks as its configuration names them.
     pub array_disks: Vec<String>,
+    pub parity_disks: Vec<String>,
 }
 
 fn is_system_mount(mount: &str) -> bool {
@@ -208,6 +209,7 @@ pub fn classify(disk: &Block, context: &Context) -> DiskRole {
             server_name: flash.server_name.clone(),
             shares: flash.shares.clone(),
             array_disks: flash.array_disks.clone(),
+            parity_disks: flash.parity_disks.clone(),
         };
     }
     // An encrypted Unraid data disk: a LUKS partition at sector 64. Once
@@ -398,15 +400,25 @@ fn read_unraid_flash(device: &str) -> Option<UnraidFlash> {
         })
         .collect();
     shares.sort();
-    let array_disks = std::fs::read(config.join("super.dat"))
-        .map(|bytes| super::unraid::parse_super_dat(&bytes))
+    let assigned = std::fs::read_to_string(config.join("disk.cfg"))
+        .map(|text| super::unraid::parse_disk_cfg(&text))
         .unwrap_or_default();
+    let (parity, data): (Vec<_>, Vec<_>) = assigned.into_iter().partition(|(_, p)| *p);
+    let mut array_disks: Vec<String> = data.into_iter().map(|(n, _)| n).collect();
+    let parity_disks: Vec<String> = parity.into_iter().map(|(n, _)| n).collect();
+    // Before an array has been started, only disk.cfg names its disks.
+    if array_disks.is_empty() {
+        array_disks = std::fs::read(config.join("super.dat"))
+            .map(|bytes| super::unraid::parse_super_dat(&bytes))
+            .unwrap_or_default();
+    }
     let _ = try_run("umount", &[&mount]);
     let _ = std::fs::remove_dir(&mount);
     has_config.then_some(UnraidFlash {
         server_name: server,
         shares,
         array_disks,
+        parity_disks,
     })
 }
 
@@ -572,6 +584,7 @@ mod tests {
                 server_name: "tower".into(),
                 shares: vec!["media".into()],
                 array_disks: vec![],
+                parity_disks: vec![],
             },
         );
         context.zfs_devices.insert("sdk1".into(), "ours".into());
@@ -673,6 +686,7 @@ mod tests {
                 server_name: "tower".into(),
                 shares: vec!["media".into()],
                 array_disks: vec![],
+                parity_disks: vec![],
             },
             DiskRole::PlainData {
                 filesystem: "ntfs".into(),

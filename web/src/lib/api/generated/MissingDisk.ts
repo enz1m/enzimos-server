@@ -15,4 +15,9 @@ reason: string,
 /**
  * What was found instead, such as the file system.
  */
-detail: string, };
+detail: string, 
+/**
+ * A parity disk: missing, it doesn't stop an adoption, which never
+ * opens parity.
+ */
+parity: boolean, };

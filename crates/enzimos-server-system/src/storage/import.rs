@@ -126,6 +126,11 @@ pub fn candidates(
         if !host.is_empty() {
             notes.insert(0, ImportNote::new("last-used-by", host));
         }
+        // TrueNAS keeps its own system in this pool; it holds no files of
+        // the user's.
+        if name == "boot-pool" {
+            notes.push(ImportNote::new("system-pool", ""));
+        }
         if let Some(pool) = scanned
             && !pool.status.is_empty()
             && blockers.is_empty()
@@ -165,12 +170,18 @@ pub fn candidates(
                 server_name,
                 shares,
                 array_disks,
-            } => Some((server_name.clone(), shares.clone(), array_disks.clone())),
+                parity_disks,
+            } => Some((
+                server_name.clone(),
+                shares.clone(),
+                array_disks.clone(),
+                parity_disks.clone(),
+            )),
             _ => None,
         });
         let missing = flash
             .as_ref()
-            .map(|f| super::unraid::missing(&f.2, inventory))
+            .map(|f| super::unraid::missing(&f.2, &f.3, inventory))
             .unwrap_or_default();
         // Encrypted data disks, and how they are unlocked: a mode only when
         // every one of them is unlocked the same way.
@@ -195,7 +206,7 @@ pub fn candidates(
             let names: Vec<&str> = missing.iter().map(|m| m.name.as_str()).collect();
             notes.insert(0, ImportNote::new("missing-disks", names.join(", ")));
         }
-        if let Some((_, shares, _)) = &flash
+        if let Some((_, shares, _, _)) = &flash
             && !shares.is_empty()
         {
             notes.push(ImportNote::new("flash-shares", shares.join(", ")));
@@ -220,6 +231,7 @@ pub fn candidates(
             unlocked,
         });
     }
+    out.extend(super::lvm::candidates(inventory, runtime));
     out
 }
 
@@ -383,6 +395,7 @@ impl Provider for ImportReadOnly {
                     vec![
                         "zpool",
                         "import",
+                        "-f",
                         "-o",
                         "readonly=on",
                         "-o",
@@ -390,6 +403,19 @@ impl Provider for ImportReadOnly {
                         "-N",
                     ],
                     vec!["zfs", "mount"],
+                ],
+            ),
+            ImportKind::LvmVolumeGroup => (
+                vec!["lvm-activate", "lvm-mount", "share-folders"],
+                vec![
+                    vec![
+                        "vgchange",
+                        "--config",
+                        "activation/read_only_volume_list",
+                        "-ay",
+                    ],
+                    vec!["mount", "-o", "ro,noload"],
+                    vec!["losetup", "--read-only", "--partscan"],
                 ],
             ),
             ImportKind::UnraidArray => (
@@ -451,6 +477,8 @@ fn import(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Val
         id: id.clone(),
         zfs_pool: String::new(),
         mounts: Vec::new(),
+        loops: Vec::new(),
+        volume_group: String::new(),
         shares: Vec::new(),
     };
     let mut taken: Vec<String> = durable.shares.iter().map(|s| s.name.clone()).collect();
@@ -480,6 +508,9 @@ fn import(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Val
                 "zpool",
                 &[
                     "import",
+                    // Pools come from another host that never exported
+                    // them; read-only, forcing writes nothing.
+                    "-f",
                     "-o",
                     "readonly=on",
                     "-o",
@@ -615,6 +646,15 @@ fn import(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Val
                 active.mounts.push(target.clone());
                 folders.push((name, target));
             }
+        } else if let Some(vg) = id.strip_prefix("lvm-") {
+            if !super::lvm::valid_vg(vg) {
+                return Err(Refusal("plan-invalid", id.clone()));
+            }
+            progress("importing");
+            active.volume_group = vg.to_owned();
+            super::lvm::activate_read_only(vg)?;
+            progress("mounting");
+            folders.extend(super::lvm::mount_volumes(vg, &root, &mut active)?);
         } else {
             return Err(Refusal("plan-invalid", id.clone()));
         }
@@ -633,6 +673,7 @@ fn import(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Val
                 source: id.clone(),
                 read_only: true,
                 access: access.clone(),
+                nfs: None,
             });
         }
     }
@@ -655,13 +696,23 @@ fn release_mounts(active: &ActiveImport) -> Vec<String> {
             problems.push(e.1);
         }
     }
+    for device in active.loops.iter().rev() {
+        if let Err(e) = run("release-failed", "losetup", &["-d", device]) {
+            problems.push(e.1);
+        }
+    }
+    if !active.volume_group.is_empty()
+        && let Err(e) = run("release-failed", "vgchange", &["-an", &active.volume_group])
+    {
+        problems.push(e.1);
+    }
     if !active.zfs_pool.is_empty()
         && let Err(e) = run("release-failed", "zpool", &["export", &active.zfs_pool])
     {
         problems.push(e.1);
     }
     let root = Path::new(IMPORT_ROOT).join(&active.id);
-    for dir in ["shares", "disks"] {
+    for dir in ["shares", "disks", "volumes"] {
         if let Ok(entries) = std::fs::read_dir(root.join(dir)) {
             for entry in entries.flatten() {
                 let _ = std::fs::remove_dir(entry.path());
@@ -829,6 +880,7 @@ mod tests {
                     server_name: "tower".into(),
                     shares: vec!["media".into()],
                     array_disks: vec![],
+                    parity_disks: vec![],
                 },
             ),
             disk("h", DiskRole::Empty),
@@ -863,6 +915,8 @@ mod tests {
                 id: "unraid".into(),
                 zfs_pool: String::new(),
                 mounts: vec![],
+                loops: vec![],
+                volume_group: String::new(),
                 shares: vec![],
             }],
         };

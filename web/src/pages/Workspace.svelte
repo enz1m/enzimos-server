@@ -35,6 +35,7 @@
     showApp,
     manageApp,
     openUser,
+    openShare,
     onnavigate,
   }: {
     page: string;
@@ -50,6 +51,7 @@
     showApp?: string;
     manageApp?: string;
     openUser?: string;
+    openShare?: string;
     onnavigate?: (page: string) => void;
   } = $props();
 
@@ -101,7 +103,7 @@
 {:else if page === "pools"}
   <Pools {storage} onchanged={refresh} />
 {:else if page === "shares"}
-  <Shares {storage} {accounts} {server} onchanged={refresh} />
+  <Shares {storage} {accounts} {server} onchanged={refresh} open={openShare} />
 {:else if page === "import"}
   <Import {storage} account={me} onchanged={refresh} />
 {:else if page === "snapshots"}

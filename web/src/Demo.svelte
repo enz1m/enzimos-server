@@ -14,7 +14,7 @@
   import { adminGroups } from "./lib/storage/navigation";
   import PlanReview from "./lib/storage/PlanReview.svelte";
   import { Button, Dialog } from "./lib/ui";
-  import { storage as plainStorage, accounts, snapshots, poolPlan, importPlan, adoptPlan, parityPlan, adopted, incompleteImport, troubled, replacePlan, arrayReplacePlan } from "./demo-storage";
+  import { storage as plainStorage, accounts, snapshots, poolPlan, importPlan, adoptPlan, parityPlan, adopted, incompleteImport, troubled, replacePlan, arrayReplacePlan, realImports } from "./demo-storage";
   import { apps as demoApps, immichDetails, installPlan } from "./demo-apps";
   import { devices as demoDevices, pairing as demoPairing } from "./demo-devices";
   import { rollbackPlan, unsupported, upToDate, updatePlan, updates as demoUpdates } from "./demo-updates";
@@ -68,7 +68,7 @@
   // Pools after adopting the Unraid array: "pools-array" without parity, "pools-snapraid" with it.
   // Trouble: "pools-troubled" (a lost disk, a locked array, a failed parity update), "import-incomplete" (a missing, encrypted array).
   if (initial === "pools-array" || initial === "pools-snapraid" || initial === "pools-troubled") page = "pools";
-  if (initial === "import-incomplete") page = "import";
+  if (initial === "import-incomplete" || initial === "import-real") page = "import";
   const storage =
     initial === "pools-snapraid"
       ? adopted("snapraid")
@@ -78,9 +78,12 @@
           ? troubled()
           : initial === "import-incomplete"
             ? incompleteImport()
-            : plainStorage;
+            : initial === "import-real"
+              ? realImports()
+              : plainStorage;
   if (initial === "apps-store" || initial === "app-details" || initial === "app-manage") page = "apps";
   if (initial === "user-dialog") page = "users";
+  if (initial === "nfs-share") page = "shares";
   if (initial === "settings-boot-off" || initial.startsWith("updates")) page = "settings";
   const updateReview = initial === "updates-review" ? updatePlan : initial === "updates-rollback" ? rollbackPlan : null;
   const updateState = initial === "updates-current" ? upToDate : initial === "updates-unsupported" ? unsupported : demoUpdates;
@@ -111,7 +114,7 @@
     {:else if page === "overview"}
       <Overview {stats} {cpuHistory} {networkHistory} {notifications} onread={() => {}} loadDisks={async () => disks} />
     {:else}
-      <Workspace {page} me="anna" server="tower" loadStorage={async () => storage} loadAccounts={async () => accounts} loadSnapshots={async () => snapshots} loadSettings={async () => ({ timeZone: "Europe/Dublin", timeZones: ["America/New_York", "Europe/Dublin", "UTC"], bootSecurity: initial === "settings-boot-off" ? bootOff : bootOn })} showApp={initial === "app-details" ? "immich" : undefined} manageApp={initial === "app-manage" ? "jellyfin" : undefined} openUser={initial === "user-dialog" ? "ben" : undefined} loadApps={async () => (initial === "apps-store" || initial === "app-review" || initial === "app-details" ? { ...demoApps, installed: [] } : demoApps)} loadAppDetails={async () => immichDetails} loadAppLogs={async () => ({ logs: "" })} />
+      <Workspace {page} me="anna" server="tower" loadStorage={async () => storage} loadAccounts={async () => accounts} loadSnapshots={async () => snapshots} loadSettings={async () => ({ timeZone: "Europe/Dublin", timeZones: ["America/New_York", "Europe/Dublin", "UTC"], bootSecurity: initial === "settings-boot-off" ? bootOff : bootOn })} showApp={initial === "app-details" ? "immich" : undefined} manageApp={initial === "app-manage" ? "jellyfin" : undefined} openUser={initial === "user-dialog" ? "ben" : undefined} openShare={initial === "nfs-share" ? "media" : undefined} loadApps={async () => (initial === "apps-store" || initial === "app-review" || initial === "app-details" ? { ...demoApps, installed: [] } : demoApps)} loadAppDetails={async () => immichDetails} loadAppLogs={async () => ({ logs: "" })} />
     {/if}
   </AppShell>
   {#if initial === "pairing-code"}

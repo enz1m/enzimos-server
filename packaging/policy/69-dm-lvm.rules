@@ -1,0 +1,4 @@
+# Masks lvm2's rule of the same name, which activates every LVM volume group
+# it finds. This server keeps no data on LVM; a volume group on connected
+# disks (such as a Proxmox host's) stays inactive until it is imported, and
+# the import activates it read-only.

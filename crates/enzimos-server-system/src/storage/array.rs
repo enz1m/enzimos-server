@@ -62,13 +62,17 @@ pub fn folders(pool: &str) -> Vec<String> {
 }
 
 /// A folder an Unraid share can come from: one path component, not hidden
-/// and not a file system's own folder.
+/// and not a file system's own folder. Its name goes into the Samba and NFS
+/// configuration, so it has no control characters, quotes, backslashes or
+/// `%` (Samba's substitutions).
 pub fn folder_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 255
         && !name.starts_with('.')
-        && !name.contains('/')
         && name != "lost+found"
+        && !name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '"' | '\\' | '%'))
 }
 
 fn mounted(path: &str) -> bool {
@@ -443,10 +447,11 @@ impl Provider for ImportAdopt {
             .iter()
             .find(|c| c.id == id && c.kind == ImportKind::UnraidArray)
             .ok_or_else(|| Refusal("not-found", format!("no Unraid array named {id}")))?;
-        if !candidate.missing.is_empty() {
+        if candidate.missing.iter().any(|m| !m.parity) {
             let list: Vec<String> = candidate
                 .missing
                 .iter()
+                .filter(|m| !m.parity)
                 .map(|m| match m.reason.as_str() {
                     "missing" => format!("{} is not connected", m.name),
                     "zfs" => format!("{} holds ZFS, which an array can't use", m.name),
@@ -639,6 +644,7 @@ fn adopt(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Valu
             source: dataset.clone(),
             read_only: false,
             access: access.clone(),
+            nfs: None,
         });
     }
     let names: Vec<String> = new_shares.iter().map(|s| s.name.clone()).collect();
@@ -943,6 +949,10 @@ mod tests {
         assert!(!folder_name(".snapraid.content"));
         assert!(!folder_name("lost+found"));
         assert!(!folder_name(""));
+        assert!(folder_name("My Photos"));
+        assert!(!folder_name("evil\n[global]"));
+        assert!(!folder_name("a\"b"));
+        assert!(!folder_name("100%"));
     }
 
     #[test]

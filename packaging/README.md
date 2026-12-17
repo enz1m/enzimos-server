@@ -8,7 +8,7 @@
 | `sysusers/`, `tmpfiles/` | The `enzimos-server` account, the `enzimos-console` group and `/run/enzimos-server-console` |
 | `firewalld/` | The `enzimos-server` zone (dashboard, mDNS, DHCPv6) and the `enzimos-server-web` service (TCP 443 and 80), for an administrator who turns firewalld on: it is off by default, and features keep themselves off the network where they must |
 | `update/` | The archive key as pacman and update-channel keyring; `make-channel` lays out a release for `iso/sign channel` |
-| `policy/` | Journal limits, service presets and mDNS left to avahi (systemd-resolved's turned off); `enzimos-server-firewall-zone.service` makes the server zone the firewall default once |
+| `policy/` | Journal limits, service presets, mDNS left to avahi (systemd-resolved's turned off) and a masked LVM auto-activation rule (foreign volume groups stay inactive until imported read-only); `enzimos-server-firewall-zone.service` makes the server zone the firewall default once |
 | `etc/server.toml` | `/etc/enzimos-server/server.toml`, the administrator's settings (all commented defaults) |
 | `zfs/PKGBUILD` | `enzimos-zfs` (OpenZFS userland, `provides=zfs-utils`) and `enzimos-driver-zfs` (the module for one exact `linux-lts` release) |
 | `storage-tools/` | `enzimos-mergerfs` and `enzimos-snapraid`, for adopted Unraid arrays |

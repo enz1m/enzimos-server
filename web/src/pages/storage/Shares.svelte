@@ -1,13 +1,19 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import type { Account } from "../../lib/api/generated/Account";
   import type { Share } from "../../lib/api/generated/Share";
   import type { StorageOverview } from "../../lib/api/generated/StorageOverview";
   import { t } from "../../lib/i18n";
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
-  import { Badge, Button, PageHeader, Row, Section, Select, TextField } from "../../lib/ui";
+  import { Badge, Button, Icon, PageHeader, Row, Section, Select, Switch, TextField } from "../../lib/ui";
 
-  let { storage, accounts, server, onchanged }: { storage: StorageOverview; accounts: Account[]; server: string; onchanged: () => void } =
-    $props();
+  let {
+    storage,
+    accounts,
+    server,
+    onchanged,
+    open: initiallyOpen,
+  }: { storage: StorageOverview; accounts: Account[]; server: string; onchanged: () => void; open?: string } = $props();
 
   const NAME = /^[a-z][a-z0-9_-]{0,31}$/;
   const datasets = $derived(storage.pools.flatMap((p) => p.datasets.map((d) => d.name)));
@@ -18,14 +24,28 @@
   let name = $state("");
   let dataset = $state("");
   let levels = $state<Record<string, string>>({});
+  let nfsOn = $state(false);
+  let nfsClients = $state("");
+  let nfsReadOnly = $state(false);
   let removing = $state<Share | null>(null);
+  // Addresses or networks, separated by spaces or commas.
+  const CLIENT = /^([0-9.]+|[0-9a-fA-F:]+)(\/\d{1,3})?$/;
+  const clientList = $derived(nfsClients.split(/[\s,]+/).filter(Boolean));
+  const clientsOk = $derived(clientList.length > 0 && clientList.every((c) => CLIENT.test(c) && !/\/0$/.test(c)));
   let removeOpen = $state(false);
 
+  $effect(() => {
+    const share = storage.shares.find((s) => s.name === initiallyOpen);
+    if (share) untrack(() => start(share));
+  });
   function start(share: Share | null) {
     editing = share;
     name = share?.name ?? "";
     dataset = share?.source ?? unshared[0] ?? "";
     levels = Object.fromEntries(accounts.map((a) => [a.name, share?.access.find((x) => x.user === a.name)?.level ?? "none"]));
+    nfsOn = !!share?.nfs;
+    nfsClients = share?.nfs?.clients.join(" ") ?? "";
+    nfsReadOnly = share?.nfs?.readOnly ?? false;
     open = true;
   }
   function request() {
@@ -34,7 +54,9 @@
       .filter(([, level]) => level !== "none")
       .map(([user, level]) => ({ user, level }));
     if (editing?.readOnly) return { operation: "share-set", params: { name, access } };
-    return dataset ? { operation: "share-set", params: { name, dataset, access } } : null;
+    if (nfsOn && !clientsOk) return null;
+    const nfs = nfsOn ? { clients: clientList, readOnly: nfsReadOnly } : null;
+    return dataset ? { operation: "share-set", params: { name, dataset, access, nfs } } : null;
   }
   const levelOptions = (readOnly: boolean) => [
     { value: "none", label: t("access-none") },
@@ -58,8 +80,16 @@
     <Row icon="share-2" title={t("shares-none")} subtitle={datasets.length ? t("shares-none-hint") : t("shares-none-no-datasets")} />
   {/if}
   {#each storage.shares as share (share.name)}
-    <Row icon={share.readOnly ? "folder-lock" : "share-2"} title={share.name} subtitle={`\\\\${server}\\${share.name} · ${accessSummary(share)}`} onclick={() => start(share)}>
-      {#snippet trailing()}{#if share.readOnly}<Badge>{t("share-read-only")}</Badge>{/if}{/snippet}
+    <Row
+      icon={share.readOnly ? "folder-lock" : "share-2"}
+      title={share.name}
+      subtitle={[`\\\\${server}\\${share.name}`, accessSummary(share), share.nfs ? t("share-nfs-summary", { clients: share.nfs.clients.join(", ") }) : ""].filter(Boolean).join(" · ")}
+      onclick={() => start(share)}
+    >
+      {#snippet trailing()}
+        {#if share.nfs}<Badge>{t("share-nfs-badge")}</Badge>{/if}
+        {#if share.readOnly}<Badge>{t("share-read-only")}</Badge>{/if}
+      {/snippet}
     </Row>
   {/each}
 </Section>
@@ -92,6 +122,27 @@
           </div>
         {/each}
       </div>
+      {#if !editing?.readOnly}
+        <div class="nfs">
+          <div class="line"><span>{t("share-nfs")}</span><Switch label={t("share-nfs")} bind:checked={nfsOn} /></div>
+          {#if nfsOn}
+            <p class="warning"><Icon name="triangle-alert" size={16} /><span>{t("share-nfs-warning")}</span></p>
+            <TextField
+              label={t("share-nfs-clients")}
+              bind:value={nfsClients}
+              hint={t("share-nfs-clients-hint")}
+              error={nfsClients && !clientsOk ? t("share-nfs-clients-invalid") : undefined}
+            />
+            <div class="line"><span>{t("share-nfs-read-only")}</span><Switch label={t("share-nfs-read-only")} bind:checked={nfsReadOnly} /></div>
+            {#if clientsOk}
+              <div class="mount">
+                <span class="path">{t("share-nfs-mount")}</span>
+                <code>sudo mount -t nfs4 {server}.local:{editing?.path ?? `/srv/pools/${dataset}`} /mnt/{editing?.name ?? (name || "share")}</code>
+              </div>
+            {/if}
+          {/if}
+        </div>
+      {/if}
       {#if editing && !editing.readOnly}
         <div class="remove"><Button variant="ghost" icon="trash-2" onclick={() => { removing = editing; open = false; removeOpen = true; }}>{t("share-remove")}</Button></div>
       {/if}
@@ -116,4 +167,9 @@
   .legend { font-size: var(--enz-text-footnote); font-weight: var(--enz-weight-medium); color: var(--enz-text-muted); }
   .path { margin: 0; font-size: var(--enz-text-label); color: var(--enz-text-muted); }
   .remove { display: flex; justify-content: flex-start; }
+  .nfs { display: flex; flex-direction: column; gap: var(--enz-space-4); }
+  .warning { margin: 0; display: flex; gap: var(--enz-space-3); align-items: flex-start; padding: var(--enz-space-4) var(--enz-space-5); border-radius: var(--enz-shape-row); background: var(--enz-warning-soft); color: var(--enz-tone-warning-fg); }
+  .warning :global(.icon) { flex: none; margin-top: 2px; }
+  .mount { display: flex; flex-direction: column; gap: var(--enz-space-2); }
+  code { font-size: var(--enz-text-label); padding: var(--enz-space-3) var(--enz-space-4); border-radius: var(--enz-shape-row); background: var(--enz-surface); overflow-wrap: anywhere; user-select: all; }
 </style>

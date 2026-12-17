@@ -1,10 +1,11 @@
 //! Unraid specifics: which disks the array's configuration names, and its
 //! encrypted disks.
 //!
-//! Unraid keeps the array's disk assignments in `config/super.dat` on the
-//! flash drive, a binary file that names each disk as `MODEL_SERIAL`. Only
-//! those names are read from it: an assigned disk that is not connected, or
-//! not recognised, makes the array incomplete.
+//! Unraid keeps the array's disk assignments on the flash drive as
+//! `diskIdSlot.N="MODEL_SERIAL"` lines in `config/disk.cfg` (slot 0 and 29
+//! are parity, `-` an empty slot), and in the binary `config/super.dat` once
+//! the array has been started. An assigned disk that is not connected, or not
+//! recognised, makes the array incomplete.
 //!
 //! Encrypted Unraid disks are LUKS partitions at sector 64 holding XFS or
 //! btrfs. They are unlocked with the user's Unraid passphrase, which goes to
@@ -20,6 +21,25 @@ use serde_json::{Value, json};
 use super::inventory;
 use super::state::StateFiles;
 use crate::operation::Refusal;
+
+/// The disks `disk.cfg` assigns to the array, in slot order, and whether
+/// each is a parity disk (slots 0 and 29).
+pub fn parse_disk_cfg(text: &str) -> Vec<(String, bool)> {
+    let mut slots: Vec<(u32, String)> = text
+        .lines()
+        .filter_map(|line| {
+            let (key, value) = line.trim().split_once('=')?;
+            let slot = key.strip_prefix("diskIdSlot.")?.parse().ok()?;
+            let value = value.trim().trim_matches('"');
+            (!value.is_empty() && value != "-").then(|| (slot, value.to_owned()))
+        })
+        .collect();
+    slots.sort();
+    slots
+        .into_iter()
+        .map(|(slot, name)| (name, slot == 0 || slot == 29))
+        .collect()
+}
 
 /// The names in `super.dat`: printable runs that look like Unraid's disk
 /// identifiers (`WDC_WD80EFZZ-68BTXN0_WD-CA1K2L3M`), in order, once each.
@@ -54,16 +74,20 @@ pub fn names_disk(name: &str, disk: &StorageDisk) -> bool {
         .is_some_and(|rest| rest == name)
 }
 
-/// The named disks that are not usable here, and why.
-pub fn missing(names: &[String], inventory: &[StorageDisk]) -> Vec<MissingDisk> {
+/// The named disks that are not usable here, and why. `parity` names the
+/// parity disks among them.
+pub fn missing(names: &[String], parity: &[String], inventory: &[StorageDisk]) -> Vec<MissingDisk> {
     names
         .iter()
+        .chain(parity)
         .filter_map(|name| {
+            let is_parity = parity.contains(name);
             let Some(disk) = inventory.iter().find(|d| names_disk(name, d)) else {
                 return Some(MissingDisk {
                     name: name.clone(),
                     reason: "missing".into(),
                     detail: String::new(),
+                    parity: is_parity,
                 });
             };
             let (reason, detail) = match &disk.role {
@@ -89,6 +113,7 @@ pub fn missing(names: &[String], inventory: &[StorageDisk]) -> Vec<MissingDisk> 
                 name: name.clone(),
                 reason: reason.into(),
                 detail,
+                parity: is_parity,
             })
         })
         .collect()
@@ -298,6 +323,23 @@ mod tests {
     }
 
     #[test]
+    fn disk_cfg_names_the_assigned_disks() {
+        // As Unraid writes it, trimmed.
+        let cfg = "defaultFsType=\"xfs\"\r\ndiskIdSlot.0=\"QEMU_HARDDISK_URPARITY\"\r\n\
+                   diskSpindownDelay.0=\"-1\"\r\ndiskIdSlot.2=\"QEMU_HARDDISK_URDISK2\"\r\n\
+                   diskFsType.2=\"auto\"\r\ndiskIdSlot.1=\"QEMU_HARDDISK_URDISK1\"\r\n\
+                   diskIdSlot.29=\"-\"\r\ndiskIdSlot.3=\"\"\r\n";
+        assert_eq!(
+            parse_disk_cfg(cfg),
+            [
+                ("QEMU_HARDDISK_URPARITY".to_owned(), true),
+                ("QEMU_HARDDISK_URDISK1".to_owned(), false),
+                ("QEMU_HARDDISK_URDISK2".to_owned(), false)
+            ]
+        );
+    }
+
+    #[test]
     fn super_dat_names_the_assigned_disks() {
         let mut bytes = vec![0u8; 4096];
         for (at, name) in [
@@ -356,7 +398,7 @@ mod tests {
         ]
         .map(String::from)
         .into();
-        let found = missing(&names, &inventory);
+        let found = missing(&names, &[], &inventory);
         let reasons: Vec<(&str, &str)> = found
             .iter()
             .map(|m| (m.name.as_str(), m.reason.as_str()))

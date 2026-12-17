@@ -77,6 +77,8 @@ pub struct ShareConfig {
     pub source: String,
     pub read_only: bool,
     pub access: Vec<ShareAccess>,
+    #[serde(default)]
+    pub nfs: Option<enzimos_server_protocol::NfsExport>,
 }
 
 /// The durable part.
@@ -119,6 +121,12 @@ pub struct ActiveImport {
     pub zfs_pool: String,
     /// Mount points, innermost last; released in reverse.
     pub mounts: Vec<String>,
+    /// Read-only loop devices over volumes with a partition table.
+    #[serde(default)]
+    pub loops: Vec<String>,
+    /// An LVM volume group activated for the import.
+    #[serde(default)]
+    pub volume_group: String,
     /// Read-only shares exposed from it.
     pub shares: Vec<ShareConfig>,
 }

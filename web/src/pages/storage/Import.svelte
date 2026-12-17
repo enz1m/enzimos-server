@@ -87,8 +87,13 @@
 
 {#each storage.imports as candidate (candidate.id)}
   <Section
-    title={t(candidate.kind === "unraidArray" ? "import-unraid-found" : "import-zfs-found", { name: candidate.name })}
-    description={t("import-counts", { data: candidate.disks.length + candidate.missing.length, missing: candidate.missing.length, untouched: candidate.untouchedDisks.length })}
+    title={t(candidate.kind === "unraidArray" ? "import-unraid-found" : candidate.kind === "lvmVolumeGroup" ? "import-lvm-found" : "import-zfs-found", { name: candidate.name })}
+    description={t("import-counts", {
+      data: candidate.disks.length + candidate.missing.filter((m) => !m.parity).length,
+      missing: candidate.missing.filter((m) => !m.parity).length,
+      untouched: candidate.untouchedDisks.length,
+      gone: candidate.missing.filter((m) => m.parity).length,
+    })}
   >
     {#each candidate.disks as id (id)}
       {@const d = disk(id)}
@@ -117,15 +122,23 @@
     {/each}
     {#each candidate.missing as m (m.name)}
       {@const [model, serial] = splitName(m.name)}
-      <Row title={model} subtitle={[serial, missingReason(m.reason, m.detail)].filter(Boolean).join(" · ")}>
-        {#snippet leading()}<span class="warn-icon"><Icon name="triangle-alert" size={18} /></span>{/snippet}
-        {#snippet trailing()}<Badge tone="warning">{t(m.reason === "missing" ? "import-missing" : "import-unusable")}</Badge>{/snippet}
+      {#if m.parity}
+        <Row icon="hard-drive" title={model} subtitle={[serial, t("import-missing-parity")].filter(Boolean).join(" · ")}>
+          {#snippet trailing()}<Badge>{t("import-not-connected")}</Badge>{/snippet}
+        </Row>
+      {:else}
+        <Row title={model} subtitle={[serial, missingReason(m.reason, m.detail)].filter(Boolean).join(" · ")}>
+          {#snippet leading()}<span class="warn-icon"><Icon name="triangle-alert" size={18} /></span>{/snippet}
+          {#snippet trailing()}<Badge tone="warning">{t(m.reason === "missing" ? "import-missing" : "import-unusable")}</Badge>{/snippet}
+        </Row>
+      {/if}
+    {/each}
+    {#each candidate.notes.filter((n) => n.id !== "missing-disks" && !(n.id === "parity-untouched" && candidate.untouchedDisks.length === 0)) as note, i (i)}
+      <Row icon="info" title={t(`import-note-${note.id}`, { value: note.value })}>
+        {#snippet trailing()}{#if note.id === "system-pool"}<Badge>{t("import-system-badge")}</Badge>{/if}{/snippet}
       </Row>
     {/each}
-    {#each candidate.notes.filter((n) => n.id !== "missing-disks") as note, i (i)}
-      <Row icon="info" title={t(`import-note-${note.id}`, { value: note.value })} />
-    {/each}
-    {#if candidate.missing.length > 0 && !candidate.imported}
+    {#if candidate.missing.some((m) => !m.parity) && !candidate.imported}
       <Row title={t("import-adopt-incomplete-title")} subtitle={t("import-adopt-incomplete")}>
         {#snippet leading()}<span class="warn-icon"><Icon name="triangle-alert" size={18} /></span>{/snippet}
       </Row>
@@ -147,9 +160,9 @@
         <Button onclick={() => { chosen = candidate; releaseOpen = true; }}>{t("import-release")}</Button>
       {:else}
         {#if candidate.kind === "unraidArray"}
-          <Button disabled={!candidate.importable || candidate.missing.length > 0} onclick={() => beginAdopt(candidate)}>{t("import-adopt")}</Button>
+          <Button disabled={!candidate.importable || candidate.missing.some((m) => !m.parity)} onclick={() => beginAdopt(candidate)}>{t("import-adopt")}</Button>
         {/if}
-        <Button variant="primary" icon="eye" disabled={!candidate.importable} onclick={() => startImport(candidate)}>
+        <Button variant={candidate.notes.some((n) => n.id === "system-pool") ? "default" : "primary"} icon="eye" disabled={!candidate.importable} onclick={() => startImport(candidate)}>
           {t("import-show")}
         </Button>
       {/if}

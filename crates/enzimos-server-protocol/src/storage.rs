@@ -46,10 +46,13 @@ pub enum DiskRole {
     UnraidFlash {
         server_name: String,
         shares: Vec<String>,
-        /// The array's disks as its configuration names them
+        /// The array's data disks as its configuration names them
         /// (`MODEL_SERIAL`).
         #[serde(default)]
         array_disks: Vec<String>,
+        /// Its parity disks, the same way.
+        #[serde(default)]
+        parity_disks: Vec<String>,
     },
     /// A Proxmox LVM volume group with a thin pool.
     #[serde(rename_all = "camelCase")]
@@ -200,6 +203,10 @@ pub struct MissingDisk {
     /// What was found instead, such as the file system.
     #[serde(default)]
     pub detail: String,
+    /// A parity disk: missing, it doesn't stop an adoption, which never
+    /// opens parity.
+    #[serde(default)]
+    pub parity: bool,
 }
 
 /// What an import brings in.
@@ -209,6 +216,9 @@ pub struct MissingDisk {
 pub enum ImportKind {
     ZfsPool,
     UnraidArray,
+    /// A Proxmox LVM volume group with a thin pool: its volumes (the host's
+    /// root, containers' and VMs' disks) are shown read-only.
+    LvmVolumeGroup,
 }
 
 /// Something to know about an import candidate. The UI words it from `id`;
@@ -296,6 +306,21 @@ pub struct Share {
     /// Shares of imported storage are always read-only.
     pub read_only: bool,
     pub access: Vec<ShareAccess>,
+    /// Also exported over NFS.
+    #[serde(default)]
+    pub nfs: Option<NfsExport>,
+}
+
+/// A share's NFS export (NFSv4). NFS has no passwords: the listed addresses
+/// may use it, every client user acts as an anonymous member of the shares
+/// group.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct NfsExport {
+    /// Addresses or networks (`192.168.1.0/24`) that may mount it.
+    pub clients: Vec<String>,
+    pub read_only: bool,
 }
 
 /// How many automatic snapshots of each kind a dataset keeps. Zero turns

@@ -25,7 +25,7 @@ export const storage: StorageOverview = {
     disk("sdd", "ST8000VN004", "WKD1A2B3", 8 * TB, "sata", { kind: "unraidData", filesystem: "xfs", encrypted: false, unlocked: "" }),
     disk("sde", "WDC WD40EFRX", "WCC4N5P6", 4 * TB, "sata", { kind: "unraidData", filesystem: "btrfs", encrypted: false, unlocked: "" }, "attention", ["12 bad sectors replaced"]),
     disk("sdf", "ST10000VN0008", "ZA2Q7R8S", 10 * TB, "sata", { kind: "unraidParity" }),
-    disk("sdg", "SanDisk Cruzer Fit", "4C530001", 16_000_000_000, "usb", { kind: "unraidFlash", serverName: "tower", shares: ["appdata", "backups", "media", "photos"], arrayDisks: [] }, "unknown"),
+    disk("sdg", "SanDisk Cruzer Fit", "4C530001", 16_000_000_000, "usb", { kind: "unraidFlash", serverName: "tower", shares: ["appdata", "backups", "media", "photos"], arrayDisks: [], parityDisks: [] }, "unknown"),
     disk("sdh", "ST4000VN008", "ZGY9T1U2", 4 * TB, "sata", { kind: "empty" }),
     disk("sdi", "ST4000VN008", "ZGY9V3W4", 4 * TB, "sata", { kind: "empty" }),
   ],
@@ -66,8 +66,8 @@ export const storage: StorageOverview = {
     },
   ],
   shares: [
-    { name: "media", path: "/srv/pools/tank/media", source: "tank/media", readOnly: false, access: [{ user: "anna", level: "write" }, { user: "ben", level: "read" }] },
-    { name: "photos", path: "/srv/pools/tank/photos", source: "tank/photos", readOnly: false, access: [{ user: "anna", level: "write" }, { user: "ben", level: "write" }] },
+    { name: "media", path: "/srv/pools/tank/media", source: "tank/media", readOnly: false, access: [{ user: "anna", level: "write" }, { user: "ben", level: "read" }], nfs: { clients: ["192.168.1.0/24"], readOnly: false } },
+    { name: "photos", path: "/srv/pools/tank/photos", source: "tank/photos", readOnly: false, access: [{ user: "anna", level: "write" }, { user: "ben", level: "write" }], nfs: null },
   ],
 };
 
@@ -176,7 +176,7 @@ export function incompleteImport(): StorageOverview {
       {
         ...storage.imports[0],
         notes: storage.imports[0].notes,
-        missing: [{ name: "WDC_WD80EFAX-68KNBN0_VAJ5T6Y7", reason: "missing", detail: "" }],
+        missing: [{ name: "WDC_WD80EFAX-68KNBN0_VAJ5T6Y7", reason: "missing", detail: "", parity: false }],
         encrypted: true,
         unlocked: "",
       },
@@ -227,3 +227,66 @@ export const arrayReplacePlan = {
   encrypted: true,
   stepIds: ["replace-format", "replace-rebuild", "replace-check", "replace-sync"],
 };
+
+/** Disks from a Proxmox host and a TrueNAS box, and an Unraid array whose parity disk is gone. */
+export function realImports(): StorageOverview {
+  return {
+    ...storage,
+    disks: [
+      ...storage.disks.filter((d) => !["unraidParity"].includes(d.role.kind)),
+      disk("sdj", "Samsung SSD 870 EVO 500GB", "S6PNNM0T1234", 500_107_862_016, "sata", { kind: "proxmoxLvmThin", volumeGroup: "pve" }),
+      disk("sdk", "WDC WD40EFRX", "WCC7K1AB2345", 4 * TB, "sata", { kind: "zfsMember", pool: "tank", guid: "470017889987800042", lastHost: "pve" }),
+      disk("sdl", "WDC WD40EFRX", "WCC7K1AB6789", 4 * TB, "sata", { kind: "zfsMember", pool: "tank", guid: "470017889987800042", lastHost: "pve" }),
+      disk("sdm", "Kingston DC600M 240GB", "50026B7686ABCDEF", 240_057_409_536, "sata", { kind: "zfsMember", pool: "boot-pool", guid: "18196618279186048768", lastHost: "truenas" }),
+    ],
+    imports: [
+      {
+        id: "zfs-470017889987800042",
+        kind: "zfsPool",
+        name: "tank",
+        disks: ["wwn-WCC7K1AB2345", "wwn-WCC7K1AB6789"],
+        untouchedDisks: [],
+        importable: true,
+        notes: [{ id: "last-used-by", value: "pve" }],
+        imported: false,
+        shares: [],
+        missing: [],
+        encrypted: false,
+        unlocked: "",
+      },
+      {
+        id: "lvm-pve",
+        kind: "lvmVolumeGroup",
+        name: "pve",
+        disks: ["wwn-S6PNNM0T1234"],
+        untouchedDisks: [],
+        importable: true,
+        notes: [{ id: "lvm-volumes", value: "" }],
+        imported: true,
+        shares: ["root", "vm-100-disk-0", "vm-101-disk-0-part2"],
+        missing: [],
+        encrypted: false,
+        unlocked: "",
+      },
+      {
+        id: "zfs-18196618279186048768",
+        kind: "zfsPool",
+        name: "boot-pool",
+        disks: ["wwn-50026B7686ABCDEF"],
+        untouchedDisks: [],
+        importable: true,
+        notes: [{ id: "last-used-by", value: "truenas" }, { id: "system-pool", value: "" }],
+        imported: false,
+        shares: [],
+        missing: [],
+        encrypted: false,
+        unlocked: "",
+      },
+      {
+        ...storage.imports[0],
+        untouchedDisks: [],
+        missing: [{ name: "ST10000VN0008-2PJ103_ZA2Q7R8S", reason: "missing", detail: "", parity: true }],
+      },
+    ],
+  };
+}

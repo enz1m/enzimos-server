@@ -135,7 +135,7 @@ pub fn apply(state: &StateFiles) -> Result<(), Refusal> {
         )?;
         let _ = try_run("smbcontrol", &["smbd", "reload-config"]);
     }
-    Ok(())
+    super::nfs::apply(&shares)
 }
 
 /// Whether `name` is a share login this server created.
@@ -288,6 +288,7 @@ impl Provider for ShareSet {
             ));
         }
         let access = parse_access(params)?;
+        let nfs = parse_nfs(params)?;
         let durable = self.state.durable();
         let runtime = self.state.runtime();
         if let Some(imported) = runtime
@@ -298,6 +299,12 @@ impl Provider for ShareSet {
         {
             if access.iter().any(|a| a.level == ShareLevel::Write) {
                 return Err(Refusal("read-only", "imported storage is read-only".into()));
+            }
+            if nfs.is_some() {
+                return Err(Refusal(
+                    "request-invalid",
+                    "imported storage is shared over SMB only".into(),
+                ));
             }
             return Ok(
                 json!({ "name": name, "path": imported.path, "source": imported.source, "readOnly": true, "access": access }),
@@ -312,7 +319,10 @@ impl Provider for ShareSet {
             .iter()
             .find(|p| p.name == pool)
             .ok_or_else(|| Refusal("pool-not-found", pool.to_owned()))?;
+        // An adopted array's datasets are its top-level folders.
         let known = managed.datasets.iter().any(|d| d == dataset)
+            || (managed.kind == enzimos_server_protocol::PoolKind::Array
+                && super::array::folders(pool).iter().any(|d| d == dataset))
             || try_run("zfs", &["list", "-H", "-o", "name", dataset])
                 .is_some_and(|o| o.trim() == dataset);
         if !known {
@@ -334,6 +344,7 @@ impl Provider for ShareSet {
             "source": dataset,
             "readOnly": false,
             "access": access,
+            "nfs": nfs,
             "replaces": durable.shares.iter().find(|s| s.name == name).map(|s| &s.source),
         }))
     }
@@ -344,6 +355,7 @@ impl Provider for ShareSet {
             tokio::task::spawn_blocking(move || {
                 let name = param_str(&plan, "name")?.to_owned();
                 let access = parse_access(&plan)?;
+                let nfs = parse_nfs(&plan)?;
                 for entry in &access {
                     if is_ours(&entry.user) != Some(true) {
                         return Err(Refusal(
@@ -380,6 +392,7 @@ impl Provider for ShareSet {
                             source: source.clone(),
                             read_only: false,
                             access: access.clone(),
+                            nfs: nfs.clone(),
                         });
                         s.shares.sort_by(|a, b| a.name.cmp(&b.name));
                         Ok(())
@@ -394,10 +407,23 @@ impl Provider for ShareSet {
     }
 }
 
+/// `nfs`: absent or null for SMB only, or `{clients, readOnly}`.
+fn parse_nfs(params: &Value) -> Result<Option<enzimos_server_protocol::NfsExport>, Refusal> {
+    if params["nfs"].is_null() {
+        return Ok(None);
+    }
+    let export: enzimos_server_protocol::NfsExport = serde_json::from_value(params["nfs"].clone())
+        .map_err(|_| Refusal("request-invalid", "nfs is {clients, readOnly}".into()))?;
+    super::nfs::check(&export)?;
+    Ok(Some(export))
+}
+
+/// `pool/name`, or `pool/Folder` of an adopted array, whose folders keep the
+/// names they had in Unraid.
 fn valid_dataset(dataset: &str) -> bool {
     dataset
         .split_once('/')
-        .is_some_and(|(p, d)| valid_name(p) && valid_name(d))
+        .is_some_and(|(p, d)| valid_name(p) && (valid_name(d) || super::array::folder_name(d)))
 }
 
 /// `share-remove`: `{name}`. Stops sharing a dataset; its files stay.
@@ -454,6 +480,7 @@ pub fn list(state: &StateFiles) -> Vec<Share> {
             source: c.source,
             read_only: c.read_only,
             access: c.access,
+            nfs: c.nfs,
         })
         .collect()
 }
@@ -468,6 +495,7 @@ mod tests {
             path: format!("/srv/pools/tank/{name}"),
             source: format!("tank/{name}"),
             read_only,
+            nfs: None,
             access: access
                 .iter()
                 .map(|(u, l)| ShareAccess {

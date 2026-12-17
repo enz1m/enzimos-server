@@ -14,7 +14,11 @@ lastHost: string, } | { "kind": "unraidData", filesystem: string, encrypted: boo
  */
 unlocked: string, } | { "kind": "unraidParity" } | { "kind": "unraidFlash", serverName: string, shares: Array<string>, 
 /**
- * The array's disks as its configuration names them
+ * The array's data disks as its configuration names them
  * (`MODEL_SERIAL`).
  */
-arrayDisks: Array<string>, } | { "kind": "proxmoxLvmThin", volumeGroup: string, } | { "kind": "plainData", filesystem: string, label: string, } | { "kind": "unknown", reason: string, };
+arrayDisks: Array<string>, 
+/**
+ * Its parity disks, the same way.
+ */
+parityDisks: Array<string>, } | { "kind": "proxmoxLvmThin", volumeGroup: string, } | { "kind": "plainData", filesystem: string, label: string, } | { "kind": "unknown", reason: string, };
