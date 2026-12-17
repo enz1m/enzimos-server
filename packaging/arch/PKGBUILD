@@ -93,6 +93,7 @@ package_enzimos-server-policy() {
     install -Dm644 packaging/firewalld/enzimos-server.xml -t "$pkgdir/usr/lib/firewalld/zones"
     install -Dm644 packaging/systemd/enzimos-server-firewall-zone.service -t "$pkgdir/usr/lib/systemd/system"
     install -Dm644 packaging/policy/50-enzimos-server-journald.conf -t "$pkgdir/usr/lib/systemd/journald.conf.d"
+    install -Dm644 packaging/policy/50-enzimos-server-resolved.conf -t "$pkgdir/usr/lib/systemd/resolved.conf.d"
     install -Dm644 packaging/policy/50-enzimos-server.preset -t "$pkgdir/usr/lib/systemd/system-preset"
     install -Dm644 packaging/etc/server.toml -t "$pkgdir/etc/enzimos-server"
     install -Dm644 packaging/avahi/enzimos-server.service -t "$pkgdir/etc/avahi/services"
