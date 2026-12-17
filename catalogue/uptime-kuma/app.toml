@@ -1,0 +1,23 @@
+id = "uptime-kuma"
+name = "Uptime Kuma"
+version = "2"
+summary = "Know when your websites and devices go down"
+description = "Watches websites, services and devices on your network and tells you when one stops answering."
+categories = ["monitoring", "network"]
+license = "MIT"
+homepage = "https://uptime.kuma.pet"
+
+[web]
+service = "server"
+port = 3001
+
+[storage.data]
+kind = "data"
+access = "rw"
+label = "Monitors and history"
+
+[services.server]
+image = "docker.io/louislam/uptime-kuma:2@sha256:d4cc60d8f4f2b103425ae4206ddbb2f2cc8f01b3280c7b9f9b4f1a5dc9eb279e"
+user = "{{uid}}:{{gid}}"
+environment = { TZ = "{{time_zone}}" }
+mounts = [{ storage = "data", target = "/app/data" }]

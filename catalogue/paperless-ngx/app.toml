@@ -1,0 +1,44 @@
+id = "paperless-ngx"
+name = "Paperless-ngx"
+version = "3.6.1"
+summary = "Scan, file and search your paper documents"
+description = "Turns scanned letters and receipts into a searchable archive. Drop scans into its folder on the server and it reads, tags and files them."
+categories = ["documents", "productivity"]
+license = "GPL-3.0-only"
+homepage = "https://docs.paperless-ngx.com"
+manual_migrations = true
+
+[web]
+service = "server"
+port = 8000
+
+[storage.inbox]
+kind = "share"
+access = "rw"
+label = "Scans inbox"
+
+[storage.data]
+kind = "data"
+access = "rw"
+label = "Archive and search index"
+
+[health]
+timeout_seconds = 1800
+
+[services.server]
+image = "ghcr.io/paperless-ngx/paperless-ngx:3.6.1@sha256:8e9c6b70613bedf4c5c9cfaf651a75707261c8d6e83f43efbe7e21bd207e6056"
+environment = { PAPERLESS_REDIS = "redis://{{service:redis}}:6379", PAPERLESS_SECRET_KEY = "{{secret:key}}", PAPERLESS_URL = "{{web_url}}", PAPERLESS_TIME_ZONE = "{{time_zone}}", USERMAP_UID = "{{uid}}", USERMAP_GID = "{{gid}}", S6_CMD_WAIT_FOR_SERVICES_MAXTIME = "0" }
+capabilities = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"]
+mounts = [
+  { storage = "data", path = "data", target = "/usr/src/paperless/data" },
+  { storage = "data", path = "media", target = "/usr/src/paperless/media" },
+  { storage = "inbox", target = "/usr/src/paperless/consume" },
+]
+depends_on = ["redis"]
+memory_mb = 3072
+
+[services.redis]
+image = "docker.io/library/redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe"
+user = "{{uid}}:{{gid}}"
+healthcheck = { test = ["CMD", "redis-cli", "ping"], interval_seconds = 10 }
+memory_mb = 256

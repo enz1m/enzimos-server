@@ -147,6 +147,7 @@ async fn main() -> ExitCode {
         })
         .with(apps::AppInstall(apps.clone()))
         .with(apps::AppUpdate(apps.clone()))
+        .with(apps::AppConfigure(apps.clone()))
         .with(apps::AppRemove(apps.clone()))
         .with(apps::AppControl(apps.clone()))
         .with(apps::AppsWebPorts(apps.clone()))
@@ -173,6 +174,7 @@ async fn main() -> ExitCode {
             .with(apps::AppsQuery(apps.clone()))
             .with(apps::DetailsQuery(apps.clone()))
             .with(apps::IconQuery(apps.clone()))
+            .with(apps::ScreenshotQuery(apps.clone()))
             .with(apps::LogsQuery(apps.clone()))
             .with(apps::AiTokensQuery(apps.clone()))
             .with(queries::Snapshots {

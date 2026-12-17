@@ -65,6 +65,9 @@ pub struct AppDetails {
     pub web_port: Option<u16>,
     /// The server has a GPU the app could use.
     pub gpu_available: bool,
+    /// How many screenshots `/api/v1/apps/{id}/screenshots/{n}` has.
+    #[serde(default)]
+    pub screenshots: u32,
 }
 
 /// One thing an update would newly allow.
@@ -130,4 +133,19 @@ pub struct AppsOverview {
     /// Apps' web interfaces are also reachable over plain HTTP on their own
     /// ports from the home network.
     pub plain_web_ports: bool,
+}
+
+/// `GET /api/v1/apps/running`: an installed app as everyone sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct RunningApp {
+    pub id: String,
+    pub name: String,
+    /// `running`, `starting`, `unhealthy` or `stopped`.
+    pub status: String,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_url: Option<String>,
+    pub has_icon: bool,
 }

@@ -69,6 +69,15 @@ package_enzimos-server-system() {
     install -Dm644 packaging/dbus/dev.enzim.ServerSystem1.conf -t "$pkgdir/usr/share/dbus-1/system.d"
     install -Dm644 packaging/dbus/dev.enzim.ServerSystem1.service -t "$pkgdir/usr/share/dbus-1/system-services"
     install -Dm644 packaging/apps/app-catalogue-root.json -t "$pkgdir/usr/share/enzimos-server"
+    # The installed app catalogue: templates, logos and screenshots.
+    local app
+    for app in catalogue/*/; do
+        app=$(basename "$app")
+        install -Dm644 "catalogue/$app/app.toml" "catalogue/$app/icon.svg" -t "$pkgdir/usr/share/enzimos-server/apps/$app"
+        if [ -d "catalogue/$app/screenshots" ]; then
+            install -Dm644 "catalogue/$app"/screenshots/*.webp -t "$pkgdir/usr/share/enzimos-server/apps/$app/screenshots"
+        fi
+    done
     _licenses "$pkgname"
 }
 

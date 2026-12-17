@@ -17,10 +17,11 @@ copy of anything you store on it.
 - **Desktop backups.** A paired desktop backs up through the desktop's own
   Backups settings. Each desktop has a separate repository that only it can
   open.
-- **Apps.** Apps come from a signed catalogue
-  ([enzimos-server-apps](https://github.com/enz1m/enzimos-server-apps)) and
+- **Apps.** Apps come from the catalogue installed with the server
+  ([catalogue/](catalogue/README.md)), with their logos and screenshots, and
   run in Docker under policies the server enforces. Images are pinned by
-  digest, and each app's data is snapshotted before it updates.
+  digest, and each app's data is snapshotted before it updates. A signed
+  online catalogue can replace it in `/etc/enzimos-server/server.toml`.
 - **AI offload.** Paired desktops can send AI requests to models that run on
   the server.
 - **Updates.** The server installs releases from its signed update channel,
@@ -62,7 +63,8 @@ download page or the installer shows. See
 | `crates/enzimos-server-pairing` | The pairing handshake shared by the server and its desktops |
 | `crates/enzimos-server-link` | The desktop side: discovery, pairing, notifications and server features |
 | `crates/enzimos-server-cli` | Command-line administration |
-| `tools/app-catalog` | Checks and publishes the signed app catalogue |
+| `catalogue/` | The installed app catalogue: templates, logos and screenshots |
+| `tools/app-catalog` | Checks and publishes the signed online app catalogue |
 | `tools/theme-export` | Exports the enzUI theme as CSS custom properties |
 | `web/` | The web UI (Svelte and TypeScript) |
 | `packaging/` | Arch packages, units, the ZFS packages and the installer image; see [packaging/README.md](packaging/README.md) |
@@ -127,7 +129,8 @@ bundles Lucide icons (ISC) and Adwaita Sans (SIL Open Font License 1.1); see
 unmodified OpenZFS sources, which are under the CDDL-1.0. Samba, Docker and the
 other system components come from Arch Linux unmodified, under their own
 licences. Apps in the catalogue are third-party software under their own
-licences.
+licences; their logos and screenshots are listed in
+[catalogue/README.md](catalogue/README.md).
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) to contribute and
 [SECURITY.md](SECURITY.md) to report a vulnerability.

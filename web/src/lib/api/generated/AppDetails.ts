@@ -12,4 +12,8 @@ webPort?: number,
 /**
  * The server has a GPU the app could use.
  */
-gpuAvailable: boolean, };
+gpuAvailable: boolean, 
+/**
+ * How many screenshots `/api/v1/apps/{id}/screenshots/{n}` has.
+ */
+screenshots: number, };

@@ -6,12 +6,12 @@ use axum::http::{HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use enzimos_server_protocol::{AppDetails, AppsOverview};
+use enzimos_server_protocol::{AppDetails, AppsOverview, RunningApp};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::AppState;
-use crate::auth::Admin;
+use crate::auth::{Admin, SignedIn};
 use crate::error::{Error, Result};
 use crate::system::Call;
 
@@ -19,7 +19,9 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/apps", get(overview))
         .route("/apps/{id}/details", get(details))
+        .route("/apps/running", get(running))
         .route("/apps/{id}/icon", get(icon))
+        .route("/apps/{id}/screenshots/{index}", get(screenshot))
         .route("/apps/{id}/logs", get(logs))
 }
 
@@ -63,6 +65,29 @@ async fn overview(
     ))
 }
 
+/// `GET /api/v1/apps/running`: the apps everyone may open, for the overview.
+/// Members see only names, state and addresses, never the configuration.
+async fn running(
+    State(state): State<AppState>,
+    _signed_in: SignedIn,
+) -> Result<Json<Vec<RunningApp>>> {
+    let answer = query(&state, "apps", json!({ "refresh": false })).await?;
+    let overview: AppsOverview = serde_json::from_value(answer).map_err(Error::internal)?;
+    Ok(Json(
+        overview
+            .installed
+            .into_iter()
+            .map(|a| RunningApp {
+                id: a.id,
+                name: a.name,
+                status: a.status,
+                web_url: a.web_url,
+                has_icon: a.has_icon,
+            })
+            .collect(),
+    ))
+}
+
 async fn details(
     State(state): State<AppState>,
     _admin: Admin,
@@ -79,7 +104,7 @@ async fn details(
 /// it inert even if opened directly.
 async fn icon(
     State(state): State<AppState>,
-    _admin: Admin,
+    _signed_in: SignedIn,
     Path(id): Path<String>,
 ) -> Result<Response> {
     valid_id(&id)?;
@@ -123,4 +148,31 @@ async fn logs(
         )
         .await?,
     ))
+}
+
+/// `GET /api/v1/apps/{id}/screenshots/{index}`: one of the catalogue's
+/// screenshots of the app.
+async fn screenshot(
+    State(state): State<AppState>,
+    _admin: Admin,
+    Path((id, index)): Path<(String, u32)>,
+) -> Result<Response> {
+    valid_id(&id)?;
+    let answer = query(
+        &state,
+        "app-screenshot",
+        json!({ "id": id, "index": index }),
+    )
+    .await?;
+    let image = data_encoding::BASE64
+        .decode(answer["webp"].as_str().unwrap_or_default().as_bytes())
+        .map_err(Error::internal)?;
+    let mut response = image.into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/webp"));
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=3600"),
+    );
+    Ok(response)
 }

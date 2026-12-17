@@ -1,0 +1,30 @@
+id = "home-assistant"
+name = "Home Assistant"
+version = "2026.12.2"
+summary = "Run your smart home locally, without a cloud"
+description = "Connects lights, sensors, heating and thousands of other devices, with automations that run on your server."
+categories = ["home"]
+license = "Apache-2.0"
+homepage = "https://www.home-assistant.io"
+
+[web]
+service = "server"
+port = 8123
+
+[storage.data]
+kind = "data"
+access = "rw"
+label = "Configuration"
+
+[network.host]
+service = "server"
+reason = "Finds devices on the home network with mDNS, SSDP and broadcasts, which do not cross a bridge network."
+
+[services.server]
+image = "ghcr.io/home-assistant/home-assistant:2026.12.2@sha256:03c0f60f78b6957be16883a996aca11ba3b8bb9cdde4110e6f926a85cdcb2c6d"
+user = "{{uid}}:{{gid}}"
+# The image's init system expects root; Home Assistant itself does not.
+entrypoint = ["python3", "-m", "homeassistant", "--config", "/config"]
+environment = { TZ = "{{time_zone}}", HOME = "/config" }
+mounts = [{ storage = "data", target = "/config" }]
+healthcheck = { test = ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:8123/manifest.json"], start_period_seconds = 120 }

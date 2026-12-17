@@ -11,6 +11,7 @@ publish.workspace = true
 enzimos-server-protocol.workspace = true
 enzimos-server-apps.workspace = true
 jiff = "0.2"
+data-encoding = "2"
 toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
 tough = { version = "=0.24.0", features = ["http"] }
 futures-util = "0.3"

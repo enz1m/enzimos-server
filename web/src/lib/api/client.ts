@@ -11,6 +11,7 @@ import type { DeviceList } from "./generated/DeviceList";
 import type { ApiError } from "./generated/ApiError";
 import type { Disk } from "./generated/Disk";
 import type { TotpSetup } from "./generated/TotpSetup";
+import type { RunningApp } from "./generated/RunningApp";
 import type { RecoveryCodes } from "./generated/RecoveryCodes";
 import type { Health } from "./generated/Health";
 import type { LoginResponse } from "./generated/LoginResponse";
@@ -81,6 +82,7 @@ export const api = {
   settings: () => request<ServerSettings>("GET", "/settings"),
   apps: (refresh = false) => request<AppsOverview>("GET", `/apps${refresh ? "?refresh=true" : ""}`),
   appDetails: (id: string) => request<AppDetails>("GET", `/apps/${encodeURIComponent(id)}/details`),
+  runningApps: () => request<RunningApp[]>("GET", "/apps/running"),
   appLogs: (id: string, lines = 300) => request<{ logs: string }>("GET", `/apps/${encodeURIComponent(id)}/logs?lines=${lines}`),
   setTimeZone: (timeZone: string) => request<void>("PUT", "/settings/time-zone", { timeZone }),
   bindTpm: (recoveryKey: string) => request<void>("POST", "/settings/tpm", { recoveryKey }),
@@ -144,3 +146,13 @@ export async function finished(op: Operation, onprogress?: (step: string) => voi
   }
   return current;
 }
+
+/** Where app logos and screenshots come from; the demo page bundles its own. */
+type Assets = { icon: (id: string) => string; screenshot: (id: string, index: number) => string };
+let assets: Assets = {
+  icon: (id) => `/api/v1/apps/${encodeURIComponent(id)}/icon`,
+  screenshot: (id, index) => `/api/v1/apps/${encodeURIComponent(id)}/screenshots/${index}`,
+};
+export const useAssets = (next: Assets) => (assets = next);
+export const iconUrl = (id: string) => assets.icon(id);
+export const screenshotUrl = (id: string, index: number) => assets.screenshot(id, index);

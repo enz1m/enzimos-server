@@ -44,6 +44,14 @@
   type Release = { sequence: number; released: string };
   const point = $derived(plan.restorePoint as { createdAt: number; before?: Release } | undefined);
   const capabilities = $derived((plan.capabilities as string[] | undefined) ?? []);
+  // An installed app's new settings.
+  type ShareChange = { label: string; from?: string | null; to?: string | null };
+  const shareChanges = $derived(!isApp && Array.isArray(plan.storage) ? (plan.storage as ShareChange[]).filter((c) => "to" in c) : []);
+  const gpu = $derived(plan.gpu && typeof plan.gpu === "object" ? (plan.gpu as { from: boolean; to: boolean }) : null);
+  const configureLines = $derived([
+    ...shareChanges.map((c) => t("plan-app-share-change", { label: c.label, from: c.from ?? "–", to: c.to ?? "–" })),
+    ...(gpu && gpu.from !== gpu.to ? [t(gpu.to ? "plan-app-gpu-on" : "plan-app-gpu-off")] : []),
+  ]);
 </script>
 
 <div class="review">
@@ -120,6 +128,10 @@
   {/if}
   {#if typeof plan.webUrl === "string"}
     <dl><dt>{t("plan-app-web")}</dt><dd>{plan.webUrl}</dd></dl>
+  {/if}
+  {#if configureLines.length}
+    <h3>{t("plan-app-changes")}</h3>
+    <ul class="allowed">{#each configureLines as line, i (i)}<li>{line}</li>{/each}</ul>
   {/if}
   {#if allowed.length}
     <h3>{t("plan-app-allowed")}</h3>

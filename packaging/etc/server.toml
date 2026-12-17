@@ -8,8 +8,13 @@
 # rendering = "auto"
 
 [apps]
-# Where the signed app catalogue comes from. The trusted root is shipped in
-# the package; plain-HTTP addresses need lab_http = true (test setups only).
+# Where the app catalogue comes from: "local" is the one installed with the
+# server (updated with it); "online" is the signed catalogue at the addresses
+# below.
+# source = "local"
+# local_dir = "/usr/share/enzimos-server/apps"
+# The online catalogue's trusted root is shipped in the package; plain-HTTP
+# addresses need lab_http = true (test setups only).
 # root = "/usr/share/enzimos-server/app-catalogue-root.json"
 # metadata_url = "https://apps.enzim.dev/server/metadata/"
 # targets_url = "https://apps.enzim.dev/server/targets/"

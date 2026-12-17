@@ -563,8 +563,10 @@ impl Query for DetailsQuery {
 
     fn run(&self, params: &Value) -> Result<Value, Refusal> {
         let entry = self.0.entry(param_str(params, "id")?)?;
-        let (app, _) = block(self.0.client().app(&entry))?;
+        let client = self.0.client();
+        let (app, _) = block(client.app(&entry))?;
         let details = AppDetails {
+            screenshots: client.screenshots(&entry).len() as u32,
             id: app.id.clone(),
             name: app.name.clone(),
             version: app.version.clone(),
@@ -590,6 +592,24 @@ impl Query for IconQuery {
         let entry = self.0.entry(param_str(params, "id")?)?;
         let svg = block(self.0.client().icon(&entry))?;
         Ok(json!({ "svg": String::from_utf8_lossy(&svg) }))
+    }
+}
+
+/// `app-screenshot`: `{id, index}`. The WebP image, base64-encoded.
+pub struct ScreenshotQuery(pub Apps);
+
+impl Query for ScreenshotQuery {
+    fn name(&self) -> &'static str {
+        "app-screenshot"
+    }
+
+    fn run(&self, params: &Value) -> Result<Value, Refusal> {
+        let entry = self.0.entry(param_str(params, "id")?)?;
+        let index = params["index"]
+            .as_u64()
+            .ok_or_else(|| Refusal("request-invalid", "index".into()))?;
+        let image = self.0.client().screenshot(&entry, index as usize)?;
+        Ok(json!({ "webp": data_encoding::BASE64.encode(&image) }))
     }
 }
 
@@ -1365,6 +1385,134 @@ fn update(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Ref
             ),
         )),
     }
+}
+
+/// `app-configure`: `{id, storage: {key: share}, gpu}`. Changes which
+/// shares an installed app uses and whether it uses the GPU, then restarts
+/// it; its own data stays where it is.
+pub struct AppConfigure(pub Apps);
+
+/// The settings an `app-configure` plan was reviewed with.
+fn configured(
+    apps: &Apps,
+    id: &str,
+    params: &Value,
+) -> Result<(Installed, App, Placement, bool), Refusal> {
+    let (installed, app) = apps
+        .read(id)
+        .ok_or_else(|| Refusal("not-found", format!("{id} is not installed")))?;
+    let choices: BTreeMap<String, String> =
+        serde_json::from_value(params["storage"].clone()).unwrap_or_default();
+    let placement = place(apps, &app, &installed.pool, &choices)?;
+    let gpu = match app.devices.gpu {
+        GpuUse::None => false,
+        GpuUse::Optional => params["gpu"] == true && gpu_available(),
+        GpuUse::Required => true,
+    };
+    Ok((installed, app, placement, gpu))
+}
+
+impl Provider for AppConfigure {
+    fn name(&self) -> &'static str {
+        "app-configure"
+    }
+
+    fn plan(&self, params: &Value) -> Result<Value, Refusal> {
+        let id = param_str(params, "id")?;
+        let (installed, app, placement, gpu) = configured(&self.0, id, params)?;
+        if placement.shares == installed.shares && gpu == installed.gpu {
+            return Err(Refusal("unchanged", "nothing to change".into()));
+        }
+        let changes: Vec<Value> = app
+            .storage
+            .iter()
+            .filter(|(key, _)| installed.shares.get(*key) != placement.shares.get(*key))
+            .map(|(key, s)| {
+                json!({
+                    "key": key, "label": s.label,
+                    "access": if s.access == Access::Rw { "rw" } else { "ro" },
+                    "from": installed.shares.get(key), "to": placement.shares.get(key),
+                })
+            })
+            .collect();
+        Ok(json!({
+            "id": id,
+            "name": installed.name,
+            "storage": changes,
+            "choices": placement.shares,
+            "gpu": { "from": installed.gpu, "to": gpu },
+            "dataset": installed.dataset,
+            "stepIds": ["app-configure", "app-start", "app-health"],
+        }))
+    }
+
+    fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
+        let apps = self.0.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || configure(&apps, &plan, &progress))
+                .await
+                .map_err(|e| Refusal("internal", e.to_string()))?
+        })
+    }
+}
+
+fn configure(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Refusal> {
+    let id = param_str(plan, "id")?.to_owned();
+    let params = json!({ "storage": plan["choices"], "gpu": plan["gpu"]["to"] });
+    let (installed, app, placement, gpu) = configured(apps, &id, &params)?;
+    if gpu != (plan["gpu"]["to"] == true) {
+        return Err(Refusal(
+            "plan-stale",
+            "the GPU changed since the review".into(),
+        ));
+    }
+    progress("app-configure");
+    let dir = apps.dir(&id);
+    let template = std::fs::read(dir.join("app.toml"))
+        .map_err(|e| Refusal("state-read-failed", e.to_string()))?;
+    let previous = dir.join("previous");
+    private_dir(&previous)?;
+    for file in ["app.toml", "install.json", "compose.json"] {
+        std::fs::copy(dir.join(file), previous.join(file))
+            .map_err(|e| Refusal("state-write-failed", e.to_string()))?;
+    }
+    let mut next = installed.clone();
+    next.storage = placement.storage;
+    next.shares = placement.shares;
+    next.gpu = gpu;
+    let file = apps.compose_file(&id);
+    let services: Vec<String> = app.services.keys().cloned().collect();
+    let attempt = (|| {
+        let compose = render_for(apps, &app, &next)?;
+        let uid = ids(APPS_USER, false).unwrap_or(0);
+        let gid = ids(SHARE_GROUP, true).unwrap_or(0);
+        prepare_folders(&app, &next, uid, gid)?;
+        apps.save(&next, &template, &compose)?;
+        progress("app-start");
+        runtime::compose(&id, &file, &["up", "--detach", "--remove-orphans"])?;
+        progress("app-health");
+        runtime::wait_healthy(
+            &id,
+            &file,
+            &services,
+            Duration::from_secs(u64::from(app.health.timeout_seconds)),
+        )
+    })();
+    let Err(failure) = attempt else {
+        return Ok(json!({ "configured": id }));
+    };
+    // Back to the settings it had; its data was never touched.
+    for name in ["app.toml", "install.json", "compose.json"] {
+        let _ = std::fs::copy(previous.join(name), dir.join(name));
+    }
+    let _ = runtime::compose(&id, &file, &["up", "--detach", "--remove-orphans"]);
+    Err(Refusal(
+        "configure-rolled-back",
+        format!(
+            "{} did not start with the new settings ({}); it runs with its previous settings again",
+            installed.name, failure.1
+        ),
+    ))
 }
 
 /// `app-remove`: `{id, keepData}`.

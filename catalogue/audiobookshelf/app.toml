@@ -1,0 +1,33 @@
+id = "audiobookshelf"
+name = "Audiobookshelf"
+version = "2.39.0"
+summary = "Audiobooks and podcasts, with progress synced"
+description = "A server for audiobooks and podcasts with web and phone players that remember where you stopped."
+categories = ["media"]
+license = "GPL-3.0-only"
+homepage = "https://www.audiobookshelf.org"
+
+[web]
+service = "server"
+port = 13378
+
+[storage.books]
+kind = "share"
+access = "ro"
+label = "Audiobooks folder"
+
+[storage.data]
+kind = "data"
+access = "rw"
+label = "Settings and progress"
+
+[services.server]
+image = "ghcr.io/advplyr/audiobookshelf:2.39.0@sha256:2a75a62a6f03133ec03a9464f925269fb97c9ccc2d044a469641d79297cf10ed"
+user = "{{uid}}:{{gid}}"
+environment = { PORT = "13378", TZ = "{{time_zone}}", CONFIG_PATH = "/config", METADATA_PATH = "/metadata" }
+mounts = [
+  { storage = "data", path = "config", target = "/config" },
+  { storage = "data", path = "metadata", target = "/metadata" },
+  { storage = "books", target = "/audiobooks", read_only = true },
+]
+healthcheck = { test = ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:13378/healthcheck"], start_period_seconds = 20 }

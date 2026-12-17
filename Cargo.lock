@@ -837,6 +837,7 @@ dependencies = [
 name = "enzimos-server-system"
 version = "0.1.0"
 dependencies = [
+ "data-encoding",
  "enzimos-server-apps",
  "enzimos-server-protocol",
  "futures-util",

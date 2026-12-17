@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { api } from "../../lib/api/client";
+  import { api, screenshotUrl } from "../../lib/api/client";
   import type { AppDetails } from "../../lib/api/generated/AppDetails";
   import type { AppsOverview } from "../../lib/api/generated/AppsOverview";
   import type { CatalogueApp } from "../../lib/api/generated/CatalogueApp";
@@ -39,9 +39,15 @@
   // Opens on the installed apps when there are any; chosen once.
   let view = $state(untrack(() => (apps.installed.length ? "installed" : "store")));
   let query = $state("");
+  let category = $state("all");
   const installedIds = $derived(new Set(apps.installed.map((a) => a.id)));
+  const categoryLabel = (c: string) => t(`apps-category-${c}`);
+  const categories = $derived(
+    [...new Set(apps.catalogue.flatMap((a) => a.categories))].sort((a, b) => categoryLabel(a).localeCompare(categoryLabel(b))),
+  );
   const matches = (a: CatalogueApp) =>
-    !query.trim() || `${a.name} ${a.summary} ${a.categories.join(" ")}`.toLowerCase().includes(query.trim().toLowerCase());
+    (category === "all" || a.categories.includes(category)) &&
+    (!query.trim() || `${a.name} ${a.summary} ${a.categories.map(categoryLabel).join(" ")}`.toLowerCase().includes(query.trim().toLowerCase()));
   const shown = $derived(apps.catalogue.filter(matches));
   const statusTone = { running: "success", starting: "accent", unhealthy: "error", stopped: "neutral" } as const;
 
@@ -101,6 +107,34 @@
   let keepData = $state(true);
   let logsOpen = $state(false);
   let logs = $state("");
+  // Settings of an installed app: its shares and GPU use.
+  let configureOpen = $state(false);
+  let configureDetails = $state<AppDetails | null>(null);
+  let configureShares = $state<Record<string, string>>({});
+  let configureGpu = $state(false);
+  async function startConfigure() {
+    if (!managed) return;
+    const app = managed;
+    manageOpen = false;
+    configureDetails = null;
+    configureShares = Object.fromEntries(app.storage);
+    configureGpu = app.gpu;
+    configureOpen = true;
+    try {
+      configureDetails = await loadDetails(app.id);
+    } catch (e) {
+      configureOpen = false;
+      logs = describe(e);
+    }
+  }
+  const configureStorage = $derived(configureDetails?.permissions.storage.filter((s) => s.kind === "share") ?? []);
+  function configureRequest() {
+    if (!managed || !configureDetails || configureStorage.some((s) => !configureShares[s.key])) return null;
+    return { operation: "app-configure", params: { id: managed.id, storage: configureShares, gpu: configureGpu } };
+  }
+  // A screenshot shown large.
+  let viewing = $state<number | null>(null);
+  let viewerOpen = $state(false);
   function manage(app: InstalledApp) {
     managed = app;
     manageOpen = true;
@@ -140,14 +174,23 @@
   {#if apps.catalogueProblem}
     <Section><Row icon="triangle-alert" title={t("apps-catalogue-problem")} subtitle={apps.catalogueProblem} /></Section>
   {/if}
-  <div class="search"><SearchField bind:value={query} placeholder={t("apps-search")} /></div>
+  <div class="filters">
+    <div class="search"><SearchField bind:value={query} placeholder={t("apps-search")} /></div>
+    <div class="chips" role="group" aria-label={t("apps-categories")}>
+      {#each ["all", ...categories] as c (c)}
+        <button type="button" class="chip" class:on={category === c} aria-pressed={category === c} onclick={() => (category = c)}>
+          {c === "all" ? t("apps-category-all") : categoryLabel(c)}
+        </button>
+      {/each}
+    </div>
+  </div>
   {#if storage.pools.length === 0}
     <Section><Row icon="database" title={t("apps-need-pool")} subtitle={t("apps-need-pool-hint")} /></Section>
   {/if}
   <div class="grid">
     {#each shown as app (app.id)}
       <button type="button" class="card" onclick={() => openApp(app)}>
-        <AppTile id={app.id} name={app.name} hasIcon={app.hasIcon} />
+        <AppTile id={app.id} name={app.name} hasIcon={app.hasIcon} size={48} />
         <span class="text">
           <span class="name">{app.name}</span>
           <span class="summary">{app.summary}</span>
@@ -155,6 +198,7 @@
             {#if installedIds.has(app.id)}<Badge tone="success">{t("apps-badge-installed")}</Badge>{/if}
             {#if app.permissions.ai}<Badge>{t("apps-badge-ai")}</Badge>{/if}
             {#if app.permissions.gpu === "required"}<Badge>{t("apps-badge-gpu-required")}</Badge>{/if}
+            {#each app.categories as c (c)}<span class="category">{categoryLabel(c)}</span>{/each}
           </span>
         </span>
       </button>
@@ -203,6 +247,15 @@
       {#if detailsError}
         <p class="error" role="alert">{detailsError}</p>
       {:else if details}
+        {#if details.screenshots > 0}
+          <div class="shots" role="group" aria-label={t("apps-screenshots")}>
+            {#each Array.from({ length: details.screenshots }, (_, i) => i) as i (i)}
+              <button type="button" class="shot" onclick={() => { viewing = i; viewerOpen = true; }} aria-label={t("apps-screenshot-n", { n: i + 1, name: chosen.name })}>
+                <img src={screenshotUrl(chosen.id, i)} alt="" loading="lazy" />
+              </button>
+            {/each}
+          </div>
+        {/if}
         <p>{details.description}</p>
         <h3>{t("apps-it-may")}</h3>
         <ul>{#each describePermissions(details.permissions) as line, i (i)}<li>{line}</li>{/each}</ul>
@@ -278,7 +331,8 @@
           <Button icon="refresh-cw" onclick={() => control("restart")}>{t("apps-restart")}</Button>
           <Button icon="power" onclick={() => control("stop")}>{t("apps-stop")}</Button>
         {/if}
-        <Button icon="archive" onclick={showLogs}>{t("apps-logs")}</Button>
+        <Button icon="sliders-horizontal" onclick={startConfigure}>{t("apps-settings")}</Button>
+        <Button icon="scroll-text" onclick={showLogs}>{t("apps-logs")}</Button>
         <Button variant="ghost" icon="trash-2" onclick={() => { keepData = true; manageOpen = false; removeOpen = true; }}>{t("apps-remove")}</Button>
       </div>
     </div>
@@ -320,13 +374,79 @@
   {/snippet}
 </ChangeDialog>
 
+<ChangeDialog
+  bind:open={configureOpen}
+  title={t("apps-settings-title", { name: managed?.name ?? "" })}
+  confirm={t("apps-settings-confirm")}
+  done={t("apps-settings-done", { name: managed?.name ?? "" })}
+  request={configureRequest}
+  ondone={() => onchanged()}
+>
+  {#snippet form()}
+    <div class="form">
+      {#if !configureDetails}
+        <p class="meta">{t("loading")}</p>
+      {:else}
+        <p class="meta">{t("apps-settings-hint", { dataset: managed?.dataset ?? "" })}</p>
+        {#each configureStorage as s (s.key)}
+          {@const options = sharesFor(s.access)}
+          <SelectField label={s.label} bind:value={configureShares[s.key]} {options} hint={t(s.access === "rw" ? "apps-share-rw" : "apps-share-ro")} />
+        {/each}
+        {#if configureDetails.permissions.gpu === "optional"}
+          <div class="line">
+            <span>{t("apps-gpu")}<span class="hint">{configureDetails.gpuAvailable ? t("apps-gpu-hint") : t("apps-gpu-none")}</span></span>
+            <Switch label={t("apps-gpu")} bind:checked={configureGpu} disabled={!configureDetails.gpuAvailable} />
+          </div>
+        {/if}
+        {#if configureStorage.length === 0 && configureDetails.permissions.gpu !== "optional"}
+          <p class="meta">{t("apps-settings-none")}</p>
+        {/if}
+      {/if}
+    </div>
+  {/snippet}
+</ChangeDialog>
+
+<Dialog bind:open={viewerOpen} title={t("apps-screenshots")} wide>
+  {#if chosen && viewing !== null}
+    <img class="large" src={screenshotUrl(chosen.id, viewing)} alt={t("apps-screenshot-n", { n: viewing + 1, name: chosen.name })} />
+  {/if}
+  {#snippet actions()}
+    {#if details && viewing !== null && details.screenshots > 1}
+      {@const count = details.screenshots}
+      <Button icon="chevron-left" onclick={() => (viewing = ((viewing ?? 0) + count - 1) % count)}>{t("apps-screenshot-previous")}</Button>
+      <Button icon="chevron-right" onclick={() => (viewing = ((viewing ?? 0) + 1) % count)}>{t("apps-screenshot-next")}</Button>
+    {/if}
+    <Button autofocus onclick={() => (viewerOpen = false)}>{t("close")}</Button>
+  {/snippet}
+</Dialog>
+
 <Dialog bind:open={logsOpen} title={t("apps-logs-title", { name: managed?.name ?? "" })} wide>
   <pre class="logs">{logs}</pre>
   {#snippet actions()}<Button onclick={() => (logsOpen = false)}>{t("close")}</Button>{/snippet}
 </Dialog>
 
 <style>
+  .filters { display: flex; flex-direction: column; gap: var(--enz-space-5); }
   .search { max-width: 420px; }
+  .chips { display: flex; flex-wrap: wrap; gap: var(--enz-space-3); }
+  .chip {
+    height: 30px;
+    padding: 0 var(--enz-space-6);
+    border: var(--enz-stroke-hairline) solid var(--enz-border);
+    border-radius: var(--enz-shape-badge);
+    background: var(--enz-surface);
+    color: var(--enz-text);
+    font: inherit;
+    font-size: var(--enz-text-label);
+    cursor: pointer;
+  }
+  .chip:hover { background: var(--enz-surface-hover); }
+  .chip.on { border-color: transparent; background: var(--enz-sidebar-selected-bg); color: var(--enz-sidebar-selected-ink); font-weight: var(--enz-weight-semibold); }
+  .category { font-size: var(--enz-text-footnote); color: var(--enz-text-muted); }
+  .shots { display: flex; gap: var(--enz-space-4); overflow-x: auto; scroll-snap-type: x mandatory; padding-bottom: var(--enz-space-2); }
+  .shot { flex: none; padding: 0; border: 0; border-radius: var(--enz-shape-card); overflow: hidden; background: var(--enz-surface-alt); cursor: zoom-in; scroll-snap-align: start; }
+  .shot img { display: block; height: 220px; width: auto; max-width: 520px; object-fit: cover; }
+  .large { display: block; width: 100%; height: auto; max-height: 70vh; object-fit: contain; border-radius: var(--enz-shape-card); }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: var(--enz-space-6); }
   .card {
     display: flex;
