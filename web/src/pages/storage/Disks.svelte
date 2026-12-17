@@ -3,7 +3,7 @@
   import { bytes } from "../../lib/format";
   import { t } from "../../lib/i18n";
   import { roleLabel, roleNote, transportName } from "../../lib/storage/roles";
-  import { Badge, PageHeader, Row, Section } from "../../lib/ui";
+  import { Badge, Row, Section } from "../../lib/ui";
 
   let { storage }: { storage: StorageOverview } = $props();
   type Entry = StorageOverview["disks"][number];
@@ -14,7 +14,6 @@
   const healthTone = { good: "success", attention: "warning", failing: "error", unknown: "neutral" } as const;
 </script>
 
-<PageHeader title={t("disks-page-title")} description={t("disks-page-description")} />
 
 {#snippet disk(d: Entry, showRole: boolean)}
   {@const role = roleLabel(d.role)}

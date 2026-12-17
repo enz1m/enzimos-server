@@ -3,10 +3,27 @@
   import type { Account } from "../lib/api/generated/Account";
   import { describe } from "../lib/errors";
   import { t } from "../lib/i18n";
+  import OwnAccount from "../lib/account/OwnAccount.svelte";
   import SharePassword from "../lib/storage/SharePassword.svelte";
   import { Badge, Button, Dialog, PageHeader, Row, Section, Segmented, TextField, showToast } from "../lib/ui";
 
-  let { accounts, me, onchanged, open: initiallyOpen }: { accounts: Account[]; me: string; onchanged: () => void; open?: string } = $props();
+  // Everyone's own account on top; administrators also manage everyone.
+  let {
+    account,
+    admin,
+    accounts = [],
+    onchanged,
+    open: initiallyOpen,
+    preview,
+  }: {
+    account: Account;
+    admin: boolean;
+    accounts?: Account[];
+    onchanged: () => void;
+    open?: string;
+    preview?: "generated" | "change" | "off";
+  } = $props();
+  const me = $derived(account.name);
 
   const NAME = /^[a-z][a-z0-9_-]{0,31}$/;
   type Mode = { kind: "add" } | { kind: "user"; name: string } | { kind: "password"; name: string } | { kind: "remove"; name: string };
@@ -66,24 +83,32 @@
   );
 </script>
 
-<PageHeader title={t("users-title")} description={t("users-description")}>
-  {#snippet actions()}<Button variant="primary" size="lg" icon="user-plus" onclick={() => start({ kind: "add" })}>{t("users-add")}</Button>{/snippet}
-</PageHeader>
+{#if admin}
+  <PageHeader title={t("users-title")} description={t("users-description")}>
+    {#snippet actions()}<Button variant="primary" size="lg" icon="user-plus" onclick={() => start({ kind: "add" })}>{t("users-add")}</Button>{/snippet}
+  </PageHeader>
+{:else}
+  <PageHeader title={t("account-title")} description={t("account-description")} />
+{/if}
 
-<Section>
-  {#each accounts as account (account.name)}
-    <Row
-      icon="user"
-      title={account.name}
-      subtitle={[account.name === me ? t("user-you") : "", account.sharePassword ? "" : t("share-password-none-short")].filter(Boolean).join(" · ") || undefined}
-      onclick={() => start({ kind: "user", name: account.name })}
-    >
-      {#snippet trailing()}
-        <Badge tone={account.role === "admin" ? "accent" : "neutral"}>{t(`role-${account.role}`)}</Badge>
-      {/snippet}
-    </Row>
-  {/each}
-</Section>
+<OwnAccount {account} {onchanged} {preview} />
+
+{#if admin}
+  <Section title={t("users-everyone")}>
+    {#each accounts as other (other.name)}
+      <Row
+        icon="user"
+        title={other.name}
+        subtitle={[other.name === me ? t("user-you") : "", other.totpEnabled ? t("account-totp-badge") : "", other.sharePassword ? "" : t("share-password-none-short")].filter(Boolean).join(" · ") || undefined}
+        onclick={() => start({ kind: "user", name: other.name })}
+      >
+        {#snippet trailing()}
+          <Badge tone={other.role === "admin" ? "accent" : "neutral"}>{t(`role-${other.role}`)}</Badge>
+        {/snippet}
+      </Row>
+    {/each}
+  </Section>
+{/if}
 
 <Dialog bind:open {title} wide={mode.kind === "user"}>
   <div class="form">

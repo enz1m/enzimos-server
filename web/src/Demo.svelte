@@ -10,8 +10,9 @@
   import Overview from "./pages/Overview.svelte";
   import Setup from "./pages/Setup.svelte";
   import Workspace from "./pages/Workspace.svelte";
-  import AccountPage from "./pages/Account.svelte";
-  import { adminGroups } from "./lib/storage/navigation";
+  import Users from "./pages/Users.svelte";
+  import VirtualMachines from "./pages/VirtualMachines.svelte";
+  import { navigation } from "./lib/storage/navigation";
   import PlanReview from "./lib/storage/PlanReview.svelte";
   import { Button, Dialog } from "./lib/ui";
   import { storage as plainStorage, accounts, snapshots, poolPlan, importPlan, adoptPlan, parityPlan, adopted, incompleteImport, troubled, replacePlan, arrayReplacePlan, realImports } from "./demo-storage";
@@ -54,7 +55,12 @@
   const bootOff: BootSecurity = { ...bootOn, secureBoot: false, lockdown: "none" };
   // The screen is chosen once, from the address.
   const initial = untrack(() => screen);
-  let page = $state(["disks", "pools", "shares", "import", "snapshots", "users", "account", "settings", "apps", "devices", "servers"].includes(initial) ? initial : "overview");
+  let page = $state(["pools", "shares", "import", "snapshots", "users", "settings", "apps", "devices", "servers", "vms", "files"].includes(initial) ? initial : "overview");
+  // "account" and "share-…" show a member's view of their own account; "disks" the pools page's disks.
+  const member = initial === "account" || initial.startsWith("share-");
+  let poolTab = $state(initial === "disks" ? "disks" : "pools");
+  if (initial === "disks") page = "pools";
+  if (member) page = "users";
   if (initial === "devices-setup") page = "devices";
   if (initial === "servers-link" || initial === "servers-none") page = "servers";
   const reviews: Record<string, { plan: Record<string, unknown>; page: string; title: string; confirm: string; destructive?: boolean }> = {
@@ -90,7 +96,6 @@
   if (initial === "settings-boot-off" || initial.startsWith("updates")) page = "settings";
   const updateReview = initial === "updates-review" ? updatePlan : initial === "updates-rollback" ? rollbackPlan : null;
   const updateState = initial === "updates-current" ? upToDate : initial === "updates-unsupported" ? unsupported : demoUpdates;
-  if (initial.startsWith("share-")) page = "account";
 </script>
 
 {#if screen === "setup"}
@@ -102,14 +107,16 @@
 {:else}
   <AppShell>
     {#snippet sidebar()}
-      <Sidebar title="tower" groups={[{ items: [{ id: "overview", label: t("nav-overview"), icon: "layout-dashboard" }, { id: "account", label: t("nav-account"), icon: "user" }, { id: "devices", label: t("nav-devices"), icon: "laptop" }] }, ...adminGroups()]} bind:selected={page} />
+      <Sidebar title="tower" groups={navigation(!member)} bind:selected={page} />
     {/snippet}
     {#snippet trailing()}
-      <span class="account">anna</span>
+      <span class="account">{member ? accounts[1].name : "anna"}</span>
       <IconButton icon="log-out" label={t("sign-out")} />
     {/snippet}
-    {#if page === "account"}
-      <AccountPage account={{ ...accounts[0], sharePassword: initial !== "account" }} onchanged={() => {}} preview={initial === "share-generated" ? "generated" : initial === "share-change" ? "change" : initial === "share-off" ? "off" : undefined} />
+    {#if member}
+      <Users account={{ ...accounts[1], sharePassword: initial !== "account" }} admin={false} onchanged={() => {}} preview={initial === "share-generated" ? "generated" : initial === "share-change" ? "change" : initial === "share-off" ? "off" : undefined} />
+    {:else if page === "vms"}
+      <VirtualMachines />
     {:else if page === "devices"}
       <Devices admin server="tower" load={async () => (initial === "devices-setup" ? { ...demoDevices, backupsReady: false } : demoDevices)} loadStorage={async () => (initial === "devices-setup" ? storage : { ...storage, backups: "tank/backups" })} />
     {:else if page === "servers"}
@@ -119,7 +126,7 @@
     {:else if page === "overview"}
       <Overview {stats} {cpuHistory} {networkHistory} {notifications} onread={() => {}} loadDisks={async () => disks} />
     {:else}
-      <Workspace {page} me="anna" server="tower" loadStorage={async () => storage} loadAccounts={async () => accounts} loadSnapshots={async () => snapshots} loadSettings={async () => ({ timeZone: "Europe/Dublin", timeZones: ["America/New_York", "Europe/Dublin", "UTC"], bootSecurity: initial === "settings-boot-off" ? bootOff : bootOn })} showApp={initial === "app-details" ? "immich" : undefined} manageApp={initial === "app-manage" ? "jellyfin" : undefined} openUser={initial === "user-dialog" ? "ben" : undefined} openShare={initial === "nfs-share" ? "media" : initial === "tm-share" ? "photos" : undefined} loadApps={async () => (initial === "apps-store" || initial === "app-review" || initial === "app-details" ? { ...demoApps, installed: [] } : demoApps)} loadAppDetails={async () => immichDetails} loadAppLogs={async () => ({ logs: "" })} />
+      <Workspace {page} account={accounts[0]} {poolTab} server="tower" loadStorage={async () => storage} loadAccounts={async () => accounts} loadSnapshots={async () => snapshots} loadSettings={async () => ({ timeZone: "Europe/Dublin", timeZones: ["America/New_York", "Europe/Dublin", "UTC"], bootSecurity: initial === "settings-boot-off" ? bootOff : bootOn })} showApp={initial === "app-details" ? "immich" : undefined} manageApp={initial === "app-manage" ? "jellyfin" : undefined} openUser={initial === "user-dialog" ? "ben" : undefined} openShare={initial === "nfs-share" ? "media" : initial === "tm-share" ? "photos" : undefined} loadApps={async () => (initial === "apps-store" || initial === "app-review" || initial === "app-details" ? { ...demoApps, installed: [] } : demoApps)} loadAppDetails={async () => immichDetails} loadAppLogs={async () => ({ logs: "" })} />
     {/if}
   </AppShell>
   {#if initial === "pairing-code"}

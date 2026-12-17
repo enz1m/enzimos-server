@@ -10,6 +10,8 @@ import type { Device } from "./generated/Device";
 import type { DeviceList } from "./generated/DeviceList";
 import type { ApiError } from "./generated/ApiError";
 import type { Disk } from "./generated/Disk";
+import type { TotpSetup } from "./generated/TotpSetup";
+import type { RecoveryCodes } from "./generated/RecoveryCodes";
 import type { Health } from "./generated/Health";
 import type { LoginResponse } from "./generated/LoginResponse";
 import type { Notification } from "./generated/Notification";
@@ -90,6 +92,11 @@ export const api = {
   loginCode: (pendingToken: string, code: string) =>
     request<LoginResponse>("POST", "/auth/login/totp", { pendingToken, code }),
   logout: () => request<void>("POST", "/auth/logout", {}),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    request<void>("POST", "/auth/password", { currentPassword, newPassword }),
+  totpSetup: () => request<TotpSetup>("POST", "/auth/totp/setup", {}),
+  totpEnable: (code: string) => request<RecoveryCodes>("POST", "/auth/totp/enable", { code }),
+  totpDisable: (code: string) => request<void>("POST", "/auth/totp/disable", { code }),
   disks: () => request<Disk[]>("GET", "/disks"),
   notifications: () => request<Notification[]>("GET", "/notifications"),
   markRead: (upTo: number) => request<void>("POST", "/notifications/read", { upTo }),

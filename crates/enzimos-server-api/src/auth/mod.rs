@@ -554,10 +554,34 @@ async fn totp_setup(State(state): State<AppState>, signed_in: SignedIn) -> Resul
         .store
         .run(move |conn| store::set_totp_pending(conn, id, Some(&secret)))
         .await?;
+    let uri = totp::uri(ISSUER, &signed_in.account.name, &secret);
     Ok(Json(TotpSetup {
         secret: totp::encode_secret(&secret),
-        uri: totp::uri(ISSUER, &signed_in.account.name, &secret),
+        qr_svg: qr_svg(&uri)?,
+        uri,
     }))
+}
+
+/// `text` as a QR code: one SVG path of dark modules, with a quiet zone.
+fn qr_svg(text: &str) -> Result<String> {
+    let code = qrcode::QrCode::new(text.as_bytes()).map_err(|e| Error::internal(e.to_string()))?;
+    let width = code.width();
+    let colors = code.to_colors();
+    let mut path = String::new();
+    for (i, color) in colors.iter().enumerate() {
+        if *color == qrcode::Color::Dark {
+            let _ = std::fmt::Write::write_fmt(
+                &mut path,
+                format_args!("M{} {}h1v1h-1z", i % width + 4, i / width + 4),
+            );
+        }
+    }
+    let size = width + 8;
+    Ok(format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {size} {size}\" \
+         shape-rendering=\"crispEdges\"><rect width=\"{size}\" height=\"{size}\" fill=\"#fff\"/>\
+         <path fill=\"#000\" d=\"{path}\"/></svg>"
+    ))
 }
 
 async fn totp_enable(

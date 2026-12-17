@@ -9,9 +9,10 @@
   import { t } from "../../lib/i18n";
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
   import { transportName } from "../../lib/storage/roles";
+  import Disks from "./Disks.svelte";
   import { Badge, Button, Icon, Meter, PageHeader, Row, Section, Segmented, Select, TextField, showToast } from "../../lib/ui";
 
-  let { storage, onchanged }: { storage: StorageOverview; onchanged: () => void } = $props();
+  let { storage, onchanged, tab = $bindable("pools") }: { storage: StorageOverview; onchanged: () => void; tab?: string } = $props();
 
   const NAME = /^[a-z][a-z0-9_-]{0,31}$/;
   const empty = $derived(storage.disks.filter((d) => d.role.kind === "empty"));
@@ -113,12 +114,25 @@
   }
 </script>
 
-<PageHeader title={t("pools-title")} description={t("pools-description")}>
+<PageHeader title={t("pools-title")} description={tab === "disks" ? t("disks-page-description") : t("pools-description")}>
   {#snippet actions()}
-    <Button variant="primary" size="lg" icon="plus" disabled={empty.length === 0} onclick={startPool}>{t("pools-new")}</Button>
+    <Segmented
+      label={t("pools-view")}
+      bind:value={tab}
+      options={[
+        { value: "pools", label: t("pools-tab", { count: storage.pools.length }) },
+        { value: "disks", label: t("disks-tab", { count: storage.disks.length }) },
+      ]}
+    />
+    {#if tab === "pools"}
+      <Button variant="primary" size="lg" icon="plus" disabled={empty.length === 0} onclick={startPool}>{t("pools-new")}</Button>
+    {/if}
   {/snippet}
 </PageHeader>
 
+{#if tab === "disks"}
+  <Disks {storage} />
+{:else}
 {#if storage.pools.length === 0}
   <Section>
     <Row icon="database" title={t("pools-none")} subtitle={empty.length ? t("pools-none-hint", { count: empty.length }) : t("pools-none-no-disks")} />
@@ -195,6 +209,7 @@
     {/if}
   </Section>
 {/each}
+{/if}
 
 <ChangeDialog
   bind:open={creating}

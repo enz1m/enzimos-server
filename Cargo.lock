@@ -704,6 +704,7 @@ dependencies = [
  "mdns-sd",
  "nix",
  "proptest",
+ "qrcode",
  "rcgen",
  "rusqlite",
  "rustls",

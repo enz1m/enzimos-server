@@ -10,8 +10,9 @@
   import Overview from "./pages/Overview.svelte";
   import Setup from "./pages/Setup.svelte";
   import Workspace from "./pages/Workspace.svelte";
-  import AccountPage from "./pages/Account.svelte";
-  import { adminGroups } from "./lib/storage/navigation";
+  import Users from "./pages/Users.svelte";
+  import VirtualMachines from "./pages/VirtualMachines.svelte";
+  import { navigation } from "./lib/storage/navigation";
   import type { PendingPairing } from "./lib/api/generated/PendingPairing";
   import PairingCode from "./lib/devices/PairingCode.svelte";
   import Devices from "./pages/Devices.svelte";
@@ -118,16 +119,9 @@
     notifications = notifications.map((n) => ({ ...n, read: true }));
   }
 
-  const groups = $derived<SidebarGroup[]>([
-    {
-      items: [
-        { id: "overview", label: t("nav-overview"), icon: "layout-dashboard" },
-        { id: "account", label: t("nav-account"), icon: "user" },
-        { id: "devices", label: t("nav-devices"), icon: "laptop" },
-      ],
-    },
-    ...(session?.account.role === "admin" ? adminGroups() : []),
-  ]);
+  const admin = $derived(session?.account.role === "admin");
+  const groups = $derived<SidebarGroup[]>(navigation(admin));
+  const refreshSession = () => api.session().then((s) => (session = s)).catch(() => {});
 </script>
 
 {#if view.kind === "setup"}
@@ -147,12 +141,14 @@
       <Overview {stats} {cpuHistory} {networkHistory} {notifications} onread={markRead} />
     {:else if page === "devices"}
       <Devices admin={session.account.role === "admin"} {server} version={devicesVersion} />
-    {:else if page === "servers" && session.account.role === "admin"}
+    {:else if page === "servers" && admin}
       <Servers {server} version={devicesVersion} />
-    {:else if page === "account"}
-      <AccountPage account={session.account} onchanged={() => api.session().then((s) => (session = s)).catch(() => {})} />
-    {:else}
-      <Workspace {page} me={session.account.name} {server} onnavigate={(next) => (page = next)} />
+    {:else if page === "vms" && admin}
+      <VirtualMachines />
+    {:else if page === "users" && !admin}
+      <Users account={session.account} admin={false} onchanged={refreshSession} />
+    {:else if admin}
+      <Workspace {page} account={session.account} {server} onnavigate={(next) => (page = next)} onaccount={refreshSession} />
     {/if}
   </AppShell>
 {/if}

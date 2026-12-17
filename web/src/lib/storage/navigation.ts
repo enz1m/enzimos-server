@@ -1,14 +1,37 @@
 import { t } from "../i18n";
 import type { SidebarGroup } from "../ui";
 
-/** The sidebar groups administrators see below the overview. */
-export function adminGroups(): SidebarGroup[] {
+/**
+ * The sidebar. Everyone has the overview, their files, devices and their
+ * account; administrators also run apps, storage and the system. Pools come
+ * first under storage, since they are where the data lives; disks are a page
+ * inside pools.
+ */
+export function navigation(admin: boolean): SidebarGroup[] {
+  if (!admin) {
+    return [
+      {
+        items: [
+          { id: "overview", label: t("nav-overview"), icon: "layout-dashboard" },
+          { id: "files", label: t("nav-files"), icon: "folder-open" },
+          { id: "devices", label: t("nav-devices"), icon: "laptop" },
+          { id: "users", label: t("nav-account"), icon: "user" },
+        ],
+      },
+    ];
+  }
   return [
-    { items: [{ id: "apps", label: t("nav-apps"), icon: "package" }] },
+    {
+      items: [
+        { id: "overview", label: t("nav-overview"), icon: "layout-dashboard" },
+        { id: "apps", label: t("nav-apps"), icon: "package" },
+        { id: "files", label: t("nav-files"), icon: "folder-open" },
+        { id: "devices", label: t("nav-devices"), icon: "laptop" },
+      ],
+    },
     {
       label: t("nav-group-storage"),
       items: [
-        { id: "disks", label: t("nav-disks"), icon: "hard-drive" },
         { id: "pools", label: t("nav-pools"), icon: "database" },
         { id: "shares", label: t("nav-shares"), icon: "share-2" },
         { id: "snapshots", label: t("nav-snapshots"), icon: "history" },
@@ -18,6 +41,7 @@ export function adminGroups(): SidebarGroup[] {
     {
       label: t("nav-group-system"),
       items: [
+        { id: "vms", label: t("nav-vms"), icon: "monitor" },
         { id: "servers", label: t("nav-servers"), icon: "server" },
         { id: "users", label: t("nav-users"), icon: "users" },
         { id: "settings", label: t("nav-settings"), icon: "settings" },
@@ -25,3 +49,4 @@ export function adminGroups(): SidebarGroup[] {
     },
   ];
 }
+

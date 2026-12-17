@@ -9,7 +9,6 @@
   import { describe } from "../lib/errors";
   import { t } from "../lib/i18n";
   import { Row, Section } from "../lib/ui";
-  import Disks from "./storage/Disks.svelte";
   import Import from "./storage/Import.svelte";
   import Pools from "./storage/Pools.svelte";
   import Shares from "./storage/Shares.svelte";
@@ -23,7 +22,7 @@
 
   let {
     page,
-    me,
+    account,
     server,
     loadStorage = api.storage,
     loadAccounts = api.accounts,
@@ -37,9 +36,11 @@
     openUser,
     openShare,
     onnavigate,
+    onaccount,
+    poolTab = $bindable("pools"),
   }: {
     page: string;
-    me: string;
+    account: Account;
     server: string;
     loadStorage?: () => Promise<StorageOverview>;
     loadAccounts?: () => Promise<Account[]>;
@@ -53,7 +54,12 @@
     openUser?: string;
     openShare?: string;
     onnavigate?: (page: string) => void;
+    /** The signed-in account changed (its password or two-step sign-in). */
+    onaccount?: () => void;
+    /** The pools page's view: its pools or the disks. */
+    poolTab?: string;
   } = $props();
+  const me = $derived(account.name);
 
   let storage = $state<StorageOverview | null>(null);
   let accounts = $state<Account[]>([]);
@@ -89,7 +95,7 @@
 {:else if error && !storage}
   <Section><Row icon="triangle-alert" title={t("storage-unavailable")} subtitle={error} /></Section>
 {:else if page === "users"}
-  <Users {accounts} {me} onchanged={refresh} open={openUser} />
+  <Users {account} admin {accounts} onchanged={() => { refresh(); onaccount?.(); }} open={openUser} />
 {:else if !storage}
   <p class="loading">{t("loading")}</p>
 {:else if page === "apps"}
@@ -98,10 +104,8 @@
   {:else}
     <p class="loading">{t("loading")}</p>
   {/if}
-{:else if page === "disks"}
-  <Disks {storage} />
 {:else if page === "pools"}
-  <Pools {storage} onchanged={refresh} />
+  <Pools {storage} onchanged={refresh} bind:tab={poolTab} />
 {:else if page === "shares"}
   <Shares {storage} {accounts} {server} onchanged={refresh} open={openShare} />
 {:else if page === "import"}

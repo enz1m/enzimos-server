@@ -137,6 +137,8 @@ pub struct TotpSetup {
     pub secret: String,
     /// `otpauth://` URI for a QR code.
     pub uri: String,
+    /// The URI as a QR code: an SVG with black modules on white.
+    pub qr_svg: String,
 }
 }
 
