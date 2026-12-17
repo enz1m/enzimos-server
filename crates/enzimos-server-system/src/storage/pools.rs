@@ -49,6 +49,15 @@ pub fn select_empty(
             .iter()
             .find(|d| &d.disk.id == id)
             .ok_or_else(|| Refusal("disk-not-found", id.clone()))?;
+        if super::burnin::running(id) {
+            return Err(Refusal(
+                "disk-busy",
+                format!(
+                    "{} {} is being burned in",
+                    disk.disk.model, disk.disk.serial
+                ),
+            ));
+        }
         if disk.role != DiskRole::Empty {
             return Err(Refusal(
                 "disk-not-empty",

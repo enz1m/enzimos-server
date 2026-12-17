@@ -183,6 +183,59 @@ pub fn temperature_level(
     }
 }
 
+/// Tells once when each disk burn-in ends.
+async fn check_burn_ins(state: &AppState) {
+    let Ok(list) = state.system.query("burn-ins").await else {
+        return;
+    };
+    for b in list.as_array().into_iter().flatten() {
+        let (Some(result), Some(disk), Some(started)) = (
+            b["result"].as_str(),
+            b["disk"].as_str(),
+            b["started"].as_i64(),
+        ) else {
+            continue;
+        };
+        let key = format!("burn-in:{disk}:{started}");
+        let lookup = key.clone();
+        if state
+            .store
+            .run(move |conn| store::setting(conn, &lookup))
+            .await
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            continue;
+        }
+        let label = format!(
+            "{} ({})",
+            b["model"].as_str().unwrap_or("disk"),
+            b["serial"].as_str().unwrap_or("")
+        );
+        let detail = b["detail"].as_str().unwrap_or("").to_owned();
+        let (level, title) = match result {
+            "passed" => (
+                NotificationLevel::Success,
+                format!("Disk {label} passed its burn-in"),
+            ),
+            "stopped" => (
+                NotificationLevel::Warning,
+                format!("The burn-in of {label} stopped"),
+            ),
+            _ => (
+                NotificationLevel::Error,
+                format!("Disk {label} failed its burn-in"),
+            ),
+        };
+        let _ = state
+            .store
+            .run(move |conn| store::set_setting(conn, &key, Some("1")))
+            .await;
+        let _ = notify_about(state, "burn-in", level, title, detail).await;
+    }
+}
+
 /// Tells when a disk gets too warm, gets hot, or cools down again.
 async fn check_temperatures(state: &AppState, disks: &[Disk]) {
     let limits = state
@@ -425,6 +478,15 @@ pub async fn check_pools(state: &AppState) -> Result<()> {
 /// [`DISK_CHECK_INTERVAL`] for as long as the service runs.
 pub fn spawn_background(state: AppState) {
     crate::alerts::spawn_summary(state.clone());
+    // A finished burn-in is told within a minute.
+    let burn_in_state = state.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(60));
+        loop {
+            interval.tick().await;
+            check_burn_ins(&burn_in_state).await;
+        }
+    });
     let stats_state = state.clone();
     tokio::spawn(async move {
         let mut sampler = Sampler::default();

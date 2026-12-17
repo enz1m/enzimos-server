@@ -6,6 +6,7 @@
 
 pub mod array;
 pub mod backups;
+pub mod burnin;
 pub mod health;
 pub mod import;
 pub mod inventory;

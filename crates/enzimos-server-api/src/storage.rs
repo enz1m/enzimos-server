@@ -32,6 +32,8 @@ pub const OPERATIONS: &[&str] = &[
     "pool-check-set",
     "pool-check-run",
     "smart-test",
+    "disk-burn-in",
+    "disk-burn-in-stop",
     "smart-settings-set",
     "disk-replace",
     "share-set",
@@ -57,6 +59,7 @@ pub fn routes() -> Router<AppState> {
         .route("/storage/snapshots", get(snapshots))
         .route("/storage/disks/{id}/smart", get(smart))
         .route("/storage/smart-settings", get(smart_settings))
+        .route("/storage/burn-ins", get(burn_ins))
         .route("/operations", post(plan))
         .route("/operations/{id}", get(status))
         .route("/operations/{id}/submit", post(submit))
@@ -225,6 +228,11 @@ async fn smart_settings(
     _admin: Admin,
 ) -> Result<Json<serde_json::Value>> {
     Ok(Json(state.system.query("smart-settings").await?))
+}
+
+/// `GET /api/v1/storage/burn-ins`: running and finished disk burn-ins.
+async fn burn_ins(State(state): State<AppState>, _admin: Admin) -> Result<Json<serde_json::Value>> {
+    Ok(Json(state.system.query("burn-ins").await?))
 }
 
 async fn overview(State(state): State<AppState>, _admin: Admin) -> Result<Json<StorageOverview>> {

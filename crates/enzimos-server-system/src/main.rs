@@ -5,11 +5,12 @@ use enzimos_server_system::apps;
 use enzimos_server_system::query::Disks;
 use enzimos_server_system::storage::state::StateFiles;
 use enzimos_server_system::storage::{
-    array, backups, health, import, layout, pools, queries, replace, shares, smart, snapshots,
+    array, backups, burnin, health, import, layout, pools, queries, replace, shares, smart,
+    snapshots,
 };
 use enzimos_server_system::{BUS_NAME, OBJECT_PATH, Queries, Registry, Service, Store, update};
 
-const USAGE: &str = "usage: enzimos-server-system [--state-dir DIR] [--allow-user NAME]...\n       enzimos-server-system --snapshot-tick-at UNIX_SECONDS\n       enzimos-server-system --update-recover | --update-boot-check";
+const USAGE: &str = "usage: enzimos-server-system [--state-dir DIR] [--allow-user NAME]...\n       enzimos-server-system --snapshot-tick-at UNIX_SECONDS\n       enzimos-server-system --update-recover | --update-boot-check\n       enzimos-server-system --burn-in DISK_ID DEVICE write|read";
 /// How often the snapshot schedule runs.
 const SNAPSHOT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
@@ -72,6 +73,15 @@ async fn main() -> ExitCode {
         match (arg.as_str(), args.next()) {
             ("--state-dir", Some(dir)) => state_dir = dir.into(),
             ("--allow-user", Some(user)) => users.push(user),
+            // A disk burn-in, run by its own transient unit.
+            ("--burn-in", Some(_)) => {
+                let a: Vec<String> = std::env::args().skip(2).collect();
+                if a.len() != 3 {
+                    eprintln!("{USAGE}");
+                    std::process::exit(2);
+                }
+                std::process::exit(burnin::run_cli(&a[0], &a[1], &a[2]));
+            }
             // Runs the snapshot schedule once as if it were that time: for
             // administrators and tests. The running service is not involved.
             ("--snapshot-tick-at", Some(at)) => {
@@ -149,6 +159,10 @@ async fn main() -> ExitCode {
             state: storage.clone(),
             apps: apps.clone(),
         })
+        .with(burnin::Start {
+            state: storage.clone(),
+        })
+        .with(burnin::Stop)
         .with(smart::TestNow {
             state: storage.clone(),
         })
@@ -196,6 +210,7 @@ async fn main() -> ExitCode {
             .with(apps::IconQuery(apps.clone()))
             .with(apps::ScreenshotQuery(apps.clone()))
             .with(enzimos_server_system::power::LogsQuery)
+            .with(burnin::List)
             .with(smart::DetailsQuery {
                 state: storage.clone(),
             })
