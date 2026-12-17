@@ -29,6 +29,7 @@ disable docker.socket
 # Samba starts when the first share is created.
 disable smb.service
 disable nmb.service
+disable wsdd.service
 # The server uses NetworkManager; networkd would wait for links it never manages.
 disable systemd-networkd.service
 disable systemd-networkd-wait-online.service

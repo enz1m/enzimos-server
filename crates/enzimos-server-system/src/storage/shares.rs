@@ -199,25 +199,31 @@ pub fn apply(state: &StateFiles) -> Result<(), Refusal> {
     )?;
     std::fs::rename(&temporary, SMB_CONF)
         .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
-    // The server zone opens SMB only while something is shared. With
+    // The server zone opens SMB (and WS-Discovery, which lets Windows list
+    // the server under Network) only while something is shared. With
     // firewalld stopped, only its saved configuration changes.
-    let service = if shares.is_empty() {
-        "--remove-service=samba"
+    let verb = if shares.is_empty() {
+        "--remove-service"
     } else {
-        "--add-service=samba"
+        "--add-service"
     };
-    if try_run("systemctl", &["is-active", "--quiet", "firewalld.service"]).is_some() {
-        let _ = try_run("firewall-cmd", &["--zone=enzimos-server", service]);
-        let _ = try_run(
-            "firewall-cmd",
-            &["--permanent", "--zone=enzimos-server", service],
-        );
-    } else {
-        let _ = try_run("firewall-offline-cmd", &["--zone=enzimos-server", service]);
+    for name in ["samba", "ws-discovery", "ws-discovery-udp"] {
+        let service = format!("{verb}={name}");
+        if try_run("systemctl", &["is-active", "--quiet", "firewalld.service"]).is_some() {
+            let _ = try_run("firewall-cmd", &["--zone=enzimos-server", &service]);
+            let _ = try_run(
+                "firewall-cmd",
+                &["--permanent", "--zone=enzimos-server", &service],
+            );
+        } else {
+            let _ = try_run("firewall-offline-cmd", &["--zone=enzimos-server", &service]);
+        }
     }
     if shares.is_empty() {
         let _ = try_run("systemctl", &["disable", "--now", "smb.service"]);
+        let _ = try_run("systemctl", &["disable", "--now", "wsdd.service"]);
     } else {
+        let _ = try_run("systemctl", &["enable", "--now", "wsdd.service"]);
         run(
             "share-config-failed",
             "systemctl",
