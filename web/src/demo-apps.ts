@@ -24,6 +24,8 @@ export const apps: AppsOverview = {
     { id: "jellyfin", name: "Jellyfin", version: "12.3", status: "running", webUrl: "https://tower-jellyfin.local", webPort: 8096, plainUrl: "http://tower.local:8096", dataset: "tank/app-jellyfin", gpu: true, storage: [["media", "media"], ["data", "/srv/pools/tank/app-jellyfin/data"]], update: "12.4", updateExpansions: [{ kind: "port", value: "1900/udp" }, { kind: "capability", value: "NET_BIND_SERVICE" }], manualMigrations: false, hasIcon: true },
     { id: "vaultwarden", name: "Vaultwarden", version: "1.37.5", status: "running", webUrl: "https://tower-vaultwarden.local", webPort: 8080, plainUrl: "http://tower.local:8080", dataset: "tank/app-vaultwarden", gpu: false, storage: [], updateExpansions: [], manualMigrations: false, hasIcon: true },
     { id: "uptime-kuma", name: "Uptime Kuma", version: "2", status: "unhealthy", webUrl: "https://tower-uptime-kuma.local", webPort: 3001, plainUrl: "http://tower.local:3001", dataset: "tank/app-uptime-kuma", gpu: false, storage: [], updateExpansions: [], manualMigrations: false, hasIcon: true },
+    { id: "immich", name: "Immich", version: "3.4.2", status: "running", webUrl: "https://tower-immich.local", webPort: 2283, plainUrl: "http://tower.local:2283", dataset: "tank/app-immich", gpu: true, storage: [["photos", "photos"]], updateExpansions: [], manualMigrations: true, hasIcon: true },
+    { id: "syncthing", name: "Syncthing", version: "2.2.0", status: "stopped", webUrl: "https://tower-syncthing.local", webPort: 8384, plainUrl: "http://tower.local:8384", dataset: "tank/app-syncthing", gpu: false, storage: [["sync", "documents"]], updateExpansions: [], manualMigrations: false, hasIcon: true },
   ],
   plainWebPorts: true,
 };

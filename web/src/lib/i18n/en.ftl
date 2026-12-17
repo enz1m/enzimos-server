@@ -59,6 +59,26 @@ stat-network = Network
 stat-network-value = ↓ { $down }/s
 stat-network-detail = ↑ { $up }/s sent
 stat-uptime = Running for
+stat-storage = Storage
+stat-storage-detail = { $used } of { $size } in { $count ->
+    [one] one pool
+   *[other] { $count } pools
+}
+stat-storage-none = No pools yet
+overview-apps = Apps
+overview-apps-all = All apps
+overview-app-open = Open { $name }
+overview-app-start = Start { $name }
+overview-app-stop = Stop { $name }
+overview-pools = Pools
+overview-pools-all = Manage pools
+overview-pool-free = { $free } free of { $size }
+overview-disks-all = All disks
+overview-disks-summary = { $count ->
+    [one] One disk
+   *[other] { $count } disks
+}, { $healthy } healthy
+overview-disks-fine = No disk needs attention
 disks-title = Disks
 disks-description = Every disk in this server and what SMART reports about it.
 disks-empty = No disks found.

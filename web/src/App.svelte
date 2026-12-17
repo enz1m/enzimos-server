@@ -23,6 +23,12 @@
   let session = $state<Session | null>(null);
   let server = $state("");
   let page = $state("overview");
+  let poolTab = $state("pools");
+  // Links between pages; "disks" is the pools page's disks.
+  function go(next: string) {
+    poolTab = next === "disks" ? "disks" : "pools";
+    page = next === "disks" ? "pools" : next;
+  }
   let stats = $state<SystemStats | null>(null);
   let cpuHistory = $state<number[]>([]);
   let networkHistory = $state<number[]>([]);
@@ -138,7 +144,7 @@
       <IconButton icon="log-out" label={t("sign-out")} onclick={signOut} />
     {/snippet}
     {#if page === "overview"}
-      <Overview {stats} {cpuHistory} {networkHistory} {notifications} onread={markRead} />
+      <Overview {stats} {cpuHistory} {networkHistory} {notifications} onread={markRead} {admin} onnavigate={go} />
     {:else if page === "devices"}
       <Devices admin={session.account.role === "admin"} {server} version={devicesVersion} />
     {:else if page === "servers" && admin}
@@ -148,7 +154,7 @@
     {:else if page === "users" && !admin}
       <Users account={session.account} admin={false} onchanged={refreshSession} />
     {:else if admin}
-      <Workspace {page} account={session.account} {server} onnavigate={(next) => (page = next)} onaccount={refreshSession} />
+      <Workspace {page} account={session.account} {server} onnavigate={go} onaccount={refreshSession} bind:poolTab />
     {/if}
   </AppShell>
 {/if}
