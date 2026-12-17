@@ -308,7 +308,7 @@ fn replace(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Va
                     "zpool",
                     &["labelclear", "-f", &format!("{old_by_id}-part1")],
                 );
-                let _ = try_run("wipefs", &["--all", "--force", &old_by_id]);
+                let _ = super::layout::wipe(&old_by_id);
             }
         }
         PoolKind::Btrfs => replace_btrfs(&pool, &old_by_id, new, progress)?,

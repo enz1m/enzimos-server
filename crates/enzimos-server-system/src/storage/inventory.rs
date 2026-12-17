@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use enzimos_server_protocol::{DiskRole, StorageDisk};
+use enzimos_server_protocol::{DiskRole, PoolKind, StorageDisk};
 use serde_json::Value;
 
 use super::state::Durable;
@@ -314,9 +314,13 @@ pub fn parse_zpool_devices(output: &str) -> BTreeMap<String, String> {
     let mut devices = BTreeMap::new();
     let mut pool = String::new();
     for line in output.lines() {
-        let first = line.split('\t').next().unwrap_or_default();
-        // Class headers (`cache`, `special`, ...) are printed like pools.
-        if !line.starts_with('\t') && !super::layout::CLASSES.iter().any(|(c, _)| *c == first) {
+        let first = line.trim_start().split('\t').next().unwrap_or_default();
+        // Class headers (`cache`, `special`, ...) and some class members are
+        // printed without indentation, like pools; devices are paths.
+        if !line.starts_with('\t')
+            && !first.starts_with('/')
+            && !super::layout::CLASSES.iter().any(|(c, _)| *c == first)
+        {
             pool = first.to_owned();
         } else if let Some(device) = line.trim_start().split('\t').next()
             && let Some(name) = device.strip_prefix("/dev/")
@@ -473,6 +477,26 @@ pub fn gather(managed: &Durable) -> Result<Vec<StorageDisk>, Refusal> {
     }
     if let Some(out) = try_run("zpool", &["list", "-v", "-H", "-P", "-L"]) {
         context.zfs_devices = parse_zpool_devices(&out);
+    }
+    // Every member the pool's status names, cache and special disks
+    // included, by its kernel name.
+    for pool in context
+        .managed
+        .pools
+        .iter()
+        .filter(|p| p.kind == PoolKind::Zfs)
+    {
+        for vdev in super::layout::vdevs(&pool.name).0 {
+            for path in vdev.disks {
+                if let Ok(real) = std::fs::canonicalize(&path)
+                    && let Some(name) = real.file_name().and_then(|n| n.to_str())
+                {
+                    context
+                        .zfs_devices
+                        .insert(name.to_owned(), pool.name.clone());
+                }
+            }
+        }
     }
     context.lvm = lvm_volumes();
     let roles = classify_all(&disks, &context);
@@ -775,11 +799,12 @@ mod tests {
             }
         );
         let devices = parse_zpool_devices(
-            "tank\t7.50G\t1M\t-\n\tmirror-0\t7.50G\t1M\n\t/dev/vdb1\t-\t-\n\t/dev/vdc1\t-\t-\ncache\t-\t-\n\t/dev/vdd1\t-\t-\nfast\t1G\n\t/dev/nvme0n1p1\t-\n",
+            "tank\t7.50G\t1M\t-\n\tmirror-0\t7.50G\t1M\n\t/dev/vdb1\t-\t-\n\t/dev/vdc1\t-\t-\ncache\t-\t-\n\t/dev/vdd1\t-\t-\n/dev/vde1\t-\t-\nfast\t1G\n\t/dev/nvme0n1p1\t-\n",
         );
         assert_eq!(devices["vdb1"], "tank");
         assert_eq!(devices["vdc1"], "tank");
         assert_eq!(devices["vdd1"], "tank");
+        assert_eq!(devices["vde1"], "tank");
         assert_eq!(devices["nvme0n1p1"], "fast");
         assert!(!devices.contains_key("mirror-0"));
     }

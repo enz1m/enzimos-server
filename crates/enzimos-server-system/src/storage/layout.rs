@@ -490,8 +490,8 @@ impl Provider for PoolRemoveDevice {
 }
 
 /// Clears every signature from a disk and its partitions, so it shows as
-/// empty.
-fn wipe(by_id: &str) -> Result<(), Refusal> {
+/// empty, and has the kernel forget the partitions.
+pub fn wipe(by_id: &str) -> Result<(), Refusal> {
     let listed = run("command-failed", "lsblk", &["-nrpo", "NAME", by_id])?;
     let mut devices: Vec<&str> = listed
         .lines()
@@ -502,6 +502,16 @@ fn wipe(by_id: &str) -> Result<(), Refusal> {
     devices.reverse();
     for device in devices {
         run("command-failed", "wipefs", &["--all", "--force", device])?;
+    }
+    // The kernel keeps the old partitions until it reads the table again;
+    // a disk ZFS just let go of can stay busy for a moment.
+    for _ in 0..15 {
+        if try_run("blockdev", &["--rereadpt", by_id]).is_some()
+            || try_run("partx", &["-d", by_id]).is_some()
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
     }
     let _ = try_run("udevadm", &["settle"]);
     Ok(())
