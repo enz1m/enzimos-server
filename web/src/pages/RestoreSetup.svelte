@@ -1,0 +1,168 @@
+<script lang="ts">
+  // Setting the server up from a settings backup instead of a new account:
+  // read the file, show what it holds, then restore.
+  import { ApiFailure, api, type RestoreReport, type RestoreSummary } from "../lib/api/client";
+  import { describe } from "../lib/errors";
+  import { t } from "../lib/i18n";
+  import { AuthCard, Button, TextField } from "../lib/ui";
+
+  let {
+    code = $bindable(""),
+    oncancel,
+    onrestored,
+    read = api.readBackup,
+    restore = api.restoreBackup,
+    preview,
+  }: {
+    code?: string;
+    oncancel: () => void;
+    onrestored: () => void;
+    read?: typeof api.readBackup;
+    restore?: typeof api.restoreBackup;
+    /** Starts at a later step (demo). */
+    preview?: { summary?: RestoreSummary; report?: RestoreReport };
+  } = $props();
+
+  let file = $state<File | null>(null);
+  let passphrase = $state("");
+  let data = "";
+  // svelte-ignore state_referenced_locally
+  let summary = $state<RestoreSummary | null>(preview?.summary ?? null);
+  // svelte-ignore state_referenced_locally
+  let report = $state<RestoreReport | null>(preview?.report ?? null);
+  let errors = $state<{ code?: string; file?: string; passphrase?: string; form?: string }>({});
+  let busy = $state(false);
+
+  function pick(event: Event) {
+    file = (event.currentTarget as HTMLInputElement).files?.[0] ?? null;
+    summary = null;
+  }
+
+  async function base64(f: File): Promise<string> {
+    const bytes = new Uint8Array(await f.arrayBuffer());
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return btoa(binary);
+  }
+
+  function fail(e: unknown) {
+    const c = e instanceof ApiFailure ? e.code : "";
+    const message = describe(e);
+    if (c === "forbidden") errors = { code: message };
+    else if (c === "backup-unreadable") errors = { passphrase: message };
+    else errors = { form: message };
+  }
+
+  async function check(event: SubmitEvent) {
+    event.preventDefault();
+    errors = {};
+    if (!file) {
+      errors = { file: t("restore-pick-file") };
+      return;
+    }
+    busy = true;
+    try {
+      data = await base64(file);
+      summary = await read(code.trim(), passphrase, data);
+    } catch (e) {
+      fail(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function apply() {
+    errors = {};
+    busy = true;
+    try {
+      report = await restore(code.trim(), passphrase, data);
+    } catch (e) {
+      fail(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  const when = (s: number) => new Date(s * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  const list = (items: string[]) => (items.length ? items.join(", ") : t("restore-none"));
+</script>
+
+{#if report}
+  <AuthCard title={t("restore-done-title")} intro={t("restore-done-intro")}>
+    <dl class="facts">
+      <dt>{t("restore-accounts")}</dt><dd>{list(report.accounts)}</dd>
+      <dt>{t("restore-pools")}</dt><dd>{list(report.system.pools)}</dd>
+      <dt>{t("restore-shares")}</dt><dd>{report.system.shares}</dd>
+      <dt>{t("restore-apps")}</dt><dd>{report.system.apps.length ? t("restore-apps-starting", { apps: report.system.apps.join(", ") }) : t("restore-none")}</dd>
+    </dl>
+    {#if report.system.missing.length || report.system.notes.length}
+      <div class="notes" role="status">
+        <strong>{t("restore-needs-attention")}</strong>
+        <ul>
+          {#each report.system.missing as m (m.name)}<li>{t("restore-pool-missing", { pool: m.name, why: m.why })}</li>{/each}
+          {#each report.system.notes as note (note)}<li>{note}</li>{/each}
+        </ul>
+      </div>
+    {/if}
+    <p class="hint">{t("restore-pair-again")}</p>
+    <div class="actions"><Button variant="primary" autofocus onclick={onrestored}>{t("restore-sign-in")}</Button></div>
+  </AuthCard>
+{:else if summary}
+  <AuthCard title={t("restore-check-title")} intro={t("restore-check-intro", { server: summary.server, date: when(summary.createdAt) })}>
+    <dl class="facts">
+      <dt>{t("restore-accounts")}</dt><dd>{list(summary.accounts.map((a) => (a.role === "admin" ? t("restore-admin", { name: a.name }) : a.name)))}</dd>
+      <dt>{t("restore-pools")}</dt><dd>{list(summary.pools)}</dd>
+      <dt>{t("restore-shares")}</dt><dd>{list(summary.shares)}</dd>
+      <dt>{t("restore-apps")}</dt><dd>{list(summary.apps)}</dd>
+      <dt>{t("restore-notifications")}</dt><dd>{list(summary.notifications)}</dd>
+      <dt>{t("restore-ups")}</dt><dd>{t(`power-ups-mode-${summary.ups || "off"}`)}</dd>
+    </dl>
+    <p class="hint">{t("restore-check-hint")}</p>
+    {#if errors.form}<p class="error" role="alert">{errors.form}</p>{/if}
+    <div class="actions">
+      <Button onclick={() => (summary = null)} disabled={busy}>{t("restore-back")}</Button>
+      <Button variant="primary" onclick={apply} disabled={busy}>{busy ? t("restore-restoring") : t("restore-apply")}</Button>
+    </div>
+  </AuthCard>
+{:else}
+  <AuthCard title={t("restore-title")} intro={t("restore-intro")}>
+    <form onsubmit={check}>
+      <TextField label={t("setup-code")} bind:value={code} placeholder="0000-0000-0000" autocomplete="one-time-code" error={errors.code} />
+      <label class="file">
+        <span class="label">{t("restore-file")}</span>
+        <span class="picker">
+          <input type="file" accept=".enzimos-backup,application/octet-stream" onchange={pick} />
+          <span class="choose">{t("restore-choose")}</span>
+          <span class="name" class:empty={!file}>{file?.name ?? t("restore-no-file")}</span>
+        </span>
+        {#if errors.file}<span class="error">{errors.file}</span>{/if}
+      </label>
+      <TextField label={t("restore-passphrase")} type="password" bind:value={passphrase} autocomplete="off" error={errors.passphrase} />
+      {#if errors.form}<p class="error" role="alert">{errors.form}</p>{/if}
+      <div class="actions">
+        <Button onclick={oncancel}>{t("restore-new-instead")}</Button>
+        <Button type="submit" variant="primary" disabled={busy || !passphrase}>{busy ? t("restore-reading") : t("restore-read")}</Button>
+      </div>
+    </form>
+  </AuthCard>
+{/if}
+
+<style>
+  form { display: flex; flex-direction: column; gap: var(--enz-space-7); }
+  .file { display: flex; flex-direction: column; gap: var(--enz-space-3); }
+  .label { font-size: var(--enz-text-footnote); font-weight: var(--enz-weight-medium); color: var(--enz-text-muted); }
+  .picker { position: relative; display: flex; align-items: center; gap: var(--enz-space-4); min-width: 0; cursor: pointer; }
+  .picker input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+  .picker:focus-within .choose { outline: 2px solid var(--enz-accent); outline-offset: 2px; }
+  .choose { flex: none; padding: var(--enz-space-2) var(--enz-space-5); border: var(--enz-stroke-hairline) solid var(--enz-border); border-radius: var(--enz-shape-button); background: var(--enz-surface); font-weight: var(--enz-weight-medium); }
+  .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .name.empty { color: var(--enz-text-muted); }
+  .facts { display: grid; grid-template-columns: max-content 1fr; gap: var(--enz-space-3) var(--enz-space-6); margin: 0; }
+  .facts dt { color: var(--enz-text-muted); }
+  .facts dd { margin: 0; overflow-wrap: anywhere; }
+  .notes { padding: var(--enz-space-5); border-radius: var(--enz-shape-row); background: var(--enz-warning-soft); color: var(--enz-text); }
+  .notes ul { margin: var(--enz-space-3) 0 0; padding-left: var(--enz-space-7); }
+  .hint { margin: 0; color: var(--enz-text-muted); font-size: var(--enz-text-label); }
+  .error { margin: 0; color: var(--enz-error); font-size: var(--enz-text-label); }
+  .actions { display: flex; justify-content: flex-end; gap: var(--enz-space-4); margin-top: var(--enz-space-2); }
+</style>

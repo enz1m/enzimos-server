@@ -1,12 +1,27 @@
 <script lang="ts">
-  import { ApiFailure, api } from "../lib/api/client";
+  import { ApiFailure, api, type RestoreReport, type RestoreSummary } from "../lib/api/client";
   import type { Session } from "../lib/api/generated/Session";
   import { describe } from "../lib/errors";
   import { t } from "../lib/i18n";
   import { browserTimeZone, browserTimeZones, zoneLabel } from "../lib/timezones";
   import { AuthCard, Button, SelectField, TextField } from "../lib/ui";
+  import RestoreSetup from "./RestoreSetup.svelte";
 
-  let { code: initialCode = "", onsignedin }: { code?: string; onsignedin: (session: Session) => void } = $props();
+  let {
+    code: initialCode = "",
+    onsignedin,
+    onrestored = () => {},
+    restoring = false,
+    restorePreview,
+  }: {
+    code?: string;
+    onsignedin: (session: Session) => void;
+    onrestored?: () => void;
+    restoring?: boolean;
+    restorePreview?: { summary?: RestoreSummary; report?: RestoreReport };
+  } = $props();
+  // svelte-ignore state_referenced_locally
+  let restore = $state(restoring);
   // The console's code only prefills the field; typing replaces it.
   // svelte-ignore state_referenced_locally
   let code = $state(initialCode);
@@ -43,6 +58,9 @@
   }
 </script>
 
+{#if restore}
+  <RestoreSetup bind:code oncancel={() => (restore = false)} {onrestored} preview={restorePreview} />
+{:else}
 <AuthCard title={t("setup-title")} intro={t("setup-intro")}>
   <form onsubmit={submit}>
     <TextField label={t("setup-code")} bind:value={code} placeholder="0000-0000-0000" autocomplete="one-time-code" error={errors.code} />
@@ -53,10 +71,15 @@
     {#if errors.form}<p class="error" role="alert">{errors.form}</p>{/if}
     <div class="actions"><Button type="submit" variant="primary" disabled={busy}>{t("setup-submit")}</Button></div>
   </form>
+  <p class="restore">{t("setup-restore-question")} <button type="button" class="link" onclick={() => (restore = true)}>{t("setup-restore")}</button></p>
 </AuthCard>
+{/if}
 
 <style>
   form { display: flex; flex-direction: column; gap: var(--enz-space-7); }
   .error { margin: 0; color: var(--enz-error); }
+  .restore { margin: 0; color: var(--enz-text-muted); font-size: var(--enz-text-label); text-align: center; }
+  .link { padding: 0; border: 0; background: none; color: var(--enz-accent); font: inherit; cursor: pointer; }
+  .link:hover { text-decoration: underline; }
   .actions { display: flex; justify-content: flex-end; gap: var(--enz-space-4); margin-top: var(--enz-space-2); }
 </style>

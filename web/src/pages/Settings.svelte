@@ -12,6 +12,8 @@
   import Updates from "../lib/settings/Updates.svelte";
   import Notifications from "../lib/settings/Notifications.svelte";
   import DiskChecks from "../lib/settings/DiskChecks.svelte";
+  import Power from "../lib/settings/Power.svelte";
+  import ConfigBackup from "../lib/settings/ConfigBackup.svelte";
   import type { UpdateStatus } from "../lib/api/generated/UpdateStatus";
   import { zoneLabel } from "../lib/timezones";
   import { Badge, Button, Dialog, PageHeader, Row, Section, Select, Switch, TextField, showToast } from "../lib/ui";
@@ -27,6 +29,8 @@
     loadLogs = api.logs,
     notifications = {},
     diskChecks = {},
+    powerSection = {},
+    configBackup = {},
   }: {
     load?: () => Promise<ServerSettings>;
     save?: (zone: string) => Promise<void>;
@@ -41,6 +45,10 @@
     notifications?: { load?: () => Promise<NotificationAgent[]>; preview?: boolean };
     /** The Disk checks section's loader (demo data). */
     diskChecks?: { load?: () => Promise<SmartSettings> };
+    /** The Power section's loaders (demo data). */
+    powerSection?: Record<string, unknown>;
+    /** The settings backup's download (demo). */
+    configBackup?: Record<string, unknown>;
   } = $props();
   let settings = $state<ServerSettings | null>(null);
   let zone = $state("");
@@ -147,6 +155,8 @@
 
 <Notifications {...notifications} />
 
+<Power {...powerSection} {server} />
+
 <DiskChecks {...diskChecks} />
 
 {#if settings?.bootSecurity}
@@ -184,6 +194,7 @@
       <Button onclick={showLogs}>{t("settings-logs-show")}</Button>
     {/snippet}
   </Row>
+  <ConfigBackup {...configBackup} />
   <Row icon="archive" title={t("settings-diagnostics")} subtitle={t("settings-diagnostics-hint")}>
     {#snippet trailing()}<Button icon="download" onclick={downloadDiagnostics}>{t("settings-diagnostics-download")}</Button>{/snippet}
   </Row>

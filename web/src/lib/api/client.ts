@@ -100,6 +100,30 @@ export const api = {
   runningApps: () => request<RunningApp[]>("GET", "/apps/running"),
   appLogs: (id: string, lines = 300) => request<{ logs: string }>("GET", `/apps/${encodeURIComponent(id)}/logs?lines=${lines}`),
   setTimeZone: (timeZone: string) => request<void>("PUT", "/settings/time-zone", { timeZone }),
+  ups: () => request<UpsOverview>("GET", "/settings/ups"),
+  setUps: (settings: UpsRequest) => request<UpsSettings>("PUT", "/settings/ups", settings),
+  powerSettings: () => request<PowerOverview>("GET", "/settings/power"),
+  /** The encrypted settings backup, as a file to save. */
+  configBackup: async (passphrase: string, currentPassword: string): Promise<{ blob: Blob; name: string }> => {
+    const response = await fetch("/api/v1/settings/config-backup", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
+      body: JSON.stringify({ passphrase, currentPassword }),
+    }).catch(() => {
+      throw new ApiFailure(0, "unreachable", "network error");
+    });
+    if (!response.ok) {
+      const error = (await response.json().catch(() => ({ code: "http-error", message: response.statusText }))) as ApiError;
+      throw new ApiFailure(response.status, error.code, error.message, error.retryAfter);
+    }
+    const name = /filename="([^"]+)"/.exec(response.headers.get("Content-Disposition") ?? "")?.[1] ?? "settings.enzimos-backup";
+    return { blob: await response.blob(), name };
+  },
+  readBackup: (setupToken: string, passphrase: string, data: string) =>
+    request<RestoreSummary>("POST", "/setup/restore", { setupToken, passphrase, data, apply: false }),
+  restoreBackup: (setupToken: string, passphrase: string, data: string) =>
+    request<RestoreReport>("POST", "/setup/restore", { setupToken, passphrase, data, apply: true }),
   bindTpm: (recoveryKey: string) => request<void>("POST", "/settings/tpm", { recoveryKey }),
   unlockUnraid: (passphrase: string, writable: boolean) => request<{ unlocked: string }>("POST", "/storage/unraid/unlock", { passphrase, writable }),
   unlockDataset: (dataset: string, passphrase: string) => request<{ shares: string[] }>("POST", "/storage/datasets/unlock", { dataset, passphrase }),
@@ -234,4 +258,29 @@ export type BurnInCounters = { reallocated: number; pending: number; uncorrectab
 export type BurnIn = {
   disk: string; model: string; serial: string; sizeBytes: number; mode: string; started: number; phase: string; percent: number;
   badBlocks: number; before: BurnInCounters; after?: BurnInCounters | null; smartTest?: string | null; finished?: number | null; result?: string | null; detail: string;
+};
+
+export type UpsSettings = {
+  mode: "off" | "usb" | "network"; host: string; port: number; name: string; user: string; passwordSet: boolean;
+  charge: number; runtimeMinutes: number; afterMinutes: number; share: boolean; shareUser: string; sharePassword: string | null; devices: string[];
+};
+export type UpsRequest = {
+  mode: string; host?: string; port?: number; name?: string; user?: string; password?: string;
+  charge: number; runtimeMinutes: number; afterMinutes: number; share: boolean; devices: string[];
+};
+export type UpsStatus = {
+  state: "mains" | "battery" | "low" | "unknown" | "unreachable"; charge?: number | null; runtimeSeconds?: number | null; load?: number | null;
+  model?: string | null; replaceBattery?: boolean;
+};
+export type UpsOverview = { settings: UpsSettings; status?: UpsStatus; shuttingDown?: string };
+export type PowerSettings = { button: string; spinDownMinutes: number; disks: Record<string, number> };
+export type PowerDisk = { id: string; name: string; model: string; minutes: number; own: boolean; asleep: boolean; refused: boolean };
+export type PowerOverview = { settings: PowerSettings; minutes: number[]; buttons: string[]; disks: PowerDisk[] };
+export type RestoreSummary = {
+  server: string; createdAt: number; accounts: { name: string; role: string }[]; pools: string[]; shares: string[];
+  apps: string[]; notifications: string[]; ups: string;
+};
+export type RestoreReport = {
+  accounts: string[];
+  system: { pools: string[]; missing: { name: string; kind: string; why: string }[]; shares: number; apps: string[]; ups: string; notes: string[] };
 };

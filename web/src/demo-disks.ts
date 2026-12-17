@@ -1,5 +1,7 @@
 // SMART reports, disk check settings and burn-ins for the demo screens,
 // answered in place of the server's API.
+import { power, ups, upsOff } from "./demo-power";
+import { devices } from "./demo-devices";
 const now = Math.floor(Date.now() / 1000);
 
 const smart = {
@@ -33,7 +35,12 @@ const burnIns = [
   { disk: "wwn-ZGY9V3W4", model: "ST4000VN008", serial: "ZGY9V3W4", sizeBytes: 4e12, mode: "write", started: now - 4 * 86400, phase: "done", percent: 100, badBlocks: 0, before: zero, after: zero, smartTest: "passed", finished: now - 2 * 86400, result: "passed", detail: "No bad blocks, no worn sectors, and the disk's own test passed." },
 ];
 
+const screen = new URLSearchParams(location.search).get("screen") ?? "";
+
 const answers: [RegExp, unknown][] = [
+  [/\/api\/v1\/settings\/ups$/, screen === "settings-power-off" ? upsOff : ups],
+  [/\/api\/v1\/settings\/power$/, power],
+  [/\/api\/v1\/devices$/, devices],
   [/\/api\/v1\/storage\/disks\/[^/]+\/smart$/, smart],
   [/\/api\/v1\/storage\/smart-settings$/, { short: "weekly", long: "monthly", hddWarning: 45, hddCritical: 55, ssdWarning: 60, ssdCritical: 70 }],
   [/\/api\/v1\/storage\/burn-ins$/, burnIns],

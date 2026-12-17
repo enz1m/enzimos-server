@@ -132,7 +132,7 @@
 </script>
 
 {#if view.kind === "setup"}
-  <Setup code={setupFromConsole} onsignedin={signedIn} />
+  <Setup code={setupFromConsole} onsignedin={signedIn} onrestored={() => (view = { kind: "login" })} />
 {:else if view.kind === "login"}
   <Login server={server || location.hostname} onsignedin={signedIn} />
 {:else if view.kind === "unreachable"}
