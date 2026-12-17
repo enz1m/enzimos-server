@@ -166,6 +166,9 @@ async fn main() -> ExitCode {
         .with(smart::TestNow {
             state: storage.clone(),
         })
+        .with(enzimos_server_system::power_settings::SettingsSet {
+            state: storage.clone(),
+        })
         .with(smart::SettingsSet {
             state: storage.clone(),
         })
@@ -220,6 +223,9 @@ async fn main() -> ExitCode {
             .with(smart::DetailsQuery {
                 state: storage.clone(),
             })
+            .with(enzimos_server_system::power_settings::SettingsQuery {
+                state: storage.clone(),
+            })
             .with(smart::SettingsQuery {
                 state: storage.clone(),
             })
@@ -255,6 +261,13 @@ async fn main() -> ExitCode {
     // After an update or a return to the restore point, start the apps that
     // were running before it. Guard apps' web ports again (nftables rules do
     // not survive a restart).
+    // Disks forget their standby timer when they lose power.
+    {
+        let storage = storage.clone();
+        tokio::task::spawn_blocking(move || {
+            enzimos_server_system::power_settings::apply_spin_down(&storage, true);
+        });
+    }
     {
         let apps = apps.clone();
         tokio::task::spawn_blocking(move || {
@@ -272,6 +285,7 @@ async fn main() -> ExitCode {
                 snapshots::tick(&storage, unix_now());
                 health::tick(&storage, unix_now());
                 smart::tick(&storage, unix_now());
+                enzimos_server_system::power_settings::apply_spin_down(&storage, false);
             })
             .await;
         }

@@ -366,6 +366,10 @@ pub async fn check_disks(state: &AppState) -> Result<()> {
     let disks = fetch_disks(state).await?;
     check_temperatures(state, &disks).await;
     for disk in disks {
+        // A disk spun down since the service started has no report yet.
+        if disk.asleep && disk.health == DiskHealth::Unknown {
+            continue;
+        }
         let (id, health, notes) = (
             disk.id.clone(),
             health_name(disk.health),

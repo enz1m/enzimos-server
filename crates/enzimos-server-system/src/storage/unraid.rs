@@ -316,6 +316,7 @@ mod tests {
                 health_notes: vec![],
                 temperature_celsius: None,
                 power_on_hours: None,
+                asleep: false,
             },
             role,
             by_id: by_id.into(),

@@ -44,11 +44,11 @@
   const networkHistory = [12, 18, 30, 41, 38, 22, 15, 9, 14, 26, 44, 41, 39, 36, 41, 33, 20, 12, 9, 7, 16, 28, 35, 40, 41].map((m) => m * 1_000_000);
   const cpuHistory = [5, 6, 4, 9, 12, 8, 7, 6, 18, 24, 15, 9, 7, 6, 5, 8, 11, 7, 6, 7, 5, 4, 6, 9, 7];
   const disks: Disk[] = [
-    { name: "nvme0n1", id: "1", model: "Samsung SSD 980 PRO 1TB", serial: "S5", sizeBytes: 1_000_204_886_016, rotational: false, transport: "nvme", health: "good", healthNotes: [], temperatureCelsius: 41 },
-    { name: "sda", id: "2", model: "WDC WD80EFZZ", serial: "WD", sizeBytes: 8_001_563_222_016, rotational: true, transport: "sata", health: "good", healthNotes: [], temperatureCelsius: 33 },
-    { name: "sdb", id: "3", model: "ST8000VN004", serial: "ZA", sizeBytes: 8_001_563_222_016, rotational: true, transport: "sata", health: "good", healthNotes: [], temperatureCelsius: 35 },
-    { name: "sdc", id: "4", model: "WDC WD40EFRX", serial: "WC", sizeBytes: 4_000_787_030_016, rotational: true, transport: "sata", health: "attention", healthNotes: ["12 bad sectors replaced"], temperatureCelsius: 38 },
-    { name: "sdd", id: "5", model: "USB disk", serial: "", sizeBytes: 64_023_257_088, rotational: false, transport: "usb", health: "unknown", healthNotes: ["no SMART data"] },
+    { name: "nvme0n1", id: "1", model: "Samsung SSD 980 PRO 1TB", serial: "S5", sizeBytes: 1_000_204_886_016, rotational: false, transport: "nvme", health: "good", healthNotes: [], temperatureCelsius: 41, asleep: false },
+    { name: "sda", id: "2", model: "WDC WD80EFZZ", serial: "WD", sizeBytes: 8_001_563_222_016, rotational: true, transport: "sata", health: "good", healthNotes: [], temperatureCelsius: 33, asleep: false },
+    { name: "sdb", id: "3", model: "ST8000VN004", serial: "ZA", sizeBytes: 8_001_563_222_016, rotational: true, transport: "sata", health: "good", healthNotes: [], temperatureCelsius: 35, asleep: false },
+    { name: "sdc", id: "4", model: "WDC WD40EFRX", serial: "WC", sizeBytes: 4_000_787_030_016, rotational: true, transport: "sata", health: "attention", healthNotes: ["12 bad sectors replaced"], temperatureCelsius: 38, asleep: false },
+    { name: "sdd", id: "5", model: "USB disk", serial: "", sizeBytes: 64_023_257_088, rotational: false, transport: "usb", health: "unknown", healthNotes: ["no SMART data"], asleep: false },
   ];
   const notifications: Notification[] = [
     { id: 3, at: now - 600, level: "warning", title: "Disk WDC WD40EFRX (sdc) needs attention", body: "12 bad sectors replaced. Your data is still readable: back up and plan a replacement.", read: false },

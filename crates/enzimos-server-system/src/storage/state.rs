@@ -104,6 +104,30 @@ pub struct Durable {
     /// When each disk last started a scheduled SMART test, by disk id and
     /// kind (`wwn-…/short`).
     pub smart_tests: BTreeMap<String, i64>,
+    /// The power button and disk spin-down.
+    pub power: PowerSettings,
+}
+
+/// What the power button does, and when idle spinning disks spin down.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PowerSettings {
+    /// `poweroff`, `reboot` or `ignore`.
+    pub button: String,
+    /// Minutes idle before a spinning disk spins down; 0 for never.
+    pub spin_down_minutes: u32,
+    /// Per-disk minutes by disk id, over the default.
+    pub disks: BTreeMap<String, u32>,
+}
+
+impl Default for PowerSettings {
+    fn default() -> Self {
+        Self {
+            button: "poweroff".into(),
+            spin_down_minutes: 0,
+            disks: BTreeMap::new(),
+        }
+    }
 }
 
 /// SMART self-test schedules and temperature limits, in °C.

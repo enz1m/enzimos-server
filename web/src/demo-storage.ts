@@ -10,7 +10,7 @@ const TB = 1_000_000_000_000;
 const now = Math.floor(Date.now() / 1000);
 function disk(name: string, model: string, serial: string, size: number, transport: string, role: StorageDisk["role"], health: Disk["health"] = "good", notes: string[] = []): StorageDisk {
   return {
-    disk: { name, id: `wwn-${serial}`, model, serial, sizeBytes: size, rotational: transport !== "nvme", transport, health, healthNotes: notes, temperatureCelsius: 34 },
+    disk: { name, id: `wwn-${serial}`, model, serial, sizeBytes: size, rotational: transport !== "nvme", transport, health, healthNotes: notes, temperatureCelsius: 34, asleep: false },
     role,
     byId: `/dev/disk/by-id/ata-${model.replace(/ /g, "_")}_${serial}`,
   };

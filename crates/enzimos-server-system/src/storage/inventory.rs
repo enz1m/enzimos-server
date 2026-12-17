@@ -507,14 +507,10 @@ pub fn gather(managed: &Durable) -> Result<Vec<StorageDisk>, Refusal> {
         .iter()
         .zip(roles)
         .map(|(block, role)| {
-            // smartctl's exit status is a bit mask of findings; its JSON is
-            // what matters.
-            let smart = std::process::Command::new("smartctl")
-                .args(["--json=c", "--all", &format!("/dev/{}", block.name)])
-                .output()
-                .ok()
-                .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
-                .unwrap_or(Value::Null);
+            let smart = crate::query::smart_report(
+                &block.name,
+                block.raw["rota"].as_bool().unwrap_or(false),
+            );
             let disk = crate::query::disk(&block.raw, &smart);
             let role = match arrays.get(&disk.id) {
                 Some(pool) => DiskRole::Pool { pool: pool.clone() },

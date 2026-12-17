@@ -15,6 +15,7 @@ pub mod diagnostics;
 pub mod files;
 pub mod operation;
 pub mod power;
+pub mod power_settings;
 pub mod provider;
 pub mod query;
 pub mod service;

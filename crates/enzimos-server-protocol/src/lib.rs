@@ -259,6 +259,9 @@ pub struct Disk {
     #[ts(optional, type = "number")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub power_on_hours: Option<u64>,
+    /// Spun down now; its SMART figures are from before it slept.
+    #[serde(default)]
+    pub asleep: bool,
 }
 }
 

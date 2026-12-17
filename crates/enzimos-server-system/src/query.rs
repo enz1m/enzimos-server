@@ -76,12 +76,7 @@ impl Query for Disks {
             }
             // smartctl's exit status is a bit mask of findings; its JSON is
             // what matters, so the status is not treated as failure.
-            let smart = Command::new("smartctl")
-                .args(["--json=c", "--all", &format!("/dev/{name}")])
-                .output()
-                .ok()
-                .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
-                .unwrap_or(Value::Null);
+            let smart = smart_report(name, device["rota"].as_bool().unwrap_or(false));
             disks.push(disk(device, &smart));
         }
         serde_json::to_value(disks).map_err(|e| Refusal("internal", e.to_string()))
@@ -93,6 +88,45 @@ fn text(value: &Value) -> String {
         .as_str()
         .map(|s| s.trim().to_owned())
         .unwrap_or_default()
+}
+
+/// Marks a report kept from before the disk spun down.
+const ASLEEP: &str = "enzimosAsleep";
+
+static REPORTS: std::sync::Mutex<std::collections::BTreeMap<String, Value>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// `smartctl --json --all` for a kernel disk name. A spinning disk that is
+/// spun down is left asleep: its last report stands in, marked asleep, so
+/// watching the dashboard never wakes disks.
+pub fn smart_report(name: &str, rotational: bool) -> Value {
+    const SKIPPED: i32 = 9;
+    let path = format!("/dev/{name}");
+    let mut command = Command::new("smartctl");
+    command.args(["--json=c", "--all"]);
+    if rotational {
+        command.args(["-n", "standby,9"]);
+    }
+    let Ok(out) = command.arg(&path).output() else {
+        return Value::Null;
+    };
+    let mut reports = REPORTS.lock().expect("smart report lock");
+    // smartctl's exit status is a bit mask of findings; its JSON is what
+    // matters, so the status is not treated as failure, except for the
+    // status that says it skipped a sleeping disk.
+    if rotational && out.status.code() == Some(SKIPPED) {
+        let mut kept = reports
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| Value::Object(Default::default()));
+        kept[ASLEEP] = Value::Bool(true);
+        return kept;
+    }
+    let report = serde_json::from_slice::<Value>(&out.stdout).unwrap_or(Value::Null);
+    if report.is_object() {
+        reports.insert(name.to_owned(), report.clone());
+    }
+    report
 }
 
 /// One disk from its `lsblk` entry and `smartctl --json` output.
@@ -125,6 +159,7 @@ pub fn disk(device: &Value, smart: &Value) -> Disk {
         health_notes,
         temperature_celsius: smart["temperature"]["current"].as_i64(),
         power_on_hours: smart["power_on_time"]["hours"].as_u64(),
+        asleep: smart[ASLEEP] == true,
     }
 }
 

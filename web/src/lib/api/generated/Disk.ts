@@ -24,4 +24,8 @@ transport: string, health: DiskHealth,
 /**
  * Why the health is not `good`, in short English phrases.
  */
-healthNotes: Array<string>, temperatureCelsius?: number, powerOnHours?: number, };
+healthNotes: Array<string>, temperatureCelsius?: number, powerOnHours?: number, 
+/**
+ * Spun down now; its SMART figures are from before it slept.
+ */
+asleep: boolean, };

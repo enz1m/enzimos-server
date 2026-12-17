@@ -35,6 +35,7 @@ pub const OPERATIONS: &[&str] = &[
     "disk-burn-in",
     "disk-burn-in-stop",
     "smart-settings-set",
+    "power-settings-set",
     "disk-replace",
     "share-set",
     "share-remove",
@@ -59,6 +60,7 @@ pub fn routes() -> Router<AppState> {
         .route("/storage/snapshots", get(snapshots))
         .route("/storage/disks/{id}/smart", get(smart))
         .route("/storage/smart-settings", get(smart_settings))
+        .route("/settings/power", get(power_settings))
         .route("/storage/burn-ins", get(burn_ins))
         .route("/operations", post(plan))
         .route("/operations/{id}", get(status))
@@ -349,4 +351,13 @@ async fn status(
         return Err(Error::bad_request("request-invalid", "not an operation id"));
     }
     operation(state.system.call(Call::Status { id }).await?)
+}
+
+/// `GET /api/v1/settings/power`: the power button, disk spin-down, and
+/// which spinning disks sleep now.
+async fn power_settings(
+    State(state): State<AppState>,
+    _admin: Admin,
+) -> Result<Json<serde_json::Value>> {
+    Ok(Json(state.system.query("power-settings").await?))
 }
