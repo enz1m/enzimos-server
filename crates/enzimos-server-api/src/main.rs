@@ -19,7 +19,7 @@ struct Args {
     listen: SocketAddr,
     /// Where paired devices connect with their certificates.
     device_listen: SocketAddr,
-    /// Plain HTTP for apps' AI requests; the firewall keeps it off the network.
+    /// Plain HTTP for apps' AI requests; it answers apps' containers only.
     app_ai: Option<SocketAddr>,
     redirect: Option<SocketAddr>,
     plain_http: bool,
@@ -141,7 +141,7 @@ async fn main() -> ExitCode {
         if let Some(address) = args.app_ai {
             match tokio::net::TcpListener::bind(address).await {
                 Ok(listener) => {
-                    let app = enzimos_server_api::ai::app_routes(state.clone());
+                    let app = enzimos_server_api::ai::app_service(state.clone());
                     tokio::spawn(async move {
                         if let Err(e) = axum::serve(listener, app)
                             .with_graceful_shutdown(shutdown_signal())
@@ -272,7 +272,7 @@ async fn main() -> ExitCode {
     if let Some(address) = args.app_ai {
         match tokio::net::TcpListener::bind(address).await {
             Ok(listener) => {
-                let app = enzimos_server_api::ai::app_routes(state.clone());
+                let app = enzimos_server_api::ai::app_service(state.clone());
                 tokio::spawn(async move {
                     if let Err(e) = axum::serve(listener, app)
                         .with_graceful_shutdown(shutdown_signal())

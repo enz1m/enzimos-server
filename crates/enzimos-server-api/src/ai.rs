@@ -18,7 +18,7 @@ use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderValue, StatusCode, header};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use enzimos_server_protocol::DeviceFeature;
 use http_body_util::BodyExt;
@@ -190,7 +190,71 @@ pub fn app_routes(state: AppState) -> Router {
         .route("/v1/models", get(app_models))
         .route("/v1/chat/completions", post(app_chat))
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
+        .layer(axum::middleware::from_fn(only_from_containers))
         .with_state(state)
+}
+
+/// The apps' AI endpoint as served: plain HTTP for apps' containers only.
+/// The server has no firewall, so the endpoint itself refuses connections
+/// from anywhere else (the home network), as well as requests without the
+/// peer's address.
+pub fn app_service(
+    state: AppState,
+) -> axum::extract::connect_info::IntoMakeServiceWithConnectInfo<Router, std::net::SocketAddr> {
+    app_routes(state).into_make_service_with_connect_info::<std::net::SocketAddr>()
+}
+
+/// The IPv4 networks of this machine's container bridges, with their prefix
+/// lengths.
+fn container_networks() -> Vec<(std::net::Ipv4Addr, u32)> {
+    if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|i| crate::tls::is_virtual_bridge(&i.name))
+        .filter_map(|i| match i.addr {
+            if_addrs::IfAddr::V4(v4) => Some((v4.ip, u32::from(v4.netmask).count_ones())),
+            if_addrs::IfAddr::V6(_) => None,
+        })
+        .collect()
+}
+
+/// Whether `peer` is this machine or inside one of `networks`.
+pub fn from_container(peer: std::net::IpAddr, networks: &[(std::net::Ipv4Addr, u32)]) -> bool {
+    let peer = match peer {
+        std::net::IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => std::net::IpAddr::V4(v4),
+            None => return v6.is_loopback(),
+        },
+        v4 => v4,
+    };
+    let std::net::IpAddr::V4(peer) = peer else {
+        return false;
+    };
+    if peer.is_loopback() {
+        return true;
+    }
+    networks.iter().any(|(network, prefix)| {
+        let mask = if *prefix == 0 {
+            0
+        } else {
+            u32::MAX << (32 - prefix.min(&32))
+        };
+        *prefix >= 8 && (u32::from(peer) & mask) == (u32::from(*network) & mask)
+    })
+}
+
+async fn only_from_containers(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let peer = request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|c| c.0.ip());
+    match peer {
+        Some(ip) if from_container(ip, &container_networks()) => next.run(request).await,
+        _ => Error::forbidden("only apps on this server can use this").into_response(),
+    }
 }
 
 /// Which app a bearer token belongs to.
@@ -344,4 +408,42 @@ fn relay(response: hyper::Response<hyper::body::Incoming>, turns: Vec<Turn>) -> 
         out.headers_mut().insert(header::CONTENT_TYPE, content_type);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod container_tests {
+    use super::from_container;
+
+    #[test]
+    fn only_this_machine_and_its_container_networks() {
+        let networks = [
+            ("172.17.0.1".parse().unwrap(), 16),
+            ("172.20.0.1".parse().unwrap(), 16),
+        ];
+        for ok in [
+            "127.0.0.1",
+            "172.17.0.2",
+            "172.20.5.9",
+            "::1",
+            "::ffff:172.17.0.3",
+        ] {
+            assert!(from_container(ok.parse().unwrap(), &networks), "{ok}");
+        }
+        for refused in [
+            "192.168.1.20",
+            "172.18.0.2",
+            "10.0.0.5",
+            "fd00::5",
+            "::ffff:192.168.1.20",
+        ] {
+            assert!(
+                !from_container(refused.parse().unwrap(), &networks),
+                "{refused}"
+            );
+        }
+        assert!(!from_container(
+            "192.168.1.20".parse().unwrap(),
+            &[("0.0.0.0".parse().unwrap(), 0)]
+        ));
+    }
 }

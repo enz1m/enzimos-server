@@ -186,10 +186,14 @@ async fn main() -> ExitCode {
         });
     }
     // After an update or a return to the restore point, start the apps that
-    // were running before it.
+    // were running before it. Guard apps' web ports again (nftables rules do
+    // not survive a restart).
     {
         let apps = apps.clone();
-        tokio::task::spawn_blocking(move || update::finish_start(|id| apps.start(id)));
+        tokio::task::spawn_blocking(move || {
+            apps::guard_host_ports(&apps);
+            update::finish_start(|id| apps.start(id));
+        });
     }
     let worker = tokio::spawn(worker.run(connection.clone()));
     let schedule = tokio::spawn(async move {

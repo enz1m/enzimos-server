@@ -3,7 +3,10 @@ enable enzimos-server-system.service
 # The local console is the server's display manager.
 enable enzimos-server-console.service
 disable greetd.service
-enable firewalld.service
+# No firewall by default: each feature keeps itself off the network where it
+# must (apps' AI endpoint, host-network apps' web ports). An administrator who
+# turns firewalld on gets the server zone as the default.
+disable firewalld.service
 enable enzimos-server-firewall-zone.service
 enable NetworkManager.service
 # Desktops find the server and its apps' names over mDNS.

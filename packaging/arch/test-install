@@ -28,6 +28,8 @@ check "console account exists with a runtime home" bash -c "getent passwd enzimo
 check "console session and kiosk are installed" test -x /usr/lib/enzimos-server/enzimos-server-kiosk -a -x /usr/lib/enzimos-server/enzimos-server-tty -a -x /usr/lib/enzimos-server/enzimos-server-console-session
 check "kiosk links WPE WebKit" bash -c "ldd /usr/lib/enzimos-server/enzimos-server-kiosk | grep -q libWPEWebKit-2.0 && ! ldd /usr/lib/enzimos-server/enzimos-server-kiosk | grep -q \"not found\""
 check "preset makes the console the display manager" bash -c "grep -qx \"enable enzimos-server-console.service\" /usr/lib/systemd/system-preset/50-enzimos-server.preset"
+check "no firewall by default: the preset leaves firewalld off" bash -c "systemctl preset firewalld.service >/dev/null 2>&1; [ \"\$(systemctl is-enabled firewalld.service)\" = disabled ]"
+check "nftables is there for the apps port guard" command -v nft
 check "firewall zone and service are valid" firewall-offline-cmd --check-config
 check "default zone becomes enzimos-server" bash -c "/usr/bin/firewall-offline-cmd --set-default-zone=enzimos-server >/dev/null && firewall-offline-cmd --get-default-zone | grep -qx enzimos-server"
 check "zone allows the dashboard" bash -c "firewall-offline-cmd --zone=enzimos-server --list-services | grep -qw enzimos-server-web"
@@ -45,7 +47,7 @@ check "state directory is root-only" bash -c "[ \"\$(stat -c %a /var/lib/enzimos
 # The installed API as its own account.
 install -d -m 0700 -o enzimos-server -g enzimos-server /var/lib/enzimos-server
 setpriv --reuid=enzimos-server --regid=enzimos-server --init-groups \
-    /usr/lib/enzimos-server/enzimos-server-api --listen 127.0.0.1:8443 --ui-dir /usr/share/enzimos-server/web \
+    /usr/lib/enzimos-server/enzimos-server-api --listen 127.0.0.1:8443 --device-listen 127.0.0.1:8444 --ui-dir /usr/share/enzimos-server/web \
     --state-dir /var/lib/enzimos-server --console-dir /run/enzimos-server-console >/tmp/api.log 2>&1 &
 for _ in $(seq 100); do [ -s /run/enzimos-server-console/ca.pem ] && curl -sf --cacert /run/enzimos-server-console/ca.pem https://localhost:8443/api/v1/health >/dev/null && break; sleep 0.1; done
 check "HTTPS with the shared CA" curl -sf --cacert /run/enzimos-server-console/ca.pem https://localhost:8443/api/v1/health

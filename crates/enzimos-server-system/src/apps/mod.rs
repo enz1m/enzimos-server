@@ -285,7 +285,8 @@ impl Apps {
 }
 
 /// Web ports of apps on the host network: Docker does not publish these, so
-/// the server's firewall zone opens them while plain web ports are open.
+/// while plain web ports are closed the server closes them itself (and
+/// opens them in its firewall zone when an administrator runs firewalld).
 fn host_network_web_ports(apps: &Apps) -> Vec<u16> {
     apps.installed()
         .into_iter()
@@ -297,8 +298,69 @@ fn host_network_web_ports(apps: &Apps) -> Vec<u16> {
         .collect()
 }
 
-/// Opens or closes the firewall for host-network apps' web ports.
+/// The nftables table that keeps host-network apps' web ports off the home
+/// network while plain web ports are closed. The server runs no firewall by
+/// default, so the apps feature guards these ports itself.
+pub const GUARD_TABLE: &str = "enzimos-server-apps";
+
+/// The nftables script for the guard: replace the table, then drop TCP to
+/// `ports` unless it comes from this machine or a container bridge. No ports:
+/// just remove the table.
+pub fn guard_script(ports: &[u16]) -> String {
+    let mut script = format!("add table inet {GUARD_TABLE}\ndelete table inet {GUARD_TABLE}\n");
+    if ports.is_empty() {
+        return script;
+    }
+    let list = ports
+        .iter()
+        .map(u16::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    script.push_str(&format!(
+        "table inet {GUARD_TABLE} {{\n  chain input {{\n    type filter hook input priority -10; policy accept;\n    \
+         iifname \"lo\" accept\n    iifname \"docker*\" accept\n    iifname \"br-*\" accept\n    \
+         tcp dport {{ {list} }} drop\n  }}\n}}\n"
+    ));
+    script
+}
+
+/// Applies the guard for the current apps and setting. Also run when the
+/// service starts: nftables rules do not survive a restart.
+pub fn guard_host_ports(apps: &Apps) {
+    let closed: Vec<u16> = if apps.plain_web_ports() {
+        Vec::new()
+    } else {
+        host_network_web_ports(apps)
+    };
+    let script = guard_script(&closed);
+    let applied = std::process::Command::new("nft")
+        .args(["-f", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            use std::io::Write;
+            child
+                .stdin
+                .take()
+                .expect("stdin")
+                .write_all(script.as_bytes())?;
+            child.wait_with_output()
+        });
+    match applied {
+        Ok(out) if out.status.success() => {}
+        Ok(out) => {
+            tracing::error!(stderr = %String::from_utf8_lossy(&out.stderr), "cannot guard apps' web ports")
+        }
+        Err(e) => tracing::error!(%e, "cannot guard apps' web ports"),
+    }
+}
+
+/// Closes host-network apps' web ports while plain web ports are closed, and
+/// keeps an administrator's firewalld zone in step.
 fn sync_firewall(apps: &Apps) {
+    guard_host_ports(apps);
     let open = apps.plain_web_ports();
     let wanted: Vec<u16> = if open {
         host_network_web_ports(apps)
@@ -532,8 +594,8 @@ impl Query for IconQuery {
 }
 
 /// Where apps reach the server's AI: the API's app endpoint on the host,
-/// through Docker's host gateway. The server's firewall keeps the port off
-/// the home network.
+/// through Docker's host gateway. The endpoint answers apps' containers
+/// only.
 pub const APP_AI_URL: &str = "http://host.docker.internal:8471/v1";
 
 /// `app-ai-tokens`: the SHA-256 of each AI-using app's token, by app id, so
@@ -1487,6 +1549,20 @@ impl Provider for AppControl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_guard_drops_only_from_outside() {
+        assert_eq!(
+            guard_script(&[]),
+            "add table inet enzimos-server-apps\ndelete table inet enzimos-server-apps\n"
+        );
+        let script = guard_script(&[8123, 8971]);
+        assert!(script.contains("tcp dport { 8123, 8971 } drop"));
+        let lo = script.find("iifname \"lo\" accept").unwrap();
+        let bridges = script.find("iifname \"br-*\" accept").unwrap();
+        assert!(lo < script.find("drop").unwrap() && bridges < script.find("drop").unwrap());
+        assert!(script.contains("policy accept"));
+    }
 
     #[test]
     fn ports() {

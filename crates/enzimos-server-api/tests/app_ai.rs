@@ -32,7 +32,7 @@ async fn apps_use_their_own_token() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        axum::serve(listener, enzimos_server_api::ai::app_routes(state))
+        axum::serve(listener, enzimos_server_api::ai::app_service(state))
             .await
             .unwrap()
     });
