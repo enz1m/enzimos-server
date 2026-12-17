@@ -24,6 +24,7 @@ pub mod store;
 pub mod system;
 pub mod tls;
 pub mod updates;
+pub mod vpn;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -414,6 +415,7 @@ pub fn router(state: AppState) -> Router {
         .merge(settings::routes())
         .merge(config_backup::routes())
         .merge(network::routes())
+        .merge(vpn::routes())
         .merge(apps::routes())
         .merge(files::routes())
         .merge(alerts::routes())

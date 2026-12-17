@@ -24,4 +24,8 @@ backups: Array<BackupRepository>,
 /**
  * True once an administrator has chosen where backups are kept.
  */
-backupsReady: boolean, };
+backupsReady: boolean, 
+/**
+ * The server runs a VPN this device can join (`POST /device/vpn`).
+ */
+vpn: boolean, };

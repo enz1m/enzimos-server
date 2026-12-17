@@ -151,6 +151,9 @@ pub struct DeviceInfo {
     pub backups: Vec<BackupRepository>,
     /// True once an administrator has chosen where backups are kept.
     pub backups_ready: bool,
+    /// The server runs a VPN this device can join (`POST /device/vpn`).
+    #[serde(default)]
+    pub vpn: bool,
 }
 }
 

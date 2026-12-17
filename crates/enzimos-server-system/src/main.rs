@@ -170,6 +170,8 @@ async fn main() -> ExitCode {
             state: storage.clone(),
         })
         .with(enzimos_server_system::network::Change)
+        .with(enzimos_server_system::vpn::SettingsSet)
+        .with(enzimos_server_system::vpn::PeerRemove)
         .with(enzimos_server_system::power_settings::SettingsSet {
             state: storage.clone(),
         })
@@ -230,6 +232,7 @@ async fn main() -> ExitCode {
                 .with(enzimos_server_system::config_backup::StatusQuery)
                 .with(enzimos_server_system::network::NetworkQuery)
                 .with(enzimos_server_system::network::BridgesQuery)
+                .with(enzimos_server_system::vpn::VpnQuery)
                 .with(enzimos_server_system::ups::StatusQuery(
                     std::sync::Arc::new(enzimos_server_system::ups::Store::system()),
                 ))
@@ -279,6 +282,10 @@ async fn main() -> ExitCode {
     // After an update or a return to the restore point, start the apps that
     // were running before it. Guard apps' web ports again (nftables rules do
     // not survive a restart).
+    // The VPN's forwarding rules don't survive a restart.
+    tokio::task::spawn_blocking(|| {
+        enzimos_server_system::vpn::guard(&enzimos_server_system::vpn::Store::system().read())
+    });
     // Disks forget their standby timer when they lose power.
     {
         let storage = storage.clone();
@@ -305,6 +312,10 @@ async fn main() -> ExitCode {
                 smart::tick(&storage, unix_now());
                 enzimos_server_system::storage::layout::reconcile_members(&storage);
                 enzimos_server_system::power_settings::apply_spin_down(&storage, false);
+                // Docker may have started since: its chains need the VPN's rules.
+                enzimos_server_system::vpn::guard(
+                    &enzimos_server_system::vpn::Store::system().read(),
+                );
             })
             .await;
         }

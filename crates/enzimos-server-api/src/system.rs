@@ -69,6 +69,16 @@ pub enum Call {
     SetHostname {
         name: String,
     },
+    /// Adds a VPN peer; an empty key makes a key pair for it.
+    VpnAddPeer {
+        name: String,
+        public_key: String,
+        device: String,
+    },
+    /// Removes a removed device's VPN peer.
+    VpnForgetDevice {
+        device: String,
+    },
     /// Restores the root service's part of a configuration backup.
     RestoreConfig {
         bundle: Value,
@@ -168,6 +178,9 @@ const CODES: &[&str] = &[
     "pool-in-use",
     "network-failed",
     "network-pending",
+    "vpn-failed",
+    "vpn-off",
+    "vpn-full",
     "catalogue-unavailable",
     "already-installed",
     "policy",
@@ -326,6 +339,12 @@ impl SystemClient for BusSystem {
                     .await
                     .map(|()| "null".to_owned()),
                 Call::NetworkConfirm { keep } => proxy.network_confirm(keep).await,
+                Call::VpnAddPeer {
+                    name,
+                    public_key,
+                    device,
+                } => proxy.vpn_add_peer(&name, &public_key, &device).await,
+                Call::VpnForgetDevice { device } => proxy.vpn_forget_device(&device).await,
                 Call::SetHostname { name } => {
                     proxy.set_hostname(&name).await.map(|()| "null".to_owned())
                 }
@@ -398,6 +417,8 @@ impl SystemClient for FixedSystem {
             Call::ConfigureUps { .. } => "configure-ups".into(),
             Call::ExportConfig => "export-config".into(),
             Call::SetHostname { .. } => "set-hostname".into(),
+            Call::VpnAddPeer { .. } => "vpn-add-peer".into(),
+            Call::VpnForgetDevice { .. } => "vpn-forget-device".into(),
             Call::NetworkConfirm { keep } => if *keep {
                 "network-keep"
             } else {

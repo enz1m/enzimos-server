@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use enzimos_server_protocol::DeviceFeature;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use zbus::Variant;
 
@@ -122,6 +122,11 @@ impl Integrations {
         } else {
             self.remove_shares(id).await;
         }
+        if paired.info.vpn && self.session.is_some() {
+            self.vpn(id, paired).await;
+        } else {
+            self.remove_vpn(id).await;
+        }
     }
 
     /// Removes everything a server added.
@@ -132,6 +137,128 @@ impl Integrations {
         }
         self.provider(id, None).await;
         self.remove_shares(id).await;
+        self.remove_vpn(id).await;
+    }
+
+    /// The servers whose VPN profile this program imported, by id.
+    fn vpn_record(&self) -> Option<PathBuf> {
+        self.locations
+            .as_ref()
+            .map(|l| l.with_file_name("vpn.json"))
+    }
+
+    fn vpn_imported(&self) -> Vec<String> {
+        self.vpn_record()
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    fn set_vpn_imported(&self, ids: &[String]) {
+        if let Some(p) = self.vpn_record() {
+            let _ = std::fs::create_dir_all(p.parent().unwrap_or(&p));
+            let _ = std::fs::write(p, serde_json::to_vec(ids).unwrap_or_default());
+        }
+    }
+
+    /// Joins the server's VPN once: the server makes this computer's peer,
+    /// and NetworkManager gets a WireGuard profile, off until the person
+    /// connects it from the network menu.
+    async fn vpn(&self, id: &str, paired: &Paired) {
+        let mut imported = self.vpn_imported();
+        if imported.iter().any(|i| i == id) {
+            return;
+        }
+        let reply: Value = match paired.client() {
+            Ok(c) => match c.json("POST", "/api/v1/device/vpn", Some(&json!({}))).await {
+                Ok(v) => v,
+                Err(e) => return eprintln!("enzimos-server-link: VPN not joined: {e}"),
+            },
+            Err(e) => return eprintln!("enzimos-server-link: VPN not joined: {e}"),
+        };
+        let Some(config) = reply["config"].as_str() else {
+            return;
+        };
+        let Some(dir) = self.runtime.as_ref().map(|r| r.join(id)) else {
+            return;
+        };
+        // nmcli names the interface after the file.
+        let iface = vpn_interface(id);
+        let file = dir.join(format!("{iface}.conf"));
+        let written = {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::create_dir_all(&dir).and_then(|()| {
+                let mut f = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .mode(0o600)
+                    .open(&file)?;
+                std::io::Write::write_all(&mut f, config.as_bytes())
+            })
+        };
+        if let Err(e) = written {
+            return eprintln!("enzimos-server-link: VPN profile not written: {e}");
+        }
+        let name = format!("enzimOS Server VPN ({})", paired.info.server);
+        let imported_ok = nmcli(&[
+            "connection",
+            "import",
+            "type",
+            "wireguard",
+            "file",
+            file.to_str().unwrap_or_default(),
+        ])
+        .await
+            && nmcli(&[
+                "connection",
+                "modify",
+                &iface,
+                "connection.id",
+                &name,
+                "connection.autoconnect",
+                "no",
+            ])
+            .await;
+        let _ = std::fs::remove_file(&file);
+        if imported_ok {
+            imported.push(id.to_owned());
+            self.set_vpn_imported(&imported);
+        }
+    }
+
+    async fn remove_vpn(&self, id: &str) {
+        let mut imported = self.vpn_imported();
+        if !imported.iter().any(|i| i == id) {
+            return;
+        }
+        let iface = vpn_interface(id);
+        let names = tokio::process::Command::new("nmcli")
+            .args(["-t", "-f", "NAME,TYPE", "connection", "show"])
+            .output()
+            .await
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+        for line in names.lines().filter(|l| l.ends_with(":wireguard")) {
+            let name = line.trim_end_matches(":wireguard").replace("\\:", ":");
+            let ifname = tokio::process::Command::new("nmcli")
+                .args([
+                    "-g",
+                    "connection.interface-name",
+                    "connection",
+                    "show",
+                    &name,
+                ])
+                .output()
+                .await
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+                .unwrap_or_default();
+            if ifname == iface {
+                nmcli(&["connection", "delete", &name]).await;
+            }
+        }
+        imported.retain(|i| i != id);
+        self.set_vpn_imported(&imported);
     }
 
     fn tls_files(&self, id: &str, paired: &Paired) -> Option<(PathBuf, PathBuf)> {
@@ -562,4 +689,32 @@ pub struct PendingPowerOff {
     notification: u32,
     generation: u64,
     countdown: Option<tokio::task::JoinHandle<()>>,
+}
+
+/// The interface of a server's VPN on this computer: unique per server and
+/// within Linux's 15 bytes.
+pub fn vpn_interface(id: &str) -> String {
+    format!("wg-{}", &id[..id.len().min(12)])
+}
+
+async fn nmcli(args: &[&str]) -> bool {
+    match tokio::process::Command::new("nmcli")
+        .args(args)
+        .output()
+        .await
+    {
+        Ok(o) if o.status.success() => true,
+        Ok(o) => {
+            eprintln!(
+                "enzimos-server-link: nmcli {}: {}",
+                args.get(1).unwrap_or(&""),
+                String::from_utf8_lossy(&o.stderr).trim()
+            );
+            false
+        }
+        Err(e) => {
+            eprintln!("enzimos-server-link: nmcli: {e}");
+            false
+        }
+    }
 }

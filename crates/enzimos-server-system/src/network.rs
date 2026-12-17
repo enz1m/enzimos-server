@@ -109,13 +109,18 @@ fn list(r: &Record, key: &str) -> Vec<String> {
 
 /// Interfaces that come and go with apps and VMs, or aren't networks people
 /// manage here.
-fn hidden(name: &str, kind: &str) -> bool {
+/// Interfaces that come and go with apps and VMs, by name.
+pub fn hidden_name(name: &str) -> bool {
     name == "lo"
         || [
             "docker", "br-", "veth", "virbr", "vnet", "macvtap", "tap", "podman", "cni", "flannel",
         ]
         .iter()
         .any(|p| name.starts_with(p))
+}
+
+fn hidden(name: &str, kind: &str) -> bool {
+    hidden_name(name)
         || !["ethernet", "bond", "bridge", "vlan", "wifi", "wireguard"].contains(&kind)
 }
 

@@ -830,6 +830,49 @@ async fn a_large_backup_can_be_read_back() {
 }
 
 #[tokio::test]
+async fn a_vpn_peer_comes_with_a_qr_code_once() {
+    let (state, system) = fixture();
+    let anna = admin(&state).await;
+    let config = "[Interface]\nPrivateKey = secret\nAddress = 10.77.0.2/32\n";
+    system.set(
+        "vpn-add-peer",
+        json!({"peer": {"id": "p1", "name": "phone"}, "config": config}),
+    );
+    let (status, reply) = send(
+        &state,
+        "POST",
+        "/vpn/peers",
+        Some(json!({"name": "phone"})),
+        &anna,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert!(reply["qrSvg"].as_str().unwrap().starts_with("<svg"));
+    assert_eq!(reply["config"], config);
+    assert_eq!(
+        system.calls().last(),
+        Some(&Call::VpnAddPeer {
+            name: "phone".into(),
+            public_key: String::new(),
+            device: String::new()
+        })
+    );
+    system.set("vpn-add-peer", json!("refused:vpn-off: the VPN is off"));
+    let (status, reply) = send(
+        &state,
+        "POST",
+        "/vpn/peers",
+        Some(json!({"name": "phone"})),
+        &anna,
+    )
+    .await;
+    assert_eq!(
+        (status, reply["code"].as_str()),
+        (StatusCode::CONFLICT, Some("vpn-off"))
+    );
+}
+
+#[tokio::test]
 async fn restored_apps_report_how_they_are_coming_back() {
     let (state, system) = fixture();
     let anna = admin(&state).await;

@@ -38,6 +38,8 @@ pub const OPERATIONS: &[&str] = &[
     "smart-settings-set",
     "power-settings-set",
     "network-change",
+    "vpn-set",
+    "vpn-peer-remove",
     "disk-replace",
     "share-set",
     "share-remove",

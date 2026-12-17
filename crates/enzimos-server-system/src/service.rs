@@ -367,6 +367,44 @@ impl Service {
         Ok(())
     }
 
+    /// Adds a VPN peer. Without a public key a key pair is made and the
+    /// reply's configuration carries its private key, which is never kept.
+    /// A direct call so that key stays out of operation records.
+    async fn vpn_add_peer(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        name: String,
+        public_key: String,
+        device: String,
+    ) -> Result<String, Error> {
+        self.check_caller(&header, connection).await?;
+        let out = tokio::task::spawn_blocking(move || {
+            crate::vpn::add_peer(
+                &name,
+                &public_key,
+                (!device.is_empty()).then_some(device.as_str()),
+            )
+        })
+        .await
+        .map_err(|e| Error::Refused(format!("internal: {e}")))??;
+        Ok(out.to_string())
+    }
+
+    /// Removes the VPN peer of a removed device.
+    async fn vpn_forget_device(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        device: String,
+    ) -> Result<String, Error> {
+        self.check_caller(&header, connection).await?;
+        let out = tokio::task::spawn_blocking(move || crate::vpn::forget_device(&device))
+            .await
+            .map_err(|e| Error::Refused(format!("internal: {e}")))??;
+        Ok(out.to_string())
+    }
+
     /// Renames the server. The API makes new certificates and tells paired
     /// devices.
     async fn set_hostname(
@@ -710,6 +748,8 @@ pub trait ServerSystem {
     fn abandon_restore(&self, code: &str) -> zbus::Result<()>;
     fn network_confirm(&self, keep: bool) -> zbus::Result<String>;
     fn set_hostname(&self, name: &str) -> zbus::Result<()>;
+    fn vpn_add_peer(&self, name: &str, public_key: &str, device: &str) -> zbus::Result<String>;
+    fn vpn_forget_device(&self, device: &str) -> zbus::Result<String>;
     fn bind_tpm(&self, recovery_key: &str) -> zbus::Result<()>;
     fn unlock_disks(&self, target: &str, passphrase: &str, writable: bool) -> zbus::Result<String>;
     fn lock_disks(&self, target: &str) -> zbus::Result<()>;

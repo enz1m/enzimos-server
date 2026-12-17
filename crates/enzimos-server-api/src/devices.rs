@@ -626,6 +626,7 @@ pub async fn device_info(state: &AppState, row: &DeviceRow) -> Result<DeviceInfo
         ai_models,
         backups,
         backups_ready,
+        vpn: crate::vpn::running(state).await,
     })
 }
 
@@ -701,6 +702,13 @@ async fn forget(
         .await?;
     let _ = state.updates.send(Update::DeviceRemoved(device.id.clone()));
     let _ = state.updates.send(Update::Devices);
+    // Its VPN peer goes with it.
+    let _ = state
+        .system
+        .call(crate::system::Call::VpnForgetDevice {
+            device: device.id.clone(),
+        })
+        .await;
     if device.features.contains(&DeviceFeature::Files) {
         crate::accounts::rotate_share_password(state, device.account_id).await?;
     }

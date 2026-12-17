@@ -588,7 +588,7 @@ async fn totp_setup(State(state): State<AppState>, signed_in: SignedIn) -> Resul
 }
 
 /// `text` as a QR code: one SVG path of dark modules, with a quiet zone.
-fn qr_svg(text: &str) -> Result<String> {
+pub(crate) fn qr_svg(text: &str) -> Result<String> {
     let code = qrcode::QrCode::new(text.as_bytes()).map_err(|e| Error::internal(e.to_string()))?;
     let width = code.width();
     let colors = code.to_colors();

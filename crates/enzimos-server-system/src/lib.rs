@@ -27,6 +27,7 @@ pub mod storage;
 pub mod timezone;
 pub mod update;
 pub mod ups;
+pub mod vpn;
 
 pub use operation::{Record, State, Store};
 pub use provider::{Provider, Registry};
