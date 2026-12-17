@@ -31,6 +31,8 @@ pub const OPERATIONS: &[&str] = &[
     "array-parity",
     "pool-check-set",
     "pool-check-run",
+    "smart-test",
+    "smart-settings-set",
     "disk-replace",
     "share-set",
     "share-remove",
@@ -53,6 +55,8 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/storage", get(overview))
         .route("/storage/snapshots", get(snapshots))
+        .route("/storage/disks/{id}/smart", get(smart))
+        .route("/storage/smart-settings", get(smart_settings))
         .route("/operations", post(plan))
         .route("/operations/{id}", get(status))
         .route("/operations/{id}/submit", post(submit))
@@ -192,6 +196,35 @@ async fn lock_unraid(
     .await;
     result?;
     Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+/// `GET /api/v1/storage/disks/{id}/smart`: the disk's attribute table and
+/// self-test log.
+async fn smart(
+    State(state): State<AppState>,
+    _admin: Admin,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>> {
+    if id.len() > 200 || id.contains('/') {
+        return Err(Error::bad_request("request-invalid", "not a disk id"));
+    }
+    Ok(Json(
+        state
+            .system
+            .call(Call::Query {
+                name: "smart".into(),
+                params: json!({ "disk": id }),
+            })
+            .await?,
+    ))
+}
+
+/// `GET /api/v1/storage/smart-settings`: SMART schedules and temperature limits.
+async fn smart_settings(
+    State(state): State<AppState>,
+    _admin: Admin,
+) -> Result<Json<serde_json::Value>> {
+    Ok(Json(state.system.query("smart-settings").await?))
 }
 
 async fn overview(State(state): State<AppState>, _admin: Admin) -> Result<Json<StorageOverview>> {

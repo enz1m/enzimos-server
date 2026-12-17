@@ -156,6 +156,16 @@ pub fn health(smart: &Value) -> (DiskHealth, Vec<String>) {
             notes.push(format!("{count} {what}"));
         }
     }
+    // The newest self-test is first in the log.
+    let last_test = &smart["ata_smart_self_test_log"]["standard"]["table"][0]["status"]["passed"];
+    let last_nvme_test = &smart["nvme_self_test_log"]["table"][0]["self_test_result"]["value"];
+    if last_test.as_bool() == Some(false)
+        || last_nvme_test
+            .as_u64()
+            .is_some_and(|r| (4..=7).contains(&r))
+    {
+        notes.push("the last SMART self-test failed".into());
+    }
     let nvme = &smart["nvme_smart_health_information_log"];
     let critical = nvme["critical_warning"].as_u64().unwrap_or(0);
     if critical != 0 {

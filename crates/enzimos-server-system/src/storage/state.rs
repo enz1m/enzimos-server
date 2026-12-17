@@ -99,6 +99,37 @@ pub struct Durable {
     pub backups: Option<String>,
     /// Scheduled checks by `pool/kind` (`tank/scrub`, `tower/sync`).
     pub checks: BTreeMap<String, CheckRecord>,
+    /// SMART self-test schedules and temperature limits.
+    pub smart: SmartSettings,
+    /// When each disk last started a scheduled SMART test, by disk id and
+    /// kind (`wwn-…/short`).
+    pub smart_tests: BTreeMap<String, i64>,
+}
+
+/// SMART self-test schedules and temperature limits, in °C.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SmartSettings {
+    /// `daily`, `weekly`, `monthly` or `off`.
+    pub short: String,
+    pub long: String,
+    pub hdd_warning: u8,
+    pub hdd_critical: u8,
+    pub ssd_warning: u8,
+    pub ssd_critical: u8,
+}
+
+impl Default for SmartSettings {
+    fn default() -> Self {
+        Self {
+            short: "weekly".into(),
+            long: "monthly".into(),
+            hdd_warning: 45,
+            hdd_critical: 55,
+            ssd_warning: 60,
+            ssd_critical: 70,
+        }
+    }
 }
 
 /// A scheduled check's settings and last run.

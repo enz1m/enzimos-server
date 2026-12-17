@@ -161,11 +161,78 @@ fn health_name(health: DiskHealth) -> &'static str {
     }
 }
 
+/// `ok`, `warning` or `critical` for a temperature against the limits
+/// (`hddWarning`, `hddCritical`, `ssdWarning`, `ssdCritical`).
+pub fn temperature_level(
+    celsius: i64,
+    rotational: bool,
+    limits: &serde_json::Value,
+) -> &'static str {
+    let limit = |key: &str, default: i64| limits[key].as_i64().unwrap_or(default);
+    let (warning, critical) = if rotational {
+        (limit("hddWarning", 45), limit("hddCritical", 55))
+    } else {
+        (limit("ssdWarning", 60), limit("ssdCritical", 70))
+    };
+    if celsius >= critical {
+        "critical"
+    } else if celsius >= warning {
+        "warning"
+    } else {
+        "ok"
+    }
+}
+
+/// Tells when a disk gets too warm, gets hot, or cools down again.
+async fn check_temperatures(state: &AppState, disks: &[Disk]) {
+    let limits = state
+        .system
+        .query("smart-settings")
+        .await
+        .unwrap_or_default();
+    for disk in disks {
+        let Some(celsius) = disk.temperature_celsius else {
+            continue;
+        };
+        let level = temperature_level(celsius, disk.rotational, &limits);
+        let key = format!("temperature:{}", disk.id);
+        let lookup = key.clone();
+        let Ok(previous) = state
+            .store
+            .run(move |conn| store::setting(conn, &lookup))
+            .await
+        else {
+            continue;
+        };
+        let previous = previous.unwrap_or_else(|| "ok".into());
+        if previous == level {
+            continue;
+        }
+        let label = format!("{} ({})", disk.model, disk.name);
+        let message = match level {
+            "critical" => Some((NotificationLevel::Error, format!("Disk {label} is too hot: {celsius} °C"), "Check the fans and the air flow now; heat this high shortens a disk's life and can make it fail.".to_owned())),
+            "warning" if previous == "ok" => Some((NotificationLevel::Warning, format!("Disk {label} is warm: {celsius} °C"), "Check that the case fans run and nothing blocks the air.".to_owned())),
+            "ok" => Some((NotificationLevel::Success, format!("Disk {label} has cooled down"), format!("It is at {celsius} °C again."))),
+            _ => None,
+        };
+        let stored = level.to_owned();
+        let _ = state
+            .store
+            .run(move |conn| store::set_setting(conn, &key, Some(&stored)))
+            .await;
+        if let Some((level, title, body)) = message {
+            let _ = notify_about(state, "temperature", level, title, body).await;
+        }
+    }
+}
+
 /// Compares each disk with the health last recorded and notifies about
 /// changes worth acting on. A disk seen for the first time is recorded
 /// quietly unless it already needs attention.
 pub async fn check_disks(state: &AppState) -> Result<()> {
-    for disk in fetch_disks(state).await? {
+    let disks = fetch_disks(state).await?;
+    check_temperatures(state, &disks).await;
+    for disk in disks {
         let (id, health, notes) = (
             disk.id.clone(),
             health_name(disk.health),
@@ -411,6 +478,19 @@ mod tests {
             vdevs: vec![],
             activity: None,
         }
+    }
+
+    #[test]
+    fn temperatures_against_the_limits() {
+        let limits = serde_json::json!({"hddWarning": 45, "hddCritical": 55, "ssdWarning": 60, "ssdCritical": 70});
+        assert_eq!(temperature_level(44, true, &limits), "ok");
+        assert_eq!(temperature_level(45, true, &limits), "warning");
+        assert_eq!(temperature_level(56, true, &limits), "critical");
+        assert_eq!(temperature_level(56, false, &limits), "ok");
+        assert_eq!(
+            temperature_level(71, false, &serde_json::Value::Null),
+            "critical"
+        );
     }
 
     #[test]

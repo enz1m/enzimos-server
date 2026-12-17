@@ -5,7 +5,7 @@ use enzimos_server_system::apps;
 use enzimos_server_system::query::Disks;
 use enzimos_server_system::storage::state::StateFiles;
 use enzimos_server_system::storage::{
-    array, backups, health, import, layout, pools, queries, replace, shares, snapshots,
+    array, backups, health, import, layout, pools, queries, replace, shares, smart, snapshots,
 };
 use enzimos_server_system::{BUS_NAME, OBJECT_PATH, Queries, Registry, Service, Store, update};
 
@@ -149,6 +149,12 @@ async fn main() -> ExitCode {
             state: storage.clone(),
             apps: apps.clone(),
         })
+        .with(smart::TestNow {
+            state: storage.clone(),
+        })
+        .with(smart::SettingsSet {
+            state: storage.clone(),
+        })
         .with(shares::ShareSet {
             state: storage.clone(),
         })
@@ -190,6 +196,12 @@ async fn main() -> ExitCode {
             .with(apps::IconQuery(apps.clone()))
             .with(apps::ScreenshotQuery(apps.clone()))
             .with(enzimos_server_system::power::LogsQuery)
+            .with(smart::DetailsQuery {
+                state: storage.clone(),
+            })
+            .with(smart::SettingsQuery {
+                state: storage.clone(),
+            })
             .with(apps::LogsQuery(apps.clone()))
             .with(apps::AiTokensQuery(apps.clone()))
             .with(queries::Snapshots {
@@ -238,6 +250,7 @@ async fn main() -> ExitCode {
             let _ = tokio::task::spawn_blocking(move || {
                 snapshots::tick(&storage, unix_now());
                 health::tick(&storage, unix_now());
+                smart::tick(&storage, unix_now());
             })
             .await;
         }

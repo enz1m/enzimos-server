@@ -16,6 +16,7 @@ pub mod pools;
 pub mod queries;
 pub mod replace;
 pub mod shares;
+pub mod smart;
 pub mod snapshots;
 pub mod state;
 pub mod unraid;
