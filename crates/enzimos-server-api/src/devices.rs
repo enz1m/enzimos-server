@@ -924,6 +924,7 @@ async fn device_events(
                 Update::Notification(n) if admin && notifications => {
                     Event::default().event("notification").json_data(n)
                 }
+                Update::Renamed(r) => Event::default().event("renamed").json_data(r),
                 // Only computers the owner put on the same UPS shut down.
                 Update::Power(p)
                     if p["devices"]

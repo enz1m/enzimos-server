@@ -286,26 +286,30 @@ impl<S: Store + 'static> Link<S> {
 
     /// Follows the server's event stream for as long as the pairing exists,
     /// reconnecting with a growing pause.
-    async fn follow(self, id: String) {
-        let mut pause = Duration::from_secs(2);
-        loop {
-            let Some(paired) = self.paired(&id).await else {
-                return;
-            };
-            match self.listen(&id, &paired).await {
-                Err(Error::Refused { status: 401, .. }) => {
-                    // The server forgot this computer.
-                    self.set_online(&id, false, true).await;
-                    self.inner.integrations.withdraw(&id).await;
+    fn follow(self, id: String) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        // Boxed with an explicit `Send`: a rename starts a new follower from
+        // inside this one, which the compiler can't check through the cycle.
+        Box::pin(async move {
+            let mut pause = Duration::from_secs(2);
+            loop {
+                let Some(paired) = self.paired(&id).await else {
                     return;
+                };
+                match self.listen(&id, &paired).await {
+                    Err(Error::Refused { status: 401, .. }) => {
+                        // The server forgot this computer.
+                        self.set_online(&id, false, true).await;
+                        self.inner.integrations.withdraw(&id).await;
+                        return;
+                    }
+                    Ok(()) => pause = Duration::from_secs(2),
+                    Err(_) => {}
                 }
-                Ok(()) => pause = Duration::from_secs(2),
-                Err(_) => {}
+                self.set_online(&id, false, false).await;
+                tokio::time::sleep(pause).await;
+                pause = (pause * 2).min(Duration::from_secs(60));
             }
-            self.set_online(&id, false, false).await;
-            tokio::time::sleep(pause).await;
-            pause = (pause * 2).min(Duration::from_secs(60));
-        }
+        })
     }
 
     async fn listen(&self, id: &str, paired: &Paired) -> Result<(), Error> {
@@ -332,7 +336,10 @@ impl<S: Store + 'static> Link<S> {
             buffer.push_str(&String::from_utf8_lossy(data));
             while let Some(end) = buffer.find("\n\n") {
                 let event: String = buffer.drain(..end + 2).collect();
-                self.handle(id, paired, &event).await;
+                if self.handle(id, paired, &event).await {
+                    // The pairing moved to a new id; its own task follows it.
+                    return Ok(());
+                }
             }
             if buffer.len() > 64 * 1024 {
                 buffer.clear();
@@ -341,7 +348,9 @@ impl<S: Store + 'static> Link<S> {
         Ok(())
     }
 
-    async fn handle(&self, id: &str, paired: &Paired, event: &str) {
+    /// Acts on one event. True when the pairing moved to a new id, so this
+    /// stream should end.
+    async fn handle(&self, id: &str, paired: &Paired, event: &str) -> bool {
         let mut kind = "";
         let mut data = String::new();
         for line in event.lines() {
@@ -352,6 +361,11 @@ impl<S: Store + 'static> Link<S> {
             }
         }
         match kind {
+            "renamed" => {
+                if let Ok(r) = serde_json::from_str::<Value>(&data) {
+                    return self.renamed(id, paired, &r).await;
+                }
+            }
             "credentials" => {
                 if let Err(e) = self.refresh(id).await {
                     eprintln!("enzimos-server-link: refresh after a credential change failed: {e}");
@@ -359,11 +373,11 @@ impl<S: Store + 'static> Link<S> {
             }
             "power" => {
                 let Ok(p) = serde_json::from_str::<Value>(&data) else {
-                    return;
+                    return false;
                 };
                 if p["cancel"] == true {
                     self.inner.integrations.power_back(id, paired).await;
-                    return;
+                    return false;
                 }
                 let reason = p["reason"].as_str().unwrap_or("The UPS battery is low");
                 // Half the server's own warning, so this computer is off
@@ -401,6 +415,68 @@ impl<S: Store + 'static> Link<S> {
             }
             _ => {}
         }
+        false
+    }
+
+    /// The server was renamed: it has a new name and a new CA. The pairing
+    /// moves to the new name (when it was reached by the old name; an
+    /// address or other name stays) and to the id of the new CA; the desktop trusts the new
+    /// CA in place of the old one.
+    async fn renamed(&self, id: &str, old: &Paired, r: &Value) -> bool {
+        let (Some(name), Some(host), Some(ca)) =
+            (r["name"].as_str(), r["host"].as_str(), r["caPem"].as_str())
+        else {
+            return false;
+        };
+        let mut paired = old.clone();
+        paired.host = renamed_host(&old.host, &old.info.server, name).unwrap_or_else(|| {
+            if old.host.is_empty() {
+                host.to_owned()
+            } else {
+                old.host.clone()
+            }
+        });
+        paired.ca_pem = ca.to_owned();
+        let new_id = server_id(&paired);
+        if new_id.is_empty() || new_id == id {
+            return false;
+        }
+        if let Err(e) = self.inner.store.save(&new_id, &paired).await {
+            eprintln!("enzimos-server-link: the renamed server was not saved: {e}");
+            return false;
+        }
+        let _ = self.inner.store.remove(id).await;
+        self.inner.integrations.withdraw(id).await;
+        // This runs on the old pairing's own task, so it is let go rather
+        // than aborted; it ends when this returns.
+        drop(self.inner.servers.lock().await.remove(id));
+        self.add(new_id.clone(), paired.clone()).await;
+        self.inner.integrations.apply(&new_id, &paired).await;
+        self.inner
+            .integrations
+            .notify(
+                &paired,
+                "Renamed",
+                &format!("The server is now called {name}."),
+            )
+            .await;
+        if self.inner.integrations.desktop() {
+            let (new_ca, old_ca, host) = (
+                paired.ca_pem.clone(),
+                old.ca_pem.clone(),
+                paired.host.clone(),
+            );
+            tokio::spawn(async move {
+                if let Err(e) = crate::trust::install(&new_ca, &host).await {
+                    eprintln!("enzimos-server-link: the server's new CA is not trusted: {e}");
+                }
+                if let Err(e) = crate::trust::remove(&old_ca).await {
+                    eprintln!("enzimos-server-link: the server's old CA is still trusted: {e}");
+                }
+            });
+        }
+        self.changed().await;
+        true
     }
 
     async fn forget(&self, id: &str) -> Result<(), LinkError> {
@@ -643,6 +719,18 @@ impl<S: Store + 'static> Link<S> {
     /// Something in `List` changed.
     #[zbus(signal, name = "Changed")]
     async fn changed_signal(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+}
+
+/// The address of a renamed server: the old name's label replaced, keeping
+/// the rest (`tower.local` becomes `attic.local`, `tower.lan` becomes
+/// `attic.lan`). `None` when the address isn't the old name (an IP address
+/// or another name), which keeps working as it is.
+pub fn renamed_host(host: &str, old_name: &str, new_name: &str) -> Option<String> {
+    let (label, rest) = host
+        .split_once('.')
+        .map_or((host, None), |(l, r)| (l, Some(r)));
+    (!old_name.is_empty() && label.eq_ignore_ascii_case(old_name))
+        .then(|| rest.map_or_else(|| new_name.to_owned(), |r| format!("{new_name}.{r}")))
 }
 
 #[cfg(test)]

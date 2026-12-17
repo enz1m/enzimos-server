@@ -20,6 +20,8 @@ pub struct Server {
     cookie: String,
     csrf: String,
     pub system: Arc<FixedSystem>,
+    pub state: AppState,
+    pub certificates: Arc<enzimos_server_api::serve::Certificates>,
 }
 
 impl Server {
@@ -86,6 +88,8 @@ impl Server {
             router(state.clone()),
             std::future::pending(),
         ));
+        let certificates = https.certificates.clone();
+        let served = state.clone();
         tokio::spawn(enzimos_server_api::serve::serve(
             listener,
             https.browser,
@@ -99,6 +103,8 @@ impl Server {
             cookie: String::new(),
             csrf: String::new(),
             system,
+            state: served,
+            certificates,
         };
         server.set_up().await;
         server

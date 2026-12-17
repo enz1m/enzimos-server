@@ -256,6 +256,29 @@ impl Pki {
         Ok(Renewal::Issued)
     }
 
+    /// After the owner renames the server: a new CA for the new name (the
+    /// old CA's name constraints don't cover it) and a certificate from it.
+    /// The old CA is kept as `previous-ca.pem`. Only an explicit rename does
+    /// this: a host name from DHCP must not replace the CA paired devices
+    /// trust.
+    pub fn rename(&self, identity: &Identity, now: OffsetDateTime) -> Result<()> {
+        create_private_dir(&self.dir)?;
+        if self
+            .ca_permitted_dns()?
+            .contains(&format!("{}.local", identity.hostname))
+        {
+            return Ok(());
+        }
+        for name in [CA_CERT, CA_KEY] {
+            let from = self.path(name);
+            std::fs::rename(&from, self.path(&format!("previous-{name}")))
+                .map_err(|e| io_error(&from, e))?;
+        }
+        self.create_ca(identity, now)?;
+        let names = identity.dns_names(&self.ca_permitted_dns()?);
+        self.issue_leaf(&names, identity, now)
+    }
+
     /// Creates the authority that signs device certificates, if missing. It is
     /// separate from the server's CA: it vouches for paired devices only, and
     /// only to this server.

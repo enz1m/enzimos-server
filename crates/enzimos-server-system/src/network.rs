@@ -219,11 +219,29 @@ fn default_route_device() -> String {
         .unwrap_or_default()
 }
 
+/// Each device's active connection, by device name. (`nmcli device show`
+/// names the connection but not its UUID.)
+fn active_connections() -> BTreeMap<String, String> {
+    try_run(
+        "nmcli",
+        &["-t", "-f", "DEVICE,UUID", "connection", "show", "--active"],
+    )
+    .unwrap_or_default()
+    .lines()
+    .filter_map(|l| {
+        let (dev, uuid) = l.rsplit_once(':')?;
+        Some((unescape(dev), uuid.to_owned()))
+    })
+    .filter(|(dev, uuid)| !dev.is_empty() && !uuid.is_empty())
+    .collect()
+}
+
 /// Every interface people manage here, with its profile.
 pub fn interfaces() -> Vec<Interface> {
     let text = try_run("nmcli", &["-t", "-m", "multiline", "device", "show"]).unwrap_or_default();
     let primary = default_route_device();
     let records = parse_records(&text, "GENERAL.DEVICE");
+    let active = active_connections();
     let mut out: Vec<Interface> = Vec::new();
     for r in &records {
         let name = one(r, "GENERAL.DEVICE");
@@ -236,7 +254,7 @@ pub fn interfaces() -> Vec<Interface> {
             .split_once('(')
             .map(|(_, s)| s.trim_end_matches(')').to_owned())
             .unwrap_or(state);
-        let con_uuid = one(r, "GENERAL.CON-UUID");
+        let con_uuid = active.get(&name).cloned().unwrap_or_default();
         let profile = (!con_uuid.is_empty())
             .then(|| load_profile(&con_uuid))
             .flatten();
@@ -600,8 +618,7 @@ async fn checkpoint_create() -> Result<String, Refusal> {
 async fn checkpoint_call(method: &str, path: &str) -> Result<(), Refusal> {
     let failed = |e: zbus::Error| Refusal("network-failed", format!("NetworkManager: {e}"));
     let bus = zbus::Connection::system().await.map_err(failed)?;
-    let path = zbus::ObjectPath::try_from(path)
-        .map_err(|e| Refusal("internal", e.to_string()))?;
+    let path = zbus::ObjectPath::try_from(path).map_err(|e| Refusal("internal", e.to_string()))?;
     bus.call_method(Some(NM), NM_PATH, Some(NM), method, &(path,))
         .await
         .map_err(failed)?;
@@ -1155,8 +1172,7 @@ impl Provider for Change {
 async fn checkpoint_adjust(path: &str) -> Result<(), Refusal> {
     let failed = |e: zbus::Error| Refusal("network-failed", format!("NetworkManager: {e}"));
     let bus = zbus::Connection::system().await.map_err(failed)?;
-    let path = zbus::ObjectPath::try_from(path)
-        .map_err(|e| Refusal("internal", e.to_string()))?;
+    let path = zbus::ObjectPath::try_from(path).map_err(|e| Refusal("internal", e.to_string()))?;
     bus.call_method(
         Some(NM),
         NM_PATH,
@@ -1214,11 +1230,60 @@ impl Query for BridgesQuery {
     }
 }
 
+/// A host name: one lower-case label of letters, digits and hyphens, as
+/// the installer accepts.
+pub fn valid_hostname(name: &str) -> bool {
+    (1..=63).contains(&name.len())
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !name.bytes().all(|b| b.is_ascii_digit())
+        && name != "localhost"
+}
+
+/// Renames the server. Avahi starts again to announce the new name, and
+/// Samba reloads (its NetBIOS name follows the host name).
+pub fn set_hostname(name: &str) -> Result<(), Refusal> {
+    if !valid_hostname(name) {
+        return Err(bad(
+            "use lower-case letters, digits and hyphens, such as tower",
+        ));
+    }
+    run("network-failed", "hostnamectl", &["set-hostname", name])?;
+    // The running name follows the static one unless something else set it
+    // (a DHCP host name); the owner's choice wins.
+    let running = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    if running.trim() != name {
+        tracing::warn!(
+            running = running.trim(),
+            "the running host name didn't follow; setting it"
+        );
+        run(
+            "network-failed",
+            "hostnamectl",
+            &["set-hostname", "--transient", name],
+        )?;
+    }
+    let _ = try_run("systemctl", &["try-restart", "avahi-daemon.service"]);
+    let _ = try_run("smbcontrol", &["smbd", "reload-config"]);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const DEVICES: &str = "GENERAL.DEVICE:enp1s0\nGENERAL.TYPE:ethernet\nGENERAL.HWADDR:52\\:54\\:00\\:12\\:34\\:56\nGENERAL.MTU:1500\nGENERAL.STATE:100 (connected)\nGENERAL.CONNECTION:Wired connection 1\nGENERAL.CON-UUID:aaaa\nIP4.ADDRESS[1]:10.0.2.15/24\nIP4.GATEWAY:10.0.2.2\nIP4.DNS[1]:10.0.2.3\nIP6.ADDRESS[1]:fec0\\:\\:5054\\:ff\\:fe12\\:3456/64\nIP6.ADDRESS[2]:fe80\\:\\:1/64\nIP6.GATEWAY:fe80\\:\\:2\nGENERAL.DEVICE:lo\nGENERAL.TYPE:loopback\nGENERAL.HWADDR:00\\:00\\:00\\:00\\:00\\:00\nIP4.GATEWAY:--\n";
+
+    #[test]
+    fn host_names() {
+        assert!(valid_hostname("attic") && valid_hostname("nas-2"));
+        for bad in ["", "Attic", "-x", "x-", "123", "localhost", "a.b", "a_b"] {
+            assert!(!valid_hostname(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn nmcli_records_split_and_unescape() {

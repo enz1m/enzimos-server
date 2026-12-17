@@ -19,6 +19,77 @@ pub fn routes() -> Router<AppState> {
         .route("/settings/logs", get(logs))
         .route("/settings/diagnostics", get(diagnostics))
         .route("/settings/ups", get(ups).put(set_ups))
+        .route("/settings/name", axum::routing::put(rename))
+}
+
+#[derive(serde::Deserialize)]
+struct RenameRequest {
+    name: String,
+}
+
+/// `PUT /api/v1/settings/name`: renames the server. A new CA covers the new
+/// name (the old one's name constraints don't); paired devices hear the new
+/// name and CA over their connection before the certificate changes.
+/// Browsers need the new CA from the reply.
+async fn rename(
+    State(state): State<AppState>,
+    Admin(signed_in): Admin,
+    Client(client): Client,
+    Json(req): Json<RenameRequest>,
+) -> Result<Json<serde_json::Value>> {
+    let name = req.name.trim().to_ascii_lowercase();
+    if name == crate::hostname() {
+        return Err(Error::bad_request(
+            "same-name",
+            "the server already has this name",
+        ));
+    }
+    state
+        .system
+        .call(Call::SetHostname { name: name.clone() })
+        .await?;
+    let Some(pki) = state.pki.clone() else {
+        return Err(Error::internal("no certificates here"));
+    };
+    // The new name itself: the kernel's host name can lag behind.
+    let identity = crate::tls::Identity {
+        hostname: name.clone(),
+        ..crate::tls::Identity::current()
+    };
+    let renamed = identity.clone();
+    let ca_pem = tokio::task::spawn_blocking(move || {
+        pki.rename(&renamed, time::OffsetDateTime::now_utc())?;
+        Ok::<_, Error>((pki.ca_pem()?, pki.leaf_pem()?))
+    })
+    .await
+    .map_err(Error::internal)??;
+    let (ca_pem, (chain, key)) = ca_pem;
+    if let Some(dir) = &state.console_dir {
+        let _ = crate::write_file(&dir.join("ca.pem"), &ca_pem, 0o644);
+    }
+    let host = format!("{name}.local");
+    let _ = state.updates.send(crate::dashboard::Update::Renamed(
+        serde_json::json!({ "name": name, "host": host, "caPem": ca_pem }),
+    ));
+    // Devices get a moment to take the new CA before the old certificate goes.
+    if let Some(certificates) = state.certificates.clone() {
+        let key = crate::serve::certified_key(&chain, &key)?;
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            certificates.set_server(key);
+        });
+    }
+    audit(
+        &state,
+        Some(signed_in.account.name),
+        "server-rename",
+        client,
+        "ok",
+    )
+    .await;
+    Ok(Json(
+        serde_json::json!({ "name": name, "host": host, "caPem": ca_pem }),
+    ))
 }
 
 /// `GET /api/v1/settings/ups`: the UPS settings and its state now.

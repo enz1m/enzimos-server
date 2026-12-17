@@ -367,6 +367,21 @@ impl Service {
         Ok(())
     }
 
+    /// Renames the server. The API makes new certificates and tells paired
+    /// devices.
+    async fn set_hostname(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        name: String,
+    ) -> Result<(), Error> {
+        self.check_caller(&header, connection).await?;
+        tokio::task::spawn_blocking(move || crate::network::set_hostname(&name))
+            .await
+            .map_err(|e| Error::Refused(format!("internal: {e}")))??;
+        Ok(())
+    }
+
     /// Keeps (`keep`) or undoes the network change waiting for the
     /// dashboard. A direct call: it must not queue behind other operations
     /// while the countdown runs.
@@ -694,6 +709,7 @@ pub trait ServerSystem {
     fn begin_setup(&self) -> zbus::Result<()>;
     fn abandon_restore(&self, code: &str) -> zbus::Result<()>;
     fn network_confirm(&self, keep: bool) -> zbus::Result<String>;
+    fn set_hostname(&self, name: &str) -> zbus::Result<()>;
     fn bind_tpm(&self, recovery_key: &str) -> zbus::Result<()>;
     fn unlock_disks(&self, target: &str, passphrase: &str, writable: bool) -> zbus::Result<String>;
     fn lock_disks(&self, target: &str) -> zbus::Result<()>;

@@ -65,6 +65,10 @@ pub enum Call {
     NetworkConfirm {
         keep: bool,
     },
+    /// Renames the server.
+    SetHostname {
+        name: String,
+    },
     /// Restores the root service's part of a configuration backup.
     RestoreConfig {
         bundle: Value,
@@ -322,6 +326,9 @@ impl SystemClient for BusSystem {
                     .await
                     .map(|()| "null".to_owned()),
                 Call::NetworkConfirm { keep } => proxy.network_confirm(keep).await,
+                Call::SetHostname { name } => {
+                    proxy.set_hostname(&name).await.map(|()| "null".to_owned())
+                }
             }
             .map_err(bus_error)?;
             serde_json::from_str(&answer).map_err(Error::internal)
@@ -390,6 +397,7 @@ impl SystemClient for FixedSystem {
             Call::Files { action, .. } => format!("files-{action}"),
             Call::ConfigureUps { .. } => "configure-ups".into(),
             Call::ExportConfig => "export-config".into(),
+            Call::SetHostname { .. } => "set-hostname".into(),
             Call::NetworkConfirm { keep } => if *keep {
                 "network-keep"
             } else {

@@ -112,6 +112,8 @@ pub struct AppState {
     ui_dir: Option<PathBuf>,
     pub(crate) console_dir: Option<PathBuf>,
     pub(crate) pki: Option<Arc<tls::Pki>>,
+    /// The certificates being served, swapped after a rename.
+    pub(crate) certificates: Option<Arc<serve::Certificates>>,
     /// Seals share passwords for paired devices.
     pub sealer: Arc<seal::Sealer>,
     /// Pairings waiting for their code.
@@ -174,6 +176,7 @@ impl AppState {
             ui_dir: config.ui_dir.clone(),
             console_dir: config.console_dir.clone(),
             pki: None,
+            certificates: None,
             sealer: Arc::new(seal::Sealer::open(&config.state_dir.join("share-key"))?),
             pairings: Arc::default(),
             linked_devices: Arc::default(),
@@ -206,6 +209,7 @@ impl AppState {
             ui_dir,
             console_dir: None,
             pki: None,
+            certificates: None,
             sealer: Arc::new(seal::Sealer::for_tests()),
             pairings: Arc::default(),
             linked_devices: Arc::default(),
@@ -280,6 +284,11 @@ impl AppState {
     }
 
     /// Serves this certificate authority at `/api/v1/tls`.
+    pub fn with_certificates(mut self, certificates: Arc<serve::Certificates>) -> Self {
+        self.certificates = Some(certificates);
+        self
+    }
+
     pub fn with_pki(mut self, pki: Arc<tls::Pki>) -> Self {
         self.pki = Some(pki);
         self

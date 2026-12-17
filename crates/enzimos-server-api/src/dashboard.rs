@@ -42,6 +42,9 @@ pub enum Update {
     Credentials(String),
     /// A device was removed, by id; its event stream ends.
     DeviceRemoved(String),
+    /// The owner renamed the server: `{name, host, caPem}`. Paired devices
+    /// move to the new name and trust the new CA.
+    Renamed(serde_json::Value),
     /// The server shuts down on UPS battery: `{reason, inSeconds, devices}`.
     /// The listed paired computers, on the same UPS, shut down too.
     Power(serde_json::Value),

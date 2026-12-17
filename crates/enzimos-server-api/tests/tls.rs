@@ -123,6 +123,23 @@ fn renews_before_expiry_and_on_address_change_keeping_the_ca() {
     verify(&pki, &chain, "tower.local", due).unwrap();
     verify(&pki, &chain, "10.0.0.5", due).unwrap();
     assert!(verify(&pki, &chain, "attic.local", due).is_err());
+
+    // Renamed on purpose: a new CA covers the new name only.
+    pki.rename(&renamed, due).unwrap();
+    let (chain, _) = pki.leaf_pem().unwrap();
+    assert_ne!(pki.ca_fingerprint().unwrap(), fingerprint);
+    verify(&pki, &chain, "attic.local", due).unwrap();
+    verify(&pki, &chain, "10.0.0.5", due).unwrap();
+    assert!(verify(&pki, &chain, "tower.local", due).is_err());
+    assert_eq!(
+        pki.ensure_current(&renamed, due).unwrap(),
+        Renewal::Unchanged
+    );
+    pki.rename(&renamed, due).unwrap();
+    assert!(
+        verify(&pki, &chain, "attic.local", due).is_ok(),
+        "renaming again to the same name changes nothing"
+    );
 }
 
 /// Even someone holding the CA key cannot make a certificate a browser that
