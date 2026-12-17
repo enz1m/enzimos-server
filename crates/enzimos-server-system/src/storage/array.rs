@@ -646,6 +646,7 @@ fn adopt(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Valu
             access: access.clone(),
             nfs: None,
             time_machine: None,
+            guest: None,
         });
     }
     let names: Vec<String> = new_shares.iter().map(|s| s.name.clone()).collect();

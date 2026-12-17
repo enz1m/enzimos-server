@@ -24,6 +24,8 @@
   let name = $state("");
   let dataset = $state("");
   let levels = $state<Record<string, string>>({});
+  // What anyone on the network may do without a password.
+  let anyone = $state("none");
   let tmOn = $state(false);
   let tmLimit = $state("");
   const tmLimitOk = $derived(tmLimit.trim() === "" || (/^\d+$/.test(tmLimit.trim()) && Number(tmLimit) >= 10));
@@ -46,6 +48,7 @@
     name = share?.name ?? "";
     dataset = share?.source ?? unshared[0] ?? "";
     levels = Object.fromEntries(accounts.map((a) => [a.name, share?.access.find((x) => x.user === a.name)?.level ?? "none"]));
+    anyone = share?.guest ?? "none";
     tmOn = !!share?.timeMachine;
     tmLimit = share?.timeMachine?.maxBytes ? String(Math.round(Number(share.timeMachine.maxBytes) / 1e9)) : "";
     nfsOn = !!share?.nfs;
@@ -58,12 +61,13 @@
     const access = Object.entries(levels)
       .filter(([, level]) => level !== "none")
       .map(([user, level]) => ({ user, level }));
-    if (editing?.readOnly) return { operation: "share-set", params: { name, access } };
+    const guest = anyone === "none" ? null : anyone;
+    if (editing?.readOnly) return { operation: "share-set", params: { name, access, guest } };
     if (nfsOn && !clientsOk) return null;
     if (tmOn && (!tmLimitOk || !Object.values(levels).includes("write"))) return null;
     const nfs = nfsOn ? { clients: clientList, readOnly: nfsReadOnly } : null;
     const timeMachine = tmOn ? { maxBytes: tmLimit.trim() ? Number(tmLimit) * 1e9 : null } : null;
-    return dataset ? { operation: "share-set", params: { name, dataset, access, nfs, timeMachine } } : null;
+    return dataset ? { operation: "share-set", params: { name, dataset, access, nfs, timeMachine, guest } } : null;
   }
   const levelOptions = (readOnly: boolean) => [
     { value: "none", label: t("access-none") },
@@ -71,8 +75,9 @@
     ...(readOnly ? [] : [{ value: "write", label: t("access-write") }]),
   ];
   function accessSummary(share: Share) {
-    if (share.access.length === 0) return t("share-nobody");
-    return share.access.map((a) => t(`share-access-summary-${a.level}`, { user: a.user })).join(", ");
+    const people = share.access.map((a) => t(`share-access-summary-${a.level}`, { user: a.user }));
+    if (share.guest) people.unshift(t(`share-anyone-summary-${share.guest}`));
+    return people.length ? people.join(", ") : t("share-nobody");
   }
 </script>
 
@@ -94,6 +99,7 @@
       onclick={() => start(share)}
     >
       {#snippet trailing()}
+        {#if share.guest}<Badge tone="warning">{t("share-anyone-badge")}</Badge>{/if}
         {#if share.timeMachine}<Badge>{t("share-tm-badge")}</Badge>{/if}
         {#if share.nfs}<Badge>{t("share-nfs-badge")}</Badge>{/if}
         {#if share.readOnly}<Badge>{t("share-read-only")}</Badge>{/if}
@@ -123,6 +129,13 @@
       {/if}
       <div class="access">
         <span class="legend">{t("share-access")}</span>
+        <div class="line">
+          <span class="anyone"><Icon name="globe" size={16} />{t("share-anyone")}</span>
+          <Select label={t("share-anyone")} bind:value={anyone} options={levelOptions(!!editing?.readOnly)} />
+        </div>
+        {#if anyone !== "none"}
+          <p class="warning"><Icon name="triangle-alert" size={16} /><span>{t(anyone === "write" ? "share-anyone-warning-write" : "share-anyone-warning-read")}</span></p>
+        {/if}
         {#each accounts as account (account.name)}
           <div class="line">
             <span>{account.name}</span>
@@ -188,6 +201,7 @@
   .legend { font-size: var(--enz-text-footnote); font-weight: var(--enz-weight-medium); color: var(--enz-text-muted); }
   .path { margin: 0; font-size: var(--enz-text-label); color: var(--enz-text-muted); }
   .remove { display: flex; justify-content: flex-start; }
+  .anyone { display: inline-flex; align-items: center; gap: var(--enz-space-3); }
   .nfs { display: flex; flex-direction: column; gap: var(--enz-space-4); }
   .hint-text { margin: 0; font-size: var(--enz-text-footnote); color: var(--enz-text-muted); }
   .error-text { margin: 0; font-size: var(--enz-text-footnote); color: var(--enz-error); }

@@ -67,8 +67,8 @@ export const storage: StorageOverview = {
     },
   ],
   shares: [
-    { name: "media", path: "/srv/pools/tank/media", source: "tank/media", readOnly: false, access: [{ user: "anna", level: "write" }, { user: "ben", level: "read" }], nfs: { clients: ["192.168.1.0/24"], readOnly: false }, timeMachine: null },
-    { name: "photos", path: "/srv/pools/tank/photos", source: "tank/photos", readOnly: false, access: [{ user: "anna", level: "write" }, { user: "ben", level: "write" }], nfs: null, timeMachine: { maxBytes: 1000000000000 } },
+    { name: "media", path: "/srv/pools/tank/media", source: "tank/media", readOnly: false, access: [{ user: "anna", level: "write" }, { user: "ben", level: "read" }], nfs: { clients: ["192.168.1.0/24"], readOnly: false }, timeMachine: null, guest: "read" },
+    { name: "photos", path: "/srv/pools/tank/photos", source: "tank/photos", readOnly: false, access: [{ user: "anna", level: "write" }, { user: "ben", level: "write" }], nfs: null, timeMachine: { maxBytes: 1000000000000 }, guest: null },
   ],
 };
 

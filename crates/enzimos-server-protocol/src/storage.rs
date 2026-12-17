@@ -328,6 +328,10 @@ pub struct Share {
     /// A Time Machine backup destination for Macs.
     #[serde(default)]
     pub time_machine: Option<TimeMachine>,
+    /// What anyone on the network may do without a password (SMB guest
+    /// access); none when everyone must sign in.
+    #[serde(default)]
+    pub guest: Option<ShareLevel>,
 }
 
 /// A share's Time Machine settings.

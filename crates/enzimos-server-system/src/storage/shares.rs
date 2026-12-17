@@ -5,7 +5,9 @@
 //! whenever the account's password is set. Access per share is enforced by
 //! Samba (`valid users`, `read list`, `write list`); on disk, share folders
 //! belong to the group so that Samba's checks are the ones that matter.
-//! Samba is configured for SMB3 only, with signing required and no guests.
+//! Samba is configured for SMB3 only, with signing required. Guests exist
+//! only while a share lets anyone in: unknown names then map to the
+//! `enzimos-guest` account, which only those shares accept.
 
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -20,6 +22,9 @@ use crate::provider::{ProgressFn, Provider, RunFuture};
 
 /// The group of share logins, created by the package's sysusers file.
 pub const GROUP: &str = "enzimos-shares";
+/// The account password-free visitors act as; in the share group, so the
+/// files they write stay readable by share users.
+pub const GUEST: &str = "enzimos-guest";
 /// Marks system users this server created.
 const COMMENT: &str = "enzimOS Server account";
 const SMB_CONF: &str = "/etc/samba/smb.conf";
@@ -53,6 +58,13 @@ pub fn render(shares: &[ShareConfig]) -> String {
          \tmulticast dns register = no\n\
          \tlog level = 1\n",
     );
+    if shares.iter().any(|s| s.guest.is_some()) {
+        out.push_str(&format!(
+            "\tmap to guest = Bad User\n\tguest account = {GUEST}\n"
+        ));
+    } else {
+        out.push_str("\tmap to guest = never\n");
+    }
     // Macs negotiate Apple's SMB extensions on their first connection, so
     // with a Time Machine share they are on for every share.
     if shares.iter().any(|s| s.time_machine.is_some()) {
@@ -68,10 +80,20 @@ pub fn render(shares: &[ShareConfig]) -> String {
         );
     }
     for share in shares {
+        // Anyone's access joins the lists as the guest account.
+        let guest = share.guest.map(|level| ShareAccess {
+            user: GUEST.into(),
+            level: if share.read_only {
+                ShareLevel::Read
+            } else {
+                level
+            },
+        });
         let users = |level: Option<ShareLevel>| {
             share
                 .access
                 .iter()
+                .chain(guest.as_ref())
                 .filter(|a| level.is_none_or(|l| a.level == l))
                 .map(|a| a.user.as_str())
                 .collect::<Vec<_>>()
@@ -88,7 +110,10 @@ pub fn render(shares: &[ShareConfig]) -> String {
                 &valid
             }
         ));
-        out.push_str("\tread only = yes\n\tbrowseable = yes\n\tguest ok = no\n");
+        out.push_str(&format!(
+            "\tread only = yes\n\tbrowseable = yes\n\tguest ok = {}\n",
+            if guest.is_some() { "yes" } else { "no" }
+        ));
         if share.read_only {
             // Imported storage is mounted read-only; files keep the other
             // system's owners, so reads go through root.
@@ -364,6 +389,7 @@ impl Provider for ShareSet {
         let access = parse_access(params)?;
         let nfs = parse_nfs(params)?;
         let time_machine = parse_time_machine(params)?;
+        let guest = parse_guest(params)?;
         let durable = self.state.durable();
         let runtime = self.state.runtime();
         if let Some(imported) = runtime
@@ -372,7 +398,9 @@ impl Provider for ShareSet {
             .flat_map(|i| &i.shares)
             .find(|s| s.name == name)
         {
-            if access.iter().any(|a| a.level == ShareLevel::Write) {
+            if access.iter().any(|a| a.level == ShareLevel::Write)
+                || guest == Some(ShareLevel::Write)
+            {
                 return Err(Refusal("read-only", "imported storage is read-only".into()));
             }
             if nfs.is_some() || time_machine.is_some() {
@@ -382,7 +410,7 @@ impl Provider for ShareSet {
                 ));
             }
             return Ok(
-                json!({ "name": name, "path": imported.path, "source": imported.source, "readOnly": true, "access": access }),
+                json!({ "name": name, "path": imported.path, "source": imported.source, "readOnly": true, "access": access, "guest": guest }),
             );
         }
         let dataset = param_str(params, "dataset")?;
@@ -421,6 +449,7 @@ impl Provider for ShareSet {
             "access": access,
             "nfs": nfs,
             "timeMachine": time_machine,
+            "guest": guest,
             "replaces": durable.shares.iter().find(|s| s.name == name).map(|s| &s.source),
         }))
     }
@@ -433,6 +462,7 @@ impl Provider for ShareSet {
                 let access = parse_access(&plan)?;
                 let nfs = parse_nfs(&plan)?;
                 let time_machine = parse_time_machine(&plan)?;
+                let guest = parse_guest(&plan)?;
                 for entry in &access {
                     if is_ours(&entry.user) != Some(true) {
                         return Err(Refusal(
@@ -451,6 +481,7 @@ impl Provider for ShareSet {
                             .find(|s| s.name == name)
                             .ok_or_else(|| Refusal("not-found", name.clone()))?;
                         share.access = access.clone();
+                        share.guest = guest.map(|_| ShareLevel::Read);
                         Ok(())
                     })?;
                 } else {
@@ -471,6 +502,7 @@ impl Provider for ShareSet {
                             access: access.clone(),
                             nfs: nfs.clone(),
                             time_machine: time_machine.clone(),
+                            guest,
                         });
                         s.shares.sort_by(|a, b| a.name.cmp(&b.name));
                         Ok(())
@@ -483,6 +515,16 @@ impl Provider for ShareSet {
             .map_err(|e| Refusal("internal", e.to_string()))?
         })
     }
+}
+
+/// `guest`: absent or null for none, `read` or `write`.
+fn parse_guest(params: &Value) -> Result<Option<ShareLevel>, Refusal> {
+    if params["guest"].is_null() {
+        return Ok(None);
+    }
+    serde_json::from_value(params["guest"].clone())
+        .map(Some)
+        .map_err(|_| Refusal("request-invalid", "guest is read or write".into()))
 }
 
 /// `timeMachine`: absent or null, or `{maxBytes}` (null for no limit, else at
@@ -580,6 +622,7 @@ pub fn list(state: &StateFiles) -> Vec<Share> {
             access: c.access,
             nfs: c.nfs,
             time_machine: c.time_machine,
+            guest: c.guest,
         })
         .collect()
 }
@@ -596,6 +639,7 @@ mod tests {
             read_only,
             nfs: None,
             time_machine: None,
+            guest: None,
             access: access
                 .iter()
                 .map(|(u, l)| ShareAccess {
@@ -641,6 +685,37 @@ mod tests {
         assert!(avahi.contains("<txt-record>dk0=adVN=macs,adVF=0x82</txt-record>"));
         assert!(avahi.contains("<txt-record>sys=waMa=0,adVF=0x100</txt-record>"));
         assert!(avahi.contains("model=TimeCapsule8,119"));
+    }
+
+    #[test]
+    fn anyone_reads_or_writes_only_the_shares_that_let_them_in() {
+        let mut open = share("public", false, &[("anna", ShareLevel::Write)]);
+        open.guest = Some(ShareLevel::Write);
+        let mut looking = share("photos", false, &[]);
+        looking.guest = Some(ShareLevel::Read);
+        // Imported storage stays read-only for guests too.
+        let mut imported = share("old", true, &[]);
+        imported.guest = Some(ShareLevel::Write);
+        let closed = share("private", false, &[("anna", ShareLevel::Write)]);
+        let conf = render(&[open, looking, imported, closed]);
+        assert!(conf.contains("map to guest = Bad User\n\tguest account = enzimos-guest"));
+        assert!(conf.contains("server signing = mandatory"));
+        let section = |name: &str| {
+            let start = conf.find(&format!("[{name}]")).unwrap();
+            conf[start..].split("\n[").next().unwrap().to_owned()
+        };
+        let public = section("public");
+        assert!(public.contains("valid users = anna enzimos-guest"));
+        assert!(public.contains("write list = anna enzimos-guest"));
+        assert!(public.contains("guest ok = yes"));
+        let photos = section("photos");
+        assert!(photos.contains("valid users = enzimos-guest"));
+        assert!(!photos.contains("write list"));
+        assert!(photos.contains("guest ok = yes"));
+        assert!(!section("old").contains("write list"));
+        let private = section("private");
+        assert!(private.contains("guest ok = no"));
+        assert!(!private.contains("enzimos-guest"));
     }
 
     #[test]

@@ -154,6 +154,7 @@ mod tests {
             access: vec![],
             nfs,
             time_machine: None,
+            guest: None,
         }
     }
 

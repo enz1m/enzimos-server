@@ -680,6 +680,7 @@ fn import(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Val
                 access: access.clone(),
                 nfs: None,
                 time_machine: None,
+                guest: None,
             });
         }
     }

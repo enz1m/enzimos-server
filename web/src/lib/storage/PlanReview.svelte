@@ -80,6 +80,9 @@
   {:else if typeof plan.erases === "string"}
     <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-erases")}</span></p>
   {/if}
+  {#if plan.guest === "read" || plan.guest === "write"}
+    <p class="note warning"><Icon name="globe" size={16} /><span>{t(`plan-guest-${plan.guest}`)}</span></p>
+  {/if}
   {#if plan.adopts === true}
     <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-adopts")}</span></p>
   {/if}

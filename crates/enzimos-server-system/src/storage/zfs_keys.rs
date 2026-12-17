@@ -214,6 +214,7 @@ pub fn unlock(state: &StateFiles, dataset: &str, secret: &str) -> Result<Value, 
                 access: readers.clone(),
                 nfs: None,
                 time_machine: None,
+                guest: None,
             });
         }
     }
