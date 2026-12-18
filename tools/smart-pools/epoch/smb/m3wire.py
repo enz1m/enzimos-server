@@ -22,6 +22,11 @@ disks={d['disk']['serial']:d['disk']['id'] for d in query("storage")["disks"]}
 print("inventory",disks)
 assert all(serials[k] in disks for k in 'abcd')
 import os,hashlib
+def identity():
+ sid=[x.split(':',1)[1].strip() for x in sp.check_output(['pdbedit','-Lv','-u','ben'],text=True).splitlines() if x.startswith('User SID:')]
+ assert len(sid)==1
+ return [int(sp.check_output(['id','-u','ben'])),sid[0]]
+
 p=op("smart-pool-create",name="pool",preset="safe",bytes=512<<20,disks=[disks[serials[k]] for k in 'ab'])['pool']
 def kit():return query('smart-pool-recovery-kit',pool=p)
 a=kit()['areas'][0]['fs_uuid']
@@ -58,6 +63,19 @@ assert (src/'report').read_bytes()==data
 smb('ben','del report')
 assert not (src/'report').exists()
 print('PASS editable SMB guest smoke')
+if os.getenv("CONCURRENT"):
+ import concurrent.futures,threading
+ start=threading.Barrier(4,timeout=10)
+ def write(i):
+  name='alice' if i%2==0 else 'ben'
+  buf=secrets.token_bytes(131072+i)
+  pathlib.Path(f'src{i}').write_bytes(buf)
+  start.wait()
+  smb(name,f'put src{i} file{i}')
+  assert (src/f'file{i}').read_bytes()==buf
+  print('CONCURRENT ACK',i,hashlib.sha256(buf).hexdigest())
+ with concurrent.futures.ThreadPoolExecutor(4) as executor:
+  list(executor.map(write,range(4)))
 if os.getenv("CUT"):
  smb("ben","put payload witness")
  path=src/'witness'
@@ -67,5 +85,9 @@ if os.getenv("CUT"):
  pathlib.Path('pause-writer-verify').touch()
  if os.environ['CUT']=='failed':pathlib.Path('fail-loss-record').touch()
  pathlib.Path('pause-'+os.environ['CUT']+'-loss-record').touch()
+ if os.getenv("REOPEN"):
+  with os.fdopen(os.open("reopen-private",os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600),"w") as private:
+   json.dump([p,f,accounts,uids,identity(),digest,path.stat().st_ino],private)
+  print("WRITER ID",identity(),path.stat().st_ino)
  os.sync()
  print('DURABLE',digest)

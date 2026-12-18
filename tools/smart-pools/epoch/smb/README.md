@@ -24,3 +24,19 @@ the guest before incident persistence and repeat with a failed marker.
 The parent verification checks the cold read-only interval and scrub.
 This is a guest reset test with matching returning replicas. It makes no
 claim about sudden loss of physical drive power or the shipping image.
+
+## Reopen controls
+
+Copy the remaining shell and Python guest scripts into guest and the two
+additional probes into dell/probes. M1-M3Reopen repeats both loss cuts and
+checks the acknowledged digest, SID, UID and inode through a fresh SMB
+connection. Revocation must disconnect an established tree that just
+proved it could read. The other account remains a positive control.
+M1-M3Queue also launches four independent SMB clients and compares their
+digests after recovery. It resets the guest again after revocation and
+repeats the denial and control with the original user list.
+
+Only the disposable guest stores its random test credentials, in a
+root-only file outside the fetched evidence folder. Credentials expire
+with the guest. The workstation saves the attempt sources, boot IDs,
+guard diffs and console evidence.
