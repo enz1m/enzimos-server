@@ -305,7 +305,15 @@ fn replace(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Va
             // The old disk's wipe is settled while it is still a member.
             let old_scope = (plan["upgrade"] == true && !old_by_id.is_empty())
                 .then(|| {
-                    super::layout::scope_of(&old_by_id, &super::layout::member_devices(&pool)).ok()
+                    let guid = try_run("zpool", &["get", "-H", "-o", "value", "guid", &pool.name])?;
+                    let members = super::layout::member_devices(&pool);
+                    let owner = super::layout::Owner {
+                        members: &members,
+                        fstype: "zfs_member",
+                        id: guid.trim(),
+                        mount: None,
+                    };
+                    super::layout::scope_of(&old_by_id, &owner).ok()
                 })
                 .flatten();
             replace_zfs(&pool, &old_id, &old_by_id, new, progress)?;

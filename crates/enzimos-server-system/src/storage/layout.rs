@@ -494,7 +494,19 @@ impl Provider for PoolRemoveDevice {
                 if plan["vdev"] != vdev.as_str() {
                     return Err(Refusal("plan-stale", "the cache changed".into()));
                 }
-                let scope = scope_of(&disk.by_id, &member_devices(&pool))?;
+                let guid = run(
+                    "command-failed",
+                    "zpool",
+                    &["get", "-H", "-o", "value", "guid", &pool.name],
+                )?;
+                let members = member_devices(&pool);
+                let owner = Owner {
+                    members: &members,
+                    fstype: "zfs_member",
+                    id: guid.trim(),
+                    mount: None,
+                };
+                let scope = scope_of(&disk.by_id, &owner)?;
                 progress("pool-remove-device");
                 run("command-failed", "zpool", &["remove", &pool.name, &vdev])?;
                 wipe_checked(&disk.by_id, &scope)?;
@@ -512,55 +524,78 @@ impl Provider for PoolRemoveDevice {
     }
 }
 
-/// One block device of a disk, from
-/// `lsblk -nrpbo NAME,TYPE,SIZE,FSTYPE,MOUNTPOINT`.
+/// One block device of a disk, from `lsblk -nrpbo` with [`LSBLK_COLUMNS`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listed {
     pub name: String,
     pub kind: String,
     pub size: u64,
     pub fstype: String,
+    pub mount: String,
+    /// The GPT partition type, lower case.
+    pub parttype: String,
+    /// The file system's id: a ZFS pool's GUID, a btrfs UUID.
+    pub uuid: String,
+    pub partn: Option<u32>,
+    pub partuuid: String,
 }
 
-/// The largest partition taken for ZFS's reserved partition (8 MiB) beside
-/// a whole-disk member.
-const ZFS_RESERVED_MAX: u64 = 64 << 20;
+const LSBLK_COLUMNS: &str = "NAME,TYPE,SIZE,FSTYPE,MOUNTPOINT,PARTTYPE,UUID,PARTN,PARTUUID";
+
+/// ZFS's partition types on a whole disk it was given: its data partition
+/// (number 1) and the reserved one (number 9, 8 MiB).
+const ZFS_DATA_TYPE: &str = "6a898cc3-1dd2-11b2-99a6-080020736631";
+const ZFS_RESERVED_TYPE: &str = "6a945a3b-1dd2-11b2-99a6-080020736631";
+const ZFS_RESERVED_SIZE: u64 = 8 << 20;
 
 fn parse_listing(listing: &str) -> Result<Vec<Listed>, Refusal> {
-    let busy = |why: String| Refusal("disk-busy", why);
     let mut out = Vec::new();
     for line in listing.lines().filter(|l| !l.trim().is_empty()) {
         let f: Vec<&str> = line.split(' ').collect();
         let field = |i: usize| f.get(i).copied().unwrap_or_default();
-        let (name, kind, mount) = (field(0), field(1), field(4));
+        let (name, kind) = (field(0), field(1));
         if !matches!(kind, "disk" | "part") {
-            return Err(busy(format!("{name} is in use ({kind})")));
-        }
-        if !mount.is_empty() {
-            return Err(busy(format!("{name} is mounted")));
+            return Err(Refusal("disk-busy", format!("{name} is in use ({kind})")));
         }
         out.push(Listed {
             name: name.to_owned(),
             kind: kind.to_owned(),
             size: field(2).parse().unwrap_or(0),
             fstype: field(3).to_owned(),
+            mount: field(4).to_owned(),
+            parttype: field(5).to_ascii_lowercase(),
+            uuid: field(6).to_owned(),
+            partn: field(7).parse().ok(),
+            partuuid: field(8).to_ascii_lowercase(),
         });
     }
     Ok(out)
 }
 
-/// What wiping a disk may touch, decided before anything is torn down: the
-/// disk and its partitions, only when each partition is one of `members`
-/// (the devices the pool itself is on) or ZFS's small empty reserved
-/// partition beside one. An unrelated partition, a mapping or a mount
-/// refuses the wipe. Partitions come first, the disk last.
-pub fn wipe_scope(listing: &str, members: &[String]) -> Result<Vec<Listed>, Refusal> {
+/// What a pool is, to recognise its devices: the devices the kernel says
+/// it is on (taken before anything is torn down), its file system type
+/// and id, and the folder it may be mounted at.
+pub struct Owner<'a> {
+    pub members: &'a [String],
+    pub fstype: &'a str,
+    pub id: &'a str,
+    pub mount: Option<&'a str>,
+}
+
+/// What wiping a disk may touch, decided before anything is torn down. Every
+/// device on the disk must be positively the pool's: one of its members,
+/// labelled as its file system with its id (or no id, as cache devices
+/// have), or the one ZFS reserved partition beside a whole-disk member
+/// (number 9, its type, 8 MiB). Anything else, however small, refuses the
+/// wipe; so does any mount but the pool's own folder. Partitions come
+/// first, the disk last.
+pub fn wipe_scope(listing: &str, owner: &Owner) -> Result<Vec<Listed>, Refusal> {
     let mut listed = parse_listing(listing)?;
     let other = |d: &Listed| {
         Refusal(
             "disk-busy",
             format!(
-                "{} holds something besides this pool ({}); nothing was changed",
+                "{} holds something that isn't this pool's ({}); nothing was changed",
                 d.name,
                 if d.fstype.is_empty() {
                     "a partition"
@@ -570,25 +605,47 @@ pub fn wipe_scope(listing: &str, members: &[String]) -> Result<Vec<Listed>, Refu
             ),
         )
     };
-    let member = |d: &Listed| members.contains(&d.name);
-    let parts: Vec<&Listed> = listed.iter().filter(|d| d.kind == "part").collect();
-    let has_member = listed.iter().any(member);
-    if !has_member {
+    let member = |d: &Listed| {
+        owner.members.contains(&d.name)
+            && d.fstype == owner.fstype
+            && (d.uuid == owner.id || d.uuid.is_empty())
+    };
+    let whole_disk_member = listed.iter().any(|d| {
+        member(d) && d.kind == "part" && d.partn == Some(1) && d.parttype == ZFS_DATA_TYPE
+    });
+    let reserve = |d: &Listed| {
+        whole_disk_member
+            && d.kind == "part"
+            && d.fstype.is_empty()
+            && d.partn == Some(9)
+            && d.parttype == ZFS_RESERVED_TYPE
+            && d.size == ZFS_RESERVED_SIZE
+    };
+    if !listed.iter().any(member) {
         return Err(Refusal(
             "disk-busy",
             "the pool isn't on this disk any more; nothing was changed".into(),
         ));
     }
+    if listed.iter().filter(|d| reserve(d)).count() > 1 {
+        return Err(Refusal(
+            "disk-busy",
+            "more than one ZFS reserved partition; nothing was changed".into(),
+        ));
+    }
     for d in &listed {
-        match d.kind.as_str() {
-            "disk" if !d.fstype.is_empty() && !member(d) => return Err(other(d)),
-            "part" if member(d) => {}
-            "part"
-                if d.fstype.is_empty()
-                    && d.size <= ZFS_RESERVED_MAX
-                    && parts.iter().any(|p| member(p)) => {}
-            "part" => return Err(other(d)),
-            _ => {}
+        if !d.mount.is_empty() && !(member(d) && owner.mount == Some(d.mount.as_str())) {
+            return Err(Refusal(
+                "disk-busy",
+                format!("{} is mounted at {}", d.name, d.mount),
+            ));
+        }
+        let known = match d.kind.as_str() {
+            "disk" => d.fstype.is_empty() || member(d),
+            _ => member(d) || reserve(d),
+        };
+        if !known {
+            return Err(other(d));
         }
     }
     listed.reverse();
@@ -596,50 +653,56 @@ pub fn wipe_scope(listing: &str, members: &[String]) -> Result<Vec<Listed>, Refu
 }
 
 fn lsblk(by_id: &str) -> Result<String, Refusal> {
-    run(
-        "command-failed",
-        "lsblk",
-        &["-nrpbo", "NAME,TYPE,SIZE,FSTYPE,MOUNTPOINT", by_id],
-    )
+    run("command-failed", "lsblk", &["-nrpbo", LSBLK_COLUMNS, by_id])
 }
 
 /// [`wipe_scope`] of one disk now.
-pub fn scope_of(by_id: &str, members: &[String]) -> Result<Vec<Listed>, Refusal> {
+pub fn scope_of(by_id: &str, owner: &Owner) -> Result<Vec<Listed>, Refusal> {
     super::burnin::guard([("", by_id)])?;
-    wipe_scope(&lsblk(by_id)?, members)
+    wipe_scope(&lsblk(by_id)?, owner)
+}
+
+/// The identity of a device that must not change between the check and
+/// the wipe: its name, kind, size and partition table entry.
+fn identity(d: &Listed) -> (&str, &str, u64, Option<u32>, &str, &str) {
+    (&d.name, &d.kind, d.size, d.partn, &d.parttype, &d.partuuid)
+}
+
+fn same_layout(now: &[Listed], scope: &[Listed]) -> bool {
+    now.len() == scope.len()
+        && now
+            .iter()
+            .zip(scope)
+            .all(|(a, b)| identity(a) == identity(b))
 }
 
 /// Clears the signatures of a disk whose scope was decided before the pool
 /// let go of it, and has the kernel forget its partitions. The disk must
-/// still have exactly those devices (names, kinds and sizes), none mounted
-/// or held by another device.
+/// still have exactly those devices, the same partition table entries, none
+/// mounted, each with a holders list the kernel shows empty.
 pub fn wipe_checked(by_id: &str, scope: &[Listed]) -> Result<(), Refusal> {
     super::burnin::guard([("", by_id)])?;
     let mut now = parse_listing(&lsblk(by_id)?)?;
     now.reverse();
-    let shape = |l: &[Listed]| {
-        l.iter()
-            .map(|d| (d.name.clone(), d.kind.clone(), d.size))
-            .collect::<Vec<_>>()
-    };
-    if shape(&now) != shape(scope) {
+    if !same_layout(&now, scope) {
         return Err(Refusal(
             "disk-busy",
             format!("{by_id} changed since it was checked; not wiped"),
         ));
     }
     for device in &now {
+        if !device.mount.is_empty() {
+            return Err(Refusal("disk-busy", format!("{} is mounted", device.name)));
+        }
         let name = device.name.trim_start_matches("/dev/");
-        let holders = match std::fs::read_dir(format!("/sys/class/block/{name}/holders")) {
-            Ok(d) => d.count(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
-            Err(e) => {
-                return Err(Refusal(
+        let holders = std::fs::read_dir(format!("/sys/class/block/{name}/holders"))
+            .map(|d| d.count())
+            .map_err(|e| {
+                Refusal(
                     "disk-busy",
                     format!("can't tell what holds {}: {e}", device.name),
-                ));
-            }
-        };
+                )
+            })?;
         if holders > 0 {
             return Err(Refusal(
                 "disk-busy",
@@ -666,6 +729,18 @@ pub fn wipe_checked(by_id: &str, scope: &[Listed]) -> Result<(), Refusal> {
     }
     let _ = try_run("udevadm", &["settle"]);
     Ok(())
+}
+
+/// How a pool's devices are recognised, see [`Owner`].
+pub fn owner_parts(pool: &ManagedPool, identity: &str) -> (&'static str, String, Option<String>) {
+    match pool.kind {
+        PoolKind::Btrfs => (
+            "btrfs",
+            identity.to_owned(),
+            Some(format!("{POOL_ROOT}/{}", pool.name)),
+        ),
+        _ => ("zfs_member", identity.to_owned(), None),
+    }
 }
 
 /// The devices a pool is on now, as kernel paths (`/dev/sdb1`): the exact
@@ -938,8 +1013,15 @@ impl Provider for PoolDestroy {
         }
         let (identity, disks) = live_pool(&self.state, &pool)?;
         let members = member_devices(&pool);
+        let (fstype, id, mount) = owner_parts(&pool, &identity);
+        let owner = Owner {
+            members: &members,
+            fstype,
+            id: &id,
+            mount: mount.as_deref(),
+        };
         for disk in &disks {
-            scope_of(&disk.by_id, &members)?;
+            scope_of(&disk.by_id, &owner)?;
         }
         Ok(json!({
             "name": name,
@@ -1028,9 +1110,16 @@ fn destroy(
     // What each disk's wipe may touch is settled now, while the pool still
     // shows which partitions are its own.
     let members = member_devices(&pool);
+    let (fstype, id, mount) = owner_parts(&pool, &identity);
+    let owner = Owner {
+        members: &members,
+        fstype,
+        id: &id,
+        mount: mount.as_deref(),
+    };
     let scopes = disks
         .iter()
-        .map(|d| scope_of(&d.by_id, &members))
+        .map(|d| scope_of(&d.by_id, &owner))
         .collect::<Result<Vec<_>, _>>()?;
     // Stop first and keep everything recorded: if the pool can't be
     // destroyed, the shares and apps come back as they were.
@@ -1362,35 +1451,264 @@ errors: No known data errors
         assert!(check_review("123", &reviewed, "123", &swapped).is_err());
     }
 
+    /// One `lsblk` line: name, kind, size, file system, mount, partition
+    /// type, file system id, partition number, partition id.
+    #[allow(clippy::too_many_arguments)]
+    fn dev(
+        name: &str,
+        kind: &str,
+        size: u64,
+        fs: &str,
+        mount: &str,
+        ptype: &str,
+        uuid: &str,
+        n: &str,
+        puuid: &str,
+    ) -> String {
+        format!("{name} {kind} {size} {fs} {mount} {ptype} {uuid} {n} {puuid}\n")
+    }
+
+    #[test]
+    fn the_wipe_finds_the_table_it_checked() {
+        let checked = parse_listing(&dev(
+            "/dev/sdb1",
+            "part",
+            8,
+            "zfs_member",
+            "",
+            ZFS_DATA_TYPE,
+            "42",
+            "1",
+            "p1",
+        ))
+        .unwrap();
+        // Labels can go with the pool; the partition entry must stay.
+        let unlabelled = parse_listing(&dev(
+            "/dev/sdb1",
+            "part",
+            8,
+            "",
+            "",
+            ZFS_DATA_TYPE,
+            "",
+            "1",
+            "p1",
+        ))
+        .unwrap();
+        assert!(same_layout(&unlabelled, &checked));
+        let replaced = parse_listing(&dev(
+            "/dev/sdb1",
+            "part",
+            8,
+            "",
+            "",
+            ZFS_DATA_TYPE,
+            "",
+            "1",
+            "other",
+        ))
+        .unwrap();
+        assert!(!same_layout(&replaced, &checked));
+        let retyped = parse_listing(&dev(
+            "/dev/sdb1",
+            "part",
+            8,
+            "",
+            "",
+            ZFS_RESERVED_TYPE,
+            "",
+            "1",
+            "p1",
+        ))
+        .unwrap();
+        assert!(!same_layout(&retyped, &checked));
+    }
+
     #[test]
     fn a_wipe_touches_only_what_the_pool_is_on() {
+        const LINUX: &str = "0fc63daf-8483-4772-8e79-3d69d8477de4";
         let members = vec!["/dev/sdb1".to_owned()];
-        // A whole-disk ZFS member: its data partition and the small reserved one.
-        let whole = "/dev/sdb disk 4000787030016  \n/dev/sdb1 part 4000776716288 zfs_member \n/dev/sdb9 part 8388608  \n";
-        let names: Vec<String> = wipe_scope(whole, &members)
+        let zfs = Owner {
+            members: &members,
+            fstype: "zfs_member",
+            id: "42",
+            mount: None,
+        };
+        let disk = dev(
+            "/dev/sdb",
+            "disk",
+            4_000_787_030_016,
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+        );
+        let data = dev(
+            "/dev/sdb1",
+            "part",
+            4_000_776_716_288,
+            "zfs_member",
+            "",
+            ZFS_DATA_TYPE,
+            "42",
+            "1",
+            "p1",
+        );
+        let reserve = dev(
+            "/dev/sdb9",
+            "part",
+            ZFS_RESERVED_SIZE,
+            "",
+            "",
+            ZFS_RESERVED_TYPE,
+            "",
+            "9",
+            "p9",
+        );
+        // A whole-disk member: its data partition and the reserved one.
+        let whole = format!("{disk}{data}{reserve}");
+        let names: Vec<String> = wipe_scope(&whole, &zfs)
             .unwrap()
             .into_iter()
             .map(|d| d.name)
             .collect();
         assert_eq!(names, ["/dev/sdb9", "/dev/sdb1", "/dev/sdb"]);
-        // The pool on one partition beside an unrelated file system: refused
-        // before anything is torn down, so the other partition keeps its data.
-        let mixed = "/dev/sdb disk 4000787030016  \n/dev/sdb1 part 2000000000000 zfs_member \n/dev/sdb2 part 2000000000000 ext4 \n";
-        let refused = wipe_scope(mixed, &members).unwrap_err();
-        assert_eq!(refused.0, "disk-busy");
+        // A small raw partition of someone else's beside it, with or without
+        // the real reserve: refused before anything is torn down.
+        let raw = dev(
+            "/dev/sdb2",
+            "part",
+            ZFS_RESERVED_SIZE,
+            "",
+            "",
+            LINUX,
+            "",
+            "2",
+            "p2",
+        );
+        assert!(wipe_scope(&format!("{disk}{data}{raw}"), &zfs).is_err());
+        assert!(wipe_scope(&format!("{disk}{data}{raw}{reserve}"), &zfs).is_err());
+        // A partition dressed as the reserve but numbered otherwise, or the
+        // reserve beside a member that isn't a whole-disk data partition.
+        let fake = dev(
+            "/dev/sdb3",
+            "part",
+            ZFS_RESERVED_SIZE,
+            "",
+            "",
+            ZFS_RESERVED_TYPE,
+            "",
+            "3",
+            "p3",
+        );
+        assert!(wipe_scope(&format!("{disk}{data}{reserve}{fake}"), &zfs).is_err());
+        let plain_member = dev(
+            "/dev/sdb1",
+            "part",
+            1 << 40,
+            "zfs_member",
+            "",
+            LINUX,
+            "42",
+            "1",
+            "p1",
+        );
+        assert!(wipe_scope(&format!("{disk}{plain_member}{reserve}"), &zfs).is_err());
+        // Another pool's label on the member's name, and other file systems.
+        let foreign = dev(
+            "/dev/sdb1",
+            "part",
+            1 << 40,
+            "zfs_member",
+            "",
+            ZFS_DATA_TYPE,
+            "7",
+            "1",
+            "p1",
+        );
+        assert!(wipe_scope(&format!("{disk}{foreign}"), &zfs).is_err());
+        let ext4 = dev(
+            "/dev/sdb2",
+            "part",
+            1 << 40,
+            "ext4",
+            "",
+            LINUX,
+            "u",
+            "2",
+            "p2",
+        );
+        let refused = wipe_scope(&format!("{disk}{data}{ext4}"), &zfs).unwrap_err();
         assert!(refused.1.contains("/dev/sdb2"));
-        // An unformatted large partition beside it is not ZFS's reserved one.
-        let blank = "/dev/sdb disk 4000787030016  \n/dev/sdb1 part 2000000000000 zfs_member \n/dev/sdb2 part 2000000000000  \n";
-        assert!(wipe_scope(blank, &members).is_err());
-        // A disk the pool isn't on, mappings and mounts.
-        assert!(wipe_scope(whole, &["/dev/sdc1".to_owned()]).is_err());
-        let mapped =
-            "/dev/sdb disk 1  \n/dev/sdb1 part 1 crypto_LUKS \n/dev/mapper/secret crypt 1 ext4 \n";
-        assert!(wipe_scope(mapped, &members).is_err());
-        let mounted = "/dev/sdb disk 1  \n/dev/sdb1 part 1 zfs_member /srv/data\n";
-        assert!(wipe_scope(mounted, &members).is_err());
-        // A whole-disk btrfs member.
-        let btrfs = "/dev/sdc disk 1 btrfs \n";
-        assert!(wipe_scope(btrfs, &["/dev/sdc".to_owned()]).is_ok());
+        // A disk the pool isn't on, and a mapping.
+        let elsewhere = vec!["/dev/sdc1".to_owned()];
+        assert!(
+            wipe_scope(
+                &whole,
+                &Owner {
+                    members: &elsewhere,
+                    ..zfs
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            wipe_scope(
+                &format!("{disk}/dev/mapper/secret crypt 1 ext4      \n"),
+                &zfs
+            )
+            .is_err()
+        );
+        // A btrfs pool may be mounted at its own folder, nowhere else.
+        let devices = vec!["/dev/sdc".to_owned()];
+        let btrfs = Owner {
+            members: &devices,
+            fstype: "btrfs",
+            id: "u-1",
+            mount: Some("/srv/pools/fast"),
+        };
+        assert!(
+            wipe_scope(
+                &dev(
+                    "/dev/sdc",
+                    "disk",
+                    1 << 40,
+                    "btrfs",
+                    "/srv/pools/fast",
+                    "",
+                    "u-1",
+                    "",
+                    ""
+                ),
+                &btrfs
+            )
+            .is_ok()
+        );
+        assert!(
+            wipe_scope(
+                &dev(
+                    "/dev/sdc",
+                    "disk",
+                    1 << 40,
+                    "btrfs",
+                    "/srv/data",
+                    "",
+                    "u-1",
+                    "",
+                    ""
+                ),
+                &btrfs
+            )
+            .is_err()
+        );
+        assert!(
+            wipe_scope(
+                &dev("/dev/sdc", "disk", 1 << 40, "btrfs", "", "", "u-2", "", ""),
+                &btrfs
+            )
+            .is_err()
+        );
     }
 }
