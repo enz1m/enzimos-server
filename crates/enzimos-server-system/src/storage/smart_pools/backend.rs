@@ -506,6 +506,61 @@ fn preview_requires_a_nonempty_subset_without_repeated_disks() {
     );
 }
 
+fn inventory(
+    s: &Store,
+    id: &str,
+    layout: &super::Layout,
+    revision: &super::Revision,
+) -> Result<Value> {
+    use super::{activation, health, linux};
+    use enzimos_server_protocol::{Salvage, SmartArea, SmartHealth};
+    let scrubbed = s.scrub_verified(revision)?;
+    let present = layout
+        .members
+        .iter()
+        .map(|m| m.records_guid.clone())
+        .collect();
+    let mut areas = Vec::new();
+    for a in &layout.areas {
+        let inspect = || -> Result<SmartArea> {
+            let root = activation::path(id, &a.fs_uuid);
+            require(linux::mounted(&root, &a.fs_uuid, 5)?, "area offline")?;
+            let v = activation::probe(id, layout, a)?;
+            let mut state = health::assess(a, &v.tree, &v.devices, &present, scrubbed);
+            let opts = linux::command("findmnt", &["-rn", "-o", "OPTIONS", "--mountpoint", &root])?;
+            state.writable &= opts.trim().split(',').any(|o| o == "rw");
+            Ok(state)
+        };
+        areas.push(inspect().unwrap_or_else(|_| SmartArea {
+            id: a.fs_uuid.clone(),
+            preset: a.preset,
+            readable: false,
+            writable: false,
+            redundancy: 0,
+            salvage: Salvage::Unknown,
+        }));
+    }
+    let missing = layout
+        .areas
+        .iter()
+        .any(|a| a.legs.iter().any(|leg| !present.contains(leg)));
+    let health = if !areas.iter().any(|a| a.readable) {
+        SmartHealth::Offline
+    } else if missing && areas.iter().any(|a| !a.readable) {
+        SmartHealth::PartlyLost
+    } else if missing {
+        SmartHealth::Degraded
+    } else if areas.iter().any(|a| !a.writable) {
+        SmartHealth::Frozen
+    } else {
+        SmartHealth::Ok
+    };
+    let folders=layout.folders.iter().map(|f|json!({"id":f.id,"name":f.name,"area":f.area,"retainedUntil":f.retained_until,"snapshots":f.snapshots.len()})).collect::<Vec<_>>();
+    Ok(
+        json!({"name":layout.name,"health":health,"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
+    )
+}
+
 struct Status(IntentMount);
 impl Query for Status {
     fn name(&self) -> &'static str {
@@ -529,9 +584,14 @@ impl Query for Status {
                 } else {
                     "enrolled"
                 };
-                Ok(
-                    json!({"pool":id,"recordState":state,"audit":h.tip().filter(|_|state=="enrolled").and_then(|r|s.recent_scan(r,crate::storage::now())),"schedule":s.schedule(&id)?,"revision":h.tip(),"job":job.map(|j|json!({"id":j.id,"kind":j.operation}))}),
-                )
+                let mut value = json!({"pool":id,"recordState":state,"schedule":s.schedule(&id)?,"revision":h.tip(),"job":job.map(|j|json!({"id":j.id,"kind":j.operation}))});
+                if state == "enrolled" {
+                    let layout = s.verified_layout(&id)?;
+                    let revision = h.tip().ok_or_else(|| invalid("missing head"))?;
+                    value["inventory"] = inventory(&s, &id, &layout, revision)?;
+                    value["audit"] = json!(s.recent_scan(revision, crate::storage::now()));
+                }
+                Ok(value)
             })();
             pools.push(entry.unwrap_or_else(|_| json!({"pool":id,"recordState":"needsDecision"})));
         }
