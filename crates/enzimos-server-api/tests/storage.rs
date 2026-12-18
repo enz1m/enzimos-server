@@ -392,6 +392,22 @@ async fn accounts_and_their_share_passwords() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
+    for kind in ["space", "failure-preview"] {
+        let path = format!("/storage/smart-pools/{kind}");
+        let params = json!({"pool":"example","lost":["disk"]});
+        system.set(&format!("smart-pool-{kind}"), json!({"forecast":true}));
+        assert_eq!(
+            send(&state, "POST", &path, Some(params.clone()), &ben)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        let (status, result) = send(&state, "POST", &path, Some(params.clone()), &anna).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(result["forecast"], true);
+        assert!(matches!(system.calls().last(),Some(Call::Query{params:p,..}) if p==&params));
+    }
+
     // A caller cannot supply a different immutable identity for a user.
     system.set("plan", record("planned"));
     let request = json!({"operation":"smart-folder-share","params":{"users":["ben"],"principals":{"fake":"ben"}}});

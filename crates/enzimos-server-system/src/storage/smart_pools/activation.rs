@@ -84,6 +84,7 @@ fn super_identity(out: &str, area: &str) -> Result<(u64, String)> {
 }
 
 pub(super) struct VerifiedArea {
+    pub tree: String,
     pub source: String,
     pub status: SmartArea,
     pub devices: BTreeMap<u64, String>,
@@ -143,6 +144,7 @@ pub(super) fn probe(pool: &str, layout: &Layout, a: &Area) -> Result<VerifiedAre
         .collect();
     let status = super::health::assess(a, &tree, &devices, &present, false);
     Ok(VerifiedArea {
+        tree,
         source,
         status,
         devices,
@@ -173,7 +175,7 @@ impl Store {
         self.assemble(pool, &devices)
     }
 
-    fn rescue_layout(&self, pool: &str) -> Result<Box<Layout>> {
+    pub(super) fn verified_layout(&self, pool: &str) -> Result<Box<Layout>> {
         let h = self.history(pool)?;
         require(
             !h.destroyed && h.settled() && self.pending_job(pool)?.is_none(),
@@ -210,7 +212,7 @@ impl Store {
     /// starts a consumer. A normal boot never promotes a rescue mount.
     pub fn activate(&mut self, pool: &str, rescue: bool) -> Result<Vec<SmartArea>> {
         let layout = if rescue {
-            self.rescue_layout(pool)?
+            self.verified_layout(pool)?
         } else {
             match self.reconcile(pool)? {
                 Assembly::Ready { layout, .. } => layout,

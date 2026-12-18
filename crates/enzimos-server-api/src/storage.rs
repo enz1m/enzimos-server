@@ -32,6 +32,28 @@ async fn smart_pools(
     ))
 }
 
+async fn forecast(
+    State(state): State<AppState>,
+    _admin: Admin,
+    Path(kind): Path<String>,
+    Json(params): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>> {
+    let name = match kind.as_str() {
+        "space" => "smart-pool-space",
+        "failure-preview" => "smart-pool-failure-preview",
+        _ => return Err(Error::bad_request("request-invalid", "unknown forecast")),
+    };
+    Ok(Json(
+        state
+            .system
+            .call(Call::Query {
+                name: name.into(),
+                params,
+            })
+            .await?,
+    ))
+}
+
 /// The operations the web UI may plan.
 pub const OPERATIONS: &[&str] = &[
     "smart-folder-share",
@@ -103,6 +125,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/storage", get(overview))
         .route("/storage/smart-pools", get(smart_pools))
+        .route("/storage/smart-pools/{kind}", post(forecast))
         .route("/storage/snapshots", get(snapshots))
         .route("/storage/disks/{id}/smart", get(smart))
         .route("/storage/smart-settings", get(smart_settings))

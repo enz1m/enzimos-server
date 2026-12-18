@@ -244,6 +244,95 @@ impl Provider for Operation {
     }
 }
 
+struct Forecast {
+    mount: IntentMount,
+    kind: &'static str,
+}
+
+fn survivors(mut all: BTreeSet<String>, lost: Vec<String>) -> Result<BTreeSet<String>> {
+    require(!lost.is_empty(), "select disks to model")?;
+    for id in lost {
+        require(all.remove(&id), "unknown or duplicate loss")?;
+    }
+    Ok(all)
+}
+
+impl Query for Forecast {
+    fn name(&self) -> &'static str {
+        self.kind
+    }
+    fn run(&self, params: &Value) -> Result<Value> {
+        use super::{activation, health, placement, provision};
+        use enzimos_server_protocol::SmartPreset::{Fast, Safe, SuperSafe};
+        let id = pool(params)?;
+        let s = Store::review(self.mount.clone())?;
+        let layout = s.verified_layout(id)?;
+        let revision = s.history(id)?.tip().cloned();
+        if self.kind == "smart-pool-space" {
+            let disks = layout
+                .members
+                .iter()
+                .map(|m| {
+                    Ok(placement::Space {
+                        member: m.records_guid.clone(),
+                        disk_bytes: m.disk.size_bytes,
+                        free_extents: provision::report(id, m)?.1,
+                        // verified_layout rejects any outstanding job.
+                        reserved_extents: 0,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let mut presets = Vec::new();
+            for preset in [Safe, SuperSafe, Fast] {
+                // LV capacity cannot authorize a filesystem write.
+                let (capacity, witness) = placement::capacity(preset, &disks, None)?;
+                presets.push(
+                    json!({"capacity":capacity,"witness":witness,"writableEstimateKnown":false}),
+                );
+            }
+            return Ok(json!({"revision":revision,"presets":presets}));
+        }
+        let present = survivors(
+            layout
+                .members
+                .iter()
+                .map(|m| m.records_guid.clone())
+                .collect(),
+            serde_json::from_value(params["lost"].clone()).map_err(invalid)?,
+        )?;
+        let mut areas = Vec::new();
+        for area in &layout.areas {
+            let v = activation::probe(id, &layout, area)?;
+            let forecast = health::assess(area, &v.tree, &v.devices, &present, false);
+            let folders = layout
+                .folders
+                .iter()
+                .filter(|f| f.area == area.fs_uuid)
+                .map(|f| &f.id)
+                .collect::<Vec<_>>();
+            areas.push(json!({"profileAfterLoss":forecast,"folders":folders}));
+        }
+        Ok(json!({"revision":revision,"areas":areas,"lost":params["lost"],"scrubVerified":false}))
+    }
+}
+
+#[test]
+fn preview_requires_a_nonempty_subset_without_repeated_disks() {
+    let all = BTreeSet::from(["a".into(), "b".into()]);
+    for lost in [vec![], vec!["c".into()], vec!["a".into(), "a".into()]] {
+        assert!(survivors(all.clone(), lost).is_err());
+    }
+    assert_eq!(
+        survivors(all.clone(), vec!["a".into()]).unwrap(),
+        BTreeSet::from(["b".into()])
+    );
+    assert!(
+        survivors(all, vec!["a".into(), "b".into()])
+            .unwrap()
+            .is_empty()
+    );
+}
+
 struct Status(IntentMount);
 impl Query for Status {
     fn name(&self) -> &'static str {
@@ -304,7 +393,14 @@ pub fn register(
             state: state.clone(),
         });
     }
-    (registry, queries.with(Status(mount)))
+    let mut queries = queries.with(Status(mount.clone()));
+    for kind in ["smart-pool-space", "smart-pool-failure-preview"] {
+        queries = queries.with(Forecast {
+            mount: mount.clone(),
+            kind,
+        });
+    }
+    (registry, queries)
 }
 
 #[test]
