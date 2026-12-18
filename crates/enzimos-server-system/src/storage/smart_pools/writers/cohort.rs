@@ -303,31 +303,132 @@ impl Cohort {
     }
 }
 
-/// The first client used for qualification is synchronous. Keep the listener
-/// outside Store and apply the same dispatch checks as a queued turn.
-pub fn start(mount: super::super::IntentMount) -> Result<()> {
-    use super::super::readiness;
+use super::super::{IntentMount, readiness};
+use super::channel::{Channel, Refusal};
+
+struct Pending {
+    cohort: Arc<Cohort>,
+    ticket: Ticket,
+    client: Channel,
+}
+
+impl Pending {
+    fn run(self, mount: IntentMount) -> Result<()> {
+        let Self {
+            cohort,
+            ticket,
+            client,
+        } = self;
+        let pool = &cohort.revision.pool;
+        // Never hold the queue or registry lock while acquiring Store.
+        let prepared = (|| {
+            let store = Store::open(mount)?;
+            let (id, folder) = readiness::bound_folder(&client.request().folder)?;
+            require(&id == pool, "folder moved while queued")?;
+            let cost = client
+                .request()
+                .displacement(|| super::super::audit::displacement(pool, &folder))?;
+            Ok((store, cost))
+        })();
+        let (store, cost) = match prepared {
+            Ok(v) => v,
+            Err(e) => {
+                // No permit was sent. This turn can be released immediately.
+                let _ = cohort
+                    .gate
+                    .lock()
+                    .map_err(|_| unavailable("writer gate unavailable"))?
+                    .finish(ticket, &cohort.epoch, || {});
+                client.refuse(Refusal::Busy)?;
+                return Err(e);
+            }
+        };
+        cohort.serve(&store, ticket, client, Some(cost))?;
+        super::super::boundary("writer-handoff", cohort.revision.generation);
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Queue(Vec<Pending>);
+impl Queue {
+    fn take(&mut self) -> Option<Pending> {
+        while let Some(first) = self.0.first() {
+            let cohort = first.cohort.clone();
+            if let Some(ticket) = cohort.dispatch() {
+                let index = self
+                    .0
+                    .iter()
+                    .position(|p| Arc::ptr_eq(&p.cohort, &cohort) && p.ticket == ticket)?;
+                return Some(self.0.remove(index));
+            }
+            // Only one dispatcher exists. No active turn can be outstanding
+            // here. Loss invalidates all waiting sockets for this epoch.
+            self.0.retain(|p| !Arc::ptr_eq(&p.cohort, &cohort));
+        }
+        None
+    }
+}
+
+pub fn start(mount: IntentMount) -> Result<()> {
     require(readiness::qualification_guest(), "unqualified writer build")?;
     let socket = readiness::socket()?;
+    let queue = Arc::new(Mutex::new(Queue::default()));
+    let dispatch = queue.clone();
+    let (wake, ready) = std::sync::mpsc::sync_channel::<()>(1);
+    std::thread::Builder::new()
+        .name("smart-dispatch".into())
+        .spawn(move || {
+            while ready.recv().is_ok() {
+                loop {
+                    let next = match dispatch.lock() {
+                        Ok(mut q) => q.take(),
+                        Err(_) => return,
+                    };
+                    let Some(turn) = next else { break };
+                    if let Err(e) = turn.run(mount.clone()) {
+                        tracing::warn!(%e,"Smart SMB turn failed");
+                    }
+                }
+            }
+        })
+        .map_err(unavailable)?;
     std::thread::Builder::new()
         .name("smart-smb".into())
         .spawn(move || {
             for connection in socket.incoming() {
                 let result = (|| -> Result<()> {
-                    let client = super::channel::Channel::accept(connection.map_err(unavailable)?)?;
-                    let (pool, folder) = readiness::bound_folder(&client.request().folder)?;
+                    let client = Channel::accept(connection.map_err(unavailable)?)?;
+                    let (pool, _) = readiness::bound_folder(&client.request().folder)?;
                     let cohort =
                         Cohort::lookup(&pool).ok_or_else(|| invalid("no active writers"))?;
-                    let store = Store::open(mount.clone())?;
-                    let cost = client
-                        .request()
-                        .displacement(|| super::super::audit::displacement(&pool, &folder))?;
-                    let ticket = cohort
-                        .enqueue(client.request())
-                        .map_err(|_| invalid("admission unavailable"))?;
-                    require(cohort.dispatch() == Some(ticket), "unexpected pending turn")?;
-                    cohort.serve(&store, ticket, client, Some(cost))?;
-                    super::super::boundary("writer-handoff", cohort.revision.generation);
+                    let mut q = queue
+                        .lock()
+                        .map_err(|_| unavailable("writer queue unavailable"))?;
+                    let ticket = if q.0.len() >= 64 {
+                        Err(Refused::Busy)
+                    } else {
+                        cohort.enqueue(client.request())
+                    };
+                    match ticket {
+                        Ok(ticket) => q.0.push(Pending {
+                            cohort,
+                            ticket,
+                            client,
+                        }),
+                        Err(reason) => {
+                            drop(q);
+                            return client.refuse(if reason == Refused::Busy {
+                                Refusal::Busy
+                            } else {
+                                Refusal::Denied
+                            });
+                        }
+                    }
+                    drop(q);
+                    if let Err(std::sync::mpsc::TrySendError::Disconnected(_)) = wake.try_send(()) {
+                        return Err(unavailable("writer dispatcher stopped"));
+                    }
                     Ok(())
                 })();
                 if let Err(e) = result {
