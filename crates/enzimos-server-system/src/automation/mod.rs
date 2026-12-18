@@ -67,6 +67,16 @@ pub fn request(actor: &str, session: &str, raw: &str) -> io::Result<Value> {
     if raw.len() > 512 * 1024 || actor.len() > 128 || session.len() != 64 {
         return Err(io::Error::other("Invalid automation request"));
     }
+    if serde_json::from_str::<Value>(raw).ok().is_some_and(|v| {
+        v["action"]
+            .as_str()
+            .is_some_and(|a| a.starts_with("custom-"))
+    }) {
+        if !RECONCILED.load(Ordering::Acquire) {
+            return Err(io::Error::other("App recovery pending"));
+        }
+        return crate::apps::custom::request(actor, session, raw).map_err(io::Error::other);
+    }
     let req: Request =
         serde_json::from_str(raw).map_err(|_| io::Error::other("Invalid automation request"))?;
     if !RECONCILED.load(Ordering::Acquire) && !matches!(req.action.as_str(), "disable" | "logout") {
@@ -209,4 +219,17 @@ pub fn tick() -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+pub(crate) fn approve_app(
+    guard: &mut Guard,
+    actor: &str,
+    session: &str,
+    revision: String,
+    challenge: &str,
+    code: &str,
+) -> io::Result<Option<String>> {
+    let request: Request =
+        serde_json::from_value(json!({"action":"custom-apply","challenge":challenge,"code":code}))?;
+    grants::check(guard, &request, actor, session, revision)
 }

@@ -1,0 +1,516 @@
+//! Separate from catalogue operations. Review tickets and root challenges
+//! live only in this process. Only installed revisions survive a restart.
+mod lan;
+mod registry;
+mod runtime;
+mod storage;
+use crate::automation::{
+    authority::{DIR, Guard},
+    scripts,
+};
+use crate::operation::Refusal;
+use crate::storage::state::StateFiles;
+use enzimos_server_apps::custom::{self, Image, Stack, digest};
+use runtime::engine;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::time::Instant;
+
+type Result<T> = std::result::Result<T, String>;
+type Secrets = BTreeMap<String, BTreeMap<String, String>>;
+static REVIEW: LazyLock<Mutex<BTreeMap<String, Review>>> = LazyLock::new(Default::default);
+static WORK: Mutex<()> = Mutex::new(());
+static NETWORK: Mutex<()> = Mutex::new(());
+const RECORD: &str = "custom-apps.json";
+fn nonce() -> Result<String> {
+    scripts::id().map_err(|_| "Cannot generate review ID".into())
+}
+fn lock() -> Result<Guard> {
+    Guard::open().map_err(|_| "Trusted state unavailable".into())
+}
+pub(crate) fn network_guard() -> std::result::Result<MutexGuard<'static, ()>, Refusal> {
+    NETWORK
+        .lock()
+        .map_err(|_| Refusal("app-storage", "LAN reservations unavailable".into()))
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Plan {
+    policy: u16,
+    id: String,
+    previous: String,
+    stack: Stack,
+    images: BTreeMap<String, Image>,
+    users: BTreeMap<String, u32>,
+    storage: storage::Storage,
+    parent: Option<lan::Parent>,
+    secret_versions: Secrets,
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct Record {
+    plan: Plan,
+    revision: String,
+    secrets: Secrets,
+    epoch: String,
+    desired: bool,
+    status: String,
+    storage_id: String,
+    network_id: Option<String>,
+    containers: BTreeMap<String, (String, String)>,
+    in_flight: Option<String>,
+    snapshot: Option<String>,
+    attempts: u8,
+}
+#[derive(Default, Serialize, Deserialize)]
+struct State {
+    apps: BTreeMap<String, Record>,
+    // Never reassign an identity that may still own files or ACL entries.
+    #[serde(default)]
+    high_uid: u32,
+}
+impl State {
+    fn read() -> Result<Self> {
+        match std::fs::read(Path::new(DIR).join(RECORD)) {
+            Ok(data) => serde_json::from_slice(&data).map_err(|_| "App state damaged".into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(_) => Err("App state inaccessible".into()),
+        }
+    }
+    fn save(&self, g: &Guard) -> Result<()> {
+        g.write(RECORD, self)
+            .map_err(|_| "Cannot persist app state".into())
+    }
+}
+struct Review {
+    created: Instant,
+    actor: String,
+    session: String,
+    plan: Plan,
+    secrets: Secrets,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    action: String,
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    revision: String,
+    stack: Option<Stack>,
+    #[serde(default)]
+    secrets: Secrets,
+    #[serde(default)]
+    ticket: String,
+    #[serde(default)]
+    code: String,
+    #[serde(default)]
+    challenge: String,
+    #[serde(default)]
+    delete_data: bool,
+}
+
+fn visible(p: &Plan) -> Value {
+    let mut value = json!(p);
+    for (name, s) in &p.stack.services {
+        value["stack"]["services"][name]["environment"] =
+            json!(s.environment.keys().collect::<Vec<_>>());
+    }
+    value["full"] = json!(p.stack.full());
+    value
+}
+fn checked_record<'a>(db: &'a State, req: &Request) -> Result<&'a Record> {
+    db.apps
+        .get(&req.id)
+        .filter(|r| r.revision == req.revision)
+        .ok_or("App revision changed. Reload and review.".into())
+}
+fn compatible(old: &Stack, new: &Stack) -> Result<()> {
+    if old.pool != new.pool
+        || old.lan.as_ref().map(|l| l.address) != new.lan.as_ref().map(|l| l.address)
+        || old.full() && !new.full()
+    {
+        return Err(
+            "Use a new installation for another pool, LAN address or lower trust tier".into(),
+        );
+    }
+    Ok(())
+}
+fn check_ports(id: &str, stack: &Stack, db: &State) -> Result<()> {
+    let ports = |s: &Stack| {
+        s.services
+            .values()
+            .flat_map(|s| s.ports.iter().map(|p| p.published))
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let requested = ports(stack);
+    if requested.is_empty() {
+        return Ok(());
+    }
+    let previous = db
+        .apps
+        .get(id)
+        .map(|r| ports(&r.plan.stack))
+        .unwrap_or_default();
+    let live = super::taken_ports(&super::Apps::system(StateFiles::system()), "");
+    for port in requested {
+        if (live.contains(&port) && !previous.contains(&port))
+            || db
+                .apps
+                .iter()
+                .any(|(key, r)| key != id && ports(&r.plan.stack).contains(&port))
+        {
+            return Err(format!("Host port {port} is already in use"));
+        }
+    }
+    Ok(())
+}
+fn review(req: Request, actor: &str, session: &str) -> Result<Value> {
+    let db = State::read()?;
+    let old = if req.id.is_empty() {
+        None
+    } else {
+        Some(checked_record(&db, &req)?)
+    };
+    let stack = req
+        .stack
+        .or_else(|| old.map(|r| r.plan.stack.clone()))
+        .ok_or("Provide an app")?;
+    stack.validate()?;
+    if let Some(record) = old {
+        compatible(&record.plan.stack, &stack)?;
+    }
+    if stack.full() && !lock()?.state.enabled() {
+        return Err("Full access is off. Enroll locally first.".into());
+    }
+    let id = old.map(|r| r.plan.id.clone()).unwrap_or_default();
+    let id = if id.is_empty() {
+        format!("c{}", &nonce()?[..20])
+    } else {
+        id
+    };
+    check_ports(&id, &stack, &db)?;
+    let (storage, _) = storage::resolve(&id, &stack)?;
+    let parent = stack
+        .lan
+        .as_ref()
+        .map(|l| lan::resolve(l, &db, &id))
+        .transpose()?;
+    if old.is_none()
+        && let Some(lan) = &stack.lan
+    {
+        lan::probe(lan)?;
+    }
+    let users = storage::allocate(&db, &id, &stack)?;
+    let mut secrets = Secrets::new();
+    let mut secret_versions = Secrets::new();
+    let mut images = BTreeMap::new();
+    for (key, s) in &stack.services {
+        for name in &s.secrets {
+            let entered = req.secrets.get(key).and_then(|r| r.get(name));
+            let (value, version) = if let Some(value) = entered {
+                (value.clone(), nonce()?)
+            } else {
+                let previous = old.ok_or("Enter all required secrets")?;
+                let lookup = |m: &Secrets| {
+                    m.get(key)
+                        .and_then(|r| r.get(name))
+                        .cloned()
+                        .ok_or("Enter all required secrets")
+                };
+                (
+                    lookup(&previous.secrets)?,
+                    lookup(&previous.plan.secret_versions)?,
+                )
+            };
+            if value.len() > 4096 || value.contains('\0') {
+                return Err("Invalid secret".into());
+            }
+            secrets
+                .entry(key.clone())
+                .or_default()
+                .insert(name.clone(), value);
+            secret_versions
+                .entry(key.clone())
+                .or_default()
+                .insert(name.clone(), version);
+        }
+        let image = registry::resolve(&s.image)?;
+        if image
+            .volumes
+            .iter()
+            .any(|d| !s.mounts.iter().any(|m| &m.target == d))
+        {
+            return Err(format!(
+                "{key}: map all declared image volumes before installing: {}",
+                image.volumes.join(", ")
+            ));
+        }
+        images.insert(key.clone(), image);
+    }
+    let plan = Plan {
+        policy: 1,
+        id,
+        previous: req.revision,
+        stack,
+        images,
+        users,
+        storage,
+        parent,
+        secret_versions,
+    };
+    let ticket = nonce()?;
+    let result = json!({"ticket":ticket,"revision":digest(&plan),"plan":visible(&plan),"previous":old.map(|r|visible(&r.plan))});
+    let mut pending = REVIEW.lock().map_err(|_| "Review unavailable")?;
+    pending.retain(|_, r| r.created.elapsed().as_secs() < 600 && r.session != session);
+    if pending.len() >= 32 {
+        return Err("Too many pending reviews".into());
+    }
+    pending.insert(
+        ticket,
+        Review {
+            plan,
+            secrets,
+            actor: actor.into(),
+            session: session.into(),
+            created: Instant::now(),
+        },
+    );
+    Ok(result)
+}
+fn validate(p: &Plan, db: &State) -> Result<Vec<std::fs::File>> {
+    if p.policy != 1 || !custom::name(&p.id) {
+        return Err("Review the current app policy".into());
+    }
+    p.stack.validate()?;
+    let (storage, pins) = storage::resolve(&p.id, &p.stack)?;
+    if storage != p.storage
+        || p.stack
+            .lan
+            .as_ref()
+            .map(|l| lan::resolve(l, db, &p.id))
+            .transpose()?
+            != p.parent
+    {
+        return Err("Storage or LAN changed. Review again.".into());
+    }
+    Ok(pins)
+}
+
+fn apply(req: Request, actor: &str, session: &str) -> Result<Value> {
+    let _work = WORK
+        .try_lock()
+        .map_err(|_| "Another app change is in progress")?;
+    let mut tickets = REVIEW.lock().map_err(|_| "Review unavailable")?;
+    let item = tickets
+        .get(&req.ticket)
+        .filter(|r| {
+            r.actor == actor
+                && r.session == session
+                && r.created.elapsed().as_secs() < 600
+                && digest(&r.plan) == req.revision
+        })
+        .ok_or("Review expired or changed")?;
+    let mut db = State::read()?;
+    let plan = &item.plan;
+    let old = db.apps.get(&plan.id);
+    if old.map_or("", |r| &r.revision) != plan.previous
+        || storage::allocate(&db, &plan.id, &plan.stack)? != plan.users
+    {
+        return Err("App state changed. Review again.".into());
+    }
+    check_ports(&plan.id, &plan.stack, &db)?;
+    let _pins = validate(plan, &db)?;
+    let mut guard = lock()?;
+    if plan.stack.full()
+        && let Some(challenge) = crate::automation::approve_app(
+            &mut guard,
+            actor,
+            session,
+            format!("{}:{}", req.ticket, req.revision),
+            &req.challenge,
+            &req.code,
+        )
+        .map_err(|e| e.to_string())?
+    {
+        return Ok(json!({"challenge":challenge}));
+    }
+    let epoch = guard.state.epoch().to_string();
+    let review = tickets.remove(&req.ticket).ok_or("Review consumed")?;
+    drop(tickets);
+    guard
+        .audit(actor, "custom-apply", &req.revision, "approved")
+        .map_err(|_| "Cannot audit installation")?;
+    drop(guard);
+    let id = review.plan.id.clone();
+    if let Some(previous) = db.apps.get_mut(&id) {
+        previous.desired = false;
+        runtime::persist(&lock()?, previous)?;
+        runtime::stop(&db.apps[&id])?;
+    }
+    let old = db.apps.get(&id);
+    let storage_id = old.map(|r| r.storage_id.clone()).unwrap_or_default();
+    let snapshot = if let Some(old) = old.filter(|r| !r.storage_id.is_empty()) {
+        storage::verify(&old.plan, &old.storage_id)?;
+        Some(storage::snapshot(&old.plan)?)
+    } else {
+        None
+    };
+    let record = Record {
+        plan: review.plan,
+        secrets: review.secrets,
+        revision: req.revision,
+        epoch,
+        desired: true,
+        status: "preparing".into(),
+        storage_id,
+        network_id: old.and_then(|r| r.network_id.clone()),
+        containers: BTreeMap::new(),
+        in_flight: None,
+        snapshot,
+        attempts: 0,
+    };
+    {
+        let _network = network_guard().map_err(|e| e.1)?;
+        validate(&record.plan, &db)?;
+        let g = lock()?;
+        runtime::admit(&g, &record)?;
+        let mut db = State::read()?;
+        db.high_uid = db.high_uid.max(
+            record
+                .plan
+                .users
+                .values()
+                .copied()
+                .max()
+                .unwrap_or_default(),
+        );
+        db.apps.insert(id.clone(), record);
+        db.save(&g)?;
+    }
+    drop(_work);
+    std::thread::spawn(supervise);
+    Ok(json!({"id":id}))
+}
+pub fn request(actor: &str, session: &str, raw: &str) -> Result<Value> {
+    let req: Request = serde_json::from_str(raw).map_err(|_| "Invalid custom app fields")?;
+    match req.action.as_str() {
+        "custom-list" => {
+            let db = State::read()?;
+            let storage = StateFiles::system()
+                .durable_checked()
+                .map_err(|_| "Storage unavailable")?;
+            let apps:Vec<_>=db.apps.values().map(|r|json!({"id":r.plan.id,"revision":r.revision,"plan":visible(&r.plan),"status":r.status,"desired":r.desired,"snapshot":r.snapshot})).collect();
+            Ok(
+                json!({"apps":apps,"enabled":lock()?.state.enabled(),"pools":storage.pools.iter().filter(|p|p.kind!=enzimos_server_protocol::PoolKind::Array).map(|p|&p.name).collect::<Vec<_>>(),"shares":storage.shares.iter().map(|s|&s.name).collect::<Vec<_>>() }),
+            )
+        }
+        "custom-review" => review(req, actor, session),
+        "custom-apply" => apply(req, actor, session),
+        "custom-stop" | "custom-remove" => {
+            let _work = WORK.try_lock().map_err(|_| "App change in progress")?;
+            let mut db = State::read()?;
+            checked_record(&db, &req)?;
+            let id = &req.id;
+            db.apps.get_mut(id).unwrap().desired = false;
+            runtime::persist(&lock()?, &db.apps[id])?;
+            let old = &db.apps[id];
+            runtime::stop(old)?;
+            if req.action == "custom-remove" {
+                runtime::remove(old, &db, req.delete_data)?;
+            }
+            let g = lock()?;
+            let mut db = State::read()?;
+            checked_record(&db, &req)?;
+            if req.action == "custom-remove" {
+                db.apps.remove(id);
+            } else {
+                db.apps.get_mut(id).unwrap().status = "stopped".into();
+            }
+            db.save(&g)?;
+            g.audit(actor, &req.action, &req.revision, "complete")
+                .map_err(|_| "Audit unavailable")?;
+            Ok(json!({}))
+        }
+        _ => Err("Unknown custom app request".into()),
+    }
+}
+
+pub fn supervise() {
+    let Ok(_work) = WORK.try_lock() else { return };
+    if !crate::update::automation_ready() {
+        return;
+    }
+    let Ok(db) = State::read() else { return };
+    for id in db.apps.keys().cloned().collect::<Vec<_>>() {
+        let mut r = db.apps[&id].clone();
+        if !r.desired {
+            if r.status == "Revocation pending cleanup" && runtime::stop(&r).is_ok() {
+                r.status = "Full access revoked".into();
+                r.in_flight = None;
+                r.containers.clear();
+                if let Ok(g) = lock() {
+                    let _ = runtime::persist(&g, &r);
+                }
+            }
+            continue;
+        }
+        if let Err(e) = runtime::reconcile(&mut r, &db) {
+            r.status = e;
+            r.attempts = r.attempts.saturating_add(1);
+            let _ = runtime::stop(&r);
+            if r.attempts >= 3 {
+                r.desired = false;
+            }
+        }
+        if let Ok(g) = lock() {
+            let _ = runtime::persist(&g, &r);
+        }
+    }
+}
+pub(crate) fn revoke(g: &Guard) -> std::io::Result<()> {
+    let mut db = State::read().map_err(std::io::Error::other)?;
+    let mut failed = false;
+    for r in db.apps.values_mut().filter(|r| r.plan.stack.full()) {
+        r.desired = false;
+        r.status = "Full access revoked".into();
+        if runtime::stop(r).is_err() {
+            r.status = "Revocation pending cleanup".into();
+            failed = true;
+        }
+    }
+    if !db.apps.is_empty() {
+        db.save(g).map_err(std::io::Error::other)?;
+    }
+    if failed {
+        return Err(std::io::Error::other("Verify root app shutdown"));
+    }
+    Ok(())
+}
+pub(crate) fn check_network_change(params: &Value) -> std::result::Result<(), Refusal> {
+    let db = State::read().map_err(|e| Refusal("app-storage", e))?;
+    let mut names = vec![];
+    for r in db.apps.values() {
+        if let Some(parent) = &r.plan.parent {
+            let uses = |v: &Value| v == "enzimos-lan" || parent.members.iter().any(|n| v == n);
+            if uses(&params["interface"])
+                || uses(&params["parent"])
+                || params["members"]
+                    .as_array()
+                    .is_some_and(|members| members.iter().any(uses))
+            {
+                names.push(r.plan.stack.name.clone());
+            }
+        }
+    }
+    if !names.is_empty() {
+        return Err(Refusal(
+            "network-in-use",
+            format!("LAN apps: {}", names.join(", ")),
+        ));
+    }
+    Ok(())
+}

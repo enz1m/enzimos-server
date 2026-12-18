@@ -62,7 +62,7 @@ package_enzimos-server-system() {
     pkgdesc='enzimOS Server privileged operations service (dev.enzim.ServerSystem1)'
     depends=(gcc-libs glibc dbus systemd enzimos-server-api smartmontools util-linux
              samba e2fsprogs xfsprogs btrfs-progs lvm2 enzimos-zfs docker docker-compose iproute2 nftables
-             enzimos-mergerfs enzimos-snapraid cryptsetup nfs-utils nut hdparm wireguard-tools wsdd jq rsync)
+             enzimos-mergerfs enzimos-snapraid cryptsetup nfs-utils nut hdparm wireguard-tools wsdd jq rsync acl iputils tar)
     cd "enzimos-server-$pkgver"
     install -Dm755 "$srcdir/target/release/enzimos-server-system" "$pkgdir/usr/lib/enzimos-server/enzimos-server-system"
     install -Dm755 "$srcdir/target/release/enzimos-server" "$pkgdir/usr/bin/enzimos-server"

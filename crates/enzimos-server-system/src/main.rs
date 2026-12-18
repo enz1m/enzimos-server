@@ -350,6 +350,14 @@ async fn main() -> ExitCode {
             }
         });
     }
+    if automation_ready {
+        tokio::spawn(async move {
+            loop {
+                let _ = tokio::task::spawn_blocking(apps::custom::supervise).await;
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            }
+        });
+    }
     let worker = tokio::spawn(worker.run(connection.clone()));
     tokio::spawn(async move {
         if !automation_ready {

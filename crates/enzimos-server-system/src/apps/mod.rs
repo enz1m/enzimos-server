@@ -9,6 +9,7 @@
 
 pub(crate) mod boundary;
 pub mod catalogue;
+pub mod custom;
 pub mod runtime;
 
 use std::collections::BTreeMap;
@@ -1218,6 +1219,15 @@ fn docker_storage(apps: &Apps, pool: &str) -> Result<(), Refusal> {
     if Path::new(DOCKER_CONFIG).exists() {
         let path = Apps::docker_root()
             .ok_or_else(|| Refusal("app-storage", "Cannot verify Docker storage".into()))?;
+        let dataset = Path::new(&path)
+            .strip_prefix(POOL_ROOT)
+            .ok()
+            .and_then(Path::to_str)
+            .filter(|s| s.ends_with("/docker") && s.matches('/').count() == 1)
+            .ok_or_else(|| Refusal("app-storage", "Unexpected Docker data root".into()))?;
+        if !crate::storage::mounted_exactly(&apps.storage, dataset, &path) {
+            return Err(Refusal("app-storage", "Docker dataset unavailable".into()));
+        }
         boundary::directory(Path::new(&path))?;
         boundary::check_allocation(&apps.storage, Path::new(&path))?;
         return Ok(());

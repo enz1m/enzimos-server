@@ -1,0 +1,295 @@
+use super::{Plan, Result, State};
+use crate::apps::{Apps, boundary};
+use crate::storage::{self, POOL_ROOT, state::StateFiles};
+use enzimos_server_apps::custom::{Kind, Stack};
+use enzimos_server_protocol::PoolKind;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Storage {
+    pub pool_uuid: String,
+    pub root: String,
+    pub dataset: String,
+    pub paths: BTreeMap<String, Vec<String>>,
+    pub identities: BTreeMap<String, (u64, u64)>,
+}
+
+fn command(program: &str, args: &[&str]) -> Result<String> {
+    storage::run("app-storage", program, args)
+        .map(|s| s.trim().into())
+        .map_err(|_| format!("{program} could not verify app storage"))
+}
+fn pool(state: &StateFiles, name: &str) -> Result<(PoolKind, String)> {
+    let durable = state
+        .durable_checked()
+        .map_err(|_| "Pool inventory unavailable")?;
+    let p = durable
+        .pools
+        .iter()
+        .find(|p| p.name == name && storage::valid_name(name))
+        .ok_or("Unknown pool")?;
+    let path = format!("{POOL_ROOT}/{name}");
+    let uuid = match p.kind {
+        PoolKind::Zfs => {
+            if command("findmnt", &["-n", "-o", "SOURCE", "--mountpoint", &path])? != name {
+                return Err("Pool not mounted".into());
+            }
+            command("zpool", &["get", "-H", "-o", "value", "guid", name])?
+        }
+        PoolKind::Btrfs => {
+            let mounted = command("findmnt", &["-n", "-o", "UUID", "--mountpoint", &path])?;
+            if mounted != p.uuid {
+                return Err("Wrong pool mounted".into());
+            }
+            mounted
+        }
+        PoolKind::Array => return Err("Use a ZFS or btrfs pool".into()),
+    };
+    if uuid.is_empty() {
+        return Err("Missing pool identity".into());
+    }
+    Ok((p.kind, uuid))
+}
+
+pub(super) fn resolve(id: &str, stack: &Stack) -> Result<(Storage, Vec<File>)> {
+    let state = StateFiles::system();
+    let (_, pool_uuid) = pool(&state, &stack.pool)?;
+    let dataset = format!("{}/app-{id}", stack.pool);
+    let root = format!("{POOL_ROOT}/{dataset}");
+    boundary::check_allocation(&state, Path::new(&root)).map_err(|e| e.1)?;
+    let shares = state
+        .durable_checked()
+        .map_err(|_| "Share inventory unavailable")?
+        .shares;
+    let mut identities = BTreeMap::new();
+    let mut paths = BTreeMap::new();
+    let mut files = vec![];
+    for (name, service) in &stack.services {
+        let mut sources = vec![];
+        for mount in &service.mounts {
+            let path = match mount.kind {
+                Kind::Data => format!("{root}/{}", mount.source),
+                Kind::Host => {
+                    let meta = std::fs::metadata(&mount.source).map_err(|_| "Missing host path")?;
+                    identities.insert(mount.source.clone(), (meta.dev(), meta.ino()));
+                    mount.source.clone()
+                }
+                Kind::Share => {
+                    let share = shares
+                        .iter()
+                        .find(|s| s.name == mount.source)
+                        .ok_or("Choose a managed share")?;
+                    if share.read_only && !mount.read_only
+                        || !storage::mounted_exactly(&state, &share.source, &share.path)
+                    {
+                        return Err("Share is read-only or unavailable".into());
+                    }
+                    let (file, identity) =
+                        boundary::check_share(&state, Path::new(&share.path)).map_err(|e| e.1)?;
+                    files.push(file);
+                    identities.insert(share.path.clone(), identity);
+                    share.path.clone()
+                }
+            };
+            sources.push(path);
+        }
+        paths.insert(name.clone(), sources);
+    }
+    Ok((
+        Storage {
+            pool_uuid,
+            root,
+            dataset,
+            paths,
+            identities,
+        },
+        files,
+    ))
+}
+
+pub(super) fn storage_id(plan: &Plan) -> Result<String> {
+    let root = &plan.storage.root;
+    match pool(&StateFiles::system(), &plan.stack.pool)?.0 {
+        PoolKind::Zfs => command(
+            "zfs",
+            &["get", "-Hp", "-o", "value", "guid", &plan.storage.dataset],
+        ),
+        PoolKind::Btrfs => command("btrfs", &["subvolume", "show", root])?
+            .lines()
+            .find_map(|line| {
+                line.trim()
+                    .strip_prefix("UUID:")
+                    .map(|v| v.trim().to_owned())
+            })
+            .ok_or("Subvolume identity unavailable".into()),
+        _ => Err("Unsupported pool".into()),
+    }
+}
+fn quota(plan: &Plan, kind: PoolKind, create: bool) -> Result<()> {
+    let data = &plan.storage;
+    let bytes = (u64::from(plan.stack.data_gib) << 30).to_string();
+    let limit = match kind {
+        PoolKind::Zfs => {
+            if create {
+                command("zfs", &["set", &format!("refquota={bytes}"), &data.dataset])?;
+            }
+            command(
+                "zfs",
+                &["get", "-Hp", "-o", "value", "refquota", &data.dataset],
+            )?
+        }
+        PoolKind::Btrfs => {
+            if create {
+                command("btrfs", &["quota", "enable", &data.root])?;
+                command("btrfs", &["qgroup", "limit", &bytes, &data.root])?;
+            }
+            let sub = command("btrfs", &["inspect-internal", "rootid", &data.root])?;
+            command("btrfs", &["qgroup", "show", "--raw", "-r", &data.root])?
+                .lines()
+                .find_map(|line| {
+                    let mut row = line.split_whitespace();
+                    if row.next()? != format!("0/{sub}") {
+                        return None;
+                    }
+                    row.nth(2).map(str::to_owned)
+                })
+                .ok_or("Cannot verify btrfs app quota")?
+        }
+        _ => return Err("Unsupported quota".into()),
+    };
+    if limit != bytes {
+        return Err("The app data quota has not been enforced".into());
+    }
+    Ok(())
+}
+
+pub(super) fn setup(plan: &Plan, existing: Option<&str>) -> Result<String> {
+    let state = StateFiles::system();
+    let apps = Apps::system(state.clone());
+    let data = &plan.storage;
+    let (kind, uuid) = pool(&state, &plan.stack.pool)?;
+    if data.pool_uuid != uuid {
+        return Err("Pool changed".into());
+    }
+    if existing.is_none() {
+        crate::apps::create_dataset(&apps, &plan.stack.pool, &data.dataset, &data.root)
+            .map_err(|e| e.1)?;
+    }
+    if !storage::mounted_exactly(&state, &data.dataset, &data.root) {
+        return Err("App data unavailable".into());
+    }
+    let current = storage_id(plan)?;
+    if current.is_empty() || existing.is_some_and(|s| s != current) {
+        return Err("App dataset changed".into());
+    }
+    quota(plan, kind, true)?;
+    let root = crate::safe_fs::open_dir(Path::new(&data.root)).map_err(|_| "Unsafe data path")?;
+    for (key, s) in &plan.stack.services {
+        let uid = plan.users[key];
+        for m in &s.mounts {
+            if m.kind == Kind::Data {
+                let folder = crate::safe_fs::ensure_dirs(&root, Path::new(&m.source), 0o700)
+                    .map_err(|_| "Cannot create app folder")?;
+                crate::safe_fs::own(&folder, uid, uid, 0o700)
+                    .map_err(|_| "Cannot set app ownership")?;
+            }
+        }
+    }
+    Ok(current)
+}
+
+pub(super) fn verify(plan: &Plan, id: &str) -> Result<Vec<File>> {
+    let (data, mut pins) = resolve(&plan.id, &plan.stack)?;
+    if data != plan.storage
+        || !storage::mounted_exactly(&StateFiles::system(), &data.dataset, &data.root)
+        || storage_id(plan)? != id
+    {
+        return Err("Storage identity changed, review again".into());
+    }
+    quota(
+        plan,
+        pool(&StateFiles::system(), &plan.stack.pool)?.0,
+        false,
+    )?;
+    for (key, s) in &plan.stack.services {
+        for (m, path) in s.mounts.iter().zip(&data.paths[key]) {
+            if m.kind == Kind::Data {
+                let (folder, _) = boundary::directory(Path::new(path)).map_err(|e| e.1)?;
+                if folder.metadata().map_err(|_| "Folder unavailable")?.uid() != plan.users[key] {
+                    return Err("App data ownership changed".into());
+                }
+                pins.push(folder);
+            }
+        }
+    }
+    Ok(pins)
+}
+
+pub(super) fn snapshot(plan: &Plan) -> Result<String> {
+    let name = format!(
+        "custom-{}",
+        crate::automation::scripts::id().map_err(|_| "Snapshot ID unavailable")?
+    );
+    match pool(&StateFiles::system(), &plan.stack.pool)?.0 {
+        PoolKind::Zfs => {
+            command(
+                "zfs",
+                &["snapshot", &format!("{}@{name}", plan.storage.dataset)],
+            )?;
+        }
+        PoolKind::Btrfs => {
+            let dest = format!("{POOL_ROOT}/{}/.snapshots", plan.stack.pool);
+            std::fs::create_dir_all(&dest).map_err(|_| "Cannot create snapshot folder")?;
+            boundary::directory(Path::new(&dest)).map_err(|e| e.1)?;
+            command(
+                "btrfs",
+                &[
+                    "subvolume",
+                    "snapshot",
+                    "-r",
+                    &plan.storage.root,
+                    &format!("{dest}/{name}"),
+                ],
+            )?;
+        }
+        _ => return Err("Unsupported pool".into()),
+    }
+    Ok(name)
+}
+pub(super) fn allocate(db: &State, id: &str, stack: &Stack) -> Result<BTreeMap<String, u32>> {
+    let mut used: std::collections::BTreeSet<u32> = db
+        .apps
+        .values()
+        .flat_map(|x| x.plan.users.values().copied())
+        .collect();
+    let mut users = BTreeMap::new();
+    for (key, s) in &stack.services {
+        let uid = if s.root_user {
+            0
+        } else if let Some(old) = db
+            .apps
+            .get(id)
+            .and_then(|r| r.plan.users.get(key))
+            .filter(|u| **u != 0)
+        {
+            *old
+        } else {
+            (700000.max(db.high_uid.saturating_add(1))..800000)
+                .find(|u| {
+                    !used.contains(u)
+                        && matches!(
+                            nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(*u)),
+                            Ok(None)
+                        )
+                })
+                .ok_or("No unused app user")?
+        };
+        used.insert(uid);
+        users.insert(key.clone(), uid);
+    }
+    Ok(users)
+}

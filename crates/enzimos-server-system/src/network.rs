@@ -728,6 +728,7 @@ pub fn plan_change(params: &Value) -> Result<Value, Refusal> {
         ));
     }
     let all = interfaces();
+    crate::apps::custom::check_network_change(params)?;
     let change = param_str(params, "change")?;
     let mut plan = json!({ "change": change, "revertSeconds": REVERT_SECONDS });
     match change {
@@ -1205,7 +1206,11 @@ impl Provider for Change {
             };
             progress("network-checkpoint");
             p.checkpoint = checkpoint_create(&plan).await?;
-            journal::write(&p)?;
+            {
+                let _shared = crate::apps::custom::network_guard()?;
+                crate::apps::custom::check_network_change(&plan)?;
+                journal::write(&p)?;
+            }
             crate::vpn::network_changed()?;
             discovery::refresh(false)?;
             progress("network-apply");

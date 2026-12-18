@@ -1,0 +1,520 @@
+//! Docker owns no restart policy. The supervisor admits each immutable
+//! container under the authority lock, including after daemon restarts.
+use super::{
+    Guard, Record, Result, State, StateFiles, custom, digest, lan, lock, registry, storage,
+    validate,
+};
+use crate::apps::Apps;
+use enzimos_server_apps::custom::Kind;
+use serde_json::Value;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+pub(super) fn engine(args: &[&str]) -> Result<String> {
+    let out = Command::new("/usr/bin/timeout")
+        .env_clear()
+        .env("PATH", "/usr/bin")
+        .env("HOME", "/nonexistent")
+        .args([
+            "--foreground",
+            "-k",
+            "3",
+            "45",
+            "/usr/bin/docker",
+            "--host=unix:///run/docker.sock",
+            "--config=/run/enzimos-server-system/custom-client",
+        ])
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|_| "Docker unavailable")?;
+    if !out.status.success() {
+        return Err("Docker could not complete the requested operation".into());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().into())
+}
+fn inspect(id: &str) -> Result<Value> {
+    let v: Vec<Value> = serde_json::from_str(&engine(&["container", "inspect", id])?)
+        .map_err(|_| "Container unavailable")?;
+    v.into_iter().next().ok_or("Missing container".into())
+}
+fn project(r: &Record) -> String {
+    format!("enzimos-custom-{}", r.plan.id)
+}
+fn owned(r: &Record) -> Result<Vec<String>> {
+    let filter = format!("label=com.docker.compose.project={}", project(r));
+    Ok(engine(&["ps", "-aq", "--no-trunc", "--filter", &filter])?
+        .lines()
+        .map(str::to_string)
+        .collect())
+}
+pub(super) fn stop(r: &Record) -> Result<()> {
+    if r.containers.is_empty() && r.in_flight.is_none() && !Path::new("/run/docker.sock").exists() {
+        return Ok(());
+    }
+    let ids = owned(r)?;
+    for id in ids {
+        if inspect(&id)?["Config"]["Labels"]["com.docker.compose.project"] != project(r) {
+            return Err("Container identity changed".into());
+        }
+        engine(&["rm", "--force", &id])?;
+    }
+    if !owned(r)?.is_empty() {
+        return Err("Container removal pending".into());
+    }
+    Ok(())
+}
+pub(super) fn remove(r: &Record, db: &State, delete: bool) -> Result<()> {
+    if let Some(net) = &r.network_id
+        && !db
+            .apps
+            .values()
+            .any(|other| other.plan.id != r.plan.id && other.network_id.as_ref() == Some(net))
+    {
+        lan::ensure(r.plan.parent.as_ref().ok_or("No parent")?, Some(net))?;
+        engine(&["network", "rm", net])?;
+    }
+    let nets = engine(&[
+        "network",
+        "ls",
+        "--no-trunc",
+        "-q",
+        "--filter",
+        &format!("label=com.docker.compose.project={}", project(r)),
+    ])?;
+    for id in nets.lines() {
+        engine(&["network", "rm", id])?;
+    }
+    if delete && !r.storage_id.is_empty() {
+        storage::verify(&r.plan, &r.storage_id)?;
+        if r.plan.stack.full() {
+            return Err(
+                "Retain full-access data and remove it locally after checking its contents".into(),
+            );
+        }
+        let data = &r.plan.storage;
+        crate::apps::remove_dataset(
+            &Apps::system(StateFiles::system()),
+            &r.plan.stack.pool,
+            &data.dataset,
+            &data.root,
+        );
+        if Path::new(&data.root).try_exists().unwrap_or(true) {
+            return Err("App data was retained".into());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn persist(g: &Guard, r: &Record) -> Result<()> {
+    let mut db = State::read()?;
+    let old = db.apps.get(&r.plan.id).ok_or("App removed")?;
+    if old.revision != r.revision || !old.desired && r.desired {
+        return Err("App approval changed".into());
+    }
+    db.apps.insert(r.plan.id.clone(), r.clone());
+    db.save(g)
+}
+fn grant(desired: bool, full: bool, enabled: bool, expected: &str, epoch: u128) -> bool {
+    desired && (!full || (enabled && expected == epoch.to_string()))
+}
+pub(super) fn admit(g: &Guard, r: &Record) -> Result<()> {
+    if !grant(
+        r.desired,
+        r.plan.stack.full(),
+        g.state.enabled(),
+        &r.epoch,
+        g.state.epoch(),
+    ) || digest(&r.plan) != r.revision
+        || !crate::update::automation_ready()
+    {
+        return Err("Boot confirmation or app approval required".into());
+    }
+    Ok(())
+}
+fn fingerprint(v: &Value) -> String {
+    digest(&(&v["Image"], &v["Config"], &v["HostConfig"]))
+}
+fn check_container(r: &Record, key: &str, v: &Value) -> Result<()> {
+    let service = &r.plan.stack.services[key];
+    let cfg = &v["Config"];
+    let host = &v["HostConfig"];
+    let uid = r.plan.users[key];
+    let labels = &cfg["Labels"];
+    if labels["com.docker.compose.project"] != project(r)
+        || labels["com.docker.compose.service"] != key
+        || v["Image"] != r.plan.images[key].config
+        || cfg["User"] != format!("{uid}:{uid}")
+        || host["RestartPolicy"]["Name"] != "no"
+        || host["Privileged"] != service.privileged
+        || host["ReadonlyRootfs"] != true
+        || host["Memory"] != u64::from(service.memory_mib) * 1048576
+        || host["PidsLimit"] != service.pids
+        || host["NanoCpus"] != u64::from(service.cpus) * 1_000_000_000
+        || (host["NetworkMode"] == "host") != service.host_network
+        || (host["PidMode"] == "host") != service.host_pid
+        || (host["IpcMode"] == "host") != service.host_ipc
+    {
+        return Err(format!(
+            "{key}: effective container settings differ from review"
+        ));
+    }
+    if !service.privileged
+        && (host["CapDrop"]
+            .as_array()
+            .is_none_or(|a| !a.iter().any(|v| v == "ALL"))
+            || host["CapAdd"].as_array().is_some_and(|a| !a.is_empty())
+            || host["SecurityOpt"].as_array().is_none_or(|a| {
+                !a.iter().any(|v| {
+                    matches!(
+                        v.as_str(),
+                        Some(
+                            "no-new-privileges"
+                                | "no-new-privileges:true"
+                                | "no-new-privileges=true"
+                        )
+                    )
+                })
+            }))
+    {
+        return Err(format!("{key}: confinement was not applied"));
+    }
+    let devices = host["Devices"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if devices.len() != service.devices.len()
+        || service.devices.iter().any(|d| {
+            !devices
+                .iter()
+                .any(|v| v["PathOnHost"] == *d && v["PathInContainer"] == *d)
+        })
+    {
+        return Err("Device grants differ from review".into());
+    }
+    let bindings = host["PortBindings"].as_object();
+    let count: usize = bindings
+        .into_iter()
+        .flat_map(|m| m.values())
+        .map(|v| v.as_array().map_or(0, Vec::len))
+        .sum();
+    if count != service.ports.len()
+        || service.ports.iter().any(|p| {
+            let target = format!("{}/{}", p.target, p.protocol);
+            host["PortBindings"][target].as_array().is_none_or(|rows| {
+                !rows.iter().any(|v| {
+                    v["HostPort"].as_str().and_then(|v| v.parse::<u16>().ok()) == Some(p.published)
+                        && v["HostIp"] == p.host_ip.to_string()
+                })
+            })
+        })
+    {
+        return Err("Published ports differ from review".into());
+    }
+    let image = &r.plan.images[key];
+    let args = if service.command.is_empty() {
+        &image.command
+    } else {
+        &service.command
+    };
+    let matches = |field: &Value, expected: &[String]| {
+        (field.is_null() && expected.is_empty()) || field == &serde_json::json!(expected)
+    };
+    if !matches(&cfg["Cmd"], args) || !matches(&cfg["Entrypoint"], &image.entrypoint) {
+        return Err("Image command differs from review".into());
+    }
+    for (name, value) in service
+        .environment
+        .iter()
+        .chain(r.secrets.get(key).into_iter().flatten())
+    {
+        let entry = format!("{name}={value}");
+        if !cfg["Env"]
+            .as_array()
+            .is_some_and(|vars| vars.iter().any(|v| v == &entry))
+        {
+            return Err("Environment differs from review".into());
+        }
+    }
+    let tmp = host["Tmpfs"]["/tmp"]
+        .as_str()
+        .ok_or("Missing scratch limit")?;
+    if !tmp.split(',').any(|opt| {
+        opt == format!("size={}m", service.scratch_mib)
+            || opt == format!("size={}", u64::from(service.scratch_mib) * 1048576)
+    }) {
+        return Err("Scratch limit differs from review".into());
+    }
+    let mounts = v["Mounts"].as_array().ok_or("Missing mounts")?;
+    if mounts.iter().filter(|m| m["Type"] != "tmpfs").count() != service.mounts.len() {
+        return Err("Unexpected image volume".into());
+    }
+    for (m, source) in service.mounts.iter().zip(&r.plan.storage.paths[key]) {
+        if !mounts.iter().any(|a| {
+            a["Type"] == "bind"
+                && a["Destination"] == m.target
+                && a["Source"] == *source
+                && a["RW"] == !m.read_only
+        }) {
+            return Err(format!("{key}: mount differs from review"));
+        }
+    }
+    Ok(())
+}
+
+fn create(r: &mut Record) -> Result<()> {
+    let plan = &r.plan;
+    let project = project(r);
+    let doc = custom::render(
+        &plan.stack,
+        &custom::Bound {
+            project: &project,
+            images: &plan.images,
+            users: &plan.users,
+            paths: &plan.storage.paths,
+            secrets: &r.secrets,
+            network: plan.parent.as_ref().map(|p| p.name.as_str()),
+        },
+    )?;
+    let temporary = tempfile::tempdir_in("/run").map_err(|_| "Private project unavailable")?;
+    let env = temporary.path().join(".env");
+    std::fs::write(&env, []).map_err(|_| "Cannot stage empty environment")?;
+    let file = temporary.path().join("compose.json");
+    std::fs::write(&file, serde_json::to_vec(&doc).unwrap()).map_err(|_| "Cannot stage project")?;
+    let path = file.to_str().ok_or("Invalid project path")?;
+    engine(&[
+        "compose",
+        "--project-name",
+        &project,
+        "--project-directory",
+        temporary.path().to_str().unwrap(),
+        "--env-file",
+        env.to_str().ok_or("Invalid environment path")?,
+        "--file",
+        path,
+        "create",
+        "--pull",
+        "never",
+        "--no-build",
+    ])?;
+    let ids = owned(r)?;
+    if ids.len() != plan.stack.services.len() {
+        return Err("Service count differs from review".into());
+    }
+    r.containers.clear();
+    for id in ids {
+        let v = inspect(&id)?;
+        let key = v["Config"]["Labels"]["com.docker.compose.service"]
+            .as_str()
+            .filter(|k| plan.stack.services.contains_key(*k))
+            .ok_or("Unknown service")?;
+        check_container(r, key, &v)?;
+        if r.containers
+            .insert(key.into(), (id, fingerprint(&v)))
+            .is_some()
+        {
+            return Err("Duplicate service".into());
+        }
+    }
+    Ok(())
+}
+
+// Keep the acquired authority alive through the engine acknowledgement and journal write.
+fn serialized_start<G>(
+    acquire: impl FnOnce() -> Result<G>,
+    launch: impl FnOnce(&G) -> Result<()>,
+) -> Result<()> {
+    let guard = acquire()?;
+    launch(&guard)
+}
+fn start(r: &mut Record, key: &str) -> Result<()> {
+    let _network = super::network_guard().map_err(|e| e.1)?;
+    let db = State::read()?;
+    let _pins = validate(&r.plan, &db)?;
+    let _folders = storage::verify(&r.plan, &r.storage_id)?;
+    let (id, hash) = r.containers.get(key).cloned().ok_or("Missing service")?;
+    serialized_start(lock, |g| {
+        admit(g, r)?;
+        let v = inspect(&id)?;
+        check_container(r, key, &v)?;
+        if fingerprint(&v) != hash || v["Id"] != id {
+            return Err("Container changed, review again".into());
+        }
+        if let Some(parent) = &r.plan.parent {
+            let net = r.network_id.as_deref().ok_or("Missing network identity")?;
+            lan::ensure(parent, Some(net))?;
+            if let Some(lan) = &r.plan.stack.lan
+                && lan.service == key
+            {
+                let actual = &v["NetworkSettings"]["Networks"][&parent.name];
+                if actual["IPAMConfig"]["IPv4Address"] != lan.address.to_string()
+                    || actual["NetworkID"]
+                        .as_str()
+                        .is_some_and(|s| !s.is_empty() && s != net)
+                {
+                    return Err("LAN grant differs from review".into());
+                }
+            }
+        }
+        if v["State"]["Running"] == true {
+            return Ok(());
+        }
+        if let Some(lan) = &r.plan.stack.lan
+            && lan.service == key
+        {
+            lan::probe(lan)?;
+        }
+        r.in_flight = Some(id.clone());
+        persist(g, r)?;
+        // The local console and dashboard must take this same file lock.
+        // Leave the durable in-flight ID on any ambiguous reply.
+        engine(&["start", &id])?;
+        if inspect(&id)?["State"]["Running"] != true {
+            return Err(format!("{key}: service exited"));
+        }
+        r.in_flight = None;
+        persist(g, r)?;
+        g.audit("supervisor", "custom-start", &r.revision, "running")
+            .map_err(|_| "Audit unavailable")?;
+        Ok(())
+    })
+}
+pub(super) fn reconcile(r: &mut Record, db: &State) -> Result<()> {
+    admit(&lock()?, r)?;
+    let _pins = validate(&r.plan, db)?;
+    let state = StateFiles::system();
+    let apps = Apps::system(state);
+    if r.in_flight.is_some() {
+        stop(r)?;
+        r.in_flight = None;
+        r.containers.clear();
+        r.desired = false;
+        return Err("Interrupted start. Review again.".into());
+    }
+    if r.storage_id.is_empty() || r.status == "preparing" {
+        r.storage_id = storage::setup(
+            &r.plan,
+            (!r.storage_id.is_empty()).then_some(r.storage_id.as_str()),
+        )?;
+        r.status = "loading images".into();
+        persist(&lock()?, r)?;
+    }
+    let _folders = storage::verify(&r.plan, &r.storage_id)?;
+    crate::apps::docker_storage(&apps, &r.plan.stack.pool)
+        .map_err(|_| "Docker storage unavailable")?;
+    crate::apps::runtime::ensure_docker().map_err(|_| "Docker unavailable")?;
+    if r.containers.is_empty() || owned(r)?.len() != r.containers.len() {
+        stop(r)?;
+        for image in r.plan.images.values() {
+            if engine(&["image", "inspect", "--format", "{{.Id}}", &image.config])
+                .ok()
+                .as_ref()
+                != Some(&image.config)
+            {
+                registry::load(image, Path::new(&r.plan.storage.root))?;
+            }
+            if engine(&["image", "inspect", "--format", "{{.Id}}", &image.config])? != image.config
+            {
+                return Err("Image digest unavailable".into());
+            }
+        }
+        if let Some(parent) = &r.plan.parent {
+            lan::probe(r.plan.stack.lan.as_ref().ok_or("Missing LAN address")?)?;
+            let shared = db
+                .apps
+                .values()
+                .find(|other| {
+                    other.plan.parent.as_ref() == Some(parent) && other.network_id.is_some()
+                })
+                .and_then(|other| other.network_id.as_deref());
+            r.network_id = Some(lan::ensure(parent, shared)?);
+            persist(&lock()?, r)?;
+        }
+        for (key, s) in &r.plan.stack.services {
+            for (mount, source) in s.mounts.iter().zip(&r.plan.storage.paths[key]) {
+                if mount.kind == Kind::Share {
+                    let acl = format!(
+                        "u:{}:{}",
+                        r.plan.users[key],
+                        if mount.read_only { "rx" } else { "rwx" }
+                    );
+                    crate::storage::run("app-storage", "setfacl", &["-m", &acl, "--", source])
+                        .map_err(|_| "Cannot grant selected share access")?;
+                }
+            }
+        }
+        create(r)?;
+        persist(&lock()?, r)?;
+    }
+    for key in r.plan.stack.order()? {
+        start(r, &key)?;
+        if r.plan.images[&key].health {
+            let mut ready = false;
+            for _ in 0..30 {
+                let s = inspect(&r.containers[&key].0)?;
+                if s["State"]["Health"]["Status"] == "healthy" {
+                    ready = true;
+                    break;
+                }
+                if s["State"]["Running"] != true {
+                    break;
+                }
+                std::thread::sleep(Duration::from_secs(2));
+            }
+            if !ready {
+                return Err(format!("{key}: health check failed"));
+            }
+        }
+    }
+    r.status = if r.plan.images.values().all(|i| i.health) {
+        "healthy"
+    } else {
+        "running · readiness unknown"
+    }
+    .into();
+    r.attempts = 0;
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn disable_cannot_cross_start_acknowledgement() {
+        use std::{fs::File, sync::mpsc::channel};
+        let root = tempfile::tempdir().unwrap();
+        let acquire = || {
+            let f = File::open(root.path()).unwrap();
+            f.lock().unwrap();
+            Ok(f)
+        };
+        let (start, started) = channel();
+        let (ack, wait) = channel();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                super::serialized_start(acquire, |_| {
+                    start.send(()).unwrap();
+                    wait.recv().unwrap();
+                    Ok(())
+                })
+                .unwrap();
+            });
+            started.recv().unwrap();
+            let disable = File::open(root.path()).unwrap();
+            assert!(matches!(
+                disable.try_lock(),
+                Err(std::fs::TryLockError::WouldBlock)
+            ));
+            ack.send(()).unwrap();
+            disable.lock().unwrap();
+            assert!(!super::grant(true, true, false, "4", 5));
+        });
+    }
+    #[test]
+    fn disable_and_rotation_invalidate_restarts() {
+        assert!(super::grant(true, true, true, "4", 4));
+        assert!(!super::grant(true, true, false, "4", 4));
+        assert!(!super::grant(true, true, true, "4", 5));
+        assert!(!super::grant(false, false, false, "", 5));
+    }
+}

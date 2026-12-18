@@ -109,7 +109,7 @@ impl Guard {
     fn persist(&self) -> io::Result<()> {
         self.write("authority.json", &self.state)
     }
-    pub(super) fn write(&self, name: &str, value: &impl Serialize) -> io::Result<()> {
+    pub(crate) fn write(&self, name: &str, value: &impl Serialize) -> io::Result<()> {
         let dir = Path::new(DIR);
         let tmp = dir.join(".automation.tmp");
         let mut f = OpenOptions::new()
@@ -124,7 +124,7 @@ impl Guard {
         fs::rename(tmp, dir.join(name))?;
         self._lock.sync_all()
     }
-    pub(super) fn audit(
+    pub(crate) fn audit(
         &self,
         actor: &str,
         event: &str,
@@ -154,7 +154,9 @@ impl Guard {
     pub fn disable(&mut self) -> io::Result<()> {
         self.state.revoke()?;
         self.persist()?;
-        super::runner::stop_root()?;
+        let terminals = super::runner::stop_root();
+        crate::apps::custom::revoke(self)?;
+        terminals?;
         self.audit("system", "revoke", "full-access", "off")
     }
     pub fn approve(&mut self, code: &str, now: i64) -> io::Result<bool> {
