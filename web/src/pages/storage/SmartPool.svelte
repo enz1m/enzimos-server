@@ -8,6 +8,7 @@
   import { t } from "../../lib/i18n";
   import SmartFolder from "./SmartFolder.svelte";
   import {
+    sourceRefusal,
     actionLabel,
     ensure,
     labels,
@@ -56,7 +57,38 @@
     disks: "Pool disks",
   };
   let request = 0;
+  const hints: Record<string, string> = {
+    add: "Enroll a spare disk without increasing usable space.",
+    grow: "Increase space on an existing protection level.",
+    replace: "Move data from a member to an enrolled spare.",
+  };
+  function reason(kind: string) {
+    if (!i) return "Inventory unavailable.";
+    if (kind === "add" && i.members.length >= 32) return "This pool already has 32 disks.";
+    if (["replace", "remove"].includes(kind) && i.members.length === 1) return "This is the last disk.";
+    const used = (guid: string) => i!.bindings.some((a) => a.legs.includes(guid));
+    if (kind === "remove" && i.members.every((m) => !m.disk.serial || sourceRefusal(kind, pool, m.records_guid)))
+      return "No disk can be removed while maintaining protection.";
+    if (kind === "replace" && !i.members.some((m) => !used(m.records_guid))) return "Add a spare disk first.";
+    if (
+      ["replace", "remove"].includes(kind) &&
+      !i.members.some((m) => m.disk.serial && (kind === "remove" || used(m.records_guid)))
+    )
+      return "A source disk with a serial number is required.";
+    if (kind === "snapshot" && (folder?.snapshots ?? 0) >= 256) return "The limit is 256 snapshots.";
+    if (kind === "move" && i.areas.length < 2) return "Set up another protection level first.";
+    return "";
+  }
+  function invalidatePreview() {
+    request++;
+    forecast = [];
+    message = "";
+  }
+  $effect(() => {
+    if (!open) invalidatePreview();
+  });
   function show(which: string, target = "") {
+    invalidatePreview();
     selected = target;
     panel = which;
     open = true;
@@ -76,23 +108,28 @@
   }
   async function inspect(kind: "space" | "failure-preview" | "recovery-kit") {
     const seq = ++request,
+      selection = [...lost],
       rev = pool.revision;
     message = "Checking…";
     try {
-      const data = (await api.smartForecast(kind, { pool: pool.pool, ...(kind === "failure-preview" ? { lost } : {}) })) as {
+      const data = (await api.smartForecast(kind, {
+        pool: pool.pool,
+        ...(kind === "failure-preview" ? { lost: selection } : {}),
+      })) as {
         revision: Revision;
+        lost: string[];
         presets: typeof capacity;
         areas: typeof forecast;
         readOnly: boolean;
         schema: number;
       };
-      if (seq !== request || !same(pool.revision, rev)) return;
+      if (!open || seq !== request || !same(pool.revision, rev)) return;
       ensure(rev && same(data.revision, rev));
       if (kind === "space") {
         ensure(Array.isArray(data.presets));
         capacity = data.presets;
       } else if (kind === "failure-preview") {
-        ensure(Array.isArray(data.areas));
+        ensure(same(selection, lost) && same(data.lost, selection) && Array.isArray(data.areas));
         forecast = data.areas;
       } else {
         ensure(data.readOnly && data.schema === 1);
@@ -142,7 +179,7 @@
 <div class="smart" bind:this={region}>
   <header>
     <div>
-      <h2 tabindex="-1" bind:this={heading}>{name}</h2>
+      <h2 data-smart-pool={pool.pool} tabindex="-1" bind:this={heading}>{name}</h2>
       <span>
         Smart pool{#if i}
           · {i.members.length} connected{#if missing.length}
@@ -225,7 +262,12 @@
     {#if panel === "change" && can}
       {#each ["add", "area", "grow", "replace", "remove", "scrub", "schedule", "audit", "destroy"] as kind}
         {#if kind !== "area" || i?.areas.length !== 3}
-          <Row title={labels[kind]} icon={kind === "destroy" ? "trash-2" : "chevron-right"} onclick={() => begin(kind)} />
+          {@const why = reason(kind)}<Row
+            title={labels[kind]}
+            subtitle={why || hints[kind]}
+            icon={kind === "destroy" ? "trash-2" : "chevron-right"}
+            onclick={why ? undefined : () => begin(kind)}
+          />
         {/if}
       {/each}
       <p>
@@ -233,6 +275,10 @@
           ?.lastCompleted
           ? new Date(pool.schedule.lastCompleted * 1000).toLocaleString()
           : "Unknown"}
+        {#if pool.schedule?.failedAt}
+          · Failed {new Date(pool.schedule.failedAt * 1000).toLocaleString()}{/if}
+        {#if pool.schedule?.next}
+          · Next due {new Date(pool.schedule.next * 1000).toLocaleString()}{/if}
       </p>
     {:else if panel === "space" && level}
       <strong>{t("smart-" + level.preset)}</strong>
@@ -270,7 +316,11 @@
       {#if can}
         {#each folder.retainedUntil ? (folder.retainedFrom ? ["retained", "accept"] : ["restore", "purge"]) : ["snapshot", "share", "move", "owners", "delete"] as kind}
           {#if !["owners", "share"].includes(kind) || Array.isArray(folder.grants)}
-            <Row title={labels[kind]} onclick={() => begin(kind)} />
+            {@const why = reason(kind)}<Row
+              title={labels[kind]}
+              subtitle={why || hints[kind]}
+              onclick={why ? undefined : () => begin(kind)}
+            />
           {/if}
         {/each}
       {/if}
@@ -318,7 +368,7 @@
         <fieldset>
           <legend>Simulate losing disks</legend>
           {#each i.members as m}<label>
-              <input type="checkbox" value={m.records_guid} bind:group={lost} onchange={() => (forecast = [])} />{m.disk.model} · {m
+              <input type="checkbox" value={m.records_guid} bind:group={lost} onchange={invalidatePreview} />{m.disk.model} · {m
                 .disk.serial} · {m.disk.id}
             </label>{/each}
         </fieldset>

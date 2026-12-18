@@ -51,7 +51,7 @@ function fixture(mode: string): Pool {
   const mixed = mode === "mixed",
     repair = mode === "repair",
     decision = ["excluded", "unknown"].includes(mode),
-    resume = mode === "resume";
+    resume = mode === "resume" || mode === "intent";
   const verified = mode === "unknown" ? [] : [slot(1), slot(2)];
   const rec = decision
     ? verified.length
@@ -64,8 +64,17 @@ function fixture(mode: string): Pool {
         : repair
           ? "replace"
           : "none";
-  const state = decision ? "needsDecision" : resume ? "destroyed" : "enrolled";
-  const job = resume ? { planSha256: "5".repeat(64), name: "photos", id: "4".repeat(32), kind: "smart-pool-destroy" } : undefined;
+  const state = decision ? "needsDecision" : mode === "intent" ? "fenced" : resume ? "destroyed" : "enrolled";
+  const job = resume
+    ? {
+        members: all,
+        folders: [["1", "originals"] as [string, string]],
+        planSha256: "5".repeat(64),
+        name: "photos",
+        id: "4".repeat(32),
+        kind: "smart-pool-destroy",
+      }
+    : undefined;
   const base = {
     pool,
     revision,
@@ -76,31 +85,40 @@ function fixture(mode: string): Pool {
       revision,
       lifecycle: state,
       action: rec,
-      reason: decision
-        ? "Disk identities need review."
-        : resume
-          ? "Erasure is incomplete."
-          : mixed
-            ? "Fast folders are unavailable."
-            : repair
-              ? "Two disks are missing."
-              : "",
-      prerequisite: resume
-        ? "Reconnect the original disks."
-        : decision
-          ? "Review connected and excluded disks."
-          : mixed
-            ? "Check read-only rescue before discarding."
-            : repair
-              ? "One copy remains."
-              : "",
-      effect: resume
-        ? "Remaining partitions must be erased. This cannot be undone."
-        : decision
-          ? "Excluded disks become stale."
-          : mixed
-            ? "Discard all Fast files."
-            : "Rebuild one disk and check protection.",
+      reason:
+        mode === "intent"
+          ? "Destruction stopped before erasure."
+          : decision
+            ? "Disk identities need review."
+            : resume
+              ? "Erasure is incomplete."
+              : mixed
+                ? "Fast folders are unavailable."
+                : repair
+                  ? "Two disks are missing."
+                  : "",
+      prerequisite:
+        mode === "intent"
+          ? "Confirm the pool and every disk."
+          : resume
+            ? "Reconnect the original disks."
+            : decision
+              ? "Review connected and excluded disks."
+              : mixed
+                ? "Check read-only rescue before discarding."
+                : repair
+                  ? "One copy remains."
+                  : "",
+      effect:
+        mode === "intent"
+          ? "Begin irreversible erasure of all listed disks and folders."
+          : resume
+            ? "Remaining partitions must be erased. This cannot be undone."
+            : decision
+              ? "Excluded disks become stale."
+              : mixed
+                ? "Discard all Fast files."
+                : "Rebuild one disk and check protection.",
       job: job?.id ?? null,
     },
   };
@@ -129,7 +147,7 @@ function fixture(mode: string): Pool {
       : repair
         ? { action: rec, member: slot(2), targets: [slot(4)], single: true }
         : undefined,
-    schedule: { days: 30 },
+    schedule: { days: 30, lastCompleted: 1792281600, failedAt: 1794873600, next: 1797552000 },
     inventory: {
       name: "photos",
       health: mixed ? "partlyLost" : repair ? "degraded" : "ok",
@@ -206,6 +224,17 @@ export function smartDemo(path: string, init?: RequestInit) {
         },
       });
     }
+    if (operation === "smart-pool-grow" && params.area === area && params.bytes === 100 * 2 ** 30)
+      return Response.json({
+        ...planned,
+        plan: {
+          params,
+          revision,
+          steps: all
+            .slice(0, 2)
+            .map((m) => ({ Extend: { area, member: m.records_guid, from: 128 * 2 ** 30, to: 240 * 2 ** 30 } })),
+        },
+      });
     if (operation === "smart-pool-adjudicate")
       return Response.json({
         ...planned,
@@ -217,7 +246,14 @@ export function smartDemo(path: string, init?: RequestInit) {
         plan: {
           params,
           revision,
-          job: { ...p.job, pool, operation: p.job?.kind, plan_digest: p.job?.planSha256, layout: { members: all } },
+          job: {
+            ...p.job,
+            pool,
+            operation: p.job?.kind,
+            plan_digest: p.job?.planSha256,
+            steps: all.map((m) => ({ Erase: { member: m.records_guid } })),
+            layout: { name: "photos", folders: [{ id: "1", name: "originals" }], members: all },
+          },
         },
       });
   }

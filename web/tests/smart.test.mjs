@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { review, same, status, protect, eligible, ready, resolved, writable } from "../src/lib/storage/smart.ts";
+import { sourceRefusal, review, same, status, protect, eligible, ready, resolved, writable } from "../src/lib/storage/smart.ts";
 const members = ["a", "b", "c"].map((id) => ({
   records_guid: id,
   disk: { id, byId: "/dev/disk/by-id/" + id, serial: "duplicate", sizeBytes: 2 ** 40, model: "Disk" },
@@ -36,7 +36,7 @@ const data = { version: 2, supported: true, protected: ["c"], pools: [pool] };
 const operation = (operation, plan) => ({ operation, plan, id: "a".repeat(32), planSha256: "b".repeat(64), state: "planned" });
 test("require v2, exact recovery binding and a healthy whole pool", () => {
   assert.throws(() => status({ ...data, version: 1 }));
-  assert.throws(() => status({ ...data, pools: [{ ...pool, job: { id: "other" } }] }));
+  assert.equal(status({ ...data, pools: [{ ...pool, job: { id: "other" } }] }).pools[0].recovery.action, "inspect");
   assert.ok(writable(status(data).pools[0]));
   for (const health of ["degraded", "partlyLost", "frozen", "offline"])
     assert.ok(!writable({ ...pool, inventory: { ...pool.inventory, health } }));
@@ -109,4 +109,77 @@ test("compare immutable principals, including when a login name is reused", () =
     review(op, { operation: op.operation, params }, pool, disks, [{ uid128, name: "alex", sharePassword: true }]);
   check("old");
   assert.throws(() => check("new"));
+});
+test("destroy resume binds both phases to the original members, folders and ordered erase steps", () => {
+  const kind = "smart-pool-job-control";
+  const params = { pool: "photos", action: "resume", job: "j", confirm: "photos" };
+  const job = { id: "j", kind: "smart-pool-destroy", name: "photos", members, folders: [["i", "originals"]], planSha256: "hash" };
+  for (const recordState of ["fenced", "destroyed"]) {
+    const p = { ...pool, recordState, job, recovery: { ...recovery, action: "resume", job: "j", lifecycle: recordState } };
+    const op = operation(kind, {
+      params,
+      revision,
+      job: {
+        pool: "photos",
+        id: "j",
+        operation: job.kind,
+        plan_digest: "hash",
+        layout: { members, name: "photos", folders: [{ id: "i", name: "originals" }] },
+        steps: members.map((m) => ({ Erase: { member: m.records_guid } })),
+      },
+    });
+    const check = (x) => review(x, { operation: kind, params: x.plan.params }, p, []);
+    assert.equal(check(op).erase.length, 3);
+    for (const change of [
+      (v) => delete v.params.confirm,
+      (v) => v.job.layout.members.pop(),
+      (v) => (v.job.layout.members[0].disk.serial = "wrong"),
+      (v) => v.job.layout.folders.pop(),
+      (v) => v.job.steps.reverse(),
+      (v) => v.job.steps.pop(),
+      (v) => (v.job.plan_digest = "wrong"),
+    ]) {
+      const copy = structuredClone(op);
+      change(copy.plan);
+      assert.throws(() => check(copy));
+    }
+  }
+});
+test("historical physical IDs may recur, GUIDs cannot, and a bad pool does not hide a second pool", () => {
+  const old = { ...members[2], records_guid: "prior" };
+  const recovering = {
+    ...pool,
+    inventory: { ...pool.inventory, retired: [old], bindings: [{ ...pool.inventory.bindings[0], legs: ["a", "prior"] }] },
+    repair: { action: "rejoin", targets: ["c"], single: false, member: "prior" },
+    recovery: { ...recovery, action: "rejoin", reason: "missing", prerequisite: "spare", effect: "repair" },
+  };
+  const other = {
+    ...pool,
+    pool: "other",
+    revision: { ...revision, pool: "other" },
+    recovery: { ...recovery, pool: "other", revision: { ...revision, pool: "other" } },
+  };
+  for (const [member, expected] of [
+    [old, "rejoin"],
+    [members[2], "inspect"],
+    [{ ...old, disk: members[1].disk }, "inspect"],
+  ]) {
+    const s = status({ ...data, pools: [{ ...recovering, inventory: { ...recovering.inventory, retired: [member] } }, other] });
+    assert.equal(s.pools[0].recovery.action, expected);
+    assert.ok(writable(s.pools[1]));
+    assert.ok(!eligible(protect(disks, s)[2]));
+  }
+});
+test("a planned read is not an expiry result", () => {
+  const op = operation("smart-pool-create", {});
+  assert.ok(!resolved(op, data));
+  assert.ok(resolved({ ...op, state: "cancelled", error: "plan-expired" }, data));
+  assert.ok(!resolved({ ...op, state: "uncertain" }, data));
+});
+
+test("a spare cannot replace itself, and the last member and minimum copies cannot be removed", () => {
+  assert.match(sourceRefusal("replace", pool, "c"), /spare/);
+  assert.equal(sourceRefusal("remove", pool, "c"), "");
+  assert.match(sourceRefusal("remove", pool, "a"), /protection/);
+  assert.match(sourceRefusal("remove", { ...pool, inventory: { ...pool.inventory, members: [members[0]] } }, "a"), /last/);
 });

@@ -46,10 +46,35 @@
   let choosing = $state(false);
   const pendingKey = location.pathname.endsWith("/demo.html") ? "smart-pending-demo" : "smart-pending";
   let pending = $state(localStorage.getItem(pendingKey) ?? "");
+  const formKey = pendingKey + "-form";
+  let expired = $state(false);
+  let burns = $state<string[] | null>(null);
+  let previous: { kind: string; pool?: string; folder?: string; area?: string } | undefined;
+
+  function again() {
+    const pool = items.find(p => p.pool === previous?.pool);
+    const folder = pool?.inventory?.folders.find(f => f.id === previous?.folder);
+    expired = false;
+    terminal = "";
+    if (previous && (!previous.pool || (pool && (writable(pool) || pool.recovery.action === previous.kind) &&
+        (!previous.folder || folder) && (!previous.area || pool.inventory?.areas.some(a => a.id === previous?.area))))) {
+      openSmart({ kind: previous.kind, pool, folder, area: previous.area });
+    } else if (pool) focusPool(pool.pool);
+    else choosing = true;
+  }
+  function focusPool(id: string) {
+    document.querySelector<HTMLElement>('[data-smart-pool="' + CSS.escape(id) + '"]')?.focus();
+  }
   let terminal = $state("");
   let live = $state("");
   const raw = $derived(latest ?? initialStorage);
-  const storage = $derived({ ...raw, disks: protect(raw.disks, smart) });
+  const storage = $derived({
+    ...raw,
+    disks: protect(raw.disks, smart).map(d =>
+      d.role.kind === "empty" && (!burns || burns.includes(d.disk.id))
+        ? { ...d, role: { kind: "inUse" as const, reason: burns ? "Burn-in in progress" : "Checking burn-in status" } }
+        : d),
+  });
   const stamp = $derived(JSON.stringify(storage.disks.map(stable).sort((a, b) => String(a[0]).localeCompare(String(b[0])))));
   const items = $derived(
     (smart?.pools ?? [])
@@ -65,10 +90,11 @@
     draft = next;
   }
   async function closeSmart() {
-    const target = origin;
+    const target = origin, poolId = draft?.pool?.pool;
     draft = undefined;
     await tick();
     if (target?.isConnected && !target.matches(":disabled") && !document.querySelector("dialog[open]")) target.focus();
+    else if (poolId && !document.querySelector("dialog[open]")) focusPool(poolId);
   }
   let continuation: { id: string; name: string; pool: string; preset: string } | undefined;
   async function setup(name: string) {
@@ -80,6 +106,12 @@
   function remember(id: string, preset: string | null) {
     if (localStorage.getItem(pendingKey)) throw Error("Pending change");
     localStorage.setItem(pendingKey, id);
+    expired = false;
+    // Keep only form coordinates. A new review never inherits consent or a plan.
+    if (draft) {
+      previous = { kind: draft.kind, pool: draft.pool?.pool, folder: draft.folder?.id, area: draft.area };
+      try { sessionStorage.setItem(formKey, JSON.stringify({ id, form: previous })); } catch { /* Optional across reloads. */ }
+    }
     if (draft?.kind === "area" && draft.pool && draft.folderName !== undefined && preset)
       continuation = { id, name: draft.folderName, pool: draft.pool.pool, preset };
     pending = id;
@@ -93,8 +125,10 @@
       const id = pending;
       const op = id ? await api.operation(id).catch(() => null) : null;
       const data = status(await api.smartPools());
+      const running = await api.burnIns().then(list => list.filter(b => !b.finished).map(b => b.disk)).catch(() => null);
       const fresh = checkDisks && !data.activity ? await loadStorage() : null;
       if (seq !== revision) return false;
+      burns = running;
       if (fresh) latest = fresh;
       smart = data;
       unavailable = false;
@@ -108,7 +142,15 @@
         if (pending) {
           if (pending !== id || !op || op.id !== id) return false;
           if (resolved(op, data)) {
-            terminal =
+            expired = op.error === "plan-expired";
+            try {
+              const saved = JSON.parse(sessionStorage.getItem(formKey) ?? "null");
+              if (saved?.id === id) {
+                if (expired) previous = saved.form;
+                sessionStorage.removeItem(formKey);
+              }
+            } catch { /* The original ID still resolves independently. */ }
+            terminal = expired ? "This plan expired. Nothing was changed." :
               op.state === "completed"
                 ? "Change completed."
                 : op.state === "uncertain"
@@ -337,7 +379,7 @@
 {#if unavailable}<Section><Row icon="triangle-alert" title="Smart pools couldn’t be checked" subtitle="Check the storage service and disk identities at the console.">{#snippet trailing()}<Button onclick={()=>refresh(true)}>Retry</Button>{/snippet}</Row></Section>{/if}
 {#if pending||smart?.activity}
   <Section><Row icon="clock" title={smart?.activity?"Change in progress":"Checking whether the change started"} subtitle={smart?.activity?.progress || "Waiting for a verified result. Do not repeat this change. If it persists, check the operation at the server console. ID · "+pending} /></Section>
-{:else if terminal}<Section><Row icon="info" title={terminal} /></Section>{/if}
+{:else if terminal}<Section><Row icon="info" title={terminal}>{#snippet trailing()}{#if expired}<Button disabled={!enabled} onclick={again}>Review again</Button>{/if}{/snippet}</Row></Section>{/if}
 <Dialog bind:open={choosing} title={t("pools-new")}>
   <Row title="Smart pool" subtitle="Choose protection for each folder" icon="layers" onclick={()=>{choosing=false;openSmart({kind:"create"})}}/>
   <Row title="Classic pool" subtitle="Use one layout for the whole pool" icon="database" onclick={()=>{choosing=false;startPool()}}/>

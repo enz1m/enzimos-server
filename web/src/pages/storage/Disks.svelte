@@ -52,8 +52,9 @@
   });
   type Entry = StorageOverview["disks"][number];
   const ours = (d: Entry) => d.role.kind === "system" || d.role.kind === "pool" || d.role.kind === "inUse";
-  const unused = $derived(storage.disks.filter((d) => eligible(d)));
-  const inUse = $derived(storage.disks.filter(ours));
+  const testing=(d:Entry)=>burnIns.some(b=>b.disk===d.disk.id&&!b.finished);
+  const unused = $derived(storage.disks.filter((d) => eligible(d)&&!testing(d)));
+  const inUse = $derived(storage.disks.filter(d=>ours(d)||(eligible(d)&&testing(d))));
   const foreign = $derived(storage.disks.filter((d) => d.role.kind !== "empty" && !ours(d)));
   // Serials more than one disk reports: those rows show the WWN too.
   const repeated = $derived(new Set(storage.disks.map((d) => d.disk.serial).filter((s, i, all) => s && all.indexOf(s) !== i)));
@@ -75,7 +76,7 @@
   >
     {#snippet trailing()}
       {#if burn && !burn.finished}<Badge tone="accent">{t("burn-in-badge-running", { percent: burn.percent })}</Badge>{:else if burn?.result === "failed"}<Badge tone="error">{t("burn-in-badge-failed")}</Badge>{:else if burn?.result === "passed"}<Badge tone="success">{t("burn-in-badge-passed")}</Badge>{:else if burn?.result === "incomplete"}<Badge tone="warning">{t("burn-in-badge-incomplete")}</Badge>{/if}
-      {#if showRole}<Badge>{role.label}</Badge>{/if}
+      {#if showRole && !testing(d)}<Badge>{role.label}</Badge>{/if}
       {#if d.disk.asleep && !(burn && !burn.finished)}<Badge>{t("disk-asleep")}</Badge>{/if}
       {#if !(d.disk.asleep && d.disk.health === "unknown")}<Badge tone={healthTone[d.disk.health]}>{t(`health-${d.disk.health}`)}</Badge>{/if}
     {/snippet}

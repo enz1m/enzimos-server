@@ -45,9 +45,9 @@ export type Pool = {
   inventory?: Inventory;
   decision?: Decision;
   planSha256?: string;
-  job?: { id: string; kind: string; name: string; planSha256?: string };
+  job?: { id: string; kind: string; name: string; members?: Member[]; folders?: [string, string][]; planSha256?: string };
   provision?: { action: string; confirm: string; revision?: Revision; members?: Member[] };
-  repair?: { action: string; area?: string; member?: string; targets?: string[]; single?: boolean };
+  repair?: { action: string; area?: string; member?: string; candidates?: string[]; targets?: string[]; single?: boolean };
   recovery: {
     action: string;
     pool: string;
@@ -82,6 +82,16 @@ export const writable = (p: Pool) =>
   p.inventory?.health === "ok" &&
   p.inventory.areas.length > 0 &&
   p.inventory.areas.every((a) => a.readable === true && a.writable === true);
+export function sourceRefusal(kind: string, pool: Pool, guid: string) {
+  const i = pool.inventory;
+  if (!i) return "Inventory unavailable.";
+  if (i.members.length === 1) return "This is the last disk.";
+  const levels = i.bindings.filter((a) => a.legs.includes(guid));
+  if (kind === "replace" && !levels.length) return "This disk is a spare.";
+  if (kind === "remove" && levels.some((a) => a.legs.length <= minimum[a.preset]))
+    return "This disk is needed to maintain protection. Replace it first.";
+  return "";
+}
 export const eligible = (d: StorageDisk) => d.role.kind === "empty" && !!d.byId && !d.identityShared;
 export const stable = (d: StorageDisk) => [
   d.disk.id,
@@ -123,11 +133,12 @@ function count(n: unknown) {
   ensure(typeof n === "number" && Number.isSafeInteger(n) && n >= 0);
   return n;
 }
-function members(list: Member[]) {
+function members(live: Member[], retired: Member[] = []) {
+  const list = [...live, ...retired];
   ensure(
     Array.isArray(list) &&
       new Set(list.map((m) => m.records_guid)).size === list.length &&
-      new Set(list.map((m) => m.disk.id)).size === list.length,
+      new Set(live.map((m) => m.disk.id)).size === live.length,
   );
   for (const m of list)
     ensure(m.records_guid && m.disk.id && m.disk.byId && typeof m.disk.serial === "string" && count(m.disk.sizeBytes) > 0);
@@ -155,67 +166,112 @@ export function status(raw: unknown): Status {
   if (s.supported === false && !s.pools.length) return s;
   ensure(s.version === 2 && s.supported === true && (s.activity?.id || Array.isArray(s.protected)));
   ensure(new Set(s.pools.map((p) => p.pool)).size === s.pools.length);
-  for (const p of s.pools) {
-    const r = p.recovery,
-      i = p.inventory;
-    ensure(
-      p.pool &&
-        r.pool === p.pool &&
-        r.lifecycle === p.recordState &&
-        r.job === (p.job?.id ?? null) &&
-        same(p.revision ?? null, r.revision),
-    );
-    ensure(
-      [
-        "none",
-        "inspect",
-        "adjudicate",
-        "add",
-        "replace",
-        "discard-fast",
-        "import",
-        "finish-import",
-        "abandon-provision",
-        "finish-provision",
-        "discard-provision",
-        "resume",
-        "cancel",
-      ].includes(r.action),
-    );
-    ensure(
-      [r.reason, r.prerequisite, r.effect].every(
-        (value) => typeof value === "string" && (r.action === "none" || value.length > 0),
-      ),
-    );
-    if (["resume", "cancel"].includes(r.action)) ensure(p.job?.id && p.job.kind && p.job.planSha256);
-    if (r.action === "none" && p.recordState !== "destroyed") ensure(writable(p));
-    if (r.action === "adjudicate") ensure(p.decision?.review);
-    if (p.job) ensure(["inspect", "resume", "cancel", "adjudicate"].includes(r.action));
-    if (["replace", "add", "discard-fast"].includes(r.action)) ensure(i && p.repair?.action === r.action);
-    if (p.revision) ensure(p.revision.pool === p.pool && p.revision.txid && p.revision.digest && count(p.revision.generation));
-    if (p.decision) members([...p.decision.expected.map((x) => x.expected), ...p.decision.retired]);
-    if (i) {
+  for (const [index, p] of s.pools.entries()) {
+    try {
+      const r = p.recovery,
+        i = p.inventory;
       ensure(
-        new Set(i.areas.map((a) => a.id)).size === i.areas.length &&
-          new Set(i.folders.map((f) => f.id)).size === i.folders.length,
+        p.pool &&
+          r.pool === p.pool &&
+          r.lifecycle === p.recordState &&
+          r.job === (p.job?.id ?? null) &&
+          same(p.revision ?? null, r.revision),
       );
-      ensure(p.revision && i.name && Array.isArray(i.areas) && Array.isArray(i.folders) && i.bindings.length === i.areas.length);
-      members([...i.members, ...i.retired]);
-      for (const a of i.areas)
-        ensure(
-          presets.includes(a.preset) &&
-            i.bindings.some((b) => b.fs_uuid === a.id && b.preset === a.preset && Array.isArray(b.legs)),
+      ensure(
+        [
+          "none",
+          "inspect",
+          "adjudicate",
+          "add",
+          "destroy",
+          "rejoin",
+          "replace",
+          "discard-fast",
+          "import",
+          "finish-import",
+          "abandon-provision",
+          "finish-provision",
+          "discard-provision",
+          "resume",
+          "cancel",
+        ].includes(r.action),
+      );
+      ensure(
+        [r.reason, r.prerequisite, r.effect].every(
+          (value) => typeof value === "string" && (r.action === "none" || value.length > 0),
+        ),
+      );
+      if (["resume", "cancel"].includes(r.action)) ensure(p.job?.id && p.job.kind && p.job.planSha256);
+      if (r.action === "none" && p.recordState !== "destroyed") ensure(writable(p));
+      if (r.action === "adjudicate") ensure(p.decision?.review);
+      if (p.job) ensure(["inspect", "resume", "cancel", "adjudicate"].includes(r.action));
+      if (["replace", "rejoin", "add", "discard-fast"].includes(r.action)) ensure(i && p.repair?.action === r.action);
+      if (r.action === "finish-import")
+        ensure(p.recordState === "adopting" && p.provision?.action === r.action && p.provision.confirm);
+      if (r.action === "destroy") ensure(i && !i.areas.length && !i.folders.length && i.members.length);
+      if (r.action === "add") ensure(p.repair?.candidates?.length);
+      if (r.action === "resume" && p.job?.kind === "smart-pool-destroy") {
+        ensure(p.job.members?.length && p.job.name && Array.isArray(p.job.folders));
+        members(p.job.members);
+      }
+      if (p.revision) ensure(p.revision.pool === p.pool && p.revision.txid && p.revision.digest && count(p.revision.generation));
+      if (p.decision)
+        members(
+          p.decision.expected.map((x) => x.expected),
+          p.decision.retired,
         );
-      for (const f of i.folders)
-        ensure(f.name && f.id && i.areas.some((a) => a.id === f.area) && (f.publication == null || Array.isArray(f.publication)));
-      if (p.repair?.action === "replace")
+      if (i) {
         ensure(
-          i.retired.some((m) => m.records_guid === p.repair?.member) &&
-            p.repair.targets?.length &&
-            typeof p.repair.single === "boolean",
+          new Set(i.areas.map((a) => a.id)).size === i.areas.length &&
+            new Set(i.folders.map((f) => f.id)).size === i.folders.length,
         );
-      if (p.repair?.action === "discard-fast")
-        ensure(i.areas.some((a) => a.id === p.repair?.area && a.preset === "fast" && !a.readable));
+        ensure(
+          p.revision && i.name && Array.isArray(i.areas) && Array.isArray(i.folders) && i.bindings.length === i.areas.length,
+        );
+        members(i.members, i.retired);
+        for (const a of i.areas)
+          ensure(
+            presets.includes(a.preset) &&
+              i.bindings.some((b) => b.fs_uuid === a.id && b.preset === a.preset && Array.isArray(b.legs)),
+          );
+        for (const f of i.folders)
+          ensure(
+            f.name && f.id && i.areas.some((a) => a.id === f.area) && (f.publication == null || Array.isArray(f.publication)),
+          );
+        if (p.repair?.action === "replace" || p.repair?.action === "rejoin")
+          ensure(
+            i.retired.some((m) => m.records_guid === p.repair?.member) &&
+              p.repair.targets?.length &&
+              p.repair.targets.every((t) =>
+                i.members.some(
+                  (m) =>
+                    m.records_guid === t &&
+                    !i.bindings.some((b) => b.legs.includes(t)) &&
+                    (m.disk.id === i.retired.find((old) => old.records_guid === p.repair?.member)?.disk.id) ===
+                      (p.repair?.action === "rejoin"),
+                ),
+              ) &&
+              typeof p.repair.single === "boolean",
+          );
+        if (p.repair?.action === "discard-fast")
+          ensure(i.areas.some((a) => a.id === p.repair?.area && a.preset === "fast" && !a.readable));
+      }
+    } catch {
+      s.pools[index] = {
+        pool: p.pool,
+        recordState: "unknown",
+        revision: null,
+        recovery: {
+          pool: p.pool,
+          action: "inspect",
+          job: null,
+          lifecycle: "unknown",
+          revision: null,
+          reason: "Pool status could not be verified.",
+          prerequisite: "Check this pool at the console.",
+          effect: "Changes remain blocked.",
+        },
+      };
     }
   }
   return s;
@@ -271,6 +327,7 @@ export function affected(p: Pool, params: Params) {
 type Contents = { signatures: unknown[]; partitions: unknown[] };
 type Leg = { member: string; extents: number };
 type Step = {
+  Erase?: { member: string };
   Reassign?: { from: number; to: number; principal: string; name: string; folder: string };
   RetireMember?: { source: string };
   Extend?: { area: string; member: string; from: number; to: number };
@@ -288,14 +345,14 @@ type Plan = {
   reservation: { erases: boolean; preset: SmartPreset; disk: Disk; contents: Record<string, Contents>; legs: Leg[] };
   eraseOnly: Member[];
   steps: Step[];
-  job: { pool: string; id: string; operation: string; plan_digest: string; layout: Inventory };
+  job: { pool: string; id: string; operation: string; plan_digest: string; layout: Inventory; steps: Step[] };
   layout: Inventory;
   transfer: { bound: number; target: string };
   principals?: Record<string, string>;
 };
 export type Review = {
   erase: { disk: Disk; contents?: Contents; spare: boolean }[];
-  allocation: { disk: Disk; amount: number }[];
+  allocation: { disk: Disk; from: number; to: number; amount: number }[];
   total: number;
   transfer?: number;
   toUid?: number;
@@ -404,7 +461,7 @@ export function review(
       seen.add(x.member);
       const entry = result.erase.find((e) => e.disk.id === disk.id);
       if (entry) entry.spare = false;
-      result.allocation.push({ disk, amount: x.to - x.from });
+      result.allocation.push({ disk, from: x.from, to: x.to, amount: x.to - x.from });
       result.total = count(result.total + x.to - x.from);
     }
     if (growth) {
@@ -412,11 +469,29 @@ export function review(
       ensure(legs.length === seen.size && legs.every((m) => seen.has(m)));
     } else ensure(seen.size >= minimum[q.preset as SmartPreset]);
   }
-  if (kind === "smart-pool-destroy" || q.action === "discard-provision" || p?.recordState === "destroyed") {
+  if (kind === "smart-pool-destroy" || q.action === "discard-provision" || p?.job?.kind === "smart-pool-destroy") {
     const list = q.action === "discard-provision" ? plan.eraseOnly : (plan.job?.layout ?? plan.layout).members;
     members(list);
     ensure(list.length);
     if (kind === "smart-pool-destroy") ensure(same(p?.inventory?.members, list));
+    if (p?.job?.kind === "smart-pool-destroy") {
+      ensure(
+        kind === "smart-pool-job-control" &&
+          q.action === "resume" &&
+          q.job === p.job.id &&
+          q.confirm === p.job.name &&
+          plan.job.layout.name === q.confirm &&
+          same(list, p.job.members) &&
+          same(
+            plan.job.layout.folders.map((f) => [f.id, f.name]),
+            p.job.folders,
+          ) &&
+          same(
+            plan.job.steps.flatMap((x) => (x.Erase ? [x.Erase.member] : [])),
+            list.map((m) => m.records_guid),
+          ),
+      );
+    }
     result.erase = list.map((m) => ({ disk: m.disk, spare: false }));
   }
   if (kind === "smart-folder-preset-set") {
@@ -486,7 +561,9 @@ export const labels: Record<string, string> = {
 };
 export function actionLabel(kind: string, p?: Pool) {
   if (kind === "cancel" && p?.job?.kind === "smart-pool-disk-remove") return "Stop moving files";
-  if (kind === "resume" && p?.recordState === "destroyed") return "Resume erasing";
+  if (kind === "destroy" && p?.recovery.action === "destroy") return "Erase and release disks";
+  if (kind === "resume" && p?.job?.kind === "smart-pool-destroy")
+    return p.recordState === "destroyed" ? "Resume erasing" : "Begin erasing";
   if (kind === "adjudicate" && !ready(p!)) return "Check recovery";
   if (kind === "adjudicate" && p?.decision) {
     const n = p.decision.verified.length,

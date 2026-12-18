@@ -10,6 +10,7 @@
   import { t } from "../i18n";
   import { describe } from "../errors";
   import {
+    sourceRefusal,
     actionLabel,
     affected,
     eligible,
@@ -83,7 +84,7 @@
       ? (untrack(() => draft.area) ?? i?.areas.find((a) => a.id !== f?.area)?.id ?? "")
       : "",
   );
-  let source = $state(repair?.member ?? ""),
+  let source = $state(["replace", "rejoin"].includes(kind) ? (repair?.member ?? "") : ""),
     target = $state(""),
     from = $state("");
   const validGrants = untrack(
@@ -108,37 +109,47 @@
     button?.focus({ preventScroll: true });
     stack?.scrollTo(0, 0);
   }
-  const empty = $derived(disks.filter(eligible));
+  const empty = $derived(
+    disks.filter((x) => eligible(x) && (!(kind === "add" && recover) || repair?.candidates?.includes(x.disk.id))),
+  );
   const disk = $derived(empty.find((x) => x.disk.id === selected[0]));
   const sourceMember = $derived([...(i?.members ?? []), ...(i?.retired ?? [])].find((m) => m.records_guid === source));
   const sources = $derived(recover ? (sourceMember ? [sourceMember] : []) : (i?.members ?? []));
-  const spare =
+  const resumingErase = kind === "resume" && p?.job?.kind === "smart-pool-destroy";
+  const sourceReason = (guid: string) => (recover || !p ? "" : sourceRefusal(kind, p, guid));
+  const spare = $derived(
     i?.members.filter(
-      (m) => !i.bindings.some((a) => a.legs.includes(m.records_guid)) && (!repair || repair.targets?.includes(m.records_guid)),
-    ) ?? [];
+      (m) =>
+        m.records_guid !== source &&
+        !i.bindings.some((a) => a.legs.includes(m.records_guid)) &&
+        (!repair || repair.targets?.includes(m.records_guid)),
+    ) ?? [],
+  );
   const required = $derived(
-    kind === "add"
-      ? disk?.disk.serial
-      : sourceMember
-        ? sourceMember.disk.serial
-        : kind === "share"
-          ? undefined
-          : f
-            ? f.name
-            : [
-                  "destroy",
-                  "adjudicate",
-                  "discard-fast",
-                  "finish-provision",
-                  "discard-provision",
-                  "abandon-provision",
-                  "finish-import",
-                ].includes(kind) && p
-              ? nameOf(p)
-              : undefined,
+    resumingErase
+      ? p!.job!.name
+      : kind === "add"
+        ? disk?.disk.serial
+        : sourceMember
+          ? sourceMember.disk.serial
+          : kind === "share"
+            ? undefined
+            : f
+              ? f.name
+              : [
+                    "destroy",
+                    "adjudicate",
+                    "discard-fast",
+                    "finish-provision",
+                    "discard-provision",
+                    "abandon-provision",
+                    "finish-import",
+                  ].includes(kind) && p
+                ? nameOf(p)
+                : undefined,
   );
   const discard = kind === "discard-fast" ? "Discard Fast data" : kind === "discard-provision" ? "Erase incomplete pool" : "";
-  const single = kind === "replace" && repair?.single;
+  const single = ["replace", "rejoin"].includes(kind) && repair?.single;
   const fast = $derived(
     preset === "fast" || ((kind === "move" || kind === "folder") && i?.areas.find((a) => a.id === area)?.preset === "fast"),
   );
@@ -146,6 +157,7 @@
   const topology = ["replace", "remove", "rejoin"].includes(kind);
   const needsName = ["create", "folder", "restore", "retained"].includes(kind);
   const dangerous =
+    resumingErase ||
     [
       "create",
       "destroy",
@@ -160,7 +172,8 @@
       "accept",
       "adjudicate",
       "abandon-provision",
-    ].includes(kind) || p?.recordState === "destroyed";
+    ].includes(kind) ||
+    p?.recordState === "destroyed";
   const available = $derived(
     enabled &&
       original === stamp &&
@@ -225,7 +238,9 @@
       case "replace":
       case "remove":
       case "rejoin":
-        return sourceMember?.disk.serial && (kind === "remove" || spare.some((m) => m.records_guid === target))
+        return sourceMember?.disk.serial &&
+          !sourceReason(source) &&
+          (kind === "remove" || spare.some((m) => m.records_guid === target))
           ? make("pool-disk-" + kind, {
               pool,
               member: source,
@@ -242,7 +257,9 @@
         return make("fast-discard", { pool, area: repair?.area, discard, confirm });
       case "resume":
       case "cancel":
-        return p?.job ? make("pool-job-control", { pool, job: p.job.id, action: kind }) : undefined;
+        return p?.job
+          ? make("pool-job-control", { pool, job: p.job.id, action: kind, ...(resumingErase ? { confirm } : {}) })
+          : undefined;
       case "finish-provision":
       case "discard-provision":
       case "abandon-provision":
@@ -362,7 +379,7 @@
   }
 </script>
 
-<Dialog bind:open wide dismissible={!busy} title={planned && kind!=="adjudicate" ? "Review · " + title : title}>
+<Dialog bind:open wide dismissible={!busy} title={planned && kind !== "adjudicate" ? "Review · " + title : title}>
   <div class="stack" bind:this={stack}>
     {#if invalid}<p class="danger" role="alert" id={alertId}>
         This change is blocked. The pool, accounts or disks changed. Close this dialog and check again.
@@ -422,8 +439,10 @@
                   }}
                 />{/if}
               <span>
-                <strong>{entry.disk.model} · {bytes(entry.disk.sizeBytes)} · {entry.disk.transport}</strong>{entry.disk.serial ||
-                  (kind === "add" ? "Serial required to add this disk" : "No serial")} · {entry.disk.id}
+                <strong>
+                  {entry.disk.model || "Model unavailable"} · {bytes(entry.disk.sizeBytes)} · {entry.disk.transport}
+                </strong>{entry.disk.serial || (kind === "add" ? "Serial required to add this disk" : "No serial")} · {entry.disk
+                  .id}
               </span>
             </label>
           {:else}<p>No eligible empty disks. Check disk ownership and contents on Disks.</p>{/each}
@@ -505,10 +524,14 @@
                 type="radio"
                 bind:group={source}
                 value={m.records_guid}
-                disabled={!m.disk.serial || recover}
-                onchange={() => (typed = "")}
+                disabled={!m.disk.serial || recover || !!sourceReason(m.records_guid)}
+                onchange={() => {
+                  target = "";
+                  typed = "";
+                }}
               /><span>
                 {m.disk.model} · {bytes(m.disk.sizeBytes)} · {m.disk.serial || "Serial required for replacement"} · {m.disk.id}
+                {sourceReason(m.records_guid)}
               </span>
             </label>
           {/each}
@@ -581,9 +604,18 @@
           Includes copies and overhead. Each participating disk rounds up in 16 GiB steps. Estimated available space is checked
           after allocation.
         </p>
-        {#each summary.allocation as a}<p>{a.disk.model} · {a.disk.serial} · {a.disk.id} · +{a.amount / 2 ** 30} GiB</p>{/each}
+        {#each summary.allocation as a}<p>
+            {a.disk.model} · {a.disk.serial} · {a.disk.id} · {#if kind === "grow"}{a.from / 2 ** 30} → {a.to / 2 ** 30} GiB ·
+            {/if}+{a.amount / 2 ** 30} GiB
+          </p>{/each}
         {#if kind === "grow"}<p class="warning">Growth cannot be undone. It leaves less room for other levels.</p>{/if}
       {/if}
+      {#if resumingErase}<p class="danger">
+          {p?.recordState === "destroyed"
+            ? "The pool is already destroyed. Finish any outstanding erasures."
+            : "This permanently destroys the pool and all its folders."}
+        </p>
+        {#each p?.job?.folders ?? [] as folder}<p>Folder · {folder[1]}</p>{/each}{/if}
       {#if summary.erase.length}
         <p class="danger"><strong>Everything on these disks will be erased.</strong> This cannot be undone.</p>
         {#each summary.erase as entry}
@@ -680,7 +712,9 @@
 </Dialog>
 
 <style>
-  .back { flex: 0 0 auto; }
+  .back {
+    flex: 0 0 auto;
+  }
   :global(dialog):has(.stack) :global(.actions button) {
     white-space: normal;
     height: auto;
