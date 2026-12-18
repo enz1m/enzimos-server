@@ -105,7 +105,16 @@ deletion erases exactly the snapshots it was reviewed with, and a backup
 is written to a staging folder and published without replacing another.
 A snapshot of a running VM records the guest as possibly frozen before it
 asks the guest agent to freeze, with a deadline on every agent call, so an
-interrupted snapshot is thawed later.
+interrupted snapshot is thawed later. A freeze whose answer was lost
+is thawed too, and the VM's page says so while a thaw has not succeeded.
+A roll back restores the snapshot's machine but keeps the VM's current
+host-side choices (autostart, USB, PCI, physical disks, shared folders,
+networks, drive media, backups): a snapshot may predate an import.
+Imported content loses any trust marker it carries before anything is
+changed, and the new marker is written atomically, last. Restores choose
+USB devices again, also for the same VM. VMs with USB or PCI devices
+start with the server only once NetworkManager reports the server's own
+network up; otherwise they wait, with the reason on their page.
 
 | Operation | Parameters |
 | --- | --- |

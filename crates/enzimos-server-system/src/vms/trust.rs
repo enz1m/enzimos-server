@@ -221,16 +221,46 @@ pub fn stamp(dir: &Path, mode: u32, gid: u32) -> Result<(), Refusal> {
     let fail = |e: std::io::Error| Refusal("state-write-failed", format!("{}: {e}", dir.display()));
     std::os::unix::fs::lchown(dir, Some(0), Some(gid)).map_err(fail)?;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).map_err(fail)?;
+    // Complete or absent: written aside, then renamed into place.
     let marker = dir.join(ROOT_MARKER);
-    let _ = std::fs::remove_file(&marker);
+    let aside = dir.join(format!("{ROOT_MARKER}.new"));
+    let _ = std::fs::remove_file(&aside);
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&marker)
+        .open(&aside)
         .map_err(fail)?;
     std::io::Write::write_all(&mut f, machine_id().as_bytes()).map_err(fail)?;
-    f.sync_all().map_err(fail)
+    f.sync_all().map_err(fail)?;
+    std::fs::rename(&aside, &marker).map_err(fail)?;
+    sync_dir(dir).map_err(fail)
+}
+
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::File::open(dir)?.sync_all()
+}
+
+/// Removes any trust marker in `dir`, durably, before anything there is
+/// changed: imported content may carry this server's own marker, which must
+/// not become valid while its files are made safe.
+pub fn invalidate_marker(dir: &Path) -> Result<(), Refusal> {
+    let fail = |e: std::io::Error| Refusal("state-write-failed", format!("{}: {e}", dir.display()));
+    for name in [ROOT_MARKER.to_owned(), format!("{ROOT_MARKER}.new")] {
+        let path = dir.join(name);
+        match std::fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(fail(e)),
+            Ok(m) if m.is_dir() => {
+                return Err(Refusal(
+                    "vm-import-failed",
+                    format!("{} is a folder", path.display()),
+                ));
+            }
+            Ok(_) => std::fs::remove_file(&path).map_err(fail)?,
+        }
+    }
+    sync_dir(dir).map_err(fail)
 }
 
 /// Makes a VM's directory reachable only for the VM group and everything in
@@ -314,13 +344,37 @@ pub fn walk(dir: &Path, out: &mut Vec<(PathBuf, bool)>) -> Result<(), String> {
     Ok(())
 }
 
+/// What an adoption changes: everything below `dir` except snapshot
+/// history. btrfs snapshots are read-only and stay as they are; their
+/// folders (`.snapshots`, `.snapshots/NAME`) are root's and private, and a
+/// roll back adopts what it restores.
+pub fn adopt_targets(dir: &Path) -> Result<Vec<(PathBuf, bool)>, String> {
+    let mut entries = vec![(dir.to_owned(), true)];
+    walk(dir, &mut entries)?;
+    entries.retain(|(path, _)| {
+        let rel: Vec<_> = path
+            .strip_prefix(dir)
+            .map(|r| r.components().collect())
+            .unwrap_or_default();
+        !(rel.len() >= 3 && rel[0].as_os_str() == ".snapshots")
+    });
+    Ok(entries)
+}
+
+/// swtpm's account, which owns TPM state.
+pub fn tss_ids() -> Result<(u32, u32), Refusal> {
+    nix::unistd::User::from_name("tss")
+        .ok()
+        .flatten()
+        .map(|u| (u.uid.as_raw(), u.gid.as_raw()))
+        .ok_or_else(|| Refusal("user-not-found", "tss".into()))
+}
+
 /// For an import: gives every entry to root (the TPM state to `tss`) and
 /// takes write access from group and others.
 pub fn adopt(dir: &Path, tss: (u32, u32)) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
-    let mut entries = vec![(dir.to_owned(), true)];
-    walk(dir, &mut entries)?;
-    for (path, is_dir) in entries {
+    for (path, is_dir) in adopt_targets(dir)? {
         let in_tpm = path.components().any(|c| c.as_os_str() == layout::TPM_DIR);
         let (uid, gid) = if in_tpm { tss } else { (0, 0) };
         std::os::unix::fs::lchown(&path, Some(uid), Some(gid))
@@ -340,6 +394,61 @@ pub fn adopt(dir: &Path, tss: (u32, u32)) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adoption_leaves_read_only_snapshots_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        std::fs::create_dir_all(root.join("win11/tpm")).unwrap();
+        std::fs::write(root.join("win11/vm.json"), b"{}").unwrap();
+        std::fs::create_dir_all(root.join(".snapshots/win11/vm-20261218-101500/tpm")).unwrap();
+        std::fs::write(
+            root.join(".snapshots/win11/vm-20261218-101500/vm.json"),
+            b"{}",
+        )
+        .unwrap();
+        std::fs::write(root.join(".snapshots/win11.json"), b"{}").unwrap();
+        let targets: Vec<PathBuf> = adopt_targets(root)
+            .unwrap()
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect();
+        assert!(targets.contains(&root.join("win11/vm.json")));
+        assert!(
+            targets.contains(&root.join(".snapshots"))
+                && targets.contains(&root.join(".snapshots/win11"))
+        );
+        assert!(targets.contains(&root.join(".snapshots/win11.json")));
+        assert!(
+            !targets
+                .iter()
+                .any(|p| p.starts_with(root.join(".snapshots/win11/vm-20261218-101500"))),
+            "{targets:?}"
+        );
+    }
+
+    #[test]
+    fn imported_content_loses_its_marker_before_anything_changes() {
+        let d = tempfile::tempdir().unwrap();
+        // A copy of this server's own VM folder, with its marker.
+        std::fs::write(d.path().join(ROOT_MARKER), machine_id()).unwrap();
+        std::fs::write(d.path().join(format!("{ROOT_MARKER}.new")), "x").unwrap();
+        invalidate_marker(d.path()).unwrap();
+        assert!(!d.path().join(ROOT_MARKER).exists());
+        assert!(!d.path().join(format!("{ROOT_MARKER}.new")).exists());
+        // A link named like the marker goes too, without being followed.
+        let target = d.path().join("elsewhere");
+        std::fs::write(&target, machine_id()).unwrap();
+        std::os::unix::fs::symlink(&target, d.path().join(ROOT_MARKER)).unwrap();
+        invalidate_marker(d.path()).unwrap();
+        assert!(std::fs::symlink_metadata(d.path().join(ROOT_MARKER)).is_err());
+        assert!(target.exists());
+        std::fs::create_dir(d.path().join(ROOT_MARKER)).unwrap();
+        assert!(
+            invalidate_marker(d.path()).is_err(),
+            "a folder named like the marker is refused"
+        );
+    }
 
     #[test]
     fn imports_refuse_a_linked_folder_and_see_every_change() {

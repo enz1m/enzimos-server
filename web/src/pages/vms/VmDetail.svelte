@@ -109,6 +109,9 @@
   <div class="tabs wide"><Segmented label={t("vm-tabs")} bind:value={tab} options={tabs} /></div>
   <div class="tabs narrow"><Select label={t("vm-tabs")} bind:value={tab} options={tabs} /></div>
 
+  {#if details.attention}
+    <p class="vm-note warning"><Icon name="triangle-alert" size={16} /><span>{details.attention}</span></p>
+  {/if}
   {#if details.startProblem && !running}
     <p class="vm-note warning"><Icon name="triangle-alert" size={16} /><span>{details.startProblem}</span></p>
   {/if}

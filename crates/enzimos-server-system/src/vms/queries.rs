@@ -363,6 +363,7 @@ impl Query for VmQuery {
             disk_usage: disk_usage(&config, &paths),
             clones: clones_of(&paths),
             start_problem,
+            attention: super::attention(&config.name),
             state,
             config,
         };

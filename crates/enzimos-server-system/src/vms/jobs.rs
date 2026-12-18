@@ -718,7 +718,28 @@ pub async fn autostart(vms: Vms) {
     let v = vms.clone();
     let _ = tokio::task::spawn_blocking(move || reconcile(&v)).await;
     let configs: Vec<VmConfig> = vms.configs().into_iter().map(|(c, _)| c).collect();
+    // Devices go to a VM only once the host's own network is up, leases
+    // included: until then a USB or PCI network adapter may be the one the
+    // server is about to be reached through.
+    let network_up = if configs
+        .iter()
+        .any(|c| c.autostart.enabled && takes_devices(c))
+    {
+        tokio::task::spawn_blocking(|| {
+            guard::bounded(150, "nm-online", &["-s", "-q", "--timeout=120"])
+        })
+        .await
+        .unwrap_or(false)
+    } else {
+        true
+    };
     for (name, delay) in schedule::autostart_order(&configs) {
+        let config = configs.iter().find(|c| c.name == name);
+        if let Some(why) = config.and_then(|c| held_for_network(c, network_up)) {
+            tracing::warn!(vm = name, why, "not started with the server");
+            super::hold_autostart(&name, &why);
+            continue;
+        }
         let v = vms.clone();
         let n = name.clone();
         let started = tokio::task::spawn_blocking(move || {
@@ -737,6 +758,18 @@ pub async fn autostart(vms: Vms) {
             tokio::time::sleep(Duration::from_secs(delay.into())).await;
         }
     }
+}
+
+fn takes_devices(c: &VmConfig) -> bool {
+    !c.usb.is_empty() || !c.pci.is_empty()
+}
+
+/// Why a VM with USB or PCI devices does not start with the server: the
+/// host's network was not confirmed up.
+pub fn held_for_network(c: &VmConfig, network_up: bool) -> Option<String> {
+    (!network_up && takes_devices(c)).then(|| {
+        "Not started with the server: its USB or PCI devices go to it only once the server's own network is up, and that was not confirmed. Start it once the server is reachable as usual.".to_owned()
+    })
 }
 
 /// Samples running VMs every two seconds while someone watches, and every
@@ -783,6 +816,29 @@ pub fn spawn(vms: &Vms) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vms_with_devices_wait_for_the_hosts_network() {
+        let mut c = enzimos_server_vms::presets::preset(
+            enzimos_server_protocol::VmOs::Linux,
+            "win11",
+            "tank",
+            "x.iso",
+            &[],
+        );
+        assert_eq!(
+            held_for_network(&c, false),
+            None,
+            "no devices, nothing to wait for"
+        );
+        c.usb.push(enzimos_server_protocol::VmUsb {
+            vendor_id: "0bda".into(),
+            product_id: "8153".into(),
+            name: "USB Ethernet".into(),
+        });
+        assert!(held_for_network(&c, false).is_some());
+        assert_eq!(held_for_network(&c, true), None);
+    }
 
     #[test]
     fn interrupted_backups_are_retried_after_a_pause() {

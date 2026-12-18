@@ -10,7 +10,7 @@
 //! proof that the VM is stopped, and a reviewed plan applies only to the VM
 //! (UUID, dataset identity, configuration) it was made for.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -219,16 +219,17 @@ pub fn require_stopped(name: &str) -> Result<(), Refusal> {
 /// to be thawed. A guest left frozen is an error, and the record stays.
 pub fn with_frozen<T>(
     mark: impl FnOnce() -> Result<(), Refusal>,
-    freeze: impl FnOnce() -> bool,
+    freeze: impl FnOnce() -> Freeze,
     work: impl FnOnce() -> Result<T, Refusal>,
     mut thaw: impl FnMut() -> bool,
     pause: Duration,
     clear: impl FnOnce(),
 ) -> Result<(T, bool), Refusal> {
     mark()?;
-    let frozen = freeze();
+    let outcome = freeze();
     let result = work();
-    if frozen {
+    // A freeze whose answer was lost may have happened: thaw it too.
+    if outcome != Freeze::NotFrozen {
         let mut thawed = false;
         for attempt in 0..5 {
             if thaw() {
@@ -245,7 +246,64 @@ pub fn with_frozen<T>(
         }
     }
     clear();
-    result.map(|t| (t, frozen))
+    result.map(|t| (t, outcome == Freeze::Frozen))
+}
+
+/// What asking a guest agent to freeze came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Freeze {
+    Frozen,
+    /// The request never reached the guest: no agent, or no running VM.
+    NotFrozen,
+    /// No answer, a lost one, or an error after the request was sent.
+    Unknown,
+}
+
+/// Classifies `virsh domfsfreeze`'s end: its exit code (124 and 137 when
+/// the deadline stopped it) and error output.
+pub fn freeze_outcome(code: Option<i32>, stderr: &str) -> Freeze {
+    if code == Some(0) {
+        return Freeze::Frozen;
+    }
+    let never_sent = [
+        "agent is not connected",
+        "agent is not configured",
+        "domain is not running",
+    ];
+    if matches!(code, Some(c) if c != 124 && c != 137)
+        && never_sent.iter().any(|m| stderr.contains(m))
+    {
+        return Freeze::NotFrozen;
+    }
+    Freeze::Unknown
+}
+
+/// Asks a guest's agent to freeze its file systems, within the deadline.
+pub fn agent_freeze(name: &str) -> Freeze {
+    let limit = AGENT_DEADLINE_SECONDS.to_string();
+    let out = std::process::Command::new("timeout")
+        .args([
+            "--kill-after=5",
+            &limit,
+            "virsh",
+            "-c",
+            "qemu:///system",
+            "-q",
+            "domfsfreeze",
+            name,
+        ])
+        .env("LC_ALL", "C")
+        .stdin(std::process::Stdio::null())
+        .output();
+    match out {
+        Ok(o) => freeze_outcome(o.status.code(), &String::from_utf8_lossy(&o.stderr)),
+        Err(_) => Freeze::NotFrozen,
+    }
+}
+
+/// Whether a guest is recorded as possibly frozen.
+pub fn maybe_frozen(name: &str) -> bool {
+    Path::new(FROZEN_DIR).join(name).exists()
 }
 
 /// Where guests that may be frozen are recorded, one empty file per VM.
@@ -341,7 +399,10 @@ fn total_pages() -> u64 {
 /// Grows the huge page pool by what a VM needs beyond the free pages and
 /// records that growth as the VM's.
 pub fn reserve_hugepages(vm: &str, bytes: u64) -> Result<(), Refusal> {
-    let _accounting = HUGEPAGES.lock().unwrap_or_else(|e| e.into_inner());
+    let mut accounting = HUGEPAGES.lock().unwrap_or_else(|e| e.into_inner());
+    // Starting until `start_finished`: no reconcile gives its pages back
+    // meanwhile, whatever state it sees.
+    accounting.insert(vm.to_owned());
     let m = enzimos_server_vms::host::memory(Path::new("/"));
     let page = m.hugepage_size.max(2 * enzimos_server_vms::MIB);
     let need = bytes.div_ceil(page);
@@ -357,6 +418,7 @@ pub fn reserve_hugepages(vm: &str, bytes: u64) -> Result<(), Refusal> {
     let got = after.hugepages_total.saturating_sub(m.hugepages_total);
     if after.hugepages_free < need {
         let _ = std::fs::write(NR_HUGEPAGES, m.hugepages_total.to_string());
+        accounting.remove(vm);
         return Err(Refusal(
             "hugepages-unavailable",
             format!(
@@ -369,21 +431,45 @@ pub fn reserve_hugepages(vm: &str, bytes: u64) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Serializes changes to the pool and its record.
-static HUGEPAGES: Mutex<()> = Mutex::new(());
+/// Serializes changes to the pool and its record, and holds the VMs whose
+/// start is under way.
+static HUGEPAGES: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
-/// Gives back the pages reserved for VMs that no longer run.
-pub fn reconcile_hugepages(running: &[String]) {
-    let _accounting = HUGEPAGES.lock().unwrap_or_else(|e| e.into_inner());
+/// A start that reserved pages has finished, either way.
+pub fn start_finished(vm: &str) {
+    HUGEPAGES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(vm);
+}
+
+/// Gives back the pages reserved for VMs that no longer run. `running` is
+/// sampled under the accounting lock, so it is never older than a
+/// reservation; nothing is given back when it is unknown.
+pub fn reconcile_hugepages(running: impl FnOnce() -> Option<Vec<String>>) {
+    let starting = HUGEPAGES.lock().unwrap_or_else(|e| e.into_inner());
     let owned = owned_pages();
     if owned.is_empty() {
         return;
     }
-    let (total, kept) = netpolicy::release_hugepages(total_pages(), &owned, running);
+    let Some(running) = running() else {
+        return;
+    };
+    let keep = still_needed(&running, &starting);
+    let (total, kept) = netpolicy::release_hugepages(total_pages(), &owned, &keep);
     if kept.len() != owned.len() {
         let _ = std::fs::write(NR_HUGEPAGES, total.to_string());
         save_owned(&kept);
     }
+}
+
+/// The VMs whose pages stay: those running and those starting.
+fn still_needed(running: &[String], starting: &BTreeSet<String>) -> Vec<String> {
+    running
+        .iter()
+        .cloned()
+        .chain(starting.iter().cloned())
+        .collect()
 }
 
 // ---------------------------------------------------------------- Docker
@@ -575,7 +661,7 @@ mod tests {
             },
             || {
                 step("freeze");
-                true
+                Freeze::Frozen
             },
             || {
                 step("snapshot");
@@ -601,7 +687,7 @@ mod tests {
             let cleared = Cell::new(false);
             let r = with_frozen(
                 || Ok(()),
-                || true,
+                || Freeze::Frozen,
                 || work,
                 || false,
                 Duration::ZERO,
@@ -625,7 +711,7 @@ mod tests {
         let cleared = Cell::new(false);
         let r = with_frozen(
             || Ok(()),
-            || true,
+            || Freeze::Frozen,
             || Ok(()),
             || {
                 thaws.set(thaws.get() + 1);
@@ -639,7 +725,7 @@ mod tests {
         let cleared = Cell::new(false);
         let r = with_frozen(
             || Ok(()),
-            || false,
+            || Freeze::NotFrozen,
             || Ok(()),
             || panic!("thawed"),
             Duration::ZERO,
@@ -647,6 +733,67 @@ mod tests {
         );
         assert_eq!(r.unwrap(), ((), false));
         assert!(cleared.get());
+
+        // The guest froze but its answer was lost: it is thawed anyway, and
+        // stays recorded while the thaw fails.
+        let thawed = Cell::new(false);
+        let r = with_frozen(
+            || Ok(()),
+            || Freeze::Unknown,
+            || Ok(()),
+            || {
+                thawed.set(true);
+                true
+            },
+            Duration::ZERO,
+            || {},
+        );
+        assert!(thawed.get());
+        assert_eq!(
+            r.unwrap(),
+            ((), false),
+            "a lost answer is not a consistent snapshot"
+        );
+        let cleared = Cell::new(false);
+        let r = with_frozen(
+            || Ok(()),
+            || Freeze::Unknown,
+            || Ok(()),
+            || false,
+            Duration::ZERO,
+            || cleared.set(true),
+        );
+        assert_eq!(r.unwrap_err().0, "guest-frozen");
+        assert!(!cleared.get());
+    }
+
+    #[test]
+    fn only_a_request_that_never_left_counts_as_not_frozen() {
+        assert_eq!(freeze_outcome(Some(0), ""), Freeze::Frozen);
+        assert_eq!(
+            freeze_outcome(Some(1), "error: Guest agent is not responding: timed out"),
+            Freeze::Unknown
+        );
+        assert_eq!(
+            freeze_outcome(Some(124), ""),
+            Freeze::Unknown,
+            "the deadline stopped it"
+        );
+        assert_eq!(freeze_outcome(None, ""), Freeze::Unknown, "killed");
+        assert_eq!(
+            freeze_outcome(
+                Some(1),
+                "error: argument unsupported: QEMU guest agent is not connected"
+            ),
+            Freeze::NotFrozen
+        );
+        assert_eq!(
+            freeze_outcome(
+                Some(1),
+                "error: Requested operation is not valid: domain is not running"
+            ),
+            Freeze::NotFrozen
+        );
     }
 
     #[test]
@@ -655,6 +802,17 @@ mod tests {
         assert!(!bounded(1, "sleep", &["30"]));
         assert!(start.elapsed() < Duration::from_secs(10));
         assert!(bounded(5, "true", &[]));
+    }
+
+    #[test]
+    fn pages_of_a_vm_that_is_starting_stay() {
+        let owned = BTreeMap::from([("win11".to_string(), 512u64), ("old".to_string(), 64u64)]);
+        let starting = BTreeSet::from(["win11".to_string()]);
+        // A state sample that says win11 is not running yet.
+        let keep = still_needed(&[], &starting);
+        let (total, kept) = netpolicy::release_hugepages(576, &owned, &keep);
+        assert_eq!(total, 512, "only the stopped VM's pages go");
+        assert!(kept.contains_key("win11") && !kept.contains_key("old"));
     }
 
     #[test]

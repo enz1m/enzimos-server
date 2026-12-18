@@ -919,8 +919,11 @@ pub fn start(vms: &Vms, name: &str) -> Result<(), Refusal> {
     let started = vms
         .define(&config, &paths)
         .and_then(|()| virsh("vm-start-failed", &["start", name]).map(|_| ()));
+    guard::start_finished(name);
     if started.is_err() {
         reconcile_after_stop(vms);
+    } else {
+        super::release_autostart(name);
     }
     started
 }
@@ -929,20 +932,21 @@ pub fn start(vms: &Vms, name: &str) -> Result<(), Refusal> {
 pub fn reconcile_after_stop(vms: &Vms) {
     // Unknown is not "nothing runs": giving back a running VM's pages would
     // take its memory away.
-    let Some(states) = vms.try_states() else {
-        return;
-    };
-    let running: Vec<String> = states
-        .iter()
-        .filter(|(_, s)| {
-            matches!(
-                s,
-                VmState::Running | VmState::Paused | VmState::ShuttingDown
-            )
-        })
-        .map(|(n, _)| n.clone())
-        .collect();
-    guard::reconcile_hugepages(&running);
+    guard::reconcile_hugepages(|| {
+        let states = vms.try_states()?;
+        Some(
+            states
+                .iter()
+                .filter(|(_, s)| {
+                    matches!(
+                        s,
+                        VmState::Running | VmState::Paused | VmState::ShuttingDown
+                    )
+                })
+                .map(|(n, _)| n.clone())
+                .collect(),
+        )
+    });
     vms.sync_forwarding(None);
 }
 
@@ -1114,12 +1118,12 @@ impl Provider for VmDelete {
             ));
         }
         let inventory = snapshot_inventory(&paths)?;
-        let snapshots = super::queries::snapshots(&paths).len();
+        let snapshots = snapshot_summary(&inventory);
         Ok(json!({
             "vm": { "name": name, "action": "delete", "uuid": config.uuid },
             "generation": guard::generation(&paths)?,
             "snapshotInventory": inventory,
-            "erases": format!("{name}: its virtual disks, {snapshots} snapshots, UEFI variables and TPM"),
+            "erases": format!("{name}: its virtual disks, {snapshots}, UEFI variables and TPM"),
             "changes": summary(&config),
             "commands": paths.destroy(),
             "warnings": ["Physical disks given to it are not changed. Backups of this VM are kept; delete them separately."],
@@ -1194,6 +1198,30 @@ fn snapshot_inventory(paths: &VmPaths) -> Result<Vec<String>, Refusal> {
     Ok(out)
 }
 
+/// How a deletion names the snapshots it erases: from the checked
+/// inventory, one per snapshot (a ZFS snapshot spans the VM's volumes),
+/// with those this server did not make called out.
+fn snapshot_summary(inventory: &[String]) -> String {
+    let mut ids: Vec<&str> = inventory
+        .iter()
+        .map(|s| s.rsplit_once('@').map_or(s.as_str(), |(_, id)| id))
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let foreign = ids
+        .iter()
+        .filter(|id| enzimos_server_vms::names::parse_snapshot_id(id).is_none())
+        .count();
+    let all = match ids.len() {
+        1 => "1 snapshot".to_owned(),
+        n => format!("{n} snapshots"),
+    };
+    match foreign {
+        0 => all,
+        n => format!("{all} ({n} not made by this server)"),
+    }
+}
+
 /// A deletion erases exactly the snapshots it was reviewed with.
 fn same_inventory(planned: &Value, now: Result<Vec<String>, Refusal>) -> Result<(), Refusal> {
     let planned: Vec<String> = serde_json::from_value(planned.clone())
@@ -1265,7 +1293,13 @@ pub fn take_snapshot(name: &str, paths: &VmPaths, id: &str, label: &str) -> Resu
                 Ok(())
             }
         },
-        || was_running && guard::agent_call("domfsfreeze", name),
+        || {
+            if was_running {
+                guard::agent_freeze(name)
+            } else {
+                guard::Freeze::NotFrozen
+            }
+        },
         || run_all("vm-snapshot-failed", &paths.snapshot_create(id)),
         || guard::agent_call("domfsthaw", name),
         std::time::Duration::from_secs(2),
@@ -1533,7 +1567,7 @@ impl Provider for VmSnapshotRollback {
             let id = param_str(&plan, "snapshot")?.to_owned();
             let lock = vms.guards.vm(&name);
             let _held = hold(&lock);
-            let (_, paths) = same_vm(&vms, &plan)?;
+            let (current, paths) = same_vm(&vms, &plan)?;
             guard::require_stopped(&name)?;
             if paths.kind == PoolKind::Zfs {
                 let planned: Inventory = from_plan(&plan, "inventory")?;
@@ -1547,9 +1581,22 @@ impl Provider for VmSnapshotRollback {
                 }
             }
             progress("restoring");
+            // The journal (outside the rolled-back dataset) stays until the
+            // restored configuration carries this server's current host-side
+            // choices; until then the VM does not start.
             let journal = guard::rollback_journal(&paths);
-            super::write_private(&journal, plan.to_string().as_bytes())?;
+            let mut record = plan.clone();
+            record["hostSide"] = serde_json::to_value(&current).expect("config");
+            super::write_private(&journal, record.to_string().as_bytes())?;
             run_all("vm-rollback-failed", &from_plan(&plan, "commands")?)?;
+            // What a snapshot brings back may belong to another server's
+            // accounts.
+            trust::adopt(Path::new(&paths.dir()), trust::tss_ids()?)
+                .map_err(|e| Refusal("vm-rollback-failed", e))?;
+            let restored =
+                trust::read_config(&paths).map_err(|e| Refusal("vm-rollback-failed", e))?;
+            vms.write_config(&paths, &keep_host_side(&restored, &current))?;
+            seal(&paths)?;
             let _ = std::fs::remove_file(&journal);
             let kept: Vec<String> = super::queries::snapshots(&paths)
                 .into_iter()
@@ -1566,6 +1613,34 @@ impl Provider for VmSnapshotRollback {
             Ok(json!({ "name": name }))
         })
     }
+}
+
+/// After a roll back: the snapshot's machine with this server's current
+/// host-side choices. A snapshot can predate an import or a change of
+/// permissions, so what reaches the host (autostart, USB, PCI, physical
+/// disks, shared folders, networks, drive media, backups) is never taken
+/// from it.
+pub fn keep_host_side(restored: &VmConfig, current: &VmConfig) -> VmConfig {
+    let mut c = restored.clone();
+    c.autostart = current.autostart.clone();
+    c.usb = current.usb.clone();
+    c.pci = current.pci.clone();
+    c.shared_folders = current.shared_folders.clone();
+    c.networks = current.networks.clone();
+    c.cdroms = current.cdroms.clone();
+    c.backup_schedule = current.backup_schedule.clone();
+    c.console_loss_accepted = current.console_loss_accepted;
+    c.disks
+        .retain(|d| matches!(d.source, VmDiskSource::Volume { .. }));
+    let physical: Vec<_> = current
+        .disks
+        .iter()
+        .filter(|d| !matches!(d.source, VmDiskSource::Volume { .. }))
+        .filter(|d| !c.disks.iter().any(|v| v.id == d.id))
+        .cloned()
+        .collect();
+    c.disks.extend(physical);
+    c
 }
 
 /// `vm-snapshot-delete`: `{name, snapshot}`.
@@ -1952,7 +2027,7 @@ impl Provider for VmBackupRestore {
             "vm": { "name": name, "action": "restore", "pool": pool, "backup": id },
             "changes": [format!("Create {name} on {pool} from the backup of {vm} taken {stamp}"), format!("{} of virtual disks", gib(size))],
             "warnings": if name == vm {
-                vec!["This restores the same VM, with its TPM and UEFI variables. Restore it under its own name only while the original is gone.".to_owned()]
+                vec!["This restores the same VM, with its TPM and UEFI variables. Restore it under its own name only while the original is gone. Its USB devices are chosen again.".to_owned()]
             } else {
                 vec!["The restored VM is a new VM: new network addresses (MACs), new UEFI variables and an empty TPM, and its passthrough and USB devices are chosen again. Anything the guest sealed to the original's TPM, such as BitLocker, needs its recovery key.".to_owned()]
             },
@@ -2464,14 +2539,12 @@ impl Provider for VmImport {
                 ));
             }
             progress("importing-vms");
-            let tss = nix::unistd::User::from_name("tss")
-                .ok()
-                .flatten()
-                .map(|u| (u.uid.as_raw(), u.gid.as_raw()))
-                .ok_or_else(|| Refusal("user-not-found", "tss".into()))?;
+            let tss = trust::tss_ids()?;
             let root = trust::root_dir(&pool);
             // Clean first, and trusted last: until the marker is written,
-            // nothing here is used, whatever fails on the way.
+            // nothing here is used, whatever fails on the way. A marker the
+            // content brought along goes before anything changes.
+            trust::invalidate_marker(&root)?;
             trust::adopt(&root, tss).map_err(|e| Refusal("vm-import-failed", e))?;
             for c in &configs {
                 let paths = vms.paths(&pool, &c.name)?;
@@ -2833,6 +2906,32 @@ mod tests {
     }
 
     #[test]
+    fn a_roll_back_never_brings_back_host_access_from_the_snapshot() {
+        let (current, _) = base();
+        let mut old = current.clone();
+        old.autostart.enabled = true;
+        old.usb.push(enzimos_server_protocol::VmUsb {
+            vendor_id: "0781".into(),
+            product_id: "5581".into(),
+            name: "USB drive".into(),
+        });
+        old.shared_folders.push(
+            serde_json::from_value(json!({"share": "media", "tag": "media", "readOnly": false}))
+                .unwrap(),
+        );
+        old.backup_schedule = None;
+        old.memory.max_bytes *= 2;
+        let merged = keep_host_side(&old, &current);
+        assert_eq!(merged.autostart, current.autostart);
+        assert!(merged.usb.is_empty() && merged.shared_folders.is_empty());
+        assert_eq!(merged.networks, current.networks);
+        assert_eq!(
+            merged.memory, old.memory,
+            "the machine itself is the snapshot's"
+        );
+    }
+
+    #[test]
     fn a_boot_binding_is_planned_again_before_it_is_applied() {
         let gpu = (
             "0000:02:00.0".to_owned(),
@@ -2860,6 +2959,26 @@ mod tests {
         let e = same_binding(&[gpu], refused).unwrap_err();
         assert_eq!(e.0, "plan-stale");
         assert!(e.1.contains("server's network"));
+    }
+
+    #[test]
+    fn a_deletion_counts_every_snapshot_it_erases() {
+        let inventory = [
+            "tank/vms/win11@vm-20261218-101500".to_owned(),
+            "tank/vms/win11/disk0@vm-20261218-101500".to_owned(),
+            "tank/vms/win11/disk1@vm-20261218-101500".to_owned(),
+            "tank/vms/win11@autosnap_2026-12-01".to_owned(),
+            "tank/vms/win11/disk0@manual".to_owned(),
+        ];
+        assert_eq!(
+            snapshot_summary(&inventory),
+            "3 snapshots (2 not made by this server)"
+        );
+        assert_eq!(
+            snapshot_summary(&["vm-20261218-101500".to_owned()]),
+            "1 snapshot"
+        );
+        assert_eq!(snapshot_summary(&[]), "0 snapshots");
     }
 
     #[test]

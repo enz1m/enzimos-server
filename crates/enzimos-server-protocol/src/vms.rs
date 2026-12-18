@@ -431,6 +431,11 @@ pub struct VmDetails {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_problem: Option<String>,
+    /// Something to act on now: a guest that may still be frozen after a
+    /// snapshot, an autostart held back.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention: Option<String>,
 }
 }
 

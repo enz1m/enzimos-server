@@ -21,4 +21,9 @@ clones: Array<string>,
  * What stops it from starting now, if anything (a missing passthrough
  * device, no KVM, ...).
  */
-startProblem?: string, };
+startProblem?: string, 
+/**
+ * Something to act on now: a guest that may still be frozen after a
+ * snapshot, an autostart held back.
+ */
+attention?: string, };

@@ -314,14 +314,37 @@ pub fn docker_bridge(name: &str) -> bool {
             .is_some_and(|id| id.len() == 12 && id.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// The network interfaces behind a USB device (`1-4`): a USB network adapter.
+/// The network interfaces behind a USB device (`1-4`): a USB network
+/// adapter. An interface whose device cannot be traced counts as behind it.
 pub fn usb_interfaces(root: &Path, port: &str) -> Vec<String> {
     entries(root.join("sys/class/net"))
         .into_iter()
         .filter(|iface| {
-            std::fs::canonicalize(root.join("sys/class/net").join(iface).join("device"))
-                .is_ok_and(|p| p.components().any(|c| c.as_os_str() == port))
+            let device = root.join("sys/class/net").join(iface).join("device");
+            if std::fs::symlink_metadata(&device).is_err() {
+                return false; // virtual: no device at all
+            }
+            std::fs::canonicalize(&device)
+                .map_or(true, |p| p.components().any(|c| c.as_os_str() == port))
         })
+        .collect()
+}
+
+/// Interfaces NetworkManager is bringing up or has up, from
+/// `nmcli -t -f DEVICE,STATE device`: the host's, even before they have an
+/// address.
+pub fn nm_active(listing: &str) -> Vec<String> {
+    listing
+        .lines()
+        .filter_map(|l| l.split_once(':'))
+        .filter(|(_, state)| {
+            !matches!(
+                state.trim(),
+                "disconnected" | "unavailable" | "unmanaged" | ""
+            )
+        })
+        .map(|(dev, _)| dev.replace("\\:", ":"))
+        .filter(|dev| dev != "lo")
         .collect()
 }
 
@@ -703,6 +726,12 @@ mod tests {
     }
 
     #[test]
+    fn interfaces_network_manager_brings_up_are_the_hosts() {
+        let listing = "enx001122:connecting (getting IP configuration)\nenp3s0:connected\nwlan0:disconnected\nvirbr0:connected (externally)\nlo:connected (externally)\nenp4s0:unavailable\ndocker0:unmanaged\n";
+        assert_eq!(nm_active(listing), ["enx001122", "enp3s0", "virbr0"]);
+    }
+
+    #[test]
     fn docker_bridges_are_only_dockers() {
         assert!(docker_bridge("docker0") && docker_bridge("br-0a1b2c3d4e5f"));
         assert!(
@@ -812,6 +841,14 @@ mod tests {
         );
         assert_eq!(usb_interfaces(root, "2-1"), ["enx001122"]);
         assert!(usb_interfaces(root, "1-4").is_empty());
+        // One whose device link leads nowhere is taken to be behind any port.
+        std::fs::create_dir_all(root.join("sys/class/net/enx999")).unwrap();
+        std::os::unix::fs::symlink(
+            "../../../devices/gone",
+            root.join("sys/class/net/enx999/device"),
+        )
+        .unwrap();
+        assert!(usb_interfaces(root, "1-4").contains(&"enx999".to_owned()));
         let lower = lower_devices(root, "br0");
         assert!(
             lower.contains(&"br0".to_owned()) && lower.contains(&"enp3s0".to_owned()),

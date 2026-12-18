@@ -35,6 +35,26 @@ use crate::storage::{inventory, run, try_run};
 /// Where the server keeps runtime files for VMs (domain XML being defined,
 /// the autostart marker).
 pub const RUNTIME_DIR: &str = "/run/enzimos-server-system/vms";
+
+/// VMs the server did not start with itself, and why: one file each.
+const HELD_DIR: &str = "/run/enzimos-server-system/vms/held";
+
+pub fn hold_autostart(name: &str, why: &str) {
+    let _ = std::fs::create_dir_all(HELD_DIR);
+    let _ = std::fs::write(Path::new(HELD_DIR).join(name), why);
+}
+
+pub fn release_autostart(name: &str) {
+    let _ = std::fs::remove_file(Path::new(HELD_DIR).join(name));
+}
+
+/// What the administrator should act on for a VM now, if anything.
+pub fn attention(name: &str) -> Option<String> {
+    if guard::maybe_frozen(name) {
+        return Some("The guest's file systems may still be frozen after a snapshot: the server keeps asking its agent to thaw them. Restarting the VM thaws them for certain.".into());
+    }
+    std::fs::read_to_string(Path::new(HELD_DIR).join(name)).ok()
+}
 /// libvirt's system QEMU driver.
 const CONNECT: &str = "qemu:///system";
 
@@ -712,7 +732,26 @@ pub fn uplinks_from(json: &serde_json::Value) -> Vec<String> {
 pub fn protected_interfaces() -> Result<Vec<String>, String> {
     let out = run("host-unknown", "ip", &["-j", "address", "show"]).map_err(|r| r.1)?;
     let json: serde_json::Value = serde_json::from_str(&out).map_err(|e| e.to_string())?;
-    Ok(protected_from(&json, host::default_route(Path::new("/"))))
+    let mut list = protected_from(&json, host::default_route(Path::new("/")));
+    // Also those still waiting for an address (a lease in progress).
+    for iface in nm_interfaces()? {
+        if !list.contains(&iface) {
+            list.push(iface);
+        }
+    }
+    Ok(list)
+}
+
+/// Interfaces NetworkManager is bringing up or has up; an error when it
+/// cannot be asked.
+fn nm_interfaces() -> Result<Vec<String>, String> {
+    let out = run(
+        "host-unknown",
+        "nmcli",
+        &["-t", "-f", "DEVICE,STATE", "device"],
+    )
+    .map_err(|r| r.1)?;
+    Ok(host::nm_active(&out))
 }
 
 fn protected_from(json: &serde_json::Value, default_route: Option<String>) -> Vec<String> {

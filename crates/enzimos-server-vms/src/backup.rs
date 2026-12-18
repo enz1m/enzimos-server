@@ -224,12 +224,14 @@ pub fn restore_config(
         }
     }
     c.pci.clear();
+    // A USB selector matches any device with the same ids; whatever is
+    // plugged in now is chosen again, also for the same VM.
+    c.usb.clear();
     if !keep_identity {
         c.uuid = new_uuid();
         for nic in &mut c.networks {
             nic.mac = new_mac();
         }
-        c.usb.clear();
         c.backup_schedule = None;
         c.autostart.enabled = false;
     }
@@ -495,5 +497,9 @@ mod tests {
         ));
         assert_eq!(same.uuid, c.uuid);
         assert!(same.pci.is_empty(), "passthrough devices are chosen again");
+        assert!(
+            same.usb.is_empty(),
+            "USB devices are chosen again, also for the same VM"
+        );
     }
 }
