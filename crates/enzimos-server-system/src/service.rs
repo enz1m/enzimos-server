@@ -52,6 +52,7 @@ pub struct Service {
     registry: Registry,
     queries: Queries,
     storage: Option<crate::storage::state::StateFiles>,
+    smart_mount: Option<crate::storage::smart_pools::IntentMount>,
     apps: Option<crate::apps::Apps>,
     allowed_uids: Arc<Vec<u32>>,
     queue: mpsc::UnboundedSender<String>,
@@ -81,6 +82,7 @@ impl Service {
             registry,
             queries: Queries::default(),
             storage: None,
+            smart_mount: None,
             apps: None,
             allowed_uids: Arc::new(allowed_uids),
             queue,
@@ -98,6 +100,14 @@ impl Service {
     /// Exports and restores configuration backups with these apps.
     pub fn with_apps(mut self, apps: crate::apps::Apps) -> Self {
         self.apps = Some(apps);
+        self
+    }
+
+    pub fn with_smart_mount(
+        mut self,
+        mount: Option<crate::storage::smart_pools::IntentMount>,
+    ) -> Self {
+        self.smart_mount = mount;
         self
     }
 
@@ -673,6 +683,26 @@ impl Service {
         Ok(())
     }
 
+    /// Record the UID retirement before SQLite can release its login name.
+    async fn revoke_smart_account(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        uid: String,
+    ) -> Result<(), Error> {
+        self.check_caller(&header, connection).await?;
+        let Some(mount) = self.smart_mount.clone() else {
+            return Ok(());
+        };
+        tokio::task::spawn_blocking(move || {
+            use crate::storage::smart_pools::{AccountEvent, Store};
+            Store::open(mount)?.revoke(&uid, AccountEvent::Deleted)
+        })
+        .await
+        .map_err(|e| Error::Refused(format!("internal: {e}")))??;
+        Ok(())
+    }
+
     /// Removes a server account's share login and its access to every share.
     async fn remove_share_user(
         &self,
@@ -772,6 +802,7 @@ pub trait ServerSystem {
     fn automation(&self, actor: &str, session: &str, request: &str) -> zbus::Result<String>;
     fn query(&self, name: &str, params: &str) -> zbus::Result<String>;
     fn set_share_user(&self, name: &str, password: &str) -> zbus::Result<()>;
+    fn revoke_smart_account(&self, uid: &str) -> zbus::Result<()>;
     fn remove_share_user(&self, name: &str) -> zbus::Result<()>;
     fn set_time_zone(&self, zone: &str) -> zbus::Result<()>;
     fn configure_ups(&self, params: &str) -> zbus::Result<String>;

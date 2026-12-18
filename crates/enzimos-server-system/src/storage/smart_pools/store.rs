@@ -567,6 +567,7 @@ enum Action {
 
 #[derive(Default)]
 struct Grants {
+    deleted: std::collections::BTreeSet<String>,
     epoch: u64,
     issued: BTreeMap<(String, String), (u64, String)>,
 }
@@ -586,9 +587,18 @@ impl Store {
             g.epoch = change.epoch;
             match change.action {
                 Action::Issue { folder, name } => {
+                    require(
+                        !g.deleted.contains(&change.uid),
+                        "grant issued to retired identity",
+                    )?;
                     g.issued.insert((change.uid, folder), (change.epoch, name));
                 }
-                Action::Revoke(_) => g.issued.retain(|(uid, _), _| *uid != change.uid),
+                Action::Revoke(reason) => {
+                    g.issued.retain(|(uid, _), _| *uid != change.uid);
+                    if matches!(reason, AccountEvent::Deleted) {
+                        g.deleted.insert(change.uid);
+                    }
+                }
             }
             Ok(())
         })?;
@@ -597,7 +607,12 @@ impl Store {
 
     fn account_change(&mut self, uid: &str, action: Action) -> Result<u64> {
         require(valid_id(uid), "invalid account identity")?;
-        let epoch = self.grants()?.epoch + 1;
+        let grants = self.grants()?;
+        require(
+            !matches!(action, Action::Issue { .. }) || !grants.deleted.contains(uid),
+            "retired account identity",
+        )?;
+        let epoch = grants.epoch + 1;
         require(epoch <= MAX_EPOCH, "grant epoch exhausted")?;
         self.journal.append(
             ACCOUNTS,

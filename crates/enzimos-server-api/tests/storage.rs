@@ -423,6 +423,18 @@ async fn accounts_and_their_share_passwords() {
         (status, body["code"].as_str()),
         (StatusCode::CONFLICT, Some("self"))
     );
+    system.set(
+        "smart-revoke",
+        json!("refused:storage-state-unavailable: journal missing"),
+    );
+    let (status, _) = send(&state, "DELETE", "/accounts/ben", None, &anna).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (_, accounts) = send(&state, "GET", "/accounts", None, &anna).await;
+    assert_eq!(accounts[1]["name"], "ben");
+    assert!(
+        matches!(system.calls().last(),Some(Call::RevokeSmartAccount{uid}) if accounts[1]["uid128"]==*uid)
+    );
+    system.set("smart-revoke", Value::Null);
     let (status, _) = send(&state, "DELETE", "/accounts/ben", None, &anna).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert!(

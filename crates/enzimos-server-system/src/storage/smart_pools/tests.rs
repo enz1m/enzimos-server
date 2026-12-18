@@ -691,3 +691,17 @@ fn folder_deletion_replays_once_and_restoration_never_resurrects_grants() {
         assert!(folders::steps("smart-folder-purge-deleted", &next, &params, 201).is_err());
     }
 }
+
+#[test]
+fn deleted_uid_cannot_get_new_grants_after_rollback_even_if_name_matches() {
+    let (dir, mut s, _, _, _, _) = setup();
+    let uid = nonce().unwrap();
+    let folder = nonce().unwrap();
+    let old = s.issue(&folder, &uid, "ben").unwrap();
+    s.revoke(&uid, AccountEvent::Deleted).unwrap();
+    drop(s);
+    let mut s = Store::fixture(dir.path(), false).unwrap();
+    assert!(s.issue(&folder, &uid, "ben").is_err());
+    assert!(!s.permits(&folder, &old, Some((&uid, "ben"))).unwrap());
+    assert!(s.issue(&folder, &nonce().unwrap(), "ben").is_ok());
+}

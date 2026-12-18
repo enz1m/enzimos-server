@@ -343,7 +343,7 @@ async fn remove(
     // concurrent join with an already authenticated certificate cannot
     // restore a peer after this point.
     let lookup = name.clone();
-    let (owner, devices) = state
+    let (owner, uid, devices) = state
         .store
         .run(move |conn| {
             let row = store::account_by_name(conn, &lookup)?
@@ -352,7 +352,7 @@ async fn remove(
                 .into_iter()
                 .map(|d| d.id)
                 .collect::<Vec<_>>();
-            Ok((row.id, ids))
+            Ok((row.id, row.uid128, ids))
         })
         .await?;
     for id in &devices {
@@ -362,6 +362,10 @@ async fn remove(
             .call(Call::VpnForgetDevice { device: id.clone() })
             .await?;
     }
+    state
+        .system
+        .call(Call::RevokeSmartAccount { uid: uid.clone() })
+        .await?;
     let fenced = devices.clone();
     let target = name.clone();
     let removed = state
@@ -371,6 +375,13 @@ async fn remove(
             let Some(row) = store::account_by_name(&tx, &target)? else {
                 return Ok(false);
             };
+            if row.uid128 != uid {
+                return Err(Error::new(
+                    StatusCode::CONFLICT,
+                    "account-changed",
+                    "the account changed",
+                ));
+            }
             if row.id != owner
                 || store::devices(&tx, Some(owner))?
                     .iter()

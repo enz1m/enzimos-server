@@ -309,10 +309,11 @@ async fn main() -> ExitCode {
         registry,
         Queries::default(),
         &storage,
-        smart_mount,
+        smart_mount.clone(),
     );
     let (service, worker) = Service::new(store, registry, allowed);
     let service = service
+        .with_smart_mount(smart_mount)
         .with_storage(storage.clone())
         .with_apps(apps.clone())
         .with_queries(

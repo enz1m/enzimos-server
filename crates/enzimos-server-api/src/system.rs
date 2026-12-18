@@ -50,6 +50,9 @@ pub enum Call {
     SetTimeZone {
         zone: String,
     },
+    RevokeSmartAccount {
+        uid: String,
+    },
     RemoveShareUser {
         name: String,
     },
@@ -171,6 +174,9 @@ const CODES: &[&str] = &[
     "user-failed",
     "command-failed",
     "share-config-failed",
+    "smart-record-invalid",
+    "storage-state-unavailable",
+    "smart-provider-failed",
     "snapshot-failed",
     "release-failed",
     "unavailable",
@@ -389,6 +395,10 @@ impl SystemClient for BusSystem {
                     .set_share_user(&name, &password)
                     .await
                     .map(|()| "null".to_owned()),
+                Call::RevokeSmartAccount { uid } => proxy
+                    .revoke_smart_account(&uid)
+                    .await
+                    .map(|()| "null".to_owned()),
                 Call::RemoveShareUser { name } => proxy
                     .remove_share_user(&name)
                     .await
@@ -504,6 +514,7 @@ impl SystemClient for FixedSystem {
             Call::Plan { .. } => "plan".into(),
             Call::Submit { .. } => "submit".into(),
             Call::Status { .. } => "status".into(),
+            Call::RevokeSmartAccount { .. } => "smart-revoke".into(),
             Call::SetShareUser { .. } | Call::RemoveShareUser { .. } => "share-user".into(),
             Call::SetTimeZone { .. } => "set-time-zone".into(),
             Call::BindTpm { .. } => "bind-tpm".into(),
@@ -542,6 +553,7 @@ impl SystemClient for FixedSystem {
                 Some(answer) => Ok(answer),
                 // Share logins succeed unless a test says otherwise.
                 None if key == "replication"
+                    || key == "smart-revoke"
                     || key == "share-user"
                     || key == "set-time-zone"
                     || key == "bind-tpm"
