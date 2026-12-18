@@ -92,3 +92,9 @@ M1-M3Close repeats M1-M3Exhaust with an 8 MiB client window. The
 default 16 MiB window can submit two outstanding writes. Do not conflate
 the status of a pipelined client's close with the server's admission
 decision. The single-request control additionally requires a clean close.
+
+M1-M3Stock leaves the guest's distro library in place and the writer
+marker absent. A 32 MiB tmpfs below a separate Classic Btrfs share
+supplies a reproducible disk-full error. Compare default and single-write
+client windows for a secondary close diagnostic. Only disk full is required
+from the control. Preserve the observed close messages for comparison.

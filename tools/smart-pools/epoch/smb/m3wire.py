@@ -51,6 +51,23 @@ if os.getenv('CLASSIC'):
  state.parent.mkdir(exist_ok=True)
  with state.open('x') as out:
   json.dump({'shares':[dict(name='classic',path=str(classic),source='classic',readOnly=False,access=[dict(user='alice',level='write')])]},out)
+if os.getenv('STOCK'):
+ assert not pathlib.Path('smart-hook-verified').exists()
+ op('smart-folder-share',pool=p,folder=f,users=users,principals=uids)
+ assert 'enzimos:folder' not in pathlib.Path('/run/enzimos-server-system/smart/smb-smart.conf').read_text()
+ limited=classic/'limited'
+ limited.mkdir()
+ sp.run(['mount','-t','tmpfs','-o','size=32M,nodev,nosuid,noexec,uid=20000,mode=0700','tmpfs',str(limited)],check=True)
+ with open('test-input','xb') as datafile:
+  for _ in range(96):datafile.write(os.urandom(1048576))
+ for window in ([],['-b','8388608']):
+  r=sp.run(['smbclient','//127.0.0.1/classic','-U','alice','-m','SMB3','-t','150',*window,'-c','put test-input limited/fill'],env=dict(os.environ,PASSWD=accounts['alice']),capture_output=True,timeout=170)
+  print('STOCK WINDOW',window,r.returncode,(r.stdout+r.stderr)[-300:])
+  assert r.returncode!=0 and b'NT_STATUS_DISK_FULL' in r.stdout+r.stderr
+  assert (limited/'fill').stat().st_size>0
+  (limited/'fill').unlink()
+ print('PASS stock window control')
+ raise SystemExit(0)
 if os.getenv('ACLFAIL'):
  # Unmanaged content requires reconciliation and cannot be overwritten.
  (src/'existing').write_bytes(b'preserve')

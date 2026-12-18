@@ -6,7 +6,12 @@ smbd --version
 test "$(smbd --version)" = "Version 4.25.3"
 test -f /usr/lib/samba/libsmbd-base-private-samba.so
 test ! -d /work
-install -m755 -o root -g root libsmbd-base-private-samba.so /usr/lib/samba/libsmbd-base-private-samba.so
+if [[ ${STOCK:-} == 1 ]]; then
+ pacman -Qo /usr/lib/samba/libsmbd-base-private-samba.so
+ ! cmp -s libsmbd-base-private-samba.so /usr/lib/samba/libsmbd-base-private-samba.so || exit 1
+else
+ install -m755 -o root -g root libsmbd-base-private-samba.so /usr/lib/samba/libsmbd-base-private-samba.so
+fi
 sha256sum /usr/lib/samba/libsmbd-base-private-samba.so
 smbd --version
 test -x /usr/bin/setfacl
@@ -28,5 +33,5 @@ if [[ ${CLASSIC:-} == 1 ]]; then
  mkdir -m750 /srv/classic
  mount -o nodev,nosuid,noexec "$disk" /srv/classic
 fi
-touch smart-hook-verified
+if [[ ${STOCK:-} != 1 ]]; then touch smart-hook-verified; fi
 exec env DRIVER=m3wire.py bash /root/spf/m1.sh
