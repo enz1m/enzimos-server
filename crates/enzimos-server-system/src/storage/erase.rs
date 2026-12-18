@@ -752,6 +752,13 @@ fn refuse_in_use(held: &Held, parts: &[Partition]) -> Result<(), Refusal> {
             return Err(busy(format!("{} is used for swap", held.name)));
         }
     }
+    // Without the ZFS module loaded no pool can be imported.
+    let zfs_loaded = Path::new("/sys/module/zfs")
+        .try_exists()
+        .map_err(|e| unknown(format!("zfs: {e}")))?;
+    if !zfs_loaded {
+        return Ok(());
+    }
     let out = Command::new("zpool")
         .args(["status", "-P", "-L"])
         .output()
