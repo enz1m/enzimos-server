@@ -4,17 +4,26 @@ use super::scripts::{Script, id};
 use super::{DIR, Guard, Mode, now};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+const PREVIEW: &str = r#"set -eu
+source=/srv/pools/media
+destination=/srv/pools/backup
+mountpoint -q "$source"
+mountpoint -q "$destination"
+rsync -a --dry-run --itemize-changes -- "$source/" "$destination/""#;
 const LIMIT: usize = 128 * 1024;
 #[derive(Serialize, Deserialize)]
 pub struct Run {
     pub id: String,
     pub script: String,
+    mode: Mode,
+    dry_run: bool,
     actor: String,
     digest: String,
     trigger: String,
@@ -57,6 +66,8 @@ impl History {
             Run {
                 id: key.clone(),
                 script: script.id.clone(),
+                mode: script.draft.mode.clone(),
+                dry_run: script.draft.source == PREVIEW,
                 actor: actor.into(),
                 digest: script.digest(),
                 trigger: trigger.into(),
@@ -123,10 +134,11 @@ impl Drop for Unit {
         }
     }
 }
-pub fn unit(key: &str, mode: &Mode, pty: bool) -> io::Result<Unit> {
+pub fn unit(key: &str, mode: &Mode, source: Option<&Path>) -> io::Result<Unit> {
     if !crate::operation::valid_id(key) {
         return Err(io::Error::other("Invalid run ID"));
     }
+    let pty = source.is_none();
     let mut cmd = Command::new("/usr/bin/systemd-run");
     cmd.env_clear()
         .env("PATH", "/usr/bin")
@@ -163,6 +175,19 @@ pub fn unit(key: &str, mode: &Mode, pty: bool) -> io::Result<Unit> {
                 "RuntimeMaxSec=15min"
             },
         ]);
+    if let Some(path) = source {
+        cmd.arg("-p").arg(format!(
+            "BindReadOnlyPaths={}:/run/enzimos-approved",
+            path.display()
+        ));
+    } else {
+        cmd.args([
+            "-p",
+            "BindsTo=enzimos-server-api.service",
+            "-p",
+            "After=enzimos-server-api.service",
+        ]);
+    }
     let mut unit = Unit {
         cmd,
         report: None,
@@ -190,6 +215,7 @@ pub fn unit(key: &str, mode: &Mode, pty: bool) -> io::Result<Unit> {
             "PrivateDevices=yes",
             "PrivateNetwork=yes",
             "PrivatePIDs=yes",
+            "PrivateIPC=yes",
             "ProtectProc=invisible",
             "ProtectSystem=strict",
             "ProtectHome=yes",
@@ -249,7 +275,19 @@ fn capture(mut input: impl Read) -> (Vec<u8>, bool) {
 pub fn start(guard: &Guard, s: &Script, actor: &str, trigger: &str) -> io::Result<String> {
     let mut history = History::load()?;
     let key = history.claim(s, actor, trigger)?;
-    let mut unit = unit(&key, &s.draft.mode, false)?;
+    // A unit can read one completed immutable revision. The launch pipe
+    // carries only a one-byte release token, never shell source.
+    let mut staged = tempfile::Builder::new()
+        .prefix(".revision-")
+        .tempfile_in(DIR)?;
+    staged.write_all(s.draft.source.as_bytes())?;
+    staged.as_file().sync_all()?;
+    staged
+        .as_file()
+        .set_permissions(fs::Permissions::from_mode(0o444))?;
+    let staged = staged.into_temp_path();
+    let digest = format!("{:x}", Sha256::digest(s.draft.source.as_bytes()));
+    let mut unit = unit(&key, &s.draft.mode, Some(&staged))?;
     // No interpreter receives user input before the claim is durable.
     guard.audit(actor, trigger, &s.digest(), "claimed")?;
     history.save(guard)?;
@@ -257,7 +295,15 @@ pub fn start(guard: &Guard, s: &Script, actor: &str, trigger: &str) -> io::Resul
         .cmd
         .args([
             "-c",
-            "printf R && exec /usr/bin/bash --noprofile --norc -s 2>&1",
+            r#"set -eu
+hash=$(/usr/bin/sha256sum /run/enzimos-approved)
+[[ ${hash%% *} == "$1" ]]
+printf R
+read -r -N 1 release
+[[ $release == Y ]]
+exec /usr/bin/bash --noprofile --norc /run/enzimos-approved </dev/null 2>&1"#,
+            "approved-script",
+            &digest,
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -273,7 +319,7 @@ pub fn start(guard: &Guard, s: &Script, actor: &str, trigger: &str) -> io::Resul
     };
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = child.stdout.take().unwrap();
-    let source = s.draft.source.clone();
+
     let run = key.clone();
     let script = s.clone();
     let epoch = guard.state.epoch();
@@ -281,6 +327,7 @@ pub fn start(guard: &Guard, s: &Script, actor: &str, trigger: &str) -> io::Resul
         let mut marker = [0];
         let ready = stdout.read_exact(&mut marker).is_ok() && marker == *b"R";
         let writer = std::thread::spawn(move || {
+            let _staged = staged;
             if !ready {
                 return Err(io::Error::other("Unit unavailable"));
             }
@@ -293,8 +340,12 @@ pub fn start(guard: &Guard, s: &Script, actor: &str, trigger: &str) -> io::Resul
             {
                 return Err(io::Error::other("Approval revoked"));
             }
+            if script.draft.mode == Mode::Root && !crate::update::automation_ready() {
+                return Err(io::Error::other("Recovery pending"));
+            }
+            let sent = stdin.write_all(b"Y");
             drop(guard);
-            stdin.write_all(source.as_bytes())
+            sent
         });
         let (bytes, truncated) = capture(stdout);
         let status = child.wait();
@@ -317,19 +368,93 @@ pub fn start(guard: &Guard, s: &Script, actor: &str, trigger: &str) -> io::Resul
     Ok(key)
 }
 
-pub fn stop(key: &str) -> io::Result<()> {
+fn control(args: &[&str]) -> io::Result<std::process::Output> {
+    Command::new("/usr/bin/timeout")
+        .args(["--foreground", "-k", "1", "8", "/usr/bin/systemctl"])
+        .args(args)
+        .output()
+}
+fn unit_name(key: &str) -> io::Result<String> {
     if !crate::operation::valid_id(key) {
         return Err(io::Error::other("Invalid run ID"));
     }
-    if !Command::new("/usr/bin/systemctl")
-        .arg("stop")
-        .arg(format!("enzimos-job-{key}.service"))
-        .status()?
-        .success()
+    Ok(format!("enzimos-job-{key}.service"))
+}
+pub fn active(key: &str) -> io::Result<bool> {
+    Ok(control(&["is-active", "--quiet", &unit_name(key)?])?
+        .status
+        .success())
+}
+fn managed() -> io::Result<Vec<String>> {
+    let out = control(&[
+        "list-units",
+        "--all",
+        "--plain",
+        "--no-legend",
+        "--no-pager",
+        "enzimos-job-*.service",
+    ])?;
+    if !out.status.success() {
+        return Err(io::Error::other("Cannot enumerate automation units"));
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|line| {
+            line.split_whitespace()
+                .next()
+                .and_then(|n| n.strip_prefix("enzimos-job-"))
+                .and_then(|n| n.strip_suffix(".service"))
+                .filter(|id| crate::operation::valid_id(id))
+                .map(String::from)
+                .ok_or_else(|| io::Error::other("Unknown automation unit"))
+        })
+        .collect()
+}
+fn empty(unit: &str) -> io::Result<bool> {
+    for slice in ["system.slice", "enzimos.slice/enzimos-fullaccess.slice"] {
+        let file = Path::new("/sys/fs/cgroup")
+            .join(slice)
+            .join(unit)
+            .join("cgroup.events");
+        match fs::read_to_string(file) {
+            Ok(events) if events.lines().any(|l| l == "populated 0") => (),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Ok(_) => return Ok(false),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(true)
+}
+pub fn stop(key: &str) -> io::Result<()> {
+    let name = unit_name(key)?;
+    let result = control(&["stop", &name])?;
+    if (!result.status.success() && managed()?.iter().any(|id| id == key))
+        || !empty(&name)?
+        || active(key)?
     {
-        return Err(io::Error::other("Could not stop the job"));
+        return Err(io::Error::other("Automation unit has not stopped"));
     }
     Ok(())
+}
+pub fn stop_orphans() -> io::Result<()> {
+    for key in managed()? {
+        stop(&key)?;
+    }
+    Ok(())
+}
+pub fn stop_root() -> io::Result<()> {
+    if !control(&["stop", "enzimos-fullaccess.slice"])?
+        .status
+        .success()
+    {
+        return Err(io::Error::other("Could not stop full access"));
+    }
+    let path = "/sys/fs/cgroup/enzimos.slice/enzimos-fullaccess.slice/cgroup.events";
+    match fs::read_to_string(path) {
+        Ok(events) if events.lines().any(|l| l == "populated 0") => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        _ => Err(io::Error::other("Full access processes are still stopping")),
+    }
 }
 
 #[cfg(test)]

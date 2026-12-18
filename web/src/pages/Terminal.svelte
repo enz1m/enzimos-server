@@ -30,9 +30,19 @@
       term.open(host);
       for (const id of [8, 52]) term.parser.registerOscHandler(id, () => true);
       let queue = Promise.resolve();
+      // Protocol replies and keystrokes share onData. Only actual
+      // keyboard and paste events extend the input deadline.
+      let lastActivity = -Infinity;
+      function activity(event: Event) {
+        if (!event.isTrusted || performance.now() - lastActivity < 1000) return;
+        lastActivity = performance.now();
+        void send("activity").catch(failed);
+      }
+      term.onKey(({domEvent}) => activity(domEvent));
+      host.addEventListener("paste",activity,true);
       term.onData(input => {
         for (const chunk of input.match(/[\s\S]{1,900}/gu) ?? []) {
-          queue = queue.then(async () => { if (!ended) await send("input", {input: chunk}); }).catch(failed);
+          queue = queue.then(async () => { if (!ended) await send("reply", {input: chunk}); }).catch(failed);
         }
       });
       term.onResize(({rows, cols}) => { void send("resize", {rows, cols}).catch(failed); });
@@ -41,7 +51,7 @@
       fit.fit();
       term.focus();
       const heartbeat = setInterval(() => { void send("heartbeat").catch(failed); }, 10000);
-      dispose = () => { clearInterval(heartbeat); resize.disconnect(); term.dispose(); };
+      dispose = () => { host.removeEventListener("paste",activity,true); clearInterval(heartbeat); resize.disconnect(); term.dispose(); };
       while (!ended) {
         const {bytes} = await send("read");
         if (ended) break;

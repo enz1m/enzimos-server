@@ -31,6 +31,9 @@ fn uid_of(name: &str) -> Option<u32> {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    if enzimos_server_system::disable_dumps().is_err() {
+        return ExitCode::FAILURE;
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

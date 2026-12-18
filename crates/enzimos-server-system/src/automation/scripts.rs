@@ -75,7 +75,9 @@ impl Script {
         self.approval.as_ref().is_some_and(|a| {
             a.digest == self.digest()
                 && (self.draft.mode == Mode::Sandbox
-                    || (guard.state.enabled() && a.epoch == guard.state.epoch().to_string()))
+                    || (crate::update::automation_ready()
+                        && guard.state.enabled()
+                        && a.epoch == guard.state.epoch().to_string()))
         })
     }
     pub fn arm(&mut self, actor: &str, epoch: u128, now: i64) -> io::Result<()> {

@@ -3,6 +3,8 @@ Description=enzimOS Server system operations
 Documentation=https://github.com/enz1m/enzimos-server
 
 [Service]
+LimitCORE=0
+CoredumpFilter=0x0
 Type=dbus
 BusName=dev.enzim.ServerSystem1
 ExecStart=/usr/lib/enzimos-server/enzimos-server-system --state-dir /var/lib/enzimos-server-system --allow-user enzimos-server

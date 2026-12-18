@@ -13,6 +13,7 @@ use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 
 struct Terminal {
+    closing: bool,
     owner: String,
     session: String,
     epoch: Option<u128>,
@@ -29,24 +30,30 @@ fn expired(open: u64, idle: u64, lease: u64) -> bool {
 }
 impl Terminal {
     fn valid(&mut self, guard: Option<&Guard>) -> bool {
-        !expired(
-            self.opened.elapsed().as_secs(),
-            self.input.elapsed().as_secs(),
-            self.heartbeat.elapsed().as_secs(),
-        ) && self.epoch.is_none_or(|epoch| {
-            guard.is_some_and(|g| g.state.enabled() && g.state.epoch() == epoch)
-        }) && matches!(self.process.try_wait(), Ok(None))
+        !self.closing
+            && !expired(
+                self.opened.elapsed().as_secs(),
+                self.input.elapsed().as_secs(),
+                self.heartbeat.elapsed().as_secs(),
+            )
+            && self.epoch.is_none_or(|epoch| {
+                guard.is_some_and(|g| g.state.enabled() && g.state.epoch() == epoch)
+            })
+            && matches!(self.process.try_wait(), Ok(None))
     }
 }
-fn close(key: &str, mut term: Terminal) {
-    drop(term.master);
-    std::thread::spawn({
-        let key = key.to_owned();
-        move || {
-            let _ = runner::stop(&key);
-            let _ = term.process.wait();
-        }
-    });
+fn close(key: &str, live: &mut BTreeMap<String, Terminal>) -> io::Result<()> {
+    let Some(t) = live.get_mut(key) else {
+        return Ok(());
+    };
+    t.closing = true;
+    runner::stop(key)?;
+    if t.process.try_wait()?.is_none() {
+        t.process.kill()?;
+        t.process.wait()?;
+    }
+    live.remove(key);
+    Ok(())
 }
 pub fn reap() {
     let guard = Guard::open().ok();
@@ -56,8 +63,8 @@ pub fn reap() {
         .filter_map(|(k, t)| (!t.valid(guard.as_ref())).then_some(k.clone()))
         .collect();
     for key in ended {
-        if let Some(t) = live.remove(&key) {
-            close(&key, t)
+        if let Err(e) = close(&key, &mut live) {
+            tracing::warn!(%e,"retrying terminal shutdown");
         }
     }
 }
@@ -84,9 +91,7 @@ pub(super) fn handle(
             .map(|(k, _)| k.clone())
             .collect();
         for key in keys {
-            if let Some(t) = live.remove(&key) {
-                close(&key, t)
-            }
+            close(&key, &mut live)?;
         }
         return Ok(json!({}));
     }
@@ -103,7 +108,7 @@ pub(super) fn handle(
             None
         };
         let key = scripts::id()?;
-        let mut unit = runner::unit(&key, &mode, true)?;
+        let mut unit = runner::unit(&key, &mode, None)?;
         let pty = openpty(Some(&size(r.rows, r.cols)), None)?;
         fcntl(&pty.master, FcntlArg::F_SETFL(OFlag::O_NONBLOCK))?;
         fcntl(
@@ -121,7 +126,7 @@ pub(super) fn handle(
             .cmd
             .args([
                 "-c",
-                "exec /usr/bin/setsid --wait --ctty /usr/bin/bash --noprofile --norc -i",
+                "read -r -t 10 gate && [[ $gate == ready ]] && exec /usr/bin/setsid --wait --ctty /usr/bin/bash --noprofile --norc -i",
             ])
             .stdin(slave.try_clone()?)
             .stdout(slave.try_clone()?)
@@ -131,6 +136,7 @@ pub(super) fn handle(
         live.insert(
             key.clone(),
             Terminal {
+                closing: true,
                 owner: actor.into(),
                 session: session.into(),
                 epoch,
@@ -142,7 +148,23 @@ pub(super) fn handle(
                 _unit: unit,
             },
         );
-        return Ok(json!({"id":key}));
+        // The master is still private. No shell is released until the
+        // transient unit is visible and stop-by-name is possible.
+        let started = Instant::now();
+        while started.elapsed().as_secs() < 8 {
+            let t = live.get_mut(&key).unwrap();
+            if t.process.try_wait()?.is_some() {
+                break;
+            }
+            if runner::active(&key)? {
+                t.master.write_all(b"ready\n")?;
+                t.closing = false;
+                return Ok(json!({"id":key}));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(80));
+        }
+        close(&key, &mut live)?;
+        return Err(io::Error::other("Terminal could not start"));
     }
     let term = live
         .get_mut(&r.id)
@@ -154,9 +176,7 @@ pub(super) fn handle(
     match r.action.as_str() {
         "terminal-close" => {
             guard.audit(actor, "terminal-close", &r.id, "requested")?;
-            if let Some(t) = live.remove(&r.id) {
-                close(&r.id, t)
-            }
+            close(&r.id, &mut live)?;
         }
         "terminal-heartbeat" => term.heartbeat = Instant::now(),
         "terminal-resize" => {
@@ -175,12 +195,15 @@ pub(super) fn handle(
                 return Err(io::Error::other("Resize failed"));
             }
         }
-        "terminal-input" => {
+        "terminal-activity" => term.input = Instant::now(),
+        "terminal-input" | "terminal-reply" => {
             if r.input.is_empty() || r.input.len() > 4096 {
                 return Err(io::Error::other("Invalid input size"));
             }
             term.master.write_all(r.input.as_bytes())?;
-            term.input = Instant::now();
+            if r.action == "terminal-input" {
+                term.input = Instant::now();
+            }
         }
         "terminal-read" => {
             let mut out = [0; 16384];

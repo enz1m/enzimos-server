@@ -74,6 +74,13 @@ impl Schedule {
             .to_zoned(self.zone.clone());
         let [minute, hour, ..] = self.fields;
         let date = local.date();
+        // One civil minute has a single eligible instant, even if the
+        // earlier occurrence was missed during a fall-back transition.
+        let civil = date.at(local.hour(), local.minute(), 0, 0);
+        let first = civil.to_zoned(self.zone.clone()).ok()?;
+        if first.timestamp().as_second().div_euclid(60) != seconds.div_euclid(60) {
+            return None;
+        }
         (self.matches_date(date)
             && minute & (1 << local.minute()) != 0
             && hour & (1 << local.hour()) != 0)
@@ -117,7 +124,9 @@ impl Schedule {
                         if local.datetime() != civil || local.timestamp().as_second() <= after {
                             continue;
                         }
-                        let key = format!("{date}T{hour:02}:{minute:02}");
+                        let Some(key) = self.occurrence(local.timestamp().as_second()) else {
+                            continue;
+                        };
                         if last.is_none_or(|value| value < key.as_str()) {
                             return Some(key);
                         }
@@ -157,7 +166,8 @@ mod tests {
     fn daylight_saving_gap_and_fold() {
         let s = Schedule::parse("30 1 * * 7", "Europe/Dublin").unwrap();
         let first = s.occurrence(at("2030-10-27T00:30:00Z")).unwrap();
-        assert_eq!(s.occurrence(at("2030-10-27T01:30:00Z")), Some(first));
+        assert_eq!(first, "2030-10-27T01:30");
+        assert_eq!(s.occurrence(at("2030-10-27T01:30:00Z")), None);
         for h in 0..3 {
             assert_eq!(s.occurrence(at(&format!("2030-03-31T0{h}:30:00Z"))), None);
         }

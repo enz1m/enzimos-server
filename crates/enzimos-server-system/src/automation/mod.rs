@@ -51,22 +51,27 @@ impl Library {
             Err(e) => Err(e),
         }
     }
-    fn overview(&self, guard: &Guard) -> Value {
+    fn overview(&self, guard: &Guard, actor: &str) -> Value {
         let time = now();
         let rows:Vec<_>=self.scripts.values().map(|s|json!({
             "next":cron::Schedule::parse(&s.draft.cron,&s.draft.zone).and_then(|c|c.next(time,s.last.as_deref())),
             "id":s.id,"generation":s.generation,"draft":s.draft,"armed":s.armed(guard),"digest":s.digest()
         })).collect();
-        json!({"enabled":guard.state.enabled(),"scripts":rows,"zone":crate::timezone::name()})
+        json!({"actor":actor,"enabled":guard.state.enabled(),"scripts":rows,"zone":crate::timezone::name()})
     }
 }
 
+use std::sync::atomic::{AtomicBool, Ordering};
+static RECONCILED: AtomicBool = AtomicBool::new(false);
 pub fn request(actor: &str, session: &str, raw: &str) -> io::Result<Value> {
     if raw.len() > 512 * 1024 || actor.len() > 128 || session.len() != 64 {
         return Err(io::Error::other("Invalid automation request"));
     }
     let req: Request =
         serde_json::from_str(raw).map_err(|_| io::Error::other("Invalid automation request"))?;
+    if !RECONCILED.load(Ordering::Acquire) && !matches!(req.action.as_str(), "disable" | "logout") {
+        return Err(io::Error::other("Automation recovery pending"));
+    }
     let mut guard = Guard::open()?;
     if req.action == "logout" {
         grants::cancel(session)
@@ -121,7 +126,7 @@ pub fn request(actor: &str, session: &str, raw: &str) -> io::Result<Value> {
             let s = library.current(&req.id, &req.generation)?;
             return Ok(json!({"run":runner::start(&guard,s,actor,"manual")?}));
         }
-        "list" => return Ok(library.overview(&guard)),
+        "list" => return Ok(library.overview(&guard, actor)),
         "save" => {
             selected = library.save(
                 &req.id,
@@ -155,6 +160,7 @@ pub fn request(actor: &str, session: &str, raw: &str) -> io::Result<Value> {
 }
 
 pub fn reconcile() -> io::Result<()> {
+    runner::stop_orphans()?;
     let g = Guard::open()?;
     let mut history = runner::History::load()?;
     for run in &mut history.runs {
@@ -164,7 +170,9 @@ pub fn reconcile() -> io::Result<()> {
             run.status = "interrupted".to_owned();
         }
     }
-    history.save(&g)
+    history.save(&g)?;
+    RECONCILED.store(true, Ordering::Release);
+    Ok(())
 }
 
 pub fn tick() -> io::Result<()> {

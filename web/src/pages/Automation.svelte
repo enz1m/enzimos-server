@@ -7,8 +7,8 @@
   type Mode = "root" | "sandbox";
   type Draft = {name:string; mode:Mode; source:string; cron:string; zone:string};
   type Script = {next:string|null; id:string; generation:string; digest:string; armed:boolean; draft:Draft};
-  type Library = {scripts:Script[]; enabled:boolean; zone:string};
-  type Run = {id:string; actor:string; trigger:string; started:number; status:string; output:string; truncated:boolean};
+  type Library = {actor?:string;scripts:Script[]; enabled:boolean; zone:string};
+  type Run = {id:string; mode:Mode; dry_run:boolean; actor:string; trigger:string; started:number; status:string; output:string; truncated:boolean};
   const report = `jq -r '.disks[] | select(.usedPercent >= 80) | "\\(.name) \\(.usedPercent)%"' /report.json
 jq -r '.unavailable[] | "Unavailable: \\(.)"' /report.json`;
   const preview = `set -eu
@@ -103,7 +103,7 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
       {#if pending !== "terminal-open" && saved}
         <strong>{saved.draft.name} · {saved.draft.mode === "root" ? "Full access (root)" : "Sandbox"}</strong>
         <pre>{saved.draft.source}</pre>
-        {#if pending === "arm"}<p>{saved.draft.cron} · {saved.draft.zone}. This schedule survives sign-out and account changes until disarmed or edited. Turning off full access or rotating the authenticator revokes root schedules.</p>{/if}
+        {#if pending === "arm"}<p>Approval by {library.actor} · {saved.draft.cron} · {saved.draft.zone}. This schedule survives sign-out and account changes until disarmed or edited. Turning off full access or rotating the authenticator revokes root schedules.</p>{/if}
       {/if}
       {#if needsCode}
         <strong>Full access (root) can erase disks, read secrets and permanently change this server.</strong>
@@ -165,7 +165,8 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
     <div class="stack">
       {#each runs as run}
         <details open={run === runs[0]}>
-          <summary>{new Date(run.started*1000).toLocaleString()} · {run.actor} · {run.trigger} · {run.status}</summary>
+          <summary>{new Date(run.started*1000).toLocaleString()} · {run.mode === "root" ? "Full access (root)" : "Sandbox"} · {run.dry_run ? "Preview only — no files copied · " : ""}{run.actor} · {run.trigger} · {run.status}</summary>
+          {#if run.mode === "sandbox"}<small>Report age at refresh · {Math.max(0, Math.floor(Date.now()/1000)-run.started)} s</small>{/if}
           {#if run.status === "running"}<Button onclick={() => act("stop",run.id)}>Stop</Button>{/if}
           <pre>{run.output}{run.truncated ? "\nOutput truncated." : ""}</pre>
         </details>

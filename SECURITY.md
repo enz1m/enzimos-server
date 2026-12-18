@@ -57,3 +57,17 @@ Armed schedules outlive sign-out and dashboard account changes. Disable
 full access or rotate the server authenticator to revoke those approvals.
 Root commands can change any file, bypass resource limits, persist outside
 their unit and alter local logs. Revocation cannot undo those changes.
+
+## Update authority
+
+A dashboard administrator may choose a mirror for the locally pinned
+channel. ServerSystem1 rejects signing material in requests and stored
+operation plans, including previously queued plans. A mirror cannot change
+the verification key.
+
+Only a trusted root operator can provision a signing authority. In a root
+shell on the server, run
+`enzimos-server update-source CHANNEL_URL PUBLIC_KEY_FILE EXPECTED_FINGERPRINT`.
+Check that fingerprint independently. This grants package installation
+authority over the entire server. Physical enrollment of the automation
+authenticator does not change update keys.

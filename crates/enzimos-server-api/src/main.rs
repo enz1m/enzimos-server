@@ -111,6 +111,9 @@ async fn redirect(https_port: u16, uri: Uri, headers: axum::http::HeaderMap) -> 
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    if enzimos_server_system::disable_dumps().is_err() {
+        return ExitCode::FAILURE;
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

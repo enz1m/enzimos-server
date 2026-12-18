@@ -154,14 +154,7 @@ impl Guard {
     pub fn disable(&mut self) -> io::Result<()> {
         self.state.revoke()?;
         self.persist()?;
-        let stopped = std::process::Command::new("/usr/bin/systemctl")
-            .args(["stop", "enzimos-fullaccess.slice"])
-            .status()?;
-        if !stopped.success() {
-            return Err(io::Error::other(
-                "Access revoked, could not confirm all jobs stopped",
-            ));
-        }
+        super::runner::stop_root()?;
         self.audit("system", "revoke", "full-access", "off")
     }
     pub fn approve(&mut self, code: &str, now: i64) -> io::Result<bool> {
