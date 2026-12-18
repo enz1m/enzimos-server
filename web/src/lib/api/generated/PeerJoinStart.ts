@@ -8,4 +8,4 @@ export type PeerJoinStart = {
 /**
  * The other server's name or address, with an optional port.
  */
-address: string, name: string, password: string, totpCode?: string, };
+address: string, caFingerprint: string, name: string, password: string, totpCode?: string, };

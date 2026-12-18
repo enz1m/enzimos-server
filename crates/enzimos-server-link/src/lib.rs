@@ -179,11 +179,11 @@ pub async fn start(
     totp_code: Option<&str>,
     device_name: &str,
 ) -> Result<Pairing, Error> {
-    start_with(host, port, name, password, totp_code, device_name, false).await
+    start_with(host, port, name, password, totp_code, device_name, None).await
 }
 
-/// [`start`], for a desktop (`server_link` false) or for another server
-/// linking to this one.
+/// A server link must verify the fingerprint displayed on the other console
+/// before the first authenticated POST. Desktop pairing has its own flow.
 pub async fn start_with(
     host: &str,
     port: u16,
@@ -191,12 +191,23 @@ pub async fn start_with(
     password: &str,
     totp_code: Option<&str>,
     device_name: &str,
-    server_link: bool,
+    server_pin: Option<&str>,
 ) -> Result<Pairing, Error> {
     let tls: TlsInfo = Client::unverified(host, port)
         .json("GET", "/api/v1/tls", None::<&()>)
         .await?;
     let ca_fingerprint = client::fingerprint(&tls.ca_pem)?;
+    if let Some(expected) = server_pin {
+        let compact: String = expected
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace())
+            .collect();
+        if !compact.eq_ignore_ascii_case(&ca_fingerprint) {
+            return Err(Error::Tls(
+                "Server fingerprint did not match the console".into(),
+            ));
+        }
+    }
     let pinned = Client::pinned(host, port, &tls.ca_pem, None)?;
     let started: PairingStarted = pinned
         .json(
@@ -207,7 +218,7 @@ pub async fn start_with(
                 password: password.to_owned(),
                 totp_code: totp_code.map(str::to_owned),
                 device_name: device_name.to_owned(),
-                server_link,
+                server_link: server_pin.is_some(),
             }),
         )
         .await?;

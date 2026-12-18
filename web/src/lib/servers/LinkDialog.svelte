@@ -31,6 +31,7 @@
   let nearby = $state<NearbyServer[] | null>(null);
   let address = $state("");
   let name = $state("");
+  let caFingerprint = $state("");
   let password = $state("");
   let totp = $state("");
   let needsTotp = $state(false);
@@ -42,7 +43,7 @@
   $effect(() => {
     if (!open) return;
     step = "sign-in";
-    address = name = password = totp = code = error = "";
+    address = name = caFingerprint = password = totp = code = error = "";
     needsTotp = false;
     started = null;
     nearby = null;
@@ -56,7 +57,7 @@
     return describe(e);
   }
 
-  const canStart = $derived(address.trim() !== "" && name.trim() !== "" && password !== "" && (!needsTotp || totp.trim() !== ""));
+  const canStart = $derived(/^[a-f0-9]{64}$/i.test(caFingerprint.replace(/\s/g, "")) && address.trim() !== "" && name.trim() !== "" && password !== "" && (!needsTotp || totp.trim() !== ""));
   const canFinish = $derived(/^\d{6}$/.test(code.replace(/[\s-]/g, "")));
 
   async function signIn() {
@@ -64,7 +65,7 @@
     busy = true;
     error = "";
     try {
-      started = await start({ address: address.trim(), name: name.trim(), password, ...(needsTotp ? { totpCode: totp.trim() } : {}) });
+      started = await start({ caFingerprint, address: address.trim(), name: name.trim(), password, ...(needsTotp ? { totpCode: totp.trim() } : {}) });
       step = "code";
     } catch (e) {
       if (e instanceof ApiFailure && e.code === "totp-required") {
@@ -125,6 +126,7 @@
         </div>
       {/if}
       <TextField label={t("servers-link-address")} bind:value={address} hint={t("servers-link-address-hint")} />
+      <TextField label="Server certificate fingerprint" hint="Type the SHA-256 fingerprint shown on the other server’s console. It is checked before your password is sent." bind:value={caFingerprint} autocomplete="off" />
       <TextField label={t("servers-link-account")} bind:value={name} autocomplete="off" hint={t("servers-link-account-hint")} />
       <TextField label={t("login-password")} type="password" bind:value={password} autocomplete="off" />
       {#if needsTotp}<TextField label={t("servers-link-totp-label")} bind:value={totp} autocomplete="one-time-code" />{/if}

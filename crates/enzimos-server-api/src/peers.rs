@@ -159,7 +159,7 @@ async fn join_start(
         &req.password,
         req.totp_code.as_deref(),
         &this,
-        true,
+        Some(&req.ca_fingerprint),
     )
     .await
     .map_err(link_error)?;

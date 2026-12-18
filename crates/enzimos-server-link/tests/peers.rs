@@ -8,6 +8,23 @@ use serde_json::json;
 
 const PASSWORD: &str = "correct horse battery";
 
+fn fingerprint(server: &Server) -> String {
+    enzimos_server_link::client::fingerprint(&server.pki.ca_pem().unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn wrong_pin_never_starts_credential_exchange() {
+    let source = Server::start_named("source").await;
+    let target = Server::start_named("target").await;
+    let (status,_) = source.admin_raw("POST","/api/v1/peers/join",Some(json!({
+        "address":address(&target),"caFingerprint":fingerprint(&source),"name":"anna","password":PASSWORD
+    }))).await;
+    assert_ne!(status, 200);
+    assert_ne!(status, 201);
+    assert!(target.devices().await.pending.is_empty());
+    assert!(peers(&source).await.peers.is_empty());
+}
+
 fn address(server: &Server) -> String {
     format!("localhost:{}", server.addr.port())
 }
@@ -18,7 +35,7 @@ async fn link(from: &Server, to: &Server) -> Peer {
         .admin(
             "POST",
             "/api/v1/peers/join",
-            Some(json!({"address": address(to), "name": "anna", "password": PASSWORD})),
+            Some(json!({"address": address(to), "caFingerprint":fingerprint(to), "name": "anna", "password": PASSWORD})),
         )
         .await;
     let (_, code) = to.pending_code().await;
@@ -71,7 +88,7 @@ async fn two_servers_link_see_each_other_and_unlink() {
         .admin_raw(
             "POST",
             "/api/v1/peers/join",
-            Some(json!({"address": address(&tower), "name": "anna", "password": PASSWORD})),
+            Some(json!({"address": address(&tower), "caFingerprint":fingerprint(&tower), "name": "anna", "password": PASSWORD})),
         )
         .await;
     assert_eq!(status, 409, "{}", String::from_utf8_lossy(&body));
@@ -93,7 +110,7 @@ async fn a_wrong_code_links_nothing() {
         .admin(
             "POST",
             "/api/v1/peers/join",
-            Some(json!({"address": address(&tower), "name": "anna", "password": PASSWORD})),
+            Some(json!({"address": address(&tower), "caFingerprint":fingerprint(&tower), "name": "anna", "password": PASSWORD})),
         )
         .await;
     let (_, code) = tower.pending_code().await;
@@ -123,7 +140,7 @@ async fn servers_with_one_name_are_not_linked() {
         .admin_raw(
             "POST",
             "/api/v1/peers/join",
-            Some(json!({"address": address(&tower), "name": "anna", "password": PASSWORD})),
+            Some(json!({"address": address(&tower), "caFingerprint":fingerprint(&tower), "name": "anna", "password": PASSWORD})),
         )
         .await;
     assert_eq!(status, 409, "{}", String::from_utf8_lossy(&body));
@@ -148,10 +165,17 @@ async fn a_desktop_cannot_pair_as_a_server() {
         "{refused:?}"
     );
     // A server link that asks for desktop features is refused too.
-    let pairing =
-        enzimos_server_link::start_with("localhost", port, "anna", PASSWORD, None, "nas", true)
-            .await
-            .unwrap();
+    let pairing = enzimos_server_link::start_with(
+        "localhost",
+        port,
+        "anna",
+        PASSWORD,
+        None,
+        "nas",
+        Some(&fingerprint(&tower)),
+    )
+    .await
+    .unwrap();
     let (_, code) = tower.pending_code().await;
     let refused = enzimos_server_link::finish(pairing, &code, &[DeviceFeature::Backups]).await;
     assert!(

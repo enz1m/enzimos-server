@@ -23,6 +23,8 @@ api_type! {
 pub struct PeerJoinStart {
     /// The other server's name or address, with an optional port.
     pub address: String,
+    // Independently checked on the target server console.
+    pub ca_fingerprint: String,
     pub name: String,
     pub password: String,
     #[ts(optional)]
