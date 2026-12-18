@@ -270,6 +270,9 @@ impl Operation {
         let digest = plan_digest(plan);
         progress(self.kind);
         match self.kind {
+            "smart-pool-audit" => {
+                return Ok(json!(s.scan(&base, &layout, crate::storage::now())?));
+            }
             "smart-pool-adjudicate" => {
                 let disks = layout
                     .members
@@ -520,7 +523,7 @@ impl Query for Status {
                     "enrolled"
                 };
                 Ok(
-                    json!({"pool":id,"recordState":state,"schedule":s.schedule(&id)?,"revision":h.tip(),"job":job.map(|j|json!({"id":j.id,"kind":j.operation}))}),
+                    json!({"pool":id,"recordState":state,"audit":h.tip().filter(|_|state=="enrolled").and_then(|r|s.recent_scan(r,crate::storage::now())),"schedule":s.schedule(&id)?,"revision":h.tip(),"job":job.map(|j|json!({"id":j.id,"kind":j.operation}))}),
                 )
             })();
             pools.push(entry.unwrap_or_else(|_| json!({"pool":id,"recordState":"needsDecision"})));
@@ -551,6 +554,7 @@ pub fn register(
         "smart-pool-area-create",
         "smart-pool-disk-add",
         "smart-fast-discard",
+        "smart-pool-audit",
         "smart-pool-disk-remove",
         "smart-pool-disk-replace",
         "smart-pool-disk-rejoin",

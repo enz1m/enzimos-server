@@ -116,6 +116,7 @@ pub enum SmartOperation {
     SmartPoolDiskRejoin,
     SmartPoolAdjudicate,
     SmartPoolScrub,
+    SmartPoolAudit,
     SmartPoolGrow,
     SmartPoolAreaCreate,
     SmartPoolScheduleSet,

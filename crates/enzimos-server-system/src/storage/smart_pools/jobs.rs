@@ -472,6 +472,9 @@ impl Store {
         } else if log.due().is_some_and(|t| t <= now) {
             self.schedule_scrub(base, &layout, &digest(&encode(base)?))?;
         } else {
+            if self.recent_scan(base, now).is_none() {
+                self.scan(base, &layout, now)?;
+            }
             return Ok(());
         }
         self.resume_linux(id)

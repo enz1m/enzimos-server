@@ -4,6 +4,7 @@
 pub mod activation;
 mod adoption;
 mod assembly;
+mod audit;
 pub mod backend;
 mod conversion;
 mod discard;
