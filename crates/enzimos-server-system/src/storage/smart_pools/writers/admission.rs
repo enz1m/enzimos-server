@@ -32,6 +32,7 @@ struct Share {
 pub struct Gate {
     serial: u64,
     epoch: Option<String>,
+    verified_folders: std::collections::BTreeSet<String>,
     active: Option<Ticket>,
     shares: BTreeMap<u128, Share>,
     order: VecDeque<u128>,
@@ -47,6 +48,18 @@ impl Gate {
         }
         self.epoch = Some(epoch.to_owned());
         Ok(())
+    }
+
+    pub(super) fn verified(&mut self, epoch: &str, folder: &str) -> Result<(), Refused> {
+        if self.epoch.as_deref() != Some(epoch) {
+            return Err(Refused::Closed);
+        }
+        self.verified_folders.insert(folder.to_owned());
+        Ok(())
+    }
+
+    pub(super) fn permits_folder(&self, folder: &str) -> bool {
+        self.epoch.is_some() && self.verified_folders.contains(folder)
     }
 
     /// The accounting includes the active request until the post-sync probe.
@@ -118,6 +131,7 @@ impl Gate {
     /// executing request stays charged until completion or proven teardown.
     pub fn fence(&mut self) {
         self.epoch = None;
+        self.verified_folders.clear();
         self.order.clear();
         self.shares.clear();
         self.count = 0;
@@ -228,4 +242,20 @@ mod tests {
         g.open("aaaa456789abcdef0123456789abcdef").unwrap();
         assert_eq!(g.finish(a, E, || panic!()), Err(Refused::Invalid));
     }
+}
+
+#[test]
+fn permissions_are_positive_per_folder_and_expire_with_the_epoch() {
+    let mut gate = Gate::default();
+    let epoch = "a".repeat(32);
+    gate.open(&epoch).unwrap();
+    assert!(!gate.permits_folder("docs"));
+    gate.verified(&epoch, "docs").unwrap();
+    assert!(gate.permits_folder("docs"));
+    assert!(!gate.permits_folder("photos"));
+    gate.fence();
+    assert!(!gate.permits_folder("docs"));
+    gate.open(&"b".repeat(32)).unwrap();
+    assert!(gate.verified(&epoch, "docs").is_err());
+    assert!(!gate.permits_folder("docs"));
 }

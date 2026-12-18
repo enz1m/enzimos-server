@@ -441,9 +441,9 @@ impl Store {
         let verified = super::activation::probe(&revision.pool, layout, a)?;
         require(verified.status.readable, "unreadable folder")?;
         let editors = if qualification_guest()
-            && super::writers::cohort::Cohort::lookup(&revision.pool)
-                .is_some_and(|c| c.head().is_ok_and(|h| h == *revision) && c.area == f.area)
-        {
+            && super::writers::cohort::Cohort::lookup(&revision.pool).is_some_and(|c| {
+                c.head().is_ok_and(|h| h == *revision) && c.area == f.area && c.permits_folder(id)
+            }) {
             f.grants
                 .iter()
                 .filter(|g| g.edit == Some(true) && users.contains_key(&g.account_uid))

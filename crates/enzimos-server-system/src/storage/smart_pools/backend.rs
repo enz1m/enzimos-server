@@ -546,7 +546,7 @@ impl Operation {
                         return Err(invalid("insufficient initial writer headroom"));
                     };
                     let c = s.begin_writers(&head, &home.area)?;
-                    super::audit::initial_acl(&r.pool, home)?;
+                    c.prepare_folder(&s, home)?;
                     (*c.validate(&s)?, c.revision.clone())
                 } else {
                     (next, r)

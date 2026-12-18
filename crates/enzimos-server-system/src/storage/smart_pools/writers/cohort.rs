@@ -111,6 +111,29 @@ impl Cohort {
     pub fn lookup(pool: &str) -> Option<Arc<Self>> {
         POOLS.lock().ok()?.active.get(pool).cloned()
     }
+    pub(in super::super) fn prepare_folder(
+        &self,
+        store: &Store,
+        folder: &super::super::Folder,
+    ) -> Result<()> {
+        let layout = self.validate(store)?;
+        require(
+            folder.area == self.area && layout.folders.contains(folder),
+            "writer folder changed",
+        )?;
+        super::super::audit::initial_acl(&self.revision.pool, folder)?;
+        self.validate(store)?;
+        self.gate
+            .lock()
+            .map_err(|_| unavailable("writer gate unavailable"))?
+            .verified(&self.epoch, &folder.id)
+            .map_err(|_| invalid("writer setup interrupted"))
+    }
+    pub(in super::super) fn permits_folder(&self, folder: &str) -> bool {
+        self.gate
+            .lock()
+            .is_ok_and(|gate| gate.permits_folder(folder))
+    }
     pub fn enqueue(&self, r: &Request) -> std::result::Result<Ticket, Refused> {
         let id = u128::from_str_radix(&r.folder, 16).map_err(|_| Refused::Invalid)?;
         self.gate
@@ -228,6 +251,10 @@ impl Cohort {
     /// Acquire a fresh binding both before dispatch and after the sync.
     /// Loss invalidation is independent of Store and may race either probe.
     pub fn authorize(&self, store: &Store, r: &Request) -> Result<(String, u64)> {
+        require(
+            self.permits_folder(&r.folder),
+            "folder permissions unverified",
+        )?;
         let layout = self.validate(store)?;
         super::super::readiness::writer_binding(store, &self.head()?, &layout, r)
     }
