@@ -51,6 +51,7 @@ impl Server {
             .unwrap();
         let https = enzimos_server_api::serve::https_config(&pki, &identity).unwrap();
         let system = Arc::new(FixedSystem::default());
+        system.set("vpn-forget-device", json!({"removed":1}));
         system.set(
             "storage",
             json!({"shares": [

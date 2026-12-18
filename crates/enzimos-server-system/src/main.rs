@@ -293,7 +293,9 @@ async fn main() -> ExitCode {
     // not survive a restart).
     // The VPN's forwarding rules don't survive a restart.
     tokio::task::spawn_blocking(|| {
-        enzimos_server_system::vpn::guard(&enzimos_server_system::vpn::Store::system().read())
+        if let Err(e) = enzimos_server_system::vpn::refresh() {
+            tracing::error!(%e,"VPN unavailable")
+        }
     });
     // Disks forget their standby timer when they lose power.
     {
@@ -332,9 +334,9 @@ async fn main() -> ExitCode {
                 enzimos_server_system::storage::layout::reconcile_members(&storage);
                 enzimos_server_system::power_settings::apply_spin_down(&storage, false);
                 // Docker may have started since: its chains need the VPN's rules.
-                enzimos_server_system::vpn::guard(
-                    &enzimos_server_system::vpn::Store::system().read(),
-                );
+                if let Err(e) = enzimos_server_system::vpn::refresh() {
+                    tracing::error!(%e,"VPN unavailable")
+                }
             })
             .await;
         }

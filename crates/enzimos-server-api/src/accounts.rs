@@ -339,6 +339,29 @@ async fn remove(
             "you cannot remove your own account",
         ));
     }
+    // Fence every paired identity in the privileged writer first. A
+    // concurrent join with an already authenticated certificate cannot
+    // restore a peer after this point.
+    let lookup = name.clone();
+    let (owner, devices) = state
+        .store
+        .run(move |conn| {
+            let row = store::account_by_name(conn, &lookup)?
+                .ok_or_else(|| Error::new(StatusCode::NOT_FOUND, "not-found", "no such account"))?;
+            let ids = store::devices(conn, Some(row.id))?
+                .into_iter()
+                .map(|d| d.id)
+                .collect::<Vec<_>>();
+            Ok((row.id, ids))
+        })
+        .await?;
+    for id in &devices {
+        state
+            .system
+            .call(Call::VpnForgetDevice { device: id.clone() })
+            .await?;
+    }
+    let fenced = devices.clone();
     let target = name.clone();
     let removed = state
         .store
@@ -347,6 +370,17 @@ async fn remove(
             let Some(row) = store::account_by_name(&tx, &target)? else {
                 return Ok(false);
             };
+            if row.id != owner
+                || store::devices(&tx, Some(owner))?
+                    .iter()
+                    .any(|d| !fenced.contains(&d.id))
+            {
+                return Err(Error::new(
+                    StatusCode::CONFLICT,
+                    "devices-changed",
+                    "Paired devices changed. Review the account again.",
+                ));
+            }
             store::delete_account(&tx, row.id)?;
             if store::admin_count(&tx)? == 0 {
                 return Err(Error::new(
@@ -365,6 +399,11 @@ async fn remove(
             "not-found",
             "no such account",
         ));
+    }
+    for id in devices {
+        let _ = state
+            .updates
+            .send(crate::dashboard::Update::DeviceRemoved(id));
     }
     audit(
         &state,

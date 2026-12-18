@@ -238,6 +238,7 @@ async fn removing_a_device_revokes_it_and_rotates_the_share_password() {
         )
         .await;
 
+    assert!(server.system.calls().iter().any(|c|matches!(c,enzimos_server_api::system::Call::VpnForgetDevice{device} if device==&laptop.info.device.id)));
     let refused = laptop
         .client()
         .unwrap()

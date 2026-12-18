@@ -28,7 +28,10 @@ use crate::storage::{param_str, run, try_run};
 pub const INTERFACE: &str = "enzimos-vpn";
 const UNIT: &str = "wg-quick@enzimos-vpn.service";
 const CONFIG: &str = "/etc/wireguard/enzimos-vpn.conf";
-const SYSCTL: &str = "/etc/sysctl.d/90-enzimos-vpn.conf";
+static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+fn writer() -> Result<std::sync::MutexGuard<'static, ()>, Refusal> {
+    WRITER.lock().map_err(|_| bad("VPN writer unavailable"))
+}
 const TABLE: &str = "enzimos_vpn";
 
 fn bad(what: impl Into<String>) -> Refusal {
@@ -52,6 +55,8 @@ pub struct Peer {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
+    pub generation: u64,
+    pub revoked: std::collections::BTreeSet<String>,
     pub enabled: bool,
     pub port: u16,
     /// The address peers dial: a name or address on the internet that
@@ -69,6 +74,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            generation: 0,
+            revoked: Default::default(),
             enabled: false,
             port: 51820,
             endpoint: String::new(),
@@ -130,11 +137,12 @@ impl Store {
         Self { path: path.into() }
     }
 
-    pub fn read(&self) -> Settings {
-        std::fs::read(&self.path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+    pub fn read(&self) -> Result<Settings, Refusal> {
+        match std::fs::read(&self.path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| bad("VPN state is unreadable")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
+            Err(e) => Err(bad(e.to_string())),
+        }
     }
 
     pub fn write(&self, s: &Settings) -> Result<(), Refusal> {
@@ -159,7 +167,10 @@ fn write_private(path: &Path, body: &[u8]) -> Result<(), Refusal> {
         .map_err(fail)?;
     f.write_all(body).map_err(fail)?;
     f.sync_all().map_err(fail)?;
-    std::fs::rename(&tmp, path).map_err(fail)
+    std::fs::rename(&tmp, path).map_err(fail)?;
+    std::fs::File::open(path.parent().unwrap())
+        .and_then(|d| d.sync_all())
+        .map_err(fail)
 }
 
 /// A new WireGuard key pair: (private, public), base64.
@@ -218,23 +229,45 @@ pub fn server_config(s: &Settings) -> String {
 
 /// The home networks peers can reach when allowed: the server's own IPv4
 /// networks on its wired interfaces.
+/// Only directly attached private IPv4 networks on the dashboard's
+/// wired uplink. Never infer trust from an arbitrary route or a tunnel.
+pub(crate) fn lan_links() -> Vec<(String, String)> {
+    let mut links = Vec::new();
+    for i in crate::network::interfaces() {
+        if !i.primary
+            || !matches!(i.kind.as_str(), "ethernet" | "bond" | "bridge" | "vlan")
+            || !i.port_of.is_empty()
+            || !i
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        {
+            continue;
+        }
+        for address in i.addresses {
+            if let Some(net) = private_net(&address) {
+                links.push((i.name.clone(), net));
+            }
+        }
+    }
+    links.sort();
+    links.dedup();
+    links
+}
+fn private_net(address: &str) -> Option<String> {
+    let (a, b) = address.split_once('/')?;
+    let ip = a.parse::<Ipv4Addr>().ok()?;
+    let bits = b.parse::<u32>().ok()?;
+    if !(8..=30).contains(&bits) {
+        return None;
+    }
+    let mask = u32::MAX << (32 - bits);
+    let start = u32::from(ip) & mask;
+    (Ipv4Addr::from(start).is_private() && Ipv4Addr::from(start | !mask).is_private())
+        .then(|| format!("{}/{bits}", Ipv4Addr::from(start)))
+}
 pub fn lan_subnets() -> Vec<String> {
-    let routes = try_run("ip", &["-j", "-4", "route", "show", "scope", "link"]).unwrap_or_default();
-    let routes: Value = serde_json::from_str(&routes).unwrap_or(Value::Null);
-    let mut out: Vec<String> = routes
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|r| {
-            let dev = r["dev"].as_str().unwrap_or("");
-            dev != INTERFACE && !crate::network::hidden_name(dev)
-        })
-        .filter_map(|r| r["dst"].as_str().map(String::from))
-        .filter(|d| d.contains('/'))
-        .collect();
-    out.sort();
-    out.dedup();
-    out
+    lan_links().into_iter().map(|(_, n)| n).collect()
 }
 
 /// A peer's configuration file. `private_key` is `None` for a peer that
@@ -274,20 +307,30 @@ pub fn peer_config(
 
 /// nftables rules: peers forwarded to the home network and masqueraded
 /// there, or kept to the server.
-pub fn rules(s: &Settings) -> String {
+fn rules(s: &Settings, links: &[(String, String)]) -> String {
     let mut out = format!("table inet {TABLE}\ndelete table inet {TABLE}\n");
     if !s.enabled {
         return out;
     }
-    let forward = if s.lan_access { "accept" } else { "drop" };
-    out.push_str(&format!(
-        "table inet {TABLE} {{\n\tchain forward {{\n\t\ttype filter hook forward priority -1; policy accept;\n\t\tiifname \"{INTERFACE}\" oifname \"{INTERFACE}\" drop\n\t\tiifname \"{INTERFACE}\" {forward}\n\t}}\n"
-    ));
+    let mut nat = String::new();
+    out.push_str(&format!("table inet {TABLE} {{\nchain forward {{ type filter hook forward priority -1; policy accept;\n"));
     if s.lan_access {
+        for (dev, net) in links {
+            let path = format!(
+                "iifname \"{INTERFACE}\" oifname \"{dev}\" ip saddr {} ip daddr {net}",
+                s.subnet
+            );
+            out.push_str(&format!("{path} ct state new,established,related accept\niifname \"{dev}\" oifname \"{INTERFACE}\" ip saddr {net} ip daddr {} ct state established,related accept\n",s.subnet));
+            nat.push_str(&format!("{path} masquerade\n"));
+        }
+    }
+    out.push_str(&format!(
+        "iifname \"{INTERFACE}\" drop\noifname \"{INTERFACE}\" drop\n}}\n"
+    ));
+    if !nat.is_empty() {
         out.push_str(&format!(
-            "\tchain postrouting {{\n\t\ttype nat hook postrouting priority 100; policy accept;\n\t\tip saddr {} oifname != \"{INTERFACE}\" masquerade\n\t}}\n",
-            s.subnet
-        ));
+            "chain postrouting {{ type nat hook postrouting priority 100; policy accept;\n{nat}}}\n"
+        ))
     }
     out.push_str("}\n");
     out
@@ -319,55 +362,78 @@ fn nft(script: &str) -> Result<(), Refusal> {
     }
 }
 
-/// Forwarding, masquerading and Docker's forwarding policy as the settings
-/// say. Run again whenever Docker may have started.
-pub fn guard(s: &Settings) {
-    if let Err(e) = nft(&rules(s)) {
-        tracing::warn!(message = %e.1, "VPN rules not applied");
-    }
-    let lan = s.enabled && s.lan_access;
-    if lan {
-        let _ = std::fs::write(
-            SYSCTL,
-            "# Written by enzimOS Server: VPN peers reach the home network.\nnet.ipv4.ip_forward = 1\n",
-        );
-        let _ = try_run("sysctl", &["-w", "net.ipv4.ip_forward=1"]);
+fn protect(s: &Settings) -> Result<(), Refusal> {
+    let links = if s.enabled && s.lan_access {
+        lan_links()
     } else {
-        let _ = std::fs::remove_file(SYSCTL);
+        Vec::new()
+    };
+    nft(&rules(s, &links))?;
+    if !links.is_empty() {
+        run("vpn-failed", "sysctl", &["-w", "net.ipv4.ip_forward=1"])?;
     }
-    if try_run("iptables", &["-w", "-n", "-L", "DOCKER-USER"]).is_none() {
-        return;
+    Ok(())
+}
+fn stop() -> Result<(), Refusal> {
+    run("vpn-failed", "systemctl", &["stop", UNIT])?;
+    if Path::new("/sys/class/net").join(INTERFACE).exists() {
+        run("vpn-failed", "ip", &["link", "delete", "dev", INTERFACE])?;
     }
-    for dir in ["-i", "-o"] {
-        let rule = [dir, INTERFACE, "-j", "ACCEPT"];
-        let present = try_run(
-            "iptables",
-            &[&["-w", "-C", "DOCKER-USER"][..], &rule].concat(),
-        )
-        .is_some();
-        if lan && !present {
-            let _ = run(
-                "command-failed",
-                "iptables",
-                &[&["-w", "-I", "DOCKER-USER"][..], &rule].concat(),
-            );
-        } else if !lan && present {
-            let _ = try_run(
-                "iptables",
-                &[&["-w", "-D", "DOCKER-USER"][..], &rule].concat(),
-            );
-        }
+    if Path::new("/sys/class/net").join(INTERFACE).exists() {
+        return Err(bad("VPN interface did not stop"));
     }
+    Ok(())
+}
+fn verify(s: &Settings) -> Result<(), Refusal> {
+    let live = run("vpn-failed", "wg", &["show", INTERFACE, "peers"])?;
+    let actual: std::collections::BTreeSet<_> = live.split_whitespace().collect();
+    if actual != s.peers.iter().map(|p| p.public_key.as_str()).collect() {
+        return Err(bad("VPN peer verification failed"));
+    }
+    Ok(())
+}
+fn commit(store: &Store, s: &mut Settings) -> Result<(), Refusal> {
+    s.generation = s
+        .generation
+        .checked_add(1)
+        .ok_or_else(|| bad("VPN generation exhausted"))?;
+    store.write(s)?;
+    reconcile(s)
+}
+fn reconcile(s: &Settings) -> Result<(), Refusal> {
+    if let Err(e) = apply(s) {
+        stop()?;
+        return Err(e);
+    }
+    Ok(())
+}
+pub fn refresh() -> Result<(), Refusal> {
+    let _writer = writer()?;
+    let s = Store::system().read().inspect_err(|_| {
+        let _ = stop();
+    })?;
+    if s.enabled || Path::new(CONFIG).exists() {
+        reconcile(&s)?;
+    }
+    Ok(())
 }
 
 /// Writes the configuration and starts, reloads or stops the VPN.
 pub fn apply(s: &Settings) -> Result<(), Refusal> {
     if !s.enabled {
-        let _ = try_run("systemctl", &["disable", "--now", UNIT]);
-        guard(s);
-        return Ok(());
+        stop()?;
+        if Path::new(CONFIG).exists() {
+            std::fs::remove_file(CONFIG).map_err(|e| bad(e.to_string()))?;
+        }
+        return protect(s);
     }
-    write_private(Path::new(CONFIG), server_config(s).as_bytes())?;
+    // Never enable wg-quick independently of this guard on boot.
+    protect(s)?;
+    let config = server_config(s);
+    write_private(Path::new(CONFIG), config.as_bytes())?;
+    if std::fs::read_to_string(CONFIG).map_err(|e| bad(e.to_string()))? != config {
+        return Err(bad("VPN configuration verification failed"));
+    }
     let running = try_run("systemctl", &["is-active", "--quiet", UNIT]).is_some();
     if running {
         // Peers change without dropping the others' sessions.
@@ -382,17 +448,21 @@ pub fn apply(s: &Settings) -> Result<(), Refusal> {
         let _ = std::fs::remove_file(tmp);
         synced?;
     } else {
-        run("vpn-failed", "systemctl", &["enable", "--now", UNIT])?;
+        run("vpn-failed", "systemctl", &["start", UNIT])?;
     }
-    guard(s);
-    Ok(())
+    verify(s)
 }
 
 fn parse_settings(params: &Value, old: &Settings) -> Result<Settings, Refusal> {
     let mut s = old.clone();
     s.enabled = params["enabled"] == true;
     s.lan_access = params["lanAccess"] == true;
-    s.port = params["port"].as_u64().map_or(s.port, |p| p as u16);
+    if let Some(port) = params.get("port") {
+        s.port = port
+            .as_u64()
+            .and_then(|p| u16::try_from(p).ok())
+            .ok_or_else(|| bad("Invalid VPN port"))?;
+    }
     if s.port < 1024 {
         return Err(bad("use a port from 1024 to 65535 (51820 is usual)"));
     }
@@ -418,9 +488,9 @@ impl Provider for SettingsSet {
     }
 
     fn plan(&self, params: &Value) -> Result<Value, Refusal> {
-        let s = parse_settings(params, &Store::system().read())?;
+        let s = parse_settings(params, &Store::system().read()?)?;
         Ok(
-            json!({ "enabled": s.enabled, "port": s.port, "endpoint": s.endpoint, "lanAccess": s.lan_access }),
+            json!({ "generation":s.generation,"enabled": s.enabled, "port": s.port, "endpoint": s.endpoint, "lanAccess": s.lan_access }),
         )
     }
 
@@ -428,12 +498,15 @@ impl Provider for SettingsSet {
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let store = Store::system();
-                let mut s = parse_settings(&plan, &store.read())?;
+                let _writer = writer()?;
+                let mut s = parse_settings(&plan, &store.read()?)?;
+                if plan["generation"] != s.generation {
+                    return Err(bad("VPN changed, review again"));
+                }
                 if s.private_key.is_empty() {
                     (s.private_key, s.public_key) = keypair()?;
                 }
-                apply(&s)?;
-                store.write(&s)?;
+                commit(&store, &mut s)?;
                 Ok(s.view())
             })
             .await
@@ -452,7 +525,7 @@ impl Provider for PeerRemove {
 
     fn plan(&self, params: &Value) -> Result<Value, Refusal> {
         let id = param_str(params, "id")?;
-        let s = Store::system().read();
+        let s = Store::system().read()?;
         let p = s
             .peers
             .iter()
@@ -465,7 +538,7 @@ impl Provider for PeerRemove {
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let id = param_str(&plan, "id")?.to_owned();
-                remove_peers(|p| p.id == id)
+                remove_peers(None, |p| p.id == id)
             })
             .await
             .map_err(|e| Refusal("internal", e.to_string()))?
@@ -473,21 +546,32 @@ impl Provider for PeerRemove {
     }
 }
 
-fn remove_peers(which: impl Fn(&Peer) -> bool) -> Result<Value, Refusal> {
-    let store = Store::system();
-    let mut s = store.read();
-    let before = s.peers.len();
-    s.peers.retain(|p| !which(p));
-    if s.peers.len() != before {
-        apply(&s)?;
-        store.write(&s)?;
+fn revoke(s: &mut Settings, device: Option<&str>, which: impl Fn(&Peer) -> bool) -> usize {
+    if let Some(id) = device {
+        s.revoked.insert(id.to_owned());
     }
-    Ok(json!({ "removed": before - s.peers.len() }))
+    let before = s.peers.len();
+    s.peers.retain(|p| {
+        if !which(p) {
+            return true;
+        }
+        if let Some(id) = &p.device {
+            s.revoked.insert(id.clone());
+        }
+        false
+    });
+    before - s.peers.len()
 }
-
-/// Forgets the peer of a removed device.
+fn remove_peers(device: Option<&str>, which: impl Fn(&Peer) -> bool) -> Result<Value, Refusal> {
+    let _writer = writer()?;
+    let store = Store::system();
+    let mut s = store.read()?;
+    let removed = revoke(&mut s, device, which);
+    commit(&store, &mut s)?;
+    Ok(json!({"removed":removed}))
+}
 pub fn forget_device(device: &str) -> Result<Value, Refusal> {
-    remove_peers(|p| p.device.as_deref() == Some(device))
+    remove_peers(Some(device), |p| p.device.as_deref() == Some(device))
 }
 
 fn random_id() -> Result<String, Refusal> {
@@ -534,11 +618,18 @@ pub fn add_peer(name: &str, public_key: &str, device: Option<&str>) -> Result<Va
         return Err(bad("not a WireGuard public key"));
     }
     let store = Store::system();
-    let mut s = store.read();
+    let _writer = writer()?;
+    let mut s = store.read()?;
     if !s.enabled {
         return Err(Refusal("vpn-off", "the VPN is off".into()));
     }
     if let Some(d) = device {
+        if s.revoked.contains(d) {
+            return Err(Refusal(
+                "vpn-revoked",
+                "Pair again to request VPN access".into(),
+            ));
+        }
         s.peers.retain(|p| p.device.as_deref() != Some(d));
     }
     let (private, public) = if public_key.is_empty() {
@@ -562,8 +653,7 @@ pub fn add_peer(name: &str, public_key: &str, device: Option<&str>) -> Result<Va
         device: device.map(String::from),
     };
     s.peers.push(peer.clone());
-    apply(&s)?;
-    store.write(&s)?;
+    commit(&store, &mut s)?;
     let lan = lan_subnets();
     let dns = dns_servers();
     Ok(json!({
@@ -607,7 +697,7 @@ impl Query for VpnQuery {
     }
 
     fn run(&self, _params: &Value) -> Result<Value, Refusal> {
-        let s = Store::system().read();
+        let s = Store::system().read()?;
         let mut out = s.view();
         let live = status();
         if let Some(peers) = out["peers"].as_array_mut() {
@@ -681,22 +771,39 @@ mod tests {
     #[test]
     fn rules_follow_the_choice() {
         let mut s = settings();
-        let only = rules(&s);
+        let only = rules(&s, &[]);
         assert!(only.contains("iifname \"enzimos-vpn\" drop") && !only.contains("masquerade"));
         s.lan_access = true;
-        let lan = rules(&s);
+        let lan = rules(&s, &[("eth0".into(), "192.168.1.0/24".into())]);
         assert!(
-            lan.contains("iifname \"enzimos-vpn\" accept")
-                && lan.contains("ip saddr 10.77.0.0/24 oifname != \"enzimos-vpn\" masquerade")
+            lan.contains(
+                "oifname \"eth0\" ip saddr 10.77.0.0/24 ip daddr 192.168.1.0/24 masquerade"
+            ) && lan.contains("ct state established,related accept")
+                && lan.contains("iifname \"enzimos-vpn\" drop")
         );
         s.enabled = false;
         assert_eq!(
-            rules(&s).lines().count(),
+            rules(&s, &[]).lines().count(),
             2,
             "off: the table is only removed"
         );
     }
 
+    #[test]
+    fn revocation_outlives_the_peer() {
+        let mut s = settings();
+        s.peers[0].device = Some("desktop".into());
+        assert_eq!(revoke(&mut s, None, |p| p.id == "p1"), 1);
+        assert!(s.revoked.contains("desktop") && s.peers.is_empty());
+        assert_eq!(revoke(&mut s, Some("other"), |_| false), 0);
+        assert!(s.revoked.contains("other"));
+        assert!(parse_settings(&json!({"port":70716}), &s).is_err());
+        assert_eq!(
+            private_net("192.168.1.5/24").as_deref(),
+            Some("192.168.1.0/24")
+        );
+        assert!(private_net("192.168.1.5/8").is_none());
+    }
     #[test]
     fn settings_and_keys_are_checked() {
         let old = Settings::default();
