@@ -263,6 +263,17 @@ async fn upload(
     let name = at
         .name
         .ok_or_else(|| Error::bad_request("request-invalid", "name"))?;
+    // Checked before any bytes arrive, so a bad name can't leave a hidden
+    // upload behind.
+    if name.is_empty()
+        || name.len() > 255
+        || name == "."
+        || name == ".."
+        || name.contains(['/', '\0'])
+        || name.starts_with(".enzimos-upload-")
+    {
+        return Err(Error::bad_request("request-invalid", "not a file name"));
+    }
     let account = me.account.name.clone();
     let place = json!({ "share": share, "path": at.path });
     let (fd, details) = state
@@ -270,6 +281,15 @@ async fn upload(
         .open_file(&account, "upload", place.clone())
         .await?;
     let temp = details["temp"].as_str().unwrap_or_default().to_owned();
+    let mut params = place;
+    params["temp"] = json!(temp);
+    // Discards the hidden file unless it is named: on a failed commit and
+    // on a cancelled request (the browser went away mid-upload) too.
+    let mut cleanup = Discard {
+        state: state.clone(),
+        account: account.clone(),
+        params: Some(params.clone()),
+    };
     let mut file = tokio::fs::File::from_std(std::fs::File::from(fd));
     let mut stream = body.into_data_stream();
     let written: std::result::Result<(), String> = async {
@@ -281,14 +301,31 @@ async fn upload(
     }
     .await;
     drop(file);
-    let mut params = place;
-    params["temp"] = json!(temp);
     if let Err(e) = written {
-        let _ = files(&state, &account, "discard", params).await;
         return Err(Error::new(StatusCode::BAD_REQUEST, "upload-failed", e));
     }
     params["name"] = json!(name);
-    Ok(Json(files(&state, &account, "commit", params).await?))
+    let committed = files(&state, &account, "commit", params).await?;
+    cleanup.params = None;
+    Ok(Json(committed))
+}
+
+/// Removes an upload's hidden file when dropped, unless it was committed.
+struct Discard {
+    state: AppState,
+    account: String,
+    params: Option<Value>,
+}
+
+impl Drop for Discard {
+    fn drop(&mut self) {
+        if let Some(params) = self.params.take() {
+            let (state, account) = (self.state.clone(), self.account.clone());
+            tokio::spawn(async move {
+                let _ = files(&state, &account, "discard", params).await;
+            });
+        }
+    }
 }
 
 #[cfg(test)]

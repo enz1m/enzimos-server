@@ -89,11 +89,18 @@ pub fn render(shares: &[ShareConfig]) -> String {
                 level
             },
         });
+        // Signed-in accounts get at least what anyone gets: Samba checks a
+        // signed-in user against the lists, never as the guest.
+        let everyone = guest.as_ref().map(|g| ShareAccess {
+            user: format!("@{GROUP}"),
+            level: g.level,
+        });
         let users = |level: Option<ShareLevel>| {
             share
                 .access
                 .iter()
                 .chain(guest.as_ref())
+                .chain(everyone.as_ref())
                 .filter(|a| level.is_none_or(|l| a.level == l))
                 .map(|a| a.user.as_str())
                 .collect::<Vec<_>>()
@@ -712,17 +719,18 @@ mod tests {
             conf[start..].split("\n[").next().unwrap().to_owned()
         };
         let public = section("public");
-        assert!(public.contains("valid users = anna enzimos-guest"));
-        assert!(public.contains("write list = anna enzimos-guest"));
+        // Signed-in accounts not on the list get at least anyone's access.
+        assert!(public.contains("valid users = anna enzimos-guest @enzimos-shares"));
+        assert!(public.contains("write list = anna enzimos-guest @enzimos-shares"));
         assert!(public.contains("guest ok = yes"));
         let photos = section("photos");
-        assert!(photos.contains("valid users = enzimos-guest"));
+        assert!(photos.contains("valid users = enzimos-guest @enzimos-shares"));
         assert!(!photos.contains("write list"));
         assert!(photos.contains("guest ok = yes"));
         assert!(!section("old").contains("write list"));
         let private = section("private");
         assert!(private.contains("guest ok = no"));
-        assert!(!private.contains("enzimos-guest"));
+        assert!(!private.contains("enzimos-guest") && !private.contains("@enzimos-shares"));
     }
 
     #[test]

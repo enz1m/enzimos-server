@@ -374,7 +374,14 @@ pub fn open(
     match mode {
         "read" => {
             let p = place(state, account, params, false)?;
-            let fd = open_beneath(&p.root, &p.path, libc::O_RDONLY | libc::O_NOFOLLOW, 0)?;
+            // Non-blocking, so a FIFO with no writer can't hold the open; anything
+            // but a regular file is refused right after.
+            let fd = open_beneath(
+                &p.root,
+                &p.path,
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+                0,
+            )?;
             let st = fstat(&fd)?;
             if !is_file(&st) {
                 return Err(refuse("request-invalid", "only files can be opened"));
