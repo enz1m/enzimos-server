@@ -1,0 +1,497 @@
+import type { SmartArea } from "../api/generated/SmartArea";
+import type { SmartGrant } from "../api/generated/SmartGrant";
+import type { SmartPreset } from "../api/generated/SmartPreset";
+import type { StorageDisk } from "../api/generated/StorageDisk";
+import type { Operation } from "../api/generated/Operation";
+
+export type Disk = { id: string; byId: string; model: string; serial: string; sizeBytes: number };
+export type Member = { disk: Disk; records_guid: string };
+export type Revision = { installation: string; pool: string; digest: string; txid: string; generation: number };
+export type Folder = {
+  name: string;
+  id: string;
+  area: string;
+  retainedFrom: string | null;
+  retainedUntil: number | null;
+  snapshots: number;
+  grants: SmartGrant[];
+  recordedGrants?: number;
+  publication: string[] | null;
+};
+type Binding = { fs_uuid: string; legs: string[]; preset: SmartPreset };
+type Inventory = {
+  name: string;
+  health: string;
+  members: Member[];
+  retired: Member[];
+  bindings: Binding[];
+  areas: SmartArea[];
+  folders: Folder[];
+  scrubVerified: boolean;
+};
+export type Decision = {
+  expected: { expected: Member; state: string }[];
+  verified: string[];
+  retired: Member[];
+  offlineReady: boolean;
+  affected: string[] | null;
+  revision: Revision;
+  review: null | { pool: string; kind: string; keep: string[]; confirm: string; requiresOffline: boolean };
+};
+export type Pool = {
+  pool: string;
+  recordState: string;
+  revision: Revision | null;
+  inventory?: Inventory;
+  decision?: Decision;
+  planSha256?: string;
+  job?: { id: string; kind: string; name: string; planSha256?: string };
+  provision?: { action: string; confirm: string; revision?: Revision; members?: Member[] };
+  repair?: { action: string; area?: string; member?: string; targets?: string[]; single?: boolean };
+  recovery: {
+    action: string;
+    pool: string;
+    job: string | null;
+    revision: Revision | null;
+    lifecycle: string;
+    reason: string;
+    prerequisite: string;
+    effect: string;
+  };
+  audit?: { folders: Record<string, { uncheckedFiles: number; owners: Record<string, number> }> };
+  schedule?: { days: number; lastCompleted?: number; failedAt?: number; next?: number };
+};
+export type Status = {
+  supported: boolean;
+  version?: number;
+  protected?: string[];
+  pools: Pool[];
+  activity?: { id: string; kind: string; progress: string };
+};
+export type Params = Record<string, unknown>;
+export type Draft = { kind: string; folderName?: string; pool?: Pool; folder?: Folder; area?: string };
+export type Request = { operation: string; params: Params };
+export const presets: SmartPreset[] = ["safe", "superSafe", "fast"];
+export const minimum = { safe: 2, superSafe: 3, fast: 1 };
+export const nameOf = (p: Pool) =>
+  p.inventory?.name ?? p.decision?.review?.confirm ?? p.provision?.confirm ?? p.job?.name ?? p.pool;
+export const writable = (p: Pool) =>
+  p.recordState === "enrolled" &&
+  p.recovery.action === "none" &&
+  !p.job &&
+  p.inventory?.health === "ok" &&
+  p.inventory.areas.length > 0 &&
+  p.inventory.areas.every((a) => a.readable === true && a.writable === true);
+export const eligible = (d: StorageDisk) => d.role.kind === "empty" && !!d.byId && !d.identityShared;
+export const stable = (d: StorageDisk) => [
+  d.disk.id,
+  d.byId,
+  d.disk.serial,
+  d.disk.model,
+  d.disk.sizeBytes,
+  d.identityShared,
+  d.role,
+];
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === "object")
+    return Object.fromEntries(
+      Object.entries(value)
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([k, v]) => [k, canonical(v)]),
+    );
+  return value;
+}
+export const same = (a: unknown, b: unknown) => JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+export function resolved(op: Operation, data: Status) {
+  if (data.activity) return false;
+  if (["completed", "cancelled", "failed"].includes(op.state)) return true;
+  if (op.state !== "uncertain" || !data.supported || !op.planSha256) return false;
+  const prior = (op.plan as { job?: { id: string; pool: string } })?.job;
+  return data.pools.some(
+    (p) =>
+      !["none", "inspect"].includes(p.recovery.action) &&
+      (p.job?.planSha256 === op.planSha256 ||
+        p.planSha256 === op.planSha256 ||
+        (prior && prior.pool === p.pool && prior.id === p.job?.id)),
+  );
+}
+export function ensure(ok: unknown): asserts ok {
+  if (!ok) throw Error("The server could not verify this change. Check the disks and review again.");
+}
+function count(n: unknown) {
+  ensure(typeof n === "number" && Number.isSafeInteger(n) && n >= 0);
+  return n;
+}
+function members(list: Member[]) {
+  ensure(
+    Array.isArray(list) &&
+      new Set(list.map((m) => m.records_guid)).size === list.length &&
+      new Set(list.map((m) => m.disk.id)).size === list.length,
+  );
+  for (const m of list)
+    ensure(m.records_guid && m.disk.id && m.disk.byId && typeof m.disk.serial === "string" && count(m.disk.sizeBytes) > 0);
+}
+export function ready(p: Pool) {
+  const d = p.decision,
+    choice = d?.review;
+  if (
+    !d ||
+    !choice ||
+    !d.offlineReady ||
+    !choice.requiresOffline ||
+    choice.kind !== "smart-pool-adjudicate" ||
+    !choice.confirm ||
+    choice.pool !== p.pool ||
+    !same(p.revision, d.revision)
+  )
+    return false;
+  const verified = d.expected.filter((x) => ["current", "prepared"].includes(x.state)).map((x) => x.expected.records_guid);
+  return verified.length > 0 && same(verified, d.verified) && same(choice.keep, verified);
+}
+export function status(raw: unknown): Status {
+  const s = raw as Status;
+  ensure(Array.isArray(s.pools));
+  if (s.supported === false && !s.pools.length) return s;
+  ensure(s.version === 2 && s.supported === true && (s.activity?.id || Array.isArray(s.protected)));
+  ensure(new Set(s.pools.map((p) => p.pool)).size === s.pools.length);
+  for (const p of s.pools) {
+    const r = p.recovery,
+      i = p.inventory;
+    ensure(
+      p.pool &&
+        r.pool === p.pool &&
+        r.lifecycle === p.recordState &&
+        r.job === (p.job?.id ?? null) &&
+        same(p.revision ?? null, r.revision),
+    );
+    ensure(
+      [
+        "none",
+        "inspect",
+        "adjudicate",
+        "add",
+        "replace",
+        "discard-fast",
+        "import",
+        "finish-import",
+        "abandon-provision",
+        "finish-provision",
+        "discard-provision",
+        "resume",
+        "cancel",
+      ].includes(r.action),
+    );
+    ensure(
+      [r.reason, r.prerequisite, r.effect].every(
+        (value) => typeof value === "string" && (r.action === "none" || value.length > 0),
+      ),
+    );
+    if (["resume", "cancel"].includes(r.action)) ensure(p.job?.id && p.job.kind && p.job.planSha256);
+    if (r.action === "none" && p.recordState !== "destroyed") ensure(writable(p));
+    if (r.action === "adjudicate") ensure(p.decision?.review);
+    if (p.job) ensure(["inspect", "resume", "cancel", "adjudicate"].includes(r.action));
+    if (["replace", "add", "discard-fast"].includes(r.action)) ensure(i && p.repair?.action === r.action);
+    if (p.revision) ensure(p.revision.pool === p.pool && p.revision.txid && p.revision.digest && count(p.revision.generation));
+    if (p.decision) members([...p.decision.expected.map((x) => x.expected), ...p.decision.retired]);
+    if (i) {
+      ensure(
+        new Set(i.areas.map((a) => a.id)).size === i.areas.length &&
+          new Set(i.folders.map((f) => f.id)).size === i.folders.length,
+      );
+      ensure(p.revision && i.name && Array.isArray(i.areas) && Array.isArray(i.folders) && i.bindings.length === i.areas.length);
+      members([...i.members, ...i.retired]);
+      for (const a of i.areas)
+        ensure(
+          presets.includes(a.preset) &&
+            i.bindings.some((b) => b.fs_uuid === a.id && b.preset === a.preset && Array.isArray(b.legs)),
+        );
+      for (const f of i.folders)
+        ensure(f.name && f.id && i.areas.some((a) => a.id === f.area) && (f.publication == null || Array.isArray(f.publication)));
+      if (p.repair?.action === "replace")
+        ensure(
+          i.retired.some((m) => m.records_guid === p.repair?.member) &&
+            p.repair.targets?.length &&
+            typeof p.repair.single === "boolean",
+        );
+      if (p.repair?.action === "discard-fast")
+        ensure(i.areas.some((a) => a.id === p.repair?.area && a.preset === "fast" && !a.readable));
+    }
+  }
+  return s;
+}
+export function protect(disks: StorageDisk[], s: Status | null) {
+  const owned = new Set(s?.protected);
+  const unknown = !s || !!s.activity || (s.supported && !Array.isArray(s.protected));
+  return disks.map((d) => {
+    if (["system", "pool"].includes(d.role.kind)) return d;
+    const owner = s?.pools.find(
+      (p) =>
+        p.inventory?.members.some((m) => m.disk.id === d.disk.id) || p.inventory?.retired.some((m) => m.disk.id === d.disk.id),
+    );
+    if (owner?.inventory) {
+      const i = owner.inventory,
+        m = i.members.find((m) => m.disk.id === d.disk.id);
+      const reason = !m
+        ? "Retired from " + i.name + " · data may remain"
+        : i.bindings.some((a) => a.legs.includes(m.records_guid))
+          ? "Smart pool · " + i.name
+          : "Unused in " + i.name;
+      return { ...d, role: { kind: "inUse" as const, reason } };
+    }
+    if (d.role.kind === "inUse") return d;
+    if (unknown || owned.has(d.disk.id) || d.identityShared || !d.byId)
+      return {
+        ...d,
+        role: {
+          kind: "inUse" as const,
+          reason: unknown
+            ? "Checking pool ownership"
+            : owned.has(d.disk.id)
+              ? "Smart pool recovery disk"
+              : "Disk identity is unavailable or shared",
+        },
+      };
+    return d;
+  });
+}
+export function affected(p: Pool, params: Params) {
+  const i = p.inventory;
+  return (
+    i?.folders.filter((f) =>
+      params.folder
+        ? f.id === params.folder
+        : params.member
+          ? i.bindings.some((a) => a.fs_uuid === f.area && a.legs.includes(String(params.member)))
+          : !params.area || f.area === params.area,
+    ) ?? []
+  );
+}
+
+type Contents = { signatures: unknown[]; partitions: unknown[] };
+type Leg = { member: string; extents: number };
+type Step = {
+  Reassign?: { from: number; to: number; principal: string; name: string; folder: string };
+  RetireMember?: { source: string };
+  Extend?: { area: string; member: string; from: number; to: number };
+  Reconfigure?: { source: string; target?: string };
+};
+type Plan = {
+  area: Binding;
+  erases: string;
+  request: Params;
+  params: Params;
+  revision: Revision;
+  members: Member[];
+  legs: Leg[];
+  contents: Record<string, Contents>;
+  reservation: { erases: boolean; preset: SmartPreset; disk: Disk; contents: Record<string, Contents>; legs: Leg[] };
+  eraseOnly: Member[];
+  steps: Step[];
+  job: { pool: string; id: string; operation: string; plan_digest: string; layout: Inventory };
+  layout: Inventory;
+  transfer: { bound: number; target: string };
+  principals?: Record<string, string>;
+};
+export type Review = {
+  erase: { disk: Disk; contents?: Contents; spare: boolean }[];
+  allocation: { disk: Disk; amount: number }[];
+  total: number;
+  transfer?: number;
+  toUid?: number;
+};
+export function review(
+  op: Operation,
+  req: Request,
+  p: Pool | undefined,
+  disks: StorageDisk[],
+  accounts: { name: string; uid128: string; sharePassword: boolean }[] = [],
+): Review {
+  ensure(
+    op.operation === req.operation &&
+      op.state === "planned" &&
+      /^[a-f0-9]{32}$/.test(op.id) &&
+      /^[a-f0-9]{64}$/.test(op.planSha256),
+  );
+  const plan = op.plan as unknown as Plan,
+    q = req.params,
+    kind = req.operation;
+  const result: Review = { erase: [], allocation: [], total: 0 };
+  const create = kind === "smart-pool-create",
+    add = kind === "smart-pool-disk-add";
+  const echo = create ? plan.request : plan.params;
+  const { principals, ...fields } = echo;
+  ensure(same(fields, q));
+  if (!["smart-folder-share", "smart-pool-reassign-owners"].includes(kind)) ensure(principals === undefined);
+  if (p?.revision && kind !== "smart-pool-import") ensure(same(plan.revision, p.revision));
+  if (p?.job && kind === "smart-pool-job-control")
+    ensure(
+      plan.job.id === p.job.id &&
+        plan.job.pool === p.pool &&
+        plan.job.operation === p.job.kind &&
+        plan.job.plan_digest === p.job.planSha256 &&
+        q.action === p.recovery.action,
+    );
+  if (kind === "smart-pool-import") ensure(plan.layout.name === q.confirm && same(plan.layout.members, q.members));
+  if (kind === "smart-pool-adjudicate" && p) {
+    ensure(ready(p) && same(q.keep, p.decision?.verified));
+    ensure(
+      same(
+        plan.layout.members.map((m) => m.records_guid),
+        q.keep,
+      ),
+    );
+    for (const { expected: m } of p.decision!.expected)
+      ensure([...plan.layout.members, ...plan.layout.retired].some((d) => same(d, m)));
+  }
+  if (add) ensure(plan.reservation.erases === true);
+  if (kind === "smart-pool-area-create") ensure(plan.reservation.preset === q.preset);
+  if (create)
+    ensure(
+      plan.area.preset === q.preset &&
+        same(
+          plan.area.legs,
+          plan.legs.map((l) => l.member),
+        ) &&
+        plan.erases,
+    );
+  if (create || add) {
+    const ids = create ? (q.disks as string[]) : [q.disk];
+    const planned = create ? plan.members.map((m) => m.disk) : [plan.reservation.disk];
+    const contents = create ? plan.contents : plan.reservation.contents;
+    ensure(
+      planned.length &&
+        same(
+          ids,
+          planned.map((d) => d.id),
+        ) &&
+        new Set(ids).size === ids.length &&
+        Object.keys(contents).length === ids.length,
+    );
+    for (const disk of planned) {
+      const live = disks.find((d) => d.disk.id === disk.id),
+        c = contents[disk.byId];
+      ensure(
+        live &&
+          eligible(live) &&
+          live.disk.model === disk.model &&
+          live.disk.serial === disk.serial &&
+          live.disk.sizeBytes === disk.sizeBytes &&
+          live.byId === disk.byId &&
+          c &&
+          Array.isArray(c.signatures) &&
+          Array.isArray(c.partitions),
+      );
+      result.erase.push({ disk, contents: c, spare: true });
+    }
+  }
+  if (create || kind === "smart-pool-area-create" || kind === "smart-pool-grow") {
+    const list = create ? plan.members : p!.inventory!.members;
+    members(list);
+    const growth = kind === "smart-pool-grow";
+    const seen = new Set<string>();
+    const sizes = growth
+      ? plan.steps.flatMap((x) => (x.Extend ? [x.Extend] : []))
+      : (create ? plan.legs : plan.reservation.legs).map((l) => ({
+          member: l.member,
+          area: q.area,
+          from: 0,
+          to: count(l.extents) * 4194304,
+        }));
+    for (const x of sizes) {
+      const disk = list.find((m) => m.records_guid === x.member)?.disk;
+      ensure(disk && !seen.has(x.member) && x.area === q.area && count(x.to) > count(x.from) && x.to <= disk.sizeBytes);
+      seen.add(x.member);
+      const entry = result.erase.find((e) => e.disk.id === disk.id);
+      if (entry) entry.spare = false;
+      result.allocation.push({ disk, amount: x.to - x.from });
+      result.total = count(result.total + x.to - x.from);
+    }
+    if (growth) {
+      const legs = p!.inventory!.bindings.find((a) => a.fs_uuid === q.area)!.legs;
+      ensure(legs.length === seen.size && legs.every((m) => seen.has(m)));
+    } else ensure(seen.size >= minimum[q.preset as SmartPreset]);
+  }
+  if (kind === "smart-pool-destroy" || q.action === "discard-provision" || p?.recordState === "destroyed") {
+    const list = q.action === "discard-provision" ? plan.eraseOnly : (plan.job?.layout ?? plan.layout).members;
+    members(list);
+    ensure(list.length);
+    if (kind === "smart-pool-destroy") ensure(same(p?.inventory?.members, list));
+    result.erase = list.map((m) => ({ disk: m.disk, spare: false }));
+  }
+  if (kind === "smart-folder-preset-set") {
+    ensure(plan.transfer.target === q.target);
+    result.transfer = count(plan.transfer.bound);
+  }
+  if (kind === "smart-folder-share" || kind === "smart-pool-reassign-owners") {
+    const users = q.users as string[];
+    const chosen = accounts.filter((a) => a.sharePassword && users.includes(a.name));
+    if (kind === "smart-pool-reassign-owners") {
+      const steps = plan.steps.flatMap((step) => (step.Reassign ? [step.Reassign] : []));
+      const [x] = steps;
+      ensure(
+        steps.length === 1 &&
+          x.folder === q.folder &&
+          x.from === q.fromUid &&
+          x.name === chosen[0].name &&
+          x.principal === chosen[0].uid128,
+      );
+      result.toUid = count(x.to);
+    }
+    ensure(chosen.length === users.length && same(echo.principals, Object.fromEntries(chosen.map((a) => [a.uid128, a.name]))));
+  }
+  if (kind === "smart-pool-disk-remove" || kind === "smart-pool-disk-replace" || kind === "smart-pool-disk-rejoin") {
+    ensure(
+      plan.steps.at(-1)?.RetireMember?.source === q.member &&
+        plan.steps.every(
+          (x) => !x.Reconfigure || (x.Reconfigure.source === q.member && (x.Reconfigure.target ?? undefined) === q.target),
+        ),
+    );
+  }
+  return result;
+}
+
+export const labels: Record<string, string> = {
+  create: "Create Smart pool",
+  add: "Add disk",
+  area: "Set up protection",
+  folder: "New folder",
+  grow: "Grow shared space",
+  remove: "Move files off this disk",
+  replace: "Replace disk",
+  rejoin: "Rejoin disk",
+  destroy: "Destroy pool",
+  adjudicate: "Review surviving disks",
+  resume: "Resume change",
+  cancel: "Roll back change",
+  "discard-provision": "Erase incomplete pool",
+  "finish-provision": "Finish setup",
+  "abandon-provision": "Abandon setup",
+  "finish-import": "Finish adoption",
+  import: "Import Smart pool",
+  "discard-fast": "Discard Fast data",
+  snapshot: "Take snapshot",
+  share: "Share read-only",
+  move: "Change protection",
+  delete: "Delete folder",
+  restore: "Restore folder",
+  retained: "Restore as separate folder",
+  accept: "Accept change and delete old copy",
+  purge: "Delete permanently",
+  owners: "Reassign owner",
+  scrub: "Check files",
+  audit: "Check file ownership",
+  schedule: "Schedule checks",
+  inspect: "Check recovery",
+};
+export function actionLabel(kind: string, p?: Pool) {
+  if (kind === "cancel" && p?.job?.kind === "smart-pool-disk-remove") return "Stop moving files";
+  if (kind === "resume" && p?.recordState === "destroyed") return "Resume erasing";
+  if (kind === "adjudicate" && !ready(p!)) return "Check recovery";
+  if (kind === "adjudicate" && p?.decision) {
+    const n = p.decision.verified.length,
+      m = p.decision.expected.length - n;
+    return "Use " + n + " verified disk" + (n === 1 ? "" : "s") + (m ? " and leave " + m + " out" : "");
+  }
+  return labels[kind] ?? "Check recovery";
+}

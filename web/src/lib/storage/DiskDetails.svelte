@@ -49,11 +49,11 @@
       showToast("error", describe(e));
     }
   }
-  const empty = $derived(disk.role.kind === "empty");
+  const empty = $derived(disk.role.kind === "empty" && !disk.identityShared && !!disk.byId);
   const running = $derived(!!burnIn && !burnIn.finished);
   // A disk with old data that nothing uses and that has an identity of its
   // own; the root service checks again when it runs.
-  const erasable = $derived(!["empty", "system", "pool", "inUse"].includes(disk.role.kind) && !disk.identityShared);
+  const erasable = $derived(!["empty", "system", "pool", "inUse"].includes(disk.role.kind) && !disk.identityShared && !!disk.byId);
   let eraseOpen = $state(false);
   let burnOpen = $state(false);
   let stopOpen = $state(false);

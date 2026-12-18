@@ -257,7 +257,7 @@ role-note-zfs-host = Last used by { $host }
 ## Pools
 
 pools-title = Pools
-pools-description = Pools combine disks into one place for your files. Most keep copies or parity, so a failed disk loses nothing.
+pools-description = Classic pools combine disks using one layout. Keep a separate backup of your files.
 pools-new = New pool
 pools-none = No pools yet
 pools-none-hint = { $count ->
@@ -1855,6 +1855,7 @@ net-share-effect-vms = VMs and apps set to “home network” get addresses from
 vpn-peers = Phones and laptops
 vpn-peer-remove-button = Remove…
 nav-automation = Automation
+
 ## Virtual machines
 
 nav-vms = Virtual machines
@@ -2421,3 +2422,11 @@ vms-foreign-import = Import…
 vms-foreign-import-title = Import the VMs on { $pool }?
 vms-foreign-imported = VMs imported
 step-importing-vms = Importing…
+
+smart-intro = Smart pools let you choose protection for each folder. Classic pools use one layout.
+smart-safe = Safe
+smart-superSafe = Super safe
+smart-fast = Fast
+smart-safe-help = Keeps two copies on different disks. With both copies healthy, files can survive one disk failing.
+smart-superSafe-help = Keeps three copies on different disks. With all copies healthy, files can survive two disks failing.
+smart-fast-help = No protection. One failed disk can cost you every Fast folder.

@@ -1,0 +1,431 @@
+<script lang="ts">
+  import { tick } from "svelte";
+  import { api } from "../../lib/api/client";
+  import type { PresetCapacity } from "../../lib/api/generated/PresetCapacity";
+  import type { SmartArea } from "../../lib/api/generated/SmartArea";
+  import { Badge, Button, Dialog, Row, Section, Icon } from "../../lib/ui";
+  import { bytes } from "../../lib/format";
+  import { t } from "../../lib/i18n";
+  import SmartFolder from "./SmartFolder.svelte";
+  import {
+    actionLabel,
+    ensure,
+    labels,
+    nameOf,
+    ready,
+    same,
+    writable,
+    type Draft,
+    type Pool,
+    type Revision,
+  } from "../../lib/storage/smart";
+  let {
+    pool,
+    enabled,
+    change,
+    refresh,
+  }: { pool: Pool; enabled: boolean; change: (d: Draft) => void; refresh: (check: boolean) => Promise<boolean> } = $props();
+  const id = $props.id();
+  const i = $derived(pool.inventory),
+    name = $derived(nameOf(pool)),
+    r = $derived(pool.recovery);
+  const can = $derived(enabled && writable(pool));
+  const blocked = $derived(!writable(pool));
+  const action = $derived(r.action === "adjudicate" && !ready(pool) ? "inspect" : r.action);
+  const folders = $derived(i?.folders.filter((f) => !f.retainedUntil) ?? []);
+  const readable = $derived(folders.filter((f) => i?.areas.find((a) => a.id === f.area)?.readable).map((f) => f.name));
+  const missing = $derived(i?.retired.filter((m) => i?.bindings.some((a) => a.legs.includes(m.records_guid))) ?? []);
+  let panel = $state(""),
+    open = $state(false),
+    selected = $state(""),
+    lost = $state<string[]>([]);
+  let message = $state(""),
+    forecast = $state<{ profileAfterLoss: SmartArea; folders: string[] }[]>([]);
+  let capacity = $state<
+    { capacity: PresetCapacity; writableEstimateKnown: boolean; witness?: { member: string; extents: number }[] }[]
+  >([]);
+  let heading = $state<HTMLElement>();
+  let region = $state<HTMLElement>();
+  const folder = $derived(i?.folders.find((f) => f.id === selected));
+  const level = $derived(i?.areas.find((a) => a.id === selected));
+  const titles: Record<string, string> = {
+    folder: "Folder",
+    space: "Space and protection",
+    change: "Change pool",
+    rescue: "Check recovery",
+    disks: "Pool disks",
+  };
+  let request = 0;
+  function show(which: string, target = "") {
+    selected = target;
+    panel = which;
+    open = true;
+    message = "";
+    forecast = [];
+    lost = [];
+  }
+  async function begin(kind: string) {
+    if (kind === "inspect") {
+      show("rescue");
+      return;
+    }
+    const draft = { kind, pool, folder, area: level?.id };
+    open = false;
+    await tick();
+    change(draft);
+  }
+  async function inspect(kind: "space" | "failure-preview" | "recovery-kit") {
+    const seq = ++request,
+      rev = pool.revision;
+    message = "Checking…";
+    try {
+      const data = (await api.smartForecast(kind, { pool: pool.pool, ...(kind === "failure-preview" ? { lost } : {}) })) as {
+        revision: Revision;
+        presets: typeof capacity;
+        areas: typeof forecast;
+        readOnly: boolean;
+        schema: number;
+      };
+      if (seq !== request || !same(pool.revision, rev)) return;
+      ensure(rev && same(data.revision, rev));
+      if (kind === "space") {
+        ensure(Array.isArray(data.presets));
+        capacity = data.presets;
+      } else if (kind === "failure-preview") {
+        ensure(Array.isArray(data.areas));
+        forecast = data.areas;
+      } else {
+        ensure(data.readOnly && data.schema === 1);
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+        a.download = name + "-recovery.json";
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      }
+      message = "";
+    } catch {
+      if (seq === request) message = "The current pool could not be verified. Check recovery at the console.";
+    }
+  }
+  const revision = $derived(pool.revision?.txid);
+  $effect(() => {
+    revision;
+    request++;
+    capacity = [];
+    forecast = [];
+    message = "";
+  });
+  $effect.pre(() => {
+    r.action;
+    const focus = document.activeElement;
+    if (focus && region?.contains(focus))
+      void tick().then(() => {
+        if ((!focus.isConnected || focus.matches(":disabled")) && !document.querySelector("dialog[open]")) heading?.focus();
+      });
+  });
+  const tolerance = (a: SmartArea) =>
+    a.preset === "fast"
+      ? "No protection"
+      : !i?.scrubVerified || a.salvage === "unknown"
+        ? "Protection hasn’t been checked"
+        : a.redundancy + " more disk failure" + (a.redundancy === 1 ? "" : "s") + " tolerated";
+  const estimate = (a: SmartArea) => {
+    const entry = capacity.find((x) => x.capacity.preset === a.preset);
+    return can && entry?.writableEstimateKnown
+      ? bytes(entry.capacity.aggregateFreeBytes)
+      : blocked
+        ? "Writes blocked"
+        : "Unknown";
+  };
+</script>
+
+<div class="smart" bind:this={region}>
+  <header>
+    <div>
+      <h2 tabindex="-1" bind:this={heading}>{name}</h2>
+      <span>
+        Smart pool{#if i}
+          · {i.members.length} connected{#if missing.length}
+            · {missing.length} missing{/if}{/if}
+      </span>
+    </div>
+    {#if !blocked}
+      <div class="buttons">
+        <Button disabled={!can} onclick={() => begin("folder")} icon="plus">
+          New folder<span class="sr"> in {name}</span>
+        </Button><Button disabled={!can} onclick={() => show("change")}>Change pool<span class="sr"> {name}</span></Button>
+      </div>
+    {:else}<Badge tone="warning">{i?.areas.some((a) => a.readable) ? "Read-only" : "Access paused"}</Badge>{/if}
+  </header>
+  <Section>
+    {#if blocked}
+      <div class="warning">
+        <Icon name="triangle-alert" size={18} />
+        <div id={id + "-warning"}>
+          <strong>Changes are blocked for {name}.</strong>
+          {#if (action === "add" || action === "replace") && missing.length === 1 && i?.areas.some((a) => a.preset === "superSafe")}Still
+            read-only. One more disk needs replacing.{/if}
+          {r.reason}
+          {r.prerequisite}
+          {#if readable.length}<div>Can open locally · {readable.join(", ")}</div>{/if}
+          {#if pool.decision && !ready(pool)}<div>Reconnect missing disks and check the pool at the console.</div>{/if}
+        </div>
+        <button class="recovery" aria-describedby={id + "-warning"} disabled={!enabled} onclick={() => begin(action)}>
+          {action === "adjudicate" ? "Review surviving disks" : actionLabel(action, pool)}<span class="sr"> for {name}</span>
+        </button>
+      </div>
+    {/if}
+    {#each i?.areas ?? [] as a (a.id)}
+      <Row
+        icon={a.preset === "fast" ? "zap" : "shield"}
+        title={t("smart-" + a.preset) + " · " + name}
+        subtitle={(a.readable ? "Readable" : "Unavailable") +
+          " · " +
+          (blocked ? "Writes blocked" : can ? "Writable" : "Changes paused") +
+          " · " +
+          tolerance(a)}
+        onclick={() => {
+          show("space", a.id);
+          void inspect("space");
+        }}
+      >
+        {#snippet trailing()}<Badge tone={a.preset === "fast" || blocked ? "warning" : "neutral"}>
+            {folders.filter((f) => f.area === a.id).length}
+            {folders.filter((f) => f.area === a.id).length === 1 ? "folder" : "folders"}
+          </Badge>{/snippet}
+      </Row>
+    {/each}
+    {#each folders as f (f.id)}<SmartFolder {pool} folder={f} select={() => show("folder", f.id)} />{/each}
+    {#if i?.folders.some((f) => f.retainedUntil)}
+      <h3>Recently deleted and old copies</h3>
+      {#each i.folders.filter((f) => f.retainedUntil) as f (f.id)}<SmartFolder
+          {pool}
+          folder={f}
+          select={() => show("folder", f.id)}
+        />{/each}
+    {/if}
+    {#if i}<Row
+        icon="hard-drive"
+        title={"Disks in " + name}
+        subtitle={[...i.members, ...missing].map((m) => m.disk.model + " · " + m.disk.serial).join("  /  ")}
+        onclick={() => show("disks")}
+      />{/if}
+    {#if action !== "inspect"}<Row
+        icon="info"
+        title={"Check recovery for " + name}
+        subtitle="Inspect disk loss, export a kit or find rescue instructions"
+        onclick={() => show("rescue")}
+      />{/if}
+  </Section>
+</div>
+
+<Dialog bind:open wide title={(panel === "folder" ? folder?.name : titles[panel]) + " · " + name}>
+  <div class="stack">
+    {#if blocked}<p class="notice">Changes are blocked for {name}. {r.reason}</p>{/if}
+    {#if panel === "change" && can}
+      {#each ["add", "area", "grow", "replace", "remove", "scrub", "schedule", "audit", "destroy"] as kind}
+        {#if kind !== "area" || i?.areas.length !== 3}
+          <Row title={labels[kind]} icon={kind === "destroy" ? "trash-2" : "chevron-right"} onclick={() => begin(kind)} />
+        {/if}
+      {/each}
+      <p>
+        Checks · {pool.schedule?.days ? "Every " + pool.schedule.days + " days" : "Off"} · Last completed {pool.schedule
+          ?.lastCompleted
+          ? new Date(pool.schedule.lastCompleted * 1000).toLocaleString()
+          : "Unknown"}
+      </p>
+    {:else if panel === "space" && level}
+      <strong>{t("smart-" + level.preset)}</strong>
+      <p>{t("smart-" + level.preset + "-help")}</p>
+      <p>Estimated available · {estimate(level)}</p>
+      {#each capacity.filter((x) => x.capacity.preset === level?.preset) as entry}
+        <p>Physical disks · {bytes(i?.members.reduce((n, m) => n + m.disk.sizeBytes, 0) ?? 0)}</p>
+        <p>
+          Before reserves · {bytes(entry.capacity.rawBytes)}<br />Additional allocation · {bytes(
+            entry.capacity.allocatableBytes,
+          )}<br />Recovery reserve · {bytes(entry.capacity.reservedBytes)}
+        </p>
+        {#each entry.witness ?? [] as leg}
+          {@const disk = i?.members.find((m) => m.records_guid === leg.member)?.disk}
+          {#if disk}<p>{disk.serial} · {disk.id} · {bytes(leg.extents * 4194304)} available for allocation</p>{/if}
+        {/each}
+        <p>Levels share the same disks. Their estimates cannot be added together.</p>
+      {/each}
+      {#if can}<Row title={labels.grow} onclick={() => begin("grow")} />{/if}
+    {:else if panel === "folder" && folder}
+      {@const area = i?.areas.find((a) => a.id === folder?.area)}
+      <p>{t("smart-" + area?.preset)} · {folder.snapshots} snapshots · {area?.readable ? "Readable" : "Unavailable"}</p>
+      <p>
+        {pool.audit?.folders?.[folder.id]
+          ? pool.audit.folders[folder.id].uncheckedFiles + " files outside protection checks"
+          : "File coverage not checked"}
+      </p>
+      <p>
+        {folder.publication?.length
+          ? "Published read-only for " + folder.publication.join(", ")
+          : folder.publication
+            ? "Not shared"
+            : "Sharing unknown"}
+      </p>
+      {#if can}
+        {#each folder.retainedUntil ? (folder.retainedFrom ? ["retained", "accept"] : ["restore", "purge"]) : ["snapshot", "share", "move", "owners", "delete"] as kind}
+          {#if !["owners", "share"].includes(kind) || Array.isArray(folder.grants)}
+            <Row title={labels[kind]} onclick={() => begin(kind)} />
+          {/if}
+        {/each}
+      {/if}
+    {:else if panel === "disks" && i}
+      {#each [...i.members, ...i.retired] as m (m.records_guid)}
+        <Row
+          icon="hard-drive"
+          title={m.disk.model + " · " + bytes(m.disk.sizeBytes)}
+          subtitle={m.disk.serial + " · " + m.disk.id}
+          detail={i.retired.includes(m)
+            ? missing.includes(m)
+              ? "Missing"
+              : "Retired · data may remain"
+            : i.bindings
+                .filter((a) => a.legs.includes(m.records_guid))
+                .map((a) => t("smart-" + a.preset))
+                .join(", ") || "Unused in " + name}
+        />
+      {/each}
+    {:else if panel === "rescue"}
+      <p>Pool ID · {pool.pool}</p>
+      {#if !pool.decision && !i}<p>
+          No verified history is available here. Do not initialize these disks. Check the original members at the console.
+        </p>{/if}
+      {#if pool.decision}
+        {#each pool.decision.expected as d}<Row
+            title={d.expected.disk.model + " · " + d.state}
+            subtitle={d.expected.disk.serial + " · " + d.expected.disk.id}
+          />{/each}
+        <p>
+          {pool.decision.review
+            ? "Take the pool offline and deactivate excluded disks at the console."
+            : "No verified history is available. Do not initialize these disks."}
+        </p>
+      {/if}
+      <strong>Read-only rescue at the server console</strong>
+      <p>
+        Take the pool offline. Use the pool ID and verified storage mount with the console rescue tool. The “Before recovery” view
+        skips log replay and can omit recent changes. Recovered view needs every disk and temporary overlay space. Copy files to
+        separate storage. Never replay on the originals.
+      </p>
+      {#if i}
+        <Button onclick={() => inspect("recovery-kit")}>Download recovery kit</Button>
+        <p>Keep this sensitive file elsewhere. It describes the pool and contains no file data.</p>
+        <fieldset>
+          <legend>Simulate losing disks</legend>
+          {#each i.members as m}<label>
+              <input type="checkbox" value={m.records_guid} bind:group={lost} onchange={() => (forecast = [])} />{m.disk.model} · {m
+                .disk.serial} · {m.disk.id}
+            </label>{/each}
+        </fieldset>
+        <Button disabled={!lost.length} onclick={() => inspect("failure-preview")}>Simulate disk loss</Button>
+        {#each forecast as item}<p>
+            Simulation · {t("smart-" + item.profileAfterLoss.preset)} · {item.profileAfterLoss.readable
+              ? "Readable"
+              : "Unavailable"} · {i.folders
+              .filter((f) => item.folders.includes(f.id))
+              .map((f) => f.name)
+              .join(", ")}
+          </p>{/each}
+      {/if}
+      <Button
+        onclick={() => {
+          open = false;
+          void refresh(true);
+        }}
+      >
+        Check again
+      </Button>
+    {/if}
+    {#if message}<p role="status">{message}</p>{/if}
+  </div>
+  {#snippet actions()}<Button autofocus onclick={() => (open = false)}>Close</Button>{/snippet}
+</Dialog>
+
+<style>
+  .smart,
+  .stack,
+  fieldset {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  header,
+  .buttons,
+  .warning {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  header {
+    justify-content: space-between;
+  }
+  h2,
+  h3,
+  p {
+    margin: 0;
+  }
+  h2 {
+    font-size: var(--enz-text-title);
+    font-weight: 600;
+  }
+  h3 {
+    font-size: 14px;
+    padding: 12px;
+  }
+  header span,
+  .stack p {
+    color: var(--enz-text-muted);
+  }
+  .stack p {
+    line-height: 1.55;
+  }
+  .warning,
+  .notice {
+    padding: 14px;
+    margin: 4px 0;
+    border-radius: 10px;
+    background: var(--enz-warning-soft);
+    line-height: 1.55;
+  }
+  .warning div {
+    flex: 1 1 270px;
+  }
+  .warning strong {
+    display: block;
+  }
+  .recovery {
+    background: var(--enz-surface);
+    border: 1px solid var(--enz-border-strong);
+    color: var(--enz-text);
+    font: inherit;
+    font-weight: 600;
+    padding: 6px 12px;
+    border-radius: 24px;
+    cursor: pointer;
+  }
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  fieldset {
+    border: 1px solid var(--enz-border);
+    border-radius: 10px;
+    padding: 12px;
+  }
+  label {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+</style>

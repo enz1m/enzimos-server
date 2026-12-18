@@ -1,5 +1,9 @@
 <script lang="ts">
-  import { tick, untrack } from "svelte";
+  import SmartPool from "./SmartPool.svelte";
+  import SmartChange from "../../lib/storage/SmartChange.svelte";
+  import type {Account} from "../../lib/api/generated/Account";
+  import {status, writable, resolved, eligible, protect, stable, type Status, type Draft} from "../../lib/storage/smart";
+  import { onMount, tick, untrack } from "svelte";
   import type { Pool } from "../../lib/api/generated/Pool";
   import type { StorageOverview } from "../../lib/api/generated/StorageOverview";
   import type { PoolCheck } from "../../lib/api/generated/PoolCheck";
@@ -15,13 +19,17 @@
   import { Badge, Button, Dialog, Icon, Meter, PageHeader, Row, Section, Segmented, Select, TextField, showToast } from "../../lib/ui";
 
   let {
-    storage,
+    storage: initialStorage,
+    accounts,
+    loadStorage,
     onchanged,
     tab = $bindable("pools"),
     preview,
     openDisk,
   }: {
     storage: StorageOverview;
+    accounts: Account[];
+    loadStorage:typeof api.storage;
     onchanged: () => void;
     tab?: string;
     /** Opens the change chooser, or one change, on the first pool (screenshots). */
@@ -30,8 +38,134 @@
     openDisk?: string;
   } = $props();
 
+  let smart = $state<Status | null>(null);
+  let unavailable = $state(false);
+  let revision = 0;
+  let latest = $state<StorageOverview>();
+  let draft = $state<Draft>();
+  let choosing = $state(false);
+  const pendingKey = location.pathname.endsWith("/demo.html") ? "smart-pending-demo" : "smart-pending";
+  let pending = $state(localStorage.getItem(pendingKey) ?? "");
+  let terminal = $state("");
+  let live = $state("");
+  const raw = $derived(latest ?? initialStorage);
+  const storage = $derived({ ...raw, disks: protect(raw.disks, smart) });
+  const stamp = $derived(JSON.stringify(storage.disks.map(stable).sort((a, b) => String(a[0]).localeCompare(String(b[0])))));
+  const items = $derived(
+    (smart?.pools ?? [])
+      .filter((p) => p.recordState !== "destroyed" || p.job)
+      .sort((a, b) => Number(a.recovery.action === "none") - Number(b.recovery.action === "none")),
+  );
+  const enabled = $derived(smart?.supported === true && !smart.activity && !pending && !unavailable);
+  let origin: HTMLElement | null = null;
+  function openSmart(next: Draft) {
+    if (!enabled) return;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active !== document.body && !active.closest("dialog")) origin = active;
+    draft = next;
+  }
+  async function closeSmart() {
+    const target = origin;
+    draft = undefined;
+    await tick();
+    if (target?.isConnected && !target.matches(":disabled") && !document.querySelector("dialog[open]")) target.focus();
+  }
+  let continuation: { id: string; name: string; pool: string; preset: string } | undefined;
+  async function setup(name: string) {
+    const pool = draft?.pool;
+    draft = undefined;
+    await tick();
+    if (pool && enabled) openSmart({ kind: "area", pool, folderName: name });
+  }
+  function remember(id: string, preset: string | null) {
+    if (localStorage.getItem(pendingKey)) throw Error("Pending change");
+    localStorage.setItem(pendingKey, id);
+    if (draft?.kind === "area" && draft.pool && draft.folderName !== undefined && preset)
+      continuation = { id, name: draft.folderName, pool: draft.pool.pool, preset };
+    pending = id;
+    terminal = "";
+  }
+  async function refresh(checkDisks = false) {
+    const seq = ++revision;
+    try {
+      // Read operation first. The status that releases the guard must be
+      // at least as recent as the observed terminal operation.
+      const id = pending;
+      const op = id ? await api.operation(id).catch(() => null) : null;
+      const data = status(await api.smartPools());
+      const fresh = checkDisks && !data.activity ? await loadStorage() : null;
+      if (seq !== revision) return false;
+      if (fresh) latest = fresh;
+      smart = data;
+      unavailable = false;
+      if (data.activity) live = "Storage change in progress.";
+      if (!data.activity) {
+        live = items
+          .map(
+            (p) => (p.inventory?.name ?? p.pool) + " · " + (writable(p) ? "Writable" : "Changes blocked. " + p.recovery.reason),
+          )
+          .join(". ");
+        if (pending) {
+          if (pending !== id || !op || op.id !== id) return false;
+          if (resolved(op, data)) {
+            terminal =
+              op.state === "completed"
+                ? "Change completed."
+                : op.state === "uncertain"
+                  ? "The service was interrupted. Check recovery before making another change."
+                  : describeOperationError(op.error, op.result);
+            if (localStorage.getItem(pendingKey) === id) localStorage.removeItem(pendingKey);
+            pending = localStorage.getItem(pendingKey) ?? "";
+            onchanged();
+            live = terminal + " " + live;
+            if (continuation?.id === id) {
+              const { pool: poolId, preset, name } = continuation;
+              continuation = undefined;
+              const pool = items.find((p) => p.pool === poolId);
+              const area = pool?.inventory?.areas.find((a) => a.preset === preset);
+              if (op.state === "completed" && area && pool && writable(pool))
+                openSmart({ kind: "folder", pool, area: area.id, folderName: name });
+            }
+          }
+        }
+      }
+      return !data.activity;
+    } catch {
+      if (seq === revision) {
+        smart = null;
+        unavailable = true;
+      }
+      return false;
+    }
+  }
+  $effect(() => {
+    initialStorage;
+    latest = undefined;
+  });
+  onMount(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    let stopped = false;
+    const poll = async () => {
+      await refresh(!!draft || !!pending || creating || replaceOpen || changeOpen || tab === "disks");
+      if (!stopped) timer = setTimeout(poll, pending || smart?.activity ? 2000 : 8000);
+    };
+    void poll();
+    const sync = (event: StorageEvent) => {
+      if (event.key === pendingKey) {
+        pending = localStorage.getItem(pendingKey) ?? "";
+        void refresh(true);
+      }
+    };
+    window.addEventListener("storage", sync);
+    return () => {
+      window.removeEventListener("storage", sync);
+      stopped = true;
+      revision++;
+      clearTimeout(timer);
+    };
+  });
   const NAME = /^[a-z][a-z0-9_-]{0,31}$/;
-  const empty = $derived(storage.disks.filter((d) => d.role.kind === "empty"));
+  const empty = $derived(storage.disks.filter((d) => eligible(d)));
 
   // New pool.
   let creating = $state(false);
@@ -183,26 +317,45 @@
   }
 </script>
 
-<PageHeader title={t("pools-title")} description={t("pools-description")}>
+<PageHeader title={t("pools-title")} description={t(smart?.supported?"smart-intro":"pools-description")}>
   {#snippet actions()}
     <Segmented
       label={t("pools-view")}
       bind:value={tab}
       options={[
-        { value: "pools", label: t("pools-tab", { count: storage.pools.length }) },
+        { value: "pools", label: t("pools-tab", { count: storage.pools.length+items.length }) },
         { value: "disks", label: t("disks-tab", { count: storage.disks.length }) },
       ]}
     />
     {#if tab === "pools"}
-      <Button variant="primary" size="lg" icon="plus" disabled={empty.length === 0} onclick={startPool}>{t("pools-new")}</Button>
+      <Button variant="primary" size="lg" icon="plus" disabled={!smart||!!smart.activity||!!pending||(!smart.supported&&!empty.length)} onclick={()=>{if(enabled){origin=document.activeElement as HTMLElement;choosing=true;}else startPool();}}>{t("pools-new")}</Button>
     {/if}
   {/snippet}
 </PageHeader>
 
+<div class="sr" role="status" aria-live="polite" aria-atomic="true">{live}</div>
+{#if unavailable}<Section><Row icon="triangle-alert" title="Smart pools couldn’t be checked" subtitle="Check the storage service and disk identities at the console.">{#snippet trailing()}<Button onclick={()=>refresh(true)}>Retry</Button>{/snippet}</Row></Section>{/if}
+{#if pending||smart?.activity}
+  <Section><Row icon="clock" title={smart?.activity?"Change in progress":"Checking whether the change started"} subtitle={smart?.activity?.progress || "Waiting for a verified result. Do not repeat this change. If it persists, check the operation at the server console. ID · "+pending} /></Section>
+{:else if terminal}<Section><Row icon="info" title={terminal} /></Section>{/if}
+<Dialog bind:open={choosing} title={t("pools-new")}>
+  <Row title="Smart pool" subtitle="Choose protection for each folder" icon="layers" onclick={()=>{choosing=false;openSmart({kind:"create"})}}/>
+  <Row title="Classic pool" subtitle="Use one layout for the whole pool" icon="database" onclick={()=>{choosing=false;startPool()}}/>
+  <Row title="Import Smart pool" subtitle="Verify an existing recovery kit" icon="folder" onclick={()=>{choosing=false;openSmart({kind:"import"})}}/>
+  {#snippet actions()}<Button autofocus onclick={()=>choosing=false}>{t("cancel")}</Button>{/snippet}
+</Dialog>
+{#if draft}
+  <SmartChange {draft} {accounts} {stamp} disks={storage.disks} current={items.find(p=>p.pool===draft?.pool?.pool)} {enabled} {refresh} {remember} {setup} close={closeSmart}/>
+{/if}
+{#if tab === "pools"}
+  {#each items as item (item.pool)}
+    <SmartPool pool={item} {enabled} change={openSmart} {refresh}/>
+  {/each}
+{/if}
 {#if tab === "disks"}
   <Disks {storage} {onchanged} open={openDisk} />
 {:else}
-{#if storage.pools.length === 0}
+{#if storage.pools.length === 0 && !items.length && smart && !smart.activity}
   <Section>
     <Row icon="database" title={t("pools-none")} subtitle={empty.length ? t("pools-none-hint", { count: empty.length }) : t("pools-none-no-disks")} />
   </Section>
@@ -302,13 +455,13 @@
 {/if}
 
 <ChangeDialog
-  bind:open={creating}
+  bind:open={creating} guard={stamp}
   title={t("pools-new")}
   reviewTitle={t("pool-review-title", { count: chosen.length, name })}
   confirm={t("pool-create-confirm", { count: chosen.length })}
   destructive
   done={t("pool-created", { name })}
-  request={() => (NAME.test(name) && disksOk ? { operation: "pool-create", params: { kind, name, layout, disks: chosen } } : null)}
+  request={() => (NAME.test(name) && disksOk && chosen.every(id=>empty.some(d=>d.disk.id===id)) ? { operation: "pool-create", params: { kind, name, layout, disks: chosen } } : null)}
   ondone={onchanged}
 >
   {#snippet form()}
@@ -323,7 +476,7 @@
           <label class="disk">
             <input type="checkbox" checked={chosen.includes(d.disk.id)} onchange={() => toggle(d.disk.id)} />
             <span class="model">{d.disk.model || d.disk.name}</span>
-            <span class="detail">{bytes(d.disk.sizeBytes)} · {transportName(d.disk.transport)} · {d.disk.serial}</span>
+            <span class="detail">{bytes(d.disk.sizeBytes)} · {transportName(d.disk.transport)} · {d.disk.serial} · {d.disk.id}</span>
           </label>
         {/each}
       </fieldset>
@@ -374,13 +527,13 @@
 />
 
 <ChangeDialog
-  bind:open={replaceOpen}
+  bind:open={replaceOpen} guard={stamp}
   title={t("pool-replace-title", { name: replacePool?.name ?? "" })}
   reviewTitle={t("pool-replace-review", { name: replacePool?.name ?? "" })}
   confirm={t("pool-replace-confirm")}
   destructive
   done={t("pool-replaced", { name: replacePool?.name ?? "" })}
-  request={() => (replacePool && replaceOld && replaceNew ? { operation: "disk-replace", params: { pool: replacePool.name, old: replaceOld, new: replaceNew } } : null)}
+  request={() => (replacePool && replaceOld && empty.some(d=>d.disk.id===replaceNew) ? { operation: "disk-replace", params: { pool: replacePool.name, old: replaceOld, new: replaceNew } } : null)}
   ondone={onchanged}
 >
   {#snippet form()}
@@ -392,7 +545,7 @@
           <label class="disk">
             <input type="radio" name="replace-new" value={d.disk.id} bind:group={replaceNew} />
             <span class="model">{d.disk.model || d.disk.name}</span>
-            <span class="detail">{bytes(d.disk.sizeBytes)} · {transportName(d.disk.transport)} · {d.disk.serial}</span>
+            <span class="detail">{bytes(d.disk.sizeBytes)} · {transportName(d.disk.transport)} · {d.disk.serial} · {d.disk.id}</span>
           </label>
         {:else}
           <p class="hint-text">{t("pool-replace-no-disk")}</p>
@@ -427,6 +580,7 @@
 {/if}
 
 <style>
+  .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
   .choices { margin: 0 calc(var(--enz-space-5) * -1); }
   .choices hr { margin: var(--enz-space-3) var(--enz-space-5); border: 0; border-top: var(--enz-stroke-hairline) solid var(--enz-border); }
   .danger :global(.title), .danger :global(.leading) { color: var(--enz-error); }

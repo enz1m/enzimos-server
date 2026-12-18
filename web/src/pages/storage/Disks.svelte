@@ -1,4 +1,5 @@
 <script lang="ts">
+  import {stable,eligible,same} from "../../lib/storage/smart";
   import { onMount } from "svelte";
   import { api, type BurnIn, type SmartDetails } from "../../lib/api/client";
   import type { StorageOverview } from "../../lib/api/generated/StorageOverview";
@@ -34,6 +35,12 @@
   });
   const burnInOf = (id: string) => burnIns.find((b) => b.disk === id);
   let chosen = $state<Entry | null>(null);
+  $effect(() => {
+    if (chosen && !storage.disks.some((d) => chosen && same(stable(d), stable(chosen)))) {
+      chosen = null;
+      detailsOpen = false;
+    }
+  });
   let detailsOpen = $state(false);
   function show(d: Entry) {
     chosen = d;
@@ -45,7 +52,7 @@
   });
   type Entry = StorageOverview["disks"][number];
   const ours = (d: Entry) => d.role.kind === "system" || d.role.kind === "pool" || d.role.kind === "inUse";
-  const unused = $derived(storage.disks.filter((d) => d.role.kind === "empty"));
+  const unused = $derived(storage.disks.filter((d) => eligible(d)));
   const inUse = $derived(storage.disks.filter(ours));
   const foreign = $derived(storage.disks.filter((d) => d.role.kind !== "empty" && !ours(d)));
   // Serials more than one disk reports: those rows show the WWN too.
@@ -91,6 +98,6 @@
   </Section>
 {/if}
 
-{#if chosen}
+{#if chosen && storage.disks.some(d=>chosen && same(stable(d),stable(chosen)))}
   <DiskDetails bind:open={detailsOpen} disk={chosen} burnIn={burnInOf(chosen.disk.id)} {loadSmart} onchanged={() => { refreshBurnIns(); onchanged(); }} />
 {/if}

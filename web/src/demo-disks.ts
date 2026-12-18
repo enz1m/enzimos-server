@@ -1,3 +1,4 @@
+import {smartDemo} from "./demo-smart";
 // SMART reports, disk check settings and burn-ins for the demo screens,
 // answered in place of the server's API.
 import { power, ups, upsOff } from "./demo-power";
@@ -53,6 +54,7 @@ export function answerDemoCalls() {
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.pathname : input.url;
     const path = url.split("?")[0];
+    if (path.startsWith("/api/v1/storage/smart-pools") || path.startsWith("/api/v1/operations")) return smartDemo(path,init);
     const hit = answers.find(([pattern]) => pattern.test(path));
     if (hit && (!init?.method || init.method === "GET")) {
       return new Response(JSON.stringify(hit[1]), { status: 200, headers: { "Content-Type": "application/json" } });

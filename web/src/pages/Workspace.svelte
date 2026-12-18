@@ -121,9 +121,9 @@
     <p class="loading">{t("loading")}</p>
   {/if}
 {:else if page === "pools"}
-  <Pools {storage} onchanged={refresh} bind:tab={poolTab} preview={poolPreview} openDisk={diskPreview} />
+  <Pools {storage} {accounts} {loadStorage} onchanged={refresh} bind:tab={poolTab} preview={poolPreview} openDisk={diskPreview} />
 {:else if page === "shares"}
-  <Shares {storage} {accounts} {server} onchanged={refresh} open={openShare} />
+  <Shares openPools={onnavigate?()=>{poolTab="pools";onnavigate?.("pools")}:undefined} {storage} {accounts} {server} onchanged={refresh} open={openShare} />
 {:else if page === "import"}
   <Import {storage} account={me} onchanged={refresh} />
 {:else if page === "snapshots"}

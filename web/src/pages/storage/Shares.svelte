@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import {onMount,untrack} from "svelte";
+  import {api} from "../../lib/api/client";
+  import {status} from "../../lib/storage/smart";
   import type { Account } from "../../lib/api/generated/Account";
   import type { Share } from "../../lib/api/generated/Share";
   import type { StorageOverview } from "../../lib/api/generated/StorageOverview";
@@ -11,10 +13,21 @@
     storage,
     accounts,
     server,
+    openPools,
     onchanged,
     open: initiallyOpen,
-  }: { storage: StorageOverview; accounts: Account[]; server: string; onchanged: () => void; open?: string } = $props();
+  }: { openPools?:()=>void; storage: StorageOverview; accounts: Account[]; server: string; onchanged: () => void; open?: string } = $props();
 
+  let smart = $state(false);
+  onMount(() => {
+    if (openPools)
+      void api
+        .smartPools()
+        .then((data) => {
+          smart = status(data).supported;
+        })
+        .catch(() => {});
+  });
   const NAME = /^[a-z][a-z0-9_-]{0,31}$/;
   const datasets = $derived(storage.pools.flatMap((p) => p.datasets.map((d) => d.name)));
   const unshared = $derived(datasets.filter((d) => !storage.shares.some((s) => s.source === d)));
@@ -86,6 +99,9 @@
     <Button variant="primary" size="lg" icon="plus" disabled={unshared.length === 0} onclick={() => start(null)}>{t("shares-new")}</Button>
   {/snippet}
 </PageHeader>
+{#if smart && openPools}
+  <Section><Row title="Smart folder sharing" subtitle="Open Pools and choose a folder to manage read-only access." icon="folder" onclick={openPools}/></Section>
+{/if}
 
 <Section>
   {#if storage.shares.length === 0}

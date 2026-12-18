@@ -1,4 +1,5 @@
 <script lang="ts">
+  import {fixtureStorage} from "./demo-smart";
   import { untrack } from "svelte";
   import type { BootSecurity } from "./lib/api/generated/BootSecurity";
   import type { Disk } from "./lib/api/generated/Disk";
@@ -109,7 +110,7 @@
             ? incompleteImport()
             : initial === "import-real"
               ? realImports()
-              : plainStorage;
+              : new URLSearchParams(location.search).has("smart") ? fixtureStorage() : plainStorage;
   if (initial === "apps-store" || initial === "app-details" || initial === "app-manage" || initial === "apps-restored" || initial === "apps-restore-failed") page = "apps";
   if (initial === "user-dialog") page = "users";
   if (initial === "nfs-share" || initial === "tm-share") page = "shares";

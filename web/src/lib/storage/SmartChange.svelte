@@ -1,0 +1,774 @@
+<script lang="ts">
+  import { tick, untrack } from "svelte";
+  import { api } from "../api/client";
+  import type { Account } from "../api/generated/Account";
+  import type { SmartPreset } from "../api/generated/SmartPreset";
+  import type { StorageDisk } from "../api/generated/StorageDisk";
+  import type { Operation } from "../api/generated/Operation";
+  import { Button, Dialog, TextField } from "../ui";
+  import { bytes } from "../format";
+  import { t } from "../i18n";
+  import { describe } from "../errors";
+  import {
+    actionLabel,
+    affected,
+    eligible,
+    ensure,
+    labels,
+    minimum,
+    nameOf,
+    presets,
+    ready,
+    review,
+    same,
+    writable,
+    type Draft,
+    type Member,
+    type Pool,
+    type Request,
+    type Review,
+    type Revision,
+  } from "./smart";
+
+  let {
+    draft,
+    accounts,
+    disks,
+    stamp,
+    current,
+    enabled,
+    refresh,
+    remember,
+    setup,
+    close,
+  }: {
+    draft: Draft;
+    accounts: Account[];
+    disks: StorageDisk[];
+    stamp: string;
+    current?: Pool;
+    enabled: boolean;
+    refresh: (check: boolean) => Promise<boolean>;
+    remember: (id: string, preset: SmartPreset | null) => void;
+    setup: (name: string) => void;
+    close: () => void;
+  } = $props();
+  const { kind, pool: p, folder: f } = untrack(() => draft);
+  const original = untrack(() => stamp),
+    originalPool = JSON.stringify(p),
+    originalUsers = untrack(() => JSON.stringify(accounts));
+  const i = p?.inventory,
+    d = p?.decision,
+    repair = p?.repair,
+    recover = p?.recovery.action === kind;
+  const alertId = $props.id();
+  const title = labels[kind] + (p ? " · " + (f?.name ?? nameOf(p)) : "");
+  const validName = /^[a-z][a-z0-9_-]{0,31}$/;
+  let open = $state(true),
+    error = $state(""),
+    invalid = $state(false),
+    busy = $state(false),
+    submitted = $state(false);
+  let name = $state(kind === "folder" ? (untrack(() => draft.folderName) ?? "") : ""),
+    size = $state("100"),
+    typed = $state(""),
+    phrase = $state(""),
+    days = $state("30");
+  let selected = $state<string[]>([]),
+    preset = $state<SmartPreset | null>(null),
+    risk = $state(false),
+    agree = $state(false);
+  let area = $state(
+    ["grow", "folder", "move"].includes(kind)
+      ? (untrack(() => draft.area) ?? i?.areas.find((a) => a.id !== f?.area)?.id ?? "")
+      : "",
+  );
+  let source = $state(repair?.member ?? ""),
+    target = $state(""),
+    from = $state("");
+  const validGrants = untrack(
+    () =>
+      f?.grants?.filter(
+        (g) =>
+          p?.revision?.installation &&
+          g.installationId === p.revision.installation &&
+          accounts.some((a) => a.sharePassword && a.uid128 === g.accountUid && a.name === g.nameAtGrant),
+      ) ?? [],
+  );
+  let users = $state(kind === "share" ? validGrants.map((g) => g.nameAtGrant) : []);
+  let kit = $state<{ revision: Revision; members: Member[] } | undefined>(
+    p?.provision?.revision && p.provision.members ? { revision: p.provision.revision, members: p.provision.members } : undefined,
+  );
+  let planned = $state<{ op: Operation; req: Request; summary: Review }>();
+  let back = $state<HTMLElement>(),
+    stack = $state<HTMLElement>();
+  function resetFocus() {
+    const button = back?.querySelector("button");
+    if (invalid) button?.setAttribute("aria-describedby", alertId);
+    button?.focus({ preventScroll: true });
+    stack?.scrollTo(0, 0);
+  }
+  const empty = $derived(disks.filter(eligible));
+  const disk = $derived(empty.find((x) => x.disk.id === selected[0]));
+  const sourceMember = $derived([...(i?.members ?? []), ...(i?.retired ?? [])].find((m) => m.records_guid === source));
+  const sources = $derived(recover ? (sourceMember ? [sourceMember] : []) : (i?.members ?? []));
+  const spare =
+    i?.members.filter(
+      (m) => !i.bindings.some((a) => a.legs.includes(m.records_guid)) && (!repair || repair.targets?.includes(m.records_guid)),
+    ) ?? [];
+  const required = $derived(
+    kind === "add"
+      ? disk?.disk.serial
+      : sourceMember
+        ? sourceMember.disk.serial
+        : kind === "share"
+          ? undefined
+          : f
+            ? f.name
+            : [
+                  "destroy",
+                  "adjudicate",
+                  "discard-fast",
+                  "finish-provision",
+                  "discard-provision",
+                  "abandon-provision",
+                  "finish-import",
+                ].includes(kind) && p
+              ? nameOf(p)
+              : undefined,
+  );
+  const discard = kind === "discard-fast" ? "Discard Fast data" : kind === "discard-provision" ? "Erase incomplete pool" : "";
+  const single = kind === "replace" && repair?.single;
+  const fast = $derived(
+    preset === "fast" || ((kind === "move" || kind === "folder") && i?.areas.find((a) => a.id === area)?.preset === "fast"),
+  );
+  const capacity = ["grow", "area", "create"].includes(kind);
+  const topology = ["replace", "remove", "rejoin"].includes(kind);
+  const needsName = ["create", "folder", "restore", "retained"].includes(kind);
+  const dangerous =
+    [
+      "create",
+      "destroy",
+      "add",
+      "remove",
+      "replace",
+      "rejoin",
+      "discard-provision",
+      "discard-fast",
+      "delete",
+      "purge",
+      "accept",
+      "adjudicate",
+      "abandon-provision",
+    ].includes(kind) || p?.recordState === "destroyed";
+  const available = $derived(
+    enabled &&
+      original === stamp &&
+      originalPool === JSON.stringify(current) &&
+      originalUsers === JSON.stringify(accounts) &&
+      (!p || recover || writable(p)),
+  );
+  let estimates = $state<Partial<Record<SmartPreset, string>>>({});
+  $effect(() => {
+    if (!p || kind !== "folder" || !available) return;
+    let active = true;
+    void api
+      .smartForecast("space", { pool: p.pool })
+      .then((raw) => {
+        const result = raw as {
+          revision: Revision;
+          presets: { writableEstimateKnown: boolean; capacity: { preset: SmartPreset; aggregateFreeBytes: number } }[];
+        };
+        if (!active || !same(result.revision, p.revision)) return;
+        for (const row of result.presets) {
+          if (row.writableEstimateKnown && Number.isSafeInteger(row.capacity.aggregateFreeBytes))
+            estimates[row.capacity.preset] = bytes(row.capacity.aggregateFreeBytes);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  });
+  const request = $derived.by((): Request | undefined => {
+    if (
+      !available ||
+      invalid ||
+      (required !== undefined && (!required || required !== typed)) ||
+      discard !== phrase ||
+      ((fast || single) && !risk) ||
+      (needsName && !validName.test(name))
+    )
+      return;
+    const pool = p?.pool,
+      folder = f?.id,
+      confirm = typed;
+    const amount = Number(size) * 2 ** 30;
+    if (capacity && (!/^[1-9]\d*$/.test(size) || !Number.isSafeInteger(amount))) return;
+    const make = (key: string, params: Record<string, unknown>) => ({ operation: "smart-" + key, params });
+    switch (kind) {
+      case "create":
+        return preset &&
+          selected.length >= minimum[preset] &&
+          selected.length <= 32 &&
+          selected.every((id) => empty.some((x) => x.disk.id === id))
+          ? make("pool-create", { name, disks: selected, preset, bytes: amount })
+          : undefined;
+      case "area":
+        return preset ? make("pool-area-create", { pool, preset, bytes: amount }) : undefined;
+      case "folder":
+        return area ? make("folder-create", { pool, area, name }) : undefined;
+      case "add":
+        return disk?.disk.serial ? make("pool-disk-add", { pool, disk: disk.disk.id, confirm }) : undefined;
+      case "grow":
+        return area ? make("pool-grow", { pool, area, bytes: amount }) : undefined;
+      case "replace":
+      case "remove":
+      case "rejoin":
+        return sourceMember?.disk.serial && (kind === "remove" || spare.some((m) => m.records_guid === target))
+          ? make("pool-disk-" + kind, {
+              pool,
+              member: source,
+              confirm,
+              ...(kind === "remove" ? {} : { target }),
+              ...(single ? { acceptSingleSurvivor: true } : {}),
+            })
+          : undefined;
+      case "destroy":
+        return make("pool-destroy", { pool, confirm });
+      case "adjudicate":
+        return p && ready(p) ? make("pool-adjudicate", { pool, confirm, keep: d!.verified }) : undefined;
+      case "discard-fast":
+        return make("fast-discard", { pool, area: repair?.area, discard, confirm });
+      case "resume":
+      case "cancel":
+        return p?.job ? make("pool-job-control", { pool, job: p.job.id, action: kind }) : undefined;
+      case "finish-provision":
+      case "discard-provision":
+      case "abandon-provision":
+      case "finish-import":
+        return make("pool-job-control", { pool, confirm, action: kind, ...(discard ? { discard } : {}) });
+      case "import":
+        return kit && typed ? make("pool-import", { revision: kit.revision, members: kit.members, confirm }) : undefined;
+      case "schedule":
+        return /^\d+$/.test(days) && Number(days) <= 365 ? make("pool-schedule-set", { pool, days: Number(days) }) : undefined;
+      case "scrub":
+      case "audit":
+        return make("pool-" + kind, { pool });
+      case "share":
+        return make("folder-share", { pool, folder, users });
+      case "owners":
+        return users.length === 1 && from && (f?.recordedGrants ?? f?.grants?.length) === 0
+          ? make("pool-reassign-owners", { pool, folder, confirm, users, fromUid: Number(from) })
+          : undefined;
+      case "move":
+        return area ? make("folder-preset-set", { pool, folder, confirm, target: area }) : undefined;
+      case "snapshot":
+      case "delete":
+      case "purge":
+      case "restore":
+      case "accept":
+      case "retained": {
+        const suffix = {
+          snapshot: "snapshot",
+          delete: "delete",
+          purge: "purge-deleted",
+          restore: "restore-deleted",
+          accept: "accept-conversion",
+          retained: "restore-retained",
+        }[kind];
+        return make("folder-" + suffix, { pool, folder, confirm, ...(needsName ? { name } : {}) });
+      }
+    }
+  });
+  const button = $derived(
+    kind === "create"
+      ? "Erase " + selected.length + " disks and create pool"
+      : kind === "add"
+        ? "Erase and add disk"
+        : actionLabel(kind, p),
+  );
+  $effect(() => {
+    if (!open && !busy) close();
+  });
+  $effect(() => {
+    if (!available && !submitted) {
+      invalid = true;
+      agree = false;
+      risk = false;
+      void tick().then(resetFocus);
+    }
+  });
+  async function plan() {
+    if (!request || busy) return;
+    const req = request;
+    busy = true;
+    error = "";
+    try {
+      const op = await api.plan(req.operation, req.params);
+      ensure(available && !invalid && same(req, request));
+      planned = { op, req, summary: review(op, req, p, disks, accounts) };
+      agree = false;
+    } catch (e) {
+      error = describe(e);
+    } finally {
+      busy = false;
+      await tick();
+      resetFocus();
+    }
+  }
+  async function run() {
+    if (!planned || !agree || busy || invalid || submitted || !available) return;
+    busy = true;
+    const { op, req } = planned;
+    try {
+      if (!(await refresh(true))) throw Error("Check the pool again before approval.");
+      await tick();
+      ensure(available && !invalid && request && same(req, request));
+      review(op, req, p, disks, accounts);
+      remember(op.id, preset);
+      submitted = true;
+      close();
+      try {
+        await api.submit(op.id, op.planSha256);
+      } catch {
+        /* Only the original operation can resolve an interrupted reply. */
+      }
+      await refresh(true);
+    } catch {
+      invalid = true;
+      agree = false;
+    } finally {
+      busy = false;
+      if (invalid) {
+        await tick();
+        resetFocus();
+      }
+    }
+  }
+  async function loadKit(file?: File) {
+    kit = undefined;
+    error = "";
+    try {
+      ensure(file && file.size <= 12 * 1024 * 1024);
+      const obj = JSON.parse(await file.text());
+      ensure(
+        obj.schema === 1 && obj.revision?.pool && Array.isArray(obj.members) && obj.members.length && obj.members.length <= 32,
+      );
+      kit = { revision: obj.revision, members: obj.members };
+    } catch {
+      error = "Select a valid recovery kit.";
+    }
+  }
+</script>
+
+<Dialog bind:open wide dismissible={!busy} title={planned && kind!=="adjudicate" ? "Review · " + title : title}>
+  <div class="stack" bind:this={stack}>
+    {#if invalid}<p class="danger" role="alert" id={alertId}>
+        This change is blocked. The pool, accounts or disks changed. Close this dialog and check again.
+      </p>{/if}
+    {#if recover && p}<p class="warning">{p.recovery.reason} {p.recovery.prerequisite} {p.recovery.effect}</p>{/if}
+    {#if kind === "adjudicate" && d?.review}
+      <strong>{button} of {d.review.confirm}?</strong>
+      <p>Generation {d.revision.generation} · {d.revision.digest}</p>
+      {#each d.expected as row}
+        <div class="line">
+          <strong>{d.verified.includes(row.expected.records_guid) ? "Keep" : "Leave out"} · {row.state}</strong>
+          <span>
+            {row.expected.disk.model} · {bytes(row.expected.disk.sizeBytes)} · {row.expected.disk.serial} · {row.expected.disk.id}
+          </span>
+        </div>
+      {/each}
+      {#each d.retired as m}<p>Previously retired · {m.disk.model} · {m.disk.serial} · {m.disk.id}</p>{/each}
+      <p>Disks left out won’t rejoin when plugged back in. Some folders may be unavailable. This won’t rebuild files.</p>
+      <p>Folders affected · {d.affected?.join(", ") || (d.affected ? "None identified" : "Unknown")}</p>
+    {/if}
+    {#if kind === "discard-fast"}<p class="danger">
+        Try read-only rescue at the server console first. Copy recoverable files elsewhere before permanently discarding these
+        folders.
+      </p>{/if}
+    {#if !planned}
+      {#if needsName}<TextField
+          label={kind === "create" ? "Pool name" : "Folder name"}
+          bind:value={name}
+          hint={t("name-hint")}
+        />{/if}
+      {#if kind === "create" || kind === "add"}
+        <fieldset>
+          <legend>{kind === "create" ? "Choose disks" : "Choose a new disk"}</legend>
+          {#each empty as entry (entry.disk.id)}
+            <label class="choice">
+              {#if kind === "create"}<input
+                  type="checkbox"
+                  checked={selected.includes(entry.disk.id)}
+                  disabled={selected.length >= 32 && !selected.includes(entry.disk.id)}
+                  onchange={(e) => {
+                    selected = e.currentTarget.checked
+                      ? [...selected, entry.disk.id]
+                      : selected.filter((id) => id !== entry.disk.id);
+                    risk = false;
+                    if (preset && selected.length < minimum[preset]) preset = null;
+                    if (!preset && selected.length >= 2) preset = "safe";
+                  }}
+                />
+              {:else}<input
+                  type="radio"
+                  name="new"
+                  disabled={!entry.disk.serial}
+                  checked={selected.includes(entry.disk.id)}
+                  onchange={() => {
+                    selected = [entry.disk.id];
+                    typed = "";
+                  }}
+                />{/if}
+              <span>
+                <strong>{entry.disk.model} · {bytes(entry.disk.sizeBytes)} · {entry.disk.transport}</strong>{entry.disk.serial ||
+                  (kind === "add" ? "Serial required to add this disk" : "No serial")} · {entry.disk.id}
+              </span>
+            </label>
+          {:else}<p>No eligible empty disks. Check disk ownership and contents on Disks.</p>{/each}
+        </fieldset>
+        <p>
+          Selected physical capacity · {bytes(
+            empty.filter((x) => selected.includes(x.disk.id)).reduce((n, x) => n + x.disk.sizeBytes, 0),
+          )}. System, busy and unidentified disks are excluded. Review disks with existing data separately in Disks.
+        </p>
+      {/if}
+      {#if kind === "create" || kind === "area"}
+        <fieldset>
+          <legend>Protection for these folders</legend>
+          {#each presets.filter((k) => !i?.areas.some((a) => a.preset === k)) as key}
+            <label class="choice" class:chosen={preset === key}>
+              <input
+                type="radio"
+                name="preset"
+                value={key}
+                bind:group={preset}
+                disabled={(i?.members.length ?? selected.length) < minimum[key]}
+                onchange={() => (risk = false)}
+              />
+              <span>
+                <strong>{t("smart-" + key)} · {minimum[key]} {minimum[key] === 1 ? "disk" : "disks"} minimum</strong>{t(
+                  "smart-" + key + "-help",
+                )}
+              </span>
+            </label>
+          {/each}
+        </fieldset>
+        <p>Copies don’t protect against accidental deletion. Keep a separate backup.</p>
+      {/if}
+      {#if ["grow", "folder", "move"].includes(kind)}
+        <fieldset>
+          <legend>{kind === "move" ? "Move to" : "Protection level"}</legend>
+          {#each i?.areas.filter((a) => a.id !== f?.area) ?? [] as a}
+            <label class="choice">
+              <input type="radio" name="level" value={a.id} bind:group={area} onchange={() => (risk = false)} /><span>
+                <strong>{t("smart-" + a.preset)}</strong>{t("smart-" + a.preset + "-help")}
+                {#if kind === "folder"}<span>
+                    Estimated space shared by these folders · {estimates[a.preset] ?? "Unknown"}
+                  </span>{/if}
+              </span>
+            </label>
+          {:else}<p>First set up another level under Change pool.</p>{/each}
+        </fieldset>
+      {/if}
+      {#if kind === "folder" && i && i.areas.length < 3}
+        <Button disabled={!available || invalid || busy} onclick={() => setup(name)}>Set up another protection level</Button>
+      {/if}
+      {#if capacity}
+        <TextField
+          label={kind === "grow"
+            ? "Additional space requested (GiB)"
+            : "How much space should these folders share to start? (GiB)"}
+          bind:value={size}
+        />
+        <p>Excludes extra space for copies and filesystem overhead. Actual file capacity isn’t guaranteed.</p>
+      {/if}
+      {#if kind === "import"}
+        {#if !recover}<label>
+            Recovery kit <input type="file" accept=".json" onchange={(e) => loadKit(e.currentTarget.files?.[0])} />
+          </label>{/if}
+        {#if kit}<p>Pool ID · {kit.revision.pool} · {kit.members.length} disks. Old grants won’t be restored.</p>
+          <TextField label="Type the original pool name" bind:value={typed} />{/if}
+      {/if}
+      {#if kind === "schedule"}<TextField
+          label="Check every (days)"
+          bind:value={days}
+          hint="Use 1–365 days, or 0 to turn scheduled checks off."
+        />{/if}
+      {#if topology}
+        <fieldset>
+          <legend>Source disk</legend>
+          {#each sources as m}
+            <label class="choice">
+              <input
+                type="radio"
+                bind:group={source}
+                value={m.records_guid}
+                disabled={!m.disk.serial || recover}
+                onchange={() => (typed = "")}
+              /><span>
+                {m.disk.model} · {bytes(m.disk.sizeBytes)} · {m.disk.serial || "Serial required for replacement"} · {m.disk.id}
+              </span>
+            </label>
+          {/each}
+        </fieldset>
+        {#if kind !== "remove"}
+          <fieldset>
+            <legend>Replacement spare</legend>
+            {#each spare as m}<label class="choice">
+                <input type="radio" bind:group={target} value={m.records_guid} />{m.disk.model} · {bytes(m.disk.sizeBytes)} · {m
+                  .disk.serial} · {m.disk.id}
+              </label>
+            {:else}<p>Add an unused disk first. A spare does not grow the level.</p>{/each}
+          </fieldset>
+        {/if}
+      {/if}
+      {#if kind === "share" || kind === "owners"}
+        {#if kind === "share" && validGrants.length !== f?.grants?.length}<p class="warning">
+            Some previous logins no longer match. Their access will be removed. Selecting a replacement grants new access.
+          </p>{/if}
+        {#if kind === "owners"}
+          {#if f?.recordedGrants ?? f?.grants?.length}<p>Remove sharing before reassigning ownership.</p>{/if}
+          <fieldset>
+            <legend>Previous owner</legend>
+            {#each Object.keys(p?.audit?.folders[f!.id]?.owners ?? {}).filter((x) => Number(x) >= 1000) as uid}<label>
+                <input type="radio" bind:group={from} value={uid} />UID {uid}
+              </label>
+            {:else}<p>Run Check file ownership first. No eligible source is verified.</p>{/each}
+          </fieldset>
+        {/if}
+        <fieldset>
+          <legend>{kind === "share" ? "Accounts with read-only access" : "New owner"}</legend>
+          {#each accounts.filter((a) => a.sharePassword) as user}
+            <label class="choice">
+              {#if kind === "owners"}<input type="radio" name="owner" onchange={() => (users = [user.name])} />{:else}<input
+                  type="checkbox"
+                  value={user.name}
+                  bind:group={users}
+                />{/if}{user.name}
+            </label>
+          {:else}<p>No accounts with a share password.</p>{/each}
+        </fieldset>
+      {/if}
+      {#if fast || single}<label class="warning">
+          <input type="checkbox" bind:checked={risk} />{single
+            ? "Only one copy remains. I understand that losing it during rebuilding could lose these files."
+            : "I understand that a single disk failure can lose every Fast folder."}
+        </label>{/if}
+      {#if required !== undefined}<TextField
+          label={"Type " + required + " to confirm" + (topology ? " the source disk" : "")}
+          bind:value={typed}
+          autocomplete="off"
+        />{/if}
+      {#if discard}<TextField label={"Type “" + discard + "”"} bind:value={phrase} autocomplete="off" />{/if}
+    {:else}
+      {@const summary = planned.summary}
+      {@const q = planned.req.params}
+      {#if p?.job}<p>
+          Interrupted change · {p.job.kind.replace(/^smart-(pool-|folder-)?/, "").replaceAll("-", " ")} · {p.job.id}
+        </p>{/if}
+      {#if name}<strong>{name}</strong>{/if}
+      {#if preset}<p>{t("smart-" + preset)} · {t("smart-" + preset + "-help")}</p>{/if}
+      {#if area && i}<p>Level · {t("smart-" + i.areas.find((a) => a.id === area)?.preset)}</p>{/if}
+      {#if capacity}
+        <div class="totals">
+          <span>Requested <strong>{size} GiB</strong></span><span>
+            Physical {kind === "grow" ? "increase" : "allocation"} <strong>{summary.total / 2 ** 30} GiB</strong>
+          </span><span>Usable space <strong>Unknown</strong></span>
+        </div>
+        <p>
+          Includes copies and overhead. Each participating disk rounds up in 16 GiB steps. Estimated available space is checked
+          after allocation.
+        </p>
+        {#each summary.allocation as a}<p>{a.disk.model} · {a.disk.serial} · {a.disk.id} · +{a.amount / 2 ** 30} GiB</p>{/each}
+        {#if kind === "grow"}<p class="warning">Growth cannot be undone. It leaves less room for other levels.</p>{/if}
+      {/if}
+      {#if summary.erase.length}
+        <p class="danger"><strong>Everything on these disks will be erased.</strong> This cannot be undone.</p>
+        {#each summary.erase as entry}
+          <div class="line">
+            <strong>{entry.disk.model} · {bytes(entry.disk.sizeBytes)}</strong><span>
+              {entry.disk.serial || "No serial"} · {entry.disk.id}
+            </span>
+            {#if entry.contents}<span>
+                {entry.contents.partitions.length} partitions · {entry.contents.signatures.length} signatures
+              </span>{/if}
+            {#if entry.spare}<span>Will be erased and kept as a spare.</span>{/if}
+          </div>
+        {/each}
+      {/if}
+      {#if topology}
+        <p>Source · {sourceMember?.disk.model} · {sourceMember?.disk.serial} · {sourceMember?.disk.id}</p>
+        {#each spare.filter((m) => m.records_guid === target) as m}<p>
+            Replacement · {m.disk.model} · {m.disk.serial} · {m.disk.id}
+          </p>{/each}
+        <p class="warning">
+          Folders and shares below will go offline during relocation and checks. Moves may become irreversible once started. Keep
+          the disk attached until removal is verified. Data may remain on the old disk.
+        </p>
+        {#if single}<p>Only one copy remains. Another failure during rebuilding can lose these files.</p>{/if}
+      {/if}
+      {#if kind === "import"}<p>
+          Verify the existing disks and adopt {typed}. Previous grants are removed. Check file ownership before sharing.
+        </p>
+        {#each kit?.members ?? [] as m}<p>{m.disk.model} · {m.disk.serial} · {m.disk.id}</p>{/each}{/if}
+      {#if kind === "schedule"}<p>{days === "0" ? "Stop scheduled checks" : "Check every " + days + " days"}</p>{/if}
+      {#if kind === "move"}<p>
+          From {t("smart-" + i?.areas.find((a) => a.id === f?.area)?.preset)}. Transfer requires {bytes(summary.transfer!)}. The
+          old copy is kept separately for 14 days.
+        </p>{/if}
+      {#if kind === "owners"}<p>Reassign files from UID {from} to UID {summary.toUid}. Sharing stays off.</p>{/if}
+      {#if kind === "share" || kind === "owners"}<p>
+          {kind === "share" ? "Read-only access" : "New owner"} · {users.join(", ") || "Remove all access"}
+        </p>
+        <p>
+          Removed · {f?.grants
+            .filter((g) => !validGrants.includes(g) || !users.includes(g.nameAtGrant))
+            .map((g) => g.nameAtGrant)
+            .join(", ") || "None"}
+        </p>{/if}
+      {#if kind === "snapshot"}<p>This snapshot remains in the same pool. Keep an independent backup.</p>{/if}
+      {#if kind === "delete"}<p>Sharing stops. Keep the folder in Recently deleted for seven days.</p>{/if}
+      {#if kind === "restore" || kind === "retained"}<p>Restore separately without sharing or overwriting another folder.</p>{/if}
+      {#if kind === "accept" || kind === "purge"}<p class="danger">Permanently remove this copy. This cannot be undone.</p>{/if}
+      {#if kind === "discard-fast"}<p class="danger">
+          All Fast folders and snapshots listed below will be permanently lost. This cannot be undone.
+        </p>{/if}
+      {#if kind === "add"}<p>This adds a spare. It does not grow existing folders.</p>{/if}
+      {#if p && i && (topology || f || ["destroy", "discard-fast"].includes(kind))}
+        <strong>Affected folders and shares</strong>
+        {#each affected(p, q) as item}<p>
+            {item.name} · {item.snapshots} snapshots · {item.publication?.join(", ") ||
+              (item.publication ? "Not shared" : "Sharing unknown")}
+          </p>{:else}<p>No folders</p>{/each}
+        {#if f}<p>Access may pause during this change.</p>{/if}
+      {/if}
+      <label class="choice">
+        <input type="checkbox" bind:checked={agree} />I reviewed the identities and effects of this change.
+      </label>
+    {/if}
+    {#if error}<p role="alert" class="danger">{error}</p>{/if}
+  </div>
+  {#snippet actions()}
+    <span class="back" bind:this={back}>
+      <Button
+        autofocus
+        disabled={busy}
+        onclick={() => {
+          if (planned && !invalid) {
+            planned = undefined;
+            agree = false;
+            void tick().then(resetFocus);
+          } else open = false;
+        }}
+      >
+        {planned && !invalid ? "Back" : "Cancel"}
+      </Button>
+    </span>
+    {#if planned}<Button
+        variant={dangerous ? "destructive" : "primary"}
+        disabled={!agree || invalid || busy || !available}
+        onclick={run}
+      >
+        {button}
+      </Button>
+    {:else}<Button variant="primary" disabled={!request || busy} onclick={plan}>
+        {busy ? "Checking…" : capacity ? "Preview capacity" : "Review change"}
+      </Button>{/if}
+  {/snippet}
+</Dialog>
+
+<style>
+  .back { flex: 0 0 auto; }
+  :global(dialog):has(.stack) :global(.actions button) {
+    white-space: normal;
+    height: auto;
+    min-height: 36px;
+    overflow-wrap: anywhere;
+  }
+  .stack,
+  fieldset,
+  .line,
+  .choice span {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+  .stack {
+    max-height: 62dvh;
+    overflow: auto;
+    line-height: 1.45;
+    padding: 3px;
+    overflow-wrap: anywhere;
+  }
+  p {
+    margin: 0;
+  }
+  strong,
+  legend {
+    color: var(--enz-text);
+    font-weight: 600;
+  }
+  fieldset {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    gap: 5px;
+  }
+  legend {
+    padding: 0 0 6px;
+  }
+  label {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    cursor: pointer;
+  }
+  input {
+    accent-color: var(--enz-accent);
+    margin: 3px 0;
+    flex-shrink: 0;
+  }
+  .choice,
+  .line {
+    padding: 10px 12px;
+    border: 1px solid var(--enz-border);
+    border-radius: 10px;
+  }
+  .choice:has(input:checked) {
+    background: var(--enz-accent-soft);
+    border-color: var(--enz-accent);
+  }
+  .choice span,
+  .line {
+    gap: 2px;
+  }
+  .choice:has(input:disabled) {
+    opacity: 0.75;
+    cursor: default;
+  }
+  .warning,
+  .danger,
+  .totals {
+    padding: 12px;
+    border-radius: 10px;
+    color: var(--enz-text);
+    background: var(--enz-warning-soft);
+  }
+  .danger {
+    background: var(--enz-danger-soft);
+  }
+  .totals {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 10px;
+    background: var(--enz-accent-soft);
+  }
+  .totals strong {
+    display: block;
+    font-size: 15px;
+  }
+</style>

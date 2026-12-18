@@ -12,6 +12,7 @@
   type Request = { operation: string; params: Record<string, unknown> };
   let {
     open = $bindable(false),
+    guard,
     title,
     reviewTitle,
     confirm,
@@ -23,6 +24,7 @@
     ondone,
   }: {
     open?: boolean;
+    guard?:string;
     title: string;
     /** The title while the plan is reviewed, such as "Erase 2 disks and create “fast”?". */
     reviewTitle?: string;
@@ -68,7 +70,14 @@
     }
   });
 
+  let recorded = $state<string>();
+  let invalidated = $state(false);
+  $effect(() => {
+    if (stage.kind === "review" && recorded !== guard) invalidated = true;
+  });
   async function plan() {
+    recorded=guard;
+    invalidated=false;
     const req = request();
     if (!req) return;
     error = "";
@@ -104,6 +113,7 @@
   }
 
   async function run(op: Operation) {
+    if(invalidated||recorded!==guard)return;
     reconnecting = "";
     stage = { kind: "running", step: "" };
     try {
@@ -133,6 +143,7 @@
   <div class="content">
     {#if stage.kind === "review"}
       <PlanReview plan={stage.op.plan} />
+      {#if invalidated}<p role="alert">Disk ownership changed. Go back and review the disks again.</p>{/if}
     {:else if stage.kind === "running"}
       <p class="status" role="status" aria-live="polite">{reconnecting || (stage.step ? t(`step-${stage.step}`) : t("change-running"))}</p>
     {:else if stage.kind === "planning"}
@@ -152,7 +163,7 @@
       {#if outcome}
         <Button variant="primary" onclick={plan}>{t("change-review-again")}</Button>
       {:else}
-        <Button variant={destructive ? "destructive" : "primary"} onclick={() => run(op)}>{confirmFor?.(op) ?? confirm}</Button>
+        <Button variant={destructive ? "destructive" : "primary"} disabled={invalidated||recorded!==guard} onclick={() => run(op)}>{confirmFor?.(op) ?? confirm}</Button>
       {/if}
     {:else if busy}
       <Button disabled>{t("cancel")}</Button>
