@@ -199,3 +199,12 @@ fn an_incident_while_opening_invalidates_only_that_pool() {
     assert!(!registry.unchanged("first", before));
     assert!(registry.unchanged("second", before));
 }
+
+impl Cohort {
+    /// Acquire a fresh binding both before dispatch and after the sync.
+    /// Loss invalidation is independent of Store and may race either probe.
+    pub fn authorize(&self, store: &Store, r: &Request) -> Result<(String, u64)> {
+        let layout = self.validate(store)?;
+        super::super::readiness::writer_binding(store, &self.revision, &layout, r)
+    }
+}

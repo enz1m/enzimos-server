@@ -653,3 +653,51 @@ impl Store {
         Ok(())
     }
 }
+
+/// Resolve a session against the live share, independently issued role and
+/// current passwd/passdb identity. Never trust a login supplied by a client.
+pub(super) fn writer_binding(
+    store: &Store,
+    head: &Revision,
+    layout: &Layout,
+    request: &super::writers::request::Request,
+) -> Result<(String, u64)> {
+    let b = {
+        let _lock = runtime()?;
+        require(active()?.contains(&request.folder), "share withdrawn")?;
+        read(&request.folder)?
+    };
+    b.verify(&request.folder)?;
+    let f = &b.folder;
+    require(
+        b.pool_id == head.pool
+            && b.generation == head.generation
+            && b.pool == layout.name
+            && layout.folders.contains(f)
+            && layout
+                .writers_active
+                .as_ref()
+                .is_some_and(|(_, area)| area == &f.area),
+        "stale writer binding",
+    )?;
+    let account = nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(request.uid))
+        .map_err(unavailable)?
+        .ok_or_else(|| invalid("missing Unix identity"))?;
+    let mut matched = b.users.iter().filter(|(_, name)| **name == account.name);
+    let (uid, name) = matched.next().ok_or_else(|| invalid("no active grant"))?;
+    require(
+        matched.next().is_none() && request.matches_account(name)?,
+        "Samba identity changed",
+    )?;
+    let grant = f
+        .grants
+        .iter()
+        .find(|g| g.account_uid == *uid && g.name_at_grant == *name)
+        .ok_or_else(|| invalid("missing recorded grant"))?;
+    require(
+        store.permits(&f.id, grant, Some((uid, name)))?
+            && (request.edits == 0 || grant.edit == Some(true)),
+        "insufficient current grant",
+    )?;
+    Ok((uid.clone(), b.mount_id))
+}
