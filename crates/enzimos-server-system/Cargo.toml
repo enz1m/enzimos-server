@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Reduced allocation units for the disposable M0 guest suite only.
+m0-guest = []
+
 [dependencies]
 tempfile = "3"
 enzimos-server-protocol.workspace = true

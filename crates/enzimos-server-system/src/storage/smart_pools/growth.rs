@@ -6,13 +6,17 @@ use super::placement::{self, EXTENT, Space};
 use super::{Area, Layout, Member, Result, activation, health, invalid, require, unavailable};
 use std::collections::BTreeMap;
 
-const QUANTUM: u64 = 512 << 20;
+const QUANTUM: u64 = if super::placement::STEP * EXTENT == 1 << 30 {
+    512 << 20
+} else {
+    16 << 30
+};
 fn charge(bytes: u64) -> Result<u64> {
     require(
         bytes > 0 && bytes <= super::records::MAX_EPOCH,
         "bad write budget",
     )?;
-    Ok((bytes.div_ceil(QUANTUM) + 1) * QUANTUM)
+    Ok((bytes + (512 << 20)).div_ceil(QUANTUM) * QUANTUM)
 }
 fn field(out: &str, key: &str) -> Result<u64> {
     let mut rows = out
@@ -237,7 +241,7 @@ pub(super) fn run(j: &Job, step: &Step, apply: bool) -> Result<Observation> {
 #[test]
 fn targets_are_absolute_and_replay_distinguishes_both_layers() {
     use Observation::*;
-    assert_eq!(charge(QUANTUM + 1).unwrap(), 3 * QUANTUM);
+    assert_eq!(charge(QUANTUM + 1).unwrap(), 2 * QUANTUM);
     assert!(charge(u64::MAX).is_err());
     assert_eq!(classify(1, 1, 1, 2, false), Before);
     assert_eq!(classify(2, 1, 1, 2, false), After);

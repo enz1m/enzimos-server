@@ -7,8 +7,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub const EXTENT: u64 = 4 << 20;
-pub const STEP: u64 = (16 << 30) / EXTENT;
-const METADATA: u64 = (1 << 30) / EXTENT;
+// Release builds always use production geometry. Only the M0 test
+// service has a reduced first leg and reserve. Record limits stay real.
+const FIXTURE: bool = cfg!(all(feature = "m0-guest", debug_assertions, not(test)));
+pub const STEP: u64 = if FIXTURE { 1 << 30 } else { 16 << 30 } / EXTENT;
+const METADATA: u64 = if FIXTURE { 256 << 20 } else { 1 << 30 } / EXTENT;
+const FLOOR: u64 = if FIXTURE { 512 << 20 } else { 8 << 30 };
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Space {
     pub member: String,
@@ -38,7 +42,7 @@ pub(super) fn available(d: &Space) -> Result<u64> {
             && d.reserved_extents <= d.free_extents,
         "invalid extent ledger",
     )?;
-    let recovery = d.disk_bytes.div_ceil(100).max(8 << 30).div_ceil(EXTENT);
+    let recovery = d.disk_bytes.div_ceil(100).max(FLOOR).div_ceil(EXTENT);
     Ok((d.free_extents - d.reserved_extents).saturating_sub(recovery))
 }
 
