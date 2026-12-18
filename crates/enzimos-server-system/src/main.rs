@@ -328,7 +328,7 @@ async fn main() -> ExitCode {
     );
     let (service, worker) = Service::new(store, registry, allowed);
     let service = service
-        .with_smart_mount(smart_mount)
+        .with_smart_mount(smart_mount.clone())
         .with_storage(storage.clone())
         .with_apps(apps.clone())
         .with_queries(
@@ -403,6 +403,22 @@ async fn main() -> ExitCode {
         }
     };
     tracing::info!("serving {BUS_NAME}");
+    if let Some(mount) = smart_mount {
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                let mount = mount.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    enzimos_server_system::storage::smart_pools::Store::open(mount)?
+                        .maintenance(enzimos_server_system::storage::now())
+                })
+                .await;
+                if !matches!(result, Ok(Ok(()))) {
+                    tracing::warn!(?result, "Smart maintenance deferred");
+                }
+            }
+        });
+    }
     // Imports do not survive a reboot (they live under /run); bring the
     // Samba configuration in line with that, after the name is claimed.
     {

@@ -94,13 +94,17 @@ enum Change {
     Start(Box<Job>),
     Enter(String, usize),
     Verified(String, usize),
-    End(String),
+    End(String, i64),
+    Schedule(u32, i64),
     Cancel(String),
 }
 
 #[derive(Default)]
 struct Log {
     active: Option<Job>,
+    days: u32,
+    anchor: i64,
+    last_scrub: Option<i64>,
     cursor: usize,
     entered: bool,
     seen: std::collections::BTreeSet<String>,
@@ -108,6 +112,15 @@ struct Log {
 
 impl Log {
     fn apply(&mut self, pool: &str, event: Change) -> Result<()> {
+        if let Change::Schedule(days, now) = event {
+            require(
+                self.active.is_none() && days <= 365 && now > 0,
+                "invalid scrub interval",
+            )?;
+            self.days = days;
+            self.anchor = now;
+            return Ok(());
+        }
         if let Change::Start(j) = event {
             require(
                 self.active.is_none()
@@ -139,7 +152,12 @@ impl Log {
                 self.cursor += 1;
                 self.entered = false;
             }
-            Change::End(id) if id == j.id && self.cursor == j.steps.len() && !self.entered => {
+            Change::End(id, now) if id == j.id && self.cursor == j.steps.len() && !self.entered => {
+                if j.operation == SmartOperation::SmartPoolScrub {
+                    require(now > 0, "invalid scrub time")?;
+                    self.last_scrub = Some(now);
+                    self.anchor = now;
+                }
                 self.active = None
             }
             Change::Cancel(id) if id == j.id && self.cursor == 0 && !self.entered => {
@@ -247,7 +265,11 @@ impl Store {
 
     pub(super) fn end_job(&mut self, job: &Job) -> Result<()> {
         let mut log = self.job_log(&job.pool)?;
-        self.record_job(&job.pool, &mut log, Change::End(job.id.clone()))
+        self.record_job(
+            &job.pool,
+            &mut log,
+            Change::End(job.id.clone(), crate::storage::now()),
+        )
     }
 }
 
@@ -360,4 +382,74 @@ impl Store {
         self.execute(job, provider)?;
         self.end_job(job)
     }
+}
+
+impl Log {
+    fn due(&self) -> Option<i64> {
+        (self.days > 0).then(|| self.anchor.saturating_add(i64::from(self.days) * 86400))
+    }
+}
+impl Store {
+    pub(super) fn schedule(&self, pool: &str) -> Result<serde_json::Value> {
+        let log = self.job_log(pool)?;
+        Ok(serde_json::json!({"days":log.days,"lastCompleted":log.last_scrub,"next":log.due()}))
+    }
+    pub(super) fn set_schedule(&self, pool: &str, days: u32, now: i64) -> Result<()> {
+        let mut log = self.job_log(pool)?;
+        self.record_job(pool, &mut log, Change::Schedule(days, now))
+    }
+    pub fn maintenance(&mut self, now: i64) -> Result<()> {
+        let mut failure = None;
+        for id in self.enrolled_pools()? {
+            if let Err(e) = self.tick(&id, now) {
+                tracing::warn!(%id,%e,"pool maintenance deferred");
+                failure = Some(e);
+            }
+        }
+        failure.map_or(Ok(()), Err)
+    }
+    fn tick(&mut self, id: &str, now: i64) -> Result<()> {
+        let log = self.job_log(id)?;
+        if let Some(j) = log.active {
+            if matches!(
+                j.operation,
+                SmartOperation::SmartPoolScrub | SmartOperation::SmartFolderPurgeDeleted
+            ) {
+                self.resume_linux(id)?;
+            }
+            return Ok(());
+        }
+        let h = self.history(id)?;
+        if h.destroyed || !h.settled() || h.tip().is_none() {
+            return Ok(());
+        }
+        let layout = self.verified_layout(id)?;
+        let base = h.tip().ok_or_else(|| invalid("missing head"))?;
+        if let Some(f) = layout
+            .folders
+            .iter()
+            .find(|f| f.retained_until.is_some_and(|t| t <= now))
+        {
+            let p = serde_json::json!({"folder":f.id,"confirm":f.name});
+            let (op, steps) =
+                super::folders::steps("smart-folder-purge-deleted", &layout, &p, now)?;
+            self.begin_job(base, &layout, op, &digest(&encode(f)?), steps)?;
+        } else if log.due().is_some_and(|t| t <= now) {
+            self.schedule_scrub(base, &layout, &digest(&encode(base)?))?;
+        } else {
+            return Ok(());
+        }
+        self.resume_linux(id)
+    }
+}
+#[test]
+fn schedule_is_disabled_until_set_and_never_implies_completion() {
+    let mut log = Log::default();
+    assert_eq!(log.due(), None);
+    assert!(log.apply("p", Change::Schedule(366, 10)).is_err());
+    log.apply("p", Change::Schedule(2, 10)).unwrap();
+    assert_eq!(log.due(), Some(172810));
+    assert_eq!(log.last_scrub, None);
+    log.apply("p", Change::Schedule(0, 20)).unwrap();
+    assert_eq!(log.due(), None);
 }

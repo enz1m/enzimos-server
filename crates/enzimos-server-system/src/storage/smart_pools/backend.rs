@@ -46,6 +46,19 @@ impl Operation {
     fn review(&self, s: &Store, params: &Value) -> Result<Value> {
         let id = pool(params)?;
         let h = s.history(id)?;
+        if self.kind == "smart-pool-job-control" && params["action"] == "finish-provision" {
+            require(
+                !h.destroyed && h.tip().is_none() && h.settled() && s.pending_job(id)?.is_none(),
+                "not provisionable",
+            )?;
+            let geometry: super::Layout = s.journal.single(&format!("pools/{id}/geometry"))?;
+            geometry.validate(s.installation())?;
+            require(params["confirm"] == geometry.name, "type the pool name")?;
+            let initial: Value = s.journal.single(&format!("pools/{id}/provision"))?;
+            return Ok(
+                json!({"params":params,"geometry":geometry,"initial":initial,"installation":s.installation()}),
+            );
+        }
         if self.kind == "smart-pool-job-control" {
             let j = s.pending_job(id)?.ok_or_else(|| invalid("no active job"))?;
             require(
@@ -108,6 +121,13 @@ impl Operation {
             }
         }
         let (revision, layout) = s.resolution(id, &disks)?;
+        if self.kind == "smart-pool-schedule-set" {
+            require(
+                params["days"].as_u64().is_some_and(|n| n <= 365),
+                "invalid scrub schedule",
+            )?;
+            return Ok(json!({"params":params,"revision":revision,"previous":s.schedule(id)?}));
+        }
         if self.kind == "smart-pool-grow" {
             let steps = super::growth::plan(id, &layout, params)?;
             return Ok(
@@ -147,6 +167,11 @@ impl Operation {
         let id = pool(params)?;
         require(self.review(&s, params)? == *plan, "reviewed plan changed")?;
         if self.kind == "smart-pool-job-control" {
+            if params["action"] == "finish-provision" {
+                let r = s.finish_provision(id)?;
+                s.activate(id, false)?;
+                return Ok(json!(r));
+            }
             if params["action"] == "cancel" {
                 s.cancel_unstarted(
                     id,
@@ -156,6 +181,11 @@ impl Operation {
                 s.resume_linux(id)?;
             }
             return Ok(json!({"pool":id}));
+        }
+        if self.kind == "smart-pool-schedule-set" {
+            let days = serde_json::from_value(params["days"].clone()).map_err(invalid)?;
+            s.set_schedule(id, days, crate::storage::now())?;
+            return s.schedule(id);
         }
         let base = serde_json::from_value(plan["revision"].clone()).map_err(invalid)?;
         let layout: super::Layout =
@@ -284,6 +314,12 @@ impl Query for Forecast {
         let s = Store::review(self.mount.clone())?;
         let layout = s.verified_layout(id)?;
         let revision = s.history(id)?.tip().cloned();
+        if self.kind == "smart-pool-recovery-kit" {
+            let folders=layout.folders.iter().map(|f|json!({"id":f.id,"area":f.area,"subvolumeId":f.subvolume_id,"subvolumeUuid":f.subvolume_uuid,"retainedUntil":f.retained_until})).collect::<Vec<_>>();
+            return Ok(
+                json!({"schema":1,"revision":revision,"members":layout.members,"areas":layout.areas,"folders":folders,"readOnly":true}),
+            );
+        }
         if self.kind == "smart-pool-space" {
             let disks = layout
                 .members
@@ -378,7 +414,7 @@ impl Query for Status {
                     "enrolled"
                 };
                 Ok(
-                    json!({"pool":id,"recordState":state,"revision":h.tip(),"job":job.map(|j|json!({"id":j.id,"kind":j.operation}))}),
+                    json!({"pool":id,"recordState":state,"schedule":s.schedule(&id)?,"revision":h.tip(),"job":job.map(|j|json!({"id":j.id,"kind":j.operation}))}),
                 )
             })();
             pools.push(entry.unwrap_or_else(|_| json!({"pool":id,"recordState":"needsDecision"})));
@@ -402,6 +438,7 @@ pub fn register(
         "smart-folder-delete",
         "smart-folder-restore-deleted",
         "smart-folder-purge-deleted",
+        "smart-pool-schedule-set",
         "smart-pool-grow",
         "smart-pool-create",
         "smart-pool-scrub",
@@ -416,7 +453,11 @@ pub fn register(
         });
     }
     let mut queries = queries.with(Status(mount.clone()));
-    for kind in ["smart-pool-space", "smart-pool-failure-preview"] {
+    for kind in [
+        "smart-pool-space",
+        "smart-pool-failure-preview",
+        "smart-pool-recovery-kit",
+    ] {
         queries = queries.with(Forecast {
             mount: mount.clone(),
             kind,

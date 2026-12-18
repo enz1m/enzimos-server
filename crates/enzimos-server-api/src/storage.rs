@@ -39,6 +39,7 @@ async fn forecast(
     Json(params): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>> {
     let name = match kind.as_str() {
+        "recovery-kit" => "smart-pool-recovery-kit",
         "space" => "smart-pool-space",
         "failure-preview" => "smart-pool-failure-preview",
         _ => return Err(Error::bad_request("request-invalid", "unknown forecast")),
@@ -61,6 +62,7 @@ pub const OPERATIONS: &[&str] = &[
     "smart-folder-delete",
     "smart-folder-restore-deleted",
     "smart-folder-purge-deleted",
+    "smart-pool-schedule-set",
     "smart-pool-grow",
     "smart-pool-create",
     "smart-pool-adjudicate",
