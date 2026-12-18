@@ -34,6 +34,12 @@ check "nftables is there for the apps port guard" command -v nft
 check "firewall zone and service are valid" firewall-offline-cmd --check-config
 check "default zone becomes enzimos-server" bash -c "/usr/bin/firewall-offline-cmd --set-default-zone=enzimos-server >/dev/null && firewall-offline-cmd --get-default-zone | grep -qx enzimos-server"
 check "zone allows the dashboard" bash -c "firewall-offline-cmd --zone=enzimos-server --list-services | grep -qw enzimos-server-web"
+check "VM firmware, TPM and virtiofs are installed" bash -c "test -e /usr/share/edk2/x64/OVMF_CODE.secboot.4m.fd && test -x /usr/bin/swtpm && (test -x /usr/lib/virtiofsd || test -x /usr/bin/virtiofsd)"
+check "QEMU has the devices VM domains use" bash -c "qemu-system-x86_64 -device help > /tmp/devices && grep -q virtio-gpu-pci /tmp/devices && grep -q usb-host /tmp/devices && grep -q tpm-crb /tmp/devices && grep -q vhost-user-fs-pci /tmp/devices"
+check "Secure Boot variables can be enrolled for VMs" virt-fw-vars --input /usr/share/edk2/x64/OVMF_VARS.4m.fd --output /tmp/vars.fd --secure-boot --enroll-redhat --microsoft-kek all --microsoft-db all
+check "libvirt starts from its sockets, libvirtd stays off" bash -c "grep -qx \"enable virtqemud.socket\" /usr/lib/systemd/system-preset/50-enzimos-server.preset && grep -qx \"disable libvirtd.service\" /usr/lib/systemd/system-preset/50-enzimos-server.preset"
+check "VMs shut down cleanly with the server" bash -c "grep -qx ON_SHUTDOWN=shutdown /etc/conf.d/libvirt-guests && grep -qx \"enable libvirt-guests.service\" /usr/lib/systemd/system-preset/50-enzimos-server.preset"
+check "Docker lets VM traffic through after it starts" grep -q -- "--vm-forwarding" /usr/lib/systemd/system/docker.service.d/enzimos-server-vms.conf
 check "gallery page is not installed" bash -c "! test -e /usr/share/enzimos-server/web/kit.html"
 check "web UI is installed" test -s /usr/share/enzimos-server/web/index.html
 
@@ -43,6 +49,8 @@ mkdir -p /run/dbus && dbus-daemon --system --fork
 for _ in $(seq 50); do busctl --system status dev.enzim.ServerSystem1 >/dev/null 2>&1 && break; sleep 0.1; done
 check "enzimos-server may call ServerSystem1" setpriv --reuid=enzimos-server --regid=enzimos-server --init-groups busctl --system call dev.enzim.ServerSystem1 /dev/enzim/ServerSystem1 dev.enzim.ServerSystem1 GetCapabilities
 check "nobody is refused by the bus policy" bash -c "setpriv --reuid=nobody --regid=nobody --clear-groups busctl --system call dev.enzim.ServerSystem1 /dev/enzim/ServerSystem1 dev.enzim.ServerSystem1 GetCapabilities 2>&1 | grep -qi denied"
+check "enzimos-server may ask for a VM console" bash -c "setpriv --reuid=enzimos-server --regid=enzimos-server --init-groups busctl --system call dev.enzim.ServerSystem1 /dev/enzim/ServerSystem1 dev.enzim.ServerSystem1.Vms OpenConsole s nope 2>&1 | grep -q vm-not-found"
+check "nobody cannot ask for a VM console" bash -c "setpriv --reuid=nobody --regid=nobody --clear-groups busctl --system call dev.enzim.ServerSystem1 /dev/enzim/ServerSystem1 dev.enzim.ServerSystem1.Vms OpenConsole s nope 2>&1 | grep -qi denied"
 check "state directory is root-only" bash -c "[ \"\$(stat -c %a /var/lib/enzimos-server-system/operations)\" = 700 ]"
 
 # The installed API as its own account.

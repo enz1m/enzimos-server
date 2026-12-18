@@ -19,6 +19,8 @@
   import type { AppDetails } from "../lib/api/generated/AppDetails";
   import Users from "./Users.svelte";
   import type { ServerSettings } from "../lib/api/generated/ServerSettings";
+  import Vms from "./vms/Vms.svelte";
+  import SystemDevices from "./vms/SystemDevices.svelte";
 
   let {
     page,
@@ -102,6 +104,10 @@
 
 {#if page === "settings"}
   <Settings load={loadSettings} {server} />
+{:else if page === "vms" || page.startsWith("vm:")}
+  <Vms open={page.startsWith("vm:") ? page.slice(3) : undefined} {onnavigate} />
+{:else if page === "system-devices"}
+  <SystemDevices />
 {:else if error && !storage}
   <Section><Row icon="triangle-alert" title={t("storage-unavailable")} subtitle={error} /></Section>
 {:else if page === "users"}

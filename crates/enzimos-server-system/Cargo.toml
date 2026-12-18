@@ -11,6 +11,7 @@ publish.workspace = true
 tempfile = "3"
 enzimos-server-protocol.workspace = true
 enzimos-server-apps.workspace = true
+enzimos-server-vms.workspace = true
 jiff = "0.2"
 data-encoding = "2"
 hmac = "0.12"

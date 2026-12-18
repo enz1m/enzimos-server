@@ -60,8 +60,11 @@ package_enzimos-server-api() {
 
 package_enzimos-server-system() {
     pkgdesc='enzimOS Server privileged operations service (dev.enzim.ServerSystem1)'
+    backup=(etc/conf.d/libvirt-guests)
     depends=(gcc-libs glibc dbus systemd enzimos-server-api smartmontools util-linux
              samba e2fsprogs xfsprogs btrfs-progs lvm2 enzimos-zfs docker docker-compose iproute2 nftables
+             libvirt qemu-base qemu-hw-display-virtio-gpu qemu-hw-display-virtio-gpu-pci qemu-hw-display-virtio-vga
+             qemu-hw-usb-host edk2-ovmf swtpm virtiofsd dnsmasq virt-firmware hwdata iptables
              enzimos-mergerfs enzimos-snapraid cryptsetup nfs-utils nut hdparm wireguard-tools wsdd jq rsync acl iputils tar)
     cd "enzimos-server-$pkgver"
     install -Dm755 "$srcdir/target/release/enzimos-server-system" "$pkgdir/usr/lib/enzimos-server/enzimos-server-system"
@@ -73,6 +76,8 @@ package_enzimos-server-system() {
     install -Dm644 packaging/systemd/10-enzimos-network.conf -t "$pkgdir/usr/lib/systemd/system/NetworkManager.service.d"
     install -Dm644 packaging/systemd/10-enzimos-vpn.conf -t "$pkgdir/usr/lib/systemd/system/docker.service.d"
     install -Dm644 packaging/systemd/10-enzimos-wsdd.conf -t "$pkgdir/usr/lib/systemd/system/wsdd.service.d"
+    install -Dm644 packaging/systemd/docker.service.d/enzimos-server-vms.conf -t "$pkgdir/usr/lib/systemd/system/docker.service.d"
+    install -Dm644 packaging/libvirt/libvirt-guests "$pkgdir/etc/conf.d/libvirt-guests"
     install -Dm644 packaging/dbus/dev.enzim.ServerSystem1.conf -t "$pkgdir/usr/share/dbus-1/system.d"
     install -Dm644 packaging/dbus/dev.enzim.ServerSystem1.service -t "$pkgdir/usr/share/dbus-1/system-services"
     install -Dm644 packaging/apps/app-catalogue-root.json -t "$pkgdir/usr/share/enzimos-server"

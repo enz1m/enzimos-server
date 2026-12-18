@@ -93,3 +93,10 @@ INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
 OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
 TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
+## noVNC
+
+The virtual machine console bundles noVNC 1.7.0 (`@novnc/novnc`), the HTML5
+VNC client by Joel Martin, Samuel Mannehed, Pierre Ossman and the noVNC
+contributors. Its own code is licensed under the Mozilla Public License 2.0;
+its source is at https://github.com/novnc/noVNC. Files it vendors (such as
+pako) keep their licences, listed in its `LICENSE.txt`.

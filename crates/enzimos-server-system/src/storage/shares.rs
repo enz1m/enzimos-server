@@ -436,6 +436,12 @@ impl Provider for ShareSet {
             );
         }
         let dataset = param_str(params, "dataset")?;
+        if enzimos_server_vms::names::is_reserved_dataset(dataset) {
+            return Err(Refusal(
+                "dataset-reserved",
+                format!("{dataset} holds virtual machines and cannot be shared"),
+            ));
+        }
         let (pool, _) = dataset
             .split_once('/')
             .ok_or_else(|| Refusal("request-invalid", "dataset is pool/name".into()))?;

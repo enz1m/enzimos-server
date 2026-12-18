@@ -300,11 +300,13 @@ mod peers;
 mod storage;
 mod updates;
 pub use alerts::*;
+mod vms;
 pub use apps::*;
 pub use devices::*;
 pub use peers::*;
 pub use storage::*;
 pub use updates::*;
+pub use vms::*;
 
 #[cfg(test)]
 mod tests {

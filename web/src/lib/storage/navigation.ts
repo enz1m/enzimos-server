@@ -46,6 +46,7 @@ export function navigation(admin: boolean): SidebarGroup[] {
         { id: "automation", label: t("nav-automation"), icon: "calendar-clock" },
         { id: "servers", label: t("nav-servers"), icon: "server" },
         { id: "users", label: t("nav-users"), icon: "users" },
+        { id: "system-devices", label: t("nav-system-devices"), icon: "cpu" },
         { id: "settings", label: t("nav-settings"), icon: "settings" },
       ],
     },

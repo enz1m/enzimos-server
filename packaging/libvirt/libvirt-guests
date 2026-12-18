@@ -1,0 +1,8 @@
+# Written by enzimOS Server. When the server shuts down, ask every running VM
+# to shut down and wait up to two minutes for them. The server starts VMs
+# itself, in the order and with the delays set in the dashboard.
+URIS=qemu:///system
+ON_BOOT=ignore
+ON_SHUTDOWN=shutdown
+PARALLEL_SHUTDOWN=4
+SHUTDOWN_TIMEOUT=120

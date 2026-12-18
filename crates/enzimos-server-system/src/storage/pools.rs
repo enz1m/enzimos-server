@@ -287,6 +287,7 @@ impl Provider for PoolCreate {
             .map_err(|_| Refusal("request-invalid", "disks is a list of disk ids".into()))?;
         let inventory = inventory::gather(&durable)?;
         let disks = select_empty(&ids, &inventory)?;
+        crate::vms::refuse_vm_disks(&self.state, &ids)?;
         let sizes: Vec<u64> = disks.iter().map(|d| d.size_bytes).collect();
         let capacity = capacity(kind, layout, &sizes)?;
         Ok(json!({
@@ -320,6 +321,10 @@ fn create_pool(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Resul
     progress("checking-disks");
     let inventory = inventory::gather(&state.durable_checked()?)?;
     check_identities(&disks, &inventory)?;
+    crate::vms::refuse_vm_disks(
+        state,
+        &disks.iter().map(|d| d.id.clone()).collect::<Vec<_>>(),
+    )?;
     // The commands come from the checked plan values, not from the stored
     // command list, so a tampered record cannot run anything else.
     let commands = create_commands(kind, layout, &name, &disks);
@@ -441,6 +446,12 @@ impl Provider for DatasetCreate {
         let durable = self.state.durable_checked()?;
         let pool = find_pool(&durable, pool_name)?;
         let full = format!("{pool_name}/{name}");
+        if enzimos_server_vms::names::is_reserved_dataset(&full) {
+            return Err(Refusal(
+                "dataset-reserved",
+                format!("{name} is kept for virtual machines; choose another name"),
+            ));
+        }
         let path = format!("{POOL_ROOT}/{full}");
         if pool.datasets.contains(&full) || std::path::Path::new(&path).exists() {
             return Err(Refusal("name-taken", format!("{full} exists")));

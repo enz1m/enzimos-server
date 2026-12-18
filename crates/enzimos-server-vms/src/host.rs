@@ -1,0 +1,779 @@
+//! What the host offers VMs, read from `/proc` and `/sys` under a root
+//! directory (`/` in production, a fixture tree in tests).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use enzimos_server_protocol::{HostCpu, HostInterface, IommuGroup, PciDevice, PciKind, UsbDevice};
+
+fn read(path: impl AsRef<Path>) -> Option<String> {
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|s| s.trim().to_owned())
+}
+
+fn entries(dir: impl AsRef<Path>) -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .filter_map(|e| e.file_name().into_string().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort();
+    out
+}
+
+fn link_name(path: impl AsRef<Path>) -> Option<String> {
+    std::fs::read_link(path)
+        .ok()
+        .and_then(|t| t.file_name().map(|n| n.to_string_lossy().into_owned()))
+}
+
+/// The host's virtualization support.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kvm {
+    pub available: bool,
+    pub problem: Option<String>,
+    /// `intel`, `amd` or empty.
+    pub vendor: String,
+    pub model: String,
+}
+
+/// Whether VMs can run with hardware acceleration, and why not.
+pub fn kvm(root: &Path) -> Kvm {
+    let cpuinfo = read(root.join("proc/cpuinfo")).unwrap_or_default();
+    let field = |name: &str| {
+        cpuinfo
+            .lines()
+            .find(|l| l.split(':').next().is_some_and(|k| k.trim() == name))
+            .and_then(|l| l.split_once(':'))
+            .map(|(_, v)| v.trim().to_owned())
+            .unwrap_or_default()
+    };
+    let flags: Vec<String> = field("flags")
+        .split_whitespace()
+        .map(String::from)
+        .collect();
+    let vendor = match field("vendor_id").as_str() {
+        "GenuineIntel" => "intel",
+        "AuthenticAMD" => "amd",
+        _ => "",
+    }
+    .to_owned();
+    let model = field("model name");
+    let hardware = flags.iter().any(|f| f == "vmx" || f == "svm");
+    let device = root.join("dev/kvm").exists();
+    let problem = if device {
+        None
+    } else if hardware {
+        Some(format!(
+            "The processor supports virtualization, but it is turned off. Turn on {} in the server's firmware settings, then restart.",
+            if vendor == "amd" {
+                "SVM (AMD-V)"
+            } else {
+                "Intel VT-x (Virtualization Technology)"
+            }
+        ))
+    } else {
+        Some(
+            "This processor cannot run virtual machines: it has no hardware virtualization (Intel VT-x or AMD-V). If the server is itself a virtual machine, turn on nested virtualization on its host."
+                .to_owned(),
+        )
+    };
+    Kvm {
+        available: device,
+        problem,
+        vendor,
+        model,
+    }
+}
+
+/// IOMMU groups, or why there are none.
+pub fn iommu_groups(root: &Path, vendor: &str) -> Result<Vec<IommuGroup>, String> {
+    let dir = root.join("sys/kernel/iommu_groups");
+    let mut groups: Vec<IommuGroup> = entries(&dir)
+        .into_iter()
+        .filter_map(|g| {
+            let id = g.parse().ok()?;
+            Some(IommuGroup {
+                id,
+                devices: entries(dir.join(&g).join("devices")),
+            })
+        })
+        .collect();
+    groups.sort_by_key(|g| g.id);
+    if groups.is_empty() {
+        return Err(format!(
+            "The IOMMU is off, so devices cannot be given to VMs. Turn on {} in the server's firmware settings, then restart.",
+            if vendor == "amd" {
+                "AMD-Vi (IOMMU)"
+            } else {
+                "Intel VT-d"
+            }
+        ));
+    }
+    Ok(groups)
+}
+
+/// Online CPUs with their core and socket, for pinning.
+pub fn cpus(root: &Path) -> Vec<HostCpu> {
+    let dir = root.join("sys/devices/system/cpu");
+    let mut out: Vec<HostCpu> = entries(&dir)
+        .into_iter()
+        .filter_map(|name| {
+            let id: u32 = name.strip_prefix("cpu")?.parse().ok()?;
+            let base = dir.join(&name);
+            let topology = |f: &str| {
+                read(base.join("topology").join(f))
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0)
+            };
+            // cpu0 often has no `online` file: it cannot go offline.
+            let online = read(base.join("online")).is_none_or(|v| v == "1");
+            Some(HostCpu {
+                id,
+                core: topology("core_id"),
+                socket: topology("physical_package_id"),
+                online,
+            })
+        })
+        .collect();
+    out.sort_by_key(|c| c.id);
+    out
+}
+
+/// Figures from `/proc/meminfo`, in bytes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Memory {
+    pub total: u64,
+    pub available: u64,
+    pub hugepage_size: u64,
+    pub hugepages_total: u64,
+    pub hugepages_free: u64,
+}
+
+pub fn memory(root: &Path) -> Memory {
+    let text = read(root.join("proc/meminfo")).unwrap_or_default();
+    let value = |key: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix(key)?.strip_prefix(':'))
+            .and_then(|v| v.split_whitespace().next())
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0)
+    };
+    Memory {
+        total: value("MemTotal") * 1024,
+        available: value("MemAvailable") * 1024,
+        hugepage_size: value("Hugepagesize") * 1024,
+        hugepages_total: value("HugePages_Total"),
+        hugepages_free: value("HugePages_Free"),
+    }
+}
+
+/// Vendor and device names from `pci.ids` (the hwdata package).
+#[derive(Debug, Default)]
+pub struct PciNames {
+    vendors: BTreeMap<String, String>,
+    devices: BTreeMap<(String, String), String>,
+}
+
+impl PciNames {
+    pub fn parse(text: &str) -> Self {
+        let mut names = PciNames::default();
+        let mut vendor = String::new();
+        for line in text.lines() {
+            if line.starts_with('#') || line.trim().is_empty() {
+                continue;
+            }
+            // The class list at the end uses `C xx`; device names end there.
+            if line.starts_with("C ") {
+                break;
+            }
+            if let Some(rest) = line.strip_prefix('\t') {
+                if rest.starts_with('\t') {
+                    continue; // subsystems
+                }
+                if let Some((id, name)) = rest.split_once("  ") {
+                    names
+                        .devices
+                        .insert((vendor.clone(), id.to_owned()), name.trim().to_owned());
+                }
+            } else if let Some((id, name)) = line.split_once("  ") {
+                vendor = id.to_owned();
+                names.vendors.insert(vendor.clone(), name.trim().to_owned());
+            }
+        }
+        names
+    }
+
+    pub fn load(root: &Path) -> Self {
+        read(root.join("usr/share/hwdata/pci.ids"))
+            .map(|t| Self::parse(&t))
+            .unwrap_or_default()
+    }
+
+    pub fn vendor(&self, id: &str) -> String {
+        self.vendors
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| id.to_owned())
+    }
+
+    pub fn device(&self, vendor: &str, id: &str) -> String {
+        self.devices
+            .get(&(vendor.to_owned(), id.to_owned()))
+            .cloned()
+            .unwrap_or_else(|| format!("{vendor}:{id}"))
+    }
+}
+
+fn hex_id(value: Option<String>) -> String {
+    value
+        .unwrap_or_default()
+        .trim_start_matches("0x")
+        .to_ascii_lowercase()
+}
+
+/// The device's kind from its PCI class code (`0x030000`).
+pub fn pci_kind(class: &str) -> PciKind {
+    let class = class.trim_start_matches("0x");
+    match class.get(0..2) {
+        Some("03") => PciKind::Gpu,
+        Some("01") => PciKind::Storage,
+        Some("02") => PciKind::Network,
+        Some("06") => PciKind::Bridge,
+        Some("04") if class.get(2..4) == Some("03") => PciKind::Audio,
+        Some("0c") if class.get(2..4) == Some("03") => PciKind::Usb,
+        _ => PciKind::Other,
+    }
+}
+
+/// Facts that tell which devices the host itself needs.
+#[derive(Debug, Clone, Default)]
+pub struct HostUses {
+    /// Block device names of the system disk (`nvme0n1`, `sda`).
+    pub system_disks: Vec<String>,
+    /// Block device names of disks in pools.
+    pub pool_disks: Vec<String>,
+    /// Physical interfaces the server is reached through: those carrying
+    /// its addresses and the ports below any bridge, bond or VLAN that does.
+    pub uplinks: Vec<String>,
+}
+
+/// The interfaces below `iface`: bridge ports, bond members and the lower
+/// devices of VLANs and macvlans, recursively, with `iface` itself.
+pub fn lower_devices(root: &Path, iface: &str) -> Vec<String> {
+    let net = root.join("sys/class/net");
+    let mut out: Vec<String> = Vec::new();
+    let mut queue = vec![iface.to_owned()];
+    while let Some(name) = queue.pop() {
+        if out.contains(&name) || !crate::names::valid_iface(&name) {
+            continue;
+        }
+        let base = net.join(&name);
+        for port in entries(base.join("brif")) {
+            queue.push(port);
+        }
+        for e in entries(&base) {
+            if let Some(lower) = e.strip_prefix("lower_") {
+                queue.push(lower.to_owned());
+            }
+        }
+        if let Some(slaves) = read(base.join("bonding/slaves")) {
+            queue.extend(slaves.split_whitespace().map(String::from));
+        }
+        out.push(name);
+    }
+    out
+}
+
+/// The PCI address chain of a sysfs device path, innermost last.
+fn pci_addresses_of(path: &Path) -> Vec<String> {
+    let Ok(real) = std::fs::canonicalize(path) else {
+        return Vec::new();
+    };
+    real.components()
+        .filter_map(|c| {
+            let s = c.as_os_str().to_string_lossy();
+            crate::names::valid_pci_address(&s).then(|| s.into_owned())
+        })
+        .collect()
+}
+
+/// Every PCI device, with what the host uses it for.
+pub fn pci_devices(root: &Path, uses: &HostUses, names: &PciNames) -> Vec<PciDevice> {
+    let dir = root.join("sys/bus/pci/devices");
+    // Controllers on the path to a disk or interface the host needs.
+    let mut needed: BTreeMap<String, String> = BTreeMap::new();
+    for disk in &uses.system_disks {
+        for a in pci_addresses_of(&root.join("sys/block").join(disk).join("device")) {
+            needed.insert(a, format!("holds the system disk ({disk})"));
+        }
+    }
+    for disk in &uses.pool_disks {
+        for a in pci_addresses_of(&root.join("sys/block").join(disk).join("device")) {
+            needed
+                .entry(a)
+                .or_insert_with(|| format!("holds a pool disk ({disk})"));
+        }
+    }
+    for uplink in &uses.uplinks {
+        for iface in lower_devices(root, uplink) {
+            for a in pci_addresses_of(&root.join("sys/class/net").join(&iface).join("device")) {
+                needed.insert(a, format!("carries the server's network ({iface})"));
+            }
+        }
+    }
+    entries(&dir)
+        .into_iter()
+        .filter(|a| crate::names::valid_pci_address(a))
+        .map(|address| {
+            let base = dir.join(&address);
+            let vendor_id = hex_id(read(base.join("vendor")));
+            let device_id = hex_id(read(base.join("device")));
+            let kind = pci_kind(&read(base.join("class")).unwrap_or_default());
+            let mut host_use = needed.get(&address).cloned();
+            // Bridges on the path to a needed device are shared by design.
+            if kind == PciKind::Bridge {
+                host_use = None;
+            }
+            if host_use.is_none() && read(base.join("boot_vga")).as_deref() == Some("1") {
+                host_use = Some("shows the server's own screen".into());
+            }
+            PciDevice {
+                vendor: names.vendor(&vendor_id),
+                name: names.device(&vendor_id, &device_id),
+                vendor_id,
+                device_id,
+                kind,
+                driver: link_name(base.join("driver")).unwrap_or_default(),
+                iommu_group: link_name(base.join("iommu_group")).and_then(|g| g.parse().ok()),
+                host_use,
+                used_by: Vec::new(),
+                address,
+            }
+        })
+        .collect()
+}
+
+/// USB devices, without hubs.
+pub fn usb_devices(root: &Path) -> Vec<UsbDevice> {
+    let dir = root.join("sys/bus/usb/devices");
+    entries(&dir)
+        .into_iter()
+        // Interfaces are `1-4:1.0`; root hubs are `usb1`.
+        .filter(|n| !n.contains(':') && !n.starts_with("usb"))
+        .filter_map(|port| {
+            let base = dir.join(&port);
+            if read(base.join("bDeviceClass")).as_deref() == Some("09") {
+                return None;
+            }
+            let vendor_id = hex_id(read(base.join("idVendor")));
+            let product_id = hex_id(read(base.join("idProduct")));
+            if vendor_id.is_empty() {
+                return None;
+            }
+            let name = [read(base.join("manufacturer")), read(base.join("product"))]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" ");
+            Some(UsbDevice {
+                name: if name.is_empty() {
+                    format!("{vendor_id}:{product_id}")
+                } else {
+                    name
+                },
+                vendor_id,
+                product_id,
+                port,
+                used_by: Vec::new(),
+            })
+        })
+        .collect()
+}
+
+/// Block devices behind a USB device (`1-4`): a USB drive or a disk in a USB
+/// enclosure.
+pub fn usb_disks(root: &Path, port: &str) -> Vec<String> {
+    entries(root.join("sys/block"))
+        .into_iter()
+        .filter(|disk| {
+            std::fs::canonicalize(root.join("sys/block").join(disk).join("device"))
+                .is_ok_and(|p| p.components().any(|c| c.as_os_str() == port))
+        })
+        .collect()
+}
+
+/// The interface with the default IPv4 route, from `/proc/net/route`.
+pub fn default_route(root: &Path) -> Option<String> {
+    let text = read(root.join("proc/net/route"))?;
+    text.lines().skip(1).find_map(|l| {
+        let mut f = l.split_whitespace();
+        let (iface, dest) = (f.next()?, f.next()?);
+        (dest == "00000000").then(|| iface.to_owned())
+    })
+}
+
+/// Physical interfaces and bridges VMs can attach to.
+pub fn interfaces(root: &Path) -> Vec<HostInterface> {
+    let dir = root.join("sys/class/net");
+    let uplink = default_route(root);
+    entries(&dir)
+        .into_iter()
+        .filter_map(|name| {
+            let base: PathBuf = dir.join(&name);
+            let kind = if base.join("bridge").exists() {
+                "bridge"
+            } else if base.join("wireless").exists() || base.join("phy80211").exists() {
+                "wifi"
+            } else if base.join("device").exists() {
+                "ethernet"
+            } else {
+                return None; // loopback, VM taps, docker bridges are virtual
+            };
+            // Bridges libvirt and Docker make for themselves are not uplinks.
+            if kind == "bridge"
+                && (name.starts_with("virbr")
+                    || name.starts_with("docker")
+                    || name.starts_with("br-"))
+            {
+                return None;
+            }
+            Some(HostInterface {
+                up: read(base.join("operstate")).as_deref() == Some("up"),
+                default_route: uplink.as_deref() == Some(name.as_str()),
+                kind: kind.into(),
+                name,
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+pub(crate) mod fixture {
+    //! A small sysfs and procfs tree.
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
+
+    pub fn write(root: &Path, path: &str, contents: &str) {
+        let p = root.join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, contents).unwrap();
+    }
+
+    pub fn link(root: &Path, path: &str, target: &str) {
+        let p = root.join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        symlink(target, p).unwrap();
+    }
+
+    /// An Intel desktop: NVMe system disk at 01:00.0, a GPU with its audio at
+    /// 02:00.0/.1 in group 12, a NIC at 03:00.0 sharing group 13 with a SATA
+    /// controller, the iGPU showing the console at 00:02.0.
+    pub fn desktop(root: &Path) {
+        write(
+            root,
+            "proc/cpuinfo",
+            "processor\t: 0\nvendor_id\t: GenuineIntel\nmodel name\t: Intel(R) Core(TM) i5-12400\nflags\t\t: fpu vme vmx sse\n\n",
+        );
+        write(root, "dev/kvm", "");
+        write(
+            root,
+            "proc/meminfo",
+            "MemTotal:       32768000 kB\nMemAvailable:   20000000 kB\nHugePages_Total:       0\nHugePages_Free:        0\nHugepagesize:       2048 kB\n",
+        );
+        write(
+            root,
+            "proc/net/route",
+            "Iface\tDestination\tGateway\nenp3s0\t00000000\t0102A8C0\nenp3s0\t0002A8C0\t00000000\n",
+        );
+        let dev = |root: &Path,
+                   addr: &str,
+                   vendor: &str,
+                   device: &str,
+                   class: &str,
+                   driver: &str,
+                   group: u32| {
+            let base = format!("sys/devices/pci0000:00/{addr}");
+            write(root, &format!("{base}/vendor"), &format!("0x{vendor}\n"));
+            write(root, &format!("{base}/device"), &format!("0x{device}\n"));
+            write(root, &format!("{base}/class"), &format!("0x{class}\n"));
+            link(
+                root,
+                &format!("{base}/driver"),
+                &format!("../../../bus/pci/drivers/{driver}"),
+            );
+            link(
+                root,
+                &format!("{base}/iommu_group"),
+                &format!("../../../kernel/iommu_groups/{group}"),
+            );
+            link(
+                root,
+                &format!("sys/bus/pci/devices/{addr}"),
+                &format!("../../../devices/pci0000:00/{addr}"),
+            );
+            link(
+                root,
+                &format!("sys/kernel/iommu_groups/{group}/devices/{addr}"),
+                &format!("../../../../devices/pci0000:00/{addr}"),
+            );
+        };
+        dev(root, "0000:00:02.0", "8086", "4692", "030000", "i915", 0);
+        write(root, "sys/devices/pci0000:00/0000:00:02.0/boot_vga", "1\n");
+        dev(
+            root,
+            "0000:00:1c.0",
+            "8086",
+            "7ab8",
+            "060400",
+            "pcieport",
+            11,
+        );
+        dev(root, "0000:01:00.0", "144d", "a80a", "010802", "nvme", 11);
+        dev(root, "0000:02:00.0", "10de", "2504", "030000", "nvidia", 12);
+        dev(
+            root,
+            "0000:02:00.1",
+            "10de",
+            "228e",
+            "040300",
+            "snd_hda_intel",
+            12,
+        );
+        dev(root, "0000:03:00.0", "8086", "15f3", "020000", "igc", 13);
+        dev(root, "0000:04:00.0", "1b21", "1166", "010601", "ahci", 13);
+        dev(
+            root,
+            "0000:05:00.0",
+            "1912",
+            "0015",
+            "0c0330",
+            "xhci_hcd",
+            14,
+        );
+        link(
+            root,
+            "sys/block/nvme0n1/device",
+            "../../devices/pci0000:00/0000:00:1c.0/0000:01:00.0/nvme/nvme0",
+        );
+        std::fs::create_dir_all(
+            root.join("sys/devices/pci0000:00/0000:00:1c.0/0000:01:00.0/nvme/nvme0"),
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("sys/devices/pci0000:00/0000:03:00.0/net/enp3s0"))
+            .unwrap();
+        link(
+            root,
+            "sys/class/net/enp3s0/device",
+            "../../../devices/pci0000:00/0000:03:00.0",
+        );
+        write(root, "sys/class/net/enp3s0/operstate", "up\n");
+        write(root, "sys/class/net/br0/bridge/forward_delay", "0\n");
+        write(root, "sys/class/net/br0/operstate", "up\n");
+        // The server is reached through br0, whose port is the I225 NIC.
+        write(root, "sys/class/net/br0/brif/enp3s0", "");
+        write(root, "sys/class/net/virbr0/bridge/forward_delay", "0\n");
+        write(root, "sys/class/net/wlan0/wireless/x", "");
+        link(
+            root,
+            "sys/class/net/wlan0/device",
+            "../../../devices/pci0000:00/0000:05:00.0",
+        );
+        write(root, "sys/class/net/lo/operstate", "unknown\n");
+        for (cpu, core) in [(0, 0), (1, 1), (2, 0), (3, 1)] {
+            write(
+                root,
+                &format!("sys/devices/system/cpu/cpu{cpu}/topology/core_id"),
+                &format!("{core}\n"),
+            );
+            write(
+                root,
+                &format!("sys/devices/system/cpu/cpu{cpu}/topology/physical_package_id"),
+                "0\n",
+            );
+        }
+        write(root, "sys/devices/system/cpu/cpu3/online", "0\n");
+        write(root, "sys/bus/usb/devices/usb1/bDeviceClass", "09\n");
+        write(root, "sys/bus/usb/devices/1-4/idVendor", "046d\n");
+        write(root, "sys/bus/usb/devices/1-4/idProduct", "c52b\n");
+        write(root, "sys/bus/usb/devices/1-4/manufacturer", "Logitech\n");
+        write(root, "sys/bus/usb/devices/1-4/product", "USB Receiver\n");
+        write(root, "sys/bus/usb/devices/1-4:1.0/bInterfaceClass", "03\n");
+        write(root, "sys/bus/usb/devices/1-1/idVendor", "05e3\n");
+        write(root, "sys/bus/usb/devices/1-1/idProduct", "0610\n");
+        write(root, "sys/bus/usb/devices/1-1/bDeviceClass", "09\n");
+        write(
+            root,
+            "usr/share/hwdata/pci.ids",
+            "# pci.ids\n10de  NVIDIA Corporation\n\t2504  GA106 [GeForce RTX 3060 Lite Hash Rate]\n\t\t1462 3976  sub\n\t228e  GA106 High Definition Audio Controller\n8086  Intel Corporation\n\t15f3  Ethernet Controller I225-V\nC 00  Unclassified device\n",
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tree() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        fixture::desktop(dir.path());
+        dir
+    }
+
+    #[test]
+    fn kvm_and_its_problems() {
+        let dir = tree();
+        let k = kvm(dir.path());
+        assert!(k.available && k.problem.is_none());
+        assert_eq!(
+            (k.vendor.as_str(), k.model.as_str()),
+            ("intel", "Intel(R) Core(TM) i5-12400")
+        );
+        std::fs::remove_file(dir.path().join("dev/kvm")).unwrap();
+        let k = kvm(dir.path());
+        assert!(!k.available);
+        assert!(k.problem.unwrap().contains("turned off"));
+        fixture::write(
+            dir.path(),
+            "proc/cpuinfo",
+            "vendor_id\t: AuthenticAMD\nflags\t\t: fpu sse\n",
+        );
+        assert!(
+            kvm(dir.path())
+                .problem
+                .unwrap()
+                .contains("cannot run virtual machines")
+        );
+    }
+
+    #[test]
+    fn iommu_groups_or_why_not() {
+        let dir = tree();
+        let groups = iommu_groups(dir.path(), "intel").unwrap();
+        let g12 = groups.iter().find(|g| g.id == 12).unwrap();
+        assert_eq!(g12.devices, ["0000:02:00.0", "0000:02:00.1"]);
+        let empty = tempfile::tempdir().unwrap();
+        assert!(
+            iommu_groups(empty.path(), "amd")
+                .unwrap_err()
+                .contains("AMD-Vi")
+        );
+    }
+
+    #[test]
+    fn cpus_memory_and_routes() {
+        let dir = tree();
+        let c = cpus(dir.path());
+        assert_eq!(c.len(), 4);
+        assert_eq!((c[2].core, c[2].online, c[3].online), (0, true, false));
+        let m = memory(dir.path());
+        assert_eq!(
+            (m.total, m.hugepage_size),
+            (32_768_000 * 1024, 2 * 1024 * 1024)
+        );
+        assert_eq!(default_route(dir.path()).as_deref(), Some("enp3s0"));
+    }
+
+    #[test]
+    fn pci_devices_know_what_the_host_needs() {
+        let dir = tree();
+        let uses = HostUses {
+            system_disks: vec!["nvme0n1".into()],
+            pool_disks: vec![],
+            uplinks: vec!["br0".into()],
+        };
+        let names = PciNames::load(dir.path());
+        let devices = pci_devices(dir.path(), &uses, &names);
+        let get = |a: &str| devices.iter().find(|d| d.address == a).unwrap();
+        assert_eq!(
+            get("0000:02:00.0").name,
+            "GA106 [GeForce RTX 3060 Lite Hash Rate]"
+        );
+        assert_eq!(get("0000:02:00.0").vendor, "NVIDIA Corporation");
+        assert_eq!(get("0000:02:00.0").kind, PciKind::Gpu);
+        assert_eq!(get("0000:02:00.1").kind, PciKind::Audio);
+        assert_eq!(get("0000:02:00.0").iommu_group, Some(12));
+        assert_eq!(get("0000:02:00.0").host_use, None);
+        assert!(
+            get("0000:01:00.0")
+                .host_use
+                .as_deref()
+                .unwrap()
+                .contains("system disk")
+        );
+        assert!(
+            get("0000:03:00.0")
+                .host_use
+                .as_deref()
+                .unwrap()
+                .contains("network")
+        );
+        assert!(
+            get("0000:00:02.0")
+                .host_use
+                .as_deref()
+                .unwrap()
+                .contains("screen")
+        );
+        assert_eq!(get("0000:00:1c.0").host_use, None, "bridges are shared");
+        assert_eq!(get("0000:05:00.0").kind, PciKind::Usb);
+        assert_eq!(
+            get("0000:04:00.0").name,
+            "1b21:1166",
+            "unknown names fall back to ids"
+        );
+    }
+
+    #[test]
+    fn usb_drives_are_recognised_and_bridges_expand_to_their_ports() {
+        let dir = tree();
+        let root = dir.path();
+        std::fs::create_dir_all(
+            root.join("sys/bus/usb/devices/1-4/1-4:1.0/host6/target6:0:0/6:0:0:0"),
+        )
+        .unwrap();
+        fixture::link(
+            root,
+            "sys/block/sdb/device",
+            "../../bus/usb/devices/1-4/1-4:1.0/host6/target6:0:0/6:0:0:0",
+        );
+        assert_eq!(usb_disks(root, "1-4"), ["sdb"]);
+        assert!(usb_disks(root, "1-1").is_empty());
+        let lower = lower_devices(root, "br0");
+        assert!(
+            lower.contains(&"br0".to_owned()) && lower.contains(&"enp3s0".to_owned()),
+            "{lower:?}"
+        );
+    }
+
+    #[test]
+    fn usb_without_hubs_and_interfaces_without_virtual_ones() {
+        let dir = tree();
+        let usb = usb_devices(dir.path());
+        assert_eq!(usb.len(), 1);
+        assert_eq!(
+            (
+                usb[0].name.as_str(),
+                usb[0].vendor_id.as_str(),
+                usb[0].port.as_str()
+            ),
+            ("Logitech USB Receiver", "046d", "1-4")
+        );
+        let ifs = interfaces(dir.path());
+        let names: Vec<_> = ifs
+            .iter()
+            .map(|i| (i.name.as_str(), i.kind.as_str(), i.default_route))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("br0", "bridge", false),
+                ("enp3s0", "ethernet", true),
+                ("wlan0", "wifi", false)
+            ]
+        );
+    }
+}

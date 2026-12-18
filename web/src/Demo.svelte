@@ -15,7 +15,6 @@
   import { demoFiles } from "./demo-files";
   import { agents as demoAgents } from "./demo-alerts";
   import { screenshotUrl } from "./lib/api/client";
-  import VirtualMachines from "./pages/VirtualMachines.svelte";
   import { navigation } from "./lib/storage/navigation";
   import PlanReview from "./lib/storage/PlanReview.svelte";
   import { Button, Dialog } from "./lib/ui";
@@ -31,6 +30,10 @@
   import { network as demoNetwork, networkPending, vpn as demoVpn, vpnAdded, vpnOff } from "./demo-network";
   import { restoreReport, restoreSummary } from "./demo-power";
   import PairingCode from "./lib/devices/PairingCode.svelte";
+  import { demoSource } from "./demo-vms";
+  import { useSource } from "./lib/vms/source";
+  import Vms from "./pages/vms/Vms.svelte";
+  import SystemDevices from "./pages/vms/SystemDevices.svelte";
 
   let { screen }: { screen: string } = $props();
   const now = Math.floor(Date.now() / 1000);
@@ -113,6 +116,13 @@
   if (initial === "settings-boot-off" || initial === "settings-agent" || initial.startsWith("updates") || initial.startsWith("settings-")) page = "settings";
   const updateReview = initial === "updates-review" ? updatePlan : initial === "updates-rollback" ? rollbackPlan : null;
   const updateState = initial === "updates-current" ? upToDate : initial === "updates-unsupported" ? unsupported : demoUpdates;
+  // Virtual machines: `vms`, `vms-nokvm`, `vm[-TAB]`, `vm-create[-STEP]`, `library[-setup]`, `system-devices`.
+  useSource(demoSource({ noKvm: initial === "vms-nokvm", noLibrary: initial === "library-setup" }));
+  const vmScreen = initial === "vms" || initial === "vms-nokvm" || initial.startsWith("vm-") || initial === "vm" || initial.startsWith("library");
+  if (vmScreen) page = "vms";
+  if (initial === "system-devices") page = "system-devices";
+  const vmOpen = initial === "vm" || (initial.startsWith("vm-") && !initial.startsWith("vm-create")) ? "win11" : undefined;
+  const vmTab = initial.startsWith("vm-create") ? initial.slice(3) : initial.startsWith("library") ? "library" : initial.startsWith("vm-") ? initial.slice(3) : undefined;
 </script>
 
 {#if screen === "setup"}
@@ -141,8 +151,6 @@
       <Files api={demoFiles(screenshotUrl("immich", 0))} preview={initial === "files-preview" ? "preview" : initial === "files-snapshots" ? "snapshots" : initial === "files-delete" ? "delete" : undefined} />
     {:else if member}
       <Users account={{ ...accounts[1], sharePassword: initial !== "account" }} admin={false} onchanged={() => {}} preview={initial === "share-generated" ? "generated" : initial === "share-change" ? "change" : initial === "share-off" ? "off" : undefined} />
-    {:else if page === "vms"}
-      <VirtualMachines />
     {:else if page === "devices"}
       <Devices admin server="tower" load={async () => (initial === "devices-setup" ? { ...demoDevices, backupsReady: false } : demoDevices)} loadStorage={async () => (initial === "devices-setup" ? storage : { ...storage, backups: "tank/backups" })} />
     {:else if page === "servers"}
@@ -160,6 +168,10 @@
       />
     {:else if page === "settings"}
       <Settings server="tower" load={async () => ({ timeZone: "Europe/Dublin", timeZones: ["America/New_York", "Europe/Dublin", "UTC"], bootSecurity: initial === "settings-boot-off" ? bootOff : bootOn })} save={async () => {}} loadApps={async () => ({ plainWebPorts: true })} loadAi={async () => ({ available: true, models: ["qwen-32b", "whisper-base"] })} updates={{ load: async () => updateState, check: async () => updateState }} notifications={{ load: async () => demoAgents, preview: initial === "settings-agent" }} powerSection={{ preview: initial === "settings-ups", drives: initial === "settings-power" }} configBackup={{ preview: initial === "settings-backup" }} />
+    {:else if page === "vms" && vmScreen}
+      <Vms open={vmOpen} screen={vmTab} onnavigate={(next) => (page = next)} />
+    {:else if page === "system-devices"}
+      <SystemDevices />
     {:else if page === "overview"}
       <Overview {stats} {cpuHistory} {networkHistory} {notifications} onread={() => {}} admin={!member} loadDisks={async () => storage.disks.map((d) => d.disk)} loadStorage={async () => storage} loadApps={async () => demoApps.installed.map((a) => ({ id: a.id, name: a.name, status: a.status, webUrl: a.webUrl, hasIcon: a.hasIcon }))} onnavigate={(next) => { poolTab = next === "disks" ? "disks" : "pools"; page = next === "disks" ? "pools" : next; }} />
     {:else}

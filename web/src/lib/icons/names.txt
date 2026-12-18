@@ -46,12 +46,14 @@ layout-dashboard
 lock
 lock-open
 log-out
+maximize
 memory-stick
 menu
 monitor
 moon
 network
 package
+pause
 pencil
 play
 plus

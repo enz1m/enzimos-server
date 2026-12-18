@@ -8,6 +8,7 @@ use enzimos_server_system::storage::{
     array, backups, burnin, health, import, layout, pools, queries, replace, shares, smart,
     snapshots,
 };
+use enzimos_server_system::vms;
 use enzimos_server_system::{BUS_NAME, OBJECT_PATH, Queries, Registry, Service, Store, update};
 
 const USAGE: &str = "usage: enzimos-server-system [--state-dir DIR] [--allow-user NAME]...\n       enzimos-server-system --snapshot-tick-at UNIX_SECONDS\n       enzimos-server-system --update-recover | --update-boot-check\n       enzimos-server-system --burn-in DISK_ID DEVICE write|read";
@@ -79,6 +80,12 @@ async fn main() -> ExitCode {
                     }
                 };
             }
+            // From docker.service: let VM traffic through Docker's
+            // forwarding policy again after Docker (re)starts.
+            "--vm-forwarding" => {
+                vms::sync_forwarding_system();
+                return ExitCode::SUCCESS;
+            }
             // Required by boot-complete.target: the system counts as started
             // once the dashboard answers.
             "--update-boot-check" => {
@@ -139,6 +146,7 @@ async fn main() -> ExitCode {
     };
     let storage = StateFiles::system();
     let apps = apps::Apps::system(storage.clone());
+    let vms = vms::Vms::system(storage.clone());
     let registry = Registry::default()
         .with(pools::PoolCreate {
             state: storage.clone(),
@@ -226,7 +234,23 @@ async fn main() -> ExitCode {
         })
         .with(update::SystemUpdate(std::sync::Arc::new(apps.clone())))
         .with(update::SystemRollback(std::sync::Arc::new(apps.clone())))
-        .with(update::UpdateSource);
+        .with(update::UpdateSource)
+        .with(vms::ops::VmCreate(vms.clone()))
+        .with(vms::ops::VmUpdate(vms.clone()))
+        .with(vms::ops::VmPower(vms.clone()))
+        .with(vms::ops::VmDelete(vms.clone()))
+        .with(vms::ops::VmSnapshot(vms.clone()))
+        .with(vms::ops::VmSnapshotRollback(vms.clone()))
+        .with(vms::ops::VmSnapshotDelete(vms.clone()))
+        .with(vms::ops::VmClone(vms.clone()))
+        .with(vms::ops::VmBackupNow(vms.clone()))
+        .with(vms::ops::VmBackupRestore(vms.clone()))
+        .with(vms::ops::VmBackupDelete(vms.clone()))
+        .with(vms::ops::VmLibrarySetup(vms.clone()))
+        .with(vms::ops::VmBootOptions(vms.clone()))
+        .with(vms::ops::VmImport(vms.clone()))
+        .with(vms::ops::VmMediaDelete(vms.clone()));
+    let console = vms::console::Console::new(vms.clone(), allowed.clone());
     let (service, worker) = Service::new(store, registry, allowed);
     let service = service
         .with_storage(storage.clone())
@@ -273,7 +297,13 @@ async fn main() -> ExitCode {
                 .with(apps::AiTokensQuery(apps.clone()))
                 .with(queries::Snapshots {
                     state: storage.clone(),
-                }),
+                })
+                .with(vms::queries::VmsQuery(vms.clone()))
+                .with(vms::queries::VmQuery(vms.clone()))
+                .with(vms::queries::HostQuery(vms.clone()))
+                .with(vms::queries::StatsQuery(vms.clone()))
+                .with(vms::queries::LogsQuery(vms.clone()))
+                .with(vms::queries::MediaQuery(vms.clone())),
         );
     // A UPS shutdown that was on its way before a restart is back in hand
     // before anything can change the UPS settings.
@@ -285,6 +315,7 @@ async fn main() -> ExitCode {
         );
     let built = zbus::connection::Builder::system()
         .serve_at(OBJECT_PATH, service)
+        .serve_at(OBJECT_PATH, console)
         .name(BUS_NAME)
         .build()
         .await;
@@ -373,6 +404,7 @@ async fn main() -> ExitCode {
             }
         });
     }
+    vms::jobs::spawn(&vms);
     let worker = tokio::spawn(worker.run(connection.clone()));
     tokio::spawn(async move {
         if !automation_ready {

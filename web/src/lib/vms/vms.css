@@ -1,0 +1,34 @@
+/* Shared layout for the VM pages. */
+.vm-form { display: flex; flex-direction: column; gap: var(--enz-space-6); color: var(--enz-text); }
+.vm-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: var(--enz-space-6); }
+.vm-hint { margin: 0; font-size: var(--enz-text-footnote); color: var(--enz-text-muted); }
+.vm-error { margin: 0; color: var(--enz-error); }
+.vm-footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--enz-space-3); padding: var(--enz-space-2) var(--enz-space-5) 0 0; }
+.vm-line { display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-6); color: var(--enz-text); }
+.vm-line > span { display: flex; flex-direction: column; gap: var(--enz-space-1); }
+.vm-note { margin: 0; display: flex; gap: var(--enz-space-3); align-items: flex-start; padding: var(--enz-space-4) var(--enz-space-5); border-radius: var(--enz-shape-row); }
+.vm-note.warning { background: var(--enz-warning-soft); color: var(--enz-tone-warning-fg); }
+.vm-note.error { background: var(--enz-danger-soft); color: var(--enz-tone-error-fg); }
+.vm-note.info { background: var(--enz-overlay-hover); color: var(--enz-text); }
+.vm-note .icon { flex: none; margin-top: 2px; }
+.vm-chips { display: flex; flex-wrap: wrap; gap: var(--enz-space-2); }
+.vm-chip {
+  min-width: 40px;
+  padding: var(--enz-space-2) var(--enz-space-3);
+  border: 1px solid var(--enz-control-border);
+  border-radius: var(--enz-shape-row);
+  background: none;
+  color: var(--enz-text);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.vm-chip[aria-pressed="true"] { background: var(--enz-accent-filled); border-color: var(--enz-accent-filled); color: var(--enz-accent-filled-ink); }
+.vm-chip:disabled { opacity: 0.45; cursor: default; }
+.vm-chip:focus-visible { outline: var(--enz-stroke-focus-ring) solid var(--enz-focus-ring); }
+.vm-check { display: flex; gap: var(--enz-space-3); align-items: flex-start; color: var(--enz-text); cursor: pointer; }
+.vm-check input { margin-top: 3px; accent-color: var(--enz-accent); }
+.vm-check.disabled { cursor: default; color: var(--enz-text-muted); }
+.vm-mono { font-family: var(--enz-font-mono); font-size: var(--enz-text-label); overflow-wrap: anywhere; }
+.vm-pre { margin: 0; max-height: 60vh; overflow: auto; padding: var(--enz-space-5); border-radius: var(--enz-shape-row); background: var(--enz-surface); color: var(--enz-text); font-size: var(--enz-text-label); white-space: pre-wrap; word-break: break-all; }
+.vm-when { font-size: var(--enz-text-label); white-space: nowrap; }

@@ -133,11 +133,6 @@ nav-shares = Shares
 nav-snapshots = Snapshots
 nav-import = Import
 nav-files = Files
-nav-vms = Virtual machines
-vms-title = Virtual machines
-vms-description = Run other operating systems on this server.
-vms-coming = Virtual machines are coming in a later update
-vms-coming-hint = Your pools and apps are ready for them: virtual disks will live in a pool like any other data.
 nav-users = Users
 storage-unavailable = Storage information is unavailable
 
@@ -1860,3 +1855,569 @@ net-share-effect-vms = VMs and apps set to “home network” get addresses from
 vpn-peers = Phones and laptops
 vpn-peer-remove-button = Remove…
 nav-automation = Automation
+## Virtual machines
+
+nav-vms = Virtual machines
+nav-system-devices = System devices
+vms-title = Virtual machines
+vms-description = { $count ->
+    [0] Run Windows, Linux and other systems on this server
+   *[other] { $running } of { $count } running
+}
+vms-machines = Machines
+vms-library = ISO library
+vms-new = New VM
+vms-unavailable = Virtual machines are unavailable
+vms-no-kvm = This server can’t run virtual machines
+vms-none = No virtual machines yet
+vms-none-hint = Create one from an installer image in the ISO library.
+vms-need-pool = Virtual machines live on a pool. Create a pool first.
+vms-jobs = In progress
+vms-templates = Templates
+vms-templates-hint = Starting points for new VMs. Templates can’t be started.
+vms-autostart-badge = Starts with server
+vm-size = { $cpus ->
+    [one] 1 CPU
+   *[other] { $cpus } CPUs
+} · { $memory }
+vm-state-running = Running
+vm-state-paused = Paused
+vm-state-shuttingDown = Shutting down
+vm-state-stopped = Off
+vm-state-crashed = Crashed
+vm-state-unavailable = Unavailable
+vm-os-windows11 = Windows 11
+vm-os-linux = Linux
+vm-os-generic = Other system
+vm-os-windows11-hint = UEFI with Secure Boot, a TPM and the VirtIO drivers
+vm-os-linux-hint = Fast virtio devices that every current distribution supports
+vm-os-generic-hint = Emulated devices that work without extra drivers
+vm-template = Template
+vm-back = Back to virtual machines
+vm-unavailable = This virtual machine is unavailable
+vm-tabs = Virtual machine
+vm-tab-overview = Overview
+vm-tab-console = Screen
+vm-tab-hardware = Hardware
+vm-tab-snapshots = Snapshots
+vm-tab-backups = Backups
+vm-tab-logs = Logs
+vm-tab-settings = Settings
+vm-about = About
+vm-addresses = Network addresses
+vm-no-address = No address reported yet
+vm-overview-stopped = Live figures appear while the VM runs.
+vm-change = Change…
+vm-remove = Remove
+vm-save = Save
+vm-saved = Saved
+vm-next = Next
+vm-working = Working…
+vm-used-by = Used by { $vms }
+vm-rate = { $rate }/s
+vm-plan-vm = Virtual machine
+vm-name = Name
+vm-name-hint = Lowercase letters, digits and dashes, starting with a letter.
+vm-name-invalid = Use lowercase letters, digits and dashes, starting with a letter.
+vm-name-taken = A VM with this name exists.
+vm-pool = Pool
+vm-pool-hint = The VM’s disks, firmware settings and TPM are kept here, so snapshots and backups include them.
+vm-deleted = { $name } was deleted
+
+## Power
+
+vm-action-start = Start
+vm-action-shutdown = Shut down
+vm-action-reboot = Restart
+vm-action-pause = Pause
+vm-action-resume = Resume
+vm-action-force-off = Force off
+vm-action-reset = Reset
+vm-power-done-start = { $name } is starting
+vm-power-done-shutdown = { $name } is shutting down
+vm-power-done-reboot = { $name } is restarting
+vm-power-done-pause = { $name } is paused
+vm-power-done-resume = { $name } is running again
+vm-power-done-force-off = { $name } was turned off
+vm-power-done-reset = { $name } was reset
+vm-power-failed = { $name } didn’t respond to that
+vm-force-off-title = Force { $name } off?
+vm-force-off-body = This is like pulling the power cord. Unsaved work in the VM is lost, and its file systems may need checking at the next start.
+
+## Live figures
+
+vm-stat-cpu = CPU
+vm-stat-cpu-detail = { $count ->
+    [one] Of its virtual CPU
+   *[other] Of its { $count } virtual CPUs
+}
+vm-stat-memory = Memory
+vm-stat-memory-detail = Of { $total }
+vm-stat-disk = Disk
+vm-stat-disk-detail = Read { $read }/s · write { $write }/s
+vm-stat-network = Network
+vm-stat-network-detail = ↓ { $down }/s · ↑ { $up }/s
+
+## Screen
+
+vm-console-idle = Not connected
+vm-console-connecting = Connecting…
+vm-console-connected = Connected
+vm-console-closed = Disconnected
+vm-console-failed = Connection lost
+vm-console-off = The VM is off
+vm-console-lost = The connection to the VM’s screen was lost.
+vm-console-stopped = Start the VM to see its screen.
+vm-console-cad = Ctrl+Alt+Del
+vm-console-fullscreen = Full screen
+vm-console-reconnect = Reconnect
+vm-console-hint = The screen is relayed through the dashboard’s secure connection. Click it to type; keys go to the VM until you click outside.
+
+## Hardware
+
+vm-hw-stop-first = Shut the VM down to change its hardware. While it runs you can change the CD/DVD drive, and the memory if it’s adjustable.
+vm-hw-processor = Processor and memory
+vm-hw-cpu-value = { $count ->
+    [one] 1 virtual CPU
+   *[other] { $count } virtual CPUs
+}
+vm-hw-topology = { $sockets } socket × { $cores } cores × { $threads } threads
+vm-hw-pinned = pinned to { $cpus }
+vm-hw-balloon-on = Adjustable, starts with { $current }
+vm-hw-balloon-off = Fixed size
+vm-hw-hugepages = Huge pages
+vm-hw-tpm-on = TPM 2.0
+vm-hw-tpm-off = No TPM
+vm-hw-storage = Disks and drives
+vm-hw-disk-volume = { $id } · { $size }
+vm-hw-disk-physical = { $id } · { $model }
+vm-hw-disk-used = { $used } used on the pool
+vm-hw-grow = Grow…
+vm-hw-passthrough = Physical disk
+vm-hw-cdrom = CD/DVD drive
+vm-hw-cdrom-empty = Empty
+vm-hw-cdrom-live = Changing the disc while the VM runs is like swapping it in a real drive.
+vm-hw-cdrom-add = Add drive
+vm-hw-disk-add = Add disk
+vm-hw-network = Network
+vm-hw-nic-add = Add network adapter
+vm-hw-no-network = No network adapter
+vm-hw-mac-auto = MAC chosen automatically
+vm-hw-passthrough-title = Passed-through devices
+vm-hw-no-passthrough = No PCI or USB devices
+vm-hw-pci-choose = PCI devices…
+vm-hw-usb-choose = USB devices…
+vm-hw-rom = ROM { $rom }
+vm-hw-folders = Shared folders
+vm-hw-folders-hint = Server shares the VM can mount with virtiofs.
+vm-hw-no-folders = No shared folders
+vm-hw-folder-add = Add shared folder
+vm-hw-folder-mount = Mount tag { $tag }
+vm-hw-read-only = Read-only
+vm-hw-apply = Apply
+vm-hw-done = { $name } was changed
+vm-hw-cpu-title = Processor of { $name }
+vm-hw-memory-title = Memory of { $name }
+vm-hw-firmware-title = Firmware of { $name }
+vm-hw-disk-resize = Grow the disk
+vm-hw-disk-remove = Remove this disk from { $name }?
+vm-hw-cdrom-title = CD/DVD drive
+vm-hw-cdrom-remove = Remove this drive?
+vm-hw-nic-title = Network adapter
+vm-hw-nic-remove = Remove this network adapter?
+vm-hw-pci-title = PCI devices for { $name }
+vm-hw-usb-title = USB devices for { $name }
+vm-hw-folder-remove = Stop sharing this folder?
+vm-firmware = Firmware
+vm-firmware-bios = BIOS
+vm-firmware-uefi = UEFI
+vm-firmware-uefiSecureBoot = UEFI with Secure Boot
+vm-tpm = TPM 2.0
+vm-tpm-hint = An emulated TPM, kept with the VM’s disks. Windows 11 needs one.
+vm-cpu-sockets = Sockets
+vm-cpu-cores = Cores
+vm-cpu-threads = Threads per core
+vm-cpu-total = { $count ->
+    [one] 1 virtual CPU
+   *[other] { $count } virtual CPUs
+}
+vm-cpu-total-host = { $count ->
+    [one] 1 virtual CPU
+   *[other] { $count } virtual CPUs
+} of this server’s { $host }
+vm-cpu-invalid = Enter whole numbers of at least 1.
+vm-cpu-pinning = Pin to host CPUs
+vm-cpu-pinning-hint = Optional: choose { $count } host CPUs, one per virtual CPU ({ $chosen } chosen). Without pinning, the server schedules them freely.
+vm-cpu-chip = Core { $core }, socket { $socket }
+vm-cpu-unpin = Don’t pin
+vm-memory-max = Memory (GiB)
+vm-memory-host = This server has { $total }; { $free } is free now.
+vm-memory-balloon = Adjustable memory
+vm-memory-balloon-hint = The server can take back memory the VM isn’t using.
+vm-memory-current = Starting memory (GiB)
+vm-memory-live = Applied to the running VM at once.
+vm-memory-hugepages = Huge pages
+vm-memory-hugepages-hint = Faster memory for demanding guests. Reserved while the VM runs; not with adjustable memory.
+vm-disk-kind = Kind
+vm-disk-kind-volume = New virtual disk on the pool
+vm-disk-kind-physical = A whole physical disk
+vm-disk-size = Size (GiB)
+vm-disk-size-hint = Space on { $pool } is used only as the VM writes.
+vm-disk-grow-hint = Disks can only grow. Grow the partition inside the VM afterwards.
+vm-disk-format = Image format
+vm-disk-format-hint = Used on btrfs pools. ZFS pools always use a volume.
+vm-format-raw = Raw (fastest)
+vm-format-qcow2 = qcow2
+vm-disk-physical = Disk
+vm-disk-physical-hint = The VM can read and change everything on it.
+vm-disk-physical-none = No disk is free: disks in pools, the system disk and imported disks can’t be given to a VM.
+vm-disk-bus = Connection
+vm-bus-virtio = VirtIO (fastest)
+vm-bus-sata = SATA (works without drivers)
+vm-bus-scsi = VirtIO SCSI
+vm-net-mode = Network
+vm-net-nat = Private network (NAT)
+vm-net-lan = Home network
+vm-net-bridge = Bridge
+vm-net-lan-on = Home network through { $iface }
+vm-net-bridge-on = Bridge { $bridge }
+vm-net-nat-hint = The VM reaches the internet through the server. Nothing on the home network can reach the VM.
+vm-net-lan-hint = The VM gets its own address from your router. The server itself can’t reach it this way; other devices can.
+vm-net-bridge-hint = The VM joins an existing network bridge on the server.
+vm-net-interface = Wired interface
+vm-net-uplink = { $name } (the server’s connection)
+vm-net-bridge-name = Bridge
+vm-net-model = Network card
+vm-nic-virtio = VirtIO (fastest)
+vm-nic-e1000e = Intel e1000e (works without drivers)
+vm-net-mac = MAC address
+vm-net-mac-hint = Leave empty to choose one automatically.
+vm-pci-hint = Devices in one IOMMU group can only be given to a VM together, so choosing one selects its group. The plan lists anything else to know.
+vm-pci-group = IOMMU group { $id }
+vm-pci-no-group = Not in an IOMMU group
+vm-pci-rom = Option ROM (vBIOS)
+vm-pci-rom-none = The card’s own
+vm-pci-rom-hint = Some GPUs need a ROM file to start in a VM. Upload ROMs in the ISO library.
+pci-kind-gpu = GPU
+pci-kind-audio = Audio
+pci-kind-usb = USB controller
+pci-kind-network = Network
+pci-kind-storage = Storage
+pci-kind-bridge = Bridge
+pci-kind-other = Other
+pci-no-driver = no driver
+pci-host-use = The server needs it: it { $use }
+vm-usb-none = No USB devices are connected.
+vm-usb-detail = { $id } on port { $port }
+vm-usb-hint = A chosen device is matched by its IDs, so it follows the VM to any port. The VM still starts when it’s unplugged.
+vm-folder-share = Share
+vm-folder-tag = Mount tag
+vm-folder-tag-hint = In Linux: mount -t virtiofs { $tag } /mnt
+
+## Snapshots and copies
+
+vm-snap-title = { $count ->
+    [0] No snapshots
+    [one] 1 snapshot
+   *[other] { $count } snapshots
+}
+vm-snap-description = A snapshot keeps the disks, firmware settings, TPM and configuration as they are now.
+vm-snap-none = Take a snapshot before trying something risky.
+vm-snap-used = Uses { $used }
+vm-snap-while-running = Taken while running
+vm-snap-take = Take snapshot
+vm-snap-take-title = Snapshot of { $name }
+vm-snap-taken = Snapshot of { $name } taken
+vm-snap-label = Label
+vm-snap-label-placeholder = Before the update
+vm-snap-running-hint = The VM is running: the snapshot is like a sudden power cut. Shut it down first for a clean one.
+vm-snap-rollback = Roll back
+vm-snap-rollback-title = Roll { $name } back?
+vm-snap-rollback-hint = The VM returns to how it was on { $when }. Changes since then are lost.
+vm-snap-rollback-later = { $count ->
+    [one] The newer snapshot is removed too.
+   *[other] The { $count } newer snapshots are removed too.
+}
+vm-snap-rolled-back = { $name } was rolled back
+vm-snap-delete-title = Delete this snapshot?
+vm-snap-deleted = Snapshot deleted
+vm-copies-title = Copies
+vm-copies-hint = A clone is a new VM with the same disks. A template is a starting point for new VMs.
+vm-copies-template-hint = New VMs made from this template start as copies of it.
+vm-copies-clone = Clone
+vm-copies-clone-hint = A new VM with new network addresses and identity.
+vm-copies-clone-button = Clone…
+vm-copies-clone-title = Clone { $name }
+vm-copies-template = Save as template
+vm-copies-template-row-hint = A copy that can’t start, for making more VMs like this one.
+vm-copies-template-button = Save as template
+vm-copies-template-title = Template from { $name }
+vm-copies-from-template = New VM from this template
+vm-copies-from-template-hint = It starts with this template’s disks and hardware.
+vm-copies-new-vm = New VM…
+vm-copies-as-template = Make it a template
+vm-copies-as-template-hint = Templates can’t start; new VMs are made from them.
+vm-copies-done = { $name } was created
+vm-copies-dependents = Made from this one: { $vms }
+vm-copies-dependents-hint = They share its disk blocks, so this VM can’t be deleted while they exist.
+
+## Backups
+
+vm-backup-title = Backups
+vm-backup-description = Copies of the VM’s disks, firmware settings, TPM and configuration on a pool, with a SHA-256 for every file.
+vm-backup-schedule-off = No scheduled backups
+vm-backup-schedule-daily = Every day at { $hour } to the pool “{ $pool }”, keeping { $keep }
+vm-backup-schedule-weekly = Every { $day } at { $hour } to the pool “{ $pool }”, keeping { $keep }
+vm-backup-schedule-hint = A server that was off at that time catches up when it starts.
+vm-backup-schedule-title = Scheduled backups of { $name }
+vm-backup-schedule-on = Back up on a schedule
+vm-backup-schedule-saved = Schedule saved
+vm-backup-frequency = How often
+vm-backup-daily = Every day
+vm-backup-weekly = Every week
+vm-backup-weekday = Day
+vm-backup-hour = Time
+vm-backup-keep = Backups to keep
+vm-backup-pool = Pool
+vm-backup-pool-hint = Backups go to this pool’s vm-backups dataset.
+vm-backup-same-pool = Backups on the VM’s own pool are lost with that pool. Choose another pool if you have one.
+vm-backup-physical = Physical disks given to the VM are not backed up.
+vm-backup-now = Back up now
+vm-backup-now-title = Back up { $name }
+vm-backup-started = Backing up { $name }
+vm-backup-list = { $count ->
+    [0] No backups
+    [one] 1 backup
+   *[other] { $count } backups
+}
+vm-backup-none = No backups yet.
+vm-backup-where = On pool “{ $pool }” · { $size }
+vm-backup-incomplete = Incomplete
+vm-backup-files = { $count ->
+    [one] 1 file and its SHA-256
+   *[other] { $count } files and their SHA-256
+}
+vm-backup-restore = Restore…
+vm-backup-restore-title = Restore a backup
+vm-backup-restore-hint = Restores the VM as it was on { $when }, as a new VM.
+vm-backup-restore-name-hint = Use a new name, or delete the original VM first to restore it under its own name.
+vm-backup-restore-started = Restoring { $name }
+vm-backup-delete-title = Delete this backup?
+vm-backup-deleted = Backup deleted
+vm-job-backup = Backing up { $vm }
+vm-job-restore = Restoring { $vm }
+
+## Settings
+
+vm-settings-start = Starting
+vm-settings-autostart = Start with the server
+vm-settings-autostart-on = Starts with the server
+vm-settings-autostart-off = Doesn’t start with the server
+vm-settings-autostart-hint = VMs start in order, lowest first, after the server’s storage is ready.
+vm-settings-autostart-detail = Order { $order }, then waits { $delay } s before the next VM
+vm-settings-start-title = Starting { $name }
+vm-settings-order = Order
+vm-settings-order-hint = Lower starts first.
+vm-settings-delay = Wait afterwards (seconds)
+vm-settings-delay-hint = Before starting the next VM.
+vm-settings-about = About this VM
+vm-settings-no-description = No description
+vm-settings-description = Description
+vm-settings-description-title = Description
+vm-settings-created = Created { $when }
+vm-settings-is-template = This is a template
+vm-settings-make-template = Convert to template
+vm-settings-is-template-hint = Turn it back into a VM to start it.
+vm-settings-make-template-hint = This VM itself becomes the template; nothing is copied. It can no longer start, and new VMs are made from it.
+vm-settings-template-do = Convert
+vm-settings-template-undo = Make VM
+vm-settings-template-do-title = Convert { $name } into a template?
+vm-settings-template-undo-title = Turn { $name } back into a VM?
+vm-settings-danger = Delete
+vm-settings-delete = Delete this VM
+vm-settings-delete-hint = Its virtual disks and snapshots are deleted. Physical disks given to it are not changed. Backups are kept.
+vm-settings-delete-button = Delete VM
+vm-settings-delete-title = Delete { $name }?
+vm-logs-empty = Nothing logged yet.
+vm-logs-refresh = Refresh
+
+## New VM
+
+vm-create-title = New virtual machine
+vm-create-step = Step { $step } of { $count }: { $name }
+vm-create-steps = Steps
+vm-create-step-os = System
+vm-create-step-basics = Name and installer
+vm-create-step-cpu = Processor and memory
+vm-create-step-storage = Disk
+vm-create-step-network = Network
+vm-create-no-pool = Create a pool first: virtual machines live on a pool.
+vm-create-no-library = Add installer images to the ISO library first, or create the VM with an empty drive.
+vm-library-open = Open the ISO library
+vm-create-iso = Installer image
+vm-create-no-iso = None (empty drive)
+vm-create-iso-hint = From the ISO library.
+vm-iso-downloading-name = { $name } (downloading)
+vm-create-drivers-offer = Windows needs the VirtIO drivers for fast disks and networking.
+vm-create-drivers-download = Download them
+vm-create-drivers-downloading = Downloading the VirtIO drivers into the library. They’re attached as a second drive.
+vm-create-drivers-ready = The VirtIO drivers are attached as a second drive.
+vm-create-more-later = Pinning, huge pages, passthrough and shared folders are in the VM’s Hardware tab once it exists.
+vm-create-virtio-windows = Windows Setup sees a VirtIO disk only after you load the driver from the VirtIO drive (“Load driver”).
+vm-create-drives = CD/DVD drives: { $isos }
+vm-create-review = Create { $name }?
+vm-create-confirm = Create VM
+vm-created = { $name } was created
+
+## ISO library
+
+vm-lib-title = ISO library
+vm-lib-setup-title = Set up the ISO library
+vm-lib-setup-hint = Installer images and GPU ROMs are kept in a dataset on a pool.
+vm-lib-need-pool = Create a pool first.
+vm-lib-setup = Set up
+vm-lib-setup-pool-hint = The library is the dataset vm-library on this pool.
+vm-lib-ready = The ISO library is ready
+vm-lib-images = { $count ->
+    [0] Installer images
+    [one] 1 installer image
+   *[other] { $count } installer images
+}
+vm-lib-description = Kept in { $dataset }
+vm-lib-empty = The library is empty
+vm-lib-empty-hint = Upload an ISO from this computer or download one by its address.
+vm-lib-upload = Upload ISO
+vm-lib-download = Download
+vm-lib-download-title = Download an ISO
+vm-lib-url = Address
+vm-lib-file-name = Save as
+vm-lib-file-name-hint = Letters, digits, dots and dashes, ending in .iso.
+vm-lib-sha = Expected SHA-256 (optional)
+vm-lib-sha-hint = From the download page. The download fails if the image differs.
+vm-lib-progress = { $received } of { $total }
+vm-lib-verifying = Checking the SHA-256…
+vm-lib-downloading = Downloading
+vm-lib-failed = Failed
+vm-lib-uploading = Uploading: { $sent } of { $total }
+vm-lib-uploaded = { $name } was added
+vm-lib-upload-failed = { $name } wasn’t added
+vm-lib-iso-invalid-name = { $name } isn’t an .iso file name the library accepts
+vm-lib-rom-invalid-name = { $name } isn’t a .rom file
+vm-lib-source = From
+vm-lib-roms = { $count ->
+    [0] GPU ROMs
+    [one] 1 GPU ROM
+   *[other] { $count } GPU ROMs
+}
+vm-lib-roms-hint = Option ROM (vBIOS) files for passed-through GPUs that need one, 2 KiB to 4 MiB.
+vm-lib-roms-empty = No ROM files
+vm-lib-rom-upload = Upload ROM
+vm-lib-remove-title = Remove { $name }?
+vm-lib-remove-body = The file is deleted from the library.
+vm-lib-remove-failed = The file wasn’t removed
+
+## System devices
+
+devices-sys-title = System devices
+devices-sys-description = Hardware the server can give to virtual machines
+devices-sys-save = Apply at next start…
+devices-sys-save-title = Change how the server starts?
+devices-sys-saved = Saved. Restart the server to apply it.
+devices-sys-restart = These settings apply when the server restarts.
+devices-sys-status = Virtualization
+devices-sys-iommu-on = IOMMU on
+devices-sys-iommu-off = IOMMU off
+devices-sys-iommu-on-hint = { $count } IOMMU groups. Devices can be passed through.
+devices-sys-on = On
+devices-sys-off = Off
+devices-sys-cpu = Processor
+devices-sys-kvm-on = Hardware virtualization is on.
+devices-sys-iommu-option = Let VMs use this server’s hardware directly
+devices-sys-iommu-option-hint = Needed to give a graphics card or controller to a VM. Requires VT-d (or AMD-Vi) in the firmware.
+devices-sys-pci = PCI devices
+devices-sys-pci-hint = Bind a device to vfio-pci at boot so the server’s own driver never takes it, which most GPUs need. Devices in one group are bound together.
+devices-sys-pci-none = No PCI devices can be listed.
+devices-sys-group-together = { $count } devices bound together
+devices-sys-bind = Bind { $name } to vfio-pci at boot
+devices-sys-usb = USB devices
+devices-sys-usb-hint = Give single USB devices to a VM in its Hardware tab. To give a whole USB controller, bind it above.
+devices-sys-isolate = CPU isolation
+devices-sys-isolate-hint = Keep the server’s own work off chosen CPUs, so pinned VMs run undisturbed. The server keeps the rest.
+devices-sys-isolated = CPUs { $cpus } are kept for VMs; the server keeps { $left }.
+devices-sys-isolated-none = No CPUs are kept for VMs.
+devices-sys-advanced = Advanced
+devices-sys-acs = ACS override
+devices-sys-acs-warning = Splits IOMMU groups that the board puts together. It weakens the isolation between devices: a VM could reach memory of devices that stay with the server. Use it only if you understand and accept that.
+devices-sys-acs-hint = Use only when a device you want to pass through shares a group with something the server needs.
+devices-sys-acs-unsupported = Not available: the server’s kernel doesn’t include the ACS override patch.
+
+workloads-title = Apps and virtual machines
+workloads-summary = { $apps } of { $appsTotal } apps and { $vms } of { $vmsTotal } VMs running
+overview-vms = Virtual machines
+overview-vms-summary = { $vms } of { $vmsTotal } running
+weekday-0 = Monday
+weekday-1 = Tuesday
+weekday-2 = Wednesday
+weekday-3 = Thursday
+weekday-4 = Friday
+weekday-5 = Saturday
+weekday-6 = Sunday
+vm-bus-short-virtio = VirtIO
+vm-bus-short-sata = SATA
+vm-bus-short-scsi = VirtIO SCSI
+
+## Progress of VM operations
+step-changing = Changing…
+step-start = Starting…
+step-shutdown = Asking the guest to shut down…
+step-force-off = Turning it off…
+step-reboot = Restarting…
+step-reset = Resetting…
+step-pause = Pausing…
+step-resume = Resuming…
+step-deleting = Deleting…
+step-snapshotting = Taking a snapshot…
+step-restoring = Going back to the snapshot…
+step-copying = Copying…
+step-writing = Writing the boot settings…
+step-signing = Rebuilding and signing the kernel image…
+vm-confirm-shutdown = Shut down { $name }?
+vm-confirm-reboot = Restart { $name }?
+vm-confirm-pause = Pause { $name }?
+vm-confirm-body = The guest system is asked to do this itself, as if its power button were pressed.
+vms-machines-heading = Machines
+vms-library-line = { $count ->
+    [one] 1 installer image
+   *[other] { $count } installer images
+} · { $free } free
+vm-os-on-pool = { $os } on pool { $pool }
+vm-logs-title = Log
+vm-logs-hint = Technical log from the virtualization service, newest last.
+vm-create-choose = Choose one to continue.
+vm-cpu-count = Virtual CPUs
+vm-cpu-topology = Sockets, cores and threads
+vm-settings-stop-first = Shut the VM down first.
+vm-settings-delete-type = Type { $name } to confirm
+vm-snap-stop-to-roll-back = Shut the VM down to roll back to a snapshot.
+vm-lib-download-from = Download from address…
+vm-lib-details = Details
+vm-lib-in-use = Used by { $vms }; remove it there first to delete it
+vm-lib-retry = Try again
+vm-lib-retry-failed = { $name } couldn’t be downloaded again
+vm-lib-failed-unknown = The download stopped without a reason.
+devices-sys-screen-title = Give the server’s own graphics to VMs?
+devices-sys-screen-warning = The server’s screen will stay black after restart. Manage it from this dashboard only.
+devices-sys-screen-confirm = Bind it anyway
+
+## Review fixes
+vm-pci-console-confirm = The server's own screen stays dark while this VM runs
+vm-pci-console-confirm-hint = A device you chose shows the server's screen. Manage the server from this dashboard while the VM runs.
+vms-foreign-title = { $count ->
+    [one] A VM on { $pool } from elsewhere
+   *[other] { $count } VMs on { $pool } from elsewhere
+}
+vms-foreign-hint = { $vms }. They are not used until you import them: { $reason }
+vms-foreign-import = Import…
+vms-foreign-import-title = Import the VMs on { $pool }?
+vms-foreign-imported = VMs imported
+step-importing-vms = Importing…

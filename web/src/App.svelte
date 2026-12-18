@@ -11,7 +11,6 @@
   import Setup from "./pages/Setup.svelte";
   import Workspace from "./pages/Workspace.svelte";
   import Users from "./pages/Users.svelte";
-  import VirtualMachines from "./pages/VirtualMachines.svelte";
   import Files from "./pages/Files.svelte";
   import { navigation } from "./lib/storage/navigation";
   import type { PendingPairing } from "./lib/api/generated/PendingPairing";
@@ -158,8 +157,6 @@
       <Servers {server} version={devicesVersion} />
     {:else if page === "files"}
       <Files />
-    {:else if page === "vms" && admin}
-      <VirtualMachines />
     {:else if page === "users" && !admin}
       <Users account={session.account} admin={false} onchanged={refreshSession} />
     {:else if admin}

@@ -331,3 +331,60 @@ export type VpnOverview = {
   peers: VpnPeer[]; running: boolean; lanSubnets: string[];
 };
 export type VpnPeerAdded = { peer: VpnPeer; config: string; qrSvg: string };
+// Virtual machines (docs/vms.md).
+import type { ConsoleTicket } from "./generated/ConsoleTicket";
+import type { IsoDownloadRequest } from "./generated/IsoDownloadRequest";
+import type { IsoImage } from "./generated/IsoImage";
+import type { IsoLibrary } from "./generated/IsoLibrary";
+import type { VmConfig } from "./generated/VmConfig";
+import type { VmDetails } from "./generated/VmDetails";
+import type { VmHost } from "./generated/VmHost";
+import type { VmOs } from "./generated/VmOs";
+import type { VmStats } from "./generated/VmStats";
+import type { VmsOverview } from "./generated/VmsOverview";
+import type { Workloads } from "./generated/Workloads";
+
+const vm = (name: string) => `/vms/${encodeURIComponent(name)}`;
+
+export const vmApi = {
+  overview: () => request<VmsOverview>("GET", "/vms"),
+  host: () => request<VmHost>("GET", "/vms/host"),
+  preset: (os: VmOs, name: string, pool: string, iso: string) =>
+    request<VmConfig>("GET", `/vms/presets?${new URLSearchParams({ os, name, pool, iso })}`),
+  details: (name: string) => request<VmDetails>("GET", vm(name)),
+  stats: (name: string) => request<VmStats>("GET", `${vm(name)}/stats`),
+  logs: (name: string, lines = 300) => request<{ logs: string }>("GET", `${vm(name)}/logs?lines=${lines}`),
+  power: (name: string, action: string) => request<Operation>("POST", `${vm(name)}/power`, { action }),
+  consoleTicket: (name: string) => request<ConsoleTicket>("POST", `${vm(name)}/console`, {}),
+  library: () => request<IsoLibrary>("GET", "/vms/library"),
+  download: (req: IsoDownloadRequest) => request<void>("POST", "/vms/library/downloads", req),
+  removeImage: (path: string) => request<void>("DELETE", `/vms/library/${path.split("/").map(encodeURIComponent).join("/")}`),
+  workloads: () => request<Workloads>("GET", "/workloads"),
+};
+
+/** Uploads a file into the library (`NAME.iso` or `vbios/NAME.rom`) with
+ * progress; fetch cannot report upload progress, XMLHttpRequest can. */
+export function uploadImage(path: string, file: File, onprogress: (sent: number, total: number) => void): Promise<IsoImage> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", `/api/v1/vms/library/${path.split("/").map(encodeURIComponent).join("/")}`);
+    xhr.setRequestHeader("X-CSRF-Token", csrfToken);
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.upload.onprogress = (e) => onprogress(e.loaded, e.lengthComputable ? e.total : file.size);
+    xhr.onerror = () => reject(new ApiFailure(0, "unreachable", "network error"));
+    xhr.onload = () => {
+      let body: unknown = null;
+      try {
+        body = JSON.parse(xhr.responseText);
+      } catch {
+        // Non-JSON bodies keep the generic code.
+      }
+      if (xhr.status >= 200 && xhr.status < 300) resolve(body as IsoImage);
+      else {
+        const error = (body ?? { code: "http-error", message: xhr.statusText }) as ApiError;
+        reject(new ApiFailure(xhr.status, error.code, error.message));
+      }
+    };
+    xhr.send(file);
+  });
+}

@@ -1,0 +1,864 @@
+//! Work that takes too long for the operation queue: backups and restores
+//! run here one at a time, so they never hold up other changes. Also the
+//! background loops: autostart, scheduled backups, live figures and the
+//! housekeeping that follows VMs stopping.
+
+use std::collections::{HashMap, VecDeque};
+use std::io::Read;
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use enzimos_server_protocol::{
+    PoolKind, VmBackup, VmBackupFile, VmConfig, VmDiskSource, VmFirmware, VmImageFormat, VmJob,
+    VmState,
+};
+use enzimos_server_vms::backup::{self, Manifest};
+use enzimos_server_vms::layout::{self, VmPaths};
+use enzimos_server_vms::names::{new_mac, new_uuid, snapshot_id};
+use enzimos_server_vms::schedule;
+use sha2::{Digest, Sha256};
+
+use super::guard::{self, hold};
+use super::{Vms, refusal, run_command, trust};
+use crate::operation::Refusal;
+use crate::storage::{run, try_run};
+
+/// A backup's manifest, if it parses (for listing).
+pub fn read_manifest(dir: &str) -> Option<Manifest> {
+    let bytes = std::fs::read(format!("{dir}/manifest.json")).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// A backup's manifest, checked: the exact files its VM needs, and a
+/// configuration equal to the stored `vm.json`. `dir` was resolved through
+/// trusted directories (`ops::resolve_backup`).
+pub fn checked_manifest(dir: &str, vm: &str) -> Result<Manifest, Refusal> {
+    let read = |name: &str| -> Result<Vec<u8>, Refusal> {
+        let path = format!("{dir}/{name}");
+        if let Some(why) = trust::untrusted(Path::new(&path), false) {
+            return Err(Refusal("backup-damaged", why));
+        }
+        std::fs::read(&path).map_err(|e| Refusal("backup-damaged", format!("{name}: {e}")))
+    };
+    let manifest: Manifest = serde_json::from_slice(
+        &read("manifest.json")
+            .map_err(|_| Refusal("not-found", "the backup is incomplete".into()))?,
+    )
+    .map_err(|e| Refusal("backup-damaged", e.to_string()))?;
+    let stored: VmConfig = serde_json::from_slice(&read(backup::CONFIG)?)
+        .map_err(|e| Refusal("backup-damaged", e.to_string()))?;
+    backup::check_manifest(&manifest, vm, &stored).map_err(refusal)?;
+    for f in &manifest.files {
+        if let Some(why) = trust::untrusted(Path::new(&format!("{dir}/{}", f.name)), false) {
+            return Err(Refusal("backup-damaged", why));
+        }
+    }
+    Ok(manifest)
+}
+
+#[derive(Debug, Clone)]
+enum Spec {
+    Backup {
+        vm: String,
+        pool: String,
+    },
+    Restore {
+        backup: String,
+        name: String,
+        pool: String,
+    },
+}
+
+/// The job list and its queue.
+#[derive(Default)]
+pub struct Jobs {
+    queue: Mutex<VecDeque<(String, Spec)>>,
+    list: Mutex<Vec<VmJob>>,
+    wake: tokio::sync::Notify,
+    /// When each VM's last scheduled backup failed, for backing off.
+    failed: Mutex<HashMap<String, i64>>,
+}
+
+/// Finished jobs stay listed this long after they finish.
+const KEEP_FINISHED: i64 = 3600;
+
+impl Jobs {
+    fn add(&self, kind: &str, vm: &str, spec: Spec) -> String {
+        let id = format!("{kind}-{vm}-{}", super::now());
+        self.list.lock().expect("jobs").push(VmJob {
+            id: id.clone(),
+            kind: kind.into(),
+            vm: vm.into(),
+            state: "queued".into(),
+            progress: 0.0,
+            detail: String::new(),
+            started_at: super::now(),
+            finished_at: 0,
+        });
+        self.queue
+            .lock()
+            .expect("jobs")
+            .push_back((id.clone(), spec));
+        self.wake.notify_one();
+        id
+    }
+
+    pub fn queue_backup(&self, vm: &str, pool: &str) -> String {
+        self.add(
+            "backup",
+            vm,
+            Spec::Backup {
+                vm: vm.into(),
+                pool: pool.into(),
+            },
+        )
+    }
+
+    pub fn queue_restore(&self, backup: &str, name: &str, pool: &str) -> String {
+        self.add(
+            "restore",
+            name,
+            Spec::Restore {
+                backup: backup.into(),
+                name: name.into(),
+                pool: pool.into(),
+            },
+        )
+    }
+
+    /// Jobs not finished, and those finished in the last hour.
+    pub fn list(&self) -> Vec<VmJob> {
+        self.list_at(super::now())
+    }
+
+    pub fn list_at(&self, now: i64) -> Vec<VmJob> {
+        let mut list = self.list.lock().expect("jobs");
+        list.retain(|j| j.finished_at == 0 || now - j.finished_at < KEEP_FINISHED);
+        list.clone()
+    }
+
+    fn busy_with(&self, vm: &str) -> bool {
+        self.list
+            .lock()
+            .expect("jobs")
+            .iter()
+            .any(|j| j.vm == vm && matches!(j.state.as_str(), "queued" | "running"))
+    }
+
+    fn update(&self, id: &str, change: impl FnOnce(&mut VmJob)) {
+        if let Some(j) = self
+            .list
+            .lock()
+            .expect("jobs")
+            .iter_mut()
+            .find(|j| j.id == id)
+        {
+            change(j);
+        }
+    }
+}
+
+fn sha256_file(path: &str) -> std::io::Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 1 << 20];
+    loop {
+        let n = file.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buffer[..n]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+fn record(dir: &str, name: &str) -> Result<VmBackupFile, Refusal> {
+    let path = format!("{dir}/{name}");
+    let size_bytes = std::fs::metadata(&path)
+        .map_err(|e| Refusal("vm-backup-failed", e.to_string()))?
+        .len();
+    let sha256 = sha256_file(&path).map_err(|e| Refusal("vm-backup-failed", e.to_string()))?;
+    Ok(VmBackupFile {
+        name: name.into(),
+        size_bytes,
+        sha256,
+    })
+}
+
+/// Waits for a device node udev creates.
+fn wait_for(path: &str) -> Result<(), Refusal> {
+    let _ = try_run("udevadm", &["settle", "--timeout=30"]);
+    for _ in 0..60 {
+        if Path::new(path).exists() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    Err(Refusal(
+        "vm-backup-failed",
+        format!("{path} did not appear"),
+    ))
+}
+
+/// The configuration inside a snapshot: what a backup of it holds.
+pub fn snapshot_config(paths: &VmPaths, id: &str) -> Result<VmConfig, Refusal> {
+    config_in(&paths.snapshot_path(id), &paths.name)
+}
+
+/// The configuration in a directory, which must be `name`'s.
+pub fn config_in(dir: &str, name: &str) -> Result<VmConfig, Refusal> {
+    let file = format!("{dir}/{}", layout::CONFIG_FILE);
+    let bytes =
+        std::fs::read(&file).map_err(|e| Refusal("vm-backup-failed", format!("{file}: {e}")))?;
+    let c: VmConfig =
+        serde_json::from_slice(&bytes).map_err(|e| Refusal("vm-backup-failed", e.to_string()))?;
+    backup::check_config_shape(&c).map_err(refusal)?;
+    if c.name != name {
+        return Err(Refusal(
+            "vm-backup-failed",
+            "the snapshot holds another VM".into(),
+        ));
+    }
+    Ok(c)
+}
+
+fn backup_job(vms: &Vms, jobs: &Jobs, id: &str, vm: &str, pool: &str) -> Result<String, Refusal> {
+    super::ops::ensure_backups_root(vms, pool)?;
+    let (paths, snapshot) = {
+        // Locked through the snapshot: what is backed up is the snapshot's
+        // own configuration and disks, whatever changes afterwards.
+        let lock = vms.guards.vm(vm);
+        let _held = hold(&lock);
+        let (_, paths) = vms.find(vm)?;
+        let snapshot = {
+            let existing: Vec<String> = super::queries::snapshots(&paths)
+                .into_iter()
+                .map(|s| s.id)
+                .collect();
+            let mut t = super::now();
+            while existing.contains(&snapshot_id(t)) {
+                t += 1;
+            }
+            snapshot_id(t)
+        };
+        jobs.update(id, |j| j.detail = "snapshot".into());
+        super::ops::take_snapshot(vm, &paths, &snapshot, "Backup")?;
+        (paths, snapshot)
+    };
+    let stamp = snapshot.trim_start_matches("vm-").to_owned();
+    let dir = layout::backup_dir(pool, vm, &stamp);
+    let result = snapshot_config(&paths, &snapshot).and_then(|config| {
+        std::fs::create_dir_all(&dir).map_err(|e| Refusal("vm-backup-failed", e.to_string()))?;
+        copy_out(jobs, id, &config, &paths, &snapshot, &dir).map(|()| config)
+    });
+    for c in paths.snapshot_delete(&snapshot) {
+        let _ = run_command("internal", &c);
+    }
+    let _ = super::ops::set_label(&paths, &snapshot, None);
+    let config = match result {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(e);
+        }
+    };
+    if let Some(s) = config.backup_schedule.as_ref().filter(|s| s.pool == pool) {
+        let all: Vec<(i64, bool, String)> = super::queries::backups(vms, Some(vm))
+            .into_iter()
+            .filter(|b| b.pool == pool)
+            .map(|b| (b.created_at, b.complete, b.id))
+            .collect();
+        for old in schedule::expired(&all, s.keep, super::now()) {
+            if let Ok((_, _, _, old_dir)) = super::ops::resolve_backup(vms, &old) {
+                let _ = std::fs::remove_dir_all(old_dir);
+            }
+        }
+    }
+    Ok(layout::backup_id(pool, vm, &stamp))
+}
+
+fn copy_out(
+    jobs: &Jobs,
+    id: &str,
+    config: &VmConfig,
+    paths: &VmPaths,
+    snapshot: &str,
+    dir: &str,
+) -> Result<(), Refusal> {
+    let snap = paths.snapshot_path(snapshot);
+    let mut files = Vec::new();
+    let copy = |name: &str| -> Result<(), Refusal> {
+        std::fs::copy(format!("{snap}/{name}"), format!("{dir}/{name}"))
+            .map(|_| ())
+            .map_err(|e| Refusal("vm-backup-failed", format!("{name}: {e}")))
+    };
+    copy(layout::CONFIG_FILE)?;
+    files.push(record(dir, layout::CONFIG_FILE)?);
+    if config.firmware != VmFirmware::Bios {
+        copy(layout::NVRAM_FILE)?;
+        files.push(record(dir, layout::NVRAM_FILE)?);
+    }
+    if config.tpm {
+        run(
+            "vm-backup-failed",
+            "tar",
+            &[
+                "-C",
+                &snap,
+                "-cf",
+                &format!("{dir}/{}", backup::TPM),
+                layout::TPM_DIR,
+            ],
+        )?;
+        files.push(record(dir, backup::TPM)?);
+    }
+    let volumes: Vec<(String, VmImageFormat, u64)> = config
+        .disks
+        .iter()
+        .filter_map(|d| match d.source {
+            VmDiskSource::Volume { format, size_bytes } => Some((d.id.clone(), format, size_bytes)),
+            _ => None,
+        })
+        .collect();
+    let total: u64 = volumes.iter().map(|v| v.2).sum::<u64>().max(1);
+    let mut done = 0u64;
+    for (disk, format, size) in &volumes {
+        jobs.update(id, |j| j.detail = disk.clone());
+        let (source, source_format) = match paths.kind {
+            PoolKind::Zfs => {
+                let volume = paths.volume_dataset(disk);
+                run(
+                    "vm-backup-failed",
+                    "zfs",
+                    &["set", "snapdev=visible", &volume],
+                )?;
+                let device = format!("/dev/zvol/{volume}@{snapshot}");
+                wait_for(&device)?;
+                (device, "raw")
+            }
+            PoolKind::Btrfs | PoolKind::Array => (
+                format!("{snap}/{disk}.{}", layout::extension(*format)),
+                if *format == VmImageFormat::Qcow2 {
+                    "qcow2"
+                } else {
+                    "raw"
+                },
+            ),
+        };
+        let out = format!("{dir}/{disk}.qcow2");
+        let converted = run(
+            "vm-backup-failed",
+            "qemu-img",
+            &[
+                "convert",
+                "-c",
+                "-f",
+                source_format,
+                "-O",
+                "qcow2",
+                &source,
+                &out,
+            ],
+        );
+        if paths.kind == PoolKind::Zfs {
+            let _ = try_run("zfs", &["inherit", "snapdev", &paths.volume_dataset(disk)]);
+        }
+        converted?;
+        files.push(record(dir, &format!("{disk}.qcow2"))?);
+        done += size;
+        jobs.update(id, |j| j.progress = done as f64 / total as f64);
+    }
+    let manifest = Manifest {
+        schema: 1,
+        config: config.clone(),
+        files,
+        created_at: super::now(),
+    };
+    std::fs::write(
+        format!("{dir}/manifest.json.new"),
+        serde_json::to_vec_pretty(&manifest).expect("manifest"),
+    )
+    .and_then(|()| {
+        std::fs::rename(
+            format!("{dir}/manifest.json.new"),
+            format!("{dir}/manifest.json"),
+        )
+    })
+    .map_err(|e| Refusal("vm-backup-failed", e.to_string()))
+}
+
+fn restore_job(
+    vms: &Vms,
+    jobs: &Jobs,
+    id: &str,
+    backup_id: &str,
+    name: &str,
+    pool: &str,
+) -> Result<String, Refusal> {
+    let _reserved = vms.guards.reserve(name)?;
+    let (_, original, _, dir) = super::ops::resolve_backup(vms, backup_id)?;
+    let manifest = checked_manifest(&dir, &original)?;
+    jobs.update(id, |j| j.detail = "checking".into());
+    for f in &manifest.files {
+        let sum = sha256_file(&format!("{dir}/{}", f.name))
+            .map_err(|e| Refusal("vm-restore-failed", e.to_string()))?;
+        if sum != f.sha256 {
+            return Err(Refusal(
+                "backup-damaged",
+                format!("{} does not match its checksum", f.name),
+            ));
+        }
+        if f.name.ends_with(".qcow2") {
+            let info = run(
+                "backup-damaged",
+                "qemu-img",
+                &[
+                    "info",
+                    "--output=json",
+                    "-f",
+                    "qcow2",
+                    &format!("{dir}/{}", f.name),
+                ],
+            )?;
+            let info: serde_json::Value = serde_json::from_str(&info)
+                .map_err(|e| Refusal("backup-damaged", e.to_string()))?;
+            backup::check_image_info(&info).map_err(refusal)?;
+        }
+    }
+    if manifest.config.tpm {
+        let listing = run(
+            "backup-damaged",
+            "tar",
+            &["-tvf", &format!("{dir}/{}", backup::TPM)],
+        )?;
+        backup::check_tpm_listing(&listing).map_err(refusal)?;
+    }
+    let kind = vms.pool_kind(pool)?;
+    let keep = name == original && !vms.states().contains_key(name);
+    let mut taken: Vec<String> = vms
+        .configs()
+        .into_iter()
+        .flat_map(|(c, _)| c.networks.into_iter().map(|n| n.mac))
+        .collect();
+    let config = backup::restore_config(&manifest.config, name, pool, kind, keep, new_uuid, || {
+        let mac = new_mac(&taken);
+        taken.push(mac.clone());
+        mac
+    });
+    jobs.update(id, |j| j.detail = "creating".into());
+    let total: u64 = config
+        .disks
+        .iter()
+        .map(|d| match d.source {
+            VmDiskSource::Volume { size_bytes, .. } => size_bytes,
+            _ => 0,
+        })
+        .sum::<u64>()
+        .max(1);
+    super::ops::build_staged(vms, &config, |stage| {
+        run_all_cmds(&stage.create_commands(&[], true))?;
+        let mut done = 0;
+        for disk in &config.disks {
+            let VmDiskSource::Volume { format, size_bytes } = disk.source else {
+                continue;
+            };
+            jobs.update(id, |j| j.detail = disk.id.clone());
+            let input = format!("{dir}/{}.qcow2", disk.id);
+            let target = stage.volume_path(&disk.id, format);
+            match (kind, format) {
+                (PoolKind::Btrfs, VmImageFormat::Qcow2) => {
+                    run(
+                        "vm-restore-failed",
+                        "qemu-img",
+                        &["convert", "-f", "qcow2", "-O", "qcow2", &input, &target],
+                    )?;
+                }
+                _ => {
+                    run_all_cmds(&stage.volume_create(disk))?;
+                    if kind == PoolKind::Zfs {
+                        wait_for(&target)?;
+                    }
+                    run(
+                        "vm-restore-failed",
+                        "qemu-img",
+                        &["convert", "-n", "-f", "qcow2", "-O", "raw", &input, &target],
+                    )?;
+                }
+            }
+            done += size_bytes;
+            jobs.update(id, |j| j.progress = done as f64 / total as f64);
+        }
+        if config.firmware != VmFirmware::Bios {
+            std::fs::copy(format!("{dir}/{}", backup::NVRAM), stage.nvram())
+                .map_err(|e| Refusal("vm-restore-failed", e.to_string()))?;
+        }
+        if config.tpm {
+            // The archive was checked to hold only tpm/ files and directories.
+            run(
+                "vm-restore-failed",
+                "tar",
+                &[
+                    "--no-same-owner",
+                    "--no-same-permissions",
+                    "-C",
+                    &stage.dir(),
+                    "-xf",
+                    &format!("{dir}/{}", backup::TPM),
+                ],
+            )?;
+            run(
+                "vm-restore-failed",
+                "chown",
+                &["-R", "-h", "tss:tss", "--", &stage.tpm()],
+            )?;
+            run(
+                "vm-restore-failed",
+                "chmod",
+                &["-R", "go-rwx", "--", &stage.tpm()],
+            )?;
+        }
+        Ok(())
+    })?;
+    Ok(name.to_owned())
+}
+
+fn run_all_cmds(commands: &[Vec<String>]) -> Result<(), Refusal> {
+    for c in commands {
+        run_command("vm-restore-failed", c)?;
+    }
+    Ok(())
+}
+
+/// Runs queued jobs one at a time, for as long as the service runs.
+pub async fn run_jobs(vms: Vms) {
+    loop {
+        let next = vms.jobs.queue.lock().expect("jobs").pop_front();
+        let Some((id, spec)) = next else {
+            vms.jobs.wake.notified().await;
+            continue;
+        };
+        vms.jobs.update(&id, |j| j.state = "running".into());
+        let v = vms.clone();
+        let job = id.clone();
+        let backup_vm = match &spec {
+            Spec::Backup { vm, .. } => Some(vm.clone()),
+            Spec::Restore { .. } => None,
+        };
+        let outcome = tokio::task::spawn_blocking(move || match spec {
+            Spec::Backup { vm, pool } => backup_job(&v, &v.jobs, &job, &vm, &pool),
+            Spec::Restore {
+                backup: b,
+                name,
+                pool,
+            } => restore_job(&v, &v.jobs, &job, &b, &name, &pool),
+        })
+        .await
+        .unwrap_or_else(|e| Err(Refusal("internal", e.to_string())));
+        match &outcome {
+            Ok(result) => tracing::info!(id, result, "VM job finished"),
+            Err(e) => tracing::warn!(id, %e, "VM job failed"),
+        }
+        if let Some(vm) = backup_vm {
+            let mut failed = vms.jobs.failed.lock().expect("jobs");
+            if outcome.is_ok() {
+                failed.remove(&vm);
+            } else {
+                failed.insert(vm, super::now());
+            }
+        }
+        vms.jobs.update(&id, |j| {
+            j.finished_at = super::now();
+            match outcome {
+                Ok(result) => {
+                    j.state = "completed".into();
+                    j.progress = 1.0;
+                    j.detail = result;
+                }
+                Err(e) => {
+                    j.state = "failed".into();
+                    j.detail = e.to_string();
+                }
+            }
+        });
+    }
+}
+
+/// How long a failed scheduled backup waits before it is tried again.
+const RETRY_AFTER: i64 = 3600;
+
+/// Queues the scheduled backups that are due: after the latest slot there
+/// is no complete backup, and no failure in the last hour.
+pub fn backup_tick(vms: &Vms, now: i64) {
+    let tz = jiff::tz::TimeZone::system();
+    for (config, _) in vms.configs() {
+        let Some(s) = &config.backup_schedule else {
+            continue;
+        };
+        if vms.jobs.busy_with(&config.name) {
+            continue;
+        }
+        let failed_at = vms
+            .jobs
+            .failed
+            .lock()
+            .expect("jobs")
+            .get(&config.name)
+            .copied();
+        if waiting_to_retry(failed_at, now) {
+            continue;
+        }
+        let last = last_complete(&super::queries::backups(vms, Some(&config.name)), &s.pool);
+        if schedule::due(s, last, now, &tz) {
+            tracing::info!(vm = config.name, pool = s.pool, "scheduled VM backup");
+            vms.jobs.queue_backup(&config.name, &s.pool);
+        }
+    }
+}
+
+/// Whether a failed scheduled backup still waits before it is tried again.
+fn waiting_to_retry(failed_at: Option<i64>, now: i64) -> bool {
+    failed_at.is_some_and(|t| now - t < RETRY_AFTER)
+}
+
+/// When the last complete backup on `pool` was made; interrupted ones do
+/// not count, so the schedule tries again.
+fn last_complete(backups: &[VmBackup], pool: &str) -> Option<i64> {
+    backups
+        .iter()
+        .filter(|b| b.pool == pool && b.complete)
+        .map(|b| b.created_at)
+        .max()
+}
+
+/// Defines every VM in libvirt from its configuration, so libvirt knows the
+/// VMs of pools mounted since it last ran. Only configurations that
+/// validate against the host as it is now are defined.
+pub fn reconcile(vms: &Vms) {
+    let states = vms.states();
+    for (config, paths) in vms.configs() {
+        let running = matches!(
+            states.get(&config.name),
+            Some(VmState::Running | VmState::Paused)
+        );
+        if running {
+            continue;
+        }
+        if let Err(p) = enzimos_server_vms::validate::check(&config, &vms.host_view(&config.name)) {
+            tracing::warn!(vm = config.name, %p, "not defining a VM that does not fit this server now");
+            continue;
+        }
+        if let Err(e) = vms.define(&config, &paths) {
+            tracing::warn!(vm = config.name, %e, "cannot define a VM");
+        }
+    }
+}
+
+/// Starts the VMs marked to start with the server, in order, once per
+/// boot. Waits for each VM's pool to be mounted (up to two minutes).
+pub async fn autostart(vms: Vms) {
+    let marker = format!("{}/autostarted", super::RUNTIME_DIR);
+    if Path::new(&marker).exists() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(super::RUNTIME_DIR);
+    let _ = std::fs::write(&marker, b"");
+    let mut waited = 0;
+    while waited < 120 {
+        if vms.pools().iter().all(|(p, _)| vms.pool_mounted(p)) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        waited += 5;
+    }
+    let v = vms.clone();
+    let _ = tokio::task::spawn_blocking(move || reconcile(&v)).await;
+    let configs: Vec<VmConfig> = vms.configs().into_iter().map(|(c, _)| c).collect();
+    for (name, delay) in schedule::autostart_order(&configs) {
+        let v = vms.clone();
+        let n = name.clone();
+        let started = tokio::task::spawn_blocking(move || {
+            if !guard::confirmed_stopped(&n)? {
+                return Ok(());
+            }
+            super::ops::start(&v, &n)
+        })
+        .await
+        .unwrap_or_else(|e| Err(Refusal("internal", e.to_string())));
+        match started {
+            Ok(()) => tracing::info!(vm = name, delay, "started with the server"),
+            Err(e) => tracing::warn!(vm = name, %e, "could not start with the server"),
+        }
+        if delay > 0 {
+            tokio::time::sleep(Duration::from_secs(delay.into())).await;
+        }
+    }
+}
+
+/// Samples running VMs every two seconds while someone watches, and every
+/// half minute gives back what VMs that stopped by themselves held.
+pub async fn sampler(vms: Vms) {
+    let mut interval = tokio::time::interval(Duration::from_secs(2));
+    let mut ticks = 0u32;
+    loop {
+        interval.tick().await;
+        ticks = ticks.wrapping_add(1);
+        let watching = vms.stats.lock().expect("stats lock").watching();
+        if watching {
+            let v = vms.clone();
+            let _ = tokio::task::spawn_blocking(move || super::queries::sample(&v)).await;
+        }
+        if ticks.is_multiple_of(15) {
+            let v = vms.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                super::ops::reconcile_after_stop(&v);
+                guard::thaw_recorded();
+            })
+            .await;
+        }
+    }
+}
+
+/// The loops VMs need, started once the service has its bus name.
+pub fn spawn(vms: &Vms) {
+    tokio::task::spawn_blocking(super::bootctl::finish_at_start);
+    tokio::spawn(run_jobs(vms.clone()));
+    tokio::spawn(sampler(vms.clone()));
+    tokio::spawn(autostart(vms.clone()));
+    let v = vms.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(5 * 60));
+        loop {
+            interval.tick().await;
+            let v = v.clone();
+            let _ = tokio::task::spawn_blocking(move || backup_tick(&v, super::now())).await;
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interrupted_backups_are_retried_after_a_pause() {
+        let backup = |pool: &str, at: i64, complete: bool| VmBackup {
+            id: format!("{pool}:win11:{at}"),
+            vm: "win11".into(),
+            pool: pool.into(),
+            created_at: at,
+            size_bytes: 0,
+            files: Vec::new(),
+            complete,
+        };
+        let list = [
+            backup("tank", 100, true),
+            backup("tank", 500, false),
+            backup("cold", 900, true),
+        ];
+        assert_eq!(last_complete(&list, "tank"), Some(100));
+        assert_eq!(last_complete(&list, "other"), None);
+        assert!(!waiting_to_retry(None, 10_000));
+        assert!(waiting_to_retry(Some(10_000), 10_000 + RETRY_AFTER - 1));
+        assert!(!waiting_to_retry(Some(10_000), 10_000 + RETRY_AFTER));
+    }
+
+    #[test]
+    fn jobs_are_listed_until_an_hour_after_they_finish() {
+        let jobs = Jobs::default();
+        let id = jobs.queue_backup("win11", "tank");
+        assert!(jobs.busy_with("win11"));
+        let started = jobs.list()[0].started_at;
+        // A long job: it finishes three hours after it started.
+        let finished = started + 3 * 3600;
+        jobs.update(&id, |j| {
+            j.state = "completed".into();
+            j.finished_at = finished;
+        });
+        assert!(!jobs.busy_with("win11"));
+        assert_eq!(
+            jobs.list_at(finished + 60).len(),
+            1,
+            "still listed right after it finished"
+        );
+        assert_eq!(jobs.list_at(finished + KEEP_FINISHED - 1).len(), 1);
+        assert!(jobs.list_at(finished + KEEP_FINISHED).is_empty());
+    }
+
+    #[test]
+    fn manifests_round_trip_and_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = enzimos_server_vms::presets::preset(
+            enzimos_server_protocol::VmOs::Linux,
+            "deb",
+            "tank",
+            "",
+            &[],
+        );
+        let m = Manifest {
+            schema: 1,
+            config,
+            files: vec![],
+            created_at: 1,
+        };
+        std::fs::write(
+            dir.path().join("manifest.json"),
+            serde_json::to_vec(&m).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            read_manifest(dir.path().to_str().unwrap())
+                .unwrap()
+                .config
+                .name,
+            "deb"
+        );
+        assert!(read_manifest("/nonexistent").is_none());
+        std::fs::write(dir.path().join("x"), b"abc").unwrap();
+        assert_eq!(
+            sha256_file(dir.path().join("x").to_str().unwrap()).unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    /// A backup's disks come from the snapshot's configuration, not from a
+    /// configuration read before it: a disk added meanwhile is in it.
+    #[test]
+    fn backups_follow_the_snapshot_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = VmPaths::new(PoolKind::Btrfs, "tank", "deb");
+        let mut config = enzimos_server_vms::presets::preset(
+            enzimos_server_protocol::VmOs::Linux,
+            "deb",
+            "tank",
+            "",
+            &[],
+        );
+        config.disks.push(enzimos_server_protocol::VmDisk {
+            id: "disk1".into(),
+            bus: enzimos_server_protocol::VmDiskBus::Virtio,
+            source: VmDiskSource::Volume {
+                size_bytes: 1 << 30,
+                format: VmImageFormat::Raw,
+            },
+        });
+        let snap = dir.path().join("snap");
+        std::fs::create_dir_all(&snap).unwrap();
+        std::fs::write(snap.join("vm.json"), serde_json::to_vec(&config).unwrap()).unwrap();
+        let read = config_in(snap.to_str().unwrap(), "deb").unwrap();
+        assert_eq!(
+            backup::expected_files(&read).len(),
+            4,
+            "vm.json, nvram, disk0 and disk1"
+        );
+        assert!(
+            config_in(snap.to_str().unwrap(), "other").is_err(),
+            "a snapshot of another VM"
+        );
+        assert!(snapshot_config(&paths, "vm-missing").is_err());
+    }
+}

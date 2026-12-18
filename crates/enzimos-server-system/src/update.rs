@@ -49,16 +49,16 @@ pub const DEFAULT_CHANNEL: &str = "https://packages.enzim.dev/server/channel/alp
 /// pacman includes the channel controls.
 pub const INCLUDE_REPOSITORY: &str = "/etc/pacman.d/enzimos-server-repository";
 pub const INCLUDE_ARCHIVE: &str = "/etc/pacman.d/enzimos-server-archive";
-const SECURE_BOOT: &str = "/usr/lib/enzimos-server/secure-boot";
-const ESP_LINUX: &str = "/boot/EFI/Linux";
+pub const SECURE_BOOT: &str = "/usr/lib/enzimos-server/secure-boot";
+pub const ESP_LINUX: &str = "/boot/EFI/Linux";
 /// Where an update's new kernel image waits, outside the boot menu.
-const STAGED_IMAGE: &str = "/boot/EFI/enzimos-server-staged.efi";
+pub const STAGED_IMAGE: &str = "/boot/EFI/enzimos-server-staged.efi";
 /// Where the top of the btrfs file system is mounted while subvolumes change.
 const TOP: &str = "/run/enzimos-server/btrfs";
 /// Where mkinitcpio finds the kernel. It is on the boot partition, outside
 /// any restore point, so images are built from the kernel of the tree itself.
 const BOOT_KERNEL: &str = "/boot/vmlinuz-linux";
-const INITRAMFS: &str = "/var/lib/enzimos-server/boot/initramfs-linux.img";
+pub const INITRAMFS: &str = "/var/lib/enzimos-server/boot/initramfs-linux.img";
 /// While this exists, the kernel image hook stages the new image outside the
 /// boot menu; `secure-boot trial` puts it in the menu with three tries.
 pub const TRIAL_FLAG: &str = "/run/enzimos-server/update-trial";
@@ -1176,7 +1176,7 @@ pub fn root_subvolume(fsroot: &str) -> String {
     fsroot.trim().trim_start_matches('/').to_owned()
 }
 
-fn current_subvolume() -> Option<String> {
+pub fn current_subvolume() -> Option<String> {
     run("findmnt", &["--noheadings", "--output", "FSROOT", "/"])
         .ok()
         .map(|s| root_subvolume(&s))
@@ -1318,7 +1318,7 @@ pub fn kernel_in(listing: &str) -> Option<String> {
 /// The kernel that matches this tree's initramfs and modules. The copy on
 /// the boot partition may belong to another tree: after a return to the
 /// restore point it is still the updated one.
-fn tree_kernel() -> Result<String, Refusal> {
+pub fn tree_kernel() -> Result<String, Refusal> {
     let listing = run("pacman", &["-Qlq", "linux"])?;
     kernel_in(&listing).ok_or_else(|| refuse("boot-update-failed", "linux has no kernel image"))
 }
@@ -1576,6 +1576,7 @@ impl Provider for SystemUpdate {
                 "this server cannot be updated in place",
             ));
         }
+        crate::vms::bootctl::refuse_while_pending()?;
         let wanted = params["sequence"]
             .as_u64()
             .ok_or_else(|| refuse("request-invalid", "sequence"))?;
@@ -1895,6 +1896,7 @@ impl Provider for SystemRollback {
     }
 
     fn plan(&self, _params: &Value) -> Result<Value, Refusal> {
+        crate::vms::bootctl::refuse_while_pending()?;
         let point = restore_point()
             .ok_or_else(|| refuse("no-restore-point", "there is no restore point"))?;
         Ok(json!({

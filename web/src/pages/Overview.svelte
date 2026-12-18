@@ -11,6 +11,7 @@
   import { t } from "../lib/i18n";
   import ChangeDialog from "../lib/storage/ChangeDialog.svelte";
   import { Badge, Button, IconButton, Meter, PageHeader, Row, Section, Sparkline, Stat } from "../lib/ui";
+  import Workloads from "../lib/vms/Workloads.svelte";
 
   let {
     stats,
@@ -154,6 +155,10 @@
       {/each}
     </div>
   </Section>
+{/if}
+
+{#if admin}
+  <Workloads vmsOnly {onnavigate} />
 {/if}
 
 {#if admin && storage}

@@ -1,0 +1,415 @@
+//! What a VM backup must contain, and how a restore turns it into a VM.
+//!
+//! A backup directory is untrusted input at restore time: it may have been
+//! damaged or edited. Restore accepts it only when the manifest names exactly
+//! the files the configuration needs, that configuration equals the stored
+//! `vm.json`, every name is safe, the disk images depend on nothing outside
+//! themselves and the TPM archive holds only regular files below `tpm/`.
+
+use std::collections::BTreeSet;
+
+use enzimos_server_protocol::{
+    PoolKind, VmBackupFile, VmConfig, VmDiskSource, VmFirmware, VmImageFormat,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::names::{valid_disk_id, valid_mac, valid_pool_name, valid_uuid, valid_vm_name};
+use crate::{Problem, problem};
+
+/// `manifest.json`, written last: a backup without it is incomplete.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Manifest {
+    pub schema: u32,
+    pub config: VmConfig,
+    pub files: Vec<VmBackupFile>,
+    pub created_at: i64,
+}
+
+pub const CONFIG: &str = "vm.json";
+pub const NVRAM: &str = "nvram.fd";
+pub const TPM: &str = "tpm.tar";
+
+/// Exactly the files a backup of `config` holds.
+pub fn expected_files(config: &VmConfig) -> BTreeSet<String> {
+    let mut out = BTreeSet::from([CONFIG.to_owned()]);
+    if config.firmware != VmFirmware::Bios {
+        out.insert(NVRAM.to_owned());
+    }
+    if config.tpm {
+        out.insert(TPM.to_owned());
+    }
+    for d in &config.disks {
+        if matches!(d.source, VmDiskSource::Volume { .. }) {
+            out.insert(format!("{}.qcow2", d.id));
+        }
+    }
+    out
+}
+
+/// The identities and names a configuration loaded from disk must have
+/// before anything is built from it.
+pub fn check_config_shape(c: &VmConfig) -> Result<(), Problem> {
+    let bad = |what: &str| {
+        Err(problem(
+            "backup-damaged",
+            format!("the configuration has {what}"),
+        ))
+    };
+    if !valid_vm_name(&c.name) {
+        return bad("an invalid name");
+    }
+    if !valid_pool_name(&c.pool) {
+        return bad("an invalid pool");
+    }
+    if !c.uuid.is_empty() && !valid_uuid(&c.uuid) {
+        return bad("an invalid UUID");
+    }
+    let mut ids = BTreeSet::new();
+    for d in &c.disks {
+        if !valid_disk_id(&d.id) || !ids.insert(d.id.as_str()) {
+            return bad("an invalid or repeated disk id");
+        }
+    }
+    if c.networks
+        .iter()
+        .any(|n| !n.mac.is_empty() && !valid_mac(&n.mac))
+    {
+        return bad("an invalid MAC address");
+    }
+    Ok(())
+}
+
+/// Checks a manifest against the backup's id (`vm`) and the `vm.json` stored
+/// beside it.
+pub fn check_manifest(m: &Manifest, vm: &str, stored: &VmConfig) -> Result<(), Problem> {
+    if m.schema != 1 {
+        return Err(problem(
+            "backup-damaged",
+            format!("unknown backup format {}", m.schema),
+        ));
+    }
+    check_config_shape(&m.config)?;
+    if m.config.name != vm {
+        return Err(problem(
+            "backup-damaged",
+            format!("the backup of {vm} holds {}", m.config.name),
+        ));
+    }
+    if &m.config != stored {
+        return Err(problem(
+            "backup-damaged",
+            "vm.json differs from the manifest",
+        ));
+    }
+    let listed: Vec<&str> = m.files.iter().map(|f| f.name.as_str()).collect();
+    let unique: BTreeSet<String> = listed.iter().map(|s| (*s).to_owned()).collect();
+    if unique.len() != listed.len() {
+        return Err(problem("backup-damaged", "a file is listed twice"));
+    }
+    if m.files.iter().any(|f| {
+        f.sha256.len() != 64
+            || !f.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+            || f.name.contains('/')
+    }) {
+        return Err(problem("backup-damaged", "a file entry is malformed"));
+    }
+    let expected = expected_files(&m.config);
+    if unique != expected {
+        let missing: Vec<&String> = expected.difference(&unique).collect();
+        let extra: Vec<&String> = unique.difference(&expected).collect();
+        return Err(problem(
+            "backup-damaged",
+            format!(
+                "the backup's files do not match its VM (missing {missing:?}, unexpected {extra:?})"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Checks `qemu-img info --output=json` of a backup image: qcow2, with no
+/// backing file or external data file that would make QEMU read elsewhere.
+pub fn check_image_info(info: &Value) -> Result<(), Problem> {
+    if info["format"] != "qcow2" {
+        return Err(problem(
+            "backup-damaged",
+            format!("a disk image is {}, not qcow2", info["format"]),
+        ));
+    }
+    let external = !info["backing-filename"].is_null()
+        || !info["full-backing-filename"].is_null()
+        || !info["format-specific"]["data"]["data-file"].is_null();
+    if external {
+        return Err(problem(
+            "backup-damaged",
+            "a disk image refers to another file",
+        ));
+    }
+    Ok(())
+}
+
+/// Checks `tar -tvf` output of the TPM archive: only directories and
+/// regular files, all below `tpm/`, no parent references.
+pub fn check_tpm_listing(listing: &str) -> Result<(), Problem> {
+    for line in listing.lines().filter(|l| !l.trim().is_empty()) {
+        let kind = line.chars().next().unwrap_or('?');
+        let name = line.split_whitespace().last().unwrap_or("");
+        let safe_name = (name == "tpm/" || name.starts_with("tpm/"))
+            && !name.split('/').any(|part| part == "..")
+            && !line.contains(" -> ")
+            && !line.contains(" link to ");
+        if !matches!(kind, '-' | 'd') || !safe_name {
+            return Err(problem(
+                "backup-damaged",
+                format!("the TPM archive holds {name}"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The VM a restore creates. `keep_identity` restores the same VM (its
+/// UUID, MACs, schedule) after the original is gone; otherwise it is a new
+/// VM. Physical disks and passthrough devices stay out: they were never in
+/// the backup, and the hardware may be gone. Image formats follow the
+/// destination: ZFS holds disks as raw volumes.
+pub fn restore_config(
+    backup: &VmConfig,
+    name: &str,
+    pool: &str,
+    kind: PoolKind,
+    keep_identity: bool,
+    new_uuid: impl FnOnce() -> String,
+    mut new_mac: impl FnMut() -> String,
+) -> VmConfig {
+    let mut c = backup.clone();
+    c.name = name.to_owned();
+    c.pool = pool.to_owned();
+    c.disks
+        .retain(|d| matches!(d.source, VmDiskSource::Volume { .. }));
+    for d in &mut c.disks {
+        if let VmDiskSource::Volume { format, .. } = &mut d.source
+            && kind == PoolKind::Zfs
+        {
+            *format = VmImageFormat::Raw;
+        }
+    }
+    c.pci.clear();
+    if !keep_identity {
+        c.uuid = new_uuid();
+        for nic in &mut c.networks {
+            nic.mac = new_mac();
+        }
+        c.usb.clear();
+        c.backup_schedule = None;
+        c.autostart.enabled = false;
+    }
+    c
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::presets::preset;
+    use enzimos_server_protocol::{VmDisk, VmDiskBus, VmOs, VmPci, VmUsb};
+
+    fn config() -> VmConfig {
+        let mut c = preset(VmOs::Windows11, "win11", "tank", "", &[]);
+        c.uuid = "6f1b1e0a-8f3c-4d2e-9a7b-0c1d2e3f4a5b".into();
+        c
+    }
+
+    fn file(name: &str) -> VmBackupFile {
+        VmBackupFile {
+            name: name.into(),
+            size_bytes: 1,
+            sha256: "a".repeat(64),
+        }
+    }
+
+    fn manifest(c: &VmConfig, names: &[&str]) -> Manifest {
+        Manifest {
+            schema: 1,
+            config: c.clone(),
+            files: names.iter().map(|n| file(n)).collect(),
+            created_at: 1,
+        }
+    }
+
+    #[test]
+    fn a_complete_backup_passes() {
+        let c = config();
+        let m = manifest(&c, &["vm.json", "nvram.fd", "tpm.tar", "disk0.qcow2"]);
+        assert!(check_manifest(&m, "win11", &c).is_ok());
+    }
+
+    #[test]
+    fn omitted_extra_and_empty_file_lists_are_refused() {
+        let c = config();
+        for names in [
+            &[][..],
+            &["vm.json", "nvram.fd", "disk0.qcow2"][..],
+            &[
+                "vm.json",
+                "nvram.fd",
+                "tpm.tar",
+                "disk0.qcow2",
+                "disk1.qcow2",
+            ][..],
+        ] {
+            let e = check_manifest(&manifest(&c, names), "win11", &c).unwrap_err();
+            assert_eq!(e.0, "backup-damaged", "{names:?}");
+        }
+        let dup = manifest(
+            &c,
+            &["vm.json", "vm.json", "nvram.fd", "tpm.tar", "disk0.qcow2"],
+        );
+        assert!(check_manifest(&dup, "win11", &c).is_err());
+        let traversal = manifest(&c, &["vm.json", "nvram.fd", "tpm.tar", "../disk0.qcow2"]);
+        assert!(check_manifest(&traversal, "win11", &c).is_err());
+    }
+
+    #[test]
+    fn inconsistent_configs_are_refused() {
+        let c = config();
+        let m = manifest(&c, &["vm.json", "nvram.fd", "tpm.tar", "disk0.qcow2"]);
+        let mut stored = c.clone();
+        stored.disks.push(VmDisk {
+            id: "disk1".into(),
+            bus: VmDiskBus::Virtio,
+            source: VmDiskSource::Volume {
+                size_bytes: 1 << 30,
+                format: VmImageFormat::Raw,
+            },
+        });
+        assert!(
+            check_manifest(&m, "win11", &stored)
+                .unwrap_err()
+                .1
+                .contains("differs")
+        );
+        assert!(
+            check_manifest(&m, "other", &c).is_err(),
+            "a backup filed under another VM"
+        );
+        let mut evil = c.clone();
+        evil.disks[0].id = "../../etc/x".into();
+        let m = manifest(
+            &evil,
+            &["vm.json", "nvram.fd", "tpm.tar", "../../etc/x.qcow2"],
+        );
+        assert!(check_manifest(&m, "win11", &evil).is_err());
+        let mut other_schema = manifest(&c, &["vm.json", "nvram.fd", "tpm.tar", "disk0.qcow2"]);
+        other_schema.schema = 2;
+        assert!(check_manifest(&other_schema, "win11", &c).is_err());
+    }
+
+    #[test]
+    fn images_with_external_files_are_refused() {
+        assert!(check_image_info(&serde_json::json!({"format": "qcow2"})).is_ok());
+        assert!(check_image_info(&serde_json::json!({"format": "raw"})).is_err());
+        assert!(
+            check_image_info(
+                &serde_json::json!({"format": "qcow2", "backing-filename": "/dev/sda"})
+            )
+            .is_err()
+        );
+        assert!(check_image_info(&serde_json::json!({"format": "qcow2", "format-specific": {"data": {"data-file": "/etc/shadow"}}})).is_err());
+    }
+
+    #[test]
+    fn tpm_archives_hold_only_tpm_files() {
+        let good = "drwx------ tss/tss 0 2031-05-04 08:09 tpm/\n-rw------- tss/tss 9300 2031-05-04 08:09 tpm/tpm2-00.permall\n";
+        assert!(check_tpm_listing(good).is_ok());
+        for bad in [
+            "-rw-r--r-- root/root 1 2031-05-04 08:09 etc/passwd\n",
+            "lrwxrwxrwx root/root 0 2031-05-04 08:09 tpm/x -> /etc/shadow\n",
+            "hrw-r--r-- root/root 0 2031-05-04 08:09 tpm/x link to tpm/y\n",
+            "-rw-r--r-- root/root 1 2031-05-04 08:09 tpm/../../etc/x\n",
+            "brw-r--r-- root/root 8,0 2031-05-04 08:09 tpm/sda\n",
+        ] {
+            assert!(check_tpm_listing(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn restores_follow_the_destination() {
+        let mut c = config();
+        c.pool = "fast".into();
+        c.disks[0].source = VmDiskSource::Volume {
+            size_bytes: 1 << 30,
+            format: VmImageFormat::Qcow2,
+        };
+        c.disks.push(VmDisk {
+            id: "disk1".into(),
+            bus: VmDiskBus::Sata,
+            source: VmDiskSource::Physical {
+                disk_id: "x".into(),
+                by_id: "/dev/disk/by-id/x".into(),
+                model: "m".into(),
+                serial: "s".into(),
+                size_bytes: 1,
+            },
+        });
+        c.pci = vec![VmPci {
+            address: "0000:02:00.0".into(),
+            vendor_id: "10de".into(),
+            device_id: "1".into(),
+            name: "g".into(),
+            rom: String::new(),
+            rom_sha256: String::new(),
+        }];
+        c.usb = vec![VmUsb {
+            vendor_id: "046d".into(),
+            product_id: "c52b".into(),
+            name: "r".into(),
+        }];
+        c.autostart.enabled = true;
+        let r = restore_config(
+            &c,
+            "copy",
+            "tank",
+            PoolKind::Zfs,
+            false,
+            || "u".into(),
+            || "52:54:00:00:00:09".into(),
+        );
+        assert_eq!(
+            (r.name.as_str(), r.pool.as_str(), r.uuid.as_str()),
+            ("copy", "tank", "u")
+        );
+        assert_eq!(r.disks.len(), 1);
+        assert!(
+            matches!(
+                r.disks[0].source,
+                VmDiskSource::Volume {
+                    format: VmImageFormat::Raw,
+                    ..
+                }
+            ),
+            "qcow2 becomes a raw zvol"
+        );
+        assert!(r.pci.is_empty() && r.usb.is_empty() && !r.autostart.enabled);
+        assert_eq!(r.networks[0].mac, "52:54:00:00:00:09");
+        let same = restore_config(
+            &c,
+            "win11",
+            "fast",
+            PoolKind::Btrfs,
+            true,
+            || unreachable!(),
+            || unreachable!(),
+        );
+        assert!(matches!(
+            same.disks[0].source,
+            VmDiskSource::Volume {
+                format: VmImageFormat::Qcow2,
+                ..
+            }
+        ));
+        assert_eq!(same.uuid, c.uuid);
+        assert!(same.pci.is_empty(), "passthrough devices are chosen again");
+    }
+}

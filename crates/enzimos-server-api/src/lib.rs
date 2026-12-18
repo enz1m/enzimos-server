@@ -26,6 +26,7 @@ pub mod store;
 pub mod system;
 pub mod tls;
 pub mod updates;
+pub mod vms;
 pub mod vpn;
 
 use std::collections::HashMap;
@@ -428,6 +429,7 @@ pub fn router(state: AppState) -> Router {
         .merge(ai::routes())
         .merge(restic::routes())
         .merge(updates::routes())
+        .merge(vms::routes())
         .fallback(api_not_found)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(SetResponseHeaderLayer::overriding(

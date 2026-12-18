@@ -30,6 +30,7 @@ pub mod timezone;
 pub mod totp;
 pub mod update;
 pub mod ups;
+pub mod vms;
 pub mod vpn;
 
 pub use operation::{Record, State, Store};

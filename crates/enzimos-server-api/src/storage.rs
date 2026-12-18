@@ -57,6 +57,21 @@ pub const OPERATIONS: &[&str] = &[
     "system-power",
     "system-rollback",
     "update-source",
+    "vm-create",
+    "vm-update",
+    "vm-power",
+    "vm-delete",
+    "vm-snapshot",
+    "vm-snapshot-rollback",
+    "vm-snapshot-delete",
+    "vm-clone",
+    "vm-backup",
+    "vm-backup-restore",
+    "vm-backup-delete",
+    "vm-library-setup",
+    "vm-boot-options",
+    "vm-import",
+    "vm-media-delete",
 ];
 
 pub fn routes() -> Router<AppState> {

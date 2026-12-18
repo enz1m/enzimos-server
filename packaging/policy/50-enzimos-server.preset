@@ -24,6 +24,16 @@ enable zfs-import.target
 enable zfs.target
 enable zfs-zed.service
 disable zfs-import-scan.service
+# Virtual machines: libvirt's modular daemons start on demand from their
+# sockets; the monolithic libvirtd stays off.
+enable virtqemud.socket
+enable virtnetworkd.socket
+enable virtlogd.socket
+enable virtlockd.socket
+# Running VMs get an ACPI shutdown when the server shuts down.
+enable libvirt-guests.service
+disable libvirtd.service
+disable libvirtd.socket
 # Docker starts when the first app is installed.
 disable docker.service
 disable docker.socket

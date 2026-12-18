@@ -1,0 +1,190 @@
+<script lang="ts">
+  // System devices: every PCI device by IOMMU group, which ones vfio-pci
+  // claims at boot, CPU isolation and the IOMMU options. Changes rebuild and
+  // sign the server's kernel image and apply at the next start.
+  import { onMount } from "svelte";
+  import type { BootOptions } from "../../lib/api/generated/BootOptions";
+  import type { VmHost } from "../../lib/api/generated/VmHost";
+  import { describe } from "../../lib/errors";
+  import { t } from "../../lib/i18n";
+  import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
+  import { Badge, Button, Dialog, Icon, PageHeader, Row, Section, Switch } from "../../lib/ui";
+  import { companions, hostNeeds, pciGroups } from "../../lib/vms/groups";
+  import { source } from "../../lib/vms/source";
+  import "../../lib/vms/vms.css";
+
+  let host = $state<VmHost | null>(null);
+  let error = $state("");
+  let draft = $state<BootOptions>({ vfio: [], isolatedCpus: [], acsOverride: false, iommu: false });
+  let saveOpen = $state(false);
+
+  async function load() {
+    try {
+      host = await source.host();
+      draft = structuredClone($state.snapshot(host.boot.configured));
+      error = "";
+    } catch (e) {
+      error = describe(e);
+    }
+  }
+  onMount(load);
+
+  const groups = $derived(host ? pciGroups(host) : []);
+  const locked = $derived(!!host?.boot.locked);
+  const same = (a: unknown[], b: unknown[]) => a.length === b.length && [...a].sort().join() === [...b].sort().join();
+  const changed = $derived(
+    !!host &&
+      (!same(draft.vfio, host.boot.configured.vfio) ||
+        !same(draft.isolatedCpus, host.boot.configured.isolatedCpus) ||
+        draft.acsOverride !== host.boot.configured.acsOverride ||
+        draft.iommu !== host.boot.configured.iommu),
+  );
+  const online = $derived(host?.cpus.filter((c) => c.online) ?? []);
+
+  // Binding the GPU that shows the server's own screen needs a confirmation.
+  let screenAsk = $state<string | null>(null);
+  let screenOpen = $state(false);
+  const showsScreen = (address: string) => !!host?.pci.find((d) => d.address === address && d.kind === "gpu" && d.hostUse?.includes("screen"));
+  const screenBound = $derived(draft.vfio.some(showsScreen));
+  function toggleVfio(address: string, on: boolean, confirmed = false) {
+    if (!host) return;
+    const set = companions(host, address);
+    if (on && !confirmed && set.some(showsScreen)) {
+      screenAsk = address;
+      screenOpen = true;
+      return;
+    }
+    draft.vfio = on ? [...new Set([...draft.vfio, ...set])].sort() : draft.vfio.filter((a) => !set.includes(a));
+  }
+  function toggleCpu(id: number) {
+    const next = draft.isolatedCpus.includes(id) ? draft.isolatedCpus.filter((c) => c !== id) : [...draft.isolatedCpus, id].sort((a, b) => a - b);
+    // The server keeps at least one CPU for itself.
+    if (next.length < online.length) draft.isolatedCpus = next;
+  }
+  const blocked = (address: string) =>
+    !host ||
+    companions(host, address).some((a) => {
+      const d = host!.pci.find((x) => x.address === a);
+      return d ? hostNeeds(d) : false;
+    });
+</script>
+
+<PageHeader title={t("devices-sys-title")} description={t("devices-sys-description")}>
+  {#snippet actions()}
+    <Button variant="primary" size="lg" disabled={!changed || locked} onclick={() => (saveOpen = true)}>{t("devices-sys-save")}</Button>
+  {/snippet}
+</PageHeader>
+
+{#if error && !host}
+  <Section><Row icon="triangle-alert" title={t("vms-unavailable")} subtitle={error} /></Section>
+{:else if !host}
+  <p class="loading">{t("loading")}</p>
+{:else}
+  {#if host.boot.reverted}
+    <p class="vm-note warning"><Icon name="triangle-alert" size={16} /><span>{host.boot.reverted}</span></p>
+  {/if}
+  {#if host.boot.locked}
+    <p class="vm-note warning"><Icon name="lock" size={16} /><span>{host.boot.locked}</span></p>
+  {/if}
+  {#if host.boot.restartNeeded}
+    <p class="vm-note info"><Icon name="refresh-cw" size={16} /><span>{t("devices-sys-restart")}</span></p>
+  {/if}
+
+  <Section title={t("devices-sys-status")}>
+    <Row icon="shield" title={host.iommu ? t("devices-sys-iommu-on") : t("devices-sys-iommu-off")} subtitle={host.iommu ? t("devices-sys-iommu-on-hint", { count: host.iommuGroups.length }) : host.iommuProblem}>
+      {#snippet trailing()}<Badge tone={host!.iommu ? "success" : "warning"}>{host!.iommu ? t("devices-sys-on") : t("devices-sys-off")}</Badge>{/snippet}
+    </Row>
+    <Row icon="cpu" title={host.cpuModel || t("devices-sys-cpu")} subtitle={host.kvm ? t("devices-sys-kvm-on") : (host.kvmProblem ?? "")}>
+      {#snippet trailing()}<Badge tone={host!.kvm ? "success" : "error"}>{host!.kvm ? t("devices-sys-on") : t("devices-sys-off")}</Badge>{/snippet}
+    </Row>
+    <div class="vm-line inset">
+      <span>{t("devices-sys-iommu-option")}<span class="vm-hint">{t("devices-sys-iommu-option-hint")}</span><span class="params">{host.cpuVendor === "amd" ? "iommu=pt" : "intel_iommu=on iommu=pt"}</span></span>
+      <Switch label={t("devices-sys-iommu-option")} bind:checked={draft.iommu} disabled={locked} />
+    </div>
+  </Section>
+
+  <Section title={t("devices-sys-pci")} description={t("devices-sys-pci-hint")}>
+    {#if screenBound}<p class="vm-note error"><Icon name="triangle-alert" size={16} /><span>{t("devices-sys-screen-warning")}</span></p>{/if}
+    {#if groups.length === 0}<Row icon="cpu" title={t("devices-sys-pci-none")} />{/if}
+    {#each groups as group (group.id ?? "none")}
+      <div class="group">
+        <span class="group-title">{group.id === null ? t("vm-pci-no-group") : t("vm-pci-group", { id: group.id })}{group.devices.length > 1 ? ` · ${t("devices-sys-group-together", { count: group.devices.length })}` : ""}</span>
+        {#each group.devices as d (d.address)}
+          {@const off = locked || group.id === null || blocked(d.address)}
+          <label class="vm-check" class:disabled={off}>
+            <input type="checkbox" disabled={off} checked={draft.vfio.includes(d.address)} onchange={(e) => { toggleVfio(d.address, e.currentTarget.checked); e.currentTarget.checked = draft.vfio.includes(d.address); }} aria-label={t("devices-sys-bind", { name: d.name })} />
+            <span class="text">
+              <span class="name">{d.name} <Badge>{t(`pci-kind-${d.kind}`)}</Badge>{#if d.driver === "vfio-pci"} <Badge tone="accent">vfio-pci</Badge>{/if}</span>
+              <span class="vm-hint">{d.vendor} · {d.address} · {d.driver || t("pci-no-driver")}{d.usedBy.length ? ` · ${t("vm-used-by", { vms: d.usedBy.join(", ") })}` : ""}</span>
+              {#if d.hostUse}<span class="warn"><Icon name="triangle-alert" size={14} />{t("pci-host-use", { use: d.hostUse })}</span>{/if}
+            </span>
+          </label>
+        {/each}
+      </div>
+    {/each}
+  </Section>
+
+  <Section title={t("devices-sys-usb")} description={t("devices-sys-usb-hint")}>
+    {#if host.usb.length === 0}<Row icon="usb" title={t("vm-usb-none")} />{/if}
+    {#each host.usb as dev (dev.port)}
+      <Row icon="usb" title={dev.name} subtitle={t("vm-usb-detail", { id: `${dev.vendorId}:${dev.productId}`, port: dev.port }) + (dev.usedBy.length ? ` · ${t("vm-used-by", { vms: dev.usedBy.join(", ") })}` : "")} />
+    {/each}
+  </Section>
+
+  <Section title={t("devices-sys-isolate")} description={t("devices-sys-isolate-hint")}>
+    <div class="pad">
+      <div class="vm-chips">
+        {#each host.cpus as cpu (cpu.id)}
+          <button type="button" class="vm-chip" aria-pressed={draft.isolatedCpus.includes(cpu.id)} disabled={!cpu.online || locked} title={t("vm-cpu-chip", { core: cpu.core, socket: cpu.socket })} onclick={() => toggleCpu(cpu.id)}>{cpu.id}</button>
+        {/each}
+      </div>
+      <p class="vm-hint">{draft.isolatedCpus.length ? t("devices-sys-isolated", { cpus: draft.isolatedCpus.join(", "), left: online.length - draft.isolatedCpus.length }) : t("devices-sys-isolated-none")}</p>
+    </div>
+  </Section>
+
+  <details class="advanced">
+    <summary>{t("devices-sys-advanced")}</summary>
+    <Section>
+      <p class="vm-note error"><Icon name="triangle-alert" size={16} /><span><strong>{t("devices-sys-acs")}</strong><br />{t("devices-sys-acs-warning")}</span></p>
+      <div class="vm-line inset">
+        <span>{t("devices-sys-acs")}<span class="vm-hint">{t("devices-sys-acs-hint")}{host.boot.acsOverrideSupported ? "" : ` ${t("devices-sys-acs-unsupported")}`}</span><span class="params">pcie_acs_override=downstream,multifunction</span></span>
+        <Switch label={t("devices-sys-acs")} bind:checked={draft.acsOverride} disabled={locked || (!host.boot.acsOverrideSupported && !draft.acsOverride)} />
+      </div>
+    </Section>
+  </details>
+{/if}
+
+<Dialog bind:open={screenOpen} title={t("devices-sys-screen-title")}>
+  <p class="text">{t("devices-sys-screen-warning")}</p>
+  {#snippet actions()}
+    <Button autofocus onclick={() => { screenAsk = null; screenOpen = false; }}>{t("cancel")}</Button>
+    <Button variant="destructive" onclick={() => { if (screenAsk) toggleVfio(screenAsk, true, true); screenAsk = null; screenOpen = false; }}>{t("devices-sys-screen-confirm")}</Button>
+  {/snippet}
+</Dialog>
+
+<ChangeDialog
+  bind:open={saveOpen}
+  title={t("devices-sys-save-title")}
+  confirm={t("devices-sys-save")}
+  done={t("devices-sys-saved")}
+  request={() => ({ operation: "vm-boot-options", params: { ...$state.snapshot(draft), acceptConsoleLoss: screenBound } })}
+  ondone={load}
+/>
+
+<style>
+  .loading { color: var(--enz-text-muted); }
+  .pad { padding: var(--enz-space-3) var(--enz-space-5); display: flex; flex-direction: column; gap: var(--enz-space-4); }
+  .params { font-family: var(--enz-font-mono); font-size: var(--enz-text-label); color: var(--enz-text-subtle); }
+  .text { margin: 0; color: var(--enz-text); }
+  .inset { padding: var(--enz-space-3) var(--enz-space-5); }
+  .group { display: flex; flex-direction: column; gap: var(--enz-space-3); padding: var(--enz-space-4) var(--enz-space-5); }
+  .group + .group { border-top: 1px solid var(--enz-border); }
+  .group-title { font-size: var(--enz-text-footnote); font-weight: var(--enz-weight-semibold); color: var(--enz-text-muted); }
+  .text { display: flex; flex-direction: column; gap: var(--enz-space-1); min-width: 0; }
+  .name { overflow-wrap: anywhere; }
+  .warn { display: flex; gap: var(--enz-space-2); align-items: center; font-size: var(--enz-text-label); color: var(--enz-tone-warning-fg); }
+  .advanced { display: flex; flex-direction: column; gap: var(--enz-space-5); }
+  .advanced summary { cursor: pointer; width: fit-content; color: var(--enz-text-muted); font-weight: var(--enz-weight-semibold); padding: var(--enz-space-2); border-radius: var(--enz-shape-row); }
+  .advanced summary:focus-visible { outline: var(--enz-stroke-focus-ring) solid var(--enz-focus-ring); }
+  .advanced[open] summary { margin-bottom: var(--enz-space-5); }
+</style>

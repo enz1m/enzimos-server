@@ -1,0 +1,183 @@
+// Sample virtual machines for the demo screens.
+import type { IsoLibrary } from "./lib/api/generated/IsoLibrary";
+import type { Operation } from "./lib/api/generated/Operation";
+import type { PciDevice } from "./lib/api/generated/PciDevice";
+import type { VmConfig } from "./lib/api/generated/VmConfig";
+import type { VmDetails } from "./lib/api/generated/VmDetails";
+import type { VmHost } from "./lib/api/generated/VmHost";
+import type { VmSample } from "./lib/api/generated/VmSample";
+import type { VmsOverview } from "./lib/api/generated/VmsOverview";
+import type { Workloads } from "./lib/api/generated/Workloads";
+import { storage } from "./demo-storage";
+import type { VmSource } from "./lib/vms/source";
+
+const GIB = 1024 ** 3;
+const now = Math.floor(Date.now() / 1000);
+
+const win11: VmConfig = {
+  name: "win11",
+  description: "Gaming and Office",
+  uuid: "6f1b1e0a-8f3c-4d2e-9a7b-0c1d2e3f4a5b",
+  os: "windows11",
+  pool: "tank",
+  firmware: "uefiSecureBoot",
+  tpm: true,
+  cpu: { sockets: 1, cores: 4, threads: 2, pinning: [4, 5, 6, 7, 12, 13, 14, 15] },
+  memory: { maxBytes: 16 * GIB, currentBytes: 16 * GIB, balloon: false, hugepages: true },
+  disks: [
+    { id: "disk0", bus: "virtio", source: { kind: "volume", sizeBytes: 256 * GIB, format: "raw" } },
+    { id: "disk1", bus: "sata", source: { kind: "physical", diskId: "wwn-0x5000c500a1b2c3d4", byId: "/dev/disk/by-id/wwn-0x5000c500a1b2c3d4", model: "WD Blue SN580 2TB", serial: "23411K801234", sizeBytes: 2_000_398_934_016 } },
+  ],
+  cdroms: [{ iso: "Win11_25H2_English_x64.iso", sha256: "", transfer: "" }, { iso: "virtio-win.iso", sha256: "", transfer: "" }],
+  networks: [{ mode: { kind: "lan", interface: "enp3s0" }, mac: "52:54:00:3a:7f:21", model: "virtio" }],
+  pci: [
+    { address: "0000:02:00.0", vendorId: "10de", deviceId: "2504", name: "GeForce RTX 3060", rom: "rtx3060.rom", romSha256: "" },
+    { address: "0000:02:00.1", vendorId: "10de", deviceId: "228e", name: "GA106 High Definition Audio Controller", rom: "", romSha256: "" },
+  ],
+  usb: [{ vendorId: "046d", productId: "c52b", name: "Logitech USB Receiver" }],
+  sharedFolders: [{ share: "media", tag: "media", readOnly: true }],
+  autostart: { enabled: true, order: 20, delaySeconds: 30 },
+  template: false,
+  consoleLossAccepted: false,
+  backupSchedule: { frequency: "weekly", hour: 3, weekday: 6, pool: "backup", keep: 4 },
+  createdAt: now - 40 * 86400,
+};
+
+export const vmsOverview: VmsOverview = {
+  kvm: true,
+  foreign: [],
+  vms: [
+    { name: "home-assistant", description: "Home Assistant OS", os: "linux", state: "running", pool: "tank", vcpus: 2, memoryBytes: 4 * GIB, diskBytes: 9 * GIB, autostart: { enabled: true, order: 10, delaySeconds: 60 }, template: false, addresses: ["192.168.1.40"], passthrough: ["Sonoff Zigbee 3.0"] },
+    { name: "win11", description: "Gaming and Office", os: "windows11", state: "running", pool: "tank", vcpus: 8, memoryBytes: 16 * GIB, diskBytes: 182 * GIB, autostart: { enabled: true, order: 20, delaySeconds: 30 }, template: false, addresses: ["192.168.1.52"], passthrough: ["GeForce RTX 3060"] },
+    { name: "debian-dev", description: "", os: "linux", state: "stopped", pool: "fast", vcpus: 4, memoryBytes: 8 * GIB, diskBytes: 21 * GIB, autostart: { enabled: false, order: 10, delaySeconds: 0 }, template: false, addresses: [], passthrough: [] },
+    { name: "ubuntu-base", description: "Ubuntu 26.04 with updates", os: "linux", state: "stopped", pool: "tank", vcpus: 2, memoryBytes: 4 * GIB, diskBytes: 6 * GIB, autostart: { enabled: false, order: 10, delaySeconds: 0 }, template: true, addresses: [], passthrough: [] },
+  ],
+  jobs: [{ id: "j1", kind: "backup", vm: "home-assistant", state: "running", permille: 640, detail: "disk0: 5.8 of 9 GB" }],
+};
+
+export const vmDetails: VmDetails = {
+  config: win11,
+  state: "running",
+  addresses: ["192.168.1.52", "fe80::5054:ff:fe3a:7f21"],
+  snapshots: [
+    { id: "vm-20310402-180000", label: "Before the 25H2 update", createdAt: now - 12 * 86400, whileRunning: false, usedBytes: 14_200_000_000 },
+    { id: "vm-20310410-090000", label: "", createdAt: now - 4 * 86400, whileRunning: true, usedBytes: 3_100_000_000 },
+  ],
+  backups: [
+    { id: "backup:win11:20310413-030000", vm: "win11", pool: "backup", createdAt: now - 3 * 86400, sizeBytes: 96_400_000_000, complete: true, files: [
+      { name: "disk0.qcow2", sizeBytes: 96_300_000_000, sha256: "9f2c4e0b7d1a6c3e5f8a2b4d6e0c1f3a5b7d9e1f2a4c6e8b0d2f4a6c8e0b2d4f" },
+      { name: "nvram.fd", sizeBytes: 540_672, sha256: "1b3d5f7a9c2e4f6a8b0d2f4a6c8e0b2d4f6a8c0e2b4d6f8a0c2e4b6d8f0a2c4e" },
+      { name: "tpm.tar", sizeBytes: 20_480, sha256: "7e9a1c3e5b7d9f1a3c5e7b9d1f3a5c7e9b1d3f5a7c9e1b3d5f7a9c1e3b5d7f9a" },
+      { name: "vm.json", sizeBytes: 2_104, sha256: "3c5e7a9b1d3f5c7e9a1b3d5f7c9e1a3b5d7f9c1e3a5b7d9f1c3e5a7b9d1f3c5e" },
+    ] },
+    { id: "backup:win11:20310406-030000", vm: "win11", pool: "backup", createdAt: now - 10 * 86400, sizeBytes: 94_800_000_000, complete: true, files: [] },
+  ],
+  diskUsage: [{ disk: "disk0", usedBytes: 182_000_000_000 }],
+  clones: [],
+};
+
+const pci = (address: string, vendorId: string, deviceId: string, vendor: string, name: string, kind: PciDevice["kind"], driver: string, iommuGroup: number, extra: Partial<PciDevice> = {}): PciDevice => ({ address, vendorId, deviceId, vendor, name, kind, driver, iommuGroup, usedBy: [], ...extra });
+
+export const vmHost: VmHost = {
+  kvm: true,
+  cpuVendor: "intel",
+  cpuModel: "Intel Core i7-12700",
+  iommu: true,
+  cpus: Array.from({ length: 20 }, (_, id) => ({ id, core: id % 10, socket: 0, online: true })),
+  memoryTotalBytes: 64 * GIB,
+  memoryAvailableBytes: 29 * GIB,
+  hugepageBytes: 2 * 1024 * 1024,
+  hugepagesFree: 0,
+  interfaces: [
+    { name: "enp3s0", kind: "ethernet", up: true, defaultRoute: true },
+    { name: "enp4s0", kind: "ethernet", up: false, defaultRoute: false },
+  ],
+  pci: [
+    pci("0000:00:02.0", "8086", "4680", "Intel Corporation", "AlderLake-S GT1", "gpu", "i915", 0, { hostUse: "shows the server's own screen" }),
+    pci("0000:00:14.0", "8086", "7ae0", "Intel Corporation", "Alder Lake-S PCH USB 3.2 xHCI", "usb", "xhci_hcd", 5),
+    pci("0000:00:17.0", "8086", "7ae2", "Intel Corporation", "Alder Lake-S PCH SATA Controller", "storage", "ahci", 6, { hostUse: "holds a pool disk (sda)" }),
+    pci("0000:01:00.0", "144d", "a80a", "Samsung Electronics", "NVMe SSD Controller PM9A1/980PRO", "storage", "nvme", 11, { hostUse: "holds the system disk (nvme0n1)" }),
+    pci("0000:02:00.0", "10de", "2504", "NVIDIA Corporation", "GeForce RTX 3060", "gpu", "vfio-pci", 12, { usedBy: ["win11"] }),
+    pci("0000:02:00.1", "10de", "228e", "NVIDIA Corporation", "GA106 High Definition Audio Controller", "audio", "vfio-pci", 12, { usedBy: ["win11"] }),
+    pci("0000:03:00.0", "8086", "15f3", "Intel Corporation", "Ethernet Controller I225-V", "network", "igc", 13, { hostUse: "carries the server's network (enp3s0)" }),
+    pci("0000:04:00.0", "8086", "15f3", "Intel Corporation", "Ethernet Controller I225-V", "network", "igc", 14),
+    pci("0000:05:00.0", "1912", "0015", "Renesas Technology", "uPD720202 USB 3.0 Host Controller", "usb", "xhci_hcd", 15),
+  ],
+  iommuGroups: [0, 5, 6, 11, 12, 13, 14, 15].map((id) => ({ id, devices: [] })),
+  usb: [
+    { vendorId: "046d", productId: "c52b", name: "Logitech USB Receiver", port: "1-4", usedBy: ["win11"] },
+    { vendorId: "10c4", productId: "ea60", name: "ITead Sonoff Zigbee 3.0 USB Dongle Plus", port: "1-6", usedBy: ["home-assistant"] },
+    { vendorId: "0781", productId: "5583", name: "SanDisk Ultra Fit", port: "2-1", usedBy: [] },
+  ],
+  disks: [
+    { diskId: "wwn-0x5000c500a1b2c3d4", byId: "/dev/disk/by-id/wwn-0x5000c500a1b2c3d4", model: "WD Blue SN580 2TB", serial: "23411K801234", sizeBytes: 2_000_398_934_016, contents: "ntfs \"Games\"", usedBy: ["win11"] },
+  ],
+  pools: ["tank", "fast", "backup"],
+  shares: ["media", "photos", "documents"],
+  boot: {
+    configured: { vfio: ["0000:02:00.0", "0000:02:00.1"], isolatedCpus: [4, 5, 6, 7, 14, 15, 16, 17], acsOverride: false, iommu: true },
+    active: { vfio: ["0000:02:00.0", "0000:02:00.1"], isolatedCpus: [4, 5, 6, 7], acsOverride: false, iommu: true },
+    restartNeeded: true,
+    acsOverrideSupported: false,
+  },
+};
+
+export const isoLibrary: IsoLibrary = {
+  dataset: "tank/vm-library",
+  freeBytes: 2_310_000_000_000,
+  images: [
+    { name: "Win11_25H2_English_x64.iso", sizeBytes: 7_890_000_000, sha256: "d141f6030fed50f75e2b03e1eb2e53646c4b21e5386047cb860af5223f102a32", addedAt: now - 30 * 86400, source: "upload", usedBy: ["win11"] },
+    { name: "virtio-win.iso", sizeBytes: 753_000_000, sha256: "57b0f6dc8dc92dc2ae8621f8b1bfbd8a873de9bedc788c4c4b305ea28acc77cd", addedAt: now - 30 * 86400, source: "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso", usedBy: ["win11"] },
+    { name: "debian-13.2.0-amd64-netinst.iso", sizeBytes: 784_000_000, sha256: "677c4d57aa034dc192b5191870141057574c1b05df2b9569c0ee08aa4e32125d", addedAt: now - 9 * 86400, source: "https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/debian-13.2.0-amd64-netinst.iso", usedBy: [] },
+  ],
+  roms: [{ name: "rtx3060.rom", sizeBytes: 1_048_576, sha256: "4a6c8e0b2d4f6a8c0e2b4d6f8a0c2e4b6d8f0a2c4e6b8d0f2a4c6e8b0d2f4a6c", addedAt: now - 20 * 86400, source: "upload", usedBy: ["win11"] }],
+  transfers: [{ name: "ubuntu-26.04-live-server-amd64.iso", source: "https://releases.ubuntu.com/26.04/ubuntu-26.04-live-server-amd64.iso", receivedBytes: 1_920_000_000, totalBytes: 3_100_000_000, state: "running", error: "", expectedSha256: "" }],
+};
+
+export const workloads: Workloads = {
+  items: [
+    { kind: "app", id: "jellyfin", name: "Jellyfin", status: "running", detail: "12.3", url: "https://tower-jellyfin.local", page: "apps" },
+    { kind: "app", id: "vaultwarden", name: "Vaultwarden", status: "running", detail: "1.37.5", url: "https://tower-vaultwarden.local", page: "apps" },
+    { kind: "vm", id: "home-assistant", name: "home-assistant", status: "running", detail: "2 CPUs · 4 GiB", url: "", page: "vms" },
+    { kind: "vm", id: "win11", name: "win11", status: "running", detail: "8 CPUs · 16 GiB", url: "", page: "vms" },
+    { kind: "vm", id: "debian-dev", name: "debian-dev", status: "stopped", detail: "4 CPUs · 8 GiB", url: "", page: "vms" },
+  ],
+  appsRunning: 2,
+  appsTotal: 3,
+  vmsRunning: 2,
+  vmsTotal: 3,
+};
+
+function samples(): VmSample[] {
+  return Array.from({ length: 40 }, (_, i) => ({
+    at: now - (40 - i) * 2,
+    cpuPercent: 22 + 18 * Math.sin(i / 4) + (i % 7) * 2,
+    memoryUsedBytes: (9.5 + Math.sin(i / 9)) * GIB,
+    memoryBytes: 16 * GIB,
+    diskReadBytesPerSecond: 3_000_000 + 2_000_000 * Math.abs(Math.sin(i / 3)),
+    diskWriteBytesPerSecond: 900_000 + 700_000 * Math.abs(Math.cos(i / 5)),
+    netReceiveBytesPerSecond: 1_400_000 + 1_100_000 * Math.abs(Math.sin(i / 6)),
+    netTransmitBytesPerSecond: 220_000 + 90_000 * Math.abs(Math.cos(i / 2)),
+  }));
+}
+
+const done: Operation = { id: "0".repeat(32), operation: "vm-power", state: "completed", plan: {}, planSha256: "", progress: "", result: null };
+
+export function demoSource(options: { noKvm?: boolean; noLibrary?: boolean } = {}): VmSource {
+  return {
+    overview: async () => (options.noKvm ? { ...vmsOverview, kvm: false, kvmProblem: "The processor supports virtualization, but it is turned off. Turn on Intel VT-x (Virtualization Technology) in the server's firmware settings, then restart." } : vmsOverview),
+    host: async () => vmHost,
+    preset: async (os, name, pool, iso) => ({ ...win11, name, pool, os, description: "", pci: [], usb: [], sharedFolders: [], autostart: { enabled: false, order: 10, delaySeconds: 0 }, backupSchedule: undefined, cpu: { sockets: 1, cores: 2, threads: 2, pinning: [] }, memory: { maxBytes: 8 * GIB, currentBytes: 8 * GIB, balloon: false, hugepages: false }, disks: [{ id: "disk0", bus: "sata", source: { kind: "volume", sizeBytes: 80 * GIB, format: "raw" } }], cdroms: [{ iso, sha256: "", transfer: "" }, { iso: "virtio-win.iso", sha256: "", transfer: "" }], networks: [{ mode: { kind: "nat" }, mac: "", model: "e1000e" }] }),
+    details: async (name) => ({ ...vmDetails, config: { ...vmDetails.config, name } }),
+    stats: async () => ({ samples: samples() }),
+    logs: async () => ({ logs: "2031-04-16 09:12:03.402+0000: starting up libvirt version: 12.10.0, qemu version: 11.1.4\n-name guest=win11,debug-threads=on\n2031-04-16 09:12:04.118+0000: Domain id=3 is tainted: host-cpu\n" }),
+    power: async () => done,
+    consoleTicket: async () => ({ ticket: "demo" }),
+    library: async () => (options.noLibrary ? { freeBytes: 0, images: [], roms: [], transfers: [] } : isoLibrary),
+    download: async () => {},
+    removeImage: async () => {},
+    workloads: async () => workloads,
+    upload: async (_path, file) => ({ name: file.name, sizeBytes: file.size, sha256: "", addedAt: now, source: "upload", usedBy: [] }),
+    storage: async () => storage,
+  };
+}

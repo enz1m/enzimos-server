@@ -12,6 +12,9 @@
 #   trial                   put the staged UKI in the menu with three tries
 #   restore-uki KERNEL INITRAMFS
 #                           build the signed image that starts the restore point
+#   fallback-uki KERNEL INITRAMFS
+#                           before boot options change: keep the current image as a
+#                           fallback that starts if the new one fails three times
 #   loader                  sign systemd-boot as shim's second stage
 #   seal                    on the first start, bind the disk key to PCR 7 too
 set -euo pipefail
@@ -107,6 +110,14 @@ restore-uki)
     cmdline=$(sed 's/rootflags=subvol=@\( \|$\)/rootflags=subvol=@restore\1/' /etc/kernel/cmdline)
     [[ $cmdline == *rootflags=subvol=@restore* ]] || { echo "the kernel command line names no system subvolume" >&2; exit 1; }
     build "$kernel" "$initramfs" "$cmdline" "$osrel" "$restore_uki"
+    ;;
+fallback-uki)
+    kernel=${2:?usage: fallback-uki KERNEL INITRAMFS} initramfs=${3:?usage: fallback-uki KERNEL INITRAMFS}
+    [[ -e $key && -e $pcr_key ]] || { echo "this server's signing keys are missing" >&2; exit 1; }
+    osrel=$(mktemp) && trap 'rm -f -- "$osrel"' EXIT
+    # Below the normal image (2), above the restore point (1).
+    os_release "enzimOS Server (previous boot options)" 1.5 >"$osrel"
+    build "$kernel" "$initramfs" "@/etc/kernel/cmdline" "$osrel" "$linux/enzimos-server-fallback.efi"
     ;;
 loader)
     [[ -e $key ]] || exit 0

@@ -6,6 +6,7 @@
   import type { AppExpansion } from "../api/generated/AppExpansion";
   import { describeExpansion } from "../apps/permissions";
   import { Icon } from "../ui";
+  import VmPlan from "../vms/VmPlan.svelte";
 
   type PlanDisk = { id?: string; model: string; serial: string; sizeBytes: number; filesystem?: string };
   // The serial, and the WWN or namespace id when the disk has one: two
@@ -101,6 +102,7 @@
       {#if plan.enabled}<dt>{t("vpn-lan")}</dt><dd>{plan.lanAccess ? t("plan-vpn-lan-yes") : t("plan-vpn-lan-no")}</dd>{/if}
     </dl>
   {/if}
+  {#if plan.vm}<VmPlan {plan} />{/if}
   {#if changes}
     <dl><dt>{t("plan-update-released")}</dt><dd>{day(String(plan.released ?? ""))}</dd></dl>
     {#if typeof plan.summary === "string" && plan.summary}<p class="hint">{plan.summary}</p>{/if}
