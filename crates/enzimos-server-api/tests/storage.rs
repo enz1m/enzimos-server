@@ -902,3 +902,97 @@ async fn an_interrupted_restore_isnt_set_aside_by_a_first_setup() {
     let (status, _) = send(&state, "POST", "/setup", Some(setup), &Auth::default()).await;
     assert_eq!(status, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn a_setup_whose_request_goes_away_still_finishes() {
+    let (state, system) = fixture();
+    let request = Request::post("/api/v1/setup")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({"setupToken": "test-setup-code", "name": "anna", "password": PASSWORD})
+                .to_string(),
+        ))
+        .unwrap();
+    // Polled once, enough to start, then dropped: the browser went away.
+    let _ = tokio::time::timeout(
+        std::time::Duration::ZERO,
+        router(state.clone()).oneshot(request),
+    )
+    .await;
+    for _ in 0..200 {
+        if system.calls().contains(&Call::CloseSetup) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let count = state
+        .store
+        .run(|conn| enzimos_server_api::store::account_count(conn))
+        .await
+        .unwrap();
+    assert_eq!(count, 1, "{:?}", system.calls());
+    assert!(
+        system.calls().contains(&Call::CloseSetup),
+        "{:?}",
+        system.calls()
+    );
+    // The slot is free again: a restore is now turned away as set up, not
+    // as running.
+    let (status, reply) = send(
+        &state,
+        "POST",
+        "/setup/restore/abandon",
+        Some(json!({"setupToken": "test-setup-code"})),
+        &Auth::default(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{reply}");
+    assert_ne!(reply["code"], "restore-running");
+}
+
+#[tokio::test]
+async fn accounts_already_written_turn_restore_and_discard_away() {
+    let (state, system) = fixture();
+    // An administrator written by a setup whose request went away before
+    // it could close setup.
+    state
+        .store
+        .run(|conn| {
+            enzimos_server_api::store::insert_account(
+                conn,
+                "anna",
+                enzimos_server_protocol::Role::Admin,
+                "x",
+                1,
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    system.set("abandon-restore", Value::Null);
+    let (status, reply) = send(
+        &state,
+        "POST",
+        "/setup/restore/abandon",
+        Some(json!({"setupToken": "test-setup-code"})),
+        &Auth::default(),
+    )
+    .await;
+    assert_eq!(
+        (status, reply["code"].as_str()),
+        (StatusCode::CONFLICT, Some("already-set-up"))
+    );
+    assert!(
+        !system
+            .calls()
+            .iter()
+            .any(|c| matches!(c, Call::AbandonRestore { .. }))
+    );
+    for _ in 0..200 {
+        if system.calls().contains(&Call::CloseSetup) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("setup was not settled: {:?}", system.calls());
+}

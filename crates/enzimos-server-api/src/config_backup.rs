@@ -599,16 +599,24 @@ async fn restore(
         return Ok(Json(out));
     }
     checked_accounts(&bundle).await?;
-    // Released when the restore ends, also when the request is cancelled.
-    let _reserved = state.reserve_setup().ok_or_else(|| {
+    let reserved = state.reserve_setup().ok_or_else(|| {
         Error::new(
             StatusCode::CONFLICT,
             "restore-running",
             "a settings backup is being restored",
         )
     })?;
-    let (accounts, report, finished) =
-        apply_restore(&state, &bundle, &code, req.approve, now).await?;
+    reconcile_accounts(&state).await?;
+    // Its own task holding the slot until the restore is settled, so a
+    // request dropped half way doesn't leave it between the stores.
+    let work = {
+        let state = state.clone();
+        tokio::spawn(async move {
+            let _reserved = reserved;
+            apply_restore(&state, &bundle, &code, req.approve, now).await
+        })
+    };
+    let (accounts, report, finished) = work.await.map_err(Error::internal)??;
     audit(&state, None, "config-restore", client, "ok").await;
     Ok(Json(json!({
         "accounts": accounts,
@@ -650,6 +658,7 @@ async fn abandon(
             "a settings backup is being restored",
         )
     })?;
+    reconcile_accounts(&state).await?;
     state
         .system
         .call(Call::AbandonRestore {
@@ -711,6 +720,23 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+/// Before a restore or a discard: accounts already in the database (an
+/// earlier setup or restore that finished after its request went away)
+/// mean the server is set up; that is settled, and nothing else happens.
+async fn reconcile_accounts(state: &AppState) -> Result<()> {
+    let count = state.store.run(|conn| store::account_count(conn)).await?;
+    if count == 0 {
+        return Ok(());
+    }
+    state.finish_setup();
+    crate::spawn_setup_guard(state.clone());
+    Err(Error::new(
+        StatusCode::CONFLICT,
+        "already-set-up",
+        "the server already has an administrator",
+    ))
 }
 
 /// Why setup can't start: done already, or the root service hasn't given

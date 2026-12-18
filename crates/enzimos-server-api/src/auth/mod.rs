@@ -276,58 +276,74 @@ async fn setup(
         ));
     }
     password::check_new(&req.password)?;
-    // Held until the account is in: a restore can't start meanwhile, and
-    // one already running turns this away.
-    let _reserved = state.reserve_setup().ok_or_else(|| {
+    // Held until the account is in and setup is closed on the root side: a
+    // restore can't start meanwhile, and one already running turns this
+    // away.
+    let reserved = state.reserve_setup().ok_or_else(|| {
         Error::new(
             StatusCode::CONFLICT,
             "restore-running",
             "a settings backup is being restored",
         )
     })?;
-    let hash = state.hasher.hash(req.password).await?;
-    // Right before the account is written: the root service turns this away
-    // over a restore that is running or didn't finish, and holds off a
-    // restore until setup closes.
-    state.system.call(crate::system::Call::BeginSetup).await?;
-    let name = req.name.clone();
-    let account = state
-        .store
-        .run(move |conn| {
-            let tx = conn.transaction()?;
-            if store::account_count(&tx)? > 0 {
-                return Ok(None);
+    // Its own task, so a request dropped half way (a closed connection)
+    // doesn't stop it between the account and setup closing.
+    let work = {
+        let state = state.clone();
+        let name = req.name.clone();
+        let password = req.password.clone();
+        let zone = req.time_zone.clone();
+        tokio::spawn(async move {
+            let _reserved = reserved;
+            let hash = state.hasher.hash(password).await?;
+            // Right before the account is written: the root service turns
+            // this away over a restore that is running or didn't finish, and
+            // holds off a restore until setup closes.
+            state.system.call(crate::system::Call::BeginSetup).await?;
+            let written = name.clone();
+            let account = state
+                .store
+                .run(move |conn| {
+                    let tx = conn.transaction()?;
+                    if store::account_count(&tx)? > 0 {
+                        return Ok(None);
+                    }
+                    let id = store::insert_account(&tx, &written, Role::Admin, &hash, now)?;
+                    let row = store::account_by_id(&tx, id)?;
+                    tx.commit()?;
+                    Ok(row)
+                })
+                .await?;
+            let Some(account) = account else {
+                return Err(Error::new(
+                    StatusCode::CONFLICT,
+                    "already-set-up",
+                    "the server already has an administrator",
+                ));
+            };
+            state.finish_setup();
+            if crate::config_backup::settle_setup(&state).await.is_err() {
+                crate::spawn_setup_guard(state.clone());
             }
-            let id = store::insert_account(&tx, &name, Role::Admin, &hash, now)?;
-            let row = store::account_by_id(&tx, id)?;
-            tx.commit()?;
-            Ok(row)
+            crate::accounts::ensure_share_login(&state, &name).await;
+            if let Some(zone) = zone {
+                // The administrator can change it later under Settings.
+                if let Err(e) = state
+                    .system
+                    .call(crate::system::Call::SetTimeZone { zone })
+                    .await
+                {
+                    tracing::warn!(
+                        code = e.code,
+                        message = e.message,
+                        "time zone not set at setup"
+                    );
+                }
+            }
+            Ok::<_, Error>(account)
         })
-        .await?;
-    let Some(account) = account else {
-        return Err(Error::new(
-            StatusCode::CONFLICT,
-            "already-set-up",
-            "the server already has an administrator",
-        ));
     };
-    state.finish_setup();
-    crate::spawn_setup_guard(state.clone());
-    crate::accounts::ensure_share_login(&state, &req.name).await;
-    if let Some(zone) = req.time_zone.clone() {
-        // The administrator can change it later under Settings.
-        if let Err(e) = state
-            .system
-            .call(crate::system::Call::SetTimeZone { zone })
-            .await
-        {
-            tracing::warn!(
-                code = e.code,
-                message = e.message,
-                "time zone not set at setup"
-            );
-        }
-    }
+    let account = work.await.map_err(Error::internal)??;
     audit(&state, Some(req.name), "setup", client.clone(), "ok").await;
     start_session(&state, account, client).await
 }
