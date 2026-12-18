@@ -524,7 +524,7 @@ pub fn configure(store: &Store, params: &Value) -> Result<Value, Refusal> {
     apply(&s)?;
     store.write(&s)?;
     watch.follow(s.target());
-    keep(&watch);
+    keep(&mut watch);
     Ok(s.view())
 }
 
@@ -544,7 +544,7 @@ pub fn restore(store: &Store, mut s: Settings) -> Result<(), Refusal> {
     }
     store.write(&s)?;
     watch.follow(s.target());
-    keep(&watch);
+    keep(&mut watch);
     Ok(())
 }
 
@@ -599,6 +599,9 @@ struct Watch {
     /// The addresses' last check, to follow a changed home address.
     checked: i64,
     swept: bool,
+    /// A saved shutdown that couldn't be read stays on disk for a later
+    /// start until a new one replaces it.
+    saved_unreadable: bool,
 }
 
 impl Watch {
@@ -623,6 +626,7 @@ static WATCH: Mutex<Watch> = Mutex::new(Watch {
     cancelled_at: None,
     checked: 0,
     swept: false,
+    saved_unreadable: false,
 });
 
 /// How long desktops and the dashboard get before the owner's rule powers
@@ -706,25 +710,64 @@ fn boot_id() -> String {
         .to_owned()
 }
 
+/// What the saved shutdown file holds.
+#[derive(Debug)]
+enum Saved {
+    Missing,
+    Unreadable(String),
+    Found(Kept),
+}
+
+fn read_saved(path: &Path) -> Saved {
+    match std::fs::read(path) {
+        Ok(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(kept) => Saved::Found(kept),
+            Err(e) => Saved::Unreadable(e.to_string()),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Saved::Missing,
+        Err(e) => Saved::Unreadable(e.to_string()),
+    }
+}
+
 /// At start, before anything can change the settings: a shutdown kept by
 /// this service before a restart, in this boot and for this UPS, goes on;
-/// anything else kept is dropped. Later calls do nothing.
+/// anything else kept is dropped, except a file that can't be read, which
+/// stays. Later calls do nothing.
 pub fn load_pending(store: &Store) {
     let mut watch = WATCH.lock().expect("ups lock");
     if watch.loaded {
         return;
     }
-    let kept: Option<Kept> = std::fs::read(PENDING)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok());
-    load_into(
+    let saved = read_saved(Path::new(PENDING));
+    if let Saved::Unreadable(why) = &saved {
+        tracing::error!(error = %why, path = PENDING, "the saved UPS shutdown can't be read; it is left in place");
+    }
+    if load_saved(
         &mut watch,
-        kept,
+        saved,
         &boot_id(),
         store.read().target().as_deref(),
-    );
-    if watch.shutdown.is_none() {
+    ) {
         forget_kept();
+    }
+}
+
+/// Loads what was saved; true when the saved file should go.
+fn load_saved(watch: &mut Watch, saved: Saved, boot: &str, target: Option<&str>) -> bool {
+    match saved {
+        Saved::Missing => {
+            load_into(watch, None, boot, target);
+            false
+        }
+        Saved::Unreadable(_) => {
+            watch.saved_unreadable = true;
+            load_into(watch, None, boot, target);
+            false
+        }
+        Saved::Found(kept) => {
+            load_into(watch, Some(kept), boot, target);
+            watch.shutdown.is_none()
+        }
     }
 }
 
@@ -746,26 +789,44 @@ fn forget_kept() {
     }
 }
 
-/// Saves the shutdown on its way, or forgets the saved one.
-fn keep(watch: &Watch) {
+/// What [`keep`] does with the saved shutdown.
+#[derive(Debug, PartialEq)]
+enum Keeping {
+    Save(Kept),
+    Forget,
+    /// An unreadable file stays until a new shutdown replaces it.
+    Leave,
+}
+
+fn keeping(watch: &Watch, boot: String) -> Keeping {
     match (&watch.shutdown, &watch.target) {
-        (Some(shutdown), Some(target)) => {
-            let kept = Kept {
-                boot: boot_id(),
-                target: target.clone(),
-                shutdown: shutdown.clone(),
-                on_battery_since: watch.on_battery_since,
-                fsd_at: watch.fsd_at,
-            };
-            if let Err(e) = write_private(
-                Path::new(PENDING),
-                &serde_json::to_vec(&kept).expect("json"),
-                0o600,
-            ) {
-                tracing::warn!(error = %e.1, "the UPS shutdown on its way couldn't be saved");
+        (Some(shutdown), Some(target)) => Keeping::Save(Kept {
+            boot,
+            target: target.clone(),
+            shutdown: shutdown.clone(),
+            on_battery_since: watch.on_battery_since,
+            fsd_at: watch.fsd_at,
+        }),
+        _ if watch.saved_unreadable => Keeping::Leave,
+        _ => Keeping::Forget,
+    }
+}
+
+/// Saves the shutdown on its way, or forgets the saved one.
+fn keep(watch: &mut Watch) {
+    match keeping(watch, boot_id()) {
+        Keeping::Save(kept) => match write_private(
+            Path::new(PENDING),
+            &serde_json::to_vec(&kept).expect("json"),
+            0o600,
+        ) {
+            Ok(()) => watch.saved_unreadable = false,
+            Err(e) => {
+                tracing::warn!(error = %e.1, "the UPS shutdown on its way couldn't be saved")
             }
-        }
-        _ => forget_kept(),
+        },
+        Keeping::Forget => forget_kept(),
+        Keeping::Leave => {}
     }
 }
 
@@ -840,7 +901,7 @@ pub fn tick(store: &Store, now: i64) {
     let s = store.read();
     watch.follow(s.target());
     let Some(target) = s.target() else {
-        keep(&watch);
+        keep(&mut watch);
         return;
     };
     // A UPS that can't be read is `unknown`: nothing new starts, and a
@@ -858,7 +919,7 @@ pub fn tick(store: &Store, now: i64) {
         }
         None if watch.shutdown.is_some() => json!({ "state": "unknown" }),
         None => {
-            keep(&watch);
+            keep(&mut watch);
             return;
         }
     };
@@ -899,7 +960,7 @@ pub fn tick(store: &Store, now: i64) {
             }
         }
     }
-    keep(&watch);
+    keep(&mut watch);
 }
 
 #[cfg(test)]
@@ -1172,6 +1233,56 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_saved_shutdown_stays_until_a_new_one_replaces_it() {
+        let dir = std::env::temp_dir().join(format!("ups-saved-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ups-shutdown.json");
+        assert!(matches!(read_saved(&path), Saved::Missing));
+        std::fs::write(&path, b"{ not json").unwrap();
+        let saved = read_saved(&path);
+        assert!(matches!(saved, Saved::Unreadable(_)), "{saved:?}");
+        // A directory where the file should be can't be read either.
+        assert!(matches!(read_saved(&dir), Saved::Unreadable(_)));
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+        let mut watch = Watch {
+            loaded: false,
+            target: None,
+            fsd_at: None,
+            on_battery_since: None,
+            shutdown: None,
+            cancelled_at: None,
+            checked: 0,
+            swept: false,
+            saved_unreadable: false,
+        };
+        assert!(!load_saved(&mut watch, saved, "b1", Some("ups@localhost")));
+        assert!(watch.loaded && watch.saved_unreadable && watch.shutdown.is_none());
+        // With nothing on its way, saving leaves the unreadable file alone;
+        // a shutdown on its way replaces it.
+        assert_eq!(keeping(&watch, "b1".into()), Keeping::Leave);
+        let mut due = Watch {
+            target: Some("ups@localhost".into()),
+            shutdown: Some(Shutdown {
+                reason: "battery at 10%".into(),
+                at: 60,
+                emergency: false,
+            }),
+            ..watch
+        };
+        assert!(matches!(keeping(&due, "b1".into()), Keeping::Save(_)));
+        due.shutdown = None;
+        let mut fresh = Watch {
+            saved_unreadable: false,
+            loaded: false,
+            ..due
+        };
+        assert!(!load_saved(&mut fresh, Saved::Missing, "b1", None));
+        assert!(!fresh.saved_unreadable);
+        assert_eq!(keeping(&fresh, "b1".into()), Keeping::Forget);
+    }
+
+    #[test]
     fn a_save_before_the_first_tick_keeps_the_shutdown() {
         let target = "apc@nas:3493";
         let kept = Kept {
@@ -1194,6 +1305,7 @@ mod tests {
             cancelled_at: None,
             checked: 0,
             swept: false,
+            saved_unreadable: false,
         };
         // Loaded at start; then the owner saves the same UPS before the
         // watcher's first look.
@@ -1285,6 +1397,7 @@ mod tests {
             cancelled_at: None,
             checked: 0,
             swept: true,
+            saved_unreadable: false,
         };
         // The same UPS keeps its countdown, also through silence.
         watch.follow(Some("ups@localhost".into()));
