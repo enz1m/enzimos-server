@@ -499,11 +499,25 @@ fn import_api(
 /// An argon2id hash in full PHC form, with its salt and output: one the
 /// server can check a password against.
 fn usable_hash(hash: &str) -> bool {
-    argon2::PasswordHash::new(hash).is_ok_and(|h| {
-        h.algorithm.as_str() == "argon2id"
-            && h.salt.is_some()
-            && h.hash.is_some_and(|o| o.len() >= 16)
-    })
+    use argon2::password_hash::{Error as HashError, PasswordVerifier};
+    let Ok(parsed) = argon2::PasswordHash::new(hash) else {
+        return false;
+    };
+    let complete = parsed.algorithm.as_str() == "argon2id"
+        && parsed.salt.is_some()
+        && parsed.hash.is_some_and(|o| o.len() >= 16);
+    // Costs a sign-in could pay; checking more would let a backup make the
+    // server do the work.
+    let bounded = Params::try_from(&parsed)
+        .is_ok_and(|p| p.m_cost() <= 1 << 20 && p.t_cost() <= 16 && p.p_cost() <= 16);
+    // Sign-in's own verifier, which takes the version and costs from the
+    // hash: only "wrong password" means it could ever say yes.
+    complete
+        && bounded
+        && matches!(
+            Argon2::default().verify_password(b"not the password", &parsed),
+            Err(HashError::Password)
+        )
 }
 
 /// The settings key that records which restore made the accounts.
