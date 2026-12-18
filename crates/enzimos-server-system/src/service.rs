@@ -683,6 +683,28 @@ impl Service {
         Ok(())
     }
 
+    /// The API sends enabled share identities only. Names alone cannot
+    /// authorize publication after a refresh or an account database rollback.
+    async fn refresh_smart_shares(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        accounts: String,
+    ) -> Result<(), Error> {
+        self.check_caller(&header, connection).await?;
+        let Some(mount) = self.smart_mount.clone() else {
+            return Ok(());
+        };
+        let enabled = serde_json::from_str(&accounts)
+            .map_err(|e| Error::Refused(format!("request-invalid: {e}")))?;
+        tokio::task::spawn_blocking(move || {
+            crate::storage::smart_pools::Store::open(mount)?.refresh_shares(&enabled)
+        })
+        .await
+        .map_err(|e| Error::Refused(format!("internal: {e}")))??;
+        Ok(())
+    }
+
     /// Record the UID retirement before SQLite can release its login name.
     async fn revoke_smart_account(
         &self,
@@ -696,7 +718,9 @@ impl Service {
         };
         tokio::task::spawn_blocking(move || {
             use crate::storage::smart_pools::{AccountEvent, Store};
-            Store::open(mount)?.revoke(&uid, AccountEvent::Deleted)
+            let mut store = Store::open(mount)?;
+            store.revoke(&uid, AccountEvent::Deleted)?;
+            crate::storage::smart_pools::readiness::revoke(&uid)
         })
         .await
         .map_err(|e| Error::Refused(format!("internal: {e}")))??;
@@ -802,6 +826,7 @@ pub trait ServerSystem {
     fn automation(&self, actor: &str, session: &str, request: &str) -> zbus::Result<String>;
     fn query(&self, name: &str, params: &str) -> zbus::Result<String>;
     fn set_share_user(&self, name: &str, password: &str) -> zbus::Result<()>;
+    fn refresh_smart_shares(&self, accounts: &str) -> zbus::Result<()>;
     fn revoke_smart_account(&self, uid: &str) -> zbus::Result<()>;
     fn remove_share_user(&self, name: &str) -> zbus::Result<()>;
     fn set_time_zone(&self, zone: &str) -> zbus::Result<()>;

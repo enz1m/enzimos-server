@@ -50,6 +50,9 @@ pub enum Call {
     SetTimeZone {
         zone: String,
     },
+    RefreshSmartShares {
+        accounts: std::collections::BTreeMap<String, String>,
+    },
     RevokeSmartAccount {
         uid: String,
     },
@@ -395,6 +398,12 @@ impl SystemClient for BusSystem {
                     .set_share_user(&name, &password)
                     .await
                     .map(|()| "null".to_owned()),
+                Call::RefreshSmartShares { accounts } => proxy
+                    .refresh_smart_shares(
+                        &serde_json::to_string(&accounts).map_err(Error::internal)?,
+                    )
+                    .await
+                    .map(|()| "null".to_owned()),
                 Call::RevokeSmartAccount { uid } => proxy
                     .revoke_smart_account(&uid)
                     .await
@@ -514,6 +523,7 @@ impl SystemClient for FixedSystem {
             Call::Plan { .. } => "plan".into(),
             Call::Submit { .. } => "submit".into(),
             Call::Status { .. } => "status".into(),
+            Call::RefreshSmartShares { .. } => "smart-refresh".into(),
             Call::RevokeSmartAccount { .. } => "smart-revoke".into(),
             Call::SetShareUser { .. } | Call::RemoveShareUser { .. } => "share-user".into(),
             Call::SetTimeZone { .. } => "set-time-zone".into(),
@@ -553,6 +563,7 @@ impl SystemClient for FixedSystem {
                 Some(answer) => Ok(answer),
                 // Share logins succeed unless a test says otherwise.
                 None if key == "replication"
+                    || key == "smart-refresh"
                     || key == "smart-revoke"
                     || key == "share-user"
                     || key == "set-time-zone"

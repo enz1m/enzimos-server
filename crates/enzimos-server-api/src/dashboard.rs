@@ -634,6 +634,24 @@ pub fn spawn_background(state: AppState) {
             interval.tick().await;
             // Retried every round until it has run once completely.
             crate::accounts::clear_legacy_share_logins(&state).await;
+            let accounts = state
+                .store
+                .run(|db| {
+                    Ok(store::accounts(db)?
+                        .into_iter()
+                        .filter(|r| !r.disabled && r.share_password_at.is_some())
+                        .map(|r| (r.uid128, r.name))
+                        .collect())
+                })
+                .await;
+            if let Ok(accounts) = accounts
+                && let Err(e) = state
+                    .system
+                    .call(crate::system::Call::RefreshSmartShares { accounts })
+                    .await
+            {
+                tracing::warn!(message=%e.message,"Smart share reconciliation failed");
+            }
             if let Err(e) = check_disks(&state).await {
                 tracing::warn!(message = %e.message, "disk health check failed");
             }

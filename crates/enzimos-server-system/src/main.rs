@@ -100,6 +100,21 @@ async fn main() -> ExitCode {
             _ => {}
         }
         match (arg.as_str(), args.next()) {
+            ("--smart-folder-check" | "--smart-folder-stop", Some(id)) => {
+                use enzimos_server_system::storage::smart_pools::readiness;
+                let result = if arg == "--smart-folder-check" {
+                    readiness::check(&id)
+                } else {
+                    readiness::withdraw(&id)
+                };
+                return match result {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        ExitCode::FAILURE
+                    }
+                };
+            }
             ("--smart-pool-rescue", Some(spec)) => {
                 use enzimos_server_system::storage::smart_pools;
                 let (Ok(mount), Some(pool)) = (smart_pools::backend::mount(&spec), args.next())

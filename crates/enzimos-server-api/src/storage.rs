@@ -34,6 +34,7 @@ async fn smart_pools(
 
 /// The operations the web UI may plan.
 pub const OPERATIONS: &[&str] = &[
+    "smart-folder-share",
     "smart-folder-create",
     "smart-folder-delete",
     "smart-folder-restore-deleted",
@@ -328,13 +329,36 @@ async fn plan(
     State(state): State<AppState>,
     Admin(signed_in): Admin,
     Client(client): Client,
-    Json(req): Json<OperationRequest>,
+    Json(mut req): Json<OperationRequest>,
 ) -> Result<Json<Operation>> {
     let Some(name) = OPERATIONS.iter().find(|o| **o == req.operation) else {
         return Err(Error::bad_request("unknown-operation", "no such operation"));
     };
     if !req.params.is_object() {
         return Err(Error::bad_request("request-invalid", "params is an object"));
+    }
+    if req.operation == "smart-folder-share" {
+        let users: Vec<String> = serde_json::from_value(req.params["users"].clone())
+            .map_err(|_| Error::bad_request("request-invalid", "users must be account names"))?;
+        let verified = state
+            .store
+            .run(move |conn| {
+                let mut mapped = std::collections::BTreeMap::new();
+                for name in users {
+                    let row = crate::store::account_by_name(conn, &name)?
+                        .filter(|r| !r.disabled && r.share_password_at.is_some())
+                        .ok_or_else(|| {
+                            Error::bad_request(
+                                "request-invalid",
+                                "an enabled share login is required",
+                            )
+                        })?;
+                    mapped.insert(row.uid128, row.name);
+                }
+                Ok(mapped)
+            })
+            .await?;
+        req.params["principals"] = json!(verified);
     }
     let id: String = random::bytes::<16>()
         .iter()

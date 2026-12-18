@@ -190,7 +190,21 @@ pub fn apply(state: &StateFiles) -> Result<(), Refusal> {
         crate::apps::boundary::check_share(state, Path::new(&share.path))?;
     }
     shares.extend(state.runtime().imports.into_iter().flat_map(|i| i.shares));
-    let config = render(&shares);
+    let mut config = render(&shares);
+    let include = super::smart_pools::readiness::INCLUDE;
+    let smart = if let Ok(meta) = std::fs::symlink_metadata(include) {
+        use std::os::unix::fs::MetadataExt;
+        if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o077 != 0 {
+            return Err(Refusal(
+                "share-config-failed",
+                "invalid Smart share include".into(),
+            ));
+        }
+        config.push_str(&format!("[global]\n\tinclude = {include}\n"));
+        meta.len() > 0
+    } else {
+        false
+    };
     let temporary = format!("{SMB_CONF}.new");
     std::fs::create_dir_all("/etc/samba")
         .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
@@ -206,7 +220,7 @@ pub fn apply(state: &StateFiles) -> Result<(), Refusal> {
     // The server zone opens SMB (and WS-Discovery, which lets Windows list
     // the server under Network) only while something is shared. With
     // firewalld stopped, only its saved configuration changes.
-    let verb = if shares.is_empty() {
+    let verb = if shares.is_empty() && !smart {
         "--remove-service"
     } else {
         "--add-service"
@@ -223,8 +237,8 @@ pub fn apply(state: &StateFiles) -> Result<(), Refusal> {
             let _ = try_run("firewall-offline-cmd", &["--zone=enzimos-server", &service]);
         }
     }
-    crate::network::discovery::refresh(!shares.is_empty())?;
-    if shares.is_empty() {
+    crate::network::discovery::refresh(!shares.is_empty() || smart)?;
+    if shares.is_empty() && !smart {
         let _ = try_run("systemctl", &["disable", "--now", "smb.service"]);
     } else {
         run(

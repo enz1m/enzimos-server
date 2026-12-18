@@ -392,6 +392,23 @@ async fn accounts_and_their_share_passwords() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
+    // A caller cannot supply a different immutable identity for a user.
+    system.set("plan", record("planned"));
+    let request = json!({"operation":"smart-folder-share","params":{"users":["ben"],"principals":{"fake":"ben"}}});
+    let (status, _) = send(&state, "POST", "/operations", Some(request), &anna).await;
+    assert_eq!(status, StatusCode::OK);
+    let Some(Call::Plan { params, .. }) = system.calls().last().cloned() else {
+        panic!("missing reviewed share plan")
+    };
+    let principals = params["principals"].as_object().unwrap();
+    assert_eq!(principals.len(), 1);
+    assert!(!principals.contains_key("fake"));
+    assert!(
+        principals
+            .iter()
+            .any(|(uid, name)| uid.len() == 32 && name == "ben")
+    );
+
     // Turning it off removes SMB access.
     let (status, _) = send(&state, "DELETE", "/accounts/ben/share-password", None, &ben).await;
     assert_eq!(status, StatusCode::NO_CONTENT);

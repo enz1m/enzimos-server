@@ -1,0 +1,500 @@
+//! Runtime-only share publication. The readiness unit binds to the exact
+//! mount unit. Its stop hook uses its own lock so the job can hold the
+//! intent mount lock while waiting for consumers to stop.
+use super::linux::{command, mounted};
+use super::{Folder, Layout, Result, Revision, Store, invalid, require, unavailable};
+use crate::operation::valid_id;
+use crate::storage::{shares, state::StateFiles, valid_name};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::Path;
+
+const ROOT: &str = "/run/enzimos-server-system/smart";
+pub const INCLUDE: &str = "/run/enzimos-server-system/smart/smb-smart.conf";
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Binding {
+    pool: String,
+    folder: Folder,
+    mount_id: u64,
+    users: BTreeMap<String, String>,
+}
+
+fn runtime() -> Result<File> {
+    let run = crate::safe_fs::open_dir(Path::new("/run")).map_err(unavailable)?;
+    let dir = File::from(
+        crate::safe_fs::ensure_dirs(&run, Path::new("enzimos-server-system/smart"), 0o700)
+            .map_err(unavailable)?,
+    );
+    let meta = dir.metadata().map_err(unavailable)?;
+    require(
+        meta.uid() == 0 && meta.mode() & 0o077 == 0,
+        "untrusted readiness folder",
+    )?;
+    dir.lock().map_err(unavailable)?;
+    Ok(dir)
+}
+
+fn replace(path: &str, bytes: &[u8]) -> Result<()> {
+    let temp = format!("{path}.{}", super::nonce()?);
+    let mut f = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&temp)
+        .map_err(unavailable)?;
+    f.write_all(bytes)
+        .and_then(|_| f.sync_all())
+        .and_then(|_| std::fs::rename(&temp, path))
+        .map_err(unavailable)
+}
+
+fn unit(id: &str) -> String {
+    format!("enzimos-server-folder@{id}.service")
+}
+fn target(pool: &str, name: &str) -> String {
+    format!("/srv/pools/{pool}/{name}")
+}
+fn mount_id(path: &str) -> Result<u64> {
+    let id = command("findmnt", &["-rn", "-o", "ID", "--mountpoint", path])?;
+    id.trim().parse().map_err(invalid)
+}
+
+impl Binding {
+    fn validate(&self, id: &str) -> Result<()> {
+        let f = &self.folder;
+        require(
+            valid_id(id)
+                && f.id == id
+                && valid_name(&self.pool)
+                && valid_name(&f.name)
+                && f.retained_until.is_none()
+                && self.mount_id != 0
+                && !self.users.is_empty()
+                && self.users.iter().all(|(uid, name)| {
+                    valid_id(uid)
+                        && valid_name(name)
+                        && f.grants
+                            .iter()
+                            .any(|g| g.account_uid == *uid && g.name_at_grant == *name)
+                }),
+            "invalid share binding",
+        )
+    }
+
+    fn verify(&self, id: &str) -> Result<()> {
+        self.validate(id)?;
+        let f = &self.folder;
+        let path = target(&self.pool, &f.name);
+        require(
+            mount_id(&path)? == self.mount_id
+                && mounted(&path, &f.area, f.subvolume_id)?
+                && super::folders::identity(&path)?
+                    == Some((f.subvolume_id, f.subvolume_uuid.clone()))
+                && mount_id(&path)? == self.mount_id,
+            "mount or subvolume changed",
+        )
+    }
+
+    fn render(&self) -> String {
+        let users = self.users.values().cloned().collect::<Vec<_>>().join(" ");
+        // Until unbounded writers can be admitted, export read-only.
+        format!(
+            "[sp-{}]\n\tpath = {}\n\tguest ok = no\n\tvalid users = {users}\n\tread only = yes\n\twide links = no\n\tfollow symlinks = no\n",
+            self.folder.id,
+            target(&self.pool, &self.folder.name)
+        )
+    }
+}
+
+fn read(id: &str) -> Result<Binding> {
+    require(valid_id(id), "bad readiness ID")?;
+    super::records::decode(&std::fs::read(format!("{ROOT}/{id}.json")).map_err(unavailable)?)
+}
+fn markers(suffix: &str) -> Result<BTreeSet<String>> {
+    let mut ids = BTreeSet::new();
+    for file in std::fs::read_dir(ROOT).map_err(unavailable)? {
+        let file = file.map_err(unavailable)?;
+        if let Some(id) = file
+            .file_name()
+            .to_str()
+            .and_then(|n| n.strip_suffix(suffix))
+        {
+            require(valid_id(id), "bad ready marker")?;
+            ids.insert(id.into());
+        }
+    }
+    Ok(ids)
+}
+fn active() -> Result<BTreeSet<String>> {
+    markers(".ready")
+}
+fn tracked() -> Result<BTreeSet<String>> {
+    let mut ids = active()?;
+    ids.extend(markers(".closing")?);
+    Ok(ids)
+}
+fn reload() -> Result<()> {
+    let mut config = String::new();
+    for id in active()? {
+        let b = read(&id)?;
+        if b.verify(&id).is_ok() {
+            config += &b.render();
+        }
+    }
+    replace(INCLUDE, config.as_bytes())?;
+    shares::apply(&StateFiles::system())
+}
+
+pub fn check(id: &str) -> Result<()> {
+    let _lock = runtime()?;
+    read(id)?.verify(id)
+}
+
+pub fn withdraw(id: &str) -> Result<()> {
+    require(valid_id(id), "bad readiness ID")?;
+    let _lock = runtime()?;
+    let marker = format!("{ROOT}/{id}.ready");
+    let closing = format!("{ROOT}/{id}.closing");
+    if Path::new(&marker).try_exists().map_err(unavailable)? {
+        std::fs::rename(marker, &closing).map_err(unavailable)?;
+    }
+    reload()?;
+    if command(
+        "systemctl",
+        &["show", "--property=ActiveState", "--value", "smb.service"],
+    )?
+    .trim()
+        == "active"
+    {
+        command("smbcontrol", &["smbd", "reload-config"])?;
+        command("smbcontrol", &["smbd", "close-share", &format!("sp-{id}")])?;
+    }
+    if Path::new(&closing).try_exists().map_err(unavailable)? {
+        std::fs::remove_file(closing).map_err(unavailable)?;
+    }
+    Ok(())
+}
+
+pub fn stop(id: &str) -> Result<()> {
+    require(valid_id(id), "bad readiness ID")?;
+    let (present, retry) = {
+        let _lock = runtime()?;
+        (active()?.contains(id), markers(".closing")?.contains(id))
+    };
+    if retry {
+        withdraw(id)?;
+    }
+    if present {
+        command("systemctl", &["stop", &unit(id)])?;
+        let _lock = runtime()?;
+        require(!tracked()?.contains(id), "share remains published")?;
+    }
+    Ok(())
+}
+
+pub fn revoke(uid: &str) -> Result<()> {
+    let list = {
+        let _lock = runtime()?;
+        let mut list = Vec::new();
+        for id in tracked()? {
+            if read(&id)?.users.contains_key(uid) {
+                list.push(id);
+            }
+        }
+        list
+    };
+    for id in list {
+        stop(&id)?;
+    }
+    Ok(())
+}
+
+fn guard_mountpoint(path: &str) -> Result<()> {
+    let root = crate::safe_fs::open_dir(Path::new("/srv")).map_err(unavailable)?;
+    let rel = Path::new(path).strip_prefix("/srv").map_err(invalid)?;
+    let dir = File::from(crate::safe_fs::ensure_dirs(&root, rel, 0o755).map_err(unavailable)?);
+    let meta = dir.metadata().map_err(unavailable)?;
+    require(
+        meta.uid() == 0
+            && meta.mode() & 0o022 == 0
+            && std::fs::read_dir(path)
+                .map_err(unavailable)?
+                .next()
+                .is_none(),
+        "mountpoint not private or empty",
+    )?;
+    command("chattr", &["+i", path])?;
+    let flags = command("lsattr", &["-d", path])?;
+    require(
+        flags
+            .split_whitespace()
+            .next()
+            .is_some_and(|s| s.contains('i')),
+        "mountpoint is not immutable",
+    )
+}
+
+impl Store {
+    pub fn publish(
+        &mut self,
+        revision: &Revision,
+        layout: &Layout,
+        id: &str,
+        enabled: &BTreeMap<String, String>,
+    ) -> Result<()> {
+        super::jobs::verify_layout(revision, layout)?;
+        require(
+            matches!(self.reconcile(&revision.pool)?,super::Assembly::Ready{revision:r,..} if r==*revision),
+            "pool not ready",
+        )?;
+        let f = layout
+            .folders
+            .iter()
+            .find(|f| f.id == id && f.retained_until.is_none())
+            .ok_or_else(|| invalid("folder not live"))?;
+        let mut users = BTreeMap::new();
+        for grant in &f.grants {
+            let uid = &grant.account_uid;
+            let current = enabled.get(uid).map(|name| (uid.as_str(), name.as_str()));
+            if self.permits(id, grant, current)? {
+                users.insert(uid.clone(), grant.name_at_grant.clone());
+            }
+        }
+        let ready = {
+            let _lock = runtime()?;
+            active()?.contains(id)
+        };
+        if ready
+            && let Ok(current) = read(id)
+            && current.folder == *f
+            && current.users == users
+            && current.verify(id).is_ok()
+            && command("systemctl", &["is-active", "--quiet", &unit(id)]).is_ok()
+        {
+            return Ok(());
+        }
+        stop(id)?;
+        if users.is_empty() {
+            return Ok(());
+        }
+        let a = layout
+            .areas
+            .iter()
+            .find(|a| a.fs_uuid == f.area)
+            .ok_or_else(|| invalid("missing home"))?;
+        let home = super::activation::path(&revision.pool, &f.area);
+        require(mounted(&home, &f.area, 5)?, "area unavailable")?;
+        let verified = super::activation::probe(&revision.pool, layout, a)?;
+        require(verified.status.readable, "unreadable folder")?;
+        let path = target(&layout.name, &f.name);
+        if !mounted(&path, &f.area, f.subvolume_id)? {
+            guard_mountpoint(&path)?;
+            command(
+                "mount",
+                &[
+                    "-t",
+                    "btrfs",
+                    "-o",
+                    &format!("ro,nodev,nosuid,noexec,subvolid={}", f.subvolume_id),
+                    &verified.source,
+                    &path,
+                ],
+            )?;
+        }
+        let b = Binding {
+            pool: layout.name.clone(),
+            folder: f.clone(),
+            mount_id: mount_id(&path)?,
+            users,
+        };
+        b.verify(id)?;
+        let mount = command("systemd-escape", &["--path", "--suffix=mount", &path])?;
+        let mount = mount.trim();
+        require(
+            !mount.is_empty()
+                && mount
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_.\\".contains(&c)),
+            "invalid mount unit",
+        )?;
+        let bin = "/usr/lib/enzimos-server/enzimos-server-system";
+        let service = format!(
+            "[Unit]\nBindsTo={mount}\nAfter={mount}\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart={bin} --smart-folder-check {id}\nExecStop={bin} --smart-folder-stop {id}\n"
+        );
+        {
+            let _lock = runtime()?;
+            replace(&format!("{ROOT}/{id}.json"), &super::records::encode(&b)?)?;
+            replace(
+                &format!("/run/systemd/system/{}", unit(id)),
+                service.as_bytes(),
+            )?;
+        }
+        command("systemctl", &["daemon-reload"])?;
+        command("systemctl", &["start", &unit(id)])?;
+        let _lock = runtime()?;
+        command("systemctl", &["is-active", "--quiet", &unit(id)])?;
+        b.verify(id)?;
+        let ready = format!("{ROOT}/{id}.ready");
+        replace(&ready, b"")?;
+        // A failed reload may have reached some Samba workers. Never
+        // take the unchanged binding fast path until withdrawal succeeds.
+        if let Err(e) =
+            reload().and_then(|_| command("smbcontrol", &["smbd", "reload-config"]).map(|_| ()))
+        {
+            std::fs::rename(ready, format!("{ROOT}/{id}.closing")).map_err(unavailable)?;
+            drop(_lock);
+            withdraw(id)?;
+            return Err(e);
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn published(id: &str) -> Result<bool> {
+    let _lock = runtime()?;
+    Ok(tracked()?.contains(id))
+}
+
+pub(super) fn validate(
+    layout: &Layout,
+    p: &serde_json::Value,
+) -> Result<(String, BTreeMap<String, String>)> {
+    let folder = layout
+        .folders
+        .iter()
+        .find(|f| p["folder"] == f.id && f.retained_until.is_none())
+        .ok_or_else(|| invalid("unknown live folder"))?;
+    let users: BTreeMap<String, String> =
+        serde_json::from_value(p["principals"].clone()).map_err(invalid)?;
+    let names: Vec<String> = serde_json::from_value(p["users"].clone()).map_err(invalid)?;
+    require(
+        users.len() == names.len()
+            && users.len() <= 1024
+            && users.values().collect::<BTreeSet<_>>().len() == users.len()
+            && users
+                .iter()
+                .all(|(uid, name)| valid_id(uid) && valid_name(name))
+            && users.values().collect::<BTreeSet<_>>() == names.iter().collect::<BTreeSet<_>>(),
+        "account mapping changed",
+    )?;
+    Ok((folder.id.clone(), users))
+}
+
+impl Store {
+    pub(super) fn set_folder_access(
+        &mut self,
+        base: &Revision,
+        mut layout: Layout,
+        folder: &str,
+        users: &BTreeMap<String, String>,
+        review: &str,
+        disks: &[super::RecordDisk],
+    ) -> Result<(Layout, Revision)> {
+        super::jobs::verify_layout(base, &layout)?;
+        require(
+            self.history(&base.pool)?.tip() == Some(base)
+                && self.pending_job(&base.pool)?.is_none(),
+            "pool changed",
+        )?;
+        let f = layout
+            .folders
+            .iter_mut()
+            .find(|f| f.id == folder && f.retained_until.is_none())
+            .ok_or_else(|| invalid("missing folder"))?;
+        stop(folder)?;
+        f.grants.clear();
+        for (uid, name) in users {
+            f.grants.push(self.issue(folder, uid, name)?);
+        }
+        let r = self.commit(
+            &base.pool,
+            Some(base),
+            enzimos_server_protocol::SmartOperation::SmartPoolPrincipalMap,
+            review,
+            &layout,
+            disks,
+        )?;
+        Ok((layout, r))
+    }
+}
+
+#[test]
+fn runtime_share_is_bound_to_the_recorded_uid_and_folder() {
+    use enzimos_server_protocol::SmartGrant;
+    let id = super::nonce().unwrap();
+    let uid = super::nonce().unwrap();
+    let mut b = Binding {
+        pool: "pool".into(),
+        mount_id: 18,
+        users: BTreeMap::from([(uid.clone(), "anna".into())]),
+        folder: Folder {
+            id: id.clone(),
+            name: "docs".into(),
+            area: "area".into(),
+            subvolume_id: 257,
+            subvolume_uuid: "uuid".into(),
+            grants: vec![SmartGrant {
+                account_uid: uid.clone(),
+                installation_id: super::nonce().unwrap(),
+                name_at_grant: "anna".into(),
+                epoch: 2,
+            }],
+            retained_until: None,
+        },
+    };
+    b.validate(&id).unwrap();
+    assert!(b.render().contains("valid users = anna\n"));
+    assert!(b.render().contains("read only = yes"));
+    b.users = BTreeMap::from([(super::nonce().unwrap(), "anna".into())]);
+    assert!(b.validate(&id).is_err());
+    b.users = BTreeMap::from([(uid, "anna".into())]);
+    b.folder.retained_until = Some(500);
+    assert!(b.validate(&id).is_err());
+}
+
+impl Store {
+    pub fn refresh_shares(&mut self, enabled: &BTreeMap<String, String>) -> Result<()> {
+        require(
+            enabled
+                .iter()
+                .all(|(uid, name)| valid_id(uid) && valid_name(name)),
+            "invalid enabled account",
+        )?;
+        let current = {
+            let _lock = runtime()?;
+            tracked()?
+        };
+        let mut keep = BTreeSet::new();
+        let mut failure = None;
+        for pool in self.enrolled_pools()? {
+            let result = (|| -> Result<()> {
+                let super::Assembly::Ready { revision, layout } = self.reconcile(&pool)? else {
+                    return Ok(());
+                };
+                for f in &layout.folders {
+                    if f.retained_until.is_some() || f.grants.is_empty() {
+                        continue;
+                    }
+                    self.publish(&revision, &layout, &f.id, enabled)?;
+                    keep.insert(f.id.clone());
+                }
+                Ok(())
+            })();
+            if let Err(e) = result {
+                failure = Some(e);
+            }
+        }
+        for id in current.difference(&keep) {
+            stop(id)?;
+        }
+        if let Some(e) = failure {
+            return Err(e);
+        }
+        Ok(())
+    }
+}

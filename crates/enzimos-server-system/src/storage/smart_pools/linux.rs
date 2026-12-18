@@ -172,7 +172,9 @@ impl Provider for Linux {
                 require(mounted(&area_path(j, area)?, area, 5)?, "area unavailable")?;
                 removed(self.scrubbed.contains(area))
             }
-            Step::Fence { folder } => removed(inactive(folder)?),
+            Step::Fence { folder } => {
+                removed(inactive(folder)? && !super::readiness::published(folder)?)
+            }
             Step::UnmountFolder { folder } => {
                 let (path, id, sub) = folder_path(j, folder)?;
                 require(inactive(folder)?, "consumer still active")?;
@@ -227,6 +229,7 @@ impl Provider for Linux {
                 self.scrubbed.insert(area.clone());
             }
             Step::Fence { folder } => {
+                super::readiness::stop(folder)?;
                 command(
                     "systemctl",
                     &["stop", &format!("enzimos-server-folder@{folder}.service")],
