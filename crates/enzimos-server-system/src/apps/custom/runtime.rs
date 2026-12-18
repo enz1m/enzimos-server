@@ -61,7 +61,13 @@ pub(super) fn stop(r: &Record) -> Result<()> {
         }
         engine(&["rm", "--force", &id])?;
     }
-    if !owned(r)?.is_empty() {
+    let all = engine(&["ps", "-aq", "--no-trunc"])?;
+    if !owned(r)?.is_empty()
+        || all.lines().any(|id| {
+            r.in_flight.as_deref() == Some(id)
+                || r.containers.values().any(|(known, _)| known == id)
+        })
+    {
         return Err("Container removal pending".into());
     }
     Ok(())
@@ -385,7 +391,7 @@ pub(super) fn reconcile(r: &mut Record, db: &State) -> Result<()> {
         r.desired = false;
         return Err("Interrupted start. Review again.".into());
     }
-    if r.storage_id.is_empty() || r.status == "preparing" {
+    if !r.prepared {
         r.storage_id = storage::setup(
             &r.plan,
             (!r.storage_id.is_empty()).then_some(r.storage_id.as_str()),
@@ -393,6 +399,7 @@ pub(super) fn reconcile(r: &mut Record, db: &State) -> Result<()> {
         r.status = "preparing".into();
         persist(&lock()?, r)?;
         storage::prepare(&r.plan, &r.storage_id)?;
+        r.prepared = true;
         r.status = "loading images".into();
         persist(&lock()?, r)?;
     }

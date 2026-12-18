@@ -51,7 +51,17 @@ struct Plan {
     secret_versions: Secrets,
 }
 #[derive(Clone, Serialize, Deserialize)]
+struct Retained {
+    plan: Plan,
+    secrets: Secrets,
+}
+#[derive(Clone, Serialize, Deserialize)]
 struct Record {
+    prior: Option<Retained>,
+    #[serde(default)]
+    cleanup_pending: bool,
+    #[serde(default)]
+    prepared: bool,
     plan: Plan,
     revision: String,
     secrets: Secrets,
@@ -111,6 +121,8 @@ struct Request {
     challenge: String,
     #[serde(default)]
     delete_data: bool,
+    #[serde(default)]
+    previous_definition: bool,
 }
 
 fn visible(p: &Plan) -> Value {
@@ -175,8 +187,20 @@ fn review(req: Request, actor: &str, session: &str) -> Result<Value> {
     } else {
         Some(checked_record(&db, &req)?)
     };
+    let prior = if req.previous_definition {
+        if req.stack.is_some() || !req.secrets.is_empty() {
+            return Err("Review the previous definition separately".into());
+        }
+        Some(
+            old.and_then(|r| r.prior.as_ref())
+                .ok_or("No retained definition")?,
+        )
+    } else {
+        None
+    };
     let stack = req
         .stack
+        .or_else(|| prior.map(|r| r.plan.stack.clone()))
         .or_else(|| old.map(|r| r.plan.stack.clone()))
         .ok_or("Provide an app")?;
     stack.validate()?;
@@ -215,16 +239,17 @@ fn review(req: Request, actor: &str, session: &str) -> Result<Value> {
                 (value.clone(), nonce()?)
             } else {
                 let previous = old.ok_or("Enter all required secrets")?;
+                let (source, versions) = match prior {
+                    Some(r) => (&r.secrets, &r.plan.secret_versions),
+                    None => (&previous.secrets, &previous.plan.secret_versions),
+                };
                 let lookup = |m: &Secrets| {
                     m.get(key)
                         .and_then(|r| r.get(name))
                         .cloned()
                         .ok_or("Enter all required secrets")
                 };
-                (
-                    lookup(&previous.secrets)?,
-                    lookup(&previous.plan.secret_versions)?,
-                )
+                (lookup(source)?, lookup(versions)?)
             };
             if value.len() > 4096 || value.contains('\0') {
                 return Err("Invalid secret".into());
@@ -238,7 +263,16 @@ fn review(req: Request, actor: &str, session: &str) -> Result<Value> {
                 .or_default()
                 .insert(name.clone(), version);
         }
-        let image = registry::resolve(&s.image)?;
+        let image = if let Some(retained) = prior {
+            retained
+                .plan
+                .images
+                .get(key)
+                .ok_or("Missing pinned image")?
+                .clone()
+        } else {
+            registry::resolve(&s.image)?
+        };
         if image
             .volumes
             .iter()
@@ -348,6 +382,8 @@ fn apply(req: Request, actor: &str, session: &str) -> Result<Value> {
     let id = review.plan.id.clone();
     if let Some(previous) = db.apps.get_mut(&id) {
         previous.desired = false;
+        previous.cleanup_pending = true;
+        previous.status = "Stopping for replacement".into();
         runtime::persist(&lock()?, previous)?;
         runtime::stop(&db.apps[&id])?;
     }
@@ -360,6 +396,14 @@ fn apply(req: Request, actor: &str, session: &str) -> Result<Value> {
         None
     };
     let record = Record {
+        prepared: false,
+        cleanup_pending: false,
+        prior: old
+            .filter(|r| r.plan.stack.full() == review.plan.stack.full())
+            .map(|r| Retained {
+                plan: r.plan.clone(),
+                secrets: r.secrets.clone(),
+            }),
         plan: review.plan,
         secrets: review.secrets,
         revision: req.revision,
@@ -403,7 +447,7 @@ pub fn request(actor: &str, session: &str, raw: &str) -> Result<Value> {
             let storage = StateFiles::system()
                 .durable_checked()
                 .map_err(|_| "Storage unavailable")?;
-            let apps:Vec<_>=db.apps.values().map(|r|json!({"id":r.plan.id,"revision":r.revision,"plan":visible(&r.plan),"status":r.status,"desired":r.desired,"snapshot":r.snapshot})).collect();
+            let apps:Vec<_>=db.apps.values().map(|r|json!({"id":r.plan.id,"revision":r.revision,"plan":visible(&r.plan),"status":r.status,"desired":r.desired,"snapshot":r.snapshot,"previousDefinition":r.prior.is_some()})).collect();
             Ok(
                 json!({"apps":apps,"enabled":lock()?.state.enabled(),"pools":storage.pools.iter().filter(|p|p.kind!=enzimos_server_protocol::PoolKind::Array).map(|p|&p.name).collect::<Vec<_>>(),"shares":storage.shares.iter().map(|s|&s.name).collect::<Vec<_>>() }),
             )
@@ -415,7 +459,10 @@ pub fn request(actor: &str, session: &str, raw: &str) -> Result<Value> {
             let mut db = State::read()?;
             checked_record(&db, &req)?;
             let id = &req.id;
-            db.apps.get_mut(id).unwrap().desired = false;
+            let stopping = db.apps.get_mut(id).unwrap();
+            stopping.desired = false;
+            stopping.status = "Stopping".into();
+            stopping.cleanup_pending = true;
             runtime::persist(&lock()?, &db.apps[id])?;
             let old = &db.apps[id];
             runtime::stop(old)?;
@@ -428,7 +475,11 @@ pub fn request(actor: &str, session: &str, raw: &str) -> Result<Value> {
             if req.action == "custom-remove" {
                 db.apps.remove(id);
             } else {
-                db.apps.get_mut(id).unwrap().status = "stopped".into();
+                let stopped = db.apps.get_mut(id).unwrap();
+                stopped.status = "stopped".into();
+                stopped.cleanup_pending = false;
+                stopped.containers.clear();
+                stopped.in_flight = None;
             }
             db.save(&g)?;
             g.audit(actor, &req.action, &req.revision, "complete")
@@ -448,8 +499,9 @@ pub fn supervise() {
     for id in db.apps.keys().cloned().collect::<Vec<_>>() {
         let mut r = db.apps[&id].clone();
         if !r.desired {
-            if r.status == "Revocation pending cleanup" && runtime::stop(&r).is_ok() {
-                r.status = "Full access revoked".into();
+            if r.cleanup_pending && runtime::stop(&r).is_ok() {
+                r.cleanup_pending = false;
+                r.status = "stopped".into();
                 r.in_flight = None;
                 r.containers.clear();
                 if let Ok(g) = lock() {
@@ -461,7 +513,11 @@ pub fn supervise() {
         if let Err(e) = runtime::reconcile(&mut r, &db) {
             r.status = e;
             r.attempts = r.attempts.saturating_add(1);
-            let _ = runtime::stop(&r);
+            if runtime::stop(&r).is_err() {
+                r.cleanup_pending = true;
+                r.desired = false;
+                r.status = "Container cleanup pending".into();
+            }
             if r.attempts >= 3 {
                 r.desired = false;
             }
@@ -477,7 +533,8 @@ pub(crate) fn revoke(g: &Guard) -> std::io::Result<()> {
     for r in db.apps.values_mut().filter(|r| r.plan.stack.full()) {
         r.desired = false;
         r.status = "Full access revoked".into();
-        if runtime::stop(r).is_err() {
+        r.cleanup_pending = runtime::stop(r).is_err();
+        if r.cleanup_pending {
             r.status = "Revocation pending cleanup".into();
             failed = true;
         }

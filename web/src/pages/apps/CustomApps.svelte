@@ -5,7 +5,7 @@
   import { parse, service, full, type Stack } from "./import";
   type Image={registry:string;repository:string;reference:string;config:string;manifest:string;index:string;entrypoint:string[];command:string[];health:boolean};
   type Plan={id:string;stack:Stack;images:Record<string,Image>;users:Record<string,number>;full:boolean;secret_versions:Record<string,Record<string,string>>};
-  type RecordView={id:string;revision:string;plan:Plan;desired:boolean;status:string;snapshot?:string};
+  type RecordView={id:string;revision:string;plan:Plan;desired:boolean;previousDefinition:boolean;status:string;snapshot?:string};
   type Inventory={apps:RecordView[];pools:string[];shares:string[];enabled:boolean};
   type Review={ticket:string;revision:string;plan:Plan;previous?:Plan};
   const empty=():Stack=>({version:1,name:"",pool:"",dataGib:10,registries:[],services:{web:service("")}});
@@ -15,6 +15,7 @@
   let raw=$state("");
   let variableNames=$state<Record<string,string>>({});
   let updating=$state(false);
+  let reverting=$state(false);
   let notes=$state<string[]>([]);
   let error=$state("");
   let busy=$state(false);
@@ -55,12 +56,13 @@
       raw=error="";mode="form";
     }catch(e){error=(e as Error).message;}
   }
-  async function inspect(item?:RecordView){
+  async function inspect(item?:RecordView,prior=false){
+    reverting=prior;
     updating=!!item;
     const target=item??existing;
     const base=target?{id:target.id,revision:target.revision}:{};
     existing=target;
-    review=await send<Review>("review",{...base,...(item?{}:{stack:{...draft,registries:approvedRegistry?registries:[]},secrets})});
+    review=await send<Review>("review",{...base,previous_definition:prior,...(item?{}:{stack:{...draft,registries:approvedRegistry?registries:[]},secrets})});
     accepted=false;code=challenge="";mode="review";
   }
   async function submit(){
@@ -93,6 +95,7 @@
         <p>{item.plan.stack.pool} · {item.plan.stack.dataGib} GiB data limit{item.snapshot?" · "+item.snapshot:""}</p>
         <div class="line">
           <Button disabled={busy} onclick={()=>run(()=>inspect(item))}>{item.desired?"Review update":"Review and start"}</Button>
+          {#if item.previousDefinition}<Button disabled={busy} onclick={()=>run(()=>inspect(item,true))}>Review previous definition</Button>{/if}
           <Button disabled={busy} onclick={()=>edit("import",item)}>Replace definition</Button>
           {#if item.desired}<Button disabled={busy} onclick={()=>run(()=>change("stop",item))}>Stop</Button>{/if}
           <Button disabled={busy} onclick={()=>{existing=item;deleteData=false;mode="remove";}}>Remove</Button>
@@ -112,6 +115,7 @@
 {:else if mode==="review"&&review}
   {@const plan=review.plan}
   <div class="bar"><h2>Review {plan.stack.name}</h2><Badge tone={plan.full?"warning":"neutral"}>{plan.full?"Full access (root)":"Standard"}</Badge></div>
+  {#if reverting}<p role="alert">This restores the prior image digests, service settings and secrets. Active app data stays in place. Check compatibility before continuing.</p>{/if}
   {#if plan.full}<p role="alert">This stack can control the server permanently. Your code approves this exact revision for supervised restarts until stopped or revoked. Disabling access stops managed root containers. It cannot undo their changes.</p>{/if}
   <p>Public images · linux/amd64 · publisher unverified. These digests pin the reviewed bytes. Services can contact their project peers, the host, your LAN and the internet where routing allows.</p>
   {#each Object.entries(plan.stack.services) as [key,s]}
