@@ -78,6 +78,7 @@ impl Checkpoint {
 
 pub(super) struct Journal {
     root: File,
+    staging: Option<String>,
     mount: Option<IntentMount>,
     pub(super) review: bool,
     pub(super) rescue: bool,
@@ -97,6 +98,7 @@ impl Journal {
         )?;
         let journal = Self {
             root,
+            staging: None,
             mount: Some(mount),
             review: rescue,
             rescue,
@@ -112,6 +114,7 @@ impl Journal {
         root.try_lock().unwrap();
         Self {
             root,
+            staging: None,
             mount: None,
             review: false,
             rescue: false,
@@ -158,7 +161,47 @@ impl Journal {
     }
 
     fn path(&self, name: &str) -> PathBuf {
-        PathBuf::from(format!("/proc/self/fd/{}", self.root.as_raw_fd())).join(name)
+        let base = PathBuf::from(format!("/proc/self/fd/{}", self.root.as_raw_fd()));
+        base.join(self.staging.as_deref().unwrap_or("")).join(name)
+    }
+    // A crash before publication leaves only an unreferenced private
+    // staging directory. Log anchors are bound to their final relative names.
+    pub(super) fn stage(&self, pool: &str) -> Result<Self> {
+        self.admit()?;
+        let dir = format!("stage-{}", nonce()?);
+        self.mkdir(&dir)?;
+        let staged = Self {
+            root: self.root.try_clone().map_err(unavailable)?,
+            mount: self.mount.clone(),
+            staging: Some(dir),
+            review: false,
+            rescue: false,
+        };
+        staged.mkdir("pools")?;
+        staged.mkdir(&format!("pools/{pool}"))?;
+        Ok(staged)
+    }
+    pub(super) fn publish(&self, staged: &Self, pool: &str) -> Result<()> {
+        self.check()?;
+        let name = format!("pools/{pool}");
+        let from = staged.path(&name);
+        let to = self.path(&name);
+        File::open(&from)
+            .and_then(|f| f.sync_all())
+            .map_err(unavailable)?;
+        nix::fcntl::renameat2(
+            nix::fcntl::AT_FDCWD,
+            &from,
+            nix::fcntl::AT_FDCWD,
+            &to,
+            nix::fcntl::RenameFlags::RENAME_NOREPLACE,
+        )
+        .map_err(unavailable)?;
+        sync_parent(&to)?;
+        sync_parent(&from)?;
+        let _ = std::fs::remove_dir(staged.path("pools"));
+        let _ = std::fs::remove_dir(staged.path(""));
+        Ok(())
     }
 
     // Only private directories on the pinned mount can contain authority.

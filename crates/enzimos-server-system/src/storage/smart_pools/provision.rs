@@ -274,9 +274,7 @@ impl Store {
             gpt(m, sector)?;
             sectors.push(sector);
         }
-        let pool = self.new_pool()?;
-        let intent = format!("pools/{pool}/provision");
-        self.journal.replace(&intent, plan)?;
+        let pool = self.enroll(nonce()?, plan, None)?;
         let mut changes = erase::Changes::default();
         let prepared = erase::erase_all(plan, &disks, &mut changes)?;
         for ((m, held), sector) in members.iter_mut().zip(&prepared).zip(sectors) {
@@ -388,6 +386,8 @@ fn ensure_area(pool: &str, layout: &Layout, area: &Area, legs: &[placement::Leg]
             .ok_or_else(|| invalid("missing initial leg"))?;
         let group = vg(pool, m);
         let (_, free) = report(pool, m)?;
+        lvm("vgchange", &["-ay", "--activationmode", "complete", &group])?;
+        report(pool, m)?;
         let lvs = lvm("lvs", &["--all", "--noheadings", "-o", "lv_name", &group])?;
         let path = format!("/dev/{group}/{lv}");
         if !lvs.lines().any(|name| name.trim() == lv) {
@@ -424,6 +424,7 @@ fn ensure_area(pool: &str, layout: &Layout, area: &Area, legs: &[placement::Leg]
             ],
         )?;
     }
+    super::boundary("allocated", 0);
     let mut formatted = 0;
     for (path, leg) in paths.iter().zip(legs) {
         let text = lvm(
@@ -608,7 +609,7 @@ impl Provider for Allocation<'_> {
             _ => Observation::Ambiguous,
         })
     }
-    fn apply(&mut self, _: &Store, j: &Job, step: &Step) -> Result<()> {
+    fn apply(&mut self, store: &Store, j: &Job, step: &Step) -> Result<()> {
         match step {
             Step::NewArea { area, legs } => {
                 ensure_area(&j.pool, &j.layout, area, legs)?;
@@ -625,6 +626,9 @@ impl Provider for Allocation<'_> {
                     .parse()
                     .map_err(invalid)?;
                 let args = gpt(&m, sector)?;
+                store
+                    .journal
+                    .replace(&format!("pools/{}/erase-{}", j.pool, j.id), &j.plan_digest)?;
                 let held = erase::erase(&m.disk, &erase::reviewed(plan, &m.disk)?)?;
                 erase::handoff(&[held], || {
                     command(

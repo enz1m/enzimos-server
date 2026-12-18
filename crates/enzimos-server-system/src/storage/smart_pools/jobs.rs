@@ -135,6 +135,7 @@ enum Change {
     End(String, i64),
     Schedule(u32, i64),
     Cancel(String),
+    CancelAdd(String),
     AbortTransfer(String),
 }
 
@@ -211,6 +212,13 @@ impl Log {
             {
                 self.active = None
             }
+            Change::CancelAdd(id)
+                if id == j.id
+                    && j.operation == SmartOperation::SmartPoolDiskAdd
+                    && self.cursor == 0 =>
+            {
+                self.active = None
+            }
             Change::Cancel(id) if id == j.id && self.cursor == 0 && !self.entered => {
                 self.active = None
             }
@@ -220,13 +228,10 @@ impl Log {
     }
 }
 
-fn path(pool: &str) -> String {
+pub(super) fn path(pool: &str) -> String {
     format!("pools/{pool}/jobs.log")
 }
 impl Store {
-    pub(super) fn init_jobs(&self, pool: &str) -> Result<()> {
-        self.journal.create(&path(pool))
-    }
     fn job_log(&self, pool: &str) -> Result<Log> {
         require(valid_id(pool), "bad pool id")?;
         self.journal.verify_pool(pool)?;
@@ -292,6 +297,17 @@ impl Store {
             super::conversion::abort(j)?;
             return self.record_job(pool, &mut log, Change::AbortTransfer(id.into()));
         }
+        if let Some(job) = &log.active
+            && job.operation == SmartOperation::SmartPoolDiskAdd
+            && job.id == id
+            && log.entered
+        {
+            require(
+                !self.journal.exists(&format!("pools/{pool}/erase-{id}"))?,
+                "disk preparation already started",
+            )?;
+            return self.record_job(pool, &mut log, Change::CancelAdd(id.into()));
+        }
         self.record_job(pool, &mut log, Change::Cancel(id.into()))
     }
 
@@ -314,6 +330,9 @@ impl Store {
                 self.record_job(pool, &mut log, Change::Enter(job.id.clone(), i))?;
             }
             super::boundary("enter", i as u64);
+            if matches!(step, Step::NewDisk { .. }) {
+                super::failpoint("add")?;
+            }
             let mut applied = false;
             match provider.observe(job, step)? {
                 Observation::After => (),

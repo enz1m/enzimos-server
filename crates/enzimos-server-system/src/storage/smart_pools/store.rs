@@ -243,35 +243,47 @@ impl Store {
 
     /// Enroll only a locally generated pool ID. An import needs a
     /// separate owner decision and explicit grant mapping.
+    #[cfg(test)]
     pub fn new_pool(&mut self) -> Result<String> {
-        self.journal.admit()?;
-        self.enroll(nonce()?)
+        self.enroll(
+            nonce()?,
+            &serde_json::json!({"request":{"name":"pool"}}),
+            None,
+        )
     }
-    fn enroll(&self, pool: String) -> Result<String> {
+
+    pub(super) fn enroll(
+        &self,
+        pool: String,
+        plan: &serde_json::Value,
+        origin: Option<&Decision>,
+    ) -> Result<String> {
         require(valid_id(&pool), "invalid pool ID")?;
-        self.journal.mkdir(&format!("pools/{pool}"))?;
-        self.journal.create(&log(&pool))?;
-        self.init_jobs(&pool)?;
-        self.journal.append(
+        let staged = self.journal.stage(&pool)?;
+        staged.create(&log(&pool))?;
+        staged.create(&super::jobs::path(&pool))?;
+        staged.append(
             &log(&pool),
             &Event::Enrolled {
                 pool: pool.clone(),
                 installation: self.installation.clone(),
             },
         )?;
-        self.journal.replace(&head(&pool), &None::<Decision>)?;
+        staged.replace(&head(&pool), &None::<Decision>)?;
+        staged.replace(&format!("pools/{pool}/provision"), plan)?;
+        if let Some(origin) = origin {
+            staged.append(&log(&pool), &Event::Origin(Box::new(origin.clone())))?;
+        }
+        self.journal.publish(&staged, &pool)?;
         Ok(pool)
     }
-
     pub(super) fn enroll_import(&self, origin: &Decision, name: &str) -> Result<()> {
-        self.journal.admit()?;
-        let pool = self.enroll(origin.revision.pool.clone())?;
-        self.journal.replace(
-            &format!("pools/{pool}/provision"),
+        self.enroll(
+            origin.revision.pool.clone(),
             &serde_json::json!({"request":{"name":name}}),
-        )?;
-        self.journal
-            .append(&log(&pool), &Event::Origin(Box::new(origin.clone())))
+            Some(origin),
+        )
+        .map(drop)
     }
 
     pub(super) fn history(&self, pool: &str) -> Result<History> {
