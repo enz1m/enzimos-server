@@ -30,7 +30,7 @@ pub(super) fn plan(pool: &str, l: &Layout, p: &Value) -> Result<Value> {
     )?;
     let (digest, bound) = manifest(&src)?;
     require(
-        super::growth::estimate(pool, l, a)? >= bound,
+        super::growth::transfer_budget(pool, l, a)? >= bound,
         "grow the target before conversion",
     )?;
     Ok(json!({"folder":f.id,"target":a.fs_uuid,"manifest":digest,"bound":bound,"retentionDays":14}))

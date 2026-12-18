@@ -59,6 +59,12 @@ fn sync(pool: &str, a: &Area) -> Result<String> {
 }
 
 pub(super) fn estimate(pool: &str, layout: &Layout, a: &Area) -> Result<u64> {
+    budget(pool, layout, a, false)
+}
+pub(super) fn transfer_budget(pool: &str, layout: &Layout, a: &Area) -> Result<u64> {
+    budget(pool, layout, a, true)
+}
+fn budget(pool: &str, layout: &Layout, a: &Area, already_allocated: bool) -> Result<u64> {
     let path = sync(pool, a)?;
     let v = activation::probe(pool, layout, a)?;
     require(v.status.writable, "area not writable")?;
@@ -99,18 +105,48 @@ pub(super) fn estimate(pool: &str, layout: &Layout, a: &Area) -> Result<u64> {
         .map_err(invalid)?
         .checked_mul(size.parse().map_err(invalid)?)
         .ok_or_else(|| invalid("statfs overflow"))?;
-    health::estimate(
-        a.preset,
-        &v.tree,
-        &health::SyncedSpace {
-            device_bytes,
-            free_data: free("data")?,
-            free_metadata: free("metadata")?,
-            global_reserve: read("global_rsv_size")?,
-            statfs_available,
-        },
-    )
-    .ok_or_else(|| invalid("no qualified estimate"))
+    let space = health::SyncedSpace {
+        device_bytes,
+        free_data: free("data")?,
+        free_metadata: free("metadata")?,
+        global_reserve: read("global_rsv_size")?,
+        statfs_available,
+    };
+    // A fenced transfer can also fit entirely inside existing chunks.
+    // This says nothing about further allocation on wider geometries.
+    health::estimate(a.preset, &v.tree, &space)
+        .or_else(|| {
+            if already_allocated {
+                existing_budget(&space)
+            } else {
+                None
+            }
+        })
+        .ok_or_else(|| invalid("no qualified estimate"))
+}
+fn existing_budget(space: &health::SyncedSpace) -> Option<u64> {
+    let data = space
+        .free_data
+        .min(space.statfs_available)
+        .checked_sub(8 << 20)?;
+    (space.free_metadata.checked_sub(space.global_reserve)? >= (8 << 20) + data.div_ceil(100))
+        .then_some(data)
+}
+#[test]
+fn transfer_fallback_does_not_spend_unallocated_chunks_or_reserves() {
+    let mut s = health::SyncedSpace {
+        device_bytes: BTreeMap::new(),
+        free_data: 32 << 20,
+        statfs_available: 24 << 20,
+        free_metadata: 32 << 20,
+        global_reserve: 4 << 20,
+    };
+    assert_eq!(existing_budget(&s), Some(16 << 20));
+    s.free_data = 7 << 20;
+    assert_eq!(existing_budget(&s), None);
+    s.free_data = 32 << 20;
+    s.global_reserve = 24 << 20;
+    assert_eq!(existing_budget(&s), None);
 }
 pub(super) fn plan(pool: &str, l: &Layout, p: &serde_json::Value) -> Result<Vec<Step>> {
     let a = l
