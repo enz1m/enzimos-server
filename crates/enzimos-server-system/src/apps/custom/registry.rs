@@ -4,7 +4,7 @@ use enzimos_server_apps::custom::{Image, reference, sha};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io::{self, Write};
-use std::net::{Ipv4Addr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use url::Url;
@@ -27,24 +27,67 @@ fn public(ip: Ipv4Addr) -> bool {
 fn hash(data: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(data))
 }
-fn allowed(reg: &str, host: &str) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Request {
+    Manifest,
+    Token,
+    Blob,
+}
+
+fn public_address(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v) => public(v),
+        IpAddr::V6(v) => {
+            let [a, b, ..] = v.segments();
+            // Global unicast only. Exclude protocol assignments, documentation
+            // and transition prefixes that can encode a non-public IPv4 host.
+            (0x2000..0x4000).contains(&a)
+                && !(a == 0x2001 && (b <= 0x01ff || b == 0x0db8))
+                && a != 0x2002
+                && !(a == 0x3fff && b < 0x1000)
+        }
+    }
+}
+
+fn choose_address(mut addresses: impl Iterator<Item = IpAddr>) -> Result<IpAddr> {
+    let mut selected = addresses.next().ok_or("Registry unavailable")?;
+    if !public_address(selected) {
+        return Err("Non-public registry address".into());
+    }
+    for ip in addresses {
+        if !public_address(ip) {
+            return Err("Non-public registry address".into());
+        }
+        if ip.is_ipv4() && selected.is_ipv6() {
+            selected = ip;
+        }
+    }
+    Ok(selected)
+}
+
+fn pinned(reg: &str, host: &str, kind: Request) -> bool {
     reg == host
         || match reg {
-            "registry-1.docker.io" => {
-                matches!(
-                    host,
-                    "auth.docker.io"
-                        | "production.cloudflare.docker.com"
-                        | "production.cloudfront.docker.com"
-                ) || host.ends_with(".r2.cloudflarestorage.com")
-            }
-            "ghcr.io" => host == "pkg-containers.githubusercontent.com",
-            "lscr.io" => matches!(
-                host,
-                "ghcr.io" | "pkg-containers.githubusercontent.com" | "cr.linuxserver.io"
-            ),
+            "registry-1.docker.io" => kind == Request::Token && host == "auth.docker.io",
+            "lscr.io" => matches!(host, "ghcr.io" | "cr.linuxserver.io"),
             _ => false,
         }
+}
+fn destination(reg: &str, url: &Url, kind: Request, redirect: bool) -> Result<String> {
+    let host = url.host_str().ok_or("Missing registry host")?;
+    let blob_redirect = redirect
+        && kind == Request::Blob
+        && matches!(reg, "registry-1.docker.io" | "ghcr.io" | "lscr.io");
+    if url.scheme() != "https"
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.as_str().contains(['"', '\\', '\r', '\n'])
+        || !(blob_redirect || pinned(reg, host, kind))
+    {
+        return Err("Registry destination not permitted".into());
+    }
+    Ok(host.into())
 }
 fn header<'a>(headers: &'a str, key: &str) -> Option<&'a str> {
     headers
@@ -59,35 +102,26 @@ struct Client {
     token: Option<(String, String)>,
 }
 impl Client {
-    fn transfer(
-        &mut self,
-        mut url: Url,
-        path: &Path,
-        limit: u64,
-        authenticate: bool,
-    ) -> Result<()> {
-        for _ in 0..6 {
-            let host = url
-                .domain()
-                .ok_or("Registry requires a DNS name")?
-                .to_owned();
-            if url.scheme() != "https"
-                || url.port().is_some()
-                || !url.username().is_empty()
-                || url.password().is_some()
-                || !allowed(&self.host, &host)
-                || url.as_str().contains(['"', '\\', '\r', '\n'])
-            {
-                return Err("Registry destination not permitted".into());
-            }
-            let ip = (host.as_str(), 443)
-                .to_socket_addrs()
-                .map_err(|_| "Registry unavailable")?
-                .find_map(|s| match s.ip() {
-                    std::net::IpAddr::V4(v) if public(v) => Some(v),
-                    _ => None,
-                })
-                .ok_or("No public IPv4 address for registry")?;
+    fn transfer(&mut self, mut url: Url, path: &Path, limit: u64, kind: Request) -> Result<()> {
+        for hop in 0..6 {
+            let host = destination(&self.host, &url, kind, hop != 0)?;
+            // Each request uses a fresh curl process without automatic redirects.
+            // Bind curl to this exact verified answer so it cannot resolve again.
+            let ip = match url.host().ok_or("Missing host")? {
+                url::Host::Ipv4(v) => choose_address(std::iter::once(IpAddr::V4(v)))?,
+                url::Host::Ipv6(v) => choose_address(std::iter::once(IpAddr::V6(v)))?,
+                url::Host::Domain(domain) => choose_address(
+                    (domain, 443)
+                        .to_socket_addrs()
+                        .map_err(|_| "Registry unavailable")?
+                        .map(|s| s.ip()),
+                )?,
+            };
+            let address = match ip {
+                IpAddr::V4(v) => v.to_string(),
+                IpAddr::V6(v) => format!("[{v}]"),
+            };
+            let authenticate = kind != Request::Token && pinned(&self.host, &host, kind);
             let mut cfg = format!("url = \"{}\"\n", url.as_str());
             if let Some((origin, bearer)) = &self.token
                 && origin == &host
@@ -100,6 +134,7 @@ impl Client {
                 .args([
                     "-q",
                     "--silent",
+                    "--globoff",
                     "--proto",
                     "=https",
                     "--connect-timeout",
@@ -108,8 +143,6 @@ impl Client {
                     "240",
                     "--max-filesize",
                     &limit.to_string(),
-                    "--resolve",
-                    &format!("{host}:443:{ip}"),
                     "--header",
                     &format!("Accept: {ACCEPT}"),
                     "--dump-header",
@@ -117,6 +150,11 @@ impl Client {
                     "--output",
                 ])
                 .arg(path)
+                .args(
+                    url.domain()
+                        .into_iter()
+                        .flat_map(|_| ["--resolve".to_owned(), format!("{host}:443:{address}")]),
+                )
                 .args(["--config", "-"])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -162,7 +200,7 @@ impl Client {
                     auth.query_pairs_mut()
                         .append_pair("service", field("service").unwrap_or(&host))
                         .append_pair("scope", &format!("repository:{}:pull", self.repo));
-                    self.transfer(auth, path, 65536, false)?;
+                    self.transfer(auth, path, 65536, Request::Token)?;
                     let token = json_file(path)?;
                     let bearer = token["token"]
                         .as_str()
@@ -186,7 +224,12 @@ impl Client {
             self.host, self.repo
         ))
         .map_err(|_| "Invalid image reference")?;
-        self.transfer(url, path, max, true)?;
+        let scope = match kind {
+            "blobs" if sha(id) => Request::Blob,
+            "manifests" => Request::Manifest,
+            _ => return Err("Expected a content-addressed blob".into()),
+        };
+        self.transfer(url, path, max, scope)?;
         if sha(id) {
             let mut f = std::fs::File::open(path).map_err(|_| "Image unavailable")?;
             let mut digest = Sha256::new();
@@ -355,8 +398,88 @@ mod tests {
         ] {
             assert!(!super::public(ip.parse().unwrap()));
         }
-        assert!(super::allowed("registry-1.docker.io", "auth.docker.io"));
-        assert!(!super::allowed("ghcr.io", "ghcr.io.invalid"));
-        assert!(!super::allowed("mirror.example", "auth.docker.io"));
+    }
+    #[test]
+    fn only_a_verified_blob_request_can_follow_public_cdn_redirects() {
+        use super::*;
+        let reg = "registry-1.docker.io";
+        let permitted = |s: &str, kind, redirect| {
+            destination(reg, &Url::parse(s).unwrap(), kind, redirect).is_ok()
+        };
+        assert!(permitted(
+            "https://registry-1.docker.io/v2/library/busybox/blobs/sha256:abc",
+            Request::Blob,
+            false
+        ));
+        assert!(permitted(
+            "https://auth.docker.io/token",
+            Request::Token,
+            false
+        ));
+        for url in [
+            "https://production.cloudfront.docker.com/b",
+            "https://docker-images-prod.s3.dualstack.us-east-1.amazonaws.com/b",
+            "https://production.cloudflare.docker.com/b",
+        ] {
+            assert!(permitted(url, Request::Blob, true));
+            assert!(!permitted(url, Request::Blob, false));
+            assert!(!permitted(url, Request::Token, true));
+            assert!(!permitted(url, Request::Manifest, true));
+        }
+        assert!(!permitted(
+            "http://production.cloudflare.docker.com/b",
+            Request::Blob,
+            true
+        ));
+        assert!(!permitted(
+            "https://user@cdn.example/b",
+            Request::Blob,
+            true
+        ));
+        assert!(!permitted(
+            "https://other.invalid/token",
+            Request::Token,
+            true
+        ));
+        assert!(
+            destination(
+                "lscr.io",
+                &Url::parse("https://ghcr.io/token").unwrap(),
+                Request::Token,
+                true
+            )
+            .is_ok()
+        );
+        assert!(
+            destination(
+                "mirror.example",
+                &Url::parse("https://other.invalid/b").unwrap(),
+                Request::Blob,
+                true
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn reject_private_literals_and_mixed_dns_answers() {
+        use super::*;
+        let public = "1.1.1.1".parse().unwrap();
+        assert_eq!(choose_address([public].into_iter()).unwrap(), public);
+        for bad in [
+            "127.0.0.1",
+            "169.254.169.254",
+            "10.0.2.2",
+            "::1",
+            "fc00::1",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+            "2002:7f00:1::",
+            "2001:db8::1",
+        ] {
+            let ip = bad.parse().unwrap();
+            assert!(choose_address([ip].into_iter()).is_err());
+            assert!(choose_address([public, ip].into_iter()).is_err());
+            assert!(choose_address([ip, public].into_iter()).is_err());
+        }
     }
 }
