@@ -951,3 +951,52 @@ fn unpublished_stage_and_quarantined_enrollment_never_reserve_names() {
     assert!(s.enrolled_pools().unwrap().is_empty());
     s.check_new_name("pool").unwrap();
 }
+
+#[test]
+fn purge_interruption_does_not_lock_out_owner_after_loss() {
+    for cut in ["prepare", "decide", "finish"] {
+        let (dir, mut s, p, mut l, d, _) = setup();
+        let id = nonce().unwrap();
+        l.folders.push(Folder {
+            snapshots: vec![],
+            retained_from: None,
+            id: id.clone(),
+            name: "docs".into(),
+            area: l.areas[0].fs_uuid.clone(),
+            subvolume_id: 257,
+            subvolume_uuid: member(3).data_guid,
+            grants: vec![],
+            retained_until: Some(100),
+        });
+        let base = create(&mut s, &p, &l, &d).unwrap();
+        let (op, steps) = folders::steps(
+            "smart-folder-purge-deleted",
+            &l,
+            &serde_json::json!({"folder":id,"confirm":"docs"}),
+            101,
+        )
+        .unwrap();
+        let j = s
+            .begin_job(&base, &l, op, &digest(b"purge"), steps)
+            .unwrap();
+        let next = folders::changed(&j, None).unwrap();
+        s.execute(&j, &mut FakeProvider::default()).unwrap();
+        s.stop = Some(cut);
+        assert!(s.finish_folder(&j, &next, &d).is_err());
+        drop(s);
+        let mut s = Store::fixture(dir.path(), false).unwrap();
+        s.cancel_job(&p, &j.id).unwrap();
+        assert!(s.pending_job(&p).unwrap().is_none());
+        let (r, layout) = s.resolution(&p, &d[..1]).unwrap();
+        assert_eq!(layout.folders.is_empty(), cut != "prepare");
+        s.commit(
+            &p,
+            Some(&r),
+            enzimos_server_protocol::SmartOperation::SmartPoolAdjudicate,
+            &digest(b"keep"),
+            &layout,
+            &d[..1],
+        )
+        .unwrap();
+    }
+}
