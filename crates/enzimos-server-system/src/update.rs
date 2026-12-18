@@ -1618,6 +1618,8 @@ fn apply(
     apps: &dyn AppControl,
     progress: &(dyn Fn(&str) + Send + Sync),
 ) -> Result<Value, Refusal> {
+    // Again here: a boot change may have been staged since this plan.
+    crate::vms::bootctl::refuse_while_pending()?;
     progress("update-verify");
     let wanted = plan["sequence"].as_u64().unwrap_or_default();
     let dir = state("apply");
@@ -1911,6 +1913,8 @@ impl Provider for SystemRollback {
         let apps = self.0.clone();
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
+                // Again here: a boot change may have been staged since this plan.
+                crate::vms::bootctl::refuse_while_pending()?;
                 restore_point()
                     .ok_or_else(|| refuse("no-restore-point", "there is no restore point"))?;
                 progress("apps-stop");

@@ -253,20 +253,16 @@ fn backup_job(vms: &Vms, jobs: &Jobs, id: &str, vm: &str, pool: &str) -> Result<
     let stamp = snapshot.trim_start_matches("vm-").to_owned();
     let dir = layout::backup_dir(pool, vm, &stamp);
     let result = snapshot_config(&paths, &snapshot).and_then(|config| {
-        std::fs::create_dir_all(&dir).map_err(|e| Refusal("vm-backup-failed", e.to_string()))?;
-        copy_out(jobs, id, &config, &paths, &snapshot, &dir).map(|()| config)
+        write_backup(&dir, |stage| {
+            copy_out(jobs, id, &config, &paths, &snapshot, stage)
+        })
+        .map(|()| config)
     });
     for c in paths.snapshot_delete(&snapshot) {
         let _ = run_command("internal", &c);
     }
     let _ = super::ops::set_label(&paths, &snapshot, None);
-    let config = match result {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = std::fs::remove_dir_all(&dir);
-            return Err(e);
-        }
-    };
+    let config = result?;
     if let Some(s) = config.backup_schedule.as_ref().filter(|s| s.pool == pool) {
         let all: Vec<(i64, bool, String)> = super::queries::backups(vms, Some(vm))
             .into_iter()
@@ -280,6 +276,35 @@ fn backup_job(vms: &Vms, jobs: &Jobs, id: &str, vm: &str, pool: &str) -> Result<
         }
     }
     Ok(layout::backup_id(pool, vm, &stamp))
+}
+
+/// Writes a backup into a staging directory of its own beside `dir`, then
+/// publishes it as `dir` without replacing anything there. A failure removes
+/// only what this backup wrote.
+fn write_backup(dir: &str, fill: impl FnOnce(&str) -> Result<(), Refusal>) -> Result<(), Refusal> {
+    use std::os::unix::fs::DirBuilderExt;
+    let parent = Path::new(dir)
+        .parent()
+        .ok_or_else(|| Refusal("internal", dir.into()))?;
+    let failed =
+        |e: std::io::Error| Refusal("vm-backup-failed", format!("{}: {e}", parent.display()));
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(parent)
+        .map_err(failed)?;
+    let stage = parent.join(super::guard::staging_name());
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&stage)
+        .map_err(failed)?;
+    let stage_str = stage.to_string_lossy().into_owned();
+    let result =
+        fill(&stage_str).and_then(|()| super::guard::rename_noreplace(&stage, Path::new(dir)));
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+    result
 }
 
 fn copy_out(
@@ -341,14 +366,24 @@ fn copy_out(
                 wait_for(&device)?;
                 (device, "raw")
             }
-            PoolKind::Btrfs | PoolKind::Array => (
-                format!("{snap}/{disk}.{}", layout::extension(*format)),
+            PoolKind::Btrfs | PoolKind::Array => {
+                let image = format!("{snap}/{disk}.{}", layout::extension(*format));
                 if *format == VmImageFormat::Qcow2 {
-                    "qcow2"
+                    // Root reads the image: never through a backing or data
+                    // file it names.
+                    let info = run(
+                        "vm-backup-failed",
+                        "qemu-img",
+                        &["info", "--output=json", "-f", "qcow2", &image],
+                    )?;
+                    let info: serde_json::Value = serde_json::from_str(&info)
+                        .map_err(|e| Refusal("vm-backup-failed", e.to_string()))?;
+                    backup::check_image_info(&info).map_err(|p| Refusal("vm-damaged", p.1))?;
+                    (image, "qcow2")
                 } else {
-                    "raw"
-                },
-            ),
+                    (image, "raw")
+                }
+            }
         };
         let out = format!("{dir}/{disk}.qcow2");
         let converted = run(
@@ -430,7 +465,10 @@ fn restore_job(
             backup::check_image_info(&info).map_err(refusal)?;
         }
     }
-    if manifest.config.tpm {
+    let kind = vms.pool_kind(pool)?;
+    let keep = name == original && !vms.states().contains_key(name);
+    let carried = backup::carried(&manifest.config, keep);
+    if carried.tpm {
         let listing = run(
             "backup-damaged",
             "tar",
@@ -438,8 +476,6 @@ fn restore_job(
         )?;
         backup::check_tpm_listing(&listing).map_err(refusal)?;
     }
-    let kind = vms.pool_kind(pool)?;
-    let keep = name == original && !vms.states().contains_key(name);
     let mut taken: Vec<String> = vms
         .configs()
         .into_iter()
@@ -493,11 +529,13 @@ fn restore_job(
             done += size_bytes;
             jobs.update(id, |j| j.progress = done as f64 / total as f64);
         }
-        if config.firmware != VmFirmware::Bios {
+        if carried.nvram {
             std::fs::copy(format!("{dir}/{}", backup::NVRAM), stage.nvram())
                 .map_err(|e| Refusal("vm-restore-failed", e.to_string()))?;
+        } else if config.firmware != VmFirmware::Bios {
+            super::ops::fresh_firmware(&config, stage)?;
         }
-        if config.tpm {
+        if carried.tpm {
             // The archive was checked to hold only tpm/ files and directories.
             run(
                 "vm-restore-failed",
@@ -716,7 +754,7 @@ pub async fn sampler(vms: Vms) {
             let v = vms.clone();
             let _ = tokio::task::spawn_blocking(move || {
                 super::ops::reconcile_after_stop(&v);
-                guard::thaw_recorded();
+                guard::thaw_recorded(&v.guards);
             })
             .await;
         }
@@ -765,6 +803,54 @@ mod tests {
         assert!(!waiting_to_retry(None, 10_000));
         assert!(waiting_to_retry(Some(10_000), 10_000 + RETRY_AFTER - 1));
         assert!(!waiting_to_retry(Some(10_000), 10_000 + RETRY_AFTER));
+    }
+
+    #[test]
+    fn a_backup_never_replaces_or_removes_another() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("win11/20261218-101500");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("manifest.json"), b"complete").unwrap();
+        let dir = dir.to_string_lossy().into_owned();
+        // A copy fails halfway: the existing backup keeps every byte.
+        let failed = write_backup(&dir, |stage| {
+            std::fs::write(format!("{stage}/manifest.json"), b"partial").unwrap();
+            Err(Refusal("vm-backup-failed", "disk full".into()))
+        });
+        assert!(failed.is_err());
+        assert_eq!(
+            std::fs::read(format!("{dir}/manifest.json")).unwrap(),
+            b"complete"
+        );
+        // A finished backup with the same stamp is not published over it.
+        let taken = write_backup(&dir, |stage| {
+            std::fs::write(format!("{stage}/manifest.json"), b"newer").unwrap();
+            Ok(())
+        });
+        assert_eq!(taken.unwrap_err().0, "name-taken");
+        assert_eq!(
+            std::fs::read(format!("{dir}/manifest.json")).unwrap(),
+            b"complete"
+        );
+        let left: Vec<_> = std::fs::read_dir(root.path().join("win11"))
+            .unwrap()
+            .collect();
+        assert_eq!(left.len(), 1, "staging directories are removed");
+        // A free stamp is published.
+        let fresh = root
+            .path()
+            .join("win11/20261218-101501")
+            .to_string_lossy()
+            .into_owned();
+        write_backup(&fresh, |stage| {
+            std::fs::write(format!("{stage}/manifest.json"), b"new").unwrap();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            std::fs::read(format!("{fresh}/manifest.json")).unwrap(),
+            b"new"
+        );
     }
 
     #[test]

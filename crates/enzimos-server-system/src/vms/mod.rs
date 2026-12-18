@@ -532,18 +532,24 @@ impl Vms {
         out.map(|_| ())
     }
 
-    /// Every libvirt domain's state, by name.
+    /// Every libvirt domain's state, by name; empty when libvirt cannot be
+    /// asked.
     pub fn states(&self) -> BTreeMap<String, VmState> {
-        let Some(out) = try_run(
+        self.try_states().unwrap_or_default()
+    }
+
+    /// Every libvirt domain's state, or nothing when libvirt cannot be asked.
+    pub fn try_states(&self) -> Option<BTreeMap<String, VmState>> {
+        let out = try_run(
             "virsh",
             &["-c", CONNECT, "-q", "domstats", "--raw", "--state"],
-        ) else {
-            return BTreeMap::new();
-        };
-        enzimos_server_vms::stats::parse(&out)
-            .into_iter()
-            .map(|(name, r)| (name, state_of(r.state)))
-            .collect()
+        )?;
+        Some(
+            enzimos_server_vms::stats::parse(&out)
+                .into_iter()
+                .map(|(name, r)| (name, state_of(r.state)))
+                .collect(),
+        )
     }
 
     pub fn state(&self, name: &str) -> VmState {

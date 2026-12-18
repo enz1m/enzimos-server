@@ -170,6 +170,23 @@ pub fn check_tpm_listing(listing: &str) -> Result<(), Problem> {
     Ok(())
 }
 
+/// What a restore brings back besides the disks. Only the same VM, restored
+/// after the original is gone, gets its UEFI variables and TPM back; a new
+/// VM made from a backup must not share the original's TPM keys and enrolled
+/// firmware state with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Carried {
+    pub nvram: bool,
+    pub tpm: bool,
+}
+
+pub fn carried(backup: &VmConfig, keep_identity: bool) -> Carried {
+    Carried {
+        nvram: keep_identity && backup.firmware != VmFirmware::Bios,
+        tpm: keep_identity && backup.tpm,
+    }
+}
+
 /// The VM a restore creates. `keep_identity` restores the same VM (its
 /// UUID, MACs, schedule) after the original is gone; otherwise it is a new
 /// VM. Physical disks and passthrough devices stay out: they were never in
@@ -236,6 +253,36 @@ mod tests {
             files: names.iter().map(|n| file(n)).collect(),
             created_at: 1,
         }
+    }
+
+    #[test]
+    fn only_the_same_vm_gets_its_tpm_and_firmware_back() {
+        let mut c = config();
+        c.tpm = true;
+        c.firmware = VmFirmware::UefiSecureBoot;
+        assert_eq!(
+            carried(&c, true),
+            Carried {
+                nvram: true,
+                tpm: true
+            }
+        );
+        assert_eq!(
+            carried(&c, false),
+            Carried {
+                nvram: false,
+                tpm: false
+            }
+        );
+        c.firmware = VmFirmware::Bios;
+        c.tpm = false;
+        assert_eq!(
+            carried(&c, true),
+            Carried {
+                nvram: false,
+                tpm: false
+            }
+        );
     }
 
     #[test]

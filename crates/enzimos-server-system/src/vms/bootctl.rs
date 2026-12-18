@@ -224,25 +224,48 @@ pub fn apply(next: &Files, progress: &dyn Fn(&str)) -> Result<(), Refusal> {
             previous,
         }),
         Err(e) => {
-            undo(&previous);
+            let _ = undo(&previous);
             Err(e)
         }
     }
 }
 
 /// Puts the previous files back and rebuilds the normal image from them.
-fn undo(previous: &Files) {
+/// The fallback image and the journal stay until both worked, so a failed
+/// undo is tried again at the next start and the fallback still boots.
+fn undo(previous: &Files) -> Result<(), Refusal> {
     let _ = std::fs::remove_file(update::TRIAL_FLAG);
     let _ = std::fs::remove_file(update::STAGED_IMAGE);
-    if let Err(e) = write_files(previous) {
-        tracing::error!(%e, "cannot put the previous boot files back");
+    let done = undo_with(
+        previous,
+        &write_files,
+        &|| {
+            run("boot-update-failed", "mkinitcpio", &["-P"])
+                .and_then(|_| run("boot-update-failed", "sync", &[]))
+                .map(|_| ())
+        },
+        &|| {
+            remove_image(FALLBACK_IMAGE);
+            let _ = run("internal", "sync", &[]);
+            let _ = std::fs::remove_file(journal_path());
+        },
+    );
+    if let Err(e) = &done {
+        tracing::error!(%e, "cannot return to the previous boot options; the fallback image stays");
     }
-    if let Err(e) = run("boot-update-failed", "mkinitcpio", &["-P"]) {
-        tracing::error!(%e, "cannot rebuild the kernel image");
-    }
-    remove_image(FALLBACK_IMAGE);
-    let _ = run("internal", "sync", &[]);
-    let _ = std::fs::remove_file(journal_path());
+    done
+}
+
+fn undo_with(
+    previous: &Files,
+    write: &dyn Fn(&Files) -> Result<(), Refusal>,
+    rebuild: &dyn Fn() -> Result<(), Refusal>,
+    release: &dyn Fn(),
+) -> Result<(), Refusal> {
+    write(previous)?;
+    rebuild()?;
+    release();
+    Ok(())
 }
 
 /// The boot loader entry this start came from.
@@ -272,15 +295,16 @@ pub fn finish_at_start() {
     match j.phase {
         Phase::Preparing => {
             tracing::warn!("a change of boot options was interrupted; undoing it");
-            undo(&j.previous);
+            let _ = undo(&j.previous);
         }
         Phase::Trial if selected_entry().contains("fallback") => {
             tracing::warn!("the new boot options did not start; returning to the previous ones");
-            undo(&j.previous);
-            let _ = super::write_private(
-                &reverted_path(),
-                br#"{"message":"The last change of boot options did not start three times in a row, so the server returned to the boot options before it."}"#,
-            );
+            let message: &[u8] = if undo(&j.previous).is_ok() {
+                br#"{"message":"The last change of boot options did not start three times in a row, so the server returned to the boot options before it."}"#
+            } else {
+                br#"{"message":"The last change of boot options did not start, and the server could not rebuild its previous kernel image yet. It runs from the previous image and tries again at the next start."}"#
+            };
+            let _ = super::write_private(&reverted_path(), message);
         }
         Phase::Trial => {
             // Marked good once the dashboard answers (boot-complete.target);
@@ -313,6 +337,25 @@ pub fn reverted() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_fallback_stays_until_the_previous_options_are_back() {
+        use std::cell::Cell;
+        let previous = Files {
+            cmdline: "root=x".into(),
+            udev: None,
+            mkinitcpio: None,
+        };
+        let fail = || Err(Refusal("boot-update-failed", "x".into()));
+        let released = Cell::new(false);
+        let release = || released.set(true);
+        assert!(undo_with(&previous, &|_| fail(), &|| Ok(()), &release).is_err());
+        assert!(!released.get(), "the files could not be written back");
+        assert!(undo_with(&previous, &|_| Ok(()), &fail, &release).is_err());
+        assert!(!released.get(), "the image could not be rebuilt");
+        assert!(undo_with(&previous, &|_| Ok(()), &|| Ok(()), &release).is_ok());
+        assert!(released.get());
+    }
 
     #[test]
     fn loader_entries_decode() {

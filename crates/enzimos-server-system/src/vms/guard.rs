@@ -192,7 +192,9 @@ pub fn stopped_from(ok: bool, stdout: &str, stderr: &str) -> Result<bool, Refusa
     if ok {
         return Ok(stdout.trim() == "shut off");
     }
-    if stderr.contains("failed to get domain") || stderr.contains("Domain not found") {
+    // libvirt's own words for a domain it does not know; "failed to get
+    // domain" alone also precedes other errors.
+    if stderr.contains("Domain not found: no domain with matching name") {
         return Ok(true);
     }
     Err(Refusal(
@@ -211,15 +213,19 @@ pub fn require_stopped(name: &str) -> Result<(), Refusal> {
 }
 
 /// Freezes the guest's file systems through its agent when it answers,
-/// runs `work`, and thaws, retrying the thaw. A guest left frozen is an
-/// error, recorded for another attempt later.
+/// runs `work`, and thaws, retrying the thaw. `mark` records the guest as
+/// possibly frozen before the freeze, so a recovery finds it even when this
+/// process dies in between; `clear` drops that record once the guest is known
+/// to be thawed. A guest left frozen is an error, and the record stays.
 pub fn with_frozen<T>(
+    mark: impl FnOnce() -> Result<(), Refusal>,
     freeze: impl FnOnce() -> bool,
     work: impl FnOnce() -> Result<T, Refusal>,
     mut thaw: impl FnMut() -> bool,
     pause: Duration,
-    record_frozen: impl FnOnce(),
+    clear: impl FnOnce(),
 ) -> Result<(T, bool), Refusal> {
+    mark()?;
     let frozen = freeze();
     let result = work();
     if frozen {
@@ -232,21 +238,64 @@ pub fn with_frozen<T>(
             std::thread::sleep(pause * (attempt + 1));
         }
         if !thawed {
-            record_frozen();
             return Err(Refusal(
                 "guest-frozen",
                 "the guest's file systems stay frozen after the snapshot; the server keeps trying to thaw them, and restarting the VM thaws them for certain".into(),
             ));
         }
     }
+    clear();
     result.map(|t| (t, frozen))
 }
 
-/// Where guests left frozen are recorded, one empty file per VM.
+/// Where guests that may be frozen are recorded, one empty file per VM.
 pub const FROZEN_DIR: &str = "/var/lib/enzimos-server-system/vms/frozen";
 
-/// Tries again to thaw guests a snapshot left frozen.
-pub fn thaw_recorded() {
+/// How long a call into a guest's agent may take.
+pub const AGENT_DEADLINE_SECONDS: u32 = 60;
+
+/// `virsh CMD NAME` through the guest agent, given up after a deadline: a
+/// guest that stopped answering must not hold the VM's lock for ever.
+pub fn agent_call(cmd: &str, name: &str) -> bool {
+    bounded(
+        AGENT_DEADLINE_SECONDS,
+        "virsh",
+        &["-c", "qemu:///system", "-q", cmd, name],
+    )
+}
+
+/// Runs a program and reports success, killing it after `seconds`.
+pub fn bounded(seconds: u32, program: &str, args: &[&str]) -> bool {
+    let limit = seconds.to_string();
+    let mut all = vec!["--kill-after=5", limit.as_str(), program];
+    all.extend_from_slice(args);
+    std::process::Command::new("timeout")
+        .args(&all)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Records a guest as possibly frozen, durably.
+pub fn mark_frozen(name: &str) -> Result<(), Refusal> {
+    let fail = |e: std::io::Error| Refusal("state-write-failed", format!("{FROZEN_DIR}: {e}"));
+    std::fs::create_dir_all(FROZEN_DIR).map_err(fail)?;
+    let f = std::fs::File::create(format!("{FROZEN_DIR}/{name}")).map_err(fail)?;
+    f.sync_all().map_err(fail)?;
+    std::fs::File::open(FROZEN_DIR)
+        .and_then(|d| d.sync_all())
+        .map_err(fail)
+}
+
+pub fn clear_frozen(name: &str) {
+    let _ = std::fs::remove_file(format!("{FROZEN_DIR}/{name}"));
+}
+
+/// Thaws guests recorded as possibly frozen. A VM whose lock is held is
+/// being snapshotted now and is left to that work.
+pub fn thaw_recorded(guards: &Guards) {
     let Ok(entries) = std::fs::read_dir(FROZEN_DIR) else {
         return;
     };
@@ -255,11 +304,12 @@ pub fn thaw_recorded() {
         if !enzimos_server_vms::names::valid_vm_name(&name) {
             continue;
         }
-        let thawed = try_run("virsh", &["-c", "qemu:///system", "-q", "domfsthaw", &name])
-            .is_some()
-            || confirmed_stopped(&name).unwrap_or(false);
-        if thawed {
-            let _ = std::fs::remove_file(e.path());
+        let lock = guards.vm(&name);
+        let Ok(_held) = lock.try_lock() else {
+            continue;
+        };
+        if agent_call("domfsthaw", &name) || confirmed_stopped(&name).unwrap_or(false) {
+            clear_frozen(&name);
         }
     }
 }
@@ -291,12 +341,13 @@ fn total_pages() -> u64 {
 /// Grows the huge page pool by what a VM needs beyond the free pages and
 /// records that growth as the VM's.
 pub fn reserve_hugepages(vm: &str, bytes: u64) -> Result<(), Refusal> {
+    let _accounting = HUGEPAGES.lock().unwrap_or_else(|e| e.into_inner());
     let m = enzimos_server_vms::host::memory(Path::new("/"));
     let page = m.hugepage_size.max(2 * enzimos_server_vms::MIB);
     let need = bytes.div_ceil(page);
     let mut owned = owned_pages();
-    owned.remove(vm);
     if m.hugepages_free >= need {
+        netpolicy::record_hugepages(&mut owned, vm, 0);
         save_owned(&owned);
         return Ok(());
     }
@@ -313,13 +364,17 @@ pub fn reserve_hugepages(vm: &str, bytes: u64) -> Result<(), Refusal> {
             ),
         ));
     }
-    owned.insert(vm.to_owned(), got);
+    netpolicy::record_hugepages(&mut owned, vm, got);
     save_owned(&owned);
     Ok(())
 }
 
+/// Serializes changes to the pool and its record.
+static HUGEPAGES: Mutex<()> = Mutex::new(());
+
 /// Gives back the pages reserved for VMs that no longer run.
 pub fn reconcile_hugepages(running: &[String]) {
+    let _accounting = HUGEPAGES.lock().unwrap_or_else(|e| e.into_inner());
     let owned = owned_pages();
     if owned.is_empty() {
         return;
@@ -472,7 +527,22 @@ mod tests {
         assert!(stopped_from(true, "shut off\n", "").unwrap());
         assert!(!stopped_from(true, "running\n", "").unwrap());
         assert!(!stopped_from(true, "paused\n", "").unwrap());
-        assert!(stopped_from(false, "", "error: failed to get domain 'x'").unwrap());
+        assert!(stopped_from(
+            false,
+            "",
+            "error: failed to get domain 'x'\nerror: Domain not found: no domain with matching name 'x'"
+        )
+        .unwrap());
+        assert_eq!(
+            stopped_from(
+                false,
+                "",
+                "error: failed to get domain 'x'\nerror: Cannot recv data: Connection reset by peer"
+            )
+            .unwrap_err()
+            .0,
+            "vm-state-unknown"
+        );
         assert_eq!(
             stopped_from(false, "", "error: failed to connect to the hypervisor")
                 .unwrap_err()
@@ -482,30 +552,67 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_thaw_is_an_error_and_recorded() {
-        let recorded = Cell::new(false);
+    fn a_frozen_guest_is_recorded_before_the_freeze_and_until_the_thaw() {
+        use std::cell::RefCell;
+        let log = RefCell::new(Vec::new());
+        let step = |s: &'static str| log.borrow_mut().push(s);
         let r = with_frozen(
-            || true,
-            || Ok(1),
-            || false,
+            || {
+                step("mark");
+                Ok(())
+            },
+            || {
+                step("freeze");
+                true
+            },
+            || {
+                step("snapshot");
+                Ok(1)
+            },
+            || {
+                step("thaw");
+                true
+            },
             Duration::ZERO,
-            || recorded.set(true),
+            || step("clear"),
         );
-        assert_eq!(r.unwrap_err().0, "guest-frozen");
-        assert!(recorded.get());
-        // A failed snapshot still thaws, and a failed thaw still wins.
-        let recorded = Cell::new(false);
+        assert_eq!(r.unwrap(), (1, true));
+        // Interrupted anywhere after "freeze", the mark is already there.
+        assert_eq!(
+            *log.borrow(),
+            ["mark", "freeze", "snapshot", "thaw", "clear"]
+        );
+
+        // A failed thaw is an error and keeps the mark, also after a failed
+        // snapshot.
+        for work in [Ok(()), Err(Refusal("vm-snapshot-failed", "x".into()))] {
+            let cleared = Cell::new(false);
+            let r = with_frozen(
+                || Ok(()),
+                || true,
+                || work,
+                || false,
+                Duration::ZERO,
+                || cleared.set(true),
+            );
+            assert_eq!(r.unwrap_err().0, "guest-frozen");
+            assert!(!cleared.get());
+        }
+        // Without a durable mark, nothing is frozen.
         let r: Result<((), bool), Refusal> = with_frozen(
+            || Err(Refusal("state-write-failed", "x".into())),
+            || panic!("froze without a mark"),
+            || Ok(()),
             || true,
-            || Err(Refusal("vm-snapshot-failed", "x".into())),
-            || false,
             Duration::ZERO,
-            || recorded.set(true),
+            || {},
         );
-        assert_eq!(r.unwrap_err().0, "guest-frozen");
-        assert!(recorded.get());
+        assert_eq!(r.unwrap_err().0, "state-write-failed");
+        // A retried thaw clears the mark; a guest that never froze too.
         let thaws = Cell::new(0);
+        let cleared = Cell::new(false);
         let r = with_frozen(
+            || Ok(()),
             || true,
             || Ok(()),
             || {
@@ -513,17 +620,29 @@ mod tests {
                 thaws.get() == 3
             },
             Duration::ZERO,
-            || panic!("recorded"),
+            || cleared.set(true),
         );
         assert_eq!(r.unwrap(), ((), true));
+        assert!(cleared.get());
+        let cleared = Cell::new(false);
         let r = with_frozen(
+            || Ok(()),
             || false,
             || Ok(()),
             || panic!("thawed"),
             Duration::ZERO,
-            || panic!("recorded"),
+            || cleared.set(true),
         );
         assert_eq!(r.unwrap(), ((), false));
+        assert!(cleared.get());
+    }
+
+    #[test]
+    fn a_hung_call_is_given_up_after_its_deadline() {
+        let start = std::time::Instant::now();
+        assert!(!bounded(1, "sleep", &["30"]));
+        assert!(start.elapsed() < Duration::from_secs(10));
+        assert!(bounded(5, "true", &[]));
     }
 
     #[test]

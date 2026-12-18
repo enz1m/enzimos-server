@@ -145,6 +145,16 @@ fn plan_pci(vms: &Vms, config: &mut VmConfig, before: &[VmPci]) -> Result<Vec<St
 }
 
 /// The firmware and TPM files a VM needs.
+/// New UEFI variables for a VM that must not share another's, enrolled and
+/// checked for Secure Boot.
+pub fn fresh_firmware(config: &VmConfig, paths: &VmPaths) -> Result<(), Refusal> {
+    run_all("vm-firmware-failed", &firmware_commands(config, paths))?;
+    if config.firmware == VmFirmware::UefiSecureBoot {
+        verify_secure_boot(paths)?;
+    }
+    Ok(())
+}
+
 fn firmware_commands(config: &VmConfig, paths: &VmPaths) -> Commands {
     let s = |v: &[&str]| v.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
     let mut out = Vec::new();
@@ -907,7 +917,11 @@ pub fn start(vms: &Vms, name: &str) -> Result<(), Refusal> {
 
 /// After a VM stopped: give back its huge pages and its network exceptions.
 pub fn reconcile_after_stop(vms: &Vms) {
-    let states = vms.states();
+    // Unknown is not "nothing runs": giving back a running VM's pages would
+    // take its memory away.
+    let Some(states) = vms.try_states() else {
+        return;
+    };
     let running: Vec<String> = states
         .iter()
         .filter(|(_, s)| {
@@ -1089,10 +1103,12 @@ impl Provider for VmDelete {
                 ),
             ));
         }
+        let inventory = snapshot_inventory(&paths)?;
         let snapshots = super::queries::snapshots(&paths).len();
         Ok(json!({
             "vm": { "name": name, "action": "delete", "uuid": config.uuid },
             "generation": guard::generation(&paths)?,
+            "snapshotInventory": inventory,
             "erases": format!("{name}: its virtual disks, {snapshots} snapshots, UEFI variables and TPM"),
             "changes": summary(&config),
             "commands": paths.destroy(),
@@ -1114,6 +1130,7 @@ impl Provider for VmDelete {
                     format!("a VM was made from {name} since this plan"),
                 ));
             }
+            same_inventory(&plan["snapshotInventory"], snapshot_inventory(&paths))?;
             progress("deleting");
             if let Err(e) = virsh("vm-delete-failed", &["undefine", &name, "--keep-nvram"]) {
                 // Only a domain libvirt does not know may stay undefined.
@@ -1129,6 +1146,55 @@ impl Provider for VmDelete {
             Ok(json!({ "deleted": name }))
         })
     }
+}
+
+/// Every snapshot below a VM, its volumes' included; an error when they
+/// cannot all be listed.
+fn snapshot_inventory(paths: &VmPaths) -> Result<Vec<String>, Refusal> {
+    let unknown =
+        |e: std::io::Error| Refusal("vm-state-unknown", format!("{}: {e}", paths.snapshot_dir()));
+    let mut out: Vec<String> = match paths.kind {
+        PoolKind::Zfs => run(
+            "vm-state-unknown",
+            "zfs",
+            &[
+                "list",
+                "-H",
+                "-r",
+                "-t",
+                "snapshot",
+                "-o",
+                "name",
+                &paths.dataset(),
+            ],
+        )?
+        .lines()
+        .map(String::from)
+        .collect(),
+        PoolKind::Btrfs | PoolKind::Array => match std::fs::read_dir(paths.snapshot_dir()) {
+            Ok(rd) => rd
+                .map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned()))
+                .collect::<Result<_, _>>()
+                .map_err(unknown)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(unknown(e)),
+        },
+    };
+    out.sort();
+    Ok(out)
+}
+
+/// A deletion erases exactly the snapshots it was reviewed with.
+fn same_inventory(planned: &Value, now: Result<Vec<String>, Refusal>) -> Result<(), Refusal> {
+    let planned: Vec<String> = serde_json::from_value(planned.clone())
+        .map_err(|_| Refusal("plan-invalid", "the plan lists no snapshots".into()))?;
+    if planned != now? {
+        return Err(Refusal(
+            "plan-stale",
+            "snapshots were taken or removed since this plan; review the deletion again".into(),
+        ));
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------- snapshots
@@ -1176,17 +1242,19 @@ pub fn set_label(paths: &VmPaths, id: &str, label: Option<Label>) -> Result<(), 
 /// answers and making sure they thaw. Returns whether the VM was running.
 pub fn take_snapshot(name: &str, paths: &VmPaths, id: &str, label: &str) -> Result<bool, Refusal> {
     let was_running = !guard::confirmed_stopped(name).unwrap_or(false);
-    let virsh_ok =
-        |cmd: &str| try_run("virsh", &["-c", "qemu:///system", "-q", cmd, name]).is_some();
     let ((), frozen) = guard::with_frozen(
-        || was_running && virsh_ok("domfsfreeze"),
-        || run_all("vm-snapshot-failed", &paths.snapshot_create(id)),
-        || virsh_ok("domfsthaw"),
-        std::time::Duration::from_secs(2),
         || {
-            let _ = std::fs::create_dir_all(guard::FROZEN_DIR);
-            let _ = std::fs::write(format!("{}/{name}", guard::FROZEN_DIR), b"");
+            if was_running {
+                guard::mark_frozen(name)
+            } else {
+                Ok(())
+            }
         },
+        || was_running && guard::agent_call("domfsfreeze", name),
+        || run_all("vm-snapshot-failed", &paths.snapshot_create(id)),
+        || guard::agent_call("domfsthaw", name),
+        std::time::Duration::from_secs(2),
+        || guard::clear_frozen(name),
     )?;
     set_label(
         paths,
@@ -1689,12 +1757,17 @@ impl Provider for VmClone {
             progress("copying");
             build_staged(&vms, &config, |stage| {
                 run_all("vm-clone-failed", &snapshot.clone_to(stage, &id, &volumes))?;
-                let _ = std::fs::remove_dir_all(stage.tpm());
-                run_all("vm-clone-failed", &firmware_commands(&config, stage))?;
-                if config.firmware == VmFirmware::UefiSecureBoot {
-                    verify_secure_boot(stage)?;
+                // A copy never keeps the original's TPM keys.
+                match std::fs::remove_dir_all(stage.tpm()) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(Refusal(
+                            "vm-clone-failed",
+                            format!("the copied TPM state could not be removed: {e}"),
+                        ));
+                    }
+                    _ => {}
                 }
-                Ok(())
+                fresh_firmware(&config, stage)
             })?;
             Ok(json!({ "name": config.name }))
         })
@@ -1863,7 +1936,11 @@ impl Provider for VmBackupRestore {
         Ok(json!({
             "vm": { "name": name, "action": "restore", "pool": pool, "backup": id },
             "changes": [format!("Create {name} on {pool} from the backup of {vm} taken {stamp}"), format!("{} of virtual disks", gib(size))],
-            "warnings": if name == vm { Vec::<String>::new() } else { vec!["The restored VM gets new network addresses (MACs), and its passthrough and USB devices are chosen again.".to_owned()] },
+            "warnings": if name == vm {
+                vec!["This restores the same VM, with its TPM and UEFI variables. Restore it under its own name only while the original is gone.".to_owned()]
+            } else {
+                vec!["The restored VM is a new VM: new network addresses (MACs), new UEFI variables and an empty TPM, and its passthrough and USB devices are chosen again. Anything the guest sealed to the original's TPM, such as BitLocker, needs its recovery key.".to_owned()]
+            },
         }))
     }
 
@@ -2606,6 +2683,31 @@ mod tests {
             "the caller holds the reservation"
         );
         assert!(taken(true, true, true), "a VM of that name exists");
+    }
+
+    #[test]
+    fn a_deletion_erases_only_the_snapshots_it_was_reviewed_with() {
+        let planned = json!(["tank/vms/win11/disk0@vm-1", "tank/vms/win11@vm-1"]);
+        let same = vec![
+            "tank/vms/win11/disk0@vm-1".to_owned(),
+            "tank/vms/win11@vm-1".to_owned(),
+        ];
+        assert!(same_inventory(&planned, Ok(same.clone())).is_ok());
+        let mut taken = same.clone();
+        taken.push("tank/vms/win11@vm-2".into());
+        assert_eq!(
+            same_inventory(&planned, Ok(taken)).unwrap_err().0,
+            "plan-stale"
+        );
+        let failed = Err(Refusal("vm-state-unknown", "zfs list failed".into()));
+        assert_eq!(
+            same_inventory(&planned, failed).unwrap_err().0,
+            "vm-state-unknown"
+        );
+        assert_eq!(
+            same_inventory(&json!(null), Ok(same)).unwrap_err().0,
+            "plan-invalid"
+        );
     }
 
     #[test]
