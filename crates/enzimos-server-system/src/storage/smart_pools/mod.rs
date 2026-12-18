@@ -4,8 +4,10 @@
 //! code here activates a volume, publishes a share or erases a partition.
 
 mod assembly;
+pub mod health;
 mod journal;
 mod media;
+pub mod placement;
 mod records;
 mod store;
 

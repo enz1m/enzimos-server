@@ -1,0 +1,330 @@
+//! Evaluate every data, system and metadata chunk against the physical
+//! inventory. Unknown profiles and truncated output never imply health.
+use super::{Area, Result, invalid, require};
+use enzimos_server_protocol::{Salvage, SmartArea, SmartPreset};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub fn profiles(p: SmartPreset, n: usize) -> Result<(&'static str, &'static str)> {
+    require(
+        (super::placement::copies(p)..=32).contains(&n),
+        "invalid profile width",
+    )?;
+    let data = match p {
+        SmartPreset::SuperSafe => "raid1c3",
+        SmartPreset::Safe => "raid1",
+        SmartPreset::Fast if n == 1 => "single",
+        SmartPreset::Fast => "raid0",
+    };
+    Ok((
+        data,
+        match n {
+            1 => "dup",
+            2 => "raid1",
+            _ => "raid1c3",
+        },
+    ))
+}
+
+#[derive(Debug)]
+struct Chunk {
+    kind: String,
+    profile: String,
+    stripes: Vec<(u64, u64)>,
+    length: u64,
+}
+
+fn number(s: &str) -> Result<u64> {
+    s.parse().map_err(invalid)
+}
+fn parse(tree: &str) -> Result<Vec<Chunk>> {
+    let mut chunks = Vec::new();
+    let mut logical = BTreeSet::new();
+    let mut kinds = BTreeSet::new();
+    for block in tree.split("key (FIRST_CHUNK_TREE CHUNK_ITEM ").skip(1) {
+        let (key, body) = block
+            .split_once(')')
+            .ok_or_else(|| invalid("missing chunk key"))?;
+        require(logical.insert(number(key)?), "duplicate chunk")?;
+        let mut length = None;
+        let mut profile = None;
+        let mut count = None;
+        let mut stripes = Vec::new();
+        for line in body.lines() {
+            let fields = line.split_whitespace().collect::<Vec<_>>();
+            match fields.as_slice() {
+                ["length", n, "owner", _, "stripe_len", _, "type", t, ..] => {
+                    require(
+                        length.replace(number(n)?).is_none(),
+                        "duplicate chunk length",
+                    )?;
+                    profile = Some(*t);
+                }
+                ["num_stripes", n, ..] => require(
+                    count.replace(number(n)?).is_none(),
+                    "duplicate stripe count",
+                )?,
+                ["stripe", idx, "devid", d, "offset", offset, ..] => {
+                    require(
+                        number(idx)? == stripes.len() as u64 && number(d)? > 0,
+                        "invalid stripe order",
+                    )?;
+                    stripes.push((number(d)?, number(offset)?));
+                }
+                ["stripe" | "length" | "num_stripes", ..] => {
+                    return Err(invalid("malformed chunk"));
+                }
+                _ => (),
+            }
+        }
+        let length = length.ok_or_else(|| invalid("missing chunk length"))?;
+        let ty = profile.ok_or_else(|| invalid("missing profile"))?;
+        let (kind, p) = ty.split_once('|').unwrap_or((ty, "SINGLE"));
+        require(
+            matches!(kind, "DATA" | "METADATA" | "SYSTEM")
+                && count == Some(stripes.len() as u64)
+                && length > 0,
+            "invalid chunk shape",
+        )?;
+        let distinct = stripes
+            .iter()
+            .map(|(d, _)| d)
+            .collect::<BTreeSet<_>>()
+            .len();
+        let n = stripes.len();
+        require(
+            match p {
+                "DUP" => n == 2 && distinct == 1 && stripes[0] != stripes[1],
+                "SINGLE" => n == 1,
+                "RAID0" => distinct == n && n >= 2 && length.is_multiple_of(n as u64),
+                "RAID1" => distinct == 2 && n == 2,
+                "RAID1C3" => distinct == 3 && n == 3,
+                _ => false,
+            },
+            "unsupported or ambiguous profile",
+        )?;
+        kinds.insert(kind);
+        chunks.push(Chunk {
+            kind: kind.into(),
+            profile: p.to_ascii_lowercase(),
+            stripes,
+            length,
+        });
+    }
+    require(
+        kinds.len() == 3 && tree.matches("CHUNK_ITEM").count() == chunks.len(),
+        "incomplete chunk tree",
+    )?;
+    Ok(chunks)
+}
+
+/// Device numbers must come from the verified filesystem, with a unique
+/// records partition behind each. Never infer them from leg order.
+pub fn assess(
+    area: &Area,
+    tree: &str,
+    devices: &BTreeMap<u64, String>,
+    present: &BTreeSet<String>,
+    scrubbed: bool,
+) -> SmartArea {
+    let mut result = SmartArea {
+        id: area.fs_uuid.clone(),
+        preset: area.preset,
+        readable: false,
+        writable: false,
+        redundancy: 0,
+        salvage: Salvage::Unknown,
+    };
+    let (Ok(chunks), Ok((data, meta))) = (parse(tree), profiles(area.preset, area.legs.len()))
+    else {
+        return result;
+    };
+    if devices.len() != area.legs.len()
+        || devices.values().collect::<BTreeSet<_>>().len() != devices.len()
+        || devices.values().any(|id| !area.legs.contains(id))
+    {
+        return result;
+    }
+    let mut readable = true;
+    let mut matches = true;
+    let mut redundancy = u8::MAX;
+    for c in chunks {
+        let mut live = BTreeSet::new();
+        for (d, _) in &c.stripes {
+            let Some(id) = devices.get(d) else {
+                return result;
+            };
+            if present.contains(id) {
+                live.insert(id);
+            }
+        }
+        matches &= c.profile == if c.kind == "DATA" { data } else { meta };
+        let striped = c.profile == "raid0";
+        readable &= if striped {
+            live.len() == c.stripes.len()
+        } else {
+            !live.is_empty()
+        };
+        redundancy = redundancy.min(if striped {
+            0
+        } else {
+            live.len().saturating_sub(1) as u8
+        });
+    }
+    let count = devices.values().filter(|id| present.contains(*id)).count();
+    let min = match meta {
+        "raid1c3" => 3,
+        "raid1" => 2,
+        _ => 1,
+    };
+    result.salvage = Salvage::Known;
+    result.readable = readable;
+    result.writable = readable
+        && matches
+        && count >= min
+        && (area.preset != SmartPreset::Fast || count == devices.len());
+    result.redundancy = if scrubbed && readable { redundancy } else { 0 };
+    result
+}
+
+pub struct SyncedSpace {
+    pub device_bytes: BTreeMap<u64, u64>,
+    pub free_data: u64,
+    pub free_metadata: u64,
+    pub global_reserve: u64,
+    pub statfs_available: u64,
+}
+
+/// Estimate only the geometries qualified by the fill tests. Physical gaps
+/// never span an allocated range, even if aggregate space is ample.
+pub fn estimate(p: SmartPreset, tree: &str, space: &SyncedSpace) -> Option<u64> {
+    const M: u64 = 1 << 20;
+    let n = space.device_bytes.len();
+    let width = if p == SmartPreset::SuperSafe { 3 } else { 2 };
+    let (data, meta) = profiles(p, n).ok()?;
+    if width == 2
+        && (n != 2 || space.device_bytes.values().min() != space.device_bytes.values().max())
+    {
+        return None;
+    }
+    if space
+        .device_bytes
+        .values()
+        .any(|&v| !(M..=1 << 50).contains(&v))
+    {
+        return None;
+    }
+    let mut spans = BTreeMap::new();
+    let mut total = 0u64;
+    for (&d, &size) in &space.device_bytes {
+        total = total.checked_add(size)?;
+        spans.insert(d, vec![(0, M), (size, size)]);
+    }
+    for c in parse(tree).ok()? {
+        if c.profile != if c.kind == "DATA" { data } else { meta } {
+            return None;
+        }
+        let size = if c.profile == "raid0" {
+            c.length / 2
+        } else {
+            c.length
+        };
+        for (d, start) in c.stripes {
+            spans.get_mut(&d)?.push((start, start.checked_add(size)?));
+        }
+    }
+    let mut gaps = Vec::new();
+    for runs in spans.values_mut() {
+        runs.sort();
+        let mut free = std::collections::BinaryHeap::new();
+        for pair in runs.windows(2) {
+            free.push(pair[1].0.checked_sub(pair[0].1)? / (64 << 10));
+        }
+        gaps.push(free);
+    }
+    let limit = if width == 3 {
+        total.div_ceil(160 * M).min(64) * 256
+    } else {
+        u64::MAX
+    };
+    let mut logical = space.free_data;
+    loop {
+        gaps.sort_by_key(|h| std::cmp::Reverse(h.peek().copied()));
+        let units = limit.min(*gaps[width - 1].peek()?);
+        if units == 0 {
+            break;
+        }
+        for heap in &mut gaps[..width] {
+            let left = heap.pop()? - units;
+            heap.push(left);
+        }
+        logical = logical.checked_add(units.checked_mul(if p == SmartPreset::Fast {
+            128 << 10
+        } else {
+            64 << 10
+        })?)?;
+    }
+    if space.free_metadata.checked_sub(space.global_reserve)? < logical / 100 + 8 * M {
+        return None;
+    }
+    Some(((logical / (4 * M)).saturating_sub(2) * 4 * M).min(space.statfs_available))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn tree(data: &str) -> String {
+        let mut out = String::new();
+        for (i, k) in ["DATA", "METADATA", "SYSTEM"].iter().enumerate() {
+            let p = if i == 0 { data } else { "RAID1" };
+            let off = (i + 1) << 20;
+            out += &format!(
+                "key (FIRST_CHUNK_TREE CHUNK_ITEM {off})\nlength 1048576 owner 2 stripe_len 65536 type {k}|{p}\nnum_stripes 2 sub_stripes 1\nstripe 0 devid 1 offset {off}\nstripe 1 devid 2 offset {off}\n"
+            );
+        }
+        out
+    }
+    #[test]
+    fn lost_stripes_and_below_minimum_mirrors_are_never_writable() {
+        let mut a = Area {
+            fs_uuid: "test".into(),
+            legs: vec!["a".into(), "b".into()],
+            preset: SmartPreset::Safe,
+        };
+        let ids = BTreeMap::from([(1, "a".into()), (2, "b".into())]);
+        let live = BTreeSet::from(["a".into()]);
+        let h = assess(&a, &tree("RAID1"), &ids, &live, true);
+        assert!(h.readable && !h.writable && h.redundancy == 0);
+        let all = BTreeSet::from(["a".into(), "b".into()]);
+        let h = assess(&a, &tree("RAID1"), &ids, &all, true);
+        assert!(h.writable && h.redundancy == 1);
+        a.preset = SmartPreset::Fast;
+        assert!(!assess(&a, &tree("RAID0"), &ids, &live, true).readable);
+        assert_eq!(
+            assess(
+                &a,
+                &tree("RAID0").replace("devid 2", "devid 1"),
+                &ids,
+                &all,
+                true
+            )
+            .salvage,
+            Salvage::Unknown
+        );
+    }
+    #[test]
+    fn estimate_requires_metadata_and_respects_statfs() {
+        let mut s = SyncedSpace {
+            device_bytes: BTreeMap::from([(1, 128 << 20), (2, 128 << 20)]),
+            free_data: 0,
+            free_metadata: 32 << 20,
+            global_reserve: 1 << 20,
+            statfs_available: 100 << 20,
+        };
+        assert_eq!(
+            estimate(SmartPreset::Safe, &tree("RAID1"), &s),
+            Some(100 << 20)
+        );
+        s.free_metadata = 0;
+        assert_eq!(estimate(SmartPreset::Safe, &tree("RAID1"), &s), None);
+    }
+}
