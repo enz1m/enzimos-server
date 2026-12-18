@@ -163,7 +163,6 @@ async fn main() -> ExitCode {
         };
         enzimos_server_api::dashboard::spawn_background(state.clone());
         enzimos_server_api::spawn_setup_guard(state.clone());
-        enzimos_server_api::spawn_setup_guard(state.clone());
         enzimos_server_api::updates::spawn(state.clone());
         let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
         return match axum::serve(listener, app)

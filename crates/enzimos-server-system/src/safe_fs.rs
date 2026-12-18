@@ -88,6 +88,12 @@ pub fn own(fd: &OwnedFd, uid: u32, gid: u32, mode: u32) -> io::Result<()> {
 /// A new, empty file `name` in `dir`, replacing whatever had that name
 /// (never writing through it).
 pub fn replace_file(dir: &OwnedFd, name: &str, mode: u32) -> io::Result<OwnedFd> {
+    if names(Path::new(name))?.len() != 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{name} is not a plain name"),
+        ));
+    }
     match nix::unistd::unlinkat(dir, name, nix::unistd::UnlinkatFlags::NoRemoveDir) {
         Ok(()) | Err(nix::errno::Errno::ENOENT) => {}
         Err(e) => return Err(e.into()),

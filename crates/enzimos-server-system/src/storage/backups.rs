@@ -142,7 +142,17 @@ pub fn restore_mount(state: &StateFiles, dataset: &str) -> Result<(), Refusal> {
         .map(|p| p.kind);
     std::fs::create_dir_all(BACKUPS_PATH).map_err(|e| Refusal("command-failed", e.to_string()))?;
     match kind {
-        Some(PoolKind::Btrfs) => bind_mount(&format!("{POOL_ROOT}/{dataset}"))?,
+        // Only the pool's own subvolume is bound there, checked first.
+        Some(PoolKind::Btrfs) => {
+            let source = format!("{POOL_ROOT}/{dataset}");
+            if !super::mounted_exactly(state, dataset, &source) {
+                return Err(Refusal(
+                    "pool-not-found",
+                    format!("{dataset} isn't the pool's own subvolume; device backups stay off"),
+                ));
+            }
+            bind_mount(&source)?
+        }
         Some(PoolKind::Zfs) => {
             let _ = try_run("zfs", &["mount", dataset]);
         }
@@ -171,6 +181,9 @@ pub fn restore_mount(state: &StateFiles, dataset: &str) -> Result<(), Refusal> {
         _ => false,
     };
     if !right {
+        if kind == Some(PoolKind::Btrfs) {
+            unbind();
+        }
         return Err(Refusal(
             "pool-not-found",
             format!("{dataset} isn't mounted at {BACKUPS_PATH}; device backups stay off"),
@@ -208,6 +221,14 @@ fn btrfs_bind_matches(source: &str, pool_device: &str, dataset: &str) -> bool {
         && !sub.is_empty()
         && device == pool_device
         && inner.trim_end_matches(']') == format!("/{sub}")
+}
+
+/// Takes back a bind mount that turned out wrong.
+fn unbind() {
+    let unit = "srv-backups.mount";
+    let _ = try_run("systemctl", &["disable", "--now", unit]);
+    let _ = std::fs::remove_file(format!("/etc/systemd/system/{unit}"));
+    let _ = try_run("systemctl", &["daemon-reload"]);
 }
 
 /// Mounts a btrfs subvolume at the backups path now and at every boot.

@@ -129,7 +129,7 @@ pub fn mounted_exactly_in(pools: &[state::ManagedPool], dataset: &str, path: &st
                 && !pool_source.is_empty()
                 && btrfs_device(&source) == btrfs_device(&pool_source)
                 && try_run("findmnt", &["-n", "-o", "SOURCE", "/"])
-                    .is_none_or(|root| btrfs_device(root.trim()) != btrfs_device(&pool_source))
+                    .is_some_and(|root| btrfs_device(root.trim()) != btrfs_device(&pool_source))
         }
         enzimos_server_protocol::PoolKind::Array => false,
     }
