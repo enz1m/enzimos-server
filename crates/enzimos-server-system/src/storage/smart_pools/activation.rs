@@ -655,6 +655,8 @@ fn fence(j: &super::journal::Journal, pool: &str) -> Result<()> {
     if lost.is_empty() && !flagged {
         return Ok(());
     }
+    // Invalidate queued replies before attempting the fallible incident write.
+    super::writers::cohort::fence(pool);
     let mut result = if flagged {
         incident.map(|_| ())
     } else {
