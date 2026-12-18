@@ -105,7 +105,6 @@ pub(super) fn inspect(history: &History, disk: &RecordDisk) -> Result<Inspect> {
     }
     if damaged {
         result.state = MemberState::Corrupt;
-        result.current = None;
     }
     Ok(result)
 }
@@ -127,7 +126,9 @@ pub(super) fn assemble(history: &History, devices: &[RecordDisk]) -> Result<Asse
             continue;
         };
         let observed = inspect(history, disk)?;
-        if let Some(i) = observed.current {
+        if observed.state != MemberState::Corrupt
+            && let Some(i) = observed.current
+        {
             if layout.is_none() {
                 let Slot::Valid(h) = disk.slot(i)? else {
                     return Err(invalid("current slot changed"));

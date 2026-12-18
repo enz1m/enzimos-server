@@ -27,6 +27,7 @@ pub(super) struct Decision {
 struct Intent {
     decision: Decision,
     operation: SmartOperation,
+    supersedes: Option<String>,
     plan_digest: String,
 }
 
@@ -88,7 +89,14 @@ impl History {
                 r.validate()?;
                 require(
                     self.pending.is_none()
-                        && !self.unfinished
+                        && if self.unfinished {
+                            intent.operation == SmartOperation::SmartPoolAdjudicate
+                                && self
+                                    .tip()
+                                    .is_some_and(|r| intent.supersedes.as_ref() == Some(&r.txid))
+                        } else {
+                            intent.supersedes.is_none()
+                        }
                         && r.pool == self.pool
                         && r.installation == self.installation
                         && hash(&intent.plan_digest)
@@ -271,6 +279,54 @@ impl Store {
         Ok(result)
     }
 
+    /// Derive the only admissible adjudication from a verified survivor.
+    /// The owner reviews this exact revision, survivor set and layout.
+    /// This does not start a degraded filesystem or establish data freshness.
+    pub fn resolution(&self, pool: &str, survivors: &[RecordDisk]) -> Result<(Revision, Layout)> {
+        let h = self.history(pool)?;
+        require(!h.destroyed && h.pending.is_none(), "unavailable decision")?;
+        assembly::unique(survivors)?;
+        let head = h.head.as_ref().ok_or_else(|| invalid("no decision"))?;
+        let mut layout = None;
+        for disk in survivors {
+            require(
+                head.required.contains(&disk.member),
+                "not a surviving member",
+            )?;
+            let index = assembly::inspect(&h, disk)?
+                .current
+                .ok_or_else(|| invalid("no verified survivor slot"))?;
+            let super::media::Slot::Valid(header) = disk.slot(index)? else {
+                return Err(invalid("survivor changed"));
+            };
+            let bytes = disk.body(index, &header)?;
+            require(
+                header.revision == head.revision && digest(&bytes) == head.revision.digest,
+                "survivor diverged",
+            )?;
+            if layout.is_none() {
+                let mut body: Layout = super::records::decode(&bytes)?;
+                require(
+                    body.members == head.required && body.retired == head.retired,
+                    "decision membership differs",
+                )?;
+                body.members.retain(|member| {
+                    if survivors.iter().any(|d| &d.member == member) {
+                        true
+                    } else {
+                        body.retired.push(member.clone());
+                        false
+                    }
+                });
+                layout = Some(body);
+            }
+        }
+        Ok((
+            head.revision.clone(),
+            layout.ok_or_else(|| invalid("no survivor"))?,
+        ))
+    }
+
     /// The caller supplies the revision reviewed with the plan. Every
     /// member retained in the proposed membership must acknowledge prepare.
     pub fn commit(
@@ -284,8 +340,9 @@ impl Store {
     ) -> Result<Revision> {
         self.journal.admit()?;
         let h = self.history(pool)?;
+        let owner = operation == SmartOperation::SmartPoolAdjudicate;
         require(
-            !h.destroyed && !h.unfinished && h.pending.is_none() && h.tip() == expected,
+            !h.destroyed && (!h.unfinished || owner) && h.pending.is_none() && h.tip() == expected,
             "stale plan or unfinished transaction",
         )?;
         require(
@@ -296,6 +353,13 @@ impl Store {
             (operation == SmartOperation::SmartPoolCreate) == expected.is_none(),
             "unexpected creation",
         )?;
+        if owner {
+            let (prior, approved) = self.resolution(pool, devices)?;
+            require(
+                Some(&prior) == expected && *layout == approved,
+                "adjudication must preserve survivor layout",
+            )?;
+        }
         layout.validate(&self.installation)?;
         assembly::unique(devices)?;
         let (old, retired) = h.head.as_ref().map_or((&[][..], &[][..]), |d| {
@@ -328,7 +392,7 @@ impl Store {
             let observed = assembly::inspect(&h, d)?;
             let slot = if old.contains(m) {
                 require(
-                    observed.state == MemberState::Current,
+                    observed.state == MemberState::Current || owner,
                     "expected decided member",
                 )?;
                 1 - observed.current.ok_or_else(|| invalid("no current slot"))?
@@ -364,8 +428,14 @@ impl Store {
                 retired: layout.retired.clone(),
             },
             operation,
+            supersedes: h.tip().filter(|_| h.unfinished).map(|r| r.txid.clone()),
             plan_digest: plan_digest.into(),
         };
+        // A second interruption must never leave the cached head two
+        // generations behind. The parent stays unfinished until Decide.
+        if h.unfinished {
+            self.journal.replace(&head(pool), &h.head)?;
+        }
         self.journal
             .append(&log(pool), &Event::Begin(Box::new(intent.clone())))?;
         self.journal

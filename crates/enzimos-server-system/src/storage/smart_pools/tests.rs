@@ -401,3 +401,71 @@ fn planned_limits_inclusive() {
             .is_err()
     );
 }
+
+#[test]
+fn owner_can_supersede_a_decision_after_loss_or_torn_finish_even_across_another_cut() {
+    for torn in [false, true] {
+        for cut in ["prepare", "decide", "head", "finish"] {
+            let (dir, mut s, p, l, d, files) = setup();
+            s.stop = Some("decide");
+            assert!(create(&mut s, &p, &l, &d).is_err());
+            if torn {
+                files[1].write_all_at(b"torn", 1 << 20).unwrap();
+            }
+            let inventory = if torn { &d[..] } else { &d[..1] };
+            let survivors = &d[..1];
+            let (prior, next) = s.resolution(&p, survivors).unwrap();
+            assert!(!slot(&d[0], 0).decided);
+            assert!(
+                s.commit(
+                    &p,
+                    Some(&prior),
+                    SmartPoolDiskRemove,
+                    &digest(b"x"),
+                    &next,
+                    survivors
+                )
+                .is_err()
+            );
+            let mut changed = next.clone();
+            changed.name = "other".into();
+            assert!(
+                s.commit(
+                    &p,
+                    Some(&prior),
+                    SmartPoolAdjudicate,
+                    &digest(b"x"),
+                    &changed,
+                    survivors
+                )
+                .is_err()
+            );
+            s.stop = Some(cut);
+            let resolve = |s: &mut Store| {
+                s.commit(
+                    &p,
+                    Some(&prior),
+                    SmartPoolAdjudicate,
+                    &digest(b"owner"),
+                    &next,
+                    survivors,
+                )
+            };
+            assert!(resolve(&mut s).is_err());
+            drop(s);
+            let mut s = Store::fixture(dir.path(), false).unwrap();
+            if cut == "prepare" {
+                assert!(matches!(
+                    s.assemble(&p, inventory).unwrap(),
+                    Assembly::NeedsDecision(_)
+                ));
+                assert_eq!(s.resolution(&p, survivors).unwrap().0, prior);
+                resolve(&mut s).unwrap();
+            }
+            assert!(
+                matches!(s.assemble(&p,survivors).unwrap(),Assembly::Ready{revision,layout} if revision.generation==2 && *layout==next)
+            );
+            assert!(resolve(&mut s).is_err());
+        }
+    }
+}
