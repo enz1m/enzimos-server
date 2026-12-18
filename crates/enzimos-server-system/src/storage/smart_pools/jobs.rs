@@ -21,6 +21,13 @@ pub struct Job {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Step {
+    NewArea {
+        area: super::Area,
+        legs: Vec<super::placement::Leg>,
+    },
+    NewDisk {
+        member: Box<super::Member>,
+    },
     Fence {
         folder: String,
     },

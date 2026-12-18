@@ -338,113 +338,7 @@ impl Store {
         for d in &disks {
             d.check_new(&h)?;
         }
-        let (data, meta) = super::health::profiles(area.preset, legs.len())?;
-        let lv = format!("a{}", area.fs_uuid);
-        let mut paths = Vec::new();
-        let mut create = Vec::new();
-        for leg in &legs {
-            let m = layout
-                .members
-                .iter()
-                .find(|m| m.records_guid == leg.member)
-                .ok_or_else(|| invalid("missing initial leg"))?;
-            let group = vg(pool, m);
-            let (_, free) = report(pool, m)?;
-            let lvs = lvm("lvs", &["--all", "--noheadings", "-o", "lv_name", &group])?;
-            let path = format!("/dev/{group}/{lv}");
-            if lvs.trim().is_empty() {
-                let space = Space {
-                    free_extents: free,
-                    ..blank_space(m)
-                };
-                require(
-                    leg.extents <= placement::available(&space)?,
-                    "recovery reserve unavailable",
-                )?;
-                create.push((group, leg.extents));
-            } else {
-                require(lvs.trim() == lv, "unexpected initial LV")?;
-            }
-            paths.push(path);
-        }
-        for (group, size) in create {
-            lvm(
-                "lvcreate",
-                &[
-                    "--type",
-                    "linear",
-                    "-n",
-                    &lv,
-                    "-l",
-                    &size.to_string(),
-                    "--addtag",
-                    "enz_lv",
-                    &group,
-                ],
-            )?;
-        }
-        let mut formatted = 0;
-        for (path, leg) in paths.iter().zip(&legs) {
-            let text = lvm(
-                "lvs",
-                &[
-                    "--noheadings",
-                    "--separator",
-                    "|",
-                    "--units",
-                    "b",
-                    "--nosuffix",
-                    "-o",
-                    "lv_size,segtype,lv_tags",
-                    path,
-                ],
-            )?;
-            let f = text.split('|').map(str::trim).collect::<Vec<_>>();
-            require(
-                f.len() == 3
-                    && f[0].parse::<u64>().ok() == leg.extents.checked_mul(EXTENT)
-                    && f[1] == "linear"
-                    && f[2] == "enz_lv",
-                "leg verification failed",
-            )?;
-            let sig = command("wipefs", &["--noheadings", "--output", "TYPE,UUID", path])?;
-            if !sig.trim().is_empty() {
-                require(
-                    sig.lines()
-                        .all(|l| l.split_whitespace().eq(["btrfs", &area.fs_uuid])),
-                    "unexpected leg signature",
-                )?;
-                formatted += 1;
-            }
-        }
-        if formatted == 0 {
-            let mut args = vec![
-                "-U",
-                &area.fs_uuid,
-                "-O",
-                "block-group-tree,squota",
-                "-d",
-                data,
-                "-m",
-                meta,
-            ];
-            args.extend(paths.iter().map(String::as_str));
-            command("mkfs.btrfs", &args)?;
-        } else {
-            require(formatted == legs.len(), "partly formatted area")?;
-        }
-        let mut uuids = BTreeSet::new();
-        for path in &paths {
-            let text = command("blkid", &["-p", "-o", "export", path])?;
-            let field = |key: &str| text.lines().find_map(|s| s.strip_prefix(key));
-            require(
-                field("TYPE=") == Some("btrfs")
-                    && field("UUID=") == Some(&area.fs_uuid)
-                    && field("UUID_SUB=")
-                        .is_some_and(|s| super::records::guid(s) && uuids.insert(s.to_owned())),
-                "unexpected filesystem identity",
-            )?;
-        }
+        ensure_area(pool, &layout, area, &legs)?;
         self.commit(
             pool,
             None,
@@ -470,5 +364,289 @@ fn geometry_uses_logical_sector_size() {
         );
         assert!(args.contains(&format!("1:{}", m.records_guid)));
         assert_eq!(args.last(), Some(&m.disk.by_id));
+    }
+}
+
+fn ensure_area(pool: &str, layout: &Layout, area: &Area, legs: &[placement::Leg]) -> Result<()> {
+    require(
+        area.legs.iter().eq(legs.iter().map(|l| &l.member)),
+        "area reservation differs",
+    )?;
+    let (data, meta) = super::health::profiles(area.preset, legs.len())?;
+    let lv = format!("a{}", area.fs_uuid);
+    let mut paths = Vec::new();
+    let mut create = Vec::new();
+    for leg in legs {
+        let m = layout
+            .members
+            .iter()
+            .find(|m| m.records_guid == leg.member)
+            .ok_or_else(|| invalid("missing initial leg"))?;
+        let group = vg(pool, m);
+        let (_, free) = report(pool, m)?;
+        let lvs = lvm("lvs", &["--all", "--noheadings", "-o", "lv_name", &group])?;
+        let path = format!("/dev/{group}/{lv}");
+        if !lvs.lines().any(|name| name.trim() == lv) {
+            let space = Space {
+                free_extents: free,
+                ..blank_space(m)
+            };
+            require(
+                leg.extents <= placement::available(&space)?,
+                "recovery reserve unavailable",
+            )?;
+            create.push((group, leg.extents));
+        }
+        paths.push(path);
+    }
+    for (group, size) in create {
+        lvm(
+            "lvcreate",
+            &[
+                // Only newly allocated extents may contain residual signatures.
+                "--wipesignatures",
+                "y",
+                "--yes",
+                "--type",
+                "linear",
+                "-n",
+                &lv,
+                "-l",
+                &size.to_string(),
+                "--addtag",
+                "enz_lv",
+                &group,
+            ],
+        )?;
+    }
+    let mut formatted = 0;
+    for (path, leg) in paths.iter().zip(legs) {
+        let text = lvm(
+            "lvs",
+            &[
+                "--noheadings",
+                "--separator",
+                "|",
+                "--units",
+                "b",
+                "--nosuffix",
+                "-o",
+                "lv_size,segtype,lv_tags",
+                path,
+            ],
+        )?;
+        let f = text.split('|').map(str::trim).collect::<Vec<_>>();
+        require(
+            f.len() == 3
+                && f[0].parse::<u64>().ok() == leg.extents.checked_mul(EXTENT)
+                && f[1] == "linear"
+                && f[2] == "enz_lv",
+            "leg verification failed",
+        )?;
+        let sig = command("wipefs", &["--noheadings", "--output", "TYPE,UUID", path])?;
+        if !sig.trim().is_empty() {
+            require(
+                sig.lines()
+                    .all(|l| l.split_whitespace().eq(["btrfs", &area.fs_uuid])),
+                "unexpected leg signature",
+            )?;
+            formatted += 1;
+        }
+    }
+    if formatted == 0 {
+        let mut args = vec![
+            "-U",
+            &area.fs_uuid,
+            "-O",
+            "block-group-tree,squota",
+            "-d",
+            data,
+            "-m",
+            meta,
+        ];
+        args.extend(paths.iter().map(String::as_str));
+        command("mkfs.btrfs", &args)?;
+    } else {
+        require(formatted == legs.len(), "partly formatted area")?;
+    }
+    let mut uuids = BTreeSet::new();
+    for path in &paths {
+        let text = command("blkid", &["-p", "-o", "export", path])?;
+        let field = |key: &str| text.lines().find_map(|s| s.strip_prefix(key));
+        require(
+            field("TYPE=") == Some("btrfs")
+                && field("UUID=") == Some(&area.fs_uuid)
+                && field("UUID_SUB=")
+                    .is_some_and(|s| super::records::guid(s) && uuids.insert(s.to_owned())),
+            "unexpected filesystem identity",
+        )?;
+    }
+
+    let v = super::activation::probe(pool, layout, area)?;
+    require(v.status.writable, "unexpected new filesystem profiles")
+}
+
+use super::jobs::{Job, Observation, Provider, Step};
+pub(super) fn reserve(
+    state: &StateFiles,
+    pool: &str,
+    l: &Layout,
+    p: &Value,
+    kind: &str,
+) -> Result<Value> {
+    if kind == "smart-pool-disk-add" {
+        require(l.members.len() < 32, "member limit")?;
+        let id = p["disk"].as_str().ok_or_else(|| invalid("missing disk"))?;
+        let disks = pools::select_empty(
+            &[id.to_owned()],
+            &inventory::gather(&state.durable_checked()?)?,
+        )?;
+        require(
+            p["confirm"] == disks[0].serial
+                && !disks[0].serial.is_empty()
+                && !l.members.iter().any(|m| m.disk.id == id),
+            "confirm the new disk serial",
+        )?;
+        return Ok(json!({"disk":disks[0],"contents":erase::review(&disks)?,"erases":true}));
+    }
+    let preset: SmartPreset = serde_json::from_value(p["preset"].clone()).map_err(invalid)?;
+    require(
+        !l.areas.iter().any(|a| a.preset == preset),
+        "preset already has a home",
+    )?;
+    let spaces = l
+        .members
+        .iter()
+        .map(|m| {
+            Ok(Space {
+                free_extents: report(pool, m)?.1,
+                ..blank_space(m)
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let bytes = p["bytes"]
+        .as_u64()
+        .filter(|v| *v > 0)
+        .ok_or_else(|| invalid("invalid area size"))?;
+    Ok(json!({"preset":preset,"legs":placement::place(preset,&spaces,bytes)?}))
+}
+pub(super) fn allocation(kind: &str, res: &Value) -> Result<(SmartOperation, Step)> {
+    if kind == "smart-pool-disk-add" {
+        let member = Member {
+            disk: serde_json::from_value(res["disk"].clone()).map_err(invalid)?,
+            records_guid: guid()?,
+            data_guid: guid()?,
+            pv_uuid: lvm_id()?,
+            vg_uuid: String::new(),
+        };
+        Ok((
+            SmartOperation::SmartPoolDiskAdd,
+            Step::NewDisk {
+                member: Box::new(member),
+            },
+        ))
+    } else {
+        let legs: Vec<placement::Leg> =
+            serde_json::from_value(res["legs"].clone()).map_err(invalid)?;
+        let area = Area {
+            fs_uuid: guid()?,
+            preset: serde_json::from_value(res["preset"].clone()).map_err(invalid)?,
+            legs: legs.iter().map(|l| l.member.clone()).collect(),
+        };
+        Ok((
+            SmartOperation::SmartPoolAreaCreate,
+            Step::NewArea { area, legs },
+        ))
+    }
+}
+struct Allocation<'a> {
+    permission: Option<&'a Value>,
+    verified: bool,
+}
+fn enrolled(pool: &str, m: &Member) -> Result<Member> {
+    let mut m = m.clone();
+    m.vg_uuid = report(pool, &m)?.0;
+    m.validate()?;
+    Ok(m)
+}
+impl Provider for Allocation<'_> {
+    fn observe(&mut self, j: &Job, step: &Step) -> Result<Observation> {
+        Ok(match step {
+            Step::NewArea { .. } if self.verified => Observation::After,
+            Step::NewArea { .. } => Observation::Before,
+            Step::NewDisk { .. } if self.permission.is_some() => Observation::Before,
+            Step::NewDisk { member } => {
+                let m = enrolled(&j.pool, member)?;
+                require(
+                    RecordDisk::open(m)?.slots_clear()?,
+                    "new member is not blank",
+                )?;
+                Observation::After
+            }
+            _ => Observation::Ambiguous,
+        })
+    }
+    fn apply(&mut self, j: &Job, step: &Step) -> Result<()> {
+        match step {
+            Step::NewArea { area, legs } => {
+                ensure_area(&j.pool, &j.layout, area, legs)?;
+                self.verified = true;
+            }
+            Step::NewDisk { member } => {
+                let plan = self
+                    .permission
+                    .take()
+                    .ok_or_else(|| invalid("erase cannot be retried"))?;
+                let mut m = (**member).clone();
+                let sector = command("blockdev", &["--getss", &m.disk.by_id])?
+                    .trim()
+                    .parse()
+                    .map_err(invalid)?;
+                let args = gpt(&m, sector)?;
+                let held = erase::erase(&m.disk, &erase::reviewed(plan, &m.disk)?)?;
+                erase::handoff(&[held], || {
+                    command(
+                        "sgdisk",
+                        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+                    )?;
+                    command("udevadm", &["settle", "--timeout=15"])?;
+                    init_member(&j.pool, &mut m)?;
+                    let disk = RecordDisk::open(m)?;
+                    disk.clear_slots(&disk.fingerprints()?)
+                })?;
+            }
+            _ => return Err(invalid("unexpected allocation")),
+        }
+        Ok(())
+    }
+}
+impl Store {
+    pub(super) fn run_allocation(&mut self, j: &Job, permission: Option<&Value>) -> Result<()> {
+        require(
+            matches!(self.reconcile(&j.pool)?,super::Assembly::Fenced(ref id) if id==&j.id),
+            "allocation not fenced",
+        )?;
+        if self.history(&j.pool)?.tip() == j.base.as_ref() {
+            self.execute(
+                j,
+                &mut Allocation {
+                    permission,
+                    verified: false,
+                },
+            )?;
+        }
+        let mut next = j.layout.clone();
+        match j.steps.as_slice() {
+            [Step::NewDisk { member }] => next.members.push(enrolled(&j.pool, member)?),
+            [Step::NewArea { area, .. }] => next.areas.push(area.clone()),
+            _ => return Err(invalid("bad reservation")),
+        }
+        let disks = next
+            .members
+            .iter()
+            .cloned()
+            .map(RecordDisk::open)
+            .collect::<Result<Vec<_>>>()?;
+        self.finish_folder(j, &next, &disks)
     }
 }

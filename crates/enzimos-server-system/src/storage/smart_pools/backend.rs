@@ -128,6 +128,13 @@ impl Operation {
             )?;
             return Ok(json!({"params":params,"revision":revision,"previous":s.schedule(id)?}));
         }
+        if matches!(self.kind, "smart-pool-area-create" | "smart-pool-disk-add") {
+            let reservation =
+                super::provision::reserve(&self.state, id, &layout, params, self.kind)?;
+            return Ok(
+                json!({"params":params,"revision":revision,"layout":layout,"operation":self.kind,"reservation":reservation}),
+            );
+        }
         if self.kind == "smart-pool-grow" {
             let steps = super::growth::plan(id, &layout, params)?;
             return Ok(
@@ -208,6 +215,13 @@ impl Operation {
                     &layout,
                     &disks
                 )?));
+            }
+            "smart-pool-area-create" | "smart-pool-disk-add" => {
+                let (op, step) = super::provision::allocation(self.kind, &plan["reservation"])?;
+                let j = s.begin_job(&base, &layout, op, &digest, vec![step])?;
+                s.run_allocation(&j, Some(&plan["reservation"]))?;
+                s.activate(id, false)?;
+                return Ok(json!({"pool":id}));
             }
             "smart-pool-grow" => {
                 let steps = serde_json::from_value(plan["steps"].clone()).map_err(invalid)?;
@@ -439,6 +453,8 @@ pub fn register(
         "smart-folder-restore-deleted",
         "smart-folder-purge-deleted",
         "smart-pool-schedule-set",
+        "smart-pool-area-create",
+        "smart-pool-disk-add",
         "smart-pool-grow",
         "smart-pool-create",
         "smart-pool-scrub",

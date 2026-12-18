@@ -293,6 +293,14 @@ impl Store {
         let j = self
             .pending_job(pool)?
             .ok_or_else(|| invalid("no active job"))?;
+        if matches!(
+            j.operation,
+            SmartOperation::SmartPoolAreaCreate | SmartOperation::SmartPoolDiskAdd
+        ) {
+            self.run_allocation(&j, None)?;
+            self.activate(pool, false)?;
+            return Ok(());
+        }
         if j.operation != SmartOperation::SmartPoolDestroy {
             self.activate(pool, false)?;
         }
