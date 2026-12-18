@@ -106,7 +106,7 @@
   {@const target=existing}
   <Section title={"Remove "+target.plan.stack.name+"?"}><div class="card">
     <p>Stop and remove the containers and their stored secrets. Shared folders are kept.</p>
-    {#if !target.plan.full}<label class="line"><input type="checkbox" bind:checked={deleteData}/> Permanently delete this app’s data and its snapshots</label>{:else}<p>Full-access data stays on the pool for local inspection.</p>{/if}
+    {#if !target.plan.full}<label class="line"><input type="checkbox" bind:checked={deleteData}/> Permanently delete the active app dataset. Separate snapshots remain. ZFS blocks deletion while snapshots exist.</label>{:else}<p>Full-access data stays on the pool for local inspection.</p>{/if}
     <div class="line"><Button onclick={()=>edit("list")}>Cancel</Button><Button disabled={busy} onclick={()=>run(()=>change("remove",target))}>Remove app</Button></div>
   </div></Section>
 {:else if mode==="review"&&review}

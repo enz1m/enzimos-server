@@ -171,7 +171,7 @@ pub(super) fn setup(plan: &Plan, existing: Option<&str>) -> Result<String> {
     let state = StateFiles::system();
     let apps = Apps::system(state.clone());
     let data = &plan.storage;
-    let (kind, uuid) = pool(&state, &plan.stack.pool)?;
+    let (_, uuid) = pool(&state, &plan.stack.pool)?;
     if data.pool_uuid != uuid {
         return Err("Pool changed".into());
     }
@@ -186,6 +186,20 @@ pub(super) fn setup(plan: &Plan, existing: Option<&str>) -> Result<String> {
     if current.is_empty() || existing.is_some_and(|s| s != current) {
         return Err("App dataset changed".into());
     }
+    Ok(current)
+}
+
+// Remember the identity before applying limits so a failed quota operation
+// can be retried without adopting another dataset by name.
+pub(super) fn prepare(plan: &Plan, id: &str) -> Result<()> {
+    let data = &plan.storage;
+    let (kind, uuid) = pool(&StateFiles::system(), &plan.stack.pool)?;
+    if data.pool_uuid != uuid
+        || storage_id(plan)? != id
+        || !storage::mounted_exactly(&StateFiles::system(), &data.dataset, &data.root)
+    {
+        return Err("App data changed before initialization".into());
+    }
     quota(plan, kind, true)?;
     let root = crate::safe_fs::open_dir(Path::new(&data.root)).map_err(|_| "Unsafe data path")?;
     for (key, s) in &plan.stack.services {
@@ -199,7 +213,7 @@ pub(super) fn setup(plan: &Plan, existing: Option<&str>) -> Result<String> {
             }
         }
     }
-    Ok(current)
+    Ok(())
 }
 
 pub(super) fn verify(plan: &Plan, id: &str) -> Result<Vec<File>> {
@@ -292,4 +306,61 @@ pub(super) fn allocate(db: &State, id: &str, stack: &Stack) -> Result<BTreeMap<S
         users.insert(key.clone(), uid);
     }
     Ok(users)
+}
+
+// Confine the grant to the selected directory. Never recalculate the ACL
+// mask, which could silently activate a different principal's permissions.
+pub(super) fn share_access(plan: &Plan, key: &str, provision: bool) -> Result<()> {
+    let uid = plan.users[key];
+    let service = &plan.stack.services[key];
+    for (m, source) in service.mounts.iter().zip(&plan.storage.paths[key]) {
+        if m.kind != Kind::Share || uid == 0 {
+            continue;
+        }
+        let (pin, identity) =
+            boundary::check_share(&StateFiles::system(), Path::new(source)).map_err(|e| e.1)?;
+        if Some(&identity) != plan.storage.identities.get(source) {
+            return Err("Share identity changed".into());
+        }
+        use std::os::fd::AsRawFd;
+        let path = format!("/proc/{}/fd/{}", std::process::id(), pin.as_raw_fd());
+        let access = if m.read_only { "r-x" } else { "rwx" };
+        let acl = format!("user:{uid}:{access}");
+        if provision {
+            command("setfacl", &["-n", "-m", &acl, "--", &path])?;
+        }
+        let effective = command("getfacl", &["-n", "-c", "-p", "--", &path])?;
+        if !effective.lines().any(|line| line.trim() == acl) {
+            return Err("The share ACL mask prevents the requested access".into());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn delete_data(plan: &Plan, id: &str) -> Result<()> {
+    let _pins = verify(plan, id)?;
+    let data = &plan.storage;
+    let state = StateFiles::system();
+    match pool(&state, &plan.stack.pool)?.0 {
+        PoolKind::Zfs => {
+            command("zfs", &["destroy", &data.dataset])
+                .map_err(|_| "Data retained. Check for snapshots and child datasets first.")?;
+        }
+        PoolKind::Btrfs => {
+            command("btrfs", &["subvolume", "delete", &data.root])?;
+        }
+        _ => return Err("Unsupported app storage".into()),
+    }
+    if Path::new(&data.root).try_exists().unwrap_or(true) {
+        return Err("App data removal is unconfirmed".into());
+    }
+    state
+        .update_durable(|s| {
+            for pool in &mut s.pools {
+                pool.datasets.retain(|d| d != &data.dataset);
+            }
+            s.snapshot_policies.remove(&data.dataset);
+            Ok(())
+        })
+        .map_err(|_| "Cannot update dataset inventory".into())
 }

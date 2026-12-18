@@ -5,7 +5,7 @@ use super::{
     validate,
 };
 use crate::apps::Apps;
-use enzimos_server_apps::custom::Kind;
+
 use serde_json::Value;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -94,16 +94,7 @@ pub(super) fn remove(r: &Record, db: &State, delete: bool) -> Result<()> {
                 "Retain full-access data and remove it locally after checking its contents".into(),
             );
         }
-        let data = &r.plan.storage;
-        crate::apps::remove_dataset(
-            &Apps::system(StateFiles::system()),
-            &r.plan.stack.pool,
-            &data.dataset,
-            &data.root,
-        );
-        if Path::new(&data.root).try_exists().unwrap_or(true) {
-            return Err("App data was retained".into());
-        }
+        storage::delete_data(&r.plan, &r.storage_id)?;
     }
     Ok(())
 }
@@ -334,6 +325,7 @@ fn start(r: &mut Record, key: &str) -> Result<()> {
     let db = State::read()?;
     let _pins = validate(&r.plan, &db)?;
     let _folders = storage::verify(&r.plan, &r.storage_id)?;
+    storage::share_access(&r.plan, key, false)?;
     let (id, hash) = r.containers.get(key).cloned().ok_or("Missing service")?;
     serialized_start(lock, |g| {
         admit(g, r)?;
@@ -398,6 +390,9 @@ pub(super) fn reconcile(r: &mut Record, db: &State) -> Result<()> {
             &r.plan,
             (!r.storage_id.is_empty()).then_some(r.storage_id.as_str()),
         )?;
+        r.status = "preparing".into();
+        persist(&lock()?, r)?;
+        storage::prepare(&r.plan, &r.storage_id)?;
         r.status = "loading images".into();
         persist(&lock()?, r)?;
     }
@@ -432,18 +427,8 @@ pub(super) fn reconcile(r: &mut Record, db: &State) -> Result<()> {
             r.network_id = Some(lan::ensure(parent, shared)?);
             persist(&lock()?, r)?;
         }
-        for (key, s) in &r.plan.stack.services {
-            for (mount, source) in s.mounts.iter().zip(&r.plan.storage.paths[key]) {
-                if mount.kind == Kind::Share {
-                    let acl = format!(
-                        "u:{}:{}",
-                        r.plan.users[key],
-                        if mount.read_only { "rx" } else { "rwx" }
-                    );
-                    crate::storage::run("app-storage", "setfacl", &["-m", &acl, "--", source])
-                        .map_err(|_| "Cannot grant selected share access")?;
-                }
-            }
+        for key in r.plan.stack.services.keys() {
+            storage::share_access(&r.plan, key, true)?;
         }
         create(r)?;
         persist(&lock()?, r)?;
