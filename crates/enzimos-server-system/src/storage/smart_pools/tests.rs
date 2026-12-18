@@ -1000,3 +1000,60 @@ fn purge_interruption_does_not_lock_out_owner_after_loss() {
         .unwrap();
     }
 }
+
+#[test]
+fn survivor_replay_keeps_only_reviewed_targets_and_repeats_barriers() {
+    for operation in [SmartPoolGrow, SmartFolderCreate] {
+        let (dir, mut s, p, l, d, _) = setup();
+        let base = create(&mut s, &p, &l, &d).unwrap();
+        let a = &l.areas[0];
+        let steps = if operation == SmartPoolGrow {
+            a.legs
+                .iter()
+                .map(|m| jobs::Step::Extend {
+                    member: m.clone(),
+                    area: a.fs_uuid.clone(),
+                    from: a.devices[m].bytes,
+                    to: 1 << 30,
+                })
+                .collect()
+        } else {
+            vec![jobs::Step::CreateFolder {
+                area: a.fs_uuid.clone(),
+                folder: nonce().unwrap(),
+                name: "docs".into(),
+            }]
+        };
+        let j = s
+            .begin_job(&base, &l, operation, &digest(b"approved"), steps)
+            .unwrap();
+        let mut provider = FakeProvider {
+            fail_sync: true,
+            ..Default::default()
+        };
+        assert!(s.execute(&j, &mut provider).is_err());
+        let (_, kept) = s.resolution(&p, &d[..1]).unwrap();
+        let revision = s
+            .commit_layout(
+                &p,
+                Some(&base),
+                SmartPoolAdjudicate,
+                &digest(b"survive"),
+                &kept,
+                &d[..1],
+            )
+            .unwrap();
+        drop(s);
+        let mut s = Store::fixture(dir.path(), false).unwrap();
+        s.follow_decision(&p).unwrap();
+        s.follow_decision(&p).unwrap();
+        let retry = s.pending_job(&p).unwrap().unwrap();
+        assert_eq!(retry.base, Some(revision));
+        assert_eq!(retry.steps, &j.steps[..1]);
+        assert_eq!(retry.layout, kept);
+        provider.fail_sync = false;
+        s.execute(&retry, &mut provider).unwrap();
+        assert_eq!(provider.syncs, 2);
+        assert_eq!(provider.done.len(), 1);
+    }
+}
