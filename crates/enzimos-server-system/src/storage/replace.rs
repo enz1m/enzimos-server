@@ -306,12 +306,17 @@ fn replace(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Va
             let old_scope = (plan["upgrade"] == true && !old_by_id.is_empty())
                 .then(|| {
                     let guid = try_run("zpool", &["get", "-H", "-o", "value", "guid", &pool.name])?;
-                    let members = super::layout::member_devices(&pool);
+                    // Only the old disk's own device leaves; one that also
+                    // holds another part of the pool is not wiped.
+                    let (departing, survivors) =
+                        super::layout::departing_on(&pool, &old_by_id, None);
                     let owner = super::layout::Owner {
-                        members: &members,
+                        departing: &departing,
+                        survivors: &survivors,
                         fstype: "zfs_member",
                         id: guid.trim(),
                         mount: None,
+                        unlabelled: &[],
                     };
                     super::layout::scope_of(&old_by_id, &owner).ok()
                 })
@@ -320,7 +325,11 @@ fn replace(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Va
             // The old disk left the pool working; clear its labels so it
             // shows as empty, ready for another use.
             if let Some(scope) = old_scope {
-                let _ = super::layout::wipe_checked(&old_by_id, &scope);
+                let _ = super::layout::wipe_checked(
+                    &old_by_id,
+                    &scope,
+                    &super::layout::member_devices(&pool),
+                );
             }
         }
         PoolKind::Btrfs => replace_btrfs(&pool, &old_by_id, new, progress)?,
