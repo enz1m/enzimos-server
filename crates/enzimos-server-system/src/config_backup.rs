@@ -238,7 +238,8 @@ fn check_share(s: &ShareConfig, users: &[String]) -> Result<ShareConfig, Refusal
     if !valid_name(&s.name) {
         return Err(bad(format!("share {:?} has no valid name", s.name)));
     }
-    if !shares::valid_dataset(&s.source)
+    if crate::apps::boundary::reserved(&s.source)
+        || !shares::valid_dataset(&s.source)
         || s.source
             .split('/')
             .any(|c| c.is_empty() || c == "." || c == "..")

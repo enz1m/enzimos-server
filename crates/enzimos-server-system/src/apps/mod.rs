@@ -7,6 +7,7 @@
 //! every update; an update that does not come up healthy is rolled back,
 //! image and data together.
 
+pub(crate) mod boundary;
 pub mod catalogue;
 pub mod runtime;
 
@@ -868,6 +869,7 @@ impl Provider for AppInstall {
 }
 
 fn create_dataset(apps: &Apps, pool: &str, dataset: &str, path: &str) -> Result<(), Refusal> {
+    boundary::check_allocation(&apps.storage, Path::new(path))?;
     let durable = apps.storage.durable();
     let kind = durable
         .pools
@@ -1214,13 +1216,15 @@ const DOCKER_CONFIG: &str = "/etc/docker/daemon.json";
 
 fn docker_storage(apps: &Apps, pool: &str) -> Result<(), Refusal> {
     if Path::new(DOCKER_CONFIG).exists() {
+        let path = Apps::docker_root()
+            .ok_or_else(|| Refusal("app-storage", "Cannot verify Docker storage".into()))?;
+        boundary::directory(Path::new(&path))?;
+        boundary::check_allocation(&apps.storage, Path::new(&path))?;
         return Ok(());
     }
     let dataset = format!("{pool}/docker");
     let path = format!("{POOL_ROOT}/{dataset}");
-    if !Path::new(&path).exists() {
-        create_dataset(apps, pool, &dataset, &path)?;
-    }
+    create_dataset(apps, pool, &dataset, &path)?;
     std::fs::create_dir_all("/etc/docker")
         .map_err(|e| Refusal("state-write-failed", e.to_string()))?;
     let config = json!({ "data-root": path, "log-driver": "local", "storage-driver": "overlay2" });

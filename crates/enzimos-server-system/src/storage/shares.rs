@@ -10,6 +10,7 @@
 //! `enzimos-guest` account, which only those shares accept.
 
 use std::io::Write;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use enzimos_server_protocol::{Share, ShareAccess, ShareLevel};
@@ -184,7 +185,10 @@ pub fn avahi(shares: &[ShareConfig]) -> Option<String> {
 /// Writes `smb.conf` from the durable and imported shares and makes Samba
 /// use it: running while there are shares, stopped otherwise.
 pub fn apply(state: &StateFiles) -> Result<(), Refusal> {
-    let mut shares = state.durable().shares;
+    let mut shares = state.durable_checked()?.shares;
+    for share in &shares {
+        crate::apps::boundary::check_share(state, Path::new(&share.path))?;
+    }
     shares.extend(state.runtime().imports.into_iter().flat_map(|i| i.shares));
     let config = render(&shares);
     let temporary = format!("{SMB_CONF}.new");
@@ -448,6 +452,10 @@ impl Provider for ShareSet {
         if !known {
             return Err(Refusal("dataset-not-found", dataset.to_owned()));
         }
+        crate::apps::boundary::check_share(
+            &self.state,
+            Path::new(POOL_ROOT).join(dataset).as_path(),
+        )?;
         if let Some(other) = durable
             .shares
             .iter()
@@ -507,8 +515,21 @@ impl Provider for ShareSet {
                     if !valid_dataset(&source) || plan["path"] != path.as_str() {
                         return Err(Refusal("plan-invalid", source));
                     }
-                    run("command-failed", "chgrp", &[GROUP, &path])?;
-                    run("command-failed", "chmod", &["2770", &path])?;
+                    let (fd, _) = crate::apps::boundary::check_share(&state, Path::new(&path))?;
+                    let group = nix::unistd::Group::from_name(GROUP)
+                        .ok()
+                        .flatten()
+                        .ok_or_else(|| {
+                            Refusal("share-config-failed", "Missing share group".into())
+                        })?;
+                    nix::unistd::fchown(&fd, None, Some(group.gid))
+                        .and_then(|_| {
+                            nix::sys::stat::fchmod(
+                                &fd,
+                                nix::sys::stat::Mode::from_bits_truncate(0o2770),
+                            )
+                        })
+                        .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
                     state.update_durable(|s| {
                         s.shares.retain(|x| x.name != name);
                         s.shares.push(ShareConfig {
