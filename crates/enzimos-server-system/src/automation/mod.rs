@@ -187,6 +187,19 @@ pub fn tick() -> io::Result<()> {
             script.last = Some(minute);
             let revision = script.clone();
             guard.write("scripts.json", &lib)?;
+            if !crate::update::automation_ready() {
+                let actor = &revision.approval.as_ref().unwrap().actor;
+                let mut history = runner::History::load()?;
+                history.record(
+                    &revision,
+                    actor,
+                    "cron",
+                    "missed: boot not confirmed or recovery pending",
+                )?;
+                history.save(&guard)?;
+                guard.audit(actor, "cron", &revision.digest(), "missed")?;
+                continue;
+            }
             let _ = runner::start(
                 &guard,
                 &revision,

@@ -1254,9 +1254,38 @@ impl Provider for UpdateSource {
     }
 }
 
+// A successful boot is blessed by systemd only after boot-complete.target
+// (including our dashboard health check). Until then the UKI retains its
+// +tries[-done] name, independently of the supervisor's update journal.
+fn confirmed_boot(directory: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return false;
+    };
+    let mut confirmed = false;
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return false;
+        };
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            return false;
+        };
+        if name.starts_with("enzimos-server+") && name.ends_with(".efi") {
+            return false;
+        }
+        if name == "enzimos-server.efi" {
+            confirmed = entry.file_type().is_ok_and(|t| t.is_file());
+        }
+    }
+    confirmed
+}
+
 /// A rename to @ alone is insufficient proof that promotion finished.
 /// The durable marker is in the promoted tree and survives another reboot.
 pub fn automation_ready() -> bool {
+    if !confirmed_boot(Path::new("/boot/EFI/Linux")) {
+        return false;
+    }
     if [
         PathBuf::from(TRIAL_FLAG),
         PathBuf::from(STAGED_IMAGE),
@@ -1278,6 +1307,21 @@ pub fn automation_ready() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trial_is_blocked_until_the_boot_entry_is_blessed() {
+        let d = tempfile::tempdir().unwrap();
+        let boot = d.path();
+        let stable = boot.join("enzimos-server.efi");
+        let counted = boot.join("enzimos-server+2-1.efi");
+        assert!(!confirmed_boot(boot));
+        std::fs::write(&counted, b"trial").unwrap();
+        assert!(!confirmed_boot(boot));
+        std::fs::write(&stable, b"old").unwrap();
+        assert!(!confirmed_boot(boot));
+        std::fs::rename(counted, stable).unwrap();
+        assert!(confirmed_boot(boot));
+    }
 
     #[test]
     fn mirrors_never_install_a_key_even_from_a_queued_plan() {

@@ -60,6 +60,16 @@ impl History {
         {
             return Err(io::Error::other("An automation job is already running"));
         }
+        self.record(script, actor, trigger, "running")
+    }
+
+    pub(super) fn record(
+        &mut self,
+        script: &Script,
+        actor: &str,
+        trigger: &str,
+        status: &str,
+    ) -> io::Result<String> {
         let key = id()?;
         self.runs.insert(
             0,
@@ -72,7 +82,7 @@ impl History {
                 digest: script.digest(),
                 trigger: trigger.into(),
                 started: now(),
-                status: "running".into(),
+                status: status.into(),
                 output: String::new(),
                 truncated: false,
             },
@@ -323,6 +333,7 @@ exec /usr/bin/bash --noprofile --norc /run/enzimos-approved </dev/null 2>&1"#,
     let run = key.clone();
     let script = s.clone();
     let epoch = guard.state.epoch();
+    let scheduled = trigger == "cron";
     std::thread::spawn(move || {
         let mut marker = [0];
         let ready = stdout.read_exact(&mut marker).is_ok() && marker == *b"R";
@@ -340,7 +351,8 @@ exec /usr/bin/bash --noprofile --norc /run/enzimos-approved </dev/null 2>&1"#,
             {
                 return Err(io::Error::other("Approval revoked"));
             }
-            if script.draft.mode == Mode::Root && !crate::update::automation_ready() {
+            if (scheduled || script.draft.mode == Mode::Root) && !crate::update::automation_ready()
+            {
                 return Err(io::Error::other("Recovery pending"));
             }
             let sent = stdin.write_all(b"Y");
