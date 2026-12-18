@@ -244,3 +244,29 @@ async fn serves_https_pinned_to_the_ca() {
     );
     let _ = stop.send(());
 }
+
+#[test]
+fn interrupted_rename_reuses_the_staged_generation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tls");
+    let pki = Pki::new(&path);
+    let now = OffsetDateTime::now_utc();
+    let mut id = identity(&["10.0.0.5"]);
+    pki.ensure_current(&id, now).unwrap();
+    id.hostname = "attic".into();
+    pki.stage_name(&id, now).unwrap();
+    let staged = std::fs::read(path.join("rename-stage/ca.pem")).unwrap();
+    std::fs::remove_file(path.join("ca.pem")).unwrap();
+    let reopened = Pki::new(&path);
+    assert_eq!(reopened.pending_name().unwrap().as_deref(), Some("attic"));
+    reopened.rename(&id, now).unwrap();
+    assert_eq!(reopened.ca_pem().unwrap().as_bytes(), staged);
+    assert!(reopened.pending_name().unwrap().is_none());
+    verify(
+        &reopened,
+        &reopened.leaf_pem().unwrap().0,
+        "attic.local",
+        now,
+    )
+    .unwrap();
+}

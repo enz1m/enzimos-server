@@ -185,6 +185,10 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let pki = Arc::new(Pki::new(args.config.state_dir.join("tls")));
+    if let Err(e) = enzimos_server_api::settings::resume_name(&state, &pki).await {
+        eprintln!("cannot resume rename: {}", e.message);
+        return ExitCode::FAILURE;
+    }
     if let Err(e) = pki.ensure_current(&Identity::current(), now()) {
         eprintln!("cannot prepare the HTTPS certificate: {}", e.message);
         return ExitCode::FAILURE;
@@ -227,6 +231,10 @@ async fn main() -> ExitCode {
         interval.tick().await;
         loop {
             interval.tick().await;
+            let _guard = enzimos_server_api::settings::RENAME.lock().await;
+            if !matches!(pki.pending_name(), Ok(None)) {
+                continue;
+            }
             let pki = pki.clone();
             let renewed = tokio::task::spawn_blocking(move || {
                 pki.ensure_current(&Identity::current(), now())

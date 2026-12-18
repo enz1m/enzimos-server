@@ -1282,8 +1282,23 @@ pub fn set_hostname(name: &str) -> Result<(), Refusal> {
             &["set-hostname", "--transient", name],
         )?;
     }
-    let _ = try_run("systemctl", &["try-restart", "avahi-daemon.service"]);
-    let _ = try_run("smbcontrol", &["smbd", "reload-config"]);
+    if std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .map_err(|e| bad(e.to_string()))?
+        .trim()
+        != name
+    {
+        return Err(bad("host name did not change"));
+    }
+    for unit in ["avahi-daemon.service", "smb.service", "wsdd.service"] {
+        if try_run("systemctl", &["is-active", "--quiet", unit]).is_some() {
+            run("network-failed", "systemctl", &["restart", unit])?;
+            run(
+                "network-failed",
+                "systemctl",
+                &["is-active", "--quiet", unit],
+            )?;
+        }
+    }
     Ok(())
 }
 

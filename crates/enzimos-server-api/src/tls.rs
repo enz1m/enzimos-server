@@ -256,27 +256,83 @@ impl Pki {
         Ok(Renewal::Issued)
     }
 
-    /// After the owner renames the server: a new CA for the new name (the
-    /// old CA's name constraints don't cover it) and a certificate from it.
-    /// The old CA is kept as `previous-ca.pem`. Only an explicit rename does
-    /// this: a host name from DHCP must not replace the CA paired devices
-    /// trust.
-    pub fn rename(&self, identity: &Identity, now: OffsetDateTime) -> Result<()> {
-        create_private_dir(&self.dir)?;
+    pub fn pending_name(&self) -> Result<Option<String>> {
+        let path = self.path("rename.pending");
+        match std::fs::read_to_string(&path) {
+            Ok(name) => Ok(Some(name)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(io_error(&path, e)),
+        }
+    }
+
+    /// The pending marker is published only after the entire next generation
+    /// is durable. A retry copies the same keys, even after a partial publish.
+    pub fn stage_name(&self, identity: &Identity, now: OffsetDateTime) -> Result<()> {
+        if let Some(name) = self.pending_name()? {
+            return if name == identity.hostname {
+                Ok(())
+            } else {
+                Err(tls_error("another rename is pending"))
+            };
+        }
+        let next = Self::new(self.path("rename-stage"));
+        create_private_dir(&next.dir)?;
         if self
             .ca_permitted_dns()?
             .contains(&format!("{}.local", identity.hostname))
         {
-            return Ok(());
+            for name in [CA_KEY, CA_CERT] {
+                self.copy_to(name, &next.path(name))?;
+            }
+        } else {
+            for name in [CA_KEY, CA_CERT] {
+                self.copy_to(name, &self.path(&format!("previous-{name}")))?;
+            }
+            next.create_ca(identity, now)?;
         }
-        for name in [CA_CERT, CA_KEY] {
-            let from = self.path(name);
-            std::fs::rename(&from, self.path(&format!("previous-{name}")))
-                .map_err(|e| io_error(&from, e))?;
+        let names = identity.dns_names(&next.ca_permitted_dns()?);
+        next.issue_leaf(&names, identity, now)?;
+        write_atomic(
+            &self.path("rename.pending"),
+            identity.hostname.as_bytes(),
+            0o600,
+        )
+    }
+
+    fn copy_to(&self, name: &str, to: &Path) -> Result<()> {
+        let src = self.path(name);
+        let data = std::fs::read(&src).map_err(|e| io_error(&src, e))?;
+        write_atomic(
+            to,
+            &data,
+            if matches!(name, CA_KEY | LEAF_KEY) {
+                0o600
+            } else {
+                0o644
+            },
+        )
+    }
+    pub fn publish_name(&self, name: &str) -> Result<()> {
+        let next = Self::new(self.path("rename-stage"));
+        if self.pending_name()?.as_deref() != Some(name)
+            || !next.ca_permitted_dns()?.contains(&format!("{name}.local"))
+        {
+            return Err(tls_error("rename stage mismatch"));
         }
-        self.create_ca(identity, now)?;
-        let names = identity.dns_names(&self.ca_permitted_dns()?);
-        self.issue_leaf(&names, identity, now)
+        for part in [CA_KEY, CA_CERT, LEAF_KEY, LEAF_CHAIN] {
+            next.copy_to(part, &self.path(part))?;
+        }
+        Ok(())
+    }
+    pub fn finish_name(&self) -> Result<()> {
+        std::fs::remove_file(self.path("rename.pending"))
+            .and_then(|_| std::fs::File::open(&self.dir)?.sync_all())
+            .map_err(|e| io_error(&self.dir, e))
+    }
+    pub fn rename(&self, identity: &Identity, now: OffsetDateTime) -> Result<()> {
+        self.stage_name(identity, now)?;
+        self.publish_name(&identity.hostname)?;
+        self.finish_name()
     }
 
     /// Creates the authority that signs device certificates, if missing. It is
@@ -577,10 +633,10 @@ fn write_atomic(path: &Path, contents: &[u8], mode: u32) -> Result<()> {
     file.sync_all().map_err(|e| io_error(&tmp, e))?;
     drop(file);
     std::fs::rename(&tmp, path).map_err(|e| io_error(path, e))?;
-    if let Some(parent) = path.parent()
-        && let Ok(dir) = std::fs::File::open(parent)
-    {
-        let _ = dir.sync_all();
+    if let Some(parent) = path.parent() {
+        std::fs::File::open(parent)
+            .and_then(|f| f.sync_all())
+            .map_err(|e| io_error(parent, e))?;
     }
     Ok(())
 }
