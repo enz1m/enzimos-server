@@ -152,9 +152,12 @@ package_enzimos-server-link() {
 
 package_enzimos-server-installer() {
     pkgdesc='Installs enzimOS Server from its installer medium onto one boot disk'
-    depends=(arch-install-scripts cryptsetup dosfstools e2fsprogs efibootmgr gcc-libs glibc lvm2 smartmontools systemd tpm2-tss util-linux)
+    depends=(arch-install-scripts btrfs-progs cryptsetup dosfstools e2fsprogs efibootmgr gcc-libs glibc lvm2 smartmontools systemd tpm2-tss util-linux)
     optdepends=('enzimos-zfs: name the ZFS pools on disks it leaves untouched')
     cd "enzimos-server-$pkgver"
+    # The live environment needs the rescue reader without activating
+    # the installed server's API, storage daemon or automatic assembly.
+    install -Dm755 "$srcdir/target/release/enzimos-server-system" "$pkgdir/usr/lib/enzimos-server-installer/storage"
     install -Dm755 "$srcdir/target/release/enzimos-server-installer" "$pkgdir/usr/bin/enzimos-server-installer"
     _licenses "$pkgname"
 }
