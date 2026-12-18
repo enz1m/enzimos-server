@@ -1138,7 +1138,7 @@ fn active_writer_decision_survives_crash_without_loss_marker() {
     for cut in ["prepare", "decide", "head", "finish", "after-admission"] {
         let (dir, mut s, p, mut l, d, _files) = setup();
         let base = create(&mut s, &p, &l, &d).unwrap();
-        let epoch = nonce().unwrap();
+        let epoch = (nonce().unwrap(), l.areas[0].fs_uuid.clone());
         l.writers_active = Some(epoch.clone());
         s.stop = Some(cut);
         let opened = s.commit(

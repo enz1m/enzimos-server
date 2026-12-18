@@ -377,7 +377,7 @@ impl Provider for Linux {
     }
 }
 
-fn clean_scrub(text: &str) -> bool {
+pub(super) fn clean_scrub(text: &str) -> bool {
     let values = |key: &str| {
         text.lines()
             .filter_map(|line| line.split_once(':'))

@@ -116,3 +116,164 @@ fn automatic_growth_uses_the_last_step_and_preserves_safe_existing_capacity() {
     assert_eq!(capacity(0, 1, q * 3, [q * 3, q * 3]), Grow(3 * q));
     assert_eq!(capacity(0, u64::MAX, u64::MAX, [u64::MAX; 2]), Full);
 }
+
+impl Store {
+    fn persist_epoch(
+        &mut self,
+        base: &Revision,
+        layout: &Layout,
+        active: Option<(String, String)>,
+    ) -> Result<Revision> {
+        super::jobs::verify_layout(base, layout)?;
+        self.check_loss(&base.pool)?;
+        let disks = layout
+            .members
+            .iter()
+            .cloned()
+            .map(super::RecordDisk::open)
+            .collect::<Result<Vec<_>>>()?;
+        let mut next = layout.clone();
+        next.writers_active = active;
+        let digest =
+            super::records::digest(&super::records::encode(&(base, &next.writers_active))?);
+        let revision = self.commit(
+            &base.pool,
+            Some(base),
+            SmartOperation::SmartPoolJobControl,
+            &digest,
+            &next,
+            &disks,
+        )?;
+        for disk in &disks {
+            disk.sync()?;
+        }
+        drop(disks);
+        // Re-open by identity and require every member's decided body,
+        // not just a successful local journal append.
+        let observed = self.verified_layout(&base.pool)?;
+        super::jobs::verify_layout(&revision, &observed)?;
+        require(*observed == next, "writer epoch readback differs")?;
+        self.check_loss(&base.pool)?;
+        Ok(revision)
+    }
+
+    /// The caller holds exclusive admission. Do not dispatch even a CREATE
+    /// disposition until this returns a fresh, fully witnessed revision.
+    pub fn open_writer_epoch(&mut self, base: &Revision, area: &str) -> Result<Revision> {
+        let layout = self.verified_layout(&base.pool)?;
+        super::jobs::verify_layout(base, &layout)?;
+        require(
+            layout.writers_active.is_none(),
+            "writer reconciliation required",
+        )?;
+        activation::writable(&base.pool, &layout)?;
+        let home = layout
+            .areas
+            .iter()
+            .find(|a| a.fs_uuid == area)
+            .ok_or_else(|| invalid("missing writer home"))?;
+        require(eligible(&layout, home), "unqualified writer layout")?;
+        let live = activation::probe(&base.pool, &layout, home)?;
+        require(
+            live.status.writable && live.bindings == home.devices,
+            "unverified writer legs",
+        )?;
+        self.persist_epoch(base, &layout, Some((super::nonce()?, area.to_owned())))
+    }
+
+    /// Verification is deliberately offline. The broker drains before
+    /// acquiring Store. A failed barrier, stale replica or ambiguous scrub
+    /// must leave the open decision intact, even if both devices returned.
+    pub fn verify_writer_epoch(&mut self, base: &Revision) -> Result<Revision> {
+        use super::linux::{command, mounted};
+        let layout = self.verified_layout(&base.pool)?;
+        super::jobs::verify_layout(base, &layout)?;
+        require(
+            layout.writers_active.is_some() && !activation::degraded(&layout),
+            "no complete writer cohort",
+        )?;
+        for folder in &layout.folders {
+            require(
+                super::linux::inactive(&folder.id)?,
+                "folder still published",
+            )?;
+        }
+        let mut checked = 0;
+        for a in &layout.areas {
+            let root = activation::path(&base.pool, &a.fs_uuid);
+            require(
+                mounted(&root, &a.fs_uuid, 5)? && activation::option(&root, "ro")?,
+                "verification requires offline read-only areas",
+            )?;
+            if !eligible(&layout, a)
+                || !layout
+                    .writers_active
+                    .as_ref()
+                    .is_some_and(|(_, id)| *id == a.fs_uuid)
+            {
+                continue;
+            }
+            let live = activation::probe(&base.pool, &layout, a)?;
+            require(
+                live.status.writable && live.bindings == a.devices,
+                "unverified recovery legs",
+            )?;
+            let mut generation = None;
+            for member in layout
+                .members
+                .iter()
+                .filter(|m| a.legs.contains(&m.records_guid))
+            {
+                super::linux::open_pv(member)?
+                    .sync_all()
+                    .map_err(super::unavailable)?;
+                let lv = activation::lv_path(&base.pool, member, &a.fs_uuid);
+                let sb = command("btrfs", &["inspect-internal", "dump-super", &lv])?;
+                let g = super::growth::field(&sb, "generation")?;
+                require(
+                    g > 0 && generation.replace(g).is_none_or(|old| old == g),
+                    "writer replicas disagree",
+                )?;
+                require(
+                    super::growth::field(&sb, "log_root")? == 0,
+                    "pending log requires offline recovery",
+                )?;
+            }
+            command("btrfs", &["device", "stats", "-c", &root])?;
+            command("btrfs", &["scrub", "start", "-B", "-r", &root])?;
+            require(
+                super::linux::clean_scrub(&command("btrfs", &["scrub", "status", &root])?),
+                "writer verification incomplete",
+            )?;
+            command("btrfs", &["device", "stats", "-c", &root])?;
+            self.check_loss(&base.pool)?;
+            checked += 1;
+        }
+        require(checked != 0, "no qualified writer replicas")?;
+        self.persist_epoch(base, &layout, None)
+    }
+}
+
+impl Store {
+    /// At service start an open epoch is not a clean boot, even if the
+    /// watcher never got to record the incident. Verify before remounting.
+    pub fn activate_at_start(&mut self, pool: &str) -> Result<()> {
+        self.activate(pool, false)?;
+        if let super::Assembly::Ready { revision, layout } = self.reconcile(pool)?
+            && layout.writers_active.is_some()
+        {
+            self.verify_writer_epoch(&revision)?;
+            for a in &layout.areas {
+                let root = activation::path(pool, &a.fs_uuid);
+                require(
+                    super::linux::mounted(&root, &a.fs_uuid, 5)?
+                        && activation::option(&root, "ro")?,
+                    "recovery mount changed",
+                )?;
+                super::linux::command("umount", &[&root])?;
+            }
+            self.activate(pool, false)?;
+        }
+        Ok(())
+    }
+}

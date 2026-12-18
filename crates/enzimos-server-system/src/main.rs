@@ -209,7 +209,7 @@ async fn main() -> ExitCode {
             for pool in s.enrolled_pools()? {
                 if let Err(e) = s
                     .rollback_enrollment(&pool)
-                    .and_then(|_| s.activate(&pool, false))
+                    .and_then(|_| s.activate_at_start(&pool))
                 {
                     tracing::warn!(%pool,%e,"Smart pool offline");
                 }

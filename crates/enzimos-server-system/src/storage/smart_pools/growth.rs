@@ -18,7 +18,7 @@ fn charge(bytes: u64) -> Result<u64> {
     )?;
     Ok((bytes + (512 << 20)).div_ceil(QUANTUM) * QUANTUM)
 }
-fn field(out: &str, key: &str) -> Result<u64> {
+pub(super) fn field(out: &str, key: &str) -> Result<u64> {
     let mut rows = out
         .lines()
         .map(str::split_whitespace)
@@ -172,7 +172,10 @@ pub(super) fn exact_steps(
     delta: u64,
     held: &BTreeMap<String, u64>,
 ) -> Result<Vec<Step>> {
-    require(delta > 0 && delta % QUANTUM == 0, "invalid growth quantum")?;
+    require(
+        delta > 0 && delta.is_multiple_of(QUANTUM),
+        "invalid growth quantum",
+    )?;
     sync(pool, a)?;
     let v = activation::probe(pool, l, a)?;
     require(v.status.writable, "area frozen")?;
