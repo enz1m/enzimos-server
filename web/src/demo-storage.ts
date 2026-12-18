@@ -19,7 +19,6 @@ function disk(name: string, model: string, serial: string, size: number, transpo
 }
 
 export const storage: StorageOverview = {
-  cleanups: [],
   disks: [
     disk("nvme0n1", "Samsung SSD 980 PRO 1TB", "S5GXNF0R123456", 1_000_204_886_016, "nvme", { kind: "system" }),
     disk("sda", "WDC WD120EFBX", "5QG4ABCD", 12 * TB, "sata", { kind: "pool", pool: "tank" }),
@@ -341,5 +340,5 @@ export const destroyPlan = {
     { id: "wwn-5QG4EFGH", byId: "", model: "WDC WD120EFBX", serial: "5QG4EFGH", sizeBytes: 12 * TB },
     { id: "wwn-23101A800123", byId: "", model: "WD_BLACK SN850X 1TB", serial: "23101A800123", sizeBytes: 1_000_204_886_016 },
   ],
-  stepIds: ["pool-stop-apps", "pool-remove-shares", "pool-destroy", "pool-wipe"],
+  stepIds: ["pool-stop-apps", "pool-remove-shares", "pool-destroy"],
 };

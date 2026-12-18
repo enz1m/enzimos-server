@@ -7,6 +7,7 @@
 pub mod array;
 pub mod backups;
 pub mod burnin;
+pub mod erase;
 pub mod health;
 pub mod import;
 pub mod inventory;
@@ -21,7 +22,6 @@ pub mod smart;
 pub mod snapshots;
 pub mod state;
 pub mod unraid;
-pub mod wipe;
 pub mod zfs_keys;
 
 use std::process::Command;

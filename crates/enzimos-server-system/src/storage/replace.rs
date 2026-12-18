@@ -141,6 +141,8 @@ impl Provider for DiskReplace {
                     format!("{old_id} is not a working disk of the ZFS pool {pool_name}"),
                 ));
             }
+            let old = inventory.iter().find(|d| d.disk.id == old_id);
+            upgrade_leaf(pool, old.map_or("", |d| d.by_id.as_str()))?;
         } else if !health::replaceable(pool, &inventory)
             .iter()
             .any(|d| d == old_id)
@@ -297,31 +299,33 @@ fn replace(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Va
     check_import_identities(std::slice::from_ref(new), &inventory)?;
     super::burnin::guard([(new.id.as_str(), new.by_id.as_str())])?;
     let old_by_id = plan["old"]["byId"].as_str().unwrap_or_default().to_owned();
-    let mut note: Option<String> = None;
     match pool.kind {
         PoolKind::Zfs => {
             if plan["upgrade"] == true {
                 let _ = try_run("zpool", &["set", "autoexpand=on", &pool.name]);
             }
-            // The old disk's wipe is settled while it is still a member:
-            // exactly its leaf leaves, and a disk that holds any other part
-            // of the pool isn't wiped. Neither a refusal here nor a failed
-            // wipe later goes unsaid.
-            if plan["upgrade"] == true && !old_by_id.is_empty() {
-                let scope = old_leaf_scope(&pool, &old_id, &old_by_id);
-                replace_zfs(&pool, &old_id, &old_by_id, new, progress)?;
-                note = match scope {
-                    Ok(scope) => {
-                        let name = pool.name.clone();
-                        super::wipe::wipe_or_keep(state, &pool.name, &old_id, &scope, || {
-                            super::wipe::live_zfs_members(&name)
-                        })?
-                    }
-                    Err(e) => Some(format!("{old_by_id} wasn't cleared: {}", e.1)),
-                };
+            // An upgrade swaps exactly the old disk's one leaf, found before
+            // anything changes; a disk that is more than that leaf stops it.
+            let vdev = if plan["upgrade"] == true {
+                upgrade_leaf(&pool, &old_by_id)?
             } else {
-                replace_zfs(&pool, &old_id, &old_by_id, new, progress)?;
+                let status = run("command-failed", "zpool", &["status", "-P", &pool.name])?;
+                let link = old_by_id.rsplit('/').next().unwrap_or_default();
+                zfs_vdev(&status, &[link, id_needle(&old_id)]).ok_or_else(|| {
+                    Refusal(
+                        "plan-stale",
+                        format!("ZFS does not list {old_id} in {}", pool.name),
+                    )
+                })?
+            };
+            if plan["upgrade"] == true {
+                run(
+                    "command-failed",
+                    "zpool",
+                    &["set", "autoexpand=on", &pool.name],
+                )?;
             }
+            replace_zfs(&pool, &vdev, new, progress)?;
         }
         PoolKind::Btrfs => replace_btrfs(&pool, &old_by_id, new, progress)?,
         PoolKind::Array => {
@@ -350,60 +354,66 @@ fn replace(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Va
         }
         Ok(())
     })?;
-    Ok(json!({ "pool": pool_name, "replaced": old_id, "with": new.id, "note": note }))
+    Ok(json!({ "pool": pool_name, "replaced": old_id, "with": new.id }))
 }
 
-/// What clearing the old disk of a replacement may touch, decided while it
-/// is still in the pool.
-fn old_leaf_scope(
-    pool: &ManagedPool,
-    old_id: &str,
-    old_by_id: &str,
-) -> Result<super::wipe::Scope, Refusal> {
-    let guid = run(
-        "command-failed",
-        "zpool",
-        &["get", "-H", "-o", "value", "guid", &pool.name],
-    )?;
+/// The one leaf an upgrade replaces: the only device of the pool on the
+/// old disk, a data device, with every device of the pool readable. The
+/// old disk stays as it was afterwards, until the owner erases it.
+fn upgrade_leaf(pool: &ManagedPool, old_by_id: &str) -> Result<String, Refusal> {
     let status = run("command-failed", "zpool", &["status", "-P", &pool.name])?;
-    let link = old_by_id.rsplit('/').next().unwrap_or_default();
-    let leaf = zfs_vdev(&status, &[link, id_needle(old_id)])
-        .ok_or_else(|| Refusal("plan-stale", format!("ZFS does not list {old_id}")))?;
-    let (departing, survivors) = super::layout::leaving(pool, &leaf)?;
-    let whole = super::wipe::whole_disk_leaves(&departing);
-    let owner = super::wipe::Owner {
-        departing: &departing,
-        survivors: &survivors,
-        fstype: "zfs_member",
-        id: guid.trim(),
-        mount: None,
-        unlabelled: &[],
-        whole_disk: &whole,
-    };
-    super::wipe::scope_of(old_by_id, &owner)
+    let old = std::fs::canonicalize(old_by_id)
+        .map_err(|e| Refusal("plan-stale", format!("{old_by_id} can't be found ({e})")))?;
+    let old = old.to_string_lossy();
+    let mut on_disk = Vec::new();
+    for (role, path) in super::layout::member_roles(&status) {
+        let disk = super::layout::kernel_disk(&path).ok_or_else(|| {
+            Refusal(
+                "plan-stale",
+                format!("{path} of {} can't be found", pool.name),
+            )
+        })?;
+        if format!("/dev/{disk}") == old {
+            on_disk.push((role, path));
+        }
+    }
+    upgrade_choice(&on_disk, old_by_id)
+}
+
+/// [`upgrade_leaf`] once the devices on the old disk are known.
+pub fn upgrade_choice(on_disk: &[(String, String)], old_by_id: &str) -> Result<String, Refusal> {
+    match on_disk {
+        [(role, path)] if role == "data" => Ok(path.clone()),
+        [] => Err(Refusal(
+            "plan-stale",
+            format!("the pool has nothing on {old_by_id}"),
+        )),
+        [(role, _)] => Err(Refusal(
+            "request-invalid",
+            format!("{old_by_id} is a {role} device; only data disks are upgraded"),
+        )),
+        _ => Err(Refusal(
+            "request-invalid",
+            format!(
+                "{old_by_id} holds {} parts of the pool; an upgrade replaces a disk that is one",
+                on_disk.len()
+            ),
+        )),
+    }
 }
 
 fn replace_zfs(
     pool: &ManagedPool,
-    old_id: &str,
-    old_by_id: &str,
+    vdev: &str,
     new: &ImportDisk,
     progress: &ProgressFn,
 ) -> Result<(), Refusal> {
-    let status = run("command-failed", "zpool", &["status", "-P", &pool.name])?;
-    let link = old_by_id.rsplit('/').next().unwrap_or_default();
-    let vdev = zfs_vdev(&status, &[link, id_needle(old_id)]).ok_or_else(|| {
-        Refusal(
-            "plan-stale",
-            format!("ZFS does not list {old_id} in {}", pool.name),
-        )
-    })?;
     progress("replacing");
-    run("command-failed", "wipefs", &["--all", &new.by_id])?;
+    super::erase::erase(&new.into())?;
     run(
         "replace-failed",
         "zpool",
-        &["replace", "-f", &pool.name, &vdev, &new.by_id],
+        &["replace", "-f", &pool.name, vdev, &new.by_id],
     )?;
     progress("resilvering");
     run(
@@ -458,7 +468,7 @@ fn replace_btrfs(
     let devid = btrfs_devid(&show, present.then_some(old_by_id))
         .ok_or_else(|| Refusal("plan-stale", "btrfs does not list the old disk".into()))?;
     progress("replacing");
-    run("command-failed", "wipefs", &["--all", &new.by_id])?;
+    super::erase::erase(&new.into())?;
     run(
         "replace-failed",
         "btrfs",
@@ -519,14 +529,7 @@ fn replace_array(
     } else {
         "array"
     };
-    let disk = array::prepare_disk(
-        array_config,
-        &new.id,
-        &new.by_id,
-        new.size_bytes,
-        &old.mount,
-        label,
-    )?;
+    let disk = array::prepare_disk(array_config, &new.into(), &old.mount, label)?;
     let at_boot = !array_config
         .disks
         .iter()
@@ -621,6 +624,27 @@ config:
 
 errors: No known data errors
 ";
+
+    #[test]
+    fn an_upgrade_replaces_only_a_disk_that_is_one_data_leaf() {
+        let leaf = |role: &str, path: &str| (role.to_owned(), path.to_owned());
+        let old = "/dev/disk/by-id/ata-OLD";
+        assert_eq!(
+            upgrade_choice(&[leaf("data", "/dev/disk/by-id/ata-OLD-part1")], old).unwrap(),
+            "/dev/disk/by-id/ata-OLD-part1"
+        );
+        // A disk that also holds a cache partition is more than the leaf.
+        let mixed = [
+            leaf("data", "/dev/disk/by-id/ata-OLD-part1"),
+            leaf("cache", "/dev/disk/by-id/ata-OLD-part2"),
+        ];
+        let refused = upgrade_choice(&mixed, old).unwrap_err();
+        assert!(refused.1.contains("holds 2 parts"), "{}", refused.1);
+        let cache = upgrade_choice(&[leaf("cache", "/dev/disk/by-id/ata-OLD")], old).unwrap_err();
+        assert!(cache.1.contains("is a cache device"), "{}", cache.1);
+        let gone = upgrade_choice(&[], old).unwrap_err();
+        assert!(gone.1.contains("has nothing on"), "{}", gone.1);
+    }
 
     #[test]
     fn zfs_names_a_gone_disk_by_its_guid() {

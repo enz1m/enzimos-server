@@ -34,6 +34,18 @@ impl PlannedDisk {
     }
 }
 
+impl From<&super::import::ImportDisk> for PlannedDisk {
+    fn from(d: &super::import::ImportDisk) -> Self {
+        Self {
+            id: d.id.clone(),
+            by_id: d.by_id.clone(),
+            model: d.model.clone(),
+            serial: d.serial.clone(),
+            size_bytes: d.size_bytes,
+        }
+    }
+}
+
 /// Finds each requested disk and checks that it may be written: empty, with
 /// a stable device path.
 pub fn select_empty(

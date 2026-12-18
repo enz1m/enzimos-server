@@ -279,7 +279,7 @@ fn add(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Value,
     let commands = add_commands(&pool, role, &disks)?;
     progress("pool-add");
     for disk in &disks {
-        run("command-failed", "wipefs", &["--all", &disk.by_id])?;
+        super::erase::erase(disk)?;
     }
     let Some((first, rest)) = commands.split_first() else {
         return Err(Refusal("plan-invalid", "nothing to do".into()));
@@ -404,7 +404,7 @@ impl Provider for PoolAttach {
                     target.disks[0].clone()
                 };
                 progress(if raidz { "pool-expand" } else { "pool-mirror" });
-                run("command-failed", "wipefs", &["--all", &disk.by_id])?;
+                super::erase::erase(disk)?;
                 run(
                     "command-failed",
                     "zpool",
@@ -437,7 +437,7 @@ impl Provider for PoolAttach {
 }
 
 /// `pool-remove-device`: `{pool, disk}`. Takes a cache disk out of a pool;
-/// the disk is empty afterwards.
+/// the disk keeps whatever is on it until the owner erases it.
 pub struct PoolRemoveDevice {
     pub state: StateFiles,
 }
@@ -494,25 +494,6 @@ impl Provider for PoolRemoveDevice {
                 if plan["vdev"] != vdev.as_str() {
                     return Err(Refusal("plan-stale", "the cache changed".into()));
                 }
-                let guid = run(
-                    "command-failed",
-                    "zpool",
-                    &["get", "-H", "-o", "value", "guid", &pool.name],
-                )?;
-                // Exactly the cache device being removed leaves; a disk that
-                // holds any other part of the pool is not wiped.
-                let (departing, survivors) = leaving(&pool, &vdev)?;
-                let whole = whole_disk_leaves(&departing);
-                let owner = Owner {
-                    departing: &departing,
-                    survivors: &survivors,
-                    fstype: "zfs_member",
-                    id: guid.trim(),
-                    mount: None,
-                    unlabelled: &departing,
-                    whole_disk: &whole,
-                };
-                let scope = scope_of(&disk.by_id, &owner)?;
                 progress("pool-remove-device");
                 run("command-failed", "zpool", &["remove", &pool.name, &vdev])?;
                 state.update_durable(|s| {
@@ -521,29 +502,11 @@ impl Provider for PoolRemoveDevice {
                     }
                     Ok(())
                 })?;
-                let name = pool.name.clone();
-                let note = wipe_or_keep(&state, &pool.name, &disk.disk.id, &scope, || {
-                    super::wipe::live_zfs_members(&name)
-                })?;
-                Ok(json!({ "pool": pool.name, "removed": disk.disk.id, "note": note }))
+                Ok(json!({ "pool": pool.name, "removed": disk.disk.id }))
             })
             .await
             .map_err(|e| Refusal("internal", e.to_string()))?
         })
-    }
-}
-
-use super::wipe::{Owner, scope_of, whole_disk_leaves, wipe_or_keep};
-
-/// How a pool's devices are recognised, see [`Owner`].
-pub fn owner_parts(pool: &ManagedPool, identity: &str) -> (&'static str, String, Option<String>) {
-    match pool.kind {
-        PoolKind::Btrfs => (
-            "btrfs",
-            identity.to_owned(),
-            Some(format!("{POOL_ROOT}/{}", pool.name)),
-        ),
-        _ => ("zfs_member", identity.to_owned(), None),
     }
 }
 
@@ -604,19 +567,6 @@ pub fn leaving(pool: &ManagedPool, leaf: &str) -> Result<(Vec<String>, Vec<Strin
     Ok((departing, survivors))
 }
 
-/// A ZFS pool's cache devices, as kernel paths.
-fn cache_devices(pool: &ManagedPool) -> Vec<String> {
-    if pool.kind != PoolKind::Zfs {
-        return Vec::new();
-    }
-    member_roles(&try_run("zpool", &["status", "-P", &pool.name]).unwrap_or_default())
-        .into_iter()
-        .filter(|(role, _)| role == "cache")
-        .filter_map(|(_, p)| std::fs::canonicalize(p).ok())
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect()
-}
-
 /// The devices a pool is on now, as kernel paths (`/dev/sdb1`): the exact
 /// partitions or disks, not the disks around them.
 pub fn member_devices(pool: &ManagedPool) -> Vec<String> {
@@ -643,7 +593,7 @@ pub fn member_devices(pool: &ManagedPool) -> Vec<String> {
 }
 
 /// The whole disk a member path is on, as a kernel name (`sdb`).
-fn kernel_disk(path: &str) -> Option<String> {
+pub fn kernel_disk(path: &str) -> Option<String> {
     let real = std::fs::canonicalize(path).ok()?;
     let name = real.file_name()?.to_string_lossy().into_owned();
     let parent = try_run("lsblk", &["-ndo", "PKNAME", real.to_str()?])
@@ -885,22 +835,6 @@ impl Provider for PoolDestroy {
             ));
         }
         let (identity, disks) = live_pool(&self.state, &pool)?;
-        let members = member_devices(&pool);
-        let caches = cache_devices(&pool);
-        let whole = whole_disk_leaves(&members);
-        let (fstype, id, mount) = owner_parts(&pool, &identity);
-        let owner = Owner {
-            departing: &members,
-            survivors: &[],
-            fstype,
-            id: &id,
-            mount: mount.as_deref(),
-            unlabelled: &caches,
-            whole_disk: &whole,
-        };
-        for disk in &disks {
-            scope_of(&disk.by_id, &owner)?;
-        }
         Ok(json!({
             "name": name,
             "confirm": name,
@@ -915,7 +849,7 @@ impl Provider for PoolDestroy {
                 "snapshots": deps.snapshots,
             },
             "disks": disks,
-            "stepIds": ["pool-stop-apps", "pool-remove-shares", "pool-destroy", "pool-wipe"],
+            "stepIds": ["pool-stop-apps", "pool-remove-shares", "pool-destroy"],
         }))
     }
 
@@ -985,25 +919,6 @@ fn destroy(
         &identity,
         &live,
     )?;
-    // What each disk's wipe may touch is settled now, while the pool still
-    // shows which partitions are its own.
-    let members = member_devices(&pool);
-    let caches = cache_devices(&pool);
-    let whole = whole_disk_leaves(&members);
-    let (fstype, id, mount) = owner_parts(&pool, &identity);
-    let owner = Owner {
-        departing: &members,
-        survivors: &[],
-        fstype,
-        id: &id,
-        mount: mount.as_deref(),
-        unlabelled: &caches,
-        whole_disk: &whole,
-    };
-    let scopes = disks
-        .iter()
-        .map(|d| scope_of(&d.by_id, &owner))
-        .collect::<Result<Vec<_>, _>>()?;
     // Stop first and keep everything recorded: if the pool can't be
     // destroyed, the shares and apps come back as they were.
     progress("pool-stop-apps");
@@ -1081,9 +996,6 @@ fn destroy(
         }
         Ok(())
     })?;
-    // The pool is gone from the system, so it goes from the saved state
-    // before any wipe: a disk that can't be wiped must not leave a pool
-    // behind that no longer exists.
     let _ = std::fs::remove_dir(&path);
     state.update_durable(|s| {
         s.pools.retain(|p| p.name != name);
@@ -1092,21 +1004,8 @@ fn destroy(
         s.checks.retain(|k, _| !k.starts_with(&prefix));
         Ok(())
     })?;
-    progress("pool-wipe");
-    // Each disk under one claim of its own: a ZFS pool gone lists no
-    // devices; a btrfs pool's superblocks stay until cleared, and the claim
-    // itself shows nothing still has them open.
-    let mut notes = Vec::new();
-    for (disk, scope) in disks.iter().zip(&scopes) {
-        let still = || match pool.kind {
-            PoolKind::Zfs => super::wipe::live_zfs_members(&name),
-            _ => Ok(Vec::new()),
-        };
-        if let Some(note) = wipe_or_keep(state, &name, &disk.id, scope, still)? {
-            notes.push(note);
-        }
-    }
-    Ok(json!({ "destroyed": name, "disks": disks.len(), "notes": notes }))
+    // The disks keep their old data until the owner erases them.
+    Ok(json!({ "destroyed": name, "disks": disks.len() }))
 }
 
 #[cfg(test)]
@@ -1254,7 +1153,7 @@ errors: No known data errors
         ];
         assert!(check_review("123", &reviewed, "123", &now).is_ok());
         // The cache disk went elsewhere after the review: its slot is now
-        // another disk's, which must not be wiped.
+        // another disk's, which the review didn't name.
         let moved = [member("wwn-a", "A"), member("wwn-b", "B")];
         assert_eq!(
             check_review("123", &reviewed, "123", &moved).unwrap_err().0,

@@ -1,6 +1,7 @@
 <script lang="ts">
-  // One disk: its SMART attributes and self-tests, running a test now, and
-  // for an empty disk a burn-in before it holds anything.
+  // One disk: its SMART attributes and self-tests, running a test now, for
+  // an empty disk a burn-in before it holds anything, and for a disk with
+  // old data erasing it.
   import { api, finished, type BurnIn, type SmartDetails } from "../api/client";
   import type { StorageDisk } from "../api/generated/StorageDisk";
   import { describe, describeOperationError } from "../errors";
@@ -50,6 +51,10 @@
   }
   const empty = $derived(disk.role.kind === "empty");
   const running = $derived(!!burnIn && !burnIn.finished);
+  // Anything but the system's disks and a pool's: the root service refuses
+  // a disk that is mounted or held when it runs.
+  const erasable = $derived(!["empty", "system", "pool"].includes(disk.role.kind));
+  let eraseOpen = $state(false);
   let burnOpen = $state(false);
   let stopOpen = $state(false);
   let mode = $state("write");
@@ -95,6 +100,11 @@
           {#snippet trailing()}<Button onclick={() => (burnOpen = true)}>{burnIn ? t("burn-in-again") : t("burn-in-start")}</Button>{/snippet}
         </Row>
       {/if}
+    {/if}
+    {#if erasable && !running}
+      <Row icon="trash-2" title={t("disk-erase-why")} subtitle={t("disk-erase-hint")}>
+        {#snippet trailing()}<Button variant="destructive" onclick={() => (eraseOpen = true)}>{t("disk-erase")}</Button>{/snippet}
+      </Row>
     {/if}
     {#if error}
       <p class="error" role="alert">{error}</p>
@@ -163,6 +173,19 @@
     </div>
   {/snippet}
 </ChangeDialog>
+
+<ChangeDialog
+  bind:open={eraseOpen}
+  title={t("disk-erase-title", { disk: disk.disk.model || disk.disk.name })}
+  confirm={t("disk-erase-confirm")}
+  destructive
+  done={t("disk-erase-done", { disk: disk.disk.model || disk.disk.name })}
+  request={() => ({ operation: "disk-erase", params: { disk: disk.disk.id } })}
+  ondone={() => {
+    open = false;
+    onchanged();
+  }}
+/>
 
 <ChangeDialog
   bind:open={stopOpen}

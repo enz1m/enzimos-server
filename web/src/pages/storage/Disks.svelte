@@ -2,7 +2,6 @@
   import { onMount } from "svelte";
   import { api, type BurnIn, type SmartDetails } from "../../lib/api/client";
   import type { StorageOverview } from "../../lib/api/generated/StorageOverview";
-  import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
   import DiskDetails from "../../lib/storage/DiskDetails.svelte";
   import { bytes } from "../../lib/format";
   import { t } from "../../lib/i18n";
@@ -49,14 +48,6 @@
   const unused = $derived(storage.disks.filter((d) => d.role.kind === "empty"));
   const inUse = $derived(storage.disks.filter(ours));
   const foreign = $derived(storage.disks.filter((d) => d.role.kind !== "empty" && !ours(d)));
-  // Disks a pool let go of that couldn't be cleared yet.
-  const cleanups = $derived(storage.cleanups ?? []);
-  const diskName = (id: string, byId: string) => {
-    const d = storage.disks.find((x) => x.disk.id === id);
-    return d ? d.disk.model || d.disk.name : byId.split("/").pop() ?? byId;
-  };
-  let retrying = $state<{ disk: string; name: string } | null>(null);
-  let retryOpen = $state(false);
   const healthTone = { good: "success", attention: "warning", failing: "error", unknown: "neutral" } as const;
 </script>
 
@@ -82,22 +73,6 @@
   </Row>
 {/snippet}
 
-{#if cleanups.length}
-  <Section title={t("disks-cleanup-title")} description={t("disks-cleanup-description")}>
-    {#each cleanups as c (c.disk)}
-      <Row icon="hard-drive" title={diskName(c.disk, c.byId)} subtitle={t("disks-cleanup-row", { pool: c.pool, reason: c.reason })}>
-        {#snippet trailing()}
-          <Button
-            onclick={() => {
-              retrying = { disk: c.disk, name: diskName(c.disk, c.byId) };
-              retryOpen = true;
-            }}>{t("disks-cleanup-retry")}</Button
-          >
-        {/snippet}
-      </Row>
-    {/each}
-  </Section>
-{/if}
 {#if unused.length}
   <Section title={t("disks-unused-title")} description={t("disks-unused-description")}>
     {#each unused as d (d.disk.id)}{@render disk(d, false)}{/each}
@@ -113,16 +88,6 @@
     {#each foreign as d (d.disk.id)}{@render disk(d, true)}{/each}
   </Section>
 {/if}
-
-<ChangeDialog
-  bind:open={retryOpen}
-  title={t("disks-cleanup-retry-title", { disk: retrying?.name ?? "" })}
-  confirm={t("disks-cleanup-confirm")}
-  destructive
-  done={t("disks-cleanup-done", { disk: retrying?.name ?? "" })}
-  request={() => (retrying ? { operation: "disk-cleanup", params: { disk: retrying.disk } } : null)}
-  ondone={() => onchanged()}
-/>
 
 {#if chosen}
   <DiskDetails bind:open={detailsOpen} disk={chosen} burnIn={burnInOf(chosen.disk.id)} {loadSmart} onchanged={() => { refreshBurnIns(); onchanged(); }} />

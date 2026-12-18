@@ -227,13 +227,12 @@ fn largest(disks: &[ArrayDisk]) -> u64 {
 /// unlocked passphrase disk. The mapping is left open.
 pub fn prepare_disk(
     array: &ArrayConfig,
-    id: &str,
-    by_id: &str,
-    size_bytes: u64,
+    disk: &super::pools::PlannedDisk,
     mount: &str,
     label: &str,
 ) -> Result<ArrayDisk, Refusal> {
-    run("command-failed", "wipefs", &["--all", by_id])?;
+    let (id, by_id, size_bytes) = (disk.id.as_str(), disk.by_id.as_str(), disk.size_bytes);
+    super::erase::erase(disk)?;
     run(
         "command-failed",
         "sh",
@@ -784,8 +783,9 @@ fn set_parity(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result
         .parity_disk
         .clone()
         .ok_or_else(|| Refusal("plan-invalid", "no parity disk".into()))?;
-    if plan["disks"][0]["id"] != disk.id.as_str() || plan["disks"][0]["byId"] != disk.by_id.as_str()
-    {
+    let planned: [super::import::ImportDisk; 1] = serde_json::from_value(plan["disks"].clone())
+        .map_err(|e| Refusal("plan-invalid", e.to_string()))?;
+    if planned[0].id != disk.id || planned[0].by_id != disk.by_id {
         return Err(Refusal("plan-stale", "the parity disk changed".into()));
     }
     let inventory = inventory::gather(&durable)?;
@@ -799,14 +799,7 @@ fn set_parity(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result
     progress("erasing");
     let mount = format!("{ARRAY_ROOT}/{pool}/parity");
     std::fs::create_dir_all(&mount).map_err(|e| Refusal("command-failed", e.to_string()))?;
-    disk = prepare_disk(
-        &array,
-        &disk.id,
-        &disk.by_id,
-        disk.size_bytes,
-        &mount,
-        "snapraid",
-    )?;
+    disk = prepare_disk(&array, &(&planned[0]).into(), &mount, "snapraid")?;
     progress("formatting");
     let unit = unit_name(&mount)?;
     let at_boot = !encrypted(&array);

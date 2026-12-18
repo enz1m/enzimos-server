@@ -25,7 +25,7 @@ export function roleLabel(role: DiskRole): { label: string; tone: Tone } {
     case "proxmoxLvmThin":
       return { label: t("role-proxmox"), tone: "neutral" };
     case "plainData":
-      return { label: t("role-plain", { filesystem: role.filesystem }), tone: "neutral" };
+      return { label: role.label ? t("role-plain-labelled", { filesystem: role.filesystem, label: role.label }) : t("role-plain", { filesystem: role.filesystem }), tone: "neutral" };
     case "unknown":
       return { label: t("role-unknown"), tone: "warning" };
   }

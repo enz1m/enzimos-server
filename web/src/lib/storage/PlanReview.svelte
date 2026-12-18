@@ -78,6 +78,8 @@
   {/if}
   {#if plan.erases === "replace"}
     <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-erases-replace", { serial: disks[0]?.serial ?? "" })}</span></p>
+  {:else if plan.erases === "disk"}
+    <p class="note danger"><Icon name="triangle-alert" size={16} /><span>{t("plan-erases-disk", { serial: disks[0]?.serial ?? "" })}</span></p>
   {:else if plan.erases === "parity"}
     <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-erases-parity", { serial: disks[0]?.serial ?? "" })}</span></p>
   {:else if typeof plan.erases === "string"}

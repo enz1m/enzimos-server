@@ -169,6 +169,7 @@ step-replace-sync = Updating the parity…
 plan-erases = Everything on these disks will be erased. Check that the serial numbers match the disks you mean to use.
 plan-erases-parity = The old Unraid parity on { $serial } is erased. The files on the data disks are not touched. Check that the serial number matches the disk you mean to use.
 plan-erases-replace = Everything on { $serial } is erased. The disk it replaces isn't written to.
+plan-erases-disk = Everything on { $serial } is erased: its partitions and all the data on them. This can't be undone. Check that the serial number matches the disk you mean to erase.
 plan-from-parity = Parity was last updated { $when }. Changes to files on { $serial } since then are lost.
 plan-replaces = Replaces
 plan-replacement = New disk
@@ -223,21 +224,20 @@ plan-commands = Commands
 ## Disks
 
 disks-page-title = Disks
-disks-page-description = Every disk in the server and what is on it. Disks from another system are never written.
-disks-cleanup-title = Disks to clear
-disks-cleanup-description = These disks left a pool but couldn't be cleared yet. Nothing on them was changed.
-disks-cleanup-row = Left { $pool }: { $reason }
-disks-cleanup-retry = Clear again…
-disks-cleanup-retry-title = Clear { $disk } again?
-disks-cleanup-confirm = Clear the disk
-disks-cleanup-done = { $disk } is cleared
+disks-page-description = Every disk in the server and what is on it. A disk with old data is only written when you erase it.
 disks-unused-title = Unused
 disks-unused-description = Empty disks, ready for a new pool.
 disks-in-use-title = In use
-disks-foreign-title = From another system
-disks-foreign-description = Never written. Import them to open their files read-only.
+disks-foreign-title = Unused, with old data
+disks-foreign-description = Import a pool or disk to open its files read-only, or erase a disk to use it in a pool. Nothing here is written unless you erase it.
 disk-line = { $device } · { $size } · { $transport }
 disk-unnamed = Unnamed disk
+disk-erase = Erase disk…
+disk-erase-why = Erase this disk
+disk-erase-hint = It still holds old data. Erasing removes its partitions and everything on them, so it can join a pool.
+disk-erase-title = Erase { $disk }?
+disk-erase-confirm = Erase disk
+disk-erase-done = { $disk } is erased
 role-empty = Unused
 role-system = System
 role-pool = Pool { $pool }
@@ -249,6 +249,7 @@ role-unraid-parity = Unraid parity
 role-unraid-flash = Unraid flash
 role-proxmox = Proxmox LVM
 role-plain = { $filesystem }
+role-plain-labelled = { $filesystem } “{ $label }”
 role-unknown = Unknown
 role-note-zfs-host = Last used by { $host }
 
@@ -262,7 +263,7 @@ pools-none-hint = { $count ->
     [one] 1 unused disk is ready for a pool.
    *[other] { $count } unused disks are ready for a pool.
 }
-pools-none-no-disks = Add an empty disk to create a pool.
+pools-none-no-disks = Add an empty disk, or erase one with old data under Disks, to create a pool.
 pool-summary = { $kind } · { $layout } · { $disks ->
     [one] 1 disk
    *[other] { $disks } disks
@@ -1119,7 +1120,7 @@ pool-change-disks = { $count ->
     [one] Choose a disk
    *[other] Choose { $count } disks or more
 }
-pool-change-no-disks = No empty disks. Add a disk to the server first.
+pool-change-no-disks = No empty disks. Add a disk to the server, or erase one with old data under Disks.
 pool-change-cache = Add an SSD read cache
 pool-change-cache-why = Keeps copies of often-read files on a fast disk. Safe: if the disk fails, nothing is lost, so one disk is enough.
 pool-change-cache-title = Add a read cache to { $name }
@@ -1147,7 +1148,7 @@ pool-change-attach-done = { $name } is taking the new disk in
 pool-change-upgrade = Replace a disk with a larger one
 pool-change-upgrade-why = Swap disks one at a time while the pool keeps its protection. Once every disk in a group is larger, the pool grows by itself.
 pool-change-upgrade-title = Replace a disk of { $name } with a larger one
-pool-change-upgrade-hint = The old disk stays in use until the new one holds a full copy, then it is emptied. Replace the others the same way.
+pool-change-upgrade-hint = The old disk stays in use until the new one holds a full copy, then it leaves the pool with its old data until you erase it. Replace the others the same way.
 pool-change-upgrade-old = Disk to take out
 pool-change-upgrade-new = Larger disk to put in
 pool-change-upgrade-confirm = Erase the new disk and replace
@@ -1160,17 +1161,17 @@ pool-change-special-warning = The special vdev becomes part of the pool for good
 pool-change-special-confirm = Erase and add the SSDs
 pool-change-special-done = Fast SSDs added to { $name }
 pool-change-remove-cache-title = Remove the read cache from { $name }?
-pool-change-remove-cache-hint = Nothing is lost: the cache only holds copies. The disk becomes empty.
+pool-change-remove-cache-hint = Nothing is lost: the cache only holds copies. The disk keeps its old data until you erase it.
 pool-change-remove-cache-confirm = Remove
 pool-change-remove-cache-done = Read cache removed from { $name }
 pool-change-delete = Delete this pool
-pool-change-delete-why = Erases everything in it and frees its disks.
+pool-change-delete-why = Deletes everything in it and frees its disks.
 pool-change-delete-title = Delete { $name }?
 pool-change-delete-hint = The review lists what depends on { $name }. Its shares and the apps that use it are removed first.
 pool-change-delete-warning = Every file, snapshot and backup in { $name } is deleted for good. Copy anything you need first.
 pool-change-delete-type = Type { $name } to confirm
 pool-change-delete-confirm = Delete pool
-pool-change-delete-done = { $name } deleted; its disks are empty
+pool-change-delete-done = { $name } deleted; its disks keep their old data until you erase them
 step-pool-add = Adding the disks…
 step-pool-expand = Starting the expansion…
 step-pool-mirror = Attaching the disk…
@@ -1178,16 +1179,16 @@ step-pool-remove-device = Removing the disk…
 step-pool-stop-apps = Stopping and removing its apps…
 step-pool-remove-shares = Removing its shares…
 step-pool-destroy = Deleting the pool…
-step-pool-wipe = Emptying its disks…
+step-disk-erase = Erasing the disk…
 plan-step-checking-disks = Check that the disks are the ones you chose
 plan-step-pool-add = Add the disks to the pool
 plan-step-pool-expand = Widen the RAIDZ by one disk; it finishes in the background
 plan-step-pool-mirror = Attach the disk; the copy finishes in the background
-plan-step-pool-remove-device = Remove the cache disk and empty it
+plan-step-pool-remove-device = Take the cache disk out of the pool
 plan-step-pool-stop-apps = Stop and remove the apps that use it
 plan-step-pool-remove-shares = Remove its shares
 plan-step-pool-destroy = Delete the pool
-plan-step-pool-wipe = Empty its disks
+plan-step-disk-erase = Erase the whole disk
 plan-added = Adds
 plan-cache-safe = A cache only holds copies: losing it never loses data.
 plan-special-risk = Losing this special vdev loses the whole pool. It is a mirror, so one of its disks can fail safely.
@@ -1203,7 +1204,7 @@ plan-removes-snapshots = { $count ->
    *[other] { $count } snapshots deleted
 }
 plan-upgrade = The old disk stays in the pool until the new one holds a full copy.
-plan-removed-disks = Disk emptied
+plan-removed-disks = Leaves the pool
 
 ## Files
 

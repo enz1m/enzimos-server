@@ -9,7 +9,7 @@
 //! result are in a state file the dashboard reads.
 //!
 //! An unfinished burn-in claims its disk: every change that writes to disks
-//! (pools, replacements, parity, wiping) refuses a claimed disk when it runs,
+//! (pools, replacements, parity, erasing) refuses a claimed disk when it runs,
 //! not only when it is planned, and the unit holds the disk open exclusively
 //! so the kernel refuses other claims on it too. The claim ends only when the
 //! unit has really stopped.
@@ -719,7 +719,7 @@ mod tests {
                 .0,
             "disk-busy"
         );
-        // A wipe knows only the path.
+        // An erase knows only the path.
         assert!(claims_refuse(&records, [("", "/dev/disk/by-id/ata-A")]).is_err());
         assert!(claims_refuse(&records, [("wwn-b", "/dev/disk/by-id/ata-B")]).is_ok());
     }
