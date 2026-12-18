@@ -97,7 +97,13 @@ pub(super) fn probe(pool: &str, layout: &Layout, a: &Area) -> Result<VerifiedAre
     let mut seen = BTreeSet::new();
     let mut paths = Vec::new();
     for id in &a.legs {
-        if layout.retired.iter().any(|m| &m.records_guid == id) {
+        if let Some(retired) = layout.retired.iter().find(|m| &m.records_guid == id) {
+            require(
+                !Path::new(&lv_path(pool, retired, &a.fs_uuid))
+                    .try_exists()
+                    .map_err(unavailable)?,
+                "retired area leg is active",
+            )?;
             let d = a
                 .devices
                 .get(id)
@@ -276,12 +282,32 @@ impl Store {
         }
         let mut statuses = Vec::new();
         for a in &layout.areas {
-            let verified = probe(pool, &layout, a)?;
-            let dir = path(pool, &a.fs_uuid);
             let degraded = a
                 .legs
                 .iter()
                 .any(|id| layout.retired.iter().any(|m| m.records_guid == *id));
+            if degraded
+                && (a.preset == enzimos_server_protocol::SmartPreset::Fast
+                    || a.legs
+                        .iter()
+                        .all(|id| layout.retired.iter().any(|m| m.records_guid == *id)))
+            {
+                require(
+                    !mounted(&path(pool, &a.fs_uuid), &a.fs_uuid, 5)?,
+                    "lost area still mounted",
+                )?;
+                statuses.push(SmartArea {
+                    id: a.fs_uuid.clone(),
+                    preset: a.preset,
+                    readable: false,
+                    writable: false,
+                    redundancy: 0,
+                    salvage: enzimos_server_protocol::Salvage::Unknown,
+                });
+                continue;
+            }
+            let verified = probe(pool, &layout, a)?;
+            let dir = path(pool, &a.fs_uuid);
             let readonly = rescue || degraded || !verified.status.writable;
             if rescue {
                 let mounted_ids = command("findmnt", &["-rn", "-o", "UUID"])?;

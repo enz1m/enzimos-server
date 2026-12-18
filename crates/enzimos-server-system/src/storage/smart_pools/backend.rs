@@ -136,6 +136,30 @@ impl Operation {
             }
         }
         let (revision, layout) = s.resolution(id, &disks)?;
+        if owner {
+            let mounted = super::linux::command("findmnt", &["-rn", "-o", "UUID"])?;
+            require(
+                !layout
+                    .areas
+                    .iter()
+                    .any(|a| mounted.lines().any(|uuid| uuid.trim() == a.fs_uuid)),
+                "take pool offline before adjudication",
+            )?;
+            for m in head
+                .required
+                .iter()
+                .filter(|m| !selected.contains(&m.records_guid))
+            {
+                for area in &layout.areas {
+                    require(
+                        !Path::new(&super::activation::lv_path(id, m, &area.fs_uuid))
+                            .try_exists()
+                            .map_err(super::unavailable)?,
+                        "deactivate excluded legs before adjudication",
+                    )?;
+                }
+            }
+        }
         if self.kind.starts_with("smart-pool-disk-") && self.kind != "smart-pool-disk-add" {
             let (op, steps) = super::topology::plan(&layout, params, self.kind)?;
             return Ok(
