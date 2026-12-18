@@ -301,11 +301,12 @@ impl Service {
         request_id: String,
     ) -> Result<String, Error> {
         self.check_caller(&header, connection).await?;
-        let store = self.store.lock().await;
-        let record = store
-            .get(&request_id)
-            .ok_or_else(|| Error::Refused("not-found: no such operation".into()))?;
-        Ok(Self::public(record))
+        let record = self
+            .store
+            .lock()
+            .await
+            .status(&request_id, (self.clock)())?;
+        Ok(Self::public(&record))
     }
 
     /// Cancels an operation that has not started.

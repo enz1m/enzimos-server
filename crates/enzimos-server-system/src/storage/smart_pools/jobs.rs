@@ -822,6 +822,7 @@ impl Store {
             .as_ref()
             .ok_or_else(|| invalid("missing destroy revision"))?;
         if !self.history(&job.pool)?.destroyed {
+            super::failpoint("destroy-intent")?;
             self.tombstone_for_job(base, &job.plan_digest)?;
         }
         self.execute(job, provider)?;

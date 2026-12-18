@@ -255,14 +255,32 @@ impl Store {
         Ok(record)
     }
 
+    // Called with the same store lock as submit. Persist terminal expiry
+    // even if the request never reached Submit, without cancelling a queue.
+    pub fn status(&mut self, id: &str, now: i64) -> Result<Record, Refusal> {
+        let record = self
+            .get(id)
+            .cloned()
+            .ok_or_else(|| refuse("not-found", "no such operation"))?;
+        if record.state == State::Planned
+            && now.saturating_sub(record.created_at) > PLAN_LIFETIME_SECONDS
+        {
+            return self.update(record, now, |r| {
+                r.state = State::Cancelled;
+                r.error = Some("plan-expired".into());
+                r.progress = "expired".into();
+            });
+        }
+        Ok(record)
+    }
+
     /// Queues a planned operation if `digest` matches its plan. Submitting
     /// again returns the current record; an uncertain one is refused.
     pub fn submit(&mut self, id: &str, digest: &str, now: i64) -> Result<Record, Refusal> {
-        let record = self
-            .records
-            .get(id)
-            .ok_or_else(|| refuse("not-found", "no such operation"))?
-            .clone();
+        let record = self.status(id, now)?;
+        if record.error.as_deref() == Some("plan-expired") {
+            return Err(refuse("plan-expired", "plan again"));
+        }
         if record.plan_sha256 != digest {
             return Err(refuse(
                 "plan-changed",
@@ -270,12 +288,7 @@ impl Store {
             ));
         }
         match record.state {
-            State::Planned => {
-                if now - record.created_at > PLAN_LIFETIME_SECONDS {
-                    return Err(refuse("plan-expired", "plan again"));
-                }
-                self.update(record, now, |r| r.state = State::Queued)
-            }
+            State::Planned => self.update(record, now, |r| r.state = State::Queued),
             State::Uncertain => Err(refuse(
                 "operation-uncertain",
                 "this operation was interrupted; check the system and plan again",
@@ -635,6 +648,27 @@ mod tests {
         assert_eq!(
             store.start(other, PLAN_LIFETIME_SECONDS).unwrap().state,
             State::Running
+        );
+    }
+
+    #[test]
+    fn unsubmitted_expiry_is_terminal_even_after_restart_and_clock_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path(), 0).unwrap();
+        let plan = store.plan(ID, "noop", "anna", json!({}), 0).unwrap();
+        assert_eq!(
+            store.status(ID, PLAN_LIFETIME_SECONDS).unwrap().state,
+            State::Planned
+        );
+        assert_eq!(
+            store.status(ID, PLAN_LIFETIME_SECONDS + 1).unwrap().state,
+            State::Cancelled
+        );
+        drop(store);
+        let mut store = Store::open(dir.path(), 0).unwrap();
+        assert_eq!(
+            store.submit(ID, &plan.plan_sha256, 0).unwrap_err().0,
+            "plan-expired"
         );
     }
 

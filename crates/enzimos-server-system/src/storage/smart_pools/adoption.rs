@@ -173,6 +173,36 @@ pub(super) fn adopt_groups(pool: &str, l: &Layout) -> Result<()> {
     }
     Ok(())
 }
+pub(super) fn unfinished(s: &Store, pool: &str, l: &Layout) -> Result<bool> {
+    let h = s.history(pool)?;
+    let Some(origin) = h.origin.as_ref() else {
+        return Ok(false);
+    };
+    let path = format!("pools/{pool}/adopting");
+    if h.destroyed
+        || !h.settled()
+        || s.pending_job(pool)?.is_some()
+        || activation::degraded(l)
+        || !s.journal.exists(&path)?
+        || !h.tip().is_some_and(|r| {
+            r.parent.as_ref() == Some(&origin.revision.digest)
+                && r.generation == origin.revision.generation + 1
+        })
+    {
+        return Ok(false);
+    }
+    let pending: Option<Revision> = s.journal.single(&path)?;
+    Ok(pending.as_ref() == Some(&origin.revision))
+}
+
+pub(super) fn finish(s: &mut Store, pool: &str, l: &Layout) -> Result<()> {
+    require(unfinished(s, pool, l)?, "no pending adoption")?;
+    adopt_groups(pool, l)?;
+    s.activate(pool, false)?;
+    s.journal
+        .replace(&format!("pools/{pool}/adopting"), &None::<Revision>)
+}
+
 pub(super) fn perform(s: &mut Store, plan: &Value) -> Result<Value> {
     let revision: Revision =
         serde_json::from_value(plan["params"]["revision"].clone()).map_err(invalid)?;
@@ -192,6 +222,10 @@ pub(super) fn perform(s: &mut Store, plan: &Value) -> Result<Value> {
         .cloned()
         .map(RecordDisk::open)
         .collect::<Result<Vec<_>>>()?;
+    // Positive, per-pool recovery evidence. A failed VG probe after
+    // completion is never authority to take ownership again.
+    s.journal
+        .replace(&format!("pools/{pool}/adopting"), &Some(&origin.revision))?;
     let r = s.commit(
         &pool,
         None,
@@ -201,7 +235,7 @@ pub(super) fn perform(s: &mut Store, plan: &Value) -> Result<Value> {
         &disks,
     )?;
     drop(disks);
-    adopt_groups(&pool, &layout)?;
-    s.activate(&pool, false)?;
+    super::failpoint("adopt-decision")?;
+    finish(s, &pool, &layout)?;
     Ok(json!(r))
 }

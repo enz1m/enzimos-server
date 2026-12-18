@@ -90,8 +90,8 @@ impl Operation {
             )?;
             let layout = s.verified_layout(id)?;
             require(
-                params["confirm"] == layout.name,
-                "type the adopted pool name",
+                super::adoption::unfinished(s, id, &layout)? && params["confirm"] == layout.name,
+                "no matching unfinished adoption",
             )?;
             return Ok(json!({"params":params,"layout":layout,"revision":h.tip()}));
         }
@@ -144,6 +144,12 @@ impl Operation {
         if self.kind == "smart-pool-job-control" {
             let j = s.pending_job(id)?.ok_or_else(|| invalid("no active job"))?;
             let action = s.stopped_action(&j)?;
+            if j.operation == enzimos_server_protocol::SmartOperation::SmartPoolDestroy {
+                require(
+                    params["confirm"] == j.layout.name,
+                    "confirm the pool name to resume destruction",
+                )?;
+            }
             require(
                 params["job"] == j.id
                     && matches!(action, "resume" | "cancel")
@@ -241,17 +247,31 @@ impl Operation {
                 }
             }
         }
+        require(
+            !super::adoption::unfinished(s, id, &layout)?,
+            "finish adoption first",
+        )?;
         if !owner {
             let degraded = super::activation::degraded(&layout);
             if degraded {
-                let choice = repair_choice(id, &layout)?;
+                let choice = repair_choice(s, &self.state, id, &layout)?;
                 let allowed = match self.kind {
                     "smart-fast-discard" => {
                         choice["action"] == "discard-fast" && params["area"] == choice["area"]
                     }
-                    "smart-pool-disk-add" => choice["action"] == "add",
+                    "smart-pool-disk-add" => {
+                        choice["action"] == "add"
+                            && choice["candidates"]
+                                .as_array()
+                                .is_some_and(|ids| ids.contains(&params["disk"]))
+                    }
                     "smart-pool-disk-replace" | "smart-pool-disk-rejoin" => {
-                        choice["action"] == "replace"
+                        choice["action"]
+                            == if self.kind == "smart-pool-disk-rejoin" {
+                                "rejoin"
+                            } else {
+                                "replace"
+                            }
                             && params["member"] == choice["member"]
                             && choice["targets"]
                                 .as_array()
@@ -260,6 +280,11 @@ impl Operation {
                     _ => false,
                 };
                 require(allowed, "repair the degraded pool before ordinary changes")?;
+            } else if layout.areas.is_empty() && layout.folders.is_empty() {
+                require(
+                    self.kind == "smart-pool-destroy",
+                    "release the empty pool first",
+                )?;
             } else {
                 super::activation::writable(id, &layout)?;
                 require(
@@ -365,8 +390,7 @@ impl Operation {
             }
             if params["action"] == "finish-import" {
                 let layout = s.verified_layout(id)?;
-                super::adoption::adopt_groups(id, &layout)?;
-                s.activate(id, false)?;
+                super::adoption::finish(&mut s, id, &layout)?;
                 return Ok(json!({"pool":id}));
             }
             if params["action"] == "finish-provision" {
@@ -814,7 +838,7 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
     )
 }
 
-fn repair_choice(pool: &str, l: &super::Layout) -> Result<Value> {
+fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -> Result<Value> {
     use enzimos_server_protocol::SmartPreset;
     if let Some(a) = l.areas.iter().find(|a| {
         a.preset == SmartPreset::Fast
@@ -831,18 +855,94 @@ fn repair_choice(pool: &str, l: &super::Layout) -> Result<Value> {
     else {
         return Ok(Value::Null);
     };
+    let inspect = |reason: &str| Ok(json!({"action":"inspect","reason":reason}));
+    if m.disk.serial.is_empty() {
+        return inspect(
+            "The failed disk has no recorded serial. Check its identity at the console before repair.",
+        );
+    }
+    let Ok(legs) = super::topology::replacement_legs(pool, l, &m.records_guid) else {
+        return inspect(
+            "The surviving filesystems or their disk mappings could not be verified. Check mounts at the console.",
+        );
+    };
     let mut targets = Vec::new();
+    let mut rejoin = Vec::new();
     for spare in l
         .members
         .iter()
         .filter(|d| !l.areas.iter().any(|a| a.legs.contains(&d.records_guid)))
     {
-        let p = json!({"member":m.records_guid,"target":spare.records_guid,"confirm":m.disk.serial,"acceptSingleSurvivor":true});
-        let (_, steps) = super::topology::plan(l, &p, "smart-pool-disk-replace")?;
-        if super::topology::capacity(pool, l, &steps).is_ok() {
-            targets.push(&spare.records_guid);
+        let (_, free) = super::provision::report(pool, spare)?;
+        let space = super::placement::Space {
+            member: spare.records_guid.clone(),
+            disk_bytes: spare.disk.size_bytes,
+            free_extents: free,
+            reserved_extents: 0,
+        };
+        if super::topology::fits(&space, legs.iter().copied()).is_err() {
+            continue;
+        }
+        let same = spare.disk.id == m.disk.id;
+        let params = json!({"member":m.records_guid,"target":spare.records_guid,"confirm":m.disk.serial,"acceptSingleSurvivor":true});
+        super::topology::plan(
+            l,
+            &params,
+            if same {
+                "smart-pool-disk-rejoin"
+            } else {
+                "smart-pool-disk-replace"
+            },
+        )?;
+        if same {
+            rejoin.push(&spare.records_guid)
+        } else {
+            targets.push(&spare.records_guid)
         }
     }
+    let mut candidates = Vec::new();
+    let action = if !rejoin.is_empty() {
+        targets = rejoin;
+        "rejoin"
+    } else if !targets.is_empty() {
+        "replace"
+    } else {
+        if l.members.len() >= 32 {
+            return inspect(
+                "The pool has 32 members and no suitable spare. Check the disk layout at the console.",
+            );
+        }
+        let inventory = crate::storage::inventory::gather_with(&state.durable_checked()?, Some(s))?;
+        for entry in &inventory {
+            let Ok(disks) = crate::storage::pools::select_empty(
+                std::slice::from_ref(&entry.disk.id),
+                &inventory,
+            ) else {
+                continue;
+            };
+            let disk = &disks[0];
+            if disk.serial.is_empty() || l.members.iter().any(|x| x.disk.id == disk.id) {
+                continue;
+            }
+            // Only size and the validated GUID enter the blank extent ledger.
+            let mut prospective = m.clone();
+            prospective.disk = disk.clone();
+            if super::topology::fits(
+                &super::provision::blank_space(&prospective),
+                legs.iter().copied(),
+            )
+            .is_ok()
+            {
+                candidates.push(disk.id.clone());
+            }
+        }
+        if candidates.is_empty() {
+            return inspect(
+                "No suitable disk is available. Connect an unused disk with a unique identity, a serial and enough capacity for all copies and reserves.",
+            );
+        }
+        "add"
+    };
     let single = l.areas.iter().any(|a| {
         a.legs.contains(&m.records_guid)
             && a.legs
@@ -852,7 +952,7 @@ fn repair_choice(pool: &str, l: &super::Layout) -> Result<Value> {
                 == 2
     });
     Ok(
-        json!({"action":if targets.is_empty(){"add"}else{"replace"},"member":m.records_guid,"targets":targets,"single":single}),
+        json!({"action":action,"candidates":candidates,"member":m.records_guid,"targets":targets,"single":single}),
     )
 }
 
@@ -883,6 +983,16 @@ fn guidance(v: &Value) -> Value {
             "Member identities need review.",
             "Take the pool offline and deactivate excluded disks.",
             "Record the verified set. Excluded copies become stale.",
+        ),
+        "destroy" => (
+            "No protection levels remain.",
+            "Review the remaining disks.",
+            "Erase and release the empty pool so the disks can be reused.",
+        ),
+        "resume" if v["job"]["kind"] == "smart-pool-destroy" && state != "destroyed" => (
+            "Destruction stopped before erasure.",
+            "Confirm the pool and every disk.",
+            "Begin irreversible erasure of all listed disks and folders.",
         ),
         "resume" if state == "destroyed" => (
             "Erasure is incomplete.",
@@ -948,6 +1058,18 @@ fn guidance(v: &Value) -> Value {
             "Select an eligible empty disk.",
             "Prepare a spare without growing a level.",
         ),
+        "inspect" if v["repair"].is_object() => (
+            "Repair is paused.",
+            v["repair"]["reason"]
+                .as_str()
+                .unwrap_or("Check the enrolled disks and volume groups at the console."),
+            "Check again after correcting the problem.",
+        ),
+        "rejoin" => (
+            "A former member was enrolled as a spare.",
+            "Check both recorded identities.",
+            "Rebuild onto the newly enrolled disk.",
+        ),
         "replace" => (
             "A disk is missing.",
             "Select a verified spare.",
@@ -968,7 +1090,7 @@ fn guidance(v: &Value) -> Value {
     json!({"pool":v["pool"],"revision":v["revision"],"job":v["job"]["id"],"lifecycle":state,"action":action,"reason":reason,"prerequisite":prerequisite,"effect":effect})
 }
 
-struct Status(IntentMount);
+struct Status(IntentMount, StateFiles);
 impl Query for Status {
     fn name(&self) -> &'static str {
         "smart-pool-status"
@@ -993,6 +1115,16 @@ impl Query for Status {
                 };
                 let mut value = json!({"pool":id,"recordState":state,"schedule":s.schedule(&id)?,"revision":h.tip(),"job":job.as_ref().map(|j|json!({"id":j.id,"kind":j.operation,"name":j.layout.name,"planSha256":j.plan_digest}))});
                 if let Some(j) = &job {
+                    if j.operation == enzimos_server_protocol::SmartOperation::SmartPoolDestroy {
+                        value["job"]["members"] = json!(j.layout.members);
+                        value["job"]["folders"] = json!(
+                            j.layout
+                                .folders
+                                .iter()
+                                .map(|f| (&f.id, &f.name))
+                                .collect::<Vec<_>>()
+                        );
+                    }
                     let action = s.stopped_action(j)?;
                     value["nextAction"] = json!(action);
                     if action == "adjudicate" {
@@ -1021,15 +1153,12 @@ impl Query for Status {
                     let layout = s.verified_layout(&id)?;
                     let revision = h.tip().ok_or_else(|| invalid("missing head"))?;
                     value["inventory"] = inventory(&s, &id, &layout, revision)?;
-                    if super::activation::degraded(&layout) {
-                        value["repair"] = repair_choice(&id, &layout)
+                    if layout.areas.is_empty() && layout.folders.is_empty() {
+                        value["nextAction"] = json!("destroy");
+                    } else if super::activation::degraded(&layout) {
+                        value["repair"] = repair_choice(&s, &self.1, &id, &layout)
                             .unwrap_or_else(|_| json!({"action":"inspect"}));
-                    } else if h.origin.is_some()
-                        && layout
-                            .members
-                            .iter()
-                            .any(|m| super::provision::report(&id, m).is_err())
-                    {
+                    } else if super::adoption::unfinished(&s, &id, &layout)? {
                         value["recordState"] = json!("adopting");
                         value["provision"] =
                             json!({"action":"finish-import","confirm":layout.name});
@@ -1097,7 +1226,7 @@ pub fn register(
             state: state.clone(),
         });
     }
-    let mut queries = queries.with(Status(mount.clone()));
+    let mut queries = queries.with(Status(mount.clone(), state.clone()));
     for kind in [
         "smart-pool-space",
         "smart-pool-failure-preview",

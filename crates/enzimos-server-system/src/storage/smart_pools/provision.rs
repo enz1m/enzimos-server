@@ -45,7 +45,7 @@ fn lvm_id() -> Result<String> {
     ))
 }
 
-fn blank_space(m: &Member) -> Space {
+pub(super) fn blank_space(m: &Member) -> Space {
     // Allow room for GPT, both metadata areas and PE alignment.
     Space {
         member: m.records_guid.clone(),

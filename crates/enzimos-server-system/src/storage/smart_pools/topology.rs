@@ -110,7 +110,7 @@ pub(super) fn plan(l: &Layout, p: &Value, kind: &str) -> Result<(SmartOperation,
     });
     Ok((op, steps))
 }
-fn fits(space: &placement::Space, mut legs: impl Iterator<Item = u64>) -> Result<()> {
+pub(super) fn fits(space: &placement::Space, mut legs: impl Iterator<Item = u64>) -> Result<()> {
     let need = legs.try_fold(0u64, |sum, n| {
         sum.checked_add(n.div_ceil(placement::EXTENT))
             .ok_or_else(|| invalid("size overflow"))
@@ -119,6 +119,44 @@ fn fits(space: &placement::Space, mut legs: impl Iterator<Item = u64>) -> Result
         placement::available(space)? >= need,
         "aggregate replacement exceeds spare or recovery reserve",
     )
+}
+
+// Probe all affected filesystems even when no spare is present. A failed
+// probe is not evidence that a larger disk would fix the problem.
+pub(super) fn replacement_legs(pool: &str, l: &Layout, source: &str) -> Result<Vec<u64>> {
+    let mut legs = Vec::new();
+    for a in l
+        .areas
+        .iter()
+        .filter(|a| a.legs.iter().any(|id| id == source))
+    {
+        let dir = activation::path(pool, &a.fs_uuid);
+        require(mounted(&dir, &a.fs_uuid, 5)?, "relocation area offline")?;
+        let v = activation::probe(pool, l, a)?;
+        require(
+            v.bindings == a.devices && v.status.readable,
+            "relocation binding changed",
+        )?;
+        health::profiles(a.preset, a.legs.len())?;
+        let missing = a
+            .legs
+            .iter()
+            .filter(|id| l.retired.iter().any(|m| m.records_guid == **id))
+            .count();
+        require(
+            a.preset != SmartPreset::Fast
+                && (missing == 1 || (missing == 2 && a.preset == SmartPreset::SuperSafe)),
+            "unsupported survivor map",
+        )?;
+        legs.push(
+            a.devices
+                .get(source)
+                .ok_or_else(|| invalid("missing source binding"))?
+                .bytes,
+        );
+    }
+    require(!legs.is_empty(), "no verified replacement legs")?;
+    Ok(legs)
 }
 
 pub(super) fn capacity(pool: &str, l: &Layout, steps: &[Step]) -> Result<()> {
