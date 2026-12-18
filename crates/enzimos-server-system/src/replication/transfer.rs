@@ -49,7 +49,9 @@ fn due(l: &Link) -> Result<Value> {
         Ok(json!(jobs))
     })
 }
+static CREATING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 fn prepare(l: &Link, k: &str, v: &Value) -> Result<Value> {
+    let _creation = CREATING.try_lock().map_err(|_| deny())?;
     let grant = &v["grant"];
     let target = field(grant, "target")?;
     let parent = field(grant, "parentGuid")?;
@@ -396,6 +398,32 @@ pub fn watch() {
         return;
     };
     for (key, j) in jobs {
+        // After interruption, discard only the private snapshot marked
+        // with this journaled intent. No schedule automatically replays it.
+        if let Some(intent) = &j.intent
+            && let Ok(_guard) = CREATING.try_lock()
+            && let Ok(snapshot) = j.source.owned_snapshot(intent)
+        {
+            let _ = transaction(|db| {
+                let live = db
+                    .jobs
+                    .get_mut(&key)
+                    .filter(|live| live.intent.as_ref() == Some(intent))
+                    .ok_or_else(deny)?;
+                if let Some(end) = snapshot {
+                    live.retiring.push(Transfer {
+                        id: intent.clone(),
+                        generation: live.generation.clone(),
+                        end,
+                        base: None,
+                        created: now() as u64,
+                    });
+                }
+                live.intent = None;
+                live.status = "Snapshot creation interrupted. Check source storage.".into();
+                Ok(())
+            });
+        }
         if j.enabled && !j.pins.is_empty() && j.source.check(&j.limits, &j.pins, false).is_err() {
             let _ = transaction(|db| {
                 let live = db.jobs.get_mut(&key).ok_or_else(deny)?;
@@ -410,7 +438,12 @@ pub fn watch() {
             pipes::cancel(None, Some(&j.generation));
         }
         for old in j.retiring {
-            if j.source.release(&old).is_ok() {
+            if j.source.release(&old).is_err() {
+                let _ = transaction(|db| {
+                    db.jobs.get_mut(&key).ok_or_else(deny)?.status="Snapshot cleanup interrupted. Check foreign holds, clones and source space.".into();
+                    Ok(())
+                });
+            } else {
                 let _ = transaction(|db| {
                     db.jobs
                         .get_mut(&key)

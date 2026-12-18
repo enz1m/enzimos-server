@@ -186,20 +186,48 @@ impl Source {
         zfs(&["hold", &format!("enzimos-{tx}"), &name])?;
         Ok(id)
     }
+    // A missing snapshot is idempotent only after the parent GUID and a
+    // successful complete snapshot listing prove its absence.
+    pub fn owned_snapshot(&self, key: &str) -> Result<Option<u64>> {
+        let name = self.snapshot(key)?;
+        if snapshot_guid(&self.dataset)? != self.dataset_guid {
+            return Err(invalid());
+        }
+        let list = zfs(&[
+            "list",
+            "-H",
+            "-d",
+            "1",
+            "-t",
+            "snapshot",
+            "-o",
+            "name",
+            &self.dataset,
+        ])?;
+        if !list.lines().any(|n| n == name) {
+            return Ok(None);
+        }
+        if zfs(&[
+            "get",
+            "-H",
+            "-o",
+            "value",
+            "-s",
+            "local",
+            "dev.enzim:transfer",
+            &name,
+        ])? != key
+        {
+            return Err(invalid());
+        }
+        snapshot_guid(&name).map(Some)
+    }
     pub fn release(&self, tx: &Transfer) -> Result<()> {
         let name = self.snapshot(&tx.id)?;
-        if snapshot_guid(&name)? != tx.end
-            || zfs(&[
-                "get",
-                "-H",
-                "-o",
-                "value",
-                "-s",
-                "local",
-                "dev.enzim:transfer",
-                &name,
-            ])? != tx.id
-        {
+        let Some(live) = self.owned_snapshot(&tx.id)? else {
+            return Ok(());
+        };
+        if live != tx.end {
             return Err(invalid());
         }
         let tag = format!("enzimos-{}", tx.id);
@@ -447,6 +475,29 @@ impl Destination {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn resume_is_scoped_to_the_pinned_lineage_and_mode() {
+        let t = Transfer {
+            id: "a".repeat(32),
+            generation: "b".repeat(32),
+            base: Some(10),
+            end: 15,
+            created: 9,
+        };
+        let name = "tank/data@replica-a";
+        let decoded = "object = 0x1\noffset = 0x0\nbytes = 0x20000\ntoname = tank/data@replica-a\ntoguid = 0xf\nfromguid = 0xa\nrawok = true";
+        assert!(token_fields(decoded, name, &t, true).is_ok());
+        assert!(token_fields(decoded, name, &t, false).is_err());
+        assert!(token_fields(decoded, "other/data@replica-a", &t, true).is_err());
+        for invalid in [
+            decoded.replace("0xf", "0x1"),
+            decoded.replace("0xa", "0x2"),
+            format!("{decoded}\ntoguid = 15"),
+            format!("{decoded}\nsavedok = true"),
+        ] {
+            assert!(token_fields(&invalid, name, &t, true).is_err());
+        }
+    }
     #[test]
     fn only_dedicated_leaf_names() {
         assert_eq!(source_pool("tank/photos").unwrap(), "tank");
