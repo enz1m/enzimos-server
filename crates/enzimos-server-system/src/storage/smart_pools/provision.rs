@@ -171,7 +171,8 @@ fn init_member(pool: &str, m: &mut Member) -> Result<()> {
     let name = vg(pool, m);
     let _hold = erase::records_partition(&m.disk, &m.records_guid, &m.data_guid, false)?;
     command("lvmdevices", &["--devicesfile", DEVICES, "--adddev", &dev])?;
-    lvm(
+    super::linux::mutate_pv(
+        m,
         "pvcreate",
         &[
             "--uuid",
@@ -190,7 +191,8 @@ fn init_member(pool: &str, m: &mut Member) -> Result<()> {
         lvm("pvs", &["--noheadings", "-o", "pv_uuid", &dev])?.trim() == m.pv_uuid,
         "PV did not verify",
     )?;
-    lvm(
+    super::linux::mutate_pv(
+        m,
         "vgcreate",
         &[
             "--physicalextentsize",
@@ -397,12 +399,13 @@ fn ensure_area(pool: &str, layout: &Layout, area: &Area, legs: &[placement::Leg]
                 leg.extents <= placement::available(&space)?,
                 "recovery reserve unavailable",
             )?;
-            create.push((group, leg.extents));
+            create.push((m, group, leg.extents));
         }
         paths.push(path);
     }
-    for (group, size) in create {
-        lvm(
+    for (m, group, size) in create {
+        super::linux::mutate_pv(
+            m,
             "lvcreate",
             &[
                 // Only newly allocated extents may contain residual signatures.

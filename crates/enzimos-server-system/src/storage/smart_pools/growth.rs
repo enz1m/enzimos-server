@@ -1,7 +1,7 @@
 //! An entire reviewed cohort is reserved in Start before any LV changes.
 //! Use absolute targets. A crash between LV and filesystem resize is normal.
 use super::jobs::{Job, Observation, Step};
-use super::linux::{command, lvm, mounted};
+use super::linux::{command, mounted};
 use super::placement::{self, EXTENT, Space};
 use super::{Area, Layout, Member, Result, activation, health, invalid, require, unavailable};
 use std::collections::BTreeMap;
@@ -262,7 +262,8 @@ pub(super) fn run(j: &Job, step: &Step, apply: bool) -> Result<Observation> {
             command("btrfs", &["filesystem", "sync", &path])?;
         } else {
             super::provision::report(&j.pool, m)?;
-            lvm(
+            super::linux::mutate_pv(
+                m,
                 "lvextend",
                 &[
                     "-l",

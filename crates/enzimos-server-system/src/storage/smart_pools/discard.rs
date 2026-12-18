@@ -148,7 +148,7 @@ impl Store {
                     identity(pool, m, a)?.as_ref() == Some(&uuid),
                     "Fast LV changed",
                 )?;
-                lvm("lvremove", &["--yes", &lv])?;
+                super::linux::mutate_pv(m, "lvremove", &["--yes", &lv])?;
                 require(identity(pool, m, a)?.is_none(), "Fast LV not removed")?;
             }
         }

@@ -260,7 +260,8 @@ pub(super) fn apply(j: &Job, step: &Step) -> Result<()> {
                 .map_err(unavailable)?
             {
                 require(free >= src.bytes / placement::EXTENT, "spare too small")?;
-                lvm(
+                super::linux::mutate_pv(
+                    m,
                     "lvcreate",
                     &[
                         "--type",

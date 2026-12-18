@@ -158,11 +158,12 @@ pub(super) fn adopt_groups(pool: &str, l: &Layout) -> Result<()> {
             "foreign PV identity differs",
         )?;
         if fields[4] != local {
-            changes.push((vg, format!("local/extra_system_ids=[\"{}\"]", fields[4])));
+            changes.push((m, vg, format!("local/extra_system_ids=[\"{}\"]", fields[4])));
         }
     }
-    for (vg, config) in changes {
-        lvm(
+    for (m, vg, config) in changes {
+        super::linux::mutate_pv(
+            m,
             "vgchange",
             &["--yes", "--config", &config, "--systemid", local, &vg],
         )?;

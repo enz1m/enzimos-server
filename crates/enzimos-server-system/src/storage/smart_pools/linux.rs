@@ -19,6 +19,24 @@ pub(super) fn lvm(program: &str, args: &[&str]) -> Result<String> {
     scoped.extend(args);
     command(program, &scoped)
 }
+/// LVM tool exit alone does not force the component drive's volatile
+/// cache. Pin the verified PV and flush it before the job can record
+/// success or issue a dependent filesystem or membership change.
+pub(super) fn mutate_pv(m: &Member, program: &str, args: &[&str]) -> Result<()> {
+    use std::os::unix::fs::FileTypeExt;
+    let device = std::fs::File::open(pv(m)).map_err(unavailable)?;
+    require(
+        device
+            .metadata()
+            .map_err(unavailable)?
+            .file_type()
+            .is_block_device(),
+        "PV is not a block device",
+    )?;
+    lvm(program, args)?;
+    device.sync_all().map_err(unavailable)
+}
+
 pub(super) fn member<'a>(j: &'a Job, id: &str) -> Result<&'a Member> {
     j.layout
         .members
@@ -277,7 +295,7 @@ impl Provider for Linux {
                 lvm("vgchange", &["-an", &vg])?;
                 require(group_present(j, m)?, "missing volume group")?;
                 check_lvs(j, m)?;
-                lvm("vgremove", &["--yes", &vg])?;
+                mutate_pv(m, "vgremove", &["--yes", &vg])?;
             }
             Step::Erase { member: id } => {
                 let m = member(j, id)?;
