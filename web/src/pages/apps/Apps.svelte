@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CustomApps from "./CustomApps.svelte";
   import { untrack } from "svelte";
   import { api, screenshotUrl } from "../../lib/api/client";
   import type { AppDetails } from "../../lib/api/generated/AppDetails";
@@ -223,6 +224,7 @@
       bind:value={view}
       options={[
         { value: "store", label: t("apps-store") },
+        { value: "custom", label: "Custom" },
         { value: "installed", label: t("apps-installed", { count: apps.installed.length }) },
       ]}
     />
@@ -230,7 +232,9 @@
 </PageHeader>
 
 
-{#if view === "store"}
+{#if view === "custom"}
+  <CustomApps />
+{:else if view === "store"}
   {#if apps.catalogueProblem}
     <Section><Row icon="triangle-alert" title={t("apps-catalogue-problem")} subtitle={apps.catalogueProblem} /></Section>
   {/if}
