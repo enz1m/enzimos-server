@@ -30,11 +30,12 @@ const FW_CFG_ANSWERS: &str = "/sys/firmware/qemu_fw_cfg/by_name/opt/enzimos/serv
 const TARGET: &str = "/mnt";
 const LOG: &str = "/run/enzimos-server-installer.log";
 /// Units the installed server starts.
-const UNITS: [&str; 5] = [
+const UNITS: [&str; 6] = [
     "enzimos-server-tpm-seal.service",
     "NetworkManager.service",
     "enzimos-server-api.service",
     "enzimos-server-console.service",
+    "enzimos-server-full-access.service",
     "systemd-timesyncd.service",
 ];
 

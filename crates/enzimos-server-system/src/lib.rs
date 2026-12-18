@@ -10,6 +10,7 @@
 //! the system's state and plan again.
 
 pub mod apps;
+pub mod automation;
 pub mod boot;
 pub mod config_backup;
 pub mod diagnostics;
@@ -25,6 +26,7 @@ pub mod service;
 pub mod settings;
 pub mod storage;
 pub mod timezone;
+pub mod totp;
 pub mod update;
 pub mod ups;
 pub mod vpn;

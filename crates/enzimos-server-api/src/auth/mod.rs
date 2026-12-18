@@ -2,7 +2,7 @@
 
 pub mod limiter;
 pub mod password;
-pub mod totp;
+pub use enzimos_server_system::totp;
 
 use std::net::SocketAddr;
 

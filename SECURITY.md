@@ -23,7 +23,7 @@ Security boundaries we treat as vulnerabilities when crossed:
   administrator role, reaching administrator operations.
 - A paired desktop reading another desktop's backups or using a feature it
   wasn't granted.
-- The API (which runs unprivileged) or an app container getting root on the
+- The API (which runs unprivileged) or an app container gaining unauthorized root on the
   server, or getting past the policy checks in `dev.enzim.ServerSystem1`.
 - An app template getting past the catalogue policy: a privileged container,
   host paths it didn't declare, or an image that isn't pinned by digest.
@@ -35,3 +35,25 @@ Security boundaries we treat as vulnerabilities when crossed:
 Apps from the catalogue are third-party software. Report their own
 vulnerabilities upstream, and tell us if a template exposes them more than it
 should.
+
+## Optional full access
+
+Anyone at the server keyboard can press Alt+F2 to enroll or replace the
+server's root authenticator. Physical access is trusted. Protect the console
+and any remote management interface that provides a virtual keyboard or
+screen. A root shell can also use `enzimos-server full-access enable`,
+`rotate` or `disable`. The dashboard cannot enroll this authenticator.
+
+Full access is off by default. When enabled, a dashboard administrator who
+also holds the server authenticator can deliberately run a script or open
+a terminal as host root. This is an explicit exception to the usual limits
+on administrator operations. The web service remains unprivileged. Neither
+ordinary login codes nor recovery codes authorize full access.
+
+A root code does not authenticate the text displayed by a compromised
+dashboard. During approval a compromised dashboard can capture the code
+or substitute another action. It can also control an open root terminal.
+Armed schedules outlive sign-out and dashboard account changes. Disable
+full access or rotate the server authenticator to revoke those approvals.
+Root commands can change any file, bypass resource limits, persist outside
+their unit and alter local logs. Revocation cannot undo those changes.

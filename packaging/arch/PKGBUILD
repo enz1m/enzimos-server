@@ -65,6 +65,9 @@ package_enzimos-server-system() {
              enzimos-mergerfs enzimos-snapraid cryptsetup nfs-utils nut hdparm wireguard-tools wsdd)
     cd "enzimos-server-$pkgver"
     install -Dm755 "$srcdir/target/release/enzimos-server-system" "$pkgdir/usr/lib/enzimos-server/enzimos-server-system"
+    install -Dm755 "$srcdir/target/release/enzimos-server" "$pkgdir/usr/bin/enzimos-server"
+    install -Dm644 packaging/systemd/enzimos-server-full-access.service -t "$pkgdir/usr/lib/systemd/system"
+    ln -s /dev/null "$pkgdir/usr/lib/systemd/system/getty@tty2.service"
     install -Dm644 packaging/systemd/enzimos-server-system.service -t "$pkgdir/usr/lib/systemd/system"
     install -Dm644 packaging/systemd/10-enzimos-network.conf -t "$pkgdir/usr/lib/systemd/system/NetworkManager.service.d"
     install -Dm644 packaging/systemd/10-enzimos-vpn.conf -t "$pkgdir/usr/lib/systemd/system/docker.service.d"

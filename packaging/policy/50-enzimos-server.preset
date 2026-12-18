@@ -2,6 +2,7 @@ enable enzimos-server-api.service
 enable enzimos-server-system.service
 # The local console is the server's display manager.
 enable enzimos-server-console.service
+enable enzimos-server-full-access.service
 disable greetd.service
 # No firewall by default: each feature keeps itself off the network where it
 # must (apps' AI endpoint, host-network apps' web ports). An administrator who

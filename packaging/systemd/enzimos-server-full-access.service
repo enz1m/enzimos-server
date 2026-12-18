@@ -1,0 +1,31 @@
+[Unit]
+Description=Local full access enrollment
+After=systemd-user-sessions.service getty@tty2.service
+Conflicts=getty@tty2.service
+RequiresMountsFor=/var/lib/enzimos-server-automation
+
+[Service]
+ExecStart=/usr/bin/enzimos-server --local-menu
+TTYPath=/dev/tty2
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+StandardInput=tty-fail
+StandardOutput=tty
+StandardError=tty
+Restart=always
+RestartSec=2
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/enzimos-server-automation
+PrivateNetwork=yes
+CapabilityBoundingSet=
+RestrictNamespaces=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+
+[Install]
+WantedBy=multi-user.target
