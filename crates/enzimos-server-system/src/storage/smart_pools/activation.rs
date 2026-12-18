@@ -43,7 +43,7 @@ pub(super) fn check_inventory(members: &[Member]) -> Result<()> {
 pub fn path(pool: &str, area: &str) -> String {
     format!("/run/enzimos-server/pools/{pool}/a{area}")
 }
-fn private_dir(name: &str) -> Result<()> {
+pub(super) fn private_dir(name: &str) -> Result<()> {
     let root = crate::safe_fs::open_dir(Path::new("/run")).map_err(unavailable)?;
     let relative = Path::new(name).strip_prefix("/run").map_err(invalid)?;
     let fd = crate::safe_fs::ensure_dirs(&root, relative, 0o700).map_err(unavailable)?;
@@ -58,7 +58,7 @@ pub(super) fn lv_path(pool: &str, m: &Member, area: &str) -> String {
     format!("/dev/{}/a{area}", vg(pool, m))
 }
 
-fn super_identity(out: &str, area: &str) -> Result<(u64, String)> {
+pub(super) fn super_identity(out: &str, area: &str) -> Result<(u64, String)> {
     let field = |key: &str| -> Result<&str> {
         let mut matches = out.lines().filter_map(|line| {
             let mut f = line.split_whitespace();

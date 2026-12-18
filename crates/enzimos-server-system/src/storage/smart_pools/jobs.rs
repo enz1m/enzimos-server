@@ -21,6 +21,14 @@ pub struct Job {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Step {
+    Reconfigure {
+        area: String,
+        source: String,
+        target: Option<String>,
+    },
+    RetireMember {
+        source: String,
+    },
     NewArea {
         area: super::Area,
         legs: Vec<super::placement::Leg>,

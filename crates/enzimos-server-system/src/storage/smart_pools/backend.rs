@@ -121,6 +121,12 @@ impl Operation {
             }
         }
         let (revision, layout) = s.resolution(id, &disks)?;
+        if self.kind.starts_with("smart-pool-disk-") && self.kind != "smart-pool-disk-add" {
+            let (op, steps) = super::topology::plan(&layout, params, self.kind)?;
+            return Ok(
+                json!({"params":params,"revision":revision,"layout":layout,"operation":op,"steps":steps}),
+            );
+        }
         if self.kind == "smart-pool-schedule-set" {
             require(
                 params["days"].as_u64().is_some_and(|n| n <= 365),
@@ -222,6 +228,11 @@ impl Operation {
                 s.run_allocation(&j, Some(&plan["reservation"]))?;
                 s.activate(id, false)?;
                 return Ok(json!({"pool":id}));
+            }
+            "smart-pool-disk-remove" | "smart-pool-disk-replace" | "smart-pool-disk-rejoin" => {
+                let steps = serde_json::from_value(plan["steps"].clone()).map_err(invalid)?;
+                let op = serde_json::from_value(plan["operation"].clone()).map_err(invalid)?;
+                s.begin_job(&base, &layout, op, &digest, steps)?;
             }
             "smart-pool-grow" => {
                 let steps = serde_json::from_value(plan["steps"].clone()).map_err(invalid)?;
@@ -455,6 +466,9 @@ pub fn register(
         "smart-pool-schedule-set",
         "smart-pool-area-create",
         "smart-pool-disk-add",
+        "smart-pool-disk-remove",
+        "smart-pool-disk-replace",
+        "smart-pool-disk-rejoin",
         "smart-pool-grow",
         "smart-pool-create",
         "smart-pool-scrub",

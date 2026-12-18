@@ -16,6 +16,7 @@ pub mod provision;
 pub mod readiness;
 mod records;
 mod store;
+mod topology;
 
 pub use assembly::{Assembly, MemberState};
 pub use media::RecordDisk;

@@ -731,3 +731,25 @@ fn erased_prefix_does_not_hide_the_tail_of_either_slot() {
         assert!(matches!(d.slot(index).unwrap(), Slot::Corrupt(None)));
     }
 }
+
+#[test]
+fn relocation_preserves_the_profile_minimum_and_requires_an_independent_target() {
+    let (_dir, _s, _pool, mut l, _d, _f) = setup();
+    let mut p = serde_json::json!({"member":l.members[0].records_guid,"confirm":l.members[0].disk.serial,"target":l.members[1].records_guid});
+    assert!(topology::plan(&l, &p, "smart-pool-disk-remove").is_err());
+    assert!(topology::plan(&l, &p, "smart-pool-disk-replace").is_err());
+    l.members.push(member(3));
+    p["target"] = serde_json::json!(l.members[2].records_guid);
+    let (_, steps) = topology::plan(&l, &p, "smart-pool-disk-replace").unwrap();
+    assert!(matches!(
+        steps.as_slice(),
+        [
+            jobs::Step::Reconfigure { .. },
+            jobs::Step::Scrub { .. },
+            jobs::Step::RetireMember { .. }
+        ]
+    ));
+    l.retired.push(l.members.remove(0));
+    l.areas[0].preset = SmartPreset::Fast;
+    assert!(topology::plan(&l, &p, "smart-pool-disk-replace").is_err());
+}

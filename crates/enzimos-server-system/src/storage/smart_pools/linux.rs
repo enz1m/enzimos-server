@@ -15,14 +15,14 @@ pub(super) fn lvm(program: &str, args: &[&str]) -> Result<String> {
     scoped.extend(args);
     command(program, &scoped)
 }
-fn member<'a>(j: &'a Job, id: &str) -> Result<&'a Member> {
+pub(super) fn member<'a>(j: &'a Job, id: &str) -> Result<&'a Member> {
     j.layout
         .members
         .iter()
         .find(|m| m.records_guid == id)
         .ok_or_else(|| invalid("member not enrolled"))
 }
-fn area_path(j: &Job, id: &str) -> Result<String> {
+pub(super) fn area_path(j: &Job, id: &str) -> Result<String> {
     require(
         j.layout.areas.iter().any(|a| a.fs_uuid == id),
         "unknown area",
@@ -168,6 +168,10 @@ struct Linux {
 impl Provider for Linux {
     fn observe(&mut self, j: &Job, step: &Step) -> Result<Observation> {
         Ok(match step {
+            Step::Reconfigure { .. } | Step::RetireMember { .. } => {
+                super::topology::observe(j, step)?
+            }
+
             Step::Extend { .. } | Step::Resize { .. } => super::growth::run(j, step, false)?,
             Step::Scrub { area } => {
                 require(mounted(&area_path(j, area)?, area, 5)?, "area unavailable")?;
@@ -222,6 +226,8 @@ impl Provider for Linux {
 
     fn apply(&mut self, j: &Job, step: &Step) -> Result<()> {
         match step {
+            Step::Reconfigure { .. } => super::topology::apply(j, step)?,
+
             Step::Extend { .. } | Step::Resize { .. } => {
                 super::growth::run(j, step, true)?;
             }
@@ -300,6 +306,20 @@ impl Store {
             self.run_allocation(&j, None)?;
             self.activate(pool, false)?;
             return Ok(());
+        }
+        if matches!(
+            j.operation,
+            SmartOperation::SmartPoolDiskRemove
+                | SmartOperation::SmartPoolDiskReplace
+                | SmartOperation::SmartPoolDiskRejoin
+        ) {
+            return self.run_topology(
+                &j,
+                &mut Linux {
+                    fingerprints: Default::default(),
+                    scrubbed: Default::default(),
+                },
+            );
         }
         if j.operation != SmartOperation::SmartPoolDestroy {
             self.activate(pool, false)?;
