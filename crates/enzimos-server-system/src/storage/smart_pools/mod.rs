@@ -16,6 +16,7 @@ mod journal;
 mod linux;
 mod manifest;
 mod media;
+mod overlay;
 pub mod placement;
 pub mod provision;
 pub mod readiness;

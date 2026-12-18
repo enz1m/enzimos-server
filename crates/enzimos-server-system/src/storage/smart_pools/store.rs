@@ -207,6 +207,13 @@ impl Store {
         Self::load(Journal::open_mode(mount, true)?)?.activate(pool, true)
     }
 
+    pub fn recovered(
+        mount: IntentMount,
+        pool: &str,
+    ) -> Result<Vec<enzimos_server_protocol::SmartArea>> {
+        Self::load(Journal::open_mode(mount, true)?)?.activate_view(pool, true, true)
+    }
+
     pub(super) fn review(mount: IntentMount) -> Result<Self> {
         let mut journal = Journal::open(mount)?;
         journal.review = true;

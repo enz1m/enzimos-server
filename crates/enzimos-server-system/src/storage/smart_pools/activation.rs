@@ -273,6 +273,16 @@ impl Store {
     /// Rescue is pre-replay and read-only. It never mounts a folder or
     /// starts a consumer. A normal boot never promotes a rescue mount.
     pub fn activate(&mut self, pool: &str, rescue: bool) -> Result<Vec<SmartArea>> {
+        self.activate_view(pool, rescue, false)
+    }
+
+    pub(super) fn activate_view(
+        &mut self,
+        pool: &str,
+        rescue: bool,
+        recovered: bool,
+    ) -> Result<Vec<SmartArea>> {
+        require(!recovered || rescue, "overlay requires rescue mode")?;
         require(self.journal.rescue == rescue, "wrong journal access mode")?;
         let layout = if rescue {
             self.verified_layout(pool)?
@@ -408,7 +418,12 @@ impl Store {
                 } else {
                     "rw,nodev,nosuid,noexec,subvolid=5"
                 };
-                verified.mount(opts, &dir)?;
+                if recovered {
+                    require(!degraded, "recovered view requires every leg")?;
+                    super::overlay::mount(&verified.paths, &dir, &a.fs_uuid)?;
+                } else {
+                    verified.mount(opts, &dir)?;
+                }
             } else {
                 require(!rescue, "rescue requires an unmounted area")?;
             }
