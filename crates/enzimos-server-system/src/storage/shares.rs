@@ -182,9 +182,32 @@ pub fn avahi(shares: &[ShareConfig]) -> Option<String> {
     Some(out)
 }
 
+fn smart_include(path: &str) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|m| m.is_file() && m.uid() == 0 && m.mode() & 0o077 == 0 && m.len() > 0)
+}
+
+#[test]
+fn invalid_smart_include_is_omitted() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("config");
+    std::fs::write(&p, "[bad]").unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(!smart_include(p.to_str().unwrap()));
+    let link = d.path().join("link");
+    symlink(p, &link).unwrap();
+    assert!(!smart_include(link.to_str().unwrap()));
+}
+
 /// Writes `smb.conf` from the durable and imported shares and makes Samba
 /// use it: running while there are shares, stopped otherwise.
 pub fn apply(state: &StateFiles) -> Result<(), Refusal> {
+    apply_config(state).map(drop)
+}
+
+pub(super) fn apply_config(state: &StateFiles) -> Result<bool, Refusal> {
     let mut shares = state.durable_checked()?.shares;
     for share in &shares {
         crate::apps::boundary::check_share(state, Path::new(&share.path))?;
@@ -192,29 +215,30 @@ pub fn apply(state: &StateFiles) -> Result<(), Refusal> {
     shares.extend(state.runtime().imports.into_iter().flat_map(|i| i.shares));
     let mut config = render(&shares);
     let include = super::smart_pools::readiness::INCLUDE;
-    let smart = if let Ok(meta) = std::fs::symlink_metadata(include) {
-        use std::os::unix::fs::MetadataExt;
-        if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o077 != 0 {
-            return Err(Refusal(
-                "share-config-failed",
-                "invalid Smart share include".into(),
-            ));
-        }
-        config.push_str(&format!("[global]\n\tinclude = {include}\n"));
-        meta.len() > 0
-    } else {
-        false
-    };
+    let mut smart = smart_include(include);
     let temporary = format!("{SMB_CONF}.new");
     std::fs::create_dir_all("/etc/samba")
         .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
-    std::fs::write(&temporary, &config)
-        .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
-    run(
-        "share-config-failed",
-        "testparm",
-        &["-s", "--suppress-prompt", &temporary],
-    )?;
+    let validate = |text: &str| {
+        std::fs::write(&temporary, text)
+            .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
+        run(
+            "share-config-failed",
+            "testparm",
+            &["-s", "--suppress-prompt", &temporary],
+        )
+    };
+    if smart {
+        let classic = config.len();
+        config.push_str(&format!("[global]\n\tinclude = {include}\n"));
+        if validate(&config).is_err() {
+            config.truncate(classic);
+            smart = false;
+        }
+    }
+    if !smart {
+        validate(&config)?;
+    }
     std::fs::rename(&temporary, SMB_CONF)
         .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
     // The server zone opens SMB (and WS-Discovery, which lets Windows list
@@ -264,7 +288,8 @@ pub fn apply(state: &StateFiles) -> Result<(), Refusal> {
             let _ = std::fs::remove_file(AVAHI_SMB);
         }
     }
-    super::nfs::apply(&shares)
+    super::nfs::apply(&shares)?;
+    Ok(smart)
 }
 
 /// Whether `name` is a share login this server created.

@@ -147,7 +147,11 @@ fn reload() -> Result<()> {
         }
     }
     replace(INCLUDE, config.as_bytes())?;
-    shares::apply(&StateFiles::system())
+    let included = shares::apply_config(&StateFiles::system())?;
+    require(
+        config.is_empty() || included,
+        "Smart exports rejected by Samba",
+    )
 }
 
 pub fn check(id: &str) -> Result<()> {
@@ -176,6 +180,19 @@ pub fn withdraw(id: &str) -> Result<()> {
     }
     if Path::new(&closing).try_exists().map_err(unavailable)? {
         std::fs::remove_file(closing).map_err(unavailable)?;
+    }
+    Ok(())
+}
+
+pub(super) fn stop_pool(pool: &str) -> Result<()> {
+    let ids = {
+        let _lock = runtime()?;
+        tracked()?
+    };
+    for id in ids {
+        if read(&id).is_ok_and(|b| b.pool == pool) {
+            stop(&id)?;
+        }
     }
     Ok(())
 }
