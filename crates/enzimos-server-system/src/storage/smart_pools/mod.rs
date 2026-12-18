@@ -24,6 +24,7 @@ mod records;
 mod snapshots;
 mod store;
 mod topology;
+pub mod writers;
 
 pub use assembly::{Assembly, MemberState};
 pub use media::RecordDisk;

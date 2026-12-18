@@ -6,7 +6,7 @@ use super::placement::{self, EXTENT, Space};
 use super::{Area, Layout, Member, Result, activation, health, invalid, require, unavailable};
 use std::collections::BTreeMap;
 
-const QUANTUM: u64 = if super::placement::STEP * EXTENT == 1 << 30 {
+pub(super) const QUANTUM: u64 = if super::placement::STEP * EXTENT == 1 << 30 {
     512 << 20
 } else {
     16 << 30
@@ -86,6 +86,7 @@ fn budget(pool: &str, layout: &Layout, a: &Area, already_allocated: bool) -> Res
         for key in [
             "bytes_used",
             "bytes_reserved",
+            "bytes_may_use",
             "bytes_pinned",
             "bytes_readonly",
         ] {
@@ -159,6 +160,19 @@ pub(super) fn plan(pool: &str, l: &Layout, p: &serde_json::Value) -> Result<Vec<
             .as_u64()
             .ok_or_else(|| invalid("missing budget"))?,
     )?;
+    exact_steps(pool, l, a, delta, &BTreeMap::new())
+}
+
+// The automatic path already charged CoW, metadata and protected slack.
+// Do not pass an exact step back through charge() and round it twice.
+pub(super) fn exact_steps(
+    pool: &str,
+    l: &Layout,
+    a: &Area,
+    delta: u64,
+    held: &BTreeMap<String, u64>,
+) -> Result<Vec<Step>> {
+    require(delta > 0 && delta % QUANTUM == 0, "invalid growth quantum")?;
     sync(pool, a)?;
     let v = activation::probe(pool, l, a)?;
     require(v.status.writable, "area frozen")?;
@@ -171,7 +185,7 @@ pub(super) fn plan(pool: &str, l: &Layout, p: &serde_json::Value) -> Result<Vec<
             member: member.clone(),
             disk_bytes: m.disk.size_bytes,
             free_extents,
-            reserved_extents: 0,
+            reserved_extents: held.get(&member).copied().unwrap_or_default(),
         })?;
         let (from, fs) = sizes(pool, m, &a.fs_uuid, devid)?;
         require(
