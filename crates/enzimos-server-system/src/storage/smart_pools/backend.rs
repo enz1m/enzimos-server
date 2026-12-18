@@ -349,9 +349,11 @@ impl Operation {
                 "type the pool name to confirm",
             )?;
         }
-        Ok(
-            json!({"params":params,"revision":revision,"layout":layout,"operation":self.kind,"interrupted":interrupted}),
-        )
+        let mut plan = json!({"params":params,"revision":revision,"layout":layout,"operation":self.kind,"interrupted":interrupted});
+        if owner {
+            plan["lossEpoch"] = json!(s.loss_epoch(id)?);
+        }
+        Ok(plan)
     }
 
     fn perform(&self, plan: &Value, progress: &ProgressFn) -> Result<Value> {
@@ -438,6 +440,9 @@ impl Operation {
                     &disks,
                 )?;
                 drop(disks);
+                if let Some(epoch) = plan["lossEpoch"].as_str() {
+                    s.acknowledge_loss(id, epoch)?;
+                }
                 s.follow_decision(id)?;
                 if s.pending_job(id)?.is_none() {
                     s.activate(id, false)?;

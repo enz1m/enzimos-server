@@ -1203,3 +1203,31 @@ fn replacing_a_folder_grant_set_fences_removed_users_across_rollback() {
             .unwrap()
     );
 }
+
+#[test]
+fn loss_persists_across_head_advance_and_ack_is_incident_specific() {
+    let (dir, mut s, p, l, d, _files) = setup();
+    let first = create(&mut s, &p, &l, &d).unwrap();
+    let old = nonce().unwrap();
+    let path = format!("pools/{p}/loss-epoch");
+    let members = vec![l.members[0].records_guid.clone()];
+    s.journal.replace(&path, &(&old, &members)).unwrap();
+    s.commit(
+        &p,
+        Some(&first),
+        SmartPoolGrow,
+        &digest(b"racing grow"),
+        &l,
+        &d,
+    )
+    .unwrap();
+    drop(s);
+    let s = Store::fixture(dir.path(), false).unwrap();
+    assert!(s.check_loss(&p).is_err());
+    s.acknowledge_loss(&p, &old).unwrap();
+    s.check_loss(&p).unwrap();
+    let new = nonce().unwrap();
+    s.journal.replace(&path, &(&new, &members)).unwrap();
+    assert!(s.acknowledge_loss(&p, &old).is_err());
+    assert!(s.check_loss(&p).is_err());
+}

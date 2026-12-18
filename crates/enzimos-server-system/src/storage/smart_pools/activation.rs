@@ -550,14 +550,50 @@ pub(super) fn protect(dir: &str, uuid: &str) -> Result<()> {
     Ok(())
 }
 
-fn marker(pool: &str, r: &super::Revision) -> String {
-    format!("pools/{pool}/loss-{}", r.txid)
+// A foreground decision can advance the head while the independent
+// watcher records a loss. Acknowledge only the exact reviewed incident,
+// never all loss through the current generation.
+fn outstanding(j: &super::journal::Journal, pool: &str) -> Result<Option<String>> {
+    let path = format!("pools/{pool}/loss-epoch");
+    if !j.exists(&path)? {
+        return Ok(None);
+    }
+    let (id, members): (String, Vec<String>) = j.single(&path)?;
+    require(
+        crate::operation::valid_id(&id)
+            && !members.is_empty()
+            && members.iter().all(|v| super::records::guid(v)),
+        "invalid loss epoch",
+    )?;
+    let ack = format!("pools/{pool}/loss-ack");
+    if j.exists(&ack)? && j.single::<String>(&ack)? == id {
+        return Ok(None);
+    }
+    Ok(Some(id))
 }
 impl Store {
+    pub(super) fn loss_epoch(&self, pool: &str) -> Result<Option<String>> {
+        outstanding(&self.journal, pool)
+    }
+    pub(super) fn acknowledge_loss(&self, pool: &str, reviewed: &str) -> Result<()> {
+        require(
+            self.loss_epoch(pool)?.as_deref() == Some(reviewed),
+            "member loss changed",
+        )?;
+        self.journal
+            .replace(&format!("pools/{pool}/loss-ack"), &reviewed.to_owned())?;
+        self.check_loss(pool)
+    }
     pub(super) fn check_loss(&self, pool: &str) -> Result<()> {
+        require(
+            self.loss_epoch(pool)?.is_none(),
+            "member loss requires owner adjudication",
+        )?;
         if let Some(r) = self.history(pool)?.tip() {
             require(
-                !self.journal.exists(&marker(pool, r))?,
+                !self
+                    .journal
+                    .exists(&format!("pools/{pool}/loss-{}", r.txid))?,
                 "member loss requires owner adjudication",
             )?;
         }
@@ -573,8 +609,9 @@ fn fence(j: &super::journal::Journal, pool: &str) -> Result<()> {
     let Some(head): Option<super::store::Decision> = j.single(&super::store::head(pool))? else {
         return Ok(());
     };
-    let mark = marker(pool, &head.revision);
-    let flagged = j.exists(&mark)?;
+    let mark = format!("pools/{pool}/loss-epoch");
+    let incident = outstanding(j, pool);
+    let flagged = !matches!(incident, Ok(None));
     let lost = head
         .required
         .iter()
@@ -588,35 +625,30 @@ fn fence(j: &super::journal::Journal, pool: &str) -> Result<()> {
     if lost.is_empty() && !flagged {
         return Ok(());
     }
-    let mut areas = Vec::new();
-    for entry in std::fs::read_dir(&dir).map_err(unavailable)? {
-        let name = entry.map_err(unavailable)?.file_name();
-        if let Some(id) = name
-            .to_str()
-            .and_then(|v| v.strip_prefix('a'))
-            .filter(|id| super::records::guid(id))
-        {
-            let p = path(pool, id);
-            if mounted(&p, id, 5)? {
-                areas.push((p, id.to_string()));
-            }
-        }
-    }
-    if areas.is_empty() {
-        return Ok(());
-    }
     let mut result = if flagged {
-        Ok(())
+        incident.map(|_| ())
     } else {
-        j.replace(&mark, &lost)
+        super::nonce().and_then(|id| j.replace(&mark, &(id, &lost)))
     };
     // Neither an unavailable service manager nor an intent I/O failure
     // should prevent protecting all other mounted areas.
     if let Err(e) = super::readiness::stop_pool(pool) {
         result = Err(e);
     }
-    for (p, id) in areas {
-        if let Err(e) = protect(&p, &id) {
+    for entry in std::fs::read_dir(&dir).map_err(unavailable)? {
+        let name = match entry {
+            Ok(entry) => entry.file_name(),
+            Err(e) => {
+                result = Err(unavailable(e));
+                continue;
+            }
+        };
+        if let Some(id) = name
+            .to_str()
+            .and_then(|v| v.strip_prefix('a'))
+            .filter(|id| super::records::guid(id))
+            && let Err(e) = protect(&path(pool, id), id)
+        {
             result = Err(e);
         }
     }
