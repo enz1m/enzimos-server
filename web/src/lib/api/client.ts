@@ -82,6 +82,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 }
 
 export const api = {
+  automation: <T>(body: unknown) => request<T>("POST", "/automation", body),
   health: () => request<Health>("GET", "/health"),
   session: () => request<Session>("GET", "/session"),
   setup: (setupToken: string, name: string, password: string, timeZone?: string) =>

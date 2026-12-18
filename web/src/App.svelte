@@ -19,6 +19,7 @@
   import Devices from "./pages/Devices.svelte";
   import Servers from "./pages/Servers.svelte";
   import Network from "./pages/Network.svelte";
+  import Automation from "./pages/Automation.svelte";
 
   type View = { kind: "loading" } | { kind: "unreachable" } | { kind: "setup" } | { kind: "login" } | { kind: "app" };
   let view = $state<View>({ kind: "loading" });
@@ -149,6 +150,8 @@
       <Overview {stats} {cpuHistory} {networkHistory} {notifications} onread={markRead} {admin} onnavigate={go} />
     {:else if page === "devices"}
       <Devices admin={session.account.role === "admin"} {server} version={devicesVersion} />
+    {:else if page === "automation" && admin}
+      <Automation />
     {:else if page === "network" && admin}
       <Network {server} onnavigate={go} />
     {:else if page === "servers" && admin}

@@ -13,6 +13,7 @@
   import Notifications from "../lib/settings/Notifications.svelte";
   import DiskChecks from "../lib/settings/DiskChecks.svelte";
   import Power from "../lib/settings/Power.svelte";
+  import AutomationAccess from "../lib/settings/AutomationAccess.svelte";
   import ConfigBackup from "../lib/settings/ConfigBackup.svelte";
   import type { UpdateStatus } from "../lib/api/generated/UpdateStatus";
   import { zoneLabel } from "../lib/timezones";
@@ -187,6 +188,7 @@
   </Section>
 {/if}
 
+<AutomationAccess />
 <Section title={t("settings-maintenance")} description={t("settings-maintenance-description")}>
   <Row icon="scroll-text" title={t("settings-logs")} subtitle={t("settings-logs-hint")}>
     {#snippet trailing()}

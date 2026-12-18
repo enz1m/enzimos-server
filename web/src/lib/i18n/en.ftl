@@ -1859,3 +1859,4 @@ net-share-effect-drop = The dashboard drops for a moment while the change is mad
 net-share-effect-vms = VMs and apps set to “home network” get addresses from your router.
 vpn-peers = Phones and laptops
 vpn-peer-remove-button = Remove…
+nav-automation = Automation
