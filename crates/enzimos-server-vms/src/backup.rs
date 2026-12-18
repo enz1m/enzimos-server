@@ -152,14 +152,24 @@ pub fn check_image_info(info: &Value) -> Result<(), Problem> {
 
 /// Checks `tar -tvf` output of the TPM archive: only directories and
 /// regular files, all below `tpm/`, no parent references.
-pub fn check_tpm_listing(listing: &str) -> Result<(), Problem> {
-    for line in listing.lines().filter(|l| !l.trim().is_empty()) {
-        let kind = line.chars().next().unwrap_or('?');
-        let name = line.split_whitespace().last().unwrap_or("");
+/// Checks a TPM archive: `verbose` is `tar -tvf` (for each member's type),
+/// `names` is `tar -tf --quoting-style=escape` (each member's exact name, one
+/// per line, anything unusual escaped). Only directories and regular files
+/// under `tpm/` pass.
+pub fn check_tpm_listing(verbose: &str, names: &str) -> Result<(), Problem> {
+    let kinds: Vec<char> = verbose
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.chars().next().unwrap_or('?'))
+        .collect();
+    let names: Vec<&str> = names.lines().filter(|l| !l.is_empty()).collect();
+    if kinds.len() != names.len() {
+        return Err(problem("backup-damaged", "the TPM archive cannot be read"));
+    }
+    for (kind, name) in kinds.into_iter().zip(names) {
         let safe_name = (name == "tpm/" || name.starts_with("tpm/"))
-            && !name.split('/').any(|part| part == "..")
-            && !line.contains(" -> ")
-            && !line.contains(" link to ");
+            && !name.contains('\\')
+            && !name.split('/').any(|part| part == "..");
         if !matches!(kind, '-' | 'd') || !safe_name {
             return Err(problem(
                 "backup-damaged",
@@ -369,15 +379,42 @@ mod tests {
     #[test]
     fn tpm_archives_hold_only_tpm_files() {
         let good = "drwx------ tss/tss 0 2031-05-04 08:09 tpm/\n-rw------- tss/tss 9300 2031-05-04 08:09 tpm/tpm2-00.permall\n";
-        assert!(check_tpm_listing(good).is_ok());
-        for bad in [
-            "-rw-r--r-- root/root 1 2031-05-04 08:09 etc/passwd\n",
-            "lrwxrwxrwx root/root 0 2031-05-04 08:09 tpm/x -> /etc/shadow\n",
-            "hrw-r--r-- root/root 0 2031-05-04 08:09 tpm/x link to tpm/y\n",
-            "-rw-r--r-- root/root 1 2031-05-04 08:09 tpm/../../etc/x\n",
-            "brw-r--r-- root/root 8,0 2031-05-04 08:09 tpm/sda\n",
+        assert!(check_tpm_listing(good, "tpm/\ntpm/tpm2-00.permall\n").is_ok());
+        for (verbose, names) in [
+            (
+                "-rw-r--r-- root/root 1 2031-05-04 08:09 etc/passwd\n",
+                "etc/passwd\n",
+            ),
+            (
+                "lrwxrwxrwx root/root 0 2031-05-04 08:09 tpm/x -> /etc/shadow\n",
+                "tpm/x\n",
+            ),
+            (
+                "hrw-r--r-- root/root 0 2031-05-04 08:09 tpm/x link to tpm/y\n",
+                "tpm/x\n",
+            ),
+            (
+                "-rw-r--r-- root/root 1 2031-05-04 08:09 tpm/../../etc/x\n",
+                "tpm/../../etc/x\n",
+            ),
+            (
+                "brw-r--r-- root/root 8,0 2031-05-04 08:09 tpm/sda\n",
+                "tpm/sda\n",
+            ),
+            // A name with a space whose last word looks like a TPM file.
+            (
+                "-rw-r--r-- root/root 1 2031-05-04 08:09 other tpm/file\n",
+                "other tpm/file\n",
+            ),
+            // A newline in a name, escaped by tar.
+            (
+                "-rw-r--r-- root/root 1 2031-05-04 08:09 tpm/a\\nb\n",
+                "tpm/a\\nb\n",
+            ),
+            // Listings that do not line up.
+            (good, "tpm/\n"),
         ] {
-            assert!(check_tpm_listing(bad).is_err(), "{bad}");
+            assert!(check_tpm_listing(verbose, names).is_err(), "{names}");
         }
     }
 

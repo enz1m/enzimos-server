@@ -288,31 +288,60 @@ pub fn lower_devices(root: &Path, iface: &str) -> Vec<String> {
     out
 }
 
-/// The PCI address chain of a sysfs device path, innermost last.
-fn pci_addresses_of(path: &Path) -> Vec<String> {
-    let Ok(real) = std::fs::canonicalize(path) else {
-        return Vec::new();
-    };
-    real.components()
+/// The PCI address chain of a sysfs device path, innermost last; nothing for
+/// a virtual device without one, an error when it cannot be resolved.
+fn pci_addresses_of(path: &Path) -> Result<Vec<String>, String> {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+        Ok(_) => {}
+    }
+    let real = std::fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(real
+        .components()
         .filter_map(|c| {
             let s = c.as_os_str().to_string_lossy();
             crate::names::valid_pci_address(&s).then(|| s.into_owned())
         })
+        .collect())
+}
+
+/// Docker's own bridges: `docker0` and `br-` with a 12-digit network id.
+pub fn docker_bridge(name: &str) -> bool {
+    name == "docker0"
+        || name
+            .strip_prefix("br-")
+            .is_some_and(|id| id.len() == 12 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// The network interfaces behind a USB device (`1-4`): a USB network adapter.
+pub fn usb_interfaces(root: &Path, port: &str) -> Vec<String> {
+    entries(root.join("sys/class/net"))
+        .into_iter()
+        .filter(|iface| {
+            std::fs::canonicalize(root.join("sys/class/net").join(iface).join("device"))
+                .is_ok_and(|p| p.components().any(|c| c.as_os_str() == port))
+        })
         .collect()
 }
 
-/// Every PCI device, with what the host uses it for.
-pub fn pci_devices(root: &Path, uses: &HostUses, names: &PciNames) -> Vec<PciDevice> {
+/// Every PCI device, with what the host uses it for; an error when a device
+/// the host needs cannot be traced to its controllers.
+pub fn pci_devices(
+    root: &Path,
+    uses: &HostUses,
+    names: &PciNames,
+) -> Result<Vec<PciDevice>, String> {
     let dir = root.join("sys/bus/pci/devices");
     // Controllers on the path to a disk or interface the host needs.
     let mut needed: BTreeMap<String, String> = BTreeMap::new();
     for disk in &uses.system_disks {
-        for a in pci_addresses_of(&root.join("sys/block").join(disk).join("device")) {
+        for a in pci_addresses_of(&root.join("sys/block").join(disk).join("device"))? {
             needed.insert(a, format!("holds the system disk ({disk})"));
         }
     }
     for disk in &uses.pool_disks {
-        for a in pci_addresses_of(&root.join("sys/block").join(disk).join("device")) {
+        for a in pci_addresses_of(&root.join("sys/block").join(disk).join("device"))? {
             needed
                 .entry(a)
                 .or_insert_with(|| format!("holds a pool disk ({disk})"));
@@ -320,12 +349,12 @@ pub fn pci_devices(root: &Path, uses: &HostUses, names: &PciNames) -> Vec<PciDev
     }
     for uplink in &uses.uplinks {
         for iface in lower_devices(root, uplink) {
-            for a in pci_addresses_of(&root.join("sys/class/net").join(&iface).join("device")) {
+            for a in pci_addresses_of(&root.join("sys/class/net").join(&iface).join("device"))? {
                 needed.insert(a, format!("carries the server's network ({iface})"));
             }
         }
     }
-    entries(&dir)
+    Ok(entries(&dir)
         .into_iter()
         .filter(|a| crate::names::valid_pci_address(a))
         .map(|address| {
@@ -354,7 +383,7 @@ pub fn pci_devices(root: &Path, uses: &HostUses, names: &PciNames) -> Vec<PciDev
                 address,
             }
         })
-        .collect()
+        .collect())
 }
 
 /// USB devices, without hubs.
@@ -434,11 +463,7 @@ pub fn interfaces(root: &Path) -> Vec<HostInterface> {
                 return None; // loopback, VM taps, docker bridges are virtual
             };
             // Bridges libvirt and Docker make for themselves are not uplinks.
-            if kind == "bridge"
-                && (name.starts_with("virbr")
-                    || name.starts_with("docker")
-                    || name.starts_with("br-"))
-            {
+            if kind == "bridge" && (name.starts_with("virbr") || docker_bridge(&name)) {
                 return None;
             }
             Some(HostInterface {
@@ -678,6 +703,40 @@ mod tests {
     }
 
     #[test]
+    fn docker_bridges_are_only_dockers() {
+        assert!(docker_bridge("docker0") && docker_bridge("br-0a1b2c3d4e5f"));
+        assert!(
+            !docker_bridge("br-mgmt") && !docker_bridge("br0") && !docker_bridge("br-0a1b2c3d4e5")
+        );
+    }
+
+    #[test]
+    fn an_untraceable_device_the_host_needs_fails_closed() {
+        let dir = tree();
+        let root = dir.path();
+        // An uplink whose device link points nowhere.
+        std::fs::create_dir_all(root.join("sys/class/net/eno9")).unwrap();
+        std::os::unix::fs::symlink(
+            "../../../devices/missing",
+            root.join("sys/class/net/eno9/device"),
+        )
+        .unwrap();
+        let uses = HostUses {
+            system_disks: vec![],
+            pool_disks: vec![],
+            uplinks: vec!["eno9".into()],
+        };
+        assert!(pci_devices(root, &uses, &PciNames::load(root)).is_err());
+        // A virtual interface without a device is fine.
+        let uses = HostUses {
+            system_disks: vec![],
+            pool_disks: vec![],
+            uplinks: vec!["lo".into()],
+        };
+        assert!(pci_devices(root, &uses, &PciNames::load(root)).is_ok());
+    }
+
+    #[test]
     fn pci_devices_know_what_the_host_needs() {
         let dir = tree();
         let uses = HostUses {
@@ -686,7 +745,7 @@ mod tests {
             uplinks: vec!["br0".into()],
         };
         let names = PciNames::load(dir.path());
-        let devices = pci_devices(dir.path(), &uses, &names);
+        let devices = pci_devices(dir.path(), &uses, &names).unwrap();
         let get = |a: &str| devices.iter().find(|d| d.address == a).unwrap();
         assert_eq!(
             get("0000:02:00.0").name,
@@ -742,6 +801,17 @@ mod tests {
         );
         assert_eq!(usb_disks(root, "1-4"), ["sdb"]);
         assert!(usb_disks(root, "1-1").is_empty());
+        // A USB network adapter carrying the server's network.
+        std::fs::create_dir_all(root.join("sys/bus/usb/devices/2-1/2-1:1.0/net/enx001122"))
+            .unwrap();
+        std::fs::create_dir_all(root.join("sys/class/net/enx001122")).unwrap();
+        fixture::link(
+            root,
+            "sys/class/net/enx001122/device",
+            "../../../bus/usb/devices/2-1/2-1:1.0",
+        );
+        assert_eq!(usb_interfaces(root, "2-1"), ["enx001122"]);
+        assert!(usb_interfaces(root, "1-4").is_empty());
         let lower = lower_devices(root, "br0");
         assert!(
             lower.contains(&"br0".to_owned()) && lower.contains(&"enp3s0".to_owned()),

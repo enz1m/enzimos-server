@@ -288,7 +288,9 @@ pub fn build_staged(
     vms.ensure_root(&config.pool)?;
     let staging = guard::staging_name();
     let stage = VmPaths::new(kind, &config.pool, &staging);
-    let built = build(&stage).and_then(|()| vms.write_config(&stage, config));
+    let built = build(&stage)
+        .and_then(|()| vms.write_config(&stage, config))
+        .and_then(|()| seal(&stage));
     if let Err(e) = built {
         guard::discard(kind, &config.pool, &staging);
         return Err(e);
@@ -306,6 +308,11 @@ pub fn build_staged(
         return Err(e);
     }
     Ok(paths)
+}
+
+/// Seals a VM's directory: see [`trust::seal_vm`].
+pub fn seal(paths: &VmPaths) -> Result<(), Refusal> {
+    trust::seal_vm(Path::new(&paths.dir()), Some((0, trust::vm_group()?)))
 }
 
 // ---------------------------------------------------------------- create
@@ -758,6 +765,9 @@ impl Provider for VmUpdate {
             }
             progress("changing");
             run_all("vm-update-failed", &d.storage)?;
+            if !d.storage.is_empty() {
+                seal(&paths)?;
+            }
             if config.firmware == VmFirmware::UefiSecureBoot
                 && current.firmware != VmFirmware::UefiSecureBoot
             {
@@ -1230,7 +1240,12 @@ pub fn set_label(paths: &VmPaths, id: &str, label: Option<Label>) -> Result<(), 
     }
     let file = labels_file(paths);
     if let Some(dir) = Path::new(&file).parent() {
-        std::fs::create_dir_all(dir).map_err(|e| Refusal("state-write-failed", e.to_string()))?;
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .map_err(|e| Refusal("state-write-failed", e.to_string()))?;
     }
     super::write_private(
         &file,
@@ -2124,6 +2139,65 @@ fn read(path: &str) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
 }
 
+/// The devices of a boot binding: address, vendor id and device id.
+type Binding = Vec<(String, String, String)>;
+
+/// The devices a boot binding takes, by address, vendor and device id, with
+/// warnings: the same rules as passthrough, against a complete picture of
+/// what the server needs now.
+fn boot_binding(
+    vms: &Vms,
+    host: &enzimos_server_protocol::VmHost,
+    vfio: &[String],
+    accept_console_loss: bool,
+) -> Result<(Binding, Vec<String>), Refusal> {
+    let devices = vms.pci_devices(&vms.configs())?;
+    let groups = if host.iommu {
+        Ok(host.iommu_groups.clone())
+    } else {
+        Err(host.iommu_problem.clone().unwrap_or_default())
+    };
+    let planned =
+        passthrough::plan("the boot binding", vfio, &devices, &groups).map_err(refusal)?;
+    if planned.console_loss && !accept_console_loss {
+        return Err(Refusal(
+            "console-loss-unconfirmed",
+            "binding the device that shows the server's screen leaves that screen dark after the restart; confirm it".into(),
+        ));
+    }
+    let identities = planned
+        .devices
+        .iter()
+        .map(|d: &VmPci| (d.address.clone(), d.vendor_id.clone(), d.device_id.clone()))
+        .collect();
+    let warnings = planned
+        .warnings
+        .into_iter()
+        .filter(|w| !w.contains("also given to"))
+        .collect();
+    Ok((identities, warnings))
+}
+
+/// A boot binding goes ahead only for the devices it was reviewed with.
+fn same_binding(
+    planned: &[(String, String, String)],
+    now: Result<Vec<(String, String, String)>, Refusal>,
+) -> Result<(), Refusal> {
+    let now = now.map_err(|e| {
+        Refusal(
+            "plan-stale",
+            format!("the devices cannot be bound any more: {}", e.1),
+        )
+    })?;
+    if now != planned {
+        return Err(Refusal(
+            "plan-stale",
+            "the devices changed since this plan; review the binding again".into(),
+        ));
+    }
+    Ok(())
+}
+
 impl Provider for VmBootOptions {
     fn name(&self) -> &'static str {
         "vm-boot-options"
@@ -2142,40 +2216,13 @@ impl Provider for VmBootOptions {
         super::bootctl::require_keys()?;
         let host = vms.host();
         let mut warnings = Vec::new();
+        let accept_console_loss = params["acceptConsoleLoss"] == true;
         let mut identities: Vec<(String, String, String)> = Vec::new();
         if !options.vfio.is_empty() {
-            // The same rules as passthrough, against a complete picture of
-            // what the server needs.
-            let devices = vms.pci_devices(&vms.configs())?;
-            let groups = if host.iommu {
-                Ok(host.iommu_groups.clone())
-            } else {
-                Err(host.iommu_problem.clone().unwrap_or_default())
-            };
-            let planned = passthrough::plan("the boot binding", &options.vfio, &devices, &groups)
-                .map_err(refusal)?;
-            if planned.console_loss && params["acceptConsoleLoss"] != true {
-                return Err(Refusal(
-                    "console-loss-unconfirmed",
-                    "binding the device that shows the server's screen leaves that screen dark after the restart; confirm it".into(),
-                ));
-            }
-            options.vfio = planned
-                .devices
-                .iter()
-                .map(|d: &VmPci| d.address.clone())
-                .collect();
-            identities = planned
-                .devices
-                .iter()
-                .map(|d| (d.address.clone(), d.vendor_id.clone(), d.device_id.clone()))
-                .collect();
-            warnings.extend(
-                planned
-                    .warnings
-                    .into_iter()
-                    .filter(|w| !w.contains("also given to")),
-            );
+            let (planned, more) = boot_binding(vms, &host, &options.vfio, accept_console_loss)?;
+            options.vfio = planned.iter().map(|i| i.0.clone()).collect();
+            identities = planned;
+            warnings.extend(more);
             warnings.push("Devices bound at boot are invisible to the server: it cannot use them until you remove them here and restart.".to_owned());
         }
         let online: Vec<u32> = host
@@ -2280,6 +2327,8 @@ impl Provider for VmBootOptions {
         Ok(json!({
             "vm": { "name": "", "action": "boot-options" },
             "options": options,
+            "identities": identities,
+            "acceptConsoleLoss": accept_console_loss,
             "cmdlineBefore": current,
             "cmdlineAfter": cmdline,
             "next": next,
@@ -2290,7 +2339,22 @@ impl Provider for VmBootOptions {
     }
 
     fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
+        let vms = self.0.clone();
         blocking(move || {
+            // Planned again against the host as it is now: an interface
+            // brought into service since, or a card moved, refuses.
+            let options: BootOptions = from_plan(&plan, "options")?;
+            let planned: Vec<(String, String, String)> = from_plan(&plan, "identities")?;
+            if !options.vfio.is_empty() {
+                let now = boot_binding(
+                    &vms,
+                    &vms.host(),
+                    &options.vfio,
+                    plan["acceptConsoleLoss"] == true,
+                )
+                .map(|(ids, _)| ids);
+                same_binding(&planned, now)?;
+            }
             let before = param_str(&plan, "cmdlineBefore")?;
             if read(bootopts::CMDLINE).trim() != before {
                 return Err(Refusal(
@@ -2346,7 +2410,6 @@ impl Provider for VmImport {
     fn plan(&self, params: &Value) -> Result<Value, Refusal> {
         let vms = &self.0;
         let pool = param_str(params, "pool")?;
-        let kind = vms.pool_kind(pool)?;
         let trust::Root::Foreign(reason) = trust::root_state(pool) else {
             return Err(Refusal("no-change", format!("{pool} has no VMs to import")));
         };
@@ -2362,38 +2425,13 @@ impl Provider for VmImport {
                 ),
             ));
         }
-        let mut entries = Vec::new();
-        trust::walk(&trust::root_dir(pool), &mut entries)
-            .map_err(|e| Refusal("vm-import-failed", e))?;
-        let mut configs = Vec::new();
-        for e in std::fs::read_dir(trust::root_dir(pool))
-            .map_err(|e| Refusal("vm-import-failed", e.to_string()))?
-            .flatten()
-        {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if !valid_vm_name(&name) {
-                continue;
-            }
-            let paths = VmPaths::new(kind, pool, &name);
-            let bytes = std::fs::read(paths.config())
-                .map_err(|e| Refusal("vm-import-failed", format!("{name}: {e}")))?;
-            let found: VmConfig = serde_json::from_slice(&bytes)
-                .map_err(|e| Refusal("vm-import-failed", format!("{name}: {e}")))?;
-            let c = import_config(&found, &name, pool)?;
-            if vms.configs().iter().any(|(o, _)| o.name == name) || vms.states().contains_key(&name)
-            {
-                return Err(Refusal(
-                    "name-taken",
-                    format!("a VM named {name} exists already"),
-                ));
-            }
-            configs.push(c);
-        }
+        let found = import_survey(vms, pool)?;
         Ok(json!({
             "vm": { "name": "", "action": "import", "pool": pool },
             "pool": pool,
-            "configs": configs,
-            "changes": configs.iter().map(|c| format!("Import {}", c.name)).collect::<Vec<_>>(),
+            "tree": found.tree,
+            "configs": found.configs,
+            "changes": found.configs.iter().map(|c| format!("Import {}", c.name)).collect::<Vec<_>>(),
             "warnings": [
                 format!("Found as {reason}."),
                 "Imported VMs keep their virtual disks, firmware and TPM. Physical disks, PCI and USB devices, shared folders, drive images, autostart and backup schedules are left out: choose them again.",
@@ -2416,24 +2454,133 @@ impl Provider for VmImport {
                 .iter()
                 .map(|c| vms.guards.reserve(&c.name))
                 .collect::<Result<_, _>>()?;
+            // Exactly what was reviewed, still: the same entries and the same
+            // configurations.
+            let found = import_survey(&vms, &pool)?;
+            if found.tree != plan["tree"].as_str().unwrap_or_default() || found.configs != configs {
+                return Err(Refusal(
+                    "plan-stale",
+                    format!("{pool}/vms changed since this plan; review the import again"),
+                ));
+            }
             progress("importing-vms");
             let tss = nix::unistd::User::from_name("tss")
                 .ok()
                 .flatten()
                 .map(|u| (u.uid.as_raw(), u.gid.as_raw()))
                 .ok_or_else(|| Refusal("user-not-found", "tss".into()))?;
-            trust::adopt(&trust::root_dir(&pool), tss)
-                .map_err(|e| Refusal("vm-import-failed", e))?;
-            trust::stamp(&trust::root_dir(&pool), trust::root_mode(trust::VMS))?;
+            let root = trust::root_dir(&pool);
+            // Clean first, and trusted last: until the marker is written,
+            // nothing here is used, whatever fails on the way.
+            trust::adopt(&root, tss).map_err(|e| Refusal("vm-import-failed", e))?;
             for c in &configs {
                 let paths = vms.paths(&pool, &c.name)?;
                 vms.write_config(&paths, c)?;
-                vms.define(c, &paths)?;
+                seal(&paths)?;
             }
+            import_all(
+                &configs,
+                |c| vms.define(c, &vms.paths(&pool, &c.name)?),
+                |name| {
+                    let _ = virsh("internal", &["undefine", name, "--keep-nvram"]);
+                },
+                || {
+                    trust::stamp(
+                        &root,
+                        trust::root_mode(trust::VMS),
+                        trust::root_group(trust::VMS)?,
+                    )
+                },
+            )?;
             drop(guards);
             Ok(json!({ "imported": configs.iter().map(|c| c.name.clone()).collect::<Vec<_>>() }))
         })
     }
+}
+
+/// What an import finds in a foreign `vms` folder: a fingerprint of every
+/// entry, and the VMs' configurations as they would be imported.
+struct ImportSurvey {
+    tree: String,
+    configs: Vec<VmConfig>,
+}
+
+fn import_survey(vms: &Vms, pool: &str) -> Result<ImportSurvey, Refusal> {
+    let kind = vms.pool_kind(pool)?;
+    let root = trust::root_dir(pool);
+    trust::plain_dir(&root).map_err(|e| Refusal("vm-import-failed", e))?;
+    let mut entries = Vec::new();
+    trust::walk(&root, &mut entries).map_err(|e| Refusal("vm-import-failed", e))?;
+    let tree =
+        trust::tree_fingerprint(&root, &entries).map_err(|e| Refusal("vm-import-failed", e))?;
+    let mut configs = Vec::new();
+    let mut names: Vec<String> = std::fs::read_dir(&root)
+        .map_err(|e| Refusal("vm-import-failed", e.to_string()))?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| valid_vm_name(n))
+        .collect();
+    names.sort();
+    for name in names {
+        let paths = VmPaths::new(kind, pool, &name);
+        let bytes = std::fs::read(paths.config())
+            .map_err(|e| Refusal("vm-import-failed", format!("{name}: {e}")))?;
+        let found: VmConfig = serde_json::from_slice(&bytes)
+            .map_err(|e| Refusal("vm-import-failed", format!("{name}: {e}")))?;
+        let c = import_config(&found, &name, pool)?;
+        if vms.configs().iter().any(|(o, _)| o.name == name) || vms.states().contains_key(&name) {
+            return Err(Refusal(
+                "name-taken",
+                format!("a VM named {name} exists already"),
+            ));
+        }
+        // Root reads and converts these images later (backups): never
+        // through a backing or data file they name.
+        for d in &c.disks {
+            if let VmDiskSource::Volume {
+                format: enzimos_server_protocol::VmImageFormat::Qcow2,
+                ..
+            } = d.source
+            {
+                let image = paths.volume_path(&d.id, enzimos_server_protocol::VmImageFormat::Qcow2);
+                let info = run(
+                    "vm-import-failed",
+                    "qemu-img",
+                    &["info", "--output=json", "-f", "qcow2", &image],
+                )?;
+                let info: Value = serde_json::from_str(&info)
+                    .map_err(|e| Refusal("vm-import-failed", e.to_string()))?;
+                enzimos_server_vms::backup::check_image_info(&info)
+                    .map_err(|p| Refusal("vm-import-failed", format!("{name}: {}", p.1)))?;
+            }
+        }
+        configs.push(c);
+    }
+    Ok(ImportSurvey { tree, configs })
+}
+
+/// Defines every imported VM and only then trusts the folder. When one
+/// cannot be defined, those defined before it are undefined again and the
+/// folder stays untrusted.
+fn import_all(
+    configs: &[VmConfig],
+    mut define: impl FnMut(&VmConfig) -> Result<(), Refusal>,
+    mut undefine: impl FnMut(&str),
+    trust: impl FnOnce() -> Result<(), Refusal>,
+) -> Result<(), Refusal> {
+    for (i, c) in configs.iter().enumerate() {
+        if let Err(e) = define(c) {
+            for done in &configs[..i] {
+                undefine(&done.name);
+            }
+            return Err(e);
+        }
+    }
+    trust().inspect_err(|_| {
+        for c in configs {
+            undefine(&c.name);
+        }
+    })
 }
 
 // ---------------------------------------------------------------- media
@@ -2686,6 +2833,36 @@ mod tests {
     }
 
     #[test]
+    fn a_boot_binding_is_planned_again_before_it_is_applied() {
+        let gpu = (
+            "0000:02:00.0".to_owned(),
+            "10de".to_owned(),
+            "2504".to_owned(),
+        );
+        assert!(same_binding(std::slice::from_ref(&gpu), Ok(vec![gpu.clone()])).is_ok());
+        // The card was swapped for another in the same slot.
+        let other = (
+            "0000:02:00.0".to_owned(),
+            "1002".to_owned(),
+            "73bf".to_owned(),
+        );
+        assert_eq!(
+            same_binding(std::slice::from_ref(&gpu), Ok(vec![other]))
+                .unwrap_err()
+                .0,
+            "plan-stale"
+        );
+        // An interface on that card carries the server's network now.
+        let refused = Err(Refusal(
+            "passthrough-refused",
+            "carries the server's network (enp2s0)".into(),
+        ));
+        let e = same_binding(&[gpu], refused).unwrap_err();
+        assert_eq!(e.0, "plan-stale");
+        assert!(e.1.contains("server's network"));
+    }
+
+    #[test]
     fn a_deletion_erases_only_the_snapshots_it_was_reviewed_with() {
         let planned = json!(["tank/vms/win11/disk0@vm-1", "tank/vms/win11@vm-1"]);
         let same = vec![
@@ -2773,6 +2950,61 @@ mod tests {
         );
         assert!(copy.template && copy.networks.iter().all(|n| n.mac.is_empty()));
         assert_eq!((copy.uuid.as_str(), copy.created_at), ("u", 5));
+    }
+
+    #[test]
+    fn a_failed_import_trusts_nothing() {
+        use std::cell::RefCell;
+        let mut a = base().0;
+        a.name = "a".into();
+        let mut b = a.clone();
+        b.name = "b".into();
+        let both = [a, b];
+        for fail_at in ["a", "b"] {
+            let undefined = RefCell::new(Vec::new());
+            let trusted = RefCell::new(false);
+            let r = import_all(
+                &both,
+                |c| {
+                    if c.name == fail_at {
+                        Err(Refusal("vm-define-failed", "x".into()))
+                    } else {
+                        Ok(())
+                    }
+                },
+                |n| undefined.borrow_mut().push(n.to_owned()),
+                || {
+                    *trusted.borrow_mut() = true;
+                    Ok(())
+                },
+            );
+            assert!(r.is_err());
+            assert!(!*trusted.borrow(), "the folder stays untrusted");
+            let expect: Vec<String> = if fail_at == "b" {
+                vec!["a".into()]
+            } else {
+                vec![]
+            };
+            assert_eq!(
+                *undefined.borrow(),
+                expect,
+                "VMs defined before the failure are undefined"
+            );
+        }
+        let undefined = RefCell::new(Vec::new());
+        let r = import_all(
+            &both,
+            |_| Ok(()),
+            |n| undefined.borrow_mut().push(n.to_owned()),
+            || Err(Refusal("state-write-failed", "x".into())),
+        );
+        assert!(r.is_err());
+        assert_eq!(
+            *undefined.borrow(),
+            ["a", "b"],
+            "nothing stays defined when the marker cannot be written"
+        );
+        assert!(import_all(&both, |_| Ok(()), |_| panic!("undefined"), || Ok(())).is_ok());
     }
 
     #[test]

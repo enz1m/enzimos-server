@@ -469,12 +469,14 @@ fn restore_job(
     let keep = name == original && !vms.states().contains_key(name);
     let carried = backup::carried(&manifest.config, keep);
     if carried.tpm {
-        let listing = run(
+        let archive = format!("{dir}/{}", backup::TPM);
+        let verbose = run("backup-damaged", "tar", &["-tvf", &archive])?;
+        let names = run(
             "backup-damaged",
             "tar",
-            &["-tvf", &format!("{dir}/{}", backup::TPM)],
+            &["--quoting-style=escape", "-tf", &archive],
         )?;
-        backup::check_tpm_listing(&listing).map_err(refusal)?;
+        backup::check_tpm_listing(&verbose, &names).map_err(refusal)?;
     }
     let mut taken: Vec<String> = vms
         .configs()

@@ -103,14 +103,24 @@ pub fn bind_roms(devices: &mut [VmPci], before: &[VmPci]) -> Result<(), Refusal>
     Ok(())
 }
 
-/// A file's device, inode, size and change time.
-type FileKey = (u64, u64, u64, i64);
+/// A file's device, inode, size, and change and modification times to the
+/// nanosecond.
+type FileKey = (u64, u64, u64, i64, i64, i64, i64);
 
 static HASHES: Mutex<Option<HashMap<FileKey, String>>> = Mutex::new(None);
 
 /// The SHA-256 of a file, cached by its identity and change time.
 pub fn sha256_of(path: &str) -> Result<String, Refusal> {
-    let m = std::fs::symlink_metadata(path)
+    use std::os::unix::fs::OpenOptionsExt;
+    // The file is opened first and described from that open file, so the
+    // bytes hashed are those of the file the key names.
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|e| Refusal("iso-not-found", format!("{path}: {e}")))?;
+    let m = f
+        .metadata()
         .map_err(|e| Refusal("iso-not-found", format!("{path}: {e}")))?;
     if !m.file_type().is_file() {
         return Err(Refusal(
@@ -118,7 +128,15 @@ pub fn sha256_of(path: &str) -> Result<String, Refusal> {
             format!("{path} is not a regular file"),
         ));
     }
-    let key = (m.dev(), m.ino(), m.size(), m.ctime());
+    let key = (
+        m.dev(),
+        m.ino(),
+        m.size(),
+        m.ctime(),
+        m.ctime_nsec(),
+        m.mtime(),
+        m.mtime_nsec(),
+    );
     if let Some(sum) = HASHES
         .lock()
         .expect("hashes")
@@ -128,7 +146,6 @@ pub fn sha256_of(path: &str) -> Result<String, Refusal> {
     {
         return Ok(sum);
     }
-    let mut f = std::fs::File::open(path).map_err(|e| Refusal("iso-not-found", e.to_string()))?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
@@ -242,5 +259,13 @@ mod tests {
         );
         std::os::unix::fs::symlink(&p, dir.path().join("l.iso")).unwrap();
         assert!(sha256_of(dir.path().join("l.iso").to_str().unwrap()).is_err());
+        // The same file rewritten in place, same size, within the same second.
+        let first = sha256_of(path).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&p)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, b"xyz"))
+            .unwrap();
+        assert_ne!(sha256_of(path).unwrap(), first);
     }
 }

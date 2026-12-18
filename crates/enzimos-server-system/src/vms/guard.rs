@@ -427,30 +427,42 @@ pub fn disk_in_use(name: &str) -> Option<String> {
             "NAME,MOUNTPOINTS",
             &format!("/dev/{name}"),
         ],
-    )?;
-    let json: serde_json::Value = serde_json::from_str(&listing).ok()?;
-    if let Some(why) = mounted(&json["blockdevices"]) {
+    );
+    if let Some(why) = listing_in_use(name, listing.as_deref()) {
         return Some(why);
     }
+    // Unknown counts as in use.
     let holders = |dev: &str| {
         std::fs::read_dir(format!("/sys/class/block/{dev}/holders"))
             .map(|d| d.count())
-            .unwrap_or(0)
+            .unwrap_or(1)
     };
     if holders(name) > 0 {
-        return Some(format!("{name} is held by another device"));
+        return Some(format!(
+            "{name} is held by another device, or cannot be checked"
+        ));
     }
-    for part in std::fs::read_dir(format!("/sys/block/{name}"))
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
+    let Ok(parts) = std::fs::read_dir(format!("/sys/block/{name}")) else {
+        return Some(format!("{name} cannot be checked"));
+    };
+    for part in parts.flatten() {
         let p = part.file_name().to_string_lossy().into_owned();
         if p.starts_with(name) && holders(&p) > 0 {
-            return Some(format!("{p} is held by another device"));
+            return Some(format!(
+                "{p} is held by another device, or cannot be checked"
+            ));
         }
     }
     None
+}
+
+/// What `lsblk --json` says about a disk being in use; a missing or
+/// unreadable listing counts as in use.
+fn listing_in_use(name: &str, listing: Option<&str>) -> Option<String> {
+    let Some(json) = listing.and_then(|l| serde_json::from_str::<serde_json::Value>(l).ok()) else {
+        return Some(format!("{name} cannot be checked"));
+    };
+    mounted(&json["blockdevices"])
 }
 
 fn mounted(devices: &serde_json::Value) -> Option<String> {
@@ -643,6 +655,19 @@ mod tests {
         assert!(!bounded(1, "sleep", &["30"]));
         assert!(start.elapsed() < Duration::from_secs(10));
         assert!(bounded(5, "true", &[]));
+    }
+
+    #[test]
+    fn a_disk_that_cannot_be_checked_is_in_use() {
+        assert!(listing_in_use("sdb", None).is_some());
+        assert!(listing_in_use("sdb", Some("not json")).is_some());
+        assert_eq!(
+            listing_in_use(
+                "sdb",
+                Some(r#"{"blockdevices": [{"name": "sdb", "mountpoints": [null]}]}"#)
+            ),
+            None
+        );
     }
 
     #[test]

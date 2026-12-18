@@ -218,7 +218,14 @@ impl VmPaths {
                 &format!("{}@{id}", self.dataset()),
             ])],
             PoolKind::Btrfs | PoolKind::Array => vec![
-                s(&["mkdir", "-p", &self.snapshot_dir()]),
+                s(&[
+                    "install",
+                    "-d",
+                    "-m",
+                    "0700",
+                    &format!("{}/.snapshots", self.parent_dir()),
+                ]),
+                s(&["install", "-d", "-m", "0700", &self.snapshot_dir()]),
                 s(&[
                     "btrfs",
                     "subvolume",

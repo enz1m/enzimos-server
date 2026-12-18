@@ -186,23 +186,40 @@ pub fn ensure_named(
         )),
         Root::Missing => {
             create()?;
-            stamp(&dir, root_mode(name))
+            stamp(&dir, root_mode(name), root_group(name)?)
         }
     }
 }
 
-/// The mode of a root. QEMU runs as its own user and opens the VMs' files
-/// below `vms`, so others may pass through that root but not list or change
-/// it. Backups are root's alone.
-pub fn root_mode(name: &str) -> u32 {
-    if name == VMS { 0o711 } else { 0o700 }
+/// The group QEMU's and swtpm's accounts are in, and nobody else: it may
+/// pass through `vms` and the VMs' directories to the files libvirt hands to
+/// those accounts when a VM starts.
+pub const VM_GROUP: &str = "enzimos-vm";
+
+pub fn vm_group() -> Result<u32, Refusal> {
+    nix::unistd::Group::from_name(VM_GROUP)
+        .ok()
+        .flatten()
+        .map(|g| g.gid.as_raw())
+        .ok_or_else(|| Refusal("user-not-found", VM_GROUP.into()))
 }
 
-/// Gives a directory to root with `mode` and writes the marker.
-pub fn stamp(dir: &Path, mode: u32) -> Result<(), Refusal> {
+/// The mode of a root: `vms` lets the VM group pass through, nobody list it;
+/// backups are root's alone.
+pub fn root_mode(name: &str) -> u32 {
+    if name == VMS { 0o710 } else { 0o700 }
+}
+
+/// The group of a root.
+pub fn root_group(name: &str) -> Result<u32, Refusal> {
+    if name == VMS { vm_group() } else { Ok(0) }
+}
+
+/// Gives a directory to root and `gid` with `mode`, and writes the marker.
+pub fn stamp(dir: &Path, mode: u32, gid: u32) -> Result<(), Refusal> {
     use std::os::unix::fs::PermissionsExt;
     let fail = |e: std::io::Error| Refusal("state-write-failed", format!("{}: {e}", dir.display()));
-    std::os::unix::fs::lchown(dir, Some(0), Some(0)).map_err(fail)?;
+    std::os::unix::fs::lchown(dir, Some(0), Some(gid)).map_err(fail)?;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).map_err(fail)?;
     let marker = dir.join(ROOT_MARKER);
     let _ = std::fs::remove_file(&marker);
@@ -214,6 +231,65 @@ pub fn stamp(dir: &Path, mode: u32) -> Result<(), Refusal> {
         .map_err(fail)?;
     std::io::Write::write_all(&mut f, machine_id().as_bytes()).map_err(fail)?;
     f.sync_all().map_err(fail)
+}
+
+/// Makes a VM's directory reachable only for the VM group and everything in
+/// it private: the directory is `owner`'s (root and the VM group) with mode
+/// 0710, directories below it 0700, files 0600. The TPM state keeps its
+/// owner (swtpm's account); links and special files are refused.
+pub fn seal_vm(dir: &Path, owner: Option<(u32, u32)>) -> Result<(), Refusal> {
+    use std::os::unix::fs::PermissionsExt;
+    let fail = |p: &Path, e: std::io::Error| {
+        Refusal("state-write-failed", format!("{}: {e}", p.display()))
+    };
+    let mut entries = Vec::new();
+    walk(dir, &mut entries).map_err(|e| Refusal("vm-damaged", e))?;
+    for (path, is_dir) in entries {
+        let mode = if is_dir { 0o700 } else { 0o600 };
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))
+            .map_err(|e| fail(&path, e))?;
+    }
+    if let Some((uid, gid)) = owner {
+        std::os::unix::fs::lchown(dir, Some(uid), Some(gid)).map_err(|e| fail(dir, e))?;
+    }
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o710)).map_err(|e| fail(dir, e))
+}
+
+/// A real directory, not a link to one.
+pub fn plain_dir(dir: &Path) -> Result<(), String> {
+    let m = std::fs::symlink_metadata(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    if m.file_type().is_symlink() {
+        return Err(format!("{} is a link", dir.display()));
+    }
+    if !m.is_dir() {
+        return Err(format!("{} is not a folder", dir.display()));
+    }
+    Ok(())
+}
+
+/// A fingerprint of a walked tree: every entry's path, kind, size, owner,
+/// mode and modification time. Any change between review and import
+/// changes it.
+pub fn tree_fingerprint(root: &Path, entries: &[(PathBuf, bool)]) -> Result<String, String> {
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    let mut sorted: Vec<&(PathBuf, bool)> = entries.iter().collect();
+    sorted.sort();
+    for (path, is_dir) in sorted {
+        let m = std::fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let rel = path.strip_prefix(root).unwrap_or(path);
+        h.update(format!(
+            "{}\0{is_dir}\0{}\0{}:{}\0{:o}\0{}.{}\n",
+            rel.display(),
+            m.len(),
+            m.uid(),
+            m.gid(),
+            m.mode(),
+            m.mtime(),
+            m.mtime_nsec()
+        ));
+    }
+    Ok(format!("{:x}", h.finalize()))
 }
 
 /// For an import: every entry below `dir`, refusing links and anything but
@@ -266,15 +342,55 @@ mod tests {
     use super::*;
 
     #[test]
-    fn qemu_can_reach_vm_files_but_not_list_or_change_the_root() {
-        let vms = root_mode(VMS);
+    fn imports_refuse_a_linked_folder_and_see_every_change() {
+        let d = tempfile::tempdir().unwrap();
+        let real = d.path().join("elsewhere");
+        std::fs::create_dir_all(real.join("win11")).unwrap();
+        std::fs::write(real.join("win11/vm.json"), b"{}").unwrap();
+        let linked = d.path().join("vms");
+        std::os::unix::fs::symlink(&real, &linked).unwrap();
+        assert!(plain_dir(&linked).unwrap_err().contains("link"));
+        assert!(plain_dir(&real).is_ok());
+        let fingerprint = |root: &Path| {
+            let mut e = Vec::new();
+            walk(root, &mut e).unwrap();
+            tree_fingerprint(root, &e).unwrap()
+        };
+        let before = fingerprint(&real);
+        assert_eq!(fingerprint(&real), before);
+        std::fs::write(real.join("win11/autostart.json"), b"{}").unwrap();
+        assert_ne!(fingerprint(&real), before, "a new entry after planning");
+        let before = fingerprint(&real);
+        std::fs::write(real.join("win11/vm.json"), b"{\"x\":1}").unwrap();
+        assert_ne!(fingerprint(&real), before, "a changed configuration");
+    }
+
+    #[test]
+    fn vm_files_are_private_and_only_the_vm_group_passes_through() {
+        use std::os::unix::fs::PermissionsExt;
         assert_eq!(
-            vms & 0o001,
-            0o001,
-            "others may pass through to a VM's files"
+            root_mode(VMS),
+            0o710,
+            "nobody outside the VM group enters vms"
         );
-        assert_eq!(vms & 0o066, 0, "nobody else may list or change the root");
-        assert_eq!(root_mode(BACKUPS) & 0o077, 0, "backups are root's alone");
+        assert_eq!(root_mode(BACKUPS), 0o700);
+        let d = tempfile::tempdir().unwrap();
+        let vm = d.path().join("win11");
+        std::fs::create_dir_all(vm.join("disks")).unwrap();
+        for f in ["disk0.raw", "vm.json", "nvram.fd", "disks/disk1.qcow2"] {
+            std::fs::write(vm.join(f), b"x").unwrap();
+            std::fs::set_permissions(vm.join(f), std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        std::fs::set_permissions(&vm, std::fs::Permissions::from_mode(0o755)).unwrap();
+        seal_vm(&vm, None).unwrap();
+        let mode = |p: &Path| std::fs::symlink_metadata(p).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode(&vm), 0o710);
+        assert_eq!(mode(&vm.join("disks")), 0o700);
+        for f in ["disk0.raw", "vm.json", "nvram.fd", "disks/disk1.qcow2"] {
+            assert_eq!(mode(&vm.join(f)), 0o600, "{f}");
+        }
+        std::os::unix::fs::symlink("/etc/shadow", vm.join("link")).unwrap();
+        assert!(seal_vm(&vm, None).is_err(), "links are refused");
     }
 
     #[test]

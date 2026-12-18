@@ -19,7 +19,8 @@ delays are the server's.
 
 ## Where a VM lives
 
-Every VM belongs to a pool and keeps everything on it:
+Every VM belongs to a ZFS or btrfs pool and keeps everything on it. Arrays
+of separate disks hold no VMs: they have no volumes, snapshots or clones.
 
 | ZFS pool | btrfs pool | Holds |
 | --- | --- | --- |
@@ -40,7 +41,7 @@ VM are not backed up.
 
 A VM's configuration decides what QEMU opens on root's behalf, so the root
 service only acts on configurations from a VM root it created itself:
-`POOL/vms`, owned by root, mode 0711 (QEMU runs as its own user and must pass through to a VM's files, but nobody else can list or change it), with a marker holding this server's
+`POOL/vms`, owned by root and the `enzimos-vm` group with mode 0710, with a marker holding this server's
 machine id. Every directory from the pool's mount point down to `vm.json`
 must belong to root and be writable by nobody else, and none may be a
 symbolic link. Storage refuses to create, share or otherwise reach the
@@ -50,7 +51,18 @@ without the marker (another server's pool, files copied in) is listed as
 foreign and never used until an administrator imports it (`vm-import`),
 which refuses links and special files, strips physical disks, PCI and USB
 devices, shared folders, drive images, autostart and backup schedules, and
-gives everything to root. Every loaded configuration is validated against
+gives everything to root. The import checks the folder again when it runs
+and refuses if anything changed since it was reviewed, refuses images
+that name a backing or data file, and writes the trust marker only after
+every VM is defined; a failure leaves the folder untrusted.
+
+Only QEMU's and swtpm's accounts (`libvirt-qemu`, `tss`) are in
+`enzimos-vm`. They may pass through `vms` and each VM's folder (both 0710),
+nobody may list them, and everything inside a VM's folder is private to
+its owner (files 0600, folders 0700, snapshots in a 0700 `.snapshots`).
+libvirt gives a VM's disks and variables to QEMU's account while it runs.
+
+Every loaded configuration is validated against
 the host as it is now before libvirt is given it, and again before every
 start.
 
@@ -86,7 +98,14 @@ restore jobs and autostart share per-VM locks and name reservations. New
 VMs (created, restored, cloned) are built in a staging dataset and
 published by an exclusive rename, so a failure only removes what that work
 created. Copies get a new TPM and new UEFI variables and none of the
-original's passthrough or USB devices.
+original's passthrough or USB devices. A backup restored under its own
+name, once the original is gone, is the same VM again, with its TPM and
+variables; restored under another name it is a new VM, like a copy. A
+deletion erases exactly the snapshots it was reviewed with, and a backup
+is written to a staging folder and published without replacing another.
+A snapshot of a running VM records the guest as possibly frozen before it
+asks the guest agent to freeze, with a deadline on every agent call, so an
+interrupted snapshot is thawed later.
 
 | Operation | Parameters |
 | --- | --- |
@@ -195,8 +214,16 @@ three times, the firmware starts the fallback, and the root service puts
 the previous files back, builds the normal image from them and shows a
 notice on the System devices page. An interruption while the files and
 images change is undone at the next start. System updates and returns to a
-restore point wait while a boot change is pending. Devices are bound by
-address and by the vendor and device ids they had when chosen.
+restore point wait while a boot change is pending, also when they were
+planned before it. Devices are bound by address and by the vendor and
+device ids they had when chosen, and the binding is planned again against
+the host when it is applied. The fallback image is removed only after the
+previous files are back and the normal image is rebuilt from them.
+
+The server keeps every interface with an address or the default route,
+and the devices below its bridges, bonds and VLANs, whatever their names,
+including USB network adapters. Devices and disks that cannot be checked
+count as in use.
 
 - `iommu`: `intel_iommu=on iommu=pt` on Intel, `iommu=pt` on AMD.
 - `isolatedCpus`: `isolcpus=domain,managed_irq,LIST nohz_full=LIST rcu_nocbs=LIST`

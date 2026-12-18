@@ -242,7 +242,7 @@ mod tests {
             pool_disks: vec![],
             uplinks: vec!["enp3s0".into()],
         };
-        let devices = host::pci_devices(dir.path(), &uses, &PciNames::load(dir.path()));
+        let devices = host::pci_devices(dir.path(), &uses, &PciNames::load(dir.path())).unwrap();
         let groups = host::iommu_groups(dir.path(), "intel");
         (devices, groups)
     }

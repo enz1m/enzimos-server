@@ -140,7 +140,7 @@ mod tests {
         let mut owned = BTreeMap::new();
         // The first start grows the pool by 512 pages.
         let need = 512;
-        let added = need - 0;
+        let added = need; // no free pages before
         total += added;
         record_hugepages(&mut owned, "win11", added);
         // The guest shuts itself down and starts again before the next sweep:

@@ -329,7 +329,7 @@ impl Vms {
         };
         let inventory = inventory::gather(&self.storage.durable()).map_err(|r| unknown(r.1))?;
         let mut uses = HostUses {
-            uplinks: uplinks().map_err(unknown)?,
+            uplinks: protected_interfaces().map_err(unknown)?,
             ..HostUses::default()
         };
         for d in inventory {
@@ -346,7 +346,13 @@ impl Vms {
     /// needs them for; an error when that cannot be told.
     pub fn pci_devices(&self, configs: &[(VmConfig, VmPaths)]) -> Result<Vec<PciDevice>, Refusal> {
         let mut devices =
-            host::pci_devices(&self.root, &self.host_uses()?, &PciNames::load(&self.root));
+            host::pci_devices(&self.root, &self.host_uses()?, &PciNames::load(&self.root))
+                .map_err(|e| {
+                    Refusal(
+                        "host-unknown",
+                        format!("cannot tell which devices the server needs: {e}"),
+                    )
+                })?;
         for d in &mut devices {
             d.used_by = configs
                 .iter()
@@ -380,6 +386,24 @@ impl Vms {
                 ));
             }
             for d in matches {
+                // A USB network adapter the server is reached through.
+                let carried: Vec<String> = uses
+                    .uplinks
+                    .iter()
+                    .flat_map(|u| host::lower_devices(&self.root, u))
+                    .collect();
+                if let Some(iface) = host::usb_interfaces(&self.root, &d.port)
+                    .into_iter()
+                    .find(|i| carried.contains(i))
+                {
+                    return Err(Refusal(
+                        "passthrough-refused",
+                        format!(
+                            "{} cannot be given to a VM: it carries the server's network ({iface})",
+                            want.name
+                        ),
+                    ));
+                }
                 for disk in host::usb_disks(&self.root, &d.port) {
                     let host_disk =
                         uses.system_disks.contains(&disk) || uses.pool_disks.contains(&disk);
@@ -478,6 +502,7 @@ impl Vms {
                 &HostUses::default(),
                 &PciNames::load(&self.root),
             )
+            .unwrap_or_default()
         });
         let boot = self.boot_status(&pci);
         VmHost {
@@ -655,10 +680,8 @@ pub fn uplinks() -> Result<Vec<String>, String> {
     Ok(list)
 }
 
-pub fn uplinks_from(json: &serde_json::Value) -> Vec<String> {
-    let virtual_prefixes = [
-        "lo", "virbr", "docker", "br-", "veth", "vnet", "macvtap", "tap",
-    ];
+/// Interfaces with an address beyond this machine, from `ip -j address`.
+fn addressed(json: &serde_json::Value) -> Vec<String> {
     json.as_array()
         .into_iter()
         .flatten()
@@ -668,8 +691,38 @@ pub fn uplinks_from(json: &serde_json::Value) -> Vec<String> {
                 .is_some_and(|a| a.iter().any(|x| x["scope"] == "global"))
         })
         .filter_map(|i| i["ifname"].as_str().map(String::from))
-        .filter(|n| !virtual_prefixes.iter().any(|p| n.starts_with(p)))
+        .filter(|n| n != "lo")
         .collect()
+}
+
+/// Where VM traffic leaves the server through NAT: addressed interfaces,
+/// without the bridges and taps of VMs and Docker.
+pub fn uplinks_from(json: &serde_json::Value) -> Vec<String> {
+    let virtual_prefixes = ["virbr", "veth", "vnet", "macvtap", "tap"];
+    addressed(json)
+        .into_iter()
+        .filter(|n| !virtual_prefixes.iter().any(|p| n.starts_with(p)) && !host::docker_bridge(n))
+        .collect()
+}
+
+/// Every interface the server may be reached through: each one with an
+/// address and the one with the default route. Their physical devices
+/// (below bridges, bonds and VLANs) stay with the server, whatever their
+/// names.
+pub fn protected_interfaces() -> Result<Vec<String>, String> {
+    let out = run("host-unknown", "ip", &["-j", "address", "show"]).map_err(|r| r.1)?;
+    let json: serde_json::Value = serde_json::from_str(&out).map_err(|e| e.to_string())?;
+    Ok(protected_from(&json, host::default_route(Path::new("/"))))
+}
+
+fn protected_from(json: &serde_json::Value, default_route: Option<String>) -> Vec<String> {
+    let mut list = addressed(json);
+    if let Some(def) = default_route
+        && !list.contains(&def)
+    {
+        list.push(def);
+    }
+    list
 }
 
 /// The NAT network's subnet, while it runs.
@@ -824,6 +877,32 @@ fn bound_at_boot(devices: &[PciDevice], states: &BTreeMap<String, VmState>) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_addressed_interface_is_protected_whatever_its_name() {
+        let json = serde_json::json!([
+            {"ifname": "lo", "addr_info": [{"scope": "host"}]},
+            {"ifname": "br-mgmt", "addr_info": [{"scope": "global"}]},
+            {"ifname": "br0", "addr_info": [{"scope": "global"}]},
+            {"ifname": "br-0a1b2c3d4e5f", "addr_info": [{"scope": "global"}]},
+            {"ifname": "docker0", "addr_info": [{"scope": "global"}]},
+            {"ifname": "virbr-enzim", "addr_info": [{"scope": "global"}]},
+            {"ifname": "enp3s0", "addr_info": []}
+        ]);
+        let protected = protected_from(&json, Some("enp3s0".into()));
+        assert!(
+            protected.contains(&"br-mgmt".into()),
+            "a management bridge with another name"
+        );
+        assert!(protected.contains(&"enp3s0".into()), "the default route");
+        assert!(!protected.contains(&"lo".into()));
+        let nat = uplinks_from(&json);
+        assert!(nat.contains(&"br-mgmt".into()) && nat.contains(&"br0".into()));
+        assert!(
+            !nat.iter()
+                .any(|n| n == "docker0" || n == "br-0a1b2c3d4e5f" || n == "virbr-enzim")
+        );
+    }
 
     #[test]
     fn arrays_hold_no_vms() {
