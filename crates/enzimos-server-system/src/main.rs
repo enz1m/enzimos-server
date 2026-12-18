@@ -206,7 +206,10 @@ async fn main() -> ExitCode {
         use enzimos_server_system::storage::smart_pools;
         let result = smart_pools::Store::open(mount).and_then(|mut s| {
             for pool in s.enrolled_pools()? {
-                if let Err(e) = s.activate(&pool, false) {
+                if let Err(e) = s
+                    .rollback_enrollment(&pool)
+                    .and_then(|_| s.activate(&pool, false))
+                {
                     tracing::warn!(%pool,%e,"Smart pool offline");
                 }
             }

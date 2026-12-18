@@ -80,7 +80,21 @@ impl Operation {
                 json!({"params":params,"initial":initial,"installation":s.installation(),"partialMediaRequiresSeparateErase":true}),
             );
         }
+        if self.kind == "smart-pool-job-control" && params["action"] == "discard-provision" {
+            let layout = s.discard_candidates(id)?;
+            require(
+                params["confirm"] == layout.name && params["discard"] == "Erase incomplete pool",
+                "confirm permanent erasure of the incomplete pool",
+            )?;
+            return Ok(
+                json!({"params":params,"eraseOnly":layout.members,"installation":s.installation()}),
+            );
+        }
         if self.kind == "smart-pool-job-control" && params["action"] == "finish-provision" {
+            require(
+                !s.partial_format(id)?,
+                "interrupted format requires discard",
+            )?;
             require(
                 !h.destroyed && h.tip().is_none() && h.settled() && s.pending_job(id)?.is_none(),
                 "not provisionable",
@@ -276,6 +290,10 @@ impl Operation {
         let id = pool(params)?;
         require(self.review(&s, params)? == *plan, "reviewed plan changed")?;
         if self.kind == "smart-pool-job-control" {
+            if params["action"] == "discard-provision" {
+                s.discard_initial(id)?;
+                return Ok(json!({"discarded":id}));
+            }
             if params["action"] == "abandon-provision" {
                 s.journal.quarantine(id)?;
                 return Ok(json!({"abandoned":id,"partialMediaRequiresSeparateErase":true}));
@@ -334,7 +352,10 @@ impl Operation {
             "smart-pool-area-create" | "smart-pool-disk-add" => {
                 let (op, step) = super::provision::allocation(self.kind, &plan["reservation"])?;
                 let j = s.begin_job(&base, &layout, op, &digest, vec![step])?;
-                s.run_allocation(&j, Some(&plan["reservation"]))?;
+                if let Err(e) = s.run_allocation(&j, Some(&plan["reservation"])) {
+                    s.rollback_enrollment(id)?;
+                    return Err(e);
+                }
                 s.activate(id, false)?;
                 return Ok(json!({"pool":id}));
             }
@@ -672,7 +693,7 @@ impl Query for Status {
                 }
                 if state == "uncommitted" && h.origin.is_none() {
                     let plan: Value = s.journal.single(&format!("pools/{id}/provision"))?;
-                    value["provision"] = json!({"confirm":plan["request"]["name"],"action": if s.journal.exists(&format!("pools/{id}/geometry"))? {"finish-provision"} else {"abandon-provision"}});
+                    value["provision"] = json!({"confirm":plan["request"]["name"],"action": if s.partial_format(&id)? {"discard-provision"} else if s.journal.exists(&format!("pools/{id}/geometry"))? {"finish-provision"} else {"abandon-provision"}});
                 }
                 if state == "enrolled" {
                     let layout = s.verified_layout(&id)?;

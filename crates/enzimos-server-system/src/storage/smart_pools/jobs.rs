@@ -262,7 +262,7 @@ impl Log {
             Change::CancelAdd(id)
                 if id == j.id
                     && j.operation == SmartOperation::SmartPoolDiskAdd
-                    && self.cursor == 0 =>
+                    && self.cursor <= 1 =>
             {
                 self.active = None
             }
@@ -357,6 +357,40 @@ impl Store {
         )
     }
 
+    // A disk add never writes existing pool data. Until Decide, abort
+    // any prepared slots through normal journal replay and release only
+    // the local reservation. Never retry erase or adopt partial media.
+    pub fn rollback_enrollment(&mut self, pool: &str) -> Result<()> {
+        let Some(job) = self.pending_job(pool)? else {
+            return Ok(());
+        };
+        if job.operation != SmartOperation::SmartPoolDiskAdd
+            || self.history(pool)?.tip() != job.base.as_ref()
+        {
+            return Ok(());
+        }
+        if self.history(pool)?.preparing() {
+            self.assemble(pool, &[])?;
+        }
+        let h = self.history(pool)?;
+        let [Step::NewDisk { member }] = job.steps.as_slice() else {
+            return Err(invalid("invalid disk enrollment"));
+        };
+        require(
+            h.settled()
+                && !h.destroyed
+                && h.tip() == job.base.as_ref()
+                && !job
+                    .layout
+                    .members
+                    .iter()
+                    .any(|m| m.disk.id == member.disk.id),
+            "candidate already enrolled",
+        )?;
+        let mut log = self.job_log(pool)?;
+        self.record_job(pool, &mut log, Change::CancelAdd(job.id))
+    }
+
     pub fn cancel_job(&mut self, pool: &str, id: &str) -> Result<()> {
         let mut log = self.job_log(pool)?;
         require(
@@ -404,13 +438,12 @@ impl Store {
         if let Some(job) = &log.active
             && job.operation == SmartOperation::SmartPoolDiskAdd
             && job.id == id
-            && log.entered
         {
             require(
-                !self.journal.exists(&format!("pools/{pool}/erase-{id}"))?,
-                "disk preparation already started",
+                self.history(pool)?.tip() == job.base.as_ref(),
+                "finish decided enrollment",
             )?;
-            return self.record_job(pool, &mut log, Change::CancelAdd(id.into()));
+            return self.rollback_enrollment(pool);
         }
         self.record_job(pool, &mut log, Change::Cancel(id.into()))
     }

@@ -313,6 +313,100 @@ impl Store {
 
     /// Once every VG identity is durable, replay can finish the initial
     /// area. Do not retry an ambiguous disk erase or reformat an existing LV.
+    pub(super) fn partial_format(&self, pool: &str) -> Result<bool> {
+        Ok(self.journal.exists(&format!("pools/{pool}/formatting"))?
+            && !self.journal.exists(&format!("pools/{pool}/formatted"))?)
+    }
+
+    pub(super) fn discard_candidates(&self, pool: &str) -> Result<Layout> {
+        let h = self.history(pool)?;
+        require(
+            h.settled()
+                && !h.destroyed
+                && h.tip().is_none()
+                && h.origin.is_none()
+                && self.pending_job(pool)?.is_none()
+                && self.partial_format(pool)?,
+            "not an interrupted initial format",
+        )?;
+        let layout: Layout = self.journal.single(&format!("pools/{pool}/geometry"))?;
+        layout.validate_geometry(self.installation())?;
+        let [a] = layout.areas.as_slice() else {
+            return Err(invalid("unexpected initial areas"));
+        };
+        let plan: Value = self.journal.single(&format!("pools/{pool}/provision"))?;
+        let req: Create = serde_json::from_value(plan["request"].clone()).map_err(invalid)?;
+        let original: Vec<Member> =
+            serde_json::from_value(plan["members"].clone()).map_err(invalid)?;
+        let formatting: String = self.journal.single(&format!("pools/{pool}/formatting"))?;
+        require(
+            layout.name == req.name
+                && a.fs_uuid == formatting
+                && original.len() == layout.members.len()
+                && layout.members.iter().zip(&original).all(|(m, o)| {
+                    m.disk == o.disk
+                        && m.records_guid == o.records_guid
+                        && m.data_guid == o.data_guid
+                        && m.pv_uuid == o.pv_uuid
+                }),
+            "creation identities changed",
+        )?;
+        super::activation::check_inventory(&layout.members)?;
+        for m in &layout.members {
+            if self
+                .journal
+                .exists(&format!("pools/{pool}/discard-{}", m.records_guid))?
+            {
+                continue;
+            }
+            RecordDisk::preview(m.clone())?.check_new(&h)?;
+            report(pool, m)?;
+            let lvs = lvm(
+                "lvs",
+                &[
+                    "--all",
+                    "--noheadings",
+                    "--separator",
+                    "|",
+                    "-o",
+                    "lv_name,lv_tags,segtype",
+                    &vg(pool, m),
+                ],
+            )?;
+            let expected = format!("a{}|enz_lv|linear", a.fs_uuid);
+            require(
+                if a.legs.contains(&m.records_guid) {
+                    lvs.trim() == expected
+                } else {
+                    lvs.trim().is_empty()
+                },
+                "unexpected initial volumes",
+            )?;
+        }
+        Ok(layout)
+    }
+
+    pub(super) fn discard_initial(&self, pool: &str) -> Result<()> {
+        let layout = self.discard_candidates(pool)?;
+        for m in &layout.members {
+            let key = format!("pools/{pool}/discard-{}", m.records_guid);
+            let saved = if self.journal.exists(&key)? {
+                Some(self.journal.single(&key)?)
+            } else {
+                report(pool, m)?;
+                lvm("vgchange", &["-an", &vg(pool, m)])?;
+                report(pool, m)?;
+                RecordDisk::preview(m.clone())?.check_new(&self.history(pool)?)?;
+                None
+            };
+            erase::resume_wipe(&m.disk, [&m.records_guid, &m.data_guid], saved, |receipt| {
+                self.journal.replace(&key, receipt)
+            })?;
+            super::pause("discard-initial");
+        }
+        self.journal.quarantine(pool)
+    }
+
     pub fn finish_provision(&mut self, pool: &str) -> Result<Revision> {
         let h = self.history(pool)?;
         require(
@@ -340,7 +434,11 @@ impl Store {
         for d in &disks {
             d.check_new(&h)?;
         }
-        ensure_area(pool, &layout, area, &legs)?;
+        require(
+            !self.partial_format(pool)?,
+            "interrupted format requires reviewed discard",
+        )?;
+        ensure_area(pool, &layout, area, &legs, Some(self))?;
         layout.areas[0].devices = super::activation::probe(pool, &layout, area)?.bindings;
         self.commit(
             pool,
@@ -370,7 +468,13 @@ fn geometry_uses_logical_sector_size() {
     }
 }
 
-fn ensure_area(pool: &str, layout: &Layout, area: &Area, legs: &[placement::Leg]) -> Result<()> {
+fn ensure_area(
+    pool: &str,
+    layout: &Layout,
+    area: &Area,
+    legs: &[placement::Leg],
+    initial: Option<&Store>,
+) -> Result<()> {
     require(
         area.legs.iter().eq(legs.iter().map(|l| &l.member)),
         "area reservation differs",
@@ -472,7 +576,12 @@ fn ensure_area(pool: &str, layout: &Layout, area: &Area, legs: &[placement::Leg]
             meta,
         ];
         args.extend(paths.iter().map(String::as_str));
+        if let Some(s) = initial {
+            s.journal
+                .replace(&format!("pools/{pool}/formatting"), &area.fs_uuid)?;
+        }
         command("mkfs.btrfs", &args)?;
+        super::pause("format");
     } else {
         require(formatted == legs.len(), "partly formatted area")?;
     }
@@ -490,7 +599,17 @@ fn ensure_area(pool: &str, layout: &Layout, area: &Area, legs: &[placement::Leg]
     }
 
     let v = super::activation::probe(pool, layout, area)?;
-    require(v.status.writable, "unexpected new filesystem profiles")
+    require(v.status.writable, "unexpected new filesystem profiles")?;
+    if let Some(s) = initial {
+        for m in &layout.members {
+            super::linux::open_pv(m)?
+                .sync_all()
+                .map_err(super::unavailable)?;
+        }
+        s.journal
+            .replace(&format!("pools/{pool}/formatted"), &area.fs_uuid)?;
+    }
+    Ok(())
 }
 
 use super::jobs::{Job, Observation, Provider, Step};
@@ -613,7 +732,7 @@ impl Provider for Allocation<'_> {
     fn apply(&mut self, store: &Store, j: &Job, step: &Step) -> Result<()> {
         match step {
             Step::NewArea { area, legs } => {
-                ensure_area(&j.pool, &j.layout, area, legs)?;
+                ensure_area(&j.pool, &j.layout, area, legs, None)?;
                 self.verified = true;
             }
             Step::NewDisk { member } => {
@@ -630,6 +749,7 @@ impl Provider for Allocation<'_> {
                 store
                     .journal
                     .replace(&format!("pools/{}/erase-{}", j.pool, j.id), &j.plan_digest)?;
+                super::pause("add-marker");
                 let held = erase::erase(&m.disk, &erase::reviewed(plan, &m.disk)?)?;
                 erase::handoff(&[held], || {
                     command(
@@ -637,6 +757,7 @@ impl Provider for Allocation<'_> {
                         &args.iter().map(String::as_str).collect::<Vec<_>>(),
                     )?;
                     command("udevadm", &["settle", "--timeout=15"])?;
+                    super::pause("add-gpt");
                     init_member(&j.pool, &mut m)?;
                     let disk = RecordDisk::open(m)?;
                     disk.clear_slots(&disk.fingerprints()?)
