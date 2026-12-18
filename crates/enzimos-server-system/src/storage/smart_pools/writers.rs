@@ -215,40 +215,62 @@ impl Store {
             {
                 continue;
             }
-            let live = activation::probe(&base.pool, &layout, a)?;
-            require(
-                live.status.writable && live.bindings == a.devices,
-                "unverified recovery legs",
-            )?;
-            let mut generation = None;
-            for member in layout
-                .members
-                .iter()
-                .filter(|m| a.legs.contains(&m.records_guid))
-            {
-                super::linux::open_pv(member)?
-                    .sync_all()
-                    .map_err(super::unavailable)?;
-                let lv = activation::lv_path(&base.pool, member, &a.fs_uuid);
-                let sb = command("btrfs", &["inspect-internal", "dump-super", &lv])?;
-                let g = super::growth::field(&sb, "generation")?;
+            let checkpoint = || -> Result<(u64, String)> {
+                let live = activation::probe(&base.pool, &layout, a)?;
                 require(
-                    g > 0 && generation.replace(g).is_none_or(|old| old == g),
-                    "writer replicas disagree",
+                    live.status.writable && live.bindings == a.devices,
+                    "unverified recovery legs",
                 )?;
+                let mut generation = None;
+                for member in layout
+                    .members
+                    .iter()
+                    .filter(|m| a.legs.contains(&m.records_guid))
+                {
+                    super::linux::open_pv(member)?
+                        .sync_all()
+                        .map_err(super::unavailable)?;
+                    let lv = activation::lv_path(&base.pool, member, &a.fs_uuid);
+                    let sb = command("btrfs", &["inspect-internal", "dump-super", &lv])?;
+                    let (devid, uuid) = activation::super_identity(&sb, &a.fs_uuid)?;
+                    require(
+                        a.devices
+                            .get(&member.records_guid)
+                            .is_some_and(|d| d.devid == devid && d.uuid == uuid),
+                        "recovery device changed",
+                    )?;
+                    let g = super::growth::field(&sb, "generation")?;
+                    require(
+                        g > 0 && generation.replace(g).is_none_or(|old| old == g),
+                        "writer replicas disagree",
+                    )?;
+                    require(
+                        super::growth::field(&sb, "log_root")? == 0,
+                        "pending log requires offline recovery",
+                    )?;
+                }
+                command("btrfs", &["device", "stats", "-c", &root])?;
+                let mount_id = command("findmnt", &["-rn", "-o", "ID", "--mountpoint", &root])?;
                 require(
-                    super::growth::field(&sb, "log_root")? == 0,
-                    "pending log requires offline recovery",
+                    mounted(&root, &a.fs_uuid, 5)? && activation::option(&root, "ro")?,
+                    "recovery mount changed",
                 )?;
-            }
-            command("btrfs", &["device", "stats", "-c", &root])?;
+                Ok((
+                    generation.ok_or_else(|| invalid("missing writer generation"))?,
+                    mount_id,
+                ))
+            };
+            let before = checkpoint()?;
             super::pause("writer-verify");
             command("btrfs", &["scrub", "start", "-B", "-r", &root])?;
             require(
                 super::linux::clean_scrub(&command("btrfs", &["scrub", "status", &root])?),
                 "writer verification incomplete",
             )?;
-            command("btrfs", &["device", "stats", "-c", &root])?;
+            require(
+                checkpoint()? == before,
+                "writer checkpoint changed during verification",
+            )?;
             self.check_loss(&base.pool)?;
             checked += 1;
         }
