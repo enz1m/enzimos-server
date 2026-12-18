@@ -401,6 +401,21 @@ async fn main() -> ExitCode {
         }
     };
     tracing::info!("serving {BUS_NAME}");
+    if let Some(watch) = smart_mount.clone() {
+        tokio::spawn(async move {
+            loop {
+                let mount = watch.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    enzimos_server_system::storage::smart_pools::activation::watch(mount)
+                })
+                .await;
+                if !matches!(result, Ok(Ok(()))) {
+                    tracing::warn!(?result, "Smart loss fence needs attention");
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            }
+        });
+    }
     if let Some(mount) = smart_mount {
         tokio::spawn(async move {
             loop {

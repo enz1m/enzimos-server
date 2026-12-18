@@ -413,7 +413,12 @@ pub(super) fn apply(j: &Job, step: &Step) -> Result<()> {
                 verified.mount("rw,degraded,nodev,nosuid,noexec,subvolid=5", &root)?;
                 require(mounted(&root, id, 5)?, "administrative mount failed")?;
             }
-            command("btrfs", &["replace", "start", "-B", &devid, &lv, &root])?;
+            let replace = super::failpoint("repair")
+                .and_then(|_| command("btrfs", &["replace", "start", "-B", &devid, &lv, &root]));
+            if missing && replace.is_err() {
+                activation::protect(&root, id)?;
+            }
+            replace?;
         } else {
             command(
                 "btrfs",

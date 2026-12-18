@@ -217,6 +217,7 @@ impl Store {
         if h.destroyed {
             return Ok(Assembly::Destroyed);
         }
+        self.check_loss(pool)?;
         let mut devices = Vec::new();
         if let Some(head) = h.head {
             check_inventory(&head.required)?;
@@ -239,6 +240,9 @@ impl Store {
             !h.destroyed && h.settled() && self.pending_job(pool)?.is_none(),
             "unsettled history",
         )?;
+        if !self.journal.rescue {
+            self.check_loss(pool)?;
+        }
         let head = h.head.as_ref().ok_or_else(|| invalid("missing head"))?;
         check_inventory(&head.required)?;
         check_inventory(&head.retired)?;
@@ -314,6 +318,16 @@ impl Store {
                 _ => return Err(invalid("pool is offline or fenced")),
             }
         };
+        if rescue {
+            for m in &layout.members {
+                for dev in [&m.disk.by_id, &super::linux::pv(m)] {
+                    require(
+                        command("blockdev", &["--getro", dev])?.trim() == "1",
+                        "rescue requires write-blocked originals",
+                    )?;
+                }
+            }
+        }
         for m in &layout.members {
             // The devices file can lag verified records after an OS rollback.
             // Re-enrol only the checked partition, never scan arbitrary PVs.
@@ -412,6 +426,127 @@ impl Store {
         }
         Ok(statuses)
     }
+}
+
+fn option(dir: &str, key: &str) -> Result<bool> {
+    Ok(
+        command("findmnt", &["-rn", "-o", "OPTIONS", "--mountpoint", dir])?
+            .trim()
+            .split(',')
+            .any(|v| v == key),
+    )
+}
+
+pub(super) fn writable(pool: &str, l: &Layout) -> Result<()> {
+    for a in &l.areas {
+        let dir = path(pool, &a.fs_uuid);
+        require(
+            a.legs
+                .iter()
+                .all(|id| l.members.iter().any(|m| &m.records_guid == id))
+                && mounted(&dir, &a.fs_uuid, 5)?
+                && option(&dir, "rw")?,
+            "maintenance deferred until repair",
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn protect(dir: &str, uuid: &str) -> Result<()> {
+    if mounted(dir, uuid, 5)? && !option(dir, "ro")? {
+        let result = command("mount", &["-o", "remount,ro", dir]);
+        if !option(dir, "ro")? {
+            command("umount", &[dir])?;
+            require(!mounted(dir, uuid, 5)?, "failed to isolate area")?;
+            result?;
+        }
+    }
+    Ok(())
+}
+
+fn marker(pool: &str, r: &super::Revision) -> String {
+    format!("pools/{pool}/loss-{}", r.txid)
+}
+impl Store {
+    pub(super) fn check_loss(&self, pool: &str) -> Result<()> {
+        if let Some(r) = self.history(pool)?.tip() {
+            require(
+                !self.journal.exists(&marker(pool, r))?,
+                "member loss requires owner adjudication",
+            )?;
+        }
+        Ok(())
+    }
+}
+
+fn fence(j: &super::journal::Journal, pool: &str) -> Result<()> {
+    let dir = format!("/run/enzimos-server/pools/{pool}");
+    if !Path::new(&dir).try_exists().map_err(unavailable)? {
+        return Ok(());
+    }
+    let Some(head): Option<super::store::Decision> = j.single(&super::store::head(pool))? else {
+        return Ok(());
+    };
+    let mark = marker(pool, &head.revision);
+    let flagged = j.exists(&mark)?;
+    let lost = head
+        .required
+        .iter()
+        .filter(|m| {
+            !Path::new(&m.disk.by_id).exists()
+                || !Path::new(&super::linux::pv(m)).exists()
+                || !Path::new(&format!("/dev/disk/by-partuuid/{}", m.records_guid)).exists()
+        })
+        .map(|m| &m.records_guid)
+        .collect::<Vec<_>>();
+    if lost.is_empty() && !flagged {
+        return Ok(());
+    }
+    let mut areas = Vec::new();
+    for entry in std::fs::read_dir(&dir).map_err(unavailable)? {
+        let name = entry.map_err(unavailable)?.file_name();
+        if let Some(id) = name
+            .to_str()
+            .and_then(|v| v.strip_prefix('a'))
+            .filter(|id| super::records::guid(id))
+        {
+            let p = path(pool, id);
+            if mounted(&p, id, 5)? {
+                areas.push((p, id.to_string()));
+            }
+        }
+    }
+    if areas.is_empty() {
+        return Ok(());
+    }
+    let mut result = if flagged {
+        Ok(())
+    } else {
+        j.replace(&mark, &lost)
+    };
+    // Neither an unavailable service manager nor an intent I/O failure
+    // should prevent protecting all other mounted areas.
+    if let Err(e) = super::readiness::stop_pool(pool) {
+        result = Err(e);
+    }
+    for (p, id) in areas {
+        if let Err(e) = protect(&p, &id) {
+            result = Err(e);
+        }
+    }
+    result
+}
+
+pub fn watch(mount: super::IntentMount) -> Result<()> {
+    let j = super::journal::Journal::pin(mount, false)?;
+    let mut result = Ok(());
+    for pool in j.pools()? {
+        if let Err(e) = fence(&j, &pool) {
+            tracing::warn!(%pool,%e,"loss isolation incomplete");
+            result = Err(e);
+        }
+    }
+    result
 }
 
 #[cfg(test)]

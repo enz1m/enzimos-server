@@ -314,6 +314,7 @@ impl Provider for Linux {
             }
             Step::Scrub { area } => {
                 let path = area_path(j, area)?;
+                super::failpoint("scrub")?;
                 command("btrfs", &["scrub", "start", "-B", &path])?;
                 let status = command("btrfs", &["scrub", "status", &path])?;
                 require(clean_scrub(&status), "scrub incomplete or reported errors")?;
@@ -388,6 +389,20 @@ impl Store {
         let j = self
             .pending_job(pool)?
             .ok_or_else(|| invalid("no active job"))?;
+        let result = self.drive_linux(pool, &j);
+        if result.is_err()
+            && matches!(
+                j.operation,
+                SmartOperation::SmartPoolScrub | SmartOperation::SmartFolderPurgeDeleted
+            )
+            && self.pending_job(pool)?.as_ref() == Some(&j)
+        {
+            self.defer_maintenance(&j)?;
+        }
+        result
+    }
+    fn drive_linux(&mut self, pool: &str, job: &Job) -> Result<()> {
+        let j = job.clone();
         if j.operation == SmartOperation::SmartFastDiscard {
             return self.discard_fast(
                 &j,
@@ -423,6 +438,12 @@ impl Store {
         }
         if j.operation != SmartOperation::SmartPoolDestroy {
             self.activate(pool, false)?;
+            if matches!(
+                j.operation,
+                SmartOperation::SmartPoolScrub | SmartOperation::SmartFolderPurgeDeleted
+            ) {
+                super::activation::writable(pool, &j.layout)?;
+            }
         }
         let history = self.history(pool)?;
         let mut fingerprints = std::collections::BTreeMap::new();

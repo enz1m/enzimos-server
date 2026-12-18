@@ -620,7 +620,7 @@ fn jobs_fence_until_verified_and_do_not_repeat_completed_steps() {
     };
     assert!(s.run_scrub(&j, &mut fake).is_err());
     assert!(!s.scrub_verified(&r).unwrap());
-    assert!(s.cancel_job(&p, &j.id).is_err());
+    assert!(s.pending_job(&p).unwrap().is_some());
     drop(s);
     let mut s = Store::fixture(dir.path(), false).unwrap();
     s.run_scrub(&j, &mut fake).unwrap();
@@ -922,4 +922,32 @@ fn observed_effect_does_not_skip_retry_barriers() {
     s.execute(&j, &mut fake).unwrap();
     assert_eq!(fake.syncs, 3);
     assert_eq!(fake.done.len(), 1);
+}
+
+#[test]
+fn failed_scrub_releases_fence_without_health_credit() {
+    let (dir, mut s, p, l, d, _) = setup();
+    let r = create(&mut s, &p, &l, &d).unwrap();
+    let job = s.schedule_scrub(&r, &l, &digest(b"scrub")).unwrap();
+    let mut fake = FakeProvider {
+        interrupt: true,
+        ..Default::default()
+    };
+    assert!(s.run_scrub(&job, &mut fake).is_err());
+    s.cancel_job(&p, &job.id).unwrap();
+    drop(s);
+    let s = Store::fixture(dir.path(), false).unwrap();
+    assert!(s.pending_job(&p).unwrap().is_none());
+    assert!(s.schedule(&p).unwrap()["failedAt"].is_number());
+    assert!(!s.scrub_verified(&r).unwrap());
+}
+
+#[test]
+fn unpublished_stage_and_quarantined_enrollment_never_reserve_names() {
+    let (_dir, s, p, _, _, _) = setup();
+    let _staged = s.journal.stage(&nonce().unwrap()).unwrap();
+    assert_eq!(s.enrolled_pools().unwrap(), std::slice::from_ref(&p));
+    s.journal.quarantine(&p).unwrap();
+    assert!(s.enrolled_pools().unwrap().is_empty());
+    s.check_new_name("pool").unwrap();
 }

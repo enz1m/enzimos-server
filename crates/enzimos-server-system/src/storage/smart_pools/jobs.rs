@@ -139,6 +139,7 @@ enum Change {
     Schedule(u32, i64),
     Cancel(String),
     CancelAdd(String),
+    Defer(String, i64),
     StopRemoval(String),
     AbortTransfer(String),
 }
@@ -149,6 +150,7 @@ struct Log {
     days: u32,
     anchor: i64,
     last_scrub: Option<i64>,
+    failed_scrub: Option<i64>,
     scrub_revision: Option<Revision>,
     cursor: usize,
     entered: bool,
@@ -226,11 +228,29 @@ impl Log {
             Change::End(id, now) if id == j.id && self.cursor == j.steps.len() && !self.entered => {
                 if j.operation == SmartOperation::SmartPoolScrub {
                     require(now > 0, "invalid scrub time")?;
+                    self.failed_scrub = None;
                     self.last_scrub = Some(now);
                     self.scrub_revision = j.base.clone();
                     self.anchor = now;
                 }
                 self.active = None
+            }
+            Change::Defer(id, now)
+                if id == j.id
+                    && now > 0
+                    && matches!(
+                        j.operation,
+                        SmartOperation::SmartPoolScrub | SmartOperation::SmartFolderPurgeDeleted
+                    ) =>
+            {
+                if j.operation == SmartOperation::SmartPoolScrub {
+                    self.scrub_revision = None;
+                    self.failed_scrub = Some(now);
+                    self.anchor = now;
+                }
+                // Purge is idempotent. The retained record stays due until
+                // a fresh job observes deletion, syncs and commits it.
+                self.active = None;
             }
             Change::AbortTransfer(id)
                 if id == j.id
@@ -303,12 +323,36 @@ impl Store {
         Ok(j)
     }
 
+    pub(super) fn defer_maintenance(&self, j: &Job) -> Result<()> {
+        let h = self.history(&j.pool)?;
+        require(
+            h.settled() && !h.destroyed && h.tip() == j.base.as_ref(),
+            "finish the pending decision",
+        )?;
+        let mut log = self.job_log(&j.pool)?;
+        self.record_job(
+            &j.pool,
+            &mut log,
+            Change::Defer(j.id.clone(), crate::storage::now()),
+        )
+    }
+
     pub fn cancel_job(&mut self, pool: &str, id: &str) -> Result<()> {
         let mut log = self.job_log(pool)?;
         require(
             !self.history(pool)?.destroyed,
             "destruction is irreversible",
         )?;
+        if let Some(job) = &log.active
+            && job.id == id
+            && matches!(
+                job.operation,
+                SmartOperation::SmartPoolScrub | SmartOperation::SmartFolderPurgeDeleted
+            )
+            && (log.entered || log.cursor > 0)
+        {
+            return self.defer_maintenance(job);
+        }
         if let Some(j) = &log.active
             && j.id == id
             && j.operation == SmartOperation::SmartPoolDiskRemove
@@ -531,7 +575,9 @@ impl Store {
     }
     pub(super) fn schedule(&self, pool: &str) -> Result<serde_json::Value> {
         let log = self.job_log(pool)?;
-        Ok(serde_json::json!({"days":log.days,"lastCompleted":log.last_scrub,"next":log.due()}))
+        Ok(
+            serde_json::json!({"days":log.days,"lastCompleted":log.last_scrub,"failedAt":log.failed_scrub,"next":log.due()}),
+        )
     }
     pub(super) fn set_schedule(&self, pool: &str, days: u32, now: i64) -> Result<()> {
         let mut log = self.job_log(pool)?;
@@ -563,6 +609,7 @@ impl Store {
             return Ok(());
         }
         let layout = self.verified_layout(id)?;
+        super::activation::writable(id, &layout)?;
         let base = h.tip().ok_or_else(|| invalid("missing head"))?;
         if let Some(f) = layout
             .folders

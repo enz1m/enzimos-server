@@ -90,6 +90,14 @@ impl Journal {
     }
 
     pub(super) fn open_mode(mount: IntentMount, rescue: bool) -> Result<Self> {
+        let journal = Self::pin(mount, rescue)?;
+        journal.root.try_lock().map_err(unavailable)?;
+        Ok(journal)
+    }
+
+    // The loss watcher must not wait behind a foreground scrub. It only
+    // reads atomically published heads and creates a per-decision fence.
+    pub(super) fn pin(mount: IntentMount, rescue: bool) -> Result<Self> {
         let root = File::from(crate::safe_fs::open_dir(Path::new(MOUNT)).map_err(unavailable)?);
         let meta = root.metadata().map_err(unavailable)?;
         require(
@@ -104,7 +112,6 @@ impl Journal {
             rescue,
         };
         journal.check()?;
-        journal.root.try_lock().map_err(unavailable)?;
         Ok(journal)
     }
 
@@ -181,6 +188,22 @@ impl Journal {
         staged.mkdir(&format!("pools/{pool}"))?;
         Ok(staged)
     }
+    pub(super) fn quarantine(&self, pool: &str) -> Result<()> {
+        self.check()?;
+        let from = self.path(&format!("pools/{pool}"));
+        let to = self.path(&format!("abandoned-{pool}"));
+        nix::fcntl::renameat2(
+            nix::fcntl::AT_FDCWD,
+            &from,
+            nix::fcntl::AT_FDCWD,
+            &to,
+            nix::fcntl::RenameFlags::RENAME_NOREPLACE,
+        )
+        .map_err(unavailable)?;
+        sync_parent(&to)?;
+        sync_parent(&from)
+    }
+
     pub(super) fn publish(&self, staged: &Self, pool: &str) -> Result<()> {
         self.check()?;
         let name = format!("pools/{pool}");

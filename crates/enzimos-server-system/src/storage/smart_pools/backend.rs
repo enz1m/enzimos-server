@@ -61,6 +61,25 @@ impl Operation {
             )?;
             return Ok(json!({"params":params,"layout":layout,"revision":h.tip()}));
         }
+        if self.kind == "smart-pool-job-control" && params["action"] == "abandon-provision" {
+            require(
+                !h.destroyed
+                    && h.origin.is_none()
+                    && h.tip().is_none()
+                    && h.settled()
+                    && s.pending_job(id)?.is_none()
+                    && !s.journal.exists(&format!("pools/{id}/geometry"))?,
+                "only incomplete disk preparation can be abandoned",
+            )?;
+            let initial: Value = s.journal.single(&format!("pools/{id}/provision"))?;
+            require(
+                params["confirm"].is_string() && params["confirm"] == initial["request"]["name"],
+                "type the pool name",
+            )?;
+            return Ok(
+                json!({"params":params,"initial":initial,"installation":s.installation(),"partialMediaRequiresSeparateErase":true}),
+            );
+        }
         if self.kind == "smart-pool-job-control" && params["action"] == "finish-provision" {
             require(
                 !h.destroyed && h.tip().is_none() && h.settled() && s.pending_job(id)?.is_none(),
@@ -108,6 +127,7 @@ impl Operation {
             )?;
             selected = chosen;
         } else {
+            s.check_loss(id)?;
             require(h.settled(), "unfinished record transaction")?;
         }
         let mut disks = Vec::new();
@@ -159,6 +179,17 @@ impl Operation {
                     )?;
                 }
             }
+        }
+        if self.kind.starts_with("smart-folder-")
+            || matches!(
+                self.kind,
+                "smart-pool-scrub"
+                    | "smart-pool-grow"
+                    | "smart-pool-area-create"
+                    | "smart-pool-reassign-owners"
+            )
+        {
+            super::activation::writable(id, &layout)?;
         }
         if self.kind == "smart-pool-reassign-owners" {
             let steps = super::audit::owners(id, &layout, params)?;
@@ -245,6 +276,10 @@ impl Operation {
         let id = pool(params)?;
         require(self.review(&s, params)? == *plan, "reviewed plan changed")?;
         if self.kind == "smart-pool-job-control" {
+            if params["action"] == "abandon-provision" {
+                s.journal.quarantine(id)?;
+                return Ok(json!({"abandoned":id,"partialMediaRequiresSeparateErase":true}));
+            }
             if params["action"] == "finish-import" {
                 let layout = s.verified_layout(id)?;
                 super::adoption::adopt_groups(id, &layout)?;
@@ -562,6 +597,49 @@ fn inventory(
     )
 }
 
+// Inventory never activates groups or authorizes a decision. Plan and
+// Submit both re-read the disks under the mutation lock.
+fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
+    let h = s.history(id)?;
+    let head = h.head.as_ref().ok_or_else(|| invalid("missing head"))?;
+    require(!h.destroyed, "destroyed")?;
+    let unique = super::activation::check_inventory(&head.required)
+        .and_then(|_| super::activation::check_inventory(&head.retired))
+        .is_ok();
+    let mut verified = Vec::new();
+    let mut members = Vec::new();
+    for m in &head.required {
+        let state = if !unique {
+            "ambiguous".into()
+        } else if !Path::new(&m.disk.by_id)
+            .try_exists()
+            .map_err(super::unavailable)?
+        {
+            "missing".into()
+        } else if let Ok(d) = RecordDisk::preview(m.clone())
+            && let Ok(info) = super::assembly::inspect(&h, &d)
+        {
+            if matches!(info.state, MemberState::Current | MemberState::Prepared)
+                && info.current.is_some()
+            {
+                verified.push(d);
+            }
+            format!("{:?}", info.state).to_ascii_lowercase()
+        } else {
+            "conflict".into()
+        };
+        members.push(json!({"expected":m,"state":state}));
+    }
+    let keep = verified
+        .iter()
+        .map(|d| &d.member.records_guid)
+        .collect::<Vec<_>>();
+    let choice=s.resolution(id,&verified).ok().map(|(_,l)|json!({"kind":"smart-pool-adjudicate","pool":id,"keep":keep,"confirm":l.name,"requiresOffline":true}));
+    Ok(
+        json!({"expected":members,"retired":head.retired,"verified":keep,"review":choice,"revision":head.revision}),
+    )
+}
+
 struct Status(IntentMount);
 impl Query for Status {
     fn name(&self) -> &'static str {
@@ -586,6 +664,10 @@ impl Query for Status {
                     "enrolled"
                 };
                 let mut value = json!({"pool":id,"recordState":state,"schedule":s.schedule(&id)?,"revision":h.tip(),"job":job.map(|j|json!({"id":j.id,"kind":j.operation}))});
+                if state == "uncommitted" && h.origin.is_none() {
+                    let plan: Value = s.journal.single(&format!("pools/{id}/provision"))?;
+                    value["provision"] = json!({"confirm":plan["request"]["name"],"action": if s.journal.exists(&format!("pools/{id}/geometry"))? {"finish-provision"} else {"abandon-provision"}});
+                }
                 if state == "enrolled" {
                     let layout = s.verified_layout(&id)?;
                     let revision = h.tip().ok_or_else(|| invalid("missing head"))?;
@@ -594,7 +676,13 @@ impl Query for Status {
                 }
                 Ok(value)
             })();
-            pools.push(entry.unwrap_or_else(|_| json!({"pool":id,"recordState":"needsDecision"})));
+            pools.push(entry.unwrap_or_else(|_| {
+                let mut status = json!({"pool":id,"recordState":"needsDecision"});
+                if let Ok(decision) = decision_inventory(&s, &id) {
+                    status["decision"] = decision;
+                }
+                status
+            }));
         }
         Ok(json!({"pools":pools}))
     }

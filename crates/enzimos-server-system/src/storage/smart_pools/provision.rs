@@ -275,6 +275,7 @@ impl Store {
             sectors.push(sector);
         }
         let pool = self.enroll(nonce()?, plan, None)?;
+        super::failpoint("enrolled")?;
         let mut changes = erase::Changes::default();
         let prepared = erase::erase_all(plan, &disks, &mut changes)?;
         for ((m, held), sector) in members.iter_mut().zip(&prepared).zip(sectors) {

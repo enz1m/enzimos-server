@@ -625,7 +625,7 @@ impl Store {
     }
 }
 
-fn head(pool: &str) -> String {
+pub(super) fn head(pool: &str) -> String {
     format!("pools/{pool}/head")
 }
 fn log(pool: &str) -> String {
