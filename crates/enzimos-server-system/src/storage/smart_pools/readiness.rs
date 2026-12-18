@@ -20,6 +20,8 @@ pub const INCLUDE: &str = "/run/enzimos-server-system/smart/smb-smart.conf";
 struct Binding {
     #[serde(default)]
     pool_id: String,
+    #[serde(default)]
+    generation: u64,
     pool: String,
     folder: Folder,
     mount_id: u64,
@@ -71,6 +73,8 @@ impl Binding {
         let f = &self.folder;
         require(
             valid_id(id)
+                && self.generation > 0
+                && valid_id(&self.pool_id)
                 && f.id == id
                 && valid_name(&self.pool)
                 && valid_name(&f.name)
@@ -95,6 +99,7 @@ impl Binding {
         require(
             mount_id(&path)? == self.mount_id
                 && mounted(&path, &f.area, f.subvolume_id)?
+                && super::activation::option(&path, "ro")?
                 && super::folders::identity(&path)?
                     == Some((f.subvolume_id, f.subvolume_uuid.clone()))
                 && mount_id(&path)? == self.mount_id,
@@ -221,12 +226,20 @@ pub(super) fn stop_pool(pool: &str) -> Result<()> {
         let _lock = runtime()?;
         tracked()?
     };
+    let mut result = Ok(());
     for id in ids {
-        if read(&id).is_ok_and(|b| b.pool_id.is_empty() || b.pool_id == pool) {
-            stop(&id)?;
+        match read(&id) {
+            Ok(b) if b.validate(&id).is_ok() && b.pool_id != pool => continue,
+            Err(e) => result = Err(e),
+            _ => {}
+        }
+        // An unreadable binding cannot safely be attributed to another pool.
+        // Never skip later shares on a partial withdrawal.
+        if let Err(e) = stop(&id) {
+            result = Err(e);
         }
     }
-    Ok(())
+    result
 }
 
 pub fn stop(id: &str) -> Result<()> {
@@ -315,12 +328,24 @@ impl Store {
                 users.insert(uid.clone(), grant.name_at_grant.clone());
             }
         }
+        let a = layout
+            .areas
+            .iter()
+            .find(|a| a.fs_uuid == f.area)
+            .ok_or_else(|| invalid("missing home"))?;
+        let home = super::activation::path(&revision.pool, &f.area);
+        require(mounted(&home, &f.area, 5)?, "area unavailable")?;
+        let verified = super::activation::probe(&revision.pool, layout, a)?;
+        require(verified.status.readable, "unreadable folder")?;
         let ready = {
             let _lock = runtime()?;
             active()?.contains(id)
         };
         if ready
             && let Ok(current) = read(id)
+            && current.pool_id == revision.pool
+            && current.generation == revision.generation
+            && current.pool == layout.name
             && current.folder == *f
             && current.users == users
             && current.verify(id).is_ok()
@@ -332,15 +357,6 @@ impl Store {
         if users.is_empty() {
             return Ok(());
         }
-        let a = layout
-            .areas
-            .iter()
-            .find(|a| a.fs_uuid == f.area)
-            .ok_or_else(|| invalid("missing home"))?;
-        let home = super::activation::path(&revision.pool, &f.area);
-        require(mounted(&home, &f.area, 5)?, "area unavailable")?;
-        let verified = super::activation::probe(&revision.pool, layout, a)?;
-        require(verified.status.readable, "unreadable folder")?;
         let path = target(&layout.name, &f.name);
         if !mounted(&path, &f.area, f.subvolume_id)? {
             guard_mountpoint(&path)?;
@@ -358,6 +374,7 @@ impl Store {
         }
         let b = Binding {
             pool_id: revision.pool.clone(),
+            generation: revision.generation,
             pool: layout.name.clone(),
             folder: f.clone(),
             mount_id: mount_id(&path)?,
@@ -478,6 +495,7 @@ fn runtime_share_is_bound_to_the_recorded_uid_and_folder() {
     let uid = super::nonce().unwrap();
     let mut b = Binding {
         pool_id: super::nonce().unwrap(),
+        generation: 1,
         pool: "pool".into(),
         mount_id: 18,
         users: BTreeMap::from([(uid.clone(), "anna".into())]),

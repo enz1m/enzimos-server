@@ -519,7 +519,7 @@ pub(super) fn isolated(
     })
 }
 
-fn option(dir: &str, key: &str) -> Result<bool> {
+pub(super) fn option(dir: &str, key: &str) -> Result<bool> {
     Ok(
         command("findmnt", &["-rn", "-o", "OPTIONS", "--mountpoint", dir])?
             .trim()
