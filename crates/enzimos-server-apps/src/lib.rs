@@ -8,6 +8,7 @@
 //! must pass the policy before anything runs.
 
 pub mod catalogue;
+pub mod custom;
 pub mod policy;
 pub mod render;
 pub mod schema;
