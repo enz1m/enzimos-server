@@ -382,10 +382,17 @@ impl Store {
             }
         }
         for m in &layout.members {
-            lvm(
-                "vgchange",
-                &["-ay", "--activationmode", "complete", &vg(pool, m)],
-            )?;
+            let group = vg(pool, m);
+            let mut args = vec!["-ay", "--activationmode", "complete"];
+            // A read-only filesystem mount is too late. dm-linear otherwise
+            // tries to acquire write access to the write-blocked PV.
+            let config;
+            if rescue {
+                config = format!(r#"activation {{ read_only_volume_list = ["{group}"] }}"#);
+                args.extend(["--config", &config]);
+            }
+            args.push(&group);
+            lvm("vgchange", &args)?;
             report(pool, m)?;
         }
         let pool_degraded = degraded(&layout);
@@ -422,6 +429,12 @@ impl Store {
                 || pool_degraded
                 || !verified.status.writable;
             if rescue {
+                for lv in &verified.paths {
+                    require(
+                        command("blockdev", &["--getro", lv])?.trim() == "1",
+                        "writable rescue volume",
+                    )?;
+                }
                 let mounted_ids = command("findmnt", &["-rn", "-o", "UUID"])?;
                 require(
                     !mounted_ids.lines().any(|id| id.trim() == a.fs_uuid),
