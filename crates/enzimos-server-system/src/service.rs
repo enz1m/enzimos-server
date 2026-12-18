@@ -314,6 +314,23 @@ impl Service {
         Ok(Self::public(&record))
     }
 
+    /// Interactive requests must never enter the replayable operation queue.
+    async fn automation(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        actor: String,
+        session: String,
+        request: String,
+    ) -> Result<String, Error> {
+        self.check_caller(&header, connection).await?;
+        tokio::task::spawn_blocking(move || crate::automation::request(&actor, &session, &request))
+            .await
+            .map_err(|_| Error::Refused("internal: automation unavailable".into()))?
+            .map(|v| v.to_string())
+            .map_err(|e| Error::Refused(format!("request-invalid: {e}")))
+    }
+
     /// Answers a read-only query, such as `disks`, with JSON. Queries change
     /// nothing and need no plan.
     async fn query(
@@ -732,6 +749,7 @@ pub trait ServerSystem {
     fn submit(&self, request_id: &str, plan_sha256: &str) -> zbus::Result<String>;
     fn status(&self, request_id: &str) -> zbus::Result<String>;
     fn cancel(&self, request_id: &str) -> zbus::Result<String>;
+    fn automation(&self, actor: &str, session: &str, request: &str) -> zbus::Result<String>;
     fn query(&self, name: &str, params: &str) -> zbus::Result<String>;
     fn set_share_user(&self, name: &str, password: &str) -> zbus::Result<()>;
     fn remove_share_user(&self, name: &str) -> zbus::Result<()>;

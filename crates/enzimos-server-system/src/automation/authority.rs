@@ -101,8 +101,11 @@ impl Guard {
         Ok(Self { _lock: lock, state })
     }
     fn persist(&self) -> io::Result<()> {
+        self.write("authority.json", &self.state)
+    }
+    pub(super) fn write(&self, name: &str, value: &impl Serialize) -> io::Result<()> {
         let dir = Path::new(DIR);
-        let tmp = dir.join(".authority.tmp");
+        let tmp = dir.join(".automation.tmp");
         let mut f = OpenOptions::new()
             .write(true)
             .truncate(true)
@@ -110,9 +113,9 @@ impl Guard {
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW)
             .open(&tmp)?;
-        f.write_all(&serde_json::to_vec(&self.state)?)?;
+        f.write_all(&serde_json::to_vec(value)?)?;
         f.sync_all()?;
-        fs::rename(tmp, dir.join("authority.json"))?;
+        fs::rename(tmp, dir.join(name))?;
         self._lock.sync_all()
     }
     pub fn disable(&mut self) -> io::Result<()> {

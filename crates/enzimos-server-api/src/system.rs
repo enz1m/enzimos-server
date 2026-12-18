@@ -16,6 +16,11 @@ pub type QueryFuture<'a> = Pin<Box<dyn Future<Output = Result<Value>> + Send + '
 /// One request to the root service.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Call {
+    Automation {
+        actor: String,
+        session: String,
+        request: Value,
+    },
     Query {
         name: String,
         params: Value,
@@ -282,6 +287,15 @@ impl SystemClient for BusSystem {
                 .await
                 .map_err(|e| Error::internal(format_args!("system service: {e}")))?;
             let answer = match call {
+                Call::Automation {
+                    actor,
+                    session,
+                    request,
+                } => {
+                    proxy
+                        .automation(&actor, &session, &request.to_string())
+                        .await
+                }
                 Call::Query { name, params } => proxy.query(&name, &params.to_string()).await,
                 Call::Plan {
                     id,
@@ -408,6 +422,7 @@ impl FixedSystem {
 impl SystemClient for FixedSystem {
     fn call(&self, call: Call) -> QueryFuture<'_> {
         let key = match &call {
+            Call::Automation { .. } => "automation".into(),
             Call::Query { name, .. } => name.clone(),
             Call::Plan { .. } => "plan".into(),
             Call::Submit { .. } => "submit".into(),
