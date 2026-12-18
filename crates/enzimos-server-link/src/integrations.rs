@@ -122,11 +122,6 @@ impl Integrations {
         } else {
             self.remove_shares(id).await;
         }
-        if paired.info.vpn && self.session.is_some() {
-            self.vpn(id, paired).await;
-        } else {
-            self.remove_vpn(id).await;
-        }
     }
 
     /// Removes everything a server added.
@@ -140,125 +135,162 @@ impl Integrations {
         self.remove_vpn(id).await;
     }
 
-    /// The servers whose VPN profile this program imported, by id.
-    fn vpn_record(&self) -> Option<PathBuf> {
+    fn vpn_record(&self, id: &str) -> Option<PathBuf> {
         self.locations
             .as_ref()
-            .map(|l| l.with_file_name("vpn.json"))
+            .map(|l| l.with_file_name(format!("{}.json", vpn_interface(id))))
     }
 
-    fn vpn_imported(&self) -> Vec<String> {
-        self.vpn_record()
-            .and_then(|p| std::fs::read(p).ok())
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
-    }
-
-    fn set_vpn_imported(&self, ids: &[String]) {
-        if let Some(p) = self.vpn_record() {
-            let _ = std::fs::create_dir_all(p.parent().unwrap_or(&p));
-            let _ = std::fs::write(p, serde_json::to_vec(ids).unwrap_or_default());
-        }
-    }
-
-    /// Joins the server's VPN once: the server makes this computer's peer,
-    /// and NetworkManager gets a WireGuard profile, off until the person
-    /// connects it from the network menu.
-    async fn vpn(&self, id: &str, paired: &Paired) {
-        let mut imported = self.vpn_imported();
-        if imported.iter().any(|i| i == id) {
+    async fn remove_vpn(&self, id: &str) {
+        let Some(file) = self.vpn_record(id) else {
+            return;
+        };
+        if let Ok(data) = std::fs::read(&file)
+            && let Ok((uuid, _)) = serde_json::from_slice::<(String, String)>(&data)
+            && owned_profile(&uuid, id).await
+            && !nmcli(&["connection", "delete", "uuid", &uuid]).await
+        {
             return;
         }
-        let reply: Value = match paired.client() {
-            Ok(c) => match c.json("POST", "/api/v1/device/vpn", Some(&json!({}))).await {
-                Ok(v) => v,
-                Err(e) => return eprintln!("enzimos-server-link: VPN not joined: {e}"),
-            },
-            Err(e) => return eprintln!("enzimos-server-link: VPN not joined: {e}"),
-        };
-        let Some(config) = reply["config"].as_str() else {
+        let _ = std::fs::remove_file(file);
+    }
+
+    pub async fn refresh_vpn(&self, id: &str, paired: &mut Paired) {
+        use sha2::{Digest, Sha256};
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let _guard = self.lock.lock().await;
+        if self.session.is_none() {
+            return;
+        }
+        if !paired.info.vpn {
+            self.remove_vpn(id).await;
+            return;
+        }
+        let Some(record) = self.vpn_record(id) else {
             return;
         };
         let Some(dir) = self.runtime.as_ref().map(|r| r.join(id)) else {
             return;
         };
-        // nmcli names the interface after the file.
-        let iface = vpn_interface(id);
-        let file = dir.join(format!("{iface}.conf"));
-        let written = {
-            use std::os::unix::fs::OpenOptionsExt;
-            std::fs::create_dir_all(&dir).and_then(|()| {
-                let mut f = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create(true)
-                    .truncate(true)
-                    .mode(0o600)
-                    .open(&file)?;
-                std::io::Write::write_all(&mut f, config.as_bytes())
-            })
+        let Ok(client) = paired.client() else { return };
+        let public = paired
+            .vpn_keys
+            .as_ref()
+            .map(|k| k.0.as_str())
+            .unwrap_or_default();
+        let reply: Value = match client
+            .json(
+                "POST",
+                "/api/v1/device/vpn",
+                Some(&json!({"publicKey":public})),
+            )
+            .await
+        {
+            Ok(v) => v,
+            Err(crate::Error::Refused { code, .. })
+                if code == "vpn-revoked" || code == "vpn-off" =>
+            {
+                self.remove_vpn(id).await;
+                return;
+            }
+            Err(_) => return,
         };
-        if let Err(e) = written {
-            return eprintln!("enzimos-server-link: VPN profile not written: {e}");
+        let Some(config) = reply["config"].as_str() else {
+            return;
+        };
+        let Some(key) = reply["peer"]["publicKey"].as_str() else {
+            return;
+        };
+        if paired.vpn_keys.is_none() {
+            let Some(secret) = config.lines().find_map(|l| l.strip_prefix("PrivateKey = ")) else {
+                return;
+            };
+            if secret.len() != 44 {
+                return;
+            }
+            paired.vpn_keys = Some((key.to_owned(), secret.to_owned()));
         }
-        let name = format!("enzimOS Server VPN ({})", paired.info.server);
-        let imported_ok = nmcli(&[
-            "connection",
-            "import",
-            "type",
-            "wireguard",
-            "file",
-            file.to_str().unwrap_or_default(),
-        ])
-        .await
-            && nmcli(&[
-                "connection",
-                "modify",
-                &iface,
-                "connection.id",
-                &name,
-                "connection.autoconnect",
-                "no",
-            ])
-            .await;
-        let _ = std::fs::remove_file(&file);
-        if imported_ok {
-            imported.push(id.to_owned());
-            self.set_vpn_imported(&imported);
-        }
-    }
-
-    async fn remove_vpn(&self, id: &str) {
-        let mut imported = self.vpn_imported();
-        if !imported.iter().any(|i| i == id) {
+        let Some((public, private)) = &paired.vpn_keys else {
+            return;
+        };
+        if public != key {
             return;
         }
-        let iface = vpn_interface(id);
-        let names = tokio::process::Command::new("nmcli")
-            .args(["-t", "-f", "NAME,TYPE", "connection", "show"])
-            .output()
-            .await
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-            .unwrap_or_default();
-        for line in names.lines().filter(|l| l.ends_with(":wireguard")) {
-            let name = line.trim_end_matches(":wireguard").replace("\\:", ":");
-            let ifname = tokio::process::Command::new("nmcli")
-                .args([
-                    "-g",
-                    "connection.interface-name",
-                    "connection",
-                    "show",
-                    &name,
-                ])
-                .output()
-                .await
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-                .unwrap_or_default();
-            if ifname == iface {
-                nmcli(&["connection", "delete", &name]).await;
+        let config = config.replace(
+            "PrivateKey = (kept on this device)",
+            &format!("PrivateKey = {private}"),
+        );
+        let version = data_encoding::HEXLOWER.encode(&Sha256::digest(config.as_bytes()));
+        if let Ok(bytes) = std::fs::read(&record) {
+            let Ok((uuid, old)) = serde_json::from_slice::<(String, String)>(&bytes) else {
+                return;
+            };
+            if owned_profile(&uuid, id).await {
+                if old == version {
+                    return;
+                }
+                if !nmcli(&["connection", "delete", "uuid", &uuid]).await {
+                    return;
+                }
             }
         }
-        imported.retain(|i| i != id);
-        self.set_vpn_imported(&imported);
+        let iface = vpn_interface(id);
+        let file = dir.join(format!("{iface}.conf"));
+        if std::fs::create_dir_all(&dir)
+            .and_then(|_| std::fs::create_dir_all(record.parent().unwrap()))
+            .and_then(|_| {
+                std::fs::OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .mode(0o600)
+                    .open(&file)
+            })
+            .and_then(|mut f| f.write_all(config.as_bytes()))
+            .is_err()
+        {
+            return;
+        }
+        let result = tokio::process::Command::new("nmcli")
+            .env("LC_ALL", "C")
+            .args(["connection", "import", "type", "wireguard", "file"])
+            .arg(&file)
+            .output()
+            .await;
+        let _ = std::fs::remove_file(file);
+        let Ok(out) = result else { return };
+        if !out.status.success() {
+            return;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let Some(uuid) = text
+            .split(['(', ')'])
+            .find(|s| s.len() == 36 && s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
+        else {
+            return;
+        };
+        if !owned_profile(uuid, id).await {
+            return;
+        }
+        let name = format!("enzimOS Server VPN ({})", paired.info.server);
+        let tmp = record.with_extension("tmp");
+        if !nmcli(&[
+            "connection",
+            "modify",
+            "uuid",
+            uuid,
+            "connection.id",
+            &name,
+            "connection.autoconnect",
+            "yes",
+        ])
+        .await
+            || std::fs::write(&tmp, serde_json::to_vec(&(uuid, version)).unwrap())
+                .and_then(|()| std::fs::rename(tmp, record))
+                .is_err()
+        {
+            nmcli(&["connection", "delete", "uuid", uuid]).await;
+        }
     }
 
     fn tls_files(&self, id: &str, paired: &Paired) -> Option<(PathBuf, PathBuf)> {
@@ -695,6 +727,25 @@ pub struct PendingPowerOff {
 /// within Linux's 15 bytes.
 pub fn vpn_interface(id: &str) -> String {
     format!("wg-{}", &id[..id.len().min(12)])
+}
+
+async fn owned_profile(uuid: &str, id: &str) -> bool {
+    tokio::process::Command::new("nmcli")
+        .args([
+            "-g",
+            "connection.type,connection.interface-name",
+            "connection",
+            "show",
+            "uuid",
+            uuid,
+        ])
+        .output()
+        .await
+        .is_ok_and(|o| {
+            o.status.success()
+                && String::from_utf8_lossy(&o.stdout).trim()
+                    == format!("wireguard\n{}", vpn_interface(id))
+        })
 }
 
 async fn nmcli(args: &[&str]) -> bool {

@@ -71,6 +71,8 @@ pub struct Paired {
     pub certificate: String,
     pub key: String,
     pub info: DeviceInfo,
+    #[serde(default)]
+    pub(crate) vpn_keys: Option<(String, String)>,
 }
 
 impl Paired {
@@ -309,5 +311,6 @@ pub async fn finish(
         certificate: result.certificate,
         key: key.serialize_pem(),
         info: result.info,
+        vpn_keys: None,
     })
 }

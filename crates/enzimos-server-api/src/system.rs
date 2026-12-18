@@ -181,6 +181,7 @@ const CODES: &[&str] = &[
     "network-pending",
     "vpn-failed",
     "vpn-off",
+    "vpn-revoked",
     "vpn-full",
     "catalogue-unavailable",
     "already-installed",

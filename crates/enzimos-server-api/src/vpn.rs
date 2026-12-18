@@ -73,13 +73,23 @@ async fn add_peer(
 
 /// `POST /api/v1/device/vpn`: the paired computer's own peer, made or made
 /// again, with its configuration (over the device's own connection).
-async fn join(State(state): State<AppState>, auth: DeviceAuth) -> Result<Json<Value>> {
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Join {
+    #[serde(default)]
+    public_key: String,
+}
+async fn join(
+    State(state): State<AppState>,
+    auth: DeviceAuth,
+    Json(req): Json<Join>,
+) -> Result<Json<Value>> {
     Ok(Json(
         state
             .system
             .call(Call::VpnAddPeer {
                 name: auth.device.name.clone(),
-                public_key: String::new(),
+                public_key: req.public_key,
                 device: auth.device.id.clone(),
             })
             .await?,

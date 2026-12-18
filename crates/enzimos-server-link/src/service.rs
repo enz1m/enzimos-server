@@ -261,6 +261,9 @@ impl<S: Store + 'static> Link<S> {
             return Ok(());
         };
         paired.refresh().await?;
+        // The key pair belongs in the pairing store, never in the
+        // non-secret NetworkManager profile index.
+        self.inner.integrations.refresh_vpn(id, &mut paired).await;
         if let Some(server) = self.inner.servers.lock().await.get_mut(id) {
             server.paired = paired.clone();
         }
@@ -328,7 +331,13 @@ impl<S: Store + 'static> Link<S> {
         self.refresh(id).await?;
         let mut body = response.into_body();
         let mut buffer = String::new();
-        while let Some(frame) = body.frame().await {
+        let mut refresh = tokio::time::interval(Duration::from_secs(60));
+        refresh.tick().await;
+        loop {
+            let frame = tokio::select! {
+                _=refresh.tick()=>{ self.refresh(id).await?;continue; },
+                frame=body.frame()=>match frame{Some(f)=>f,None=>break},
+            };
             let frame = frame.map_err(|e| Error::Unreachable(e.to_string()))?;
             let Some(data) = frame.data_ref() else {
                 continue;

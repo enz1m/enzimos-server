@@ -630,6 +630,14 @@ pub fn add_peer(name: &str, public_key: &str, device: Option<&str>) -> Result<Va
                 "Pair again to request VPN access".into(),
             ));
         }
+        if !public_key.is_empty() {
+            let peer = s
+                .peers
+                .iter()
+                .find(|p| p.device.as_deref() == Some(d) && p.public_key == public_key)
+                .ok_or_else(|| Refusal("vpn-revoked", "Peer no longer authorized".into()))?;
+            return peer_reply(&s, peer, None);
+        }
         s.peers.retain(|p| p.device.as_deref() != Some(d));
     }
     let (private, public) = if public_key.is_empty() {
@@ -654,11 +662,14 @@ pub fn add_peer(name: &str, public_key: &str, device: Option<&str>) -> Result<Va
     };
     s.peers.push(peer.clone());
     commit(&store, &mut s)?;
+    peer_reply(&s, &peer, private.as_deref())
+}
+fn peer_reply(s: &Settings, peer: &Peer, private: Option<&str>) -> Result<Value, Refusal> {
     let lan = lan_subnets();
     let dns = dns_servers();
     Ok(json!({
         "peer": peer,
-        "config": peer_config(&s, &peer, private.as_deref(), &lan, &dns),
+        "config": peer_config(s,peer,private,&lan,&dns),
         "serverPublicKey": s.public_key,
         "endpoint": s.endpoint,
         "port": s.port,
