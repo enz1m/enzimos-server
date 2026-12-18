@@ -44,7 +44,7 @@
     if (d) show(d);
   });
   type Entry = StorageOverview["disks"][number];
-  const ours = (d: Entry) => d.role.kind === "system" || d.role.kind === "pool";
+  const ours = (d: Entry) => d.role.kind === "system" || d.role.kind === "pool" || d.role.kind === "inUse";
   const unused = $derived(storage.disks.filter((d) => d.role.kind === "empty"));
   const inUse = $derived(storage.disks.filter(ours));
   const foreign = $derived(storage.disks.filter((d) => d.role.kind !== "empty" && !ours(d)));
@@ -60,7 +60,7 @@
     icon="hard-drive"
     onclick={() => show(d)}
     title={d.disk.model || d.disk.name}
-    subtitle={[t("disk-line", { device: d.disk.name, size: bytes(d.disk.sizeBytes), transport: transportName(d.disk.transport) }), d.disk.serial, note, ...d.disk.healthNotes.filter(() => d.disk.health !== "unknown")]
+    subtitle={[t("disk-line", { device: d.disk.name, size: bytes(d.disk.sizeBytes), transport: transportName(d.disk.transport) }), d.disk.serial, note, d.identityShared ? t("disk-identity-shared") : "", ...d.disk.healthNotes.filter(() => d.disk.health !== "unknown")]
       .filter(Boolean)
       .join(" · ")}
   >

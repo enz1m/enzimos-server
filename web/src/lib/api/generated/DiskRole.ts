@@ -21,4 +21,4 @@ arrayDisks: Array<string>,
 /**
  * Its parity disks, the same way.
  */
-parityDisks: Array<string>, } | { "kind": "proxmoxLvmThin", volumeGroup: string, } | { "kind": "plainData", filesystem: string, label: string, } | { "kind": "unknown", reason: string, };
+parityDisks: Array<string>, } | { "kind": "proxmoxLvmThin", volumeGroup: string, } | { "kind": "plainData", filesystem: string, label: string, } | { "kind": "inUse", reason: string, } | { "kind": "unknown", reason: string, };

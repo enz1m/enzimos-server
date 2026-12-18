@@ -851,6 +851,7 @@ mod tests {
             },
             role,
             by_id: format!("/dev/disk/by-id/ata-M_{}", id.to_uppercase()),
+            identity_shared: false,
         }
     }
 

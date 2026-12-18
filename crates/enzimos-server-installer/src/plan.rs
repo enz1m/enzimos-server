@@ -47,6 +47,7 @@ pub fn describe(role: &DiskRole) -> String {
         DiskRole::PlainData { filesystem, label } => {
             format!("a {filesystem} file system “{label}”")
         }
+        DiskRole::InUse { reason } => format!("something in use ({reason})"),
         DiskRole::Unknown { reason } => format!("unknown contents ({reason})"),
     }
 }
@@ -54,7 +55,7 @@ pub fn describe(role: &DiskRole) -> String {
 /// Whether `disk` can be the boot disk; `mounted` is true when anything on it
 /// is mounted, such as the installer medium itself.
 pub fn eligibility(disk: &StorageDisk, mounted: bool) -> Eligibility {
-    if mounted || disk.role == DiskRole::System {
+    if mounted || disk.role == DiskRole::System || matches!(disk.role, DiskRole::InUse { .. }) {
         return Eligibility::Refused("it is in use by the installer".into());
     }
     if disk.by_id.is_empty() {
@@ -402,6 +403,7 @@ mod tests {
             },
             role,
             by_id: format!("/dev/disk/by-id/ata-{serial}"),
+            identity_shared: false,
         }
     }
 

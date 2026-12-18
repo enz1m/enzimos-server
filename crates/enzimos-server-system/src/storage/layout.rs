@@ -223,7 +223,7 @@ impl Provider for PoolAdd {
                 format!("{} is busy with a check or a replacement", pool.name),
             ));
         }
-        let inventory = inventory::gather(&self.state.durable())?;
+        let inventory = inventory::gather(&self.state.durable_checked()?)?;
         let disks = select_empty(&ids(params)?, &inventory)?;
         let commands = add_commands(&pool, role, &disks)?;
         let sizes: Vec<u64> = disks.iter().map(|d| d.size_bytes).collect();
@@ -244,6 +244,7 @@ impl Provider for PoolAdd {
             "role": role,
             "disks": disks,
             "addedBytes": added,
+            "contents": super::erase::review(&disks)?,
             "commands": commands,
             "erases": "Everything on these disks is replaced.",
             "noRedundancy": role == "data" && pool.layout == PoolLayout::Single,
@@ -269,7 +270,7 @@ fn add(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Value,
     let disks: Vec<PlannedDisk> = serde_json::from_value(plan["disks"].clone())
         .map_err(|e| Refusal("plan-invalid", e.to_string()))?;
     progress("checking-disks");
-    check_identities(&disks, &inventory::gather(&state.durable())?)?;
+    check_identities(&disks, &inventory::gather(&state.durable_checked()?)?)?;
     if pool.kind == PoolKind::Zfs
         && let (_, Some(busy)) = vdevs(&pool.name)
     {
@@ -278,14 +279,15 @@ fn add(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Value,
     // From the checked plan values, never from a stored command list.
     let commands = add_commands(&pool, role, &disks)?;
     progress("pool-add");
-    for disk in &disks {
-        super::erase::erase(disk)?;
-    }
     let Some((first, rest)) = commands.split_first() else {
         return Err(Refusal("plan-invalid", "nothing to do".into()));
     };
+    let prepared = disks
+        .iter()
+        .map(|d| super::erase::erase(d, &super::erase::reviewed(plan, d)?))
+        .collect::<Result<Vec<_>, _>>()?;
     let args: Vec<&str> = first[1..].iter().map(String::as_str).collect();
-    run("command-failed", &first[0], &args)?;
+    super::erase::handoff(&prepared, || run("command-failed", &first[0], &args))?;
     // The disks are in the pool now, whatever follows: recorded at once.
     state.update_durable(|s| {
         if let Some(p) = s.pools.iter_mut().find(|p| p.name == pool.name) {
@@ -340,7 +342,7 @@ impl Provider for PoolAttach {
             return Err(Refusal("operation-running", busy));
         }
         let target = attach_target(&vdevs, param_str(params, "vdev")?)?.clone();
-        let inventory = inventory::gather(&self.state.durable())?;
+        let inventory = inventory::gather(&self.state.durable_checked()?)?;
         let disk = select_empty(&[param_str(params, "disk")?.to_owned()], &inventory)?.remove(0);
         let smallest = target
             .disks
@@ -367,6 +369,7 @@ impl Provider for PoolAttach {
             "pool": pool.name,
             "vdev": target.name,
             "vdevKind": target.kind,
+            "contents": super::erase::review(std::slice::from_ref(&disk))?,
             "disks": [disk],
             "addedBytes": added,
             "commands": [["zpool", "set", "autoexpand=on", &pool.name], ["zpool", "attach", &pool.name, &vdev_arg, &disk.by_id]],
@@ -388,7 +391,7 @@ impl Provider for PoolAttach {
                     return Err(Refusal("plan-invalid", "one disk".into()));
                 };
                 progress("checking-disks");
-                check_identities(&disks, &inventory::gather(&state.durable())?)?;
+                check_identities(&disks, &inventory::gather(&state.durable_checked()?)?)?;
                 let (vdevs, activity) = vdevs(&pool.name);
                 if let Some(busy) = activity {
                     return Err(Refusal("operation-running", busy));
@@ -404,17 +407,19 @@ impl Provider for PoolAttach {
                     target.disks[0].clone()
                 };
                 progress(if raidz { "pool-expand" } else { "pool-mirror" });
-                super::erase::erase(disk)?;
+                let prepared = super::erase::erase(disk, &super::erase::reviewed(&plan, disk)?)?;
                 run(
                     "command-failed",
                     "zpool",
                     &["set", "autoexpand=on", &pool.name],
                 )?;
-                run(
-                    "attach-failed",
-                    "zpool",
-                    &["attach", &pool.name, &vdev_arg, &disk.by_id],
-                )?;
+                super::erase::handoff(&[prepared], || {
+                    run(
+                        "attach-failed",
+                        "zpool",
+                        &["attach", &pool.name, &vdev_arg, &disk.by_id],
+                    )
+                })?;
                 state.update_durable(|s| {
                     if let Some(p) = s.pools.iter_mut().find(|p| p.name == pool.name) {
                         p.disks.push(disk.id.clone());
@@ -464,6 +469,15 @@ fn cache_disk(
     Ok((vdev.name.clone(), disk.clone()))
 }
 
+/// Refuses a cache disk that also holds another part of the pool: taking
+/// the cache out would forget a disk the pool still uses.
+fn cache_only(pool: &ManagedPool, disk: &StorageDisk) -> Result<(), Refusal> {
+    let all = leaves(pool)?;
+    let name = parent_disk(&disk.by_id).map_err(|e| Refusal("plan-stale", e))?;
+    let on_disk: Vec<&Leaf> = all.iter().filter(|l| l.disk == name).collect();
+    only_cache(&on_disk, &disk.disk.model).map(|_| ())
+}
+
 impl Provider for PoolRemoveDevice {
     fn name(&self) -> &'static str {
         "pool-remove-device"
@@ -471,8 +485,9 @@ impl Provider for PoolRemoveDevice {
 
     fn plan(&self, params: &Value) -> Result<Value, Refusal> {
         let pool = find_pool(&self.state, param_str(params, "pool")?)?;
-        let inventory = inventory::gather(&self.state.durable())?;
+        let inventory = inventory::gather(&self.state.durable_checked()?)?;
         let (vdev, disk) = cache_disk(&pool.name, &inventory, param_str(params, "disk")?)?;
+        cache_only(&pool, &disk)?;
         Ok(json!({
             "pool": pool.name,
             "disk": disk.disk.id,
@@ -489,11 +504,12 @@ impl Provider for PoolRemoveDevice {
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let pool = find_pool(&state, param_str(&plan, "pool")?)?;
-                let inventory = inventory::gather(&state.durable())?;
+                let inventory = inventory::gather(&state.durable_checked()?)?;
                 let (vdev, disk) = cache_disk(&pool.name, &inventory, param_str(&plan, "disk")?)?;
                 if plan["vdev"] != vdev.as_str() {
                     return Err(Refusal("plan-stale", "the cache changed".into()));
                 }
+                cache_only(&pool, &disk)?;
                 progress("pool-remove-device");
                 run("command-failed", "zpool", &["remove", &pool.name, &vdev])?;
                 state.update_durable(|s| {
@@ -539,32 +555,135 @@ pub fn member_roles(status: &str) -> Vec<(String, String)> {
     out
 }
 
-/// The one device a vdev leaf is (`leaf` as `zpool status -P` shows it)
-/// and the pool's other devices, as kernel paths, failing closed: the pool's
-/// list must be readable and name the leaf exactly once.
-pub fn leaving(pool: &ManagedPool, leaf: &str) -> Result<(Vec<String>, Vec<String>), Refusal> {
-    let status = run("command-failed", "zpool", &["status", "-P", &pool.name])?;
-    let real = |p: &str| {
-        std::fs::canonicalize(p)
-            .map(|r| r.to_string_lossy().into_owned())
-            .map_err(|e| Refusal("disk-busy", format!("{p} can't be found ({e})")))
-    };
-    let mut departing = Vec::new();
-    let mut survivors = Vec::new();
-    for (_, path) in member_roles(&status) {
-        if path == leaf {
-            departing.push(real(&path)?);
-        } else {
-            survivors.push(real(&path)?);
+/// One device of a ZFS pool, as its status lists it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Leaf {
+    pub pool_guid: String,
+    pub guid: String,
+    /// `data`, or the section it is under (`cache`, `logs`, `spares`,
+    /// `special`, `dedup`).
+    pub role: String,
+    /// The path ZFS names it by.
+    pub path: String,
+    /// The whole disk it is on, as a kernel name (`sdb`).
+    pub disk: String,
+}
+
+/// The first token of every row of a `zpool status` configuration.
+pub fn config_rows(status: &str) -> Vec<String> {
+    let mut in_config = false;
+    let mut out = Vec::new();
+    for line in status.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("config:") {
+            in_config = true;
+            continue;
+        }
+        if trimmed.starts_with("errors:") {
+            in_config = false;
+        }
+        let token = trimmed.split_whitespace().next().unwrap_or_default();
+        if in_config && !token.is_empty() && token != "NAME" {
+            out.push(token.to_owned());
         }
     }
-    if departing.len() != 1 {
-        return Err(Refusal(
-            "plan-stale",
-            format!("{leaf} isn't one device of {}", pool.name),
-        ));
+    out
+}
+
+/// Every device of a pool from its `zpool status -P` and `zpool status -g`
+/// output, row by row, with the disk each is on. The whole topology must
+/// be readable: a missing device, an unknown row or a disk that can't be
+/// found refuses.
+pub fn leaves_from(
+    pool: &str,
+    pool_guid: &str,
+    by_path: &str,
+    by_guid: &str,
+    disk_of: impl Fn(&str) -> Result<String, String>,
+) -> Result<Vec<Leaf>, Refusal> {
+    let unreadable = |why: String| Refusal("plan-stale", format!("{pool}: {why}"));
+    let paths = config_rows(by_path);
+    let guids = config_rows(by_guid);
+    if paths.is_empty() || paths.len() != guids.len() {
+        return Err(unreadable("its devices can't be read completely".into()));
     }
-    Ok((departing, survivors))
+    let digits = |t: &str| !t.is_empty() && t.chars().all(|c| c.is_ascii_digit());
+    let mut role = "data".to_owned();
+    let mut out = Vec::new();
+    for (path, guid) in paths.iter().zip(&guids) {
+        if ["cache", "logs", "spares", "special", "dedup"].contains(&path.as_str()) {
+            role = path.clone();
+        } else if super::erase::group_row(path, pool) {
+        } else if path.starts_with('/') && digits(guid) {
+            out.push(Leaf {
+                pool_guid: pool_guid.to_owned(),
+                guid: guid.clone(),
+                role: role.clone(),
+                path: path.clone(),
+                disk: disk_of(path).map_err(unreadable)?,
+            });
+        } else if digits(path) {
+            return Err(unreadable(format!(
+                "device {path} is missing; replace it first"
+            )));
+        } else {
+            return Err(unreadable(format!("an unrecognised device row {path}")));
+        }
+    }
+    Ok(out)
+}
+
+/// The whole disk a device path is on, as a kernel name, from sysfs.
+pub fn parent_disk(path: &str) -> Result<String, String> {
+    let real = std::fs::canonicalize(path).map_err(|e| format!("{path}: {e}"))?;
+    let name = real
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or_else(|| format!("{path} has no name"))?;
+    let sys = std::fs::canonicalize(format!("/sys/class/block/{name}"))
+        .map_err(|e| format!("{name}: {e}"))?;
+    if sys
+        .join("partition")
+        .try_exists()
+        .map_err(|e| format!("{name}: {e}"))?
+    {
+        sys.parent()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .ok_or_else(|| format!("{name} has no disk"))
+    } else {
+        Ok(name)
+    }
+}
+
+/// Every device of a ZFS pool, see [`leaves_from`].
+pub fn leaves(pool: &ManagedPool) -> Result<Vec<Leaf>, Refusal> {
+    let guid = run(
+        "command-failed",
+        "zpool",
+        &["get", "-H", "-o", "value", "guid", &pool.name],
+    )?;
+    let by_path = run("command-failed", "zpool", &["status", "-P", &pool.name])?;
+    let by_guid = run("command-failed", "zpool", &["status", "-g", &pool.name])?;
+    leaves_from(&pool.name, guid.trim(), &by_path, &by_guid, parent_disk)
+}
+
+/// The cache device on a disk that holds nothing else of the pool.
+pub fn only_cache<'a>(on_disk: &[&'a Leaf], model: &str) -> Result<&'a Leaf, Refusal> {
+    match on_disk {
+        [leaf] if leaf.role == "cache" => Ok(leaf),
+        [] => Err(Refusal(
+            "plan-stale",
+            format!("{model} is no longer part of the pool"),
+        )),
+        _ => Err(Refusal(
+            "request-invalid",
+            format!(
+                "{model} also holds another part of the pool; it can't be taken out as a cache"
+            ),
+        )),
+    }
 }
 
 /// The devices a pool is on now, as kernel paths (`/dev/sdb1`): the exact
@@ -629,7 +748,7 @@ pub fn live_pool(
         }
         PoolKind::Array => return Err(Refusal("pool-unsupported", pool.name.clone())),
     };
-    let inventory = inventory::gather(&state.durable())?;
+    let inventory = inventory::gather(&state.durable_checked()?)?;
     let mut members: Vec<PlannedDisk> = Vec::new();
     for path in paths {
         let name = kernel_disk(&path).ok_or_else(|| gone(&format!("{path} can't be found")))?;
@@ -1171,6 +1290,72 @@ errors: No known data errors
             member("wwn-c", "X"),
         ];
         assert!(check_review("123", &reviewed, "123", &swapped).is_err());
+    }
+
+    const BY_PATH: &str = "  pool: tank\n state: ONLINE\nconfig:\n\n\tNAME STATE\n\ttank ONLINE\n\t  mirror-0 ONLINE\n\t    /dev/disk/by-id/ata-A-part1 ONLINE\n\t    /dev/disk/by-id/ata-B-part1 ONLINE\n\tcache\n\t  /dev/disk/by-id/ata-A-part2 ONLINE\n\nerrors: No known data errors\n";
+    const BY_GUID: &str = "  pool: tank\n state: ONLINE\nconfig:\n\n\tNAME STATE\n\ttank ONLINE\n\t  111 ONLINE\n\t    222 ONLINE\n\t    333 ONLINE\n\tcache\n\t  444 ONLINE\n\nerrors: No known data errors\n";
+
+    fn disk_of(path: &str) -> Result<String, String> {
+        match path {
+            p if p.contains("ata-A") => Ok("sda".into()),
+            p if p.contains("ata-B") => Ok("sdb".into()),
+            p => Err(format!("{p} can't be found")),
+        }
+    }
+
+    #[test]
+    fn the_whole_topology_must_be_readable() {
+        let all = leaves_from("tank", "9", BY_PATH, BY_GUID, disk_of).unwrap();
+        let summary: Vec<(&str, &str, &str)> = all
+            .iter()
+            .map(|l| (l.guid.as_str(), l.role.as_str(), l.disk.as_str()))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("222", "data", "sda"),
+                ("333", "data", "sdb"),
+                ("444", "cache", "sda")
+            ]
+        );
+        // A device that is gone is listed by its GUID: the topology isn't
+        // complete.
+        let degraded = BY_PATH.replace("/dev/disk/by-id/ata-B-part1", "5309481432837046519");
+        let refused = leaves_from("tank", "9", &degraded, BY_GUID, disk_of).unwrap_err();
+        assert!(refused.1.contains("is missing"), "{}", refused.1);
+        // A disk that can't be found.
+        let unknown = BY_PATH.replace("ata-B", "ata-C");
+        let refused = leaves_from("tank", "9", &unknown, BY_GUID, disk_of).unwrap_err();
+        assert!(refused.1.contains("can't be found"), "{}", refused.1);
+        // The two listings don't line up.
+        let short = BY_GUID.replace("\t  444 ONLINE\n", "");
+        assert!(leaves_from("tank", "9", BY_PATH, &short, disk_of).is_err());
+        let odd = BY_PATH.replace("mirror-0", "weird-0");
+        assert!(leaves_from("tank", "9", &odd, BY_GUID, disk_of).is_err());
+    }
+
+    #[test]
+    fn a_cache_disk_that_holds_more_of_the_pool_stays() {
+        let all = leaves_from("tank", "9", BY_PATH, BY_GUID, disk_of).unwrap();
+        let on = |disk: &str| all.iter().filter(|l| l.disk == disk).collect::<Vec<_>>();
+        let refused = only_cache(&on("sda"), "SSD").unwrap_err();
+        assert!(
+            refused.1.contains("also holds another part"),
+            "{}",
+            refused.1
+        );
+        assert!(only_cache(&on("sdb"), "HDD").is_err());
+        let cache_only = BY_PATH.replace("ata-A-part2", "ata-C");
+        let disk_of_c = |p: &str| {
+            if p.contains("ata-C") {
+                Ok("sdc".to_owned())
+            } else {
+                disk_of(p)
+            }
+        };
+        let all = leaves_from("tank", "9", &cache_only, BY_GUID, disk_of_c).unwrap();
+        let on_c: Vec<&Leaf> = all.iter().filter(|l| l.disk == "sdc").collect();
+        assert_eq!(only_cache(&on_c, "SSD").unwrap().guid, "444");
     }
 
     #[test]

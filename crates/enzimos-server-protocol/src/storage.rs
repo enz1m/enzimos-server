@@ -60,6 +60,9 @@ pub enum DiskRole {
     /// An ordinary file system, such as a single ext4 or NTFS disk.
     #[serde(rename_all = "camelCase")]
     PlainData { filesystem: String, label: String },
+    /// Mounted or otherwise in use outside the server's pools; never
+    /// offered for erasing.
+    InUse { reason: String },
     /// Anything else, or ambiguous.
     Unknown { reason: String },
 }
@@ -73,6 +76,11 @@ pub struct StorageDisk {
     pub role: DiskRole,
     /// The stable device path plans use, under `/dev/disk/by-id`.
     pub by_id: String,
+    /// Another block device has the same identity (a second NVMe namespace
+    /// without its own id, or a second path to the same disk): the disk is
+    /// never erased or put in a pool.
+    #[serde(default)]
+    pub identity_shared: bool,
 }
 
 /// The file system a pool uses.

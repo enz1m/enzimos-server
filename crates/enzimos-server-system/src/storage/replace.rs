@@ -16,8 +16,11 @@ use enzimos_server_protocol::{DiskRole, PoolKind, StorageDisk};
 use serde_json::{Value, json};
 
 use super::array;
+use super::erase::Contents;
 use super::health;
 use super::import::{ImportDisk, check_import_identities, import_disk};
+use super::layout::Leaf;
+use super::pools::PlannedDisk;
 use super::state::{ArrayDisk, ManagedPool, StateFiles};
 use super::{POOL_ROOT, inventory, param_str, run, try_run};
 use crate::operation::Refusal;
@@ -110,7 +113,7 @@ impl Provider for DiskReplace {
         let pool_name = param_str(params, "pool")?;
         let old_id = param_str(params, "old")?;
         let new_id = param_str(params, "new")?;
-        let durable = self.state.durable();
+        let durable = self.state.durable_checked()?;
         let pool = durable
             .pools
             .iter()
@@ -133,6 +136,7 @@ impl Provider for DiskReplace {
         // pool keeps its redundancy; with autoexpand the pool grows once
         // every disk of a vdev is larger.
         let upgrade = params["upgrade"] == true;
+        let mut leaf = None;
         if upgrade {
             let present = inventory.iter().any(|d| d.disk.id == old_id);
             if pool.kind != PoolKind::Zfs || !pool.disks.iter().any(|d| d == old_id) || !present {
@@ -142,7 +146,7 @@ impl Provider for DiskReplace {
                 ));
             }
             let old = inventory.iter().find(|d| d.disk.id == old_id);
-            upgrade_leaf(pool, old.map_or("", |d| d.by_id.as_str()))?;
+            leaf = Some(upgrade_leaf(pool, old.map_or("", |d| d.by_id.as_str()))?);
         } else if !health::replaceable(pool, &inventory)
             .iter()
             .any(|d| d == old_id)
@@ -166,6 +170,10 @@ impl Provider for DiskReplace {
         if new.by_id.is_empty() {
             return Err(Refusal("disk-no-identity", new.disk.model.clone()));
         }
+        if new.identity_shared {
+            return Err(super::erase::shared_identity(new));
+        }
+        let contents = super::erase::review(&[PlannedDisk::of(new)])?;
         let old = inventory.iter().find(|d| d.disk.id == old_id);
         let needed = needed_size(pool, old_id, old, &inventory);
         if new.disk.size_bytes < needed {
@@ -196,7 +204,9 @@ impl Provider for DiskReplace {
                 "byId": old.map(|d| d.by_id.clone()).unwrap_or_default(),
             },
             "disks": [import_disk(new)],
+            "contents": contents,
             "upgrade": upgrade,
+            "leaf": leaf,
             "erases": "replace",
             "fromParity": pool.kind == PoolKind::Array,
             "lastParityUpdate": last_parity_update(&durable, pool),
@@ -282,7 +292,7 @@ fn replace(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Va
         return Err(Refusal("plan-invalid", "one new disk".into()));
     };
     progress("checking-disks");
-    let durable = state.durable();
+    let durable = state.durable_checked()?;
     let pool = durable
         .pools
         .iter()
@@ -298,16 +308,39 @@ fn replace(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Va
     let inventory = inventory::gather(&durable)?;
     check_import_identities(std::slice::from_ref(new), &inventory)?;
     super::burnin::guard([(new.id.as_str(), new.by_id.as_str())])?;
+    // The new disk must still be the empty disk that was reviewed.
+    match inventory.iter().find(|d| d.disk.id == new.id) {
+        Some(d) if d.role == DiskRole::Empty && !d.identity_shared => {}
+        _ => {
+            return Err(Refusal(
+                "plan-stale",
+                format!(
+                    "{} {} isn't the empty disk that was reviewed; nothing was changed, review it again",
+                    new.model, new.serial
+                ),
+            ));
+        }
+    }
+    let reviewed = super::erase::reviewed(plan, &new.into())?;
     let old_by_id = plan["old"]["byId"].as_str().unwrap_or_default().to_owned();
     match pool.kind {
         PoolKind::Zfs => {
-            if plan["upgrade"] == true {
-                let _ = try_run("zpool", &["set", "autoexpand=on", &pool.name]);
-            }
-            // An upgrade swaps exactly the old disk's one leaf, found before
-            // anything changes; a disk that is more than that leaf stops it.
+            // An upgrade swaps exactly the reviewed leaf, found again before
+            // anything changes: the same pool, device, role and disk.
             let vdev = if plan["upgrade"] == true {
-                upgrade_leaf(&pool, &old_by_id)?
+                let reviewed_leaf: Leaf = serde_json::from_value(plan["leaf"].clone())
+                    .map_err(|_| Refusal("plan-invalid", "the reviewed device".into()))?;
+                let leaf = upgrade_leaf(&pool, &old_by_id)?;
+                if leaf != reviewed_leaf {
+                    return Err(Refusal(
+                        "plan-stale",
+                        format!(
+                            "{} changed since it was reviewed; nothing was changed, review it again",
+                            pool.name
+                        ),
+                    ));
+                }
+                leaf.path
             } else {
                 let status = run("command-failed", "zpool", &["status", "-P", &pool.name])?;
                 let link = old_by_id.rsplit('/').next().unwrap_or_default();
@@ -325,11 +358,11 @@ fn replace(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Va
                     &["set", "autoexpand=on", &pool.name],
                 )?;
             }
-            replace_zfs(&pool, &vdev, new, progress)?;
+            replace_zfs(&pool, &vdev, new, &reviewed, progress)?;
         }
-        PoolKind::Btrfs => replace_btrfs(&pool, &old_by_id, new, progress)?,
+        PoolKind::Btrfs => replace_btrfs(&pool, &old_by_id, new, &reviewed, progress)?,
         PoolKind::Array => {
-            let member = replace_array(&pool, &old_id, new, progress)?;
+            let member = replace_array(&pool, &old_id, new, &reviewed, progress)?;
             state.update_durable(|s| {
                 if let Some(p) = s.pools.iter_mut().find(|p| p.name == pool_name)
                     && let Some(a) = p.array.as_mut()
@@ -358,39 +391,29 @@ fn replace(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Va
 }
 
 /// The one leaf an upgrade replaces: the only device of the pool on the
-/// old disk, a data device, with every device of the pool readable. The
+/// old disk, a data device, with the pool's whole topology readable. The
 /// old disk stays as it was afterwards, until the owner erases it.
-fn upgrade_leaf(pool: &ManagedPool, old_by_id: &str) -> Result<String, Refusal> {
-    let status = run("command-failed", "zpool", &["status", "-P", &pool.name])?;
-    let old = std::fs::canonicalize(old_by_id)
-        .map_err(|e| Refusal("plan-stale", format!("{old_by_id} can't be found ({e})")))?;
-    let old = old.to_string_lossy();
-    let mut on_disk = Vec::new();
-    for (role, path) in super::layout::member_roles(&status) {
-        let disk = super::layout::kernel_disk(&path).ok_or_else(|| {
-            Refusal(
-                "plan-stale",
-                format!("{path} of {} can't be found", pool.name),
-            )
-        })?;
-        if format!("/dev/{disk}") == old {
-            on_disk.push((role, path));
-        }
-    }
-    upgrade_choice(&on_disk, old_by_id)
+fn upgrade_leaf(pool: &ManagedPool, old_by_id: &str) -> Result<Leaf, Refusal> {
+    let all = super::layout::leaves(pool)?;
+    let old = super::layout::parent_disk(old_by_id).map_err(|e| Refusal("plan-stale", e))?;
+    let on_disk: Vec<&Leaf> = all.iter().filter(|l| l.disk == old).collect();
+    upgrade_choice(&on_disk, old_by_id).cloned()
 }
 
 /// [`upgrade_leaf`] once the devices on the old disk are known.
-pub fn upgrade_choice(on_disk: &[(String, String)], old_by_id: &str) -> Result<String, Refusal> {
+pub fn upgrade_choice<'a>(on_disk: &[&'a Leaf], old_by_id: &str) -> Result<&'a Leaf, Refusal> {
     match on_disk {
-        [(role, path)] if role == "data" => Ok(path.clone()),
+        [leaf] if leaf.role == "data" => Ok(leaf),
         [] => Err(Refusal(
             "plan-stale",
             format!("the pool has nothing on {old_by_id}"),
         )),
-        [(role, _)] => Err(Refusal(
+        [leaf] => Err(Refusal(
             "request-invalid",
-            format!("{old_by_id} is a {role} device; only data disks are upgraded"),
+            format!(
+                "{old_by_id} is a {} device; only data disks are upgraded",
+                leaf.role
+            ),
         )),
         _ => Err(Refusal(
             "request-invalid",
@@ -406,15 +429,18 @@ fn replace_zfs(
     pool: &ManagedPool,
     vdev: &str,
     new: &ImportDisk,
+    reviewed: &Contents,
     progress: &ProgressFn,
 ) -> Result<(), Refusal> {
     progress("replacing");
-    super::erase::erase(&new.into())?;
-    run(
-        "replace-failed",
-        "zpool",
-        &["replace", "-f", &pool.name, vdev, &new.by_id],
-    )?;
+    let prepared = super::erase::erase(&new.into(), reviewed)?;
+    super::erase::handoff(&[prepared], || {
+        run(
+            "replace-failed",
+            "zpool",
+            &["replace", "-f", &pool.name, vdev, &new.by_id],
+        )
+    })?;
     progress("resilvering");
     run(
         "replace-failed",
@@ -439,6 +465,7 @@ fn replace_btrfs(
     pool: &ManagedPool,
     old_by_id: &str,
     new: &ImportDisk,
+    reviewed: &Contents,
     progress: &ProgressFn,
 ) -> Result<(), Refusal> {
     let path = format!("{POOL_ROOT}/{}", pool.name);
@@ -468,12 +495,14 @@ fn replace_btrfs(
     let devid = btrfs_devid(&show, present.then_some(old_by_id))
         .ok_or_else(|| Refusal("plan-stale", "btrfs does not list the old disk".into()))?;
     progress("replacing");
-    super::erase::erase(&new.into())?;
-    run(
-        "replace-failed",
-        "btrfs",
-        &["replace", "start", "-B", "-f", &devid, &new.by_id, &path],
-    )?;
+    let prepared = super::erase::erase(&new.into(), reviewed)?;
+    super::erase::handoff(&[prepared], || {
+        run(
+            "replace-failed",
+            "btrfs",
+            &["replace", "start", "-B", "-f", &devid, &new.by_id, &path],
+        )
+    })?;
     progress("balancing");
     run(
         "replace-failed",
@@ -502,6 +531,7 @@ fn replace_array(
     pool: &ManagedPool,
     old_id: &str,
     new: &ImportDisk,
+    reviewed: &Contents,
     progress: &ProgressFn,
 ) -> Result<ArrayDisk, Refusal> {
     let array_config = pool.array.as_ref().expect("an array");
@@ -529,7 +559,7 @@ fn replace_array(
     } else {
         "array"
     };
-    let disk = array::prepare_disk(array_config, &new.into(), &old.mount, label)?;
+    let disk = array::prepare_disk(array_config, &new.into(), reviewed, &old.mount, label)?;
     let at_boot = !array_config
         .disks
         .iter()
@@ -627,21 +657,22 @@ errors: No known data errors
 
     #[test]
     fn an_upgrade_replaces_only_a_disk_that_is_one_data_leaf() {
-        let leaf = |role: &str, path: &str| (role.to_owned(), path.to_owned());
+        let leaf = |role: &str, path: &str| Leaf {
+            pool_guid: "1".into(),
+            guid: "2".into(),
+            role: role.into(),
+            path: path.into(),
+            disk: "sdb".into(),
+        };
         let old = "/dev/disk/by-id/ata-OLD";
-        assert_eq!(
-            upgrade_choice(&[leaf("data", "/dev/disk/by-id/ata-OLD-part1")], old).unwrap(),
-            "/dev/disk/by-id/ata-OLD-part1"
-        );
+        let data = leaf("data", "/dev/disk/by-id/ata-OLD-part1");
+        assert_eq!(upgrade_choice(&[&data], old).unwrap(), &data);
         // A disk that also holds a cache partition is more than the leaf.
-        let mixed = [
-            leaf("data", "/dev/disk/by-id/ata-OLD-part1"),
-            leaf("cache", "/dev/disk/by-id/ata-OLD-part2"),
-        ];
-        let refused = upgrade_choice(&mixed, old).unwrap_err();
+        let cache = leaf("cache", "/dev/disk/by-id/ata-OLD-part2");
+        let refused = upgrade_choice(&[&data, &cache], old).unwrap_err();
         assert!(refused.1.contains("holds 2 parts"), "{}", refused.1);
-        let cache = upgrade_choice(&[leaf("cache", "/dev/disk/by-id/ata-OLD")], old).unwrap_err();
-        assert!(cache.1.contains("is a cache device"), "{}", cache.1);
+        let refused = upgrade_choice(&[&cache], old).unwrap_err();
+        assert!(refused.1.contains("is a cache device"), "{}", refused.1);
         let gone = upgrade_choice(&[], old).unwrap_err();
         assert!(gone.1.contains("has nothing on"), "{}", gone.1);
     }

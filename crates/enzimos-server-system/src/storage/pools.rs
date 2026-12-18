@@ -85,6 +85,9 @@ pub fn select_empty(
                 format!("{id} has no stable device path"),
             ));
         }
+        if disk.identity_shared {
+            return Err(super::erase::shared_identity(disk));
+        }
         out.push(PlannedDisk::of(disk));
     }
     Ok(out)
@@ -98,6 +101,9 @@ pub fn check_identities(planned: &[PlannedDisk], inventory: &[StorageDisk]) -> R
             .iter()
             .find(|d| d.by_id == disk.by_id)
             .ok_or_else(|| Refusal("plan-stale", format!("{} is gone", disk.by_id)))?;
+        if current.identity_shared {
+            return Err(super::erase::shared_identity(current));
+        }
         if PlannedDisk::of(current) != *disk {
             return Err(Refusal(
                 "plan-stale",
@@ -269,7 +275,7 @@ impl Provider for PoolCreate {
             ));
         }
         let (kind, layout) = param_layout(params)?;
-        let durable = self.state.durable();
+        let durable = self.state.durable_checked()?;
         if durable.pools.iter().any(|p| p.name == name)
             || try_run("zpool", &["list", "-H", "-o", "name"])
                 .is_some_and(|l| l.lines().any(|p| p == name))
@@ -289,6 +295,7 @@ impl Provider for PoolCreate {
             "layout": layout,
             "path": format!("{POOL_ROOT}/{name}"),
             "capacityBytes": capacity,
+            "contents": super::erase::review(&disks)?,
             "disks": disks,
             "commands": create_commands(kind, layout, name, &disks),
             "erases": "Everything on these disks is replaced by the new pool.",
@@ -311,15 +318,19 @@ fn create_pool(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Resul
     let disks: Vec<PlannedDisk> = serde_json::from_value(plan["disks"].clone())
         .map_err(|e| Refusal("plan-invalid", e.to_string()))?;
     progress("checking-disks");
-    let inventory = inventory::gather(&state.durable())?;
+    let inventory = inventory::gather(&state.durable_checked()?)?;
     check_identities(&disks, &inventory)?;
     // The commands come from the checked plan values, not from the stored
     // command list, so a tampered record cannot run anything else.
     let commands = create_commands(kind, layout, &name, &disks);
+    let prepared = disks
+        .iter()
+        .map(|d| super::erase::erase(d, &super::erase::reviewed(plan, d)?))
+        .collect::<Result<Vec<_>, _>>()?;
     progress("creating");
-    for command in &commands {
-        exec(command)?;
-    }
+    super::erase::handoff(&prepared, || {
+        commands.iter().try_for_each(|c| exec(c).map(|_| ()))
+    })?;
     let mut uuid = String::new();
     if kind == PoolKind::Btrfs {
         let _ = try_run("udevadm", &["settle"]);
@@ -395,7 +406,7 @@ impl Provider for DatasetCreate {
                 "dataset names are lowercase letters, digits, - and _".into(),
             ));
         }
-        let durable = self.state.durable();
+        let durable = self.state.durable_checked()?;
         let pool = find_pool(&durable, pool_name)?;
         let full = format!("{pool_name}/{name}");
         let path = format!("{POOL_ROOT}/{full}");
@@ -417,7 +428,7 @@ impl Provider for DatasetCreate {
                 if !valid_name(name) || full != format!("{pool_name}/{name}") {
                     return Err(Refusal("plan-invalid", full));
                 }
-                let durable = state.durable();
+                let durable = state.durable_checked()?;
                 let pool = find_pool(&durable, &pool_name)?;
                 progress("creating");
                 let path = format!("{POOL_ROOT}/{full}");
@@ -637,6 +648,7 @@ mod tests {
             },
             role,
             by_id: format!("/dev/disk/by-id/virtio-{serial}"),
+            identity_shared: false,
         }
     }
 
@@ -656,6 +668,7 @@ mod tests {
             ),
             StorageDisk {
                 by_id: String::new(),
+                identity_shared: false,
                 ..storage_disk("c", "C1", 10, DiskRole::Empty)
             },
         ];

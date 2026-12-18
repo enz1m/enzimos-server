@@ -15,6 +15,7 @@ function disk(name: string, model: string, serial: string, size: number, transpo
     disk: { name, id: `wwn-${serial}`, model, serial, sizeBytes: size, rotational: transport !== "nvme", transport, health, healthNotes: notes, temperatureCelsius: 34, asleep: RESTING.includes(serial) },
     role,
     byId: `/dev/disk/by-id/ata-${model.replace(/ /g, "_")}_${serial}`,
+    identityShared: false,
   };
 }
 
@@ -30,6 +31,7 @@ export const storage: StorageOverview = {
     disk("sdg", "SanDisk Cruzer Fit", "4C530001", 16_000_000_000, "usb", { kind: "unraidFlash", serverName: "tower", shares: ["appdata", "backups", "media", "photos"], arrayDisks: [], parityDisks: [] }, "unknown"),
     disk("sdh", "ST4000VN008", "ZGY9T1U2", 4 * TB, "sata", { kind: "empty" }),
     disk("sdi", "ST4000VN008", "ZGY9V3W4", 4 * TB, "sata", { kind: "empty" }),
+    disk("sdj", "ST4000VN008", "ZGY9X5Y6", 4 * TB, "sata", { kind: "zfsMember", pool: "scratch", guid: "9120044718023341", lastHost: "tower" }),
     disk("nvme1n1", "WD_BLACK SN850X 1TB", "23101A800123", 1_000_204_886_016, "nvme", { kind: "pool", pool: "tank" }),
     disk("nvme2n1", "Samsung SSD 990 EVO 1TB", "S7M3NS0X400211", 1_000_204_886_016, "nvme", { kind: "empty" }),
   ],
@@ -323,6 +325,13 @@ export const cachePlan = {
 };
 
 /** Deleting tank, with what depends on it. */
+export const erasePlan = {
+  disk: "wwn-ZGY9X5Y6",
+  disks: [{ id: "wwn-ZGY9X5Y6", byId: "/dev/disk/by-id/ata-ST4000VN008_ZGY9X5Y6", model: "ST4000VN008", serial: "ZGY9X5Y6", sizeBytes: 4 * TB }],
+  erases: "disk",
+  stepIds: ["disk-erase"],
+};
+
 export const destroyPlan = {
   name: "tank",
   confirm: "tank",

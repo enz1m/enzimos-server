@@ -169,8 +169,8 @@ pub fn classify(disk: &Block, context: &Context) -> DiskRole {
         .flat_map(|d| d.mountpoints.iter())
         .find(|m| !m.starts_with(IMPORT_ROOT))
     {
-        return DiskRole::Unknown {
-            reason: format!("in use at {mount}"),
+        return DiskRole::InUse {
+            reason: format!("mounted at {mount}"),
         };
     }
     if let Some(device) = devices.iter().find(|d| d.fstype == "zfs_member") {
@@ -334,19 +334,23 @@ pub fn parse_zpool_devices(output: &str) -> BTreeMap<String, String> {
 /// The preferred `/dev/disk/by-id` link for each kernel disk name: WWN first,
 /// then the transport's own name with the serial.
 pub fn by_id_links(dir: &Path) -> BTreeMap<String, String> {
+    // Only links that name one device: the NVMe compatibility link without
+    // a namespace number can name any namespace of the controller.
     let rank = |link: &str| {
         if link.starts_with("wwn-") {
             0
         } else if link.starts_with("nvme-eui.") {
+            1
+        } else if link.starts_with("nvme-nvme.") {
             2
         } else {
-            1
+            3
         }
     };
     let mut best: BTreeMap<String, String> = BTreeMap::new();
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let link = entry.file_name().to_string_lossy().into_owned();
-        if link.contains("-part") {
+        if !super::erase::stable_link(&link) {
             continue;
         }
         let Ok(target) = std::fs::canonicalize(entry.path()) else {
@@ -555,26 +559,38 @@ pub fn gather(managed: &Durable) -> Result<Vec<StorageDisk>, Refusal> {
     let links = by_id_links(Path::new("/dev/disk/by-id"));
     // An adopted array's disks, its kept parity disk included, belong to it.
     let arrays = super::array::member_disks(&managed.pools);
-    Ok(disks
-        .iter()
-        .zip(roles)
-        .map(|(block, role)| {
-            let smart = crate::query::smart_report(
-                &block.name,
-                block.raw["rota"].as_bool().unwrap_or(false),
-            );
-            let disk = crate::query::disk(&block.raw, &smart);
-            let role = match arrays.get(&disk.id) {
-                Some(pool) => DiskRole::Pool { pool: pool.clone() },
-                None => role,
-            };
-            StorageDisk {
-                disk,
-                role,
-                by_id: links.get(&block.name).cloned().unwrap_or_default(),
-            }
-        })
-        .collect())
+    Ok(mark_shared(
+        disks
+            .iter()
+            .zip(roles)
+            .map(|(block, role)| {
+                let smart = crate::query::smart_report(
+                    &block.name,
+                    block.raw["rota"].as_bool().unwrap_or(false),
+                );
+                let disk = crate::query::disk(&block.raw, &smart);
+                let role = match arrays.get(&disk.id) {
+                    Some(pool) => DiskRole::Pool { pool: pool.clone() },
+                    None => role,
+                };
+                StorageDisk {
+                    disk,
+                    role,
+                    by_id: links.get(&block.name).cloned().unwrap_or_default(),
+                    identity_shared: false,
+                }
+            })
+            .collect::<Vec<_>>(),
+    ))
+}
+
+/// Marks disks whose id another listed disk also has.
+pub fn mark_shared(mut disks: Vec<StorageDisk>) -> Vec<StorageDisk> {
+    let ids: Vec<String> = disks.iter().map(|d| d.disk.id.clone()).collect();
+    for d in &mut disks {
+        d.identity_shared = ids.iter().filter(|id| **id == d.disk.id).count() > 1;
+    }
+    disks
 }
 
 /// LVM physical volumes and whether their volume group has a thin pool.
@@ -608,6 +624,36 @@ fn lvm_volumes() -> BTreeMap<String, (String, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shared_identity_is_marked_on_every_holder() {
+        let one = |name: &str, serial: &str| StorageDisk {
+            disk: enzimos_server_protocol::Disk {
+                name: name.into(),
+                id: format!("serial-{serial}"),
+                model: "M".into(),
+                serial: serial.into(),
+                size_bytes: 1,
+                rotational: false,
+                transport: "nvme".into(),
+                health: enzimos_server_protocol::DiskHealth::Good,
+                health_notes: Vec::new(),
+                temperature_celsius: None,
+                power_on_hours: None,
+                asleep: false,
+            },
+            role: DiskRole::Empty,
+            by_id: String::new(),
+            identity_shared: false,
+        };
+        let marked = mark_shared(vec![
+            one("nvme0n1", "S1"),
+            one("nvme0n2", "S1"),
+            one("sda", "A"),
+        ]);
+        let shared: Vec<bool> = marked.iter().map(|d| d.identity_shared).collect();
+        assert_eq!(shared, [true, true, false]);
+    }
     use crate::storage::state::ManagedPool;
     use enzimos_server_protocol::{PoolKind, PoolLayout};
 
@@ -773,8 +819,8 @@ mod tests {
             DiskRole::Pool {
                 pool: "fast".into(),
             },
-            DiskRole::Unknown {
-                reason: "in use at /mnt/usb".into(),
+            DiskRole::InUse {
+                reason: "mounted at /mnt/usb".into(),
             },
             DiskRole::UnraidData {
                 filesystem: "xfs".into(),

@@ -26,6 +26,8 @@ export function roleLabel(role: DiskRole): { label: string; tone: Tone } {
       return { label: t("role-proxmox"), tone: "neutral" };
     case "plainData":
       return { label: role.label ? t("role-plain-labelled", { filesystem: role.filesystem, label: role.label }) : t("role-plain", { filesystem: role.filesystem }), tone: "neutral" };
+    case "inUse":
+      return { label: t("role-in-use"), tone: "neutral" };
     case "unknown":
       return { label: t("role-unknown"), tone: "warning" };
   }
@@ -36,6 +38,7 @@ export function roleNote(role: DiskRole): string {
   switch (role.kind) {
     case "zfsMember":
       return role.lastHost ? t("role-note-zfs-host", { host: role.lastHost }) : "";
+    case "inUse":
     case "unknown":
       return role.reason;
     default:

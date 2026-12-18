@@ -51,9 +51,9 @@
   }
   const empty = $derived(disk.role.kind === "empty");
   const running = $derived(!!burnIn && !burnIn.finished);
-  // Anything but the system's disks and a pool's: the root service refuses
-  // a disk that is mounted or held when it runs.
-  const erasable = $derived(!["empty", "system", "pool"].includes(disk.role.kind));
+  // A disk with old data that nothing uses and that has an identity of its
+  // own; the root service checks again when it runs.
+  const erasable = $derived(!["empty", "system", "pool", "inUse"].includes(disk.role.kind) && !disk.identityShared);
   let eraseOpen = $state(false);
   let burnOpen = $state(false);
   let stopOpen = $state(false);

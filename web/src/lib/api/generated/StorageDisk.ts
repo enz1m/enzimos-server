@@ -9,4 +9,10 @@ export type StorageDisk = { disk: Disk, role: DiskRole,
 /**
  * The stable device path plans use, under `/dev/disk/by-id`.
  */
-byId: string, };
+byId: string, 
+/**
+ * Another block device has the same identity (a second NVMe namespace
+ * without its own id, or a second path to the same disk): the disk is
+ * never erased or put in a pool.
+ */
+identityShared: boolean, };

@@ -228,11 +228,22 @@ fn largest(disks: &[ArrayDisk]) -> u64 {
 pub fn prepare_disk(
     array: &ArrayConfig,
     disk: &super::pools::PlannedDisk,
+    reviewed: &super::erase::Contents,
+    mount: &str,
+    label: &str,
+) -> Result<ArrayDisk, Refusal> {
+    let prepared = super::erase::erase(disk, reviewed)?;
+    super::erase::handoff(&[prepared], || format_disk(array, disk, mount, label))
+}
+
+/// [`prepare_disk`] once the disk is erased.
+fn format_disk(
+    array: &ArrayConfig,
+    disk: &super::pools::PlannedDisk,
     mount: &str,
     label: &str,
 ) -> Result<ArrayDisk, Refusal> {
     let (id, by_id, size_bytes) = (disk.id.as_str(), disk.by_id.as_str(), disk.size_bytes);
-    super::erase::erase(disk)?;
     run(
         "command-failed",
         "sh",
@@ -333,7 +344,7 @@ fn read_key(array: &ArrayConfig, mapper: &str) -> Option<Vec<u8>> {
 /// disks with the user's passphrase, then the disks keyed by this server
 /// with the keys kept on them. A missing disk is skipped.
 pub fn unlock(state: &StateFiles, pool: &str, passphrase: &str) -> Result<Value, Refusal> {
-    let durable = state.durable();
+    let durable = state.durable_checked()?;
     let managed = durable
         .pools
         .iter()
@@ -427,7 +438,7 @@ impl Provider for ImportAdopt {
         if !Path::new("/usr/bin/mergerfs").exists() {
             return Err(Refusal("unavailable", "mergerfs is not installed".into()));
         }
-        let durable = self.state.durable();
+        let durable = self.state.durable_checked()?;
         if durable.pools.iter().any(|p| p.name == name)
             || Path::new(&format!("{POOL_ROOT}/{name}")).exists()
         {
@@ -541,7 +552,7 @@ fn adopt(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Valu
         return Err(Refusal("plan-invalid", "disks or access".into()));
     }
     progress("checking-disks");
-    let durable = state.durable();
+    let durable = state.durable_checked()?;
     if durable.pools.iter().any(|p| p.name == name) {
         return Err(Refusal("name-taken", name));
     }
@@ -702,7 +713,7 @@ impl Provider for ArrayParitySet {
         if !Path::new("/usr/bin/snapraid").exists() {
             return Err(Refusal("unavailable", "SnapRAID is not installed".into()));
         }
-        let durable = self.state.durable();
+        let durable = self.state.durable_checked()?;
         let managed = durable
             .pools
             .iter()
@@ -745,10 +756,14 @@ impl Provider for ArrayParitySet {
             .iter()
             .find(|d| d.disk.id == disk.id && d.by_id == disk.by_id)
             .ok_or_else(|| Refusal("disk-not-found", "the parity disk is not connected".into()))?;
+        if present.identity_shared {
+            return Err(super::erase::shared_identity(present));
+        }
         Ok(json!({
             "pool": pool,
             "mode": mode,
             "disks": [super::import::import_disk(present)],
+            "contents": super::erase::review(&[super::pools::PlannedDisk::of(present)])?,
             "stepIds": ["parity-erase", "parity-format", "parity-config", "parity-sync"],
             "erases": "parity",
         }))
@@ -766,7 +781,7 @@ impl Provider for ArrayParitySet {
 
 fn set_parity(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Value, Refusal> {
     let pool = param_str(plan, "pool")?.to_owned();
-    let durable = state.durable();
+    let durable = state.durable_checked()?;
     let managed = durable
         .pools
         .iter()
@@ -799,7 +814,9 @@ fn set_parity(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result
     progress("erasing");
     let mount = format!("{ARRAY_ROOT}/{pool}/parity");
     std::fs::create_dir_all(&mount).map_err(|e| Refusal("command-failed", e.to_string()))?;
-    disk = prepare_disk(&array, &(&planned[0]).into(), &mount, "snapraid")?;
+    let target: super::pools::PlannedDisk = (&planned[0]).into();
+    let reviewed = super::erase::reviewed(plan, &target)?;
+    disk = prepare_disk(&array, &target, &reviewed, &mount, "snapraid")?;
     progress("formatting");
     let unit = unit_name(&mount)?;
     let at_boot = !encrypted(&array);

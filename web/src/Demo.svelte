@@ -19,7 +19,7 @@
   import { navigation } from "./lib/storage/navigation";
   import PlanReview from "./lib/storage/PlanReview.svelte";
   import { Button, Dialog } from "./lib/ui";
-  import { storage as plainStorage, accounts, snapshots, poolPlan, importPlan, adoptPlan, parityPlan, adopted, incompleteImport, troubled, replacePlan, arrayReplacePlan, realImports, cachePlan, destroyPlan } from "./demo-storage";
+  import { storage as plainStorage, accounts, snapshots, poolPlan, importPlan, adoptPlan, parityPlan, adopted, incompleteImport, troubled, replacePlan, arrayReplacePlan, realImports, cachePlan, destroyPlan, erasePlan } from "./demo-storage";
   import { apps as demoApps, immichDetails, installPlan } from "./demo-apps";
   import { devices as demoDevices, linkPairing as demoLinkPairing, pairing as demoPairing } from "./demo-devices";
   import { rollbackPlan, unsupported, upToDate, updatePlan, updates as demoUpdates } from "./demo-updates";
@@ -63,10 +63,10 @@
   let page = $state(["pools", "shares", "import", "snapshots", "users", "settings", "apps", "devices", "servers", "vms", "files"].includes(initial) ? initial : "overview");
   // "account" and "share-…" show a member's view of their own account; "disks" the pools page's disks.
   const member = initial === "account" || initial.startsWith("share-");
-  let poolTab = $state(initial === "disks" || initial === "disk-details" || initial === "disk-burn-in" ? "disks" : "pools");
-  if (initial === "disks" || initial === "disk-details" || initial === "disk-burn-in") page = "pools";
-  if (initial === "disk-details" || initial === "disk-burn-in") poolTab = "disks";
-  const diskPreview = initial === "disk-details" ? "wwn-5QG4ABCD" : initial === "disk-burn-in" ? "wwn-ZGY9T1U2" : undefined;
+  const diskScreens = ["disks", "disk-details", "disk-burn-in", "disk-erase", "erase-review"];
+  let poolTab = $state(diskScreens.includes(initial) ? "disks" : "pools");
+  if (diskScreens.includes(initial)) page = "pools";
+  const diskPreview = initial === "disk-details" ? "wwn-5QG4ABCD" : initial === "disk-burn-in" ? "wwn-ZGY9T1U2" : initial === "disk-erase" ? "wwn-ZGY9X5Y6" : undefined;
   if (initial.startsWith("files")) page = "files";
   // "pool-chooser", "pool-cache", "pool-special", "pool-delete": the pools page with that change open.
   const poolPreview = initial.startsWith("pool-") && !["pool-review"].includes(initial) ? initial.slice(5) : undefined;
@@ -82,6 +82,7 @@
     "replace-review": { plan: replacePlan, page: "pools", title: t("pool-replace-review", { name: "tank" }), confirm: t("pool-replace-confirm"), destructive: true },
     "array-replace-review": { plan: arrayReplacePlan, page: "pools", title: t("pool-replace-review", { name: "tower" }), confirm: t("pool-replace-confirm"), destructive: true },
     "cache-review": { plan: cachePlan, page: "pools", title: t("pool-change-cache-title", { name: "tank" }), confirm: t("pool-change-cache-confirm"), destructive: true },
+    "erase-review": { plan: erasePlan, page: "pools", title: t("disk-erase-title", { disk: "ST4000VN008" }), confirm: t("disk-erase-confirm"), destructive: true },
     "delete-review": { plan: destroyPlan, page: "pools", title: t("pool-change-delete-title", { name: "tank" }), confirm: t("pool-change-delete-confirm"), destructive: true },
     "app-review": { plan: installPlan, page: "apps", title: t("apps-install-review", { name: "Immich" }), confirm: t("apps-install") },
   };

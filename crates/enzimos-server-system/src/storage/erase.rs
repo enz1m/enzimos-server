@@ -5,15 +5,18 @@
 //! until the owner erases it here. The same erase prepares every disk a pool
 //! or array is about to take.
 //!
-//! The disk is opened by its stable path (WWN or serial) with an exclusive
+//! The disk is opened by a stable path that names exactly one device (its
+//! WWN, an NVMe namespace's own link, or a serial link) with an exclusive
 //! claim, so the kernel refuses the claim while anything holds the disk or
 //! any partition on it, and refuses new mounts and claims of its partitions
-//! while it is held. What the claimed device is (id, model, serial, size) is
-//! read back from the claim and must be the disk the owner confirmed. Every
-//! signature area of the disk and of each partition is zeroed through the
-//! claim, the kernel rereads the now empty table through it, and the disk
-//! must then show no partitions and no signature. A failure is reported as
-//! it happens; nothing is retried or replayed later.
+//! while it is held. Under the claim, what the device is (id, model, serial,
+//! size) is read back from it and must be the disk the owner confirmed, no
+//! other disk may share that identity, and what is on it must still be what
+//! the owner reviewed. Anything that can't be read refuses. Every signature
+//! area of the disk and of each partition is zeroed through the claim, the
+//! kernel rereads the now empty table through it, and the disk must then
+//! show no partitions and no signature. A failure is reported as it happens;
+//! nothing is retried or replayed later.
 
 use std::fs::File;
 use std::io::{Seek, SeekFrom};
@@ -23,6 +26,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use enzimos_server_protocol::{DiskRole, StorageDisk};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::inventory;
@@ -62,6 +66,8 @@ pub struct Partition {
     pub name: String,
     pub start: u64,
     pub size: u64,
+    /// Its device number.
+    pub rdev: u64,
 }
 
 /// Every range to zero on a disk of `size` bytes with these partitions;
@@ -100,23 +106,288 @@ pub fn identity_mismatch(confirmed: &PlannedDisk, found: &PlannedDisk) -> Option
     })
 }
 
-/// The confirmed disk's stable path: a whole disk under `/dev/disk/by-id`
-/// named by its WWN or with a serial.
+/// Whether a `/dev/disk/by-id` link name names one device: a WWN, an NVMe
+/// namespace by its EUI or NGUID or with its namespace number, or another
+/// transport's serial link. The NVMe compatibility link without a namespace
+/// number can name any namespace of a controller, so it doesn't count.
+pub fn stable_link(link: &str) -> bool {
+    if link.is_empty() || link.contains('/') || link.contains("-part") {
+        return false;
+    }
+    if ["wwn-", "nvme-eui.", "nvme-nvme."]
+        .iter()
+        .any(|p| link.starts_with(p))
+    {
+        return true;
+    }
+    if let Some(rest) = link.strip_prefix("nvme-") {
+        return rest
+            .rsplit_once('_')
+            .is_some_and(|(_, n)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+    }
+    !["dm-", "md-", "lvm-"].iter().any(|p| link.starts_with(p))
+}
+
+/// The confirmed disk's stable path, see [`stable_link`].
 fn stable_path(disk: &PlannedDisk) -> Result<&str, Refusal> {
-    let link = disk
-        .by_id
-        .strip_prefix(BY_ID)
-        .filter(|l| !l.is_empty() && !l.contains('/') && !l.contains("-part"));
-    match link {
-        Some(l) if l.starts_with("wwn-") || !disk.serial.trim().is_empty() => Ok(&disk.by_id),
+    let named = disk.by_id.strip_prefix(BY_ID).filter(|l| stable_link(l));
+    match named {
+        Some(l)
+            if l.starts_with("wwn-")
+                || l.starts_with("nvme-eui.")
+                || l.starts_with("nvme-nvme.")
+                || !disk.serial.trim().is_empty() =>
+        {
+            Ok(&disk.by_id)
+        }
         _ => Err(Refusal(
             "disk-no-identity",
             format!(
-                "{} has no stable WWN or serial path, so it can't be erased safely",
+                "{} has no path that names only this disk (a WWN, an NVMe namespace or a serial), so it can't be used safely",
                 disk.by_id
             ),
         )),
     }
+}
+
+/// A shared identity, as the refusal words it.
+pub fn shared_identity(disk: &StorageDisk) -> Refusal {
+    Refusal(
+        "disk-no-identity",
+        format!(
+            "{} {} shares its identity with another device, such as a second NVMe namespace without its own id or a second path to the same disk; it can't be used (multipath isn't supported)",
+            disk.disk.model, disk.disk.serial
+        ),
+    )
+}
+
+fn number_path(rdev: u64) -> Result<String, Refusal> {
+    let path = format!("/dev/block/{}:{}", libc::major(rdev), libc::minor(rdev));
+    match std::fs::metadata(&path) {
+        Ok(m) if m.file_type().is_block_device() && m.rdev() == rdev => Ok(path),
+        _ => Err(Refusal(
+            "plan-stale",
+            format!("{path} isn't the expected device"),
+        )),
+    }
+}
+
+fn io(what: &str) -> impl Fn(std::io::Error) -> Refusal + '_ {
+    move |e| Refusal("command-failed", format!("{what}: {e}"))
+}
+
+fn sysfs_dir(rdev: u64) -> Result<PathBuf, Refusal> {
+    let link = format!("/sys/dev/block/{}:{}", libc::major(rdev), libc::minor(rdev));
+    std::fs::canonicalize(&link).map_err(io(&link))
+}
+
+fn is_partition(sys: &Path) -> Result<bool, Refusal> {
+    sys.join("partition")
+        .try_exists()
+        .map_err(io(&sys.to_string_lossy()))
+}
+
+fn sysfs_number(path: &Path) -> Result<u64, Refusal> {
+    std::fs::read_to_string(path)
+        .map_err(io(&path.to_string_lossy()))?
+        .trim()
+        .parse()
+        .map_err(|e| Refusal("command-failed", format!("{}: {e}", path.display())))
+}
+
+fn sysfs_dev(path: &Path) -> Result<u64, Refusal> {
+    let text = std::fs::read_to_string(path).map_err(io(&path.to_string_lossy()))?;
+    let bad = || Refusal("command-failed", format!("{}: {text}", path.display()));
+    let (major, minor) = text.trim().split_once(':').ok_or_else(bad)?;
+    Ok(libc::makedev(
+        major.parse().map_err(|_| bad())?,
+        minor.parse().map_err(|_| bad())?,
+    ))
+}
+
+/// The partitions the kernel lists on the disk now, in bytes.
+fn partitions(sys: &Path) -> Result<Vec<Partition>, Refusal> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(sys).map_err(io(&sys.to_string_lossy()))? {
+        let dir = entry.map_err(io(&sys.to_string_lossy()))?.path();
+        if !dir.is_dir() || !is_partition(&dir)? {
+            continue;
+        }
+        out.push(Partition {
+            name: dir
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            start: sysfs_number(&dir.join("start"))? * 512,
+            size: sysfs_number(&dir.join("size"))? * 512,
+            rdev: sysfs_dev(&dir.join("dev"))?,
+        });
+    }
+    out.sort_by_key(|p| p.start);
+    Ok(out)
+}
+
+/// One signature a probe found.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Signature {
+    pub offset: String,
+    pub kind: String,
+    pub uuid: String,
+    pub label: String,
+}
+
+/// A partition and what is on it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Region {
+    pub start: u64,
+    pub size: u64,
+    pub signatures: Vec<Signature>,
+}
+
+/// What is on a disk: the signatures on the disk itself (a partition table,
+/// a file system on the whole disk) and each partition with its own.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Contents {
+    pub signatures: Vec<Signature>,
+    pub partitions: Vec<Region>,
+}
+
+/// The signatures in `wipefs --no-act --json` output.
+pub fn parse_signatures(json: &str) -> Result<Vec<Signature>, String> {
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+    let value: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let list = value["signatures"]
+        .as_array()
+        .ok_or_else(|| "no signature list".to_owned())?;
+    list.iter()
+        .map(|s| match (s["offset"].as_str(), s["type"].as_str()) {
+            (Some(offset), Some(kind)) => Ok(Signature {
+                offset: offset.to_owned(),
+                kind: kind.to_owned(),
+                uuid: text(&s["uuid"]),
+                label: text(&s["label"]),
+            }),
+            _ => Err(format!("an unreadable signature: {s}")),
+        })
+        .collect()
+}
+
+/// What a probe finds on one device, failing on anything but a clean
+/// answer: a device that can't be opened or probed is not "nothing found".
+fn signatures(rdev: u64) -> Result<Vec<Signature>, Refusal> {
+    let path = number_path(rdev)?;
+    let out = Command::new("wipefs")
+        .args(["--no-act", "--json", &path])
+        .output()
+        .map_err(|e| Refusal("command-failed", format!("probing {path}: {e}")))?;
+    if !out.status.success() {
+        return Err(Refusal(
+            "command-failed",
+            format!(
+                "probing {path}: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+        ));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    // An empty answer is how some versions say "nothing".
+    if text.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    parse_signatures(&text).map_err(|e| Refusal("command-failed", format!("probing {path}: {e}")))
+}
+
+fn read_contents(rdev: u64, parts: &[Partition]) -> Result<Contents, Refusal> {
+    Ok(Contents {
+        signatures: signatures(rdev)?,
+        partitions: parts
+            .iter()
+            .map(|p| {
+                Ok(Region {
+                    start: p.start,
+                    size: p.size,
+                    signatures: signatures(p.rdev)?,
+                })
+            })
+            .collect::<Result<_, Refusal>>()?,
+    })
+}
+
+/// What is on the disk at this stable path now, for a review.
+pub fn contents(by_id: &str) -> Result<Contents, Refusal> {
+    let meta = std::fs::metadata(by_id).map_err(io(by_id))?;
+    if !meta.file_type().is_block_device() {
+        return Err(Refusal("disk-not-found", format!("{by_id} is not a disk")));
+    }
+    let sys = sysfs_dir(meta.rdev())?;
+    if is_partition(&sys)? {
+        return Err(Refusal(
+            "disk-no-identity",
+            format!("{by_id} is a partition"),
+        ));
+    }
+    read_contents(meta.rdev(), &partitions(&sys)?)
+}
+
+/// What each disk of a plan holds now, saved in the plan as `contents` so
+/// the run can compare.
+pub fn review(disks: &[PlannedDisk]) -> Result<Value, Refusal> {
+    let mut out = serde_json::Map::new();
+    for d in disks {
+        out.insert(d.by_id.clone(), json!(contents(&d.by_id)?));
+    }
+    Ok(Value::Object(out))
+}
+
+/// What a plan saw on this disk.
+pub fn reviewed(plan: &Value, disk: &PlannedDisk) -> Result<Contents, Refusal> {
+    serde_json::from_value(plan["contents"][&disk.by_id].clone()).map_err(|_| {
+        Refusal(
+            "plan-invalid",
+            format!("the plan has no review of {}", disk.by_id),
+        )
+    })
+}
+
+fn kinds(signatures: &[Signature]) -> String {
+    if signatures.is_empty() {
+        return "nothing".into();
+    }
+    signatures
+        .iter()
+        .map(|s| s.kind.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// How a disk's contents differ from its review, if they do.
+pub fn contents_change(reviewed: &Contents, now: &Contents) -> Option<String> {
+    if reviewed == now {
+        return None;
+    }
+    if reviewed
+        .partitions
+        .iter()
+        .map(|p| (p.start, p.size))
+        .ne(now.partitions.iter().map(|p| (p.start, p.size)))
+    {
+        return Some(format!(
+            "its partitions changed ({} then, {} now)",
+            reviewed.partitions.len(),
+            now.partitions.len()
+        ));
+    }
+    if reviewed.signatures != now.signatures {
+        return Some(format!(
+            "it held {} and holds {} now",
+            kinds(&reviewed.signatures),
+            kinds(&now.signatures)
+        ));
+    }
+    Some("a partition holds something new".into())
 }
 
 /// The confirmed disk, claimed exclusively.
@@ -129,31 +400,6 @@ struct Held {
     /// Its device number.
     rdev: u64,
     size: u64,
-}
-
-impl Held {
-    /// A path other programs can open that is the claimed device itself.
-    fn fd_path(&self) -> String {
-        format!("/proc/{}/fd/{}", std::process::id(), self.file.as_raw_fd())
-    }
-
-    /// The device's path by its number, for programs that only accept a
-    /// device node.
-    fn number_path(&self) -> Result<String, Refusal> {
-        let path = format!(
-            "/dev/block/{}:{}",
-            libc::major(self.rdev),
-            libc::minor(self.rdev)
-        );
-        match std::fs::metadata(&path) {
-            Ok(m) if m.file_type().is_block_device() && m.rdev() == self.rdev => Ok(path),
-            _ => Err(Refusal("plan-stale", format!("{path} isn't {}", self.name))),
-        }
-    }
-}
-
-fn io(what: &str) -> impl Fn(std::io::Error) -> Refusal + '_ {
-    move |e| Refusal("command-failed", format!("{what}: {e}"))
 }
 
 fn claim(disk: &PlannedDisk) -> Result<Held, Refusal> {
@@ -180,13 +426,8 @@ fn claim(disk: &PlannedDisk) -> Result<Held, Refusal> {
         return Err(Refusal("disk-not-found", format!("{path} is not a disk")));
     }
     let rdev = meta.rdev();
-    let sys = std::fs::canonicalize(format!(
-        "/sys/dev/block/{}:{}",
-        libc::major(rdev),
-        libc::minor(rdev)
-    ))
-    .map_err(io(path))?;
-    if sys.join("partition").exists() {
+    let sys = sysfs_dir(rdev)?;
+    if is_partition(&sys)? {
         return Err(Refusal(
             "disk-no-identity",
             format!("{path} is a partition, not a whole disk"),
@@ -204,29 +445,43 @@ fn claim(disk: &PlannedDisk) -> Result<Held, Refusal> {
         ));
     }
     let size = (&file).seek(SeekFrom::End(0)).map_err(io(path))?;
-    let held = Held {
-        file,
-        name,
-        sys,
-        rdev,
-        size,
-    };
-    let found = claimed_identity(&held, disk)?;
+    let found = device_identity(rdev, &disk.by_id)?;
     if let Some(why) = identity_mismatch(disk, &found) {
         return Err(Refusal("plan-stale", why));
     }
-    if found.size_bytes != held.size {
+    if found.size_bytes != size {
         return Err(Refusal(
             "plan-stale",
             format!("{path} reports two different sizes"),
         ));
     }
-    Ok(held)
+    refuse_shared(&name, &found.id)?;
+    Ok(Held {
+        file,
+        name,
+        sys,
+        rdev,
+        size,
+    })
 }
 
-/// The claimed device's id, model, serial and size, read the way the disk
-/// inventory reads them but from the claim itself.
-fn claimed_identity(held: &Held, disk: &PlannedDisk) -> Result<PlannedDisk, Refusal> {
+/// The id the inventory gives a disk from its lsblk entry: its WWN, else its
+/// serial, else its name.
+pub fn listed_id(entry: &Value) -> String {
+    let text = |k: &str| entry[k].as_str().unwrap_or_default().trim().to_owned();
+    let (wwn, serial) = (text("wwn"), text("serial"));
+    if !wwn.is_empty() {
+        format!("wwn-{wwn}")
+    } else if !serial.is_empty() {
+        format!("serial-{serial}")
+    } else {
+        format!("name-{}", text("name"))
+    }
+}
+
+/// A device's id, model, serial and size, read fresh from the device
+/// itself (never from a cached SMART report).
+fn device_identity(rdev: u64, by_id: &str) -> Result<PlannedDisk, Refusal> {
     let out = super::run(
         "lsblk-failed",
         "lsblk",
@@ -235,8 +490,8 @@ fn claimed_identity(held: &Held, disk: &PlannedDisk) -> Result<PlannedDisk, Refu
             "--bytes",
             "--nodeps",
             "--output",
-            "NAME,SIZE,MODEL,SERIAL,WWN,ROTA,TRAN",
-            &held.number_path()?,
+            "NAME,SIZE,MODEL,SERIAL,WWN",
+            &number_path(rdev)?,
         ],
     )?;
     let listing: Value =
@@ -246,97 +501,189 @@ fn claimed_identity(held: &Held, disk: &PlannedDisk) -> Result<PlannedDisk, Refu
         .map(Vec::as_slice)
         .unwrap_or_default()
     else {
-        return Err(Refusal(
-            "lsblk-failed",
-            format!("{} isn't listed", held.name),
-        ));
+        return Err(Refusal("lsblk-failed", format!("{by_id} isn't listed")));
     };
-    if entry["name"].as_str() != Some(held.name.as_str()) {
-        return Err(Refusal(
-            "plan-stale",
-            format!("{} is listed as another device", held.name),
-        ));
-    }
-    let smart = crate::query::smart_report(&held.name, entry["rota"].as_bool().unwrap_or(false));
-    let found = crate::query::disk(entry, &smart);
+    let text = |k: &str| entry[k].as_str().unwrap_or_default().trim().to_owned();
     Ok(PlannedDisk {
-        id: found.id,
-        by_id: disk.by_id.clone(),
-        model: found.model,
-        serial: found.serial,
-        size_bytes: found.size_bytes,
+        id: listed_id(entry),
+        by_id: by_id.to_owned(),
+        model: text("model"),
+        serial: text("serial"),
+        size_bytes: entry["size"].as_u64().unwrap_or(0),
     })
 }
 
-fn sysfs_number(path: &Path) -> Result<u64, Refusal> {
-    std::fs::read_to_string(path)
-        .map_err(io(&path.to_string_lossy()))?
-        .trim()
-        .parse()
-        .map_err(|e| Refusal("command-failed", format!("{}: {e}", path.display())))
-}
-
-/// The partitions the kernel lists on the disk now, in bytes.
-fn partitions(sys: &Path) -> Result<Vec<Partition>, Refusal> {
-    let mut out = Vec::new();
-    for entry in std::fs::read_dir(sys).map_err(io(&sys.to_string_lossy()))? {
-        let dir = entry.map_err(io(&sys.to_string_lossy()))?.path();
-        if !dir.join("partition").exists() {
-            continue;
-        }
-        out.push(Partition {
-            name: dir
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-            start: sysfs_number(&dir.join("start"))? * 512,
-            size: sysfs_number(&dir.join("size"))? * 512,
-        });
+/// Refuses a disk whose id another block device also has now.
+fn refuse_shared(name: &str, id: &str) -> Result<(), Refusal> {
+    let out = super::run(
+        "lsblk-failed",
+        "lsblk",
+        &["--json", "--nodeps", "--output", "NAME,TYPE,SERIAL,WWN"],
+    )?;
+    let listing: Value =
+        serde_json::from_str(&out).map_err(|e| Refusal("lsblk-failed", e.to_string()))?;
+    let devices = listing["blockdevices"]
+        .as_array()
+        .ok_or_else(|| Refusal("lsblk-failed", "no device list".into()))?;
+    if let Some(other) = devices
+        .iter()
+        .find(|d| d["name"].as_str() != Some(name) && d["type"] == "disk" && listed_id(d) == id)
+    {
+        return Err(Refusal(
+            "disk-no-identity",
+            format!(
+                "{name} shares its identity ({id}) with {}: a second NVMe namespace without its own id or a second path to the same disk; it can't be used (multipath isn't supported)",
+                other["name"].as_str().unwrap_or("another device")
+            ),
+        ));
     }
-    out.sort_by_key(|p| p.start);
-    Ok(out)
+    Ok(())
 }
 
 fn busy(why: String) -> Refusal {
     Refusal("disk-busy", why)
 }
 
-/// The mount points in `/proc/self/mountinfo` text whose source device is
-/// one of `names`.
-pub fn mounted_from(mountinfo: &str, names: &[String]) -> Vec<String> {
-    mountinfo
-        .lines()
-        .filter_map(|line| {
-            let (head, tail) = line.split_once(" - ")?;
-            let point = head.split(' ').nth(4)?;
-            let source = tail.split(' ').nth(1).filter(|s| s.starts_with("/dev/"))?;
-            let real = std::fs::canonicalize(source).ok()?;
-            let name = real.file_name()?.to_string_lossy().into_owned();
-            names.contains(&name).then(|| point.to_owned())
-        })
-        .collect()
+fn unknown(why: String) -> Refusal {
+    Refusal(
+        "disk-busy",
+        format!("can't tell whether the disk is in use: {why}"),
+    )
 }
 
-/// `(pool, device name)` of every device `zpool status -P -L` lists.
-pub fn zpool_devices(status: &str) -> Vec<(String, String)> {
-    let mut pool = String::new();
+fn kernel_name(path: &str) -> Option<String> {
+    let real = std::fs::canonicalize(path).ok()?;
+    Some(real.file_name()?.to_string_lossy().into_owned())
+}
+
+/// The mount points in `/proc/self/mountinfo` text whose source device is
+/// one of `names`; a source device that can't be resolved is an error.
+pub fn mounted_from(
+    mountinfo: &str,
+    names: &[String],
+    resolve: impl Fn(&str) -> Option<String>,
+) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
+    for line in mountinfo.lines() {
+        let Some((head, tail)) = line.split_once(" - ") else {
+            return Err(format!("an unreadable mount: {line}"));
+        };
+        let point = head.split(' ').nth(4).unwrap_or_default();
+        let Some(source) = tail.split(' ').nth(1).filter(|s| s.starts_with("/dev/")) else {
+            continue;
+        };
+        let name = resolve(source).ok_or_else(|| format!("{source} at {point} can't be found"))?;
+        if names.contains(&name) {
+            out.push(point.to_owned());
+        }
+    }
+    Ok(out)
+}
+
+/// The kinds of rows in a `zpool status` configuration that aren't devices.
+pub fn group_row(token: &str, pool: &str) -> bool {
+    token == pool
+        || token == "NAME"
+        || ["cache", "logs", "spares", "special", "dedup"].contains(&token)
+        || [
+            "mirror-",
+            "raidz1-",
+            "raidz2-",
+            "raidz3-",
+            "draid",
+            "spare-",
+            "replacing-",
+            "indirect-",
+            "root-",
+        ]
+        .iter()
+        .any(|p| token.starts_with(p))
+}
+
+/// Which imported pool, if any, uses one of `names` in `zpool status -P -L`
+/// output. `ours` are this disk's own by-id link names; a device ZFS lists
+/// as gone counts when it was one of them. Anything else unreadable is an
+/// error.
+pub fn zpool_user(
+    status: &str,
+    names: &[String],
+    ours: &[String],
+    resolve: impl Fn(&str) -> Option<String>,
+) -> Result<Option<(String, String)>, String> {
+    if status.trim().is_empty() || status.contains("no pools available") {
+        return Ok(None);
+    }
+    let mut pool = String::new();
+    let mut in_config = false;
+    let mut pools = 0;
     for line in status.lines() {
         let trimmed = line.trim();
         if let Some(name) = trimmed.strip_prefix("pool:") {
             pool = name.trim().to_owned();
-        } else if let Some(path) = trimmed
-            .split_whitespace()
-            .next()
-            .filter(|t| t.starts_with('/'))
-        {
-            let real = std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
-            if let Some(name) = real.file_name() {
-                out.push((pool.clone(), name.to_string_lossy().into_owned()));
+            pools += 1;
+            in_config = false;
+            continue;
+        }
+        if trimmed.starts_with("config:") {
+            in_config = true;
+            continue;
+        }
+        if trimmed.starts_with("errors:") {
+            in_config = false;
+        }
+        if !in_config || trimmed.is_empty() {
+            continue;
+        }
+        let token = trimmed.split_whitespace().next().unwrap_or_default();
+        if group_row(token, &pool) {
+            continue;
+        }
+        if token.starts_with('/') {
+            let name = resolve(token).ok_or_else(|| format!("{token} of {pool} can't be found"))?;
+            if names.contains(&name) {
+                return Ok(Some((pool, name)));
             }
+        } else if !token.is_empty() && token.chars().all(|c| c.is_ascii_digit()) {
+            // A device ZFS can't find, listed by its GUID: "was PATH".
+            let was = trimmed
+                .split_once("was ")
+                .map(|(_, p)| p.trim())
+                .ok_or_else(|| format!("a missing device of {pool} with no path"))?;
+            // A kernel name may belong to another disk by now: only a
+            // stable path says which disk it was.
+            let link = was
+                .strip_prefix(BY_ID)
+                .ok_or_else(|| format!("a missing device of {pool} was {was}"))?;
+            if let Some(name) = resolve(was) {
+                if names.contains(&name) {
+                    return Ok(Some((pool, name)));
+                }
+                continue;
+            }
+            let link = link.split("-part").next().unwrap_or(link);
+            if ours.iter().any(|o| o == link) {
+                return Ok(Some((pool, link.to_owned())));
+            }
+        } else {
+            return Err(format!("an unrecognised row of {pool}: {trimmed}"));
         }
     }
-    out
+    if pools == 0 {
+        return Err("unreadable zpool status".into());
+    }
+    Ok(None)
+}
+
+/// This disk's own `/dev/disk/by-id` link names.
+fn own_links(name: &str) -> Result<Vec<String>, Refusal> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(BY_ID).map_err(io(BY_ID))? {
+        let entry = entry.map_err(io(BY_ID))?;
+        if kernel_name(&entry.path().to_string_lossy()).as_deref() == Some(name) {
+            out.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    Ok(out)
 }
 
 /// Refuses a disk that anything still uses, failing closed when that can't
@@ -353,10 +700,10 @@ fn refuse_in_use(held: &Held, parts: &[Partition]) -> Result<(), Refusal> {
             held.sys.join(name).join("holders")
         };
         let holder = std::fs::read_dir(&dir)
-            .map_err(io(&dir.to_string_lossy()))?
+            .map_err(|e| unknown(format!("{}: {e}", dir.display())))?
             .next()
             .transpose()
-            .map_err(io(&dir.to_string_lossy()))?;
+            .map_err(|e| unknown(format!("{}: {e}", dir.display())))?;
         if let Some(h) = holder {
             return Err(busy(format!(
                 "{name} is held by {}",
@@ -364,20 +711,25 @@ fn refuse_in_use(held: &Held, parts: &[Partition]) -> Result<(), Refusal> {
             )));
         }
     }
-    let mountinfo = std::fs::read_to_string("/proc/self/mountinfo").map_err(io("mounts"))?;
-    if let Some(point) = mounted_from(&mountinfo, &names).first() {
+    let mountinfo = std::fs::read_to_string("/proc/self/mountinfo")
+        .map_err(|e| unknown(format!("mounts: {e}")))?;
+    let mounts = mounted_from(&mountinfo, &names, kernel_name).map_err(unknown)?;
+    if let Some(point) = mounts.first() {
         return Err(busy(format!("{} is mounted at {point}", held.name)));
     }
     match std::fs::read_dir("/sys/fs/btrfs") {
         Ok(dirs) => {
             for fs in dirs {
-                let devices = fs.map_err(io("btrfs"))?.path().join("devices");
-                let Ok(list) = std::fs::read_dir(&devices) else {
+                let fs = fs.map_err(|e| unknown(format!("btrfs: {e}")))?;
+                if fs.file_name() == "features" {
                     continue;
-                };
-                for d in list {
+                }
+                let devices = fs.path().join("devices");
+                for d in std::fs::read_dir(&devices)
+                    .map_err(|e| unknown(format!("{}: {e}", devices.display())))?
+                {
                     let d = d
-                        .map_err(io("btrfs"))?
+                        .map_err(|e| unknown(format!("btrfs: {e}")))?
                         .file_name()
                         .to_string_lossy()
                         .into_owned();
@@ -388,36 +740,29 @@ fn refuse_in_use(held: &Held, parts: &[Partition]) -> Result<(), Refusal> {
             }
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(io("btrfs")(e)),
+        Err(e) => return Err(unknown(format!("btrfs: {e}"))),
     }
-    let swaps = std::fs::read_to_string("/proc/swaps").map_err(io("swap"))?;
+    let swaps =
+        std::fs::read_to_string("/proc/swaps").map_err(|e| unknown(format!("swap: {e}")))?;
     for line in swaps.lines().skip(1) {
         let source = line.split_whitespace().next().unwrap_or_default();
-        if let Ok(real) = std::fs::canonicalize(source)
-            && real
-                .file_name()
-                .is_some_and(|n| names.contains(&n.to_string_lossy().into_owned()))
-        {
+        let name =
+            kernel_name(source).ok_or_else(|| unknown(format!("swap {source} can't be found")))?;
+        if names.contains(&name) {
             return Err(busy(format!("{} is used for swap", held.name)));
         }
     }
     let out = Command::new("zpool")
         .args(["status", "-P", "-L"])
         .output()
-        .map_err(|e| busy(format!("can't tell whether ZFS uses {}: {e}", held.name)))?;
+        .map_err(|e| unknown(format!("zpool: {e}")))?;
     let text = String::from_utf8_lossy(&out.stdout);
     let errors = String::from_utf8_lossy(&out.stderr);
     if !out.status.success() && !errors.contains("no pools available") {
-        return Err(busy(format!(
-            "can't tell whether ZFS uses {}: {}",
-            held.name,
-            errors.trim()
-        )));
+        return Err(unknown(format!("zpool: {}", errors.trim())));
     }
-    if let Some((pool, name)) = zpool_devices(&text)
-        .into_iter()
-        .find(|(_, n)| names.contains(n))
-    {
+    let ours = own_links(&held.name)?;
+    if let Some((pool, name)) = zpool_user(&text, &names, &ours, kernel_name).map_err(unknown)? {
         return Err(busy(format!("{name} is part of the ZFS pool {pool}")));
     }
     Ok(())
@@ -436,7 +781,27 @@ fn zero(file: &File, ranges: &[(u64, u64)]) -> Result<(), Refusal> {
         }
     }
     file.sync_all()
-        .map_err(|e| Refusal("erase-failed", format!("flushing: {e}")))
+        .map_err(|e| Refusal("erase-failed", format!("flushing: {e}")))?;
+    // Read back through the claim: every range holds zeros.
+    let mut buf = vec![0u8; MIB as usize];
+    for &(offset, len) in ranges {
+        let mut done = 0;
+        while done < len {
+            let n = (len - done).min(MIB) as usize;
+            file.read_exact_at(&mut buf[..n], offset + done)
+                .map_err(|e| {
+                    Refusal("erase-failed", format!("reading at {}: {e}", offset + done))
+                })?;
+            if buf[..n].iter().any(|b| *b != 0) {
+                return Err(Refusal(
+                    "erase-failed",
+                    format!("{} doesn't read back as erased", offset + done),
+                ));
+            }
+            done += n as u64;
+        }
+    }
+    Ok(())
 }
 
 /// BLKRRPART through the claim: the kernel rereads the partition table of
@@ -445,9 +810,16 @@ fn zero(file: &File, ranges: &[(u64, u64)]) -> Result<(), Refusal> {
 #[allow(unsafe_code)]
 fn reread_partitions(file: &File) -> std::io::Result<()> {
     const BLKRRPART: u32 = 0x125f;
-    // SAFETY: BLKRRPART takes no argument and the descriptor is an open
-    // block device that outlives the call.
-    let r = unsafe { libc::ioctl(file.as_raw_fd(), BLKRRPART as _) };
+    // SAFETY: BLKRRPART takes no argument (a null pointer is passed for the
+    // variadic one) and the descriptor is an open block device that
+    // outlives the call.
+    let r = unsafe {
+        libc::ioctl(
+            file.as_raw_fd(),
+            BLKRRPART as _,
+            std::ptr::null_mut::<libc::c_void>(),
+        )
+    };
     if r == 0 {
         Ok(())
     } else {
@@ -455,11 +827,74 @@ fn reread_partitions(file: &File) -> std::io::Result<()> {
     }
 }
 
-/// Erases the confirmed disk; see the module documentation.
-pub fn erase(disk: &PlannedDisk) -> Result<(), Refusal> {
+/// An erased disk, ready to be handed to a tool by its stable path.
+///
+/// `zpool`, `mkfs` and `sfdisk` open the path themselves once the claim is
+/// gone, so a link that moved between the last check and the tool's own
+/// open could still send them elsewhere. Checking that the path names the
+/// erased device right before and right after leaves only that moment, and
+/// a change seen afterwards is reported rather than passed over.
+#[derive(Clone, Debug)]
+pub struct Prepared {
+    pub by_id: String,
+    rdev: u64,
+    disk: PlannedDisk,
+}
+
+impl Prepared {
+    /// Whether the stable path still names the erased device, by device
+    /// number, identity and size.
+    pub fn still(&self) -> Result<(), Refusal> {
+        let moved = |why: String| Refusal("disk-changed", format!("{}: {why}", self.by_id));
+        let meta = std::fs::metadata(&self.by_id).map_err(|e| moved(e.to_string()))?;
+        if meta.rdev() != self.rdev {
+            return Err(moved("it names another device now".into()));
+        }
+        let found = device_identity(self.rdev, &self.by_id)?;
+        if let Some(why) = identity_mismatch(&self.disk, &found) {
+            return Err(moved(why));
+        }
+        Ok(())
+    }
+}
+
+/// Runs `tool` on erased disks, checking them right before and after; see
+/// [`Prepared`].
+pub fn handoff<T>(
+    prepared: &[Prepared],
+    tool: impl FnOnce() -> Result<T, Refusal>,
+) -> Result<T, Refusal> {
+    for p in prepared {
+        p.still()?;
+    }
+    let out = tool()?;
+    for p in prepared {
+        p.still().map_err(|e| {
+            Refusal(
+                "disk-changed",
+                format!("{}; the change ran, so check the pool and its disks", e.1),
+            )
+        })?;
+    }
+    Ok(out)
+}
+
+/// Erases the confirmed disk, which must still hold what was reviewed; see
+/// the module documentation.
+pub fn erase(disk: &PlannedDisk, reviewed: &Contents) -> Result<Prepared, Refusal> {
     let held = claim(disk)?;
     let parts = partitions(&held.sys)?;
     refuse_in_use(&held, &parts)?;
+    let now = read_contents(held.rdev, &parts)?;
+    if let Some(why) = contents_change(reviewed, &now) {
+        return Err(Refusal(
+            "plan-stale",
+            format!(
+                "{} {} changed since it was reviewed: {why}. Nothing was changed; review it again",
+                disk.model, disk.serial
+            ),
+        ));
+    }
     let ranges = erase_ranges(held.size, &parts)?;
     zero(&held.file, &ranges)?;
     // Something that briefly opens a partition (udev probing it) makes the
@@ -478,7 +913,7 @@ pub fn erase(disk: &PlannedDisk) -> Result<(), Refusal> {
         Refusal(
             "erase-incomplete",
             format!(
-                "{} was erased, but the kernel couldn't reread it ({e}); restart the server before using it",
+                "{} was erased, but the kernel couldn't reread it ({e}); restart the server, then erase it again",
                 held.name
             ),
         )
@@ -488,7 +923,7 @@ pub fn erase(disk: &PlannedDisk) -> Result<(), Refusal> {
         return Err(Refusal(
             "erase-incomplete",
             format!(
-                "{} was erased, but the kernel still lists {}",
+                "{} was erased, but the kernel still lists {}; restart the server, then erase it again",
                 held.name,
                 left.iter()
                     .map(|p| p.name.as_str())
@@ -497,31 +932,36 @@ pub fn erase(disk: &PlannedDisk) -> Result<(), Refusal> {
             ),
         ));
     }
-    let probe = Command::new("blkid")
-        .args(["-p", "-o", "export", &held.fd_path()])
-        .output()
-        .map_err(|e| Refusal("erase-incomplete", format!("checking {}: {e}", held.name)))?;
-    // blkid exits 2 when it finds nothing.
-    if probe.status.code() != Some(2) {
+    let found = signatures(held.rdev).map_err(|e| {
+        Refusal(
+            "erase-incomplete",
+            format!("checking {}: {}", held.name, e.1),
+        )
+    })?;
+    if !found.is_empty() {
         return Err(Refusal(
             "erase-incomplete",
             format!(
-                "{} still shows {}",
+                "{} still shows {}; erase it again",
                 held.name,
-                String::from_utf8_lossy(&probe.stdout)
-                    .trim()
-                    .replace('\n', " ")
+                kinds(&found)
             ),
         ));
     }
+    let prepared = Prepared {
+        by_id: disk.by_id.clone(),
+        rdev: held.rdev,
+        disk: disk.clone(),
+    };
     drop(held);
     let _ = super::try_run("udevadm", &["settle", "--timeout=10"]);
-    Ok(())
+    prepared.still()?;
+    Ok(prepared)
 }
 
 /// The disk a `disk-erase` may erase: not the system's, not in a pool, not
-/// being burned in, with a stable path.
-fn erasable(inventory: &[StorageDisk], id: &str) -> Result<PlannedDisk, Refusal> {
+/// in use, not being burned in, with a stable path that names only it.
+fn erasable(inventory: &[StorageDisk], id: &str) -> Result<(PlannedDisk, DiskRole), Refusal> {
     let disk = inventory
         .iter()
         .find(|d| d.disk.id == id)
@@ -540,14 +980,23 @@ fn erasable(inventory: &[StorageDisk], id: &str) -> Result<PlannedDisk, Refusal>
                 format!("{name} is part of {pool}; take it out of the pool first"),
             ));
         }
+        DiskRole::InUse { reason } => {
+            return Err(Refusal(
+                "disk-in-use",
+                format!("{name} is in use ({reason}); stop using it first"),
+            ));
+        }
         _ => {}
+    }
+    if disk.identity_shared {
+        return Err(shared_identity(disk));
     }
     if super::burnin::running(id) {
         return Err(Refusal("disk-busy", format!("{name} is being burned in")));
     }
     let planned = PlannedDisk::of(disk);
     stable_path(&planned)?;
-    Ok(planned)
+    Ok((planned, disk.role.clone()))
 }
 
 /// `disk-erase`: `{disk}`. Erases one whole disk that holds old data, so
@@ -563,14 +1012,11 @@ impl Provider for DiskErase {
 
     fn plan(&self, params: &Value) -> Result<Value, Refusal> {
         let id = super::param_str(params, "disk")?;
-        let inventory = inventory::gather(&self.state.durable())?;
-        let disk = erasable(&inventory, id)?;
-        let role = &inventory
-            .iter()
-            .find(|d| d.disk.id == id)
-            .map(|d| d.role.clone());
+        let inventory = inventory::gather(&self.state.durable_checked()?)?;
+        let (disk, role) = erasable(&inventory, id)?;
         Ok(json!({
             "disk": id,
+            "contents": review(std::slice::from_ref(&disk))?,
             "disks": [disk],
             "role": role,
             "erases": "disk",
@@ -585,19 +1031,24 @@ impl Provider for DiskErase {
                 let [confirmed]: [PlannedDisk; 1] =
                     serde_json::from_value(plan["disks"].clone())
                         .map_err(|e| Refusal("plan-invalid", e.to_string()))?;
-                let inventory = inventory::gather(&state.durable())?;
-                let now = erasable(&inventory, &confirmed.id)?;
+                let role: DiskRole = serde_json::from_value(plan["role"].clone())
+                    .map_err(|e| Refusal("plan-invalid", e.to_string()))?;
+                let inventory = inventory::gather(&state.durable_checked()?)?;
+                let (now, now_role) = erasable(&inventory, &confirmed.id)?;
                 if let Some(why) = identity_mismatch(&confirmed, &now) {
                     return Err(Refusal("plan-stale", why));
                 }
-                if now.by_id != confirmed.by_id {
+                if now.by_id != confirmed.by_id || now_role != role {
                     return Err(Refusal(
                         "plan-stale",
-                        format!("{} has another path now", confirmed.id),
+                        format!(
+                            "{} changed since it was reviewed; nothing was changed, review it again",
+                            confirmed.id
+                        ),
                     ));
                 }
                 progress("disk-erase");
-                erase(&confirmed)?;
+                erase(&confirmed, &reviewed(&plan, &confirmed)?)?;
                 Ok(json!({ "erased": confirmed.id }))
             })
             .await
@@ -620,14 +1071,19 @@ mod tests {
         }
     }
 
+    fn part(name: &str, start: u64, size: u64) -> Partition {
+        Partition {
+            name: name.into(),
+            start,
+            size,
+            rdev: 0,
+        }
+    }
+
     #[test]
     fn every_signature_area_of_the_disk_and_its_partitions_is_zeroed() {
         let size = 300 << 30;
-        let parts = [Partition {
-            name: "sdb1".into(),
-            start: MIB,
-            size: 200 << 30,
-        }];
+        let parts = [part("sdb1", MIB, 200 << 30)];
         let ranges = erase_ranges(size, &parts).unwrap();
         assert!(ranges.contains(&(0, EDGE)));
         assert!(ranges.contains(&(size - EDGE, EDGE)));
@@ -647,11 +1103,7 @@ mod tests {
 
     #[test]
     fn a_partition_past_the_end_of_the_disk_is_refused() {
-        let parts = [Partition {
-            name: "sdb1".into(),
-            start: 10 * MIB,
-            size: 100 * MIB,
-        }];
+        let parts = [part("sdb1", 10 * MIB, 100 * MIB)];
         let refused = erase_ranges(50 * MIB, &parts).unwrap_err();
         assert!(refused.1.contains("doesn't fit"), "{}", refused.1);
     }
@@ -671,14 +1123,27 @@ mod tests {
     }
 
     #[test]
-    fn only_a_stable_whole_disk_path_is_accepted() {
+    fn only_a_path_that_names_one_device_is_accepted() {
         assert!(stable_path(&disk("serial-A1", "/dev/disk/by-id/ata-WDC_A1", "A1")).is_ok());
         assert!(stable_path(&disk("wwn-0x5", "/dev/disk/by-id/wwn-0x5", "")).is_ok());
+        for link in [
+            "nvme-eui.002538b231b4a3f1",
+            "nvme-Samsung_SSD_980_PRO_1TB_S5GXNF0R123456_1",
+        ] {
+            let path = format!("/dev/disk/by-id/{link}");
+            assert!(
+                stable_path(&disk("serial-S5", &path, "S5")).is_ok(),
+                "{link}"
+            );
+        }
         for path in [
             "/dev/sdb",
             "/dev/disk/by-id/ata-WDC_A1-part1",
             "/dev/disk/by-path/pci-0000:00:1f.2-ata-1",
             "/dev/disk/by-id/../../sdb",
+            // The NVMe compatibility link can name any namespace.
+            "/dev/disk/by-id/nvme-Samsung_SSD_980_PRO_1TB_S5GXNF0R123456",
+            "/dev/disk/by-id/dm-name-crypt",
         ] {
             let refused = stable_path(&disk("serial-A1", path, "A1")).unwrap_err();
             assert_eq!(refused.0, "disk-no-identity", "{path}");
@@ -688,26 +1153,138 @@ mod tests {
     }
 
     #[test]
-    fn a_mount_from_the_disk_or_a_partition_is_found() {
-        let names = vec!["null".to_owned()];
-        let info = "36 35 98:0 / /mnt/a rw,noatime master:1 - ext4 /dev/null rw\n\
-                    37 35 98:1 / /srv rw - btrfs /dev/zero rw\n\
-                    38 35 0:40 / /null rw - tmpfs null rw\n";
-        assert_eq!(mounted_from(info, &names), ["/mnt/a"]);
-        assert!(mounted_from(info, &["sdz".to_owned()]).is_empty());
+    fn identities_follow_the_inventory() {
+        assert_eq!(
+            listed_id(&json!({"name": "sdb", "wwn": "0x5000c5", "serial": "A1"})),
+            "wwn-0x5000c5"
+        );
+        assert_eq!(
+            listed_id(&json!({"name": "sdb", "wwn": null, "serial": "A1 "})),
+            "serial-A1"
+        );
+        assert_eq!(
+            listed_id(&json!({"name": "vdb", "wwn": null, "serial": null})),
+            "name-vdb"
+        );
+    }
+
+    fn resolve(path: &str) -> Option<String> {
+        path.strip_prefix("/dev/")
+            .filter(|n| !n.contains('/') && !n.starts_with("gone"))
+            .map(String::from)
     }
 
     #[test]
-    fn imported_pool_members_are_listed_by_pool() {
-        let status = "  pool: tank\n state: ONLINE\nconfig:\n\n\tNAME        STATE\n\ttank        ONLINE\n\t  mirror-0  ONLINE\n\t    /dev/sdz1  ONLINE\n\t    /dev/sdy1  ONLINE\n\tcache\n\t  /dev/nvme9n1  ONLINE\n\n  pool: fast\nconfig:\n\t/dev/sdx  ONLINE\n";
-        assert_eq!(
-            zpool_devices(status),
-            [
-                ("tank".to_owned(), "sdz1".to_owned()),
-                ("tank".to_owned(), "sdy1".to_owned()),
-                ("tank".to_owned(), "nvme9n1".to_owned()),
-                ("fast".to_owned(), "sdx".to_owned()),
-            ]
+    fn a_mount_from_the_disk_or_a_partition_is_found() {
+        let names = vec!["sdz1".to_owned()];
+        let info = "36 35 98:0 / /mnt/a rw,noatime master:1 - ext4 /dev/sdz1 rw\n\
+                    37 35 98:1 / /srv rw - btrfs /dev/sdy rw\n\
+                    38 35 0:40 / /null rw - tmpfs sdz1 rw\n";
+        assert_eq!(mounted_from(info, &names, resolve).unwrap(), ["/mnt/a"]);
+        assert!(
+            mounted_from(info, &["sdx".to_owned()], resolve)
+                .unwrap()
+                .is_empty()
         );
+        // A source that can't be found can't be ruled out.
+        let gone = "39 35 98:2 / /mnt/b rw - xfs /dev/gone1 rw\n";
+        assert!(mounted_from(gone, &names, resolve).is_err());
+    }
+
+    #[test]
+    fn imported_pool_members_are_found_and_unreadable_status_refuses() {
+        let names = vec!["sdy1".to_owned()];
+        let ours = vec!["wwn-0xAA".to_owned()];
+        let status = "  pool: tank\n state: ONLINE\nconfig:\n\n\tNAME        STATE\n\ttank        ONLINE\n\t  mirror-0  ONLINE\n\t    /dev/sdz1  ONLINE\n\t    /dev/sdy1  ONLINE\n\tcache\n\t  /dev/nvme9n1  ONLINE\n\nerrors: No known data errors\n";
+        assert_eq!(
+            zpool_user(status, &names, &ours, resolve).unwrap(),
+            Some(("tank".to_owned(), "sdy1".to_owned()))
+        );
+        assert_eq!(
+            zpool_user(status, &["sdx".to_owned()], &ours, resolve).unwrap(),
+            None
+        );
+        assert_eq!(
+            zpool_user("no pools available\n", &names, &ours, resolve).unwrap(),
+            None
+        );
+        // A gone device that was this disk, by its own link.
+        let degraded = "  pool: tank\nconfig:\n\n\tNAME  STATE\n\ttank  DEGRADED\n\t  mirror-0  DEGRADED\n\t    /dev/sdz1  ONLINE\n\t    1234567890  UNAVAIL  0 0 0  was /dev/disk/by-id/wwn-0xAA-part1\n\nerrors: No known data errors\n";
+        assert_eq!(
+            zpool_user(degraded, &names, &ours, resolve).unwrap(),
+            Some(("tank".to_owned(), "wwn-0xAA".to_owned()))
+        );
+        // Another disk that's gone is not this one.
+        assert_eq!(
+            zpool_user(degraded, &names, &["wwn-0xBB".to_owned()], resolve).unwrap(),
+            None
+        );
+        for unreadable in [
+            "garbage\n",
+            "  pool: tank\nconfig:\n\t/dev/gone1  ONLINE\n",
+            "  pool: tank\nconfig:\n\t1234  UNAVAIL\n",
+            "  pool: tank\nconfig:\n\t1234  UNAVAIL  was /dev/sdq1\n",
+            "  pool: tank\nconfig:\n\tsomething-new  ONLINE\n",
+        ] {
+            assert!(
+                zpool_user(unreadable, &names, &ours, resolve).is_err(),
+                "{unreadable}"
+            );
+        }
+    }
+
+    #[test]
+    fn probe_results_are_strict() {
+        let none = "{\n   \"signatures\": [\n\n   ]\n}\n";
+        assert_eq!(parse_signatures(none).unwrap(), []);
+        let ext4 = r#"{"signatures": [{"device": "sdb2", "offset": "0x438", "type": "ext4", "uuid": "u1", "label": null}]}"#;
+        assert_eq!(
+            parse_signatures(ext4).unwrap(),
+            [Signature {
+                offset: "0x438".into(),
+                kind: "ext4".into(),
+                uuid: "u1".into(),
+                label: String::new()
+            }]
+        );
+        assert!(parse_signatures("not json").is_err());
+        assert!(parse_signatures("{}").is_err());
+        assert!(parse_signatures(r#"{"signatures": [{"offset": "0x0"}]}"#).is_err());
+    }
+
+    #[test]
+    fn a_disk_that_changed_after_its_review_is_caught() {
+        let empty = Contents::default();
+        assert_eq!(contents_change(&empty, &empty), None);
+        let ext4 = Contents {
+            signatures: Vec::new(),
+            partitions: vec![Region {
+                start: MIB,
+                size: 100 * MIB,
+                signatures: vec![Signature {
+                    offset: "0x438".into(),
+                    kind: "ext4".into(),
+                    uuid: "u1".into(),
+                    label: String::new(),
+                }],
+            }],
+        };
+        let why = contents_change(&empty, &ext4).unwrap();
+        assert!(why.contains("partitions changed"), "{why}");
+        let mut reformatted = ext4.clone();
+        reformatted.partitions[0].signatures[0].uuid = "u2".into();
+        let why = contents_change(&ext4, &reformatted).unwrap();
+        assert!(why.contains("holds something new"), "{why}");
+        let whole = Contents {
+            signatures: vec![Signature {
+                offset: "0x10040".into(),
+                kind: "btrfs".into(),
+                uuid: "b".into(),
+                label: "tank".into(),
+            }],
+            partitions: Vec::new(),
+        };
+        let why = contents_change(&empty, &whole).unwrap();
+        assert!(why.contains("held nothing and holds btrfs"), "{why}");
     }
 }

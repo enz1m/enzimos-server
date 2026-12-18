@@ -250,7 +250,7 @@ impl Provider for Start {
                 "this disk's burn-in is still running".into(),
             ));
         }
-        let disks = inventory::gather(&self.state.durable())?;
+        let disks = inventory::gather(&self.state.durable_checked()?)?;
         let disk = disks
             .iter()
             .find(|d| d.disk.id == id)
@@ -284,7 +284,7 @@ impl Provider for Start {
                 let mode = param_str(&plan, "mode")?.to_owned();
                 let by_id = param_str(&plan, "byId")?.to_owned();
                 guard([(id.as_str(), by_id.as_str())])?;
-                let disks = inventory::gather(&state.durable())?;
+                let disks = inventory::gather(&state.durable_checked()?)?;
                 let disk = disks
                     .iter()
                     .find(|d| d.disk.id == id && d.by_id == by_id && d.role == DiskRole::Empty)

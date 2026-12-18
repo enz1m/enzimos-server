@@ -7,7 +7,9 @@
   import { describeExpansion } from "../apps/permissions";
   import { Icon } from "../ui";
 
-  type PlanDisk = { model: string; serial: string; sizeBytes: number; filesystem?: string };
+  type PlanDisk = { id?: string; model: string; serial: string; sizeBytes: number; filesystem?: string };
+  // The serial, or for a disk without one its WWN or namespace id.
+  const identifier = (d: PlanDisk | undefined) => (d ? d.serial || (d.id ?? "").replace(/^(wwn|serial|name)-/, "") : "");
   let { plan }: { plan: Record<string, unknown> } = $props();
   const disks = $derived((plan.disks as PlanDisk[] | undefined) ?? []);
   const untouched = $derived((plan.untouchedDisks as PlanDisk[] | undefined) ?? []);
@@ -79,7 +81,7 @@
   {#if plan.erases === "replace"}
     <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-erases-replace", { serial: disks[0]?.serial ?? "" })}</span></p>
   {:else if plan.erases === "disk"}
-    <p class="note danger"><Icon name="triangle-alert" size={16} /><span>{t("plan-erases-disk", { serial: disks[0]?.serial ?? "" })}</span></p>
+    <p class="note danger"><Icon name="triangle-alert" size={16} /><span>{t("plan-erases-disk", { disk: [disks[0]?.model, identifier(disks[0])].filter(Boolean).join(" ") })}</span></p>
   {:else if plan.erases === "parity"}
     <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-erases-parity", { serial: disks[0]?.serial ?? "" })}</span></p>
   {:else if typeof plan.erases === "string"}
@@ -126,8 +128,8 @@
   {#if removedDisks.length}
     <h3>{t("plan-removed-disks")}</h3>
     <ul class="disks">
-      {#each removedDisks as disk (disk.serial + disk.model)}
-        <li><Icon name="hard-drive" size={16} /><span>{disk.model || t("disk-unnamed")} · <strong>{disk.serial || "–"}</strong></span><span class="detail">{bytes(disk.sizeBytes)}</span></li>
+      {#each removedDisks as disk (disk.id ?? disk.serial + disk.model)}
+        <li><Icon name="hard-drive" size={16} /><span>{disk.model || t("disk-unnamed")} · <strong>{identifier(disk) || "–"}</strong></span><span class="detail">{bytes(disk.sizeBytes)}</span></li>
       {/each}
     </ul>
   {/if}
@@ -218,10 +220,10 @@
   {#if disks.length}
     <h3>{old ? t("plan-replacement") : t("plan-disks", { count: disks.length })}</h3>
     <ul class="disks">
-      {#each disks as disk (disk.serial + disk.model)}
+      {#each disks as disk (disk.id ?? disk.serial + disk.model)}
         <li>
           <Icon name="hard-drive" size={16} />
-          <span>{disk.model || t("disk-unnamed")} · <strong>{disk.serial || "–"}</strong></span>
+          <span>{disk.model || t("disk-unnamed")} · <strong>{identifier(disk) || "–"}</strong></span>
           <span class="detail">{bytes(disk.sizeBytes)}{disk.filesystem ? ` · ${disk.filesystem}` : ""}</span>
         </li>
       {/each}
@@ -230,10 +232,10 @@
   {#if untouched.length}
     <h3>{t("plan-untouched", { count: untouched.length })}</h3>
     <ul class="disks">
-      {#each untouched as disk (disk.serial + disk.model)}
+      {#each untouched as disk (disk.id ?? disk.serial + disk.model)}
         <li>
           <Icon name="lock" size={16} />
-          <span>{disk.model || t("disk-unnamed")} · <strong>{disk.serial || "–"}</strong></span>
+          <span>{disk.model || t("disk-unnamed")} · <strong>{identifier(disk) || "–"}</strong></span>
           <span class="detail">{bytes(disk.sizeBytes)}</span>
         </li>
       {/each}

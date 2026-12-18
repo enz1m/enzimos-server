@@ -234,6 +234,24 @@ impl StateFiles {
         read(&self.durable)
     }
 
+    /// The durable state, or a refusal when it exists but can't be read:
+    /// for changes that must know every pool and array that owns a disk.
+    pub fn durable_checked(&self) -> Result<Durable, Refusal> {
+        match std::fs::read(&self.durable) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| {
+                Refusal(
+                    "state-unreadable",
+                    format!("{}: {e}", self.durable.display()),
+                )
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Durable::default()),
+            Err(e) => Err(Refusal(
+                "state-unreadable",
+                format!("{}: {e}", self.durable.display()),
+            )),
+        }
+    }
+
     pub fn runtime(&self) -> Runtime {
         read(&self.runtime)
     }
@@ -293,6 +311,19 @@ fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), Refusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unreadable_state_is_not_read_as_empty_for_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = StateFiles::new(
+            dir.path().join("storage.json"),
+            dir.path().join("runtime.json"),
+        );
+        assert!(files.durable_checked().unwrap().pools.is_empty());
+        std::fs::write(dir.path().join("storage.json"), b"{ broken").unwrap();
+        let refused = files.durable_checked().unwrap_err();
+        assert_eq!(refused.0, "state-unreadable");
+    }
 
     #[test]
     fn round_trip_and_missing_files() {

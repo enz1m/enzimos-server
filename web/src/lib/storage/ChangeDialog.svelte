@@ -43,6 +43,15 @@
   type Stage = { kind: "form" } | { kind: "planning" } | { kind: "review"; op: Operation } | { kind: "running"; step: string };
   let stage = $state<Stage>({ kind: "form" });
   let error = $state("");
+  // After a failed run: what it left behind, and the button reviews again
+  // instead of resubmitting a finished operation.
+  let outcome = $state<"" | "unchanged" | "partial" | "unknown">("");
+  const UNCHANGED = new Set(["plan-stale", "plan-expired", "plan-invalid", "plan-changed", "disk-busy", "disk-in-use", "disk-no-identity", "disk-not-empty", "disk-not-found", "state-unreadable", "request-invalid", "operation-running"]);
+  const PARTIAL = new Set(["erase-failed", "erase-incomplete", "disk-changed", "operation-uncertain"]);
+  function judge(code: string | undefined) {
+    const c = (code ?? "").split(": ")[0];
+    outcome = UNCHANGED.has(c) ? "unchanged" : PARTIAL.has(c) ? "partial" : "unknown";
+  }
   let backButton = $state<HTMLElement>();
   const busy = $derived(stage.kind === "planning" || stage.kind === "running");
   // A destructive confirmation starts on the safe button.
@@ -54,6 +63,7 @@
     if (open) {
       stage = { kind: "form" };
       error = "";
+      outcome = "";
       if (!form) plan();
     }
   });
@@ -62,6 +72,7 @@
     const req = request();
     if (!req) return;
     error = "";
+    outcome = "";
     stage = { kind: "planning" };
     try {
       stage = { kind: "review", op: await api.plan(req.operation, req.params) };
@@ -83,6 +94,7 @@
         return;
       }
       error = describeOperationError(result.error, result.result);
+      judge(result.error);
       stage = { kind: "review", op };
     } catch (e) {
       error = describe(e);
@@ -107,6 +119,7 @@
     {:else if form}
       {@render form()}
     {/if}
+    {#if outcome}<p class="outcome">{t(`change-failed-${outcome}`)}</p>{/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
   </div>
   {#snippet actions()}
@@ -115,7 +128,11 @@
       <span class="back" bind:this={backButton}>
         {#if form}<Button autofocus onclick={() => (stage = { kind: "form" })}>{t("change-back")}</Button>{:else}<Button autofocus onclick={() => (open = false)}>{t("cancel")}</Button>{/if}
       </span>
-      <Button variant={destructive ? "destructive" : "primary"} onclick={() => run(op)}>{confirmFor?.(op) ?? confirm}</Button>
+      {#if outcome}
+        <Button variant="primary" onclick={plan}>{t("change-review-again")}</Button>
+      {:else}
+        <Button variant={destructive ? "destructive" : "primary"} onclick={() => run(op)}>{confirmFor?.(op) ?? confirm}</Button>
+      {/if}
     {:else if busy}
       <Button disabled>{t("cancel")}</Button>
       <Button variant={destructive && stage.kind === "running" ? "destructive" : "primary"} disabled>
@@ -133,6 +150,7 @@
 <style>
   .content { display: flex; flex-direction: column; gap: var(--enz-space-6); }
   .status { margin: 0; color: var(--enz-text-muted); }
+  .outcome { margin: 0; font-weight: var(--enz-weight-semibold); color: var(--enz-text); }
   .error { margin: 0; color: var(--enz-error); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow: auto; }
   .back { display: contents; }
   .spinner {
