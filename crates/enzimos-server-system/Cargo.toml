@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+tempfile = "3"
 enzimos-server-protocol.workspace = true
 enzimos-server-apps.workspace = true
 jiff = "0.2"
@@ -32,7 +33,6 @@ zbus = { version = "6.3", default-features = false, features = ["tokio", "servic
 
 [dev-dependencies]
 nix = { version = "0.30", default-features = false, features = ["user"] }
-tempfile = "3"
 
 [lints]
 workspace = true

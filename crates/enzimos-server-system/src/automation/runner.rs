@@ -114,6 +114,7 @@ fn report() -> io::Result<Vec<u8>> {
 pub struct Unit {
     pub cmd: Command,
     report: Option<std::path::PathBuf>,
+    root: Option<tempfile::TempDir>,
 }
 impl Drop for Unit {
     fn drop(&mut self) {
@@ -162,12 +163,26 @@ pub fn unit(key: &str, mode: &Mode, pty: bool) -> io::Result<Unit> {
                 "RuntimeMaxSec=15min"
             },
         ]);
-    let mut unit = Unit { cmd, report: None };
+    let mut unit = Unit {
+        cmd,
+        report: None,
+        root: None,
+    };
     if *mode == Mode::Sandbox {
         let file = Path::new(DIR).join(format!("{key}.report"));
         fs::write(&file, report()?)?;
         unit.report = Some(file.clone());
         fs::set_permissions(&file, fs::Permissions::from_mode(0o444))?;
+        // systemd creates mount points below this empty per-run root.
+        // Keep it alive until the transient service exits.
+        let root = tempfile::Builder::new()
+            .prefix("enzimos-sandbox-")
+            .tempdir_in("/run")?;
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o755))?;
+        unit.cmd
+            .arg("-p")
+            .arg(format!("RootDirectory={}", root.path().display()));
+        unit.root = Some(root);
         for property in [
             "DynamicUser=yes",
             "NoNewPrivileges=yes",
@@ -184,10 +199,11 @@ pub fn unit(key: &str, mode: &Mode, pty: bool) -> io::Result<Unit> {
             "ProtectControlGroups=yes",
             "RestrictNamespaces=yes",
             "RestrictSUIDSGID=yes",
-            "RestrictAddressFamilies=none",
+            "RestrictAddressFamilies=~AF_UNIX AF_INET AF_INET6",
             "SystemCallFilter=@system-service",
             "SystemCallFilter=~@privileged @network-io",
-            "TemporaryFileSystem=/:ro",
+            "SystemCallErrorNumber=EPERM",
+            "MountAPIVFS=yes",
             "TemporaryFileSystem=/tmp:rw,size=32M,nosuid,nodev",
             "BindReadOnlyPaths=/usr /usr/lib:/lib /usr/lib:/lib64 /usr/bin:/bin",
             "WorkingDirectory=/tmp",
