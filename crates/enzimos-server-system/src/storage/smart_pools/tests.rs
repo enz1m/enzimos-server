@@ -1276,3 +1276,55 @@ fn edit_authority_cannot_survive_downgrade_or_be_inferred_from_a_layout() {
     read.edit = Some(true);
     assert!(!s.permits(&f, &read, identity).unwrap());
 }
+
+#[test]
+fn closing_writers_needs_a_decision_and_recovers_both_legs() {
+    for cut in ["prepare", "decide", "head", "finish", "after-close"] {
+        let (dir, mut s, p, mut l, d, _files) = setup();
+        let base = create(&mut s, &p, &l, &d).unwrap();
+        let epoch = (nonce().unwrap(), l.areas[0].fs_uuid.clone());
+        l.writers_active = Some(epoch.clone());
+        let opened = s
+            .commit(
+                &p,
+                Some(&base),
+                SmartPoolJobControl,
+                &digest(b"writers-open"),
+                &l,
+                &d,
+            )
+            .unwrap();
+        l.writers_active = None;
+        s.stop = Some(cut);
+        let closed = s.commit(
+            &p,
+            Some(&opened),
+            SmartPoolJobControl,
+            &digest(b"verified-drain"),
+            &l,
+            &d,
+        );
+        assert_eq!(closed.is_ok(), cut == "after-close");
+        drop(s);
+        let mut restarted = Store::fixture(dir.path(), false).unwrap();
+        let Assembly::Ready { layout, revision } = restarted.assemble(&p, &d).unwrap() else {
+            panic!("missing recovered layout at {cut}")
+        };
+        let index = if cut == "prepare" {
+            assert_eq!(revision, opened);
+            assert_eq!(layout.writers_active.as_ref(), Some(&epoch));
+            1
+        } else {
+            assert_eq!(revision.generation, opened.generation + 1);
+            assert_eq!(*layout, l);
+            0
+        };
+        for disk in &d {
+            let h = slot(disk, index);
+            assert!(h.decided);
+            assert_eq!(h.revision, revision);
+            let body: Layout = decode(&disk.body(index, &h).unwrap()).unwrap();
+            assert_eq!(body, *layout);
+        }
+    }
+}
