@@ -84,11 +84,31 @@ pub(super) fn super_identity(out: &str, area: &str) -> Result<(u64, String)> {
 }
 
 pub(super) struct VerifiedArea {
+    paths: Vec<String>,
     pub tree: String,
     pub source: String,
     pub bindings: BTreeMap<String, super::records::Device>,
     pub status: SmartArea,
     pub devices: BTreeMap<u64, String>,
+}
+
+impl VerifiedArea {
+    // When LVM activates on a cold boot udev may not have registered
+    // sibling devices yet. Pass only the verified live legs to btrfs.
+    pub(super) fn mount(&self, options: &str, dir: &str) -> Result<()> {
+        require(
+            self.status.readable && !self.paths.is_empty(),
+            "unreadable area",
+        )?;
+        let mut opts = options.to_owned();
+        for path in &self.paths {
+            require(!path.contains(','), "invalid leg path")?;
+            opts.push_str(",device=");
+            opts.push_str(path);
+        }
+        command("mount", &["-t", "btrfs", "-o", &opts, &self.source, dir])?;
+        Ok(())
+    }
 }
 
 pub(super) fn probe(pool: &str, layout: &Layout, a: &Area) -> Result<VerifiedArea> {
@@ -181,6 +201,7 @@ pub(super) fn probe(pool: &str, layout: &Layout, a: &Area) -> Result<VerifiedAre
     let status = super::health::assess(a, &tree, &devices, &present, false);
     Ok(VerifiedArea {
         bindings,
+        paths,
         tree,
         source,
         status,
@@ -373,10 +394,7 @@ impl Store {
                 } else {
                     "rw,nodev,nosuid,noexec,subvolid=5"
                 };
-                command(
-                    "mount",
-                    &["-t", "btrfs", "-o", opts, &verified.source, &dir],
-                )?;
+                verified.mount(opts, &dir)?;
             } else {
                 require(!rescue, "rescue requires an unmounted area")?;
             }

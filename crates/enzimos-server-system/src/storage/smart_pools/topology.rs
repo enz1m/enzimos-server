@@ -294,17 +294,7 @@ pub(super) fn apply(j: &Job, step: &Step) -> Result<()> {
                     "ambiguous missing source",
                 )?;
                 command("umount", &[&root])?;
-                command(
-                    "mount",
-                    &[
-                        "-t",
-                        "btrfs",
-                        "-o",
-                        "rw,degraded,nodev,nosuid,noexec,subvolid=5",
-                        &verified.source,
-                        &root,
-                    ],
-                )?;
+                verified.mount("rw,degraded,nodev,nosuid,noexec,subvolid=5", &root)?;
                 require(mounted(&root, id, 5)?, "administrative mount failed")?;
             }
             command("btrfs", &["replace", "start", "-B", &devid, &lv, &root])?;
@@ -391,7 +381,7 @@ impl Store {
                         } else {
                             "rw,nodev,nosuid,noexec,subvolid=5"
                         };
-                        command("mount", &["-t", "btrfs", "-o", opts, &v.source, &root])?;
+                        v.mount(opts, &root)?;
                     }
                 }
             }
