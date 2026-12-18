@@ -59,7 +59,7 @@ impl Scrubber {
     }
 
     pub fn scrub(&mut self, text: &str) -> String {
-        let mut out = text.to_owned();
+        let mut out = redact_secrets(text);
         for (word, placeholder) in &self.words {
             out = out.replace(word.as_str(), placeholder);
         }
@@ -188,11 +188,15 @@ pub fn collect(state: &StateFiles) -> Vec<(String, String)> {
                 .filter(|s| !s.is_empty()),
         );
     let mut files = vec![
-        ("README.txt".to_owned(), "enzimOS Server diagnostics. Names, accounts, serial numbers, MAC and IP addresses are replaced by placeholders.\n".to_owned()),
+        ("README.txt".to_owned(), "enzimOS Server diagnostics. Names, accounts, serial numbers, MAC and IP addresses are replaced by placeholders; passwords, tokens, keys and credentials in logs are removed.\n".to_owned()),
         ("versions.txt".into(), [out("uname", &["-a"]), out("pacman", &["-Q"]), std::fs::read_to_string("/etc/os-release").unwrap_or_default()].concat()),
-        ("services.txt".into(), [out("systemctl", &["--failed", "--no-pager"]), out("systemctl", &["status", "--no-pager", "enzimos-server-*", "smb", "docker"])].concat()),
-        ("journal-this-boot.txt".into(), out("journalctl", &["-b", "--no-pager", "-o", "short-iso", "-n", "20000"])),
-        ("journal-previous-boot.txt".into(), out("journalctl", &["-b", "-1", "--no-pager", "-o", "short-iso", "-n", "5000"])),
+        // States only: `systemctl status` would add every process's command
+        // line.
+        ("services.txt".into(), [out("systemctl", &["--failed", "--no-pager", "--plain"]), out("systemctl", &["list-units", "--no-pager", "--plain", "--all", "enzimos-server-*", "smb.service", "docker.service", "zfs-*", "nut-*", "NetworkManager.service"])].concat()),
+        // The server's own services and the system services it runs, not
+        // everything else on the machine.
+        ("journal-this-boot.txt".into(), out("journalctl", &[&["-b", "--no-pager", "-o", "short-iso", "-n", "20000"][..], &JOURNAL_UNITS].concat())),
+        ("journal-previous-boot.txt".into(), out("journalctl", &[&["-b", "-1", "--no-pager", "-o", "short-iso", "-n", "5000"][..], &JOURNAL_UNITS].concat())),
         ("kernel.txt".into(), out("journalctl", &["-k", "-b", "--no-pager", "-o", "short-iso"])),
         ("storage/lsblk.txt".into(), out("lsblk", &["-o", "NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS,MODEL,TRAN,ROTA,SERIAL"])),
         ("storage/zpool-status.txt".into(), out("zpool", &["status", "-v", "-P"])),
@@ -216,6 +220,172 @@ pub fn collect(state: &StateFiles) -> Vec<(String, String)> {
         .into_iter()
         .map(|(name, text)| (name, scrubber.scrub(&text)))
         .collect()
+}
+
+/// The units whose journal the bundle includes.
+const JOURNAL_UNITS: [&str; 22] = [
+    "-u",
+    "enzimos-server-*",
+    "-u",
+    "smb.service",
+    "-u",
+    "nmb.service",
+    "-u",
+    "wsdd.service",
+    "-u",
+    "docker.service",
+    "-u",
+    "zfs-*",
+    "-u",
+    "nut-*",
+    "-u",
+    "NetworkManager.service",
+    "-u",
+    "systemd-logind.service",
+    "-u",
+    "nfs-server.service",
+    "-u",
+    "avahi-daemon.service",
+];
+
+/// Words that, before `=` or `:`, name a secret value.
+const SECRET_KEYS: &[&str] = &[
+    "password",
+    "passwd",
+    "pass",
+    "pwd",
+    "secret",
+    "token",
+    "apikey",
+    "api_key",
+    "api-key",
+    "key",
+    "auth",
+    "authorization",
+    "credential",
+    "credentials",
+    "signature",
+    "sig",
+    "session",
+    "cookie",
+];
+
+/// Removes secrets a log line may carry: private keys, credentials in URLs,
+/// bearer and basic tokens, `key=value` pairs naming a secret, and long
+/// opaque tokens.
+pub fn redact_secrets(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_key = false;
+    for line in text.split_inclusive('\n') {
+        if line.contains("-----BEGIN") && line.contains("PRIVATE KEY") {
+            in_key = !line.contains("-----END");
+            out.push_str("[PRIVATE KEY]\n");
+            continue;
+        }
+        if in_key {
+            if line.contains("-----END") {
+                in_key = false;
+            }
+            continue;
+        }
+        out.push_str(&redact_line(line));
+    }
+    out
+}
+
+fn redact_line(line: &str) -> String {
+    let mut s = line.to_owned();
+    // scheme://user:password@host
+    let mut from = 0;
+    while let Some(at) = s[from..].find("://").map(|i| i + from + 3) {
+        let end = s[at..]
+            .find(|c: char| c.is_whitespace() || c == '/' || c == '"' || c == '\'')
+            .map_or(s.len(), |i| i + at);
+        if let Some(cred) = s[at..end].rfind('@') {
+            s.replace_range(at..at + cred, "[CREDENTIALS]");
+        }
+        from = at.min(s.len());
+    }
+    // Bearer / Basic tokens.
+    for scheme in ["Bearer ", "bearer ", "Basic ", "basic ", "Token ", "token "] {
+        let mut from = 0;
+        while let Some(i) = s[from..].find(scheme).map(|i| i + from + scheme.len()) {
+            let end = s[i..]
+                .find(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == ',')
+                .map_or(s.len(), |e| e + i);
+            if end > i {
+                s.replace_range(i..end, "[TOKEN]");
+            }
+            from = (i + 7).min(s.len());
+        }
+    }
+    // key=value, key: value, "key": "value"
+    let lower = s.to_ascii_lowercase();
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for key in SECRET_KEYS {
+        let mut from = 0;
+        while let Some(pos) = lower[from..].find(key).map(|i| i + from) {
+            from = pos + key.len();
+            let before_ok = pos == 0 || !lower.as_bytes()[pos - 1].is_ascii_alphanumeric();
+            let mut i = pos + key.len();
+            // Allow a suffix such as `_hash`? No: only the word itself, then
+            // an optional closing quote.
+            let bytes = lower.as_bytes();
+            if i < bytes.len() && (bytes[i] == b'"' || bytes[i] == b'\'') {
+                i += 1;
+            }
+            while i < bytes.len() && bytes[i] == b' ' {
+                i += 1;
+            }
+            if !before_ok || i >= bytes.len() || !(bytes[i] == b'=' || bytes[i] == b':') {
+                continue;
+            }
+            i += 1;
+            while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'"' || bytes[i] == b'\'') {
+                i += 1;
+            }
+            let end = s[i..]
+                .find(|c: char| {
+                    c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '&' | ';' | '}' | ')')
+                })
+                .map_or(s.len(), |e| e + i);
+            if end > i {
+                spans.push((i, end));
+            }
+        }
+    }
+    spans.sort();
+    spans.dedup();
+    for (a, b) in spans.into_iter().rev() {
+        if b <= s.len() {
+            s.replace_range(a..b, "[REDACTED]");
+        }
+    }
+    // Long opaque tokens: base64-like runs with upper and lower case letters
+    // and digits.
+    let mut result = String::with_capacity(s.len());
+    let mut run = String::new();
+    let token_char =
+        |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '_' | '-' | '=');
+    let flush = |run: &mut String, result: &mut String| {
+        let opaque = run.len() >= 32
+            && run.chars().any(|c| c.is_ascii_uppercase())
+            && run.chars().any(|c| c.is_ascii_lowercase())
+            && run.chars().any(|c| c.is_ascii_digit())
+            && !run.contains("//");
+        result.push_str(if opaque { "[TOKEN]" } else { run });
+        run.clear();
+    };
+    for c in s.chars() {
+        if token_char(c) {
+            run.push(c);
+        } else {
+            flush(&mut run, &mut result);
+            result.push(c);
+        }
+    }
+    flush(&mut run, &mut result);
+    result
 }
 
 /// `diagnostics`: the bundle, base64-encoded, with its file name.
@@ -291,5 +461,43 @@ mod tests {
                 && !clean.contains("10.0.2.2"),
             "{clean}"
         );
+    }
+
+    #[test]
+    fn secrets_in_logs_are_removed() {
+        let log = "\
+Dec 18 10:00 api[1]: notify failed: POST https://ntfy.example/home?token=tk_live_9Zq secret leaked
+Dec 18 10:00 api[1]: Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.sig
+Dec 18 10:00 smb[2]: user anna password=hunter2 failed
+Dec 18 10:00 x[3]: {\"password\": \"correct horse\", \"apiKey\": \"k\"}
+Dec 18 10:00 x[3]: mirror https://bob:Sup3rS3cret@mirror.example/repo
+Dec 18 10:00 x[3]: s3 https://bucket.example/obj?X-Amz-Signature=abcdef0123456789&X-Amz-Credential=AKIAXYZ
+Dec 18 10:00 x[3]: telegram https://api.telegram.org/bot123456:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw/sendMessage
+-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW
+-----END OPENSSH PRIVATE KEY-----
+Dec 18 10:00 zfs[4]: pool tank guid 1234567890123456789 ONLINE sha256:0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0
+";
+        let clean = redact_secrets(log);
+        for secret in [
+            "tk_live_9Zq",
+            "eyJhbGci",
+            "hunter2",
+            "correct horse",
+            "Sup3rS3cret",
+            "abcdef0123456789",
+            "AKIAXYZ",
+            "AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw",
+            "b3BlbnNzaC1rZXk",
+        ] {
+            assert!(!clean.contains(secret), "{secret} survived:\n{clean}");
+        }
+        assert!(
+            clean.contains("[PRIVATE KEY]")
+                && clean.contains("https://[CREDENTIALS]@mirror.example")
+        );
+        // What helps stays: pool state, numeric GUIDs, image digests.
+        assert!(clean.contains("pool tank guid 1234567890123456789 ONLINE"));
+        assert!(clean.contains("sha256:0f1e2d3c4b5a6978"), "{clean}");
     }
 }
