@@ -497,13 +497,14 @@ fn import_api(
     Ok(Some(out))
 }
 
-/// [`validate_api`] away from the request threads: it runs the password
-/// verifier once per account.
-async fn checked_accounts(bundle: &Value) -> Result<()> {
+/// [`validate_api`] away from the request threads and within the limit
+/// sign-ins share: it runs the password verifier once per account.
+async fn checked_accounts(state: &AppState, bundle: &Value) -> Result<()> {
     let (api, system) = (bundle["api"].clone(), bundle["system"].clone());
-    tokio::task::spawn_blocking(move || validate_api(&api, &system))
-        .await
-        .map_err(Error::internal)?
+    state
+        .hasher
+        .limited(move || validate_api(&api, &system))
+        .await?
 }
 
 /// An argon2id hash in full PHC form, with its salt and output: one the
@@ -583,7 +584,7 @@ async fn restore(
     }
     let code = req.setup_token.trim().to_owned();
     if !req.apply {
-        checked_accounts(&bundle).await?;
+        checked_accounts(&state, &bundle).await?;
         let mut out = summary(&bundle);
         // The root service checks its part the same way it will restore it:
         // what comes back, and which pools' disks are connected.
@@ -598,7 +599,7 @@ async fn restore(
         out["appsWaiting"] = checked["appsWaiting"].clone();
         return Ok(Json(out));
     }
-    checked_accounts(&bundle).await?;
+    checked_accounts(&state, &bundle).await?;
     let reserved = state.reserve_setup().ok_or_else(|| {
         Error::new(
             StatusCode::CONFLICT,

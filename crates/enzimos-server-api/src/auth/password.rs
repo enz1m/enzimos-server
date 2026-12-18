@@ -69,6 +69,18 @@ impl Hasher {
         .map_err(Error::internal)?
     }
 
+    /// Runs `work`, which verifies passwords, within the same limit as
+    /// sign-ins, so the server never verifies more at once.
+    pub async fn limited<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T> {
+        let _permit = self.permits.acquire().await.map_err(Error::internal)?;
+        tokio::task::spawn_blocking(work)
+            .await
+            .map_err(Error::internal)
+    }
+
     /// Verifies against `stored`, or against the decoy when `stored` is None.
     /// The decoy never matches.
     pub async fn verify(&self, password: String, stored: Option<String>) -> Result<bool> {
