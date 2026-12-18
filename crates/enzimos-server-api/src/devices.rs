@@ -931,7 +931,7 @@ async fn device_events(
                         .is_some_and(|d| d.iter().any(|d| *d == *this_device)) =>
                 {
                     Event::default().event("power").json_data(
-                        serde_json::json!({ "reason": p["reason"], "inSeconds": p["inSeconds"] }),
+                        serde_json::json!({ "reason": p["reason"], "inSeconds": p["inSeconds"], "cancel": p["cancel"] == true }),
                     )
                 }
                 Update::Credentials(name) if name == account => {

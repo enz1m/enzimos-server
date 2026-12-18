@@ -168,7 +168,7 @@ fn valid_word(s: &str) -> bool {
 }
 
 /// NUT's configuration files for these settings.
-pub fn config_files(s: &Settings) -> BTreeMap<&'static str, String> {
+pub fn config_files(s: &Settings, share_on: &[String]) -> BTreeMap<&'static str, String> {
     let mut files = BTreeMap::new();
     let header = "# Written by enzimOS Server; changes here are replaced.\n";
     let mode = match (s.mode.as_str(), s.share) {
@@ -180,9 +180,15 @@ pub fn config_files(s: &Settings) -> BTreeMap<&'static str, String> {
     files.insert("nut.conf", format!("{header}MODE={mode}\n"));
     if s.mode == "usb" {
         files.insert("ups.conf", format!("{header}maxretry = 3\n\n[ups]\n\tdriver = usbhid-ups\n\tport = auto\n\tdesc = \"UPS\"\n"));
+        // The loopback for this server's own monitor and, when shared, the
+        // server's own addresses on the home network only: never a wildcard,
+        // so another network the server is on (a second uplink, a public
+        // IPv6 address) can't reach it, firewall or not.
         let mut listen = format!("LISTEN 127.0.0.1 {NUT_PORT}\nLISTEN ::1 {NUT_PORT}\n");
         if s.share {
-            listen = format!("LISTEN 0.0.0.0 {NUT_PORT}\nLISTEN :: {NUT_PORT}\n");
+            for address in share_on {
+                listen.push_str(&format!("LISTEN {address} {NUT_PORT}\n"));
+            }
         }
         files.insert("upsd.conf", format!("{header}{listen}"));
         let mut users = format!(
@@ -316,8 +322,61 @@ pub fn should_shut_down(
     None
 }
 
+/// The server's own addresses on its home network, for sharing the UPS: the
+/// private IPv4 and unique-local IPv6 addresses of the interface carrying
+/// the default route. Never a public or link-local address.
+pub fn home_addresses() -> Vec<String> {
+    let route = try_run("ip", &["-j", "route", "show", "default"]).unwrap_or_default();
+    let route: Value = serde_json::from_str(&route).unwrap_or(Value::Null);
+    let Some(dev) = route
+        .as_array()
+        .and_then(|r| r.first())
+        .and_then(|r| r["dev"].as_str())
+        .map(String::from)
+    else {
+        return Vec::new();
+    };
+    let addrs = try_run("ip", &["-j", "address", "show", "dev", &dev]).unwrap_or_default();
+    let addrs: Value = serde_json::from_str(&addrs).unwrap_or(Value::Null);
+    let mut out: Vec<String> = addrs
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|a| a["addr_info"].as_array().cloned().unwrap_or_default())
+        .filter_map(|i| i["local"].as_str().map(String::from))
+        .filter(|a| home_address(a))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Private IPv4 (RFC 1918) or unique-local IPv6.
+pub fn home_address(address: &str) -> bool {
+    match address.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(v4)) => v4.is_private(),
+        Ok(std::net::IpAddr::V6(v6)) => (v6.segments()[0] & 0xfe00) == 0xfc00,
+        Err(_) => false,
+    }
+}
+
+/// The addresses NUT listens on now, to notice when they change.
+static LISTENING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
 fn apply(s: &Settings) -> Result<(), Refusal> {
-    let files = config_files(s);
+    let share_on = if s.share {
+        home_addresses()
+    } else {
+        Vec::new()
+    };
+    if s.share && share_on.is_empty() {
+        return Err(Refusal(
+            "ups-failed",
+            "the server has no home network address to share the UPS on".into(),
+        ));
+    }
+    *LISTENING.lock().expect("ups lock") = share_on.clone();
+    let files = config_files(s, &share_on);
     let nut_gid = nix::unistd::Group::from_name("nut")
         .ok()
         .flatten()
@@ -457,7 +516,8 @@ pub fn restore(store: &Store, mut s: Settings) -> Result<(), Refusal> {
 }
 
 /// `ups`: the settings (without passwords) and, when a UPS is set, its
-/// state now.
+/// state now, a shutdown on its way (`shuttingDown: {reason, at,
+/// emergency}`) and the last one called off (`cancelledAt`).
 pub struct StatusQuery(pub std::sync::Arc<Store>);
 
 impl Query for StatusQuery {
@@ -471,30 +531,124 @@ impl Query for StatusQuery {
         if let Some(target) = s.target() {
             out["status"] =
                 read_status(&target).map_or(json!({ "state": "unreachable" }), |v| summary(&v));
-            if let Some(shutdown) = WATCH.lock().expect("ups lock").shutdown.clone() {
-                out["shuttingDown"] = Value::String(shutdown);
+            let watch = WATCH.lock().expect("ups lock");
+            if let Some(shutdown) = &watch.shutdown {
+                out["shuttingDown"] = json!({ "reason": shutdown.reason, "at": shutdown.at, "emergency": shutdown.emergency });
+            }
+            if let Some(at) = watch.cancelled_at {
+                out["cancelledAt"] = json!(at);
             }
         }
         Ok(out)
     }
 }
 
-#[derive(Default)]
+/// A shutdown on its way.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shutdown {
+    pub reason: String,
+    /// When the server powers off.
+    pub at: i64,
+    /// The UPS itself says its battery is low: NUT shuts down at once.
+    pub emergency: bool,
+}
+
 struct Watch {
     on_battery_since: Option<i64>,
-    shutdown: Option<String>,
+    shutdown: Option<Shutdown>,
+    cancelled_at: Option<i64>,
+    /// The addresses' last check, to follow a changed home address.
+    checked: i64,
+    swept: bool,
 }
 
 static WATCH: Mutex<Watch> = Mutex::new(Watch {
     on_battery_since: None,
     shutdown: None,
+    cancelled_at: None,
+    checked: 0,
+    swept: false,
 });
+
+/// How long desktops and the dashboard get before the owner's rule powers
+/// the server off.
+pub const WARNING_SECONDS: i64 = 60;
+/// NUT's own delay after the UPS reports a low battery (`FINALDELAY`).
+pub const EMERGENCY_SECONDS: i64 = 5;
+
+/// What the watch decides from the UPS's state now. Pure, for tests:
+/// returns the shutdown to start, whether a pending one is called off, and
+/// whether its time has come.
+pub fn decide(
+    s: &Settings,
+    status: &Value,
+    on_battery_since: Option<i64>,
+    pending: Option<&Shutdown>,
+    now: i64,
+) -> (Option<Shutdown>, bool, bool) {
+    let state = status["state"].as_str().unwrap_or("");
+    if state == "low" {
+        // NUT's monitor powers off on its own; say so with its real deadline.
+        let start = pending.is_none_or(|p| !p.emergency).then(|| Shutdown {
+            reason: "the UPS reports its battery is low".into(),
+            at: now + EMERGENCY_SECONDS,
+            emergency: true,
+        });
+        return (start, false, false);
+    }
+    match pending {
+        Some(p) if !p.emergency && state == "mains" => (None, true, false),
+        Some(p) => (None, false, !p.emergency && now >= p.at),
+        None => match should_shut_down(s, status, on_battery_since, now) {
+            Some(reason) => (
+                Some(Shutdown {
+                    reason,
+                    at: now + WARNING_SECONDS,
+                    emergency: false,
+                }),
+                false,
+                false,
+            ),
+            None => (None, false, false),
+        },
+    }
+}
+
+/// Powers off now: in USB mode through NUT's own forced shutdown, so the
+/// machines sharing this UPS go first; otherwise directly.
+fn power_off(s: &Settings) -> bool {
+    if s.mode == "usb" && try_run("upsmon", &["-c", "fsd"]).is_some() {
+        return true;
+    }
+    try_run("systemctl", &["poweroff"]).is_some()
+}
 
 /// Every few seconds: applies the owner's rules. When they say so, the
 /// server says why (for the dashboard and paired desktops, which watch the
-/// `ups` query) and shuts down a minute later.
+/// `ups` query), waits [`WARNING_SECONDS`] and powers off, trying again if
+/// that fails. Power coming back before then calls it off.
 pub fn tick(store: &Store, now: i64) {
     let s = store.read();
+    {
+        let mut watch = WATCH.lock().expect("ups lock");
+        // A timer an earlier version may have left behind.
+        if !watch.swept {
+            watch.swept = true;
+            let _ = try_run("systemctl", &["stop", "enzimos-server-ups-shutdown.timer"]);
+        }
+        // The home address can change (DHCP, the network page): NUT follows.
+        if s.share && s.mode == "usb" && now - watch.checked >= 60 {
+            watch.checked = now;
+            let now_on = home_addresses();
+            if !now_on.is_empty() && *LISTENING.lock().expect("ups lock") != now_on {
+                drop(watch);
+                tracing::info!(?now_on, "the home address changed; NUT listens there now");
+                if let Err(e) = apply(&s) {
+                    tracing::warn!(message = %e.1, "NUT not moved to the new address");
+                }
+            }
+        }
+    }
     let Some(target) = s.target() else { return };
     let Some(vars) = read_status(&target) else {
         return;
@@ -507,22 +661,25 @@ pub fn tick(store: &Store, now: i64) {
         }
         _ => watch.on_battery_since = None,
     }
-    if watch.shutdown.is_some() {
-        return;
+    let (start, cancel, due) = decide(
+        &s,
+        &status,
+        watch.on_battery_since,
+        watch.shutdown.as_ref(),
+        now,
+    );
+    if let Some(start) = start {
+        tracing::warn!(reason = %start.reason, at = start.at, "shutting down on UPS battery");
+        watch.shutdown = Some(start);
     }
-    if let Some(reason) = should_shut_down(&s, &status, watch.on_battery_since, now) {
-        tracing::warn!(%reason, "shutting down on UPS battery");
-        watch.shutdown = Some(reason);
-        // A minute for paired desktops to hear it and for the notification
-        // to leave.
-        let _ = Command::new("systemd-run")
-            .args([
-                "--on-active=60",
-                "--unit=enzimos-server-ups-shutdown",
-                "systemctl",
-                "poweroff",
-            ])
-            .output();
+    if cancel {
+        tracing::info!("power is back; the shutdown is called off");
+        watch.shutdown = None;
+        watch.cancelled_at = Some(now);
+    }
+    if due && !power_off(&s) {
+        // Left pending: the next tick tries again.
+        tracing::error!("powering off failed; trying again");
     }
 }
 
@@ -537,7 +694,7 @@ mod tests {
             monitor_password: "m0n".into(),
             ..Settings::default()
         };
-        let f = config_files(&s);
+        let f = config_files(&s, &[]);
         assert_eq!(f["nut.conf"].lines().last(), Some("MODE=standalone"));
         assert!(
             f["upsd.conf"].contains("LISTEN 127.0.0.1 3493") && !f["upsd.conf"].contains("0.0.0.0")
@@ -546,10 +703,12 @@ mod tests {
         assert!(!f["upsd.users"].contains("enzimos-share"));
         s.share = true;
         s.share_password = "sh4re".into();
-        let f = config_files(&s);
+        let f = config_files(&s, &["192.168.1.20".to_owned(), "fd00::20".to_owned()]);
         assert!(
             f["nut.conf"].contains("MODE=netserver")
-                && f["upsd.conf"].contains("LISTEN 0.0.0.0 3493")
+                && f["upsd.conf"].contains("LISTEN 192.168.1.20 3493\nLISTEN fd00::20 3493")
+                && !f["upsd.conf"].contains("0.0.0.0")
+                && !f["upsd.conf"].contains("LISTEN :: ")
         );
         assert!(
             f["upsd.users"].contains("[enzimos-share]\n\tpassword = sh4re\n\tupsmon secondary")
@@ -562,11 +721,11 @@ mod tests {
             password: "secret".into(),
             ..Settings::default()
         };
-        let f = config_files(&net);
+        let f = config_files(&net, &[]);
         assert!(f["nut.conf"].contains("MODE=netclient") && !f.contains_key("upsd.conf"));
         assert!(f["upsmon.conf"].contains("MONITOR apc@nas.local:3493 1 monuser secret secondary"));
         assert_eq!(
-            config_files(&Settings::default())["nut.conf"]
+            config_files(&Settings::default(), &[])["nut.conf"]
                 .lines()
                 .last(),
             Some("MODE=none")
@@ -677,6 +836,62 @@ mod tests {
                 &old
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn only_home_addresses_are_shared_on() {
+        assert!(
+            home_address("192.168.1.20") && home_address("10.0.0.5") && home_address("fd12::5")
+        );
+        assert!(
+            !home_address("203.0.113.7")
+                && !home_address("2001:db8::1")
+                && !home_address("fe80::1")
+                && !home_address("0.0.0.0")
+        );
+    }
+
+    #[test]
+    fn one_shutdown_decision_with_a_real_deadline() {
+        let s = Settings {
+            mode: "usb".into(),
+            charge: 50,
+            runtime_minutes: 0,
+            ..Settings::default()
+        };
+        let battery = json!({"state": "battery", "charge": 40.0});
+        let (start, cancel, due) = decide(&s, &battery, Some(0), None, 100);
+        let start = start.unwrap();
+        assert_eq!(
+            (start.at, start.emergency, cancel, due),
+            (160, false, false, false)
+        );
+        // Not yet, then due, and due again if powering off failed.
+        assert_eq!(
+            decide(&s, &battery, Some(0), Some(&start), 159),
+            (None, false, false)
+        );
+        assert_eq!(
+            decide(&s, &battery, Some(0), Some(&start), 160),
+            (None, false, true)
+        );
+        assert_eq!(
+            decide(&s, &battery, Some(0), Some(&start), 175),
+            (None, false, true)
+        );
+        // Mains back before the deadline calls it off.
+        assert_eq!(
+            decide(&s, &json!({"state": "mains"}), None, Some(&start), 130),
+            (None, true, false)
+        );
+        // A low battery is NUT's emergency: five seconds, nothing for us to run.
+        let (low, _, _) = decide(&s, &json!({"state": "low"}), Some(0), Some(&start), 140);
+        let low = low.unwrap();
+        assert!(low.emergency && low.at == 145);
+        assert_eq!(
+            decide(&s, &json!({"state": "low"}), Some(0), Some(&low), 200),
+            (None, false, false)
         );
     }
 }

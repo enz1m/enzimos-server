@@ -48,9 +48,11 @@ pub struct Integrations {
     session: Option<zbus::Connection>,
     /// Notification ids and the dashboard each opens.
     notifications: Mutex<HashMap<u32, String>>,
-    /// The notification of a shutdown this computer follows, until the user
-    /// keeps the computer on.
-    power_off: Mutex<Option<u32>>,
+    /// Each server's shutdown this computer follows: its notification, the
+    /// warning's generation and the countdown, until the countdown ends, the
+    /// user keeps the computer on or the server calls it off.
+    power_off: Mutex<HashMap<String, PendingPowerOff>>,
+    generation: std::sync::atomic::AtomicU64,
     lock: Mutex<()>,
 }
 
@@ -71,6 +73,7 @@ impl Integrations {
             session: None,
             notifications: Mutex::default(),
             power_off: Mutex::default(),
+            generation: std::sync::atomic::AtomicU64::new(0),
             lock: Mutex::default(),
         }
     }
@@ -89,6 +92,7 @@ impl Integrations {
             session: Some(session),
             notifications: Mutex::default(),
             power_off: Mutex::default(),
+            generation: std::sync::atomic::AtomicU64::new(0),
             lock: Mutex::default(),
         }
     }
@@ -309,10 +313,14 @@ impl Integrations {
     /// same UPS: shows why and whether this computer follows. Returns
     /// whether to power off after the warning; a computer running on its own
     /// battery stays on.
-    pub async fn power_warning(&self, paired: &Paired, reason: &str, in_seconds: u64) -> bool {
-        if self.session.is_none() {
-            return false;
-        }
+    pub async fn power_warning(
+        &self,
+        server: &str,
+        paired: &Paired,
+        reason: &str,
+        in_seconds: u64,
+    ) -> Option<u64> {
+        self.session.as_ref()?;
         if on_own_battery() {
             self.show(
                 paired,
@@ -321,7 +329,7 @@ impl Integrations {
                 &[],
             )
             .await;
-            return false;
+            return None;
         }
         let id = self
             .show(
@@ -331,14 +339,67 @@ impl Integrations {
                 &["stay-on", "Keep this computer on"],
             )
             .await;
-        *self.power_off.lock().await = id;
-        id.is_some()
+        let id = id?;
+        let generation = self
+            .generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        let old = self.power_off.lock().await.insert(
+            server.to_owned(),
+            PendingPowerOff {
+                notification: id,
+                generation,
+                countdown: None,
+            },
+        );
+        if let Some(task) = old.and_then(|o| o.countdown) {
+            task.abort();
+        }
+        Some(generation)
     }
 
-    /// Powers off unless the user kept the computer on.
-    pub async fn power_off(&self) {
-        if self.power_off.lock().await.take().is_none() {
+    /// Keeps the countdown of a warning, so it can be cancelled.
+    pub async fn set_countdown(
+        &self,
+        server: &str,
+        generation: u64,
+        task: tokio::task::JoinHandle<()>,
+    ) {
+        match self.power_off.lock().await.get_mut(server) {
+            Some(p) if p.generation == generation => p.countdown = Some(task),
+            _ => task.abort(),
+        }
+    }
+
+    /// The server called its shutdown off: so does this computer.
+    pub async fn power_back(&self, server: &str, paired: &Paired) {
+        let Some(p) = self.power_off.lock().await.remove(server) else {
             return;
+        };
+        if let Some(task) = p.countdown {
+            task.abort();
+        }
+        self.show(
+            paired,
+            "Power is back",
+            "The shutdown is called off; this computer stays on.",
+            &[],
+        )
+        .await;
+    }
+
+    /// Powers off when the countdown of exactly this warning ends, unless
+    /// the user kept the computer on or the server called it off.
+    pub async fn power_off(&self, server: &str, generation: u64) {
+        {
+            let mut pending = self.power_off.lock().await;
+            if pending
+                .get(server)
+                .is_none_or(|p| p.generation != generation)
+            {
+                return;
+            }
+            pending.remove(server);
         }
         let system = match zbus::Connection::system().await {
             Ok(c) => c,
@@ -406,8 +467,15 @@ impl Integrations {
     pub async fn action_invoked(&self, id: u32, action: &str) {
         if action == "stay-on" {
             let mut pending = self.power_off.lock().await;
-            if *pending == Some(id) {
-                *pending = None;
+            let server = pending
+                .iter()
+                .find(|(_, p)| p.notification == id)
+                .map(|(s, _)| s.clone());
+            if let Some(task) = server
+                .and_then(|s| pending.remove(&s))
+                .and_then(|p| p.countdown)
+            {
+                task.abort();
             }
         }
         if action != "default" {
@@ -487,4 +555,11 @@ fn on_own_battery() -> bool {
         }
     }
     battery
+}
+
+/// A shutdown this computer follows.
+pub struct PendingPowerOff {
+    notification: u32,
+    generation: u64,
+    countdown: Option<tokio::task::JoinHandle<()>>,
 }

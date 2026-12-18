@@ -361,20 +361,30 @@ impl<S: Store + 'static> Link<S> {
                 let Ok(p) = serde_json::from_str::<Value>(&data) else {
                     return;
                 };
+                if p["cancel"] == true {
+                    self.inner.integrations.power_back(id, paired).await;
+                    return;
+                }
                 let reason = p["reason"].as_str().unwrap_or("The UPS battery is low");
-                // Half the server's own warning, so this computer is off first.
-                let wait = (p["inSeconds"].as_u64().unwrap_or(60) / 2).clamp(10, 60);
-                if self
+                // Half the server's own warning, so this computer is off
+                // first; at once in an emergency.
+                let wait = (p["inSeconds"].as_u64().unwrap_or(60) / 2).min(60);
+                if let Some(generation) = self
                     .inner
                     .integrations
-                    .power_warning(paired, reason, wait)
+                    .power_warning(id, paired, reason, wait)
                     .await
                 {
                     let this = self.clone();
-                    tokio::spawn(async move {
+                    let server = id.to_owned();
+                    let task = tokio::spawn(async move {
                         tokio::time::sleep(Duration::from_secs(wait)).await;
-                        this.inner.integrations.power_off().await;
+                        this.inner.integrations.power_off(&server, generation).await;
                     });
+                    self.inner
+                        .integrations
+                        .set_countdown(id, generation, task)
+                        .await;
                 }
             }
             "notification" => {

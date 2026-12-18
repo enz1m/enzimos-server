@@ -226,7 +226,8 @@ pub fn ups_message(
 fn spawn_ups_watch(state: AppState) {
     tokio::spawn(async move {
         let mut before = String::new();
-        let mut told_shutdown = false;
+        let mut told: Option<(i64, bool)> = None;
+        let mut last_cancel: Option<i64> = None;
         let mut interval = tokio::time::interval(Duration::from_secs(5));
         loop {
             interval.tick().await;
@@ -243,24 +244,60 @@ fn spawn_ups_watch(state: AppState) {
                 let _ = notify_about(&state, "power", level, title, body).await;
             }
             before = now;
-            if let (Some(reason), false) = (ups["shuttingDown"].as_str(), told_shutdown) {
-                told_shutdown = true;
+            // One announcement per shutdown, with the root service's own
+            // deadline; and one when power coming back calls it off.
+            let shutdown = &ups["shuttingDown"];
+            let key = shutdown["at"]
+                .as_i64()
+                .map(|at| (at, shutdown["emergency"] == true));
+            if let Some((at, emergency)) = key
+                && told != Some((at, emergency))
+            {
+                told = Some((at, emergency));
+                let reason = shutdown["reason"].as_str().unwrap_or("the UPS battery");
+                let left = (at - unix_now()).max(0);
+                let when = if left < 15 {
+                    "Now".to_owned()
+                } else {
+                    format!("In {left} seconds")
+                };
                 let _ = notify_about(
                     &state,
                     "power",
                     NotificationLevel::Error,
                     "The server is shutting down on UPS battery".into(),
-                    format!(
-                        "In a minute: {reason}. Paired computers on the same UPS shut down too."
-                    ),
+                    format!("{when}: {reason}. Paired computers on the same UPS shut down too."),
                 )
                 .await;
                 let _ = state.updates.send(Update::Power(
-                    serde_json::json!({ "reason": reason, "inSeconds": 60, "devices": ups["settings"]["devices"] }),
+                    serde_json::json!({ "reason": reason, "inSeconds": left, "devices": ups["settings"]["devices"] }),
                 ));
             }
+            let cancelled = ups["cancelledAt"].as_i64();
+            if cancelled.is_some() && cancelled != last_cancel && told.is_some() {
+                told = None;
+                let _ = notify_about(
+                    &state,
+                    "power",
+                    NotificationLevel::Success,
+                    "Shutdown called off".into(),
+                    "The power came back before the server shut down.".into(),
+                )
+                .await;
+                let _ = state.updates.send(Update::Power(
+                    serde_json::json!({ "cancel": true, "devices": ups["settings"]["devices"] }),
+                ));
+            }
+            last_cancel = cancelled;
         }
     });
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 /// Tells once when each disk burn-in ends.
