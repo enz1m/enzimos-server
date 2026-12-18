@@ -314,11 +314,14 @@ impl Provider for Linux {
                 super::growth::run(j, step, true)?;
             }
             Step::Scrub { area } => {
-                let path = area_path(j, area)?;
                 super::failpoint("scrub")?;
-                command("btrfs", &["scrub", "start", "-B", &path])?;
-                let status = command("btrfs", &["scrub", "status", &path])?;
-                require(clean_scrub(&status), "scrub incomplete or reported errors")?;
+                let paths = super::topology::scrub_paths(j, area)?;
+                require(!paths.is_empty(), "no verified scrub target")?;
+                for path in paths {
+                    command("btrfs", &["scrub", "start", "-B", &path])?;
+                    let status = command("btrfs", &["scrub", "status", &path])?;
+                    require(clean_scrub(&status), "scrub incomplete or reported errors")?;
+                }
                 self.scrubbed.insert(area.clone());
             }
             Step::Fence { folder } => {

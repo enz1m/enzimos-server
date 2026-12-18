@@ -244,15 +244,22 @@ fn matching(j: &Job, a: &Area, root: &str) -> Result<bool> {
     for line in text.lines() {
         let cols = line.split_whitespace().collect::<Vec<_>>();
         if cols.first() == Some(&"devid") {
+            let devid = cols
+                .get(1)
+                .ok_or_else(|| invalid("missing devid"))?
+                .parse::<u64>()
+                .map_err(invalid)?;
+            // btrfs-progs prints missing legs without a usable path.
+            // Verify their exact IDs against the kernel below.
+            if missing.contains(&devid) {
+                continue;
+            }
             require(
                 cols.len() == 8 && cols[6] == "path",
                 "incomplete btrfs membership",
             )?;
             require(
-                got.insert((
-                    cols[1].parse().map_err(invalid)?,
-                    std::fs::canonicalize(cols[7]).map_err(unavailable)?,
-                )),
+                got.insert((devid, std::fs::canonicalize(cols[7]).map_err(unavailable)?)),
                 "duplicate btrfs membership",
             )?;
         }
@@ -315,6 +322,27 @@ fn outcome(j: &Job, a: &Area, source: &str, target: Option<&str>) -> Result<Opti
     let verified = activation::probe(&j.pool, &j.layout, &next)?;
     require(verified.status.readable, "post-change area not readable")?;
     Ok(Some(next))
+}
+pub(super) fn scrub_paths(j: &Job, id: &str) -> Result<Vec<String>> {
+    if let Some(Step::Reconfigure { source, target, .. }) = j
+        .steps
+        .iter()
+        .find(|step| matches!(step,Step::Reconfigure{area,..} if area==id))
+    {
+        let a = area(j, id)?;
+        let after = outcome(j, a, source, target.as_deref())?
+            .ok_or_else(|| invalid("replacement changed before scrub"))?;
+        let missing = missing_ids(j, &after);
+        if !missing.is_empty() {
+            return after
+                .legs
+                .iter()
+                .filter(|m| !missing.contains(&after.devices[*m].devid))
+                .map(|m| Ok(activation::lv_path(&j.pool, member(j, m)?, id)))
+                .collect();
+        }
+    }
+    Ok(vec![area_path(j, id)?])
 }
 pub(super) fn observe(j: &Job, step: &Step) -> Result<Observation> {
     match step {

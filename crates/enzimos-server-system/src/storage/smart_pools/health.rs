@@ -145,7 +145,7 @@ fn parse(tree: &str) -> Result<Vec<Chunk>> {
         require(
             match p {
                 "DUP" => n == 2 && distinct == 1 && stripes[0] != stripes[1],
-                "SINGLE" => n == 1,
+                "SINGLE" | "single" => n == 1,
                 "RAID0" => distinct == n && n >= 2 && length.is_multiple_of(n as u64),
                 "RAID1" => distinct == 2 && n == 2,
                 "RAID1C3" => distinct == 3 && n == 3,
@@ -333,6 +333,15 @@ mod tests {
             );
         }
         out
+    }
+    #[test]
+    fn single_chunks_after_degraded_mount_are_readable_but_never_healthy_mirrors() {
+        let text = tree("single")
+            .replacen("num_stripes 2", "num_stripes 1", 1)
+            .replacen("stripe 1 devid 2 offset 1048576\n", "", 1);
+        let chunks = parse(&text).unwrap();
+        assert_eq!(chunks[0].profile, "single");
+        assert!(parse(&tree("single")).is_err());
     }
     #[test]
     fn lost_stripes_and_below_minimum_mirrors_are_never_writable() {
