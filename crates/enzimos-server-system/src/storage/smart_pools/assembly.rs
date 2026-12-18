@@ -81,6 +81,14 @@ pub(super) fn inspect(history: &History, disk: &RecordDisk) -> Result<Inspect> {
             }
         };
         let revision = &header.revision;
+        if header.decided
+            && history
+                .origin
+                .as_ref()
+                .is_some_and(|d| d.revision == *revision && d.required.contains(&disk.member))
+        {
+            continue;
+        }
         if revision.installation != history.installation || revision.pool != history.pool {
             return Ok(Inspect {
                 state: MemberState::Foreign,

@@ -44,8 +44,23 @@ struct Operation {
 
 impl Operation {
     fn review(&self, s: &Store, params: &Value) -> Result<Value> {
+        if self.kind == "smart-pool-import" {
+            return super::adoption::review(s, &self.state, params);
+        }
         let id = pool(params)?;
         let h = s.history(id)?;
+        if self.kind == "smart-pool-job-control" && params["action"] == "finish-import" {
+            require(
+                h.origin.is_some() && h.settled() && !h.destroyed && s.pending_job(id)?.is_none(),
+                "no adopted decision",
+            )?;
+            let layout = s.verified_layout(id)?;
+            require(
+                params["confirm"] == layout.name,
+                "type the adopted pool name",
+            )?;
+            return Ok(json!({"params":params,"layout":layout,"revision":h.tip()}));
+        }
         if self.kind == "smart-pool-job-control" && params["action"] == "finish-provision" {
             require(
                 !h.destroyed && h.tip().is_none() && h.settled() && s.pending_job(id)?.is_none(),
@@ -170,6 +185,13 @@ impl Operation {
     fn perform(&self, plan: &Value, progress: &ProgressFn) -> Result<Value> {
         let mut s = Store::open(self.mount.clone())?;
         progress("checking-smart-pool");
+        if self.kind == "smart-pool-import" {
+            require(
+                self.review(&s, &plan["params"])? == *plan,
+                "adoption plan changed",
+            )?;
+            return super::adoption::perform(&mut s, plan);
+        }
         if self.kind == "smart-pool-create" {
             require(
                 plan["installation"] == s.installation(),
@@ -186,6 +208,12 @@ impl Operation {
         let id = pool(params)?;
         require(self.review(&s, params)? == *plan, "reviewed plan changed")?;
         if self.kind == "smart-pool-job-control" {
+            if params["action"] == "finish-import" {
+                let layout = s.verified_layout(id)?;
+                super::adoption::adopt_groups(id, &layout)?;
+                s.activate(id, false)?;
+                return Ok(json!({"pool":id}));
+            }
             if params["action"] == "finish-provision" {
                 let r = s.finish_provision(id)?;
                 s.activate(id, false)?;
@@ -293,7 +321,7 @@ impl Operation {
 }
 
 impl Store {
-    fn check_new_name(&self, name: &str) -> Result<()> {
+    pub(super) fn check_new_name(&self, name: &str) -> Result<()> {
         for id in self.enrolled_pools()? {
             let h = self.history(&id)?;
             if h.destroyed && self.pending_job(&id)?.is_none() {
@@ -489,6 +517,7 @@ pub fn register(
         "smart-pool-disk-replace",
         "smart-pool-disk-rejoin",
         "smart-pool-grow",
+        "smart-pool-import",
         "smart-pool-create",
         "smart-pool-scrub",
         "smart-pool-destroy",

@@ -2,6 +2,7 @@
 //! Only locally enrolled decisions authorize a layout.
 
 pub mod activation;
+mod adoption;
 mod assembly;
 pub mod backend;
 mod conversion;

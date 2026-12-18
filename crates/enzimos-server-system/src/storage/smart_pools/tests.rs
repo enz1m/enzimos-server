@@ -754,3 +754,66 @@ fn relocation_preserves_the_profile_minimum_and_requires_an_independent_target()
     l.areas[0].preset = SmartPreset::Fast;
     assert!(topology::plan(&l, &p, "smart-pool-disk-replace").is_err());
 }
+
+#[test]
+fn adoption_advances_foreign_history_and_permanently_excludes_prior_grants() {
+    let (_dir, mut old, p, mut l, d, _files) = setup();
+    let uid = nonce().unwrap();
+    let id = nonce().unwrap();
+    let grant = old.issue(&id, &uid, "anna").unwrap();
+    l.folders.push(Folder {
+        id: id.clone(),
+        name: "docs".into(),
+        area: l.areas[0].fs_uuid.clone(),
+        subvolume_id: 257,
+        subvolume_uuid: "30000000-0000-0000-0000-000000000033".into(),
+        grants: vec![grant.clone()],
+        retained_until: None,
+        retained_from: None,
+    });
+    let base = create(&mut old, &p, &l, &d).unwrap();
+    let dir = tempdir().unwrap();
+    let mut local = Store::fixture(dir.path(), true).unwrap();
+    local
+        .enroll_import(
+            &store::Decision {
+                revision: base.clone(),
+                required: l.members.clone(),
+                retired: vec![],
+            },
+            &l.name,
+        )
+        .unwrap();
+    assert!(
+        local
+            .commit(&p, None, SmartPoolImport, &digest(b"import"), &l, &d)
+            .is_err()
+    );
+    l.folders[0].grants.clear();
+    local.stop = Some("decide");
+    assert!(
+        local
+            .commit(&p, None, SmartPoolImport, &digest(b"import"), &l, &d)
+            .is_err()
+    );
+    drop(local);
+    let mut local = Store::fixture(dir.path(), false).unwrap();
+    let Assembly::Ready { revision, layout } = local.assemble(&p, &d).unwrap() else {
+        panic!("adoption did not recover")
+    };
+    assert_eq!(revision.generation, base.generation + 1);
+    assert_eq!(revision.parent, Some(base.digest));
+    assert!(layout.folders[0].grants.is_empty());
+    assert!(!local.permits(&id, &grant, Some((&uid, "anna"))).unwrap());
+    assert!(!matches!(old.assemble(&p, &d), Ok(Assembly::Ready { .. })));
+    local
+        .commit(
+            &p,
+            Some(&revision),
+            SmartPoolScheduleSet,
+            &digest(b"next"),
+            &layout,
+            &d,
+        )
+        .unwrap();
+}

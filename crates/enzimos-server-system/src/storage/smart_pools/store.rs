@@ -37,6 +37,7 @@ enum Event {
         pool: String,
         installation: String,
     },
+    Origin(Box<Decision>),
     Begin(Box<Intent>),
     Abort(String),
     Decide(String),
@@ -52,6 +53,7 @@ pub(super) struct History {
     pub pool: String,
     pub installation: String,
     pub head: Option<Decision>,
+    pub origin: Option<Decision>,
     pub destroyed: bool,
     pending: Option<Intent>,
     unfinished: bool,
@@ -87,8 +89,28 @@ impl History {
         }
         match event {
             Event::Enrolled { .. } => return Err(invalid("duplicate enrollment")),
+            Event::Origin(d) => {
+                d.revision.validate()?;
+                require(
+                    self.origin.is_none()
+                        && self.head.is_none()
+                        && self.pending.is_none()
+                        && d.revision.pool == self.pool
+                        && d.revision.installation != self.installation,
+                    "invalid import anchor",
+                )?;
+                self.origin = Some(*d);
+            }
             Event::Begin(intent) => {
                 let r = &intent.decision.revision;
+                let parent = self
+                    .tip()
+                    .or_else(|| self.origin.as_ref().map(|d| &d.revision));
+                require(
+                    (intent.operation == SmartOperation::SmartPoolImport)
+                        == (self.head.is_none() && self.origin.is_some()),
+                    "import operation differs",
+                )?;
                 r.validate()?;
                 require(
                     self.pending.is_none()
@@ -103,9 +125,9 @@ impl History {
                         && r.pool == self.pool
                         && r.installation == self.installation
                         && hash(&intent.plan_digest)
-                        && r.generation == self.tip().map_or(1, |p| p.generation + 1)
+                        && r.generation == parent.map_or(1, |p| p.generation + 1)
                         && self.tip().is_none_or(|p| r.grant_epoch >= p.grant_epoch)
-                        && r.parent == self.tip().map(|p| p.digest.clone())
+                        && r.parent == parent.map(|p| p.digest.clone())
                         && !self.decisions.contains_key(&r.txid)
                         && !self.aborts.contains_key(&r.txid),
                     "broken transaction chain",
@@ -214,7 +236,10 @@ impl Store {
     /// separate owner decision and explicit grant mapping.
     pub fn new_pool(&mut self) -> Result<String> {
         self.journal.admit()?;
-        let pool = nonce()?;
+        self.enroll(nonce()?)
+    }
+    fn enroll(&self, pool: String) -> Result<String> {
+        require(valid_id(&pool), "invalid pool ID")?;
         self.journal.mkdir(&format!("pools/{pool}"))?;
         self.journal.create(&log(&pool))?;
         self.init_jobs(&pool)?;
@@ -227,6 +252,17 @@ impl Store {
         )?;
         self.journal.replace(&head(&pool), &None::<Decision>)?;
         Ok(pool)
+    }
+
+    pub(super) fn enroll_import(&self, origin: &Decision, name: &str) -> Result<()> {
+        self.journal.admit()?;
+        let pool = self.enroll(origin.revision.pool.clone())?;
+        self.journal.replace(
+            &format!("pools/{pool}/provision"),
+            &serde_json::json!({"request":{"name":name}}),
+        )?;
+        self.journal
+            .append(&log(&pool), &Event::Origin(Box::new(origin.clone())))
     }
 
     pub(super) fn history(&self, pool: &str) -> Result<History> {
@@ -388,7 +424,12 @@ impl Store {
             "invalid reviewed plan",
         )?;
         require(
-            (operation == SmartOperation::SmartPoolCreate) == expected.is_none(),
+            (matches!(
+                operation,
+                SmartOperation::SmartPoolCreate | SmartOperation::SmartPoolImport
+            )) == expected.is_none()
+                && (operation == SmartOperation::SmartPoolImport)
+                    == (expected.is_none() && h.origin.is_some()),
             "unexpected creation",
         )?;
         if owner {
@@ -400,9 +441,13 @@ impl Store {
         }
         layout.validate(&self.installation)?;
         assembly::unique(devices)?;
-        let (old, retired) = h.head.as_ref().map_or((&[][..], &[][..]), |d| {
-            (d.required.as_slice(), d.retired.as_slice())
-        });
+        let (old, retired) = h
+            .head
+            .as_ref()
+            .or(h.origin.as_ref())
+            .map_or((&[][..], &[][..]), |d| {
+                (d.required.as_slice(), d.retired.as_slice())
+            });
         assembly::transition(old, retired, layout)?;
         let added = layout.members.iter().filter(|m| !old.contains(m)).count();
         let removed = old.iter().filter(|m| !layout.members.contains(m)).count();
@@ -427,6 +472,17 @@ impl Store {
                 .iter()
                 .find(|d| &d.member == m)
                 .ok_or_else(|| invalid("missing required disk"))?;
+            if operation == SmartPoolImport {
+                let origin = h.origin.as_ref().ok_or_else(|| invalid("missing origin"))?;
+                let (index, mut original) =
+                    super::adoption::foreign(d, &origin.revision, Some(&h))?;
+                for f in &mut original.folders {
+                    f.grants.clear();
+                }
+                require(original == *layout, "import differs from disk")?;
+                targets.push((d, 1 - index));
+                continue;
+            }
             let observed = assembly::inspect(&h, d)?;
             let slot = if old.contains(m) {
                 require(
@@ -446,7 +502,8 @@ impl Store {
         }
         let bytes = encode(layout)?;
         require(bytes.len() <= MAX_BODY, "pool records full")?;
-        let generation = expected.map_or(1, |r| r.generation + 1);
+        let parent = expected.or_else(|| h.origin.as_ref().map(|d| &d.revision));
+        let generation = parent.map_or(1, |r| r.generation + 1);
         let grant_epoch = self.grants()?.epoch;
         require(
             expected.is_none_or(|r| r.grant_epoch <= grant_epoch),
@@ -459,7 +516,7 @@ impl Store {
             generation,
             writer_epoch: generation,
             txid: nonce()?,
-            parent: expected.map(|p| p.digest.clone()),
+            parent: parent.map(|p| p.digest.clone()),
             digest: digest(&bytes),
             min_reader: VERSION,
             min_writer: VERSION,
