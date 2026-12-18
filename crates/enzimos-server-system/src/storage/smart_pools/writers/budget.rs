@@ -13,6 +13,7 @@ const CLUSTER: u64 = 128 << 10;
 pub struct Charge {
     pub data: u64,
     pub metadata: u64,
+    pub(in super::super) allocate: bool,
 }
 
 /// Count displaced extents under the same fence as dispatch. None means
@@ -32,7 +33,11 @@ pub fn reserve(req: &Request, displaced: Option<u64>) -> Result<Charge> {
         .and_then(|n| n.checked_mul(64 << 10))
         .and_then(|n| n.checked_add(4 * MIB * commands))
         .ok_or_else(overflow)?;
-    Ok(Charge { data, metadata })
+    Ok(Charge {
+        data,
+        metadata,
+        allocate: req.can_allocate_data(),
+    })
 }
 
 /// A failed speculative expansion must not consume the last exact step.
@@ -104,13 +109,82 @@ pub fn assess(
         backing(deficit, chunk)?
     };
     let allocated_metadata = metadata;
-    let (available, metadata, result) = decision(
-        available, metadata, tail, reserve, charge, preferred, extendable,
+    let data_cap = if charge.allocate {
+        std::fs::read_to_string(format!("/sys/fs/btrfs/{area}/allocation/data/chunk_size"))
+            .map_err(super::super::unavailable)?
+            .trim()
+            .parse::<u64>()
+            .map_err(invalid)?
+    } else {
+        0
+    };
+    require(
+        !charge.allocate || (MIB..=10 << 30).contains(&data_cap),
+        "unknown data chunk limit",
     )?;
+    let size = home
+        .devices
+        .values()
+        .next()
+        .ok_or_else(|| invalid("missing writer devices"))?
+        .bytes;
+    let forecast = |data| {
+        with_chunk_slack(size, data_cap, |extra| {
+            let combined = reserve
+                .checked_add(extra)
+                .ok_or_else(|| invalid("writer reservation overflow"))?;
+            decision(
+                available,
+                metadata,
+                tail,
+                combined,
+                Charge { data, ..charge },
+                0,
+                extendable,
+            )
+        })
+    };
+    let target = preferred.max(charge.data);
+    let preferred_result = forecast(target)?;
+    // A speculative target may exhaust the last quantum when its own
+    // enlarged chunk size is considered. Retry the exact hard minimum.
+    let (available, metadata, result, data_slack) =
+        if preferred_result.2 == Capacity::Full && target > charge.data {
+            forecast(charge.data)?
+        } else {
+            preferred_result
+        };
     if super::super::readiness::qualification_guest() {
-        tracing::info!(%pool,available,metadata,allocated_metadata,tail,reserve,data_charge=charge.data,metadata_charge=charge.metadata,preferred,?result,"Smart admission sample");
+        tracing::info!(%pool,available,metadata,allocated_metadata,tail,reserve,data_slack,data_charge=charge.data,metadata_charge=charge.metadata,preferred,?result,"Smart admission sample");
     }
     Ok(result)
+}
+
+// A small write can make Btrfs allocate a whole new data block group.
+// For two equal RAID1 legs, budget 1/8 of total physical size (rounded
+// above the allocator's 10% limit) up to the configured data chunk cap.
+// Recompute on the proposed geometry before committing any extension.
+fn with_chunk_slack(
+    size: u64,
+    cap: u64,
+    mut compute: impl FnMut(u64) -> Result<(u64, u64, Capacity)>,
+) -> Result<(u64, u64, Capacity, u64)> {
+    let mut delta = 0;
+    for _ in 0..32 {
+        let extra = size
+            .checked_add(delta)
+            .ok_or_else(|| invalid("writer geometry overflow"))?
+            .div_ceil(4)
+            .min(cap);
+        let (data, meta, result) = compute(extra)?;
+        match result {
+            Capacity::Grow(next) if next > delta => delta = next,
+            Capacity::Grow(next) if next != delta => return Err(invalid("nonmonotonic growth")),
+            Capacity::Ready if delta != 0 => return Err(invalid("nonmonotonic growth")),
+            _ => return Ok((data, meta, result, extra)),
+        }
+    }
+    Err(invalid("unstable writer reservation"))
 }
 
 // An LV extension increases unallocated space, never allocated metadata.
@@ -330,4 +404,25 @@ fn burst_measurement_keeps_the_high_watermark_after_idle() {
     load.elapsed(std::time::Duration::from_micros(1101));
     load.elapsed(std::time::Duration::from_micros(300));
     assert_eq!(load.longest_ms, 2);
+}
+
+#[test]
+fn data_chunk_slack_is_recomputed_before_using_the_last_quantum() {
+    let q = growth::QUANTUM;
+    let cost = |available, required, extendable| {
+        with_chunk_slack(4 * q, 10 * q, |extra| {
+            Ok((
+                available,
+                0,
+                capacity(available, required + extra, 0, [extendable; 2]),
+            ))
+        })
+        .unwrap()
+    };
+    // With no new chunk slack this would leave 129 MiB while the next
+    // block group displaced the metadata reserve in the Dell fill run.
+    assert_eq!(cost(2 * q, q + 1, q).2, Capacity::Grow(q));
+    assert_eq!(cost(q, q, q).2, Capacity::Full);
+    assert_eq!(cost(q, q, 2 * q).2, Capacity::Grow(2 * q));
+    assert_eq!(cost(q, 0, q).2, Capacity::Ready);
 }

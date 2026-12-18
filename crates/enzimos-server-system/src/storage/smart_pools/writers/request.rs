@@ -106,10 +106,19 @@ impl Request {
         if self.edits == 0 {
             Ok(0)
         } else if self.data_write {
-            Ok((self.bytes as u64).div_ceil(128 << 10).saturating_add(2) * 32)
+            // Preserve a path to deleting the file after the write. Existing
+            // extents remain charged even when a write only appends.
+            let pages = ((self.bytes as u64).div_ceil(128 << 10) + 2) * 32;
+            scan()?
+                .checked_add(pages)
+                .ok_or_else(|| invalid("reclaim charge overflow"))
         } else {
             scan()
         }
+    }
+
+    pub(super) fn can_allocate_data(&self) -> bool {
+        self.data_write || self.commands > 1
     }
 
     /// The caller independently checks the installation, grant epoch,
@@ -129,12 +138,13 @@ mod tests {
     const FRAME: &str =
         "SP1 0123456789abcdef0123456789abcdef 11 20000 S-1-5-21-3-4-5-6 3 2 8388608\n";
     #[test]
-    fn only_a_standalone_write_can_use_the_range_bound() {
+    fn standalone_writes_reserve_reclaim_paths_as_well_as_the_range() {
         let wire = FRAME.replace("SP1", "SPW");
         assert!(Request::parse(&wire).is_err());
         assert!(Request::parse(&wire.replace("3 2 ", "1 0 ")).is_err());
         let w = Request::parse(&wire.replace("3 2 8388608", "1 1 1")).unwrap();
-        assert_eq!(w.displacement(|| panic!("unexpected scan")).unwrap(), 96);
+        assert_eq!(w.displacement(|| Ok(77)).unwrap(), 173);
+        assert!(w.displacement(|| Ok(u64::MAX)).is_err());
         assert_eq!(
             Request::parse(FRAME)
                 .unwrap()
