@@ -9,3 +9,8 @@ pub use control::request;
 mod pipes;
 mod transfer;
 pub use transfer::watch;
+
+/// Keep the lease deadline independent of slow ZFS maintenance.
+pub fn expire_leases() {
+    pipes::cancel(None, None);
+}

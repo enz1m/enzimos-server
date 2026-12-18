@@ -176,7 +176,15 @@ pub fn frame(key: &str, grant: &str, seq: u64, data: Option<&str>) -> Result<Str
         (String::new(), bytes.is_empty())
     } else {
         let mut bytes = vec![0; FRAME];
-        let n = child.stdout.as_mut().ok_or_else(deny)?.read(&mut bytes)?;
+        let mut n = 0;
+        let output = child.stdout.as_mut().ok_or_else(deny)?;
+        while n < FRAME {
+            let count = output.read(&mut bytes[n..])?;
+            if count == 0 {
+                break;
+            }
+            n += count;
+        }
         (BASE64.encode(&bytes[..n]), n == 0)
     };
     if end && !child.wait()?.success() {

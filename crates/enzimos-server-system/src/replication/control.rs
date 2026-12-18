@@ -261,9 +261,12 @@ pub fn request(scope: &str, identity: &str, body: &str) -> Result<Value> {
     if !crate::update::automation_ready() && !matches!(action, "revoke" | "retire") {
         return Err(deny());
     }
+    // Recovery points are owned locally and survive unpairing.
+    if scope == "admin" && matches!(action, "clone" | "prune") {
+        return super::transfer::history(action, &v);
+    }
     let link: Link = serde_json::from_str(identity).map_err(|_| deny())?;
     match (scope, action) {
-        ("admin", "prune" | "clone") => super::transfer::history(&link, action, &v),
         ("admin", "source") => approve_source(link, &v),
         ("admin", "accept") => accept(link, &v),
         ("peer", "offers") => transaction(|db| {

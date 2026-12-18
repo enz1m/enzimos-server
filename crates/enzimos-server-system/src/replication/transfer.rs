@@ -392,7 +392,6 @@ pub fn dispatch(scope: &str, l: &Link, a: &str, v: &Value) -> Result<Value> {
     }
 }
 pub fn watch() {
-    pipes::cancel(None, None);
     cleanup();
     let Ok(jobs) = transaction(|db| Ok(db.jobs.clone())) else {
         return;
@@ -457,7 +456,7 @@ pub fn watch() {
     }
 }
 
-pub(super) fn history(l: &Link, a: &str, v: &Value) -> Result<Value> {
+pub(super) fn history(a: &str, v: &Value) -> Result<Value> {
     let key = field(v, "id")?;
     let point = field(v, "point")?;
     let guid = field(v, "guid")?;
@@ -466,7 +465,7 @@ pub(super) fn history(l: &Link, a: &str, v: &Value) -> Result<Value> {
         let receiver = db
             .receivers
             .get_mut(key)
-            .filter(|r| l.matches(&r.binding))
+            .filter(|r| r.binding.target == key && v["peer"] == r.binding.peer)
             .ok_or_else(deny)?;
         let index = receiver
             .history

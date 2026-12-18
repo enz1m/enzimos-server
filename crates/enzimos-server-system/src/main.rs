@@ -351,6 +351,14 @@ async fn main() -> ExitCode {
         });
     }
     if automation_ready {
+        tokio::spawn(async {
+            loop {
+                let _ =
+                    tokio::task::spawn_blocking(enzimos_server_system::replication::expire_leases)
+                        .await;
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+        });
         tokio::spawn(async move {
             loop {
                 let _ =

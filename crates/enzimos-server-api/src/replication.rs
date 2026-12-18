@@ -83,7 +83,7 @@ async fn admin(
     _admin: Admin,
     Json(v): Json<Value>,
 ) -> Result<impl IntoResponse> {
-    let out = if v["action"] == "list" {
+    let out = if matches!(v["action"].as_str(), Some("list" | "clone" | "prune")) {
         local(&state, "admin", String::new(), v).await?
     } else {
         let (identity, paired) = link(&state, v["peer"].as_str(), None).await?;
@@ -159,14 +159,14 @@ impl Sender<'_> {
                     .call(json!({"action":"read","seq":seq,"tx":tx}))
                     .await?;
                 let eof = data.as_str().ok_or_else(denied)?.is_empty();
-                let reply = remote(
+                if eof {
+                    return Ok(seq);
+                }
+                remote(
                     self.paired,
                     json!({"action":"write","seq":seq,"target":target,"tx":tx,"data":data}),
                 )
                 .await?;
-                if eof {
-                    return Ok(reply);
-                }
             }
             Err(denied())
         };
@@ -182,7 +182,16 @@ impl Sender<'_> {
                 .await?;
             }
         };
-        tokio::select! {result=copy=>result,result=beat=>result}
+        // EOF consumes the source lease. A heartbeat during final receive
+        // would now reject a healthy transfer. The receiver still enforces
+        // its own deadline and final grant check.
+        let seq = tokio::select! {result=copy=>result?,result=beat=>return result};
+        self.current().await?;
+        remote(
+            self.paired,
+            json!({"action":"write","seq":seq,"target":target,"tx":tx,"data":""}),
+        )
+        .await
     }
     async fn run(&self) -> Result<()> {
         self.current().await?;
