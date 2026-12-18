@@ -1,0 +1,474 @@
+//! Fresh disks only. A durable provisioning record precedes erase. The
+//! approved erase helper is deliberately single-shot. Recovery never
+//! infers permission to re-erase a disk from a missing PV or signature.
+use super::linux::{DEVICES, command, lvm, pv};
+use super::placement::{self, EXTENT, Space};
+use super::{Area, Layout, Member, RecordDisk, Result, Revision, Store, invalid, nonce, require};
+use crate::operation::plan_digest;
+use crate::storage::{erase, inventory, pools, state::StateFiles, valid_name};
+use enzimos_server_protocol::{SmartOperation, SmartPreset};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Create {
+    pub name: String,
+    pub disks: Vec<String>,
+    pub preset: SmartPreset,
+    pub bytes: u64,
+}
+
+fn guid() -> Result<String> {
+    let s = nonce()?;
+    Ok(format!(
+        "{}-{}-4{}-8{}-{}",
+        &s[..8],
+        &s[8..12],
+        &s[13..16],
+        &s[17..20],
+        &s[20..]
+    ))
+}
+fn lvm_id() -> Result<String> {
+    let s = nonce()?;
+    Ok(format!(
+        "{}-{}-{}-{}-{}-{}-{}",
+        &s[..6],
+        &s[6..10],
+        &s[10..14],
+        &s[14..18],
+        &s[18..22],
+        &s[22..26],
+        &s[26..]
+    ))
+}
+
+fn blank_space(m: &Member) -> Space {
+    // Allow room for GPT, both metadata areas and PE alignment.
+    Space {
+        member: m.records_guid.clone(),
+        disk_bytes: m.disk.size_bytes,
+        free_extents: m.disk.size_bytes.saturating_sub(80 << 20) / EXTENT,
+        reserved_extents: 0,
+    }
+}
+
+impl Create {
+    pub fn plan(&self, state: &StateFiles) -> Result<Value> {
+        require(
+            valid_name(&self.name) && (1..=32).contains(&self.disks.len()),
+            "invalid pool or disk count",
+        )?;
+        let durable = state.durable_checked()?;
+        require(
+            !durable.pools.iter().any(|p| p.name == self.name)
+                && !std::path::Path::new(crate::storage::POOL_ROOT)
+                    .join(&self.name)
+                    .try_exists()
+                    .map_err(super::unavailable)?,
+            "pool name in use",
+        )?;
+        let disks = pools::select_empty(&self.disks, &inventory::gather(&durable)?)?;
+        let contents = erase::review(&disks)?;
+        let mut members = Vec::new();
+        for disk in disks {
+            let m = Member {
+                disk,
+                records_guid: guid()?,
+                data_guid: guid()?,
+                pv_uuid: lvm_id()?,
+                vg_uuid: lvm_id()?,
+            };
+            m.validate()?;
+            members.push(m);
+        }
+        let legs = placement::place(
+            self.preset,
+            &members.iter().map(blank_space).collect::<Vec<_>>(),
+            self.bytes,
+        )?;
+        let area = Area {
+            fs_uuid: guid()?,
+            preset: self.preset,
+            legs: legs.iter().map(|l| l.member.clone()).collect(),
+        };
+        // LVM assigns the actual VG UUID. Keep its temporary value out of
+        // the authority until the single-PV VG is read back.
+        for m in &mut members {
+            m.vg_uuid.clear();
+        }
+        Ok(
+            json!({"request":self,"members":members,"contents":contents,"area":area,"legs":legs,"erases":"Everything on the selected disks will be erased."}),
+        )
+    }
+}
+
+fn gpt(m: &Member, sector: u64) -> Result<Vec<String>> {
+    require(
+        matches!(sector, 512 | 4096),
+        "unsupported logical sector size",
+    )?;
+    Ok(vec![
+        "-n".into(),
+        format!("1:{}:+{}", (1 << 20) / sector, (64 << 20) / sector),
+        "-t".into(),
+        "1:9c3f4b8e-5a1d-4e7b-9b2a-7d3c1e5f6a10".into(),
+        "-c".into(),
+        "1:enzimos-rec".into(),
+        "-u".into(),
+        format!("1:{}", m.records_guid),
+        "-n".into(),
+        "2:0:0".into(),
+        "-t".into(),
+        "2:8e00".into(),
+        "-c".into(),
+        "2:enzimos-pool".into(),
+        "-u".into(),
+        format!("2:{}", m.data_guid),
+        m.disk.by_id.clone(),
+    ])
+}
+pub(super) fn vg(pool: &str, m: &Member) -> String {
+    format!("ez{pool}d{}", m.records_guid.replace('-', ""))
+}
+pub(super) fn report(pool: &str, m: &Member) -> Result<(String, u64)> {
+    let out = lvm(
+        "pvs",
+        &[
+            "--noheadings",
+            "--config",
+            "report/binary_values_as_numeric=1",
+            "--separator",
+            "|",
+            "-o",
+            "pv_uuid,vg_name,vg_uuid,pv_count,vg_extent_count,vg_free_count,vg_tags,vg_autoactivation,vg_systemid",
+            &pv(m),
+        ],
+    )?;
+    let fields = out.trim().split('|').map(str::trim).collect::<Vec<_>>();
+    require(
+        fields.len() == 9
+            && fields[0] == m.pv_uuid
+            && fields[1] == vg(pool, m)
+            && fields[3] == "1"
+            && fields[6].split(',').any(|s| s == "enz_vg")
+            && matches!(fields[7], "disabled" | "no" | "0")
+            && !fields[8].is_empty(),
+        "unexpected LVM configuration",
+    )?;
+    require(
+        m.vg_uuid.is_empty() || m.vg_uuid == fields[2],
+        "volume group changed",
+    )?;
+    Ok((fields[2].to_owned(), fields[5].parse().map_err(invalid)?))
+}
+
+fn init_member(pool: &str, m: &mut Member) -> Result<()> {
+    let dev = pv(m);
+    let name = vg(pool, m);
+    let _hold = erase::records_partition(&m.disk, &m.records_guid, &m.data_guid)?;
+    command("lvmdevices", &["--devicesfile", DEVICES, "--adddev", &dev])?;
+    lvm(
+        "pvcreate",
+        &[
+            "--uuid",
+            &m.pv_uuid,
+            "--norestorefile",
+            "--pvmetadatacopies",
+            "2",
+            "--metadatasize",
+            "4194304b",
+            "--dataalignment",
+            "1m",
+            &dev,
+        ],
+    )?;
+    require(
+        lvm("pvs", &["--noheadings", "-o", "pv_uuid", &dev])?.trim() == m.pv_uuid,
+        "PV did not verify",
+    )?;
+    lvm(
+        "vgcreate",
+        &[
+            "--physicalextentsize",
+            "4m",
+            "--setautoactivation",
+            "n",
+            "--addtag",
+            "enz_vg",
+            &name,
+            &dev,
+        ],
+    )?;
+    m.vg_uuid = report(pool, m)?.0;
+    m.validate()
+}
+
+impl Store {
+    pub fn provision(&mut self, state: &StateFiles, plan: &Value) -> Result<Revision> {
+        let req: Create = serde_json::from_value(plan["request"].clone()).map_err(invalid)?;
+        let mut members: Vec<Member> =
+            serde_json::from_value(plan["members"].clone()).map_err(invalid)?;
+        let area: Area = serde_json::from_value(plan["area"].clone()).map_err(invalid)?;
+        let disks = members.iter().map(|m| m.disk.clone()).collect::<Vec<_>>();
+        let durable = state.durable_checked()?;
+        require(
+            valid_name(&req.name)
+                && !durable.pools.iter().any(|p| p.name == req.name)
+                && !std::path::Path::new(crate::storage::POOL_ROOT)
+                    .join(&req.name)
+                    .try_exists()
+                    .map_err(super::unavailable)?,
+            "pool name in use",
+        )?;
+        let checked = pools::select_empty(&req.disks, &inventory::gather(&durable)?)?;
+        require(
+            !members.is_empty()
+                && members.len() <= 32
+                && disks == checked
+                && area.preset == req.preset
+                && super::records::guid(&area.fs_uuid),
+            "disk plan changed",
+        )?;
+        let mut ids = BTreeSet::new();
+        for m in &members {
+            let mut probe = m.clone();
+            probe.vg_uuid = lvm_id()?;
+            probe.validate()?;
+            require(
+                m.vg_uuid.is_empty()
+                    && ids.insert(&m.records_guid)
+                    && ids.insert(&m.data_guid)
+                    && ids.insert(&m.pv_uuid),
+                "duplicate provisioning identity",
+            )?;
+        }
+        let legs = placement::place(
+            req.preset,
+            &members.iter().map(blank_space).collect::<Vec<_>>(),
+            req.bytes,
+        )?;
+        require(
+            plan["legs"] == json!(legs) && area.legs.iter().eq(legs.iter().map(|l| &l.member)),
+            "leg plan changed",
+        )?;
+        let system = command("lvm", &["systemid"])?;
+        require(
+            system.lines().any(|l| {
+                l.split_once(':')
+                    .is_some_and(|(k, v)| k.trim() == "system ID" && !v.trim().is_empty())
+            }),
+            "LVM system ID unavailable",
+        )?;
+        let mut sectors = Vec::new();
+        for m in &members {
+            let sector = command("blockdev", &["--getss", &m.disk.by_id])?
+                .trim()
+                .parse()
+                .map_err(invalid)?;
+            gpt(m, sector)?;
+            sectors.push(sector);
+        }
+        let pool = self.new_pool()?;
+        let intent = format!("pools/{pool}/provision");
+        self.journal.replace(&intent, plan)?;
+        let mut changes = erase::Changes::default();
+        let prepared = erase::erase_all(plan, &disks, &mut changes)?;
+        for ((m, held), sector) in members.iter_mut().zip(&prepared).zip(sectors) {
+            erase::handoff(std::slice::from_ref(held), || {
+                require(
+                    command("blockdev", &["--getss", &m.disk.by_id])?.trim() == sector.to_string(),
+                    "sector size changed",
+                )?;
+                let opts = gpt(m, sector)?;
+                command(
+                    "sgdisk",
+                    &opts.iter().map(String::as_str).collect::<Vec<_>>(),
+                )?;
+                command("udevadm", &["settle", "--timeout=15"])?;
+                init_member(&pool, m)?;
+                // Newly partitioned free space may contain arbitrary data.
+                // Initialization is part of this single approved erase only.
+                let disk = RecordDisk::open(m.clone())?;
+                disk.clear_slots(&disk.fingerprints()?)
+            })
+            .map_err(|e| changes.fail(e))?;
+        }
+        let layout = Layout {
+            name: req.name,
+            members,
+            retired: vec![],
+            areas: vec![area],
+            folders: vec![],
+        };
+        layout.validate(self.installation())?;
+        self.journal
+            .replace(&format!("pools/{pool}/geometry"), &layout)?;
+        self.finish_provision(&pool)
+    }
+
+    /// Once every VG identity is durable, replay can finish the initial
+    /// area. Do not retry an ambiguous disk erase or reformat an existing LV.
+    pub fn finish_provision(&mut self, pool: &str) -> Result<Revision> {
+        let h = self.history(pool)?;
+        require(
+            !h.destroyed && h.tip().is_none() && h.settled(),
+            "pool is not awaiting provisioning",
+        )?;
+        let plan: Value = self.journal.single(&format!("pools/{pool}/provision"))?;
+        let layout: Layout = self.journal.single(&format!("pools/{pool}/geometry"))?;
+        layout.validate(self.installation())?;
+        let [area] = layout.areas.as_slice() else {
+            return Err(invalid("unexpected initial areas"));
+        };
+        let legs: Vec<placement::Leg> =
+            serde_json::from_value(plan["legs"].clone()).map_err(invalid)?;
+        require(
+            area.legs.iter().eq(legs.iter().map(|l| &l.member)),
+            "initial legs differ",
+        )?;
+        let disks = layout
+            .members
+            .iter()
+            .cloned()
+            .map(RecordDisk::open)
+            .collect::<Result<Vec<_>>>()?;
+        for d in &disks {
+            d.check_new(&h)?;
+        }
+        let (data, meta) = super::health::profiles(area.preset, legs.len())?;
+        let lv = format!("a{}", area.fs_uuid);
+        let mut paths = Vec::new();
+        let mut create = Vec::new();
+        for leg in &legs {
+            let m = layout
+                .members
+                .iter()
+                .find(|m| m.records_guid == leg.member)
+                .ok_or_else(|| invalid("missing initial leg"))?;
+            let group = vg(pool, m);
+            let (_, free) = report(pool, m)?;
+            let lvs = lvm("lvs", &["--all", "--noheadings", "-o", "lv_name", &group])?;
+            let path = format!("/dev/{group}/{lv}");
+            if lvs.trim().is_empty() {
+                let space = Space {
+                    free_extents: free,
+                    ..blank_space(m)
+                };
+                require(
+                    leg.extents <= placement::available(&space)?,
+                    "recovery reserve unavailable",
+                )?;
+                create.push((group, leg.extents));
+            } else {
+                require(lvs.trim() == lv, "unexpected initial LV")?;
+            }
+            paths.push(path);
+        }
+        for (group, size) in create {
+            lvm(
+                "lvcreate",
+                &[
+                    "--type",
+                    "linear",
+                    "-n",
+                    &lv,
+                    "-l",
+                    &size.to_string(),
+                    "--addtag",
+                    "enz_lv",
+                    &group,
+                ],
+            )?;
+        }
+        let mut formatted = 0;
+        for (path, leg) in paths.iter().zip(&legs) {
+            let text = lvm(
+                "lvs",
+                &[
+                    "--noheadings",
+                    "--separator",
+                    "|",
+                    "--units",
+                    "b",
+                    "--nosuffix",
+                    "-o",
+                    "lv_size,segtype,lv_tags",
+                    path,
+                ],
+            )?;
+            let f = text.split('|').map(str::trim).collect::<Vec<_>>();
+            require(
+                f.len() == 3
+                    && f[0].parse::<u64>().ok() == leg.extents.checked_mul(EXTENT)
+                    && f[1] == "linear"
+                    && f[2] == "enz_lv",
+                "leg verification failed",
+            )?;
+            let sig = command("wipefs", &["--noheadings", "--output", "TYPE,UUID", path])?;
+            if !sig.trim().is_empty() {
+                require(
+                    sig.lines()
+                        .all(|l| l.split_whitespace().eq(["btrfs", &area.fs_uuid])),
+                    "unexpected leg signature",
+                )?;
+                formatted += 1;
+            }
+        }
+        if formatted == 0 {
+            let mut args = vec![
+                "-U",
+                &area.fs_uuid,
+                "-O",
+                "block-group-tree,squota",
+                "-d",
+                data,
+                "-m",
+                meta,
+            ];
+            args.extend(paths.iter().map(String::as_str));
+            command("mkfs.btrfs", &args)?;
+        } else {
+            require(formatted == legs.len(), "partly formatted area")?;
+        }
+        let mut uuids = BTreeSet::new();
+        for path in &paths {
+            let text = command("blkid", &["-p", "-o", "export", path])?;
+            let field = |key: &str| text.lines().find_map(|s| s.strip_prefix(key));
+            require(
+                field("TYPE=") == Some("btrfs")
+                    && field("UUID=") == Some(&area.fs_uuid)
+                    && field("UUID_SUB=")
+                        .is_some_and(|s| super::records::guid(s) && uuids.insert(s.to_owned())),
+                "unexpected filesystem identity",
+            )?;
+        }
+        self.commit(
+            pool,
+            None,
+            SmartOperation::SmartPoolCreate,
+            &plan_digest(&plan),
+            &layout,
+            &disks,
+        )
+    }
+}
+
+#[test]
+fn geometry_uses_logical_sector_size() {
+    for size in [512, 4096] {
+        let mut m = super::tests::member(1);
+        m.records_guid = guid().unwrap();
+        m.pv_uuid = lvm_id().unwrap();
+        m.validate().unwrap();
+        let args = gpt(&m, size).unwrap();
+        assert_eq!(
+            args[1],
+            format!("1:{}:+{}", 1048576 / size, 67108864 / size)
+        );
+        assert!(args.contains(&format!("1:{}", m.records_guid)));
+        assert_eq!(args.last(), Some(&m.disk.by_id));
+    }
+}

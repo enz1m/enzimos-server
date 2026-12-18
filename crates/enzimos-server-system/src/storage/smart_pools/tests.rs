@@ -7,7 +7,7 @@ use std::fs::{File, OpenOptions};
 use std::os::unix::fs::FileExt;
 use tempfile::{TempDir, tempdir, tempfile};
 
-fn member(i: usize) -> Member {
+pub(super) fn member(i: usize) -> Member {
     Member {
         disk: PlannedDisk {
             id: format!("serial-{i}"),

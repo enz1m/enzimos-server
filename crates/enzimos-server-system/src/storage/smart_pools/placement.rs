@@ -31,7 +31,7 @@ pub fn copies(p: SmartPreset) -> usize {
     }
 }
 
-fn available(d: &Space) -> Result<u64> {
+pub(super) fn available(d: &Space) -> Result<u64> {
     require(
         guid(&d.member)
             && d.free_extents <= d.disk_bytes / EXTENT

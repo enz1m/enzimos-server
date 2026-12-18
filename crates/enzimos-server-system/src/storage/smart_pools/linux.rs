@@ -6,11 +6,11 @@ use crate::storage::{erase, run};
 use enzimos_server_protocol::SmartOperation;
 use std::collections::BTreeSet;
 
-const DEVICES: &str = "enzimos-pools.devices";
-fn command(program: &str, args: &[&str]) -> Result<String> {
+pub(super) const DEVICES: &str = "enzimos-pools.devices";
+pub(super) fn command(program: &str, args: &[&str]) -> Result<String> {
     run("smart-provider-failed", program, args)
 }
-fn lvm(program: &str, args: &[&str]) -> Result<String> {
+pub(super) fn lvm(program: &str, args: &[&str]) -> Result<String> {
     let mut scoped = vec!["--devicesfile", DEVICES];
     scoped.extend(args);
     command(program, &scoped)
@@ -67,9 +67,9 @@ fn mounted(path: &str, area: &str, sub: u64) -> Result<bool> {
     Ok(true)
 }
 fn group(j: &Job, m: &Member) -> String {
-    format!("ez{}d{}", j.pool, m.records_guid.replace('-', ""))
+    super::provision::vg(&j.pool, m)
 }
-fn pv(m: &Member) -> String {
+pub(super) fn pv(m: &Member) -> String {
     format!("/dev/disk/by-partuuid/{}", m.data_guid)
 }
 fn group_present(j: &Job, m: &Member) -> Result<bool> {

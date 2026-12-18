@@ -8,6 +8,7 @@ mod journal;
 mod linux;
 mod media;
 pub mod placement;
+pub mod provision;
 mod records;
 mod store;
 
