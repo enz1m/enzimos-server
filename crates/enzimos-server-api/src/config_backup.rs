@@ -422,7 +422,7 @@ fn import_api(
         let hash = a["passwordHash"].as_str().unwrap_or_default();
         if !crate::auth::valid_name(name)
             || !["admin", "member"].contains(&role)
-            || !usable_hash(hash)
+            || !argon2::PasswordHash::new(hash).is_ok_and(|h| h.algorithm.as_str() == "argon2id")
         {
             return Err(Error::bad_request(
                 "backup-invalid",
@@ -497,6 +497,15 @@ fn import_api(
     Ok(Some(out))
 }
 
+/// [`validate_api`] away from the request threads: it runs the password
+/// verifier once per account.
+async fn checked_accounts(bundle: &Value) -> Result<()> {
+    let (api, system) = (bundle["api"].clone(), bundle["system"].clone());
+    tokio::task::spawn_blocking(move || validate_api(&api, &system))
+        .await
+        .map_err(Error::internal)?
+}
+
 /// An argon2id hash in full PHC form, with its salt and output: one the
 /// server can check a password against.
 fn usable_hash(hash: &str) -> bool {
@@ -512,12 +521,12 @@ fn usable_hash(hash: &str) -> bool {
     let bounded = Params::try_from(&parsed)
         .is_ok_and(|p| p.m_cost() <= 1 << 20 && p.t_cost() <= 16 && p.p_cost() <= 16);
     // Sign-in's own verifier, which takes the version and costs from the
-    // hash: only "wrong password" means it could ever say yes.
+    // hash: a yes or a "wrong password" means it can check passwords.
     complete
         && bounded
         && matches!(
             Argon2::default().verify_password(b"not the password", &parsed),
-            Err(HashError::Password)
+            Ok(()) | Err(HashError::Password)
         )
 }
 
@@ -574,7 +583,7 @@ async fn restore(
     }
     let code = req.setup_token.trim().to_owned();
     if !req.apply {
-        validate_api(&bundle["api"], &bundle["system"])?;
+        checked_accounts(&bundle).await?;
         let mut out = summary(&bundle);
         // The root service checks its part the same way it will restore it:
         // what comes back, and which pools' disks are connected.
@@ -589,7 +598,7 @@ async fn restore(
         out["appsWaiting"] = checked["appsWaiting"].clone();
         return Ok(Json(out));
     }
-    validate_api(&bundle["api"], &bundle["system"])?;
+    checked_accounts(&bundle).await?;
     // Released when the restore ends, also when the request is cancelled.
     let _reserved = state.reserve_setup().ok_or_else(|| {
         Error::new(
@@ -813,6 +822,18 @@ mod tests {
         ] {
             assert!(check(account(bad), &logins).is_err(), "{bad}");
         }
+        // A real password that happens to be the probe still counts.
+        let probe = {
+            use argon2::password_hash::{PasswordHasher, SaltString};
+            Argon2::default()
+                .hash_password(
+                    b"not the password",
+                    &SaltString::encode_b64(b"somesalt12345678").unwrap(),
+                )
+                .unwrap()
+                .to_string()
+        };
+        assert!(check(account(&probe), &logins).is_ok());
         // A second factor or recovery codes that can't be read.
         let mut totp = account(HASH);
         totp["totpSecret"] = json!("not base64!");
