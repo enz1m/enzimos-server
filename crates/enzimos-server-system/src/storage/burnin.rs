@@ -7,6 +7,12 @@
 //! A burn-in takes hours or days, so it runs in its own transient systemd
 //! unit, not as an operation: the operation only starts it. Its progress and
 //! result are in a state file the dashboard reads.
+//!
+//! An unfinished burn-in claims its disk: every change that writes to disks
+//! (pools, replacements, parity, wiping) refuses a claimed disk when it runs,
+//! not only when it is planned, and the unit holds the disk open exclusively
+//! so the kernel refuses other claims on it too. The claim ends only when the
+//! unit has really stopped.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -131,12 +137,59 @@ pub fn all() -> Vec<BurnIn> {
     out
 }
 
-/// Whether a burn-in is writing to or reading this disk now.
+/// Whether an unfinished burn-in claims this disk, by id. Unfinished means
+/// claimed: a unit whose state can't be read is treated as running.
 pub fn running(disk: &str) -> bool {
-    read(disk).is_some_and(|b| {
-        b.finished.is_none()
-            && try_run("systemctl", &["is-active", "--quiet", &unit(&b.device)]).is_some()
-    })
+    read(disk).is_some_and(|b| b.finished.is_none())
+}
+
+/// Whether an unfinished burn-in claims the disk at this by-id path.
+pub fn claimed_device(by_id: &str) -> bool {
+    !by_id.is_empty()
+        && all()
+            .iter()
+            .any(|b| b.finished.is_none() && b.device == by_id)
+}
+
+/// Refuses disks an unfinished burn-in claims; every disk writer calls this
+/// when it runs.
+pub fn guard<'a>(disks: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<(), Refusal> {
+    claims_refuse(&all(), disks)
+}
+
+/// [`guard`] against a list of burn-ins.
+pub fn claims_refuse<'a>(
+    records: &[BurnIn],
+    disks: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Result<(), Refusal> {
+    for (id, by_id) in disks {
+        let claimed = records.iter().any(|b| {
+            b.finished.is_none()
+                && ((!id.is_empty() && b.disk == id) || (!by_id.is_empty() && b.device == by_id))
+        });
+        if claimed {
+            return Err(Refusal(
+                "disk-busy",
+                format!("{by_id} is being burned in; stop the burn-in first"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The unit's state as systemd reports it, if it can be read.
+fn unit_state(device: &str) -> Option<String> {
+    try_run(
+        "systemctl",
+        &["show", "--property=ActiveState", "--value", &unit(device)],
+    )
+    .map(|s| s.trim().to_owned())
+    .filter(|s| !s.is_empty())
+}
+
+/// Whether the unit is known to have stopped.
+fn stopped(device: &str) -> bool {
+    matches!(unit_state(device).as_deref(), Some("inactive" | "failed"))
 }
 
 /// Estimated seconds: `badblocks` passes at a modest speed, then the long
@@ -201,6 +254,7 @@ impl Provider for Start {
                 let id = param_str(&plan, "disk")?.to_owned();
                 let mode = param_str(&plan, "mode")?.to_owned();
                 let by_id = param_str(&plan, "byId")?.to_owned();
+                guard([(id.as_str(), by_id.as_str())])?;
                 let disks = inventory::gather(&state.durable())?;
                 let disk = disks
                     .iter()
@@ -271,9 +325,28 @@ impl Provider for Stop {
     fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
         Box::pin(async move {
             let id = param_str(&plan, "disk")?.to_owned();
-            let mut b = read(&id).ok_or_else(|| Refusal("not-found", id.clone()))?;
+            let b = read(&id).ok_or_else(|| Refusal("not-found", id.clone()))?;
             progress("burn-in-stop");
             let _ = try_run("systemctl", &["stop", &unit(&b.device)]);
+            let mut confirmed = false;
+            for round in 0..40 {
+                if stopped(&b.device) {
+                    confirmed = true;
+                    break;
+                }
+                if round == 30 {
+                    let _ = try_run("systemctl", &["kill", "--signal=SIGKILL", &unit(&b.device)]);
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            if !confirmed {
+                return Err(Refusal(
+                    "command-failed",
+                    "the burn-in didn't stop; the disk stays reserved".into(),
+                ));
+            }
+            // The unit may have finished by itself meanwhile.
+            let mut b = read(&id).unwrap_or(b);
             if b.finished.is_none() {
                 b.finished = Some(super::now());
                 b.result = Some("stopped".into());
@@ -297,9 +370,7 @@ impl Query for List {
         let mut out = all();
         // A unit that died without writing its end (a power cut) is over.
         for b in out.iter_mut().filter(|b| b.finished.is_none()) {
-            if try_run("systemctl", &["is-active", "--quiet", &unit(&b.device)]).is_none()
-                && super::now() - b.started > 120
-            {
+            if stopped(&b.device) && super::now() - b.started > 120 {
                 b.finished = Some(super::now());
                 b.result = Some("stopped".into());
                 b.detail =
@@ -340,21 +411,116 @@ fn parse_progress(text: &str) -> Option<f64> {
     text[start..at].parse().ok()
 }
 
+/// The disk's long self-test, judged only by a new log entry: `passed` or
+/// `failed` from that entry, `unsupported` when the disk can't run one,
+/// `incomplete` when it didn't finish in time or left no new entry.
+fn long_test(device: &str, smart: &Value, b: &mut BurnIn) -> String {
+    if smart["canTest"].as_bool() != Some(true) {
+        return "unsupported".into();
+    }
+    let before = smart["tests"].as_array().cloned().unwrap_or_default();
+    match super::smart::start_test(device, "long") {
+        Ok(()) => {}
+        Err(Refusal("smart-unsupported", _)) => return "unsupported".into(),
+        Err(_) => return "incomplete".into(),
+    }
+    let minutes = smart["longMinutes"].as_u64().unwrap_or(0).max(30);
+    let deadline = std::time::Instant::now() + Duration::from_secs(minutes * 2 * 60 + 3600);
+    std::thread::sleep(Duration::from_secs(60));
+    loop {
+        let now = super::smart::details(&report(device));
+        if let Some(remaining) = now["testRemainingPercent"].as_u64().filter(|r| *r > 0) {
+            if std::time::Instant::now() > deadline {
+                return "incomplete".into();
+            }
+            b.percent = 90 + ((100 - remaining.min(100)) / 10) as u8;
+            write(b);
+            std::thread::sleep(Duration::from_secs(60));
+            continue;
+        }
+        let after = now["tests"].as_array().cloned().unwrap_or_default();
+        return match super::smart::new_long_test(&before, &after) {
+            Some(true) => "passed".into(),
+            Some(false) => "failed".into(),
+            None => "incomplete".into(),
+        };
+    }
+}
+
+/// The result and its explanation, claiming no more than was checked.
+pub fn verdict(bad_blocks: u64, worse: bool, smart: &str) -> (&'static str, String) {
+    let mut reasons = Vec::new();
+    if bad_blocks > 0 {
+        reasons.push(format!("{bad_blocks} bad blocks"));
+    }
+    if worse {
+        reasons.push("worn-sector counters went up".to_owned());
+    }
+    if smart == "failed" {
+        reasons.push("its SMART self-test failed".to_owned());
+    }
+    if !reasons.is_empty() {
+        return (
+            "failed",
+            format!("Don't trust this disk with data: {}.", reasons.join(", ")),
+        );
+    }
+    match smart {
+        "passed" => ("passed", "No bad blocks, no worn sectors, and the disk's own test passed.".into()),
+        "unsupported" => (
+            "passed",
+            "No bad blocks and no worn sectors. This disk can't run its own self-test, so that part wasn't checked.".into(),
+        ),
+        _ => (
+            "incomplete",
+            "No bad blocks and no worn sectors, but the disk's own self-test didn't finish. Run a full self-test before trusting it.".into(),
+        ),
+    }
+}
+
 /// The burn-in itself, run by the transient unit:
 /// `enzimos-server-system --burn-in ID DEVICE MODE`.
+/// The `badblocks` command line. A write test refuses a disk that anyone
+/// holds exclusively, this burn-in included; `-f` skips that check because
+/// the burn-in's own exclusive open has already shown nothing else uses it.
+pub fn badblocks_args<'a>(mode: &str, device: &'a str) -> Vec<&'a str> {
+    let mut args = vec!["-b", "4096", "-s", "-v"];
+    if mode == "write" {
+        args.extend(["-f", "-w"]);
+    }
+    args.push(device);
+    args
+}
+
 pub fn run_cli(id: &str, device: &str, mode: &str) -> i32 {
     let Some(mut b) = read(id) else {
         eprintln!("no burn-in state for {id}");
         return 1;
     };
+    // Held for the whole burn-in: the kernel then refuses anything else that
+    // claims the disk (a pool, a file system, a mount), and this open fails
+    // if something already has.
+    let _claim = {
+        use std::os::unix::fs::OpenOptionsExt;
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_EXCL)
+            .open(device)
+        {
+            Ok(f) => f,
+            Err(e) => {
+                b.finished = Some(super::now());
+                b.result = Some("failed".into());
+                b.detail =
+                    format!("The disk is in use by something else ({e}); nothing was written.");
+                write(&b);
+                return 1;
+            }
+        }
+    };
     let stages: u32 = if mode == "write" { 8 } else { 1 };
-    let mut args = vec!["-b", "4096", "-s", "-v"];
-    if mode == "write" {
-        args.push("-w");
-    }
-    args.push(device);
     let child = Command::new("badblocks")
-        .args(&args)
+        .args(badblocks_args(mode, device))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn();
@@ -416,58 +582,20 @@ pub fn run_cli(id: &str, device: &str, mode: &str) -> i32 {
     b.phase = "smart".into();
     write(&b);
     let smart = super::smart::details(&report(device));
-    if smart["canTest"].as_bool() == Some(true) && super::smart::start_test(device, "long").is_ok()
-    {
-        std::thread::sleep(Duration::from_secs(60));
-        loop {
-            let now = super::smart::details(&report(device));
-            match now["testRemainingPercent"].as_u64() {
-                Some(remaining) if remaining > 0 => {
-                    b.percent = 90 + ((100 - remaining.min(100)) / 10) as u8;
-                    write(&b);
-                    std::thread::sleep(Duration::from_secs(60));
-                }
-                _ => {
-                    let last = &now["tests"][0];
-                    b.smart_test = Some(if last["passed"].as_bool() == Some(true) {
-                        "passed".into()
-                    } else {
-                        last["result"].as_str().unwrap_or("failed").to_owned()
-                    });
-                    break;
-                }
-            }
-        }
-    } else {
-        b.smart_test = Some("unavailable".into());
-    }
+    b.smart_test = Some(long_test(device, &smart, &mut b));
     let after = Counters::read(&report(device));
     let worse = after.worse_than(&b.before);
-    let test_failed = b
-        .smart_test
-        .as_deref()
-        .is_some_and(|t| t != "passed" && t != "unavailable");
+    let (result, detail) = verdict(
+        b.bad_blocks,
+        worse,
+        b.smart_test.as_deref().unwrap_or("unsupported"),
+    );
     b.after = Some(after);
     b.percent = 100;
     b.phase = "done".into();
     b.finished = Some(super::now());
-    let passed = b.bad_blocks == 0 && !worse && !test_failed;
-    b.result = Some(if passed { "passed" } else { "failed" }.into());
-    b.detail = if passed {
-        "No bad blocks, no worn sectors, and the disk's own test passed.".into()
-    } else {
-        let mut reasons = Vec::new();
-        if b.bad_blocks > 0 {
-            reasons.push(format!("{} bad blocks", b.bad_blocks));
-        }
-        if worse {
-            reasons.push("worn-sector counters went up".into());
-        }
-        if test_failed {
-            reasons.push("its SMART self-test failed".into());
-        }
-        format!("Don't trust this disk with data: {}.", reasons.join(", "))
-    };
+    b.result = Some(result.into());
+    b.detail = detail;
     write(&b);
     0
 }
@@ -514,5 +642,50 @@ mod tests {
                 ..Counters::default()
             }
         );
+    }
+
+    #[test]
+    fn a_write_test_runs_under_the_burn_in_s_own_claim() {
+        let write = badblocks_args("write", "/dev/disk/by-id/ata-A");
+        assert!(write.contains(&"-w") && write.contains(&"-f"));
+        assert_eq!(write.last(), Some(&"/dev/disk/by-id/ata-A"));
+        assert!(!badblocks_args("read", "/dev/sda").contains(&"-w"));
+    }
+
+    #[test]
+    fn an_unfinished_burn_in_claims_its_disk() {
+        let running = BurnIn {
+            disk: "wwn-a".into(),
+            device: "/dev/disk/by-id/ata-A".into(),
+            ..BurnIn::default()
+        };
+        let done = BurnIn {
+            disk: "wwn-b".into(),
+            device: "/dev/disk/by-id/ata-B".into(),
+            finished: Some(9),
+            ..BurnIn::default()
+        };
+        let records = [running, done];
+        // A pool change planned before the burn-in started, run after it.
+        assert_eq!(
+            claims_refuse(&records, [("wwn-a", "/dev/disk/by-id/ata-A")])
+                .unwrap_err()
+                .0,
+            "disk-busy"
+        );
+        // A wipe knows only the path.
+        assert!(claims_refuse(&records, [("", "/dev/disk/by-id/ata-A")]).is_err());
+        assert!(claims_refuse(&records, [("wwn-b", "/dev/disk/by-id/ata-B")]).is_ok());
+    }
+
+    #[test]
+    fn the_verdict_claims_only_what_was_checked() {
+        assert_eq!(verdict(0, false, "passed").0, "passed");
+        let (result, detail) = verdict(0, false, "unsupported");
+        assert_eq!(result, "passed");
+        assert!(detail.contains("can't run its own self-test") && !detail.contains("test passed"));
+        assert_eq!(verdict(0, false, "incomplete").0, "incomplete");
+        assert_eq!(verdict(0, false, "failed").0, "failed");
+        assert_eq!(verdict(3, false, "passed").0, "failed");
     }
 }

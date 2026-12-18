@@ -795,6 +795,7 @@ fn set_parity(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result
     {
         return Err(Refusal("disk-not-found", disk.id.clone()));
     }
+    super::burnin::guard([(disk.id.as_str(), disk.by_id.as_str())])?;
     progress("erasing");
     let mount = format!("{ARRAY_ROOT}/{pool}/parity");
     std::fs::create_dir_all(&mount).map_err(|e| Refusal("command-failed", e.to_string()))?;

@@ -80,6 +80,7 @@ pub fn select_empty(
 
 /// Checks that every planned disk is still the same disk and still empty.
 pub fn check_identities(planned: &[PlannedDisk], inventory: &[StorageDisk]) -> Result<(), Refusal> {
+    super::burnin::guard(planned.iter().map(|d| (d.id.as_str(), d.by_id.as_str())))?;
     for disk in planned {
         let current = inventory
             .iter()

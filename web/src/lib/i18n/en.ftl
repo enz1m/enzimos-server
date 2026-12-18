@@ -1650,3 +1650,5 @@ restore-pool-not-connected = Pool { $pool } wasn't restored because its disks ar
 restore-array-again = Array { $pool } comes back when you adopt it again from Import.
 restore-pool-failed = Pool { $pool } couldn't be imported ({ $why }).
 config-backup-done-file = Saved as { $file }.
+burn-in-badge-incomplete = Burn-in incomplete
+burn-in-result-incomplete = Burn-in incomplete

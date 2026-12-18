@@ -76,7 +76,7 @@
         <div class="meter"><Meter label={t("burn-in")} value={burnIn.percent} max={100} /><span>{burnIn.percent}%</span></div>
       {:else if burnIn && burnIn.finished}
         <Row icon={burnIn.result === "passed" ? "circle-check" : "triangle-alert"} title={t(`burn-in-result-${burnIn.result ?? "failed"}`)} subtitle={`${relativeTime(burnIn.finished)} · ${burnIn.detail}`}>
-          {#snippet trailing()}<Badge tone={burnIn.result === "passed" ? "success" : burnIn.result === "stopped" ? "warning" : "error"}>{t(`burn-in-badge-${burnIn.result ?? "failed"}`)}</Badge>{/snippet}
+          {#snippet trailing()}<Badge tone={burnIn.result === "passed" ? "success" : burnIn.result === "stopped" || burnIn.result === "incomplete" ? "warning" : "error"}>{t(`burn-in-badge-${burnIn.result ?? "failed"}`)}</Badge>{/snippet}
         </Row>
         <table>
           <thead><tr><th>{t("burn-in-counter")}</th><th class="num">{t("burn-in-before")}</th><th class="num">{t("burn-in-after")}</th></tr></thead>

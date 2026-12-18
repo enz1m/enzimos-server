@@ -15,6 +15,8 @@ use crate::provider::{ProgressFn, Provider, RunFuture};
 use crate::query::Query;
 
 const HOUR: i64 = 60 * 60;
+/// How soon a scheduled test that didn't start is tried again.
+const RETRY: i64 = 6 * HOUR;
 
 /// The smartctl report for a kernel disk name.
 fn report(name: &str) -> Value {
@@ -56,8 +58,13 @@ pub fn details(smart: &Value) -> Value {
         .filter(|(_, v)| v.is_number())
         .map(|(k, v)| json!({ "name": k.replace('_', " "), "raw": v.to_string() }))
         .collect();
-    let ata_tests = smart["ata_smart_self_test_log"]["standard"]["table"]
+    // Disks that keep only the extended log (larger or newer drives) list
+    // their tests there.
+    let log = &smart["ata_smart_self_test_log"];
+    let ata_tests = log["standard"]["table"]
         .as_array()
+        .filter(|t| !t.is_empty())
+        .or_else(|| log["extended"]["table"].as_array())
         .cloned()
         .unwrap_or_default();
     let nvme_tests = smart["nvme_self_test_log"]["table"]
@@ -172,6 +179,31 @@ impl Provider for SettingsSet {
             Ok(json!({ "saved": true }))
         })
     }
+}
+
+/// Whether the self-test log gained a long test since `before`: its pass or
+/// fail, or `None` when no new long test is there (the test was skipped,
+/// aborted or is older than the burn-in).
+pub fn new_long_test(before: &[Value], after: &[Value]) -> Option<bool> {
+    let key = |t: &Value| {
+        (
+            t["kind"].to_string(),
+            t["hours"].to_string(),
+            t["result"].to_string(),
+        )
+    };
+    let mut old: Vec<_> = before.iter().map(key).collect();
+    for t in after {
+        if let Some(i) = old.iter().position(|k| *k == key(t)) {
+            old.remove(i);
+            continue;
+        }
+        let kind = t["kind"].as_str().unwrap_or_default().to_ascii_lowercase();
+        if kind.contains("extended") || kind.contains("long") {
+            return Some(t["passed"].as_bool() == Some(true));
+        }
+    }
+    None
 }
 
 pub fn start_test(name: &str, kind: &str) -> Result<(), Refusal> {
@@ -297,8 +329,12 @@ pub fn tick(state: &StateFiles, now: i64) {
                     .is_ok()
                     {
                         tracing::info!(disk = %disk.disk.name, kind, "scheduled SMART test started");
+                        started.push((key, now));
+                    } else {
+                        // Tried again in six hours, not a whole interval later.
+                        tracing::warn!(disk = %disk.disk.name, kind, "scheduled SMART test didn't start");
+                        started.push((key, now - every + RETRY.min(every)));
                     }
-                    started.push((key, now));
                     break;
                 }
                 Some(_) => {}
@@ -360,5 +396,34 @@ mod tests {
         let mut bad = ok;
         bad["short"] = json!("hourly");
         assert!(parse_settings(&bad).is_err());
+    }
+
+    #[test]
+    fn only_a_new_long_test_counts() {
+        let t = |kind: &str, hours: u64, passed: bool| json!({"kind": kind, "hours": hours, "result": if passed { "ok" } else { "bad" }, "passed": passed});
+        let before = vec![
+            t("Extended offline", 100, true),
+            t("Short offline", 120, true),
+        ];
+        // An old successful long test is not this burn-in's.
+        assert_eq!(new_long_test(&before, &before), None);
+        let mut after = vec![t("Extended offline", 150, true)];
+        after.extend(before.clone());
+        assert_eq!(new_long_test(&before, &after), Some(true));
+        let mut failed = vec![t("Extended offline", 150, false)];
+        failed.extend(before.clone());
+        assert_eq!(new_long_test(&before, &failed), Some(false));
+        // A new short test only: the long one didn't run.
+        let mut short = vec![t("Short offline", 151, true)];
+        short.extend(before.clone());
+        assert_eq!(new_long_test(&before, &short), None);
+    }
+
+    #[test]
+    fn the_extended_log_is_read_when_the_standard_one_is_empty() {
+        let smart = json!({"ata_smart_self_test_log": {"standard": {"table": []}, "extended": {"table": [
+            {"type": {"string": "Extended offline"}, "status": {"string": "Completed without error", "passed": true}, "lifetime_hours": 7}
+        ]}}});
+        assert_eq!(details(&smart)["tests"][0]["hours"], 7);
     }
 }

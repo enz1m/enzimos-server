@@ -160,6 +160,7 @@ impl Provider for DiskReplace {
                 format!("{} is not empty", new.disk.model),
             ));
         }
+        super::burnin::guard([(new.disk.id.as_str(), new.by_id.as_str())])?;
         if new.by_id.is_empty() {
             return Err(Refusal("disk-no-identity", new.disk.model.clone()));
         }
@@ -294,6 +295,7 @@ fn replace(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Va
     }
     let inventory = inventory::gather(&durable)?;
     check_import_identities(std::slice::from_ref(new), &inventory)?;
+    super::burnin::guard([(new.id.as_str(), new.by_id.as_str())])?;
     let old_by_id = plan["old"]["byId"].as_str().unwrap_or_default().to_owned();
     match pool.kind {
         PoolKind::Zfs => {
