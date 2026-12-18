@@ -253,21 +253,24 @@ pub(super) fn reassign(j: &Job, step: &Step, apply: bool) -> Result<Observation>
     })
 }
 
-/// Bound the entire displacement set on small qualification folders.
-/// A sparse logical range overcharges rather than hiding allocated extents.
+/// Namespace operations can displace an existing file. Count all possible
+/// targets while the dispatcher excludes new mutations.
 pub(super) fn displacement(pool: &str, folder: &super::Folder) -> Result<u64> {
+    let dir = root(pool, folder)?;
+    fs::syncfs(&dir).map_err(unavailable)?;
     let mut total = 0u64;
-    walk(
-        &root(pool, folder)?,
-        0,
-        &mut BTreeSet::new(),
-        &mut |_, meta| {
-            total = total
-                .checked_add(1 + meta.len().div_ceil(4096))
-                .ok_or_else(|| super::invalid("folder extent bound overflow"))?;
-            Ok(())
-        },
-    )?;
+    walk(&dir, 0, &mut BTreeSet::new(), &mut |file, meta| {
+        let paths = if meta.is_file() {
+            super::writers::extents::paths(file, meta.ino())?
+        } else {
+            0
+        };
+        total = total
+            .checked_add(1)
+            .and_then(|v| v.checked_add(paths))
+            .ok_or_else(|| invalid("folder extent bound overflow"))?;
+        Ok(())
+    })?;
     Ok(total)
 }
 

@@ -23,6 +23,7 @@ sha1 = "0.10"
 subtle = "2"
 enzimos-server-console = { path = "../enzimos-server-console" }
 libc = "0.2"
+linux-raw-sys = { version = "0.12", features = ["btrfs", "ioctl"] }
 toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
 tough = { version = "=0.24.0", features = ["http"] }
 futures-util = "0.3"
