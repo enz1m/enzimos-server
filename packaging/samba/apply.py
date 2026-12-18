@@ -39,7 +39,14 @@ text = insert(text, '#define _INBYTES(_r)', before="""\tif (call->need_tcon) {
 text = insert(text, 'if (req->async_internal || defer_time == 0)', before='if (req->smart != NULL) { return NT_STATUS_OK; }\n\t')
 text = insert(text, 'DLIST_ADD_END(xconn->smb2.send_queue, &req->queue_entry);',
               before='if (!smart_complete(req)) { return NT_STATUS_IO_DEVICE_ERROR; }\n\t',
-              after='\n\tTALLOC_FREE(req->smart);')
+              after="""
+    if (req->smart != NULL) {
+        if (send(req->smart->fd, "K", 1, MSG_NOSIGNAL | MSG_DONTWAIT) != 1) {
+            DLIST_REMOVE(xconn->smb2.send_queue, &req->queue_entry);
+            return NT_STATUS_IO_DEVICE_ERROR;
+        }
+        TALLOC_FREE(req->smart);
+    }""")
 (root / "smart.inc").write_bytes(hook)
 header.write_text(base)
 source.write_text(text)
