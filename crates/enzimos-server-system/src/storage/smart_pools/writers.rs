@@ -189,7 +189,7 @@ impl Store {
     /// Verification is deliberately offline. The broker drains before
     /// acquiring Store. A failed barrier, stale replica or ambiguous scrub
     /// must leave the open decision intact, even if both devices returned.
-    pub fn verify_writer_epoch(&mut self, base: &Revision) -> Result<Revision> {
+    fn verify_writer_epoch(&mut self, base: &Revision, observed: u64) -> Result<Revision> {
         use super::linux::{command, mounted};
         let layout = self.verified_layout(&base.pool)?;
         super::jobs::verify_layout(base, &layout)?;
@@ -278,7 +278,16 @@ impl Store {
             checked += 1;
         }
         require(checked != 0, "no qualified writer replicas")?;
-        self.persist_epoch(base, &layout, None)
+        require(
+            cohort::offline_generation(&base.pool)? == observed,
+            "loss during writer verification",
+        )?;
+        let closed = self.persist_epoch(base, &layout, None)?;
+        require(
+            cohort::offline_generation(&base.pool)? == observed,
+            "loss during writer closure",
+        )?;
+        Ok(closed)
     }
 }
 
@@ -288,14 +297,16 @@ impl Store {
     pub fn activate_at_start(&mut self, pool: &str) -> Result<()> {
         // A service crash can leave readiness units and subvolume mounts
         // alive. Even a failed reconciliation must not reuse those exports.
+        let observed = cohort::offline_generation(pool);
         let stopped = super::readiness::stop_pool(pool);
         self.activate(pool, false)?;
         stopped?;
+        let observed = observed?;
         if let super::Assembly::Ready { revision, layout } = self.reconcile(pool)?
             && layout.writers_active.is_some()
         {
             super::readiness::detach_folders(&layout)?;
-            self.verify_writer_epoch(&revision)?;
+            self.verify_writer_epoch(&revision, observed)?;
             for a in &layout.areas {
                 let root = activation::path(pool, &a.fs_uuid);
                 require(

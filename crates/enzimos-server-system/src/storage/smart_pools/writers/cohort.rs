@@ -44,6 +44,20 @@ pub(crate) fn fence(pool: &str) {
         .invalidate(pool);
 }
 
+/// Keep the in-memory loss observation effective across an offline scrub,
+/// even if both paths return and the incident journal could not be written.
+pub(super) fn offline_generation(pool: &str) -> Result<u64> {
+    let registry = POOLS
+        .lock()
+        .map_err(|_| unavailable("writer registry unavailable"))?;
+    if let Some(cohort) = registry.active.get(pool) {
+        require(cohort.close_admission()?, "unconfirmed writer completion")?;
+    }
+    let generation = registry.version(pool);
+    require(generation != u64::MAX, "loss generation exhausted")?;
+    Ok(generation)
+}
+
 impl Store {
     /// Store is already exclusive and no worker may run while opening.
     pub fn begin_writers(&mut self, base: &Revision, area: &str) -> Result<Arc<Cohort>> {
