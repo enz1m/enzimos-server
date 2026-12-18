@@ -64,6 +64,9 @@ pub(super) struct History {
 }
 
 impl History {
+    pub(super) fn preparing(&self) -> bool {
+        self.pending.is_some()
+    }
     pub(super) fn settled(&self) -> bool {
         !self.unfinished && self.pending.is_none()
     }

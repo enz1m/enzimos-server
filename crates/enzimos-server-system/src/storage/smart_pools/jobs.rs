@@ -323,10 +323,30 @@ impl Store {
         Ok(j)
     }
 
-    pub(super) fn defer_maintenance(&self, j: &Job) -> Result<()> {
+    pub(super) fn defer_maintenance(&mut self, j: &Job) -> Result<()> {
+        // Abort an undecided prepare using normal replay. Never infer
+        // completion from the absence of the removed subvolume.
+        if self.history(&j.pool)?.preparing() {
+            self.assemble(&j.pool, &[])?;
+        }
         let h = self.history(&j.pool)?;
+        let base = j
+            .base
+            .as_ref()
+            .ok_or_else(|| invalid("missing maintenance base"))?;
+        let purge_decided =
+            if j.operation == SmartOperation::SmartFolderPurgeDeleted && h.tip() != Some(base) {
+                let hash = digest(&encode(&super::folders::changed(j, None)?)?);
+                h.tip().is_some_and(|r| {
+                    r.parent.as_ref() == Some(&base.digest)
+                        && r.generation == base.generation + 1
+                        && r.digest == hash
+                })
+            } else {
+                false
+            };
         require(
-            h.settled() && !h.destroyed && h.tip() == j.base.as_ref(),
+            !h.destroyed && (purge_decided || (h.settled() && h.tip() == Some(base))),
             "finish the pending decision",
         )?;
         let mut log = self.job_log(&j.pool)?;

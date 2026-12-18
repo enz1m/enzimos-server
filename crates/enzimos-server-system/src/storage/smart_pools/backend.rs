@@ -664,6 +664,12 @@ impl Query for Status {
                     "enrolled"
                 };
                 let mut value = json!({"pool":id,"recordState":state,"schedule":s.schedule(&id)?,"revision":h.tip(),"job":job.map(|j|json!({"id":j.id,"kind":j.operation}))});
+                if state == "needsReplay"
+                    && !h.preparing()
+                    && let Ok(decision) = decision_inventory(&s, &id)
+                {
+                    value["decision"] = decision;
+                }
                 if state == "uncommitted" && h.origin.is_none() {
                     let plan: Value = s.journal.single(&format!("pools/{id}/provision"))?;
                     value["provision"] = json!({"confirm":plan["request"]["name"],"action": if s.journal.exists(&format!("pools/{id}/geometry"))? {"finish-provision"} else {"abandon-provision"}});
