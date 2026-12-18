@@ -152,6 +152,9 @@ async fn main() -> ExitCode {
         .with(layout::PoolAttach {
             state: storage.clone(),
         })
+        .with(enzimos_server_system::storage::wipe::Cleanup {
+            state: storage.clone(),
+        })
         .with(layout::PoolRemoveDevice {
             state: storage.clone(),
         })

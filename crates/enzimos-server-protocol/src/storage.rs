@@ -418,6 +418,20 @@ pub struct StorageOverview {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backups: Option<String>,
+    /// Disks a pool let go of that couldn't be cleared yet.
+    #[serde(default)]
+    pub cleanups: Vec<DiskCleanup>,
+}
+
+/// A disk a pool let go of that couldn't be cleared, to try again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct DiskCleanup {
+    pub disk: String,
+    pub by_id: String,
+    pub pool: String,
+    pub reason: String,
 }
 
 /// Where a privileged operation is in its lifecycle.

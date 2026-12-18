@@ -33,6 +33,16 @@ impl Query for Storage {
             shares: shares::list(&self.state),
             disks,
             backups: durable.backups.clone(),
+            cleanups: durable
+                .pending_wipes
+                .iter()
+                .map(|w| enzimos_server_protocol::DiskCleanup {
+                    disk: w.disk.clone(),
+                    by_id: w.scope.by_id.clone(),
+                    pool: w.pool.clone(),
+                    reason: w.reason.clone(),
+                })
+                .collect(),
         };
         serde_json::to_value(overview).map_err(|e| Refusal("internal", e.to_string()))
     }

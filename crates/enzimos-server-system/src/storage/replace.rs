@@ -297,39 +297,30 @@ fn replace(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Va
     check_import_identities(std::slice::from_ref(new), &inventory)?;
     super::burnin::guard([(new.id.as_str(), new.by_id.as_str())])?;
     let old_by_id = plan["old"]["byId"].as_str().unwrap_or_default().to_owned();
+    let mut note: Option<String> = None;
     match pool.kind {
         PoolKind::Zfs => {
             if plan["upgrade"] == true {
                 let _ = try_run("zpool", &["set", "autoexpand=on", &pool.name]);
             }
-            // The old disk's wipe is settled while it is still a member.
-            let old_scope = (plan["upgrade"] == true && !old_by_id.is_empty())
-                .then(|| {
-                    let guid = try_run("zpool", &["get", "-H", "-o", "value", "guid", &pool.name])?;
-                    // Only the old disk's own device leaves; one that also
-                    // holds another part of the pool is not wiped.
-                    let (departing, survivors) =
-                        super::layout::departing_on(&pool, &old_by_id, None);
-                    let owner = super::layout::Owner {
-                        departing: &departing,
-                        survivors: &survivors,
-                        fstype: "zfs_member",
-                        id: guid.trim(),
-                        mount: None,
-                        unlabelled: &[],
-                    };
-                    super::layout::scope_of(&old_by_id, &owner).ok()
-                })
-                .flatten();
-            replace_zfs(&pool, &old_id, &old_by_id, new, progress)?;
-            // The old disk left the pool working; clear its labels so it
-            // shows as empty, ready for another use.
-            if let Some(scope) = old_scope {
-                let _ = super::layout::wipe_checked(
-                    &old_by_id,
-                    &scope,
-                    &super::layout::member_devices(&pool),
-                );
+            // The old disk's wipe is settled while it is still a member:
+            // exactly its leaf leaves, and a disk that holds any other part
+            // of the pool isn't wiped. Neither a refusal here nor a failed
+            // wipe later goes unsaid.
+            if plan["upgrade"] == true && !old_by_id.is_empty() {
+                let scope = old_leaf_scope(&pool, &old_id, &old_by_id);
+                replace_zfs(&pool, &old_id, &old_by_id, new, progress)?;
+                note = match scope {
+                    Ok(scope) => {
+                        let name = pool.name.clone();
+                        super::wipe::wipe_or_keep(state, &pool.name, &old_id, &scope, || {
+                            super::wipe::live_zfs_members(&name)
+                        })?
+                    }
+                    Err(e) => Some(format!("{old_by_id} wasn't cleared: {}", e.1)),
+                };
+            } else {
+                replace_zfs(&pool, &old_id, &old_by_id, new, progress)?;
             }
         }
         PoolKind::Btrfs => replace_btrfs(&pool, &old_by_id, new, progress)?,
@@ -359,7 +350,37 @@ fn replace(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Va
         }
         Ok(())
     })?;
-    Ok(json!({ "pool": pool_name, "replaced": old_id, "with": new.id }))
+    Ok(json!({ "pool": pool_name, "replaced": old_id, "with": new.id, "note": note }))
+}
+
+/// What clearing the old disk of a replacement may touch, decided while it
+/// is still in the pool.
+fn old_leaf_scope(
+    pool: &ManagedPool,
+    old_id: &str,
+    old_by_id: &str,
+) -> Result<super::wipe::Scope, Refusal> {
+    let guid = run(
+        "command-failed",
+        "zpool",
+        &["get", "-H", "-o", "value", "guid", &pool.name],
+    )?;
+    let status = run("command-failed", "zpool", &["status", "-P", &pool.name])?;
+    let link = old_by_id.rsplit('/').next().unwrap_or_default();
+    let leaf = zfs_vdev(&status, &[link, id_needle(old_id)])
+        .ok_or_else(|| Refusal("plan-stale", format!("ZFS does not list {old_id}")))?;
+    let (departing, survivors) = super::layout::leaving(pool, &leaf)?;
+    let whole = super::wipe::whole_disk_leaves(&departing);
+    let owner = super::wipe::Owner {
+        departing: &departing,
+        survivors: &survivors,
+        fstype: "zfs_member",
+        id: guid.trim(),
+        mount: None,
+        unlabelled: &[],
+        whole_disk: &whole,
+    };
+    super::wipe::scope_of(old_by_id, &owner)
 }
 
 fn replace_zfs(

@@ -24,6 +24,7 @@ pub const OPERATIONS: &[&str] = &[
     "pool-attach",
     "pool-remove-device",
     "pool-destroy",
+    "disk-cleanup",
     "dataset-create",
     "import-readonly",
     "import-release",

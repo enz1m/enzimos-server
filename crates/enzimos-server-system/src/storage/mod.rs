@@ -21,6 +21,7 @@ pub mod smart;
 pub mod snapshots;
 pub mod state;
 pub mod unraid;
+pub mod wipe;
 pub mod zfs_keys;
 
 use std::process::Command;

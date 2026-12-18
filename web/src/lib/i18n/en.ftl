@@ -224,6 +224,13 @@ plan-commands = Commands
 
 disks-page-title = Disks
 disks-page-description = Every disk in the server and what is on it. Disks from another system are never written.
+disks-cleanup-title = Disks to clear
+disks-cleanup-description = These disks left a pool but couldn't be cleared yet. Nothing on them was changed.
+disks-cleanup-row = Left { $pool }: { $reason }
+disks-cleanup-retry = Clear again…
+disks-cleanup-retry-title = Clear { $disk } again?
+disks-cleanup-confirm = Clear the disk
+disks-cleanup-done = { $disk } is cleared
 disks-unused-title = Unused
 disks-unused-description = Empty disks, ready for a new pool.
 disks-in-use-title = In use

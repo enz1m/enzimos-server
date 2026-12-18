@@ -87,11 +87,25 @@ pub struct ShareConfig {
     pub guest: Option<enzimos_server_protocol::ShareLevel>,
 }
 
+/// A disk a pool let go of that couldn't be cleared, kept for the owner to
+/// see and try again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingWipe {
+    /// The disk's id.
+    pub disk: String,
+    pub pool: String,
+    pub reason: String,
+    pub scope: super::wipe::Scope,
+}
+
 /// The durable part.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Durable {
     pub pools: Vec<ManagedPool>,
+    /// Disks left to clear after their pool let go of them.
+    pub pending_wipes: Vec<PendingWipe>,
     pub shares: Vec<ShareConfig>,
     /// Snapshot policy per dataset (`pool/name`).
     pub snapshot_policies: BTreeMap<String, SnapshotPolicy>,

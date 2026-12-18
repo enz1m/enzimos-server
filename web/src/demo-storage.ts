@@ -19,6 +19,7 @@ function disk(name: string, model: string, serial: string, size: number, transpo
 }
 
 export const storage: StorageOverview = {
+  cleanups: [],
   disks: [
     disk("nvme0n1", "Samsung SSD 980 PRO 1TB", "S5GXNF0R123456", 1_000_204_886_016, "nvme", { kind: "system" }),
     disk("sda", "WDC WD120EFBX", "5QG4ABCD", 12 * TB, "sata", { kind: "pool", pool: "tank" }),
