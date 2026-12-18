@@ -365,6 +365,17 @@ pub fn home_address(address: &str) -> bool {
     }
 }
 
+/// Held while NUT's files are written and NUT restarted, so a refresh with
+/// old settings can't follow a change that turned sharing off.
+static NUT_CONFIG: Mutex<()> = Mutex::new(());
+
+/// The settings a refresh of the shared addresses may apply: read again
+/// under [`NUT_CONFIG`], and only while a USB UPS is still shared.
+fn refresh_settings(store: &Store) -> Option<Settings> {
+    let s = store.read();
+    (s.share && s.mode == "usb").then_some(s)
+}
+
 /// The addresses NUT listens on now, to notice when they change.
 static LISTENING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -506,12 +517,14 @@ pub fn configure(store: &Store, params: &Value) -> Result<Value, Refusal> {
     if s.share && s.share_password.is_empty() {
         s.share_password = random_secret()?;
     }
-    // With the watch held, so no decision is taken between the old
-    // settings and the new.
+    // With NUT's files and the watch held, so neither a refresh nor a
+    // decision runs between the old settings and the new.
+    let _config = NUT_CONFIG.lock().expect("nut lock");
     let mut watch = WATCH.lock().expect("ups lock");
     apply(&s)?;
     store.write(&s)?;
     watch.follow(s.target());
+    keep(&watch);
     Ok(s.view())
 }
 
@@ -524,12 +537,14 @@ pub fn restore(store: &Store, mut s: Settings) -> Result<(), Refusal> {
     } else {
         String::new()
     };
+    let _config = NUT_CONFIG.lock().expect("nut lock");
     let mut watch = WATCH.lock().expect("ups lock");
     if s.mode != "off" {
         apply(&s)?;
     }
     store.write(&s)?;
     watch.follow(s.target());
+    keep(&watch);
     Ok(())
 }
 
@@ -629,9 +644,12 @@ pub fn decide(
     let state = status["state"].as_str().unwrap_or("");
     if state == "low" {
         // NUT's monitor powers off on its own; say so with its real deadline.
+        // Never later than a shutdown already on its way.
         let start = pending.is_none_or(|p| !p.emergency).then(|| Shutdown {
             reason: "the UPS reports its battery is low".into(),
-            at: now + EMERGENCY_SECONDS,
+            at: pending.map_or(now + EMERGENCY_SECONDS, |p| {
+                p.at.min(now + EMERGENCY_SECONDS)
+            }),
             emergency: true,
         });
         let due = pending.is_some_and(|p| p.emergency && now >= p.at + EMERGENCY_GRACE_SECONDS);
@@ -664,11 +682,56 @@ pub fn decide(
 /// NUT hasn't.
 const EMERGENCY_GRACE_SECONDS: i64 = 60;
 
-/// Where an earlier version kept a shutdown on its way; cleared at start.
+/// Where a shutdown on its way is kept for a restart of this service.
 const PENDING: &str = "/run/enzimos-server-system/ups-shutdown.json";
 
-/// Powers off now: in USB mode through NUT's own forced shutdown, so the
-/// machines sharing this UPS go first; otherwise directly.
+/// A shutdown on its way, as kept: for one UPS, in one boot.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Kept {
+    boot: String,
+    target: String,
+    shutdown: Shutdown,
+    on_battery_since: Option<i64>,
+    fsd_at: Option<i64>,
+}
+
+fn boot_id() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+/// Saves the shutdown on its way, or forgets the saved one.
+fn keep(watch: &Watch) {
+    match (&watch.shutdown, &watch.target) {
+        (Some(shutdown), Some(target)) => {
+            let kept = Kept {
+                boot: boot_id(),
+                target: target.clone(),
+                shutdown: shutdown.clone(),
+                on_battery_since: watch.on_battery_since,
+                fsd_at: watch.fsd_at,
+            };
+            let _ = write_private(
+                Path::new(PENDING),
+                &serde_json::to_vec(&kept).expect("json"),
+                0o600,
+            );
+        }
+        _ => {
+            let _ = std::fs::remove_file(PENDING);
+        }
+    }
+}
+
+/// Whether a kept shutdown still belongs here: this boot, this UPS. What
+/// the UPS says next then decides it (mains calls it off, silence lets the
+/// deadline stand).
+fn kept_applies(kept: &Kept, boot: &str, target: Option<&str>) -> bool {
+    !boot.is_empty() && kept.boot == boot && Some(kept.target.as_str()) == target
+}
+
 /// How a due shutdown is carried out.
 #[derive(Debug, PartialEq, Eq)]
 pub enum PowerOff {
@@ -715,20 +778,36 @@ pub fn tick(store: &Store, now: i64) {
             let now_on = home_addresses();
             if *LISTENING.lock().expect("ups lock") != now_on {
                 drop(watch);
-                tracing::info!(?now_on, "the home address changed; NUT listens there now");
-                if let Err(e) = apply_on(&s, &now_on) {
-                    tracing::warn!(message = %e.1, "NUT not moved to the new address");
+                let _config = NUT_CONFIG.lock().expect("nut lock");
+                if let Some(current) = refresh_settings(store) {
+                    tracing::info!(?now_on, "the home address changed; NUT listens there now");
+                    if let Err(e) = apply_on(&current, &now_on) {
+                        tracing::warn!(message = %e.1, "NUT not moved to the new address");
+                    }
                 }
             }
         }
     }
-    // A countdown from before this start (an older version kept one under
-    // /run) is not this UPS's to act on.
+    // A shutdown kept by this service before a restart, in this boot and
+    // for this UPS, goes on; anything else kept is dropped.
     {
         let mut watch = WATCH.lock().expect("ups lock");
         if !watch.loaded {
             watch.loaded = true;
-            let _ = std::fs::remove_file(PENDING);
+            let kept: Option<Kept> = std::fs::read(PENDING)
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok());
+            match kept.filter(|k| kept_applies(k, &boot_id(), s.target().as_deref())) {
+                Some(k) => {
+                    watch.target = Some(k.target);
+                    watch.shutdown = Some(k.shutdown);
+                    watch.on_battery_since = k.on_battery_since;
+                    watch.fsd_at = k.fsd_at;
+                }
+                None => {
+                    let _ = std::fs::remove_file(PENDING);
+                }
+            }
         }
     }
     // Read before deciding, outside the lock: a slow UPS holds up nothing.
@@ -737,7 +816,10 @@ pub fn tick(store: &Store, now: i64) {
     // The settings may have changed while the UPS was read.
     let s = store.read();
     watch.follow(s.target());
-    let Some(target) = s.target() else { return };
+    let Some(target) = s.target() else {
+        keep(&watch);
+        return;
+    };
     // A UPS that can't be read is `unknown`: nothing new starts, and a
     // shutdown already on its way still happens.
     let status = match read.filter(|(t, _)| *t == target) {
@@ -752,7 +834,10 @@ pub fn tick(store: &Store, now: i64) {
             status
         }
         None if watch.shutdown.is_some() => json!({ "state": "unknown" }),
-        None => return,
+        None => {
+            keep(&watch);
+            return;
+        }
     };
     let (start, cancel, due) = decide(
         &s,
@@ -775,12 +860,11 @@ pub fn tick(store: &Store, now: i64) {
         let emergency = watch.shutdown.as_ref().is_some_and(|p| p.emergency);
         match power_action(s.mode == "usb", emergency, watch.fsd_at, now) {
             PowerOff::Fsd => {
-                watch.fsd_at = Some(now);
-                if try_run("upsmon", &["-c", "fsd"]).is_none() {
-                    // No monitor to take it: go directly.
-                    if try_run("systemctl", &["poweroff"]).is_none() {
-                        tracing::error!("powering off failed; trying again");
-                    }
+                if try_run("upsmon", &["-c", "fsd"]).is_some() {
+                    watch.fsd_at = Some(now);
+                } else if try_run("systemctl", &["poweroff"]).is_none() {
+                    // Neither took it: both again on the next tick.
+                    tracing::error!("powering off failed; trying again");
                 }
             }
             PowerOff::Wait => {}
@@ -792,6 +876,7 @@ pub fn tick(store: &Store, now: i64) {
             }
         }
     }
+    keep(&watch);
 }
 
 #[cfg(test)]
@@ -1017,6 +1102,87 @@ mod tests {
         // An emergency is due only after NUT's own deadline: no NUT again.
         assert_eq!(power_action(true, true, None, 100), PowerOff::Direct);
         assert_eq!(power_action(false, false, None, 100), PowerOff::Direct);
+    }
+
+    #[test]
+    fn a_kept_shutdown_belongs_to_its_boot_and_ups() {
+        let kept = Kept {
+            boot: "b1".into(),
+            target: "apc@nas:3493".into(),
+            shutdown: Shutdown {
+                reason: "battery at 40%".into(),
+                at: 160,
+                emergency: false,
+            },
+            on_battery_since: Some(100),
+            fsd_at: None,
+        };
+        // A restart of the service in the same boot, same UPS: it goes on,
+        // and what the UPS says next decides it.
+        assert!(kept_applies(&kept, "b1", Some("apc@nas:3493")));
+        let s = Settings::default();
+        assert_eq!(
+            decide(
+                &s,
+                &json!({"state": "unknown"}),
+                None,
+                Some(&kept.shutdown),
+                160
+            ),
+            (None, false, true)
+        );
+        assert_eq!(
+            decide(
+                &s,
+                &json!({"state": "mains"}),
+                None,
+                Some(&kept.shutdown),
+                150
+            ),
+            (None, true, false)
+        );
+        // A new boot, another UPS, or none: dropped.
+        assert!(!kept_applies(&kept, "b2", Some("apc@nas:3493")));
+        assert!(!kept_applies(&kept, "b1", Some("ups@localhost")));
+        assert!(!kept_applies(&kept, "b1", None));
+        assert!(!kept_applies(&kept, "", Some("apc@nas:3493")));
+    }
+
+    #[test]
+    fn a_low_battery_never_pushes_a_shutdown_back() {
+        let s = Settings::default();
+        let soon = Shutdown {
+            reason: "battery at 40%".into(),
+            at: 102,
+            emergency: false,
+        };
+        let (low, _, _) = decide(&s, &json!({"state": "low"}), Some(0), Some(&soon), 100);
+        assert_eq!(low.unwrap().at, 102);
+    }
+
+    #[test]
+    fn a_refresh_applies_only_current_sharing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(&dir.path().join("ups.json"));
+        store
+            .write(&Settings {
+                mode: "usb".into(),
+                share: true,
+                ..Settings::default()
+            })
+            .unwrap();
+        assert!(refresh_settings(&store).is_some());
+        // Turned off, or moved to a network UPS, while a refresh waited.
+        store.write(&Settings::default()).unwrap();
+        assert!(refresh_settings(&store).is_none());
+        store
+            .write(&Settings {
+                mode: "network".into(),
+                host: "nas".into(),
+                ..Settings::default()
+            })
+            .unwrap();
+        assert!(refresh_settings(&store).is_none());
     }
 
     #[test]
