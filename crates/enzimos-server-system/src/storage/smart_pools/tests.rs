@@ -652,6 +652,7 @@ fn folder_deletion_replays_once_and_restoration_never_resurrects_grants() {
         let id = nonce().unwrap();
         let grant = s.issue(&id, &nonce().unwrap(), "anna").unwrap();
         l.folders.push(Folder {
+            retained_from: None,
             id: id.clone(),
             name: "docs".into(),
             area: l.areas[0].fs_uuid.clone(),

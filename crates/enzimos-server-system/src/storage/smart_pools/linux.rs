@@ -383,7 +383,10 @@ impl Store {
             }
             SmartOperation::SmartPoolScrub => self.run_scrub(&j, &mut provider),
             SmartOperation::SmartPoolDestroy => self.run_destroy(&j, &mut provider),
-            SmartOperation::SmartFolderCreate
+            SmartOperation::SmartFolderPresetSet
+            | SmartOperation::SmartFolderAcceptConversion
+            | SmartOperation::SmartFolderRestoreRetained
+            | SmartOperation::SmartFolderCreate
             | SmartOperation::SmartFolderDelete
             | SmartOperation::SmartFolderRestoreDeleted
             | SmartOperation::SmartFolderPurgeDeleted => self.run_folder(&j, &mut provider),

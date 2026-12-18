@@ -51,7 +51,14 @@ pub(super) fn validate(kind: &str, layout: &Layout, p: &Value) -> Result<SmartOp
     require(p["confirm"] == f.name, "type the folder name to confirm")?;
     match (kind, f.retained_until) {
         ("smart-folder-delete", None) => Ok(SmartFolderDelete),
-        ("smart-folder-restore-deleted", Some(_)) => {
+        ("smart-folder-restore-retained", Some(_)) if f.retained_from.is_some() => {
+            free_name(layout, &name(&p["name"])?)?;
+            Ok(SmartFolderRestoreRetained)
+        }
+        ("smart-folder-accept-conversion", Some(_)) if f.retained_from.is_some() => {
+            Ok(SmartFolderAcceptConversion)
+        }
+        ("smart-folder-restore-deleted", Some(_)) if f.retained_from.is_none() => {
             free_name(layout, &name(&p["name"])?)?;
             Ok(SmartFolderRestoreDeleted)
         }
@@ -98,12 +105,12 @@ pub(super) fn steps(
             ),
             name: f.name.clone(),
         },
-        SmartFolderRestoreDeleted => Step::Retain {
+        SmartFolderRestoreDeleted | SmartFolderRestoreRetained => Step::Retain {
             folder: f.id.clone(),
             until: None,
             name: name(&p["name"])?,
         },
-        SmartFolderPurgeDeleted => Step::RemoveFolder {
+        SmartFolderPurgeDeleted | SmartFolderAcceptConversion => Step::RemoveFolder {
             folder: f.id.clone(),
             area: f.area.clone(),
             subvolume: f.subvolume_id,
@@ -113,7 +120,7 @@ pub(super) fn steps(
     Ok((op, list))
 }
 
-fn location(j: &Job, area: &str, id: &str, deleted: bool) -> Result<String> {
+pub(super) fn location(j: &Job, area: &str, id: &str, deleted: bool) -> Result<String> {
     require(
         crate::operation::valid_id(id) && j.layout.areas.iter().any(|a| a.fs_uuid == area),
         "bad folder binding",
@@ -147,7 +154,7 @@ pub(super) fn identity(path: &str) -> Result<Option<(u64, String)>> {
     Ok(Some((id, uuid.into())))
 }
 
-fn check(path: &str, f: &Folder) -> Result<bool> {
+pub(super) fn check(path: &str, f: &Folder) -> Result<bool> {
     let Some((id, uuid)) = identity(path)? else {
         return Ok(false);
     };
@@ -161,6 +168,7 @@ fn check(path: &str, f: &Folder) -> Result<bool> {
 pub(super) fn observe(j: &Job, step: &Step) -> Result<Observation> {
     use Observation::*;
     Ok(match step {
+        Step::Transfer { .. } => return super::conversion::observe(j, step),
         Step::CreateFolder {
             area, folder: id, ..
         } => {
@@ -205,6 +213,7 @@ pub(super) fn observe(j: &Job, step: &Step) -> Result<Observation> {
 
 pub(super) fn apply(j: &Job, step: &Step) -> Result<()> {
     let path = match step {
+        Step::Transfer { .. } => return super::conversion::apply(j, step),
         Step::CreateFolder {
             area, folder: id, ..
         } => {
@@ -257,6 +266,7 @@ pub(super) fn changed(j: &Job, new: Option<(u64, String)>) -> Result<Layout> {
             let (subvolume_id, subvolume_uuid) =
                 new.ok_or_else(|| invalid("missing new folder"))?;
             l.folders.push(Folder {
+                retained_from: None,
                 id: folder.clone(),
                 area: area.clone(),
                 name: name.clone(),
@@ -277,9 +287,11 @@ pub(super) fn changed(j: &Job, new: Option<(u64, String)>) -> Result<Layout> {
                 .find(|f| f.id == *folder)
                 .ok_or_else(|| invalid("lost folder"))?;
             f.retained_until = *until;
+            f.retained_from = None;
             f.name = name.clone();
             f.grants.clear();
         }
+        Step::Transfer { .. } => return super::conversion::changed(j),
         Step::RemoveFolder { folder, .. } => l.folders.retain(|f| f.id != *folder),
         _ => return Err(invalid("unknown folder transition")),
     }

@@ -108,6 +108,7 @@ pub struct Area {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Folder {
+    pub retained_from: Option<String>,
     pub id: String,
     pub name: String,
     pub area: String,
@@ -215,6 +216,12 @@ impl Layout {
             require(
                 valid_id(&f.id)
                     && folders.insert(&f.id)
+                    && f.retained_from.as_ref().is_none_or(|id| {
+                        valid_id(id)
+                            && *id != f.id
+                            && f.retained_until.is_some()
+                            && f.grants.is_empty()
+                    })
                     && valid_name(&f.name)
                     && (f.retained_until.is_some() || names.insert(f.name.to_lowercase()))
                     && guid(&f.subvolume_uuid)

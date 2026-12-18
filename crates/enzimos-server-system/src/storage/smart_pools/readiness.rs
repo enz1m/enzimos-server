@@ -433,6 +433,7 @@ fn runtime_share_is_bound_to_the_recorded_uid_and_folder() {
         mount_id: 18,
         users: BTreeMap::from([(uid.clone(), "anna".into())]),
         folder: Folder {
+            retained_from: None,
             id: id.clone(),
             name: "docs".into(),
             area: "area".into(),

@@ -147,6 +147,12 @@ impl Operation {
                 json!({"params":params,"revision":revision,"layout":layout,"operation":self.kind,"steps":steps}),
             );
         }
+        if self.kind == "smart-folder-preset-set" {
+            let transfer = super::conversion::plan(id, &layout, params)?;
+            return Ok(
+                json!({"params":params,"revision":revision,"layout":layout,"operation":self.kind,"transfer":transfer}),
+            );
+        }
         if self.kind == "smart-folder-share" {
             super::readiness::validate(&layout, params)?;
         } else if self.kind.starts_with("smart-folder-") {
@@ -250,6 +256,16 @@ impl Operation {
             "smart-pool-destroy" => {
                 s.schedule_destroy(&base, &layout, &digest, &layout.name)?;
             }
+            "smart-folder-preset-set" => {
+                let steps = super::conversion::steps(&plan["transfer"], crate::storage::now())?;
+                s.begin_job(
+                    &base,
+                    &layout,
+                    enzimos_server_protocol::SmartOperation::SmartFolderPresetSet,
+                    &digest,
+                    steps,
+                )?;
+            }
             "smart-folder-share" => {
                 let (folder, accounts) = super::readiness::validate(&layout, params)?;
                 let disks = layout
@@ -340,7 +356,7 @@ impl Query for Forecast {
         let layout = s.verified_layout(id)?;
         let revision = s.history(id)?.tip().cloned();
         if self.kind == "smart-pool-recovery-kit" {
-            let folders=layout.folders.iter().map(|f|json!({"id":f.id,"area":f.area,"subvolumeId":f.subvolume_id,"subvolumeUuid":f.subvolume_uuid,"retainedUntil":f.retained_until})).collect::<Vec<_>>();
+            let folders=layout.folders.iter().map(|f|json!({"id":f.id,"area":f.area,"subvolumeId":f.subvolume_id,"subvolumeUuid":f.subvolume_uuid,"retainedUntil":f.retained_until,"retainedFrom":f.retained_from})).collect::<Vec<_>>();
             return Ok(
                 json!({"schema":1,"revision":revision,"members":layout.members,"areas":layout.areas,"folders":folders,"readOnly":true}),
             );
@@ -458,6 +474,9 @@ pub fn register(
         return (registry, queries);
     };
     for kind in [
+        "smart-folder-preset-set",
+        "smart-folder-accept-conversion",
+        "smart-folder-restore-retained",
         "smart-folder-share",
         "smart-folder-create",
         "smart-folder-delete",

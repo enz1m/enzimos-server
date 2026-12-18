@@ -57,6 +57,9 @@ async fn forecast(
 
 /// The operations the web UI may plan.
 pub const OPERATIONS: &[&str] = &[
+    "smart-folder-preset-set",
+    "smart-folder-accept-conversion",
+    "smart-folder-restore-retained",
     "smart-folder-share",
     "smart-folder-create",
     "smart-folder-delete",

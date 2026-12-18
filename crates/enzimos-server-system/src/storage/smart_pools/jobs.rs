@@ -21,6 +21,14 @@ pub struct Job {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Step {
+    Transfer {
+        folder: String,
+        target: String,
+        retained: String,
+        until: i64,
+        manifest: String,
+        bound: u64,
+    },
     Reconfigure {
         area: String,
         source: String,

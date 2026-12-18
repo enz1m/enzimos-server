@@ -4,12 +4,14 @@
 pub mod activation;
 mod assembly;
 pub mod backend;
+mod conversion;
 mod folders;
 mod growth;
 pub mod health;
 pub mod jobs;
 mod journal;
 mod linux;
+mod manifest;
 mod media;
 pub mod placement;
 pub mod provision;
