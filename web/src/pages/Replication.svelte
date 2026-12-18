@@ -98,7 +98,7 @@
     {#if mode==="source"}
       <label>Dedicated filesystem<input bind:value={dataset} placeholder="tank/photos"/></label>
       <div class="line"><label>Five-field cron<input bind:value={cron}/></label><label>Time zone<input bind:value={zone}/></label></div>
-      <p>Choose a managed leaf filesystem with a finite ZFS quota. All contents travel over mutual TLS. Encrypted datasets use raw sends. Keep your own recovery key.</p>
+      <p>Choose a managed leaf filesystem with a finite ZFS quota. Set the quota when creating a dataset in Storage. All contents travel over mutual TLS. Encrypted datasets use raw sends. Keep your own recovery key.</p>
       <p>The destination owner must accept this offer. At most two temporary snapshots are held for seven days, subject to a 10 GiB snapshot budget, 85% pool fullness and at least 10 GiB free. A safety stop may require a new full send.</p>
     {:else}
       <Button disabled={busy} onclick={()=>run(async()=>{offers=await send<Offer[]>({action:"offers",peer});choice=offers[0]?.generation??"";if(!choice)message="No pending offers.";})}>Load offers</Button>

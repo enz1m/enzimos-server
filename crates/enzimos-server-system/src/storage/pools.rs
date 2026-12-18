@@ -378,7 +378,40 @@ pub fn mount_btrfs(name: &str, uuid: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// `dataset-create`: `{pool, name}`.
+fn dataset_quota(params: &Value, kind: &PoolKind) -> Result<Option<u64>, Refusal> {
+    if params["quotaGiB"].is_null() {
+        return Ok(None);
+    }
+    params["quotaGiB"]
+        .as_u64()
+        .filter(|n| *kind == PoolKind::Zfs && (1..=1_048_576).contains(n))
+        .map(Some)
+        .ok_or_else(|| {
+            Refusal(
+                "request-invalid",
+                "Use a whole ZFS dataset quota between 1 and 1048576 GiB".into(),
+            )
+        })
+}
+
+#[test]
+fn quota_is_optional_and_only_for_new_zfs_filesystems() {
+    assert_eq!(dataset_quota(&json!({}), &PoolKind::Zfs).unwrap(), None);
+    let params = json!({"quotaGiB":12});
+    assert_eq!(dataset_quota(&params, &PoolKind::Zfs).unwrap(), Some(12));
+    assert!(dataset_quota(&params, &PoolKind::Btrfs).is_err());
+    for v in [
+        json!(0),
+        json!(-1),
+        json!(1.5),
+        json!("none"),
+        json!(1048577),
+    ] {
+        assert!(dataset_quota(&json!({"quotaGiB":v}), &PoolKind::Zfs).is_err());
+    }
+}
+
+/// `dataset-create`: `{pool, name, quotaGiB?}`.
 pub struct DatasetCreate {
     pub state: StateFiles,
 }
@@ -413,7 +446,7 @@ impl Provider for DatasetCreate {
             return Err(Refusal("name-taken", format!("{full} exists")));
         }
         Ok(
-            json!({ "pool": pool_name, "name": name, "dataset": full, "path": path, "kind": pool.kind }),
+            json!({ "pool": pool_name, "name": name, "dataset": full, "path": path, "kind": pool.kind, "quotaGiB":dataset_quota(params,&pool.kind)? }),
         )
     }
 
@@ -429,10 +462,18 @@ impl Provider for DatasetCreate {
                 }
                 let durable = state.durable_checked()?;
                 let pool = find_pool(&durable, &pool_name)?;
+                let quota = dataset_quota(&plan, &pool.kind)?;
                 progress("creating");
                 let path = format!("{POOL_ROOT}/{full}");
                 match pool.kind {
-                    PoolKind::Zfs => run("command-failed", "zfs", &["create", &full])?,
+                    PoolKind::Zfs => match quota {
+                        Some(n) => run(
+                            "command-failed",
+                            "zfs",
+                            &["create", "-o", &format!("quota={n}G"), &full],
+                        )?,
+                        None => run("command-failed", "zfs", &["create", &full])?,
+                    },
                     PoolKind::Btrfs => {
                         run("command-failed", "btrfs", &["subvolume", "create", &path])?
                     }

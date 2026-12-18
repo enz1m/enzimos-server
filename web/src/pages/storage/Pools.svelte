@@ -64,10 +64,12 @@
   // New dataset.
   let datasetPool = $state<Pool | null>(null);
   let datasetOpen = $state(false);
+  let quota = $state("");
   let datasetName = $state("");
   function startDataset(pool: Pool) {
     datasetPool = pool;
     datasetName = "";
+    quota = "";
     datasetOpen = true;
   }
   // Parity for an adopted array.
@@ -334,12 +336,15 @@
   title={t("dataset-new-in", { pool: datasetPool?.name ?? "" })}
   confirm={t("dataset-create-confirm")}
   done={t("dataset-created", { name: datasetName })}
-  request={() => (datasetPool && NAME.test(datasetName) ? { operation: "dataset-create", params: { pool: datasetPool.name, name: datasetName } } : null)}
+  request={() => (datasetPool && NAME.test(datasetName) && (!quota || (/^[1-9]\d*$/.test(quota) && Number(quota)<=1048576)) ? { operation: "dataset-create", params: { pool: datasetPool.name, name: datasetName, ...(quota ? {quotaGiB:Number(quota)} : {}) } } : null)}
   ondone={onchanged}
 >
   {#snippet form()}
     <div class="form">
       <TextField label={t("dataset-name")} bind:value={datasetName} hint={t("dataset-hint")} error={datasetName && !NAME.test(datasetName) ? t("name-invalid") : undefined} />
+      {#if datasetPool?.kind === "zfs"}
+        <TextField label="Dataset quota in GiB (optional)" bind:value={quota} hint="Includes snapshots. Replication requires a finite quota and free space for snapshots." error={quota && (!/^[1-9]\d*$/.test(quota) || Number(quota)>1048576) ? "Enter a whole number from 1 to 1048576." : undefined} />
+      {/if}
     </div>
   {/snippet}
 </ChangeDialog>

@@ -55,7 +55,7 @@
   type ShareChange = { label: string; from?: string | null; to?: string | null };
   const shareChanges = $derived(!isApp && Array.isArray(plan.storage) ? (plan.storage as ShareChange[]).filter((c) => "to" in c) : []);
   const gpu = $derived(plan.gpu && typeof plan.gpu === "object" ? (plan.gpu as { from: boolean; to: boolean }) : null);
-  type Dependents = { shares: string[]; apps: { id: string; name: string }[]; backups: string | null; datasets: string[]; snapshots: number };
+  type Dependents = { replicas?: string[]; shares: string[]; apps: { id: string; name: string }[]; backups: string | null; datasets: string[]; snapshots: number };
   const dependents = $derived(plan.dependents as Dependents | undefined);
   const removedDisks = $derived((plan.removedDisks as PlanDisk[] | undefined) ?? []);
   const configureLines = $derived([
@@ -141,6 +141,11 @@
         {#if dependents.apps.length}<li>{t("plan-removes-apps", { apps: dependents.apps.map((a) => a.name).join(", ") })}</li>{/if}
         {#if dependents.backups}<li>{t("plan-removes-backups", { dataset: dependents.backups })}</li>{/if}
         {#if dependents.datasets.length}<li>{t("plan-removes-datasets", { datasets: dependents.datasets.join(", ") })}</li>{/if}
+        {#if dependents.replicas?.length}
+          <li><strong>All {dependents.replicas.length} replication datasets, recovery points and clones below will be permanently deleted.</strong>
+            <details><summary>Review names and GUIDs</summary>{#each dependents.replicas as identity}<div><code>{identity}</code></div>{/each}</details>
+          </li>
+        {/if}
         {#if dependents.snapshots}<li>{t("plan-removes-snapshots", { count: dependents.snapshots })}</li>{/if}
       </ul>
     {/if}
@@ -246,6 +251,7 @@
   {/if}
   {#if typeof plan.path === "string" && !isApp}
     <dl><dt>{t("plan-path")}</dt><dd>{plan.path}</dd></dl>
+    {#if typeof plan.quotaGiB === "number"}<dl><dt>Dataset quota including snapshots</dt><dd>{plan.quotaGiB} GiB</dd></dl>{/if}
   {/if}
   {#if layout}<p class="hint">{t(`layout-${layout}-hint`)}</p>{/if}
   {#if old}

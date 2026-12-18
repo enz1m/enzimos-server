@@ -962,6 +962,11 @@ impl Provider for PoolDestroy {
             ));
         }
         let (identity, disks) = live_pool(&self.state, &pool)?;
+        let replicas = if pool.kind == PoolKind::Zfs {
+            crate::replication::deletion_review(name)?
+        } else {
+            vec![]
+        };
         Ok(json!({
             "name": name,
             "confirm": name,
@@ -969,6 +974,7 @@ impl Provider for PoolDestroy {
             "kind": pool.kind,
             "destroys": true,
             "dependents": {
+                "replicas":replicas,
                 "shares": deps.shares,
                 "apps": deps.apps.iter().map(|(id, n)| json!({ "id": id, "name": n })).collect::<Vec<_>>(),
                 "backups": deps.backups,
@@ -1028,7 +1034,9 @@ fn destroy(
         })
         .unwrap_or_default();
     planned_apps.sort();
-    if list("shares") != sorted(deps.shares.clone())
+    if (pool.kind == PoolKind::Zfs
+        && planned["replicas"] != json!(crate::replication::deletion_review(&name)?))
+        || list("shares") != sorted(deps.shares.clone())
         || planned_apps != sorted(app_ids.clone())
         || list("datasets") != sorted(deps.datasets.clone())
         || planned["backups"].as_str() != deps.backups.as_deref()
