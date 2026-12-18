@@ -652,7 +652,11 @@ pub fn decide(
             }),
             emergency: true,
         });
-        let due = pending.is_some_and(|p| p.emergency && now >= p.at + EMERGENCY_GRACE_SECONDS);
+        // Due against the deadline in force from this sample on.
+        let due = start
+            .as_ref()
+            .or(pending)
+            .is_some_and(|p| now >= p.at + EMERGENCY_GRACE_SECONDS);
         return (start, false, due);
     }
     match pending {
@@ -702,6 +706,46 @@ fn boot_id() -> String {
         .to_owned()
 }
 
+/// At start, before anything can change the settings: a shutdown kept by
+/// this service before a restart, in this boot and for this UPS, goes on;
+/// anything else kept is dropped. Later calls do nothing.
+pub fn load_pending(store: &Store) {
+    let mut watch = WATCH.lock().expect("ups lock");
+    if watch.loaded {
+        return;
+    }
+    let kept: Option<Kept> = std::fs::read(PENDING)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok());
+    load_into(
+        &mut watch,
+        kept,
+        &boot_id(),
+        store.read().target().as_deref(),
+    );
+    if watch.shutdown.is_none() {
+        forget_kept();
+    }
+}
+
+fn load_into(watch: &mut Watch, kept: Option<Kept>, boot: &str, target: Option<&str>) {
+    watch.loaded = true;
+    if let Some(k) = kept.filter(|k| kept_applies(k, boot, target)) {
+        watch.target = Some(k.target);
+        watch.shutdown = Some(k.shutdown);
+        watch.on_battery_since = k.on_battery_since;
+        watch.fsd_at = k.fsd_at;
+    }
+}
+
+fn forget_kept() {
+    match std::fs::remove_file(PENDING) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => tracing::warn!(error = %e, "the saved UPS shutdown couldn't be removed"),
+    }
+}
+
 /// Saves the shutdown on its way, or forgets the saved one.
 fn keep(watch: &Watch) {
     match (&watch.shutdown, &watch.target) {
@@ -713,15 +757,15 @@ fn keep(watch: &Watch) {
                 on_battery_since: watch.on_battery_since,
                 fsd_at: watch.fsd_at,
             };
-            let _ = write_private(
+            if let Err(e) = write_private(
                 Path::new(PENDING),
                 &serde_json::to_vec(&kept).expect("json"),
                 0o600,
-            );
+            ) {
+                tracing::warn!(error = %e.1, "the UPS shutdown on its way couldn't be saved");
+            }
         }
-        _ => {
-            let _ = std::fs::remove_file(PENDING);
-        }
+        _ => forget_kept(),
     }
 }
 
@@ -788,28 +832,7 @@ pub fn tick(store: &Store, now: i64) {
             }
         }
     }
-    // A shutdown kept by this service before a restart, in this boot and
-    // for this UPS, goes on; anything else kept is dropped.
-    {
-        let mut watch = WATCH.lock().expect("ups lock");
-        if !watch.loaded {
-            watch.loaded = true;
-            let kept: Option<Kept> = std::fs::read(PENDING)
-                .ok()
-                .and_then(|b| serde_json::from_slice(&b).ok());
-            match kept.filter(|k| kept_applies(k, &boot_id(), s.target().as_deref())) {
-                Some(k) => {
-                    watch.target = Some(k.target);
-                    watch.shutdown = Some(k.shutdown);
-                    watch.on_battery_since = k.on_battery_since;
-                    watch.fsd_at = k.fsd_at;
-                }
-                None => {
-                    let _ = std::fs::remove_file(PENDING);
-                }
-            }
-        }
-    }
+    load_pending(store);
     // Read before deciding, outside the lock: a slow UPS holds up nothing.
     let read = s.target().and_then(|t| read_status(&t).map(|v| (t, v)));
     let mut watch = WATCH.lock().expect("ups lock");
@@ -1146,6 +1169,68 @@ mod tests {
         assert!(!kept_applies(&kept, "b1", Some("ups@localhost")));
         assert!(!kept_applies(&kept, "b1", None));
         assert!(!kept_applies(&kept, "", Some("apc@nas:3493")));
+    }
+
+    #[test]
+    fn a_save_before_the_first_tick_keeps_the_shutdown() {
+        let target = "apc@nas:3493";
+        let kept = Kept {
+            boot: "b1".into(),
+            target: target.into(),
+            shutdown: Shutdown {
+                reason: "battery at 40%".into(),
+                at: 160,
+                emergency: false,
+            },
+            on_battery_since: Some(100),
+            fsd_at: None,
+        };
+        let mut watch = Watch {
+            loaded: false,
+            target: None,
+            fsd_at: None,
+            on_battery_since: None,
+            shutdown: None,
+            cancelled_at: None,
+            checked: 0,
+            swept: false,
+        };
+        // Loaded at start; then the owner saves the same UPS before the
+        // watcher's first look.
+        load_into(&mut watch, Some(kept.clone()), "b1", Some(target));
+        watch.follow(Some(target.into()));
+        assert_eq!(watch.shutdown.as_ref(), Some(&kept.shutdown));
+        // The UPS stays silent: the deadline still comes.
+        let s = Settings::default();
+        assert_eq!(
+            decide(
+                &s,
+                &json!({"state": "unknown"}),
+                None,
+                watch.shutdown.as_ref(),
+                160
+            ),
+            (None, false, true)
+        );
+        // Another UPS saved instead drops it.
+        watch.follow(Some("ups@localhost".into()));
+        assert!(watch.shutdown.is_none());
+    }
+
+    #[test]
+    fn a_low_battery_at_the_end_of_the_grace_powers_off_at_once() {
+        let s = Settings::default();
+        let warned = Shutdown {
+            reason: "battery at 40%".into(),
+            at: 100,
+            emergency: false,
+        };
+        // NUT was asked at 100; at 160 its grace is over and the UPS reports
+        // a low battery for the first time.
+        let (start, _, due) = decide(&s, &json!({"state": "low"}), Some(0), Some(&warned), 160);
+        assert_eq!(start.map(|p| (p.at, p.emergency)), Some((100, true)));
+        assert!(due);
+        assert_eq!(power_action(true, true, Some(100), 160), PowerOff::Direct);
     }
 
     #[test]

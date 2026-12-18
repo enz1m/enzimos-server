@@ -248,6 +248,9 @@ async fn main() -> ExitCode {
                     state: storage.clone(),
                 }),
         );
+    // A UPS shutdown that was on its way before a restart is back in hand
+    // before anything can change the UPS settings.
+    enzimos_server_system::ups::load_pending(&enzimos_server_system::ups::Store::system());
     let built = zbus::connection::Builder::system()
         .serve_at(OBJECT_PATH, service)
         .name(BUS_NAME)
