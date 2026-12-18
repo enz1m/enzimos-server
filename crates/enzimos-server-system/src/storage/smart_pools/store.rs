@@ -219,6 +219,10 @@ impl Store {
         Self::load(journal)
     }
 
+    pub(super) fn for_dispatch(mount: IntentMount) -> Result<Self> {
+        Self::load(Journal::for_dispatch(mount)?)
+    }
+
     pub fn open(mount: IntentMount) -> Result<Self> {
         Self::load(Journal::open(mount)?)
     }

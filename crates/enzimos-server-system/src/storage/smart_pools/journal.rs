@@ -95,6 +95,16 @@ impl Journal {
         Ok(journal)
     }
 
+    /// Only the dispatcher can wait here, before granting a permit. It
+    /// holds neither the queue nor the gate. Short status reads must not
+    /// abort an in-progress client upload. Recheck the mount after waiting.
+    pub(super) fn for_dispatch(mount: IntentMount) -> Result<Self> {
+        let journal = Self::pin(mount, false)?;
+        lock_dispatch(&journal.root, std::time::Duration::from_secs(2))?;
+        journal.check()?;
+        Ok(journal)
+    }
+
     // The loss watcher must not wait behind a foreground scrub. It only
     // reads atomically published heads and creates a per-decision fence.
     pub(super) fn pin(mount: IntentMount, rescue: bool) -> Result<Self> {
@@ -586,4 +596,40 @@ fn rejects_a_fallback_directory_or_a_different_mount() {
         258,
         true
     ));
+}
+
+fn lock_dispatch(root: &File, budget: std::time::Duration) -> Result<()> {
+    use std::{
+        fs::TryLockError,
+        time::{Duration, Instant},
+    };
+    let start = Instant::now();
+    loop {
+        match root.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(TryLockError::WouldBlock) if start.elapsed() < budget => {
+                std::thread::sleep(
+                    Duration::from_millis(10).min(budget.saturating_sub(start.elapsed())),
+                );
+            }
+            Err(error) => return Err(unavailable(error)),
+        }
+    }
+}
+
+#[test]
+fn dispatcher_only_retries_transient_contention_within_budget() {
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let owner = File::open(dir.path()).unwrap();
+    let pending = File::open(dir.path()).unwrap();
+    owner.try_lock().unwrap();
+    assert!(lock_dispatch(&pending, Duration::ZERO).is_err());
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(20));
+        drop(owner);
+    });
+    lock_dispatch(&pending, Duration::from_secs(1)).unwrap();
+    release.join().unwrap();
+    assert!(File::open(dir.path()).unwrap().try_lock().is_err());
 }

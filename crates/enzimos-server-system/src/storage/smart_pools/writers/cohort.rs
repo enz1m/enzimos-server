@@ -412,7 +412,7 @@ impl Pending {
         let pool = &cohort.revision.pool;
         // Never hold the queue or registry lock while acquiring Store.
         let prepared = (|| {
-            let store = Store::open(mount)?;
+            let store = Store::for_dispatch(mount)?;
             let (id, folder) = readiness::bound_folder(&client.request().folder)?;
             require(&id == pool, "folder moved while queued")?;
             let cost = client
