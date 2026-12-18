@@ -309,7 +309,16 @@ pub(super) fn apply(j: &Job, step: &Step) -> Result<()> {
         }
         command("btrfs", &["filesystem", "sync", &root])?;
     }
-    convert(&root, &next)
+    convert(&root, &next)?;
+    // btrfs can finish with the outgoing superblock invalidations and
+    // secondary superblocks on surviving legs still in volatile caches.
+    // The removed leg is no longer covered by syncfs on the live mount.
+    for m in &j.layout.members {
+        if a.legs.contains(&m.records_guid) || next.legs.contains(&m.records_guid) {
+            super::linux::open_pv(m)?.sync_all().map_err(unavailable)?;
+        }
+    }
+    Ok(())
 }
 impl Store {
     pub(super) fn run_topology(&mut self, j: &Job, provider: &mut impl Provider) -> Result<()> {
@@ -350,6 +359,8 @@ impl Store {
                     let root = area_path(j, id)?;
                     if !mounted(&root, id, 5)? {
                         let mut done = projected(a, source, target.as_deref())?;
+                        let missing = j.layout.retired.iter().any(|m| &m.records_guid == source);
+                        let mut replacement = false;
                         if let Some(t) = target
                             && let Some(uuid) = std::path::Path::new(&activation::lv_path(
                                 &j.pool,
@@ -368,16 +379,31 @@ impl Store {
                             .transpose()?
                             .flatten()
                         {
+                            replacement = true;
                             done.devices
                                 .get_mut(t)
                                 .ok_or_else(|| invalid("missing target"))?
                                 .uuid = uuid;
                         }
-                        let v = activation::probe(&j.pool, &j.layout, a)
-                            .or_else(|_| activation::probe(&j.pool, &j.layout, &done))?;
+                        // Never mount the former device when a replacement
+                        // carrying the same devid also survived the cut.
+                        let old = !missing
+                            && present(
+                                &activation::lv_path(&j.pool, member(j, source)?, id),
+                                id,
+                                a.devices[source].devid,
+                            )?
+                            .is_some();
+                        let completed =
+                            relocation_complete(old, replacement, missing, target.is_some())?;
+                        let v = activation::probe(
+                            &j.pool,
+                            &j.layout,
+                            if completed { &done } else { a },
+                        )?;
                         require(v.status.readable, "no authoritative source")?;
                         activation::private_dir(&root)?;
-                        let opts = if j.layout.retired.iter().any(|m| &m.records_guid == source) {
+                        let opts = if missing && !completed {
                             "ro,degraded,rescue=nologreplay,nodev,nosuid,noexec,subvolid=5"
                         } else {
                             "rw,nodev,nosuid,noexec,subvolid=5"
@@ -460,4 +486,36 @@ impl Store {
             .collect::<Result<Vec<_>>>()?;
         self.finish_folder(j, &next, &disks)
     }
+}
+
+fn relocation_complete(
+    old: bool,
+    replacement: bool,
+    missing: bool,
+    replacing: bool,
+) -> Result<bool> {
+    require(
+        !(old && replacement),
+        "ambiguous old and replacement signatures",
+    )?;
+    if replacing {
+        require(
+            old || missing || replacement,
+            "neither replacement leg is verified",
+        )?;
+        Ok(replacement)
+    } else {
+        Ok(!old)
+    }
+}
+#[test]
+fn relocation_recovery_requires_an_unambiguous_device_map() {
+    assert!(relocation_complete(true, true, false, true).is_err());
+    assert!(relocation_complete(false, false, false, true).is_err());
+    assert!(!relocation_complete(true, false, false, true).unwrap());
+    assert!(relocation_complete(false, true, false, true).unwrap());
+    assert!(!relocation_complete(false, false, true, true).unwrap());
+    assert!(relocation_complete(false, true, true, true).unwrap());
+    assert!(relocation_complete(false, false, false, false).unwrap());
+    assert!(!relocation_complete(true, false, false, false).unwrap());
 }

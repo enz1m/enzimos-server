@@ -23,6 +23,11 @@ pub(super) fn lvm(program: &str, args: &[&str]) -> Result<String> {
 /// cache. Pin the verified PV and flush it before the job can record
 /// success or issue a dependent filesystem or membership change.
 pub(super) fn mutate_pv(m: &Member, program: &str, args: &[&str]) -> Result<()> {
+    let device = open_pv(m)?;
+    lvm(program, args)?;
+    device.sync_all().map_err(unavailable)
+}
+pub(super) fn open_pv(m: &Member) -> Result<std::fs::File> {
     use std::os::unix::fs::FileTypeExt;
     let device = std::fs::File::open(pv(m)).map_err(unavailable)?;
     require(
@@ -33,8 +38,7 @@ pub(super) fn mutate_pv(m: &Member, program: &str, args: &[&str]) -> Result<()> 
             .is_block_device(),
         "PV is not a block device",
     )?;
-    lvm(program, args)?;
-    device.sync_all().map_err(unavailable)
+    Ok(device)
 }
 
 pub(super) fn member<'a>(j: &'a Job, id: &str) -> Result<&'a Member> {
