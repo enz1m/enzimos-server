@@ -7,7 +7,7 @@
 //! the pool, so it is only added as a mirror. Data vdevs add space and match
 //! the pool's redundancy.
 
-use enzimos_server_protocol::{PoolKind, PoolLayout, PoolVdev, StorageDisk};
+use enzimos_server_protocol::{DiskRole, PoolKind, PoolLayout, PoolVdev, StorageDisk};
 use serde_json::{Value, json};
 
 use super::pools::{PlannedDisk, capacity, check_identities, select_empty};
@@ -489,18 +489,53 @@ impl Provider for PoolRemoveDevice {
     }
 }
 
+/// The devices a wipe may touch, from `lsblk -nrpo NAME,TYPE,MOUNTPOINT`
+/// of the disk: the disk and its plain partitions, partitions first. Anything
+/// else under it (an open LUKS mapping, LVM, RAID) or anything mounted means
+/// the disk is in use, and nothing is wiped.
+pub fn wipe_targets(listing: &str) -> Result<Vec<String>, Refusal> {
+    let busy = |why: String| Refusal("disk-busy", why);
+    let mut out = Vec::new();
+    for line in listing.lines().filter(|l| !l.trim().is_empty()) {
+        let mut fields = line.split(' ');
+        let name = fields.next().unwrap_or_default();
+        let kind = fields.next().unwrap_or_default();
+        let mount = fields.next().unwrap_or_default();
+        if !matches!(kind, "disk" | "part") {
+            return Err(busy(format!("{name} is in use ({kind})")));
+        }
+        if !mount.is_empty() {
+            return Err(busy(format!("{name} is mounted")));
+        }
+        out.push(name.to_owned());
+    }
+    out.reverse();
+    Ok(out)
+}
+
 /// Clears every signature from a disk and its partitions, so it shows as
-/// empty, and has the kernel forget the partitions.
+/// empty, and has the kernel forget the partitions. Refuses a disk with
+/// anything holding it or mounted.
 pub fn wipe(by_id: &str) -> Result<(), Refusal> {
-    let listed = run("command-failed", "lsblk", &["-nrpo", "NAME", by_id])?;
-    let mut devices: Vec<&str> = listed
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect();
-    // Partitions first, then the disk's own table.
-    devices.reverse();
-    for device in devices {
+    let listed = run(
+        "command-failed",
+        "lsblk",
+        &["-nrpo", "NAME,TYPE,MOUNTPOINT", by_id],
+    )?;
+    let devices = wipe_targets(&listed)?;
+    for device in &devices {
+        let name = device.trim_start_matches("/dev/");
+        let holders = std::fs::read_dir(format!("/sys/class/block/{name}/holders"))
+            .map(|d| d.count())
+            .unwrap_or(0);
+        if holders > 0 {
+            return Err(Refusal(
+                "disk-busy",
+                format!("{device} is held by another device"),
+            ));
+        }
+    }
+    for device in &devices {
         run("command-failed", "wipefs", &["--all", "--force", device])?;
     }
     // The kernel keeps the old partitions until it reads the table again;
@@ -517,6 +552,96 @@ pub fn wipe(by_id: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// The whole disk a member path is on, as a kernel name (`sdb`).
+fn kernel_disk(path: &str) -> Option<String> {
+    let real = std::fs::canonicalize(path).ok()?;
+    let name = real.file_name()?.to_string_lossy().into_owned();
+    let parent = try_run("lsblk", &["-ndo", "PKNAME", real.to_str()?])
+        .map(|p| p.trim().to_owned())
+        .filter(|p| !p.is_empty());
+    Some(parent.unwrap_or(name))
+}
+
+/// A pool's identity (ZFS GUID, btrfs UUID) and the disks it is on now,
+/// from the pool itself rather than saved state.
+pub fn live_pool(
+    state: &StateFiles,
+    pool: &ManagedPool,
+) -> Result<(String, Vec<PlannedDisk>), Refusal> {
+    let gone = |why: &str| Refusal("pool-not-found", format!("{}: {why}", pool.name));
+    let (identity, paths): (String, Vec<String>) = match pool.kind {
+        PoolKind::Zfs => {
+            let guid = try_run("zpool", &["get", "-H", "-o", "value", "guid", &pool.name])
+                .map(|g| g.trim().to_owned())
+                .ok_or_else(|| gone("not imported"))?;
+            let (vdevs, _) = vdevs(&pool.name);
+            (guid, vdevs.into_iter().flat_map(|v| v.disks).collect())
+        }
+        PoolKind::Btrfs => {
+            let shown = try_run("btrfs", &["filesystem", "show", &pool.uuid])
+                .ok_or_else(|| gone("not found"))?;
+            let paths = shown
+                .lines()
+                .filter_map(|l| l.split(" path ").nth(1))
+                .map(|p| p.trim().to_owned())
+                .collect();
+            (pool.uuid.clone(), paths)
+        }
+        PoolKind::Array => return Err(Refusal("pool-unsupported", pool.name.clone())),
+    };
+    let inventory = inventory::gather(&state.durable())?;
+    let mut members: Vec<PlannedDisk> = Vec::new();
+    for path in paths {
+        let name = kernel_disk(&path).ok_or_else(|| gone(&format!("{path} can't be found")))?;
+        let found: Vec<&StorageDisk> = inventory.iter().filter(|d| d.disk.name == name).collect();
+        let [disk] = found[..] else {
+            return Err(gone(&format!("{path} is not one known disk")));
+        };
+        if disk.by_id.is_empty() {
+            return Err(Refusal(
+                "disk-no-identity",
+                format!("{name} has no stable identity"),
+            ));
+        }
+        if !members.iter().any(|m| m.id == disk.disk.id) {
+            members.push(PlannedDisk::of(disk));
+        }
+    }
+    if identity.is_empty() || members.is_empty() {
+        return Err(gone("no members"));
+    }
+    members.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok((identity, members))
+}
+
+/// Whether the reviewed pool is the same pool on the same disks now.
+pub fn check_review(
+    planned_identity: &str,
+    planned: &[PlannedDisk],
+    identity: &str,
+    live: &[PlannedDisk],
+) -> Result<(), Refusal> {
+    let key = |d: &PlannedDisk| {
+        (
+            d.id.clone(),
+            d.by_id.clone(),
+            d.serial.clone(),
+            d.size_bytes,
+        )
+    };
+    let mut a: Vec<_> = planned.iter().map(key).collect();
+    let mut b: Vec<_> = live.iter().map(key).collect();
+    a.sort();
+    b.sort();
+    if planned_identity != identity || a != b {
+        return Err(Refusal(
+            "plan-stale",
+            "the pool or its disks changed since the review; review the deletion again".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// What deleting a pool takes with it.
 struct Dependents {
     shares: Vec<String>,
@@ -524,6 +649,10 @@ struct Dependents {
     backups: Option<String>,
     datasets: Vec<String>,
     snapshots: usize,
+    /// Docker keeps every app's images here.
+    docker: bool,
+    /// Apps on other pools that need Docker's files on this one.
+    docker_users: Vec<String>,
 }
 
 fn dependents(state: &StateFiles, apps: &Apps, pool: &ManagedPool) -> Dependents {
@@ -531,6 +660,16 @@ fn dependents(state: &StateFiles, apps: &Apps, pool: &ManagedPool) -> Dependents
     let prefix = format!("{}/", pool.name);
     let path = format!("{POOL_ROOT}/{}", pool.name);
     let inside = |p: &str| p == path || p.starts_with(&format!("{path}/"));
+    let docker_here = Apps::docker_root().is_some_and(|r| inside(&r));
+    let docker_users: Vec<String> = if docker_here {
+        apps.installed()
+            .into_iter()
+            .filter(|(i, _)| i.pool != pool.name && !i.storage.values().any(|p| inside(p)))
+            .map(|(i, _)| i.name)
+            .collect()
+    } else {
+        Vec::new()
+    };
     let snapshots = match pool.kind {
         PoolKind::Zfs => try_run(
             "zfs",
@@ -561,6 +700,8 @@ fn dependents(state: &StateFiles, apps: &Apps, pool: &ManagedPool) -> Dependents
             .map(|p| p.datasets.into_iter().map(|d| d.name).collect())
             .unwrap_or_default(),
         snapshots,
+        docker: docker_here,
+        docker_users,
     }
 }
 
@@ -593,21 +734,20 @@ impl Provider for PoolDestroy {
             ));
         }
         let deps = dependents(&self.state, &self.apps, &pool);
-        let inventory = inventory::gather(&self.state.durable())?;
-        let disks: Vec<PlannedDisk> = inventory
-            .iter()
-            .filter(|d| pool.disks.contains(&d.disk.id))
-            .map(|d| PlannedDisk {
-                id: d.disk.id.clone(),
-                by_id: d.by_id.clone(),
-                model: d.disk.model.clone(),
-                serial: d.disk.serial.clone(),
-                size_bytes: d.disk.size_bytes,
-            })
-            .collect();
+        if !deps.docker_users.is_empty() {
+            return Err(Refusal(
+                "pool-in-use",
+                format!(
+                    "Docker keeps the files of every app on this pool, including {}; remove those apps first",
+                    deps.docker_users.join(", ")
+                ),
+            ));
+        }
+        let (identity, disks) = live_pool(&self.state, &pool)?;
         Ok(json!({
             "name": name,
             "confirm": name,
+            "identity": identity,
             "kind": pool.kind,
             "destroys": true,
             "dependents": {
@@ -649,11 +789,17 @@ fn destroy(
     }
     let deps = dependents(state, apps, &pool);
     let planned = &plan["dependents"];
-    let same = |key: &str, now: Vec<String>| {
-        serde_json::from_value::<Vec<String>>(planned[key].clone()).unwrap_or_default() == now
+    let list = |key: &str| {
+        let mut v = serde_json::from_value::<Vec<String>>(planned[key].clone()).unwrap_or_default();
+        v.sort();
+        v
+    };
+    let sorted = |mut v: Vec<String>| {
+        v.sort();
+        v
     };
     let app_ids: Vec<String> = deps.apps.iter().map(|(id, _)| id.clone()).collect();
-    let planned_apps: Vec<String> = planned["apps"]
+    let mut planned_apps: Vec<String> = planned["apps"]
         .as_array()
         .map(|a| {
             a.iter()
@@ -661,7 +807,13 @@ fn destroy(
                 .collect()
         })
         .unwrap_or_default();
-    if !same("shares", deps.shares.clone()) || planned_apps != app_ids {
+    planned_apps.sort();
+    if list("shares") != sorted(deps.shares.clone())
+        || planned_apps != sorted(app_ids.clone())
+        || list("datasets") != sorted(deps.datasets.clone())
+        || planned["backups"].as_str() != deps.backups.as_deref()
+        || !deps.docker_users.is_empty()
+    {
         return Err(Refusal(
             "plan-stale",
             "what uses the pool changed since the review".into(),
@@ -669,25 +821,56 @@ fn destroy(
     }
     let disks: Vec<PlannedDisk> = serde_json::from_value(plan["disks"].clone())
         .map_err(|e| Refusal("plan-invalid", e.to_string()))?;
+    let (identity, live) = live_pool(state, &pool)?;
+    check_review(
+        plan["identity"].as_str().unwrap_or_default(),
+        &disks,
+        &identity,
+        &live,
+    )?;
+    // Stop first and keep everything recorded: if the pool can't be
+    // destroyed, the shares and apps come back as they were.
     progress("pool-stop-apps");
     for id in &app_ids {
-        crate::apps::uninstall(apps, id)?;
+        apps.stop_app(id);
     }
     progress("pool-remove-shares");
     let prefix = format!("{name}/");
+    let saved_shares = state.durable().shares;
     state.update_durable(|s| {
         s.shares.retain(|x| !deps.shares.contains(&x.name));
-        if s.backups.as_ref().is_some_and(|b| b.starts_with(&prefix)) {
-            s.backups = None;
-        }
         Ok(())
     })?;
     super::shares::apply(state)?;
+    let undo = |why: Refusal| {
+        let _ = state.update_durable(|s| {
+            s.shares = saved_shares.clone();
+            Ok(())
+        });
+        let _ = super::shares::apply(state);
+        if deps.docker {
+            let _ = try_run("systemctl", &["start", "docker.service"]);
+        }
+        for id in &app_ids {
+            apps.start(id);
+        }
+        why
+    };
+    // Docker holds its files open; with them on this pool it stops first.
+    if deps.docker {
+        let _ = try_run("systemctl", &["stop", "docker.service", "docker.socket"]);
+    }
+    if deps.backups.is_some() {
+        // The device backups' bind mount (btrfs) goes before the pool.
+        let _ = try_run("systemctl", &["disable", "--now", "srv-backups.mount"]);
+        let _ = std::fs::remove_file("/etc/systemd/system/srv-backups.mount");
+        let _ = try_run("systemctl", &["daemon-reload"]);
+    }
     progress("pool-destroy");
     let path = format!("{POOL_ROOT}/{name}");
     match pool.kind {
         PoolKind::Zfs => {
-            run("destroy-failed", "zpool", &["destroy", "-f", &name])?;
+            run("destroy-failed", "zpool", &["destroy", "-f", &name]).map_err(undo)?;
         }
         PoolKind::Btrfs => {
             let unit = run(
@@ -701,15 +884,30 @@ fn destroy(
             let _ = std::fs::remove_file(format!("/etc/systemd/system/{unit}"));
             let _ = try_run("systemctl", &["daemon-reload"]);
             if try_run("findmnt", &["-n", &path]).is_some() {
-                run("destroy-failed", "umount", &[&path])?;
+                run("destroy-failed", "umount", &[&path]).map_err(undo)?;
             }
         }
         PoolKind::Array => {}
     }
-    progress("pool-wipe");
-    for disk in &disks {
-        wipe(&disk.by_id)?;
+    // The pool is gone: its apps, backups setting and Docker's storage go
+    // with it.
+    for id in &app_ids {
+        if deps.docker || crate::apps::uninstall(apps, id).is_err() {
+            apps.forget_app(id);
+        }
     }
+    if deps.docker {
+        Apps::forget_docker_root();
+    }
+    state.update_durable(|s| {
+        if s.backups.as_ref().is_some_and(|b| b.starts_with(&prefix)) {
+            s.backups = None;
+        }
+        Ok(())
+    })?;
+    // The pool is gone from the system, so it goes from the saved state
+    // before any wipe: a disk that can't be wiped must not leave a pool
+    // behind that no longer exists.
     let _ = std::fs::remove_dir(&path);
     state.update_durable(|s| {
         s.pools.retain(|p| p.name != name);
@@ -718,7 +916,48 @@ fn destroy(
         s.checks.retain(|k, _| !k.starts_with(&prefix));
         Ok(())
     })?;
+    progress("pool-wipe");
+    // Only the disks the review named and the pool was on, each checked
+    // again: the same disk, holding nothing but what this pool left.
+    let now = inventory::gather(&state.durable())?;
+    for disk in &disks {
+        let found = now
+            .iter()
+            .find(|d| d.disk.id == disk.id && d.by_id == disk.by_id && d.disk.serial == disk.serial)
+            .ok_or_else(|| Refusal("disk-not-found", format!("{} is gone", disk.by_id)))?;
+        let fs_uuid = try_run("blkid", &["-o", "value", "-s", "UUID", &disk.by_id]);
+        if !left_by_pool(
+            &found.role,
+            pool.kind,
+            &identity,
+            fs_uuid.as_deref().map(str::trim),
+        ) {
+            return Err(Refusal(
+                "disk-busy",
+                format!("{} belongs to something else now; not wiped", disk.by_id),
+            ));
+        }
+        wipe(&disk.by_id)?;
+    }
     Ok(json!({ "destroyed": name, "disks": disks.len() }))
+}
+
+/// Whether a disk a deleted pool was on holds nothing but what that pool
+/// left: no signature, or the pool's own ZFS label or btrfs file system.
+pub fn left_by_pool(
+    role: &DiskRole,
+    kind: PoolKind,
+    identity: &str,
+    fs_uuid: Option<&str>,
+) -> bool {
+    match role {
+        DiskRole::Empty => true,
+        DiskRole::ZfsMember { guid, .. } => {
+            kind == PoolKind::Zfs && !identity.is_empty() && guid == identity
+        }
+        DiskRole::Pool { .. } | DiskRole::System => false,
+        _ => kind == PoolKind::Btrfs && !identity.is_empty() && fs_uuid == Some(identity),
+    }
 }
 
 #[cfg(test)]
@@ -839,5 +1078,86 @@ errors: No known data errors
             .is_err()
         );
         assert!(add_commands(&pool(PoolLayout::Mirror), "log", &[disk(1)]).is_err());
+    }
+
+    fn member(id: &str, serial: &str) -> PlannedDisk {
+        PlannedDisk {
+            id: id.into(),
+            by_id: format!("/dev/disk/by-id/ata-{serial}"),
+            model: "M".into(),
+            serial: serial.into(),
+            size_bytes: 1 << 40,
+        }
+    }
+
+    #[test]
+    fn a_deleted_pool_s_disks_may_carry_only_its_own_label() {
+        let member = |guid: &str| DiskRole::ZfsMember {
+            pool: "old".into(),
+            guid: guid.into(),
+            last_host: "tower".into(),
+        };
+        // ZFS keeps the destroyed pool's label on its disks.
+        assert!(left_by_pool(&member("42"), PoolKind::Zfs, "42", None));
+        assert!(!left_by_pool(&member("7"), PoolKind::Zfs, "42", None));
+        assert!(left_by_pool(&DiskRole::Empty, PoolKind::Zfs, "42", None));
+        assert!(!left_by_pool(
+            &DiskRole::Pool {
+                pool: "fast".into()
+            },
+            PoolKind::Zfs,
+            "42",
+            None
+        ));
+        assert!(!left_by_pool(
+            &DiskRole::System,
+            PoolKind::Btrfs,
+            "u",
+            Some("u")
+        ));
+        let plain = DiskRole::Unknown {
+            reason: "btrfs".into(),
+        };
+        assert!(left_by_pool(&plain, PoolKind::Btrfs, "u-1", Some("u-1")));
+        assert!(!left_by_pool(&plain, PoolKind::Btrfs, "u-1", Some("u-2")));
+        assert!(!left_by_pool(&plain, PoolKind::Zfs, "u-1", Some("u-1")));
+    }
+
+    #[test]
+    fn a_stale_deletion_review_is_refused() {
+        let reviewed = [member("wwn-a", "A"), member("wwn-b", "B"), member("wwn-c", "C")];
+        // The same pool on the same disks, in another order: fine.
+        let now = [member("wwn-c", "C"), member("wwn-a", "A"), member("wwn-b", "B")];
+        assert!(check_review("123", &reviewed, "123", &now).is_ok());
+        // The cache disk went elsewhere after the review: its slot is now
+        // another disk's, which must not be wiped.
+        let moved = [member("wwn-a", "A"), member("wwn-b", "B")];
+        assert_eq!(
+            check_review("123", &reviewed, "123", &moved).unwrap_err().0,
+            "plan-stale"
+        );
+        // Another pool with the same name.
+        assert_eq!(
+            check_review("123", &reviewed, "999", &now).unwrap_err().0,
+            "plan-stale"
+        );
+        // A swapped disk behind the same id path.
+        let swapped = [member("wwn-a", "A"), member("wwn-b", "B"), member("wwn-c", "X")];
+        assert!(check_review("123", &reviewed, "123", &swapped).is_err());
+    }
+
+    #[test]
+    fn wipes_touch_only_the_disk_and_its_plain_partitions() {
+        let plain = "/dev/sdb disk \n/dev/sdb1 part \n/dev/sdb9 part \n";
+        assert_eq!(
+            wipe_targets(plain).unwrap(),
+            ["/dev/sdb9", "/dev/sdb1", "/dev/sdb"]
+        );
+        let mapped = "/dev/sdb disk \n/dev/sdb1 part \n/dev/mapper/secret crypt \n";
+        assert_eq!(wipe_targets(mapped).unwrap_err().0, "disk-busy");
+        let mounted = "/dev/sdb disk \n/dev/sdb1 part /srv/data\n";
+        assert_eq!(wipe_targets(mounted).unwrap_err().0, "disk-busy");
+        let lvm = "/dev/sdb disk \n/dev/mapper/vg-lv lvm \n";
+        assert!(wipe_targets(lvm).is_err());
     }
 }

@@ -1686,6 +1686,31 @@ impl crate::update::AppControl for Apps {
 }
 
 impl Apps {
+    /// Stops an installed app's containers, keeping it installed.
+    pub fn stop_app(&self, id: &str) -> bool {
+        runtime::compose(id, &self.compose_file(id), &["stop"]).is_ok()
+    }
+
+    /// Forgets an app whose containers and images went with their pool.
+    pub fn forget_app(&self, id: &str) {
+        let _ = std::fs::remove_dir_all(self.dir(id));
+    }
+
+    /// Where Docker keeps images and containers, if it has been set.
+    pub fn docker_root() -> Option<String> {
+        let config: Value = serde_json::from_slice(&std::fs::read(DOCKER_CONFIG).ok()?).ok()?;
+        config["data-root"].as_str().map(String::from)
+    }
+
+    /// Forgets Docker's storage after the pool holding it is gone; the next
+    /// app sets it up again on its own pool.
+    pub fn forget_docker_root() {
+        let _ = std::process::Command::new("systemctl")
+            .args(["disable", "--now", "docker.service", "docker.socket"])
+            .output();
+        let _ = std::fs::remove_file(DOCKER_CONFIG);
+    }
+
     /// Starts an installed app again.
     pub fn start(&self, id: &str) -> bool {
         self.read(id).is_some()

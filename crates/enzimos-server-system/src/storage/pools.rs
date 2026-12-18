@@ -23,7 +23,7 @@ pub struct PlannedDisk {
 }
 
 impl PlannedDisk {
-    fn of(disk: &StorageDisk) -> Self {
+    pub fn of(disk: &StorageDisk) -> Self {
         Self {
             id: disk.disk.id.clone(),
             by_id: disk.by_id.clone(),
