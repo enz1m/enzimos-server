@@ -42,6 +42,15 @@ for i,name in enumerate(users):
  sp.run(['smbpasswd','-s','-a',name],input=(pw+'\n')*2,text=True,check=True)
  accounts[name]=pw
 uids={secrets.token_hex(16):name for name in users}
+if os.getenv('CLASSIC'):
+ classic=pathlib.Path('/srv/classic')
+ assert classic.is_mount() and sp.check_output(['findmnt','-rn','-o','FSTYPE','--mountpoint',str(classic)],text=True).strip()=='btrfs'
+ os.chown(classic,20000,-1)
+ classic.chmod(0o770)
+ state=pathlib.Path('/var/lib/enzimos-server-system/storage.json')
+ state.parent.mkdir(exist_ok=True)
+ with state.open('x') as out:
+  json.dump({'shares':[dict(name='classic',path=str(classic),source='classic',readOnly=False,access=[dict(user='alice',level='write')])]},out)
 if os.getenv('ACLFAIL'):
  # Unmanaged content requires reconciliation and cannot be overwritten.
  (src/'existing').write_bytes(b'preserve')
@@ -58,6 +67,19 @@ if os.getenv('ACLFAIL'):
  print('PASS refused unverified permissions even after explicit refresh')
  raise SystemExit(0)
 op("smart-folder-share",pool=p,folder=f,users=users,principals=uids,editors=users[:2])
+def legs():
+ report=sp.check_output(["btrfs","filesystem","show","--raw",str(src.parent)],text=True)
+ return sorted(int(x.split()[3]) for x in report.splitlines() if x.strip().startswith("devid"))
+if os.getenv('EXHAUST'):
+ def remaining():
+  report=sp.check_output(['pvs','--devicesfile','enzimos-pools.devices','--noheadings','-o','vg_free_count'],text=True)
+  free=[int(x) for x in report.split()]
+  assert len(free)==2
+  print('LEGS',legs(),'FREE EXTENTS',free)
+  return min(free)
+ start=remaining()
+if os.getenv('LOAD'):
+ print(sp.check_output(['btrfs','filesystem','show','--raw',str(src.parent)],text=True))
 def smb(name,cmd,deny=False):
  r=sp.run(['smbclient','//127.0.0.1/sp-'+f,'-U',name,'-m','SMB3','-c',cmd],capture_output=True,env=dict(os.environ,PASSWD=accounts[name]),timeout=95)
  print(name,cmd,r.returncode,(r.stdout+r.stderr).decode(errors='replace')[-240:])
@@ -78,9 +100,6 @@ assert (src/'report').read_bytes()==data
 smb('ben','del report')
 assert not (src/'report').exists()
 print('PASS editable SMB guest smoke')
-def legs():
- report=sp.check_output(["btrfs","filesystem","show","--raw",str(src.parent)],text=True)
- return sorted(int(x.split()[3]) for x in report.splitlines() if x.strip().startswith("devid"))
 if os.getenv("CONCURRENT"):
  if os.getenv("GROW"):
   before=legs()
@@ -145,7 +164,6 @@ if os.getenv('LOAD'):
  def digest_of(path):
   with open(path,'rb') as file:return hashlib.file_digest(file,'sha256').hexdigest()
  print('DIRTY',pathlib.Path('/proc/sys/vm/dirty_bytes').read_text().strip())
- print(sp.check_output(['btrfs','filesystem','show','--raw',str(src.parent)],text=True))
  starts=threading.Barrier(4,timeout=60)
  def load(i):
   name=['alice','ben'][i%2]
@@ -214,3 +232,45 @@ if os.getenv('RETIRE'):
  assert pathlib.Path('copy').read_bytes()==data
  assert not pathlib.Path('forbidden').exists() and not (src/'overwrite').exists()
  print('PASS retired active writer, revoked editor denied, remaining editor read-only')
+
+if os.getenv('CLASSIC'):
+ def classic_write(label):
+  result=sp.run(['smbclient','//127.0.0.1/classic','-U','alice','-m','SMB3','-c','put payload '+label],env=dict(os.environ,PASSWD=accounts['alice']),capture_output=True,timeout=25)
+  assert result.returncode==0 and (classic/label).read_bytes()==data,result
+  print('Classic verified',label)
+ classic_write('before')
+ smb('alice','put payload known')
+ assert (src/'known').read_bytes()==data
+ sp.run(['systemctl','kill','--signal=KILL','spf-m1.service'],check=True)
+ for _ in range(50):
+  if sp.run(['systemctl','is-active','--quiet','spf-m1.service']).returncode!=0:break
+  time.sleep(.1)
+ else:raise AssertionError('broker still active')
+ r=sp.run(['smbclient','//127.0.0.1/sp-'+f,'-U','alice','-m','SMB3','-c','put payload unconfirmed'],env=dict(os.environ,PASSWD=accounts['alice']),timeout=25,capture_output=True)
+ print('Smart stopped',r.returncode,(r.stdout+r.stderr)[-180:])
+ assert r.returncode!=0 and not (src/'unconfirmed').exists() and (src/'known').read_bytes()==data
+ classic_write('after')
+ print('PASS Classic independent during Smart broker loss')
+if os.getenv('EXHAUST'):
+ import shutil
+ assert shutil.disk_usage('.').free>(3500<<20)
+ smb('ben','put payload preserved')
+ with open('random-input','xb') as datafile:
+  for _ in range(2600):datafile.write(os.urandom(1048576))
+ window=['-b','8388608'] if os.getenv('SINGLE') else []
+ r=sp.run(['smbclient','//127.0.0.1/sp-'+f,'-U','alice','-m','SMB3','-t','150',*window,'-c','put random-input fill'],env=dict(os.environ,PASSWD=accounts['alice']),capture_output=True,timeout=4300)
+ print('FILL',r.returncode,(r.stdout+r.stderr)[-260:])
+ left=remaining()
+ assert r.returncode!=0 and b'NT_STATUS_DISK_FULL' in r.stdout+r.stderr
+ # 4 MiB extents. The 512 MiB recovery floor and a 512 MiB
+ # extension need 256 free extents per member.
+ if window:assert b'closing remote file' not in r.stdout+r.stderr
+ assert 128<=left<256 and (start-left)%128==0 and start>left
+ assert (src/'fill').stat().st_size>0
+ smb('ben','get preserved prior')
+ assert pathlib.Path('prior').read_bytes()==data
+ smb('alice','del fill')
+ assert not (src/'fill').exists()
+ smb('ben','put payload resumed')
+ assert (src/'resumed').read_bytes()==data
+ print('PASS exhaustion after last paired quantum, preserved witness, deletion and fresh write')

@@ -74,3 +74,21 @@ M1-M3Acl deliberately puts an unmanaged file in the unpublished folder
 before requesting editors. Verify the setup error, explicitly refresh the
 shares and inspect both the effective include and mount. No write list or
 writable mount may appear. This is a refusal test, not permission migration.
+
+M1-M3Reauth starts with the edit workload. After the reset it checks
+that a write fails before the new grant, renews the same editor roles,
+compares the unchanged ACL and owner, and tests another acknowledged write
+before revoking the connected editor. M1-M3Classic mounts blank fixture
+disk c as Btrfs and seeds the disposable guest's Classic share settings.
+Check Classic writes before and after the Smart service dies.
+
+M1-M3Exhaust starts with two 3 GiB members and a 512 MiB recovery floor.
+The paired legs can take exactly one additional growth step once the
+folder is published. Run exhaust-report.py with the resulting attempt
+directory. Require a local disk-full refusal followed by an intact prior
+file, successful deletion and another acknowledged write.
+
+M1-M3Close repeats M1-M3Exhaust with an 8 MiB client window. The
+default 16 MiB window can submit two outstanding writes. Do not conflate
+the status of a pipelined client's close with the server's admission
+decision. The single-request control additionally requires a clean close.

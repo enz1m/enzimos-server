@@ -53,6 +53,19 @@ if pathlib.Path('src0').exists():
   pathlib.Path(f'reply{i}').unlink()
 read('ben','same')
 print('PASS same identity reopen',digest)
+if os.getenv('REAUTH'):
+ pathlib.Path('pause-writer-verify').unlink(missing_ok=True)
+ smb('ben','put payload early',True)
+ assert not pathlib.Path(path).with_name('early').exists()
+ target=pathlib.Path(path)
+ rights=lambda: (target.stat().st_uid,os.getxattr(target,'system.posix_acl_access'))
+ original=rights()
+ result=op('smart-folder-share',pool=p,folder=f,users=list(uids.values()),principals=uids,editors=['alice','ben'])
+ assert not result['readOnly'] and rights()==original and identity()==prior
+ smb('ben','put payload renewed')
+ smb('alice','get renewed checked')
+ assert hashlib.sha256(pathlib.Path('checked').read_bytes()).hexdigest()==digest
+ print('PASS explicitly renewed same-role writers with unchanged ACLs after verification')
 held=sp.Popen(['smbclient','//127.0.0.1/sp-'+f,'-U','ben','-m','SMB3'],stdin=sp.PIPE,stdout=sp.PIPE,stderr=sp.STDOUT,env=dict(os.environ,PASSWD=accounts['ben']))
 held.stdin.write(b'get witness positive\n')
 held.stdin.flush()

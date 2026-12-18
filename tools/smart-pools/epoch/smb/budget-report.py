@@ -5,7 +5,7 @@ raw=re.sub(r'\x1b\[[0-9;]*m','',(p/'data/queuedfailed/out/service.log').read_tex
 s=(p.parent/(p.name+'.console.log')).read_text()
 def field(x,k):
  return int(re.search(r'\b'+k+r'=(\d+)',x)[1])
-d=[];m=[];times=[];g=[];counts={};steps=[]; slack=[]; payloads=0
+d=[];m=[];times=[];g=[];counts={};steps=[]; slack=[]; payloads=0; group_slack=[]
 for line in raw.splitlines():
  if "Smart writer growth" in line:
   g.append(field(line,'millis'))
@@ -18,6 +18,10 @@ for line in raw.splitlines():
  required=field(line,'metadata_charge')
  allocated=field(line,'allocated_metadata')
  reserve=field(line,'reserve')
+ extra=field(line,'data_slack') if 'data_slack=' in line else 0
+ if extra:
+  group_slack.append(extra)
+  assert field(line,'tail')>=reserve+extra+field(line,'data_charge')
  if required>allocated:
   chunk=reserve-(required-allocated)
   assert (1<<20)<=chunk<=(1<<30) and chunk%65536==0
@@ -38,4 +42,4 @@ if p.name.startswith(('M1-M3FullLoad-', 'M1-M3Load-')):
  assert payloads==expected and len(re.findall(r'^LOAD [0-3] 0 ',s,re.M))==4
 assert d and min(d)>=0 and min(m)>=0 and not counts.get('Full')
 assert s.count('CONCURRENT ACK')==4 and 'PASS revoked after restart' in s
-print(json.dumps(dict(samples=counts,leg_bytes=sizes,step_bytes=steps,min_chunk_slack=min(slack,default=None),min_data=min(d),min_metadata=min(m),max_gap=max((b-a).total_seconds() for a,b in zip(times,times[1:])),growth_ms=g,observed_p99_ms=(sorted(g)[math.ceil(.99*len(g))-1] if g else None),load=re.findall(r'^LOAD .+$',s,re.M)),indent=2))
+print(json.dumps(dict(samples=counts,leg_bytes=sizes,step_bytes=steps,min_chunk_slack=min(slack,default=None),max_data_slack=max(group_slack,default=None),min_data=min(d),min_metadata=min(m),max_gap=max((b-a).total_seconds() for a,b in zip(times,times[1:])),growth_ms=g,observed_p99_ms=(sorted(g)[math.ceil(.99*len(g))-1] if g else None),load=re.findall(r'^LOAD .+$',s,re.M)),indent=2))

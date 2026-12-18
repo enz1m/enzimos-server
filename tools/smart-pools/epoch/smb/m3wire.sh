@@ -20,5 +20,13 @@ done
 systemctl daemon-reload
 nft --version
 ip link set lo up
+if [[ ${CLASSIC:-} == 1 ]]; then
+ disk=$(fx_disk c)
+ test -b "$disk"
+ test -z "$(wipefs -n --noheadings "$disk")"
+ mkfs.btrfs -q "$disk"
+ mkdir -m750 /srv/classic
+ mount -o nodev,nosuid,noexec "$disk" /srv/classic
+fi
 touch smart-hook-verified
 exec env DRIVER=m3wire.py bash /root/spf/m1.sh
