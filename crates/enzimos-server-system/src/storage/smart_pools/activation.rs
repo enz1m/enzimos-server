@@ -417,7 +417,10 @@ impl Store {
             }
             let verified = probe(pool, &layout, a)?;
             let dir = path(pool, &a.fs_uuid);
-            let readonly = rescue || pool_degraded || !verified.status.writable;
+            let readonly = rescue
+                || layout.writers_active.is_some()
+                || pool_degraded
+                || !verified.status.writable;
             if rescue {
                 let mounted_ids = command("findmnt", &["-rn", "-o", "UUID"])?;
                 require(

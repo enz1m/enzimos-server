@@ -301,6 +301,7 @@ impl Store {
             .map_err(|e| changes.fail(e))?;
         }
         let layout = Layout {
+            writers_active: None,
             name: req.name,
             members,
             retired: vec![],

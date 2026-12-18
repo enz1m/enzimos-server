@@ -134,6 +134,10 @@ pub struct Folder {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Layout {
+    /// Set on all members before dispatch. Ordinary changes carry it forward.
+    /// Old readers reject the unknown field instead of mounting an uncertain pool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writers_active: Option<String>,
     pub name: String,
     pub members: Vec<Member>,
     /// Removed identities never become current by reappearing.
@@ -144,6 +148,10 @@ pub struct Layout {
 
 impl Layout {
     pub(super) fn validate(&self, installation: &str) -> Result<()> {
+        require(
+            self.writers_active.as_deref().is_none_or(valid_id),
+            "invalid active writer epoch",
+        )?;
         self.validate_geometry(installation)?;
         let mut uuids = BTreeSet::new();
         for area in &self.areas {

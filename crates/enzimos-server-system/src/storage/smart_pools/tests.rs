@@ -53,6 +53,7 @@ fn setup() -> (TempDir, Store, String, Layout, Vec<RecordDisk>, Vec<File>) {
         legs: members.iter().map(|m| m.records_guid.clone()).collect(),
     };
     let layout = Layout {
+        writers_active: None,
         name: "pool".into(),
         members,
         retired: vec![],
@@ -1130,4 +1131,44 @@ fn loss_after_growth_decision_keeps_the_committed_target_through_adjudication() 
         plan_digest: digest(b"different"),
         ..pending
     }));
+}
+
+#[test]
+fn active_writer_decision_survives_crash_without_loss_marker() {
+    for cut in ["prepare", "decide", "head", "finish", "after-admission"] {
+        let (dir, mut s, p, mut l, d, _files) = setup();
+        let base = create(&mut s, &p, &l, &d).unwrap();
+        let epoch = nonce().unwrap();
+        l.writers_active = Some(epoch.clone());
+        s.stop = Some(cut);
+        let opened = s.commit(
+            &p,
+            Some(&base),
+            SmartPoolJobControl,
+            &digest(b"writers-open"),
+            &l,
+            &d,
+        );
+        assert_eq!(opened.is_ok(), cut == "after-admission");
+        drop(s);
+        let mut restarted = Store::fixture(dir.path(), false).unwrap();
+        let Assembly::Ready { layout, revision } = restarted.assemble(&p, &d).unwrap() else {
+            panic!("no layout")
+        };
+        // A prepare alone cannot have admitted I/O. Every decision after
+        // that is uncertain, even if the watcher could not persist loss.
+        if cut == "prepare" {
+            assert_eq!(revision, base);
+            assert!(layout.writers_active.is_none());
+        } else {
+            assert_eq!(layout.writers_active.as_ref(), Some(&epoch));
+            for disk in &d {
+                let h = slot(disk, 1);
+                assert!(h.decided);
+                assert_eq!(h.revision, revision);
+                let body: Layout = decode(&disk.body(1, &h).unwrap()).unwrap();
+                assert_eq!(body, *layout);
+            }
+        }
+    }
 }
