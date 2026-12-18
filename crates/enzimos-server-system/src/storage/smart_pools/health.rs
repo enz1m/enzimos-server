@@ -242,6 +242,43 @@ pub struct SyncedSpace {
     pub statfs_available: u64,
 }
 
+/// Contiguous, unallocated physical suffix common to both Safe legs.
+/// Account for the superblock mirrors even if the chunk tree is sparse.
+/// Call only after estimate has rejected overlaps and invalid profiles.
+pub(super) fn safe_tail(tree: &str, sizes: &BTreeMap<u64, u64>) -> Result<u64> {
+    require(sizes.len() == 2, "need a pair of Safe devices")?;
+    let mut end = BTreeMap::new();
+    for (&id, &size) in sizes {
+        let start = [1 << 20, 65 << 20, (256u64 << 30) + (1 << 20)]
+            .into_iter()
+            .filter(|x| *x <= size)
+            .max()
+            .ok_or_else(|| invalid("invalid device size"))?;
+        end.insert(id, start);
+    }
+    for c in parse(tree)? {
+        require(c.profile == "raid1" && c.stripes.len() == 2, "not mirrored")?;
+        for (id, offset) in c.stripes {
+            let last = end
+                .get_mut(&id)
+                .ok_or_else(|| invalid("unknown physical stripe"))?;
+            *last = (*last).max(
+                offset
+                    .checked_add(c.length)
+                    .ok_or_else(|| invalid("invalid physical stripe"))?,
+            );
+        }
+    }
+    let mut tail = u64::MAX;
+    for (id, offset) in end {
+        let aligned = offset
+            .checked_next_multiple_of(1 << 20)
+            .ok_or_else(|| invalid("stripe overflow"))?;
+        tail = tail.min(sizes[&id].saturating_sub(aligned));
+    }
+    Ok(tail)
+}
+
 /// Estimate only the geometries qualified by the fill tests. Physical gaps
 /// never span an allocated range, even if aggregate space is ample.
 pub fn estimate(p: SmartPreset, tree: &str, space: &SyncedSpace) -> Option<u64> {
@@ -330,6 +367,13 @@ mod tests {
             );
         }
         out
+    }
+    #[test]
+    fn only_a_paired_physical_suffix_can_fund_more_metadata() {
+        let sizes = BTreeMap::from([(1, 1024 << 20), (2, 1024 << 20)]);
+        let map = tree("RAID1").replace("devid 2 offset 3145728", "devid 2 offset 805306368");
+        assert_eq!(safe_tail(&map, &sizes).unwrap(), 255 << 20);
+        assert!(safe_tail(&tree("RAID0"), &sizes).is_err());
     }
     #[test]
     fn single_chunks_after_degraded_mount_are_readable_but_never_healthy_mirrors() {

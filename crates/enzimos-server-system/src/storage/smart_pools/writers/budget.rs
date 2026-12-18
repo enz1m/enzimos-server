@@ -89,32 +89,75 @@ pub fn assess(
         .free_metadata
         .saturating_sub(space.global_reserve)
         .saturating_sub(8 * MIB);
-    let result = decision(available, metadata, charge, preferred, extendable)?;
+    let deficit = charge.metadata.saturating_sub(metadata);
+    let tail = health::safe_tail(&live.tree, &space.device_bytes)?;
+    let reserve = if deficit == 0 {
+        0
+    } else {
+        let chunk = std::fs::read_to_string(format!(
+            "/sys/fs/btrfs/{area}/allocation/metadata/chunk_size"
+        ))
+        .map_err(super::super::unavailable)?
+        .trim()
+        .parse::<u64>()
+        .map_err(invalid)?;
+        backing(deficit, chunk)?
+    };
+    let allocated_metadata = metadata;
+    let (available, metadata, result) = decision(
+        available, metadata, tail, reserve, charge, preferred, extendable,
+    )?;
     if super::super::readiness::qualification_guest() {
-        tracing::info!(%pool,available,metadata,data_charge=charge.data,metadata_charge=charge.metadata,preferred,?result,"Smart admission sample");
+        tracing::info!(%pool,available,metadata,allocated_metadata,tail,reserve,data_charge=charge.data,metadata_charge=charge.metadata,preferred,?result,"Smart admission sample");
     }
     Ok(result)
+}
+
+// An LV extension increases unallocated space, never allocated metadata.
+// Hold back the entire deficit and a full chunk of rounding slack on EACH
+// leg, exclusive of the global reserve and the protected metadata floor.
+fn backing(deficit: u64, chunk: u64) -> Result<u64> {
+    require(
+        (MIB..=1 << 30).contains(&chunk) && chunk.is_multiple_of(64 << 10),
+        "unknown metadata chunk limit",
+    )?;
+    deficit
+        .checked_add(chunk)
+        .ok_or_else(|| invalid("metadata reservation overflow"))
 }
 
 fn decision(
     available: u64,
     metadata: u64,
+    tail: u64,
+    reserve: u64,
     charge: Charge,
     preferred: u64,
     extendable: [u64; 2],
-) -> Result<Capacity> {
-    // Metadata slack cannot pay for data or vice versa. A metadata deficit
-    // must not be hidden by a surplus in data chunks.
-    let deficit = charge.metadata.saturating_sub(metadata);
-    let required = if deficit == 0 {
-        charge.data
+) -> Result<(u64, u64, Capacity)> {
+    if reserve == 0 {
+        require(metadata >= charge.metadata, "unbacked metadata")?;
+        return Ok((
+            available,
+            metadata,
+            capacity(available, charge.data, preferred, extendable),
+        ));
+    }
+    let combined = charge
+        .data
+        .checked_add(reserve)
+        .ok_or_else(|| invalid("combined writer budget overflow"))?;
+    // Keep an independent contiguous-tail test. Already allocated data
+    // chunks cannot pay a metadata deficit, even with ample statfs space.
+    let usable = available.min(tail);
+    let goal = preferred.saturating_add(reserve);
+    let decision = capacity(usable, combined, goal, extendable);
+    let backed = if tail >= reserve {
+        charge.metadata
     } else {
-        available
-            .max(charge.data)
-            .checked_add(deficit)
-            .ok_or_else(|| invalid("writer reservation overflow"))?
+        metadata
     };
-    Ok(capacity(available, required, preferred, extendable))
+    Ok((usable.saturating_sub(reserve), backed, decision))
 }
 
 /// Resolve demand only at a drained boundary. The caller must close the
@@ -158,25 +201,6 @@ impl super::Store {
                     // One speculative allocation per sample. Never keep
                     // growing to chase an unavailable metadata chunk.
                     goal = 0;
-                    let grown = self.verified_layout(&current.pool)?;
-                    super::super::jobs::verify_layout(&current, &grown)?;
-                    let (space, _) = growth::measure(
-                        &current.pool,
-                        &grown,
-                        grown
-                            .areas
-                            .iter()
-                            .find(|a| a.fs_uuid == area)
-                            .ok_or_else(|| invalid("missing grown area"))?,
-                    )?;
-                    require(
-                        space
-                            .free_metadata
-                            .saturating_sub(space.global_reserve)
-                            .saturating_sub(8 * MIB)
-                            >= charge.metadata,
-                        "metadata reserve requires maintenance",
-                    )?;
                 }
             }
         }
@@ -198,17 +222,31 @@ mod tests {
         assert!(c.data > MIB && reserve(&req, Some(100)).unwrap().metadata > c.metadata);
         let q = growth::QUANTUM;
         assert_eq!(
-            decision(c.data, c.metadata, c, 2 * q, [0, q]).unwrap(),
+            decision(c.data, c.metadata, 0, 0, c, 2 * q, [0, q])
+                .unwrap()
+                .2,
             Capacity::Ready
         );
+        let reserve = backing(1, 1 << 30).unwrap();
+        let need = reserve + c.data;
         assert_eq!(
-            decision(2 * q, c.metadata - 1, c, 5 * q, [q, q]).unwrap(),
+            decision(need, c.metadata - 1, need - 1, reserve, c, 0, [q, q])
+                .unwrap()
+                .2,
             Capacity::Grow(q)
         );
         assert_eq!(
-            decision(2 * q, c.metadata - 1, c, 5 * q, [0, q]).unwrap(),
+            decision(need, c.metadata - 1, need - 1, reserve, c, 0, [0, q])
+                .unwrap()
+                .2,
             Capacity::Full
         );
+        assert_eq!(
+            decision(need, c.metadata - 1, need, reserve, c, 0, [0, q]).unwrap(),
+            (c.data, c.metadata, Capacity::Ready)
+        );
+        assert!(decision(need, c.metadata - 1, need, 0, c, 0, [0, q]).is_err());
+        assert!(backing(u64::MAX, 1 << 30).is_err());
     }
     #[test]
     fn double_the_whole_dirty_plus_latency_bound() {

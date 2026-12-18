@@ -308,7 +308,7 @@ impl Cohort {
                     tracing::info!(%pool, delta, millis = start.elapsed().as_millis() as u64,"Smart writer growth");
                     budget::assess(pool, &next, &self.area, charge, 0, &held)
                 })();
-                if grown.is_err() {
+                if grown.is_err() || matches!(grown, Ok(Capacity::Grow(_))) {
                     fence(pool);
                 }
                 decision = grown?;
