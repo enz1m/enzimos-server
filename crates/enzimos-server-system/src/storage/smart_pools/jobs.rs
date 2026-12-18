@@ -1,0 +1,356 @@
+//! One active mutation per pool. Persist the exact reviewed input before
+//! the first side effect. A command exit status cannot advance the cursor.
+//! Every replay first checks the real provider postcondition.
+use super::records::{digest, encode};
+use super::{Layout, Result, Revision, Store, invalid, nonce, require};
+use crate::operation::valid_id;
+use enzimos_server_protocol::SmartOperation;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Job {
+    pub id: String,
+    pub pool: String,
+    pub base: Option<Revision>,
+    pub layout: Layout,
+    pub operation: SmartOperation,
+    pub plan_digest: String,
+    pub steps: Vec<Step>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Step {
+    Fence {
+        folder: String,
+    },
+    UnmountFolder {
+        folder: String,
+    },
+    UnmountArea {
+        area: String,
+    },
+    CreateFolder {
+        area: String,
+        folder: String,
+    },
+    RemoveFolder {
+        area: String,
+        folder: String,
+        subvolume: u64,
+    },
+    Snapshot {
+        area: String,
+        folder: String,
+        target: String,
+    },
+    Scrub {
+        area: String,
+    },
+    Extend {
+        member: String,
+        area: String,
+        from: u64,
+        to: u64,
+    },
+    Resize {
+        area: String,
+        devid: u64,
+        from: u64,
+        to: u64,
+    },
+    RetireRecords {
+        member: String,
+    },
+    RemoveGroup {
+        member: String,
+    },
+    Erase {
+        member: String,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Observation {
+    Before,
+    After,
+    Ambiguous,
+}
+
+pub trait Provider {
+    fn observe(&mut self, job: &Job, step: &Step) -> Result<Observation>;
+    fn apply(&mut self, job: &Job, step: &Step) -> Result<()>;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+enum Change {
+    Start(Box<Job>),
+    Enter(String, usize),
+    Verified(String, usize),
+    End(String),
+    Cancel(String),
+}
+
+#[derive(Default)]
+struct Log {
+    active: Option<Job>,
+    cursor: usize,
+    entered: bool,
+    seen: std::collections::BTreeSet<String>,
+}
+
+impl Log {
+    fn apply(&mut self, pool: &str, event: Change) -> Result<()> {
+        if let Change::Start(j) = event {
+            require(
+                self.active.is_none()
+                    && j.pool == pool
+                    && valid_id(&j.id)
+                    && self.seen.insert(j.id.clone())
+                    && super::records::hash(&j.plan_digest),
+                "bad job start",
+            )?;
+            let base = j.base.as_ref().ok_or_else(|| invalid("missing base"))?;
+            require(base.pool == pool, "wrong job pool")?;
+            verify_layout(base, &j.layout)?;
+            self.active = Some(*j);
+            self.cursor = 0;
+            self.entered = false;
+            return Ok(());
+        }
+        let j = self
+            .active
+            .as_ref()
+            .ok_or_else(|| invalid("no active job"))?;
+        match event {
+            Change::Enter(id, i)
+                if id == j.id && !self.entered && i == self.cursor && i < j.steps.len() =>
+            {
+                self.entered = true
+            }
+            Change::Verified(id, i) if id == j.id && self.entered && i == self.cursor => {
+                self.cursor += 1;
+                self.entered = false;
+            }
+            Change::End(id) if id == j.id && self.cursor == j.steps.len() && !self.entered => {
+                self.active = None
+            }
+            Change::Cancel(id) if id == j.id && self.cursor == 0 && !self.entered => {
+                self.active = None
+            }
+            _ => return Err(invalid("invalid job transition")),
+        }
+        Ok(())
+    }
+}
+
+fn path(pool: &str) -> String {
+    format!("pools/{pool}/jobs.log")
+}
+impl Store {
+    pub(super) fn init_jobs(&self, pool: &str) -> Result<()> {
+        self.journal.create(&path(pool))
+    }
+    fn job_log(&self, pool: &str) -> Result<Log> {
+        require(valid_id(pool), "bad pool id")?;
+        self.journal.verify_pool(pool)?;
+        let mut log = Log::default();
+        self.journal.scan(&path(pool), |e| log.apply(pool, e))?;
+        Ok(log)
+    }
+    pub fn pending_job(&self, pool: &str) -> Result<Option<Job>> {
+        Ok(self.job_log(pool)?.active)
+    }
+    fn record_job(&self, pool: &str, log: &mut Log, event: Change) -> Result<()> {
+        log.apply(pool, event.clone())?;
+        self.journal.append(&path(pool), &event)
+    }
+
+    pub(super) fn begin_job(
+        &mut self,
+        base: &Revision,
+        layout: &Layout,
+        operation: SmartOperation,
+        review: &str,
+        steps: Vec<Step>,
+    ) -> Result<Job> {
+        self.journal.admit()?;
+        let pool = &base.pool;
+        let h = self.history(pool)?;
+        require(
+            h.tip() == Some(base) && !h.destroyed && h.settled(),
+            "stale job",
+        )?;
+        let j = Job {
+            id: nonce()?,
+            pool: pool.clone(),
+            base: Some(base.clone()),
+            layout: layout.clone(),
+            operation,
+            plan_digest: review.into(),
+            steps,
+        };
+        let mut log = self.job_log(pool)?;
+        self.record_job(pool, &mut log, Change::Start(Box::new(j.clone())))?;
+        Ok(j)
+    }
+
+    pub fn cancel_unstarted(&mut self, pool: &str, id: &str) -> Result<()> {
+        let mut log = self.job_log(pool)?;
+        require(
+            !self.history(pool)?.destroyed,
+            "destruction is irreversible",
+        )?;
+        self.record_job(pool, &mut log, Change::Cancel(id.into()))
+    }
+
+    /// Keep publication fenced until the final record change has also
+    /// committed. Replay a step only from a proved precondition.
+    pub(super) fn execute(&mut self, job: &Job, provider: &mut impl Provider) -> Result<()> {
+        let pool = &job.pool;
+        let mut log = self.job_log(pool)?;
+        require(log.active.as_ref() == Some(job), "job changed")?;
+        let h = self.history(pool)?;
+        require(
+            h.tip() == job.base.as_ref()
+                && h.settled()
+                && h.destroyed == (job.operation == SmartOperation::SmartPoolDestroy),
+            "unexpected pool decision",
+        )?;
+        while let Some(step) = job.steps.get(log.cursor) {
+            let i = log.cursor;
+            if !log.entered {
+                self.record_job(pool, &mut log, Change::Enter(job.id.clone(), i))?;
+            }
+            match provider.observe(job, step)? {
+                Observation::After => (),
+                Observation::Before => {
+                    provider.apply(job, step)?;
+                    require(
+                        provider.observe(job, step)? == Observation::After,
+                        "job postcondition failed",
+                    )?;
+                }
+                Observation::Ambiguous => return Err(invalid("job needs an owner decision")),
+            }
+            self.record_job(pool, &mut log, Change::Verified(job.id.clone(), i))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn end_job(&mut self, job: &Job) -> Result<()> {
+        let mut log = self.job_log(&job.pool)?;
+        self.record_job(&job.pool, &mut log, Change::End(job.id.clone()))
+    }
+}
+
+pub(super) fn verify_layout(base: &Revision, layout: &Layout) -> Result<()> {
+    layout.validate(&base.installation)?;
+    require(
+        digest(&encode(layout)?) == base.digest,
+        "layout differs from reviewed revision",
+    )
+}
+
+impl Store {
+    /// Start a complete scrub, including metadata and system chunks.
+    pub fn schedule_scrub(
+        &mut self,
+        base: &Revision,
+        layout: &Layout,
+        review: &str,
+    ) -> Result<Job> {
+        verify_layout(base, layout)?;
+        require(!layout.areas.is_empty(), "no areas")?;
+        self.begin_job(
+            base,
+            layout,
+            SmartOperation::SmartPoolScrub,
+            review,
+            layout
+                .areas
+                .iter()
+                .map(|a| Step::Scrub {
+                    area: a.fs_uuid.clone(),
+                })
+                .collect(),
+        )
+    }
+
+    pub fn run_scrub(&mut self, job: &Job, provider: &mut impl Provider) -> Result<()> {
+        require(
+            job.operation == SmartOperation::SmartPoolScrub,
+            "wrong job kind",
+        )?;
+        self.execute(job, provider)?;
+        self.end_job(job)
+    }
+
+    /// The caller reviews the enrolled identities, all dependent folders
+    /// and the contents of every disk before approving destruction.
+    pub fn schedule_destroy(
+        &mut self,
+        base: &Revision,
+        layout: &Layout,
+        review: &str,
+        typed_name: &str,
+    ) -> Result<Job> {
+        verify_layout(base, layout)?;
+        require(layout.name == typed_name, "pool confirmation differs")?;
+        let mut steps = Vec::new();
+        for f in &layout.folders {
+            steps.push(Step::Fence {
+                folder: f.id.clone(),
+            });
+        }
+        for f in &layout.folders {
+            steps.push(Step::UnmountFolder {
+                folder: f.id.clone(),
+            });
+        }
+        for a in &layout.areas {
+            steps.push(Step::UnmountArea {
+                area: a.fs_uuid.clone(),
+            });
+        }
+        for m in &layout.members {
+            steps.push(Step::RetireRecords {
+                member: m.records_guid.clone(),
+            });
+        }
+        for m in &layout.members {
+            steps.push(Step::RemoveGroup {
+                member: m.records_guid.clone(),
+            });
+        }
+        for m in &layout.members {
+            steps.push(Step::Erase {
+                member: m.records_guid.clone(),
+            });
+        }
+        self.begin_job(
+            base,
+            layout,
+            SmartOperation::SmartPoolDestroy,
+            review,
+            steps,
+        )
+    }
+
+    pub fn run_destroy(&mut self, job: &Job, provider: &mut impl Provider) -> Result<()> {
+        require(
+            job.operation == SmartOperation::SmartPoolDestroy
+                && self.pending_job(&job.pool)?.as_ref() == Some(job),
+            "wrong destroy job",
+        )?;
+        let base = job
+            .base
+            .as_ref()
+            .ok_or_else(|| invalid("missing destroy revision"))?;
+        if !self.history(&job.pool)?.destroyed {
+            self.tombstone_for_job(base, &job.plan_digest)?;
+        }
+        self.execute(job, provider)?;
+        self.end_job(job)
+    }
+}

@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 
 const MOUNT: &str = "/var/lib/enzimos-server-storage";
 const RESERVE: u64 = 64 << 20;
-const LIMIT: usize = 2 << 20;
+// A job carries the verified layout plus its bounded action list.
+const LIMIT: usize = 12 << 20;
 
 /// Trusted installation metadata supplied by provisioning, never from p1.
 #[derive(Clone, Debug)]

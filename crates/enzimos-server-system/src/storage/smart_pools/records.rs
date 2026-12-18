@@ -124,6 +124,10 @@ impl Layout {
             valid_name(&self.name) && !self.members.is_empty() && self.members.len() <= 32,
             "invalid pool name or membership",
         )?;
+        require(
+            self.folders.len() <= 1024 && self.retired.len() <= 4096,
+            "record count limit exceeded",
+        )?;
         let mut ids = BTreeSet::new();
         let mut paths = BTreeSet::new();
         let mut parts = BTreeSet::new();

@@ -543,3 +543,67 @@ fn media_refuses_an_older_account_store_even_with_matching_old_checkpoint() {
     std::fs::write(dir.path().join("accounts/revocations"), []).unwrap();
     assert!(s.assemble(&p, &d).is_err());
 }
+
+#[derive(Default)]
+struct FakeProvider {
+    done: Vec<jobs::Step>,
+    interrupt: bool,
+    ambiguous: bool,
+}
+impl jobs::Provider for FakeProvider {
+    fn observe(&mut self, _: &jobs::Job, step: &jobs::Step) -> Result<jobs::Observation> {
+        Ok(if self.ambiguous {
+            jobs::Observation::Ambiguous
+        } else if self.done.contains(step) {
+            jobs::Observation::After
+        } else {
+            jobs::Observation::Before
+        })
+    }
+    fn apply(&mut self, _: &jobs::Job, step: &jobs::Step) -> Result<()> {
+        self.done.push(step.clone());
+        require(!self.interrupt, "cut after side effect")
+    }
+}
+
+#[test]
+fn jobs_fence_until_verified_and_do_not_repeat_completed_steps() {
+    let (dir, mut s, p, l, d, _) = setup();
+    let r = create(&mut s, &p, &l, &d).unwrap();
+    let j = s.schedule_scrub(&r, &l, &digest(b"scrub")).unwrap();
+    assert!(matches!(s.assemble(&p, &d).unwrap(), Assembly::Fenced(_)));
+    assert!(s.schedule_scrub(&r, &l, &digest(b"scrub")).is_err());
+    let mut fake = FakeProvider {
+        interrupt: true,
+        ..Default::default()
+    };
+    assert!(s.run_scrub(&j, &mut fake).is_err());
+    assert!(s.cancel_unstarted(&p, &j.id).is_err());
+    drop(s);
+    let mut s = Store::fixture(dir.path(), false).unwrap();
+    s.run_scrub(&j, &mut fake).unwrap();
+    assert_eq!(fake.done, j.steps);
+    assert!(matches!(
+        s.assemble(&p, &d).unwrap(),
+        Assembly::Ready { .. }
+    ));
+    let job = s
+        .schedule_destroy(&r, &l, &digest(b"destroy"), &l.name)
+        .unwrap();
+    fake.done.clear();
+    fake.ambiguous = true;
+    assert!(s.run_destroy(&job, &mut fake).is_err());
+    assert!(fake.done.is_empty());
+    assert_eq!(s.assemble(&p, &d).unwrap(), Assembly::Destroyed);
+    fake.ambiguous = false;
+    for _ in &job.steps {
+        assert!(s.run_destroy(&job, &mut fake).is_err());
+        drop(s);
+        s = Store::fixture(dir.path(), false).unwrap();
+        assert_eq!(s.pending_job(&p).unwrap(), Some(job.clone()));
+    }
+    s.run_destroy(&job, &mut fake).unwrap();
+    assert_eq!(job.steps, fake.done);
+    assert!(s.pending_job(&p).unwrap().is_none());
+    assert_eq!(s.assemble(&p, &d).unwrap(), Assembly::Destroyed);
+}

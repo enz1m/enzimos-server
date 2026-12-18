@@ -5,6 +5,7 @@
 
 mod assembly;
 pub mod health;
+pub mod jobs;
 mod journal;
 mod media;
 pub mod placement;

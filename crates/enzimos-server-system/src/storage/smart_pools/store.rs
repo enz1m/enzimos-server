@@ -62,6 +62,9 @@ pub(super) struct History {
 }
 
 impl History {
+    pub(super) fn settled(&self) -> bool {
+        !self.unfinished && self.pending.is_none()
+    }
     pub fn tip(&self) -> Option<&Revision> {
         self.head.as_ref().map(|d| &d.revision)
     }
@@ -156,7 +159,7 @@ impl History {
 /// A session holds the cross-process lock. Drop it before invoking consumers.
 /// There is no open-or-create fallback on a missing or damaged installation.
 pub struct Store {
-    journal: Journal,
+    pub(super) journal: Journal,
     #[cfg(test)]
     pub(super) stop: Option<&'static str>,
     installation: String,
@@ -208,6 +211,7 @@ impl Store {
         let pool = nonce()?;
         self.journal.mkdir(&format!("pools/{pool}"))?;
         self.journal.create(&log(&pool))?;
+        self.init_jobs(&pool)?;
         self.journal.append(
             &log(&pool),
             &Event::Enrolled {
@@ -219,7 +223,7 @@ impl Store {
         Ok(pool)
     }
 
-    fn history(&self, pool: &str) -> Result<History> {
+    pub(super) fn history(&self, pool: &str) -> Result<History> {
         require(valid_id(pool), "bad pool id")?;
         self.journal.verify_pool(pool)?;
         let mut h = History {
@@ -286,6 +290,11 @@ impl Store {
                 .append(&log(pool), &Event::Done(revision.txid.clone()))?;
             self.journal.close_intent(&revision.txid)?;
         }
+        if matches!(result, Assembly::Ready { .. })
+            && let Some(job) = self.pending_job(pool)?
+        {
+            return Ok(Assembly::Fenced(job.id));
+        }
         Ok(result)
     }
 
@@ -350,6 +359,7 @@ impl Store {
     ) -> Result<Revision> {
         self.journal.admit()?;
         let h = self.history(pool)?;
+        require(self.pending_job(pool)?.is_none(), "pool has an active job")?;
         let owner = operation == SmartOperation::SmartPoolAdjudicate;
         require(
             !h.destroyed && (!h.unfinished || owner) && h.pending.is_none() && h.tip() == expected,
@@ -486,6 +496,18 @@ impl Store {
 
     /// Terminal decision only. No disk erasure is performed here.
     pub fn tombstone(&mut self, expected: &Revision, plan_digest: &str) -> Result<()> {
+        require(
+            self.pending_job(&expected.pool)?.is_none(),
+            "pool has an active job",
+        )?;
+        self.tombstone_for_job(expected, plan_digest)
+    }
+
+    pub(super) fn tombstone_for_job(
+        &mut self,
+        expected: &Revision,
+        plan_digest: &str,
+    ) -> Result<()> {
         self.journal.admit()?;
         let mut h = self.history(&expected.pool)?;
         let event = || Event::Destroy {

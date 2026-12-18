@@ -28,6 +28,7 @@ pub enum Assembly {
         layout: Box<Layout>,
     },
     NeedsDecision(Vec<(String, MemberState)>),
+    Fenced(String),
     Uncommitted,
     Destroyed,
 }
