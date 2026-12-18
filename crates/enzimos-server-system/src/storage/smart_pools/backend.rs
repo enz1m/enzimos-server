@@ -52,7 +52,7 @@ impl Operation {
                 "not provisionable",
             )?;
             let geometry: super::Layout = s.journal.single(&format!("pools/{id}/geometry"))?;
-            geometry.validate(s.installation())?;
+            geometry.validate_geometry(s.installation())?;
             require(params["confirm"] == geometry.name, "type the pool name")?;
             let initial: Value = s.journal.single(&format!("pools/{id}/provision"))?;
             return Ok(

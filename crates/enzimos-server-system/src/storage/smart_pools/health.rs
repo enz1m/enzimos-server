@@ -286,6 +286,7 @@ mod tests {
     #[test]
     fn lost_stripes_and_below_minimum_mirrors_are_never_writable() {
         let mut a = Area {
+            devices: Default::default(),
             fs_uuid: "test".into(),
             legs: vec!["a".into(), "b".into()],
             preset: SmartPreset::Safe,

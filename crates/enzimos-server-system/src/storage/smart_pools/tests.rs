@@ -34,6 +34,20 @@ fn setup() -> (TempDir, Store, String, Layout, Vec<RecordDisk>, Vec<File>) {
     let members = vec![member(1), member(2)];
     let (disks, files) = members.iter().map(disk).unzip();
     let area = Area {
+        devices: members
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                (
+                    m.records_guid.clone(),
+                    records::Device {
+                        devid: 1 + i as u64,
+                        uuid: format!("30000000-0000-0000-0000-{i:012x}"),
+                        bytes: 512 << 20,
+                    },
+                )
+            })
+            .collect(),
         fs_uuid: "20000000-0000-0000-0000-000000000001".into(),
         preset: SmartPreset::Safe,
         legs: members.iter().map(|m| m.records_guid.clone()).collect(),
@@ -228,6 +242,8 @@ fn strict_records_reject_ambiguous_names_duplicate_ids_and_wrong_leg_counts() {
     assert!(check(&l).is_err());
     l.areas[0].preset = SmartPreset::Fast;
     l.areas[0].legs.truncate(1);
+    assert!(check(&l).is_err());
+    l.areas[0].devices.remove(&l.members[1].records_guid);
     check(&l).unwrap();
     l.members[0].data_guid = l.members[1].records_guid.clone();
     assert!(check(&l).is_err());

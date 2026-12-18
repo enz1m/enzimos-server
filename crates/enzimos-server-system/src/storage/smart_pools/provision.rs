@@ -90,6 +90,7 @@ impl Create {
             self.bytes,
         )?;
         let area = Area {
+            devices: Default::default(),
             fs_uuid: guid()?,
             preset: self.preset,
             legs: legs.iter().map(|l| l.member.clone()).collect(),
@@ -303,7 +304,7 @@ impl Store {
             areas: vec![area],
             folders: vec![],
         };
-        layout.validate(self.installation())?;
+        layout.validate_geometry(self.installation())?;
         self.journal
             .replace(&format!("pools/{pool}/geometry"), &layout)?;
         self.finish_provision(&pool)
@@ -318,8 +319,8 @@ impl Store {
             "pool is not awaiting provisioning",
         )?;
         let plan: Value = self.journal.single(&format!("pools/{pool}/provision"))?;
-        let layout: Layout = self.journal.single(&format!("pools/{pool}/geometry"))?;
-        layout.validate(self.installation())?;
+        let mut layout: Layout = self.journal.single(&format!("pools/{pool}/geometry"))?;
+        layout.validate_geometry(self.installation())?;
         let [area] = layout.areas.as_slice() else {
             return Err(invalid("unexpected initial areas"));
         };
@@ -339,6 +340,7 @@ impl Store {
             d.check_new(&h)?;
         }
         ensure_area(pool, &layout, area, &legs)?;
+        layout.areas[0].devices = super::activation::probe(pool, &layout, area)?.bindings;
         self.commit(
             pool,
             None,
@@ -549,6 +551,7 @@ pub(super) fn allocation(kind: &str, res: &Value) -> Result<(SmartOperation, Ste
         let legs: Vec<placement::Leg> =
             serde_json::from_value(res["legs"].clone()).map_err(invalid)?;
         let area = Area {
+            devices: Default::default(),
             fs_uuid: guid()?,
             preset: serde_json::from_value(res["preset"].clone()).map_err(invalid)?,
             legs: legs.iter().map(|l| l.member.clone()).collect(),
@@ -638,7 +641,11 @@ impl Store {
         let mut next = j.layout.clone();
         match j.steps.as_slice() {
             [Step::NewDisk { member }] => next.members.push(enrolled(&j.pool, member)?),
-            [Step::NewArea { area, .. }] => next.areas.push(area.clone()),
+            [Step::NewArea { area, .. }] => {
+                let mut a = area.clone();
+                a.devices = super::activation::probe(&j.pool, &next, &a)?.bindings;
+                next.areas.push(a);
+            }
             _ => return Err(invalid("bad reservation")),
         }
         let disks = next

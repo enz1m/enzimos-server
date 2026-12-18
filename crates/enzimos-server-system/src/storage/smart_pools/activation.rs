@@ -86,15 +86,29 @@ fn super_identity(out: &str, area: &str) -> Result<(u64, String)> {
 pub(super) struct VerifiedArea {
     pub tree: String,
     pub source: String,
+    pub bindings: BTreeMap<String, super::records::Device>,
     pub status: SmartArea,
     pub devices: BTreeMap<u64, String>,
 }
 
 pub(super) fn probe(pool: &str, layout: &Layout, a: &Area) -> Result<VerifiedArea> {
+    let mut bindings = BTreeMap::new();
     let mut devices = BTreeMap::new();
     let mut seen = BTreeSet::new();
     let mut paths = Vec::new();
     for id in &a.legs {
+        if layout.retired.iter().any(|m| &m.records_guid == id) {
+            let d = a
+                .devices
+                .get(id)
+                .ok_or_else(|| invalid("missing retired leg binding"))?;
+            require(
+                devices.insert(d.devid, id.clone()).is_none() && seen.insert(d.uuid.clone()),
+                "duplicate missing device",
+            )?;
+            bindings.insert(id.clone(), d.clone());
+            continue;
+        }
         let m = layout
             .members
             .iter()
@@ -126,6 +140,22 @@ pub(super) fn probe(pool: &str, layout: &Layout, a: &Area) -> Result<VerifiedAre
             &command("btrfs", &["inspect-internal", "dump-super", &lv])?,
             &a.fs_uuid,
         )?;
+        let bytes = command("blockdev", &["--getsize64", &lv])?
+            .trim()
+            .parse()
+            .map_err(invalid)?;
+        let d = super::records::Device {
+            devid,
+            uuid: uuid.clone(),
+            bytes,
+        };
+        if let Some(expected) = a.devices.get(id) {
+            require(
+                expected.devid == devid && expected.uuid == uuid && bytes >= expected.bytes,
+                "unexpected filesystem leg",
+            )?;
+        }
+        bindings.insert(id.clone(), d);
         require(
             seen.insert(uuid) && devices.insert(devid, id.clone()).is_none(),
             "duplicate filesystem device",
@@ -144,6 +174,7 @@ pub(super) fn probe(pool: &str, layout: &Layout, a: &Area) -> Result<VerifiedAre
         .collect();
     let status = super::health::assess(a, &tree, &devices, &present, false);
     Ok(VerifiedArea {
+        bindings,
         tree,
         source,
         status,
@@ -247,7 +278,11 @@ impl Store {
         for a in &layout.areas {
             let verified = probe(pool, &layout, a)?;
             let dir = path(pool, &a.fs_uuid);
-            let readonly = rescue || !verified.status.writable;
+            let degraded = a
+                .legs
+                .iter()
+                .any(|id| layout.retired.iter().any(|m| m.records_guid == *id));
+            let readonly = rescue || degraded || !verified.status.writable;
             if rescue {
                 let mounted_ids = command("findmnt", &["-rn", "-o", "UUID"])?;
                 require(
@@ -268,7 +303,9 @@ impl Store {
                         .is_none(),
                     "area path occupied",
                 )?;
-                let opts = if readonly {
+                let opts = if degraded {
+                    "ro,degraded,rescue=nologreplay,nodev,nosuid,noexec,subvolid=5"
+                } else if readonly {
                     "ro,rescue=nologreplay,nodev,nosuid,noexec,subvolid=5"
                 } else {
                     "rw,nodev,nosuid,noexec,subvolid=5"

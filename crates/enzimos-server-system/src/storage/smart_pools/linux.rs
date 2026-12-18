@@ -335,8 +335,31 @@ impl Store {
         };
         match j.operation {
             SmartOperation::SmartPoolGrow => {
-                self.execute(&j, &mut provider)?;
-                self.end_job(&j)
+                if history.tip() == j.base.as_ref() {
+                    self.execute(&j, &mut provider)?;
+                }
+                let mut next = j.layout.clone();
+                for step in &j.steps {
+                    if let Step::Extend {
+                        member, area, to, ..
+                    } = step
+                    {
+                        let d = next
+                            .areas
+                            .iter_mut()
+                            .find(|a| &a.fs_uuid == area)
+                            .and_then(|a| a.devices.get_mut(member))
+                            .ok_or_else(|| invalid("growth lost binding"))?;
+                        d.bytes = *to;
+                    }
+                }
+                let disks = next
+                    .members
+                    .iter()
+                    .cloned()
+                    .map(RecordDisk::open)
+                    .collect::<Result<Vec<_>>>()?;
+                self.finish_folder(&j, &next, &disks)
             }
             SmartOperation::SmartPoolScrub => self.run_scrub(&j, &mut provider),
             SmartOperation::SmartPoolDestroy => self.run_destroy(&j, &mut provider),

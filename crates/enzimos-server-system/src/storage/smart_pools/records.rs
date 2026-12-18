@@ -89,7 +89,16 @@ impl Member {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+pub struct Device {
+    pub devid: u64,
+    pub uuid: String,
+    pub bytes: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct Area {
+    pub devices: std::collections::BTreeMap<String, Device>,
     pub fs_uuid: String,
     pub preset: SmartPreset,
     /// Partition GUIDs in leg order. A fenced leg remains here until rebuilt.
@@ -121,6 +130,28 @@ pub struct Layout {
 
 impl Layout {
     pub(super) fn validate(&self, installation: &str) -> Result<()> {
+        self.validate_geometry(installation)?;
+        let mut uuids = BTreeSet::new();
+        for area in &self.areas {
+            let mut ids = BTreeSet::new();
+            require(
+                area.devices.len() == area.legs.len()
+                    && area.legs.iter().all(|leg| {
+                        area.devices.get(leg).is_some_and(|d| {
+                            d.devid > 0
+                                && ids.insert(d.devid)
+                                && guid(&d.uuid)
+                                && uuids.insert(&d.uuid)
+                                && d.bytes >= 256 << 20
+                                && d.bytes % super::placement::EXTENT == 0
+                        })
+                    }),
+                "missing or duplicate leg binding",
+            )?;
+        }
+        Ok(())
+    }
+    pub(super) fn validate_geometry(&self, installation: &str) -> Result<()> {
         require(
             valid_name(&self.name) && !self.members.is_empty() && self.members.len() <= 32,
             "invalid pool name or membership",
