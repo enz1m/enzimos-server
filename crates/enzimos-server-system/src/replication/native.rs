@@ -36,7 +36,7 @@ fn query(program: &str, args: &[&str]) -> Result<String> {
         .trim()
         .to_owned())
 }
-fn zfs(args: &[&str]) -> Result<String> {
+pub(super) fn zfs(args: &[&str]) -> Result<String> {
     query("/usr/bin/zfs", args)
 }
 pub fn opaque(s: &str) -> bool {
@@ -230,7 +230,7 @@ pub struct Destination {
     pub parent_guid: u64,
     pub quota: u64,
 }
-const SAFE: [&str; 8] = [
+pub(super) const SAFE: [&str; 8] = [
     "canmount=off",
     "mountpoint=none",
     "readonly=on",
@@ -306,6 +306,144 @@ impl Destination {
         Ok(())
     }
 }
+fn token_fields(decoded: &str, name: &str, tx: &Transfer, raw: bool) -> Result<()> {
+    let mut fields = std::collections::BTreeMap::new();
+    for (key, value) in decoded
+        .lines()
+        .filter_map(|line| line.trim().split_once(" = "))
+    {
+        if !matches!(
+            key,
+            "object"
+                | "offset"
+                | "bytes"
+                | "toname"
+                | "toguid"
+                | "fromguid"
+                | "rawok"
+                | "compressok"
+                | "largeblockok"
+                | "embedok"
+                | "savedok"
+        ) || fields.insert(key, value).is_some()
+        {
+            return Err(invalid());
+        }
+    }
+    let numeric = |key: &str| {
+        let value = fields.get(key).ok_or_else(invalid)?;
+        match value.strip_prefix("0x") {
+            Some(s) => u64::from_str_radix(s, 16).map_err(|_| invalid()),
+            None => number(value),
+        }
+    };
+    if fields.get("toname").copied() != Some(name)
+        || numeric("toguid")? != tx.end
+        || (if fields.contains_key("fromguid") {
+            numeric("fromguid")?
+        } else {
+            0
+        }) != tx.base.unwrap_or_default()
+        || fields.contains_key("rawok") != raw
+        || fields.contains_key("savedok")
+        || fields.contains_key("embedok")
+        || numeric("object")? == 0
+        || numeric("bytes")? == 0
+        || numeric("offset")? > i64::MAX as u64
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+pub(super) fn verify_resume(token: &str, name: &str, tx: &Transfer, raw: bool) -> Result<()> {
+    if token.len() > 8192
+        || !token.starts_with("1-")
+        || !token.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
+    {
+        return Err(invalid());
+    }
+    let decoded = query("/usr/bin/zstream", &["token", token])?;
+    token_fields(&decoded, name, tx, raw)
+}
+
+impl Destination {
+    // All snapshots remain under a reserved, unmounted, receiver-owned
+    // namespace. Only the exact transfer's snapshot may be removed.
+    pub fn discard(&self, tx: &Transfer, partial: bool) -> Result<()> {
+        self.verify(false)?;
+        if !opaque(&tx.id) {
+            return Err(invalid());
+        }
+        let parent = self.parent()?;
+        let path = self.child()?;
+        let list = zfs(&[
+            "list",
+            "-H",
+            "-r",
+            "-t",
+            "filesystem",
+            "-o",
+            "name",
+            &parent,
+        ])?;
+        if !list.lines().any(|d| d == path) {
+            return Ok(());
+        }
+        if partial && zfs(&["get", "-H", "-o", "value", "receive_resume_token", &path])? != "-" {
+            zfs(&["receive", "-A", &path])?;
+            return self.discard(tx, false);
+        }
+        self.verify(true)?;
+        let snap = format!("{path}@replica-{}", tx.id);
+        let all = zfs(&[
+            "list", "-H", "-d", "1", "-t", "snapshot", "-o", "name", &path,
+        ])?;
+        if !all.lines().any(|s| s == snap) {
+            return Ok(());
+        }
+        if snapshot_guid(&snap)? != tx.end
+            || zfs(&["get", "-H", "-o", "value", "clones", &snap])? != "-"
+        {
+            return Err(invalid());
+        }
+        let tag = format!("enzimos-{}", tx.id);
+        if zfs(&["holds", "-H", &snap])?
+            .lines()
+            .any(|s| s.split_whitespace().nth(1) == Some(tag.as_str()))
+        {
+            zfs(&["release", &tag, &snap])?;
+        }
+        if snapshot_guid(&snap)? != tx.end {
+            return Err(invalid());
+        }
+        zfs(&["destroy", &snap])?;
+        Ok(())
+    }
+    pub fn isolate_clone(&self, tx: &Transfer, clone: &str) -> Result<()> {
+        if !opaque(clone) || !opaque(&tx.id) {
+            return Err(invalid());
+        }
+        self.verify(true)?;
+        let snap = format!("{}@replica-{}", self.child()?, tx.id);
+        if snapshot_guid(&snap)? != tx.end {
+            return Err(invalid());
+        }
+        let name = format!("{}/restore-{clone}", self.parent()?);
+        let mut args = vec!["clone"];
+        for p in SAFE {
+            args.extend(["-o", p]);
+        }
+        args.extend([snap.as_str(), name.as_str()]);
+        zfs(&args)?;
+        if zfs(&["get", "-H", "-o", "value", "mounted", &name])? != "no"
+            || zfs(&["get", "-H", "-o", "value", "origin", &name])? != snap
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

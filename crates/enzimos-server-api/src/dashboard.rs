@@ -601,6 +601,7 @@ pub async fn check_pools(state: &AppState) -> Result<()> {
 /// Samples /proc every [`STATS_INTERVAL`] and checks disks every
 /// [`DISK_CHECK_INTERVAL`] for as long as the service runs.
 pub fn spawn_background(state: AppState) {
+    crate::replication::spawn(state.clone());
     crate::alerts::spawn_summary(state.clone());
     spawn_ups_watch(state.clone());
     // A finished burn-in is told within a minute.

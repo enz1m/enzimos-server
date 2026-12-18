@@ -1,0 +1,533 @@
+use super::{
+    control::{Job, Link, deny, field, parse, retire},
+    journal::{Ledger, Transfer, transaction},
+    native::{SAFE, opaque, snapshot_guid, zfs},
+    pipes,
+    stream::Expected,
+};
+use crate::{
+    automation::{cron::Schedule, scripts::id},
+    storage::now,
+};
+use serde_json::{Value, json};
+use std::io::Result;
+fn job<'a>(db: &'a mut Ledger, l: &Link, k: &str) -> Result<&'a mut Job> {
+    l.checked(db)?;
+    db.jobs
+        .get_mut(k)
+        .filter(|j| j.link == *l && j.enabled)
+        .ok_or_else(deny)
+}
+fn due(l: &Link) -> Result<Value> {
+    let time = now();
+    transaction(|db| {
+        l.checked(db)?;
+        let mut jobs = vec![];
+        for (key, j) in db
+            .jobs
+            .iter_mut()
+            .filter(|(_, j)| j.link == *l && j.enabled)
+        {
+            let minute = time.div_euclid(60);
+            if j.last_minute < minute {
+                j.last_minute = minute;
+                if let Some(occurrence) =
+                    Schedule::parse(&j.cron, &j.zone).and_then(|s| s.occurrence(time))
+                    && j.last_occurrence
+                        .as_ref()
+                        .is_none_or(|old| old < &occurrence)
+                {
+                    j.last_occurrence = Some(occurrence);
+                    j.pending = true;
+                }
+            }
+            if j.pending && j.intent.is_none() && j.retiring.is_empty() {
+                j.pending = false;
+                jobs.push(json!({"id":key,"generation":j.generation}));
+            }
+        }
+        Ok(json!(jobs))
+    })
+}
+fn prepare(l: &Link, k: &str, v: &Value) -> Result<Value> {
+    let grant = &v["grant"];
+    let target = field(grant, "target")?;
+    let parent = field(grant, "parentGuid")?;
+    let j = transaction(|db| {
+        let j = job(db, l, k)?;
+        if grant["generation"] != j.generation
+            || grant["raw"] != j.source.raw
+            || grant["poolGuid"].as_str() != Some(&j.source.pool_guid.to_string())
+            || grant["datasetGuid"].as_str() != Some(&j.source.dataset_guid.to_string())
+            || !opaque(target)
+            || j.target.as_deref().is_some_and(|s| s != target)
+            || j.parent_guid.as_deref().is_some_and(|s| s != parent)
+            || j.intent.is_some()
+        {
+            return Err(deny());
+        }
+        j.target = Some(target.into());
+        j.parent_guid = Some(parent.into());
+        j.status = "Preparing snapshot".into();
+        Ok(j.clone())
+    })?;
+    if let Some(key) = &j.sending {
+        let tx = j.pins.last().filter(|t| t.id == *key).ok_or_else(deny)?;
+        return Ok(json!(tx));
+    }
+    j.source.check(&j.limits, &j.pins, true)?;
+    let key = id()?;
+    transaction(|db| {
+        let live = job(db, l, k)?;
+        if live.intent.is_some() || live.sending.is_some() {
+            return Err(deny());
+        }
+        live.intent = Some(key.clone());
+        Ok(())
+    })?;
+    let end = j.source.create_pin(&key)?;
+    let t = Transfer {
+        id: key.clone(),
+        generation: j.generation,
+        base: j.pins.last().map(|t| t.end),
+        end,
+        created: now() as u64,
+    };
+    let accepted = transaction(|db| {
+        let live = db
+            .jobs
+            .get_mut(k)
+            .filter(|j| j.intent.as_ref() == Some(&key))
+            .ok_or_else(deny)?;
+        live.intent = None;
+        if !live.enabled {
+            live.retiring.push(t.clone());
+            return Ok(false);
+        }
+        live.sending = Some(key);
+        live.pins.push(t.clone());
+        live.status = "Sending".into();
+        Ok(true)
+    })?;
+    if !accepted {
+        return Err(deny());
+    }
+    Ok(json!(t))
+}
+fn sender(l: &Link, k: &str, v: &Value, a: &str) -> Result<Value> {
+    let tx: Transfer = parse(&v["tx"])?;
+    let j = transaction(|db| {
+        let j = job(db, l, k)?;
+        if j.sending.as_ref() != Some(&tx.id) || j.pins.last() != Some(&tx) {
+            return Err(deny());
+        }
+        Ok(j.clone())
+    })?;
+    match a {
+        "start" => {
+            j.source.check(&j.limits, &j.pins, false)?;
+            let name = j.source.snapshot(&tx.id)?;
+            if snapshot_guid(&name)? != tx.end {
+                return Err(deny());
+            }
+            let mut args = vec!["send".into()];
+            if let Some(token) = v["token"].as_str() {
+                super::native::verify_resume(token, &name, &tx, j.source.raw)?;
+                args.extend(["-t".into(), token.into()]);
+            } else {
+                if j.source.raw {
+                    args.push("-w".into());
+                }
+                if let Some(guid) = tx.base {
+                    let base = j.pins.first().filter(|p| p.end == guid).ok_or_else(deny)?;
+                    let prev = j.source.snapshot(&base.id)?;
+                    if snapshot_guid(&prev)? != guid {
+                        return Err(deny());
+                    }
+                    args.extend(["-i".into(), prev]);
+                }
+                args.push(name);
+            }
+            transaction(|db| {
+                let j = job(db, l, k)?;
+                if j.sending.as_ref() != Some(&tx.id) {
+                    return Err(deny());
+                }
+                pipes::open(
+                    &tx.id,
+                    &j.source.pool_guid.to_string(),
+                    &l.device,
+                    &j.generation,
+                    &args,
+                    None,
+                )
+            })?;
+        }
+        "read" => {
+            return Ok(json!(pipes::frame(
+                &tx.id,
+                &j.generation,
+                v["seq"].as_u64().ok_or_else(deny)?,
+                None
+            )?));
+        }
+        "heartbeat" => pipes::touch(&tx.id, &j.generation)?,
+        "permit" => {
+            return transaction(|db| {
+                let j = job(db, l, k)?;
+                let challenge = field(v, "challenge")?;
+                if !opaque(challenge) || j.sending.as_ref() != Some(&tx.id) {
+                    return Err(deny());
+                }
+                j.final_decision = Some(challenge.into());
+                Ok(json!({"tx":tx,"challenge":challenge,"target":j.target}))
+            });
+        }
+        "ack" => transaction(|db| {
+            let j = job(db, l, k)?;
+            if j.sending.as_ref() != Some(&tx.id)
+                || j.final_decision.is_none()
+                || v["receipt"] != json!(tx)
+            {
+                return Err(deny());
+            }
+            j.last_success = Some(now());
+            j.status = "Verified".into();
+            j.sending = None;
+            j.final_decision = None;
+            if j.pins.len() == 2 {
+                j.retiring.push(j.pins.remove(0));
+            }
+            Ok(())
+        })?,
+        _ => return Err(deny()),
+    }
+    Ok(Value::Null)
+}
+fn receive(l: &Link, v: &Value, a: &str) -> Result<Value> {
+    let key = field(v, "target")?;
+    let tx: Transfer = parse(&v["tx"])?;
+    if !opaque(&tx.id) || tx.created == 0 || tx.created > now() as u64 + 300 {
+        return Err(deny());
+    }
+    let (dest, r) = transaction(|db| {
+        l.checked(db)?;
+        let r = db
+            .receivers
+            .get(key)
+            .filter(|r| l.matches(&r.binding) && r.binding.generation == tx.generation)
+            .ok_or_else(deny)?;
+        r.authorize(&r.binding)?;
+        let dest = db
+            .targets
+            .get(key)
+            .filter(|d| d.parent_guid == r.binding.parent_guid)
+            .ok_or_else(deny)?;
+        Ok((dest.clone(), r.clone()))
+    })?;
+    let b = &r.binding;
+    if r.history.last() == Some(&tx) {
+        return Ok(json!({"receipt":tx}));
+    }
+    if a != "begin" && !r.candidate.as_ref().is_some_and(|c| c.transfer == tx) {
+        return Err(deny());
+    }
+    let path = dest.child()?;
+    let snap = format!("{path}@replica-{}", tx.id);
+    match a {
+        "begin" => {
+            dest.verify(false)?;
+            if r.history.len() >= 256 {
+                return Err(deny());
+            }
+            if let Some(base) = r.history.last() {
+                dest.verify(true)?;
+                if snapshot_guid(&format!("{path}@replica-{}", base.id))? != base.end {
+                    return Err(deny());
+                }
+            }
+            if let Some(c) = &r.candidate
+                && c.transfer != tx
+            {
+                return Err(deny());
+            }
+            if r.candidate.as_ref().is_some_and(|c| c.validated) {
+                if snapshot_guid(&snap)? != tx.end {
+                    return Err(deny());
+                }
+                dest.verify(true)?;
+                return transaction(|db| {
+                    let challenge = db
+                        .receivers
+                        .get_mut(key)
+                        .ok_or_else(deny)?
+                        .validated(b, &tx)?;
+                    Ok(json!({"challenge":challenge}))
+                });
+            }
+            let token = if r.candidate.is_some() {
+                let value = zfs(&["get", "-H", "-o", "value", "receive_resume_token", &path])?;
+                if value == "-" { None } else { Some(value) }
+            } else {
+                None
+            };
+            let mut args = vec!["receive".to_string(), "-u".into(), "-s".into()];
+            for p in SAFE {
+                args.extend(["-o".into(), p.into()]);
+            }
+            args.push(path.clone());
+            let expected = Expected {
+                name: format!("{}@replica-{}", b.dataset, tx.id),
+                raw: b.raw,
+                resume: token.is_some(),
+                base: tx.base,
+                end: tx.end,
+                max_bytes: dest.quota,
+            };
+            transaction(|db| {
+                let live = db.receivers.get_mut(key).ok_or_else(deny)?;
+                live.authorize(b)?;
+                if live.candidate.is_none() {
+                    live.begin(b, tx.clone())?;
+                }
+                let c = live
+                    .candidate
+                    .as_mut()
+                    .filter(|c| c.transfer == tx && !c.validated)
+                    .ok_or_else(deny)?;
+                c.resume = token.clone();
+                Ok(())
+            })?;
+            transaction(|db| {
+                db.receivers.get(key).ok_or_else(deny)?.authorize(b)?;
+                pipes::open(
+                    &tx.id,
+                    &dest.pool_guid.to_string(),
+                    &l.device,
+                    &tx.generation,
+                    &args,
+                    Some(expected),
+                )
+            })?;
+            Ok(json!({"token":token}))
+        }
+        "heartbeat" => {
+            pipes::touch(&tx.id, &tx.generation)?;
+            Ok(Value::Null)
+        }
+        "write" => {
+            let data = v["data"].as_str().ok_or_else(deny)?;
+            pipes::frame(
+                &tx.id,
+                &tx.generation,
+                v["seq"].as_u64().ok_or_else(deny)?,
+                Some(data),
+            )?;
+            if !data.is_empty() {
+                return Ok(Value::Null);
+            }
+            dest.verify(true)?;
+            if snapshot_guid(&snap)? != tx.end {
+                return Err(deny());
+            }
+            zfs(&["hold", &format!("enzimos-{}", tx.id), &snap])?;
+            transaction(|db| {
+                let challenge = db
+                    .receivers
+                    .get_mut(key)
+                    .ok_or_else(deny)?
+                    .validated(b, &tx)?;
+                Ok(json!({"challenge":challenge}))
+            })
+        }
+        "publish" => {
+            dest.verify(true)?;
+            if snapshot_guid(&snap)? != tx.end {
+                return Err(deny());
+            }
+            transaction(|db| {
+                l.checked(db)?;
+                let live = db.receivers.get_mut(key).ok_or_else(deny)?;
+                live.publish(b, &tx, field(v, "challenge")?)?;
+                Ok(json!({"receipt":tx}))
+            })
+        }
+        _ => Err(deny()),
+    }
+}
+pub fn dispatch(scope: &str, l: &Link, a: &str, v: &Value) -> Result<Value> {
+    match (scope, a) {
+        ("peer", "withdraw") => withdraw(l, v),
+        ("worker", "fences") => transaction(|db| {
+            l.checked(db)?;
+            Ok(json!(db.jobs.iter().filter(|(_,j)|j.link==*l&&j.fence_pending).map(|(k,j)|json!({"id":k,"action":"withdraw","target":j.target,"generation":j.generation})).collect::<Vec<_>>()))
+        }),
+        ("worker", "fenced") => transaction(|db| {
+            let j = db
+                .jobs
+                .get_mut(field(v, "id")?)
+                .filter(|j| j.link == *l && !j.enabled && j.fence_pending)
+                .ok_or_else(deny)?;
+            if v["confirmed"]["fenced"] != true || v["confirmed"]["target"] != json!(j.target) {
+                return Err(deny());
+            }
+            j.fence_pending = false;
+            if j.status == "Cancellation pending" {
+                j.status = "Stopped".into();
+            }
+            Ok(Value::Null)
+        }),
+        ("worker", "due") => due(l),
+        ("worker", "prepare") => prepare(l, field(v, "id")?, v),
+        ("worker", "failure") => transaction(|db| {
+            job(db, l, field(v, "id")?)?.status =
+                "Transfer interrupted. Check the link, storage and receiver grant.".into();
+            Ok(Value::Null)
+        }),
+        ("worker", _) => sender(l, field(v, "id")?, v, a),
+        ("peer", _) => receive(l, v, a),
+        _ => Err(deny()),
+    }
+}
+pub fn watch() {
+    pipes::cancel(None, None);
+    cleanup();
+    let Ok(jobs) = transaction(|db| Ok(db.jobs.clone())) else {
+        return;
+    };
+    for (key, j) in jobs {
+        if j.enabled && !j.pins.is_empty() && j.source.check(&j.limits, &j.pins, false).is_err() {
+            let _ = transaction(|db| {
+                let live = db.jobs.get_mut(&key).ok_or_else(deny)?;
+                if live.generation == j.generation {
+                    retire(
+                        live,
+                        "Replication has fallen behind. The next run will need a full send.",
+                    );
+                }
+                Ok(())
+            });
+            pipes::cancel(None, Some(&j.generation));
+        }
+        for old in j.retiring {
+            if j.source.release(&old).is_ok() {
+                let _ = transaction(|db| {
+                    db.jobs
+                        .get_mut(&key)
+                        .ok_or_else(deny)?
+                        .retiring
+                        .retain(|t| t != &old);
+                    Ok(())
+                });
+            }
+        }
+    }
+}
+
+pub(super) fn history(l: &Link, a: &str, v: &Value) -> Result<Value> {
+    let key = field(v, "id")?;
+    let point = field(v, "point")?;
+    let guid = field(v, "guid")?;
+    let (dest, tx) = transaction(|db| {
+        let dest = db.targets.get(key).ok_or_else(deny)?.clone();
+        let receiver = db
+            .receivers
+            .get_mut(key)
+            .filter(|r| l.matches(&r.binding))
+            .ok_or_else(deny)?;
+        let index = receiver
+            .history
+            .iter()
+            .position(|t| t.id == point && t.end.to_string() == guid)
+            .ok_or_else(deny)?;
+        let tx = receiver.history[index].clone();
+        if a == "prune" {
+            if receiver.history.len() <= index + 2
+                || receiver.pruning.is_some()
+                || receiver.candidate.is_some()
+                || v["confirmed"] != true
+            {
+                return Err(deny());
+            }
+            receiver.pruning = Some(tx.clone());
+        }
+        Ok((dest, tx))
+    })?;
+    if a == "clone" {
+        let clone = id()?;
+        dest.isolate_clone(&tx, &clone)?;
+        return Ok(json!({"clone":format!("{}/restore-{clone}",dest.parent()?)}));
+    }
+    Ok(json!({"pending":true}))
+}
+fn cleanup() {
+    let Ok((targets, receivers)) = transaction(|db| {
+        for r in db.receivers.values_mut() {
+            if r.candidate
+                .as_ref()
+                .is_some_and(|c| now().saturating_sub(c.received_at) >= 86400)
+            {
+                r.revoke()?;
+            }
+        }
+        Ok((db.targets.clone(), db.receivers.clone()))
+    }) else {
+        return;
+    };
+    for (key, r) in receivers {
+        let Some(dest) = targets.get(&key) else {
+            continue;
+        };
+        if let Some(tx) = r.discard {
+            pipes::cancel(None, Some(&tx.generation));
+            if dest.discard(&tx, true).is_ok() {
+                let _ = transaction(|db| {
+                    let live = db.receivers.get_mut(&key).ok_or_else(deny)?;
+                    if live.discard.as_ref() == Some(&tx) {
+                        live.discard = None;
+                    }
+                    Ok(())
+                });
+            }
+        }
+        if let Some(tx) = r.pruning
+            && dest.discard(&tx, false).is_ok()
+        {
+            let _ = transaction(|db| {
+                let live = db.receivers.get_mut(&key).ok_or_else(deny)?;
+                if live.pruning.as_ref() == Some(&tx) {
+                    live.history.retain(|p| p != &tx);
+                    live.pruning = None;
+                }
+                Ok(())
+            });
+        }
+    }
+}
+fn withdraw(l: &Link, v: &Value) -> Result<Value> {
+    let key = field(v, "target")?;
+    let generation = field(v, "generation")?;
+    let (result, changed) = transaction(|db| {
+        l.checked(db)?;
+        let r = db
+            .receivers
+            .get_mut(key)
+            .filter(|r| l.matches(&r.binding))
+            .ok_or_else(deny)?;
+        let changed = r.enabled;
+        if r.enabled {
+            if r.binding.generation != generation {
+                return Err(deny());
+            }
+            r.revoke()?;
+        }
+        Ok((
+            json!({"target":key,"fenced":true,"last":r.history.last()}),
+            changed,
+        ))
+    })?;
+    if changed {
+        pipes::cancel(None, Some(generation));
+    }
+    Ok(result)
+}

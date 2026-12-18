@@ -353,6 +353,13 @@ async fn main() -> ExitCode {
     if automation_ready {
         tokio::spawn(async move {
             loop {
+                let _ =
+                    tokio::task::spawn_blocking(enzimos_server_system::replication::watch).await;
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            }
+        });
+        tokio::spawn(async move {
+            loop {
                 let _ = tokio::task::spawn_blocking(apps::custom::supervise).await;
                 tokio::time::sleep(std::time::Duration::from_secs(30)).await;
             }

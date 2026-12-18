@@ -20,7 +20,7 @@ pub struct Link {
     pub remote_ca: String,
 }
 impl Link {
-    fn checked(&self, db: &Ledger) -> Result<()> {
+    pub(super) fn checked(&self, db: &Ledger) -> Result<()> {
         if self.device.is_empty()
             || self.peer.is_empty()
             || db.fenced.contains(&self.device)
@@ -48,7 +48,7 @@ impl Link {
         }
         Ok(())
     }
-    fn matches(&self, b: &Binding) -> bool {
+    pub(super) fn matches(&self, b: &Binding) -> bool {
         self.device == b.device
             && self.peer == b.peer
             && self.local_ca == b.local_ca
@@ -67,7 +67,12 @@ pub struct Job {
     pub generation: String,
     pub target: Option<String>,
     pub enabled: bool,
+    pub fence_pending: bool,
     pub pending: bool,
+    pub intent: Option<String>,
+    pub sending: Option<String>,
+    pub final_decision: Option<String>,
+    pub parent_guid: Option<String>,
     pub last_minute: i64,
     pub last_occurrence: Option<String>,
     pub last_success: Option<i64>,
@@ -75,23 +80,23 @@ pub struct Job {
     pub pins: Vec<Transfer>,
     pub retiring: Vec<Transfer>,
 }
-fn deny() -> io::Error {
+pub(super) fn deny() -> io::Error {
     io::Error::other("Replication request is not authorized")
 }
-fn field<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
+pub(super) fn field<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
     v[k].as_str()
         .filter(|s| !s.is_empty() && s.len() <= 256)
         .ok_or_else(deny)
 }
-fn parse<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T> {
+pub(super) fn parse<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T> {
     serde_json::from_value(v.clone()).map_err(|_| deny())
 }
 fn overview(db: &Ledger) -> Value {
     let jobs=db.jobs.iter().map(|(key,j)|json!({"id":key,"peer":j.link.peer,"source":j.source,"cron":j.cron,"zone":j.zone,
         "generation":j.generation,"status":j.status,"enabled":j.enabled,"lastSuccess":j.last_success,
-        "pinned":j.pins.len(),"retiring":j.retiring.len(),"target":j.target})).collect::<Vec<_>>();
+        "pinned":j.pins.len(),"retiring":j.retiring.len(),"fencePending":j.fence_pending,"target":j.target})).collect::<Vec<_>>();
     let targets=db.receivers.iter().map(|(key,r)|json!({"id":key,"peer":r.binding.peer,"enabled":r.enabled,
-        "datasetGuid":r.binding.dataset_guid.to_string(),"raw":r.binding.raw,"pool":db.targets.get(key).map(|d|&d.pool),
+        "dataset":r.binding.dataset,"datasetGuid":r.binding.dataset_guid.to_string(),"raw":r.binding.raw,"pool":db.targets.get(key).map(|d|&d.pool),
         "quota":db.targets.get(key).map(|d|d.quota),"points":r.history.iter().map(|t|json!({"id":t.id,"created":t.created,"guid":t.end.to_string()})).collect::<Vec<_>>(),
         "partial":r.candidate.is_some(),"cleanup":r.discard.is_some()})).collect::<Vec<_>>();
     json!({"jobs":jobs,"targets":targets})
@@ -110,8 +115,9 @@ fn fence(db: &mut Ledger, device: &str) -> Result<()> {
     }
     Ok(())
 }
-fn retire(j: &mut Job, reason: &str) {
+pub(super) fn retire(j: &mut Job, reason: &str) {
     j.enabled = false;
+    j.fence_pending = j.target.is_some();
     j.pending = false;
     j.retiring.append(&mut j.pins);
     j.status = reason.into();
@@ -139,7 +145,12 @@ fn approve_source(link: Link, v: &Value) -> Result<Value> {
         generation,
         target: None,
         enabled: true,
+        fence_pending: false,
         pending: false,
+        intent: None,
+        sending: None,
+        final_decision: None,
+        parent_guid: None,
         last_minute: 0,
         last_occurrence: None,
         last_success: None,
@@ -184,6 +195,8 @@ fn accept(link: Link, v: &Value) -> Result<Value> {
     if dataset_guid == 0 || pool_guid == 0 {
         return Err(deny());
     }
+    let dataset = field(v, "dataset")?.to_owned();
+    super::native::source_pool(&dataset)?;
     let target = id()?;
     let check = |db: &mut Ledger| {
         link.checked(db)?;
@@ -209,6 +222,7 @@ fn accept(link: Link, v: &Value) -> Result<Value> {
             local_ca: link.local_ca.clone(),
             remote_ca: link.remote_ca.clone(),
             generation: generation.clone(),
+            dataset: dataset.clone(),
             dataset_guid,
             pool_guid,
             raw,
@@ -222,6 +236,7 @@ fn accept(link: Link, v: &Value) -> Result<Value> {
                 enabled: true,
                 candidate: None,
                 discard: None,
+                pruning: None,
                 history: vec![],
             },
         );
@@ -236,10 +251,9 @@ pub fn request(scope: &str, identity: &str, body: &str) -> Result<Value> {
     let v: Value = serde_json::from_str(body).map_err(|_| deny())?;
     let action = field(&v, "action")?;
     if scope == "fence" && action == "unlink" && !identity.is_empty() {
-        return transaction(|db| {
-            fence(db, identity)?;
-            Ok(Value::Null)
-        });
+        transaction(|db| fence(db, identity))?;
+        super::pipes::cancel(Some(identity), None);
+        return Ok(Value::Null);
     }
     if scope == "admin" && action == "list" {
         return transaction(|db| Ok(overview(db)));
@@ -249,6 +263,7 @@ pub fn request(scope: &str, identity: &str, body: &str) -> Result<Value> {
     }
     let link: Link = serde_json::from_str(identity).map_err(|_| deny())?;
     match (scope, action) {
+        ("admin", "prune" | "clone") => super::transfer::history(&link, action, &v),
         ("admin", "source") => approve_source(link, &v),
         ("admin", "accept") => accept(link, &v),
         ("peer", "offers") => transaction(|db| {
@@ -272,35 +287,45 @@ pub fn request(scope: &str, identity: &str, body: &str) -> Result<Value> {
                 })
                 .ok_or_else(deny)?;
             Ok(
-                json!({"target":r.binding.target,"generation":generation,"raw":r.binding.raw,"poolGuid":r.binding.pool_guid.to_string(),"datasetGuid":r.binding.dataset_guid.to_string(),"parentGuid":r.binding.parent_guid.to_string()}),
+                json!({"target":r.binding.target,"generation":generation,"raw":r.binding.raw,"poolGuid":r.binding.pool_guid.to_string(),"dataset":r.binding.dataset,"datasetGuid":r.binding.dataset_guid.to_string(),"parentGuid":r.binding.parent_guid.to_string()}),
             )
         }),
-        ("admin", "run" | "retire" | "revoke") => transaction(|db| {
-            link.checked(db)?;
-            let key = field(&v, "id")?;
-            if action == "revoke" {
-                let r = db
-                    .receivers
-                    .get_mut(key)
-                    .filter(|r| link.matches(&r.binding))
-                    .ok_or_else(deny)?;
-                if r.enabled {
-                    r.revoke()?;
-                }
-            } else {
-                let job = db
-                    .jobs
-                    .get_mut(key)
-                    .filter(|j| j.link == link && j.enabled)
-                    .ok_or_else(deny)?;
-                if action == "retire" {
-                    retire(job, "Cancellation pending");
+        ("admin", "run" | "retire" | "revoke") => {
+            let generation = transaction(|db| {
+                link.checked(db)?;
+                let key = field(&v, "id")?;
+                if action == "revoke" {
+                    let r = db
+                        .receivers
+                        .get_mut(key)
+                        .filter(|r| link.matches(&r.binding))
+                        .ok_or_else(deny)?;
+                    let generation = r.binding.generation.clone();
+                    if r.enabled {
+                        r.revoke()?;
+                    }
+                    return Ok(Some(generation));
                 } else {
-                    job.pending = true;
+                    let job = db
+                        .jobs
+                        .get_mut(key)
+                        .filter(|j| j.link == link && j.enabled)
+                        .ok_or_else(deny)?;
+                    if action == "retire" {
+                        retire(job, "Cancellation pending");
+                        return Ok(Some(job.generation.clone()));
+                    } else {
+                        job.pending = true;
+                    }
                 }
+                Ok(None)
+            })?;
+            if let Some(g) = generation {
+                super::pipes::cancel(None, Some(&g));
             }
             Ok(Value::Null)
-        }),
+        }
+        ("worker" | "peer", _) => super::transfer::dispatch(scope, &link, action, &v),
         _ => Err(deny()),
     }
 }

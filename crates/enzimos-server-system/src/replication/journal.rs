@@ -17,6 +17,7 @@ pub struct Binding {
     pub remote_ca: String,
     pub client_certificate: String,
     pub generation: String,
+    pub dataset: String,
     pub dataset_guid: u64,
     pub pool_guid: u64,
     pub parent_guid: u64,
@@ -34,6 +35,7 @@ pub struct Transfer {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Candidate {
+    pub received_at: i64,
     pub transfer: Transfer,
     pub resume: Option<String>,
     pub validated: bool,
@@ -45,6 +47,7 @@ pub struct Receiver {
     pub enabled: bool,
     pub candidate: Option<Candidate>,
     pub discard: Option<Transfer>,
+    pub pruning: Option<Transfer>,
     pub history: Vec<Transfer>,
 }
 #[derive(Default, Serialize, Deserialize)]
@@ -69,9 +72,18 @@ pub fn transaction<T>(change: impl FnOnce(&mut Ledger) -> io::Result<T>) -> io::
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ledger::default(),
         Err(e) => return Err(e),
     };
+    let before = serde_json::to_vec(&ledger)?;
     let result = change(&mut ledger)?;
-    guard.write(FILE, &ledger)?;
+    if serde_json::to_vec(&ledger)? != before {
+        guard.write(FILE, &ledger)?;
+    }
     Ok(result)
+}
+fn challenges() -> &'static std::sync::Mutex<std::collections::BTreeMap<String, std::time::Instant>>
+{
+    static ACTIVE: std::sync::Mutex<std::collections::BTreeMap<String, std::time::Instant>> =
+        std::sync::Mutex::new(std::collections::BTreeMap::new());
+    &ACTIVE
 }
 impl Receiver {
     pub fn authorize(&self, live: &Binding) -> io::Result<()> {
@@ -95,6 +107,7 @@ impl Receiver {
             return Err(refused());
         }
         self.candidate = Some(Candidate {
+            received_at: crate::storage::now(),
             transfer,
             resume: None,
             validated: false,
@@ -110,6 +123,9 @@ impl Receiver {
             .filter(|c| &c.transfer == transfer)
             .ok_or_else(refused)?;
         let challenge = id()?;
+        let mut pending = challenges().lock().map_err(|_| refused())?;
+        pending.retain(|_, when| when.elapsed().as_secs() < 15);
+        pending.insert(challenge.clone(), std::time::Instant::now());
         c.validated = true;
         c.resume = None;
         c.challenge = Some(challenge.clone());
@@ -130,6 +146,14 @@ impl Receiver {
                 && &c.transfer == transfer
                 && c.challenge.as_deref() == Some(challenge)
         }) {
+            return Err(refused());
+        }
+        if !challenges()
+            .lock()
+            .map_err(|_| refused())?
+            .remove(challenge)
+            .is_some_and(|t| t.elapsed().as_secs() < 15)
+        {
             return Err(refused());
         }
         self.history.push(transfer.clone());
@@ -161,6 +185,7 @@ mod tests {
             client_certificate: id().unwrap(),
             generation: id().unwrap(),
             pool_guid: 9,
+            dataset: "tank/docs".into(),
             dataset_guid: 23,
             parent_guid: 8,
             raw: true,
@@ -186,6 +211,7 @@ mod tests {
                 enabled: true,
                 candidate: None,
                 discard: None,
+                pruning: None,
                 history: vec![base],
             },
             b,
