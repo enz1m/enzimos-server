@@ -507,8 +507,10 @@ impl Store {
         let result = activation::isolated(pool, &ids, || self.relocate(j, provider));
         if result.is_ok() {
             self.activate(pool, false)?;
-        } else if self.history(pool)?.tip() == j.base.as_ref() {
-            mount_maps(j, true)?;
+        } else if self.history(pool)?.tip() == j.base.as_ref()
+            && let Err(e) = mount_maps(j, true)
+        {
+            tracing::warn!(%pool,%e,"repair remains offline");
         }
         result
     }
