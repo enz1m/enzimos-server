@@ -428,6 +428,60 @@ fn read_unraid_flash(device: &str) -> Option<UnraidFlash> {
     })
 }
 
+/// ZFS labels already read, by device name, with the pool GUID and size
+/// they were read at. Reading a label reads the disk, which wakes a disk
+/// that has spun down; a label only changes when the pool does.
+static LABELS: std::sync::Mutex<BTreeMap<String, (String, u64, ZfsLabel)>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+fn zfs_label(device: &Block) -> Option<ZfsLabel> {
+    let mut cache = LABELS.lock().expect("label cache");
+    if let Some((uuid, size, label)) = cache.get(&device.name)
+        && *uuid == device.uuid
+        && *size == device.size
+    {
+        return Some(label.clone());
+    }
+    let out = try_run("zdb", &["-l", &format!("/dev/{}", device.name)])?;
+    let label = parse_zdb_label(&out);
+    cache.insert(
+        device.name.clone(),
+        (device.uuid.clone(), device.size, label.clone()),
+    );
+    Some(label)
+}
+
+/// Disks from `lsblk` alone, reading nothing from them: for the work that
+/// runs on a timer and must not wake a disk that is resting.
+pub fn passive() -> Vec<enzimos_server_protocol::Disk> {
+    let Some(listing) = try_run(
+        "lsblk",
+        &[
+            "--json",
+            "--bytes",
+            "--nodeps",
+            "--output",
+            "NAME,TYPE,SIZE,MODEL,SERIAL,WWN,ROTA,TRAN",
+        ],
+    ) else {
+        return Vec::new();
+    };
+    let listing: Value = serde_json::from_str(&listing).unwrap_or(Value::Null);
+    listing["blockdevices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|d| d["type"] == "disk")
+        .filter(|d| {
+            let name = d["name"].as_str().unwrap_or_default();
+            !["loop", "zram", "sr", "ram"]
+                .iter()
+                .any(|p| name.starts_with(p))
+        })
+        .map(|d| crate::query::disk(d, &Value::Null))
+        .collect()
+}
+
 /// Reads the system and classifies every disk.
 pub fn gather(managed: &Durable) -> Result<Vec<StorageDisk>, Refusal> {
     let listing = super::run(
@@ -461,11 +515,9 @@ pub fn gather(managed: &Durable) -> Result<Vec<StorageDisk>, Refusal> {
     };
     for device in disks.iter().flat_map(|d| d.all()) {
         if device.fstype == "zfs_member"
-            && let Some(out) = try_run("zdb", &["-l", &format!("/dev/{}", device.name)])
+            && let Some(label) = zfs_label(device)
         {
-            context
-                .zfs_labels
-                .insert(device.name.clone(), parse_zdb_label(&out));
+            context.zfs_labels.insert(device.name.clone(), label);
         }
         if device.fstype == "vfat"
             && device.label == "UNRAID"

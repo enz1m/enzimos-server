@@ -102,28 +102,23 @@ fn effective(settings: &PowerSettings, id: &str) -> u32 {
 /// yet (every disk with `all`). Flash disks have no spindle to stop.
 pub fn apply_spin_down(state: &StateFiles, all: bool) {
     let durable = state.durable();
-    let Ok(disks) = inventory::gather(&durable) else {
-        return;
-    };
+    // From lsblk alone: this runs on a timer and must not wake a disk.
+    let disks = inventory::passive();
     let mut applied = APPLIED.lock().expect("spin-down lock");
-    for disk in disks.iter().filter(|d| d.disk.rotational) {
-        let minutes = effective(&durable.power, &disk.disk.id);
-        if !all
-            && applied
-                .get(&disk.disk.id)
-                .is_some_and(|(m, _)| *m == minutes)
-        {
+    for disk in disks.iter().filter(|d| d.rotational) {
+        let minutes = effective(&durable.power, &disk.id);
+        if !all && applied.get(&disk.id).is_some_and(|(m, _)| *m == minutes) {
             continue;
         }
         let ok = Command::new("hdparm")
             .args(["-S", &standby_value(minutes).to_string()])
-            .arg(format!("/dev/{}", disk.disk.name))
+            .arg(format!("/dev/{}", disk.name))
             .output()
             .is_ok_and(|o| o.status.success());
         if !ok {
-            tracing::warn!(disk = %disk.disk.name, "the disk refused a standby timer");
+            tracing::warn!(disk = %disk.name, "the disk refused a standby timer");
         }
-        applied.insert(disk.disk.id.clone(), (minutes, ok));
+        applied.insert(disk.id.clone(), (minutes, ok));
     }
 }
 

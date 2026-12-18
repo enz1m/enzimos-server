@@ -270,22 +270,41 @@ fn add(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Value,
         .map_err(|e| Refusal("plan-invalid", e.to_string()))?;
     progress("checking-disks");
     check_identities(&disks, &inventory::gather(&state.durable())?)?;
+    if pool.kind == PoolKind::Zfs
+        && let (_, Some(busy)) = vdevs(&pool.name)
+    {
+        return Err(Refusal("operation-running", busy));
+    }
     // From the checked plan values, never from a stored command list.
     let commands = add_commands(&pool, role, &disks)?;
     progress("pool-add");
     for disk in &disks {
         run("command-failed", "wipefs", &["--all", &disk.by_id])?;
     }
-    for command in &commands {
-        let args: Vec<&str> = command[1..].iter().map(String::as_str).collect();
-        run("command-failed", &command[0], &args)?;
-    }
+    let Some((first, rest)) = commands.split_first() else {
+        return Err(Refusal("plan-invalid", "nothing to do".into()));
+    };
+    let args: Vec<&str> = first[1..].iter().map(String::as_str).collect();
+    run("command-failed", &first[0], &args)?;
+    // The disks are in the pool now, whatever follows: recorded at once.
     state.update_durable(|s| {
         if let Some(p) = s.pools.iter_mut().find(|p| p.name == pool.name) {
             p.disks.extend(disks.iter().map(|d| d.id.clone()));
         }
         Ok(())
     })?;
+    for command in rest {
+        let args: Vec<&str> = command[1..].iter().map(String::as_str).collect();
+        run("command-failed", &command[0], &args).map_err(|e| {
+            Refusal(
+                e.0,
+                format!(
+                    "the disks joined {}, but finishing up failed: {}",
+                    pool.name, e.1
+                ),
+            )
+        })?;
+    }
     Ok(json!({ "pool": pool.name, "added": disks.len() }))
 }
 
@@ -370,7 +389,10 @@ impl Provider for PoolAttach {
                 };
                 progress("checking-disks");
                 check_identities(&disks, &inventory::gather(&state.durable())?)?;
-                let (vdevs, _) = vdevs(&pool.name);
+                let (vdevs, activity) = vdevs(&pool.name);
+                if let Some(busy) = activity {
+                    return Err(Refusal("operation-running", busy));
+                }
                 let target = attach_target(&vdevs, param_str(&plan, "vdev")?)?;
                 if target.kind != param_str(&plan, "vdevKind")? {
                     return Err(Refusal("plan-stale", "the vdev changed".into()));
@@ -517,6 +539,7 @@ pub fn wipe_targets(listing: &str) -> Result<Vec<String>, Refusal> {
 /// empty, and has the kernel forget the partitions. Refuses a disk with
 /// anything holding it or mounted.
 pub fn wipe(by_id: &str) -> Result<(), Refusal> {
+    super::burnin::guard([("", by_id)])?;
     let listed = run(
         "command-failed",
         "lsblk",
@@ -612,6 +635,57 @@ pub fn live_pool(
     }
     members.sort_by(|a, b| a.id.cmp(&b.id));
     Ok((identity, members))
+}
+
+/// The kernel names of a pool's member disks, from the kernel's own view
+/// (no disk is read).
+fn live_names(pool: &ManagedPool) -> Vec<String> {
+    match pool.kind {
+        PoolKind::Zfs => vdevs(&pool.name)
+            .0
+            .into_iter()
+            .flat_map(|v| v.disks)
+            .filter_map(|p| kernel_disk(&p))
+            .collect(),
+        PoolKind::Btrfs => std::fs::read_dir(format!("/sys/fs/btrfs/{}/devices", pool.uuid))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| kernel_disk(&format!("/dev/{}", e.file_name().to_string_lossy())))
+            .collect(),
+        PoolKind::Array => Vec::new(),
+    }
+}
+
+/// Adds disks a pool is on but the saved state misses (an expansion
+/// interrupted between its steps). Never removes any.
+pub fn reconcile_members(state: &StateFiles) {
+    let durable = state.durable();
+    let disks = inventory::passive();
+    let mut found: Vec<(String, String)> = Vec::new();
+    for pool in &durable.pools {
+        for name in live_names(pool) {
+            if let Some(d) = disks.iter().find(|d| d.name == name)
+                && !pool.disks.contains(&d.id)
+            {
+                found.push((pool.name.clone(), d.id.clone()));
+            }
+        }
+    }
+    if found.is_empty() {
+        return;
+    }
+    tracing::warn!(?found, "recording pool members the saved state missed");
+    let _ = state.update_durable(|s| {
+        for (pool, id) in &found {
+            if let Some(p) = s.pools.iter_mut().find(|p| &p.name == pool)
+                && !p.disks.contains(id)
+            {
+                p.disks.push(id.clone());
+            }
+        }
+        Ok(())
+    });
 }
 
 /// Whether the reviewed pool is the same pool on the same disks now.
@@ -1125,9 +1199,17 @@ errors: No known data errors
 
     #[test]
     fn a_stale_deletion_review_is_refused() {
-        let reviewed = [member("wwn-a", "A"), member("wwn-b", "B"), member("wwn-c", "C")];
+        let reviewed = [
+            member("wwn-a", "A"),
+            member("wwn-b", "B"),
+            member("wwn-c", "C"),
+        ];
         // The same pool on the same disks, in another order: fine.
-        let now = [member("wwn-c", "C"), member("wwn-a", "A"), member("wwn-b", "B")];
+        let now = [
+            member("wwn-c", "C"),
+            member("wwn-a", "A"),
+            member("wwn-b", "B"),
+        ];
         assert!(check_review("123", &reviewed, "123", &now).is_ok());
         // The cache disk went elsewhere after the review: its slot is now
         // another disk's, which must not be wiped.
@@ -1142,7 +1224,11 @@ errors: No known data errors
             "plan-stale"
         );
         // A swapped disk behind the same id path.
-        let swapped = [member("wwn-a", "A"), member("wwn-b", "B"), member("wwn-c", "X")];
+        let swapped = [
+            member("wwn-a", "A"),
+            member("wwn-b", "B"),
+            member("wwn-c", "X"),
+        ];
         assert!(check_review("123", &reviewed, "123", &swapped).is_err());
     }
 

@@ -289,6 +289,7 @@ async fn main() -> ExitCode {
                 snapshots::tick(&storage, unix_now());
                 health::tick(&storage, unix_now());
                 smart::tick(&storage, unix_now());
+                enzimos_server_system::storage::layout::reconcile_members(&storage);
                 enzimos_server_system::power_settings::apply_spin_down(&storage, false);
             })
             .await;
