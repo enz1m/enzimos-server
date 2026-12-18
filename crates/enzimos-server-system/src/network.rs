@@ -562,6 +562,10 @@ pub fn recover_boot() -> Result<(), Refusal> {
     Ok(())
 }
 
+pub(crate) fn trial_active() -> Result<bool, Refusal> {
+    Ok(pending()?.is_some())
+}
+
 fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -633,9 +637,11 @@ async fn rollback(p: &Pending) -> Result<(), Refusal> {
             "systemctl",
             &["restart", "NetworkManager.service"],
         )?;
-        result?;
+        run("network-failed", "nm-online", &["-q", "-t", "30"])?;
+    } else {
+        journal::clear()?;
     }
-    journal::clear()
+    crate::vpn::network_changed()
 }
 
 pub async fn recover_expired() -> Result<(), Refusal> {
@@ -669,6 +675,7 @@ pub async fn decide(id: &str, keep: bool) -> Result<Value, Refusal> {
     waiting(id)?;
     checkpoint_call("CheckpointDestroy", &p.checkpoint).await?;
     journal::clear()?;
+    crate::vpn::network_changed()?;
     Ok(json!({"kept":p.what}))
 }
 
@@ -1167,6 +1174,7 @@ impl Provider for Change {
             progress("network-checkpoint");
             p.checkpoint = checkpoint_create().await?;
             journal::write(&p)?;
+            crate::vpn::network_changed()?;
             discovery::refresh(false)?;
             progress("network-apply");
             let result=async {

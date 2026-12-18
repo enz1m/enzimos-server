@@ -371,12 +371,100 @@ fn forwarding_file(dev: &str) -> Result<PathBuf, Refusal> {
         .join(dev)
         .join("forwarding"))
 }
+// A Docker restart runs the same reconciliation from ExecStartPost.
+// Serialize that process with every replacement of the nftables policy.
+fn policy_lock() -> Result<std::fs::File, Refusal> {
+    let file =
+        std::fs::File::create("/run/enzimos-vpn-policy.lock").map_err(|e| bad(e.to_string()))?;
+    file.lock().map_err(|e| bad(e.to_string()))?;
+    Ok(file)
+}
+pub fn docker_started() -> Result<(), Refusal> {
+    let _lock = policy_lock()?;
+    let list = run("vpn-failed", "nft", &["list", "tables"])?;
+    docker_rules(
+        list.lines()
+            .any(|line| line == format!("table inet {TABLE}")),
+    )
+}
+
+// Our earlier nft hook has already dropped every other tunnel packet.
+// These two exceptions bypass only Docker's later default DROP, following
+// the administrator's rules and preceding Docker's trailing RETURN.
+fn docker_rules(wanted: bool) -> Result<(), Refusal> {
+    if try_run("iptables", &["-w", "5", "-S", "DOCKER-USER"]).is_none() {
+        if try_run("systemctl", &["is-active", "--quiet", "docker.service"]).is_some() && wanted {
+            return Err(bad("Docker forwarding chain unavailable"));
+        }
+        return Ok(());
+    }
+    for (direction, states) in [
+        ("-i", "NEW,ESTABLISHED,RELATED"),
+        ("-o", "ESTABLISHED,RELATED"),
+    ] {
+        let rule = [
+            direction,
+            INTERFACE,
+            "-m",
+            "conntrack",
+            "--ctstate",
+            states,
+            "-m",
+            "comment",
+            "--comment",
+            "enzimos-vpn-lan",
+            "-j",
+            "ACCEPT",
+        ];
+        let present = try_run(
+            "iptables",
+            &[&["-w", "5", "-C", "DOCKER-USER"][..], &rule].concat(),
+        )
+        .is_some();
+        if present == wanted {
+            continue;
+        }
+        let listing = run("vpn-failed", "iptables", &["-w", "5", "-S", "DOCKER-USER"])?;
+        let lines: Vec<_> = listing
+            .lines()
+            .filter(|l| l.starts_with("-A DOCKER-USER "))
+            .collect();
+        let pos = (lines.len() + usize::from(lines.last() != Some(&"-A DOCKER-USER -j RETURN")))
+            .to_string();
+        let mut args = vec!["-w", "5", if wanted { "-I" } else { "-D" }, "DOCKER-USER"];
+        if wanted {
+            args.push(&pos);
+        }
+        args.extend(rule);
+        run("vpn-failed", "iptables", &args)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn network_changed() -> Result<(), Refusal> {
+    let _writer = writer()?;
+    let result = Store::system().read().and_then(|s| {
+        if s.enabled {
+            protect(&s)?;
+        }
+        Ok(())
+    });
+    if result.is_err() {
+        stop()?;
+    }
+    result
+}
 fn protect(s: &Settings) -> Result<(), Refusal> {
-    let links = if s.enabled && s.lan_access {
+    let _lock = policy_lock()?;
+    let links = if s.enabled && s.lan_access && !crate::network::trial_active()? {
         lan_links()
     } else {
         Vec::new()
     };
+    // Empty links close forwarding before a trial can change the
+    // connected routes. Open only after the final confirmed read-back.
+    nft(&rules(s, &links))?;
+    docker_rules(s.enabled)?;
     let failed = |e: std::io::Error| bad(e.to_string());
     let old = match std::fs::read_to_string(FORWARDING) {
         Ok(name) => Some(name),
@@ -401,22 +489,14 @@ fn protect(s: &Settings) -> Result<(), Refusal> {
             std::fs::remove_file(FORWARDING).map_err(failed)?;
         }
     }
-    let mut policy = rules(s, &links);
     if let Some(dev) = lan {
         let path = forwarding_file(dev)?;
         if owned || std::fs::read_to_string(&path).map_err(failed)?.trim() == "0" {
-            // A LAN which did not route traffic before this feature must
-            // forward only established replies to the tunnel.
-            let extra =
-                format!("iifname \"{dev}\" meta nfproto ipv4 oifname != \"{INTERFACE}\" drop\n");
-            policy = policy.replacen("policy accept;\n", &format!("policy accept;\n{extra}"), 1);
-            nft(&policy)?;
             write_private(Path::new(FORWARDING), dev.as_bytes())?;
             std::fs::write(path, "1").map_err(failed)?;
-            return Ok(());
         }
     }
-    nft(&policy)
+    Ok(())
 }
 fn stop() -> Result<(), Refusal> {
     run("vpn-failed", "systemctl", &["stop", UNIT])?;
@@ -847,6 +927,20 @@ mod tests {
             2,
             "off: the table is only removed"
         );
+    }
+
+    #[test]
+    fn trial_and_docker_never_filter_unrelated_packets() {
+        let mut s = settings();
+        s.lan_access = true;
+        let closed = rules(&s, &[]);
+        assert!(!closed.contains("accept\n") && !closed.contains("masquerade"));
+        let live = rules(&s, &[("eth0".into(), "192.168.9.0/24".into())]);
+        for line in live.lines().filter(|l| l.contains("ifname")) {
+            assert!(line.contains(INTERFACE));
+        }
+        assert!(!live.contains("policy drop"));
+        assert!(!closed.contains("192.168.9.0/24"));
     }
 
     #[test]

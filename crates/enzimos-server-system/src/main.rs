@@ -44,6 +44,15 @@ async fn main() -> ExitCode {
         match arg.as_str() {
             // Early in boot, before the services: after starting from the
             // restore point, make it the system.
+            "--vpn-docker" => {
+                return match enzimos_server_system::vpn::docker_started() {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        ExitCode::FAILURE
+                    }
+                };
+            }
             "--network-recover" => {
                 return match enzimos_server_system::network::recover_boot() {
                     Ok(()) => ExitCode::SUCCESS,
