@@ -1,0 +1,170 @@
+//! Two fixed-size slots, a checksummed 4 KiB header and a bounded JSON
+//! body. All physical transfers are aligned, including the last body block.
+use super::records::{Layout, MAX_BODY, Member, Revision, decode, digest, encode};
+use super::{Result, invalid, require, unavailable};
+use crate::storage::erase;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fs::File;
+use std::os::unix::fs::FileExt;
+
+const BLOCK: usize = 4096;
+const OFFSETS: [u64; 2] = [1 << 20, 17 << 20];
+const MAGIC: &[u8; 8] = b"ENZREC03";
+const CHECK: usize = BLOCK - 32;
+#[repr(align(4096))]
+struct Block([u8; BLOCK]);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Header {
+    pub revision: Revision,
+    pub disk: Member,
+    pub decided: bool,
+    pub length: u32,
+}
+
+impl Header {
+    fn block(&self) -> Result<Block> {
+        let mut b = Block([0; BLOCK]);
+        let raw = encode(self)?;
+        require(raw.len() <= CHECK - 12, "oversized header")?;
+        b.0[..8].copy_from_slice(MAGIC);
+        b.0[8..12].copy_from_slice(&(raw.len() as u32).to_le_bytes());
+        b.0[12..12 + raw.len()].copy_from_slice(&raw);
+        let sum = Sha256::digest(&b.0[..CHECK]);
+        b.0[CHECK..].copy_from_slice(&sum);
+        Ok(b)
+    }
+}
+
+pub(super) enum Slot {
+    Empty,
+    Corrupt,
+    Valid(Box<Header>),
+}
+
+/// A held, directly accessed records partition. Only locally selected
+/// identities enter this path. Discovery cannot supply a path from media.
+pub struct RecordDisk {
+    pub(super) member: Member,
+    file: File,
+}
+
+impl RecordDisk {
+    pub fn open(member: Member) -> Result<Self> {
+        member.validate()?;
+        let file = erase::records_partition(&member.disk, &member.records_guid, &member.data_guid)?;
+        Ok(Self { member, file })
+    }
+
+    #[cfg(test)]
+    pub(super) fn fixture(member: Member, file: File) -> Self {
+        Self { member, file }
+    }
+
+    fn read_block(&self, offset: u64) -> Result<Block> {
+        let mut b = Block([0; BLOCK]);
+        self.file
+            .read_exact_at(&mut b.0, offset)
+            .map_err(unavailable)?;
+        Ok(b)
+    }
+
+    pub(super) fn body(&self, index: usize, h: &Header) -> Result<Vec<u8>> {
+        let n = h.length as usize;
+        require((1..=MAX_BODY).contains(&n), "invalid body length")?;
+        let mut bytes = Vec::with_capacity(n);
+        for pos in (0..n).step_by(BLOCK) {
+            let b = self.read_block(OFFSETS[index] + (BLOCK + pos) as u64)?;
+            bytes.extend_from_slice(&b.0[..BLOCK.min(n - pos)]);
+        }
+        Ok(bytes)
+    }
+
+    pub(super) fn slot(&self, index: usize) -> Result<Slot> {
+        let b = self.read_block(OFFSETS[index])?;
+        if b.0.iter().all(|v| *v == 0) {
+            return Ok(Slot::Empty);
+        }
+        if Sha256::digest(&b.0[..CHECK])[..] != b.0[CHECK..] {
+            return Ok(Slot::Corrupt);
+        }
+        require(&b.0[..8] == MAGIC, "unknown record magic")?;
+        let n = u32::from_le_bytes(b.0[8..12].try_into().map_err(invalid)?) as usize;
+        require(
+            n <= CHECK - 12 && b.0[12 + n..CHECK].iter().all(|v| *v == 0),
+            "invalid header length or padding",
+        )?;
+        let h: Header = decode(&b.0[12..12 + n])?;
+        h.revision.validate()?;
+        require(h.disk == self.member, "record belongs to another disk")?;
+        let bytes = self.body(index, &h)?;
+        if digest(&bytes) != h.revision.digest {
+            return Ok(Slot::Corrupt);
+        }
+        let layout: Layout = decode(&bytes)?;
+        layout.validate(&h.revision.installation)?;
+        require(
+            layout.members.contains(&self.member),
+            "record omits its own member",
+        )?;
+        Ok(Slot::Valid(Box::new(h)))
+    }
+
+    fn header(&self, index: usize, h: &Header) -> Result<()> {
+        self.file
+            .write_all_at(&h.block()?.0, OFFSETS[index])
+            .map_err(unavailable)?;
+        self.file.sync_data().map_err(unavailable)?;
+        require(
+            matches!(self.slot(index)?,Slot::Valid(got) if *got==*h),
+            "slot readback differs",
+        )
+    }
+
+    pub(super) fn prepare(&self, index: usize, revision: &Revision, body: &[u8]) -> Result<()> {
+        require(body.len() <= MAX_BODY, "pool records full")?;
+        for (i, chunk) in body.chunks(BLOCK).enumerate() {
+            let mut b = Block([0; BLOCK]);
+            b.0[..chunk.len()].copy_from_slice(chunk);
+            self.file
+                .write_all_at(&b.0, OFFSETS[index] + ((i + 1) * BLOCK) as u64)
+                .map_err(unavailable)?;
+        }
+        self.header(
+            index,
+            &Header {
+                revision: revision.clone(),
+                disk: self.member.clone(),
+                decided: false,
+                length: body.len() as u32,
+            },
+        )
+    }
+
+    pub(super) fn finish(&self, index: usize, expected: &Revision) -> Result<()> {
+        let Slot::Valid(mut h) = self.slot(index)? else {
+            return Err(invalid("missing prepared slot"));
+        };
+        require(&h.revision == expected, "prepared slot changed")?;
+        if h.decided {
+            return Ok(());
+        }
+        h.decided = true;
+        self.header(index, &h)
+    }
+}
+
+impl RecordDisk {
+    pub(super) fn check_new(&self, history: &super::store::History) -> Result<()> {
+        for i in 0..2 {
+            match self.slot(i)? {
+                Slot::Empty => (),
+                Slot::Valid(h) if !h.decided && history.aborted(&h.revision) => (),
+                _ => return Err(invalid("new member is not blank")),
+            }
+        }
+        Ok(())
+    }
+}

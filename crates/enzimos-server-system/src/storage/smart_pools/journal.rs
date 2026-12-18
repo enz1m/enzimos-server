@@ -1,0 +1,391 @@
+//! Durable system-side authority. Hold the verified subvolume open and
+//! address files through its descriptor, even if a mount is detached.
+//! The lock covers inspection, media reads, the decision and finish.
+use super::records::{decode, digest, encode, guid};
+use super::{Result, invalid, nonce, require, unavailable};
+use serde::{Serialize, de::DeserializeOwned};
+use std::fs::{File, OpenOptions};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+
+const MOUNT: &str = "/var/lib/enzimos-server-storage";
+const RESERVE: u64 = 64 << 20;
+const LIMIT: usize = 2 << 20;
+
+/// Trusted installation metadata supplied by provisioning, never from p1.
+#[derive(Clone, Debug)]
+pub struct IntentMount {
+    pub filesystem_uuid: String,
+    pub subvolume_id: u64,
+}
+
+fn matches_mount(text: &str, id: &str, subvolume: u64) -> bool {
+    text.lines().any(|line| {
+        let Some((before, after)) = line.split_once(" - ") else {
+            return false;
+        };
+        let fields: Vec<_> = before.split_whitespace().collect();
+        let fs: Vec<_> = after.split_whitespace().collect();
+        fields.len() >= 6
+            && fields[0] == id
+            && fields[3] == "/@storage-intents"
+            && fields[4] == MOUNT
+            && fields[5].split(',').any(|v| v == "rw")
+            && fs.len() == 3
+            && fs[0] == "btrfs"
+            && fs[2]
+                .split(',')
+                .any(|s| s == format!("subvolid={subvolume}"))
+    })
+}
+
+pub(super) struct Journal {
+    root: File,
+    mount: Option<IntentMount>,
+}
+
+impl Journal {
+    pub fn open(mount: IntentMount) -> Result<Self> {
+        let root = File::from(crate::safe_fs::open_dir(Path::new(MOUNT)).map_err(unavailable)?);
+        let meta = root.metadata().map_err(unavailable)?;
+        require(
+            meta.uid() == 0 && meta.mode() & 0o077 == 0,
+            "intent mount must be root private",
+        )?;
+        let journal = Self {
+            root,
+            mount: Some(mount),
+        };
+        journal.check()?;
+        journal.root.try_lock().map_err(unavailable)?;
+        Ok(journal)
+    }
+
+    #[cfg(test)]
+    pub fn fixture(path: &Path) -> Self {
+        let root = File::open(path).unwrap();
+        root.try_lock().unwrap();
+        Self { root, mount: None }
+    }
+
+    fn check(&self) -> Result<()> {
+        let Some(m) = &self.mount else {
+            #[cfg(test)]
+            return Ok(());
+            #[cfg(not(test))]
+            return Err(unavailable("missing mount identity"));
+        };
+        let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", self.root.as_raw_fd()))
+            .map_err(unavailable)?;
+        let id = info
+            .lines()
+            .find_map(|l| l.strip_prefix("mnt_id:"))
+            .ok_or_else(|| unavailable("missing mount id"))?
+            .trim();
+        let mounts = std::fs::read_to_string("/proc/self/mountinfo").map_err(unavailable)?;
+        if !guid(&m.filesystem_uuid)
+            || m.subvolume_id < 256
+            || !matches_mount(&mounts, id, m.subvolume_id)
+        {
+            return Err(unavailable("wrong or absent storage intents mount"));
+        }
+        let uuid = crate::storage::run(
+            "storage-state-unavailable",
+            "findmnt",
+            &[
+                "--noheadings",
+                "--raw",
+                "--output",
+                "UUID",
+                "--mountpoint",
+                MOUNT,
+            ],
+        )?;
+        if uuid.trim() != m.filesystem_uuid {
+            return Err(unavailable("storage filesystem changed"));
+        }
+        Ok(())
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        PathBuf::from(format!("/proc/self/fd/{}", self.root.as_raw_fd())).join(name)
+    }
+
+    // Only private directories on the pinned mount can contain authority.
+    // The pinned root and every ancestor are inaccessible to other users.
+    fn private_dir(&self, name: &str) -> Result<()> {
+        use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
+        let how = OpenHow::new()
+            .flags(OFlag::O_DIRECTORY | OFlag::O_RDONLY | OFlag::O_CLOEXEC)
+            .resolve(
+                ResolveFlag::RESOLVE_BENEATH
+                    | ResolveFlag::RESOLVE_NO_XDEV
+                    | ResolveFlag::RESOLVE_NO_SYMLINKS,
+            );
+        let fd = File::from(openat2(&self.root, name, how).map_err(unavailable)?);
+        let meta = fd.metadata().map_err(unavailable)?;
+        require(
+            meta.uid() == self.root.metadata().map_err(unavailable)?.uid()
+                && meta.mode() & 0o077 == 0,
+            "untrusted intent directory",
+        )
+    }
+
+    pub fn verify_dirs(&self) -> Result<()> {
+        for name in ["accounts", "intents", "pools"] {
+            self.private_dir(name)?;
+        }
+        Ok(())
+    }
+
+    pub fn verify_pool(&self, pool: &str) -> Result<()> {
+        self.private_dir(&format!("pools/{pool}"))
+    }
+
+    // Only copies explicitly marked closed are eligible for eviction.
+    // The append-only log retains every intent and its terminal event.
+    pub fn close_intent(&self, tx: &str) -> Result<()> {
+        self.check()?;
+        let dir = self.path("intents");
+        match std::fs::rename(dir.join(tx), dir.join(format!("{tx}.closed"))) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(unavailable(e)),
+        }
+        let mut closed = Vec::new();
+        for entry in std::fs::read_dir(&dir).map_err(unavailable)? {
+            let item = entry.map_err(unavailable)?;
+            if item
+                .file_name()
+                .to_str()
+                .and_then(|n| n.strip_suffix(".closed"))
+                .is_some_and(crate::operation::valid_id)
+            {
+                closed.push((
+                    item.metadata()
+                        .and_then(|m| m.modified())
+                        .map_err(unavailable)?,
+                    item.path(),
+                ));
+            }
+        }
+        closed.sort();
+        let expire = closed.len().saturating_sub(256);
+        for (_, path) in closed.into_iter().take(expire) {
+            std::fs::remove_file(path).map_err(unavailable)?;
+        }
+        File::open(dir)
+            .and_then(|f| f.sync_all())
+            .map_err(unavailable)
+    }
+
+    pub fn pools(&self) -> Result<Vec<String>> {
+        self.check()?;
+        let mut ids = Vec::new();
+        for entry in std::fs::read_dir(self.path("pools")).map_err(unavailable)? {
+            let entry = entry.map_err(unavailable)?;
+            let id = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| invalid("invalid pool path"))?;
+            require(
+                crate::operation::valid_id(&id) && entry.file_type().map_err(unavailable)?.is_dir(),
+                "unexpected pool path",
+            )?;
+            ids.push(id);
+        }
+        ids.sort();
+        Ok(ids)
+    }
+
+    pub fn initialize(&self) -> Result<()> {
+        self.check()?;
+        let mut entries = std::fs::read_dir(self.path("")).map_err(unavailable)?;
+        require(entries.next().is_none(), "nonempty intent store")?;
+        self.mkdir("pools")?;
+        self.mkdir("accounts")?;
+        self.mkdir("intents")?;
+        self.replenish()?;
+        self.create("accounts/revocations")?;
+        self.replace("installation", &nonce()?)
+    }
+
+    pub fn mkdir(&self, name: &str) -> Result<()> {
+        self.check()?;
+        let path = self.path(name);
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .map_err(unavailable)?;
+        sync_parent(&path)
+    }
+
+    pub fn create(&self, name: &str) -> Result<()> {
+        self.check()?;
+        let path = self.path(name);
+        let f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(unavailable)?;
+        f.sync_all().map_err(unavailable)?;
+        sync_parent(&path)
+    }
+
+    pub fn replenish(&self) -> Result<()> {
+        self.check()?;
+        let tmp = self.path(&nonce()?);
+        let f = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&tmp)
+            .map_err(unavailable)?;
+        let result = (|| {
+            nix::fcntl::posix_fallocate(&f, 0, RESERVE as i64).map_err(unavailable)?;
+            f.sync_all().map_err(unavailable)?;
+            std::fs::rename(&tmp, self.path("reserve")).map_err(unavailable)?;
+            self.root.sync_all().map_err(unavailable)
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(tmp);
+        }
+        result
+    }
+
+    pub fn admit(&self) -> Result<()> {
+        self.check()?;
+        let meta = std::fs::symlink_metadata(self.path("reserve")).map_err(unavailable)?;
+        require(
+            meta.is_file() && meta.len() == RESERVE && meta.blocks() * 512 >= RESERVE,
+            "replenish storage reserve first",
+        )
+    }
+
+    fn emergency(&self, e: std::io::Error) -> Result<()> {
+        if e.raw_os_error() != Some(libc::ENOSPC) {
+            return Err(unavailable(e));
+        }
+        std::fs::remove_file(self.path("reserve")).map_err(unavailable)?;
+        self.root.sync_all().map_err(unavailable)
+    }
+
+    pub fn replace<T: Serialize>(&self, name: &str, value: &T) -> Result<()> {
+        self.check()?;
+        let bytes = frame(value)?;
+        let path = self.path(name);
+        let tmp = path.with_extension(nonce()?);
+        let write = || -> std::io::Result<()> {
+            let mut f = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&tmp)?;
+            f.write_all(&bytes)?;
+            f.sync_all()?;
+            std::fs::rename(&tmp, &path)?;
+            File::open(path.parent().unwrap())?.sync_all()
+        };
+        if let Err(e) = write() {
+            let _ = std::fs::remove_file(&tmp);
+            self.emergency(e)?;
+            write().map_err(unavailable)?;
+        }
+        Ok(())
+    }
+
+    pub fn append<T: Serialize>(&self, name: &str, value: &T) -> Result<()> {
+        self.check()?;
+        let bytes = frame(value)?;
+        let f = OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(self.path(name))
+            .map_err(unavailable)?;
+        let offset = f.metadata().map_err(unavailable)?.len();
+        // Under the exclusive store lock a short append can be retried at
+        // precisely the same offset. Never issue an abort on sync ambiguity.
+        let write = || f.write_all_at(&bytes, offset).and_then(|_| f.sync_all());
+        if let Err(e) = write() {
+            self.emergency(e)?;
+            write().map_err(unavailable)?;
+        }
+        Ok(())
+    }
+
+    pub fn scan<T: Serialize + DeserializeOwned>(
+        &self,
+        name: &str,
+        mut accept: impl FnMut(T) -> Result<()>,
+    ) -> Result<()> {
+        self.check()?;
+        let f = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(self.path(name))
+            .map_err(unavailable)?;
+        let mut reader = BufReader::new(f);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            if reader
+                .by_ref()
+                .take((LIMIT + 1) as u64)
+                .read_until(b'\n', &mut line)
+                .map_err(unavailable)?
+                == 0
+            {
+                break;
+            }
+            require(
+                line.len() <= LIMIT && line.len() > 65 && line.pop() == Some(b'\n'),
+                "incomplete journal entry",
+            )?;
+            let (sum, bytes) = line.split_at(64);
+            require(sum == digest(bytes).as_bytes(), "journal checksum mismatch")?;
+            accept(decode(bytes)?)?;
+        }
+        reader.get_ref().sync_all().map_err(unavailable)
+    }
+
+    pub fn single<T: Serialize + DeserializeOwned>(&self, name: &str) -> Result<T> {
+        let mut value = None;
+        self.scan(name, |v| {
+            require(value.replace(v).is_none(), "duplicate journal entry")
+        })?;
+        value.ok_or_else(|| invalid("missing journal entry"))
+    }
+}
+
+fn sync_parent(path: &Path) -> Result<()> {
+    File::open(path.parent().unwrap())
+        .and_then(|f| f.sync_all())
+        .map_err(unavailable)
+}
+
+fn frame<T: Serialize>(v: &T) -> Result<Vec<u8>> {
+    let bytes = encode(v)?;
+    require(bytes.len() <= LIMIT - 65, "oversized journal entry")?;
+    let mut line = digest(&bytes).into_bytes();
+    line.extend(bytes);
+    line.push(b'\n');
+    Ok(line)
+}
+
+#[cfg(test)]
+#[test]
+fn rejects_a_fallback_directory_or_a_different_mount() {
+    let text = "47 31 0:44 /@storage-intents /var/lib/enzimos-server-storage rw - btrfs /dev/vda2 rw,subvolid=258,subvol=/@storage-intents";
+    assert!(matches_mount(text, "47", 258));
+    assert!(!matches_mount(text, "48", 258));
+    assert!(!matches_mount(text, "47", 259));
+    assert!(!matches_mount(
+        &text.replace("@storage-intents", "@"),
+        "47",
+        258
+    ));
+    assert!(!matches_mount(&text.replace(" rw -", " ro -"), "47", 258));
+}

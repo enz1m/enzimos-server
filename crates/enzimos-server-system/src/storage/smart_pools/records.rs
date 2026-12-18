@@ -1,0 +1,238 @@
+//! Strict wire format. Struct field order and ordered collections are
+//! part of the encoding. Reject noncanonical forms, including duplicate keys.
+use super::{Result, invalid, require};
+use crate::operation::valid_id;
+use crate::storage::{erase, pools::PlannedDisk, valid_name};
+use enzimos_server_protocol::{SmartGrant, SmartPreset};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+
+pub(super) const VERSION: u32 = 3;
+pub(super) const MAX_BODY: usize = (16 << 20) - 4096;
+pub(super) const MAX_EPOCH: u64 = (1 << 53) - 1;
+
+pub(super) fn digest(b: &[u8]) -> String {
+    data_encoding::HEXLOWER.encode(&Sha256::digest(b))
+}
+
+pub(super) fn encode<T: Serialize>(v: &T) -> Result<Vec<u8>> {
+    serde_json::to_vec(v).map_err(invalid)
+}
+
+pub(super) fn decode<T: DeserializeOwned + Serialize>(raw: &[u8]) -> Result<T> {
+    let v = serde_json::from_slice(raw).map_err(invalid)?;
+    require(encode(&v)? == raw, "noncanonical record")?;
+    Ok(v)
+}
+
+pub(super) fn hash(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+}
+
+pub(super) fn guid(s: &str) -> bool {
+    s.len() == 36
+        && s.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_digit() || matches!(b, b'a'..=b'f'),
+        })
+        && s != "00000000-0000-0000-0000-000000000000"
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Member {
+    pub disk: PlannedDisk,
+    pub records_guid: String,
+    pub data_guid: String,
+    pub pv_uuid: String,
+    pub vg_uuid: String,
+}
+
+impl Member {
+    pub(super) fn validate(&self) -> Result<()> {
+        let d = &self.disk;
+        erase::stable_path(d)?;
+        require(
+            !d.id.is_empty()
+                && d.id.len() <= 256
+                && d.by_id.len() <= 300
+                && d.model.len() <= 256
+                && d.serial.len() <= 256
+                && d.size_bytes > 64 << 20,
+            "invalid disk identity",
+        )?;
+        require(
+            guid(&self.records_guid)
+                && guid(&self.data_guid)
+                && self.records_guid != self.data_guid,
+            "invalid partition identity",
+        )?;
+        for id in [&self.pv_uuid, &self.vg_uuid] {
+            require(
+                id.len() == 38
+                    && id.bytes().enumerate().all(|(i, b)| {
+                        if matches!(i, 6 | 11 | 16 | 21 | 26 | 31) {
+                            b == b'-'
+                        } else {
+                            b.is_ascii_alphanumeric()
+                        }
+                    }),
+                "invalid LVM identity",
+            )?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Area {
+    pub fs_uuid: String,
+    pub preset: SmartPreset,
+    /// Partition GUIDs in leg order. A fenced leg remains here until rebuilt.
+    pub legs: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Folder {
+    pub id: String,
+    pub name: String,
+    pub area: String,
+    pub subvolume_id: u64,
+    pub grants: Vec<SmartGrant>,
+    pub retained_until: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Layout {
+    pub name: String,
+    pub members: Vec<Member>,
+    /// Removed identities never become current by reappearing.
+    pub retired: Vec<Member>,
+    pub areas: Vec<Area>,
+    pub folders: Vec<Folder>,
+}
+
+impl Layout {
+    pub(super) fn validate(&self, installation: &str) -> Result<()> {
+        require(
+            valid_name(&self.name) && !self.members.is_empty() && self.members.len() <= 256,
+            "invalid pool name or membership",
+        )?;
+        let mut ids = BTreeSet::new();
+        let mut paths = BTreeSet::new();
+        let mut parts = BTreeSet::new();
+        let mut lvm = BTreeSet::new();
+        for m in self.members.iter().chain(&self.retired) {
+            m.validate()?;
+            require(
+                parts.insert(&m.records_guid)
+                    && parts.insert(&m.data_guid)
+                    && lvm.insert(&m.pv_uuid)
+                    && lvm.insert(&m.vg_uuid),
+                "duplicate partition or LVM identity",
+            )?;
+        }
+        for m in &self.members {
+            require(
+                ids.insert(&m.disk.id) && paths.insert(&m.disk.by_id),
+                "duplicate disk",
+            )?;
+        }
+        let mut areas = BTreeSet::new();
+        let mut presets = BTreeSet::new();
+        for a in &self.areas {
+            let mut legs = BTreeSet::new();
+            require(
+                guid(&a.fs_uuid) && areas.insert(&a.fs_uuid) && presets.insert(a.preset),
+                "invalid or duplicate area",
+            )?;
+            let min = match a.preset {
+                SmartPreset::SuperSafe => 3,
+                SmartPreset::Safe => 2,
+                SmartPreset::Fast => 1,
+            };
+            require(
+                a.legs.len() >= min
+                    && a.legs.len() <= 256
+                    && a.legs.iter().all(|leg| {
+                        legs.insert(leg)
+                            && self
+                                .members
+                                .iter()
+                                .chain(&self.retired)
+                                .any(|m| &m.records_guid == leg)
+                    }),
+                "invalid area legs",
+            )?;
+        }
+        let mut names = BTreeSet::new();
+        let mut folders = BTreeSet::new();
+        let mut subvols = BTreeSet::new();
+        for f in &self.folders {
+            require(
+                valid_id(&f.id)
+                    && folders.insert(&f.id)
+                    && valid_name(&f.name)
+                    && names.insert(f.name.to_lowercase())
+                    && areas.contains(&f.area)
+                    && f.subvolume_id >= 256
+                    && subvols.insert((&f.area, f.subvolume_id)),
+                "invalid folder",
+            )?;
+            let mut accounts = BTreeSet::new();
+            for g in &f.grants {
+                require(
+                    valid_id(&g.account_uid)
+                        && valid_name(&g.name_at_grant)
+                        && g.installation_id == installation
+                        && (1..=MAX_EPOCH).contains(&g.epoch)
+                        && accounts.insert(&g.account_uid),
+                    "invalid or duplicate grant",
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Revision {
+    pub pool: String,
+    pub installation: String,
+    pub generation: u64,
+    pub writer_epoch: u64,
+    pub txid: String,
+    pub parent: Option<String>,
+    pub digest: String,
+    pub min_reader: u32,
+    pub min_writer: u32,
+}
+
+impl Revision {
+    pub(super) fn validate(&self) -> Result<()> {
+        require(
+            valid_id(&self.pool)
+                && valid_id(&self.installation)
+                && valid_id(&self.txid)
+                && hash(&self.digest)
+                && (1..=MAX_EPOCH).contains(&self.generation)
+                && self.writer_epoch == self.generation
+                && match &self.parent {
+                    None => self.generation == 1,
+                    Some(p) => self.generation > 1 && hash(p),
+                },
+            "invalid revision",
+        )?;
+        require(
+            self.min_reader == VERSION && self.min_writer == VERSION,
+            "unsupported records version",
+        )
+    }
+}

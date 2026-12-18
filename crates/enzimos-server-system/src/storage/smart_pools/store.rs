@@ -1,0 +1,533 @@
+//! An append-only local decision is the commit point. A head can lag
+//! after a crash. It must never point outside the verified log.
+use super::assembly::{self, Assembly, MemberState};
+pub use super::journal::IntentMount;
+use super::journal::Journal;
+use super::media::RecordDisk;
+use super::records::{
+    Layout, MAX_BODY, MAX_EPOCH, Member, Revision, VERSION, digest, encode, hash,
+};
+use super::{Result, invalid, nonce, require};
+use crate::operation::valid_id;
+use crate::storage::valid_name;
+use enzimos_server_protocol::{SmartGrant, SmartOperation};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Decision {
+    pub revision: Revision,
+    pub required: Vec<Member>,
+    pub retired: Vec<Member>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Intent {
+    decision: Decision,
+    operation: SmartOperation,
+    plan_digest: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+enum Event {
+    Enrolled {
+        pool: String,
+        installation: String,
+    },
+    Begin(Box<Intent>),
+    Abort(String),
+    Decide(String),
+    Done(String),
+    Destroy {
+        revision: Revision,
+        plan_digest: String,
+    },
+}
+
+#[derive(Default)]
+pub(super) struct History {
+    pub pool: String,
+    pub installation: String,
+    pub head: Option<Decision>,
+    pub destroyed: bool,
+    pending: Option<Intent>,
+    unfinished: bool,
+    previous: Option<Decision>,
+    decisions: BTreeMap<String, Revision>,
+    aborts: BTreeMap<String, Revision>,
+    enrolled: bool,
+}
+
+impl History {
+    pub fn tip(&self) -> Option<&Revision> {
+        self.head.as_ref().map(|d| &d.revision)
+    }
+    pub fn decided(&self, r: &Revision) -> bool {
+        self.decisions.get(&r.txid) == Some(r)
+    }
+    pub fn aborted(&self, r: &Revision) -> bool {
+        self.aborts.get(&r.txid) == Some(r)
+    }
+
+    fn apply(&mut self, event: Event) -> Result<()> {
+        require(!self.destroyed, "event after destruction")?;
+        if !self.enrolled {
+            require(
+                matches!(event,Event::Enrolled{pool,installation} if pool==self.pool&&installation==self.installation),
+                "missing local enrollment",
+            )?;
+            self.enrolled = true;
+            return Ok(());
+        }
+        match event {
+            Event::Enrolled { .. } => return Err(invalid("duplicate enrollment")),
+            Event::Begin(intent) => {
+                let r = &intent.decision.revision;
+                r.validate()?;
+                require(
+                    self.pending.is_none()
+                        && !self.unfinished
+                        && r.pool == self.pool
+                        && r.installation == self.installation
+                        && hash(&intent.plan_digest)
+                        && r.generation == self.tip().map_or(1, |p| p.generation + 1)
+                        && r.parent == self.tip().map(|p| p.digest.clone())
+                        && !self.decisions.contains_key(&r.txid)
+                        && !self.aborts.contains_key(&r.txid),
+                    "broken transaction chain",
+                )?;
+                self.pending = Some(*intent);
+            }
+            Event::Abort(id) => {
+                let intent = self
+                    .pending
+                    .take()
+                    .ok_or_else(|| invalid("abort without intent"))?;
+                require(intent.decision.revision.txid == id, "wrong abort")?;
+                self.aborts.insert(id, intent.decision.revision);
+            }
+            Event::Decide(id) => {
+                let intent = self
+                    .pending
+                    .take()
+                    .ok_or_else(|| invalid("decision without intent"))?;
+                require(intent.decision.revision.txid == id, "wrong decision")?;
+                self.decisions.insert(id, intent.decision.revision.clone());
+                self.previous = self.head.replace(intent.decision);
+                self.unfinished = true;
+            }
+            Event::Done(id) => {
+                require(
+                    self.unfinished && self.tip().is_some_and(|r| r.txid == id),
+                    "wrong completion",
+                )?;
+                self.previous = None;
+                self.unfinished = false;
+            }
+            Event::Destroy {
+                revision,
+                plan_digest,
+            } => {
+                require(
+                    !self.unfinished
+                        && self.pending.is_none()
+                        && hash(&plan_digest)
+                        && self.tip() == Some(&revision),
+                    "stale destruction",
+                )?;
+                self.destroyed = true;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A session holds the cross-process lock. Drop it before invoking consumers.
+/// There is no open-or-create fallback on a missing or damaged installation.
+pub struct Store {
+    journal: Journal,
+    #[cfg(test)]
+    pub(super) stop: Option<&'static str>,
+    installation: String,
+}
+
+impl Store {
+    pub fn initialize(mount: IntentMount) -> Result<Self> {
+        let journal = Journal::open(mount)?;
+        journal.initialize()?;
+        Self::load(journal)
+    }
+
+    pub fn open(mount: IntentMount) -> Result<Self> {
+        Self::load(Journal::open(mount)?)
+    }
+
+    fn load(journal: Journal) -> Result<Self> {
+        journal.verify_dirs()?;
+        let installation: String = journal.single("installation")?;
+        require(valid_id(&installation), "invalid installation identity")?;
+        Ok(Self {
+            journal,
+            #[cfg(test)]
+            stop: None,
+            installation,
+        })
+    }
+
+    pub fn installation(&self) -> &str {
+        &self.installation
+    }
+    pub fn replenish(&mut self) -> Result<()> {
+        self.journal.replenish()
+    }
+
+    #[cfg(test)]
+    pub(super) fn fixture(path: &std::path::Path, init: bool) -> Result<Self> {
+        let journal = Journal::fixture(path);
+        if init {
+            journal.initialize()?;
+        }
+        Self::load(journal)
+    }
+
+    /// Enroll only a locally generated pool ID. An import needs a
+    /// separate owner decision and explicit grant mapping.
+    pub fn new_pool(&mut self) -> Result<String> {
+        self.journal.admit()?;
+        let pool = nonce()?;
+        self.journal.mkdir(&format!("pools/{pool}"))?;
+        self.journal.create(&log(&pool))?;
+        self.journal.append(
+            &log(&pool),
+            &Event::Enrolled {
+                pool: pool.clone(),
+                installation: self.installation.clone(),
+            },
+        )?;
+        self.journal.replace(&head(&pool), &None::<Decision>)?;
+        Ok(pool)
+    }
+
+    fn history(&self, pool: &str) -> Result<History> {
+        require(valid_id(pool), "bad pool id")?;
+        self.journal.verify_pool(pool)?;
+        let mut h = History {
+            pool: pool.into(),
+            installation: self.installation.clone(),
+            ..History::default()
+        };
+        self.journal.scan(&log(pool), |e| h.apply(e))?;
+        require(h.enrolled, "no enrollment")?;
+        let cached: Option<Decision> = self.journal.single(&head(pool))?;
+        if cached != h.head {
+            require(
+                h.unfinished && cached == h.previous,
+                "head outside decision chain",
+            )?;
+        }
+        Ok(h)
+    }
+
+    /// Locally enrolled IDs only. Read each pool independently so damage
+    /// to one history cannot authorize or prevent replay of a different one.
+    pub fn enrolled_pools(&self) -> Result<Vec<String>> {
+        self.journal.pools()
+    }
+
+    /// The caller must scan for duplicates as well as these expected devices.
+    /// No member of a destroyed pool should be opened for automatic assembly.
+    pub fn expected_members(&self, pool: &str) -> Result<Vec<Member>> {
+        let h = self.history(pool)?;
+        require(!h.destroyed, "pool destroyed")?;
+        Ok(h.head.map(|d| d.required).unwrap_or_default())
+    }
+
+    /// Boot never guesses from the largest generation seen on media.
+    /// No consumer may run until this returns Ready and its own checks pass.
+    pub fn assemble(&mut self, pool: &str, devices: &[RecordDisk]) -> Result<Assembly> {
+        let mut h = self.history(pool)?;
+        if let Some(intent) = &h.pending {
+            let tx = intent.decision.revision.txid.clone();
+            self.journal.append(&log(pool), &Event::Abort(tx.clone()))?;
+            self.journal.close_intent(&tx)?;
+            h.apply(Event::Abort(tx))?;
+        }
+        if h.unfinished {
+            self.journal.replace(&head(pool), &h.head)?;
+        }
+        if !h.destroyed {
+            self.grants()?;
+        }
+        let result = assembly::assemble(&h, devices)?;
+        if h.unfinished
+            && let Assembly::Ready { revision, .. } = &result
+        {
+            self.journal
+                .append(&log(pool), &Event::Done(revision.txid.clone()))?;
+            self.journal.close_intent(&revision.txid)?;
+        }
+        Ok(result)
+    }
+
+    /// The caller supplies the revision reviewed with the plan. Every
+    /// member retained in the proposed membership must acknowledge prepare.
+    pub fn commit(
+        &mut self,
+        pool: &str,
+        expected: Option<&Revision>,
+        operation: SmartOperation,
+        plan_digest: &str,
+        layout: &Layout,
+        devices: &[RecordDisk],
+    ) -> Result<Revision> {
+        self.journal.admit()?;
+        let h = self.history(pool)?;
+        require(
+            !h.destroyed && !h.unfinished && h.pending.is_none() && h.tip() == expected,
+            "stale plan or unfinished transaction",
+        )?;
+        require(
+            hash(plan_digest) && operation != SmartOperation::SmartPoolDestroy,
+            "invalid reviewed plan",
+        )?;
+        require(
+            (operation == SmartOperation::SmartPoolCreate) == expected.is_none(),
+            "unexpected creation",
+        )?;
+        layout.validate(&self.installation)?;
+        assembly::unique(devices)?;
+        let (old, retired) = h.head.as_ref().map_or((&[][..], &[][..]), |d| {
+            (d.required.as_slice(), d.retired.as_slice())
+        });
+        assembly::transition(old, retired, layout)?;
+        let added = layout.members.iter().filter(|m| !old.contains(m)).count();
+        let removed = old.iter().filter(|m| !layout.members.contains(m)).count();
+        use SmartOperation::*;
+        require(
+            match operation {
+                SmartPoolCreate => true,
+                SmartPoolDiskAdd => added > 0 && removed == 0,
+                SmartPoolDiskRemove | SmartPoolAdjudicate => added == 0,
+                SmartPoolDiskReplace | SmartPoolDiskRejoin => added <= 1 && removed <= 1,
+                _ => added == 0 && removed == 0,
+            },
+            "operation cannot change this membership",
+        )?;
+        require(
+            devices.len() == layout.members.len(),
+            "required disk count differs",
+        )?;
+        let mut targets = Vec::new();
+        for m in &layout.members {
+            let d = devices
+                .iter()
+                .find(|d| &d.member == m)
+                .ok_or_else(|| invalid("missing required disk"))?;
+            let observed = assembly::inspect(&h, d)?;
+            let slot = if old.contains(m) {
+                require(
+                    observed.state == MemberState::Current,
+                    "expected decided member",
+                )?;
+                1 - observed.current.ok_or_else(|| invalid("no current slot"))?
+            } else {
+                require(
+                    observed.state == MemberState::Stale,
+                    "unexpected new member history",
+                )?;
+                d.check_new(&h)?;
+                0
+            };
+            targets.push((d, slot));
+        }
+        let bytes = encode(layout)?;
+        require(bytes.len() <= MAX_BODY, "pool records full")?;
+        let generation = expected.map_or(1, |r| r.generation + 1);
+        let revision = Revision {
+            pool: pool.into(),
+            installation: self.installation.clone(),
+            generation,
+            writer_epoch: generation,
+            txid: nonce()?,
+            parent: expected.map(|p| p.digest.clone()),
+            digest: digest(&bytes),
+            min_reader: VERSION,
+            min_writer: VERSION,
+        };
+        revision.validate()?;
+        let intent = Intent {
+            decision: Decision {
+                revision: revision.clone(),
+                required: layout.members.clone(),
+                retired: layout.retired.clone(),
+            },
+            operation,
+            plan_digest: plan_digest.into(),
+        };
+        self.journal
+            .append(&log(pool), &Event::Begin(Box::new(intent.clone())))?;
+        self.journal
+            .replace(&format!("intents/{}", revision.txid), &intent)?;
+        for (disk, index) in &targets {
+            if let Err(e) = disk.prepare(*index, &revision, &bytes) {
+                self.journal
+                    .append(&log(pool), &Event::Abort(revision.txid.clone()))?;
+                self.journal.close_intent(&revision.txid)?;
+                return Err(e);
+            }
+        }
+        #[cfg(test)]
+        require(self.stop != Some("prepare"), "simulated crash")?;
+        self.journal
+            .append(&log(pool), &Event::Decide(revision.txid.clone()))?;
+        #[cfg(test)]
+        require(self.stop != Some("decide"), "simulated crash")?;
+        self.journal.replace(&head(pool), &Some(&intent.decision))?;
+        #[cfg(test)]
+        require(self.stop != Some("head"), "simulated crash")?;
+        for (disk, index) in targets {
+            disk.finish(index, &revision)?;
+            #[cfg(test)]
+            require(self.stop != Some("finish"), "simulated crash")?;
+        }
+        self.journal
+            .append(&log(pool), &Event::Done(revision.txid.clone()))?;
+        self.journal.close_intent(&revision.txid)?;
+        Ok(revision)
+    }
+
+    /// Terminal decision only. No disk erasure is performed here.
+    pub fn tombstone(&mut self, expected: &Revision, plan_digest: &str) -> Result<()> {
+        self.journal.admit()?;
+        let mut h = self.history(&expected.pool)?;
+        let event = || Event::Destroy {
+            revision: expected.clone(),
+            plan_digest: plan_digest.into(),
+        };
+        h.apply(event())?;
+        self.journal.append(&log(&expected.pool), &event())
+    }
+}
+
+fn head(pool: &str) -> String {
+    format!("pools/{pool}/head")
+}
+fn log(pool: &str) -> String {
+    format!("pools/{pool}/decisions.log")
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum AccountEvent {
+    Disabled,
+    Renamed,
+    Deleted,
+    Revoked,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Change {
+    installation: String,
+    epoch: u64,
+    uid: String,
+    action: Action,
+}
+#[derive(Serialize, Deserialize)]
+enum Action {
+    Issue { folder: String, name: String },
+    Revoke(AccountEvent),
+}
+
+#[derive(Default)]
+struct Grants {
+    epoch: u64,
+    issued: BTreeMap<(String, String), (u64, String)>,
+}
+
+const ACCOUNTS: &str = "accounts/revocations";
+impl Store {
+    fn grants(&self) -> Result<Grants> {
+        let mut g = Grants::default();
+        self.journal.scan(ACCOUNTS, |change: Change| {
+            require(
+                change.installation == self.installation
+                    && valid_id(&change.uid)
+                    && change.epoch == g.epoch + 1
+                    && change.epoch <= MAX_EPOCH,
+                "broken grant history",
+            )?;
+            g.epoch = change.epoch;
+            match change.action {
+                Action::Issue { folder, name } => {
+                    g.issued.insert((change.uid, folder), (change.epoch, name));
+                }
+                Action::Revoke(_) => g.issued.retain(|(uid, _), _| *uid != change.uid),
+            }
+            Ok(())
+        })?;
+        Ok(g)
+    }
+
+    fn account_change(&mut self, uid: &str, action: Action) -> Result<u64> {
+        require(valid_id(uid), "invalid account identity")?;
+        let epoch = self.grants()?.epoch + 1;
+        require(epoch <= MAX_EPOCH, "grant epoch exhausted")?;
+        self.journal.append(
+            ACCOUNTS,
+            &Change {
+                installation: self.installation.clone(),
+                epoch,
+                uid: uid.into(),
+                action,
+            },
+        )?;
+        Ok(epoch)
+    }
+
+    pub fn issue(&mut self, folder: &str, uid: &str, name: &str) -> Result<SmartGrant> {
+        self.journal.admit()?;
+        require(
+            valid_id(folder) && valid_name(name),
+            "invalid folder or account",
+        )?;
+        let epoch = self.account_change(
+            uid,
+            Action::Issue {
+                folder: folder.into(),
+                name: name.into(),
+            },
+        )?;
+        Ok(SmartGrant {
+            account_uid: uid.into(),
+            installation_id: self.installation.clone(),
+            name_at_grant: name.into(),
+            epoch,
+        })
+    }
+
+    pub fn revoke(&mut self, uid: &str, reason: AccountEvent) -> Result<()> {
+        self.account_change(uid, Action::Revoke(reason)).map(|_| ())
+    }
+
+    /// Supply the enabled account currently looked up in the account
+    /// store. A missing or unreadable ledger must prevent publication.
+    pub fn permits(
+        &self,
+        folder: &str,
+        grant: &SmartGrant,
+        enabled_account: Option<(&str, &str)>,
+    ) -> Result<bool> {
+        let Some((uid, name)) = enabled_account else {
+            return Ok(false);
+        };
+        Ok(grant.installation_id == self.installation
+            && uid == grant.account_uid
+            && name == grant.name_at_grant
+            && self
+                .grants()?
+                .issued
+                .get(&(uid.into(), folder.into()))
+                .is_some_and(|(epoch, n)| *epoch == grant.epoch && n == name))
+    }
+}

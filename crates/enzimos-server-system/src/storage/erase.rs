@@ -129,7 +129,7 @@ pub fn stable_link(link: &str) -> bool {
 }
 
 /// The confirmed disk's stable path, see [`stable_link`].
-fn stable_path(disk: &PlannedDisk) -> Result<&str, Refusal> {
+pub(super) fn stable_path(disk: &PlannedDisk) -> Result<&str, Refusal> {
     let named = disk.by_id.strip_prefix(BY_ID).filter(|l| stable_link(l));
     match named {
         Some(l)
@@ -1244,6 +1244,93 @@ impl Provider for DiskErase {
             .map_err(|e| Refusal("internal", e.to_string()))?
         })
     }
+}
+
+/// Records are updated while the data partition may already be in use.
+/// Hold only the records partition exclusively. Whole-disk preparation
+/// continues to use the normal erase claim and handoff.
+pub(super) fn records_partition(
+    disk: &PlannedDisk,
+    records_guid: &str,
+    data_guid: &str,
+) -> Result<File, Refusal> {
+    super::burnin::guard([(disk.id.as_str(), disk.by_id.as_str())])?;
+    let path = stable_path(disk)?;
+    let whole = std::fs::metadata(path).map_err(io(path))?;
+    let sys = sysfs_dir(whole.rdev())?;
+    let name = sys
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| unknown("missing kernel name".into()))?;
+    let p1 = format!("/dev/disk/by-partuuid/{records_guid}");
+    let p2 = format!("/dev/disk/by-partuuid/{data_guid}");
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_CLOEXEC | libc::O_EXCL | libc::O_DIRECT)
+        .open(&p1)
+        .map_err(io(&p1))?;
+    let rdev = file.metadata().map_err(io(&p1))?.rdev();
+    let first = verify_partition(&number_path(rdev)?, path, 1)?;
+    let second = verify_partition(&p2, path, 2)?;
+    let parts = partitions(&sys)?;
+    let [a, b] = parts.as_slice() else {
+        return Err(unknown("unexpected partition count".into()));
+    };
+    if a.name != first
+        || a.rdev != rdev
+        || a.start != MIB
+        || a.size != 64 * MIB
+        || b.name != second
+        || b.start < a.start + a.size
+    {
+        return Err(unknown("unexpected records partition geometry".into()));
+    }
+    for (part, guid, label, kind) in [
+        (
+            a,
+            records_guid,
+            "enzimos-rec",
+            "9c3f4b8e-5a1d-4e7b-9b2a-7d3c1e5f6a10",
+        ),
+        (
+            b,
+            data_guid,
+            "enzimos-pool",
+            "e6d6d379-f507-44c2-a23c-238f2a3df928",
+        ),
+    ] {
+        let probe = super::run(
+            "probe-failed",
+            "blkid",
+            &["-p", "-o", "export", &number_path(part.rdev)?],
+        )?;
+        for (field, expected) in [
+            ("PART_ENTRY_SCHEME", "gpt"),
+            ("PART_ENTRY_NAME", label),
+            ("PART_ENTRY_TYPE", kind),
+            ("PART_ENTRY_UUID", guid),
+        ] {
+            if !probe
+                .lines()
+                .any(|line| line.split_once('=') == Some((field, expected)))
+            {
+                return Err(unknown(format!("unexpected {field} on {}", part.name)));
+            }
+        }
+        if part.rdev == rdev && !parse_probe(&probe).is_empty() {
+            return Err(unknown("unexpected signature on records partition".into()));
+        }
+    }
+    let found = device_identity(whole.rdev(), path)?;
+    if let Some(why) = identity_mismatch(disk, &found) {
+        return Err(Refusal("disk-changed", why));
+    }
+    refuse_shared(name, &found.id)?;
+    if std::fs::metadata(path).map_err(io(path))?.rdev() != whole.rdev() {
+        return Err(Refusal("disk-changed", path.into()));
+    }
+    Ok(file)
 }
 
 #[cfg(test)]

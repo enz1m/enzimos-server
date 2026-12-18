@@ -1,0 +1,297 @@
+use super::media::Slot;
+use super::records::{decode, digest, encode};
+use super::*;
+use crate::storage::pools::PlannedDisk;
+use enzimos_server_protocol::{SmartOperation::*, SmartPreset};
+use std::fs::{File, OpenOptions};
+use std::os::unix::fs::FileExt;
+use tempfile::{TempDir, tempdir, tempfile};
+
+fn member(i: usize) -> Member {
+    Member {
+        disk: PlannedDisk {
+            id: format!("serial-{i}"),
+            by_id: format!("/dev/disk/by-id/ata-test-{i}"),
+            model: "test".into(),
+            serial: format!("test{i}"),
+            size_bytes: 1 << 30,
+        },
+        records_guid: format!("00000000-0000-0000-0000-{i:012x}"),
+        data_guid: format!("10000000-0000-0000-0000-{i:012x}"),
+        pv_uuid: format!("ABCDEF-abcd-abcd-abcd-abcd-abcd-{i:06}"),
+        vg_uuid: format!("BACDEF-abcd-abcd-abcd-abcd-abcd-{i:06}"),
+    }
+}
+fn disk(m: &Member) -> (RecordDisk, File) {
+    let f = tempfile().unwrap();
+    f.set_len(64 << 20).unwrap();
+    (RecordDisk::fixture(m.clone(), f.try_clone().unwrap()), f)
+}
+fn setup() -> (TempDir, Store, String, Layout, Vec<RecordDisk>, Vec<File>) {
+    let dir = tempdir().unwrap();
+    let mut store = Store::fixture(dir.path(), true).unwrap();
+    let pool = store.new_pool().unwrap();
+    let members = vec![member(1), member(2)];
+    let (disks, files) = members.iter().map(disk).unzip();
+    let area = Area {
+        fs_uuid: "20000000-0000-0000-0000-000000000001".into(),
+        preset: SmartPreset::Safe,
+        legs: members.iter().map(|m| m.records_guid.clone()).collect(),
+    };
+    let layout = Layout {
+        name: "pool".into(),
+        members,
+        retired: vec![],
+        areas: vec![area],
+        folders: vec![],
+    };
+    (dir, store, pool, layout, disks, files)
+}
+fn create(s: &mut Store, p: &str, l: &Layout, d: &[RecordDisk]) -> Result<Revision> {
+    s.commit(p, None, SmartPoolCreate, &digest(b"create"), l, d)
+}
+fn slot(d: &RecordDisk, i: usize) -> Box<media::Header> {
+    let Slot::Valid(h) = d.slot(i).unwrap() else {
+        panic!("missing record")
+    };
+    h
+}
+#[test]
+fn replay_finishes_only_a_durable_decision_and_waits_for_inventory() {
+    for cut in ["prepare", "decide", "head", "finish"] {
+        let (dir, mut s, p, l, d, _) = setup();
+        s.stop = Some(cut);
+        assert!(create(&mut s, &p, &l, &d).is_err());
+        let before = slot(&d[1], 0);
+        assert!(!before.decided);
+        drop(s);
+        let mut s = Store::fixture(dir.path(), false).unwrap();
+        assert_eq!(s.enrolled_pools().unwrap(), std::slice::from_ref(&p));
+        if cut == "prepare" {
+            assert_eq!(s.assemble(&p, &d).unwrap(), Assembly::Uncommitted);
+            let retry = create(&mut s, &p, &l, &d).unwrap();
+            assert_ne!(before.revision.txid, retry.txid);
+            assert_eq!(retry.generation, 1);
+        } else {
+            assert_eq!(s.expected_members(&p).unwrap(), l.members);
+            assert!(matches!(
+                s.assemble(&p, &d[1..]).unwrap(),
+                Assembly::NeedsDecision(_)
+            ));
+            assert!(!slot(&d[1], 0).decided);
+            for _ in 0..2 {
+                assert_eq!(
+                    s.assemble(&p, &d).unwrap(),
+                    Assembly::Ready {
+                        revision: before.revision.clone(),
+                        layout: Box::new(l.clone())
+                    }
+                );
+                assert!(d.iter().all(|m| slot(m, 0).decided));
+            }
+        }
+    }
+}
+
+#[test]
+fn failed_prepare_preserves_previous_slot_and_retry_uses_new_transaction() {
+    use std::os::fd::AsRawFd;
+    let (_dir, mut s, p, mut l, mut d, files) = setup();
+    let first = create(&mut s, &p, &l, &d).unwrap();
+    l.name = "renamed".into();
+    let ro = File::open(format!("/proc/self/fd/{}", files[1].as_raw_fd())).unwrap();
+    d[1] = RecordDisk::fixture(member(2), ro);
+    let update = |s: &mut Store, d: &[RecordDisk]| {
+        s.commit(
+            &p,
+            Some(&first),
+            SmartPoolScheduleSet,
+            &digest(b"update"),
+            &l,
+            d,
+        )
+    };
+    assert!(update(&mut s, &d).is_err());
+    let aborted = slot(&d[0], 1);
+    assert!(!aborted.decided);
+    assert!(matches!(s.assemble(&p,&d).unwrap(),Assembly::Ready{revision,..} if revision==first));
+    d[1] = RecordDisk::fixture(member(2), files[1].try_clone().unwrap());
+    let second = update(&mut s, &d).unwrap();
+    assert_ne!(second.txid, aborted.revision.txid);
+    assert_eq!(slot(&d[0], 0).revision, first);
+    assert_eq!(slot(&d[0], 1).revision, second);
+    assert!(update(&mut s, &d).is_err());
+    files[0].write_all_at(b"x", (17 << 20) + 4096).unwrap();
+    assert!(matches!(
+        s.assemble(&p, &d).unwrap(),
+        Assembly::NeedsDecision(_)
+    ));
+}
+
+#[test]
+fn duplicate_missing_foreign_and_unrecognized_decisions_never_start() {
+    let (_dir, mut s, p, l, mut d, _) = setup();
+    let mut r = create(&mut s, &p, &l, &d).unwrap();
+    d.push(disk(&member(1)).0);
+    assert!(s.assemble(&p, &d).is_err());
+    d.pop();
+    d.push(disk(&member(3)).0);
+    assert!(matches!(
+        s.assemble(&p, &d).unwrap(),
+        Assembly::NeedsDecision(_)
+    ));
+    d.pop();
+    r.txid = nonce().unwrap();
+    d[0].prepare(1, &r, &encode(&l).unwrap()).unwrap();
+    assert!(s.assemble(&p, &d).is_err());
+    d[0].finish(1, &r).unwrap();
+    assert!(s.assemble(&p, &d).is_err());
+}
+#[test]
+fn cannot_resurrect_retired_or_destroyed_members() {
+    let (dir, mut s, p, mut l, d, _) = setup();
+    let first = create(&mut s, &p, &l, &d).unwrap();
+    let original = l.clone();
+    l.retired.push(l.members.pop().unwrap());
+    let plan = digest(b"fence");
+    assert!(
+        s.commit(&p, Some(&first), SmartFolderCreate, &plan, &l, &d[..1])
+            .is_err()
+    );
+    let r = s
+        .commit(&p, Some(&first), SmartPoolAdjudicate, &plan, &l, &d[..1])
+        .unwrap();
+    assert!(
+        s.commit(&p, Some(&r), SmartPoolDiskAdd, &plan, &original, &d)
+            .is_err()
+    );
+    assert!(s.tombstone(&first, &plan).is_err());
+    s.tombstone(&r, &plan).unwrap();
+    drop(s);
+    let mut s = Store::fixture(dir.path(), false).unwrap();
+    assert_eq!(s.assemble(&p, &d).unwrap(), Assembly::Destroyed);
+    assert!(s.expected_members(&p).is_err());
+    assert!(
+        s.commit(&p, Some(&r), SmartPoolScheduleSet, &plan, &l, &d[..1])
+            .is_err()
+    );
+}
+#[test]
+fn journal_damage_or_missing_reserve_stops_new_work() {
+    let (dir, mut s, p, l, d, _) = setup();
+    std::fs::remove_file(dir.path().join("reserve")).unwrap();
+    assert!(create(&mut s, &p, &l, &d).is_err());
+    s.replenish().unwrap();
+    create(&mut s, &p, &l, &d).unwrap();
+    let log = dir.path().join(format!("pools/{p}/decisions.log"));
+    let file = OpenOptions::new().write(true).open(log).unwrap();
+    file.set_len(file.metadata().unwrap().len() - 1).unwrap();
+    assert!(s.assemble(&p, &d).is_err());
+    assert!(s.assemble("../", &d).is_err());
+}
+#[test]
+fn grants_require_exact_active_identity_folder_and_unrevoked_epoch() {
+    let (dir, mut s, _, _, _, _) = setup();
+    let uid = nonce().unwrap();
+    let folder = nonce().unwrap();
+    let enabled = Some((uid.as_str(), "user"));
+    let g = s.issue(&folder, &uid, "user").unwrap();
+    assert!(s.permits(&folder, &g, enabled).unwrap());
+    assert!(!s.permits(&folder, &g, None).unwrap());
+    assert!(
+        !s.permits(&folder, &g, Some((&nonce().unwrap(), "user")))
+            .unwrap()
+    );
+    assert!(!s.permits(&folder, &g, Some((&uid, "other"))).unwrap());
+    assert!(!s.permits(&nonce().unwrap(), &g, enabled).unwrap());
+    let mut future = g.clone();
+    future.epoch += 1;
+    assert!(!s.permits(&folder, &future, enabled).unwrap());
+    s.revoke(&uid, AccountEvent::Disabled).unwrap();
+    drop(s);
+    let mut s = Store::fixture(dir.path(), false).unwrap();
+    assert!(!s.permits(&folder, &g, enabled).unwrap());
+    let new = s.issue(&folder, &uid, "user").unwrap();
+    assert!(s.permits(&folder, &new, enabled).unwrap());
+    assert!(!s.permits(&folder, &g, enabled).unwrap());
+    std::fs::remove_file(dir.path().join("accounts/revocations")).unwrap();
+    assert!(s.permits(&folder, &new, enabled).is_err());
+}
+#[test]
+fn strict_records_reject_ambiguous_names_duplicate_ids_and_wrong_leg_counts() {
+    let (_dir, s, _, mut l, _, _) = setup();
+    let check = |l: &Layout| l.validate(s.installation());
+    let mut raw = encode(&l).unwrap();
+    raw.push(b' ');
+    assert!(decode::<Layout>(&raw).is_err());
+    l.areas[0].preset = SmartPreset::SuperSafe;
+    assert!(check(&l).is_err());
+    l.areas[0].preset = SmartPreset::Fast;
+    l.areas[0].legs.truncate(1);
+    check(&l).unwrap();
+    l.members[0].data_guid = l.members[1].records_guid.clone();
+    assert!(check(&l).is_err());
+    l.members[0] = member(1);
+    l.name = "../escape".into();
+    assert!(check(&l).is_err());
+}
+
+#[test]
+fn only_the_immediate_predecessor_may_lag_a_decision() {
+    let (dir, mut s, p, mut l, d, _) = setup();
+    let head = dir.path().join(format!("pools/{p}/head"));
+    let empty = std::fs::read(&head).unwrap();
+    let first = create(&mut s, &p, &l, &d).unwrap();
+    let prior = std::fs::read(&head).unwrap();
+    s.stop = Some("decide");
+    l.name = "second".into();
+    assert!(
+        s.commit(
+            &p,
+            Some(&first),
+            SmartPoolScheduleSet,
+            &digest(b"update"),
+            &l,
+            &d
+        )
+        .is_err()
+    );
+    drop(s);
+    std::fs::write(&head, empty).unwrap();
+    let mut s = Store::fixture(dir.path(), false).unwrap();
+    assert!(s.assemble(&p, &d).is_err());
+    assert!(!slot(&d[0], 1).decided);
+    std::fs::write(&head, prior).unwrap();
+    assert!(
+        matches!(s.assemble(&p,&d).unwrap(),Assembly::Ready{revision,..} if revision.generation==2)
+    );
+}
+
+#[test]
+fn redirected_pool_and_missing_revocations_block_assembly() {
+    let (dir, mut s, p, l, d, _) = setup();
+    create(&mut s, &p, &l, &d).unwrap();
+    let pool = dir.path().join(format!("pools/{p}"));
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::rename(&pool, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &pool).unwrap();
+    assert!(s.assemble(&p, &d).is_err());
+    std::fs::remove_file(&pool).unwrap();
+    std::fs::rename(&elsewhere, &pool).unwrap();
+    std::fs::remove_file(dir.path().join("accounts/revocations")).unwrap();
+    assert!(s.assemble(&p, &d).is_err());
+}
+
+#[test]
+fn oversized_header_with_correct_checksum_is_rejected_before_decode() {
+    use sha2::{Digest, Sha256};
+    let (_dir, mut s, p, l, d, files) = setup();
+    create(&mut s, &p, &l, &d).unwrap();
+    let mut bytes = [0u8; 4096];
+    files[0].read_exact_at(&mut bytes, 1 << 20).unwrap();
+    bytes[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+    let hash = Sha256::digest(&bytes[..4064]);
+    bytes[4064..].copy_from_slice(&hash);
+    files[0].write_all_at(&bytes, 1 << 20).unwrap();
+    assert!(s.assemble(&p, &d).is_err());
+}
