@@ -456,6 +456,23 @@ impl Store {
                 )?;
                 let opts = if degraded {
                     "ro,degraded,rescue=nologreplay,nodev,nosuid,noexec,subvolid=5"
+                } else if !rescue
+                    && !pool_degraded
+                    && verified.status.writable
+                    && layout
+                        .writers_active
+                        .as_ref()
+                        .is_some_and(|(_, area)| area == &a.fs_uuid)
+                    && verified.paths.iter().all(|lv| {
+                        command("btrfs", &["inspect-internal", "dump-super", lv])
+                            .and_then(|sb| super::growth::field(&sb, "log_root"))
+                            .ok()
+                            == Some(0)
+                    })
+                {
+                    // A rescue mount can reject even a read-only scrub.
+                    // Ordinary ro is safe here only with no log to replay.
+                    "ro,nodev,nosuid,noexec,subvolid=5"
                 } else if readonly {
                     "ro,rescue=nologreplay,nodev,nosuid,noexec,subvolid=5"
                 } else {
