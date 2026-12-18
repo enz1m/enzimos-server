@@ -204,11 +204,22 @@ async fn a_desktop_cannot_pair_as_a_server() {
         ),
         "{summary:?}"
     );
+    let offers = client
+        .json::<serde_json::Value>(
+            "POST",
+            "/api/v1/peer/replication",
+            Some(&json!({"action":"offers"})),
+        )
+        .await;
+    assert!(matches!(
+        offers,
+        Err(enzimos_server_link::Error::Refused { status: 403, .. })
+    ));
     let back = client
         .json::<serde_json::Value>(
             "POST",
             "/api/v1/peer/link-back",
-            Some(&json!({"host": "localhost", "port": port, "pairingId": "x", "code": "123456"})),
+            Some(&json!({"host": "localhost", "port": port, "pairingId": "x", "caFingerprint":fingerprint(&tower), "code": "123456"})),
         )
         .await;
     assert!(
