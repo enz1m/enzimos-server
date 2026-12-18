@@ -370,6 +370,27 @@ fn install(plan: &Plan, media: &Value) -> Result<(), String> {
         &plan::fstab(&uuid(&root)?, &uuid(&esp)?),
         0o644,
     )?;
+    // Initialize exactly once on the new boot disk. No upgrade or
+    // service restart is permitted to recreate a missing decision log.
+    let intents = format!("{TARGET}{}", plan::INTENTS);
+    run("chmod", &["0700", &intents])?;
+    let sub = run("btrfs", &["inspect-internal", "rootid", &intents])?;
+    let (spec, service, lvm) = plan::storage_config(&uuid(&root)?, sub.trim())?;
+    write("/etc/lvm/lvmlocal.conf", &lvm, 0o600)?;
+    run(
+        "arch-chroot",
+        &[
+            TARGET,
+            "/usr/lib/enzimos-server/enzimos-server-system",
+            "--initialize-smart-pools",
+            &spec,
+        ],
+    )?;
+    write(
+        "/etc/systemd/system/enzimos-server-system.service.d/storage.conf",
+        &service,
+        0o644,
+    )?;
     say("Setting up updates…");
     set_up_updates()?;
     say("Setting up the server…");

@@ -262,13 +262,35 @@ pub fn kernel_options(luks_uuid: &str) -> String {
 
 /// The btrfs subvolumes of the system partition, with where they are
 /// mounted. `@` is the operating system and the only one a restore point
-/// copies; a rollback must never revive revoked automation grants.
-pub const SUBVOLUMES: [(&str, &str); 4] = [
+/// copies; a rollback must never revive revoked automation grants or
+/// storage intents, and logs and caches keep their own history.
+pub const SUBVOLUMES: [(&str, &str); 5] = [
     ("@", "/"),
     ("@var-log", "/var/log"),
     ("@var-cache", "/var/cache"),
     ("@automation", "/var/lib/enzimos-server-automation"),
+    ("@storage-intents", INTENTS),
 ];
+
+pub const INTENTS: &str = "/var/lib/enzimos-server-storage";
+
+/// Only fresh installations receive a pinned identity and service drop-in.
+/// The system service independently verifies UUID, mount ID and root path.
+pub fn storage_config(root: &str, sub: &str) -> Result<(String, String, String), String> {
+    let spec = format!("{root}/{sub}");
+    let m = enzimos_server_system::storage::smart_pools::backend::mount(&spec)
+        .map_err(|_| "invalid storage mount identity".to_owned())?;
+    if m.subvolume_id.to_string() != sub {
+        return Err("noncanonical storage ID".into());
+    }
+    let service = format!(
+        "[Unit]\nAfter=local-fs.target\n[Service]\nExecStart=\nExecStart=/usr/lib/enzimos-server/enzimos-server-system --state-dir /var/lib/enzimos-server-system --allow-user enzimos-server --smart-pools {spec}\n"
+    );
+    let lvm = format!(
+        "global {{ system_id_source = \"lvmlocal\" event_activation = 0 }}\nlocal {{ system_id = \"ez{root}\" }}\nactivation {{ auto_activation_volume_list = [ ] }}\n"
+    );
+    Ok((spec, service, lvm))
+}
 
 const BTRFS_OPTIONS: &str = "rw,relatime,compress=zstd:1";
 
@@ -529,8 +551,17 @@ mod tests {
              UUID=R /var/log btrfs rw,relatime,compress=zstd:1,subvol=/@var-log 0 0\n\
              UUID=R /var/cache btrfs rw,relatime,compress=zstd:1,subvol=/@var-cache 0 0\n\
              UUID=R /var/lib/enzimos-server-automation btrfs rw,relatime,compress=zstd:1,subvol=/@automation 0 0\n\
+             UUID=R /var/lib/enzimos-server-storage btrfs rw,relatime,compress=zstd:1,subvol=/@storage-intents 0 0\n\
              UUID=E /boot vfat rw,relatime,umask=0077 0 2\n"
         );
+        let uuid = "10000000-0000-0000-0000-000000000001";
+        let (spec, unit, config) = storage_config(uuid, "260").unwrap();
+        assert_eq!(spec, format!("{uuid}/260"));
+        assert!(unit.contains(&format!("--smart-pools {spec}\n")));
+        assert!(config.contains(&format!("ez{uuid}")));
+        assert!(storage_config(uuid, "5").is_err());
+        assert!(storage_config(uuid, "260\nExecStart=").is_err());
+        assert!(storage_config("other", "260").is_err());
         let channel = serde_json::json!({"schema": 1, "channel": "alpha", "sequence": 1, "released": "2030-03-01",
             "expires": 2, "arch": "https://archive.archlinux.org/repos/2030/03/01", "repository": "https://packages.enzim.dev/server/repo/x86_64/"});
         let (repo, archive, installed) = channel_files(&channel).unwrap();
