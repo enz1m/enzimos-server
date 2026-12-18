@@ -104,6 +104,10 @@ impl Schedule {
     /// Check only eligible civil dates. Converting back to local time
     /// rejects times adjusted forward through a daylight-saving gap.
     pub fn next(&self, after: i64, last: Option<&str>) -> Option<String> {
+        self.next_instant(after, last).map(|(_, key)| key)
+    }
+
+    pub(crate) fn next_instant(&self, after: i64, last: Option<&str>) -> Option<(i64, String)> {
         let mut date = Timestamp::from_second(after)
             .ok()?
             .to_zoned(self.zone.clone())
@@ -128,7 +132,7 @@ impl Schedule {
                             continue;
                         };
                         if last.is_none_or(|value| value < key.as_str()) {
-                            return Some(key);
+                            return Some((local.timestamp().as_second(), key));
                         }
                     }
                 }
@@ -171,6 +175,16 @@ mod tests {
         for h in 0..3 {
             assert_eq!(s.occurrence(at(&format!("2030-03-31T0{h}:30:00Z"))), None);
         }
+    }
+    #[test]
+    fn dispatch_and_preview_agree_at_the_fold() {
+        let s = Schedule::parse("30 1 * * *", "Europe/Dublin").unwrap();
+        let before = at("2030-10-27T00:00:00Z");
+        let (instant, key) = s.next_instant(before, None).unwrap();
+        assert_eq!(instant, at("2030-10-27T00:30:00Z"));
+        assert_eq!(s.occurrence(instant), Some(key.clone()));
+        let (successor, _) = s.next_instant(instant, Some(&key)).unwrap();
+        assert_eq!(successor, at("2030-10-28T01:30:00Z"));
     }
     #[test]
     fn preview_skips_nonexistent_and_repeated_minutes() {

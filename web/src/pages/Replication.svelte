@@ -5,9 +5,9 @@
   import {Button,Section,Badge} from "../lib/ui";
   let {peers}:{peers:Peer[]}=$props();
   type Ref={id:string;peer:string};
-  type Job=Ref&{source:{dataset:string;raw:boolean};enabled:boolean;status:string;cron:string;zone:string;lastSuccess:number|null;pinned:number;retiring:number;fencePending:boolean};
+  type Job=Ref&{source:{dataset:string;raw:boolean};enabled:boolean;status:string;cron:string;zone:string;lastSuccess:number|null;nextRun:number;missed:number|null;pinned:number;retiring:number;fencePending:boolean};
   type Point={id:string;created:number;guid:string};
-  type Target=Ref&{pool:string;dataset:string;quota:number;points:Point[];enabled:boolean;raw:boolean;partial:boolean;cleanup:boolean};
+  type Target=Ref&{pool:string;dataset:string;quota:number;points:Point[];enabled:boolean;raw:boolean;partial:boolean;expires:number|null;cleanup:boolean};
   type Offer={dataset:string;poolGuid:string;datasetGuid:string;generation:string;raw:boolean};
   type Inventory={jobs:Job[];targets:Target[]};
   const send=api.replication;
@@ -73,6 +73,8 @@
         <Badge>{j.source.raw?"Encrypted raw send":"TLS transfer"}</Badge>
         <p>{j.status}{j.fencePending?" · Awaiting receiver confirmation":""}</p>
         <p>{j.cron} · {j.zone} · {j.pinned} held · {j.retiring} pending cleanup</p>
+        {#if j.enabled}<p>Next run · {date(j.nextRun)}</p>{/if}
+        {#if j.missed}<p>Skipped scheduled run · {date(j.missed)}. Missed runs are not replayed.</p>{/if}
         <p>Last success · {j.lastSuccess?date(j.lastSuccess):"Never"}{j.lastSuccess?" · "+Math.max(0,Math.floor((Date.now()/1000-j.lastSuccess)/60))+" min ago":""}</p>
         {#if j.enabled}<div class="line"><Button disabled={busy} onclick={()=>run(()=>action("run",j))}>Run now</Button><Button disabled={busy} onclick={()=>run(()=>action("retire",j))}>Retire job</Button></div>{/if}
       </article>
@@ -82,6 +84,7 @@
         <h3>{title(r.peer)} · {r.dataset} → {r.pool}</h3>
         <p>{r.raw?"Source encryption preserved":"TLS transfer"} · {r.quota/2**30} GiB limit · {r.points.length} verified</p>
         <p>{r.cleanup?"Cleanup pending":r.partial?"Uncommitted transfer":r.enabled?"Receiving enabled":"Revoked"}</p>
+        {#if r.expires}<p>Uncommitted transfer expires {date(r.expires)}</p>{/if}
         {#if r.enabled}<Button disabled={busy} onclick={()=>run(()=>action("revoke",r))}>Revoke access</Button>{/if}
         <details><summary>Recovery points</summary>
           {#each r.points as p,i (p.id)}

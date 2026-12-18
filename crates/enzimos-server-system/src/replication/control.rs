@@ -73,7 +73,8 @@ pub struct Job {
     pub sending: Option<String>,
     pub final_decision: Option<String>,
     pub parent_guid: Option<String>,
-    pub last_minute: i64,
+    pub next_run: i64,
+    pub missed: Option<i64>,
     pub last_occurrence: Option<String>,
     pub last_success: Option<i64>,
     pub status: String,
@@ -93,12 +94,12 @@ pub(super) fn parse<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T> {
 }
 fn overview(db: &Ledger) -> Value {
     let jobs=db.jobs.iter().map(|(key,j)|json!({"id":key,"peer":j.link.peer,"source":j.source,"cron":j.cron,"zone":j.zone,
-        "generation":j.generation,"status":j.status,"enabled":j.enabled,"lastSuccess":j.last_success,
+        "nextRun":j.next_run,"missed":j.missed,"generation":j.generation,"status":j.status,"enabled":j.enabled,"lastSuccess":j.last_success,
         "pinned":j.pins.len(),"retiring":j.retiring.len(),"fencePending":j.fence_pending,"target":j.target})).collect::<Vec<_>>();
     let targets=db.receivers.iter().map(|(key,r)|json!({"id":key,"peer":r.binding.peer,"enabled":r.enabled,
         "dataset":r.binding.dataset,"datasetGuid":r.binding.dataset_guid.to_string(),"raw":r.binding.raw,"pool":db.targets.get(key).map(|d|&d.pool),
         "quota":db.targets.get(key).map(|d|d.quota),"points":r.history.iter().map(|t|json!({"id":t.id,"created":t.created,"guid":t.end.to_string()})).collect::<Vec<_>>(),
-        "partial":r.candidate.is_some(),"cleanup":r.discard.is_some()})).collect::<Vec<_>>();
+        "expires":r.candidate.as_ref().map(|c|c.received_at.saturating_add(86400)),"partial":r.candidate.is_some(),"cleanup":r.discard.is_some()})).collect::<Vec<_>>();
     json!({"jobs":jobs,"targets":targets})
 }
 fn fence(db: &mut Ledger, device: &str) -> Result<()> {
@@ -155,7 +156,9 @@ fn approve_source(link: Link, v: &Value) -> Result<Value> {
     source.check(&limits, &[], true)?;
     let cron = field(v, "cron")?.to_owned();
     let zone = field(v, "zone")?.to_owned();
-    Schedule::parse(&cron, &zone).ok_or_else(deny)?;
+    let (next_run, _) = Schedule::parse(&cron, &zone)
+        .and_then(|s| s.next_instant(crate::storage::now(), None))
+        .ok_or_else(deny)?;
     let key = id()?;
     let generation = id()?;
     let job = Job {
@@ -173,7 +176,8 @@ fn approve_source(link: Link, v: &Value) -> Result<Value> {
         sending: None,
         final_decision: None,
         parent_guid: None,
-        last_minute: 0,
+        next_run,
+        missed: None,
         last_occurrence: None,
         last_success: None,
         status: "Awaiting receiver approval".into(),

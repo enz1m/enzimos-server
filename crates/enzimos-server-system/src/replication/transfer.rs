@@ -29,17 +29,28 @@ fn due(l: &Link) -> Result<Value> {
             .filter(|(_, j)| j.link == *l && j.enabled)
         {
             let minute = time.div_euclid(60);
-            if j.last_minute < minute {
-                j.last_minute = minute;
-                if let Some(occurrence) =
-                    Schedule::parse(&j.cron, &j.zone).and_then(|s| s.occurrence(time))
+            if j.next_run <= time {
+                let schedule = Schedule::parse(&j.cron, &j.zone).ok_or_else(deny)?;
+                if j.next_run.div_euclid(60) < minute {
+                    // Record the first skipped occurrence, never enqueue a backlog.
+                    j.missed = Some(j.next_run);
+                }
+                if let Some(occurrence) = schedule.occurrence(time)
                     && j.last_occurrence
                         .as_ref()
                         .is_none_or(|old| old < &occurrence)
                 {
                     j.last_occurrence = Some(occurrence);
-                    j.pending = true;
+                    if j.intent.is_some() || !j.retiring.is_empty() {
+                        j.missed = Some(minute * 60);
+                    } else {
+                        j.pending = true;
+                    }
                 }
+                j.next_run = schedule
+                    .next_instant(time, j.last_occurrence.as_deref())
+                    .ok_or_else(deny)?
+                    .0;
             }
             if j.pending && j.intent.is_none() && j.retiring.is_empty() {
                 j.pending = false;
