@@ -10,6 +10,7 @@ pub struct Request {
     pub session: u64,
     pub uid: u32,
     pub sid: String,
+    data_write: bool,
     pub commands: u32,
     pub edits: u32,
     pub bytes: usize,
@@ -68,10 +69,12 @@ impl Request {
             "invalid Smart frame",
         )?;
         let parts = line.trim_end_matches('\n').split(' ').collect::<Vec<_>>();
-        let ["SP1", folder, session, uid, sid, commands, edits, bytes] = parts.as_slice() else {
+        let [kind, folder, session, uid, sid, commands, edits, bytes] = parts.as_slice() else {
             return Err(invalid("invalid Smart fields"));
         };
+        require(matches!(*kind, "SP1" | "SPW"), "invalid Smart opcode")?;
         let request = Self {
+            data_write: *kind == "SPW",
             folder: folder.to_string(),
             session: session.parse().map_err(invalid)?,
             uid: uid.parse().map_err(invalid)?,
@@ -87,11 +90,26 @@ impl Request {
                 && (20000..=29999).contains(&request.uid)
                 && (1..=16).contains(&request.commands)
                 && request.edits <= request.commands
+                && (!request.data_write || (request.commands == 1 && request.edits == 1))
                 && request.bytes <= super::admission::MAX_PAYLOAD
                 && (request.edits != 0 || request.bytes == 0),
             "invalid Smart identity or request size",
         )?;
         Ok(request)
+    }
+
+    /// A single WRITE cannot replace a directory entry or truncate a file.
+    /// Include both partially covered 128 KiB compression clusters even
+    /// on a one-byte overwrite. Compound and namespace edits require a
+    /// separate inclusive displacement bound from the provider.
+    pub(super) fn displacement(&self, scan: impl FnOnce() -> Result<u64>) -> Result<u64> {
+        if self.edits == 0 {
+            Ok(0)
+        } else if self.data_write {
+            Ok((self.bytes as u64).div_ceil(128 << 10).saturating_add(2) * 32)
+        } else {
+            scan()
+        }
     }
 
     /// The caller independently checks the installation, grant epoch,
@@ -110,6 +128,21 @@ mod tests {
     use super::*;
     const FRAME: &str =
         "SP1 0123456789abcdef0123456789abcdef 11 20000 S-1-5-21-3-4-5-6 3 2 8388608\n";
+    #[test]
+    fn only_a_standalone_write_can_use_the_range_bound() {
+        let wire = FRAME.replace("SP1", "SPW");
+        assert!(Request::parse(&wire).is_err());
+        assert!(Request::parse(&wire.replace("3 2 ", "1 0 ")).is_err());
+        let w = Request::parse(&wire.replace("3 2 8388608", "1 1 1")).unwrap();
+        assert_eq!(w.displacement(|| panic!("unexpected scan")).unwrap(), 96);
+        assert_eq!(
+            Request::parse(FRAME)
+                .unwrap()
+                .displacement(|| Ok(7000))
+                .unwrap(),
+            7000
+        );
+    }
     #[test]
     fn reject_ambiguous_frames_and_unbounded_compounds() {
         let r = Request::parse(FRAME).unwrap();

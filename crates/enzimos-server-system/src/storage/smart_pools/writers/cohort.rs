@@ -319,7 +319,9 @@ pub fn start(mount: super::super::IntentMount) -> Result<()> {
                     let cohort =
                         Cohort::lookup(&pool).ok_or_else(|| invalid("no active writers"))?;
                     let store = Store::open(mount.clone())?;
-                    let cost = super::super::audit::displacement(&pool, &folder)?;
+                    let cost = client
+                        .request()
+                        .displacement(|| super::super::audit::displacement(&pool, &folder))?;
                     let ticket = cohort
                         .enqueue(client.request())
                         .map_err(|_| invalid("admission unavailable"))?;

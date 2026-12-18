@@ -66,6 +66,7 @@ static NTSTATUS smart_admit(struct smbd_smb2_request *req)
     const char *folder;
     uint64_t payload = 0;
     unsigned int ops = 0, edits = 0;
+    bool write_data = false;
     int i, n;
     char line[384];
     char response;
@@ -119,6 +120,7 @@ static NTSTATUS smart_admit(struct smbd_smb2_request *req)
             }
             break;
         case SMB2_OP_WRITE:
+            write_data = true;
             if (body->iov_len < 48 || IVAL(b, 4) > dyn->iov_len) {
                 return NT_STATUS_INVALID_PARAMETER;
             }
@@ -148,7 +150,8 @@ static NTSTATUS smart_admit(struct smbd_smb2_request *req)
             return NT_STATUS_INVALID_PARAMETER;
         }
     }
-    n = snprintf(line, sizeof(line), "SP1 %s %"PRIu64" %ju %s %u %u %"PRIu64"\n",
+    n = snprintf(line, sizeof(line), "%s %s %"PRIu64" %ju %s %u %u %"PRIu64"\n",
+                 (ops == 1 && write_data) ? "SPW" : "SP1",
                  folder, req->session->global->session_wire_id,
                  (uintmax_t)info->unix_token->uid,
                  dom_sid_str_buf(&info->security_token->sids[0], &sid),
