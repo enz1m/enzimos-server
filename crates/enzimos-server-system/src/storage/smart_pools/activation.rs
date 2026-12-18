@@ -211,10 +211,25 @@ impl Store {
     pub fn activate(&mut self, pool: &str, rescue: bool) -> Result<Vec<SmartArea>> {
         let layout = if rescue {
             self.rescue_layout(pool)?
-        } else if let Assembly::Ready { layout, .. } = self.reconcile(pool)? {
-            layout
         } else {
-            return Err(invalid("pool is offline or fenced"));
+            match self.reconcile(pool)? {
+                Assembly::Ready { layout, .. } => layout,
+                Assembly::Fenced(id) => {
+                    let job = self
+                        .pending_job(pool)?
+                        .ok_or_else(|| invalid("missing job fence"))?;
+                    require(
+                        job.id == id
+                            && job.operation
+                                != enzimos_server_protocol::SmartOperation::SmartPoolDestroy,
+                        "pool being destroyed",
+                    )?;
+                    // A private area may be needed for job replay. It never
+                    // grants permission to start any folder consumer.
+                    Box::new(job.layout)
+                }
+                _ => return Err(invalid("pool is offline or fenced")),
+            }
         };
         for m in &layout.members {
             report(pool, m)?;

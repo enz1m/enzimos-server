@@ -627,3 +627,67 @@ fn record_retirement_verifies_the_full_range_and_preserves_surrounding_bytes() {
     assert_eq!(b, [b'y']);
     assert!(!d[1].slots_clear().unwrap());
 }
+
+#[test]
+fn folder_deletion_replays_once_and_restoration_never_resurrects_grants() {
+    use serde_json::json;
+    for cut in ["prepare", "decide", "finish"] {
+        let (dir, mut s, p, mut l, d, _) = setup();
+        let id = nonce().unwrap();
+        let grant = s.issue(&id, &nonce().unwrap(), "anna").unwrap();
+        l.folders.push(Folder {
+            id: id.clone(),
+            name: "docs".into(),
+            area: l.areas[0].fs_uuid.clone(),
+            subvolume_id: 257,
+            subvolume_uuid: member(3).data_guid,
+            grants: vec![grant],
+            retained_until: None,
+        });
+        let base = create(&mut s, &p, &l, &d).unwrap();
+        let mut params = json!({"folder":id,"confirm":"docs","name":"docs"});
+        let (op, steps) = folders::steps("smart-folder-delete", &l, &params, 100).unwrap();
+        let job = s
+            .begin_job(&base, &l, op, &digest(b"delete"), steps)
+            .unwrap();
+        let next = folders::changed(&job, None).unwrap();
+        assert_eq!(next.folders[0].retained_until, Some(604900));
+        assert!(next.folders[0].grants.is_empty());
+        s.execute(&job, &mut FakeProvider::default()).unwrap();
+        s.stop = Some(cut);
+        assert!(s.finish_folder(&job, &next, &d).is_err());
+        drop(s);
+        let mut s = Store::fixture(dir.path(), false).unwrap();
+        assert!(matches!(s.assemble(&p, &d).unwrap(), Assembly::Fenced(_)));
+        s.finish_folder(&job, &next, &d).unwrap();
+        assert!(
+            matches!(s.assemble(&p,&d).unwrap(),Assembly::Ready{revision,..} if revision.generation==2)
+        );
+        let mut occupied = next.clone();
+        let mut other = l.folders[0].clone();
+        other.id = nonce().unwrap();
+        other.subvolume_uuid = member(4).data_guid;
+        other.subvolume_id = 258;
+        occupied.folders.push(other);
+        assert!(folders::steps("smart-folder-restore-deleted", &occupied, &params, 200).is_err());
+        params["name"] = json!("recovered");
+        let (operation, steps) =
+            folders::steps("smart-folder-restore-deleted", &occupied, &params, 200).unwrap();
+        let restored = folders::changed(
+            &jobs::Job {
+                operation,
+                layout: occupied,
+                steps,
+                ..job
+            },
+            None,
+        )
+        .unwrap();
+        assert!(
+            restored.folders[0].grants.is_empty() && restored.folders[0].retained_until.is_none()
+        );
+        assert_eq!(restored.folders[0].name, "recovered");
+        params["confirm"] = json!("wrong");
+        assert!(folders::steps("smart-folder-purge-deleted", &next, &params, 201).is_err());
+    }
+}

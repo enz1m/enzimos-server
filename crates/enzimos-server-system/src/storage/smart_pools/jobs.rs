@@ -31,8 +31,14 @@ pub enum Step {
         area: String,
     },
     CreateFolder {
+        name: String,
         area: String,
         folder: String,
+    },
+    Retain {
+        folder: String,
+        until: Option<i64>,
+        name: String,
     },
     RemoveFolder {
         area: String,

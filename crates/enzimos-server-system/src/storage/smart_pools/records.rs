@@ -103,6 +103,7 @@ pub struct Folder {
     pub name: String,
     pub area: String,
     pub subvolume_id: u64,
+    pub subvolume_uuid: String,
     pub grants: Vec<SmartGrant>,
     pub retained_until: Option<i64>,
 }
@@ -177,13 +178,16 @@ impl Layout {
         }
         let mut names = BTreeSet::new();
         let mut folders = BTreeSet::new();
+        let mut sub_ids = BTreeSet::new();
         let mut subvols = BTreeSet::new();
         for f in &self.folders {
             require(
                 valid_id(&f.id)
                     && folders.insert(&f.id)
                     && valid_name(&f.name)
-                    && names.insert(f.name.to_lowercase())
+                    && (f.retained_until.is_some() || names.insert(f.name.to_lowercase()))
+                    && guid(&f.subvolume_uuid)
+                    && sub_ids.insert(&f.subvolume_uuid)
                     && areas.contains(&f.area)
                     && f.subvolume_id >= 256
                     && subvols.insert((&f.area, f.subvolume_id)),

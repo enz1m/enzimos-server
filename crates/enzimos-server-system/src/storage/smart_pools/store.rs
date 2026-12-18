@@ -363,9 +363,21 @@ impl Store {
         layout: &Layout,
         devices: &[RecordDisk],
     ) -> Result<Revision> {
+        require(self.pending_job(pool)?.is_none(), "pool has an active job")?;
+        self.commit_layout(pool, expected, operation, plan_digest, layout, devices)
+    }
+
+    pub(super) fn commit_layout(
+        &mut self,
+        pool: &str,
+        expected: Option<&Revision>,
+        operation: SmartOperation,
+        plan_digest: &str,
+        layout: &Layout,
+        devices: &[RecordDisk],
+    ) -> Result<Revision> {
         self.journal.admit()?;
         let h = self.history(pool)?;
-        require(self.pending_job(pool)?.is_none(), "pool has an active job")?;
         let owner = operation == SmartOperation::SmartPoolAdjudicate;
         require(
             !h.destroyed && (!h.unfinished || owner) && h.pending.is_none() && h.tip() == expected,

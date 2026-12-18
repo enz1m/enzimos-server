@@ -108,6 +108,9 @@ impl Operation {
             }
         }
         let (revision, layout) = s.resolution(id, &disks)?;
+        if self.kind.starts_with("smart-folder-") {
+            super::folders::validate(self.kind, &layout, params)?;
+        }
         if owner || self.kind == "smart-pool-destroy" {
             require(
                 params["confirm"] == layout.name,
@@ -173,6 +176,11 @@ impl Operation {
             }
             "smart-pool-destroy" => {
                 s.schedule_destroy(&base, &layout, &digest, &layout.name)?;
+            }
+            kind if kind.starts_with("smart-folder-") => {
+                let (op, steps) =
+                    super::folders::steps(kind, &layout, params, crate::storage::now())?;
+                s.begin_job(&base, &layout, op, &digest, steps)?;
             }
             _ => return Err(invalid("unsupported Smart operation")),
         }
@@ -263,6 +271,10 @@ pub fn register(
         return (registry, queries);
     };
     for kind in [
+        "smart-folder-create",
+        "smart-folder-delete",
+        "smart-folder-restore-deleted",
+        "smart-folder-purge-deleted",
         "smart-pool-create",
         "smart-pool-scrub",
         "smart-pool-destroy",

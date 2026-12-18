@@ -213,7 +213,7 @@ impl Provider for Linux {
                     Observation::Before
                 }
             }
-            _ => Observation::Ambiguous,
+            _ => super::folders::observe(j, step)?,
         })
     }
 
@@ -263,7 +263,7 @@ impl Provider for Linux {
                 )?;
                 erase::erase(&m.disk, &released)?;
             }
-            _ => return Err(invalid("unsupported provider step")),
+            _ => super::folders::apply(j, step)?,
         }
         Ok(())
     }
@@ -286,6 +286,9 @@ impl Store {
         let j = self
             .pending_job(pool)?
             .ok_or_else(|| invalid("no active job"))?;
+        if j.operation != SmartOperation::SmartPoolDestroy {
+            self.activate(pool, false)?;
+        }
         let history = self.history(pool)?;
         let mut fingerprints = std::collections::BTreeMap::new();
         let evidence = |m: &Member| format!("pools/{pool}/{}-{}", j.id, m.records_guid);
@@ -318,6 +321,10 @@ impl Store {
         match j.operation {
             SmartOperation::SmartPoolScrub => self.run_scrub(&j, &mut provider),
             SmartOperation::SmartPoolDestroy => self.run_destroy(&j, &mut provider),
+            SmartOperation::SmartFolderCreate
+            | SmartOperation::SmartFolderDelete
+            | SmartOperation::SmartFolderRestoreDeleted
+            | SmartOperation::SmartFolderPurgeDeleted => self.run_folder(&j, &mut provider),
             _ => Err(invalid("unsupported job")),
         }
     }

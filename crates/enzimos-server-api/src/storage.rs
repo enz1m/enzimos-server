@@ -34,6 +34,10 @@ async fn smart_pools(
 
 /// The operations the web UI may plan.
 pub const OPERATIONS: &[&str] = &[
+    "smart-folder-create",
+    "smart-folder-delete",
+    "smart-folder-restore-deleted",
+    "smart-folder-purge-deleted",
     "smart-pool-create",
     "smart-pool-adjudicate",
     "smart-pool-scrub",

@@ -242,6 +242,10 @@ async fn operations_are_for_administrators_and_carry_the_actor() {
     let (status, reply) = send(&state, "GET", "/storage/smart-pools", None, &anna).await;
     assert_eq!((status, reply), (StatusCode::OK, json!({"pools":[]})));
     for operation in [
+        "smart-folder-create",
+        "smart-folder-delete",
+        "smart-folder-restore-deleted",
+        "smart-folder-purge-deleted",
         "smart-pool-create",
         "smart-pool-destroy",
         "smart-pool-scrub",
