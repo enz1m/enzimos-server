@@ -237,19 +237,7 @@ impl StateFiles {
     /// The durable state, or a refusal when it exists but can't be read:
     /// for changes that must know every pool and array that owns a disk.
     pub fn durable_checked(&self) -> Result<Durable, Refusal> {
-        match std::fs::read(&self.durable) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| {
-                Refusal(
-                    "state-unreadable",
-                    format!("{}: {e}", self.durable.display()),
-                )
-            }),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Durable::default()),
-            Err(e) => Err(Refusal(
-                "state-unreadable",
-                format!("{}: {e}", self.durable.display()),
-            )),
-        }
+        read_checked(&self.durable)
     }
 
     pub fn runtime(&self) -> Runtime {
@@ -262,7 +250,9 @@ impl StateFiles {
         change: impl FnOnce(&mut Durable) -> Result<T, Refusal>,
     ) -> Result<T, Refusal> {
         let _guard = self.lock.lock().expect("state lock");
-        let mut state = read(&self.durable);
+        // A file that can't be read is never replaced: writing what was
+        // understood of it would drop every pool it records.
+        let mut state = read_checked(&self.durable)?;
         let out = change(&mut state)?;
         write(&self.durable, &state)?;
         Ok(out)
@@ -287,6 +277,17 @@ fn read<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> T {
             T::default()
         }),
         Err(_) => T::default(),
+    }
+}
+
+/// The state at `path`, the defaults when there is none, or a refusal when
+/// it exists but can't be read.
+fn read_checked<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> Result<T, Refusal> {
+    let unreadable = |e: String| Refusal("state-unreadable", format!("{}: {e}", path.display()));
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| unreadable(e.to_string())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(e) => Err(unreadable(e.to_string())),
     }
 }
 
@@ -323,6 +324,13 @@ mod tests {
         std::fs::write(dir.path().join("storage.json"), b"{ broken").unwrap();
         let refused = files.durable_checked().unwrap_err();
         assert_eq!(refused.0, "state-unreadable");
+        // Nothing overwrites it either.
+        let refused = files.update_durable(|_| Ok(())).unwrap_err();
+        assert_eq!(refused.0, "state-unreadable");
+        assert_eq!(
+            std::fs::read(dir.path().join("storage.json")).unwrap(),
+            b"{ broken"
+        );
     }
 
     #[test]

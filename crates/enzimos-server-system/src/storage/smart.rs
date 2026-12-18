@@ -321,7 +321,14 @@ pub fn tick(state: &StateFiles, now: i64) {
         }
         *last = now;
     }
-    let durable = state.durable();
+    // State that can't be read schedules nothing and is never rewritten.
+    let durable = match state.durable_checked() {
+        Ok(durable) => durable,
+        Err(e) => {
+            tracing::error!(error = %e.1, "storage state can't be read; no SMART tests are scheduled");
+            return;
+        }
+    };
     let settings = durable.smart.clone();
     let Ok(disks) = inventory::gather(&durable) else {
         return;
@@ -375,6 +382,17 @@ pub fn tick(state: &StateFiles, now: i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tick_leaves_unreadable_state_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("storage.json");
+        std::fs::write(&path, b"{ \"pools\": [ broken").unwrap();
+        let state = StateFiles::new(&path, dir.path().join("runtime.json"));
+        *LAST_LOOK.lock().unwrap() = 0;
+        tick(&state, 10 * HOUR);
+        assert_eq!(std::fs::read(&path).unwrap(), b"{ \"pools\": [ broken");
+    }
 
     #[test]
     fn a_failed_start_isnt_taken_for_an_unsupported_disk() {
