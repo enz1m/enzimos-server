@@ -502,11 +502,25 @@ impl Operation {
                     .cloned()
                     .map(RecordDisk::open)
                     .collect::<Result<Vec<_>>>()?;
-                let (next, r) =
-                    s.set_folder_access(&base, layout, &folder, &accounts, &digest, &disks)?;
+                let (next, r) = s.set_folder_access(
+                    &base, layout, &folder, &accounts, params, &digest, &disks,
+                )?;
                 drop(disks);
+                let edit = params.get("editors").is_some();
+                let (next, r) = if edit {
+                    let home = next
+                        .folders
+                        .iter()
+                        .find(|f| f.id == folder)
+                        .ok_or_else(|| invalid("lost folder"))?;
+                    let c = s.begin_writers(&r, &home.area)?;
+                    super::audit::initial_acl(&r.pool, home)?;
+                    (*c.validate(&s)?, c.revision.clone())
+                } else {
+                    (next, r)
+                };
                 s.publish(&r, &next, &folder, &accounts)?;
-                return Ok(json!({"pool":id,"folder":folder,"readOnly":true}));
+                return Ok(json!({"pool":id,"folder":folder,"readOnly":!edit}));
             }
             kind if kind.starts_with("smart-folder-") => {
                 let (op, steps) =

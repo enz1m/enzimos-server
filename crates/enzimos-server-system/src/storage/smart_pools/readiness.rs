@@ -26,6 +26,8 @@ struct Binding {
     folder: Folder,
     mount_id: u64,
     users: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    editors: Vec<String>,
 }
 
 fn runtime() -> Result<File> {
@@ -81,6 +83,14 @@ impl Binding {
                 && f.retained_until.is_none()
                 && self.mount_id != 0
                 && !self.users.is_empty()
+                && (self.editors.is_empty()
+                    || (qualification_guest()
+                        && self.editors.iter().all(|name| {
+                            self.users.values().any(|n| n == name)
+                                && f.grants
+                                    .iter()
+                                    .any(|g| g.edit == Some(true) && g.name_at_grant == *name)
+                        })))
                 && self.users.iter().all(|(uid, name)| {
                     valid_id(uid)
                         && valid_name(name)
@@ -99,7 +109,10 @@ impl Binding {
         require(
             mount_id(&path)? == self.mount_id
                 && mounted(&path, &f.area, f.subvolume_id)?
-                && super::activation::option(&path, "ro")?
+                && super::activation::option(
+                    &path,
+                    if self.editors.is_empty() { "ro" } else { "rw" },
+                )?
                 && super::folders::identity(&path)?
                     == Some((f.subvolume_id, f.subvolume_uuid.clone()))
                 && mount_id(&path)? == self.mount_id,
@@ -109,9 +122,17 @@ impl Binding {
 
     fn render(&self) -> String {
         let users = self.users.values().cloned().collect::<Vec<_>>().join(" ");
-        // Until unbounded writers can be admitted, export read-only.
+        let edit = if self.editors.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\tenzimos:folder = {}\n\twrite list = {}\n\toplocks = no\n\tlevel2 oplocks = no\n\taio write size = 0\n\taio read size = 0\n\tuse sendfile = no\n\tstrict sync = yes\n\tsync always = yes\n\tinherit acls = yes\n\tmap archive = no\n\tcreate mask = 0660\n\tforce create mode = 0660\n\tdirectory mask = 0770\n\tforce directory mode = 0770\n\tstore dos attributes = no\n\tnt acl support = no\n\tdurable handles = no\n",
+                self.folder.id,
+                self.editors.join(" ")
+            )
+        };
         format!(
-            "[sp-{}]\n\tpath = {}\n\tguest ok = no\n\tvalid users = {users}\n\tread only = yes\n\twide links = no\n\tfollow symlinks = no\n",
+            "[sp-{}]\n\tpath = {}\n\tguest ok = no\n\tvalid users = {users}\n\tread only = yes\n\twide links = no\n\tfollow symlinks = no\n{edit}",
             self.folder.id,
             target(&self.pool, &self.folder.name)
         )
@@ -419,6 +440,18 @@ impl Store {
         require(mounted(&home, &f.area, 5)?, "area unavailable")?;
         let verified = super::activation::probe(&revision.pool, layout, a)?;
         require(verified.status.readable, "unreadable folder")?;
+        let editors = if qualification_guest()
+            && super::writers::cohort::Cohort::lookup(&revision.pool)
+                .is_some_and(|c| c.revision == *revision && c.area == f.area)
+        {
+            f.grants
+                .iter()
+                .filter(|g| g.edit == Some(true) && users.contains_key(&g.account_uid))
+                .map(|g| g.name_at_grant.clone())
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         let ready = {
             let _lock = runtime()?;
             active()?.contains(id)
@@ -429,6 +462,7 @@ impl Store {
             && current.generation == revision.generation
             && current.pool == layout.name
             && current.folder == *f
+            && current.editors == editors
             && current.users == users
             && current.verify(id).is_ok()
             && command("systemctl", &["is-active", "--quiet", &unit(id)]).is_ok()
@@ -440,6 +474,10 @@ impl Store {
             return Ok(());
         }
         let path = target(&layout.name, &f.name);
+        let mode = if editors.is_empty() { "ro" } else { "rw" };
+        if mounted(&path, &f.area, f.subvolume_id)? && !super::activation::option(&path, mode)? {
+            command("umount", &[&path])?;
+        }
         if !mounted(&path, &f.area, f.subvolume_id)? {
             guard_mountpoint(&path)?;
             command(
@@ -448,7 +486,7 @@ impl Store {
                     "-t",
                     "btrfs",
                     "-o",
-                    &format!("ro,nodev,nosuid,noexec,subvolid={}", f.subvolume_id),
+                    &format!("{mode},nodev,nosuid,noexec,subvolid={}", f.subvolume_id),
                     &verified.source,
                     &path,
                 ],
@@ -461,6 +499,7 @@ impl Store {
             folder: f.clone(),
             mount_id: mount_id(&path)?,
             users,
+            editors,
         };
         b.verify(id)?;
         let mount = command("systemd-escape", &["--path", "--suffix=mount", &path])?;
@@ -532,16 +571,32 @@ pub(super) fn validate(
             && users.values().collect::<BTreeSet<_>>() == names.iter().collect::<BTreeSet<_>>(),
         "account mapping changed",
     )?;
+    if let Some(value) = p.get("editors") {
+        let names: Vec<String> = serde_json::from_value(value.clone()).map_err(invalid)?;
+        require(
+            qualification_guest()
+                && layout.writers_active.is_none()
+                && !names.is_empty()
+                && names.iter().all(|name| users.values().any(|n| n == name))
+                && layout
+                    .areas
+                    .iter()
+                    .any(|a| a.fs_uuid == folder.area && super::writers::eligible(layout, a)),
+            "SMB editing unavailable",
+        )?;
+    }
     Ok((folder.id.clone(), users))
 }
 
 impl Store {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn set_folder_access(
         &mut self,
         base: &Revision,
         mut layout: Layout,
         folder: &str,
         users: &BTreeMap<String, String>,
+        params: &serde_json::Value,
         review: &str,
         disks: &[super::RecordDisk],
     ) -> Result<(Layout, Revision)> {
@@ -557,7 +612,16 @@ impl Store {
             .find(|f| f.id == folder && f.retained_until.is_none())
             .ok_or_else(|| invalid("missing folder"))?;
         stop(folder)?;
-        f.grants = self.replace_grants(folder, users, &BTreeSet::new())?;
+        let mut editors = BTreeSet::new();
+        if let Some(names) = params["editors"].as_array() {
+            require(qualification_guest(), "editing unavailable")?;
+            for (uid, name) in users {
+                if names.iter().any(|n| n == name) {
+                    editors.insert(uid.clone());
+                }
+            }
+        }
+        f.grants = self.replace_grants(folder, users, &editors)?;
         let r = self.commit(
             &base.pool,
             Some(base),
@@ -576,6 +640,7 @@ fn runtime_share_is_bound_to_the_recorded_uid_and_folder() {
     let id = super::nonce().unwrap();
     let uid = super::nonce().unwrap();
     let mut b = Binding {
+        editors: Vec::new(),
         pool_id: super::nonce().unwrap(),
         generation: 1,
         pool: "pool".into(),
@@ -700,4 +765,33 @@ pub(super) fn writer_binding(
         "insufficient current grant",
     )?;
     Ok((uid.clone(), b.mount_id))
+}
+
+/// The release stays read-only until the pinned build is qualified.
+pub fn qualification_guest() -> bool {
+    cfg!(all(feature = "m0-guest", debug_assertions, not(test)))
+        && Path::new("/run/spf-manifest.json").is_file()
+        && Path::new("/root/spf/smart-hook-verified").is_file()
+}
+
+pub(super) fn socket() -> Result<std::os::unix::net::UnixListener> {
+    use std::os::unix::fs::FileTypeExt;
+    let _lock = runtime()?;
+    let path = format!("{ROOT}/admit.sock");
+    if Path::new(&path).try_exists().map_err(unavailable)? {
+        let meta = std::fs::symlink_metadata(&path).map_err(unavailable)?;
+        require(
+            meta.uid() == 0 && meta.file_type().is_socket(),
+            "unexpected writer socket",
+        )?;
+        std::fs::remove_file(&path).map_err(unavailable)?;
+    }
+    std::os::unix::net::UnixListener::bind(path).map_err(unavailable)
+}
+pub(super) fn bound_folder(id: &str) -> Result<(String, Folder)> {
+    let _lock = runtime()?;
+    require(active()?.contains(id), "unpublished Smart share")?;
+    let binding = read(id)?;
+    binding.validate(id)?;
+    Ok((binding.pool_id, binding.folder))
 }

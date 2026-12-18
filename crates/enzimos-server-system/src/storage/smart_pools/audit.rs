@@ -252,3 +252,96 @@ pub(super) fn reassign(j: &Job, step: &Step, apply: bool) -> Result<Observation>
         Observation::After
     })
 }
+
+/// Bound the entire displacement set on small qualification folders.
+/// A sparse logical range overcharges rather than hiding allocated extents.
+pub(super) fn displacement(pool: &str, folder: &super::Folder) -> Result<u64> {
+    let mut total = 0u64;
+    walk(
+        &root(pool, folder)?,
+        0,
+        &mut BTreeSet::new(),
+        &mut |_, meta| {
+            total = total
+                .checked_add(1 + meta.len().div_ceil(4096))
+                .ok_or_else(|| super::invalid("folder extent bound overflow"))?;
+            Ok(())
+        },
+    )?;
+    Ok(total)
+}
+
+/// Only initialize a fresh managed folder. Existing user restrictions must
+/// not be broadened by changing an inherited ACL. The caller has stopped the
+/// share and committed the open epoch, so no client can race initialization.
+pub(super) fn initial_acl(pool: &str, folder: &super::Folder) -> Result<()> {
+    use std::os::fd::AsRawFd;
+    require(
+        super::linux::inactive(&folder.id)? && !super::readiness::published(&folder.id)?,
+        "editor folder must be offline",
+    )?;
+    let dir = root(pool, folder)?;
+    require(
+        dir.metadata().map_err(unavailable)?.uid() == 0,
+        "unexpected folder owner",
+    )?;
+    let path = format!("/proc/{}/fd/{}", std::process::id(), dir.as_raw_fd());
+    require(
+        std::fs::read_dir(&path)
+            .map_err(unavailable)?
+            .next()
+            .is_none(),
+        "existing content requires permission reconciliation",
+    )?;
+    let mut roles = BTreeMap::new();
+    for grant in &folder.grants {
+        let id = share_uid(&grant.name_at_grant)?;
+        require(
+            roles.insert(id, grant.edit == Some(true)).is_none(),
+            "ambiguous editor UID",
+        )?;
+    }
+    let spec = folder_acl(&roles);
+    super::linux::command("setfacl", &["--set", &spec, &path])?;
+    fs::syncfs(&dir).map_err(unavailable)?;
+    let actual = super::linux::command("getfacl", &["-cEn", &path])?;
+    require(
+        actual
+            .lines()
+            .filter(|s| !s.is_empty())
+            .collect::<BTreeSet<_>>()
+            == spec.split(',').collect(),
+        "folder permissions differ",
+    )
+}
+
+fn folder_acl(roles: &BTreeMap<u32, bool>) -> String {
+    let mut entries = vec!["user::rwx".to_string()];
+    for (uid, edit) in roles {
+        entries.push(format!("user:{uid}:{}", if *edit { "rwx" } else { "r-x" }));
+    }
+    entries.extend(["group::---", "mask::rwx", "other::---"].map(str::to_owned));
+    entries.extend(
+        entries
+            .iter()
+            .map(|s| format!("default:{s}"))
+            .collect::<Vec<_>>(),
+    );
+    entries.join(",")
+}
+
+#[test]
+fn editors_inherit_write_and_readers_only_search_and_read() {
+    let acl = folder_acl(&BTreeMap::from([(20001, true), (20002, false)]));
+    for prefix in ["", "default:"] {
+        for entry in [
+            "user:20001:rwx",
+            "user:20002:r-x",
+            "mask::rwx",
+            "group::---",
+            "other::---",
+        ] {
+            assert!(acl.split(',').any(|s| s == format!("{prefix}{entry}")));
+        }
+    }
+}

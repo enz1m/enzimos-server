@@ -244,6 +244,10 @@ impl Cohort {
                 let reason = match other {
                     Ok((_, Capacity::Full)) => Refusal::Full,
                     Ok((_, Capacity::Grow(_))) => Refusal::Busy,
+                    Err(ref error) => {
+                        tracing::warn!(%error, "Smart SMB preflight refused");
+                        Refusal::Denied
+                    }
                     _ => Refusal::Denied,
                 };
                 // No side effect has been admitted. A retry must reacquire
@@ -283,4 +287,38 @@ impl Cohort {
         }
         outcome
     }
+}
+
+/// The first client used for qualification is synchronous. Keep the listener
+/// outside Store and apply the same dispatch checks as a queued turn.
+pub fn start(mount: super::super::IntentMount) -> Result<()> {
+    use super::super::readiness;
+    require(readiness::qualification_guest(), "unqualified writer build")?;
+    let socket = readiness::socket()?;
+    std::thread::Builder::new()
+        .name("smart-smb".into())
+        .spawn(move || {
+            for connection in socket.incoming() {
+                let result = (|| -> Result<()> {
+                    let client = super::channel::Channel::accept(connection.map_err(unavailable)?)?;
+                    let (pool, folder) = readiness::bound_folder(&client.request().folder)?;
+                    let cohort =
+                        Cohort::lookup(&pool).ok_or_else(|| invalid("no active writers"))?;
+                    let store = Store::open(mount.clone())?;
+                    let cost = super::super::audit::displacement(&pool, &folder)?;
+                    let ticket = cohort
+                        .enqueue(client.request())
+                        .map_err(|_| invalid("admission unavailable"))?;
+                    require(cohort.dispatch() == Some(ticket), "unexpected pending turn")?;
+                    cohort.serve(&store, ticket, client, Some(cost))?;
+                    super::super::boundary("writer-handoff", cohort.revision.generation);
+                    Ok(())
+                })();
+                if let Err(e) = result {
+                    tracing::warn!(%e,"Smart SMB request refused");
+                }
+            }
+        })
+        .map_err(unavailable)?;
+    Ok(())
 }
