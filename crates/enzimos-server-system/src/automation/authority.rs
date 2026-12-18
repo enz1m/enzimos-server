@@ -62,14 +62,20 @@ fn mounted(info: &str) -> bool {
             continue;
         };
         let fields: Vec<_> = head.split_whitespace().collect();
-        if fields.len() < 6 || !tail.starts_with("btrfs ") {
+        if fields.len() < 6 {
             continue;
         }
         match fields[4] {
-            "/" => system = tail.split_whitespace().nth(1),
-            DIR if fields[3] == "/@automation" && fields[5].split(',').any(|o| o == "rw") => {
+            "/" if tail.starts_with("btrfs ") && fields[3] == "/@" => {
+                system = tail.split_whitespace().nth(1)
+            }
+            DIR if tail.starts_with("btrfs ")
+                && fields[3] == "/@automation"
+                && fields[5].split(',').any(|o| o == "rw") =>
+            {
                 grants = tail.split_whitespace().nth(1)
             }
+            DIR | "/" => return false,
             _ => {}
         }
     }
@@ -156,7 +162,7 @@ impl Guard {
                 "Access revoked, could not confirm all jobs stopped",
             ));
         }
-        Ok(())
+        self.audit("system", "revoke", "full-access", "off")
     }
     pub fn approve(&mut self, code: &str, now: i64) -> io::Result<bool> {
         let accepted = self.state.verify(code, now);
@@ -228,6 +234,10 @@ mod tests {
         );
         assert!(mounted(&info));
         assert!(!mounted(&info.replace("/@automation", "/@")));
+        assert!(!mounted(&info.replace("/@ /", "/@restore /")));
+        assert!(!mounted(&format!(
+            "{info}\n3 1 0:80 / {DIR} rw - tmpfs tmpfs rw"
+        )));
         assert!(!mounted(&info.replacen("dm-0", "dm-1", 1)));
         assert!(!mounted(&info.replace("rw -", "ro -")));
     }
