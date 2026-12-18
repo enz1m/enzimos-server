@@ -179,6 +179,8 @@ const CODES: &[&str] = &[
     "pool-in-use",
     "network-failed",
     "network-pending",
+    "network-in-use",
+    "network-state",
     "vpn-failed",
     "vpn-off",
     "vpn-revoked",

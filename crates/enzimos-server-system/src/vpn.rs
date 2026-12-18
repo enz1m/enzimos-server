@@ -362,17 +362,61 @@ pub(crate) fn nft(script: &str) -> Result<(), Refusal> {
     }
 }
 
+const FORWARDING: &str = "/run/enzimos-server-system/vpn-forwarding";
+fn forwarding_file(dev: &str) -> Result<PathBuf, Refusal> {
+    if dev.is_empty() || matches!(dev, "." | ".." | "all" | "default") || dev.contains('/') {
+        return Err(bad("Invalid forwarding interface"));
+    }
+    Ok(Path::new("/proc/sys/net/ipv4/conf")
+        .join(dev)
+        .join("forwarding"))
+}
 fn protect(s: &Settings) -> Result<(), Refusal> {
     let links = if s.enabled && s.lan_access {
         lan_links()
     } else {
         Vec::new()
     };
-    nft(&rules(s, &links))?;
-    if !links.is_empty() {
-        run("vpn-failed", "sysctl", &["-w", "net.ipv4.ip_forward=1"])?;
+    let failed = |e: std::io::Error| bad(e.to_string());
+    let old = match std::fs::read_to_string(FORWARDING) {
+        Ok(name) => Some(name),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(failed(e)),
+    };
+    let lan = links.first().map(|(dev, _)| dev);
+    let mut owned = false;
+    if let Some(dev) = old {
+        if lan == Some(&dev) {
+            owned = true
+        } else {
+            let path = forwarding_file(&dev)?;
+            if path.exists()
+                && std::fs::read_to_string("/proc/sys/net/ipv4/ip_forward")
+                    .map_err(failed)?
+                    .trim()
+                    == "0"
+            {
+                std::fs::write(path, "0").map_err(failed)?;
+            }
+            std::fs::remove_file(FORWARDING).map_err(failed)?;
+        }
     }
-    Ok(())
+    let mut policy = rules(s, &links);
+    if let Some(dev) = lan {
+        let path = forwarding_file(dev)?;
+        if owned || std::fs::read_to_string(&path).map_err(failed)?.trim() == "0" {
+            // A LAN which did not route traffic before this feature must
+            // forward only established replies to the tunnel.
+            let extra =
+                format!("iifname \"{dev}\" meta nfproto ipv4 oifname != \"{INTERFACE}\" drop\n");
+            policy = policy.replacen("policy accept;\n", &format!("policy accept;\n{extra}"), 1);
+            nft(&policy)?;
+            write_private(Path::new(FORWARDING), dev.as_bytes())?;
+            std::fs::write(path, "1").map_err(failed)?;
+            return Ok(());
+        }
+    }
+    nft(&policy)
 }
 fn stop() -> Result<(), Refusal> {
     run("vpn-failed", "systemctl", &["stop", UNIT])?;
@@ -397,7 +441,9 @@ fn commit(store: &Store, s: &mut Settings) -> Result<(), Refusal> {
         .generation
         .checked_add(1)
         .ok_or_else(|| bad("VPN generation exhausted"))?;
-    store.write(s)?;
+    store.write(s).inspect_err(|_| {
+        let _ = stop();
+    })?;
     reconcile(s)
 }
 fn reconcile(s: &Settings) -> Result<(), Refusal> {
@@ -412,7 +458,7 @@ pub fn refresh() -> Result<(), Refusal> {
     let s = Store::system().read().inspect_err(|_| {
         let _ = stop();
     })?;
-    if s.enabled || Path::new(CONFIG).exists() {
+    if s.enabled || Path::new(CONFIG).exists() || Path::new(FORWARDING).exists() {
         reconcile(&s)?;
     }
     Ok(())
@@ -449,6 +495,9 @@ pub fn apply(s: &Settings) -> Result<(), Refusal> {
         synced?;
     } else {
         run("vpn-failed", "systemctl", &["start", UNIT])?;
+    }
+    if s.lan_access {
+        std::fs::write(forwarding_file(INTERFACE)?, "1").map_err(|e| bad(e.to_string()))?;
     }
     verify(s)
 }
