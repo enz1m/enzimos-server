@@ -33,6 +33,26 @@ use std::io::Read;
 
 type Result<T> = std::result::Result<T, Refusal>;
 
+// Guest-only ordering evidence. A collector forwards each marker to
+// the host witness before acknowledging. Never open a socket in release.
+#[inline]
+fn boundary(_event: &str, _index: u64) {
+    #[cfg(all(feature = "m0-guest", debug_assertions, not(test)))]
+    {
+        use std::{
+            io::{Read, Write},
+            os::unix::net::UnixStream,
+            time::Duration,
+        };
+        if let Ok(mut s) = UnixStream::connect("/root/spf/m1-witness.sock") {
+            let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+            let _ = s.set_write_timeout(Some(Duration::from_secs(2)));
+            let _ = writeln!(s, "boundary {_event} {_index}");
+            let _ = s.read_exact(&mut [0u8]);
+        }
+    }
+}
+
 fn invalid(detail: impl ToString) -> Refusal {
     Refusal("smart-record-invalid", detail.to_string())
 }

@@ -541,6 +541,7 @@ impl Store {
             .append(&log(pool), &Event::Begin(Box::new(intent.clone())))?;
         self.journal
             .replace(&format!("intents/{}", revision.txid), &intent)?;
+        super::boundary("intent", revision.generation);
         for (disk, index) in &targets {
             if let Err(e) = disk.prepare(*index, &revision, &bytes) {
                 self.journal
@@ -551,17 +552,21 @@ impl Store {
         }
         #[cfg(test)]
         require(self.stop != Some("prepare"), "simulated crash")?;
+        super::boundary("prepared", revision.generation);
         self.journal
             .append(&log(pool), &Event::Decide(revision.txid.clone()))?;
         #[cfg(test)]
         require(self.stop != Some("decide"), "simulated crash")?;
+        super::boundary("decided", revision.generation);
         self.journal.replace(&head(pool), &Some(&intent.decision))?;
         #[cfg(test)]
         require(self.stop != Some("head"), "simulated crash")?;
+        super::boundary("head", revision.generation);
         for (disk, index) in targets {
             disk.finish(index, &revision)?;
             #[cfg(test)]
             require(self.stop != Some("finish"), "simulated crash")?;
+            super::boundary("finished", revision.generation);
         }
         self.journal
             .append(&log(pool), &Event::Done(revision.txid.clone()))?;
@@ -590,7 +595,9 @@ impl Store {
             plan_digest: plan_digest.into(),
         };
         h.apply(event())?;
-        self.journal.append(&log(&expected.pool), &event())
+        self.journal.append(&log(&expected.pool), &event())?;
+        super::boundary("tombstone", expected.generation);
+        Ok(())
     }
 }
 

@@ -286,10 +286,12 @@ impl Store {
             if !log.entered {
                 self.record_job(pool, &mut log, Change::Enter(job.id.clone(), i))?;
             }
+            super::boundary("enter", i as u64);
             match provider.observe(job, step)? {
                 Observation::After => (),
                 Observation::Before => {
                     provider.apply(job, step)?;
+                    super::boundary("applied", i as u64);
                     require(
                         provider.observe(job, step)? == Observation::After,
                         "job postcondition failed",
@@ -298,6 +300,7 @@ impl Store {
                 Observation::Ambiguous => return Err(invalid("job needs an owner decision")),
             }
             self.record_job(pool, &mut log, Change::Verified(job.id.clone(), i))?;
+            super::boundary("verified", i as u64);
         }
         Ok(())
     }
