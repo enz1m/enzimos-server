@@ -418,7 +418,7 @@ impl Store {
             return Ok(());
         };
         let h = self.history(pool)?;
-        if !j.recoverable() || j.base.as_ref() == h.tip() {
+        if !j.recoverable() || j.base.as_ref() == h.tip() || h.decided_job(&j) {
             return Ok(());
         }
         let head = h.head.ok_or_else(|| invalid("missing adjudication"))?;

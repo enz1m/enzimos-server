@@ -56,6 +56,8 @@ pub(super) struct History {
     pub origin: Option<Decision>,
     pub destroyed: bool,
     pending: Option<Intent>,
+    // Retain the last data decision across owner-only membership changes.
+    last_change: Option<(SmartOperation, String, Revision)>,
     unfinished: bool,
     previous: Option<Decision>,
     decisions: BTreeMap<String, Revision>,
@@ -64,6 +66,19 @@ pub(super) struct History {
 }
 
 impl History {
+    pub(super) fn decided_job(&self, job: &super::jobs::Job) -> bool {
+        let Some(base) = job.base.as_ref() else {
+            return false;
+        };
+        self.last_change.as_ref().is_some_and(|(op, plan, r)| {
+            *op == job.operation
+                && plan == &job.plan_digest
+                && r.generation == base.generation + 1
+                && r.parent.as_ref() == Some(&base.digest)
+                && r.pool == job.pool
+        })
+    }
+
     pub(super) fn preparing(&self) -> bool {
         self.pending.is_some()
     }
@@ -152,6 +167,13 @@ impl History {
                     .ok_or_else(|| invalid("decision without intent"))?;
                 require(intent.decision.revision.txid == id, "wrong decision")?;
                 self.decisions.insert(id, intent.decision.revision.clone());
+                if intent.operation != SmartOperation::SmartPoolAdjudicate {
+                    self.last_change = Some((
+                        intent.operation,
+                        intent.plan_digest,
+                        intent.decision.revision.clone(),
+                    ));
+                }
                 self.previous = self.head.replace(intent.decision);
                 self.unfinished = true;
             }

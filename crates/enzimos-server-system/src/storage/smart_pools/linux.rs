@@ -395,6 +395,9 @@ impl Store {
             .pending_job(pool)?
             .ok_or_else(|| invalid("no active job"))?;
         let result = self.drive_linux(pool, &j);
+        if result.is_err() && j.recoverable() && self.history(pool)?.preparing() {
+            self.assemble(pool, &[])?;
+        }
         if result.is_err()
             && matches!(
                 j.operation,
@@ -408,6 +411,17 @@ impl Store {
     }
     fn drive_linux(&mut self, pool: &str, job: &Job) -> Result<()> {
         let j = job.clone();
+        if j.recoverable() && self.history(pool)?.decided_job(&j) {
+            // The data change already committed. Replay any outstanding record
+            // writes and sync the current survivors, even after adjudication.
+            self.activate(pool, false)?;
+            let h = self.history(pool)?;
+            require(h.settled() && h.decided_job(&j), "unfinished data decision")?;
+            for m in h.head.ok_or_else(|| invalid("missing head"))?.required {
+                RecordDisk::open(m)?.sync()?;
+            }
+            return self.end_job(&j);
+        }
         if j.operation == SmartOperation::SmartFastDiscard {
             return self.discard_fast(
                 &j,

@@ -143,9 +143,9 @@ impl Operation {
         require(
             (interrupted.is_none()
                 || (self.kind == "smart-pool-adjudicate"
-                    && interrupted
-                        .as_ref()
-                        .is_some_and(|j| j.recoverable() && j.base.as_ref() == h.tip())))
+                    && interrupted.as_ref().is_some_and(|j| {
+                        j.recoverable() && (j.base.as_ref() == h.tip() || h.decided_job(j))
+                    })))
                 && !h.destroyed,
             "job active or pool destroyed",
         )?;

@@ -1076,3 +1076,52 @@ fn survivor_replay_keeps_only_reviewed_targets_and_repeats_barriers() {
         assert_eq!(provider.done.len(), 1);
     }
 }
+
+#[test]
+fn loss_after_growth_decision_keeps_the_committed_target_through_adjudication() {
+    let (dir, mut s, p, l, d, _) = setup();
+    let base = create(&mut s, &p, &l, &d).unwrap();
+    let a = &l.areas[0];
+    let steps = a
+        .legs
+        .iter()
+        .map(|m| jobs::Step::Extend {
+            member: m.clone(),
+            area: a.fs_uuid.clone(),
+            from: a.devices[m].bytes,
+            to: 768 << 20,
+        })
+        .collect();
+    let job = s
+        .begin_job(&base, &l, SmartPoolGrow, &digest(b"approved"), steps)
+        .unwrap();
+    s.execute(&job, &mut FakeProvider::default()).unwrap();
+    let mut next = l.clone();
+    for dev in next.areas[0].devices.values_mut() {
+        dev.bytes = 768 << 20;
+    }
+    let decided = s
+        .commit_layout(&p, Some(&base), job.operation, &job.plan_digest, &next, &d)
+        .unwrap();
+    let (_, kept) = s.resolution(&p, &d[..1]).unwrap();
+    s.commit_layout(
+        &p,
+        Some(&decided),
+        SmartPoolAdjudicate,
+        &digest(b"keep"),
+        &kept,
+        &d[..1],
+    )
+    .unwrap();
+    drop(s);
+    let s = Store::fixture(dir.path(), false).unwrap();
+    s.follow_decision(&p).unwrap();
+    let pending = s.pending_job(&p).unwrap().unwrap();
+    assert_eq!(job, pending);
+    let h = s.history(&p).unwrap();
+    assert!(h.decided_job(&pending));
+    assert!(!h.decided_job(&jobs::Job {
+        plan_digest: digest(b"different"),
+        ..pending
+    }));
+}
