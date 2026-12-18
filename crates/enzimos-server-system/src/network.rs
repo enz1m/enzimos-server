@@ -1035,18 +1035,25 @@ fn apply(plan: &Value) -> Result<Saved, Refusal> {
                 .remove(CARRIER)
                 .or_else(|| i.ports.first().cloned())
                 .unwrap_or_default();
-            // A bond that was a bridge port stands alone again first, so it can
-            // take the address back.
-            for p in connections().into_iter().filter(|p| p.master == name) {
-                let _ = nmcli(&s(&[
-                    "connection",
-                    "modify",
-                    &p.uuid,
-                    "master",
-                    "",
-                    "slave-type",
-                    "",
-                ]));
+            // Only a bond reuses its own profile as a bridge port. The
+            // ethernet port profiles are temporary and will be deleted.
+            // nmcli treats an empty "master" shorthand as a missing argument.
+            if name == LAN_BRIDGE {
+                for uuid in originals.values() {
+                    let profile = load_profile(uuid)
+                        .ok_or_else(|| bad("the original connection no longer exists"))?;
+                    if profile.kind == "bond" {
+                        nmcli(&s(&[
+                            "connection",
+                            "modify",
+                            uuid,
+                            "connection.controller",
+                            "",
+                            "connection.port-type",
+                            "",
+                        ]))?;
+                    }
+                }
             }
             // The owner's own connections come back first, carrying the
             // address the bond or bridge had.
@@ -1062,7 +1069,7 @@ fn apply(plan: &Value) -> Result<Saved, Refusal> {
                 if let (Some(c), true) = (&carried, *dev == carrier) {
                     args.extend(carry_ip(c));
                 }
-                let _ = nmcli(&args);
+                nmcli(&args)?;
             }
             let ours: Vec<Profile> = connections()
                 .into_iter()
@@ -1075,8 +1082,15 @@ fn apply(plan: &Value) -> Result<Saved, Refusal> {
             for p in &ours {
                 nmcli(&s(&["connection", "delete", &p.uuid]))?;
             }
-            for uuid in originals.values() {
-                let _ = nmcli(&s(&["--wait", "60", "connection", "up", uuid]));
+            // Restore the dashboard before asking other cables for DHCP.
+            // A spare port might never receive a lease.
+            if let Some(uuid) = originals.get(&carrier) {
+                nmcli(&s(&["--wait", "60", "connection", "up", uuid]))?;
+            }
+            for (dev, uuid) in &originals {
+                if *dev != carrier {
+                    let _ = nmcli(&s(&["--wait", "0", "connection", "up", uuid]));
+                }
             }
             keep.originals.insert(name.to_owned(), BTreeMap::new());
         }
