@@ -130,7 +130,7 @@ impl Store {
     }
 }
 
-fn write_private(path: &Path, body: &[u8], mode: u32) -> Result<(), Refusal> {
+pub(crate) fn write_private(path: &Path, body: &[u8], mode: u32) -> Result<(), Refusal> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let fail =

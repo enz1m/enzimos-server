@@ -259,10 +259,9 @@ async fn main() -> ExitCode {
     // Samba configuration in line with that, after the name is claimed.
     {
         let storage = storage.clone();
+        let apps = apps.clone();
         tokio::task::spawn_blocking(move || {
-            if let Err(e) = shares::apply(&storage) {
-                tracing::error!(%e, "cannot apply the share configuration");
-            }
+            enzimos_server_system::config_backup::on_start(&storage, &apps);
         });
     }
     // After an update or a return to the restore point, start the apps that

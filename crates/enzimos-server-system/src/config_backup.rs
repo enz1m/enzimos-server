@@ -29,6 +29,8 @@ use crate::operation::Refusal;
 use crate::storage::state::{Durable, ManagedPool, PowerSettings, ShareConfig, StateFiles};
 use crate::storage::{POOL_ROOT, run, shares, try_run, valid_name};
 use crate::ups;
+use crate::ups::write_private;
+use std::path::Path;
 
 pub const VERSION: u64 = 2;
 /// The system accounts whose ids files on the pools carry.
@@ -41,7 +43,13 @@ const SYSTEM_IDS: &[(&str, bool)] = &[
 const USER_IDS: std::ops::RangeInclusive<u64> = 20000..=29999;
 const JOURNAL: &str = "/var/lib/enzimos-server-system/restore.json";
 /// The setup code the API shows on the local console until setup is done.
-const SETUP_CODE: &str = "/run/enzimos-server-console/setup-token";
+/// The setup grant is root's: the code lives here, and the console gets
+/// only a copy to show. Once `setup-closed` exists the grant is gone for
+/// good, whatever anything writes into the console folder.
+const GRANT_DIR: &str = "/var/lib/enzimos-server-system";
+const SETUP_CODE: &str = "setup-code";
+const SETUP_CLOSED: &str = "setup-closed";
+const SETUP_DISPLAY: &str = "/run/enzimos-server-console/setup-token";
 
 fn bad(what: impl Into<String>) -> Refusal {
     Refusal("backup-invalid", what.into())
@@ -493,15 +501,101 @@ fn save_journal(j: &Journal) -> Result<(), Refusal> {
 /// The setup code proves the request comes from someone setting up this
 /// server at its console, not from anything that merely runs as the API.
 pub fn check_setup_code(code: &str) -> Result<(), Refusal> {
-    use std::io::Read;
-    let mut expected = String::new();
-    std::fs::File::open(SETUP_CODE)
-        .and_then(|mut f| f.read_to_string(&mut expected))
-        .map_err(|_| Refusal("already-set-up", "this server is already set up".into()))?;
+    check_setup_code_in(Path::new(GRANT_DIR), code)
+}
+
+fn check_setup_code_in(dir: &Path, code: &str) -> Result<(), Refusal> {
+    let closed = || Refusal("already-set-up", "this server is already set up".into());
+    if dir.join(SETUP_CLOSED).exists() {
+        return Err(closed());
+    }
+    let expected = std::fs::read_to_string(dir.join(SETUP_CODE)).map_err(|_| closed())?;
     let (a, b) = (expected.trim().as_bytes(), code.trim().as_bytes());
-    if a.len() != b.len() || a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) != 0 {
+    if a.is_empty()
+        || a.len() != b.len()
+        || a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) != 0
+    {
         return Err(Refusal("forbidden", "wrong setup code".into()));
     }
+    Ok(())
+}
+
+/// At start: while setup is open, a code (12 digits in groups of four) for
+/// the console to show; once closed, nothing.
+pub fn open_setup_grant() {
+    if let Err(e) = open_setup_grant_in(Path::new(GRANT_DIR), Path::new(SETUP_DISPLAY)) {
+        tracing::warn!(error = %e.1, "setup code not prepared");
+    }
+}
+
+fn open_setup_grant_in(dir: &Path, display: &Path) -> Result<(), Refusal> {
+    if dir.join(SETUP_CLOSED).exists() {
+        let _ = std::fs::remove_file(dir.join(SETUP_CODE));
+        let _ = std::fs::remove_file(display);
+        return Ok(());
+    }
+    let code = match std::fs::read_to_string(dir.join(SETUP_CODE)) {
+        Ok(code) if !code.trim().is_empty() => code.trim().to_owned(),
+        _ => {
+            let mut bytes = [0u8; 8];
+            std::fs::File::open("/dev/urandom")
+                .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut bytes))
+                .map_err(|e| Refusal("internal", e.to_string()))?;
+            let digits = format!("{:012}", u64::from_le_bytes(bytes) % 1_000_000_000_000);
+            let code = format!("{}-{}-{}", &digits[..4], &digits[4..8], &digits[8..]);
+            write_private(&dir.join(SETUP_CODE), format!("{code}\n").as_bytes(), 0o600)?;
+            code
+        }
+    };
+    // The console's copy: readable by the console and the API, which shows
+    // and checks it for ordinary setup. Root never reads it back. The folder
+    // is the API's, so the file is made new and never through a link.
+    write_display(display, &code)
+}
+
+fn write_display(display: &Path, code: &str) -> Result<(), Refusal> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let fail =
+        |e: std::io::Error| Refusal("state-write-failed", format!("{}: {e}", display.display()));
+    match std::fs::remove_file(display) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(fail(e)),
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o640)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(display)
+        .map_err(fail)?;
+    file.write_all(format!("{code}\n").as_bytes())
+        .map_err(fail)?;
+    let owner = nix::unistd::User::from_name("enzimos-server")
+        .ok()
+        .flatten()
+        .map(|u| u.uid);
+    let group = nix::unistd::Group::from_name("enzimos-console")
+        .ok()
+        .flatten()
+        .map(|g| g.gid);
+    if owner.is_some() || group.is_some() {
+        nix::unistd::fchown(&file, owner, group).map_err(|e| fail(e.into()))?;
+    }
+    Ok(())
+}
+
+/// Ends setup for good: after the first administrator exists or a backup
+/// is restored. Only ever narrows what anyone may do, so any caller may.
+pub fn close_setup() -> Result<(), Refusal> {
+    close_setup_in(Path::new(GRANT_DIR), Path::new(SETUP_DISPLAY))
+}
+
+fn close_setup_in(dir: &Path, display: &Path) -> Result<(), Refusal> {
+    write_private(&dir.join(SETUP_CLOSED), b"", 0o600)?;
+    let _ = std::fs::remove_file(dir.join(SETUP_CODE));
+    let _ = std::fs::remove_file(display);
     Ok(())
 }
 
@@ -589,25 +683,29 @@ pub fn restore(
     approve: &[String],
 ) -> Result<Value, Refusal> {
     check_setup_code(code)?;
-    let id = bundle_id(bundle);
-    if let Some(j) = journal() {
-        if j.id != id {
-            return Err(Refusal(
-                "restore-running",
-                "another restore was started on this server".into(),
-            ));
-        }
-        // The same backup again: the storage phase is done.
-        return Ok(j.report);
+    // Both halves of the backup: the API's part is bound by its digest.
+    let api = bundle["apiSha256"].as_str().unwrap_or_default();
+    if api.len() != 64 || !api.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(bad("the backup's account part isn't bound to it"));
     }
-    let now = state.durable();
-    if !now.pools.is_empty() || !now.shares.is_empty() {
-        return Err(Refusal(
-            "already-set-up",
-            "this server already has pools or shares".into(),
-        ));
+    let id = bundle_id(bundle);
+    if let Some(report) = resume_point(journal().as_ref(), &id, {
+        let now = state.durable();
+        now.pools.is_empty() && now.shares.is_empty()
+    })? {
+        return Ok(report);
     }
     let plan = preflight(apps, bundle, approve)?;
+    // Recorded before anything changes, so a cut leaves a restore to resume
+    // rather than a half-set-up server that refuses it.
+    if journal().is_none() {
+        save_journal(&Journal {
+            id: id.clone(),
+            phase: "started".into(),
+            report: Value::Null,
+            apps: BTreeMap::new(),
+        })?;
+    }
     let mut notes = Vec::new();
     for (name, group) in SYSTEM_IDS {
         if let Some(old) = plan.ids.get(*name)
@@ -650,6 +748,17 @@ pub fn restore(
     durable.snapshot_policies.retain(|d, _| on(d));
     durable.checks.retain(|k, _| on(k));
     durable.backups = durable.backups.filter(|d| on(d));
+    // The apps' choices are staged before the settings they depend on.
+    let staged: Vec<&Installed> = plan
+        .apps
+        .iter()
+        .filter(|a| restored.contains(&a.pool))
+        .collect();
+    write_private(
+        Path::new(&format!("{JOURNAL}.apps")),
+        &serde_json::to_vec(&staged).expect("json"),
+        0o600,
+    )?;
     state.update_durable(|s| {
         *s = durable.clone();
         Ok(())
@@ -694,13 +803,6 @@ pub fn restore(
             .map(|a| (a.id.clone(), "queued".to_owned()))
             .collect(),
     })?;
-    // The apps' choices wait in the journal's companion file for the second
-    // phase.
-    std::fs::write(
-        format!("{JOURNAL}.apps"),
-        serde_json::to_vec(&apps_now).expect("json"),
-    )
-    .map_err(|e| Refusal("state-write-failed", e.to_string()))?;
     Ok(report)
 }
 
@@ -713,6 +815,12 @@ pub fn finish(state: &StateFiles, apps: &Apps, id: &str) -> Result<Value, Refusa
         return Err(Refusal(
             "restore-running",
             "another restore was started on this server".into(),
+        ));
+    }
+    if j.phase == "started" {
+        return Err(Refusal(
+            "restore-running",
+            "the restore's storage phase hasn't finished; restore the backup again".into(),
         ));
     }
     if j.phase == "finished" {
@@ -733,8 +841,61 @@ pub fn finish(state: &StateFiles, apps: &Apps, id: &str) -> Result<Value, Refusa
     }
     j.phase = "finished".into();
     save_journal(&j)?;
+    close_setup()?;
     reinstall_in_background(apps)?;
     Ok(json!({ "apps": j.apps, "notes": notes }))
+}
+
+/// Where a restore of the backup `id` starts: `Some(report)` when its
+/// storage phase is already done, `None` to run it (again: every step can
+/// repeat). Refused for another backup, or a fresh restore onto a server
+/// that already has storage.
+fn resume_point(
+    journal: Option<&Journal>,
+    id: &str,
+    empty: bool,
+) -> Result<Option<Value>, Refusal> {
+    match journal {
+        Some(j) if j.id != id => Err(Refusal(
+            "restore-running",
+            "another restore was started on this server".into(),
+        )),
+        Some(j) if j.phase != "started" => Ok(Some(j.report.clone())),
+        Some(_) => Ok(None),
+        None if !empty => Err(Refusal(
+            "already-set-up",
+            "this server already has pools or shares".into(),
+        )),
+        None => Ok(None),
+    }
+}
+
+/// At start, from the restore journal: whether shares go on the network,
+/// and whether apps a finished restore still has waiting go on.
+fn start_plan(journal: Option<&Journal>) -> (bool, bool) {
+    match journal {
+        Some(j) if j.phase != "finished" => (false, false),
+        Some(_) => (true, true),
+        None => (true, false),
+    }
+}
+
+/// At start: the setup grant, and shares go on the network only once no
+/// restore is half done; apps a finished restore still has waiting go on.
+pub fn on_start(state: &StateFiles, apps: &Apps) {
+    open_setup_grant();
+    let journal = journal();
+    let (publish, resume) = start_plan(journal.as_ref());
+    if !publish {
+        tracing::warn!("a settings restore didn't finish; shares stay off until it does");
+        return;
+    }
+    if resume && let Err(e) = reinstall_in_background(apps) {
+        tracing::error!(error = %e.1, "restored apps not resumed");
+    }
+    if let Err(e) = shares::apply(state) {
+        tracing::error!(error = %e.1, "cannot apply the share configuration");
+    }
 }
 
 /// Whether the restored apps are being installed now, in this process.
@@ -844,6 +1005,108 @@ impl crate::query::Query for CheckQuery {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cut_off_restore_resumes_and_publishes_nothing_early() {
+        let j = |id: &str, phase: &str| Journal {
+            id: id.into(),
+            phase: phase.into(),
+            report: json!({"pools": ["tank"]}),
+            apps: BTreeMap::new(),
+        };
+        // Cut off after the journal but before the storage was written, or
+        // after: the same backup runs its storage phase again, even though
+        // the server now has pools.
+        assert_eq!(
+            resume_point(Some(&j("a", "started")), "a", false).unwrap(),
+            None
+        );
+        assert_eq!(
+            resume_point(Some(&j("a", "storage")), "a", false).unwrap(),
+            Some(json!({"pools": ["tank"]}))
+        );
+        assert_eq!(
+            resume_point(Some(&j("a", "started")), "b", true)
+                .unwrap_err()
+                .0,
+            "restore-running"
+        );
+        assert_eq!(
+            resume_point(None, "a", false).unwrap_err().0,
+            "already-set-up"
+        );
+        assert_eq!(resume_point(None, "a", true).unwrap(), None);
+        // A restart keeps shares off the network until the restore is done,
+        // then resumes its apps.
+        assert_eq!(start_plan(Some(&j("a", "started"))), (false, false));
+        assert_eq!(start_plan(Some(&j("a", "storage"))), (false, false));
+        assert_eq!(start_plan(Some(&j("a", "finished"))), (true, true));
+        assert_eq!(start_plan(None), (true, false));
+    }
+
+    #[test]
+    fn root_keeps_the_setup_grant() {
+        let dir = tempfile::tempdir().unwrap();
+        let console = tempfile::tempdir().unwrap();
+        let display = console.path().join("setup-token");
+        open_setup_grant_in(dir.path(), &display).unwrap();
+        let code = std::fs::read_to_string(dir.path().join(SETUP_CODE)).unwrap();
+        assert_eq!(std::fs::read_to_string(&display).unwrap(), code);
+        assert!(check_setup_code_in(dir.path(), &code).is_ok());
+        assert_eq!(
+            check_setup_code_in(dir.path(), "0000-0000-0000")
+                .unwrap_err()
+                .0,
+            "forbidden"
+        );
+        // A restart keeps the same code.
+        open_setup_grant_in(dir.path(), &display).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(SETUP_CODE)).unwrap(),
+            code
+        );
+        // After setup, whatever the API writes into the console folder is
+        // not a grant: not the old code, not a new one.
+        close_setup_in(dir.path(), &display).unwrap();
+        std::fs::write(&display, &code).unwrap();
+        assert_eq!(
+            check_setup_code_in(dir.path(), &code).unwrap_err().0,
+            "already-set-up"
+        );
+        // Not even a code file left behind (by an older version, or a
+        // restore of the root folder) reopens it.
+        std::fs::write(dir.path().join(SETUP_CODE), &code).unwrap();
+        assert_eq!(
+            check_setup_code_in(dir.path(), &code).unwrap_err().0,
+            "already-set-up"
+        );
+        std::fs::remove_file(dir.path().join(SETUP_CODE)).unwrap();
+        std::fs::write(dir.path().join("planted"), "1111-2222-3333").unwrap();
+        assert!(check_setup_code_in(dir.path(), "1111-2222-3333").is_err());
+        // And a restart doesn't open it again.
+        open_setup_grant_in(dir.path(), &display).unwrap();
+        assert!(!dir.path().join(SETUP_CODE).exists());
+        assert!(check_setup_code_in(dir.path(), &code).is_err());
+    }
+
+    #[test]
+    fn the_console_copy_is_never_written_through_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let console = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("sentinel");
+        std::fs::write(&target, "untouched").unwrap();
+        let display = console.path().join("setup-token");
+        std::os::unix::fs::symlink(&target, &display).unwrap();
+        open_setup_grant_in(dir.path(), &display).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched");
+        assert!(
+            !std::fs::symlink_metadata(&display)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
     use crate::storage::import::ScannedPool;
     use enzimos_server_protocol::{PoolLayout, ShareAccess, ShareLevel};
 

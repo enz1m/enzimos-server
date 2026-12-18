@@ -261,21 +261,9 @@ async fn setup(
     if wait > 0 {
         return Err(Error::too_many(wait as u64));
     }
-    let expected = state.setup_token.lock().expect("setup token lock").clone();
-    let Some(expected) = expected else {
-        return Err(Error::new(
-            StatusCode::CONFLICT,
-            "already-set-up",
-            "the server already has an administrator",
-        ));
+    let Some(expected) = state.current_setup_token() else {
+        return Err(crate::config_backup::no_setup_code(&state));
     };
-    if state.restoring.load(std::sync::atomic::Ordering::SeqCst) {
-        return Err(Error::new(
-            StatusCode::CONFLICT,
-            "restore-running",
-            "a settings backup is being restored",
-        ));
-    }
     if !bool::from(req.setup_token.trim().as_bytes().ct_eq(expected.as_bytes())) {
         state.limiter.fail(&keys, now);
         audit(&state, None, "setup", client, "wrong-token").await;
@@ -288,6 +276,15 @@ async fn setup(
         ));
     }
     password::check_new(&req.password)?;
+    // Held until the account is in: a restore can't start meanwhile, and
+    // one already running turns this away.
+    let _reserved = state.reserve_setup().ok_or_else(|| {
+        Error::new(
+            StatusCode::CONFLICT,
+            "restore-running",
+            "a settings backup is being restored",
+        )
+    })?;
     let hash = state.hasher.hash(req.password).await?;
     let name = req.name.clone();
     let account = state
@@ -311,6 +308,7 @@ async fn setup(
         ));
     };
     state.finish_setup();
+    crate::spawn_setup_guard(state.clone());
     crate::accounts::ensure_share_login(&state, &req.name).await;
     if let Some(zone) = req.time_zone.clone() {
         // The administrator can change it later under Settings.

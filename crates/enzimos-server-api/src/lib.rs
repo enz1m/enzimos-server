@@ -101,8 +101,11 @@ pub struct AppState {
     pub limiter: Arc<Limiter>,
     pub pending: Arc<Mutex<Pending>>,
     pub setup_token: Arc<Mutex<Option<String>>>,
-    /// Set while a settings backup is being restored: first setup waits.
+    /// Held by first setup or a settings restore while either runs: one
+    /// at a time.
     pub(crate) restoring: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether the server has its first administrator.
+    configured: Arc<std::sync::atomic::AtomicBool>,
     setup_token_paths: Vec<PathBuf>,
     pub clock: Clock,
     ui_dir: Option<PathBuf>,
@@ -148,30 +151,23 @@ impl AppState {
         prepare_private_dir(&config.state_dir)?;
         let store = Store::open(&config.state_dir.join("server.db"))?;
         let count = store.run(|conn| store::account_count(conn)).await?;
-        let mut paths = vec![config.state_dir.join(SETUP_TOKEN_FILE)];
-        if let Some(dir) = &config.console_dir {
-            paths.push(dir.join(SETUP_TOKEN_FILE));
-        }
-        let setup_token = if count == 0 {
-            let token = setup_code();
-            write_file(&paths[0], &format!("{token}\n"), 0o600)?;
-            for path in &paths[1..] {
-                write_file(path, &format!("{token}\n"), 0o640)?;
-            }
-            Some(token)
-        } else {
-            for path in &paths {
-                let _ = std::fs::remove_file(path);
-            }
-            None
-        };
+        // The setup code is the root service's; the console folder holds
+        // the copy it shows, read when someone sets up.
+        let paths: Vec<PathBuf> = config
+            .console_dir
+            .iter()
+            .map(|dir| dir.join(SETUP_TOKEN_FILE))
+            .collect();
+        let configured = count > 0;
+        let _ = std::fs::remove_file(config.state_dir.join(SETUP_TOKEN_FILE));
         Ok(Self {
             store,
             hasher,
             limiter: Arc::default(),
             pending: Arc::default(),
-            setup_token: Arc::new(Mutex::new(setup_token)),
+            setup_token: Arc::new(Mutex::new(None)),
             restoring: Arc::default(),
+            configured: Arc::new(configured.into()),
             setup_token_paths: paths,
             clock: Clock::System,
             ui_dir: config.ui_dir.clone(),
@@ -203,6 +199,7 @@ impl AppState {
             pending: Arc::default(),
             setup_token: Arc::new(Mutex::new(Some("test-setup-code".into()))),
             restoring: Arc::default(),
+            configured: Arc::default(),
             setup_token_paths: Vec::new(),
             clock: Clock::Manual(time.clone()),
             ui_dir,
@@ -287,8 +284,41 @@ impl AppState {
         self
     }
 
+    /// The setup code while the server has no administrator.
+    pub(crate) fn current_setup_token(&self) -> Option<String> {
+        let mut token = self.setup_token.lock().expect("setup token lock");
+        if self.configured.load(std::sync::atomic::Ordering::SeqCst) {
+            return None;
+        }
+        if token.is_none() {
+            *token = self
+                .setup_token_paths
+                .first()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .map(|t| t.trim().to_owned())
+                .filter(|t| !t.is_empty());
+        }
+        token.clone()
+    }
+
+    /// Whether the server has its first administrator.
+    pub(crate) fn is_configured(&self) -> bool {
+        self.configured.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Takes the one setup-or-restore slot, released when the guard drops,
+    /// also when the request is cancelled.
+    pub(crate) fn reserve_setup(&self) -> Option<SetupReservation> {
+        (!self
+            .restoring
+            .swap(true, std::sync::atomic::Ordering::SeqCst))
+        .then(|| SetupReservation(self.restoring.clone()))
+    }
+
     /// Forgets the setup code once the first administrator exists.
     pub(crate) fn finish_setup(&self) {
+        self.configured
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         *self.setup_token.lock().expect("setup token lock") = None;
         for path in &self.setup_token_paths {
             let _ = std::fs::remove_file(path);
@@ -296,11 +326,29 @@ impl AppState {
     }
 }
 
-/// A setup code people can type from the console: 12 digits in groups of four.
-fn setup_code() -> String {
-    let n = u64::from_le_bytes(random::bytes::<8>()) % 1_000_000_000_000;
-    let digits = format!("{n:012}");
-    format!("{}-{}-{}", &digits[..4], &digits[4..8], &digits[8..])
+/// See [`AppState::reserve_setup`].
+pub(crate) struct SetupReservation(Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for SetupReservation {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Once the server has an administrator, finishes a restore that was cut
+/// off and has the root service end setup for good; retried until done.
+pub fn spawn_setup_guard(state: AppState) {
+    tokio::spawn(async move {
+        loop {
+            match config_backup::settle_setup(&state).await {
+                Ok(()) => break,
+                Err(e) => {
+                    tracing::warn!(code = e.code, message = e.message, "setup not settled yet");
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                }
+            }
+        }
+    });
 }
 
 fn prepare_private_dir(dir: &Path) -> Result<(), Error> {
@@ -406,11 +454,7 @@ pub fn hostname() -> String {
 }
 
 async fn health(State(state): State<AppState>) -> Json<Health> {
-    let setup_required = state
-        .setup_token
-        .lock()
-        .expect("setup token lock")
-        .is_some();
+    let setup_required = state.current_setup_token().is_some();
     Json(Health {
         status: "ok".into(),
         version: env!("CARGO_PKG_VERSION").into(),

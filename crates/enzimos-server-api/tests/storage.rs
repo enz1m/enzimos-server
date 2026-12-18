@@ -95,13 +95,33 @@ async fn setup_creates_a_share_login_without_smb_access() {
     let (state, system) = fixture();
     admin(&state).await;
     // The sign-in password never reaches Samba.
+    let shares: Vec<Call> = system
+        .calls()
+        .into_iter()
+        .filter(|c| *c != Call::CloseSetup)
+        .collect();
     assert_eq!(
-        system.calls(),
+        shares,
         [Call::SetShareUser {
             name: "anna".into(),
             password: String::new()
         }]
     );
+}
+
+#[tokio::test]
+async fn first_setup_ends_setup_on_the_root_side_too() {
+    let (state, system) = fixture();
+    admin(&state).await;
+    // Without this the API could later write itself a fresh console code
+    // and restore a backup with root's help.
+    for _ in 0..100 {
+        if system.calls().contains(&Call::CloseSetup) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("setup was not closed: {:?}", system.calls());
 }
 
 #[tokio::test]
@@ -724,7 +744,12 @@ async fn a_configuration_backup_sets_up_a_new_server() {
     assert_eq!(reply["accounts"], json!(["anna"]));
     assert_eq!(reply["system"]["pools"], json!(["tank"]));
     let calls = fresh_system.calls();
-    let first = calls.iter().position(|c| matches!(c, Call::RestoreConfig { bundle, code, .. } if *bundle == root_part && code == "test-setup-code"));
+    // The root part goes with the digest of the account part, so the
+    // restore the root service records stands for both.
+    let first = calls.iter().position(|c| matches!(c, Call::RestoreConfig { bundle, code, .. }
+        if bundle["apiSha256"].as_str().is_some_and(|d| d.len() == 64)
+            && { let mut b = bundle.clone(); b.as_object_mut().unwrap().remove("apiSha256"); b == root_part }
+            && code == "test-setup-code"));
     let finish = calls
         .iter()
         .position(|c| *c == Call::RestoreFinish { id: "r1".into() });
@@ -733,6 +758,8 @@ async fn a_configuration_backup_sets_up_a_new_server() {
         first.is_some() && finish.is_some() && first < finish,
         "{calls:?}"
     );
+    // Then the root service ends setup for good.
+    assert_eq!(calls.last(), Some(&Call::CloseSetup), "{calls:?}");
     // The old password signs in; the setup code is spent.
     let (status, _) = send(
         &fresh,

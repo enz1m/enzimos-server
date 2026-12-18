@@ -507,19 +507,30 @@ async fn the_setup_code_reaches_only_the_console_and_goes_away_after_setup() {
         backup_dir: None,
         ai_socket: None,
     };
+    // The API makes no code of its own: until the root service writes the
+    // console's copy, setup can't start.
     let state = AppState::open_with(&config, Hasher::for_tests())
         .await
         .unwrap();
     let shared = console.join(SETUP_TOKEN_FILE);
-    let private = dir.path().join("state").join(SETUP_TOKEN_FILE);
-    assert_eq!(
-        std::fs::metadata(&shared).unwrap().permissions().mode() & 0o777,
-        0o640
-    );
-    assert_eq!(
-        std::fs::metadata(&private).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
+    assert!(!shared.exists());
+    assert!(!dir.path().join("state").join(SETUP_TOKEN_FILE).exists());
+    let early = router(state.clone())
+        .oneshot(
+            Request::post("/api/v1/setup")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({"setupToken": "1234-5678-9012", "name": "anna", "password": PASSWORD})
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(early.status(), StatusCode::SERVICE_UNAVAILABLE);
+    // The root service's copy for the console.
+    std::fs::write(&shared, "1234-5678-9012\n").unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o640)).unwrap();
     assert_eq!(
         std::fs::metadata(dir.path().join("state"))
             .unwrap()
@@ -543,7 +554,7 @@ async fn the_setup_code_reaches_only_the_console_and_goes_away_after_setup() {
         .await
         .unwrap();
     assert_eq!(reply.status(), StatusCode::OK);
-    assert!(!shared.exists() && !private.exists());
+    assert!(!shared.exists());
 
     nix::sys::stat::umask(previous);
     // A restart with an administrator writes no new code.

@@ -68,6 +68,8 @@ pub enum Call {
         approve: Vec<String>,
     },
     /// The restore's second phase.
+    /// Ends setup for good on the root side.
+    CloseSetup,
     RestoreFinish {
         id: String,
     },
@@ -293,6 +295,7 @@ impl SystemClient for BusSystem {
                         .await
                 }
                 Call::RestoreFinish { id } => proxy.restore_finish(&id).await,
+                Call::CloseSetup => proxy.close_setup().await.map(|()| "null".to_owned()),
             }
             .map_err(bus_error)?;
             serde_json::from_str(&answer).map_err(Error::internal)
@@ -363,6 +366,7 @@ impl SystemClient for FixedSystem {
             Call::ExportConfig => "export-config".into(),
             Call::RestoreConfig { .. } => "restore-config".into(),
             Call::RestoreFinish { .. } => "restore-finish".into(),
+            Call::CloseSetup => "close-setup".into(),
         };
         self.calls.lock().expect("fixture lock").push(call);
         let answer = self
@@ -381,7 +385,8 @@ impl SystemClient for FixedSystem {
                 None if key == "share-user"
                     || key == "set-time-zone"
                     || key == "bind-tpm"
-                    || key == "lock-disks" =>
+                    || key == "lock-disks"
+                    || key == "close-setup" =>
                 {
                     Ok(Value::Null)
                 }

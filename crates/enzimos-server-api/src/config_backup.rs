@@ -355,6 +355,7 @@ fn import_api(
     api: &Value,
     now: i64,
     restore_id: &str,
+    sealer: &crate::seal::Sealer,
 ) -> Result<Option<Vec<Restored>>> {
     let tx = conn.transaction()?;
     if store::account_count(&tx)? > 0 {
@@ -397,6 +398,11 @@ fn import_api(
             params![name, role, hash, totp, a["disabled"] == true, a["createdAt"].as_i64().unwrap_or(now)],
         )?;
         let id = tx.last_insert_rowid();
+        // Kept sealed with the account, so a restore cut off after this
+        // step can still give it its share login.
+        if let Some(share) = a["sharePassword"].as_str() {
+            store::set_share_password_at(&tx, id, Some(now), Some(&sealer.seal(share.as_bytes())))?;
+        }
         for code in a["recoveryCodes"].as_array().into_iter().flatten() {
             if let Some(hash) = code.as_str().and_then(|c| BASE64.decode(c.as_bytes()).ok()) {
                 tx.execute(
@@ -469,13 +475,8 @@ async fn restore(
     if wait > 0 {
         return Err(Error::too_many(wait as u64));
     }
-    let expected = state.setup_token.lock().expect("setup token lock").clone();
-    let Some(expected) = expected else {
-        return Err(Error::new(
-            StatusCode::CONFLICT,
-            "already-set-up",
-            "the server already has an administrator",
-        ));
+    let Some(expected) = state.current_setup_token() else {
+        return Err(no_setup_code(&state));
     };
     if !bool::from(req.setup_token.trim().as_bytes().ct_eq(expected.as_bytes())) {
         state.limiter.fail(&keys, now);
@@ -526,17 +527,16 @@ async fn restore(
         return Ok(Json(out));
     }
     validate_api(&bundle["api"])?;
-    use std::sync::atomic::Ordering;
-    if state.restoring.swap(true, Ordering::SeqCst) {
-        return Err(Error::new(
+    // Released when the restore ends, also when the request is cancelled.
+    let _reserved = state.reserve_setup().ok_or_else(|| {
+        Error::new(
             StatusCode::CONFLICT,
             "restore-running",
             "a settings backup is being restored",
-        ));
-    }
-    let outcome = apply_restore(&state, &bundle, &code, req.approve, now).await;
-    state.restoring.store(false, Ordering::SeqCst);
-    let (accounts, report, finished) = outcome?;
+        )
+    })?;
+    let (accounts, report, finished) =
+        apply_restore(&state, &bundle, &code, req.approve, now).await?;
     audit(&state, None, "config-restore", client, "ok").await;
     Ok(Json(json!({
         "accounts": accounts,
@@ -546,8 +546,8 @@ async fn restore(
 }
 
 /// Both phases in order: the root service's storage, the accounts here with
-/// their share passwords, then shares and apps; the setup code is retired
-/// last. A retry with the same backup resumes where it stopped.
+/// their share passwords, then shares and apps; setup ends last. A retry
+/// with the same backup, or a restart, resumes where it stopped.
 async fn apply_restore(
     state: &AppState,
     bundle: &Value,
@@ -555,10 +555,14 @@ async fn apply_restore(
     approve: Vec<String>,
     now: i64,
 ) -> Result<(Vec<String>, Value, Value)> {
+    // The root service's part carries the digest of this one, so the
+    // restore it records stands for both halves.
+    let mut system = bundle["system"].clone();
+    system["apiSha256"] = Value::String(sha256_hex(bundle["api"].to_string().as_bytes()));
     let report = state
         .system
         .call(Call::RestoreConfig {
-            bundle: bundle["system"].clone(),
+            bundle: system,
             code: code.to_owned(),
             approve,
         })
@@ -566,9 +570,10 @@ async fn apply_restore(
     let id = report["id"].as_str().unwrap_or_default().to_owned();
     let api = bundle["api"].clone();
     let restore_id = id.clone();
+    let sealer = state.sealer.clone();
     let accounts = state
         .store
-        .run(move |conn| import_api(conn, &api, now, &restore_id))
+        .run(move |conn| import_api(conn, &api, now, &restore_id, &sealer))
         .await?
         .ok_or_else(|| {
             Error::new(
@@ -577,14 +582,7 @@ async fn apply_restore(
                 "the server already has an administrator",
             )
         })?;
-    for (id, name, share) in &accounts {
-        crate::accounts::ensure_share_login(state, name).await;
-        if share.is_some() {
-            crate::accounts::apply_share_password(state, *id, name, share.clone()).await?;
-        }
-    }
-    let finished = state.system.call(Call::RestoreFinish { id }).await?;
-    state.finish_setup();
+    let finished = complete_restore(state, &id).await?;
     Ok((
         accounts.into_iter().map(|(_, n, _)| n).collect(),
         report,
@@ -592,9 +590,158 @@ async fn apply_restore(
     ))
 }
 
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Why setup can't start: done already, or the root service hasn't given
+/// the console its code yet.
+pub(crate) fn no_setup_code(state: &AppState) -> Error {
+    if state.is_configured() {
+        Error::new(
+            StatusCode::CONFLICT,
+            "already-set-up",
+            "the server already has an administrator",
+        )
+    } else {
+        Error::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "setup-not-ready",
+            "the setup code isn't ready yet; try again in a moment",
+        )
+    }
+}
+
+/// The settings key set once a restore's last step is done.
+const RESTORE_DONE: &str = "restore_done";
+
+/// After the accounts are in: their share logins from the sealed share
+/// passwords, then the root service's second phase, then setup ends.
+async fn complete_restore(state: &AppState, id: &str) -> Result<Value> {
+    let accounts = state.store.run(|conn| store::accounts(conn)).await?;
+    for a in &accounts {
+        crate::accounts::ensure_share_login(state, &a.name).await;
+        if let Some(plain) = a
+            .share_password_sealed
+            .as_deref()
+            .and_then(|s| state.sealer.open_sealed(s))
+            .and_then(|p| String::from_utf8(p).ok())
+        {
+            state
+                .system
+                .call(Call::SetShareUser {
+                    name: a.name.clone(),
+                    password: plain,
+                })
+                .await?;
+        }
+    }
+    let finished = state
+        .system
+        .call(Call::RestoreFinish { id: id.to_owned() })
+        .await?;
+    let done = id.to_owned();
+    state
+        .store
+        .run(move |conn| {
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+                params![RESTORE_DONE, done],
+            )?;
+            Ok(())
+        })
+        .await?;
+    state.finish_setup();
+    state.system.call(Call::CloseSetup).await?;
+    Ok(finished)
+}
+
+/// At start and after setup: once accounts exist, a restore cut off after
+/// its accounts were written is finished, and setup is closed on the root
+/// side. Nothing to do on a server without accounts.
+pub async fn settle_setup(state: &AppState) -> Result<()> {
+    let (count, started, done) = state
+        .store
+        .run(|conn| {
+            Ok((
+                store::account_count(conn)?,
+                store::setting(conn, RESTORE_ID)?,
+                store::setting(conn, RESTORE_DONE)?,
+            ))
+        })
+        .await?;
+    if count == 0 {
+        return Ok(());
+    }
+    state.finish_setup();
+    if let Some(id) = started.filter(|id| done.as_deref() != Some(id.as_str())) {
+        complete_restore(state, &id).await?;
+        return Ok(());
+    }
+    state.system.call(Call::CloseSetup).await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHQ$aGFzaGhhc2hoYXNoaGFzaA";
+
+    #[test]
+    fn a_cancelled_setup_or_restore_frees_its_slot() {
+        let state = AppState::for_tests(None).0;
+        let held = state.reserve_setup().unwrap();
+        assert!(state.reserve_setup().is_none());
+        // A request dropped half way (a closed connection) drops its guard.
+        drop(held);
+        assert!(state.reserve_setup().is_some());
+    }
+
+    #[tokio::test]
+    async fn a_restore_cut_off_after_the_accounts_finishes_at_the_next_start() {
+        let system = std::sync::Arc::new(crate::system::FixedSystem::default());
+        let state = AppState::for_tests(None).0.with_system(system.clone());
+        system.set("restore-finish", json!({"apps": {}}));
+        let api = json!({"accounts": [{"name": "anna", "role": "admin", "passwordHash": HASH, "sharePassword": "anna share password"}]});
+        let sealer = state.sealer.clone();
+        state
+            .store
+            .run(move |conn| import_api(conn, &api, 1, "r1", &sealer))
+            .await
+            .unwrap()
+            .unwrap();
+        // The process stopped here. At the next start:
+        settle_setup(&state).await.unwrap();
+        let calls = system.calls();
+        assert!(
+            calls.contains(&Call::SetShareUser {
+                name: "anna".into(),
+                password: "anna share password".into()
+            }),
+            "{calls:?}"
+        );
+        let finish = calls
+            .iter()
+            .position(|c| *c == Call::RestoreFinish { id: "r1".into() });
+        assert!(finish.is_some(), "{calls:?}");
+        assert_eq!(calls.last(), Some(&Call::CloseSetup));
+        // Done: a later start only closes setup again.
+        settle_setup(&state).await.unwrap();
+        let again = system.calls();
+        assert_eq!(
+            again
+                .iter()
+                .filter(|c| matches!(c, Call::RestoreFinish { .. }))
+                .count(),
+            1
+        );
+        assert_eq!(again.last(), Some(&Call::CloseSetup));
+    }
 
     #[tokio::test]
     async fn one_restore_at_a_time_and_no_setup_meanwhile() {

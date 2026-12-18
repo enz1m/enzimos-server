@@ -413,6 +413,19 @@ impl Service {
         Ok(report.to_string())
     }
 
+    /// Ends setup for good. Only narrows what anyone may do.
+    async fn close_setup(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+    ) -> Result<(), Error> {
+        self.check_caller(&header, connection).await?;
+        tokio::task::spawn_blocking(crate::config_backup::close_setup)
+            .await
+            .map_err(|e| Error::Refused(format!("internal: {e}")))??;
+        Ok(())
+    }
+
     /// The restore's second phase, once the API holds the accounts: shares
     /// go on the network and apps install again.
     async fn restore_finish(
@@ -627,6 +640,7 @@ pub trait ServerSystem {
     fn export_config(&self) -> zbus::Result<String>;
     fn restore_config(&self, bundle: &str, code: &str, approve: &[&str]) -> zbus::Result<String>;
     fn restore_finish(&self, id: &str) -> zbus::Result<String>;
+    fn close_setup(&self) -> zbus::Result<()>;
     fn bind_tpm(&self, recovery_key: &str) -> zbus::Result<()>;
     fn unlock_disks(&self, target: &str, passphrase: &str, writable: bool) -> zbus::Result<String>;
     fn lock_disks(&self, target: &str) -> zbus::Result<()>;
