@@ -15,6 +15,7 @@ check() { printf "%-58s" "$1"; shift; if "$@" >/tmp/out 2>&1; then echo ok; else
 for p in /pkgs/*.pkg.tar.zst; do namcap "$p" | grep -E " E: " && { echo "namcap error in $p"; exit 1; } || true; done
 echo "namcap: no errors"
 check "install packages" pacman -U --noconfirm /pkgs/*.pkg.tar.zst /zfs/*.pkg.tar.zst
+check "Smart pool partitioning and volume tools" bash -c "for tool in sgdisk lvmdevices pvcreate vgcreate lvcreate mkfs.btrfs dmsetup; do command -v \$tool || exit 1; done; sgdisk --version"
 check "sysusers" systemd-sysusers
 check "tmpfiles" systemd-tmpfiles --create /usr/lib/tmpfiles.d/enzimos-server.conf
 check "account enzimos-server is in enzimos-console" bash -c "id -nG enzimos-server | grep -qw enzimos-console"
