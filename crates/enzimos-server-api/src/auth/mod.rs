@@ -269,6 +269,13 @@ async fn setup(
             "the server already has an administrator",
         ));
     };
+    if state.restoring.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(Error::new(
+            StatusCode::CONFLICT,
+            "restore-running",
+            "a settings backup is being restored",
+        ));
+    }
     if !bool::from(req.setup_token.trim().as_bytes().ct_eq(expected.as_bytes())) {
         state.limiter.fail(&keys, now);
         audit(&state, None, "setup", client, "wrong-token").await;

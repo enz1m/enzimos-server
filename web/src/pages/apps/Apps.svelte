@@ -19,6 +19,7 @@
     onchanged,
     loadDetails = api.appDetails,
     loadLogs = api.appLogs,
+    loadRestore = api.restoreStatus,
     show,
     manageId,
     onnavigate,
@@ -34,7 +35,34 @@
     manageId?: string;
     /** Goes to another page, such as Pools. */
     onnavigate?: (page: string) => void;
+    loadRestore?: () => Promise<{ phase: string; apps: Record<string, string> } | null>;
   } = $props();
+
+  // Apps a restored settings backup is still bringing back, or couldn't.
+  let restoring = $state<[string, string][]>([]);
+  $effect(() => {
+    let stop = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      const status = await loadRestore().catch(() => null);
+      if (stop) return;
+      const wasWaiting = restoring.some(([, s]) => s === "queued");
+      const first = restoring.length === 0;
+      restoring = Object.entries(status?.apps ?? {}).filter(([, s]) => s !== "running");
+      if (first && restoring.length) view = "installed";
+      const waiting = restoring.some(([, s]) => s === "queued");
+      if (wasWaiting && !waiting) untrack(() => onchanged(true));
+      if (waiting) timer = setTimeout(poll, 10000);
+    };
+    poll();
+    return () => {
+      stop = true;
+      clearTimeout(timer);
+    };
+  });
+  const fromCatalogue = (id: string) => apps.catalogue.find((a) => a.id === id);
+  // An app being installed again shows here until it is in the list.
+  const coming = $derived(restoring.filter(([id, s]) => !(s === "queued" && installedIds.has(id))));
 
   // Opens on the installed apps when there are any; chosen once.
   let view = $state(untrack(() => (apps.installed.length ? "installed" : "store")));
@@ -170,6 +198,7 @@
   {/snippet}
 </PageHeader>
 
+
 {#if view === "store"}
   {#if apps.catalogueProblem}
     <Section><Row icon="triangle-alert" title={t("apps-catalogue-problem")} subtitle={apps.catalogueProblem} /></Section>
@@ -209,9 +238,23 @@
   {/if}
 {:else}
   <Section>
-    {#if apps.installed.length === 0}
+    {#if apps.installed.length === 0 && coming.length === 0}
       <Row icon="package" title={t("apps-none-installed")} subtitle={t("apps-none-installed-hint")} />
     {/if}
+    {#each coming as [id, state] (id)}
+      {@const known = fromCatalogue(id)}
+      <Row
+        title={known?.name ?? id}
+        subtitle={state === "queued" ? t("apps-restore-queued") : t("apps-restore-failed", { why: state.replace(/^failed: /, "").replace(/\.$/, "") })}
+        detail={state === "queued" ? undefined : t("apps-restore-kept")}
+        chevron={false}
+      >
+        {#snippet leading()}<AppTile {id} name={known?.name ?? id} hasIcon={known?.hasIcon ?? false} size={32} />{/snippet}
+        {#snippet trailing()}
+          {#if state === "queued"}<Badge tone="warning">{t("apps-badge-restoring")}</Badge>{:else}<Badge tone="error">{t("apps-badge-restore-failed")}</Badge>{/if}
+        {/snippet}
+      </Row>
+    {/each}
     {#each apps.installed as app (app.id)}
       <Row title={app.name} subtitle={app.version} onclick={() => manage(app)}>
         {#snippet leading()}<AppTile id={app.id} name={app.name} hasIcon={app.hasIcon} size={32} />{/snippet}

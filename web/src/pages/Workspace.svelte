@@ -31,6 +31,7 @@
     loadApps = api.apps,
     loadAppDetails = api.appDetails,
     loadAppLogs = api.appLogs,
+    loadRestore = api.restoreStatus,
     showApp,
     manageApp,
     openUser,
@@ -51,6 +52,7 @@
     loadApps?: (refresh?: boolean) => Promise<AppsOverview>;
     loadAppDetails?: (id: string) => Promise<AppDetails>;
     loadAppLogs?: (id: string) => Promise<{ logs: string }>;
+    loadRestore?: () => Promise<{ phase: string; apps: Record<string, string> } | null>;
     showApp?: string;
     manageApp?: string;
     openUser?: string;
@@ -106,7 +108,7 @@
   <p class="loading">{t("loading")}</p>
 {:else if page === "apps"}
   {#if apps}
-    <Apps {apps} {storage} onchanged={(fresh) => { refresh(); refreshApps(fresh); }} loadDetails={loadAppDetails} loadLogs={loadAppLogs} show={showApp} manageId={manageApp} {onnavigate} />
+    <Apps {apps} {storage} onchanged={(fresh) => { refresh(); refreshApps(fresh); }} loadDetails={loadAppDetails} loadLogs={loadAppLogs} {loadRestore} show={showApp} manageId={manageApp} {onnavigate} />
   {:else}
     <p class="loading">{t("loading")}</p>
   {/if}

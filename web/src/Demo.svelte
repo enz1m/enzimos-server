@@ -103,7 +103,7 @@
             : initial === "import-real"
               ? realImports()
               : plainStorage;
-  if (initial === "apps-store" || initial === "app-details" || initial === "app-manage") page = "apps";
+  if (initial === "apps-store" || initial === "app-details" || initial === "app-manage" || initial === "apps-restored") page = "apps";
   if (initial === "user-dialog") page = "users";
   if (initial === "nfs-share" || initial === "tm-share") page = "shares";
   if (initial === "settings-boot-off" || initial === "settings-agent" || initial.startsWith("updates") || initial.startsWith("settings-")) page = "settings";
@@ -148,7 +148,7 @@
     {:else if page === "overview"}
       <Overview {stats} {cpuHistory} {networkHistory} {notifications} onread={() => {}} admin={!member} loadDisks={async () => storage.disks.map((d) => d.disk)} loadStorage={async () => storage} loadApps={async () => demoApps.installed.map((a) => ({ id: a.id, name: a.name, status: a.status, webUrl: a.webUrl, hasIcon: a.hasIcon }))} onnavigate={(next) => { poolTab = next === "disks" ? "disks" : "pools"; page = next === "disks" ? "pools" : next; }} />
     {:else}
-      <Workspace {page} account={accounts[0]} {poolTab} {poolPreview} {diskPreview} server="tower" loadStorage={async () => storage} loadAccounts={async () => accounts} loadSnapshots={async () => snapshots} loadSettings={async () => ({ timeZone: "Europe/Dublin", timeZones: ["America/New_York", "Europe/Dublin", "UTC"], bootSecurity: initial === "settings-boot-off" ? bootOff : bootOn })} showApp={initial === "app-details" ? "immich" : undefined} manageApp={initial === "app-manage" ? "jellyfin" : undefined} openUser={initial === "user-dialog" ? "ben" : undefined} openShare={initial === "nfs-share" ? "media" : initial === "tm-share" ? "photos" : undefined} loadApps={async () => (initial === "apps-store" || initial === "app-review" || initial === "app-details" ? { ...demoApps, installed: [] } : demoApps)} loadAppDetails={async () => immichDetails} loadAppLogs={async () => ({ logs: "" })} />
+      <Workspace {page} account={accounts[0]} {poolTab} {poolPreview} {diskPreview} server="tower" loadStorage={async () => storage} loadAccounts={async () => accounts} loadSnapshots={async () => snapshots} loadSettings={async () => ({ timeZone: "Europe/Dublin", timeZones: ["America/New_York", "Europe/Dublin", "UTC"], bootSecurity: initial === "settings-boot-off" ? bootOff : bootOn })} showApp={initial === "app-details" ? "immich" : undefined} manageApp={initial === "app-manage" ? "jellyfin" : undefined} openUser={initial === "user-dialog" ? "ben" : undefined} openShare={initial === "nfs-share" ? "media" : initial === "tm-share" ? "photos" : undefined} loadApps={async () => (initial === "apps-store" || initial === "app-review" || initial === "app-details" ? { ...demoApps, installed: [] } : demoApps)} loadAppDetails={async () => immichDetails} loadAppLogs={async () => ({ logs: "" })} loadRestore={async () => (initial === "apps-restored" ? { phase: "finished", apps: { audiobookshelf: "queued", navidrome: "failed: it couldn't be downloaded; check the server's internet connection.", jellyfin: "running" } } : null)} />
     {/if}
   </AppShell>
   {#if initial === "pairing-code"}

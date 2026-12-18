@@ -75,7 +75,7 @@
     errors = {};
     busy = true;
     try {
-      report = await restore(code.trim(), passphrase, data);
+      report = await restore(code.trim(), passphrase, data, approve);
     } catch (e) {
       fail(e);
     } finally {
@@ -86,9 +86,16 @@
   const when = (s: number) => new Date(s * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
   const list = (items: string[]) => (items.length ? items.join(", ") : t("restore-none"));
   const missingNow = $derived(summary ? summary.pools.filter((p) => summary!.poolStates?.[p] === "missing") : []);
-  function missingText(m: { name: string; kind: string; why: string }): string {
-    if (m.kind === "array") return t("restore-array-again", { pool: m.name });
-    if (/not connected|no such pool/i.test(m.why)) return t("restore-pool-not-connected", { pool: m.name });
+  const otherSystem = $derived(summary ? summary.pools.filter((p) => summary!.poolStates?.[p] === "other-system") : []);
+  const conflict = $derived(summary ? summary.pools.filter((p) => summary!.poolStates?.[p] === "conflict") : []);
+  // Pools last used by another system (the old system disk) come back only
+  // when the owner ticks them.
+  let approve = $state<string[]>([]);
+  const toggleApprove = (p: string) => (approve = approve.includes(p) ? approve.filter((x) => x !== p) : [...approve, p]);
+  function missingText(m: { name: string; why: string }): string {
+    if (m.why === "array") return t("restore-array-again", { pool: m.name });
+    if (m.why === "missing") return t("restore-pool-not-connected", { pool: m.name });
+    if (m.why === "other-system") return t("restore-pool-not-approved", { pool: m.name });
     return t("restore-pool-failed", { pool: m.name, why: m.why });
   }
 </script>
@@ -127,6 +134,18 @@
 {:else if summary}
   <AuthCard title={t("restore-check-title")} intro={t("restore-check-intro", { server: summary.server, date: when(summary.createdAt) })}>
     {@render facts(summary, null)}
+    {#if otherSystem.length}
+      <fieldset class="approve">
+        <legend>{t("restore-approve-title")}</legend>
+        <p>{t("restore-approve-hint")}</p>
+        {#each otherSystem as pool (pool)}
+          <label><input type="checkbox" checked={approve.includes(pool)} onchange={() => toggleApprove(pool)} />{t("restore-approve-pool", { pool })}</label>
+        {/each}
+      </fieldset>
+    {/if}
+    {#if conflict.length}
+      <div class="notes error" role="alert"><strong>{t("restore-pool-conflict-notice", { pools: conflict.join(", ") })}</strong></div>
+    {/if}
     {#if missingNow.length}
       <div class="notes" role="status">
         <strong>{t("restore-disks-missing", { pools: missingNow.join(", ") })}</strong>
@@ -136,7 +155,7 @@
     {#if errors.form}<p class="error" role="alert">{errors.form}</p>{/if}
     <div class="actions">
       <Button onclick={() => (summary = null)} disabled={busy}>{t("restore-back")}</Button>
-      <Button variant="primary" onclick={apply} disabled={busy}>{busy ? t("restore-restoring") : t("restore-apply")}</Button>
+      <Button variant="primary" onclick={apply} disabled={busy || conflict.length > 0}>{busy ? t("restore-restoring") : t("restore-apply")}</Button>
     </div>
   </AuthCard>
 {:else}
@@ -178,11 +197,19 @@
   .facts dd { margin: 0; overflow-wrap: anywhere; }
   .notes { padding: var(--enz-space-5); border-radius: var(--enz-shape-row); background: var(--enz-warning-soft); color: var(--enz-text); }
   .notes p { margin: var(--enz-space-2) 0 0; color: var(--enz-text-muted); }
-  .pool { display: inline-flex; align-items: baseline; gap: var(--enz-space-3); margin-right: var(--enz-space-5); }
+  .notes.error { background: var(--enz-danger-soft); }
+  .pool { display: flex; align-items: baseline; gap: var(--enz-space-3); }
   .state { font-size: var(--enz-text-label); }
   .state.found, .state.restored { color: var(--enz-tone-success-fg); }
   .state.missing, .state.skipped { color: var(--enz-tone-warning-fg); }
   .state.array { color: var(--enz-text-muted); }
+  .state.other-system { color: var(--enz-tone-warning-fg); }
+  .state.imported { color: var(--enz-tone-success-fg); }
+  .state.conflict { color: var(--enz-tone-error-fg); }
+  .approve { display: flex; flex-direction: column; gap: var(--enz-space-3); margin: 0; padding: 0; border: 0; }
+  .approve legend { padding: 0; font-weight: var(--enz-weight-semibold); }
+  .approve p { margin: 0; color: var(--enz-text-muted); }
+  .approve label { display: flex; align-items: center; gap: var(--enz-space-3); cursor: pointer; }
   .notes ul { margin: var(--enz-space-3) 0 0; padding-left: var(--enz-space-7); }
   .hint { margin: 0; color: var(--enz-text-muted); font-size: var(--enz-text-label); }
   .error { margin: 0; color: var(--enz-error); font-size: var(--enz-text-label); }

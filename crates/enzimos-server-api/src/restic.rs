@@ -37,6 +37,18 @@ pub const MARKER: &str = ".enzimos-backups";
 const KINDS: [&str; 5] = ["data", "keys", "locks", "snapshots", "index"];
 const V2: &str = "application/vnd.x.restic.rest.v2";
 
+/// Whether the server's backups folder is a file system of its own (the
+/// dataset), not the folder underneath on the system disk. Other folders
+/// (tests) count as they are.
+fn mounted(root: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    if root != Path::new("/srv/backups") {
+        return true;
+    }
+    let dev = |p: &Path| std::fs::metadata(p).map(|m| m.dev()).ok();
+    matches!((dev(root), root.parent().and_then(dev)), (Some(a), Some(b)) if a != b)
+}
+
 /// Where repositories live, and how much each device uses.
 #[derive(Default)]
 pub struct Backups {
@@ -56,7 +68,7 @@ impl Backups {
     pub fn ready_root(&self) -> Option<&Path> {
         self.root
             .as_deref()
-            .filter(|root| root.join(MARKER).is_file())
+            .filter(|root| root.join(MARKER).is_file() && mounted(root))
     }
 
     fn repository(&self, device: &str) -> Result<PathBuf> {

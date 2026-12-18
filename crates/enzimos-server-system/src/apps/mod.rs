@@ -113,21 +113,6 @@ impl Apps {
         Some((installed, app))
     }
 
-    /// Writes an install's files as a configuration backup kept them.
-    pub fn restore_files(&self, id: &str, files: &BTreeMap<String, String>) -> Result<(), Refusal> {
-        let dir = self.dir(id);
-        private_dir(&dir)?;
-        for (name, body) in files {
-            if ["app.toml", "install.json", "compose.json"].contains(&name.as_str()) {
-                write_private(&dir.join(name), body.as_bytes())?;
-            }
-        }
-        if self.read(id).is_none() {
-            return Err(Refusal("backup-invalid", "unreadable app settings".into()));
-        }
-        Ok(())
-    }
-
     /// Writes an install's files: template, choices and compose file.
     fn save(&self, installed: &Installed, template: &[u8], compose: &Value) -> Result<(), Refusal> {
         let dir = self.dir(&installed.id);
@@ -162,7 +147,7 @@ impl Apps {
         }
     }
 
-    fn entry(&self, id: &str) -> Result<Entry, Refusal> {
+    pub(crate) fn entry(&self, id: &str) -> Result<Entry, Refusal> {
         let (catalogue, problem) = self.catalogue(false);
         catalogue.and_then(|c| c.get(id).cloned()).ok_or_else(|| {
             Refusal(
@@ -1087,6 +1072,130 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
     Ok(
         json!({ "installed": id, "version": app.version, "webUrl": web_url(&app, installed.web_port) }),
     )
+}
+
+/// Installs an app again from a settings backup: only the choices (pool,
+/// shares, GPU, web port) and secrets come from the backup. The template is
+/// the catalogue's own, checked against the policy and rendered here like a
+/// new install; the app's data must already be on a restored pool. On
+/// failure the definitions go and the data stays.
+pub fn reinstall(apps: &Apps, backed: &Installed) -> Result<Value, Refusal> {
+    let id = backed.id.clone();
+    if id.is_empty()
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    {
+        return Err(Refusal("backup-invalid", "not an app id".into()));
+    }
+    if apps.read(&id).is_some() {
+        return Ok(json!({ "installed": id, "already": true }));
+    }
+    let entry = apps.entry(&id)?;
+    let (app, template) = block(apps.client().app(&entry))?;
+    let problems = policy::check(&app);
+    if !problems.is_empty() {
+        return Err(Refusal("policy", problems.join("; ")));
+    }
+    let placement = place(apps, &app, &backed.pool, &backed.shares)?;
+    let mounted = try_run(
+        "zfs",
+        &["get", "-H", "-o", "value", "mounted", &placement.dataset],
+    )
+    .is_some_and(|m| m.trim() == "yes")
+        || try_run(
+            "findmnt",
+            &["-n", "-o", "FSTYPE", "--target", &placement.data_path],
+        )
+        .is_some_and(|f| f.trim() == "btrfs");
+    if !mounted || !Path::new(&placement.data_path).is_dir() {
+        return Err(Refusal(
+            "pool-not-found",
+            format!("{}'s data isn't on a restored pool", app.name),
+        ));
+    }
+    let mut secrets = BTreeMap::new();
+    for name in render::secret_names(&app) {
+        let kept = backed
+            .secrets
+            .get(&name)
+            .filter(|v| !v.is_empty() && v.len() <= 256 && v.chars().all(|c| c.is_ascii_graphic()));
+        secrets.insert(
+            name,
+            match kept {
+                Some(v) => v.clone(),
+                None => random_secret()?,
+            },
+        );
+    }
+    let taken = taken_ports(apps, &id);
+    let on_host = |service: &str| {
+        app.network
+            .host
+            .as_ref()
+            .is_some_and(|h| h.service == service)
+    };
+    let web_port = match &app.web {
+        Some(web) if on_host(&web.service) => Some(web.port),
+        Some(web) => Some(match backed.web_port {
+            Some(p) if !taken.contains(&p) && !RESERVED_PORTS.contains(&p) => p,
+            _ => choose_port(web.port, &taken),
+        }),
+        None => None,
+    };
+    let gpu = match app.devices.gpu {
+        GpuUse::None => false,
+        GpuUse::Optional => backed.gpu && gpu_available(),
+        GpuUse::Required => gpu_available(),
+    };
+    let installed = Installed {
+        id: id.clone(),
+        name: app.name.clone(),
+        version: app.version.clone(),
+        sha256: entry.sha256.clone(),
+        pool: backed.pool.clone(),
+        dataset: placement.dataset.clone(),
+        data_path: placement.data_path.clone(),
+        storage: placement.storage,
+        shares: placement.shares,
+        gpu,
+        web_port,
+        secrets,
+    };
+    let outcome = (|| {
+        let uid = ids(APPS_USER, false)
+            .ok_or_else(|| Refusal("internal", format!("no {APPS_USER} account")))?;
+        let gid = ids(SHARE_GROUP, true)
+            .ok_or_else(|| Refusal("internal", format!("no {SHARE_GROUP} group")))?;
+        prepare_folders(&app, &installed, uid, gid)?;
+        let compose = render_for(apps, &app, &installed)?;
+        apps.save(&installed, &template, &compose)?;
+        docker_storage(apps, &installed.pool)?;
+        runtime::ensure_docker()?;
+        runtime::compose(&id, &apps.compose_file(&id), &["pull", "--quiet"])?;
+        runtime::compose(
+            &id,
+            &apps.compose_file(&id),
+            &["up", "--detach", "--remove-orphans"],
+        )?;
+        let services: Vec<String> = app.services.keys().cloned().collect();
+        runtime::wait_healthy(
+            &id,
+            &apps.compose_file(&id),
+            &services,
+            Duration::from_secs(u64::from(app.health.timeout_seconds)),
+        )
+    })();
+    if let Err(e) = outcome {
+        let file = apps.compose_file(&id);
+        if file.exists() {
+            let _ = runtime::compose(&id, &file, &["down", "--remove-orphans"]);
+        }
+        let _ = std::fs::remove_dir_all(apps.dir(&id));
+        return Err(e);
+    }
+    sync_firewall(apps);
+    Ok(json!({ "installed": id, "version": app.version }))
 }
 
 /// Docker's own files (images, container layers) live in a dataset on the

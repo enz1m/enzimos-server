@@ -44,14 +44,14 @@ export const restoreSummary: RestoreSummary = {
   apps: ["Immich", "Jellyfin", "Paperless-ngx"],
   notifications: ["Phone (ntfy)", "Email"],
   ups: "usb",
-  poolStates: { tank: "found", cold: "missing" },
+  poolStates: { tank: "other-system", cold: "missing" },
 };
 
 export const restoreReport: RestoreReport = {
   accounts: ["anna", "ben", "cara"],
   system: {
     pools: ["tank"],
-    missing: [{ name: "cold", kind: "zfs", why: "cannot import 'cold': no such pool available" }],
+    missing: [{ name: "cold", why: "missing" }],
     shares: 3,
     apps: ["Immich", "Jellyfin", "Paperless-ngx"],
     ups: "usb",

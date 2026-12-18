@@ -347,7 +347,7 @@ pub fn remove_user(state: &StateFiles, name: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn parse_access(params: &Value) -> Result<Vec<ShareAccess>, Refusal> {
+pub(crate) fn parse_access(params: &Value) -> Result<Vec<ShareAccess>, Refusal> {
     let access: Vec<ShareAccess> =
         serde_json::from_value(params["access"].clone()).map_err(|_| {
             Refusal(
@@ -523,7 +523,7 @@ impl Provider for ShareSet {
 }
 
 /// `guest`: absent or null for none, `read` or `write`.
-fn parse_guest(params: &Value) -> Result<Option<ShareLevel>, Refusal> {
+pub(crate) fn parse_guest(params: &Value) -> Result<Option<ShareLevel>, Refusal> {
     if params["guest"].is_null() {
         return Ok(None);
     }
@@ -534,7 +534,7 @@ fn parse_guest(params: &Value) -> Result<Option<ShareLevel>, Refusal> {
 
 /// `timeMachine`: absent or null, or `{maxBytes}` (null for no limit, else at
 /// least 10 GiB).
-fn parse_time_machine(
+pub(crate) fn parse_time_machine(
     params: &Value,
 ) -> Result<Option<enzimos_server_protocol::TimeMachine>, Refusal> {
     if params["timeMachine"].is_null() {
@@ -553,7 +553,9 @@ fn parse_time_machine(
 }
 
 /// `nfs`: absent or null for SMB only, or `{clients, readOnly}`.
-fn parse_nfs(params: &Value) -> Result<Option<enzimos_server_protocol::NfsExport>, Refusal> {
+pub(crate) fn parse_nfs(
+    params: &Value,
+) -> Result<Option<enzimos_server_protocol::NfsExport>, Refusal> {
     if params["nfs"].is_null() {
         return Ok(None);
     }
@@ -565,7 +567,7 @@ fn parse_nfs(params: &Value) -> Result<Option<enzimos_server_protocol::NfsExport
 
 /// `pool/name`, or `pool/Folder` of an adopted array, whose folders keep the
 /// names they had in Unraid.
-fn valid_dataset(dataset: &str) -> bool {
+pub(crate) fn valid_dataset(dataset: &str) -> bool {
     dataset
         .split_once('/')
         .is_some_and(|(p, d)| valid_name(p) && (valid_name(d) || super::array::folder_name(d)))

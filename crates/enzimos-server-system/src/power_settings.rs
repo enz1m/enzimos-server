@@ -38,7 +38,7 @@ pub fn logind_drop_in(button: &str) -> String {
     )
 }
 
-fn parse(params: &Value) -> Result<PowerSettings, Refusal> {
+pub(crate) fn parse(params: &Value) -> Result<PowerSettings, Refusal> {
     let bad = |what: &str| Refusal("request-invalid", what.into());
     let button = params["button"].as_str().unwrap_or("poweroff");
     if !BUTTONS.contains(&button) {

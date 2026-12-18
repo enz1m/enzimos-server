@@ -132,7 +132,7 @@ impl Query for SettingsQuery {
     }
 }
 
-fn parse_settings(params: &Value) -> Result<SmartSettings, Refusal> {
+pub(crate) fn parse_settings(params: &Value) -> Result<SmartSettings, Refusal> {
     let settings: SmartSettings = serde_json::from_value(params.clone())
         .map_err(|e| Refusal("request-invalid", e.to_string()))?;
     let schedule_ok = |s: &str| ["daily", "weekly", "monthly", "off"].contains(&s);

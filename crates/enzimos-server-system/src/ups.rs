@@ -356,7 +356,7 @@ fn apply(s: &Settings) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn parse(params: &Value, old: &Settings) -> Result<Settings, Refusal> {
+pub(crate) fn parse(params: &Value, old: &Settings) -> Result<Settings, Refusal> {
     let bad = |what: &str| Refusal("request-invalid", what.into());
     let mut s = old.clone();
     s.mode = param_str(params, "mode")?.to_owned();
@@ -433,7 +433,14 @@ pub fn configure(store: &Store, params: &Value) -> Result<Value, Refusal> {
 }
 
 /// Brings back settings from a configuration backup.
-pub fn restore(store: &Store, s: Settings) -> Result<(), Refusal> {
+pub fn restore(store: &Store, mut s: Settings) -> Result<(), Refusal> {
+    // This system's own secrets, never the backup's.
+    s.monitor_password = random_secret()?;
+    s.share_password = if s.share {
+        random_secret()?
+    } else {
+        String::new()
+    };
     if s.mode != "off" {
         apply(&s)?;
     }

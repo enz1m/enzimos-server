@@ -98,6 +98,8 @@ export const api = {
   smartSettings: () => request<SmartSettings>("GET", "/storage/smart-settings"),
   burnIns: () => request<BurnIn[]>("GET", "/storage/burn-ins"),
   runningApps: () => request<RunningApp[]>("GET", "/apps/running"),
+  /** How the apps from a restored settings backup are coming back; null when none was restored. */
+  restoreStatus: () => request<{ phase: string; apps: Record<string, string> } | null>("GET", "/settings/restore-status"),
   appLogs: (id: string, lines = 300) => request<{ logs: string }>("GET", `/apps/${encodeURIComponent(id)}/logs?lines=${lines}`),
   setTimeZone: (timeZone: string) => request<void>("PUT", "/settings/time-zone", { timeZone }),
   ups: () => request<UpsOverview>("GET", "/settings/ups"),
@@ -122,8 +124,8 @@ export const api = {
   },
   readBackup: (setupToken: string, passphrase: string, data: string) =>
     request<RestoreSummary>("POST", "/setup/restore", { setupToken, passphrase, data, apply: false }),
-  restoreBackup: (setupToken: string, passphrase: string, data: string) =>
-    request<RestoreReport>("POST", "/setup/restore", { setupToken, passphrase, data, apply: true }),
+  restoreBackup: (setupToken: string, passphrase: string, data: string, approve: string[] = []) =>
+    request<RestoreReport>("POST", "/setup/restore", { setupToken, passphrase, data, apply: true, approve }),
   bindTpm: (recoveryKey: string) => request<void>("POST", "/settings/tpm", { recoveryKey }),
   unlockUnraid: (passphrase: string, writable: boolean) => request<{ unlocked: string }>("POST", "/storage/unraid/unlock", { passphrase, writable }),
   unlockDataset: (dataset: string, passphrase: string) => request<{ shares: string[] }>("POST", "/storage/datasets/unlock", { dataset, passphrase }),
@@ -279,10 +281,14 @@ export type PowerOverview = { settings: PowerSettings; minutes: number[]; button
 export type RestoreSummary = {
   server: string; createdAt: number; accounts: { name: string; role: string }[]; pools: string[]; shares: string[];
   apps: string[]; notifications: string[]; ups: string;
-  /** Per pool: `found`, `missing` or `array`. */
+  /** Per pool: `found`, `other-system`, `imported`, `missing`, `conflict` or `array`. */
   poolStates?: Record<string, string>;
+  /** Apps that wait for a pool or app that isn't here. */
+  appsWaiting?: string[];
 };
 export type RestoreReport = {
   accounts: string[];
-  system: { pools: string[]; missing: { name: string; kind: string; why: string }[]; shares: number; apps: string[]; ups: string; notes: string[] };
+  system: { pools: string[]; missing: { name: string; why: string }[]; shares: number; apps: string[]; appsWaiting?: string[]; ups: string; notes: string[] };
+  /** Per app id: `queued`, `running` or `failed: …`. */
+  apps?: Record<string, string>;
 };

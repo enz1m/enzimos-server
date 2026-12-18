@@ -381,23 +381,53 @@ impl Service {
     }
 
     /// Restores the root service's part of a configuration backup on a
-    /// server with no pools or shares yet.
+    /// server that isn't set up: `code` is the console's setup code,
+    /// `approve` the pools last used by another system that may be imported.
+    /// The first phase only; see `restore_finish`.
     async fn restore_config(
         &self,
         #[zbus(header)] header: zbus::message::Header<'_>,
         #[zbus(connection)] connection: &zbus::Connection,
         bundle: String,
+        code: String,
+        approve: Vec<String>,
     ) -> Result<String, Error> {
         self.check_caller(&header, connection).await?;
         let (storage, apps) = self.backup_parts()?;
         let bundle: Value = serde_json::from_str(&bundle)
             .map_err(|e| Error::Refused(format!("backup-invalid: {e}")))?;
         let report = tokio::task::spawn_blocking(move || {
-            crate::config_backup::restore(&storage, &apps, &crate::ups::Store::system(), &bundle)
+            let mut report = crate::config_backup::restore(
+                &storage,
+                &apps,
+                &crate::ups::Store::system(),
+                &bundle,
+                &code,
+                &approve,
+            )?;
+            report["id"] = Value::String(crate::config_backup::bundle_id(&bundle));
+            Ok::<_, crate::operation::Refusal>(report)
         })
         .await
         .map_err(|e| Error::Refused(format!("internal: {e}")))??;
         Ok(report.to_string())
+    }
+
+    /// The restore's second phase, once the API holds the accounts: shares
+    /// go on the network and apps install again.
+    async fn restore_finish(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        id: String,
+    ) -> Result<String, Error> {
+        self.check_caller(&header, connection).await?;
+        let (storage, apps) = self.backup_parts()?;
+        let out =
+            tokio::task::spawn_blocking(move || crate::config_backup::finish(&storage, &apps, &id))
+                .await
+                .map_err(|e| Error::Refused(format!("internal: {e}")))??;
+        Ok(out.to_string())
     }
 
     /// Changes the UPS settings. Not an operation: a network UPS's password
@@ -595,7 +625,8 @@ pub trait ServerSystem {
     fn set_time_zone(&self, zone: &str) -> zbus::Result<()>;
     fn configure_ups(&self, params: &str) -> zbus::Result<String>;
     fn export_config(&self) -> zbus::Result<String>;
-    fn restore_config(&self, bundle: &str) -> zbus::Result<String>;
+    fn restore_config(&self, bundle: &str, code: &str, approve: &[&str]) -> zbus::Result<String>;
+    fn restore_finish(&self, id: &str) -> zbus::Result<String>;
     fn bind_tpm(&self, recovery_key: &str) -> zbus::Result<()>;
     fn unlock_disks(&self, target: &str, passphrase: &str, writable: bool) -> zbus::Result<String>;
     fn lock_disks(&self, target: &str) -> zbus::Result<()>;

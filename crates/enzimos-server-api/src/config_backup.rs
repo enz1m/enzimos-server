@@ -37,14 +37,26 @@ const NONCE: usize = 24;
 const FORMAT: &str = "enzimos-server-config";
 const VERSION: u64 = 1;
 /// Uploads are small: settings, not files.
-const MAX_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_BYTES: usize = 8 * 1024 * 1024;
 const MIN_PASSPHRASE: usize = 12;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/settings/config-backup", post(download))
-        .route("/setup/restore", post(restore))
+        .route(
+            "/settings/restore-status",
+            axum::routing::get(restore_status),
+        )
+        // The file comes as base64 inside JSON: a third larger, plus room.
+        .route(
+            "/setup/restore",
+            post(restore).layer(axum::extract::DefaultBodyLimit::max(REQUEST_BYTES)),
+        )
 }
+
+/// The largest restore request: [`MAX_BYTES`] of backup in base64 and the
+/// rest of the JSON.
+pub const REQUEST_BYTES: usize = MAX_BYTES / 3 * 4 + 64 * 1024;
 
 fn key(passphrase: &str, salt: &[u8]) -> Result<XChaCha20Poly1305> {
     let params = Params::new(64 * 1024, 3, 1, Some(32)).map_err(Error::internal)?;
@@ -169,6 +181,13 @@ struct DownloadRequest {
     current_password: String,
 }
 
+/// `GET /api/v1/settings/restore-status`: how the apps from a restored
+/// settings backup are coming back (`queued`, `running` or `failed: why`),
+/// or null when no backup was restored.
+async fn restore_status(State(state): State<AppState>, _admin: Admin) -> Result<Json<Value>> {
+    Ok(Json(state.system.query("restore-status").await?))
+}
+
 /// `POST /api/v1/settings/config-backup`: the encrypted backup file. Asks
 /// for the administrator's password again, since the file holds every
 /// account's sign-in.
@@ -206,6 +225,13 @@ async fn download(
         tokio::task::spawn_blocking(move || encrypt(&passphrase, bundle.to_string().as_bytes()))
             .await
             .map_err(Error::internal)??;
+    if file.len() > MAX_BYTES {
+        return Err(Error::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "backup-too-large",
+            "the settings are larger than a backup can restore",
+        ));
+    }
     audit(
         &state,
         Some(admin.account.name),
@@ -243,6 +269,58 @@ struct RestoreRequest {
     /// Without it, only says what the backup holds.
     #[serde(default)]
     apply: bool,
+    /// Pools last used by another system (the old system disk) that may be
+    /// imported.
+    #[serde(default)]
+    approve: Vec<String>,
+}
+
+/// Checks the API's part of a backup before anything changes.
+pub fn validate_api(api: &Value) -> Result<()> {
+    let invalid = |what: &str| Error::bad_request("backup-invalid", what.to_owned());
+    let accounts = api["accounts"]
+        .as_array()
+        .ok_or_else(|| invalid("no accounts"))?;
+    let mut names: Vec<&str> = Vec::new();
+    for a in accounts {
+        let name = a["name"].as_str().unwrap_or_default();
+        let role = a["role"].as_str().unwrap_or_default();
+        let hash = a["passwordHash"].as_str().unwrap_or_default();
+        if !crate::auth::valid_name(name)
+            || !["admin", "member"].contains(&role)
+            || !hash.starts_with("$argon2")
+            || names.contains(&name)
+        {
+            return Err(invalid("an account in the backup is malformed"));
+        }
+        if a["sharePassword"]
+            .as_str()
+            .is_some_and(|p| p.len() > 1024 || p.contains(['\n', '\r', '\0']))
+        {
+            return Err(invalid("an account's share password is malformed"));
+        }
+        names.push(name);
+    }
+    if !accounts
+        .iter()
+        .any(|a| a["role"] == "admin" && a["disabled"] != true)
+    {
+        return Err(invalid("the backup has no administrator"));
+    }
+    for g in api["agents"].as_array().into_iter().flatten() {
+        let kind = g["kind"].as_str().unwrap_or_default();
+        let config: Option<serde_json::Map<String, Value>> =
+            serde_json::from_str(g["config"].as_str().unwrap_or_default()).ok();
+        let events: Option<Vec<String>> =
+            serde_json::from_str(g["events"].as_str().unwrap_or_default()).ok();
+        if !enzimos_server_protocol::AGENT_KINDS.contains(&kind)
+            || config.is_none()
+            || events.is_none()
+        {
+            return Err(invalid("a notification service in the backup is malformed"));
+        }
+    }
+    Ok(())
 }
 
 /// What a backup holds, for the owner to check before restoring.
@@ -276,9 +354,25 @@ fn import_api(
     conn: &mut rusqlite::Connection,
     api: &Value,
     now: i64,
+    restore_id: &str,
 ) -> Result<Option<Vec<Restored>>> {
     let tx = conn.transaction()?;
     if store::account_count(&tx)? > 0 {
+        // The same restore, cut off after this step: carry on with it.
+        if store::setting(&tx, RESTORE_ID)?.as_deref() == Some(restore_id) {
+            let mut out = Vec::new();
+            for a in api["accounts"].as_array().into_iter().flatten() {
+                let name = a["name"].as_str().unwrap_or_default();
+                if let Some(row) = store::account_by_name(&tx, name)? {
+                    out.push((
+                        row.id,
+                        name.to_owned(),
+                        a["sharePassword"].as_str().map(String::from),
+                    ));
+                }
+            }
+            return Ok(Some(out));
+        }
         return Ok(None);
     }
     let mut out = Vec::new();
@@ -350,9 +444,16 @@ fn import_api(
             ],
         )?;
     }
+    tx.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+        params![RESTORE_ID, restore_id],
+    )?;
     tx.commit()?;
     Ok(Some(out))
 }
+
+/// The settings key that records which restore made the accounts.
+const RESTORE_ID: &str = "restore_id";
 
 /// `POST /api/v1/setup/restore`: instead of creating the first account,
 /// sets the server up from a configuration backup. With `apply: false` it
@@ -407,40 +508,67 @@ async fn restore(
             "this backup is from a newer version of enzimOS Server",
         ));
     }
+    let code = req.setup_token.trim().to_owned();
     if !req.apply {
+        validate_api(&bundle["api"])?;
         let mut out = summary(&bundle);
-        // Which pools' disks are connected, so the owner can connect the
-        // rest before restoring.
-        if let Ok(states) = state
+        // The root service checks its part the same way it will restore it:
+        // what comes back, and which pools' disks are connected.
+        let checked = state
             .system
             .call(Call::Query {
-                name: "restore-pools".into(),
-                params: json!({ "pools": bundle["system"]["storage"]["pools"] }),
+                name: "restore-check".into(),
+                params: json!({ "bundle": bundle["system"], "code": code }),
             })
-            .await
-        {
-            out["poolStates"] = states;
-        }
+            .await?;
+        out["poolStates"] = checked["poolStates"].clone();
+        out["appsWaiting"] = checked["appsWaiting"].clone();
         return Ok(Json(out));
     }
-    let empty = state.store.run(|conn| store::account_count(conn)).await? == 0;
-    if !empty {
+    validate_api(&bundle["api"])?;
+    use std::sync::atomic::Ordering;
+    if state.restoring.swap(true, Ordering::SeqCst) {
         return Err(Error::new(
             StatusCode::CONFLICT,
-            "already-set-up",
-            "the server already has an administrator",
+            "restore-running",
+            "a settings backup is being restored",
         ));
     }
+    let outcome = apply_restore(&state, &bundle, &code, req.approve, now).await;
+    state.restoring.store(false, Ordering::SeqCst);
+    let (accounts, report, finished) = outcome?;
+    audit(&state, None, "config-restore", client, "ok").await;
+    Ok(Json(json!({
+        "accounts": accounts,
+        "system": report,
+        "apps": finished["apps"],
+    })))
+}
+
+/// Both phases in order: the root service's storage, the accounts here with
+/// their share passwords, then shares and apps; the setup code is retired
+/// last. A retry with the same backup resumes where it stopped.
+async fn apply_restore(
+    state: &AppState,
+    bundle: &Value,
+    code: &str,
+    approve: Vec<String>,
+    now: i64,
+) -> Result<(Vec<String>, Value, Value)> {
     let report = state
         .system
         .call(Call::RestoreConfig {
             bundle: bundle["system"].clone(),
+            code: code.to_owned(),
+            approve,
         })
         .await?;
+    let id = report["id"].as_str().unwrap_or_default().to_owned();
     let api = bundle["api"].clone();
+    let restore_id = id.clone();
     let accounts = state
         .store
-        .run(move |conn| import_api(conn, &api, now))
+        .run(move |conn| import_api(conn, &api, now, &restore_id))
         .await?
         .ok_or_else(|| {
             Error::new(
@@ -449,26 +577,74 @@ async fn restore(
                 "the server already has an administrator",
             )
         })?;
-    state.finish_setup();
     for (id, name, share) in &accounts {
-        crate::accounts::ensure_share_login(&state, name).await;
-        if share.is_some()
-            && let Err(e) =
-                crate::accounts::apply_share_password(&state, *id, name, share.clone()).await
-        {
-            tracing::warn!(name, code = e.code, "share password not restored");
+        crate::accounts::ensure_share_login(state, name).await;
+        if share.is_some() {
+            crate::accounts::apply_share_password(state, *id, name, share.clone()).await?;
         }
     }
-    audit(&state, None, "config-restore", client, "ok").await;
-    Ok(Json(json!({
-        "accounts": accounts.iter().map(|(_, n, _)| n).collect::<Vec<_>>(),
-        "system": report,
-    })))
+    let finished = state.system.call(Call::RestoreFinish { id }).await?;
+    state.finish_setup();
+    Ok((
+        accounts.into_iter().map(|(_, n, _)| n).collect(),
+        report,
+        finished,
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn one_restore_at_a_time_and_no_setup_meanwhile() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt;
+        let state = AppState::for_tests(None).0;
+        let bundle = json!({"format": FORMAT, "version": VERSION, "system": {},
+            "api": {"accounts": [{"name": "anna", "role": "admin", "passwordHash": "$argon2id$v=19$x"}]}});
+        let file = encrypt("a long backup passphrase", bundle.to_string().as_bytes()).unwrap();
+        // Another restore holds the reservation.
+        state
+            .restoring
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let post = |path: &str, body: Value| {
+            Request::post(format!("/api/v1{path}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+        let code = |r: Response| async move {
+            let status = r.status();
+            let body = http_body_util::BodyExt::collect(r.into_body())
+                .await
+                .unwrap()
+                .to_bytes();
+            let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+            (status, body["code"].as_str().unwrap_or_default().to_owned())
+        };
+        let restore = post(
+            "/setup/restore",
+            json!({"setupToken": "test-setup-code",
+            "passphrase": "a long backup passphrase", "data": BASE64.encode(&file), "apply": true}),
+        );
+        let r = crate::router(state.clone()).oneshot(restore).await.unwrap();
+        assert_eq!(
+            code(r).await,
+            (StatusCode::CONFLICT, "restore-running".to_owned())
+        );
+        let setup = post(
+            "/setup",
+            json!({"setupToken": "test-setup-code", "name": "eve",
+            "password": "a long enough password"}),
+        );
+        let r = crate::router(state.clone()).oneshot(setup).await.unwrap();
+        assert_eq!(
+            code(r).await,
+            (StatusCode::CONFLICT, "restore-running".to_owned())
+        );
+    }
 
     #[test]
     fn a_backup_opens_only_with_its_passphrase() {

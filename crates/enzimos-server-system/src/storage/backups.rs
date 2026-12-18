@@ -150,6 +150,28 @@ pub fn restore_mount(state: &StateFiles, dataset: &str) -> Result<(), Refusal> {
         }
         _ => return Err(Refusal("pool-not-found", dataset.into())),
     }
+    // Only the dataset itself, mounted right there, may be made ready:
+    // otherwise the backups would land on the system disk under it.
+    let mounted = try_run(
+        "findmnt",
+        &["-n", "-o", "SOURCE,FSTYPE", "--mountpoint", BACKUPS_PATH],
+    )
+    .unwrap_or_default();
+    let (source, fstype) = mounted
+        .trim()
+        .rsplit_once(char::is_whitespace)
+        .unwrap_or_default();
+    let right = match kind {
+        Some(PoolKind::Zfs) => fstype == "zfs" && source.trim() == dataset,
+        Some(PoolKind::Btrfs) => fstype == "btrfs",
+        _ => false,
+    };
+    if !right {
+        return Err(Refusal(
+            "pool-not-found",
+            format!("{dataset} isn't mounted at {BACKUPS_PATH}; device backups stay off"),
+        ));
+    }
     prepare(BACKUPS_PATH)
 }
 

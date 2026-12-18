@@ -217,7 +217,10 @@ async fn main() -> ExitCode {
                 .with(apps::ScreenshotQuery(apps.clone()))
                 .with(enzimos_server_system::power::LogsQuery)
                 .with(burnin::List)
-                .with(enzimos_server_system::config_backup::PoolsQuery)
+                .with(enzimos_server_system::config_backup::CheckQuery(
+                    apps.clone(),
+                ))
+                .with(enzimos_server_system::config_backup::StatusQuery)
                 .with(enzimos_server_system::ups::StatusQuery(
                     std::sync::Arc::new(enzimos_server_system::ups::Store::system()),
                 ))

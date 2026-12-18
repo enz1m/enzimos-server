@@ -64,6 +64,12 @@ pub enum Call {
     /// Restores the root service's part of a configuration backup.
     RestoreConfig {
         bundle: Value,
+        code: String,
+        approve: Vec<String>,
+    },
+    /// The restore's second phase.
+    RestoreFinish {
+        id: String,
     },
     /// A file browser action for an account.
     Files {
@@ -132,6 +138,11 @@ const CODES: &[&str] = &[
     "timezone-failed",
     "ups-failed",
     "backup-invalid",
+    "ownership-conflict",
+    "pool-conflict",
+    "restore-running",
+    "disk-busy",
+    "pool-in-use",
     "catalogue-unavailable",
     "already-installed",
     "policy",
@@ -271,7 +282,17 @@ impl SystemClient for BusSystem {
                 } => proxy.files(&account, &action, &params.to_string()).await,
                 Call::ConfigureUps { params } => proxy.configure_ups(&params.to_string()).await,
                 Call::ExportConfig => proxy.export_config().await,
-                Call::RestoreConfig { bundle } => proxy.restore_config(&bundle.to_string()).await,
+                Call::RestoreConfig {
+                    bundle,
+                    code,
+                    approve,
+                } => {
+                    let approve: Vec<&str> = approve.iter().map(String::as_str).collect();
+                    proxy
+                        .restore_config(&bundle.to_string(), &code, &approve)
+                        .await
+                }
+                Call::RestoreFinish { id } => proxy.restore_finish(&id).await,
             }
             .map_err(bus_error)?;
             serde_json::from_str(&answer).map_err(Error::internal)
@@ -341,6 +362,7 @@ impl SystemClient for FixedSystem {
             Call::ConfigureUps { .. } => "configure-ups".into(),
             Call::ExportConfig => "export-config".into(),
             Call::RestoreConfig { .. } => "restore-config".into(),
+            Call::RestoreFinish { .. } => "restore-finish".into(),
         };
         self.calls.lock().expect("fixture lock").push(call);
         let answer = self

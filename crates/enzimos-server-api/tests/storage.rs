@@ -634,7 +634,7 @@ async fn download(state: &AppState, body: Value, auth: &Auth) -> (StatusCode, Ve
 async fn a_configuration_backup_sets_up_a_new_server() {
     let (state, system) = fixture();
     let anna = admin(&state).await;
-    let root_part = json!({"version": 1, "storage": {"pools": [{"name": "tank"}], "shares": [{"name": "media"}]}, "apps": [], "ups": {"mode": "usb"}});
+    let root_part = json!({"version": 2, "storage": {"pools": [{"name": "tank"}], "shares": [{"name": "media"}]}, "apps": [], "ups": {"mode": "usb"}});
     system.set("export-config", root_part.clone());
     let passphrase = "a long backup passphrase";
     let (status, _) = download(
@@ -676,7 +676,10 @@ async fn a_configuration_backup_sets_up_a_new_server() {
         (status, reply["code"].as_str()),
         (StatusCode::BAD_REQUEST, Some("backup-unreadable"))
     );
-    fresh_system.set("restore-pools", json!({"tank": "found"}));
+    fresh_system.set(
+        "restore-check",
+        json!({"poolStates": {"tank": "found"}, "appsWaiting": []}),
+    );
     let (status, reply) = send(
         &fresh,
         "POST",
@@ -699,15 +702,16 @@ async fn a_configuration_backup_sets_up_a_new_server() {
         (json!(["tank"]), json!(["media"]), json!("usb"))
     );
     assert_eq!(reply["poolStates"], json!({"tank": "found"}));
-    // Reading only asks which pools' disks are connected; nothing changes.
-    assert!(
-        fresh_system
-            .calls()
-            .iter()
-            .all(|c| matches!(c, Call::Query { name, .. } if name == "restore-pools"))
-    );
+    // Reading only asks the root service to check its part, with the
+    // setup code; nothing changes.
+    assert!(fresh_system.calls().iter().all(|c| matches!(c,
+        Call::Query { name, params } if name == "restore-check" && params["code"] == "test-setup-code")));
 
-    fresh_system.set("restore-config", json!({"pools": ["tank"], "missing": []}));
+    fresh_system.set(
+        "restore-config",
+        json!({"id": "r1", "pools": ["tank"], "missing": []}),
+    );
+    fresh_system.set("restore-finish", json!({"apps": {}}));
     let (status, reply) = send(
         &fresh,
         "POST",
@@ -719,10 +723,15 @@ async fn a_configuration_backup_sets_up_a_new_server() {
     assert_eq!(status, StatusCode::OK, "{reply}");
     assert_eq!(reply["accounts"], json!(["anna"]));
     assert_eq!(reply["system"]["pools"], json!(["tank"]));
+    let calls = fresh_system.calls();
+    let first = calls.iter().position(|c| matches!(c, Call::RestoreConfig { bundle, code, .. } if *bundle == root_part && code == "test-setup-code"));
+    let finish = calls
+        .iter()
+        .position(|c| *c == Call::RestoreFinish { id: "r1".into() });
+    // Shares and apps go on only after the accounts are in.
     assert!(
-        fresh_system
-            .calls()
-            .contains(&Call::RestoreConfig { bundle: root_part })
+        first.is_some() && finish.is_some() && first < finish,
+        "{calls:?}"
     );
     // The old password signs in; the setup code is spent.
     let (status, _) = send(
@@ -743,4 +752,77 @@ async fn a_configuration_backup_sets_up_a_new_server() {
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn a_large_backup_can_be_read_back() {
+    let (state, system) = fixture();
+    let anna = admin(&state).await;
+    // Several apps' choices make a backup well over the usual request limit.
+    let apps: Vec<Value> = (0..2000)
+        .map(|i| json!({"id": format!("app{i}"), "name": "x".repeat(400)}))
+        .collect();
+    system.set(
+        "export-config",
+        json!({"version": 2, "storage": {"pools": [], "shares": []}, "apps": apps}),
+    );
+    let (status, file) = download(
+        &state,
+        json!({"passphrase": "a long backup passphrase", "currentPassword": PASSWORD}),
+        &anna,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(file.len() > 600 * 1024, "{}", file.len());
+    let (fresh, fresh_system) = fixture();
+    fresh_system.set(
+        "restore-check",
+        json!({"poolStates": {}, "appsWaiting": []}),
+    );
+    let body = json!({"setupToken": "test-setup-code", "passphrase": "a long backup passphrase", "data": data_encoding::BASE64.encode(&file), "apply": false});
+    let (status, reply) = send(
+        &fresh,
+        "POST",
+        "/setup/restore",
+        Some(body),
+        &Auth::default(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["apps"].as_array().map(Vec::len), Some(2000));
+    let too_big = json!({"setupToken": "test-setup-code", "passphrase": "p", "data": "A".repeat(enzimos_server_api::config_backup::REQUEST_BYTES + 10)});
+    let (status, _) = send(
+        &fresh,
+        "POST",
+        "/setup/restore",
+        Some(too_big),
+        &Auth::default(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn restored_apps_report_how_they_are_coming_back() {
+    let (state, system) = fixture();
+    let anna = admin(&state).await;
+    system.set(
+        "restore-status",
+        json!({"phase": "finished", "apps": {"uptime-kuma": "failed: the image could not be pulled"}}),
+    );
+    let (status, reply) = send(&state, "GET", "/settings/restore-status", None, &anna).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(
+        reply["apps"]["uptime-kuma"],
+        "failed: the image could not be pulled"
+    );
+    let (status, _) = send(
+        &state,
+        "GET",
+        "/settings/restore-status",
+        None,
+        &Auth::default(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
