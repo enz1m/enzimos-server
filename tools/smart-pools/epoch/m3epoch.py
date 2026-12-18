@@ -29,10 +29,9 @@ f=query("smart-pool-recovery-kit",pool=p)['folders'][0]['id']
 root=pathlib.Path('/run/enzimos-server/pools')/p/('a'+a)
 out=pathlib.Path('out')
 path=root/('f'+f)/'witness'
-sp.run(['./writer_epoch',(out/'spec').read_text().strip(),p,a],check=True)
 data=secrets.token_bytes(1<<20)
-path.write_bytes(data)
-sp.run(['sync','-f',str(path)],check=True)
+sp.run(['./writer_epoch',(out/'spec').read_text().strip(),p,a],input=data,check=True)
+assert path.read_bytes()==data
 digest=hashlib.sha256(data).hexdigest()
 (out/'epoch').write_text(f'{root}\n{path}\n{digest}\n')
 pathlib.Path('pause-writer-verify').touch()
