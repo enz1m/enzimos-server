@@ -496,6 +496,15 @@ impl Operation {
             }
             "smart-folder-share" => {
                 let (folder, accounts) = super::readiness::validate(&layout, params)?;
+                // A policy change invalidates every binding on this revision.
+                // Store excludes the response handoff. Never wait here for a
+                // dispatched worker that may itself need Store.
+                let retiring = super::writers::cohort::Cohort::lookup(id);
+                if let Some(c) = &retiring {
+                    require(c.head()? == base, "writer policy changed")?;
+                    require(c.close_admission()?, "writer still executing")?;
+                    super::readiness::stop_pool(id)?;
+                }
                 let disks = layout
                     .members
                     .iter()
@@ -507,7 +516,15 @@ impl Operation {
                 )?;
                 drop(disks);
                 let edit = params.get("editors").is_some();
-                let (next, r) = if edit {
+                let (next, r) = if let Some(c) = retiring {
+                    // Revocation is already durable. A failed scrub must leave
+                    // the pool unpublished and the open epoch recoverable.
+                    c.retire(&mut s)?;
+                    let super::Assembly::Ready { revision, layout } = s.reconcile(id)? else {
+                        return Err(invalid("writer retirement incomplete"));
+                    };
+                    (*layout, revision)
+                } else if edit {
                     let home = next
                         .folders
                         .iter()
