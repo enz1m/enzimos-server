@@ -32,6 +32,22 @@
   const zones = browserTimeZones().map((z) => ({ value: z, label: zoneLabel(z) }));
   let errors = $state<{ code?: string; name?: string; password?: string; confirm?: string; form?: string }>({});
   let busy = $state(false);
+  // A restore that didn't finish holds off a fresh setup until it is
+  // restored again or discarded.
+  let interrupted = $state(false);
+
+  async function discard() {
+    busy = true;
+    try {
+      await api.abandonRestore(code.trim());
+      interrupted = false;
+      errors = { form: t("setup-restore-discarded") };
+    } catch (e) {
+      errors = { form: describe(e) };
+    } finally {
+      busy = false;
+    }
+  }
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
@@ -52,6 +68,7 @@
       else if (code === "invalid-name") errors = { name: message };
       else if (code === "forbidden") errors = { code: message };
       else errors = { form: message };
+      interrupted = code === "restore-interrupted";
     } finally {
       busy = false;
     }
@@ -69,7 +86,14 @@
     <TextField label={t("setup-password-confirm")} type="password" bind:value={confirm} autocomplete="new-password" error={errors.confirm} />
     <SelectField label={t("setup-time-zone")} bind:value={timeZone} options={zones} hint={t("setup-time-zone-hint")} />
     {#if errors.form}<p class="error" role="alert">{errors.form}</p>{/if}
-    <div class="actions"><Button type="submit" variant="primary" disabled={busy}>{t("setup-submit")}</Button></div>
+    <div class="actions">
+      {#if interrupted}
+        <Button onclick={() => (restore = true)} disabled={busy}>{t("setup-restore-again")}</Button>
+        <Button variant="destructive" onclick={discard} disabled={busy}>{t("setup-restore-discard")}</Button>
+      {:else}
+        <Button type="submit" variant="primary" disabled={busy}>{t("setup-submit")}</Button>
+      {/if}
+    </div>
   </form>
   <p class="restore">{t("setup-restore-question")} <button type="button" class="link" onclick={() => (restore = true)}>{t("setup-restore")}</button></p>
 </AuthCard>

@@ -511,7 +511,8 @@ async fn the_setup_code_reaches_only_the_console_and_goes_away_after_setup() {
     // console's copy, setup can't start.
     let state = AppState::open_with(&config, Hasher::for_tests())
         .await
-        .unwrap();
+        .unwrap()
+        .with_system(Arc::new(enzimos_server_api::system::FixedSystem::default()));
     let shared = console.join(SETUP_TOKEN_FILE);
     assert!(!shared.exists());
     assert!(!dir.path().join("state").join(SETUP_TOKEN_FILE).exists());

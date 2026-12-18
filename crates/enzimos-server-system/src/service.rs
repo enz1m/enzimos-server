@@ -413,6 +413,34 @@ impl Service {
         Ok(report.to_string())
     }
 
+    /// Whether a first setup may go ahead: not over an unfinished restore.
+    async fn begin_setup(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+    ) -> Result<(), Error> {
+        self.check_caller(&header, connection).await?;
+        tokio::task::spawn_blocking(crate::config_backup::begin_setup)
+            .await
+            .map_err(|e| Error::Refused(format!("internal: {e}")))??;
+        Ok(())
+    }
+
+    /// Discards an unfinished restore, with the console's setup code.
+    async fn abandon_restore(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        code: String,
+    ) -> Result<(), Error> {
+        self.check_caller(&header, connection).await?;
+        let (storage, _) = self.backup_parts()?;
+        tokio::task::spawn_blocking(move || crate::config_backup::abandon_restore(&storage, &code))
+            .await
+            .map_err(|e| Error::Refused(format!("internal: {e}")))??;
+        Ok(())
+    }
+
     /// Ends setup for good. Only narrows what anyone may do.
     async fn close_setup(
         &self,
@@ -641,6 +669,8 @@ pub trait ServerSystem {
     fn restore_config(&self, bundle: &str, code: &str, approve: &[&str]) -> zbus::Result<String>;
     fn restore_finish(&self, id: &str) -> zbus::Result<String>;
     fn close_setup(&self) -> zbus::Result<()>;
+    fn begin_setup(&self) -> zbus::Result<()>;
+    fn abandon_restore(&self, code: &str) -> zbus::Result<()>;
     fn bind_tpm(&self, recovery_key: &str) -> zbus::Result<()>;
     fn unlock_disks(&self, target: &str, passphrase: &str, writable: bool) -> zbus::Result<String>;
     fn lock_disks(&self, target: &str) -> zbus::Result<()>;

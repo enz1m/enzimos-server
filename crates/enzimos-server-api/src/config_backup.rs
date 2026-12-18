@@ -52,6 +52,7 @@ pub fn routes() -> Router<AppState> {
             "/setup/restore",
             post(restore).layer(axum::extract::DefaultBodyLimit::max(REQUEST_BYTES)),
         )
+        .route("/setup/restore/abandon", post(abandon))
 }
 
 /// The largest restore request: [`MAX_BYTES`] of backup in base64 and the
@@ -605,6 +606,49 @@ async fn restore(
         "system": report,
         "apps": finished["apps"],
     })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AbandonRequest {
+    setup_token: String,
+}
+
+/// `POST /api/v1/setup/restore/abandon`: discards a restore that didn't
+/// finish, so the server can be set up afresh. Needs the console's code.
+async fn abandon(
+    State(state): State<AppState>,
+    Client(client): Client,
+    Json(req): Json<AbandonRequest>,
+) -> Result<Json<Value>> {
+    let keys = vec![format!("client:{client}"), "setup".to_owned()];
+    let now = state.now();
+    let wait = state.limiter.wait(&keys, now);
+    if wait > 0 {
+        return Err(Error::too_many(wait as u64));
+    }
+    let Some(expected) = state.current_setup_token() else {
+        return Err(no_setup_code(&state));
+    };
+    if !bool::from(req.setup_token.trim().as_bytes().ct_eq(expected.as_bytes())) {
+        state.limiter.fail(&keys, now);
+        return Err(Error::forbidden("wrong setup code"));
+    }
+    let _reserved = state.reserve_setup().ok_or_else(|| {
+        Error::new(
+            StatusCode::CONFLICT,
+            "restore-running",
+            "a settings backup is being restored",
+        )
+    })?;
+    state
+        .system
+        .call(Call::AbandonRestore {
+            code: req.setup_token.trim().to_owned(),
+        })
+        .await?;
+    audit(&state, None, "config-restore-abandon", client, "ok").await;
+    Ok(Json(json!({ "abandoned": true })))
 }
 
 /// Both phases in order: the root service's storage, the accounts here with

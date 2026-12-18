@@ -285,6 +285,9 @@ async fn setup(
             "a settings backup is being restored",
         )
     })?;
+    // Not over a restore that didn't finish: the root service keeps that
+    // across restarts.
+    state.system.call(crate::system::Call::BeginSetup).await?;
     let hash = state.hasher.hash(req.password).await?;
     let name = req.name.clone();
     let account = state

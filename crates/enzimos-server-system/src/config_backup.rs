@@ -509,16 +509,80 @@ pub struct Journal {
     pub apps: BTreeMap<String, String>,
 }
 
+/// The restore journal. One that exists but can't be read stands for an
+/// unfinished restore (`unreadable`), never for none.
 fn journal() -> Option<Journal> {
-    serde_json::from_slice(&std::fs::read(journal_path()).ok()?).ok()
+    match std::fs::read(journal_path()) {
+        Ok(bytes) => Some(serde_json::from_slice(&bytes).unwrap_or_else(|_| Journal {
+            id: String::new(),
+            phase: "unreadable".into(),
+            report: Value::Null,
+            apps: BTreeMap::new(),
+        })),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => Some(Journal {
+            id: String::new(),
+            phase: "unreadable".into(),
+            report: Value::Null,
+            apps: BTreeMap::new(),
+        }),
+    }
 }
 
+/// Writes the journal so a power cut leaves the old one or the new one.
 fn save_journal(j: &Journal) -> Result<(), Refusal> {
+    use std::io::Write;
     let path = journal_path();
     let tmp = path.with_extension("new");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(j).expect("json"))
-        .and_then(|()| std::fs::rename(&tmp, &path))
-        .map_err(|e| Refusal("state-write-failed", e.to_string()))
+    let fail = |e: std::io::Error| Refusal("state-write-failed", format!("restore journal: {e}"));
+    let mut file = std::fs::File::create(&tmp).map_err(fail)?;
+    file.write_all(&serde_json::to_vec_pretty(j).expect("json"))
+        .and_then(|()| file.sync_all())
+        .map_err(fail)?;
+    std::fs::rename(&tmp, &path).map_err(fail)?;
+    if let Some(dir) = path.parent() {
+        std::fs::File::open(dir)
+            .and_then(|d| d.sync_all())
+            .map_err(fail)?;
+    }
+    Ok(())
+}
+
+/// Whether a first setup may go ahead: not while a restore is unfinished,
+/// which would leave its pools and logins without their accounts. The
+/// restore goes on with the same backup, or is discarded on purpose.
+fn setup_allowed(journal: Option<&Journal>) -> Result<(), Refusal> {
+    match journal {
+        Some(j) if j.phase != "finished" => Err(Refusal(
+            "restore-interrupted",
+            "a settings restore didn't finish: restore the same backup again, or discard it to set up afresh".into(),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Asked by the API before it makes the first administrator.
+pub fn begin_setup() -> Result<(), Refusal> {
+    setup_allowed(journal().as_ref())
+}
+
+/// `{code}`: discards a restore that didn't finish, with the console's
+/// setup code. What it already brought back (pools, logins) stays; the
+/// shares go on the network as they are.
+pub fn abandon_restore(state: &StateFiles, code: &str) -> Result<(), Refusal> {
+    check_setup_code(code)?;
+    match journal() {
+        Some(j) if j.phase != "finished" => {}
+        _ => return Err(Refusal("not-found", "no restore is waiting".into())),
+    }
+    for path in [journal_path(), apps_path()] {
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(Refusal("state-write-failed", e.to_string())),
+        }
+    }
+    shares::apply(state)
 }
 
 /// The setup code proves the request comes from someone setting up this
@@ -1280,6 +1344,45 @@ mod tests {
         );
         // The recorded outcome keeps the code for a short reason.
         assert!(journal().unwrap().apps["kuma"].starts_with("failed: command-failed: "));
+        TEST_JOURNAL.with(|d| *d.borrow_mut() = None);
+    }
+
+    #[test]
+    fn an_unfinished_restore_holds_off_a_first_setup() {
+        let dir = tempfile::tempdir().unwrap();
+        TEST_JOURNAL.with(|d| *d.borrow_mut() = Some(dir.path().to_owned()));
+        assert!(setup_allowed(journal().as_ref()).is_ok());
+        for phase in ["started", "storage"] {
+            save_journal(&Journal {
+                id: "r1".into(),
+                phase: phase.into(),
+                report: Value::Null,
+                apps: BTreeMap::new(),
+            })
+            .unwrap();
+            // After a restart too: the journal is on disk.
+            assert_eq!(
+                setup_allowed(journal().as_ref()).unwrap_err().0,
+                "restore-interrupted"
+            );
+            // The same backup can still go on.
+            assert_eq!(
+                resume_point(journal().as_ref(), "r1", false).map(|r| r.is_some()),
+                Ok(phase == "storage")
+            );
+        }
+        // A journal that can't be read counts as unfinished.
+        std::fs::write(journal_path(), b"{not json").unwrap();
+        assert_eq!(journal().unwrap().phase, "unreadable");
+        assert!(setup_allowed(journal().as_ref()).is_err());
+        save_journal(&Journal {
+            id: "r1".into(),
+            phase: "finished".into(),
+            report: Value::Null,
+            apps: BTreeMap::new(),
+        })
+        .unwrap();
+        assert!(setup_allowed(journal().as_ref()).is_ok());
         TEST_JOURNAL.with(|d| *d.borrow_mut() = None);
     }
 

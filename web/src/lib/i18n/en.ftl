@@ -1616,6 +1616,9 @@ config-backup-done-hint = Keep it somewhere other than this server, with its pas
 ## Restore at setup
 setup-restore-question = Moving from an old system disk?
 setup-restore = Restore a settings backup
+setup-restore-again = Restore the backup again
+setup-restore-discard = Discard the unfinished restore
+setup-restore-discarded = The unfinished restore is discarded. Set up the server again.
 restore-title = Restore a settings backup
 restore-intro = Set this server up the way it was: accounts, shares, pools, apps and notifications come back from the file.
 restore-file = Settings backup file

@@ -70,6 +70,12 @@ pub enum Call {
     /// The restore's second phase.
     /// Ends setup for good on the root side.
     CloseSetup,
+    /// Asks the root service whether a first setup may go ahead.
+    BeginSetup,
+    /// Discards an unfinished restore, with the console's setup code.
+    AbandonRestore {
+        code: String,
+    },
     RestoreFinish {
         id: String,
     },
@@ -143,6 +149,7 @@ const CODES: &[&str] = &[
     "ownership-conflict",
     "pool-conflict",
     "restore-running",
+    "restore-interrupted",
     "disk-busy",
     "pool-in-use",
     "catalogue-unavailable",
@@ -296,6 +303,11 @@ impl SystemClient for BusSystem {
                 }
                 Call::RestoreFinish { id } => proxy.restore_finish(&id).await,
                 Call::CloseSetup => proxy.close_setup().await.map(|()| "null".to_owned()),
+                Call::BeginSetup => proxy.begin_setup().await.map(|()| "null".to_owned()),
+                Call::AbandonRestore { code } => proxy
+                    .abandon_restore(&code)
+                    .await
+                    .map(|()| "null".to_owned()),
             }
             .map_err(bus_error)?;
             serde_json::from_str(&answer).map_err(Error::internal)
@@ -367,6 +379,8 @@ impl SystemClient for FixedSystem {
             Call::RestoreConfig { .. } => "restore-config".into(),
             Call::RestoreFinish { .. } => "restore-finish".into(),
             Call::CloseSetup => "close-setup".into(),
+            Call::BeginSetup => "begin-setup".into(),
+            Call::AbandonRestore { .. } => "abandon-restore".into(),
         };
         self.calls.lock().expect("fixture lock").push(call);
         let answer = self
@@ -386,7 +400,8 @@ impl SystemClient for FixedSystem {
                     || key == "set-time-zone"
                     || key == "bind-tpm"
                     || key == "lock-disks"
-                    || key == "close-setup" =>
+                    || key == "close-setup"
+                    || key == "begin-setup" =>
                 {
                     Ok(Value::Null)
                 }

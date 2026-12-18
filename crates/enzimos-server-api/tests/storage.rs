@@ -98,7 +98,7 @@ async fn setup_creates_a_share_login_without_smb_access() {
     let shares: Vec<Call> = system
         .calls()
         .into_iter()
-        .filter(|c| *c != Call::CloseSetup)
+        .filter(|c| matches!(c, Call::SetShareUser { .. }))
         .collect();
     assert_eq!(
         shares,
@@ -852,4 +852,53 @@ async fn restored_apps_report_how_they_are_coming_back() {
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn an_interrupted_restore_isnt_set_aside_by_a_first_setup() {
+    let (state, system) = fixture();
+    system.set(
+        "begin-setup",
+        json!("refused:restore-interrupted: a settings restore didn't finish"),
+    );
+    let setup = json!({"setupToken": "test-setup-code", "name": "eve", "password": PASSWORD});
+    let (status, reply) = send(
+        &state,
+        "POST",
+        "/setup",
+        Some(setup.clone()),
+        &Auth::default(),
+    )
+    .await;
+    assert_eq!(
+        (status, reply["code"].as_str()),
+        (StatusCode::CONFLICT, Some("restore-interrupted"))
+    );
+    assert!(!system.calls().contains(&Call::CloseSetup));
+    // Discarding it on purpose needs the console's code.
+    let (status, _) = send(
+        &state,
+        "POST",
+        "/setup/restore/abandon",
+        Some(json!({"setupToken": "wrong-code"})),
+        &Auth::default(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    system.set("abandon-restore", Value::Null);
+    let (status, _) = send(
+        &state,
+        "POST",
+        "/setup/restore/abandon",
+        Some(json!({"setupToken": "test-setup-code"})),
+        &Auth::default(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(system.calls().contains(&Call::AbandonRestore {
+        code: "test-setup-code".into()
+    }));
+    system.set("begin-setup", Value::Null);
+    let (status, _) = send(&state, "POST", "/setup", Some(setup), &Auth::default()).await;
+    assert_eq!(status, StatusCode::OK);
 }

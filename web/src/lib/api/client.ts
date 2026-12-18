@@ -124,6 +124,8 @@ export const api = {
   },
   readBackup: (setupToken: string, passphrase: string, data: string) =>
     request<RestoreSummary>("POST", "/setup/restore", { setupToken, passphrase, data, apply: false }),
+  /** Discards a settings restore that didn't finish, with the console's setup code. */
+  abandonRestore: (setupToken: string) => request<{ abandoned: boolean }>("POST", "/setup/restore/abandon", { setupToken }),
   restoreBackup: (setupToken: string, passphrase: string, data: string, approve: string[] = []) =>
     request<RestoreReport>("POST", "/setup/restore", { setupToken, passphrase, data, apply: true, approve }),
   bindTpm: (recoveryKey: string) => request<void>("POST", "/settings/tpm", { recoveryKey }),
