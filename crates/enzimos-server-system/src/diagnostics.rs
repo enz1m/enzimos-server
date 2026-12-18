@@ -188,16 +188,25 @@ pub fn collect(state: &StateFiles) -> Vec<(String, String)> {
                 .filter(|s| !s.is_empty()),
         );
     let mut files = vec![
-        ("README.txt".to_owned(), "enzimOS Server diagnostics. Names, accounts, serial numbers, MAC and IP addresses are replaced by placeholders; passwords, tokens, keys and credentials in logs are removed.\n".to_owned()),
+        ("README.txt".to_owned(), "enzimOS Server diagnostics. Names, accounts, serial numbers, MAC and IP addresses are replaced by placeholders. Logs hold the messages of enzimOS Server's own services, with passwords, tokens, keys and the paths of web addresses removed; other services appear only as counts of warnings and errors, and the kernel log only with its disk and hardware lines.\n".to_owned()),
         ("versions.txt".into(), [out("uname", &["-a"]), out("pacman", &["-Q"]), std::fs::read_to_string("/etc/os-release").unwrap_or_default()].concat()),
         // States only: `systemctl status` would add every process's command
         // line.
         ("services.txt".into(), [out("systemctl", &["--failed", "--no-pager", "--plain"]), out("systemctl", &["list-units", "--no-pager", "--plain", "--all", "enzimos-server-*", "smb.service", "docker.service", "zfs-*", "nut-*", "NetworkManager.service"])].concat()),
         // The server's own services and the system services it runs, not
         // everything else on the machine.
-        ("journal-this-boot.txt".into(), out("journalctl", &[&["-b", "--no-pager", "-o", "short-iso", "-n", "20000"][..], &JOURNAL_UNITS].concat())),
-        ("journal-previous-boot.txt".into(), out("journalctl", &[&["-b", "-1", "--no-pager", "-o", "short-iso", "-n", "5000"][..], &JOURNAL_UNITS].concat())),
-        ("kernel.txt".into(), out("journalctl", &["-k", "-b", "--no-pager", "-o", "short-iso"])),
+        // Messages only from the server's own services, whose logging it
+        // controls. Other services' free-form messages can carry anything
+        // (a password in a failed command line), so only how many warnings
+        // and errors each logged is included.
+        ("journal-this-boot.txt".into(), out("journalctl", &["-b", "--no-pager", "-o", "short-iso", "-n", "20000", "-u", "enzimos-server-*"])),
+        ("journal-previous-boot.txt".into(), out("journalctl", &["-b", "-1", "--no-pager", "-o", "short-iso", "-n", "5000", "-u", "enzimos-server-*"])),
+        ("journal-other-services.txt".into(), OTHER_UNITS.iter().map(|unit| {
+            let warnings = out("journalctl", &["-b", "--no-pager", "-o", "cat", "-p", "warning", "-u", unit]).lines().count();
+            let errors = out("journalctl", &["-b", "--no-pager", "-o", "cat", "-p", "err", "-u", unit]).lines().count();
+            format!("{unit}: {warnings} warnings or worse, {errors} errors or worse\n")
+        }).collect()),
+        ("kernel.txt".into(), kernel_lines(&out("journalctl", &["-k", "-b", "--no-pager", "-o", "short-iso"]))),
         ("storage/lsblk.txt".into(), out("lsblk", &["-o", "NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS,MODEL,TRAN,ROTA,SERIAL"])),
         ("storage/zpool-status.txt".into(), out("zpool", &["status", "-v", "-P"])),
         ("storage/zpool-list.txt".into(), out("zpool", &["list", "-v"])),
@@ -222,31 +231,56 @@ pub fn collect(state: &StateFiles) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The units whose journal the bundle includes.
-const JOURNAL_UNITS: [&str; 22] = [
-    "-u",
-    "enzimos-server-*",
-    "-u",
+/// The system services the server runs, counted but not quoted.
+const OTHER_UNITS: [&str; 11] = [
     "smb.service",
-    "-u",
     "nmb.service",
-    "-u",
     "wsdd.service",
-    "-u",
     "docker.service",
-    "-u",
     "zfs-*",
-    "-u",
     "nut-*",
-    "-u",
     "NetworkManager.service",
-    "-u",
     "systemd-logind.service",
-    "-u",
     "nfs-server.service",
-    "-u",
     "avahi-daemon.service",
+    "enzimos-vpn*",
 ];
+
+/// Kernel lines about disks, file systems and hardware faults: what helps
+/// with a storage problem, and nothing else.
+const KERNEL_WORDS: &[&str] = &[
+    "i/o error",
+    "ata",
+    "nvme",
+    "sd ",
+    "scsi",
+    "zfs",
+    "btrfs",
+    "ext4",
+    "xfs",
+    "md/",
+    "blk_",
+    "buffer i/o",
+    "mce",
+    "hardware error",
+    "edac",
+    "thermal",
+    "out of memory",
+    "oom-kill",
+    "usb disconnect",
+    "link is down",
+    "link is up",
+];
+
+fn kernel_lines(text: &str) -> String {
+    text.lines()
+        .filter(|l| {
+            let lower = l.to_ascii_lowercase();
+            KERNEL_WORDS.iter().any(|w| lower.contains(w))
+        })
+        .map(|l| format!("{l}\n"))
+        .collect()
+}
 
 /// Words that, before `=` or `:`, name a secret value.
 const SECRET_KEYS: &[&str] = &[
@@ -301,8 +335,18 @@ fn redact_line(line: &str) -> String {
         let end = s[at..]
             .find(|c: char| c.is_whitespace() || c == '/' || c == '"' || c == '\'')
             .map_or(s.len(), |i| i + at);
+        let mut host_end = end;
         if let Some(cred) = s[at..end].rfind('@') {
             s.replace_range(at..at + cred, "[CREDENTIALS]");
+            host_end = end - cred + "[CREDENTIALS]".len();
+        }
+        // A URL's path and query can hold a token (a webhook's secret path,
+        // a topic name): only the host stays.
+        let url_end = s[host_end..]
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '>' | ')'))
+            .map_or(s.len(), |i| i + host_end);
+        if url_end > host_end + 1 {
+            s.replace_range(host_end..url_end, "/[PATH]");
         }
         from = at.min(s.len());
     }
@@ -341,14 +385,23 @@ fn redact_line(line: &str) -> String {
                 continue;
             }
             i += 1;
-            while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'"' || bytes[i] == b'\'') {
+            while i < bytes.len() && bytes[i] == b' ' {
                 i += 1;
             }
-            let end = s[i..]
-                .find(|c: char| {
-                    c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '&' | ';' | '}' | ')')
-                })
-                .map_or(s.len(), |e| e + i);
+            // A quoted value ends at its closing quote, spaces and all.
+            let quote =
+                (i < bytes.len() && (bytes[i] == b'"' || bytes[i] == b'\'')).then(|| bytes[i]);
+            if quote.is_some() {
+                i += 1;
+            }
+            let end = match quote {
+                Some(q) => s[i..].find(q as char).map_or(s.len(), |e| e + i),
+                None => s[i..]
+                    .find(|c: char| {
+                        c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '&' | ';' | '}' | ')')
+                    })
+                    .map_or(s.len(), |e| e + i),
+            };
             if end > i {
                 spans.push((i, end));
             }
@@ -476,6 +529,9 @@ Dec 18 10:00 x[3]: telegram https://api.telegram.org/bot123456:AAHdqTcvCH1vGWJxf
 -----BEGIN OPENSSH PRIVATE KEY-----
 b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW
 -----END OPENSSH PRIVATE KEY-----
+Dec 18 10:00 x[3]: login password=\"two secret words\" refused
+Dec 18 10:00 x[3]: request X-Api-Key: sh0rtk3y sent
+Dec 18 10:00 x[3]: webhook https://hooks.example/services/T0/B0/wh00k5 answered 404
 Dec 18 10:00 zfs[4]: pool tank guid 1234567890123456789 ONLINE sha256:0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0
 ";
         let clean = redact_secrets(log);
@@ -489,6 +545,9 @@ Dec 18 10:00 zfs[4]: pool tank guid 1234567890123456789 ONLINE sha256:0f1e2d3c4b
             "AKIAXYZ",
             "AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw",
             "b3BlbnNzaC1rZXk",
+            "secret words",
+            "sh0rtk3y",
+            "wh00k5",
         ] {
             assert!(!clean.contains(secret), "{secret} survived:\n{clean}");
         }
@@ -496,8 +555,22 @@ Dec 18 10:00 zfs[4]: pool tank guid 1234567890123456789 ONLINE sha256:0f1e2d3c4b
             clean.contains("[PRIVATE KEY]")
                 && clean.contains("https://[CREDENTIALS]@mirror.example")
         );
+        // The host of a URL stays, to tell which service it was.
+        assert!(clean.contains("https://hooks.example/[PATH]"), "{clean}");
         // What helps stays: pool state, numeric GUIDs, image digests.
         assert!(clean.contains("pool tank guid 1234567890123456789 ONLINE"));
         assert!(clean.contains("sha256:0f1e2d3c4b5a6978"), "{clean}");
+    }
+
+    #[test]
+    fn the_kernel_log_keeps_only_storage_and_hardware_lines() {
+        let log = "Dec 18 kernel: ata3.00: failed command: READ FPDMA QUEUED
+Dec 18 kernel: audit: type=1105 msg='op=PAM:session_open acct=anna exe=/usr/bin/sudo cmd=echo hunter2'
+Dec 18 kernel: Buffer I/O error on dev sdb1, logical block 0
+Dec 18 kernel: usb 1-1: new high-speed USB device
+";
+        let kept = kernel_lines(log);
+        assert!(kept.contains("ata3.00") && kept.contains("Buffer I/O error"));
+        assert!(!kept.contains("hunter2") && !kept.contains("new high-speed"));
     }
 }
