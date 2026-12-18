@@ -11,6 +11,7 @@
 //! only after an administrator imports it, which checks every
 //! configuration, strips devices and resets ownership.
 
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
@@ -387,6 +388,35 @@ pub fn adopt_targets(dir: &Path) -> Result<Vec<(PathBuf, bool)>, String> {
     Ok(entries)
 }
 
+/// The extended attributes libvirt keeps on the files it gives to QEMU.
+const LIBVIRT_XATTRS: &str = "trusted.libvirt.security.";
+
+/// Removes the extended attributes of `path` whose names start with
+/// `prefix`, without following links.
+pub fn strip_xattrs(path: &Path, prefix: &str) -> Result<(), String> {
+    let fail = |what: &str, e: rustix::io::Errno| format!("{}: {what}: {e}", path.display());
+    let mut names = vec![0u8; 4096];
+    let len = match rustix::fs::llistxattr(path, &mut names) {
+        Ok(n) => n,
+        // A file system without extended attributes has none to remove.
+        Err(rustix::io::Errno::NOTSUP) => return Ok(()),
+        Err(rustix::io::Errno::RANGE) => {
+            names = vec![0u8; 1 << 16];
+            rustix::fs::llistxattr(path, &mut names).map_err(|e| fail("list", e))?
+        }
+        Err(e) => return Err(fail("list", e)),
+    };
+    names.truncate(len);
+    for name in names
+        .split(|b| *b == 0)
+        .filter(|n| n.starts_with(prefix.as_bytes()))
+    {
+        let name = std::ffi::OsStr::from_bytes(name);
+        rustix::fs::lremovexattr(path, name).map_err(|e| fail("remove", e))?;
+    }
+    Ok(())
+}
+
 /// swtpm's account, which owns TPM state.
 pub fn tss_ids() -> Result<(u32, u32), Refusal> {
     nix::unistd::User::from_name("tss")
@@ -399,12 +429,30 @@ pub fn tss_ids() -> Result<(u32, u32), Refusal> {
 /// For an import: gives every entry to root (the TPM state to `tss`) and
 /// takes write access from group and others.
 pub fn adopt(dir: &Path, tss: (u32, u32)) -> Result<(), String> {
+    adopt_with(
+        dir,
+        |path, in_tpm| {
+            let (uid, gid) = if in_tpm { tss } else { (0, 0) };
+            std::os::unix::fs::lchown(path, Some(uid), Some(gid))
+                .map_err(|e| format!("{}: {e}", path.display()))
+        },
+        LIBVIRT_XATTRS,
+    )
+}
+
+fn adopt_with(
+    dir: &Path,
+    chown: impl Fn(&Path, bool) -> Result<(), String>,
+    xattrs: &str,
+) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     for (path, is_dir) in adopt_targets(dir)? {
         let in_tpm = path.components().any(|c| c.as_os_str() == layout::TPM_DIR);
-        let (uid, gid) = if in_tpm { tss } else { (0, 0) };
-        std::os::unix::fs::lchown(&path, Some(uid), Some(gid))
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+        chown(&path, in_tpm)?;
+        // libvirt's record of an earlier start (the owner to give back, how
+        // many VMs use the file) describes another moment; it writes a new
+        // one when the VM starts.
+        strip_xattrs(&path, xattrs)?;
         let mode = std::fs::symlink_metadata(&path)
             .map_err(|e| e.to_string())?
             .mode()
@@ -420,6 +468,29 @@ pub fn adopt(dir: &Path, tss: (u32, u32)) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn libvirts_records_go_with_an_adoption() {
+        // libvirt's own prefix needs privileges; the same code with a user
+        // prefix shows what goes and what stays.
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("nvram.fd");
+        std::fs::write(&f, b"x").unwrap();
+        let set =
+            |name: &str| rustix::fs::lsetxattr(&f, name, b"1", rustix::fs::XattrFlags::empty());
+        if set("user.libvirt.security.ref_dac").is_err() {
+            return; // the test file system has no user attributes
+        }
+        set("user.keep").unwrap();
+        adopt_with(d.path(), |_, _| Ok(()), "user.libvirt.security.").unwrap();
+        let mut buf = vec![0u8; 256];
+        let n = rustix::fs::llistxattr(&f, &mut buf).unwrap();
+        let left = String::from_utf8_lossy(&buf[..n]).into_owned();
+        assert!(
+            !left.contains("libvirt") && left.contains("user.keep"),
+            "{left:?}"
+        );
+    }
 
     #[test]
     fn adoption_leaves_read_only_snapshots_alone() {
