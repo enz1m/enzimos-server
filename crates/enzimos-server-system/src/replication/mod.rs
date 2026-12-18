@@ -2,3 +2,4 @@
 //! publishes a recovery point by itself.
 pub mod budget;
 pub mod journal;
+pub mod stream;
