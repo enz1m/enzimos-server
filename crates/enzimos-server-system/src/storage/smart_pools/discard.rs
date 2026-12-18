@@ -136,6 +136,8 @@ impl Store {
             .iter()
             .filter(|m| a.legs.contains(&m.records_guid))
         {
+            report(pool, m)?;
+            let device = super::linux::open_pv(m)?;
             if let Some(uuid) = identity(pool, m, a)? {
                 require(
                     volumes.get(&m.records_guid) == Some(&uuid),
@@ -148,9 +150,13 @@ impl Store {
                     identity(pool, m, a)?.as_ref() == Some(&uuid),
                     "Fast LV changed",
                 )?;
-                super::linux::mutate_pv(m, "lvremove", &["--yes", &lv])?;
+                lvm("lvremove", &["--yes", &lv])?;
                 require(identity(pool, m, a)?.is_none(), "Fast LV not removed")?;
             }
+            // Absence proves the live map only. Retry the flush even when
+            // lvremove succeeded in an earlier process.
+            super::failpoint("discard-flush")?;
+            device.sync_all().map_err(super::unavailable)?;
         }
         self.end_job(j)
     }
