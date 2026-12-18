@@ -375,8 +375,13 @@ fn apply(s: &Settings) -> Result<(), Refusal> {
             "the server has no home network address to share the UPS on".into(),
         ));
     }
-    *LISTENING.lock().expect("ups lock") = share_on.clone();
-    let files = config_files(s, &share_on);
+    apply_on(s, &share_on)
+}
+
+/// Writes NUT's files for sharing on `share_on` (only the loopback when
+/// empty) and restarts it; the addresses count as in use once it has.
+fn apply_on(s: &Settings, share_on: &[String]) -> Result<(), Refusal> {
+    let files = config_files(s, share_on);
     let nut_gid = nix::unistd::Group::from_name("nut")
         .ok()
         .flatten()
@@ -412,6 +417,7 @@ fn apply(s: &Settings) -> Result<(), Refusal> {
         try_run("systemctl", &["restart", unit])
             .ok_or_else(|| Refusal("ups-failed", format!("{unit} did not start; see the logs")))?;
     }
+    *LISTENING.lock().expect("ups lock") = share_on.to_vec();
     Ok(())
 }
 
@@ -544,7 +550,7 @@ impl Query for StatusQuery {
 }
 
 /// A shutdown on its way.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Shutdown {
     pub reason: String,
     /// When the server powers off.
@@ -554,6 +560,9 @@ pub struct Shutdown {
 }
 
 struct Watch {
+    /// Whether a shutdown kept from before a restart of this service has
+    /// been looked for.
+    loaded: bool,
     on_battery_since: Option<i64>,
     shutdown: Option<Shutdown>,
     cancelled_at: Option<i64>,
@@ -563,6 +572,7 @@ struct Watch {
 }
 
 static WATCH: Mutex<Watch> = Mutex::new(Watch {
+    loaded: false,
     on_battery_since: None,
     shutdown: None,
     cancelled_at: None,
@@ -594,11 +604,17 @@ pub fn decide(
             at: now + EMERGENCY_SECONDS,
             emergency: true,
         });
-        return (start, false, false);
+        let due = pending.is_some_and(|p| p.emergency && now >= p.at + EMERGENCY_GRACE_SECONDS);
+        return (start, false, due);
     }
     match pending {
-        Some(p) if !p.emergency && state == "mains" => (None, true, false),
-        Some(p) => (None, false, !p.emergency && now >= p.at),
+        // Power back in time calls it off, an emergency included.
+        Some(_) if state == "mains" => (None, true, false),
+        // Otherwise the deadline holds, also when the UPS can't be read
+        // (`unknown`): it may be gone with the power. An emergency is NUT's
+        // to carry out; if it hasn't, the server powers off itself.
+        Some(p) if p.emergency => (None, false, now >= p.at + EMERGENCY_GRACE_SECONDS),
+        Some(p) => (None, false, now >= p.at),
         None => match should_shut_down(s, status, on_battery_since, now) {
             Some(reason) => (
                 Some(Shutdown {
@@ -613,6 +629,14 @@ pub fn decide(
         },
     }
 }
+
+/// How long after NUT's own deadline the server powers off by itself when
+/// NUT hasn't.
+const EMERGENCY_GRACE_SECONDS: i64 = 60;
+
+/// Where a shutdown on its way is kept across a restart of this service;
+/// under `/run`, so a reboot forgets it.
+const PENDING: &str = "/run/enzimos-server-system/ups-shutdown.json";
 
 /// Powers off now: in USB mode through NUT's own forced shutdown, so the
 /// machines sharing this UPS go first; otherwise directly.
@@ -639,28 +663,44 @@ pub fn tick(store: &Store, now: i64) {
         // The home address can change (DHCP, the network page): NUT follows.
         if s.share && s.mode == "usb" && now - watch.checked >= 60 {
             watch.checked = now;
+            // No home address any more (the network went away): only the
+            // loopback, never an address that may now belong elsewhere. A
+            // failed restart leaves the old addresses recorded, so the next
+            // check tries again.
             let now_on = home_addresses();
-            if !now_on.is_empty() && *LISTENING.lock().expect("ups lock") != now_on {
+            if *LISTENING.lock().expect("ups lock") != now_on {
                 drop(watch);
                 tracing::info!(?now_on, "the home address changed; NUT listens there now");
-                if let Err(e) = apply(&s) {
+                if let Err(e) = apply_on(&s, &now_on) {
                     tracing::warn!(message = %e.1, "NUT not moved to the new address");
                 }
             }
         }
     }
     let Some(target) = s.target() else { return };
-    let Some(vars) = read_status(&target) else {
-        return;
-    };
-    let status = summary(&vars);
     let mut watch = WATCH.lock().expect("ups lock");
-    match status["state"].as_str() {
-        Some("battery" | "low") => {
-            watch.on_battery_since.get_or_insert(now);
-        }
-        _ => watch.on_battery_since = None,
+    if !watch.loaded {
+        watch.loaded = true;
+        watch.shutdown = std::fs::read(PENDING)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok());
     }
+    // A UPS that can't be read is `unknown`: nothing new starts, and a
+    // shutdown already on its way still happens.
+    let status = match read_status(&target) {
+        Some(vars) => {
+            let status = summary(&vars);
+            match status["state"].as_str() {
+                Some("battery" | "low") => {
+                    watch.on_battery_since.get_or_insert(now);
+                }
+                _ => watch.on_battery_since = None,
+            }
+            status
+        }
+        None if watch.shutdown.is_some() => json!({ "state": "unknown" }),
+        None => return,
+    };
     let (start, cancel, due) = decide(
         &s,
         &status,
@@ -670,10 +710,16 @@ pub fn tick(store: &Store, now: i64) {
     );
     if let Some(start) = start {
         tracing::warn!(reason = %start.reason, at = start.at, "shutting down on UPS battery");
+        let _ = write_private(
+            Path::new(PENDING),
+            &serde_json::to_vec(&start).expect("json"),
+            0o600,
+        );
         watch.shutdown = Some(start);
     }
     if cancel {
         tracing::info!("power is back; the shutdown is called off");
+        let _ = std::fs::remove_file(PENDING);
         watch.shutdown = None;
         watch.cancelled_at = Some(now);
     }
@@ -892,6 +938,56 @@ mod tests {
         assert_eq!(
             decide(&s, &json!({"state": "low"}), Some(0), Some(&low), 200),
             (None, false, false)
+        );
+    }
+
+    #[test]
+    fn a_shutdown_happens_even_when_the_ups_goes_quiet() {
+        let s = Settings {
+            mode: "network".into(),
+            charge: 50,
+            ..Settings::default()
+        };
+        let start = Shutdown {
+            reason: "battery at 40%".into(),
+            at: 160,
+            emergency: false,
+        };
+        let unknown = json!({"state": "unknown"});
+        // The UPS stops answering during the countdown: the deadline holds.
+        assert_eq!(
+            decide(&s, &unknown, None, Some(&start), 150),
+            (None, false, false)
+        );
+        assert_eq!(
+            decide(&s, &unknown, None, Some(&start), 160),
+            (None, false, true)
+        );
+        // Without a shutdown on its way, silence starts nothing.
+        assert_eq!(decide(&s, &unknown, None, None, 160).0, None);
+        // An emergency NUT didn't carry out: the server powers off itself a
+        // minute after NUT's deadline, also with the UPS gone quiet.
+        let low = Shutdown {
+            reason: "low".into(),
+            at: 145,
+            emergency: true,
+        };
+        assert_eq!(
+            decide(&s, &unknown, None, Some(&low), 204),
+            (None, false, false)
+        );
+        assert_eq!(
+            decide(&s, &unknown, None, Some(&low), 205),
+            (None, false, true)
+        );
+        assert_eq!(
+            decide(&s, &json!({"state": "low"}), Some(0), Some(&low), 205),
+            (None, false, true)
+        );
+        // Power back before then calls an emergency off too.
+        assert_eq!(
+            decide(&s, &json!({"state": "mains"}), None, Some(&low), 150),
+            (None, true, false)
         );
     }
 }
