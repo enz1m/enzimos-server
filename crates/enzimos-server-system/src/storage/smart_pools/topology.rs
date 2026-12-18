@@ -118,7 +118,7 @@ fn projected(a: &Area, source: &str, target: Option<&str>) -> Result<Area> {
     Ok(next)
 }
 fn present(path: &str, fs: &str, devid: u64) -> Result<Option<String>> {
-    if command("wipefs", &["--noheadings", "-o", "TYPE", path])?
+    if command("wipefs", &["--noheadings", "--output", "TYPE", path])?
         .trim()
         .is_empty()
     {
@@ -396,6 +396,51 @@ impl Store {
                 }
             }
             self.execute(j, provider)?;
+        } else {
+            // The decision and all provider steps may have survived a reset
+            // before end_job. No mounted filesystem is required to close it.
+            let head = h
+                .head
+                .as_ref()
+                .ok_or_else(|| invalid("missing relocation head"))?;
+            let disks = head
+                .required
+                .iter()
+                .cloned()
+                .map(RecordDisk::open)
+                .collect::<Result<Vec<_>>>()?;
+            let (_, decided) = self.resolution(&j.pool, &disks)?;
+            for step in &j.steps {
+                if let Step::Reconfigure {
+                    area: id,
+                    source,
+                    target,
+                } = step
+                {
+                    let a = next
+                        .areas
+                        .iter_mut()
+                        .find(|a| &a.fs_uuid == id)
+                        .ok_or_else(|| invalid("unknown relocation area"))?;
+                    *a = projected(a, source, target.as_deref())?;
+                    if let Some(t) = target {
+                        let found = decided
+                            .areas
+                            .iter()
+                            .find(|x| &x.fs_uuid == id)
+                            .and_then(|x| x.devices.get(t))
+                            .ok_or_else(|| invalid("missing decided target"))?;
+                        a.devices
+                            .get_mut(t)
+                            .ok_or_else(|| invalid("missing target"))?
+                            .uuid = found.uuid.clone();
+                    }
+                }
+            }
+            if let Some(index) = next.members.iter().position(|m| m.records_guid == *source) {
+                next.retired.push(next.members.remove(index));
+            }
+            return self.finish_folder(j, &next, &disks);
         }
         for step in &j.steps {
             if let Step::Reconfigure {
