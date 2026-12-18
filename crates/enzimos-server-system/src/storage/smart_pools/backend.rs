@@ -256,7 +256,7 @@ impl Operation {
                 return Ok(json!(r));
             }
             if params["action"] == "cancel" {
-                s.cancel_unstarted(
+                s.cancel_job(
                     id,
                     params["job"].as_str().ok_or_else(|| invalid("no job ID"))?,
                 )?;

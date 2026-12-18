@@ -614,7 +614,7 @@ fn jobs_fence_until_verified_and_do_not_repeat_completed_steps() {
     };
     assert!(s.run_scrub(&j, &mut fake).is_err());
     assert!(!s.scrub_verified(&r).unwrap());
-    assert!(s.cancel_unstarted(&p, &j.id).is_err());
+    assert!(s.cancel_job(&p, &j.id).is_err());
     drop(s);
     let mut s = Store::fixture(dir.path(), false).unwrap();
     s.run_scrub(&j, &mut fake).unwrap();

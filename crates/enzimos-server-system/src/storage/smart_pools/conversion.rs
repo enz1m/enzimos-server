@@ -205,6 +205,46 @@ pub(super) fn apply(j: &Job, s: &Step) -> Result<()> {
     remove(&p.snap)?;
     Ok(())
 }
+/// The source rename is the point of no return. Until then a reset
+/// during cleanup is safe: the source remains authoritative and either
+/// retry starts with the same verified job-specific temporary paths.
+pub(super) fn abort(j: &Job) -> Result<()> {
+    let step = j.steps.last().ok_or_else(|| invalid("missing transfer"))?;
+    let p = paths(j, step)?;
+    require(
+        folders::check(&p.src, p.f)? && folders::identity(&p.old)?.is_none(),
+        "source already retained; resume transfer",
+    )?;
+    let snap = folders::identity(&p.snap)?;
+    let recv = folders::identity(&p.recv)?;
+    if snap.is_some() {
+        require(
+            field(&p.snap, "Parent UUID")? == p.f.subvolume_uuid && manifest(&p.snap)?.0 == p.hash,
+            "unverified transfer snapshot",
+        )?;
+    }
+    if recv.is_some() {
+        let received = field(&p.recv, "Received UUID")?;
+        require(
+            snap.as_ref()
+                .is_some_and(|(_, id)| received == "-" || received == *id),
+            "unexpected received snapshot",
+        )?;
+    }
+    if folders::identity(&p.dst)?.is_some() {
+        let parent = field(&p.dst, "Parent UUID")?;
+        require(
+            recv.as_ref().is_some_and(|(_, id)| parent == *id) && manifest(&p.dst)?.0 == p.hash,
+            "unverified transfer target",
+        )?;
+        remove(&p.dst)?;
+    }
+    remove(&p.recv)?;
+    remove(&p.snap)?;
+    command("btrfs", &["filesystem", "sync", &p.root])?;
+    command("btrfs", &["filesystem", "sync", &p.src])?;
+    Ok(())
+}
 pub(super) fn changed(j: &Job) -> Result<Layout> {
     let Some(
         s @ Step::Transfer {

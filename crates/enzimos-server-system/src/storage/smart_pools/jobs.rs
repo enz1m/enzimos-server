@@ -131,6 +131,7 @@ enum Change {
     End(String, i64),
     Schedule(u32, i64),
     Cancel(String),
+    AbortTransfer(String),
 }
 
 #[derive(Default)]
@@ -199,6 +200,13 @@ impl Log {
                 }
                 self.active = None
             }
+            Change::AbortTransfer(id)
+                if id == j.id
+                    && j.operation == SmartOperation::SmartFolderPresetSet
+                    && self.cursor < j.steps.len() =>
+            {
+                self.active = None
+            }
             Change::Cancel(id) if id == j.id && self.cursor == 0 && !self.entered => {
                 self.active = None
             }
@@ -259,12 +267,27 @@ impl Store {
         Ok(j)
     }
 
-    pub fn cancel_unstarted(&mut self, pool: &str, id: &str) -> Result<()> {
+    pub fn cancel_job(&mut self, pool: &str, id: &str) -> Result<()> {
         let mut log = self.job_log(pool)?;
         require(
             !self.history(pool)?.destroyed,
             "destruction is irreversible",
         )?;
+        if let Some(j) = &log.active
+            && j.id == id
+            && j.operation == SmartOperation::SmartFolderPresetSet
+            && (log.entered || log.cursor > 0)
+        {
+            require(
+                log.cursor < j.steps.len()
+                    && matches!(self.reconcile(pool)?,super::Assembly::Fenced(ref active) if active==id)
+                    && self.history(pool)?.tip() == j.base.as_ref(),
+                "conversion already switched",
+            )?;
+            self.activate(pool, false)?;
+            super::conversion::abort(j)?;
+            return self.record_job(pool, &mut log, Change::AbortTransfer(id.into()));
+        }
         self.record_job(pool, &mut log, Change::Cancel(id.into()))
     }
 
