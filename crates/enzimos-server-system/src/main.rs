@@ -11,7 +11,7 @@ use enzimos_server_system::storage::{
 use enzimos_server_system::vms;
 use enzimos_server_system::{BUS_NAME, OBJECT_PATH, Queries, Registry, Service, Store, update};
 
-const USAGE: &str = "usage: enzimos-server-system [--state-dir DIR] [--allow-user NAME]... [--smart-pools UUID/SUBVOLID]\n       enzimos-server-system --initialize-smart-pools UUID/SUBVOLID\n       enzimos-server-system --snapshot-tick-at UNIX_SECONDS\n       enzimos-server-system --update-recover | --update-boot-check\n       enzimos-server-system --burn-in DISK_ID DEVICE write|read";
+const USAGE: &str = "usage: enzimos-server-system [--state-dir DIR] [--allow-user NAME]... [--smart-pools UUID/SUBVOLID]\n       enzimos-server-system --initialize-smart-pools UUID/SUBVOLID\n       enzimos-server-system --smart-pool-rescue UUID/SUBVOLID POOL\n       enzimos-server-system --snapshot-tick-at UNIX_SECONDS\n       enzimos-server-system --update-recover | --update-boot-check\n       enzimos-server-system --burn-in DISK_ID DEVICE write|read";
 /// How often the snapshot schedule runs.
 const SNAPSHOT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
@@ -100,6 +100,28 @@ async fn main() -> ExitCode {
             _ => {}
         }
         match (arg.as_str(), args.next()) {
+            ("--smart-pool-rescue", Some(spec)) => {
+                use enzimos_server_system::storage::smart_pools;
+                let (Ok(mount), Some(pool)) = (smart_pools::backend::mount(&spec), args.next())
+                else {
+                    eprintln!("{USAGE}");
+                    return ExitCode::from(2);
+                };
+                return match smart_pools::Store::open(mount)
+                    .and_then(|mut s| s.activate(&pool, true))
+                {
+                    Ok(areas) => {
+                        for area in areas {
+                            println!("{}", smart_pools::activation::path(&pool, &area.id));
+                        }
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("{e}");
+                        ExitCode::FAILURE
+                    }
+                };
+            }
             ("--smart-pools" | "--initialize-smart-pools", Some(spec)) => {
                 use enzimos_server_system::storage::smart_pools;
                 let Ok(mount) = smart_pools::backend::mount(&spec) else {
@@ -162,6 +184,20 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Some(mount) = smart_mount.clone() {
+        use enzimos_server_system::storage::smart_pools;
+        let result = smart_pools::Store::open(mount).and_then(|mut s| {
+            for pool in s.enrolled_pools()? {
+                if let Err(e) = s.activate(&pool, false) {
+                    tracing::warn!(%pool,%e,"Smart pool offline");
+                }
+            }
+            Ok(())
+        });
+        if let Err(e) = result {
+            tracing::warn!(%e,"Smart storage unavailable");
+        }
+    }
     let storage = StateFiles::system();
     let apps = apps::Apps::system(storage.clone());
     let vms = vms::Vms::system(storage.clone());

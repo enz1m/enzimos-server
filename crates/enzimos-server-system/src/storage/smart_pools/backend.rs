@@ -63,6 +63,7 @@ impl Operation {
             .head
             .as_ref()
             .ok_or_else(|| invalid("no local decision"))?;
+        super::activation::check_inventory(&head.required)?;
         let owner = self.kind == "smart-pool-adjudicate";
         let mut selected = head
             .required
@@ -126,7 +127,10 @@ impl Operation {
             )?;
             s.check_new_name(plan["request"]["name"].as_str().unwrap_or_default())?;
             progress("preparing-disks");
-            return Ok(json!(s.provision(&self.state, plan)?));
+            let revision = s.provision(&self.state, plan)?;
+            progress("checking-areas");
+            s.activate(&revision.pool, false)?;
+            return Ok(json!(revision));
         }
         let params = &plan["params"];
         let id = pool(params)?;

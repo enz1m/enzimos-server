@@ -1,0 +1,307 @@
+//! Reconcile records before activating the verified one-PV groups.
+//! Area mounts are private. Publication needs separate per-folder checks.
+use super::linux::{command, lvm, mounted};
+use super::provision::{report, vg};
+use super::{
+    Area, Assembly, Layout, Member, RecordDisk, Result, Store, invalid, require, unavailable,
+};
+use enzimos_server_protocol::SmartArea;
+use std::collections::{BTreeMap, BTreeSet};
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+
+fn inventory(text: &str, members: &[Member]) -> Result<()> {
+    let mut ids = BTreeMap::<String, BTreeSet<String>>::new();
+    for row in text.lines() {
+        let mut f = row.split_ascii_whitespace();
+        let path = f.next().ok_or_else(|| invalid("missing block path"))?;
+        for id in f {
+            ids.entry(id.to_ascii_lowercase())
+                .or_default()
+                .insert(path.to_owned());
+        }
+    }
+    for m in members {
+        for id in [&m.records_guid, &m.data_guid, &m.pv_uuid] {
+            require(
+                ids.get(&id.to_ascii_lowercase())
+                    .is_none_or(|paths| paths.len() == 1),
+                "duplicate partition or physical volume",
+            )?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn check_inventory(members: &[Member]) -> Result<()> {
+    inventory(
+        &command("lsblk", &["-rpn", "-o", "PATH,PARTUUID,UUID"])?,
+        members,
+    )
+}
+
+pub fn path(pool: &str, area: &str) -> String {
+    format!("/run/enzimos-server/pools/{pool}/a{area}")
+}
+fn private_dir(name: &str) -> Result<()> {
+    let root = crate::safe_fs::open_dir(Path::new("/run")).map_err(unavailable)?;
+    let relative = Path::new(name).strip_prefix("/run").map_err(invalid)?;
+    let fd = crate::safe_fs::ensure_dirs(&root, relative, 0o700).map_err(unavailable)?;
+    let meta = std::fs::File::from(fd).metadata().map_err(unavailable)?;
+    require(
+        meta.uid() == 0 && meta.mode() & 0o077 == 0,
+        "pool mountpoint is not private",
+    )
+}
+
+pub(super) fn lv_path(pool: &str, m: &Member, area: &str) -> String {
+    format!("/dev/{}/a{area}", vg(pool, m))
+}
+
+fn super_identity(out: &str, area: &str) -> Result<(u64, String)> {
+    let field = |key: &str| -> Result<&str> {
+        let mut matches = out.lines().filter_map(|line| {
+            let mut f = line.split_whitespace();
+            if f.next() == Some(key) {
+                f.next()
+            } else {
+                None
+            }
+        });
+        let value = matches
+            .next()
+            .ok_or_else(|| invalid(format!("missing {key}")))?;
+        require(matches.next().is_none(), "ambiguous superblock")?;
+        Ok(value)
+    };
+    let id = field("dev_item.devid")?.parse::<u64>().map_err(invalid)?;
+    let uuid = field("dev_item.uuid")?;
+    require(
+        field("fsid")? == area && id > 0 && super::records::guid(uuid),
+        "wrong btrfs device",
+    )?;
+    Ok((id, uuid.to_owned()))
+}
+
+pub(super) struct VerifiedArea {
+    pub source: String,
+    pub status: SmartArea,
+    pub devices: BTreeMap<u64, String>,
+}
+
+pub(super) fn probe(pool: &str, layout: &Layout, a: &Area) -> Result<VerifiedArea> {
+    let mut devices = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    let mut paths = Vec::new();
+    for id in &a.legs {
+        let m = layout
+            .members
+            .iter()
+            .find(|m| &m.records_guid == id)
+            .ok_or_else(|| invalid("degraded area needs a verified missing-device map"))?;
+        report(pool, m)?;
+        let lv = lv_path(pool, m, &a.fs_uuid);
+        let text = lvm(
+            "lvs",
+            &[
+                "--noheadings",
+                "--separator",
+                "|",
+                "-o",
+                "vg_uuid,lv_tags,segtype",
+                &lv,
+            ],
+        )?;
+        require(
+            !text.trim().is_empty()
+                && text.lines().all(|l| {
+                    l.split('|')
+                        .map(str::trim)
+                        .eq([m.vg_uuid.as_str(), "enz_lv", "linear"])
+                }),
+            "unexpected LV binding",
+        )?;
+        let (devid, uuid) = super_identity(
+            &command("btrfs", &["inspect-internal", "dump-super", &lv])?,
+            &a.fs_uuid,
+        )?;
+        require(
+            seen.insert(uuid) && devices.insert(devid, id.clone()).is_none(),
+            "duplicate filesystem device",
+        )?;
+        paths.push(lv);
+    }
+    let source = paths.first().ok_or_else(|| invalid("empty area"))?.clone();
+    let tree = command(
+        "btrfs",
+        &["inspect-internal", "dump-tree", "-t", "chunk", &source],
+    )?;
+    let present = layout
+        .members
+        .iter()
+        .map(|m| m.records_guid.clone())
+        .collect();
+    let status = super::health::assess(a, &tree, &devices, &present, false);
+    Ok(VerifiedArea {
+        source,
+        status,
+        devices,
+    })
+}
+
+impl Store {
+    /// A failed probe leaves this pool offline. Never discover a pool by
+    /// trying to activate untrusted devices or by guessing a VG name.
+    pub fn reconcile(&mut self, pool: &str) -> Result<Assembly> {
+        let h = self.history(pool)?;
+        if h.destroyed {
+            return Ok(Assembly::Destroyed);
+        }
+        let mut devices = Vec::new();
+        if let Some(head) = h.head {
+            check_inventory(&head.required)?;
+            check_inventory(&head.retired)?;
+            for m in head.required.into_iter().chain(head.retired) {
+                if Path::new(&format!("/dev/disk/by-partuuid/{}", m.records_guid))
+                    .try_exists()
+                    .map_err(unavailable)?
+                {
+                    devices.push(RecordDisk::open(m)?);
+                }
+            }
+        }
+        self.assemble(pool, &devices)
+    }
+
+    fn rescue_layout(&self, pool: &str) -> Result<Box<Layout>> {
+        let h = self.history(pool)?;
+        require(
+            !h.destroyed && h.settled() && self.pending_job(pool)?.is_none(),
+            "unsettled history",
+        )?;
+        let head = h.head.as_ref().ok_or_else(|| invalid("missing head"))?;
+        check_inventory(&head.required)?;
+        check_inventory(&head.retired)?;
+        let mut members = Vec::new();
+        for m in &head.required {
+            let disk = RecordDisk::preview(m.clone())?;
+            require(
+                super::assembly::inspect(&h, &disk)?.state == super::MemberState::Current,
+                "rescue requires verified members",
+            )?;
+            members.push(disk);
+        }
+        for m in &head.retired {
+            if Path::new(&format!("/dev/disk/by-partuuid/{}", m.records_guid))
+                .try_exists()
+                .map_err(unavailable)?
+            {
+                let disk = RecordDisk::preview(m.clone())?;
+                require(
+                    super::assembly::inspect(&h, &disk)?.state == super::MemberState::Stale,
+                    "retired member conflict",
+                )?;
+            }
+        }
+        Ok(Box::new(self.resolution(pool, &members)?.1))
+    }
+
+    /// Rescue is pre-replay and read-only. It never mounts a folder or
+    /// starts a consumer. A normal boot never promotes a rescue mount.
+    pub fn activate(&mut self, pool: &str, rescue: bool) -> Result<Vec<SmartArea>> {
+        let layout = if rescue {
+            self.rescue_layout(pool)?
+        } else if let Assembly::Ready { layout, .. } = self.reconcile(pool)? {
+            layout
+        } else {
+            return Err(invalid("pool is offline or fenced"));
+        };
+        for m in &layout.members {
+            report(pool, m)?;
+        }
+        for m in &layout.members {
+            lvm(
+                "vgchange",
+                &["-ay", "--activationmode", "complete", &vg(pool, m)],
+            )?;
+            report(pool, m)?;
+        }
+        let mut statuses = Vec::new();
+        for a in &layout.areas {
+            let verified = probe(pool, &layout, a)?;
+            let dir = path(pool, &a.fs_uuid);
+            let readonly = rescue || !verified.status.writable;
+            if rescue {
+                let mounted_ids = command("findmnt", &["-rn", "-o", "UUID"])?;
+                require(
+                    !mounted_ids.lines().any(|id| id.trim() == a.fs_uuid),
+                    "rescue requires an offline filesystem",
+                )?;
+            }
+            require(
+                verified.status.readable && verified.devices.len() == a.legs.len(),
+                "unreadable area",
+            )?;
+            if !mounted(&dir, &a.fs_uuid, 5)? {
+                private_dir(&dir)?;
+                require(
+                    std::fs::read_dir(&dir)
+                        .map_err(unavailable)?
+                        .next()
+                        .is_none(),
+                    "area path occupied",
+                )?;
+                let opts = if readonly {
+                    "ro,rescue=nologreplay,nodev,nosuid,noexec,subvolid=5"
+                } else {
+                    "rw,nodev,nosuid,noexec,subvolid=5"
+                };
+                command(
+                    "mount",
+                    &["-t", "btrfs", "-o", opts, &verified.source, &dir],
+                )?;
+            } else {
+                require(!rescue, "rescue requires an unmounted area")?;
+            }
+            require(mounted(&dir, &a.fs_uuid, 5)?, "area mount failed")?;
+            let opts = command("findmnt", &["-rn", "-o", "OPTIONS", "--mountpoint", &dir])?;
+            require(
+                opts.trim()
+                    .split(',')
+                    .any(|v| v == if readonly { "ro" } else { "rw" }),
+                "unexpected area write policy",
+            )?;
+            let mut status = verified.status;
+            status.writable &= !readonly;
+            statuses.push(status);
+        }
+        Ok(statuses)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn duplicate_paths_are_quarantined_but_repeated_lsblk_tree_rows_are_not() {
+        let m = super::super::tests::member(1);
+        let line = format!("/dev/test1 {}\n", m.records_guid);
+        let disks = [m];
+        inventory(&line.repeat(2), &disks).unwrap();
+        assert!(
+            inventory(
+                &format!("{line}/dev/other {}\n", disks[0].records_guid),
+                &disks
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn superblock_requires_an_exact_unique_binding() {
+        let s = "fsid 00000000-0000-0000-0000-000000000001\ndev_item.uuid 00000000-0000-0000-0000-000000000002\ndev_item.devid 2\n";
+        let id = "00000000-0000-0000-0000-000000000001";
+        assert_eq!(super_identity(s, id).unwrap().0, 2);
+        assert!(super_identity(&s.repeat(2), id).is_err());
+        assert!(super_identity(s, "other").is_err());
+    }
+}

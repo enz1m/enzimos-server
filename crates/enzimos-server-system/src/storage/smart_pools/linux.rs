@@ -42,7 +42,7 @@ fn folder_path(j: &Job, id: &str) -> Result<(String, String, u64)> {
         f.subvolume_id,
     ))
 }
-fn mounted(path: &str, area: &str, sub: u64) -> Result<bool> {
+pub(super) fn mounted(path: &str, area: &str, sub: u64) -> Result<bool> {
     let mounts = std::fs::read_to_string("/proc/self/mountinfo").map_err(unavailable)?;
     let hits = mounts
         .lines()
