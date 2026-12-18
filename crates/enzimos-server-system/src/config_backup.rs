@@ -606,9 +606,48 @@ pub fn bundle_id(bundle: &Value) -> String {
         .collect()
 }
 
+/// Which datasets of an imported pool to mount now, from `zfs list -H -o
+/// name,mountpoint,canmount,keystatus -r POOL`. Every mount point stays in
+/// the pool's folder, except the device backups dataset the backup names,
+/// which belongs at the backups folder and is mounted later, once checked.
+/// Locked datasets wait for their key.
+fn mount_plan(listed: &str, pool: &str, backups: Option<&str>) -> Result<Vec<String>, Refusal> {
+    let root = format!("{POOL_ROOT}/{pool}");
+    let mut mount = Vec::new();
+    for line in listed.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        let [name, mountpoint, canmount, keystatus] = f[..] else {
+            continue;
+        };
+        if matches!(mountpoint, "none" | "legacy" | "-") || canmount == "off" {
+            continue;
+        }
+        if Some(name) == backups && mountpoint == crate::storage::backups::BACKUPS_PATH {
+            continue;
+        }
+        if mountpoint != root && !mountpoint.starts_with(&format!("{root}/")) {
+            return Err(Refusal(
+                "pool-conflict",
+                format!(
+                    "{name} would mount at {mountpoint}, outside the pool's folder; not imported"
+                ),
+            ));
+        }
+        if keystatus != "unavailable" {
+            mount.push(name.to_owned());
+        }
+    }
+    Ok(mount)
+}
+
 /// Imports a ZFS pool by GUID without mounting, checks where its datasets
 /// would mount, then mounts them.
-fn import_zfs(pool: &ManagedPool, guid: &str, force: bool) -> Result<(), Refusal> {
+fn import_zfs(
+    pool: &ManagedPool,
+    guid: &str,
+    force: bool,
+    backups: Option<&str>,
+) -> Result<(), Refusal> {
     let imported = try_run("zpool", &["get", "-H", "-o", "value", "guid", &pool.name]);
     match imported {
         Some(g) if g.trim() == guid => {}
@@ -627,7 +666,6 @@ fn import_zfs(pool: &ManagedPool, guid: &str, force: bool) -> Result<(), Refusal
             run("import-failed", "zpool", &args)?;
         }
     }
-    let root = format!("{POOL_ROOT}/{}", pool.name);
     let listed = run(
         "import-failed",
         "zfs",
@@ -640,28 +678,13 @@ fn import_zfs(pool: &ManagedPool, guid: &str, force: bool) -> Result<(), Refusal
             &pool.name,
         ],
     )?;
-    let mut mount = Vec::new();
-    for line in listed.lines() {
-        let f: Vec<&str> = line.split('\t').collect();
-        let [name, mountpoint, canmount, keystatus] = f[..] else {
-            continue;
-        };
-        if matches!(mountpoint, "none" | "legacy" | "-") || canmount == "off" {
-            continue;
-        }
-        if mountpoint != root && !mountpoint.starts_with(&format!("{root}/")) {
+    let mount = match mount_plan(&listed, &pool.name, backups) {
+        Ok(mount) => mount,
+        Err(e) => {
             let _ = try_run("zpool", &["export", &pool.name]);
-            return Err(Refusal(
-                "pool-conflict",
-                format!(
-                    "{name} would mount at {mountpoint}, outside the pool's folder; not imported"
-                ),
-            ));
+            return Err(e);
         }
-        if keystatus != "unavailable" {
-            mount.push(name.to_owned());
-        }
-    }
+    };
     for name in mount {
         if try_run("zfs", &["get", "-H", "-o", "value", "mounted", &name])
             .is_some_and(|m| m.trim() == "no")
@@ -731,7 +754,7 @@ pub fn restore(
     let mut failed = Vec::new();
     for (pool, guid, force) in &plan.pools {
         let done = match pool.kind {
-            PoolKind::Zfs => import_zfs(pool, guid, *force),
+            PoolKind::Zfs => import_zfs(pool, guid, *force, plan.durable.backups.as_deref()),
             PoolKind::Btrfs => crate::storage::pools::mount_btrfs(&pool.name, &pool.uuid),
             PoolKind::Array => continue,
         };
@@ -1059,6 +1082,29 @@ mod tests {
         assert_eq!(start_plan(Some(&j("a", "storage"))), (false, false));
         assert_eq!(start_plan(Some(&j("a", "finished"))), (true, true));
         assert_eq!(start_plan(None), (true, false));
+    }
+
+    #[test]
+    fn a_pools_backups_dataset_doesnt_keep_it_out() {
+        let listed = "tank\t/srv/pools/tank\ton\t-\ntank/media\t/srv/pools/tank/media\ton\t-\ntank/backups\t/srv/backups\ton\t-\ntank/secret\t/srv/pools/tank/secret\ton\tunavailable\n";
+        // The backups dataset waits for its own checked mount; the locked one
+        // for its key.
+        assert_eq!(
+            mount_plan(listed, "tank", Some("tank/backups")).unwrap(),
+            ["tank", "tank/media"]
+        );
+        // Any other dataset at the backups folder, or anywhere else outside
+        // the pool, keeps the pool out.
+        let claims = "tank\t/srv/pools/tank\ton\t-\ntank/evil\t/srv/backups\ton\t-\n";
+        assert_eq!(
+            mount_plan(claims, "tank", Some("tank/backups"))
+                .unwrap_err()
+                .0,
+            "pool-conflict"
+        );
+        assert!(mount_plan(listed, "tank", None).is_err());
+        let etc = "tank\t/srv/pools/tank\ton\t-\ntank/x\t/etc\ton\t-\n";
+        assert!(mount_plan(etc, "tank", Some("tank/backups")).is_err());
     }
 
     #[test]
