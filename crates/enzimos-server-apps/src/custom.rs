@@ -528,5 +528,51 @@ mod tests {
         assert_eq!(web["environment"]["PASSWORD"], "$${EXAMPLE}");
         assert_eq!(web["pull_policy"], "never");
         assert_eq!(web["user"], "123456:123456");
+        // Exercise the packaged parser when available, without a daemon.
+        if let Some(compose) = std::env::var_os("ENZIMOS_TEST_COMPOSE") {
+            use std::io::Write;
+            use std::process::{Command, Stdio};
+            let mut child = Command::new(compose)
+                .env_clear()
+                .env("EXAMPLE", "must-not-expand")
+                .args([
+                    "--project-name",
+                    "test",
+                    "--file",
+                    "-",
+                    "config",
+                    "--format",
+                    "json",
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(doc.to_string().as_bytes())
+                .unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert!(output.status.success());
+            let effective: Value = serde_json::from_slice(&output.stdout).unwrap();
+            let parsed = &effective["services"]["web"];
+            for field in [
+                "image",
+                "restart",
+                "read_only",
+                "cap_drop",
+                "pull_policy",
+                "user",
+            ] {
+                assert_eq!(parsed[field], web[field], "{field}");
+            }
+            // Config emits a reusable Compose document and escapes literal dollars again.
+            assert_eq!(
+                parsed["environment"]["PASSWORD"],
+                web["environment"]["PASSWORD"]
+            );
+        }
     }
 }
