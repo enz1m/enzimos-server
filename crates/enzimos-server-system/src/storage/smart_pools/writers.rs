@@ -65,18 +65,34 @@ impl Store {
             l.writers_active.is_none(),
             "drain and verify active writers before growth",
         )?;
-        activation::writable(pool, &l)?;
+        self.extend_home(base, area, delta, held_extents, &l)
+    }
+
+    fn extend_home(
+        &mut self,
+        base: &Revision,
+        area: &str,
+        delta: u64,
+        held_extents: &BTreeMap<String, u64>,
+        l: &Layout,
+    ) -> Result<Revision> {
+        let pool = &base.pool;
+        activation::writable(pool, l)?;
         let a = l
             .areas
             .iter()
             .find(|a| a.fs_uuid == area)
             .ok_or_else(|| invalid("missing writer home"))?;
-        require(eligible(&l, a), "unsupported writer geometry")?;
-        let steps = growth::exact_steps(pool, &l, a, delta, held_extents)?;
+        require(eligible(l, a), "unsupported writer geometry")?;
+        let steps = growth::exact_steps(pool, l, a, delta, held_extents)?;
         let digest = super::records::digest(&super::records::encode(&(base, &steps))?);
         self.check_loss(pool)?;
-        self.begin_job(base, &l, SmartOperation::SmartPoolGrow, &digest, steps)?;
-        self.resume_linux(pool)?;
+        let job = self.begin_job(base, l, SmartOperation::SmartPoolGrow, &digest, steps)?;
+        if l.writers_active.is_some() {
+            self.drive_writer_growth(job)?;
+        } else {
+            self.resume_linux(pool)?;
+        }
         let result = self.verified_layout(pool)?;
         let head = self
             .history(pool)?
@@ -190,11 +206,27 @@ impl Store {
     /// acquiring Store. A failed barrier, stale replica or ambiguous scrub
     /// must leave the open decision intact, even if both devices returned.
     fn verify_writer_epoch(&mut self, base: &Revision, observed: u64) -> Result<Revision> {
-        use super::linux::{command, mounted};
         let layout = self.verified_layout(&base.pool)?;
-        super::jobs::verify_layout(base, &layout)?;
+        self.verify_replicas(base, &layout, observed, None)?;
+        let closed = self.persist_epoch(base, &layout, None)?;
         require(
-            layout.writers_active.is_some() && !activation::degraded(&layout),
+            cohort::offline_generation(&base.pool)? == observed,
+            "loss during writer closure",
+        )?;
+        Ok(closed)
+    }
+
+    fn verify_replicas(
+        &self,
+        base: &Revision,
+        layout: &Layout,
+        observed: u64,
+        growing: Option<&super::jobs::Job>,
+    ) -> Result<()> {
+        use super::linux::{command, mounted};
+        super::jobs::verify_layout(base, layout)?;
+        require(
+            layout.writers_active.is_some() && !activation::degraded(layout),
             "no complete writer cohort",
         )?;
         for folder in &layout.folders {
@@ -210,7 +242,7 @@ impl Store {
                 mounted(&root, &a.fs_uuid, 5)? && activation::option(&root, "ro")?,
                 "verification requires offline read-only areas",
             )?;
-            if !eligible(&layout, a)
+            if !eligible(layout, a)
                 || !layout
                     .writers_active
                     .as_ref()
@@ -219,11 +251,32 @@ impl Store {
                 continue;
             }
             let checkpoint = || -> Result<(u64, String)> {
-                let live = activation::probe(&base.pool, &layout, a)?;
+                let live = activation::probe(&base.pool, layout, a)?;
                 require(
-                    live.status.writable && live.bindings == a.devices,
+                    live.status.writable && (live.bindings == a.devices || growing.is_some()),
                     "unverified recovery legs",
                 )?;
+                if let Some(job) = growing {
+                    // Only recorded old, LV-only and fully grown sizes are
+                    // admissible. probe already checked the device identities.
+                    let mut seen = std::collections::BTreeSet::new();
+                    for step in &job.steps {
+                        if let super::jobs::Step::Extend {
+                            member, area, from, ..
+                        } = step
+                        {
+                            require(
+                                area == &a.fs_uuid
+                                    && seen.insert(member)
+                                    && a.devices.get(member).is_some_and(|d| d.bytes == *from)
+                                    && growth::run(job, step, false)?
+                                        != super::jobs::Observation::Ambiguous,
+                                "unrecognized interrupted resize",
+                            )?;
+                        }
+                    }
+                    require(seen.len() == a.legs.len(), "incomplete growth ledger")?;
+                }
                 let mut generation = None;
                 for member in layout
                     .members
@@ -282,12 +335,55 @@ impl Store {
             cohort::offline_generation(&base.pool)? == observed,
             "loss during writer verification",
         )?;
-        let closed = self.persist_epoch(base, &layout, None)?;
+        Ok(())
+    }
+
+    fn replay_writer_growth(&mut self, job: super::jobs::Job, observed: u64) -> Result<()> {
+        let pool = job.pool.clone();
+        let base = job
+            .base
+            .as_ref()
+            .ok_or_else(|| invalid("missing growth base"))?;
+        let (_, area) = job
+            .layout
+            .writers_active
+            .clone()
+            .ok_or_else(|| invalid("missing writer epoch"))?;
+        let h = self.history(&pool)?;
+        if h.decided_job(&job) {
+            // Complete the already decided records. No filesystem mutation.
+            return self.resume_linux(&pool);
+        }
         require(
-            cohort::offline_generation(&base.pool)? == observed,
-            "loss during writer closure",
+            h.settled() && h.tip() == Some(base),
+            "unsettled growth history",
         )?;
-        Ok(closed)
+        self.check_loss(&pool)?;
+        super::readiness::detach_folders(&job.layout)?;
+        self.verify_replicas(base, &job.layout, observed, Some(&job))?;
+        let home = job
+            .layout
+            .areas
+            .iter()
+            .find(|a| a.fs_uuid == area)
+            .ok_or_else(|| invalid("lost resize area"))?;
+        let verified = activation::probe(&pool, &job.layout, home)?;
+        let root = activation::path(&pool, &area);
+        activation::isolated(&pool, &[&area], || {
+            require(
+                cohort::offline_generation(&pool)? == observed,
+                "loss before private resize",
+            )?;
+            self.check_loss(&pool)?;
+            verified.mount("rw,nodev,nosuid,noexec,subvolid=5", &root)?;
+            self.drive_writer_growth(job)?;
+            super::linux::command("umount", &[&root])?;
+            Ok(())
+        })?;
+        // Never publish the recovery mount. Verify the grown pair again
+        // through the normal read-only startup path before closing.
+        self.activate(&pool, false)?;
+        Ok(())
     }
 }
 
@@ -310,6 +406,12 @@ impl Store {
         self.activate(pool, false)?;
         stopped?;
         let observed = observed?;
+        if let Some(job) = self.pending_job(pool)?
+            && job.operation == SmartOperation::SmartPoolGrow
+            && job.layout.writers_active.is_some()
+        {
+            self.replay_writer_growth(job, observed)?;
+        }
         if let super::Assembly::Ready { revision, layout } = self.reconcile(pool)?
             && layout.writers_active.is_some()
         {

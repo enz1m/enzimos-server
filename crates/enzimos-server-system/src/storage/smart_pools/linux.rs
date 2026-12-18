@@ -465,6 +465,35 @@ impl Store {
                 super::activation::writable(pool, &j.layout)?;
             }
         }
+        self.drive_mounted(j)
+    }
+
+    /// The caller has either pinned an idle, authorized writer cohort or
+    /// verified the returning replicas and mounted them privately for replay.
+    pub(super) fn drive_writer_growth(&mut self, job: Job) -> Result<()> {
+        require(
+            job.operation == SmartOperation::SmartPoolGrow
+                && job.layout.writers_active.is_some()
+                && !super::activation::degraded(&job.layout)
+                && self.pending_job(&job.pool)?.as_ref() == Some(&job),
+            "not a live writer growth job",
+        )?;
+        self.check_loss(&job.pool)?;
+        let (_, area) = job
+            .layout
+            .writers_active
+            .as_ref()
+            .ok_or_else(|| invalid("missing active area"))?;
+        let root = super::activation::path(&job.pool, area);
+        require(
+            mounted(&root, area, 5)? && super::activation::option(&root, "rw")?,
+            "growth mount is not writable",
+        )?;
+        self.drive_mounted(job)
+    }
+
+    fn drive_mounted(&mut self, j: Job) -> Result<()> {
+        let pool = j.pool.as_str();
         let history = self.history(pool)?;
         let mut fingerprints = std::collections::BTreeMap::new();
         let evidence = |m: &Member| format!("pools/{pool}/{}-{}", j.id, m.records_guid);

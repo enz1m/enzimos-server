@@ -32,6 +32,7 @@ static POOLS: LazyLock<Mutex<Registry>> = LazyLock::new(Default::default);
 
 pub struct Cohort {
     pub revision: Revision,
+    head: Mutex<Revision>,
     pub area: String,
     epoch: String,
     gate: Mutex<Gate>,
@@ -83,6 +84,7 @@ impl Store {
         gate.open(epoch)
             .map_err(|_| invalid("invalid writer epoch"))?;
         let cohort = Arc::new(Cohort {
+            head: Mutex::new(revision.clone()),
             revision,
             area: area.into(),
             epoch: epoch.clone(),
@@ -117,10 +119,16 @@ impl Cohort {
     pub fn dispatch(&self) -> Option<Ticket> {
         self.gate.lock().ok()?.dispatch()
     }
+    pub fn head(&self) -> Result<Revision> {
+        self.head
+            .lock()
+            .map(|h| h.clone())
+            .map_err(|_| unavailable("writer head unavailable"))
+    }
     pub fn validate(&self, store: &Store) -> Result<Box<Layout>> {
         let pool = &self.revision.pool;
         let l = store.verified_layout(pool)?;
-        super::super::jobs::verify_layout(&self.revision, &l)?;
+        super::super::jobs::verify_layout(&self.head()?, &l)?;
         require(
             l.writers_active
                 .as_ref()
@@ -219,7 +227,7 @@ impl Cohort {
     /// Loss invalidation is independent of Store and may race either probe.
     pub fn authorize(&self, store: &Store, r: &Request) -> Result<(String, u64)> {
         let layout = self.validate(store)?;
-        super::super::readiness::writer_binding(store, &self.revision, &layout, r)
+        super::super::readiness::writer_binding(store, &self.head()?, &layout, r)
     }
 }
 
@@ -228,7 +236,7 @@ impl Cohort {
     /// displacement cost. The provider must supply a verified upper bound.
     pub fn serve(
         &self,
-        store: &Store,
+        store: &mut Store,
         ticket: Ticket,
         channel: super::channel::Channel,
         displaced: Option<u64>,
@@ -242,14 +250,59 @@ impl Cohort {
             }
             let layout = self.validate(store)?;
             let charge = budget::reserve(&request, displaced)?;
-            let decision = budget::assess(
-                &self.revision.pool,
-                &layout,
-                &self.area,
-                charge,
-                0,
-                &Default::default(),
-            )?;
+            let pool = &self.revision.pool;
+            let held = BTreeMap::new();
+            let mut preferred = budget::watermark(charge.data, 0, 0)?;
+            if readiness::qualification_guest()
+                && std::path::Path::new("/root/spf/grow-on-write").is_file()
+                && request.bytes > 0
+            {
+                preferred = 1 << 30;
+            }
+            let mut decision = budget::assess(pool, &layout, &self.area, charge, preferred, &held)?;
+            if let Capacity::Grow(delta) = decision {
+                // A scheduled turn has no permit yet. All earlier completions
+                // have left Samba's queue handoff. No waiting under Store.
+                let current = self.head()?;
+                require(
+                    self.gate
+                        .lock()
+                        .map_err(|_| unavailable("writer gate unavailable"))?
+                        .live(ticket, &self.epoch),
+                    "withdrawn before resize",
+                )?;
+                let start = std::time::Instant::now();
+                let grown = (|| {
+                    let head = store.extend_home(&current, &self.area, delta, &held, &layout)?;
+                    require(
+                        head.generation == current.generation + 1
+                            && head.parent.as_ref() == Some(&current.digest),
+                        "growth decision changed",
+                    )?;
+                    let next = store.verified_layout(pool)?;
+                    super::super::jobs::verify_layout(&head, &next)?;
+                    require(
+                        next.writers_active == layout.writers_active
+                            && next.folders == layout.folders,
+                        "growth changed writer scope",
+                    )?;
+                    readiness::advance_writers(&current, &head, &next)?;
+                    *self
+                        .head
+                        .lock()
+                        .map_err(|_| unavailable("writer head unavailable"))? = head;
+                    require(
+                        self.authorize(store, &request)? == binding,
+                        "grant changed during growth",
+                    )?;
+                    tracing::info!(%pool, delta, millis = start.elapsed().as_millis() as u64,"Smart writer growth");
+                    budget::assess(pool, &next, &self.area, charge, 0, &held)
+                })();
+                if grown.is_err() {
+                    fence(pool);
+                }
+                decision = grown?;
+            }
             Ok((binding, decision))
         })();
         let binding = match preflight {
@@ -330,7 +383,7 @@ impl Pending {
                 .displacement(|| super::super::audit::displacement(pool, &folder))?;
             Ok((store, cost))
         })();
-        let (store, cost) = match prepared {
+        let (mut store, cost) = match prepared {
             Ok(v) => v,
             Err(e) => {
                 // No permit was sent. This turn can be released immediately.
@@ -343,8 +396,8 @@ impl Pending {
                 return Err(e);
             }
         };
-        cohort.serve(&store, ticket, client, Some(cost))?;
-        super::super::boundary("writer-handoff", cohort.revision.generation);
+        cohort.serve(&mut store, ticket, client, Some(cost))?;
+        super::super::boundary("writer-handoff", cohort.head()?.generation);
         Ok(())
     }
 }

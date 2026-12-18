@@ -442,7 +442,7 @@ impl Store {
         require(verified.status.readable, "unreadable folder")?;
         let editors = if qualification_guest()
             && super::writers::cohort::Cohort::lookup(&revision.pool)
-                .is_some_and(|c| c.revision == *revision && c.area == f.area)
+                .is_some_and(|c| c.head().is_ok_and(|h| h == *revision) && c.area == f.area)
         {
             f.grants
                 .iter()
@@ -794,4 +794,28 @@ pub(super) fn bound_folder(id: &str) -> Result<(String, Folder)> {
     let binding = read(id)?;
     binding.validate(id)?;
     Ok((binding.pool_id, binding.folder))
+}
+
+/// Rebind only unchanged live trees. A partial runtime-file replacement is
+/// never enough to grant access. The caller fences on any failed advance.
+pub(super) fn advance_writers(old: &Revision, new: &Revision, layout: &Layout) -> Result<()> {
+    let _lock = runtime()?;
+    require(
+        old.pool == new.pool && new.parent.as_ref() == Some(&old.digest),
+        "unrelated writer heads",
+    )?;
+    for id in active()? {
+        let mut b = read(&id)?;
+        if b.pool_id != old.pool {
+            continue;
+        }
+        b.verify(&id)?;
+        require(
+            b.generation == old.generation && layout.folders.contains(&b.folder),
+            "live folder changed during resize",
+        )?;
+        b.generation = new.generation;
+        replace(&format!("{ROOT}/{id}.json"), &super::records::encode(&b)?)?;
+    }
+    Ok(())
 }
