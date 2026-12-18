@@ -51,6 +51,48 @@ fn secrets(kind: &str) -> &'static [&'static str] {
     }
 }
 
+/// Settings that say where a kind sends: a stored secret goes only where it
+/// was entered for. Changing any of these needs the secrets again.
+fn destination(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "smtp" => &["host", "port", "security", "user"],
+        "ntfy" | "gotify" => &["server"],
+        "webhook" => &["url"],
+        "telegram" => &["chat"],
+        _ => &[],
+    }
+}
+
+fn normalized(v: Option<&Value>) -> String {
+    v.and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
+}
+
+/// An error's text without any of the agent's secret values.
+fn without_secrets(agent: &Stored, text: &str) -> String {
+    let mut out = text.to_owned();
+    for key in secrets(&agent.kind) {
+        if let Some(value) = agent.text(key).filter(|v| v.len() >= 3) {
+            out = out.replace(value, "[hidden]");
+            let encoded: String = value
+                .bytes()
+                .map(|b| {
+                    if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+                        (b as char).to_string()
+                    } else {
+                        format!("%{b:02X}")
+                    }
+                })
+                .collect();
+            out = out.replace(&encoded, "[hidden]");
+        }
+    }
+    out
+}
+
 /// Settings each kind needs.
 fn required(kind: &str) -> &'static [&'static str] {
     match kind {
@@ -237,6 +279,23 @@ fn merge(req: AgentRequest, old: Option<Stored>) -> Result<Stored> {
         return Err(bad(format!("unknown event {e}")));
     }
     let mut config = old.as_ref().map(|o| o.config.clone()).unwrap_or_default();
+    // A new destination doesn't inherit the old one's secrets.
+    let moved = old.as_ref().is_some_and(|o| {
+        destination(&req.kind).iter().any(|k| {
+            req.config.contains_key(*k)
+                && normalized(o.config.get(*k)) != normalized(req.config.get(*k))
+        })
+    });
+    if moved {
+        for key in secrets(&req.kind) {
+            config.remove(*key);
+        }
+    }
+    for key in req.clear.iter().flatten() {
+        if secrets(&req.kind).contains(&key.as_str()) {
+            config.remove(key);
+        }
+    }
     for (key, value) in req.config {
         let Some(text) = value.as_str() else {
             return Err(bad(format!("{key} is text")));
@@ -261,8 +320,21 @@ fn merge(req: AgentRequest, old: Option<Stored>) -> Result<Stored> {
     };
     for key in required(&agent.kind) {
         if agent.text(key).is_none() {
-            return Err(bad(format!("{key} is needed")));
+            return Err(bad(if moved && secrets(&agent.kind).contains(key) {
+                format!("{key} is needed again for the new destination")
+            } else {
+                format!("{key} is needed")
+            }));
         }
+    }
+    if moved
+        && agent.kind == "smtp"
+        && agent.text("user").is_some()
+        && agent.text("password").is_none()
+    {
+        return Err(bad(
+            "password is needed again for the new destination".into()
+        ));
     }
     // The message must be buildable: addresses parse, URLs are http(s).
     build(&agent, &Message::test("check"))?;
@@ -571,10 +643,11 @@ fn build(agent: &Stored, m: &Message) -> Result<Outgoing> {
 
 /// Sends one message through one agent; the error says what went wrong.
 async fn deliver(agent: Stored, message: Message) -> std::result::Result<(), String> {
-    let outgoing = build(&agent, &message).map_err(|e| e.message)?;
+    let outgoing = build(&agent, &message).map_err(|e| without_secrets(&agent, &e.message))?;
     tokio::task::spawn_blocking(move || send(outgoing))
         .await
         .map_err(|e| e.to_string())?
+        .map_err(|e| without_secrets(&agent, &e))
 }
 
 fn send(outgoing: Outgoing) -> std::result::Result<(), String> {
@@ -856,10 +929,94 @@ mod tests {
                 .as_object()
                 .unwrap()
                 .clone(),
+            clear: None,
         };
         let merged = merge(req, Some(old)).unwrap();
         assert_eq!(merged.text("token"), Some("keep"));
         assert_eq!(merged.text("topic"), Some("u"));
+    }
+
+    fn request(kind: &str, config: Value) -> AgentRequest {
+        AgentRequest {
+            name: "phone".into(),
+            kind: kind.into(),
+            enabled: true,
+            min_level: NotificationLevel::Info,
+            events: vec!["pools".into()],
+            config: config.as_object().unwrap().clone(),
+            clear: None,
+        }
+    }
+
+    #[test]
+    fn a_new_destination_doesn_t_get_the_old_secrets() {
+        let old = agent(
+            "gotify",
+            json!({ "server": "https://gotify.home", "token": "keep" }),
+        );
+        // Same server: the token stays.
+        let same = merge(
+            request(
+                "gotify",
+                json!({ "server": "https://gotify.home/", "token": "" }),
+            ),
+            Some(old.clone()),
+        )
+        .unwrap();
+        assert_eq!(same.text("token"), Some("keep"));
+        // Another server: the token must be entered again.
+        let moved = merge(
+            request(
+                "gotify",
+                json!({ "server": "https://evil.example", "token": "" }),
+            ),
+            Some(old.clone()),
+        );
+        assert!(moved.unwrap_err().message.contains("again"));
+        let entered = merge(
+            request(
+                "gotify",
+                json!({ "server": "https://evil.example", "token": "new" }),
+            ),
+            Some(old.clone()),
+        )
+        .unwrap();
+        assert_eq!(entered.text("token"), Some("new"));
+        let smtp = agent(
+            "smtp",
+            json!({ "host": "mail.home", "port": "587", "security": "starttls", "user": "me", "password": "pw", "from": "a@b.c", "to": "d@e.f" }),
+        );
+        let moved = merge(
+            request(
+                "smtp",
+                json!({ "host": "mail.evil", "port": "587", "security": "starttls", "user": "me", "password": "", "from": "a@b.c", "to": "d@e.f" }),
+            ),
+            Some(smtp.clone()),
+        );
+        assert!(moved.is_err());
+        let downgraded = merge(
+            request(
+                "smtp",
+                json!({ "host": "mail.home", "port": "587", "security": "none", "user": "me", "password": "", "from": "a@b.c", "to": "d@e.f" }),
+            ),
+            Some(smtp),
+        );
+        assert!(
+            downgraded.is_err(),
+            "a change of security is a new destination"
+        );
+        // Cleared on request.
+        let mut clear = request("gotify", json!({ "server": "https://gotify.home" }));
+        clear.clear = Some(vec!["token".into()]);
+        assert!(
+            merge(clear, Some(old.clone())).is_err(),
+            "gotify needs its token"
+        );
+        // Errors don't carry the secret.
+        assert_eq!(
+            without_secrets(&old, "403 for https://gotify.home/message?token=keep"),
+            "403 for https://gotify.home/message?token=[hidden]"
+        );
     }
 
     #[test]

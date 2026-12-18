@@ -373,6 +373,15 @@ pub(crate) fn parse(params: &Value, old: &Settings) -> Result<Settings, Refusal>
         };
         s.user = text("user");
         s.port = params["port"].as_u64().map_or(NUT_PORT, |p| p as u16);
+        // The saved password goes only to the UPS it was entered for.
+        let moved = old.mode != "network"
+            || old.host != s.host
+            || old.port != s.port
+            || old.name != s.name
+            || old.user != s.user;
+        if moved {
+            s.password = String::new();
+        }
         if !text("password").is_empty() {
             s.password = text("password");
         }
@@ -640,5 +649,34 @@ mod tests {
         )
         .unwrap();
         assert!(!s.share, "only a USB UPS is shared");
+    }
+
+    #[test]
+    fn a_new_network_ups_needs_its_password_again() {
+        let old = parse(
+            &json!({"mode": "network", "host": "nas.lan", "user": "mon", "password": "pw"}),
+            &Settings::default(),
+        )
+        .unwrap();
+        let same = parse(
+            &json!({"mode": "network", "host": "nas.lan", "user": "mon", "password": ""}),
+            &old,
+        )
+        .unwrap();
+        assert_eq!(same.password, "pw");
+        assert!(
+            parse(
+                &json!({"mode": "network", "host": "other.lan", "user": "mon", "password": ""}),
+                &old
+            )
+            .is_err()
+        );
+        assert!(
+            parse(
+                &json!({"mode": "network", "host": "nas.lan", "user": "admin", "password": ""}),
+                &old
+            )
+            .is_err()
+        );
     }
 }

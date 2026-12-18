@@ -5,4 +5,8 @@ import type { NotificationLevel } from "./NotificationLevel";
  * `POST /api/v1/alerts/agents` and `PUT /api/v1/alerts/agents/{id}`. A
  * secret left empty keeps its stored value.
  */
-export type AgentRequest = { name: string, kind: string, enabled: boolean, minLevel: NotificationLevel, events: Array<string>, config: Record<string, string>, };
+export type AgentRequest = { name: string, kind: string, enabled: boolean, minLevel: NotificationLevel, events: Array<string>, config: Record<string, string>, 
+/**
+ * Secret settings to clear rather than keep.
+ */
+clear?: Array<string>, };

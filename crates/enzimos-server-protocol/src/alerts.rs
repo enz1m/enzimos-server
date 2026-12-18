@@ -67,6 +67,10 @@ pub struct AgentRequest {
     pub events: Vec<String>,
     #[ts(type = "Record<string, string>")]
     pub config: serde_json::Map<String, serde_json::Value>,
+    /// Secret settings to clear rather than keep.
+    #[serde(default)]
+    #[ts(optional)]
+    pub clear: Option<Vec<String>>,
 }
 
 /// `GET`/`PUT /api/v1/alerts/settings`.
