@@ -654,7 +654,7 @@ async fn download(state: &AppState, body: Value, auth: &Auth) -> (StatusCode, Ve
 async fn a_configuration_backup_sets_up_a_new_server() {
     let (state, system) = fixture();
     let anna = admin(&state).await;
-    let root_part = json!({"version": 2, "storage": {"pools": [{"name": "tank"}], "shares": [{"name": "media"}]}, "apps": [], "ups": {"mode": "usb"}});
+    let root_part = json!({"version": 2, "storage": {"pools": [{"name": "tank"}], "shares": [{"name": "media"}]}, "apps": [], "ups": {"mode": "usb"}, "users": [{"name": "anna", "uid": 20001}]});
     system.set("export-config", root_part.clone());
     let passphrase = "a long backup passphrase";
     let (status, _) = download(
@@ -791,7 +791,7 @@ async fn a_large_backup_can_be_read_back() {
         .collect();
     system.set(
         "export-config",
-        json!({"version": 2, "storage": {"pools": [], "shares": []}, "apps": apps}),
+        json!({"version": 2, "storage": {"pools": [], "shares": []}, "apps": apps, "users": [{"name": "anna", "uid": 20001}]}),
     );
     let (status, file) = download(
         &state,

@@ -276,7 +276,7 @@ struct RestoreRequest {
 }
 
 /// Checks the API's part of a backup before anything changes.
-pub fn validate_api(api: &Value) -> Result<()> {
+pub fn validate_api(api: &Value, system: &Value) -> Result<()> {
     let invalid = |what: &str| Error::bad_request("backup-invalid", what.to_owned());
     let accounts = api["accounts"]
         .as_array()
@@ -288,10 +288,31 @@ pub fn validate_api(api: &Value) -> Result<()> {
         let hash = a["passwordHash"].as_str().unwrap_or_default();
         if !crate::auth::valid_name(name)
             || !["admin", "member"].contains(&role)
-            || !hash.starts_with("$argon2")
+            || !usable_hash(hash)
             || names.contains(&name)
         {
             return Err(invalid("an account in the backup is malformed"));
+        }
+        // A second factor or recovery code that can't be read would be
+        // dropped silently; the account would lose it.
+        if a["totpSecret"].as_str().is_some_and(|t| {
+            BASE64
+                .decode(t.as_bytes())
+                .map_or(true, |k| !(10..=64).contains(&k.len()))
+        }) || !a["totpSecret"].is_null() && !a["totpSecret"].is_string()
+        {
+            return Err(invalid("an account's two-step sign-in is malformed"));
+        }
+        if a["recoveryCodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|c| {
+                c.as_str()
+                    .is_none_or(|c| BASE64.decode(c.as_bytes()).is_err())
+            })
+        {
+            return Err(invalid("an account's recovery codes are malformed"));
         }
         if a["sharePassword"]
             .as_str()
@@ -306,6 +327,23 @@ pub fn validate_api(api: &Value) -> Result<()> {
         .any(|a| a["role"] == "admin" && a["disabled"] != true)
     {
         return Err(invalid("the backup has no administrator"));
+    }
+    // Every account has its server login in the root part and nothing else
+    // does: otherwise a login would be made again with a new id, and the
+    // account's files on the pools would belong to someone else.
+    let mut logins: Vec<&str> = system["users"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|u| u["name"].as_str())
+        .collect();
+    logins.sort_unstable();
+    let mut wanted = names.clone();
+    wanted.sort_unstable();
+    if logins != wanted {
+        return Err(invalid(
+            "the backup's accounts and server logins don't match",
+        ));
     }
     for g in api["agents"].as_array().into_iter().flatten() {
         let kind = g["kind"].as_str().unwrap_or_default();
@@ -383,7 +421,7 @@ fn import_api(
         let hash = a["passwordHash"].as_str().unwrap_or_default();
         if !crate::auth::valid_name(name)
             || !["admin", "member"].contains(&role)
-            || !hash.starts_with("$argon2")
+            || !usable_hash(hash)
         {
             return Err(Error::bad_request(
                 "backup-invalid",
@@ -458,6 +496,16 @@ fn import_api(
     Ok(Some(out))
 }
 
+/// An argon2id hash in full PHC form, with its salt and output: one the
+/// server can check a password against.
+fn usable_hash(hash: &str) -> bool {
+    argon2::PasswordHash::new(hash).is_ok_and(|h| {
+        h.algorithm.as_str() == "argon2id"
+            && h.salt.is_some()
+            && h.hash.is_some_and(|o| o.len() >= 16)
+    })
+}
+
 /// The settings key that records which restore made the accounts.
 const RESTORE_ID: &str = "restore_id";
 
@@ -511,7 +559,7 @@ async fn restore(
     }
     let code = req.setup_token.trim().to_owned();
     if !req.apply {
-        validate_api(&bundle["api"])?;
+        validate_api(&bundle["api"], &bundle["system"])?;
         let mut out = summary(&bundle);
         // The root service checks its part the same way it will restore it:
         // what comes back, and which pools' disks are connected.
@@ -526,7 +574,7 @@ async fn restore(
         out["appsWaiting"] = checked["appsWaiting"].clone();
         return Ok(Json(out));
     }
-    validate_api(&bundle["api"])?;
+    validate_api(&bundle["api"], &bundle["system"])?;
     // Released when the restore ends, also when the request is cancelled.
     let _reserved = state.reserve_setup().ok_or_else(|| {
         Error::new(
@@ -693,6 +741,35 @@ mod tests {
     const HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHQ$aGFzaGhhc2hoYXNoaGFzaA";
 
     #[test]
+    fn a_backup_must_hold_usable_matching_accounts() {
+        let account = |hash: &str| json!({"name": "anna", "role": "admin", "passwordHash": hash});
+        let logins = json!({"users": [{"name": "anna", "uid": 20001}]});
+        let check = |a: Value, system: &Value| validate_api(&json!({"accounts": [a]}), system);
+        assert!(check(account(HASH), &logins).is_ok());
+        // Hashes nobody could sign in with.
+        for bad in [
+            "$argon2",
+            "$argon2id$v=19$x",
+            "$2b$12$abcdefghijklmnopqrstuv",
+            "$argon2i$v=19$m=19456,t=2,p=1$c29tZXNhbHQ$aGFzaGhhc2hoYXNoaGFzaA",
+        ] {
+            assert!(check(account(bad), &logins).is_err(), "{bad}");
+        }
+        // A second factor or recovery codes that can't be read.
+        let mut totp = account(HASH);
+        totp["totpSecret"] = json!("not base64!");
+        assert!(check(totp, &logins).is_err());
+        let mut codes = account(HASH);
+        codes["recoveryCodes"] = json!(["%%%"]);
+        assert!(check(codes, &logins).is_err());
+        // Accounts and server logins must match both ways.
+        assert!(check(account(HASH), &json!({"users": []})).is_err());
+        let extra =
+            json!({"users": [{"name": "anna", "uid": 20001}, {"name": "ben", "uid": 20002}]});
+        assert!(check(account(HASH), &extra).is_err());
+    }
+
+    #[test]
     fn a_cancelled_setup_or_restore_frees_its_slot() {
         let state = AppState::for_tests(None).0;
         let held = state.reserve_setup().unwrap();
@@ -749,8 +826,8 @@ mod tests {
         use axum::http::Request;
         use tower::ServiceExt;
         let state = AppState::for_tests(None).0;
-        let bundle = json!({"format": FORMAT, "version": VERSION, "system": {},
-            "api": {"accounts": [{"name": "anna", "role": "admin", "passwordHash": "$argon2id$v=19$x"}]}});
+        let bundle = json!({"format": FORMAT, "version": VERSION, "system": {"users": [{"name": "anna", "uid": 20001}]},
+            "api": {"accounts": [{"name": "anna", "role": "admin", "passwordHash": HASH}]}});
         let file = encrypt("a long backup passphrase", bundle.to_string().as_bytes()).unwrap();
         // Another restore holds the reservation.
         state
