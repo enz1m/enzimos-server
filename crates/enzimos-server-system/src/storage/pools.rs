@@ -250,6 +250,12 @@ impl Provider for PoolCreate {
                 "pool names are lowercase letters, digits, - and _".into(),
             ));
         }
+        if super::reserved_pool_name(name) {
+            return Err(Refusal(
+                "request-invalid",
+                format!("{name} is a name ZFS keeps for itself; choose another"),
+            ));
+        }
         let (kind, layout) = param_layout(params)?;
         let durable = self.state.durable();
         if durable.pools.iter().any(|p| p.name == name)

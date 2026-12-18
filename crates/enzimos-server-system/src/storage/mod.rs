@@ -74,6 +74,15 @@ pub fn valid_name(name: &str) -> bool {
         && bytes.all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_'))
 }
 
+/// Pool names ZFS keeps for itself: `zpool create` refuses them.
+pub fn reserved_pool_name(name: &str) -> bool {
+    ["mirror", "raidz", "draid", "spare"]
+        .iter()
+        .any(|p| name.starts_with(p))
+        || name == "log"
+        || (name.starts_with('c') && name[1..].starts_with(|c: char| c.is_ascii_digit()))
+}
+
 pub(crate) fn param_str<'a>(params: &'a serde_json::Value, key: &str) -> Result<&'a str, Refusal> {
     params[key]
         .as_str()
@@ -82,6 +91,18 @@ pub(crate) fn param_str<'a>(params: &'a serde_json::Value, key: &str) -> Result<
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn names_zfs_keeps_are_refused() {
+        for name in [
+            "spare", "spares", "mirror2", "raidz", "draid1", "log", "c0", "c1t0",
+        ] {
+            assert!(super::reserved_pool_name(name), "{name}");
+        }
+        for name in ["tank", "logs", "cold", "extra", "c", "cache"] {
+            assert!(!super::reserved_pool_name(name), "{name}");
+        }
+    }
+
     #[test]
     fn names() {
         for good in ["tank", "media-2", "a_b", "x"] {
