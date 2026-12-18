@@ -42,6 +42,21 @@ for i,name in enumerate(users):
  sp.run(['smbpasswd','-s','-a',name],input=(pw+'\n')*2,text=True,check=True)
  accounts[name]=pw
 uids={secrets.token_hex(16):name for name in users}
+if os.getenv('ACLFAIL'):
+ # Unmanaged content requires reconciliation and cannot be overwritten.
+ (src/'existing').write_bytes(b'preserve')
+ try:
+  op("smart-folder-share",pool=p,folder=f,users=users,principals=uids,editors=users[:2])
+ except AssertionError as exc:
+  assert 'existing content requires permission reconciliation' in str(exc),exc
+ else:raise AssertionError('unexpected authorization')
+ sp.run(["busctl","--timeout=90","call",bus,"/dev/enzim/ServerSystem1",bus,"RefreshSmartShares","s",json.dumps(uids)],check=True)
+ config=pathlib.Path('/run/enzimos-server-system/smart/smb-smart.conf').read_text()
+ assert 'sp-'+f in config and 'write list' not in config and 'enzimos:folder' not in config
+ flags=sp.check_output(['findmnt','-rn','-o','OPTIONS','--mountpoint','/srv/pools/pool/docs'],text=True)
+ assert 'ro' in flags.strip().split(',') and (src/'existing').read_bytes()==b'preserve'
+ print('PASS refused unverified permissions even after explicit refresh')
+ raise SystemExit(0)
 op("smart-folder-share",pool=p,folder=f,users=users,principals=uids,editors=users[:2])
 def smb(name,cmd,deny=False):
  r=sp.run(['smbclient','//127.0.0.1/sp-'+f,'-U',name,'-m','SMB3','-c',cmd],capture_output=True,env=dict(os.environ,PASSWD=accounts[name]),timeout=95)
@@ -124,6 +139,9 @@ if os.getenv('LOAD'):
  import concurrent.futures,threading
  n=int(os.environ['LOAD'])
  assert 1<=n<=600
+ import shutil
+ print("GUEST AVAILABLE",shutil.disk_usage(".").free)
+ assert shutil.disk_usage(".").free >= ((5*n+512)<<20)
  def digest_of(path):
   with open(path,'rb') as file:return hashlib.file_digest(file,'sha256').hexdigest()
  print('DIRTY',pathlib.Path('/proc/sys/vm/dirty_bytes').read_text().strip())
@@ -147,3 +165,52 @@ if os.getenv('LOAD'):
   list(executor.map(load,range(4)))
  print(sp.check_output(['btrfs','filesystem','show','--raw',str(src.parent)],text=True))
  os.sync()
+ if os.getenv('EDIT'):
+  original=digest_of('src0')
+  smb('ben','rename file0 backup')
+  assert digest_of(src/'backup')==original and not (src/'file0').exists()
+  piece=pathlib.Path('piece')
+  piece.write_bytes(pathlib.Path('src0').read_bytes()[:8<<20])
+  smb('alice','put piece file0')
+  assert digest_of(src/'file0')==digest_of(piece)
+  # Use an explicit remote offset. The pinned smbclient reput command
+  # seeks its local source but passes zero as the remote start offset.
+  import ctypes as c
+  lib=c.CDLL('libsmbclient.so.0',use_errno=True)
+  auth=c.CFUNCTYPE(None,c.c_char_p,c.c_char_p,*([c.c_void_p,c.c_int]*3))
+  @auth
+  def login(server,share,domain,nd,user,nu,password,np):
+   for ptr,size,value in [(domain,nd,'WORKGROUP'),(user,nu,'ben'),(password,np,accounts['ben'])]:
+    raw=value.encode()+bytes(1)
+    if len(raw)<=size:c.memmove(ptr,raw,len(raw))
+  assert lib.smbc_init(login,0)==0
+  lib.smbc_lseek.restype=c.c_longlong
+  lib.smbc_write.restype=c.c_ssize_t
+  fd=lib.smbc_open(('smb://127.0.0.1/sp-'+f+'/file0').encode(),os.O_RDWR,0)
+  assert fd>=0,c.get_errno()
+  expected=piece.read_bytes()
+  for pos,block in [(len(expected),b'editor append'),(17,b'in-place edit')]:
+   assert lib.smbc_lseek(fd,c.c_longlong(pos),os.SEEK_SET)==pos
+   assert lib.smbc_write(fd,block,c.c_size_t(len(block)))==len(block),c.get_errno()
+   expected=expected[:pos]+block+expected[pos+len(block):]
+  assert lib.smbc_close(fd)==0
+  assert (src/'file0').read_bytes()==expected
+  smb('ben','put payload file0')
+  assert (src/'file0').read_bytes()==data
+  smb('alice','del file0')
+  assert not (src/'file0').exists()
+  smb('alice','rename backup file0')
+  assert digest_of(src/'file0')==original and not (src/'backup').exists()
+  os.sync()
+  print('PASS cross-account rename, append, truncate, delete and restore',original)
+if os.getenv('RETIRE'):
+ smb('ben','put payload saved')
+ keep={k:v for k,v in uids.items() if v!='ben'}
+ result=op('smart-folder-share',pool=p,folder=f,users=list(keep.values()),principals=keep)
+ assert result['readOnly']
+ smb('ben','get saved forbidden',True)
+ smb('alice','get saved copy')
+ smb('alice','put payload overwrite',True)
+ assert pathlib.Path('copy').read_bytes()==data
+ assert not pathlib.Path('forbidden').exists() and not (src/'overwrite').exists()
+ print('PASS retired active writer, revoked editor denied, remaining editor read-only')

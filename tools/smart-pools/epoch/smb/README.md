@@ -50,3 +50,27 @@ sizes with the two recorded starting sizes. The initial reserve can already
 have grown when the first client is admitted. After the cut, require the
 usual blocked-write interval, clean verification and the prior SMB witness.
 The pending write was never acknowledged.
+
+## Acknowledged load and file operations
+
+On the isolated Dell runner, use TIMEOUT=5600 with M1-M3Load for the
+32 MiB smoke or M1-M3FullLoad for four independent 600 MiB uploads.
+Store the original unfiltered console log. Only a client success followed
+by a matching SHA-256 after reset counts. M1-M3Edit also tests explicit
+offset writes via libsmbclient, replacement, deletion and rename.
+M1-M3Retire changes access while the writer epoch is still active.
+
+Run receipt-check.py with the enzimOS Server evidence directory and one
+or more load attempt IDs. Run budget-report.py with one attempt directory
+beneath smart-pools/m0a/results/attempts. It checks each admission against
+the charged budget and reports live growth latency in milliseconds.
+The initial pre-publication expansion is outside that latency sample.
+The nearest-rank p99 on fewer than 100 observations is the maximum.
+Metadata backing includes a physical reserve on both legs. Neither this
+calculation nor a passing upload proves kernel allocation under arbitrary
+fragmentation. Do not treat this guest workload as a bandwidth claim.
+
+M1-M3Acl deliberately puts an unmanaged file in the unpublished folder
+before requesting editors. Verify the setup error, explicitly refresh the
+shares and inspect both the effective include and mount. No write list or
+writable mount may appear. This is a refusal test, not permission migration.
