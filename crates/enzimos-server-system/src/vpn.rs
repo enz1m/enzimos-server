@@ -336,7 +336,7 @@ fn rules(s: &Settings, links: &[(String, String)]) -> String {
     out
 }
 
-fn nft(script: &str) -> Result<(), Refusal> {
+pub(crate) fn nft(script: &str) -> Result<(), Refusal> {
     let mut child = Command::new("nft")
         .args(["-f", "-"])
         .stdin(Stdio::piped())

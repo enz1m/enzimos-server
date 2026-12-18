@@ -314,6 +314,18 @@ async fn main() -> ExitCode {
     if state_dir == std::path::Path::new("/var/lib/enzimos-server-system") {
         tokio::spawn(async {
             loop {
+                let sharing = !shares::list(&StateFiles::system()).is_empty();
+                if let Err(e) = enzimos_server_system::network::discovery::refresh(sharing) {
+                    tracing::warn!(%e,"discovery");
+                }
+                if let Err(e) = enzimos_server_system::network::maintain_bridge().await {
+                    tracing::warn!(%e,"bridge rule");
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+            }
+        });
+        tokio::spawn(async {
+            loop {
                 if let Err(e) = enzimos_server_system::network::recover_expired().await {
                     tracing::warn!(%e,"network recovery");
                 }

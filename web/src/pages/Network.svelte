@@ -228,7 +228,7 @@
       <Row icon={i.kind === "wifi" ? "network" : "network"} title={`${i.name} · ${kindLabel(i)}`} subtitle={subtitle(i)} detail={i.addresses.filter((a) => a.includes(":") && !a.startsWith("fe80")).join(", ") || undefined}>
         {#snippet trailing()}
           {#if i.primary}<Badge tone="accent">{t("net-primary")}</Badge>{/if}
-          {#if i.managed && i.name !== "enzimos-lan"}<Button onclick={() => ((removing = i), (removeOpen = true))}>{t("net-remove")}</Button>{/if}
+          {#if i.managed && !i.portOf && i.name !== "enzimos-lan" && !shown.some(child => child.vlan?.parent === i.name)}<Button onclick={() => ((removing = i), (removeOpen = true))}>{t("net-remove")}</Button>{/if}
           {#if !i.portOf && i.profile}<Button onclick={() => editAddress(i)}>{t("net-settings")}</Button>{/if}
         {/snippet}
       </Row>

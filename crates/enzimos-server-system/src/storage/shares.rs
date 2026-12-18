@@ -219,11 +219,10 @@ pub fn apply(state: &StateFiles) -> Result<(), Refusal> {
             let _ = try_run("firewall-offline-cmd", &["--zone=enzimos-server", &service]);
         }
     }
+    crate::network::discovery::refresh(!shares.is_empty())?;
     if shares.is_empty() {
         let _ = try_run("systemctl", &["disable", "--now", "smb.service"]);
-        let _ = try_run("systemctl", &["disable", "--now", "wsdd.service"]);
     } else {
-        let _ = try_run("systemctl", &["enable", "--now", "wsdd.service"]);
         run(
             "share-config-failed",
             "systemctl",

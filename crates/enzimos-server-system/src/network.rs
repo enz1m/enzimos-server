@@ -9,7 +9,9 @@
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
+pub mod discovery;
 mod journal;
+mod topology;
 use journal::{pending, saved};
 use tokio::sync::Mutex;
 
@@ -621,6 +623,7 @@ fn waiting(id: &str) -> Result<Pending, Refusal> {
 async fn rollback(p: &Pending) -> Result<(), Refusal> {
     let result = checkpoint_call("CheckpointRollback", &p.checkpoint).await;
     journal::restore_files(p)?;
+    topology::bridge_rule(p.before.originals.contains_key(LAN_BRIDGE))?;
     nmcli(&s(&["connection", "reload"]))?;
     // NetworkManager may have fired its own timer already. If it cannot
     // verify rollback, restart it against the durable confirmed profiles.
@@ -660,6 +663,7 @@ pub async fn decide(id: &str, keep: bool) -> Result<Value, Refusal> {
             confirmed.originals.insert(name.clone(), originals.clone());
         }
     }
+    topology::bridge_rule(confirmed.originals.contains_key(LAN_BRIDGE))?;
     journal::sync_profiles()?;
     journal::save(&confirmed)?;
     waiting(id)?;
@@ -805,6 +809,7 @@ pub fn plan_change(params: &Value) -> Result<Value, Refusal> {
             if !i.managed {
                 return Err(bad(format!("{name} wasn't made here")));
             }
+            topology::removable(i)?;
             plan["interface"] = json!(name);
             plan["kind"] = json!(i.kind);
             plan["ports"] = json!(i.ports);
@@ -1026,7 +1031,7 @@ fn apply(plan: &Value) -> Result<Saved, Refusal> {
             } else {
                 let _ = nmcli(&s(&["--wait", "30", "connection", "up", &carried.uuid]));
             }
-            allow_bridged_forwarding();
+
             keep.originals.insert(
                 LAN_BRIDGE.to_owned(),
                 BTreeMap::from([(port.to_owned(), carried.uuid)]),
@@ -1035,6 +1040,7 @@ fn apply(plan: &Value) -> Result<Saved, Refusal> {
         "remove" => {
             let name = param_str(plan, "interface")?;
             let i = find(&all, name)?.clone();
+            topology::removable(&i)?;
             let mut originals = saved()?.originals.get(name).cloned().unwrap_or_default();
             let carrier = originals
                 .remove(CARRIER)
@@ -1112,22 +1118,15 @@ fn connections() -> Vec<Profile> {
         .collect()
 }
 
-/// Lets frames that cross a host bridge through Docker's forwarding policy,
-/// with the same rule the VM manager adds. Idempotent; nothing without Docker.
-pub fn allow_bridged_forwarding() {
-    if try_run("iptables", &["-w", "-n", "-L", "DOCKER-USER"]).is_none() {
-        return;
+pub async fn maintain_bridge() -> Result<(), Refusal> {
+    let _guard = LOCK.lock().await;
+    if pending()?.is_none() {
+        let managed = saved()?.originals.contains_key(LAN_BRIDGE);
+        topology::bridge_rule(
+            managed && std::path::Path::new("/sys/class/net/enzimos-lan/bridge").exists(),
+        )?;
     }
-    let rule = ["-m", "physdev", "--physdev-is-bridged", "-j", "ACCEPT"];
-    let mut check = vec!["-w", "-C", "DOCKER-USER"];
-    check.extend_from_slice(&rule);
-    if try_run("iptables", &check).is_none() {
-        let mut insert = vec!["-w", "-I", "DOCKER-USER"];
-        insert.extend_from_slice(&rule);
-        if let Err(e) = run("command-failed", "iptables", &insert) {
-            tracing::warn!(%e, "cannot let bridged traffic through Docker's forwarding policy");
-        }
-    }
+    Ok(())
 }
 
 /// `network-change`: `{change: address | bond | vlan | lan-bridge | remove, …}`.
@@ -1168,6 +1167,7 @@ impl Provider for Change {
             progress("network-checkpoint");
             p.checkpoint = checkpoint_create().await?;
             journal::write(&p)?;
+            discovery::refresh(false)?;
             progress("network-apply");
             let result=async {
                 p.keep=tokio::task::spawn_blocking(move ||apply(&plan)).await.map_err(|e|Refusal("internal",e.to_string()))??;
