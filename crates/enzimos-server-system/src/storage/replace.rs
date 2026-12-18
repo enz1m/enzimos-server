@@ -16,7 +16,7 @@ use enzimos_server_protocol::{DiskRole, PoolKind, StorageDisk};
 use serde_json::{Value, json};
 
 use super::array;
-use super::erase::Contents;
+use super::erase::{Changes, Contents};
 use super::health;
 use super::import::{ImportDisk, check_import_identities, import_disk};
 use super::layout::Leaf;
@@ -146,6 +146,9 @@ impl Provider for DiskReplace {
                 ));
             }
             let old = inventory.iter().find(|d| d.disk.id == old_id);
+            if let Some(d) = old.filter(|d| d.identity_shared) {
+                return Err(super::erase::shared_identity(d));
+            }
             leaf = Some(upgrade_leaf(pool, old.map_or("", |d| d.by_id.as_str()))?);
         } else if !health::replaceable(pool, &inventory)
             .iter()
@@ -351,14 +354,14 @@ fn replace(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Va
                     )
                 })?
             };
-            if plan["upgrade"] == true {
-                run(
-                    "command-failed",
-                    "zpool",
-                    &["set", "autoexpand=on", &pool.name],
-                )?;
-            }
-            replace_zfs(&pool, &vdev, new, &reviewed, progress)?;
+            replace_zfs(
+                &pool,
+                &vdev,
+                new,
+                &reviewed,
+                plan["upgrade"] == true,
+                progress,
+            )?;
         }
         PoolKind::Btrfs => replace_btrfs(&pool, &old_by_id, new, &reviewed, progress)?,
         PoolKind::Array => {
@@ -425,38 +428,57 @@ pub fn upgrade_choice<'a>(on_disk: &[&'a Leaf], old_by_id: &str) -> Result<&'a L
     }
 }
 
+/// Replaces a ZFS leaf: the new disk is claimed, checked against its review
+/// and erased before anything else changes; an upgrade then turns on
+/// autoexpand. A failure says what had already changed.
 fn replace_zfs(
     pool: &ManagedPool,
     vdev: &str,
     new: &ImportDisk,
     reviewed: &Contents,
+    upgrade: bool,
     progress: &ProgressFn,
 ) -> Result<(), Refusal> {
+    let mut changes = Changes::default();
     progress("replacing");
     let prepared = super::erase::erase(&new.into(), reviewed)?;
+    changes.done(format!("{} {} was erased", new.model, new.serial));
+    if upgrade {
+        run(
+            "command-failed",
+            "zpool",
+            &["set", "autoexpand=on", &pool.name],
+        )
+        .map_err(|e| changes.fail(e))?;
+        changes.done(format!("autoexpand was turned on for {}", pool.name));
+    }
     super::erase::handoff(&[prepared], || {
         run(
             "replace-failed",
             "zpool",
             &["replace", "-f", &pool.name, vdev, &new.by_id],
         )
-    })?;
+    })
+    .map_err(|e| changes.fail(e))?;
+    changes.done(format!("{} started replacing {vdev}", new.serial));
     progress("resilvering");
     run(
         "replace-failed",
         "zpool",
         &["wait", "-t", "resilver,replace", &pool.name],
-    )?;
+    )
+    .map_err(|e| changes.fail(e))?;
     let health = run(
         "command-failed",
         "zpool",
         &["list", "-H", "-o", "health", &pool.name],
-    )?;
+    )
+    .map_err(|e| changes.fail(e))?;
     if health.trim() != "ONLINE" {
-        return Err(Refusal(
+        return Err(changes.fail(Refusal(
             "replace-failed",
             format!("after the resilver the pool is {}", health.trim()),
-        ));
+        )));
     }
     Ok(())
 }
@@ -495,14 +517,17 @@ fn replace_btrfs(
     let devid = btrfs_devid(&show, present.then_some(old_by_id))
         .ok_or_else(|| Refusal("plan-stale", "btrfs does not list the old disk".into()))?;
     progress("replacing");
+    let mut changes = Changes::default();
     let prepared = super::erase::erase(&new.into(), reviewed)?;
+    changes.done(format!("{} {} was erased", new.model, new.serial));
     super::erase::handoff(&[prepared], || {
         run(
             "replace-failed",
             "btrfs",
             &["replace", "start", "-B", "-f", &devid, &new.by_id, &path],
         )
-    })?;
+    })
+    .map_err(|e| changes.fail(e))?;
     progress("balancing");
     run(
         "replace-failed",

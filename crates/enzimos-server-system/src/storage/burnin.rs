@@ -261,6 +261,9 @@ impl Provider for Start {
                 format!("{} is not an empty disk", disk.disk.model),
             ));
         }
+        if disk.identity_shared {
+            return Err(super::erase::shared_identity(disk));
+        }
         let smart = super::smart::details(&report(&disk.disk.name));
         let long = smart["longMinutes"].as_u64().unwrap_or(0);
         Ok(json!({
@@ -287,7 +290,12 @@ impl Provider for Start {
                 let disks = inventory::gather(&state.durable_checked()?)?;
                 let disk = disks
                     .iter()
-                    .find(|d| d.disk.id == id && d.by_id == by_id && d.role == DiskRole::Empty)
+                    .find(|d| {
+                        d.disk.id == id
+                            && d.by_id == by_id
+                            && d.role == DiskRole::Empty
+                            && !d.identity_shared
+                    })
                     .ok_or_else(|| {
                         Refusal(
                             "plan-stale",
@@ -530,25 +538,25 @@ pub fn run_cli(id: &str, device: &str, mode: &str) -> i32 {
         eprintln!("no burn-in state for {id}");
         return 1;
     };
-    // Held for the whole burn-in: the kernel then refuses anything else that
-    // claims the disk (a pool, a file system, a mount), and this open fails
-    // if something already has.
-    let _claim = {
-        use std::os::unix::fs::OpenOptionsExt;
-        match std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_EXCL)
-            .open(device)
-        {
-            Ok(f) => f,
-            Err(e) => {
-                b.finished = Some(super::now());
-                b.result = Some("failed".into());
-                b.detail =
-                    format!("The disk is in use by something else ({e}); nothing was written.");
-                note(&b);
-                return 1;
-            }
+    // Held for the whole burn-in, with the same checks as an erase: the
+    // path is a stable one, the claimed device is the disk recorded at the
+    // start and no other device shares its identity. The kernel then refuses
+    // anything else that claims the disk (a pool, a file system, a mount).
+    let recorded = super::pools::PlannedDisk {
+        id: b.disk.clone(),
+        by_id: device.to_owned(),
+        model: b.model.clone(),
+        serial: b.serial.clone(),
+        size_bytes: b.size_bytes,
+    };
+    let _claim = match super::erase::claim_for_burn_in(&recorded) {
+        Ok(f) => f,
+        Err(e) => {
+            b.finished = Some(super::now());
+            b.result = Some("failed".into());
+            b.detail = format!("{} Nothing was written.", e.1);
+            note(&b);
+            return 1;
         }
     };
     // badblocks opens the path again: it must still lead to the device held.

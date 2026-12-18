@@ -47,7 +47,7 @@
   // instead of resubmitting a finished operation.
   let outcome = $state<"" | "unchanged" | "partial" | "unknown">("");
   const UNCHANGED = new Set(["plan-stale", "plan-expired", "plan-invalid", "plan-changed", "disk-busy", "disk-in-use", "disk-no-identity", "disk-not-empty", "disk-not-found", "state-unreadable", "request-invalid", "operation-running"]);
-  const PARTIAL = new Set(["erase-failed", "erase-incomplete", "disk-changed", "operation-uncertain"]);
+  const PARTIAL = new Set(["erase-failed", "erase-incomplete", "disk-changed", "change-incomplete", "operation-uncertain"]);
   function judge(code: string | undefined) {
     const c = (code ?? "").split(": ")[0];
     outcome = UNCHANGED.has(c) ? "unchanged" : PARTIAL.has(c) ? "partial" : "unknown";

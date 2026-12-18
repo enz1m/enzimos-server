@@ -255,53 +255,112 @@ pub struct Contents {
     pub partitions: Vec<Region>,
 }
 
-/// The signatures in `wipefs --no-act --json` output.
-pub fn parse_signatures(json: &str) -> Result<Vec<Signature>, String> {
-    let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
-    let value: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    let list = value["signatures"]
-        .as_array()
-        .ok_or_else(|| "no signature list".to_owned())?;
-    list.iter()
-        .map(|s| match (s["offset"].as_str(), s["type"].as_str()) {
-            (Some(offset), Some(kind)) => Ok(Signature {
-                offset: offset.to_owned(),
-                kind: kind.to_owned(),
-                uuid: text(&s["uuid"]),
-                label: text(&s["label"]),
-            }),
-            _ => Err(format!("an unreadable signature: {s}")),
-        })
-        .collect()
+/// The signatures in `blkid -p -o export` output: the file system or other
+/// superblock, and the partition table.
+pub fn parse_probe(export: &str) -> Vec<Signature> {
+    let field = |key: &str| {
+        export
+            .lines()
+            .find_map(|l| l.strip_prefix(&format!("{key}=")))
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let mut out = Vec::new();
+    let kind = field("TYPE");
+    if !kind.is_empty() {
+        out.push(Signature {
+            offset: field("SBMAGIC_OFFSET"),
+            kind,
+            uuid: field("UUID"),
+            label: field("LABEL"),
+        });
+    }
+    let table = field("PTTYPE");
+    if !table.is_empty() {
+        out.push(Signature {
+            offset: String::new(),
+            kind: format!("{table} partition table"),
+            uuid: field("PTUUID"),
+            label: String::new(),
+        });
+    }
+    out
 }
 
-/// What a probe finds on one device, failing on anything but a clean
-/// answer: a device that can't be opened or probed is not "nothing found".
+/// What a probe finds on one device. `blkid -p` exits 0 when it finds
+/// something, 2 when it finds nothing and 8 when signatures conflict; any
+/// other status is an error, never "nothing found".
 fn signatures(rdev: u64) -> Result<Vec<Signature>, Refusal> {
     let path = number_path(rdev)?;
-    let out = Command::new("wipefs")
-        .args(["--no-act", "--json", &path])
+    let out = Command::new("blkid")
+        .args(["-p", "-o", "export", &path])
         .output()
         .map_err(|e| Refusal("command-failed", format!("probing {path}: {e}")))?;
-    if !out.status.success() {
-        return Err(Refusal(
-            "command-failed",
-            format!(
-                "probing {path}: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ),
-        ));
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    // An empty answer is how some versions say "nothing".
-    if text.trim().is_empty() {
-        return Ok(Vec::new());
-    }
-    parse_signatures(&text).map_err(|e| Refusal("command-failed", format!("probing {path}: {e}")))
+    probe_outcome(
+        out.status.code(),
+        &String::from_utf8_lossy(&out.stdout),
+        &String::from_utf8_lossy(&out.stderr),
+    )
+    .map_err(|e| Refusal("command-failed", format!("probing {path}: {e}")))
 }
 
-fn read_contents(rdev: u64, parts: &[Partition]) -> Result<Contents, Refusal> {
-    Ok(Contents {
+/// [`signatures`] from the probe's exit status and output.
+pub fn probe_outcome(
+    status: Option<i32>,
+    stdout: &str,
+    stderr: &str,
+) -> Result<Vec<Signature>, String> {
+    match status {
+        Some(0) => {
+            let found = parse_probe(stdout);
+            if found.is_empty() {
+                Err("the probe found something it didn't name".into())
+            } else {
+                Ok(found)
+            }
+        }
+        Some(2) => Ok(Vec::new()),
+        Some(8) => Ok(vec![Signature {
+            offset: String::new(),
+            kind: "conflicting signatures".into(),
+            uuid: String::new(),
+            label: String::new(),
+        }]),
+        other => Err(format!("status {other:?}: {}", stderr.trim())),
+    }
+}
+
+/// Reads every byte range a probe looks at through `file`: a read error (a
+/// failing disk, a bridge that drops reads) means the probe can't be
+/// trusted, whatever it reported.
+fn read_ranges(file: &File, ranges: &[(u64, u64)]) -> Result<(), Refusal> {
+    let mut buf = vec![0u8; MIB as usize];
+    for &(offset, len) in ranges {
+        let mut done = 0;
+        while done < len {
+            let n = (len - done).min(MIB) as usize;
+            file.read_exact_at(&mut buf[..n], offset + done)
+                .map_err(|e| {
+                    Refusal(
+                        "command-failed",
+                        format!("reading the disk at {}: {e}", offset + done),
+                    )
+                })?;
+            done += n as u64;
+        }
+    }
+    Ok(())
+}
+
+/// What is on a disk, by probing it and each partition, then reading the
+/// probed ranges through `file`, an open of the whole disk.
+fn read_contents(
+    file: &File,
+    size: u64,
+    rdev: u64,
+    parts: &[Partition],
+) -> Result<Contents, Refusal> {
+    let contents = Contents {
         signatures: signatures(rdev)?,
         partitions: parts
             .iter()
@@ -313,7 +372,9 @@ fn read_contents(rdev: u64, parts: &[Partition]) -> Result<Contents, Refusal> {
                 })
             })
             .collect::<Result<_, Refusal>>()?,
-    })
+    };
+    read_ranges(file, &erase_ranges(size, parts)?)?;
+    Ok(contents)
 }
 
 /// What is on the disk at this stable path now, for a review.
@@ -329,7 +390,9 @@ pub fn contents(by_id: &str) -> Result<Contents, Refusal> {
             format!("{by_id} is a partition"),
         ));
     }
-    read_contents(meta.rdev(), &partitions(&sys)?)
+    let file = File::open(number_path(meta.rdev())?).map_err(io(by_id))?;
+    let size = (&file).seek(SeekFrom::End(0)).map_err(io(by_id))?;
+    read_contents(&file, size, meta.rdev(), &partitions(&sys)?)
 }
 
 /// What each disk of a plan holds now, saved in the plan as `contents` so
@@ -403,8 +466,20 @@ struct Held {
 }
 
 fn claim(disk: &PlannedDisk) -> Result<Held, Refusal> {
+    super::burnin::guard([(disk.id.as_str(), disk.by_id.as_str())])?;
+    claim_device(disk)
+}
+
+/// Claims the confirmed disk exclusively and checks, under the claim, that
+/// it is that disk and the only device with its identity.
+///
+/// A serial link is the identity of disks that report no WWN, such as most
+/// behind USB bridges. Two such bridges can report the same serial: one
+/// swapped for the other between review and run, with the same model, size,
+/// partitions and signatures, would pass every check here. That is accepted;
+/// with both attached, the shared identity refuses.
+fn claim_device(disk: &PlannedDisk) -> Result<Held, Refusal> {
     let path = stable_path(disk)?;
-    super::burnin::guard([(disk.id.as_str(), path)])?;
     let file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -886,13 +961,111 @@ pub fn handoff<T>(
     Ok(out)
 }
 
+/// A burn-in's hold on its disk: the same claim and checks as an erase,
+/// kept for as long as the returned file is open.
+pub fn claim_for_burn_in(disk: &PlannedDisk) -> Result<File, Refusal> {
+    claim_device(disk).map(|held| held.file)
+}
+
+/// What a change has done so far, so a failure says exactly that.
+#[derive(Debug, Default)]
+pub struct Changes(Vec<String>);
+
+impl Changes {
+    pub fn done(&mut self, what: impl Into<String>) {
+        self.0.push(what.into());
+    }
+
+    /// A failure as the owner should see it: unchanged when nothing was
+    /// written yet, otherwise what was.
+    pub fn fail(&self, e: Refusal) -> Refusal {
+        if self.0.is_empty() {
+            e
+        } else {
+            Refusal(
+                "change-incomplete",
+                format!("{}. Already changed: {}", e.1, self.0.join("; ")),
+            )
+        }
+    }
+}
+
+/// Erases each disk of a plan in turn against its review, noting each one
+/// done, so a later failure says which disks were already erased.
+pub fn erase_all(
+    plan: &Value,
+    disks: &[PlannedDisk],
+    changes: &mut Changes,
+) -> Result<Vec<Prepared>, Refusal> {
+    let mut out = Vec::new();
+    for d in disks {
+        let prepared = reviewed(plan, d)
+            .and_then(|r| erase(d, &r))
+            .map_err(|e| changes.fail(e))?;
+        changes.done(format!("{} {} was erased", d.model, d.serial));
+        out.push(prepared);
+    }
+    Ok(out)
+}
+
+/// The partition `path` is partition `number` of the disk at `disk_path`,
+/// inside it, by device numbers and sysfs; returns its kernel name.
+pub fn verify_partition(path: &str, disk_path: &str, number: u32) -> Result<String, Refusal> {
+    let moved = |why: String| Refusal("disk-changed", format!("{path}: {why}"));
+    let part = std::fs::metadata(path).map_err(|e| moved(e.to_string()))?;
+    let whole = std::fs::metadata(disk_path).map_err(|e| moved(e.to_string()))?;
+    if !part.file_type().is_block_device() {
+        return Err(moved("not a block device".into()));
+    }
+    let sys = sysfs_dir(part.rdev())?;
+    if !is_partition(&sys)? {
+        return Err(moved("not a partition".into()));
+    }
+    let parent = sys
+        .parent()
+        .ok_or_else(|| moved("no disk".into()))?
+        .to_path_buf();
+    if sysfs_dev(&parent.join("dev"))? != whole.rdev() {
+        return Err(moved(format!("it isn't on {disk_path}")));
+    }
+    if sysfs_number(&sys.join("partition"))? != u64::from(number) {
+        return Err(moved(format!("it isn't partition {number}")));
+    }
+    let start = sysfs_number(&sys.join("start"))?;
+    let size = sysfs_number(&sys.join("size"))?;
+    let disk_size = sysfs_number(&parent.join("size"))?;
+    if start == 0 || size == 0 || start + size > disk_size {
+        return Err(moved("its extent doesn't fit the disk".into()));
+    }
+    sys.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or_else(|| moved("no name".into()))
+}
+
+/// The device-mapper device at `path` sits on exactly the partition
+/// `partition` (a kernel name).
+pub fn verify_mapper(path: &str, partition: &str) -> Result<(), Refusal> {
+    let moved = |why: String| Refusal("disk-changed", format!("{path}: {why}"));
+    let meta = std::fs::metadata(path).map_err(|e| moved(e.to_string()))?;
+    let slaves = sysfs_dir(meta.rdev())?.join("slaves");
+    let below: Vec<String> = std::fs::read_dir(&slaves)
+        .map_err(|e| moved(e.to_string()))?
+        .map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned()))
+        .collect::<Result<_, _>>()
+        .map_err(|e| moved(e.to_string()))?;
+    if below != [partition] {
+        return Err(moved(format!("it sits on {below:?}, not {partition}")));
+    }
+    Ok(())
+}
+
 /// Erases the confirmed disk, which must still hold what was reviewed; see
 /// the module documentation.
 pub fn erase(disk: &PlannedDisk, reviewed: &Contents) -> Result<Prepared, Refusal> {
     let held = claim(disk)?;
     let parts = partitions(&held.sys)?;
     refuse_in_use(&held, &parts)?;
-    let now = read_contents(held.rdev, &parts)?;
+    let now = read_contents(&held.file, held.size, held.rdev, &parts)?;
     if let Some(why) = contents_change(reviewed, &now) {
         return Err(Refusal(
             "plan-stale",
@@ -1021,8 +1194,14 @@ impl Provider for DiskErase {
         let id = super::param_str(params, "disk")?;
         let inventory = inventory::gather(&self.state.durable_checked()?)?;
         let (disk, role) = erasable(&inventory, id)?;
+        let device = inventory
+            .iter()
+            .find(|d| d.disk.id == id)
+            .map(|d| d.disk.name.clone())
+            .unwrap_or_default();
         Ok(json!({
             "disk": id,
+            "device": device,
             "contents": review(std::slice::from_ref(&disk))?,
             "disks": [disk],
             "role": role,
@@ -1242,21 +1421,51 @@ mod tests {
 
     #[test]
     fn probe_results_are_strict() {
-        let none = "{\n   \"signatures\": [\n\n   ]\n}\n";
-        assert_eq!(parse_signatures(none).unwrap(), []);
-        let ext4 = r#"{"signatures": [{"device": "sdb2", "offset": "0x438", "type": "ext4", "uuid": "u1", "label": null}]}"#;
+        assert_eq!(probe_outcome(Some(2), "", "").unwrap(), []);
+        let ext4 =
+            "DEVNAME=/dev/block/8:18\nUUID=u1\nTYPE=ext4\nUSAGE=filesystem\nSBMAGIC_OFFSET=1080\n";
         assert_eq!(
-            parse_signatures(ext4).unwrap(),
+            probe_outcome(Some(0), ext4, "").unwrap(),
             [Signature {
-                offset: "0x438".into(),
+                offset: "1080".into(),
                 kind: "ext4".into(),
                 uuid: "u1".into(),
                 label: String::new()
             }]
         );
-        assert!(parse_signatures("not json").is_err());
-        assert!(parse_signatures("{}").is_err());
-        assert!(parse_signatures(r#"{"signatures": [{"offset": "0x0"}]}"#).is_err());
+        let table = "DEVNAME=/dev/block/8:16\nPTUUID=p1\nPTTYPE=gpt\n";
+        assert_eq!(
+            probe_outcome(Some(0), table, "").unwrap()[0].kind,
+            "gpt partition table"
+        );
+        assert_eq!(
+            probe_outcome(Some(8), "", "").unwrap()[0].kind,
+            "conflicting signatures"
+        );
+        // A probe that fails, or answers without naming anything, is an
+        // error, never "nothing found".
+        for status in [Some(1), Some(4), None] {
+            assert!(
+                probe_outcome(status, "", "read error").is_err(),
+                "{status:?}"
+            );
+        }
+        assert!(probe_outcome(Some(0), "DEVNAME=/dev/block/8:16\n", "").is_err());
+    }
+
+    #[test]
+    fn a_failure_says_what_had_already_changed() {
+        let mut changes = Changes::default();
+        let refused = changes.fail(Refusal("disk-busy", "in use".into()));
+        assert_eq!(refused.0, "disk-busy");
+        changes.done("SN1 was erased");
+        changes.done("autoexpand was turned on for tank");
+        let failed = changes.fail(Refusal("replace-failed", "zpool refused".into()));
+        assert_eq!(failed.0, "change-incomplete");
+        assert_eq!(
+            failed.1,
+            "zpool refused. Already changed: SN1 was erased; autoexpand was turned on for tank"
+        );
     }
 
     #[test]

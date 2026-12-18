@@ -48,6 +48,8 @@
   const unused = $derived(storage.disks.filter((d) => d.role.kind === "empty"));
   const inUse = $derived(storage.disks.filter(ours));
   const foreign = $derived(storage.disks.filter((d) => d.role.kind !== "empty" && !ours(d)));
+  // Serials more than one disk reports: those rows show the WWN too.
+  const repeated = $derived(new Set(storage.disks.map((d) => d.disk.serial).filter((s, i, all) => s && all.indexOf(s) !== i)));
   const healthTone = { good: "success", attention: "warning", failing: "error", unknown: "neutral" } as const;
 </script>
 
@@ -60,7 +62,7 @@
     icon="hard-drive"
     onclick={() => show(d)}
     title={d.disk.model || d.disk.name}
-    subtitle={[t("disk-line", { device: d.disk.name, size: bytes(d.disk.sizeBytes), transport: transportName(d.disk.transport) }), d.disk.serial, note, d.identityShared ? t("disk-identity-shared") : "", ...d.disk.healthNotes.filter(() => d.disk.health !== "unknown")]
+    subtitle={[t("disk-line", { device: d.disk.name, size: bytes(d.disk.sizeBytes), transport: transportName(d.disk.transport) }), d.disk.serial, repeated.has(d.disk.serial) && d.disk.id.startsWith("wwn-") ? d.disk.id.slice(4) : "", note, d.identityShared ? t("disk-identity-shared") : "", ...d.disk.healthNotes.filter(() => d.disk.health !== "unknown")]
       .filter(Boolean)
       .join(" · ")}
   >
@@ -75,17 +77,17 @@
 
 {#if unused.length}
   <Section title={t("disks-unused-title")} description={t("disks-unused-description")}>
-    {#each unused as d (d.disk.id)}{@render disk(d, false)}{/each}
+    {#each unused as d (d.disk.name)}{@render disk(d, false)}{/each}
   </Section>
 {/if}
 {#if inUse.length}
   <Section title={t("disks-in-use-title")}>
-    {#each inUse as d (d.disk.id)}{@render disk(d, true)}{/each}
+    {#each inUse as d (d.disk.name)}{@render disk(d, true)}{/each}
   </Section>
 {/if}
 {#if foreign.length}
   <Section title={t("disks-foreign-title")} description={t("disks-foreign-description")}>
-    {#each foreign as d (d.disk.id)}{@render disk(d, true)}{/each}
+    {#each foreign as d (d.disk.name)}{@render disk(d, true)}{/each}
   </Section>
 {/if}
 

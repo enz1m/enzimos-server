@@ -569,10 +569,10 @@ pub fn gather(managed: &Durable) -> Result<Vec<StorageDisk>, Refusal> {
                     block.raw["rota"].as_bool().unwrap_or(false),
                 );
                 let disk = crate::query::disk(&block.raw, &smart);
-                let role = match arrays.get(&disk.id) {
-                    Some(pool) => DiskRole::Pool { pool: pool.clone() },
-                    None => role,
-                };
+                let role = owned_role(
+                    role,
+                    arrays.get(&disk.id).or(recorded_owner(managed, &disk.id)),
+                );
                 StorageDisk {
                     disk,
                     role,
@@ -582,6 +582,26 @@ pub fn gather(managed: &Durable) -> Result<Vec<StorageDisk>, Refusal> {
             })
             .collect::<Vec<_>>(),
     ))
+}
+
+/// The pool whose saved record names this disk. A disk stays its pool's,
+/// protected from erasing and new pools, whether or not the pool is
+/// imported (the ZFS module may be missing after an update, or an import
+/// may have failed), until the pool is deleted or lets the disk go.
+pub fn recorded_owner<'a>(managed: &'a Durable, id: &str) -> Option<&'a String> {
+    managed
+        .pools
+        .iter()
+        .find(|p| p.disks.iter().any(|d| d == id))
+        .map(|p| &p.name)
+}
+
+/// The role of a disk that a pool owns, whatever its contents say.
+pub fn owned_role(role: DiskRole, owner: Option<&String>) -> DiskRole {
+    match owner {
+        Some(pool) if role != DiskRole::System => DiskRole::Pool { pool: pool.clone() },
+        _ => role,
+    }
 }
 
 /// Marks disks whose id another listed disk also has.
@@ -624,6 +644,42 @@ fn lvm_volumes() -> BTreeMap<String, (String, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_recorded_pool_disk_stays_protected_without_its_pool_imported() {
+        let managed = Durable {
+            pools: vec![crate::storage::state::ManagedPool {
+                name: "tank".into(),
+                kind: PoolKind::Zfs,
+                layout: enzimos_server_protocol::PoolLayout::Mirror,
+                disks: vec!["wwn-a".into()],
+                uuid: String::new(),
+                datasets: Vec::new(),
+                array: None,
+            }],
+            ..Default::default()
+        };
+        // Not imported: the disk only looks like a foreign ZFS member.
+        let looks = DiskRole::ZfsMember {
+            pool: "tank".into(),
+            guid: "1".into(),
+            last_host: "server".into(),
+        };
+        assert_eq!(
+            owned_role(looks.clone(), recorded_owner(&managed, "wwn-a")),
+            DiskRole::Pool {
+                pool: "tank".into()
+            }
+        );
+        assert_eq!(
+            owned_role(looks.clone(), recorded_owner(&managed, "wwn-b")),
+            looks
+        );
+        assert_eq!(
+            owned_role(DiskRole::System, recorded_owner(&managed, "wwn-a")),
+            DiskRole::System
+        );
+    }
 
     #[test]
     fn a_shared_identity_is_marked_on_every_holder() {

@@ -397,3 +397,26 @@ fn a_disk_formatted_after_its_review_is_refused() {
     assert_eq!(look(disk), mine);
     assert_eq!(others(disk), before);
 }
+
+#[test]
+#[ignore = "erases real disks"]
+fn a_read_fault_is_not_nothing_found() {
+    let disk = "ERASE-SPARE";
+    fresh(disk);
+    // The first half reads from the disk, the second half fails every read.
+    let dev = std::fs::canonicalize(link(disk)).unwrap();
+    ok(&format!(
+        "printf '0 1048576 linear {0} 0\\n1048576 1048576 error\\n' | dmsetup create erase-fault",
+        dev.display()
+    ));
+    let probed = contents("/dev/mapper/erase-fault");
+    ok("dmsetup remove erase-fault");
+    let refused = probed.unwrap_err();
+    assert_eq!(refused.0, "command-failed", "{}", refused.1);
+    // The probe itself or the direct read of its ranges catches it.
+    assert!(
+        refused.1.contains("reading the disk") || refused.1.contains("probing"),
+        "{}",
+        refused.1
+    );
+}

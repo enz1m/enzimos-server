@@ -8,8 +8,13 @@
   import { Icon } from "../ui";
 
   type PlanDisk = { id?: string; model: string; serial: string; sizeBytes: number; filesystem?: string };
-  // The serial, or for a disk without one its WWN or namespace id.
-  const identifier = (d: PlanDisk | undefined) => (d ? d.serial || (d.id ?? "").replace(/^(wwn|serial|name)-/, "") : "");
+  // The serial, and the WWN or namespace id when the disk has one: two
+  // namespaces of one controller can share a serial but not their WWNs.
+  const identifier = (d: PlanDisk | undefined) => {
+    if (!d) return "";
+    const wwn = d.id?.startsWith("wwn-") ? d.id.slice(4) : "";
+    return [d.serial, wwn].filter(Boolean).join(" · ");
+  };
   let { plan }: { plan: Record<string, unknown> } = $props();
   const disks = $derived((plan.disks as PlanDisk[] | undefined) ?? []);
   const untouched = $derived((plan.untouchedDisks as PlanDisk[] | undefined) ?? []);
@@ -81,7 +86,7 @@
   {#if plan.erases === "replace"}
     <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-erases-replace", { serial: disks[0]?.serial ?? "" })}</span></p>
   {:else if plan.erases === "disk"}
-    <p class="note danger"><Icon name="triangle-alert" size={16} /><span>{t("plan-erases-disk", { disk: [disks[0]?.model, identifier(disks[0])].filter(Boolean).join(" ") })}</span></p>
+    <p class="note danger"><Icon name="triangle-alert" size={16} /><span>{t("plan-erases-disk", { disk: [disks[0]?.model, identifier(disks[0]), typeof plan.device === "string" && plan.device ? `(${plan.device})` : ""].filter(Boolean).join(" ") })}</span></p>
   {:else if plan.erases === "parity"}
     <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-erases-parity", { serial: disks[0]?.serial ?? "" })}</span></p>
   {:else if typeof plan.erases === "string"}

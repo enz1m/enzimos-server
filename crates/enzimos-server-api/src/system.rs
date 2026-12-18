@@ -120,6 +120,7 @@ const CODES: &[&str] = &[
     "already-set-up",
     "already-shared",
     "dataset-not-found",
+    "change-incomplete",
     "disk-changed",
     "disk-in-use",
     "disk-no-identity",

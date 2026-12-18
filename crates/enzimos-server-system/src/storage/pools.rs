@@ -323,14 +323,13 @@ fn create_pool(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Resul
     // The commands come from the checked plan values, not from the stored
     // command list, so a tampered record cannot run anything else.
     let commands = create_commands(kind, layout, &name, &disks);
-    let prepared = disks
-        .iter()
-        .map(|d| super::erase::erase(d, &super::erase::reviewed(plan, d)?))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut changes = super::erase::Changes::default();
+    let prepared = super::erase::erase_all(plan, &disks, &mut changes)?;
     progress("creating");
     super::erase::handoff(&prepared, || {
         commands.iter().try_for_each(|c| exec(c).map(|_| ()))
-    })?;
+    })
+    .map_err(|e| changes.fail(e))?;
     let mut uuid = String::new();
     if kind == PoolKind::Btrfs {
         let _ = try_run("udevadm", &["settle"]);

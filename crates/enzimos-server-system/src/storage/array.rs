@@ -233,7 +233,10 @@ pub fn prepare_disk(
     label: &str,
 ) -> Result<ArrayDisk, Refusal> {
     let prepared = super::erase::erase(disk, reviewed)?;
+    let mut changes = super::erase::Changes::default();
+    changes.done(format!("{} {} was erased", disk.model, disk.serial));
     super::erase::handoff(&[prepared], || format_disk(array, disk, mount, label))
+        .map_err(|e| changes.fail(e))
 }
 
 /// [`prepare_disk`] once the disk is erased.
@@ -256,6 +259,11 @@ fn format_disk(
     )?;
     run("command-failed", "udevadm", &["settle"])?;
     let partition = format!("{by_id}-part1");
+    // Each command below opens the new partition (or its mapping) by path:
+    // right before and after each, the path must still be partition 1 of
+    // this disk, and the mapping must sit on it.
+    let part = || super::erase::verify_partition(&partition, by_id, 1);
+    let kname = part()?;
     let mut disk = ArrayDisk {
         id: id.to_owned(),
         by_id: by_id.to_owned(),
@@ -278,16 +286,37 @@ fn format_disk(
             .map_err(|e| Refusal("command-failed", e.to_string()))?;
         store_key(array, &disk.mapper, &key)?;
         super::unraid::format(&partition, &key)?;
+        if part()? != kname {
+            return Err(Refusal(
+                "disk-changed",
+                format!("{partition} changed while it was encrypted"),
+            ));
+        }
         super::unraid::close(&disk.mapper)?;
         super::unraid::open(&partition, &disk.mapper, &key, false)?;
         disk.encrypted = true;
         disk.key = "keyfile".into();
     }
+    let target = device(&disk);
+    let check = || {
+        if part()? != kname {
+            return Err(Refusal(
+                "disk-changed",
+                format!("{partition} is another partition now"),
+            ));
+        }
+        if disk.encrypted {
+            super::erase::verify_mapper(&target, &kname)?;
+        }
+        Ok(())
+    };
+    check()?;
     run(
         "command-failed",
         "mkfs.xfs",
-        &["-f", "-q", "-L", label, &device(&disk)],
+        &["-f", "-q", "-L", label, &target],
     )?;
+    check()?;
     Ok(disk)
 }
 

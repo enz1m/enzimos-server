@@ -282,12 +282,11 @@ fn add(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Value,
     let Some((first, rest)) = commands.split_first() else {
         return Err(Refusal("plan-invalid", "nothing to do".into()));
     };
-    let prepared = disks
-        .iter()
-        .map(|d| super::erase::erase(d, &super::erase::reviewed(plan, d)?))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut changes = super::erase::Changes::default();
+    let prepared = super::erase::erase_all(plan, &disks, &mut changes)?;
     let args: Vec<&str> = first[1..].iter().map(String::as_str).collect();
-    super::erase::handoff(&prepared, || run("command-failed", &first[0], &args))?;
+    super::erase::handoff(&prepared, || run("command-failed", &first[0], &args))
+        .map_err(|e| changes.fail(e))?;
     // The disks are in the pool now, whatever follows: recorded at once.
     state.update_durable(|s| {
         if let Some(p) = s.pools.iter_mut().find(|p| p.name == pool.name) {
@@ -407,19 +406,24 @@ impl Provider for PoolAttach {
                     target.disks[0].clone()
                 };
                 progress(if raidz { "pool-expand" } else { "pool-mirror" });
-                let prepared = super::erase::erase(disk, &super::erase::reviewed(&plan, disk)?)?;
+                let mut changes = super::erase::Changes::default();
+                let prepared =
+                    super::erase::erase_all(&plan, std::slice::from_ref(disk), &mut changes)?;
                 run(
                     "command-failed",
                     "zpool",
                     &["set", "autoexpand=on", &pool.name],
-                )?;
-                super::erase::handoff(&[prepared], || {
+                )
+                .map_err(|e| changes.fail(e))?;
+                changes.done(format!("autoexpand was turned on for {}", pool.name));
+                super::erase::handoff(&prepared, || {
                     run(
                         "attach-failed",
                         "zpool",
                         &["attach", &pool.name, &vdev_arg, &disk.by_id],
                     )
-                })?;
+                })
+                .map_err(|e| changes.fail(e))?;
                 state.update_durable(|s| {
                     if let Some(p) = s.pools.iter_mut().find(|p| p.name == pool.name) {
                         p.disks.push(disk.id.clone());
@@ -456,6 +460,9 @@ fn cache_disk(
         .iter()
         .find(|d| d.disk.id == id)
         .ok_or_else(|| Refusal("disk-not-found", id.into()))?;
+    if disk.identity_shared {
+        return Err(super::erase::shared_identity(disk));
+    }
     let (vdevs, _) = vdevs(pool);
     let vdev = vdevs
         .iter()
