@@ -313,7 +313,10 @@ pub fn probe_outcome(
     match status {
         Some(0) => {
             let found = parse_probe(stdout);
-            if found.is_empty() {
+            // On a partition, the probe also reports the partition's own
+            // table entry (`PART_ENTRY_*`): that alone is no signature.
+            let entry_only = stdout.lines().any(|l| l.starts_with("PART_ENTRY_"));
+            if found.is_empty() && !entry_only {
                 Err("the probe found something it didn't name".into())
             } else {
                 Ok(found)
@@ -1451,6 +1454,9 @@ mod tests {
             );
         }
         assert!(probe_outcome(Some(0), "DEVNAME=/dev/block/8:16\n", "").is_err());
+        // An empty partition: only its table entry.
+        let entry = "DEVNAME=/dev/block/8:17\nPART_ENTRY_SCHEME=gpt\nPART_ENTRY_UUID=e1\nPART_ENTRY_NUMBER=1\n";
+        assert_eq!(probe_outcome(Some(0), entry, "").unwrap(), []);
     }
 
     #[test]
