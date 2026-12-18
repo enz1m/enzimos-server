@@ -217,6 +217,9 @@ impl Store {
         if h.destroyed {
             return Ok(Assembly::Destroyed);
         }
+        if h.preparing() {
+            self.assemble(pool, &[])?;
+        }
         self.check_loss(pool)?;
         let mut devices = Vec::new();
         if let Some(head) = h.head {

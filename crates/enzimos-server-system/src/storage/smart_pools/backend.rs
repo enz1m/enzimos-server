@@ -109,6 +109,17 @@ impl Operation {
         }
         if self.kind == "smart-pool-job-control" {
             let j = s.pending_job(id)?.ok_or_else(|| invalid("no active job"))?;
+            if j.recoverable() {
+                require(
+                    s.check_loss(id).is_ok()
+                        && h.head.as_ref().is_some_and(|head| {
+                            head.required
+                                .iter()
+                                .all(|m| Path::new(&m.disk.by_id).exists())
+                        }),
+                    "review surviving members first",
+                )?;
+            }
             require(
                 params["job"] == j.id
                     && matches!(params["action"].as_str(), Some("resume" | "cancel")),
@@ -116,8 +127,26 @@ impl Operation {
             )?;
             return Ok(json!({"params":params,"job":j,"installation":s.installation()}));
         }
+        let interrupted = s.pending_job(id)?;
+        if let Some(job) = &interrupted {
+            require(
+                job.recoverable()
+                    && (s.check_loss(id).is_err()
+                        || job
+                            .layout
+                            .members
+                            .iter()
+                            .any(|m| !Path::new(&m.disk.by_id).exists())),
+                "resume the active job",
+            )?;
+        }
         require(
-            s.pending_job(id)?.is_none() && !h.destroyed,
+            (interrupted.is_none()
+                || (self.kind == "smart-pool-adjudicate"
+                    && interrupted
+                        .as_ref()
+                        .is_some_and(|j| j.recoverable() && j.base.as_ref() == h.tip())))
+                && !h.destroyed,
             "job active or pool destroyed",
         )?;
         let head = h
@@ -261,7 +290,9 @@ impl Operation {
                 "type the pool name to confirm",
             )?;
         }
-        Ok(json!({"params":params,"revision":revision,"layout":layout,"operation":self.kind}))
+        Ok(
+            json!({"params":params,"revision":revision,"layout":layout,"operation":self.kind,"interrupted":interrupted}),
+        )
     }
 
     fn perform(&self, plan: &Value, progress: &ProgressFn) -> Result<Value> {
@@ -340,14 +371,16 @@ impl Operation {
                     .cloned()
                     .map(RecordDisk::open)
                     .collect::<Result<Vec<_>>>()?;
-                return Ok(json!(s.commit(
+                let decided = s.commit_layout(
                     id,
                     Some(&base),
                     enzimos_server_protocol::SmartOperation::SmartPoolAdjudicate,
                     &digest,
                     &layout,
-                    &disks
-                )?));
+                    &disks,
+                )?;
+                s.follow_decision(id)?;
+                return Ok(json!(decided));
             }
             "smart-pool-area-create" | "smart-pool-disk-add" => {
                 let (op, step) = super::provision::allocation(self.kind, &plan["reservation"])?;
@@ -684,7 +717,22 @@ impl Query for Status {
                 } else {
                     "enrolled"
                 };
+                let interrupted = job.as_ref().is_some_and(|j| j.recoverable());
                 let mut value = json!({"pool":id,"recordState":state,"schedule":s.schedule(&id)?,"revision":h.tip(),"job":job.map(|j|json!({"id":j.id,"kind":j.operation}))});
+                if interrupted {
+                    let head = h.head.as_ref().ok_or_else(|| invalid("no active head"))?;
+                    if s.check_loss(&id).is_err()
+                        || head
+                            .required
+                            .iter()
+                            .any(|m| !Path::new(&m.disk.by_id).exists())
+                    {
+                        value["decision"] = decision_inventory(&s, &id)?;
+                        value["nextAction"] = json!("adjudicate");
+                    } else {
+                        value["nextAction"] = json!("resume");
+                    }
+                }
                 if state == "needsReplay"
                     && !h.preparing()
                     && let Ok(decision) = decision_inventory(&s, &id)

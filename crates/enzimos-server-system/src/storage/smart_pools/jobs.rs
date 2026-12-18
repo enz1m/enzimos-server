@@ -139,6 +139,8 @@ enum Change {
     Schedule(u32, i64),
     Cancel(String),
     CancelAdd(String),
+    Survivors(String, Box<Revision>, Vec<String>),
+    LostFast(String),
     Defer(String, i64),
     StopRemoval(String),
     AbortTransfer(String),
@@ -157,6 +159,49 @@ struct Log {
     seen: std::collections::BTreeSet<String>,
 }
 
+impl Job {
+    pub(super) fn recoverable(&self) -> bool {
+        matches!(
+            self.operation,
+            SmartOperation::SmartPoolGrow | SmartOperation::SmartFolderCreate
+        )
+    }
+    fn follow(&mut self, revision: Revision, keep: &[String]) -> Result<()> {
+        let base = self
+            .base
+            .as_ref()
+            .ok_or_else(|| invalid("no interrupted base"))?;
+        require(
+            revision.pool == self.pool
+                && revision.installation == base.installation
+                && revision.parent.as_ref() == Some(&base.digest)
+                && revision.generation == base.generation + 1,
+            "not an immediately succeeding decision",
+        )?;
+        let mut next = self.layout.clone();
+        next.members.retain(|m| {
+            if keep.contains(&m.records_guid) {
+                true
+            } else {
+                next.retired.push(m.clone());
+                false
+            }
+        });
+        require(
+            next.members.len() == keep.len() && !keep.is_empty(),
+            "unknown survivor",
+        )?;
+        verify_layout(&revision, &next)?;
+        self.steps.retain(|s| match s {
+            Step::Extend { member, .. } | Step::Resize { member, .. } => keep.contains(member),
+            _ => true,
+        });
+        self.base = Some(revision);
+        self.layout = next;
+        Ok(())
+    }
+}
+
 impl Log {
     fn apply(&mut self, pool: &str, event: Change) -> Result<()> {
         if let Change::Schedule(days, now) = event {
@@ -166,6 +211,22 @@ impl Log {
             )?;
             self.days = days;
             self.anchor = now;
+            return Ok(());
+        }
+        if let Change::Survivors(id, revision, keep) = event {
+            let j = self
+                .active
+                .as_mut()
+                .ok_or_else(|| invalid("missing interrupted job"))?;
+            require(
+                j.id == id && j.pool == pool && j.recoverable(),
+                "wrong recovery job",
+            )?;
+            j.follow(*revision, &keep)?;
+            // Re-observe every surviving absolute target, including steps
+            // previously verified on a larger membership.
+            self.cursor = 0;
+            self.entered = false;
             return Ok(());
         }
         if let Change::StopRemoval(id) = event {
@@ -235,6 +296,7 @@ impl Log {
                 }
                 self.active = None
             }
+            Change::LostFast(id) if j.id==id && j.recoverable() && j.layout.areas.iter().any(|a| a.preset==enzimos_server_protocol::SmartPreset::Fast && a.legs.iter().any(|id|j.layout.retired.iter().any(|m|&m.records_guid==id)) && j.steps.iter().any(|s| matches!(s,Step::Extend{area,..}|Step::CreateFolder{area,..} if area==&a.fs_uuid)))=>{self.active=None;}
             Change::Defer(id, now)
                 if id == j.id
                     && now > 0
@@ -286,6 +348,37 @@ impl Store {
         self.journal.scan(&path(pool), |e| log.apply(pool, e))?;
         Ok(log)
     }
+    // Decide is durable before rebasing the interrupted job. Reconstruct
+    // this transition from the head after a cut between the two appends.
+    pub(super) fn follow_decision(&self, pool: &str) -> Result<()> {
+        let Some(j) = self.pending_job(pool)? else {
+            return Ok(());
+        };
+        let h = self.history(pool)?;
+        if !j.recoverable() || j.base.as_ref() == h.tip() {
+            return Ok(());
+        }
+        let head = h.head.ok_or_else(|| invalid("missing adjudication"))?;
+        let keep = head
+            .required
+            .iter()
+            .map(|m| m.records_guid.clone())
+            .collect::<Vec<_>>();
+        let mut probe = j.clone();
+        if probe.follow(head.revision.clone(), &keep).is_err() {
+            // Normal job completion changes the layout, not membership.
+            return require(
+                head.required == j.layout.members,
+                "unexpected membership change",
+            );
+        }
+        let mut log = self.job_log(pool)?;
+        self.record_job(
+            pool,
+            &mut log,
+            Change::Survivors(j.id, Box::new(head.revision), keep),
+        )
+    }
     pub fn pending_job(&self, pool: &str) -> Result<Option<Job>> {
         Ok(self.job_log(pool)?.active)
     }
@@ -323,6 +416,10 @@ impl Store {
         Ok(j)
     }
 
+    pub(super) fn retire_lost_fast_job(&self, j: &Job) -> Result<()> {
+        let mut log = self.job_log(&j.pool)?;
+        self.record_job(&j.pool, &mut log, Change::LostFast(j.id.clone()))
+    }
     pub(super) fn defer_maintenance(&mut self, j: &Job) -> Result<()> {
         // Abort an undecided prepare using normal replay. Never infer
         // completion from the absence of the removed subvolume.
@@ -473,6 +570,9 @@ impl Store {
             if matches!(step, Step::NewDisk { .. }) {
                 super::failpoint("add")?;
             }
+            if job.recoverable() {
+                self.check_loss(pool)?;
+            }
             let mut applied = false;
             match provider.observe(job, step)? {
                 Observation::After => (),
@@ -485,6 +585,9 @@ impl Store {
                     )?;
                 }
                 Observation::Ambiguous => return Err(invalid("job needs an owner decision")),
+            }
+            if job.recoverable() {
+                self.check_loss(pool)?;
             }
             super::boundary("visible", i as u64);
             provider.persist(job, step)?;
