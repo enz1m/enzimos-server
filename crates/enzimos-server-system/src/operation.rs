@@ -314,6 +314,20 @@ impl Store {
                 format!("cannot start from {:?}", record.state),
             ));
         }
+        // A queued plan can wait out a restart or a long operation ahead of
+        // it: past its lifetime it fails unchanged, to be reviewed again.
+        if now - record.created_at > PLAN_LIFETIME_SECONDS {
+            let running = self.update(record, now, |r| r.state = State::Running)?;
+            self.finish(
+                &running.id,
+                Err(Refusal(
+                    "plan-expired",
+                    "the review is too old; nothing was changed, review it again".into(),
+                )),
+                now,
+            )?;
+            return Err(refuse("plan-expired", "review it again"));
+        }
         self.update(record, now, |r| {
             r.state = State::Running;
             r.progress = "starting".into();
@@ -594,6 +608,27 @@ mod tests {
             "operation-uncertain"
         );
         assert_eq!(store.cancel(ID, 101).unwrap().state, State::Uncertain);
+    }
+
+    #[test]
+    fn a_queued_plan_past_its_lifetime_fails_unchanged_when_it_would_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path(), 0).unwrap();
+        let planned = store.plan(ID, "noop", "anna", json!({}), 0).unwrap();
+        store.submit(ID, &planned.plan_sha256, 10).unwrap();
+        let refused = store.start(ID, PLAN_LIFETIME_SECONDS + 1).unwrap_err();
+        assert_eq!(refused.0, "plan-expired");
+        let record = store.get(ID).unwrap();
+        assert_eq!(record.state, State::Failed);
+        assert_eq!(record.error.as_deref(), Some("plan-expired"));
+        // Still within its lifetime, it starts.
+        let other = "fedcba9876543210fedcba9876543210";
+        let planned = store.plan(other, "noop", "anna", json!({}), 0).unwrap();
+        store.submit(other, &planned.plan_sha256, 10).unwrap();
+        assert_eq!(
+            store.start(other, PLAN_LIFETIME_SECONDS).unwrap().state,
+            State::Running
+        );
     }
 
     #[test]

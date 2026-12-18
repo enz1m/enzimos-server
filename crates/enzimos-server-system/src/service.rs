@@ -160,6 +160,10 @@ impl Worker {
             let started = service.store.lock().await.start(&id, now);
             let record = match started {
                 Ok(record) => record,
+                Err(Refusal("plan-expired", _)) => {
+                    let _ = Service::changed(&emitter, &id, "failed").await;
+                    continue;
+                }
                 // Cancelled or already handled.
                 Err(_) => continue,
             };
