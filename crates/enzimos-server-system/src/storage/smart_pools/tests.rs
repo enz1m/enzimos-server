@@ -607,3 +607,23 @@ fn jobs_fence_until_verified_and_do_not_repeat_completed_steps() {
     assert!(s.pending_job(&p).unwrap().is_none());
     assert_eq!(s.assemble(&p, &d).unwrap(), Assembly::Destroyed);
 }
+
+#[test]
+fn record_retirement_verifies_the_full_range_and_preserves_surrounding_bytes() {
+    let (_dir, mut s, p, l, d, f) = setup();
+    create(&mut s, &p, &l, &d).unwrap();
+    f[0].write_all_at(b"x", (33 << 20) - 1).unwrap();
+    f[0].write_all_at(b"y", 33 << 20).unwrap();
+    assert!(!d[0].slots_clear().unwrap());
+    let prior = d[0].fingerprints().unwrap();
+    f[0].write_all_at(&[0; 4096], 1 << 20).unwrap();
+    f[0].write_all_at(b"unexpected", 17 << 20).unwrap();
+    assert!(d[0].clear_slots(&prior).is_err());
+    f[0].write_all_at(&[0; 4096], 17 << 20).unwrap();
+    d[0].clear_slots(&prior).unwrap();
+    assert!(d[0].slots_clear().unwrap());
+    let mut b = [0];
+    f[0].read_exact_at(&mut b, 33 << 20).unwrap();
+    assert_eq!(b, [b'y']);
+    assert!(!d[1].slots_clear().unwrap());
+}

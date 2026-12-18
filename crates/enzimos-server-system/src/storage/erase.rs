@@ -1246,6 +1246,17 @@ impl Provider for DiskErase {
     }
 }
 
+/// Verify the same exclusive disk identity without repeating an erase.
+pub(super) fn verify_erased(disk: &PlannedDisk) -> Result<(), Refusal> {
+    let held = claim(disk)?;
+    let parts = partitions(&held.sys)?;
+    refuse_in_use(&held, &parts)?;
+    if read_contents(&held.file, held.size, held.rdev, &parts)? != Contents::default() {
+        return Err(Refusal("erase-incomplete", disk.by_id.clone()));
+    }
+    Ok(())
+}
+
 /// Records are updated while the data partition may already be in use.
 /// Hold only the records partition exclusively. Whole-disk preparation
 /// continues to use the normal erase claim and handoff.

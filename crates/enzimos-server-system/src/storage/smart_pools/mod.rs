@@ -1,12 +1,11 @@
-//! Smart pool records and the pre-activation part of assembly.
-//!
-//! Only the locally enrolled decision chain can authorize a layout. No
-//! code here activates a volume, publishes a share or erases a partition.
+//! Smart pool records, pre-activation checks and resumable Linux jobs.
+//! Only locally enrolled decisions authorize a layout.
 
 mod assembly;
 pub mod health;
 pub mod jobs;
 mod journal;
+mod linux;
 mod media;
 pub mod placement;
 mod records;

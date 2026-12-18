@@ -181,3 +181,44 @@ impl RecordDisk {
         Ok(())
     }
 }
+
+impl RecordDisk {
+    /// Only after a terminal decision. Verify the entire two-slot range,
+    /// including old payload blocks past the last JSON frame.
+    pub(super) fn slots_clear(&self) -> Result<bool> {
+        for offset in (OFFSETS[0]..OFFSETS[1] + (16 << 20)).step_by(BLOCK) {
+            if self.read_block(offset)?.0.iter().any(|b| *b != 0) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    pub(super) fn fingerprints(&self) -> Result<Vec<String>> {
+        (OFFSETS[0]..OFFSETS[1] + (16 << 20))
+            .step_by(BLOCK)
+            .map(|pos| Ok(digest(&self.read_block(pos)?.0)))
+            .collect()
+    }
+    pub(super) fn clear_slots(&self, expected: &[String]) -> Result<()> {
+        // A crash may persist any subset of the zero writes. Compare every
+        // remaining nonzero block before modifying even one more byte.
+        let empty = digest(&[0; BLOCK]);
+        let observed = self.fingerprints()?;
+        require(
+            observed.len() == expected.len()
+                && observed
+                    .iter()
+                    .zip(expected)
+                    .all(|(got, want)| got == want || got == &empty),
+            "records changed during retirement",
+        )?;
+        let zero = Block([0; BLOCK]);
+        for offset in (OFFSETS[0]..OFFSETS[1] + (16 << 20)).step_by(BLOCK) {
+            self.file
+                .write_all_at(&zero.0, offset)
+                .map_err(unavailable)?;
+        }
+        self.file.sync_data().map_err(unavailable)?;
+        require(self.slots_clear()?, "record erasure verification failed")
+    }
+}

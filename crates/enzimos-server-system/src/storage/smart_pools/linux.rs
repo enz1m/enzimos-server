@@ -1,0 +1,332 @@
+//! Linux postconditions for approved jobs. All paths and LVM selectors
+//! are derived from locally verified records, never command text in a plan.
+use super::jobs::{Job, Observation, Provider, Step};
+use super::{Member, RecordDisk, Result, Store, invalid, require, unavailable};
+use crate::storage::{erase, run};
+use enzimos_server_protocol::SmartOperation;
+use std::collections::BTreeSet;
+
+const DEVICES: &str = "enzimos-pools.devices";
+fn command(program: &str, args: &[&str]) -> Result<String> {
+    run("smart-provider-failed", program, args)
+}
+fn lvm(program: &str, args: &[&str]) -> Result<String> {
+    let mut scoped = vec!["--devicesfile", DEVICES];
+    scoped.extend(args);
+    command(program, &scoped)
+}
+fn member<'a>(j: &'a Job, id: &str) -> Result<&'a Member> {
+    j.layout
+        .members
+        .iter()
+        .find(|m| m.records_guid == id)
+        .ok_or_else(|| invalid("member not enrolled"))
+}
+fn area_path(j: &Job, id: &str) -> Result<String> {
+    require(
+        j.layout.areas.iter().any(|a| a.fs_uuid == id),
+        "unknown area",
+    )?;
+    Ok(format!("/run/enzimos-server/pools/{}/a{id}", j.pool))
+}
+fn folder_path(j: &Job, id: &str) -> Result<(String, String, u64)> {
+    let f = j
+        .layout
+        .folders
+        .iter()
+        .find(|f| f.id == id)
+        .ok_or_else(|| invalid("unknown folder"))?;
+    Ok((
+        format!("/srv/pools/{}/{}", j.layout.name, f.name),
+        f.area.clone(),
+        f.subvolume_id,
+    ))
+}
+fn mounted(path: &str, area: &str, sub: u64) -> Result<bool> {
+    let mounts = std::fs::read_to_string("/proc/self/mountinfo").map_err(unavailable)?;
+    let hits = mounts
+        .lines()
+        .filter(|l| l.split_whitespace().nth(4) == Some(path))
+        .count();
+    if hits == 0 {
+        return Ok(false);
+    }
+    require(hits == 1, "stacked mounts")?;
+    let text = command(
+        "findmnt",
+        &["-rn", "-o", "FSTYPE,UUID,OPTIONS", "--mountpoint", path],
+    )?;
+    let cols = text.split_whitespace().collect::<Vec<_>>();
+    require(
+        cols.len() == 3
+            && cols[0] == "btrfs"
+            && cols[1] == area
+            && cols[2].split(',').any(|v| v == format!("subvolid={sub}")),
+        "unexpected mount identity",
+    )?;
+    Ok(true)
+}
+fn group(j: &Job, m: &Member) -> String {
+    format!("ez{}d{}", j.pool, m.records_guid.replace('-', ""))
+}
+fn pv(m: &Member) -> String {
+    format!("/dev/disk/by-partuuid/{}", m.data_guid)
+}
+fn group_present(j: &Job, m: &Member) -> Result<bool> {
+    let dev = pv(m);
+    erase::verify_partition(&dev, &m.disk.by_id, 2)?;
+    let out = lvm(
+        "pvs",
+        &[
+            "--noheadings",
+            "--separator",
+            "|",
+            "-o",
+            "pv_uuid,vg_uuid,vg_name,pv_count",
+            &dev,
+        ],
+    )?;
+    let fields = out.trim().split('|').map(str::trim).collect::<Vec<_>>();
+    require(
+        fields.len() == 4 && fields[0] == m.pv_uuid,
+        "physical volume changed",
+    )?;
+    if fields[1].is_empty() && fields[2].is_empty() {
+        return Ok(false);
+    }
+    require(
+        fields[1] == m.vg_uuid && fields[2] == group(j, m) && fields[3] == "1",
+        "unexpected volume group",
+    )?;
+    Ok(true)
+}
+fn check_lvs(j: &Job, m: &Member) -> Result<()> {
+    let out = lvm(
+        "lvs",
+        &[
+            "--all",
+            "--noheadings",
+            "--separator",
+            "|",
+            "-o",
+            "lv_name,segtype,lv_tags,vg_uuid",
+            &group(j, m),
+        ],
+    )?;
+    let expected = j
+        .layout
+        .areas
+        .iter()
+        .filter(|a| a.legs.contains(&m.records_guid))
+        .map(|a| format!("a{}", a.fs_uuid))
+        .collect::<BTreeSet<_>>();
+    let mut actual = BTreeSet::new();
+    for row in out.lines() {
+        let f = row.split('|').map(str::trim).collect::<Vec<_>>();
+        require(
+            f.len() == 4
+                && f[1] == "linear"
+                && f[2].split(',').any(|v| v == "enz_lv")
+                && f[3] == m.vg_uuid,
+            "unexpected logical volume",
+        )?;
+        actual.insert(f[0].to_owned());
+    }
+    require(actual == expected, "volume inventory differs")
+}
+
+fn inactive(folder: &str) -> Result<bool> {
+    let state = command(
+        "systemctl",
+        &[
+            "show",
+            "--property=ActiveState",
+            "--value",
+            &format!("enzimos-server-folder@{folder}.service"),
+        ],
+    )?;
+    match state.trim() {
+        "inactive" => Ok(true),
+        "active" => Ok(false),
+        _ => Err(invalid("readiness unit in transition")),
+    }
+}
+
+fn removed(done: bool) -> Observation {
+    if done {
+        Observation::After
+    } else {
+        Observation::Before
+    }
+}
+
+struct Linux {
+    fingerprints: std::collections::BTreeMap<String, Vec<String>>,
+    scrubbed: BTreeSet<String>,
+}
+
+impl Provider for Linux {
+    fn observe(&mut self, j: &Job, step: &Step) -> Result<Observation> {
+        Ok(match step {
+            Step::Scrub { area } => {
+                require(mounted(&area_path(j, area)?, area, 5)?, "area unavailable")?;
+                removed(self.scrubbed.contains(area))
+            }
+            Step::Fence { folder } => removed(inactive(folder)?),
+            Step::UnmountFolder { folder } => {
+                let (path, id, sub) = folder_path(j, folder)?;
+                require(inactive(folder)?, "consumer still active")?;
+                removed(!mounted(&path, &id, sub)?)
+            }
+            Step::UnmountArea { area } => removed(!mounted(&area_path(j, area)?, area, 5)?),
+            Step::RetireRecords { member: id } => {
+                let m = member(j, id)?;
+                let disk = RecordDisk::open(m.clone())?;
+                require(group_present(j, m)?, "group unavailable")?;
+                check_lvs(j, m)?;
+                removed(disk.slots_clear()?)
+            }
+            Step::RemoveGroup { member: id } => {
+                let m = member(j, id)?;
+                require(
+                    RecordDisk::open(m.clone())?.slots_clear()?,
+                    "records still present",
+                )?;
+                if !group_present(j, m)? {
+                    Observation::After
+                } else {
+                    check_lvs(j, m)?;
+                    Observation::Before
+                }
+            }
+            Step::Erase { member: id } => {
+                let m = member(j, id)?;
+                let contents = erase::contents(&m.disk.by_id)?;
+                if contents == erase::Contents::default() {
+                    erase::verify_erased(&m.disk)?;
+                    Observation::After
+                } else {
+                    require(
+                        RecordDisk::open(m.clone())?.slots_clear()? && !group_present(j, m)?,
+                        "disk not released",
+                    )?;
+                    Observation::Before
+                }
+            }
+            _ => Observation::Ambiguous,
+        })
+    }
+
+    fn apply(&mut self, j: &Job, step: &Step) -> Result<()> {
+        match step {
+            Step::Scrub { area } => {
+                let path = area_path(j, area)?;
+                command("btrfs", &["scrub", "start", "-B", &path])?;
+                let status = command("btrfs", &["scrub", "status", &path])?;
+                require(clean_scrub(&status), "scrub incomplete or reported errors")?;
+                self.scrubbed.insert(area.clone());
+            }
+            Step::Fence { folder } => {
+                command(
+                    "systemctl",
+                    &["stop", &format!("enzimos-server-folder@{folder}.service")],
+                )?;
+            }
+            Step::UnmountFolder { folder } => {
+                command("umount", &[&folder_path(j, folder)?.0])?;
+            }
+            Step::UnmountArea { area } => {
+                command("umount", &[&area_path(j, area)?])?;
+            }
+            Step::RetireRecords { member: id } => {
+                let disk = RecordDisk::open(member(j, id)?.clone())?;
+                let expected = self
+                    .fingerprints
+                    .get(id)
+                    .ok_or_else(|| invalid("missing retirement evidence"))?;
+                disk.clear_slots(expected)?
+            }
+            Step::RemoveGroup { member: id } => {
+                let m = member(j, id)?;
+                let vg = group(j, m);
+                lvm("vgchange", &["-an", &vg])?;
+                require(group_present(j, m)?, "missing volume group")?;
+                check_lvs(j, m)?;
+                lvm("vgremove", &["--yes", &vg])?;
+            }
+            Step::Erase { member: id } => {
+                let m = member(j, id)?;
+                let released = erase::contents(&m.disk.by_id)?;
+                require(
+                    RecordDisk::open(m.clone())?.slots_clear()? && !group_present(j, m)?,
+                    "release changed",
+                )?;
+                erase::erase(&m.disk, &released)?;
+            }
+            _ => return Err(invalid("unsupported provider step")),
+        }
+        Ok(())
+    }
+}
+
+fn clean_scrub(text: &str) -> bool {
+    let values = |key: &str| {
+        text.lines()
+            .filter_map(|line| line.split_once(':'))
+            .filter(|(k, _)| k.trim() == key)
+            .map(|(_, v)| v.trim().to_owned())
+            .collect::<Vec<_>>()
+    };
+    values("Status") == ["finished"] && values("Error summary") == ["no errors found"]
+}
+
+impl Store {
+    /// Resume only an enrolled job. No caller-supplied steps are accepted.
+    pub fn resume_linux(&mut self, pool: &str) -> Result<()> {
+        let j = self
+            .pending_job(pool)?
+            .ok_or_else(|| invalid("no active job"))?;
+        let history = self.history(pool)?;
+        let mut fingerprints = std::collections::BTreeMap::new();
+        let evidence = |m: &Member| format!("pools/{pool}/{}-{}", j.id, m.records_guid);
+        if !history.destroyed {
+            // Validate every member before the irreversible tombstone,
+            // including the inactive slot on each disk.
+            for member in &j.layout.members {
+                let disk = RecordDisk::open(member.clone())?;
+                require(
+                    super::assembly::inspect(&history, &disk)?.state == super::MemberState::Current,
+                    "member no longer current",
+                )?;
+                require(group_present(&j, member)?, "enrolled VG missing")?;
+                check_lvs(&j, member)?;
+                if j.operation == SmartOperation::SmartPoolDestroy {
+                    self.journal
+                        .replace(&evidence(member), &disk.fingerprints()?)?;
+                }
+            }
+        }
+        if j.operation == SmartOperation::SmartPoolDestroy {
+            for m in &j.layout.members {
+                fingerprints.insert(m.records_guid.clone(), self.journal.single(&evidence(m))?);
+            }
+        }
+        let mut provider = Linux {
+            fingerprints,
+            scrubbed: BTreeSet::new(),
+        };
+        match j.operation {
+            SmartOperation::SmartPoolScrub => self.run_scrub(&j, &mut provider),
+            SmartOperation::SmartPoolDestroy => self.run_destroy(&j, &mut provider),
+            _ => Err(invalid("unsupported job")),
+        }
+    }
+}
+
+#[test]
+fn scrub_status_must_be_unambiguous() {
+    let ok = "Status: finished\nError summary: no errors found\n";
+    assert!(clean_scrub(ok));
+    assert!(!clean_scrub(&format!("{ok}Status: running")));
+    assert!(!clean_scrub("Status: finished\nError summary: csum=1"));
+}
