@@ -577,28 +577,32 @@ fn now() -> i64 {
 const NM: &str = "org.freedesktop.NetworkManager";
 const NM_PATH: &str = "/org/freedesktop/NetworkManager";
 
-async fn checkpoint_create() -> Result<String, Refusal> {
+async fn checkpoint_create(plan: &Value) -> Result<String, Refusal> {
     let failed = |e: zbus::Error| Refusal("network-failed", format!("NetworkManager: {e}"));
     let bus = zbus::Connection::system().await.map_err(failed)?;
-    // Never roll back an independently managed tunnel or container link.
-    // NetworkManager treats an empty list as every device.
+    // An address change affects a single existing link. Topology changes
+    // can create devices, so they require the all-device checkpoint for
+    // which NetworkManager permits DISCONNECT_NEW_DEVICES.
     let mut devices: Vec<zbus::OwnedObjectPath> = Vec::new();
-    for interface in interfaces().into_iter().filter(|i| i.kind != "wireguard") {
+    if plan["change"] == "address" {
+        let interface = param_str(plan, "interface")?;
         let reply = bus
             .call_method(
                 Some(NM),
                 NM_PATH,
                 Some(NM),
                 "GetDeviceByIpIface",
-                &(interface.name,),
+                &(interface,),
             )
             .await
             .map_err(failed)?;
         devices.push(reply.body().deserialize().map_err(failed)?);
     }
-    if devices.is_empty() {
-        return Err(bad("No network device available for checkpoint"));
-    }
+    let flags = if devices.is_empty() {
+        2u32 | 4u32
+    } else {
+        2u32
+    };
     let reply = bus
         .call_method(
             Some(NM),
@@ -607,7 +611,7 @@ async fn checkpoint_create() -> Result<String, Refusal> {
             "CheckpointCreate",
             // Room for the change itself; the countdown proper starts
             // once it is in (`checkpoint_adjust`).
-            &(devices, REVERT_SECONDS + APPLY_SECONDS, 2u32 | 4u32),
+            &(devices, REVERT_SECONDS + APPLY_SECONDS, flags),
         )
         .await
         .map_err(failed)?;
@@ -1200,7 +1204,7 @@ impl Provider for Change {
                 keep: Saved::default(),
             };
             progress("network-checkpoint");
-            p.checkpoint = checkpoint_create().await?;
+            p.checkpoint = checkpoint_create(&plan).await?;
             journal::write(&p)?;
             crate::vpn::network_changed()?;
             discovery::refresh(false)?;
