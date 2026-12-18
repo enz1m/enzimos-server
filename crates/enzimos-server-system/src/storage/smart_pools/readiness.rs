@@ -196,6 +196,62 @@ pub fn check(id: &str) -> Result<()> {
     read(id)?.verify(id)
 }
 
+fn drained(report: &str, service: &str, path: &str) -> Result<bool> {
+    let v: serde_json::Value = serde_json::from_str(report).map_err(invalid)?;
+    let rows = |section: &str| {
+        v[section]
+            .as_object()
+            .ok_or_else(|| invalid("missing SMB status section"))
+    };
+    for row in rows("tcons")?.values() {
+        let name = row["service"]
+            .as_str()
+            .ok_or_else(|| invalid("unknown SMB tree"))?;
+        if name.eq_ignore_ascii_case(service) {
+            return Ok(false);
+        }
+    }
+    for row in rows("open_files")?.values() {
+        let dir = row["service_path"]
+            .as_str()
+            .ok_or_else(|| invalid("unknown SMB file"))?;
+        if Path::new(dir).starts_with(path) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn await_close(id: &str) -> Result<()> {
+    let b = read(id)?;
+    b.validate(id)?;
+    let path = target(&b.pool, &b.folder.name);
+    let name = format!("sp-{id}");
+    for _ in 0..50 {
+        if drained(
+            &command("smbstatus", &["--json", "--numeric"])?,
+            &name,
+            &path,
+        )? {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Err(invalid("SMB handles still open"))
+}
+
+#[test]
+fn withdrawal_needs_complete_tree_and_handle_evidence() {
+    let check = |s| drained(s, "sp-a", "/srv/pools/p/docs");
+    assert!(check(r#"{"tcons":{}}"#).is_err());
+    assert!(check(r#"{"tcons":{},"open_files":{"1":{}}}"#).is_err());
+    assert!(!check(r#"{"tcons":{"1":{"service":"SP-A"}},"open_files":{}}"#).unwrap());
+    assert!(
+        !check(r#"{"tcons":{},"open_files":{"2":{"service_path":"/srv/pools/p/docs/"}}}"#).unwrap()
+    );
+    assert!(check(r#"{"tcons":{"1":{"service":"classic"}},"open_files":{"2":{"service_path":"/srv/pools/p/docs2"}}}"#).unwrap());
+}
+
 pub fn withdraw(id: &str) -> Result<()> {
     require(valid_id(id), "bad readiness ID")?;
     let _lock = runtime()?;
@@ -205,15 +261,21 @@ pub fn withdraw(id: &str) -> Result<()> {
         std::fs::rename(marker, &closing).map_err(unavailable)?;
     }
     reload()?;
-    if command(
+    match command(
         "systemctl",
         &["show", "--property=ActiveState", "--value", "smb.service"],
     )?
     .trim()
-        == "active"
     {
-        command("smbcontrol", &["smbd", "reload-config"])?;
-        command("smbcontrol", &["smbd", "close-share", &format!("sp-{id}")])?;
+        "active" => {
+            command("smbcontrol", &["smbd", "reload-config"])?;
+            command("smbcontrol", &["smbd", "close-share", &format!("sp-{id}")])?;
+            // An accepted control message is not proof of withdrawal.
+            // Leave .closing in place on timeout or incomplete evidence.
+            await_close(id)?;
+        }
+        "inactive" => {}
+        _ => return Err(invalid("Samba withdrawal unconfirmed")),
     }
     if Path::new(&closing).try_exists().map_err(unavailable)? {
         std::fs::remove_file(closing).map_err(unavailable)?;
