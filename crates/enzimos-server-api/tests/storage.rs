@@ -236,6 +236,32 @@ async fn operations_are_for_administrators_and_carry_the_actor() {
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
     }
+    system.set("smart-pool-status", json!({"pools":[]}));
+    let (status, _) = send(&state, "GET", "/storage/smart-pools", None, &ben).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, reply) = send(&state, "GET", "/storage/smart-pools", None, &anna).await;
+    assert_eq!((status, reply), (StatusCode::OK, json!({"pools":[]})));
+    for operation in [
+        "smart-pool-create",
+        "smart-pool-destroy",
+        "smart-pool-scrub",
+        "smart-pool-job-control",
+        "smart-pool-adjudicate",
+    ] {
+        let request = json!({"operation":operation,"params":{"pool":"test"}});
+        assert_eq!(
+            send(&state, "POST", "/operations", Some(request.clone()), &ben)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            send(&state, "POST", "/operations", Some(request), &anna)
+                .await
+                .0,
+            StatusCode::OK
+        );
+    }
     let (status, _) = send(&state, "GET", "/storage", None, &ben).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }

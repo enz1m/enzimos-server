@@ -176,6 +176,12 @@ impl Store {
         Self::load(Journal::open(mount)?)
     }
 
+    pub(super) fn review(mount: IntentMount) -> Result<Self> {
+        let mut journal = Journal::open(mount)?;
+        journal.review = true;
+        Self::load(journal)
+    }
+
     fn load(journal: Journal) -> Result<Self> {
         journal.verify_dirs()?;
         let installation: String = journal.single("installation")?;

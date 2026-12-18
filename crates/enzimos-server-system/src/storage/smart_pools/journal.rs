@@ -77,6 +77,7 @@ impl Checkpoint {
 pub(super) struct Journal {
     root: File,
     mount: Option<IntentMount>,
+    pub(super) review: bool,
 }
 
 impl Journal {
@@ -90,6 +91,7 @@ impl Journal {
         let journal = Self {
             root,
             mount: Some(mount),
+            review: false,
         };
         journal.check()?;
         journal.root.try_lock().map_err(unavailable)?;
@@ -100,7 +102,11 @@ impl Journal {
     pub fn fixture(path: &Path) -> Self {
         let root = File::open(path).unwrap();
         root.try_lock().unwrap();
-        Self { root, mount: None }
+        Self {
+            root,
+            mount: None,
+            review: false,
+        }
     }
 
     fn check(&self) -> Result<()> {
@@ -179,6 +185,9 @@ impl Journal {
 
     pub fn reconcile_intents(&self, closed: impl Fn(&str) -> bool) -> Result<()> {
         self.check()?;
+        if self.review {
+            return Ok(());
+        }
         for entry in std::fs::read_dir(self.path("intents")).map_err(unavailable)? {
             let item = entry.map_err(unavailable)?;
             if let Some(tx) = item.file_name().to_str()
@@ -402,7 +411,9 @@ impl Journal {
                 seen.generation > checkpoint.generation,
                 "log truncated or divergent",
             )?;
-            self.replace(&anchor, &seen)?;
+            if !self.review {
+                self.replace(&anchor, &seen)?;
+            }
         }
         Ok(())
     }

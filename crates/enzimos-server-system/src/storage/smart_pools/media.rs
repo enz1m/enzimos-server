@@ -53,8 +53,21 @@ pub struct RecordDisk {
 
 impl RecordDisk {
     pub fn open(member: Member) -> Result<Self> {
+        Self::access(member, true)
+    }
+
+    pub(super) fn preview(member: Member) -> Result<Self> {
+        Self::access(member, false)
+    }
+
+    fn access(member: Member, writable: bool) -> Result<Self> {
         member.validate()?;
-        let file = erase::records_partition(&member.disk, &member.records_guid, &member.data_guid)?;
+        let file = erase::records_partition(
+            &member.disk,
+            &member.records_guid,
+            &member.data_guid,
+            writable,
+        )?;
         Ok(Self { member, file })
     }
 

@@ -2,6 +2,7 @@
 //! Only locally enrolled decisions authorize a layout.
 
 mod assembly;
+pub mod backend;
 pub mod health;
 pub mod jobs;
 mod journal;

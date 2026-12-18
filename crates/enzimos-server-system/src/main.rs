@@ -11,7 +11,7 @@ use enzimos_server_system::storage::{
 use enzimos_server_system::vms;
 use enzimos_server_system::{BUS_NAME, OBJECT_PATH, Queries, Registry, Service, Store, update};
 
-const USAGE: &str = "usage: enzimos-server-system [--state-dir DIR] [--allow-user NAME]...\n       enzimos-server-system --snapshot-tick-at UNIX_SECONDS\n       enzimos-server-system --update-recover | --update-boot-check\n       enzimos-server-system --burn-in DISK_ID DEVICE write|read";
+const USAGE: &str = "usage: enzimos-server-system [--state-dir DIR] [--allow-user NAME]... [--smart-pools UUID/SUBVOLID]\n       enzimos-server-system --initialize-smart-pools UUID/SUBVOLID\n       enzimos-server-system --snapshot-tick-at UNIX_SECONDS\n       enzimos-server-system --update-recover | --update-boot-check\n       enzimos-server-system --burn-in DISK_ID DEVICE write|read";
 /// How often the snapshot schedule runs.
 const SNAPSHOT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
@@ -43,6 +43,7 @@ async fn main() -> ExitCode {
         .init();
     let mut state_dir = PathBuf::from("/var/lib/enzimos-server-system");
     let mut users = Vec::new();
+    let mut smart_mount = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -99,6 +100,23 @@ async fn main() -> ExitCode {
             _ => {}
         }
         match (arg.as_str(), args.next()) {
+            ("--smart-pools" | "--initialize-smart-pools", Some(spec)) => {
+                use enzimos_server_system::storage::smart_pools;
+                let Ok(mount) = smart_pools::backend::mount(&spec) else {
+                    eprintln!("expected storage filesystem UUID/subvolume ID");
+                    return ExitCode::from(2);
+                };
+                if arg == "--initialize-smart-pools" {
+                    return match smart_pools::Store::initialize(mount) {
+                        Ok(_) => ExitCode::SUCCESS,
+                        Err(e) => {
+                            eprintln!("{e}");
+                            ExitCode::FAILURE
+                        }
+                    };
+                }
+                smart_mount = Some(mount);
+            }
             ("--state-dir", Some(dir)) => state_dir = dir.into(),
             ("--allow-user", Some(user)) => users.push(user),
             // A disk burn-in, run by its own transient unit.
@@ -251,12 +269,18 @@ async fn main() -> ExitCode {
         .with(vms::ops::VmImport(vms.clone()))
         .with(vms::ops::VmMediaDelete(vms.clone()));
     let console = vms::console::Console::new(vms.clone(), allowed.clone());
+    let (registry, queries) = enzimos_server_system::storage::smart_pools::backend::register(
+        registry,
+        Queries::default(),
+        &storage,
+        smart_mount,
+    );
     let (service, worker) = Service::new(store, registry, allowed);
     let service = service
         .with_storage(storage.clone())
         .with_apps(apps.clone())
         .with_queries(
-            Queries::default()
+            queries
                 .with(Disks)
                 .with(queries::Storage {
                     state: storage.clone(),

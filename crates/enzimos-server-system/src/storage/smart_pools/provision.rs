@@ -168,7 +168,7 @@ pub(super) fn report(pool: &str, m: &Member) -> Result<(String, u64)> {
 fn init_member(pool: &str, m: &mut Member) -> Result<()> {
     let dev = pv(m);
     let name = vg(pool, m);
-    let _hold = erase::records_partition(&m.disk, &m.records_guid, &m.data_guid)?;
+    let _hold = erase::records_partition(&m.disk, &m.records_guid, &m.data_guid, false)?;
     command("lvmdevices", &["--devicesfile", DEVICES, "--adddev", &dev])?;
     lvm(
         "pvcreate",

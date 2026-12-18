@@ -1264,6 +1264,7 @@ pub(super) fn records_partition(
     disk: &PlannedDisk,
     records_guid: &str,
     data_guid: &str,
+    writable: bool,
 ) -> Result<File, Refusal> {
     super::burnin::guard([(disk.id.as_str(), disk.by_id.as_str())])?;
     let path = stable_path(disk)?;
@@ -1277,7 +1278,7 @@ pub(super) fn records_partition(
     let p2 = format!("/dev/disk/by-partuuid/{data_guid}");
     let file = std::fs::OpenOptions::new()
         .read(true)
-        .write(true)
+        .write(writable)
         .custom_flags(libc::O_CLOEXEC | libc::O_EXCL | libc::O_DIRECT)
         .open(&p1)
         .map_err(io(&p1))?;

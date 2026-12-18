@@ -17,8 +17,28 @@ use crate::error::{Error, Result};
 use crate::random;
 use crate::system::Call;
 
+async fn smart_pools(
+    State(state): State<AppState>,
+    _admin: Admin,
+) -> Result<Json<serde_json::Value>> {
+    Ok(Json(
+        state
+            .system
+            .call(Call::Query {
+                name: "smart-pool-status".into(),
+                params: json!({}),
+            })
+            .await?,
+    ))
+}
+
 /// The operations the web UI may plan.
 pub const OPERATIONS: &[&str] = &[
+    "smart-pool-create",
+    "smart-pool-adjudicate",
+    "smart-pool-scrub",
+    "smart-pool-destroy",
+    "smart-pool-job-control",
     "pool-create",
     "pool-add",
     "pool-attach",
@@ -77,6 +97,7 @@ pub const OPERATIONS: &[&str] = &[
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/storage", get(overview))
+        .route("/storage/smart-pools", get(smart_pools))
         .route("/storage/snapshots", get(snapshots))
         .route("/storage/disks/{id}/smart", get(smart))
         .route("/storage/smart-settings", get(smart_settings))
