@@ -8,6 +8,10 @@ use std::collections::BTreeSet;
 
 pub(super) const DEVICES: &str = "enzimos-pools.devices";
 pub(super) fn command(program: &str, args: &[&str]) -> Result<String> {
+    #[cfg(test)]
+    if let Some(output) = fixture::invoke(program, args) {
+        return Ok(output);
+    }
     run("smart-provider-failed", program, args)
 }
 pub(super) fn lvm(program: &str, args: &[&str]) -> Result<String> {
@@ -433,4 +437,80 @@ fn scrub_status_must_be_unambiguous() {
     assert!(clean_scrub(ok));
     assert!(!clean_scrub(&format!("{ok}Status: running")));
     assert!(!clean_scrub("Status: finished\nError summary: csum=1"));
+}
+
+#[cfg(test)]
+mod fixture {
+    use std::{cell::RefCell, collections::VecDeque};
+    struct Script {
+        responses: VecDeque<String>,
+        calls: Vec<Vec<String>>,
+    }
+    thread_local! {
+        static SCRIPT: RefCell<Option<Script>> = const { RefCell::new(None) };
+    }
+    pub(super) fn invoke(program: &str, args: &[&str]) -> Option<String> {
+        SCRIPT.with_borrow_mut(|s| {
+            let script = s.as_mut()?;
+            script.calls.push(
+                std::iter::once(program)
+                    .chain(args.iter().copied())
+                    .map(str::to_owned)
+                    .collect(),
+            );
+            Some(
+                script
+                    .responses
+                    .pop_front()
+                    .expect("unexpected provider invocation"),
+            )
+        })
+    }
+    #[test]
+    fn report_checks_one_scoped_physical_volume_and_its_group() {
+        let m = super::super::tests::member(1);
+        let group = "ezpoold00000000000000000000000000000001";
+        let row = format!(
+            "{}|{}|{}|1|512|37|enz_vg|0|local",
+            m.pv_uuid, group, m.vg_uuid
+        );
+        let cases = [
+            row.clone(),
+            row.replace(&m.vg_uuid, "foreign"),
+            row.replace("|1|", "|2|"),
+            row.replace("|0|", "|1|"),
+            row.replace("|local", "|"),
+            format!("{row}\n{row}"),
+        ];
+        let count = cases.len();
+        SCRIPT.set(Some(Script {
+            responses: cases.into(),
+            calls: vec![],
+        }));
+        let report = || super::super::provision::report("pool", &m);
+        assert_eq!(report().unwrap(), (m.vg_uuid.clone(), 37));
+        for _ in 1..count {
+            assert!(report().is_err());
+        }
+        let script = SCRIPT.take().unwrap();
+        assert_eq!(script.calls.len(), count);
+        for call in script.calls {
+            assert_eq!(
+                call,
+                [
+                    "pvs",
+                    "--devicesfile",
+                    "enzimos-pools.devices",
+                    "--noheadings",
+                    "--config",
+                    "report/binary_values_as_numeric=1",
+                    "--separator",
+                    "|",
+                    "-o",
+                    "pv_uuid,vg_name,vg_uuid,pv_count,vg_extent_count,vg_free_count,vg_tags,vg_autoactivation,vg_systemid",
+                    "/dev/disk/by-partuuid/10000000-0000-0000-0000-000000000001"
+                ]
+            );
+        }
+    }
 }
