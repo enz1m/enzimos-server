@@ -1,0 +1,152 @@
+//! Per-leg CoW reservation and growth decision at an exclusive dispatch
+//! boundary. The filesystem baseline must be renewed after every operation.
+use super::super::{
+    Layout, Result, activation, growth, health, invalid, placement, provision, require,
+};
+use super::{Capacity, capacity, eligible, request::Request};
+use std::collections::BTreeMap;
+
+const MIB: u64 = 1 << 20;
+const CLUSTER: u64 = 128 << 10;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Charge {
+    pub data: u64,
+    pub metadata: u64,
+}
+
+/// Count displaced extents under the same fence as dispatch. None means
+/// that the caller could not establish the bound, never zero extents.
+pub fn reserve(req: &Request, displaced: Option<u64>) -> Result<Charge> {
+    let touched = displaced.ok_or_else(|| invalid("unknown displaced extent count"))?;
+    let commands = u64::from(req.commands);
+    let bytes = req.bytes as u64;
+    let overflow = || invalid("unbounded metadata work");
+    // Reserve both partial compression clusters per command. A prior
+    // allocation or a shared extent does not discount any subsequent write.
+    let data = bytes.div_ceil(CLUSTER) * CLUSTER + 2 * CLUSTER * commands;
+    // Include checksum, inode, directory and backref paths in addition to
+    // the displaced extent paths. These bounds require kernel qualification.
+    let metadata = touched
+        .checked_add(data.div_ceil(4096))
+        .and_then(|n| n.checked_mul(64 << 10))
+        .and_then(|n| n.checked_add(4 * MIB * commands))
+        .ok_or_else(overflow)?;
+    Ok(Charge { data, metadata })
+}
+
+/// A failed speculative expansion must not consume the last exact step.
+pub fn watermark(dirty: u64, peak_per_second: u64, grow_p99_ms: u64) -> Result<u64> {
+    let latency = 2000u128 + u128::from(grow_p99_ms);
+    let incoming = latency
+        .checked_mul(u128::from(peak_per_second))
+        .ok_or_else(|| invalid("growth rate overflow"))?
+        .div_ceil(1000);
+    let needed = 2 * (u128::from(dirty) + incoming);
+    let floor = if growth::QUANTUM == 512 * MIB {
+        512 * MIB
+    } else {
+        16 << 30
+    };
+    Ok(floor.max(u64::try_from(needed).map_err(invalid)?))
+}
+
+pub fn assess(
+    pool: &str,
+    layout: &Layout,
+    area: &str,
+    charge: Charge,
+    preferred: u64,
+    held: &BTreeMap<String, u64>,
+) -> Result<Capacity> {
+    let home = layout
+        .areas
+        .iter()
+        .find(|a| a.fs_uuid == area)
+        .ok_or_else(|| invalid("unknown writer home"))?;
+    require(eligible(layout, home), "ineligible writer layout")?;
+    activation::writable(pool, layout)?;
+    let (space, live) = growth::measure(pool, layout, home)?;
+    require(live.bindings == home.devices, "changed writer devices")?;
+    let mut extendable = [0u64; 2];
+    for (slot, id) in extendable.iter_mut().zip(&home.legs) {
+        let member = layout
+            .members
+            .iter()
+            .find(|m| &m.records_guid == id)
+            .ok_or_else(|| invalid("missing writer PV"))?;
+        let (_, free_extents) = provision::report(pool, member)?;
+        *slot = placement::available(&placement::Space {
+            member: id.clone(),
+            disk_bytes: member.disk.size_bytes,
+            free_extents,
+            reserved_extents: held.get(id).copied().unwrap_or_default(),
+        })? * placement::EXTENT;
+    }
+    let available = health::estimate(home.preset, &live.tree, &space)
+        .ok_or_else(|| invalid("unverified writer space"))?;
+    let metadata = space
+        .free_metadata
+        .saturating_sub(space.global_reserve)
+        .saturating_sub(8 * MIB);
+    decision(available, metadata, charge, preferred, extendable)
+}
+
+fn decision(
+    available: u64,
+    metadata: u64,
+    charge: Charge,
+    preferred: u64,
+    extendable: [u64; 2],
+) -> Result<Capacity> {
+    // Metadata slack cannot pay for data or vice versa. A metadata deficit
+    // must not be hidden by a surplus in data chunks.
+    let deficit = charge.metadata.saturating_sub(metadata);
+    let required = if deficit == 0 {
+        charge.data
+    } else {
+        available
+            .max(charge.data)
+            .checked_add(deficit)
+            .ok_or_else(|| invalid("writer reservation overflow"))?
+    };
+    Ok(capacity(available, required, preferred, extendable))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn overwrites_and_namespace_changes_are_charged_independently() {
+        let req = Request::parse(
+            "SP1 0123456789abcdef0123456789abcdef 11 20000 S-1-5-21-3-4-5-6 2 2 1048576\n",
+        )
+        .unwrap();
+        assert!(reserve(&req, None).is_err());
+        assert!(reserve(&req, Some(u64::MAX)).is_err());
+        let c = reserve(&req, Some(0)).unwrap();
+        assert!(c.data > MIB && reserve(&req, Some(100)).unwrap().metadata > c.metadata);
+        let q = growth::QUANTUM;
+        assert_eq!(
+            decision(c.data, c.metadata, c, 2 * q, [0, q]).unwrap(),
+            Capacity::Ready
+        );
+        assert_eq!(
+            decision(2 * q, c.metadata - 1, c, 5 * q, [q, q]).unwrap(),
+            Capacity::Grow(q)
+        );
+        assert_eq!(
+            decision(2 * q, c.metadata - 1, c, 5 * q, [0, q]).unwrap(),
+            Capacity::Full
+        );
+    }
+    #[test]
+    fn double_the_whole_dirty_plus_latency_bound() {
+        let rate = 2 << 30;
+        assert_eq!(
+            watermark(MIB, rate, 5500).unwrap(),
+            2 * (MIB + 15 * (1 << 30))
+        );
+        assert!(watermark(u64::MAX, u64::MAX, u64::MAX).is_err());
+    }
+}

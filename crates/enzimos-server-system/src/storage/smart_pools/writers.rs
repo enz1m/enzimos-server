@@ -1,5 +1,6 @@
 //! Exclusive per-pool writer admission. No client chooses a device or job.
 pub mod admission;
+pub mod budget;
 pub mod request;
 use super::{Area, Layout, Result, Revision, Store, activation, growth, invalid, require};
 use enzimos_server_protocol::{SmartOperation, SmartPreset};

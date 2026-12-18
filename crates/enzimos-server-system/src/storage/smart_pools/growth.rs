@@ -64,7 +64,11 @@ pub(super) fn estimate(pool: &str, layout: &Layout, a: &Area) -> Result<u64> {
 pub(super) fn transfer_budget(pool: &str, layout: &Layout, a: &Area) -> Result<u64> {
     budget(pool, layout, a, true)
 }
-fn budget(pool: &str, layout: &Layout, a: &Area, already_allocated: bool) -> Result<u64> {
+pub(super) fn measure(
+    pool: &str,
+    layout: &Layout,
+    a: &Area,
+) -> Result<(health::SyncedSpace, activation::VerifiedArea)> {
     let path = sync(pool, a)?;
     let v = activation::probe(pool, layout, a)?;
     require(v.status.writable, "area not writable")?;
@@ -113,6 +117,10 @@ fn budget(pool: &str, layout: &Layout, a: &Area, already_allocated: bool) -> Res
         global_reserve: read("global_rsv_size")?,
         statfs_available,
     };
+    Ok((space, v))
+}
+fn budget(pool: &str, layout: &Layout, a: &Area, already_allocated: bool) -> Result<u64> {
+    let (space, v) = measure(pool, layout, a)?;
     // A fenced transfer can also fit entirely inside existing chunks.
     // This says nothing about further allocation on wider geometries.
     health::estimate(a.preset, &v.tree, &space)
