@@ -68,6 +68,7 @@ pub fn valid_name(name: &str) -> bool {
 
 pub(crate) fn account_view(row: &AccountRow) -> Account {
     Account {
+        uid128: row.uid128.clone(),
         name: row.name.clone(),
         role: row.role,
         totp_enabled: row.totp_secret.is_some(),

@@ -6,6 +6,10 @@ import type { Role } from "./Role";
  */
 export type Account = { 
 /**
+ * Immutable account identity, independent of login name and Unix UID.
+ */
+uid128: string, 
+/**
  * Login name: lowercase letters, digits, `-` and `_`, starting with a letter.
  */
 name: string, role: Role, 

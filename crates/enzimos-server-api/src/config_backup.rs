@@ -433,8 +433,8 @@ fn import_api(
             .as_str()
             .and_then(|t| BASE64.decode(t.as_bytes()).ok());
         tx.execute(
-            "INSERT INTO accounts (name, role, password_hash, totp_secret, disabled, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![name, role, hash, totp, a["disabled"] == true, a["createdAt"].as_i64().unwrap_or(now)],
+            "INSERT INTO accounts (name, role, password_hash, totp_secret, disabled, created_at, uid128) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![name, role, hash, totp, a["disabled"] == true, a["createdAt"].as_i64().unwrap_or(now), store::new_account_uid()],
         )?;
         let id = tx.last_insert_rowid();
         // Kept sealed with the account, so a restore cut off after this

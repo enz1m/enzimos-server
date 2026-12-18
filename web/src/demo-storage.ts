@@ -83,8 +83,8 @@ export const storage: StorageOverview = {
 };
 
 export const accounts: Account[] = [
-  { name: "anna", role: "admin", totpEnabled: true, sharePassword: true },
-  { name: "ben", role: "member", totpEnabled: false, sharePassword: false },
+  { uid128: "00000000000000000000000000000001", name: "anna", role: "admin", totpEnabled: true, sharePassword: true },
+  { uid128: "00000000000000000000000000000002", name: "ben", role: "member", totpEnabled: false, sharePassword: false },
 ];
 
 const stamp = (t: number) => new Date(t * 1000).toISOString().replace(/[-:]/g, "").replace(/\.\d+/, "");

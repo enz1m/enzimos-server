@@ -11,10 +11,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::{Error, Result};
 
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 
 const SCHEMA: &str = "
 CREATE TABLE accounts (
+    uid128 TEXT NOT NULL UNIQUE CHECK(length(uid128) = 32 AND uid128 NOT GLOB '*[^0-9a-f]*'),
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL UNIQUE,
     role TEXT NOT NULL CHECK (role IN ('admin', 'member')),
@@ -120,6 +121,7 @@ pub const CLEAR_SHARE_LOGINS: &str = "share-logins-to-clear";
 /// An account row.
 #[derive(Debug, Clone)]
 pub struct AccountRow {
+    pub uid128: String,
     pub id: i64,
     pub name: String,
     pub role: Role,
@@ -160,6 +162,7 @@ fn role_name(role: Role) -> &'static str {
 fn account_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AccountRow> {
     let role: String = row.get("role")?;
     Ok(AccountRow {
+        uid128: row.get("uid128")?,
         id: row.get("id")?,
         name: row.get("name")?,
         role: if role == "admin" {
@@ -205,17 +208,28 @@ impl Store {
                 "database schema {version} is newer than this server ({SCHEMA_VERSION})"
             )));
         }
+        // Older installations cannot safely acquire grant identities by name.
+        // An interrupted fresh setup already has uid128 from the first step.
+        if version != 0 && !conn.column_exists(None, "accounts", "uid128")? {
+            return Err(Error::internal(
+                "account identities require a fresh installation",
+            ));
+        }
         // Each step runs in its own transaction, oldest first.
         let upgrade_3 = format!(
             "{SCHEMA_3} INSERT INTO settings (key, value) VALUES ('{CLEAR_SHARE_LOGINS}', '1');"
         );
-        let steps: [(i64, &str); 6] = [
+        let steps: [(i64, &str); 7] = [
             (1, SCHEMA),
             (2, SCHEMA_2),
             (3, &upgrade_3),
             (4, SCHEMA_4),
             (5, SCHEMA_5),
             (6, crate::alerts::SCHEMA),
+            (
+                7,
+                "CREATE TRIGGER immutable_uid BEFORE UPDATE OF uid128 ON accounts BEGIN SELECT RAISE(ABORT, 'immutable account identity'); END;",
+            ),
         ];
         for (to, sql) in steps {
             if version < to {
@@ -275,6 +289,10 @@ pub fn account_by_id(conn: &Connection, id: i64) -> Result<Option<AccountRow>> {
         .optional()?)
 }
 
+pub fn new_account_uid() -> String {
+    data_encoding::HEXLOWER.encode(&crate::random::bytes::<16>())
+}
+
 pub fn insert_account(
     conn: &Connection,
     name: &str,
@@ -283,8 +301,8 @@ pub fn insert_account(
     now: i64,
 ) -> Result<i64> {
     conn.execute(
-        "INSERT INTO accounts (name, role, password_hash, created_at) VALUES (?1, ?2, ?3, ?4)",
-        params![name, role_name(role), password_hash, now],
+        "INSERT INTO accounts (name, role, password_hash, created_at, uid128) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![name, role_name(role), password_hash, now, new_account_uid()],
     )?;
     Ok(conn.last_insert_rowid())
 }
@@ -836,7 +854,35 @@ pub fn set_disk_health(conn: &Connection, disk_id: &str, health: &str, notes: &s
 mod tests {
     use super::*;
 
-    /// A database from the first schema gains the new tables and keeps its accounts.
+    #[test]
+    fn old_accounts_are_never_backfilled() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE accounts (id INTEGER PRIMARY KEY, name TEXT); PRAGMA user_version=6;",
+        )
+        .unwrap();
+        assert!(Store::init(c).is_err());
+    }
+
+    #[test]
+    fn reused_name_and_row_id_get_a_new_identity() {
+        let store = Store::in_memory().unwrap();
+        let db = store.conn.lock().unwrap();
+        let create = || insert_account(&db, "anna", Role::Member, "hash", 0).unwrap();
+        let id = create();
+        let first = account_by_id(&db, id).unwrap().unwrap().uid128;
+        assert!(
+            db.execute("UPDATE accounts SET uid128=?1", [new_account_uid()])
+                .is_err()
+        );
+        delete_account(&db, id).unwrap();
+        assert_eq!(create(), id);
+        let second = account_by_id(&db, id).unwrap().unwrap().uid128;
+        assert_ne!(first, second);
+        assert_eq!(second.len(), 32);
+    }
+
+    /// A fresh setup interrupted after the first schema can finish.
     #[test]
     fn migrates_schema_1() {
         let dir = tempfile::tempdir().unwrap();

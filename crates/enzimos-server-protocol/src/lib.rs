@@ -64,6 +64,8 @@ pub enum Role {
 api_type! {
 /// A server account as the signed-in user sees it.
 pub struct Account {
+    /// Immutable account identity, independent of login name and Unix UID.
+    pub uid128: String,
     /// Login name: lowercase letters, digits, `-` and `_`, starting with a letter.
     pub name: String,
     pub role: Role,
@@ -297,6 +299,7 @@ mod alerts;
 mod apps;
 mod devices;
 mod peers;
+mod smart_pools;
 mod storage;
 mod updates;
 pub use alerts::*;
@@ -304,6 +307,7 @@ mod vms;
 pub use apps::*;
 pub use devices::*;
 pub use peers::*;
+pub use smart_pools::*;
 pub use storage::*;
 pub use updates::*;
 pub use vms::*;
