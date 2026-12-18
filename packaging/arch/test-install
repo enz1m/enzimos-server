@@ -24,6 +24,7 @@ check "the ZFS module matches the installed kernel" bash -c "test -e /usr/lib/mo
 check "account has no login shell" bash -c "getent passwd enzimos-server | grep -q nologin"
 check "console share is 2750 enzimos-server:enzimos-console" bash -c "[ \"\$(stat -c %a:%U:%G /run/enzimos-server-console)\" = 2750:enzimos-server:enzimos-console ]"
 check "units verify" systemd-analyze verify /usr/lib/systemd/system/enzimos-server-api.service /usr/lib/systemd/system/enzimos-server-system.service /usr/lib/systemd/system/enzimos-server-console.service /usr/lib/systemd/system/enzimos-server-full-access.service /usr/lib/systemd/system/enzimos-fullaccess.slice
+check "tty2 reserved for local enrollment" test "$(systemctl is-enabled getty@tty2.service)" = masked -a -x /usr/bin/enzimos-server
 check "console account exists with a runtime home" bash -c "getent passwd enzimos-console | grep -q /run/enzimos-console"
 check "console session and kiosk are installed" test -x /usr/lib/enzimos-server/enzimos-server-kiosk -a -x /usr/lib/enzimos-server/enzimos-server-tty -a -x /usr/lib/enzimos-server/enzimos-server-console-session
 check "kiosk links WPE WebKit" bash -c "ldd /usr/lib/enzimos-server/enzimos-server-kiosk | grep -q libWPEWebKit-2.0 && ! ldd /usr/lib/enzimos-server/enzimos-server-kiosk | grep -q \"not found\""
