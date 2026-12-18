@@ -1102,8 +1102,13 @@ pub fn reinstall(apps: &Apps, backed: &Installed) -> Result<Value, Refusal> {
     {
         return Err(Refusal("backup-invalid", "not an app id".into()));
     }
-    if apps.read(&id).is_some() {
-        return Ok(json!({ "installed": id, "already": true }));
+    // Definitions from an earlier try (they are saved before the images
+    // are pulled) or from an install since: done only if the app runs.
+    if let Some((_, app)) = apps.read(&id) {
+        let services: Vec<String> = app.services.keys().cloned().collect();
+        if runtime::status(&id, &apps.compose_file(&id), &services) == runtime::Status::Running {
+            return Ok(json!({ "installed": id, "already": true }));
+        }
     }
     let entry = apps.entry(&id)?;
     let (app, template) = block(apps.client().app(&entry))?;

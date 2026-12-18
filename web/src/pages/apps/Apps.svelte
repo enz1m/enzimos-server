@@ -20,6 +20,7 @@
     loadDetails = api.appDetails,
     loadLogs = api.appLogs,
     loadRestore = api.restoreStatus,
+    showRestoreFailure,
     show,
     manageId,
     onnavigate,
@@ -36,33 +37,63 @@
     /** Goes to another page, such as Pools. */
     onnavigate?: (page: string) => void;
     loadRestore?: () => Promise<{ phase: string; apps: Record<string, string> } | null>;
+    /** Opens this restored app's failure at once (screenshots). */
+    showRestoreFailure?: string;
   } = $props();
 
   // Apps a restored settings backup is still bringing back, or couldn't.
   let restoring = $state<[string, string][]>([]);
+  let restoreTimer: ReturnType<typeof setTimeout> | undefined;
+  let restoreStopped = false;
+  async function pollRestore() {
+    clearTimeout(restoreTimer);
+    const status = await loadRestore().catch(() => null);
+    if (restoreStopped) return;
+    const wasWaiting = restoring.some(([, s]) => s === "queued");
+    const first = restoring.length === 0;
+    restoring = Object.entries(status?.apps ?? {}).filter(([, s]) => s !== "running");
+    if (first && restoring.length) view = "installed";
+    const shown = first && showRestoreFailure ? restoring.find(([id, s]) => id === showRestoreFailure && s !== "queued") : undefined;
+    if (shown) {
+      const name = apps.catalogue.find((a) => a.id === shown[0])?.name ?? shown[0];
+      failedApp = { id: shown[0], name, ...failure(shown[1]) };
+      failedOpen = true;
+    }
+    const waiting = restoring.some(([, s]) => s === "queued");
+    if (wasWaiting && !waiting) untrack(() => onchanged(true));
+    if (waiting) restoreTimer = setTimeout(pollRestore, 10000);
+  }
   $effect(() => {
-    let stop = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const poll = async () => {
-      const status = await loadRestore().catch(() => null);
-      if (stop) return;
-      const wasWaiting = restoring.some(([, s]) => s === "queued");
-      const first = restoring.length === 0;
-      restoring = Object.entries(status?.apps ?? {}).filter(([, s]) => s !== "running");
-      if (first && restoring.length) view = "installed";
-      const waiting = restoring.some(([, s]) => s === "queued");
-      if (wasWaiting && !waiting) untrack(() => onchanged(true));
-      if (waiting) timer = setTimeout(poll, 10000);
-    };
-    poll();
+    restoreStopped = false;
+    untrack(() => pollRestore());
     return () => {
-      stop = true;
-      clearTimeout(timer);
+      restoreStopped = true;
+      clearTimeout(restoreTimer);
     };
   });
   const fromCatalogue = (id: string) => apps.catalogue.find((a) => a.id === id);
-  // An app being installed again shows here until it is in the list.
-  const coming = $derived(restoring.filter(([id, s]) => !(s === "queued" && installedIds.has(id))));
+  // A restored app shows here until it is in the list, also once installed
+  // by hand after a failure.
+  const coming = $derived(restoring.filter(([id]) => !installedIds.has(id)));
+  // `failed: CODE: details`: the code picks a short reason; the details
+  // are for whoever looks into it.
+  const reasons: Record<string, string> = {
+    "command-failed": "download",
+    "pool-not-found": "pool",
+    policy: "policy",
+    "not-found": "gone",
+    "port-taken": "port",
+    "no-gpu": "gpu",
+  };
+  function failure(state: string) {
+    const rest = state.replace(/^failed: /, "");
+    const coded = /^([a-z-]+): ([\s\S]*)$/.exec(rest);
+    const code = coded ? coded[1] : "";
+    return { reason: t(`apps-restore-why-${reasons[code] ?? "other"}`), details: coded ? coded[2] : rest, pool: code === "pool-not-found" };
+  }
+  let failedApp = $state<{ id: string; name: string; reason: string; details: string; pool: boolean } | null>(null);
+  let failedOpen = $state(false);
+  let retryOpen = $state(false);
 
   // Opens on the installed apps when there are any; chosen once.
   let view = $state(untrack(() => (apps.installed.length ? "installed" : "store")));
@@ -237,24 +268,37 @@
     <Section><Row icon="search" title={t("apps-no-match")} /></Section>
   {/if}
 {:else}
+  {#if coming.length}
+    <Section title={t("apps-restore-section")}>
+    {#each coming as [id, state] (id)}
+      {@const known = fromCatalogue(id)}
+      {@const name = known?.name ?? id}
+      {#if state === "queued"}
+        <Row title={name} subtitle={t("apps-restore-queued")} chevron={false}>
+          {#snippet leading()}<AppTile {id} {name} hasIcon={known?.hasIcon ?? false} size={32} />{/snippet}
+          {#snippet trailing()}<Badge tone="warning">{t("apps-badge-restoring")}</Badge>{/snippet}
+        </Row>
+      {:else}
+        {@const why = failure(state)}
+        <Row
+          title={name}
+          subtitle={t("apps-restore-failed", { reason: why.reason })}
+          onclick={() => {
+            failedApp = { id, name, ...why };
+            failedOpen = true;
+          }}
+        >
+          {#snippet leading()}<AppTile {id} {name} hasIcon={known?.hasIcon ?? false} size={32} />{/snippet}
+          {#snippet trailing()}<Badge tone="error">{t("apps-badge-restore-failed")}</Badge>{/snippet}
+        </Row>
+      {/if}
+    {/each}
+    </Section>
+  {/if}
   <Section>
     {#if apps.installed.length === 0 && coming.length === 0}
       <Row icon="package" title={t("apps-none-installed")} subtitle={t("apps-none-installed-hint")} />
     {/if}
-    {#each coming as [id, state] (id)}
-      {@const known = fromCatalogue(id)}
-      <Row
-        title={known?.name ?? id}
-        subtitle={state === "queued" ? t("apps-restore-queued") : t("apps-restore-failed", { why: state.replace(/^failed: /, "").replace(/\.$/, "") })}
-        detail={state === "queued" ? undefined : t("apps-restore-kept")}
-        chevron={false}
-      >
-        {#snippet leading()}<AppTile {id} name={known?.name ?? id} hasIcon={known?.hasIcon ?? false} size={32} />{/snippet}
-        {#snippet trailing()}
-          {#if state === "queued"}<Badge tone="warning">{t("apps-badge-restoring")}</Badge>{:else}<Badge tone="error">{t("apps-badge-restore-failed")}</Badge>{/if}
-        {/snippet}
-      </Row>
-    {/each}
     {#each apps.installed as app (app.id)}
       <Row title={app.name} subtitle={app.version} onclick={() => manage(app)}>
         {#snippet leading()}<AppTile id={app.id} name={app.name} hasIcon={app.hasIcon} size={32} />{/snippet}
@@ -386,6 +430,38 @@
   {#snippet actions()}<Button autofocus onclick={() => (manageOpen = false)}>{t("close")}</Button>{/snippet}
 </Dialog>
 
+<Dialog bind:open={failedOpen} title={t("apps-restore-failed-title", { name: failedApp?.name ?? "" })}>
+  {#if failedApp}
+    <p>{t("apps-restore-failed-because", { name: failedApp.name, reason: failedApp.reason })}</p>
+    <p class="hint-line">{t("apps-restore-kept")}{#if failedApp.pool} {t("apps-restore-kept-pool")}{/if}</p>
+    <details class="technical">
+      <summary>{t("apps-restore-details")}</summary>
+      <p>{failedApp.details}</p>
+    </details>
+  {/if}
+  {#snippet actions()}
+    <Button onclick={() => (failedOpen = false)}>{t("close")}</Button>
+    <Button
+      variant="primary"
+      autofocus
+      onclick={() => {
+        failedOpen = false;
+        retryOpen = true;
+      }}>{t("apps-restore-retry-ask")}</Button
+    >
+  {/snippet}
+</Dialog>
+<ChangeDialog
+  bind:open={retryOpen}
+  title={t("apps-restore-retry-title", { name: failedApp?.name ?? "" })}
+  confirm={t("apps-restore-retry")}
+  done={t("apps-restore-retry-done", { name: failedApp?.name ?? "" })}
+  request={() => (failedApp ? { operation: "app-restore-retry", params: { id: failedApp.id } } : null)}
+  ondone={() => {
+    pollRestore();
+    onchanged(true);
+  }}
+/>
 <ChangeDialog
   bind:open={controlOpen}
   title={t(`apps-${action}-title`, { name: managed?.name ?? "" })}
@@ -531,6 +607,10 @@
   .line > span { display: flex; flex-direction: column; gap: var(--enz-space-1); }
   .hint { font-size: var(--enz-text-footnote); color: var(--enz-text-muted); }
   .error { margin: 0; color: var(--enz-error); }
+  .hint-line { margin: var(--enz-space-3) 0 0; color: var(--enz-text-muted); }
+  .technical { margin-top: var(--enz-space-5); color: var(--enz-text-muted); }
+  .technical summary { cursor: pointer; }
+  .technical p { margin: var(--enz-space-3) 0 0; font-family: var(--enz-font-mono); font-size: var(--enz-text-label); overflow-wrap: anywhere; white-space: pre-wrap; }
   .manage { display: flex; flex-direction: column; gap: var(--enz-space-5); color: var(--enz-text); }
   .manage p { margin: 0; }
   .manage :global(.row) { padding-inline: 0; }

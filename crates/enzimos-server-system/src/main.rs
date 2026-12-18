@@ -182,6 +182,9 @@ async fn main() -> ExitCode {
             state: storage.clone(),
         })
         .with(apps::AppInstall(apps.clone()))
+        .with(enzimos_server_system::config_backup::RestoreRetry(
+            apps.clone(),
+        ))
         .with(apps::AppUpdate(apps.clone()))
         .with(apps::AppConfigure(apps.clone()))
         .with(enzimos_server_system::power::SystemPower(apps.clone()))

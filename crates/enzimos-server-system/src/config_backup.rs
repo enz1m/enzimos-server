@@ -26,6 +26,7 @@ use sha2::{Digest, Sha256};
 
 use crate::apps::{Apps, Installed};
 use crate::operation::Refusal;
+use crate::provider::{ProgressFn, Provider, RunFuture};
 use crate::storage::state::{Durable, ManagedPool, PowerSettings, ShareConfig, StateFiles};
 use crate::storage::{POOL_ROOT, run, shares, try_run, valid_name};
 use crate::ups;
@@ -42,6 +43,27 @@ const SYSTEM_IDS: &[(&str, bool)] = &[
 /// The range server accounts' user ids come from.
 const USER_IDS: std::ops::RangeInclusive<u64> = 20000..=29999;
 const JOURNAL: &str = "/var/lib/enzimos-server-system/restore.json";
+
+#[cfg(test)]
+thread_local! {
+    /// A test's own folder for the restore journal.
+    static TEST_JOURNAL: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+fn journal_path() -> std::path::PathBuf {
+    #[cfg(test)]
+    if let Some(dir) = TEST_JOURNAL.with(|d| d.borrow().clone()) {
+        return dir.join("restore.json");
+    }
+    std::path::PathBuf::from(JOURNAL)
+}
+
+/// The backed-up apps' choices, beside the journal.
+fn apps_path() -> std::path::PathBuf {
+    let mut p = journal_path().into_os_string();
+    p.push(".apps");
+    p.into()
+}
 /// The setup code the API shows on the local console until setup is done.
 /// The setup grant is root's: the code lives here, and the console gets
 /// only a copy to show. Once `setup-closed` exists the grant is gone for
@@ -488,13 +510,14 @@ pub struct Journal {
 }
 
 fn journal() -> Option<Journal> {
-    serde_json::from_slice(&std::fs::read(JOURNAL).ok()?).ok()
+    serde_json::from_slice(&std::fs::read(journal_path()).ok()?).ok()
 }
 
 fn save_journal(j: &Journal) -> Result<(), Refusal> {
-    let tmp = format!("{JOURNAL}.new");
+    let path = journal_path();
+    let tmp = path.with_extension("new");
     std::fs::write(&tmp, serde_json::to_vec_pretty(j).expect("json"))
-        .and_then(|()| std::fs::rename(&tmp, JOURNAL))
+        .and_then(|()| std::fs::rename(&tmp, &path))
         .map_err(|e| Refusal("state-write-failed", e.to_string()))
 }
 
@@ -795,7 +818,7 @@ pub fn restore(
         .filter(|a| restored.contains(&a.pool))
         .collect();
     write_private(
-        Path::new(&format!("{JOURNAL}.apps")),
+        &apps_path(),
         &serde_json::to_vec(&staged).expect("json"),
         0o600,
     )?;
@@ -938,6 +961,102 @@ pub fn on_start(state: &StateFiles, apps: &Apps) {
     }
 }
 
+/// How a restored app's failure is recorded: `failed: CODE: message`, the
+/// code for a short reason, the message for the details.
+fn failed(e: &Refusal) -> String {
+    format!("failed: {}: {}", e.0, e.1)
+}
+
+/// `app-restore-retry`: `{id}`. Installs a restored app whose install failed
+/// again, with the data its folder kept, and records the outcome.
+pub struct RestoreRetry(pub Apps);
+
+impl Provider for RestoreRetry {
+    fn name(&self) -> &'static str {
+        "app-restore-retry"
+    }
+
+    fn plan(&self, params: &Value) -> Result<Value, Refusal> {
+        let id = crate::storage::param_str(params, "id")?;
+        let (backed, status) = retry_target(id)?;
+        if !status.starts_with("failed") {
+            return Err(Refusal(
+                "request-invalid",
+                format!("{} isn't waiting for another try", backed.name),
+            ));
+        }
+        Ok(json!({
+            "id": id,
+            "name": backed.name,
+            "dataset": backed.dataset,
+            "keepsData": true,
+            "stepIds": ["app-dataset", "app-pull", "app-start", "app-health"],
+        }))
+    }
+
+    fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
+        let apps = self.0.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                use std::sync::atomic::Ordering;
+                let id = crate::storage::param_str(&plan, "id")?.to_owned();
+                let (backed, _) = retry_target(&id)?;
+                if REINSTALLING.swap(true, Ordering::SeqCst) {
+                    return Err(Refusal(
+                        "restore-running",
+                        "the restored apps are still being installed".into(),
+                    ));
+                }
+                let record = |outcome: String| {
+                    if let Some(mut j) = journal() {
+                        j.apps.insert(id.clone(), outcome);
+                        let _ = save_journal(&j);
+                    }
+                };
+                record("queued".into());
+                progress("app-pull");
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    crate::apps::reinstall(&apps, &backed)
+                }));
+                REINSTALLING.store(false, Ordering::SeqCst);
+                match outcome {
+                    Ok(Ok(v)) => {
+                        record("running".into());
+                        Ok(v)
+                    }
+                    Ok(Err(e)) => {
+                        record(failed(&e));
+                        Err(e)
+                    }
+                    Err(_) => {
+                        let e = Refusal("internal", "the install stopped unexpectedly".into());
+                        record(failed(&e));
+                        Err(e)
+                    }
+                }
+            })
+            .await
+            .map_err(|e| Refusal("internal", e.to_string()))?
+        })
+    }
+}
+
+/// A restored app and its recorded outcome.
+fn retry_target(id: &str) -> Result<(Installed, String), Refusal> {
+    let status = journal()
+        .and_then(|j| j.apps.get(id).cloned())
+        .ok_or_else(|| Refusal("not-found", format!("{id} wasn't restored from a backup")))?;
+    let backed: Vec<Installed> = std::fs::read(apps_path())
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    let app = backed
+        .into_iter()
+        .find(|a| a.id == id)
+        .ok_or_else(|| Refusal("not-found", format!("{id} wasn't restored from a backup")))?;
+    Ok((app, status))
+}
+
 /// Whether the restored apps are being installed now, in this process.
 static REINSTALLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -951,7 +1070,7 @@ fn reinstall_in_background(apps: &Apps) -> Result<(), Refusal> {
     if REINSTALLING.swap(true, Ordering::SeqCst) {
         return Ok(());
     }
-    let backed: Vec<Installed> = std::fs::read(format!("{JOURNAL}.apps"))
+    let backed: Vec<Installed> = std::fs::read(apps_path())
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
@@ -969,8 +1088,8 @@ fn reinstall_in_background(apps: &Apps) -> Result<(), Refusal> {
             }));
             let outcome = match outcome {
                 Ok(Ok(_)) => "running".to_owned(),
-                Ok(Err(e)) => format!("failed: {}", e.1),
-                Err(_) => "failed: the install stopped unexpectedly".to_owned(),
+                Ok(Err(e)) => failed(&e),
+                Err(_) => "failed: internal: the install stopped unexpectedly".to_owned(),
             };
             tracing::info!(app = %app.id, %outcome, "restored app");
             if let Some(mut j) = journal() {
@@ -1105,6 +1224,63 @@ mod tests {
         assert!(mount_plan(listed, "tank", None).is_err());
         let etc = "tank\t/srv/pools/tank\ton\t-\ntank/x\t/etc\ton\t-\n";
         assert!(mount_plan(etc, "tank", Some("tank/backups")).is_err());
+    }
+
+    #[test]
+    fn a_failed_restored_app_can_be_tried_again() {
+        let dir = tempfile::tempdir().unwrap();
+        TEST_JOURNAL.with(|d| *d.borrow_mut() = Some(dir.path().to_owned()));
+        let app = |id: &str| Installed {
+            id: id.into(),
+            name: id.to_uppercase(),
+            version: "1".into(),
+            sha256: String::new(),
+            pool: "tank".into(),
+            dataset: format!("tank/app-{id}"),
+            data_path: format!("/srv/pools/tank/app-{id}"),
+            storage: BTreeMap::new(),
+            shares: BTreeMap::new(),
+            gpu: false,
+            web_port: None,
+            secrets: BTreeMap::new(),
+        };
+        std::fs::write(
+            apps_path(),
+            serde_json::to_vec(&[app("kuma"), app("navi")]).unwrap(),
+        )
+        .unwrap();
+        save_journal(&Journal {
+            id: "r1".into(),
+            phase: "finished".into(),
+            report: Value::Null,
+            apps: BTreeMap::from([
+                (
+                    "kuma".into(),
+                    failed(&Refusal("command-failed", "pull: no such host".into())),
+                ),
+                ("navi".into(), "queued".into()),
+            ]),
+        })
+        .unwrap();
+        let retry = RestoreRetry(Apps {
+            state: dir.path().join("apps"),
+            storage: StateFiles::new(dir.path().join("storage.json"), dir.path().join("run.json")),
+        });
+        // A failed one is offered again, with its data kept.
+        let plan = retry.plan(&json!({"id": "kuma"})).unwrap();
+        assert_eq!(
+            (plan["dataset"].as_str(), plan["keepsData"].as_bool()),
+            (Some("tank/app-kuma"), Some(true))
+        );
+        // One still waiting, or one the backup didn't have, is not.
+        assert!(retry.plan(&json!({"id": "navi"})).is_err());
+        assert_eq!(
+            retry.plan(&json!({"id": "other"})).unwrap_err().0,
+            "not-found"
+        );
+        // The recorded outcome keeps the code for a short reason.
+        assert!(journal().unwrap().apps["kuma"].starts_with("failed: command-failed: "));
+        TEST_JOURNAL.with(|d| *d.borrow_mut() = None);
     }
 
     #[test]

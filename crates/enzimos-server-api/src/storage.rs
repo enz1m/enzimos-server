@@ -48,6 +48,7 @@ pub const OPERATIONS: &[&str] = &[
     "app-configure",
     "app-remove",
     "app-control",
+    "app-restore-retry",
     "system-update",
     "system-power",
     "system-rollback",
