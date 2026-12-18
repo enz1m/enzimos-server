@@ -116,12 +116,22 @@ pub fn read(disk: &str) -> Option<BurnIn> {
     serde_json::from_slice(&std::fs::read(file(disk)).ok()?).ok()
 }
 
-fn write(b: &BurnIn) {
-    let _ = std::fs::create_dir_all(DIR);
+/// Saves a burn-in's record. A start that can't be recorded doesn't
+/// happen: the record is the disk's claim.
+fn write(b: &BurnIn) -> Result<(), Refusal> {
     let path = file(&b.disk);
     let temporary = path.with_extension("tmp");
-    if std::fs::write(&temporary, serde_json::to_vec_pretty(b).expect("json")).is_ok() {
-        let _ = std::fs::rename(&temporary, &path);
+    std::fs::create_dir_all(DIR)
+        .and_then(|()| std::fs::write(&temporary, serde_json::to_vec_pretty(b).expect("json")))
+        .and_then(|()| std::fs::rename(&temporary, &path))
+        .map_err(|e| Refusal("state-write-failed", format!("burn-in record: {e}")))
+}
+
+/// [`write`] where the burn-in goes on anyway; an unfinished record keeps
+/// the disk claimed.
+fn note(b: &BurnIn) {
+    if let Err(e) = write(b) {
+        tracing::warn!(disk = %b.disk, error = %e.1, "burn-in record not saved");
     }
 }
 
@@ -131,7 +141,21 @@ pub fn all() -> Vec<BurnIn> {
         .flatten()
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-        .filter_map(|e| serde_json::from_slice(&std::fs::read(e.path()).ok()?).ok())
+        .map(|e| {
+            // A record that can't be read still claims its disk.
+            std::fs::read(e.path())
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_else(|| BurnIn {
+                    disk: e
+                        .path()
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    detail: "its record can't be read".into(),
+                    ..BurnIn::default()
+                })
+        })
         .collect();
     out.sort_by_key(|b| std::cmp::Reverse(b.started));
     out
@@ -140,7 +164,12 @@ pub fn all() -> Vec<BurnIn> {
 /// Whether an unfinished burn-in claims this disk, by id. Unfinished means
 /// claimed: a unit whose state can't be read is treated as running.
 pub fn running(disk: &str) -> bool {
-    read(disk).is_some_and(|b| b.finished.is_none())
+    match std::fs::read(file(disk)) {
+        Ok(bytes) => {
+            serde_json::from_slice::<BurnIn>(&bytes).map_or(true, |b| b.finished.is_none())
+        }
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
 /// Whether an unfinished burn-in claims the disk at this by-id path.
@@ -279,7 +308,7 @@ impl Provider for Start {
                     before: Counters::read(&report(&disk.disk.name)),
                     ..BurnIn::default()
                 };
-                write(&b);
+                write(&b)?;
                 let out = Command::new("systemd-run")
                     .args([
                         "--unit",
@@ -351,7 +380,7 @@ impl Provider for Stop {
                 b.finished = Some(super::now());
                 b.result = Some("stopped".into());
                 b.detail = "Stopped before the end; the disk was not fully tested.".into();
-                write(&b);
+                note(&b);
             }
             Ok(json!({ "stopped": id }))
         })
@@ -375,7 +404,7 @@ impl Query for List {
                 b.result = Some("stopped".into());
                 b.detail =
                     "It stopped before the end, for example because the server restarted.".into();
-                write(b);
+                note(b);
             }
         }
         Ok(serde_json::to_value(out).expect("json"))
@@ -415,8 +444,12 @@ fn parse_progress(text: &str) -> Option<f64> {
 /// `failed` from that entry, `unsupported` when the disk can't run one,
 /// `incomplete` when it didn't finish in time or left no new entry.
 fn long_test(device: &str, smart: &Value, b: &mut BurnIn) -> String {
-    if smart["canTest"].as_bool() != Some(true) {
-        return "unsupported".into();
+    // Only the disk's own answer makes it unsupported; details that
+    // couldn't be read leave the test not done.
+    match smart["canTest"].as_bool() {
+        Some(true) => {}
+        Some(false) => return "unsupported".into(),
+        None => return "incomplete".into(),
     }
     let before = smart["tests"].as_array().cloned().unwrap_or_default();
     match super::smart::start_test(device, "long") {
@@ -434,7 +467,7 @@ fn long_test(device: &str, smart: &Value, b: &mut BurnIn) -> String {
                 return "incomplete".into();
             }
             b.percent = 90 + ((100 - remaining.min(100)) / 10) as u8;
-            write(b);
+            note(b);
             std::thread::sleep(Duration::from_secs(60));
             continue;
         }
@@ -513,11 +546,24 @@ pub fn run_cli(id: &str, device: &str, mode: &str) -> i32 {
                 b.result = Some("failed".into());
                 b.detail =
                     format!("The disk is in use by something else ({e}); nothing was written.");
-                write(&b);
+                note(&b);
                 return 1;
             }
         }
     };
+    // badblocks opens the path again: it must still lead to the device held.
+    {
+        use std::os::unix::fs::MetadataExt;
+        let held = _claim.metadata().map(|m| m.rdev()).ok();
+        let named = std::fs::metadata(device).map(|m| m.rdev()).ok();
+        if held.is_none() || held != named {
+            b.finished = Some(super::now());
+            b.result = Some("failed".into());
+            b.detail = "The disk's path changed after it was claimed; nothing was written.".into();
+            note(&b);
+            return 1;
+        }
+    }
     let stages: u32 = if mode == "write" { 8 } else { 1 };
     let child = Command::new("badblocks")
         .args(badblocks_args(mode, device))
@@ -528,7 +574,7 @@ pub fn run_cli(id: &str, device: &str, mode: &str) -> i32 {
         b.finished = Some(super::now());
         b.result = Some("failed".into());
         b.detail = "badblocks could not start".into();
-        write(&b);
+        note(&b);
         return 1;
     };
     // Bad block numbers come on stdout, one per line.
@@ -561,7 +607,7 @@ pub fn run_cli(id: &str, device: &str, mode: &str) -> i32 {
             b.percent = overall(stage, stages, percent);
         }
         if last_write.elapsed() > Duration::from_secs(5) {
-            write(&b);
+            note(&b);
             last_write = std::time::Instant::now();
         }
     }
@@ -575,12 +621,12 @@ pub fn run_cli(id: &str, device: &str, mode: &str) -> i32 {
             b.bad_blocks
         );
         b.after = Some(Counters::read(&report(device)));
-        write(&b);
+        note(&b);
         return 1;
     }
     b.percent = 90;
     b.phase = "smart".into();
-    write(&b);
+    note(&b);
     let smart = super::smart::details(&report(device));
     b.smart_test = Some(long_test(device, &smart, &mut b));
     let after = Counters::read(&report(device));
@@ -596,7 +642,7 @@ pub fn run_cli(id: &str, device: &str, mode: &str) -> i32 {
     b.finished = Some(super::now());
     b.result = Some(result.into());
     b.detail = detail;
-    write(&b);
+    note(&b);
     0
 }
 

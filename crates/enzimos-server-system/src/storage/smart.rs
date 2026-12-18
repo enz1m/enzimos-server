@@ -231,12 +231,33 @@ pub fn start_test(name: &str, kind: &str) -> Result<(), Refusal> {
             .unwrap_or("smartctl failed")
             .trim()
             .to_owned();
-        return Err(Refusal(
-            "smart-unsupported",
-            format!("this disk can't run a self-test ({reason})"),
-        ));
+        return Err(start_refusal(code, &text, &reason));
     }
     Ok(())
+}
+
+/// Why a self-test didn't start: the disk can't run one (it says so), or
+/// something failed this time (the device didn't open, a command failed),
+/// which says nothing about the disk.
+fn start_refusal(code: i32, text: &str, reason: &str) -> Refusal {
+    let lower = text.to_ascii_lowercase();
+    let unsupported = code >= 0
+        && code & 0b011 == 0
+        && (lower.contains("not supported")
+            || lower.contains("unavailable")
+            || lower.contains("does not support")
+            || lower.contains("doesn't support"));
+    if unsupported {
+        Refusal(
+            "smart-unsupported",
+            format!("this disk can't run a self-test ({reason})"),
+        )
+    } else {
+        Refusal(
+            "command-failed",
+            format!("the self-test didn't start ({reason})"),
+        )
+    }
 }
 
 /// `smart-test`: `{disk, kind: short | long}`. Starts a self-test now.
@@ -354,6 +375,30 @@ pub fn tick(state: &StateFiles, now: i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_start_isnt_taken_for_an_unsupported_disk() {
+        // The disk says it can't.
+        assert_eq!(
+            start_refusal(4, "SMART Self-test not supported", "x").0,
+            "smart-unsupported"
+        );
+        // The device didn't open, or nothing says why: not the disk's answer.
+        assert_eq!(
+            start_refusal(
+                2,
+                "Smartctl open device: /dev/sdb failed: No such device",
+                "x"
+            )
+            .0,
+            "command-failed"
+        );
+        assert_eq!(
+            start_refusal(4, "SMART command failed", "x").0,
+            "command-failed"
+        );
+        assert_eq!(start_refusal(-1, "", "x").0, "command-failed");
+    }
 
     #[test]
     fn the_report_becomes_a_table_and_a_log() {
