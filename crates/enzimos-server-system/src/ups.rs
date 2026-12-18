@@ -115,10 +115,17 @@ impl Store {
     }
 
     pub fn read(&self) -> Settings {
-        std::fs::read(&self.path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+        self.read_checked().unwrap_or_default()
+    }
+
+    /// The settings, the defaults when none were saved, or why they can't
+    /// be read.
+    pub fn read_checked(&self) -> Result<Settings, String> {
+        match std::fs::read(&self.path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
+            Err(e) => Err(e.to_string()),
+        }
     }
 
     pub fn write(&self, settings: &Settings) -> Result<(), Refusal> {
@@ -703,11 +710,11 @@ struct Kept {
     fsd_at: Option<i64>,
 }
 
-fn boot_id() -> String {
+fn boot_id() -> Option<String> {
     std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
-        .unwrap_or_default()
-        .trim()
-        .to_owned()
+        .ok()
+        .map(|b| b.trim().to_owned())
+        .filter(|b| !b.is_empty())
 }
 
 /// What the saved shutdown file holds.
@@ -738,17 +745,32 @@ pub fn load_pending(store: &Store) {
     if watch.loaded {
         return;
     }
-    let saved = read_saved(Path::new(PENDING));
+    let boot = boot_id();
+    let settings = store.read_checked();
+    let saved = judgeable(read_saved(Path::new(PENDING)), boot.as_deref(), &settings);
     if let Saved::Unreadable(why) = &saved {
         tracing::error!(error = %why, path = PENDING, "the saved UPS shutdown can't be read; it is left in place");
     }
+    let target = settings.ok().and_then(|s| s.target());
     if load_saved(
         &mut watch,
         saved,
-        &boot_id(),
-        store.read().target().as_deref(),
+        boot.as_deref().unwrap_or_default(),
+        target.as_deref(),
     ) {
         forget_kept();
+    }
+}
+
+/// Without the boot or the settings a saved shutdown can't be judged: it
+/// stays as if unreadable.
+fn judgeable(saved: Saved, boot: Option<&str>, settings: &Result<Settings, String>) -> Saved {
+    match (saved, boot, settings) {
+        (Saved::Found(_), None, _) => Saved::Unreadable("the boot id can't be read".into()),
+        (Saved::Found(_), _, Err(e)) => {
+            Saved::Unreadable(format!("the UPS settings can't be read: {e}"))
+        }
+        (saved, _, _) => saved,
     }
 }
 
@@ -798,9 +820,11 @@ enum Keeping {
     Leave,
 }
 
-fn keeping(watch: &Watch, boot: String) -> Keeping {
-    match (&watch.shutdown, &watch.target) {
-        (Some(shutdown), Some(target)) => Keeping::Save(Kept {
+fn keeping(watch: &Watch, boot: Option<String>) -> Keeping {
+    match (&watch.shutdown, &watch.target, boot) {
+        // Saved for no boot, it would never apply: what is saved stays.
+        (Some(_), Some(_), None) => Keeping::Leave,
+        (Some(shutdown), Some(target), Some(boot)) => Keeping::Save(Kept {
             boot,
             target: target.clone(),
             shutdown: shutdown.clone(),
@@ -865,7 +889,14 @@ pub fn power_action(usb: bool, emergency: bool, fsd_at: Option<i64>, now: i64) -
 /// `ups` query), waits [`WARNING_SECONDS`] and powers off, trying again if
 /// that fails. Power coming back before then calls it off.
 pub fn tick(store: &Store, now: i64) {
-    let s = store.read();
+    // Settings that can't be read change nothing, a countdown included.
+    let s = match store.read_checked() {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::error!(error = %e, "the UPS settings can't be read; nothing changes");
+            return;
+        }
+    };
     {
         let mut watch = WATCH.lock().expect("ups lock");
         // A timer an earlier version may have left behind.
@@ -898,7 +929,9 @@ pub fn tick(store: &Store, now: i64) {
     let read = s.target().and_then(|t| read_status(&t).map(|v| (t, v)));
     let mut watch = WATCH.lock().expect("ups lock");
     // The settings may have changed while the UPS was read.
-    let s = store.read();
+    let Ok(s) = store.read_checked() else {
+        return;
+    };
     watch.follow(s.target());
     let Some(target) = s.target() else {
         keep(&mut watch);
@@ -1233,6 +1266,46 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_shutdown_is_kept_when_the_boot_or_settings_cant_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(&dir.path().join("ups.json"));
+        assert_eq!(store.read_checked().unwrap().mode, "off");
+        std::fs::write(dir.path().join("ups.json"), b"{ broken").unwrap();
+        let broken = store.read_checked();
+        assert!(broken.is_err());
+        let found = || {
+            Saved::Found(Kept {
+                boot: "b1".into(),
+                target: "ups@localhost".into(),
+                shutdown: Shutdown {
+                    reason: "battery at 10%".into(),
+                    at: 60,
+                    emergency: false,
+                },
+                on_battery_since: Some(1),
+                fsd_at: None,
+            })
+        };
+        let fine = Ok(Settings::default());
+        assert!(matches!(
+            judgeable(found(), Some("b1"), &fine),
+            Saved::Found(_)
+        ));
+        assert!(matches!(
+            judgeable(found(), None, &fine),
+            Saved::Unreadable(_)
+        ));
+        assert!(matches!(
+            judgeable(found(), Some("b1"), &broken),
+            Saved::Unreadable(_)
+        ));
+        assert!(matches!(
+            judgeable(Saved::Missing, None, &broken),
+            Saved::Missing
+        ));
+    }
+
+    #[test]
     fn an_unreadable_saved_shutdown_stays_until_a_new_one_replaces_it() {
         let dir = std::env::temp_dir().join(format!("ups-saved-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1260,7 +1333,7 @@ mod tests {
         assert!(watch.loaded && watch.saved_unreadable && watch.shutdown.is_none());
         // With nothing on its way, saving leaves the unreadable file alone;
         // a shutdown on its way replaces it.
-        assert_eq!(keeping(&watch, "b1".into()), Keeping::Leave);
+        assert_eq!(keeping(&watch, Some("b1".into())), Keeping::Leave);
         let mut due = Watch {
             target: Some("ups@localhost".into()),
             shutdown: Some(Shutdown {
@@ -1270,7 +1343,7 @@ mod tests {
             }),
             ..watch
         };
-        assert!(matches!(keeping(&due, "b1".into()), Keeping::Save(_)));
+        assert!(matches!(keeping(&due, Some("b1".into())), Keeping::Save(_)));
         due.shutdown = None;
         let mut fresh = Watch {
             saved_unreadable: false,
@@ -1279,7 +1352,18 @@ mod tests {
         };
         assert!(!load_saved(&mut fresh, Saved::Missing, "b1", None));
         assert!(!fresh.saved_unreadable);
-        assert_eq!(keeping(&fresh, "b1".into()), Keeping::Forget);
+        assert_eq!(keeping(&fresh, Some("b1".into())), Keeping::Forget);
+        // With the boot unknown, a shutdown on its way leaves what is saved.
+        let unknown_boot = Watch {
+            target: Some("ups@localhost".into()),
+            shutdown: Some(Shutdown {
+                reason: "battery at 10%".into(),
+                at: 60,
+                emergency: false,
+            }),
+            ..fresh
+        };
+        assert_eq!(keeping(&unknown_boot, None), Keeping::Leave);
     }
 
     #[test]
