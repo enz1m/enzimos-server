@@ -111,6 +111,21 @@ pub(super) fn bound(pool: &str, f: &Folder, mut bytes: u64) -> Result<u64> {
     }
     Ok(bytes)
 }
+// btrfs send forwards the original stream identity when a read-only
+// clone carries a Received UUID. A local snapshot uses its own UUID.
+fn stream_id(local: &str, received: &str) -> Result<String> {
+    let id = if received == "-" { local } else { received };
+    require(super::records::guid(id), "invalid send lineage")?;
+    Ok(id.to_owned())
+}
+#[test]
+fn sends_preserve_received_lineage_across_round_trips() {
+    let a = "10000000-0000-0000-0000-000000000001";
+    let b = "20000000-0000-0000-0000-000000000002";
+    assert_eq!(stream_id(a, "-").unwrap(), a);
+    assert_eq!(stream_id(b, a).unwrap(), a);
+    assert!(stream_id(b, "").is_err());
+}
 pub(super) enum Mode {
     Send,
     Check,
@@ -155,10 +170,14 @@ pub(super) fn history(j: &Job, f: &Folder, target: &str, mode: Mode) -> Result<V
         if let Some((subvolume_id, subvolume_uuid)) = folders::identity(&dest)? {
             immutable(&dest)?;
             let received = field(&dest, "Received UUID")?;
+            let expected = clone
+                .as_ref()
+                .map(|(_, local)| stream_id(local, &field(&temp, "Received UUID")?))
+                .transpose()?;
             require(
                 super::records::guid(&received)
                     && (!matches!(mode, Mode::Send) || clone.is_some())
-                    && clone.as_ref().is_none_or(|(_, uuid)| uuid == &received)
+                    && expected.as_ref().is_none_or(|uuid| uuid == &received)
                     && manifest(&dest)?.0 == s.manifest,
                 "history verification failed",
             )?;
