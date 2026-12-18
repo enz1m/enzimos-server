@@ -229,7 +229,12 @@ pub fn config_files(s: &Settings, share_on: &[String]) -> BTreeMap<&'static str,
 
 /// The UPS's variables, from `upsc`.
 pub fn read_status(target: &str) -> Option<BTreeMap<String, String>> {
-    let out = Command::new("upsc").arg(target).output().ok()?;
+    // A UPS on the network that stops answering mustn't hold up the
+    // shutdown checks.
+    let out = Command::new("timeout")
+        .args(["10", "upsc", target])
+        .output()
+        .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -501,8 +506,12 @@ pub fn configure(store: &Store, params: &Value) -> Result<Value, Refusal> {
     if s.share && s.share_password.is_empty() {
         s.share_password = random_secret()?;
     }
+    // With the watch held, so no decision is taken between the old
+    // settings and the new.
+    let mut watch = WATCH.lock().expect("ups lock");
     apply(&s)?;
     store.write(&s)?;
+    watch.follow(s.target());
     Ok(s.view())
 }
 
@@ -515,10 +524,13 @@ pub fn restore(store: &Store, mut s: Settings) -> Result<(), Refusal> {
     } else {
         String::new()
     };
+    let mut watch = WATCH.lock().expect("ups lock");
     if s.mode != "off" {
         apply(&s)?;
     }
-    store.write(&s)
+    store.write(&s)?;
+    watch.follow(s.target());
+    Ok(())
 }
 
 /// `ups`: the settings (without passwords) and, when a UPS is set, its
@@ -560,9 +572,12 @@ pub struct Shutdown {
 }
 
 struct Watch {
-    /// Whether a shutdown kept from before a restart of this service has
-    /// been looked for.
+    /// Whether this start's clean-up is done.
     loaded: bool,
+    /// The UPS the countdown and the battery time belong to.
+    target: Option<String>,
+    /// When NUT was asked to shut everything down.
+    fsd_at: Option<i64>,
     on_battery_since: Option<i64>,
     shutdown: Option<Shutdown>,
     cancelled_at: Option<i64>,
@@ -571,8 +586,23 @@ struct Watch {
     swept: bool,
 }
 
+impl Watch {
+    /// A countdown and a battery time belong to one UPS: watching another,
+    /// or none, starts from nothing.
+    fn follow(&mut self, target: Option<String>) {
+        if self.target != target {
+            self.target = target;
+            self.shutdown = None;
+            self.on_battery_since = None;
+            self.fsd_at = None;
+        }
+    }
+}
+
 static WATCH: Mutex<Watch> = Mutex::new(Watch {
     loaded: false,
+    target: None,
+    fsd_at: None,
     on_battery_since: None,
     shutdown: None,
     cancelled_at: None,
@@ -634,17 +664,32 @@ pub fn decide(
 /// NUT hasn't.
 const EMERGENCY_GRACE_SECONDS: i64 = 60;
 
-/// Where a shutdown on its way is kept across a restart of this service;
-/// under `/run`, so a reboot forgets it.
+/// Where an earlier version kept a shutdown on its way; cleared at start.
 const PENDING: &str = "/run/enzimos-server-system/ups-shutdown.json";
 
 /// Powers off now: in USB mode through NUT's own forced shutdown, so the
 /// machines sharing this UPS go first; otherwise directly.
-fn power_off(s: &Settings) -> bool {
-    if s.mode == "usb" && try_run("upsmon", &["-c", "fsd"]).is_some() {
-        return true;
+/// How a due shutdown is carried out.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PowerOff {
+    /// NUT's forced shutdown, so machines sharing a USB UPS go first.
+    Fsd,
+    /// NUT has the shutdown in hand; give it time.
+    Wait,
+    /// Straight to the system's own power-off, whatever NUT does.
+    Direct,
+}
+
+/// The way to power off now. NUT goes first with a USB UPS; if the server
+/// still runs [`EMERGENCY_GRACE_SECONDS`] later (the monitor took the
+/// command and did nothing), the server powers itself off. An emergency is
+/// only due once NUT's own deadline has passed, so it goes straight there.
+pub fn power_action(usb: bool, emergency: bool, fsd_at: Option<i64>, now: i64) -> PowerOff {
+    match (usb && !emergency, fsd_at) {
+        (true, None) => PowerOff::Fsd,
+        (true, Some(t)) if now < t + EMERGENCY_GRACE_SECONDS => PowerOff::Wait,
+        _ => PowerOff::Direct,
     }
-    try_run("systemctl", &["poweroff"]).is_some()
 }
 
 /// Every few seconds: applies the owner's rules. When they say so, the
@@ -677,18 +722,26 @@ pub fn tick(store: &Store, now: i64) {
             }
         }
     }
-    let Some(target) = s.target() else { return };
-    let mut watch = WATCH.lock().expect("ups lock");
-    if !watch.loaded {
-        watch.loaded = true;
-        watch.shutdown = std::fs::read(PENDING)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok());
+    // A countdown from before this start (an older version kept one under
+    // /run) is not this UPS's to act on.
+    {
+        let mut watch = WATCH.lock().expect("ups lock");
+        if !watch.loaded {
+            watch.loaded = true;
+            let _ = std::fs::remove_file(PENDING);
+        }
     }
+    // Read before deciding, outside the lock: a slow UPS holds up nothing.
+    let read = s.target().and_then(|t| read_status(&t).map(|v| (t, v)));
+    let mut watch = WATCH.lock().expect("ups lock");
+    // The settings may have changed while the UPS was read.
+    let s = store.read();
+    watch.follow(s.target());
+    let Some(target) = s.target() else { return };
     // A UPS that can't be read is `unknown`: nothing new starts, and a
     // shutdown already on its way still happens.
-    let status = match read_status(&target) {
-        Some(vars) => {
+    let status = match read.filter(|(t, _)| *t == target) {
+        Some((_, vars)) => {
             let status = summary(&vars);
             match status["state"].as_str() {
                 Some("battery" | "low") => {
@@ -710,22 +763,34 @@ pub fn tick(store: &Store, now: i64) {
     );
     if let Some(start) = start {
         tracing::warn!(reason = %start.reason, at = start.at, "shutting down on UPS battery");
-        let _ = write_private(
-            Path::new(PENDING),
-            &serde_json::to_vec(&start).expect("json"),
-            0o600,
-        );
         watch.shutdown = Some(start);
     }
     if cancel {
         tracing::info!("power is back; the shutdown is called off");
-        let _ = std::fs::remove_file(PENDING);
         watch.shutdown = None;
+        watch.fsd_at = None;
         watch.cancelled_at = Some(now);
     }
-    if due && !power_off(&s) {
-        // Left pending: the next tick tries again.
-        tracing::error!("powering off failed; trying again");
+    if due {
+        let emergency = watch.shutdown.as_ref().is_some_and(|p| p.emergency);
+        match power_action(s.mode == "usb", emergency, watch.fsd_at, now) {
+            PowerOff::Fsd => {
+                watch.fsd_at = Some(now);
+                if try_run("upsmon", &["-c", "fsd"]).is_none() {
+                    // No monitor to take it: go directly.
+                    if try_run("systemctl", &["poweroff"]).is_none() {
+                        tracing::error!("powering off failed; trying again");
+                    }
+                }
+            }
+            PowerOff::Wait => {}
+            PowerOff::Direct => {
+                if try_run("systemctl", &["poweroff"]).is_none() {
+                    // Left due: the next tick tries again.
+                    tracing::error!("powering off failed; trying again");
+                }
+            }
+        }
     }
 }
 
@@ -939,6 +1004,52 @@ mod tests {
             decide(&s, &json!({"state": "low"}), Some(0), Some(&low), 200),
             (None, false, false)
         );
+    }
+
+    #[test]
+    fn the_server_powers_off_even_when_nut_does_nothing() {
+        // NUT first with a USB UPS; if the server still runs a minute after
+        // the monitor took the command, the system's own power-off.
+        assert_eq!(power_action(true, false, None, 100), PowerOff::Fsd);
+        assert_eq!(power_action(true, false, Some(100), 159), PowerOff::Wait);
+        assert_eq!(power_action(true, false, Some(100), 160), PowerOff::Direct);
+        assert_eq!(power_action(true, false, Some(100), 400), PowerOff::Direct);
+        // An emergency is due only after NUT's own deadline: no NUT again.
+        assert_eq!(power_action(true, true, None, 100), PowerOff::Direct);
+        assert_eq!(power_action(false, false, None, 100), PowerOff::Direct);
+    }
+
+    #[test]
+    fn another_ups_starts_from_nothing() {
+        let mut watch = Watch {
+            loaded: true,
+            target: Some("ups@localhost".into()),
+            fsd_at: Some(5),
+            on_battery_since: Some(1),
+            shutdown: Some(Shutdown {
+                reason: "battery at 40%".into(),
+                at: 60,
+                emergency: false,
+            }),
+            cancelled_at: None,
+            checked: 0,
+            swept: true,
+        };
+        // The same UPS keeps its countdown, also through silence.
+        watch.follow(Some("ups@localhost".into()));
+        assert!(watch.shutdown.is_some() && watch.on_battery_since == Some(1));
+        // Another UPS, or none, can't inherit it.
+        watch.follow(Some("ups@nas:3493".into()));
+        assert!(
+            watch.shutdown.is_none() && watch.on_battery_since.is_none() && watch.fsd_at.is_none()
+        );
+        watch.shutdown = Some(Shutdown {
+            reason: "x".into(),
+            at: 1,
+            emergency: true,
+        });
+        watch.follow(None);
+        assert!(watch.shutdown.is_none() && watch.target.is_none());
     }
 
     #[test]
