@@ -401,6 +401,7 @@ impl Provider for ShareSet {
 
     fn plan(&self, params: &Value) -> Result<Value, Refusal> {
         let name = param_str(params, "name")?;
+        crate::apps::custom::check_storage(None, Some(name))?;
         if !valid_name(name) {
             return Err(Refusal(
                 "request-invalid",
@@ -484,6 +485,8 @@ impl Provider for ShareSet {
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let name = param_str(&plan, "name")?.to_owned();
+                let _guard = crate::apps::custom::storage_guard()?;
+                crate::apps::custom::check_storage(None, Some(&name))?;
                 let access = parse_access(&plan)?;
                 let nfs = parse_nfs(&plan)?;
                 let time_machine = parse_time_machine(&plan)?;
@@ -618,6 +621,7 @@ impl Provider for ShareRemove {
 
     fn plan(&self, params: &Value) -> Result<Value, Refusal> {
         let name = param_str(params, "name")?;
+        crate::apps::custom::check_storage(None, Some(name))?;
         let share = self
             .state
             .durable()
@@ -635,6 +639,8 @@ impl Provider for ShareRemove {
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let name = param_str(&plan, "name")?.to_owned();
+                let _guard = crate::apps::custom::storage_guard()?;
+                crate::apps::custom::check_storage(None, Some(&name))?;
                 state.update_durable(|s| {
                     s.shares.retain(|x| x.name != name);
                     Ok(())

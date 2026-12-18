@@ -950,6 +950,7 @@ impl Provider for PoolDestroy {
                 "an adopted array keeps its files on its disks; it is not deleted here".into(),
             ));
         }
+        crate::apps::custom::check_storage(Some(name), None)?;
         let deps = dependents(&self.state, &self.apps, &pool);
         if !deps.docker_users.is_empty() {
             return Err(Refusal(
@@ -1004,6 +1005,8 @@ fn destroy(
     if pool.kind == PoolKind::Array {
         return Err(Refusal("pool-unsupported", name));
     }
+    let _guard = crate::apps::custom::storage_guard()?;
+    crate::apps::custom::check_storage(Some(&name), None)?;
     let deps = dependents(state, apps, &pool);
     let planned = &plan["dependents"];
     let list = |key: &str| {

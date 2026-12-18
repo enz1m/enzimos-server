@@ -567,6 +567,10 @@ pub(crate) fn trial_active() -> Result<bool, Refusal> {
     Ok(pending()?.is_some())
 }
 
+pub(crate) fn confirmed_lan() -> Result<bool, Refusal> {
+    Ok(!trial_active()? && saved()?.originals.contains_key(LAN_BRIDGE))
+}
+
 fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

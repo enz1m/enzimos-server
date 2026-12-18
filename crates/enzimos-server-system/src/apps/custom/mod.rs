@@ -571,3 +571,58 @@ pub(crate) fn check_network_change(params: &Value) -> std::result::Result<(), Re
     }
     Ok(())
 }
+
+/// Serialize storage changes with custom installation and reconciliation.
+/// Even a stopped app retains data and a reservation until removed.
+pub(crate) fn storage_guard() -> std::result::Result<MutexGuard<'static, ()>, Refusal> {
+    WORK.try_lock().map_err(|_| {
+        Refusal(
+            "app-storage",
+            "An app change is in progress. Try again.".into(),
+        )
+    })
+}
+
+pub(crate) fn check_storage(
+    pool: Option<&str>,
+    share: Option<&str>,
+) -> std::result::Result<(), Refusal> {
+    let db = State::read().map_err(|e| Refusal("app-storage", e))?;
+    let root = super::Apps::docker_root();
+    let mut names = vec![];
+    for record in db.apps.values() {
+        let p = &record.plan;
+        let uses_pool = pool.is_some_and(|name| {
+            let path = Path::new(crate::storage::POOL_ROOT).join(name);
+            p.stack.pool == name
+                || root
+                    .as_ref()
+                    .is_some_and(|r| Path::new(r).starts_with(&path))
+                || p.storage
+                    .paths
+                    .values()
+                    .flatten()
+                    .any(|source| Path::new(source).starts_with(&path))
+        });
+        let uses_share = share.is_some_and(|name| {
+            p.stack
+                .services
+                .values()
+                .flat_map(|s| &s.mounts)
+                .any(|m| m.kind == custom::Kind::Share && m.source == name)
+        });
+        if uses_pool || uses_share {
+            names.push(p.stack.name.clone());
+        }
+    }
+    if !names.is_empty() {
+        return Err(Refusal(
+            "app-storage",
+            format!(
+                "Remove these custom app dependencies first: {}",
+                names.join(", ")
+            ),
+        ));
+    }
+    Ok(())
+}

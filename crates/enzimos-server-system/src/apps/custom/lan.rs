@@ -33,8 +33,8 @@ fn subnet(local: &str, ip: Ipv4Addr, router: Ipv4Addr) -> Result<String> {
     Ok(format!("{}/{bits}", Ipv4Addr::from(net)))
 }
 pub(super) fn resolve(lan: &Lan, db: &State, id: &str) -> Result<Parent> {
-    if network::trial_active().map_err(|_| "Network unavailable")? {
-        return Err("Keep or undo network changes first".into());
+    if !network::confirmed_lan().map_err(|_| "Network unavailable")? {
+        return Err("Configure and confirm the managed LAN bridge first".into());
     }
     let links = network::interfaces();
     let parent = links
