@@ -267,7 +267,22 @@ fn receive(l: &Link, v: &Value, a: &str) -> Result<Value> {
                     Ok(json!({"challenge":challenge}))
                 });
             }
-            let token = if r.candidate.is_some() {
+            // A crash before spawning the first receive has an intent but
+            // no child. Only an authoritative listing proves absence.
+            let token = if r.candidate.is_some()
+                && zfs(&[
+                    "list",
+                    "-H",
+                    "-r",
+                    "-t",
+                    "filesystem",
+                    "-o",
+                    "name",
+                    &dest.parent()?,
+                ])?
+                .lines()
+                .any(|d| d == path)
+            {
                 let value = zfs(&["get", "-H", "-o", "value", "receive_resume_token", &path])?;
                 if value == "-" { None } else { Some(value) }
             } else {

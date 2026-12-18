@@ -171,7 +171,11 @@ pub fn frame(key: &str, grant: &str, seq: u64, data: Option<&str>) -> Result<Str
             filter.take().ok_or_else(deny)?.finish(input)?;
             drop(child.stdin.take());
         } else {
-            filter.as_mut().ok_or_else(deny)?.push(&bytes, input)?;
+            // A rejected frame may have emitted a prefix. Never let a
+            // retry continue this partially mutated filter.
+            let mut active = filter.take().ok_or_else(deny)?;
+            active.push(&bytes, input)?;
+            *filter = Some(active);
         }
         (String::new(), bytes.is_empty())
     } else {
