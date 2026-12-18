@@ -475,21 +475,22 @@ impl Store {
                 fingerprints.insert(m.records_guid.clone(), self.journal.single(&evidence(m))?);
             }
         }
-        if j.recoverable() && history.tip()==j.base.as_ref()
-            && let Some(a)=j.layout.areas.iter().find(|a|j.steps.iter().any(|step|matches!(step,Step::Extend{area,..}|Step::CreateFolder{area,..} if area==&a.fs_uuid)) && a.legs.iter().any(|id|j.layout.retired.iter().any(|m|&m.records_guid==id))) {
-            if a.preset==enzimos_server_protocol::SmartPreset::Fast {
+        if history.tip() == j.base.as_ref()
+            && let Some(a) = j.interrupted_area()
+        {
+            if a.preset == enzimos_server_protocol::SmartPreset::Fast {
                 return self.retire_lost_fast_job(&j);
             }
-            let v=super::activation::probe(pool,&j.layout,a)?;
-            require(v.status.readable,"no readable recovery map")?;
-            let result=super::activation::isolated(pool,&[&a.fs_uuid],||{
-                let path=area_path(&j,&a.fs_uuid)?;
-                v.mount("rw,degraded,nodev,nosuid,noexec,subvolid=5",&path)?;
-                let result=self.finish_linux(&j,fingerprints);
-                command("umount",&[&path])?;
+            let v = super::activation::probe(pool, &j.layout, a)?;
+            require(v.status.readable, "no readable recovery map")?;
+            let result = super::activation::isolated(pool, &[&a.fs_uuid], || {
+                let path = area_path(&j, &a.fs_uuid)?;
+                v.mount("rw,degraded,nodev,nosuid,noexec,subvolid=5", &path)?;
+                let result = self.finish_linux(&j, fingerprints);
+                command("umount", &[&path])?;
                 result
             });
-            self.activate(pool,false)?;
+            self.activate(pool, false)?;
             return result;
         }
         self.finish_linux(&j, fingerprints)

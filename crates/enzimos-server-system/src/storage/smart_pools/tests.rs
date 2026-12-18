@@ -72,15 +72,16 @@ fn slot(d: &RecordDisk, i: usize) -> Box<media::Header> {
 }
 #[test]
 fn discard_requires_an_adjudicated_fast_loss() {
-    let (_, _, _, mut layout, _, _) = setup();
+    let (_dir, store, _, mut layout, _, _) = setup();
     let id = layout.areas[0].fs_uuid.clone();
     let params = serde_json::json!({"area":id,"confirm":layout.name,"discard":"Discard Fast data"});
-    assert!(discard::plan("pool", &layout, &params).is_err());
+    assert!(discard::plan(&store, "pool", &layout, &params).is_err());
     layout.areas[0].preset = SmartPreset::Fast;
-    assert!(discard::plan("pool", &layout, &params).is_err());
+    assert!(discard::plan(&store, "pool", &layout, &params).is_err());
     layout.retired.push(layout.members.pop().unwrap());
     assert!(
         discard::plan(
+            &store,
             "pool",
             &layout,
             &serde_json::json!({"area":id,"confirm":layout.name})
@@ -1003,8 +1004,13 @@ fn purge_interruption_does_not_lock_out_owner_after_loss() {
 
 #[test]
 fn survivor_replay_keeps_only_reviewed_targets_and_repeats_barriers() {
-    for operation in [SmartPoolGrow, SmartFolderCreate] {
-        let (dir, mut s, p, l, d, _) = setup();
+    for (operation, preset) in [
+        (SmartPoolGrow, SmartPreset::Safe),
+        (SmartFolderCreate, SmartPreset::Safe),
+        (SmartPoolGrow, SmartPreset::Fast),
+    ] {
+        let (dir, mut s, p, mut l, d, _) = setup();
+        l.areas[0].preset = preset;
         let base = create(&mut s, &p, &l, &d).unwrap();
         let a = &l.areas[0];
         let steps = if operation == SmartPoolGrow {
@@ -1051,6 +1057,19 @@ fn survivor_replay_keeps_only_reviewed_targets_and_repeats_barriers() {
         assert_eq!(retry.base, Some(revision));
         assert_eq!(retry.steps, &j.steps[..1]);
         assert_eq!(retry.layout, kept);
+        if preset == SmartPreset::Fast {
+            s.retire_lost_fast_job(&retry).unwrap();
+            drop(s);
+            let s = Store::fixture(dir.path(), false).unwrap();
+            assert!(s.pending_job(&p).unwrap().is_none());
+            assert_eq!(
+                s.lost_target(&p, &a.fs_uuid, &a.legs[0]).unwrap(),
+                Some(1 << 30)
+            );
+            assert_eq!(s.lost_target(&p, &a.fs_uuid, &a.legs[1]).unwrap(), None);
+            continue;
+        }
+        assert!(s.retire_lost_fast_job(&retry).is_err());
         provider.fail_sync = false;
         s.execute(&retry, &mut provider).unwrap();
         assert_eq!(provider.syncs, 2);

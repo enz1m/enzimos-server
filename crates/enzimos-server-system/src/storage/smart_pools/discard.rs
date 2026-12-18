@@ -28,7 +28,7 @@ fn offline(id: &str) -> Result<()> {
         "Fast area mounted",
     )
 }
-fn identity(pool: &str, m: &Member, a: &Area) -> Result<Option<String>> {
+fn identity(store: &Store, pool: &str, m: &Member, a: &Area) -> Result<Option<String>> {
     report(pool, m)?;
     let lv = format!("a{}", a.fs_uuid);
     let list = lvm(
@@ -50,13 +50,15 @@ fn identity(pool: &str, m: &Member, a: &Area) -> Result<Option<String>> {
         let c = line.split('|').map(str::trim).collect::<Vec<_>>();
         require(c.len() == 6, "incomplete LV report")?;
         if c[0] == lv {
+            let bytes = c[5].parse::<u64>().map_err(invalid)?;
             require(
                 found.is_none()
                     && !c[1].is_empty()
                     && c[2] == m.vg_uuid
                     && c[3] == "enz_lv"
                     && c[4] == "linear"
-                    && c[5].parse::<u64>().map_err(invalid)? == a.devices[&m.records_guid].bytes,
+                    && (bytes == a.devices[&m.records_guid].bytes
+                        || store.lost_target(pool, &a.fs_uuid, &m.records_guid)? == Some(bytes)),
                 "unverified Fast leg",
             )?;
             found = Some(c[1].to_owned());
@@ -64,7 +66,7 @@ fn identity(pool: &str, m: &Member, a: &Area) -> Result<Option<String>> {
     }
     Ok(found)
 }
-pub(super) fn plan(pool: &str, l: &Layout, p: &Value) -> Result<Vec<Step>> {
+pub(super) fn plan(store: &Store, pool: &str, l: &Layout, p: &Value) -> Result<Vec<Step>> {
     let a = lost(l, p["area"].as_str().unwrap_or_default())?;
     require(
         p["confirm"] == l.name && p["discard"] == "Discard Fast data",
@@ -79,7 +81,7 @@ pub(super) fn plan(pool: &str, l: &Layout, p: &Value) -> Result<Vec<Step>> {
     {
         volumes.insert(
             m.records_guid.clone(),
-            identity(pool, m, a)?.ok_or_else(|| invalid("missing Fast LV"))?,
+            identity(store, pool, m, a)?.ok_or_else(|| invalid("missing Fast LV"))?,
         );
     }
     Ok(vec![Step::DiscardFast {
@@ -138,7 +140,7 @@ impl Store {
         {
             report(pool, m)?;
             let device = super::linux::open_pv(m)?;
-            if let Some(uuid) = identity(pool, m, a)? {
+            if let Some(uuid) = identity(self, pool, m, a)? {
                 require(
                     volumes.get(&m.records_guid) == Some(&uuid),
                     "Fast LV changed",
@@ -147,11 +149,11 @@ impl Store {
                 let lv = format!("{}/a{area}", vg(pool, m));
                 lvm("lvchange", &["-an", &lv])?;
                 require(
-                    identity(pool, m, a)?.as_ref() == Some(&uuid),
+                    identity(self, pool, m, a)?.as_ref() == Some(&uuid),
                     "Fast LV changed",
                 )?;
                 lvm("lvremove", &["--yes", &lv])?;
-                require(identity(pool, m, a)?.is_none(), "Fast LV not removed")?;
+                require(identity(self, pool, m, a)?.is_none(), "Fast LV not removed")?;
             }
             // Absence proves the live map only. Retry the flush even when
             // lvremove succeeded in an earlier process.

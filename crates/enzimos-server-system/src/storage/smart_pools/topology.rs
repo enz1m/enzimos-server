@@ -512,8 +512,7 @@ impl Store {
         j: &Job,
         provider: &mut (impl Provider + Send),
     ) -> Result<()> {
-        let degraded=j.steps.iter().any(|step|matches!(step,Step::Reconfigure{source,..} if j.layout.retired.iter().any(|m|&m.records_guid==source)));
-        if !degraded {
+        if !j.degraded_repair() {
             return self.relocate(j, provider);
         }
         let pool = &j.pool;

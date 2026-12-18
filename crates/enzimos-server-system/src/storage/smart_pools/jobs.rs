@@ -149,6 +149,8 @@ enum Change {
 #[derive(Default)]
 struct Log {
     active: Option<Job>,
+    // A lost stripe can have been extended before the member disappeared.
+    lost_targets: std::collections::BTreeMap<(String, String), u64>,
     days: u32,
     anchor: i64,
     last_scrub: Option<i64>,
@@ -165,6 +167,34 @@ impl Job {
             self.operation,
             SmartOperation::SmartPoolGrow | SmartOperation::SmartFolderCreate
         )
+    }
+    pub(super) fn degraded_repair(&self) -> bool {
+        self.steps.iter().any(|step| {
+            let Step::Reconfigure { source, .. } = step else {
+                return false;
+            };
+            self.layout
+                .retired
+                .iter()
+                .any(|m| &m.records_guid == source)
+        })
+    }
+
+    pub(super) fn interrupted_area(&self) -> Option<&super::Area> {
+        if !self.recoverable() {
+            return None;
+        }
+        self.layout.areas.iter().find(|a| {
+            a.legs
+                .iter()
+                .any(|id| self.layout.retired.iter().any(|m| &m.records_guid == id))
+                && self.steps.iter().any(|step| match step {
+                    Step::Extend { area, .. } | Step::CreateFolder { area, .. } => {
+                        area == &a.fs_uuid
+                    }
+                    _ => false,
+                })
+        })
     }
     fn follow(&mut self, revision: Revision, keep: &[String]) -> Result<()> {
         let base = self
@@ -296,7 +326,33 @@ impl Log {
                 }
                 self.active = None
             }
-            Change::LostFast(id) if j.id==id && j.recoverable() && j.layout.areas.iter().any(|a| a.preset==enzimos_server_protocol::SmartPreset::Fast && a.legs.iter().any(|id|j.layout.retired.iter().any(|m|&m.records_guid==id)) && j.steps.iter().any(|s| matches!(s,Step::Extend{area,..}|Step::CreateFolder{area,..} if area==&a.fs_uuid)))=>{self.active=None;}
+            Change::LostFast(id) if j.id == id => {
+                let a = j
+                    .interrupted_area()
+                    .ok_or_else(|| invalid("no interrupted area"))?;
+                require(
+                    a.preset == enzimos_server_protocol::SmartPreset::Fast,
+                    "not a lost stripe",
+                )?;
+                for step in &j.steps {
+                    if let Step::Extend {
+                        area,
+                        member,
+                        from,
+                        to,
+                    } = step
+                        && area == &a.fs_uuid
+                    {
+                        require(
+                            a.devices.get(member).is_some_and(|d| d.bytes == *from) && to > from,
+                            "bad lost target",
+                        )?;
+                        self.lost_targets
+                            .insert((area.clone(), member.clone()), *to);
+                    }
+                }
+                self.active = None;
+            }
             Change::Defer(id, now)
                 if id == j.id
                     && now > 0
@@ -341,6 +397,13 @@ pub(super) fn path(pool: &str) -> String {
     format!("pools/{pool}/jobs.log")
 }
 impl Store {
+    pub(super) fn lost_target(&self, pool: &str, area: &str, member: &str) -> Result<Option<u64>> {
+        Ok(self
+            .job_log(pool)?
+            .lost_targets
+            .get(&(area.into(), member.into()))
+            .copied())
+    }
     fn job_log(&self, pool: &str) -> Result<Log> {
         require(valid_id(pool), "bad pool id")?;
         self.journal.verify_pool(pool)?;

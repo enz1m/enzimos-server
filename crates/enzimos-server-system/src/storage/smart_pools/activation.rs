@@ -318,8 +318,10 @@ impl Store {
                     let (revision, layout) = self.resolution(pool, &disks)?;
                     if job.base.as_ref() == Some(&revision) {
                         use enzimos_server_protocol::SmartOperation::*;
-                        if matches!(job.operation,SmartPoolDiskReplace|SmartPoolDiskRejoin) && job.steps.iter().any(|s|matches!(s,super::jobs::Step::Reconfigure{source,..} if layout.retired.iter().any(|m|&m.records_guid==source))){
-                            super::topology::mount_maps(&job,true)?;
+                        if matches!(job.operation, SmartPoolDiskReplace | SmartPoolDiskRejoin)
+                            && job.degraded_repair()
+                        {
+                            super::topology::mount_maps(&job, true)?;
                             return Ok(Vec::new());
                         }
                         require(
@@ -433,6 +435,9 @@ impl Store {
                 }
             } else {
                 require(!rescue, "rescue requires an unmounted area")?;
+                if readonly {
+                    protect(&dir, &a.fs_uuid)?;
+                }
             }
             require(mounted(&dir, &a.fs_uuid, 5)?, "area mount failed")?;
             let opts = command("findmnt", &["-rn", "-o", "OPTIONS", "--mountpoint", &dir])?;

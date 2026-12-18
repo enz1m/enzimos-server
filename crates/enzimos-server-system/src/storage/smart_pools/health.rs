@@ -229,10 +229,7 @@ pub fn assess(
     };
     result.salvage = Salvage::Known;
     result.readable = readable;
-    result.writable = readable
-        && matches
-        && count >= min
-        && (area.preset != SmartPreset::Fast || count == devices.len());
+    result.writable = readable && matches && count >= min && count == devices.len();
     result.redundancy = if scrubbed && readable { redundancy } else { 0 };
     result
 }

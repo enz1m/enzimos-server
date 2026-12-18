@@ -241,7 +241,7 @@ impl Operation {
             );
         }
         if self.kind == "smart-fast-discard" {
-            let steps = super::discard::plan(id, &layout, params)?;
+            let steps = super::discard::plan(s, id, &layout, params)?;
             return Ok(
                 json!({"params":params,"revision":revision,"layout":layout,"operation":enzimos_server_protocol::SmartOperation::SmartFastDiscard,"steps":steps}),
             );
