@@ -22,7 +22,7 @@ pub struct IntentMount {
     pub subvolume_id: u64,
 }
 
-fn matches_mount(text: &str, id: &str, subvolume: u64) -> bool {
+fn matches_mount(text: &str, id: &str, subvolume: u64, rescue: bool) -> bool {
     text.lines().any(|line| {
         let Some((before, after)) = line.split_once(" - ") else {
             return false;
@@ -33,7 +33,9 @@ fn matches_mount(text: &str, id: &str, subvolume: u64) -> bool {
             && fields[0] == id
             && fields[3] == "/@storage-intents"
             && fields[4] == MOUNT
-            && fields[5].split(',').any(|v| v == "rw")
+            && fields[5]
+                .split(',')
+                .any(|v| v == if rescue { "ro" } else { "rw" })
             && fs.len() == 3
             && fs[0] == "btrfs"
             && fs[2]
@@ -78,10 +80,15 @@ pub(super) struct Journal {
     root: File,
     mount: Option<IntentMount>,
     pub(super) review: bool,
+    pub(super) rescue: bool,
 }
 
 impl Journal {
     pub fn open(mount: IntentMount) -> Result<Self> {
+        Self::open_mode(mount, false)
+    }
+
+    pub(super) fn open_mode(mount: IntentMount, rescue: bool) -> Result<Self> {
         let root = File::from(crate::safe_fs::open_dir(Path::new(MOUNT)).map_err(unavailable)?);
         let meta = root.metadata().map_err(unavailable)?;
         require(
@@ -91,7 +98,8 @@ impl Journal {
         let journal = Self {
             root,
             mount: Some(mount),
-            review: false,
+            review: rescue,
+            rescue,
         };
         journal.check()?;
         journal.root.try_lock().map_err(unavailable)?;
@@ -106,6 +114,7 @@ impl Journal {
             root,
             mount: None,
             review: false,
+            rescue: false,
         }
     }
 
@@ -126,7 +135,7 @@ impl Journal {
         let mounts = std::fs::read_to_string("/proc/self/mountinfo").map_err(unavailable)?;
         if !guid(&m.filesystem_uuid)
             || m.subvolume_id < 256
-            || !matches_mount(&mounts, id, m.subvolume_id)
+            || !matches_mount(&mounts, id, m.subvolume_id, self.rescue)
         {
             return Err(unavailable("wrong or absent storage intents mount"));
         }
@@ -450,7 +459,10 @@ impl Journal {
             require(sum == digest(bytes).as_bytes(), "journal checksum mismatch")?;
             accept(decode(bytes)?)?;
         }
-        reader.get_ref().sync_all().map_err(unavailable)
+        if !self.rescue {
+            reader.get_ref().sync_all().map_err(unavailable)?;
+        }
+        Ok(())
     }
 
     pub fn single<T: Serialize + DeserializeOwned>(&self, name: &str) -> Result<T> {
@@ -481,13 +493,26 @@ fn frame<T: Serialize>(v: &T) -> Result<Vec<u8>> {
 #[test]
 fn rejects_a_fallback_directory_or_a_different_mount() {
     let text = "47 31 0:44 /@storage-intents /var/lib/enzimos-server-storage rw - btrfs /dev/vda2 rw,subvolid=258,subvol=/@storage-intents";
-    assert!(matches_mount(text, "47", 258));
-    assert!(!matches_mount(text, "48", 258));
-    assert!(!matches_mount(text, "47", 259));
+    assert!(matches_mount(text, "47", 258, false));
+    assert!(!matches_mount(text, "48", 258, false));
+    assert!(!matches_mount(text, "47", 259, false));
     assert!(!matches_mount(
         &text.replace("@storage-intents", "@"),
         "47",
-        258
+        258,
+        false
     ));
-    assert!(!matches_mount(&text.replace(" rw -", " ro -"), "47", 258));
+    assert!(!matches_mount(
+        &text.replace(" rw -", " ro -"),
+        "47",
+        258,
+        false
+    ));
+    assert!(!matches_mount(text, "47", 258, true));
+    assert!(matches_mount(
+        &text.replace(" rw -", " ro -"),
+        "47",
+        258,
+        true
+    ));
 }

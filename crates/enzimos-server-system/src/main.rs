@@ -122,9 +122,7 @@ async fn main() -> ExitCode {
                     eprintln!("{USAGE}");
                     return ExitCode::from(2);
                 };
-                return match smart_pools::Store::open(mount)
-                    .and_then(|mut s| s.activate(&pool, true))
-                {
+                return match smart_pools::Store::rescue(mount, &pool) {
                     Ok(areas) => {
                         for area in areas.into_iter().filter(|a| a.readable) {
                             println!("{}", smart_pools::activation::path(&pool, &area.id));

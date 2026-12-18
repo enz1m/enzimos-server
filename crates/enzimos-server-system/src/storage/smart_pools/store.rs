@@ -198,6 +198,15 @@ impl Store {
         Self::load(Journal::open(mount)?)
     }
 
+    /// The caller mounts @storage-intents read-only with log replay disabled.
+    /// No transaction, checkpoint or orphan cleanup is allowed in this view.
+    pub fn rescue(
+        mount: IntentMount,
+        pool: &str,
+    ) -> Result<Vec<enzimos_server_protocol::SmartArea>> {
+        Self::load(Journal::open_mode(mount, true)?)?.activate(pool, true)
+    }
+
     pub(super) fn review(mount: IntentMount) -> Result<Self> {
         let mut journal = Journal::open(mount)?;
         journal.review = true;

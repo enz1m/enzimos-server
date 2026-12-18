@@ -248,6 +248,7 @@ impl Store {
     /// Rescue is pre-replay and read-only. It never mounts a folder or
     /// starts a consumer. A normal boot never promotes a rescue mount.
     pub fn activate(&mut self, pool: &str, rescue: bool) -> Result<Vec<SmartArea>> {
+        require(self.journal.rescue == rescue, "wrong journal access mode")?;
         let layout = if rescue {
             self.verified_layout(pool)?
         } else {
