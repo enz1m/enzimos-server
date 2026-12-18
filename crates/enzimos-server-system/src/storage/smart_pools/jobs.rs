@@ -121,7 +121,10 @@ pub enum Observation {
 
 pub trait Provider {
     fn observe(&mut self, job: &Job, step: &Step) -> Result<Observation>;
-    fn apply(&mut self, job: &Job, step: &Step) -> Result<()>;
+    fn apply(&mut self, store: &Store, job: &Job, step: &Step) -> Result<()>;
+    fn persist(&mut self, _: &Job, _: &Step) -> Result<()> {
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -311,17 +314,25 @@ impl Store {
                 self.record_job(pool, &mut log, Change::Enter(job.id.clone(), i))?;
             }
             super::boundary("enter", i as u64);
+            let mut applied = false;
             match provider.observe(job, step)? {
                 Observation::After => (),
                 Observation::Before => {
-                    provider.apply(job, step)?;
-                    super::boundary("applied", i as u64);
+                    provider.apply(self, job, step)?;
+                    applied = true;
                     require(
                         provider.observe(job, step)? == Observation::After,
                         "job postcondition failed",
                     )?;
                 }
                 Observation::Ambiguous => return Err(invalid("job needs an owner decision")),
+            }
+            super::boundary("visible", i as u64);
+            provider.persist(job, step)?;
+            if applied {
+                super::boundary("applied", i as u64);
+            } else {
+                super::boundary("persisted", i as u64);
             }
             self.record_job(pool, &mut log, Change::Verified(job.id.clone(), i))?;
             super::boundary("verified", i as u64);

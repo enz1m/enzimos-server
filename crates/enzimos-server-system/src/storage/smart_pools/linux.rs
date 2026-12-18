@@ -25,6 +25,9 @@ pub(super) fn lvm(program: &str, args: &[&str]) -> Result<String> {
 pub(super) fn mutate_pv(m: &Member, program: &str, args: &[&str]) -> Result<()> {
     let device = open_pv(m)?;
     lvm(program, args)?;
+    if program == "lvextend" {
+        super::failpoint("extend")?;
+    }
     device.sync_all().map_err(unavailable)
 }
 pub(super) fn open_pv(m: &Member) -> Result<std::fs::File> {
@@ -187,11 +190,64 @@ fn removed(done: bool) -> Observation {
 }
 
 struct Linux {
+    erased: BTreeSet<String>,
     fingerprints: std::collections::BTreeMap<String, Vec<String>>,
     scrubbed: BTreeSet<String>,
 }
 
 impl Provider for Linux {
+    fn persist(&mut self, j: &Job, step: &Step) -> Result<()> {
+        let sync = |area: &str| -> Result<()> {
+            let path = area_path(j, area)?;
+            require(mounted(&path, area, 5)?, "lost area before sync")?;
+            command("btrfs", &["filesystem", "sync", &path])?;
+            Ok(())
+        };
+        let folder_area = |id: &str| {
+            j.layout
+                .folders
+                .iter()
+                .find(|f| f.id == id)
+                .map(|f| f.area.as_str())
+                .ok_or_else(|| invalid("missing folder"))
+        };
+        match step {
+            Step::Extend { member: id, .. } | Step::RemoveGroup { member: id } => {
+                open_pv(member(j, id)?)?.sync_all().map_err(unavailable)?
+            }
+            Step::Resize { area, .. }
+            | Step::Snapshot { area, .. }
+            | Step::CreateFolder { area, .. }
+            | Step::RemoveFolder { area, .. } => sync(area)?,
+            Step::Reassign { folder, .. } | Step::Retain { folder, .. } => {
+                sync(folder_area(folder)?)?
+            }
+            Step::Transfer { folder, target, .. } => {
+                sync(target)?;
+                sync(folder_area(folder)?)?;
+            }
+            Step::RetireRecords { member: id } => {
+                RecordDisk::open(member(j, id)?.clone())?.sync()?
+            }
+            Step::Reconfigure { area, .. } => {
+                sync(area)?;
+                // Include the detached leg. syncfs no longer covers it.
+                for m in &j.layout.members {
+                    open_pv(m)?.sync_all().map_err(unavailable)?;
+                }
+            }
+            Step::Scrub { .. }
+            | Step::Fence { .. }
+            | Step::UnmountFolder { .. }
+            | Step::UnmountArea { .. }
+            | Step::Erase { .. }
+            | Step::DiscardFast { .. }
+            | Step::RetireMember { .. } => (),
+            Step::NewArea { .. } | Step::NewDisk { .. } => return Err(invalid("wrong provider")),
+        }
+        Ok(())
+    }
+
     fn observe(&mut self, j: &Job, step: &Step) -> Result<Observation> {
         Ok(match step {
             Step::Reconfigure { .. } | Step::RetireMember { .. } => {
@@ -239,23 +295,13 @@ impl Provider for Linux {
             }
             Step::Erase { member: id } => {
                 let m = member(j, id)?;
-                let contents = erase::contents(&m.disk.by_id)?;
-                if contents == erase::Contents::default() {
-                    erase::verify_erased(&m.disk)?;
-                    Observation::After
-                } else {
-                    require(
-                        RecordDisk::open(m.clone())?.slots_clear()? && !group_present(j, m)?,
-                        "disk not released",
-                    )?;
-                    Observation::Before
-                }
+                removed(self.erased.contains(&m.records_guid))
             }
             _ => super::folders::observe(j, step)?,
         })
     }
 
-    fn apply(&mut self, j: &Job, step: &Step) -> Result<()> {
+    fn apply(&mut self, store: &Store, j: &Job, step: &Step) -> Result<()> {
         match step {
             Step::Reassign { .. } => {
                 super::audit::reassign(j, step, true)?;
@@ -303,12 +349,20 @@ impl Provider for Linux {
             }
             Step::Erase { member: id } => {
                 let m = member(j, id)?;
-                let released = erase::contents(&m.disk.by_id)?;
-                require(
-                    RecordDisk::open(m.clone())?.slots_clear()? && !group_present(j, m)?,
-                    "release changed",
-                )?;
-                erase::erase(&m.disk, &released)?;
+                let path = format!("pools/{}/wipe-{}-{}", j.pool, j.id, id);
+                let saved = if store.journal.exists(&path)? {
+                    Some(store.journal.single(&path)?)
+                } else {
+                    require(
+                        RecordDisk::open(m.clone())?.slots_clear()? && !group_present(j, m)?,
+                        "release changed",
+                    )?;
+                    None
+                };
+                erase::resume_wipe(&m.disk, [&m.records_guid, &m.data_guid], saved, |receipt| {
+                    store.journal.replace(&path, receipt)
+                })?;
+                self.erased.insert(id.clone());
             }
             _ => super::folders::apply(j, step)?,
         }
@@ -338,6 +392,7 @@ impl Store {
                 &j,
                 &mut Linux {
                     fingerprints: Default::default(),
+                    erased: Default::default(),
                     scrubbed: Default::default(),
                 },
             );
@@ -360,6 +415,7 @@ impl Store {
                 &j,
                 &mut Linux {
                     fingerprints: Default::default(),
+                    erased: Default::default(),
                     scrubbed: Default::default(),
                 },
             );
@@ -394,6 +450,7 @@ impl Store {
         }
         let mut provider = Linux {
             fingerprints,
+            erased: Default::default(),
             scrubbed: BTreeSet::new(),
         };
         match j.operation {

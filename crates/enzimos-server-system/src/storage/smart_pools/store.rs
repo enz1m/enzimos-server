@@ -337,6 +337,9 @@ impl Store {
         if h.unfinished
             && let Assembly::Ready { revision, .. } = &result
         {
+            for disk in devices {
+                disk.sync()?;
+            }
             self.journal
                 .append(&log(pool), &Event::Done(revision.txid.clone()))?;
             self.journal.close_intent(&revision.txid)?;

@@ -259,6 +259,7 @@ pub(super) fn run(j: &Job, step: &Step, apply: bool) -> Result<Observation> {
                 "btrfs",
                 &["filesystem", "resize", &format!("{devid}:{to}"), &path],
             )?;
+            super::failpoint("resize")?;
             command("btrfs", &["filesystem", "sync", &path])?;
         } else {
             super::provision::report(&j.pool, m)?;

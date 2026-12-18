@@ -465,6 +465,11 @@ impl Journal {
         Ok(())
     }
 
+    pub fn exists(&self, name: &str) -> Result<bool> {
+        self.check()?;
+        self.path(name).try_exists().map_err(unavailable)
+    }
+
     pub fn single<T: Serialize + DeserializeOwned>(&self, name: &str) -> Result<T> {
         let mut value = None;
         self.read_frames(name, |v| {

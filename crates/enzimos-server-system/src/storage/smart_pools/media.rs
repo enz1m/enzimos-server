@@ -163,13 +163,16 @@ impl RecordDisk {
         )
     }
 
+    pub(super) fn sync(&self) -> Result<()> {
+        self.file.sync_all().map_err(unavailable)
+    }
     pub(super) fn finish(&self, index: usize, expected: &Revision) -> Result<()> {
         let Slot::Valid(mut h) = self.slot(index)? else {
             return Err(invalid("missing prepared slot"));
         };
         require(&h.revision == expected, "prepared slot changed")?;
         if h.decided {
-            return Ok(());
+            return self.sync();
         }
         h.decided = true;
         self.header(index, &h)

@@ -1080,6 +1080,9 @@ pub fn erase(disk: &PlannedDisk, reviewed: &Contents) -> Result<Prepared, Refusa
     }
     let ranges = erase_ranges(held.size, &parts)?;
     zero(&held.file, &ranges)?;
+    finish_erase(disk, held)
+}
+fn finish_erase(disk: &PlannedDisk, held: Held) -> Result<Prepared, Refusal> {
     // Something that briefly opens a partition (udev probing it) makes the
     // kernel refuse the reread until it lets go.
     let mut reread = reread_partitions(&held.file);
@@ -1246,15 +1249,109 @@ impl Provider for DiskErase {
     }
 }
 
-/// Verify the same exclusive disk identity without repeating an erase.
-pub(super) fn verify_erased(disk: &PlannedDisk) -> Result<(), Refusal> {
+/// Frozen under the same exclusive claim as the first wipe. Until the
+/// job records Verified all ranges remain pending, including overlaps.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Wipe {
+    disk: PlannedDisk,
+    geometry: Vec<(u64, u64)>,
+    ranges: Vec<(u64, u64)>,
+    sectors: std::collections::BTreeMap<u64, String>,
+}
+fn nonzero(
+    file: &File,
+    ranges: &[(u64, u64)],
+) -> Result<std::collections::BTreeMap<u64, String>, Refusal> {
+    use sha2::{Digest, Sha256};
+    let mut sectors = std::collections::BTreeMap::new();
+    for &(offset, len) in ranges {
+        let mut bytes = vec![0; len as usize];
+        file.read_exact_at(&mut bytes, offset)
+            .map_err(|e| unknown(e.to_string()))?;
+        for (i, s) in bytes.chunks(512).enumerate() {
+            if s.iter().any(|b| *b != 0) {
+                sectors.insert(
+                    offset + i as u64 * 512,
+                    data_encoding::HEXLOWER.encode(&Sha256::digest(s)),
+                );
+            }
+        }
+    }
+    Ok(sectors)
+}
+impl Wipe {
+    fn check(&self, file: &File, size: u64, parts: &[Partition]) -> Result<(), Refusal> {
+        let original: Vec<_> = self
+            .geometry
+            .iter()
+            .map(|&(start, size)| Partition {
+                name: String::new(),
+                start,
+                size,
+                rdev: 0,
+            })
+            .collect();
+        if self.geometry.len() != 2
+            || self.ranges != erase_ranges(size, &original)?
+            || parts
+                .iter()
+                .any(|p| !self.geometry.contains(&(p.start, p.size)))
+            || nonzero(file, &self.ranges)?
+                .iter()
+                .any(|(k, v)| self.sectors.get(k) != Some(v))
+        {
+            return Err(Refusal(
+                "plan-stale",
+                "unexpected data or geometry during wipe recovery".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+pub(super) fn resume_wipe(
+    disk: &PlannedDisk,
+    ids: [&str; 2],
+    saved: Option<Wipe>,
+    persist: impl FnOnce(&Wipe) -> Result<(), Refusal>,
+) -> Result<(), Refusal> {
     let held = claim(disk)?;
     let parts = partitions(&held.sys)?;
     refuse_in_use(&held, &parts)?;
-    if read_contents(&held.file, held.size, held.rdev, &parts)? != Contents::default() {
-        return Err(Refusal("erase-incomplete", disk.by_id.clone()));
-    }
-    Ok(())
+    let wipe = if let Some(w) = saved {
+        if &w.disk != disk {
+            return Err(unknown("wipe identity changed".into()));
+        }
+        w.check(&held.file, held.size, &parts)?;
+        w
+    } else {
+        if parts.len() != 2 {
+            return Err(unknown("missing original partitions".into()));
+        }
+        for (i, id) in ids.iter().enumerate() {
+            if verify_partition(
+                &format!("/dev/disk/by-partuuid/{id}"),
+                &disk.by_id,
+                i as u32 + 1,
+            )? != parts[i].name
+            {
+                return Err(unknown("partition changed before wipe".into()));
+            }
+        }
+        let ranges = erase_ranges(held.size, &parts)?;
+        Wipe {
+            disk: disk.clone(),
+            geometry: parts.iter().map(|p| (p.start, p.size)).collect(),
+            sectors: nonzero(&held.file, &ranges)?,
+            ranges,
+        }
+    };
+    persist(&wipe)?;
+    let split = signature_ranges(0, held.size).len();
+    zero(&held.file, &wipe.ranges[..split])?;
+    super::smart_pools::boundary("wipe-gpt", 0);
+    zero(&held.file, &wipe.ranges)?;
+    finish_erase(disk, held).map(drop)
 }
 
 /// Records are updated while the data partition may already be in use.
@@ -1383,6 +1480,29 @@ mod tests {
         assert!(ranges.iter().all(|&(o, l)| o + l <= size));
     }
 
+    #[test]
+    fn wipe_retries_use_the_original_geometry_and_reject_new_sectors() {
+        let size = 128 * MIB;
+        let f = tempfile::tempfile().unwrap();
+        f.set_len(size).unwrap();
+        let parts = [part("a", MIB, 64 * MIB), part("b", 65 * MIB, 62 * MIB)];
+        let ranges = erase_ranges(size, &parts).unwrap();
+        f.write_all_at(&[9; 512], 65 * MIB + 512).unwrap();
+        let saved = Wipe {
+            disk: disk("id", "path", "serial"),
+            geometry: parts.iter().map(|p| (p.start, p.size)).collect(),
+            sectors: nonzero(&f, &ranges).unwrap(),
+            ranges,
+        };
+        zero(&f, &signature_ranges(0, size)).unwrap();
+        saved.check(&f, size, &[]).unwrap();
+        f.write_all_at(&[8; 512], 65 * MIB + 512).unwrap();
+        assert!(saved.check(&f, size, &[]).is_err());
+        f.write_all_at(&[9; 512], 65 * MIB + 512).unwrap();
+        zero(&f, &saved.ranges).unwrap();
+        saved.check(&f, size, &[]).unwrap();
+        assert!(nonzero(&f, &saved.ranges).unwrap().is_empty());
+    }
     #[test]
     fn a_small_device_is_zeroed_once_without_overlap() {
         assert_eq!(signature_ranges(0, MIB), [(0, MIB)]);

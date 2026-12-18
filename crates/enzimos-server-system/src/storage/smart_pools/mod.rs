@@ -37,7 +37,7 @@ type Result<T> = std::result::Result<T, Refusal>;
 // Guest-only ordering evidence. A collector forwards each marker to
 // the host witness before acknowledging. Never open a socket in release.
 #[inline]
-fn boundary(_event: &str, _index: u64) {
+pub(super) fn boundary(_event: &str, _index: u64) {
     #[cfg(all(feature = "m0-guest", debug_assertions, not(test)))]
     {
         use std::{
@@ -52,6 +52,16 @@ fn boundary(_event: &str, _index: u64) {
             let _ = s.read_exact(&mut [0u8]);
         }
     }
+}
+
+// One-shot injection only in the isolated debug fixture.
+fn failpoint(_name: &str) -> Result<()> {
+    #[cfg(all(feature = "m0-guest", debug_assertions, not(test)))]
+    if std::fs::remove_file(format!("/root/spf/fail-{_name}")).is_ok() {
+        boundary("injected", 0);
+        return Err(unavailable("injected before durability barrier"));
+    }
+    Ok(())
 }
 
 fn invalid(detail: impl ToString) -> Refusal {

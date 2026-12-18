@@ -310,15 +310,7 @@ pub(super) fn apply(j: &Job, step: &Step) -> Result<()> {
         command("btrfs", &["filesystem", "sync", &root])?;
     }
     convert(&root, &next)?;
-    // btrfs can finish with the outgoing superblock invalidations and
-    // secondary superblocks on surviving legs still in volatile caches.
-    // The removed leg is no longer covered by syncfs on the live mount.
-    for m in &j.layout.members {
-        if a.legs.contains(&m.records_guid) || next.legs.contains(&m.records_guid) {
-            super::linux::open_pv(m)?.sync_all().map_err(unavailable)?;
-        }
-    }
-    Ok(())
+    super::failpoint("relocate")
 }
 impl Store {
     pub(super) fn run_topology(&mut self, j: &Job, provider: &mut impl Provider) -> Result<()> {

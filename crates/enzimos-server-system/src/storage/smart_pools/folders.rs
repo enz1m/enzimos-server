@@ -245,6 +245,7 @@ pub(super) fn apply(j: &Job, step: &Step) -> Result<()> {
                 nix::fcntl::RenameFlags::RENAME_NOREPLACE,
             )
             .map_err(unavailable)?;
+            super::failpoint("rename")?;
             to
         }
         Step::RemoveFolder {
@@ -374,6 +375,9 @@ impl Store {
                 }),
                 "folder commit diverged",
             )?;
+        }
+        for disk in disks {
+            disk.sync()?;
         }
         self.end_job(j)
     }

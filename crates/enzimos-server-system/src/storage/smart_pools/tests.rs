@@ -584,8 +584,14 @@ struct FakeProvider {
     done: Vec<jobs::Step>,
     interrupt: bool,
     ambiguous: bool,
+    fail_sync: bool,
+    syncs: usize,
 }
 impl jobs::Provider for FakeProvider {
+    fn persist(&mut self, _: &jobs::Job, _: &jobs::Step) -> Result<()> {
+        self.syncs += 1;
+        require(!self.fail_sync, "injected flush failure")
+    }
     fn observe(&mut self, _: &jobs::Job, step: &jobs::Step) -> Result<jobs::Observation> {
         Ok(if self.ambiguous {
             jobs::Observation::Ambiguous
@@ -595,7 +601,7 @@ impl jobs::Provider for FakeProvider {
             jobs::Observation::Before
         })
     }
-    fn apply(&mut self, _: &jobs::Job, step: &jobs::Step) -> Result<()> {
+    fn apply(&mut self, _: &Store, _: &jobs::Job, step: &jobs::Step) -> Result<()> {
         self.done.push(step.clone());
         require(!self.interrupt, "cut after side effect")
     }
@@ -897,4 +903,23 @@ fn snapshot_records_bind_unique_private_subvolumes_and_require_live_sources() {
         }
         assert!(bad.validate(s.installation()).is_err(), "{corrupt}");
     }
+}
+
+#[test]
+fn observed_effect_does_not_skip_retry_barriers() {
+    let (_dir, mut s, p, l, d, _) = setup();
+    let r = create(&mut s, &p, &l, &d).unwrap();
+    let j = s.schedule_scrub(&r, &l, &digest(b"test")).unwrap();
+    let mut fake = FakeProvider {
+        fail_sync: true,
+        ..Default::default()
+    };
+    for _ in 0..2 {
+        assert!(s.execute(&j, &mut fake).is_err());
+    }
+    assert_eq!(fake.done.len(), 1);
+    fake.fail_sync = false;
+    s.execute(&j, &mut fake).unwrap();
+    assert_eq!(fake.syncs, 3);
+    assert_eq!(fake.done.len(), 1);
 }

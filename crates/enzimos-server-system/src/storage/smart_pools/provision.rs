@@ -576,6 +576,22 @@ fn enrolled(pool: &str, m: &Member) -> Result<Member> {
     Ok(m)
 }
 impl Provider for Allocation<'_> {
+    fn persist(&mut self, j: &Job, step: &Step) -> Result<()> {
+        match step {
+            Step::NewDisk { member } => super::linux::open_pv(member)?
+                .sync_all()
+                .map_err(super::unavailable),
+            Step::NewArea { .. } => {
+                for m in &j.layout.members {
+                    super::linux::open_pv(m)?
+                        .sync_all()
+                        .map_err(super::unavailable)?;
+                }
+                Ok(())
+            }
+            _ => Err(invalid("unexpected allocation")),
+        }
+    }
     fn observe(&mut self, j: &Job, step: &Step) -> Result<Observation> {
         Ok(match step {
             Step::NewArea { .. } if self.verified => Observation::After,
@@ -592,7 +608,7 @@ impl Provider for Allocation<'_> {
             _ => Observation::Ambiguous,
         })
     }
-    fn apply(&mut self, j: &Job, step: &Step) -> Result<()> {
+    fn apply(&mut self, _: &Store, j: &Job, step: &Step) -> Result<()> {
         match step {
             Step::NewArea { area, legs } => {
                 ensure_area(&j.pool, &j.layout, area, legs)?;
