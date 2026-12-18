@@ -26,6 +26,7 @@ pub(super) fn mutate_pv(m: &Member, program: &str, args: &[&str]) -> Result<()> 
     let device = open_pv(m)?;
     lvm(program, args)?;
     if program == "lvextend" {
+        super::pause("extend");
         super::failpoint("extend")?;
     }
     device.sync_all().map_err(unavailable)
@@ -72,7 +73,7 @@ fn folder_path(j: &Job, id: &str) -> Result<(String, String, u64)> {
     ))
 }
 pub(super) fn mounted(path: &str, area: &str, sub: u64) -> Result<bool> {
-    let mounts = std::fs::read_to_string("/proc/self/mountinfo").map_err(unavailable)?;
+    let mounts = std::fs::read_to_string("/proc/thread-self/mountinfo").map_err(unavailable)?;
     let hits = mounts
         .lines()
         .filter(|l| l.split_whitespace().nth(4) == Some(path))

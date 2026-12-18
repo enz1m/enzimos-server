@@ -55,6 +55,25 @@ pub(super) fn boundary(_event: &str, _index: u64) {
     }
 }
 
+// Pause disposable guests at exact device boundaries for external kills.
+fn pause(_name: &str) {
+    #[cfg(all(feature = "m0-guest", debug_assertions, not(test)))]
+    {
+        let marker = format!("/root/spf/pause-{_name}");
+        if std::fs::remove_file(marker).is_ok() {
+            let waiting = format!("/root/spf/out/wait-{_name}");
+            if std::fs::write(&waiting, b"ready").is_ok() {
+                for _ in 0..900 {
+                    if !std::path::Path::new(&waiting).exists() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            }
+        }
+    }
+}
+
 // One-shot injection only in the isolated debug fixture.
 fn failpoint(_name: &str) -> Result<()> {
     #[cfg(all(feature = "m0-guest", debug_assertions, not(test)))]

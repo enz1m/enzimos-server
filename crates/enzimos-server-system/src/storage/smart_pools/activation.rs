@@ -315,6 +315,10 @@ impl Store {
                     let (revision, layout) = self.resolution(pool, &disks)?;
                     if job.base.as_ref() == Some(&revision) {
                         use enzimos_server_protocol::SmartOperation::*;
+                        if matches!(job.operation,SmartPoolDiskReplace|SmartPoolDiskRejoin) && job.steps.iter().any(|s|matches!(s,super::jobs::Step::Reconfigure{source,..} if layout.retired.iter().any(|m|&m.records_guid==source))){
+                            super::topology::mount_maps(&job,true)?;
+                            return Ok(Vec::new());
+                        }
                         require(
                             !matches!(
                                 job.operation,
@@ -441,6 +445,36 @@ impl Store {
         }
         Ok(statuses)
     }
+}
+
+// A dedicated thread owns the only writable repair mount. Unsharing
+// before mounting prevents SIGKILL from leaving it in the server namespace.
+pub(super) fn isolated(
+    pool: &str,
+    areas: &[&str],
+    run: impl FnOnce() -> Result<()> + Send,
+) -> Result<()> {
+    super::readiness::stop_pool(pool)?;
+    for id in areas {
+        let dir = path(pool, id);
+        protect(&dir, id)?;
+        if mounted(&dir, id, 5)? {
+            command("umount", &[&dir])?;
+        }
+    }
+    std::thread::scope(|scope| {
+        scope
+            .spawn(move || {
+                nix::sched::unshare(nix::sched::CloneFlags::CLONE_NEWNS).map_err(unavailable)?;
+                command("mount", &["--make-rprivate", "/"])?;
+                for id in areas {
+                    require(!mounted(&path(pool, id), id, 5)?, "repair mount appeared")?;
+                }
+                run()
+            })
+            .join()
+            .map_err(|_| invalid("repair worker stopped"))?
+    })
 }
 
 fn option(dir: &str, key: &str) -> Result<bool> {

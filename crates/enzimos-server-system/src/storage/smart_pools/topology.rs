@@ -63,6 +63,23 @@ pub(super) fn plan(l: &Layout, p: &Value, kind: &str) -> Result<(SmartOperation,
             !retired || a.preset != SmartPreset::Fast,
             "lost Fast data cannot be rebuilt",
         )?;
+        let missing = a
+            .legs
+            .iter()
+            .filter(|id| l.retired.iter().any(|m| &m.records_guid == *id))
+            .count();
+        require(
+            missing == 0
+                || (retired
+                    && (missing == 1 || (missing == 2 && a.preset == SmartPreset::SuperSafe))),
+            "unsupported missing device map",
+        )?;
+        if missing == 2 {
+            require(
+                p["acceptSingleSurvivor"] == true,
+                "confirm replacement from a single surviving copy",
+            )?;
+        }
         for f in l
             .folders
             .iter()
@@ -211,8 +228,12 @@ fn present(path: &str, fs: &str, devid: u64) -> Result<Option<String>> {
     Ok(Some(uuid))
 }
 fn matching(j: &Job, a: &Area, root: &str) -> Result<bool> {
+    let missing = missing_ids(j, a);
     let mut want = BTreeSet::new();
     for id in &a.legs {
+        if missing.contains(&a.devices[id].devid) {
+            continue;
+        }
         let m = member(j, id)?;
         let lv = activation::lv_path(&j.pool, m, &a.fs_uuid);
         let d = &a.devices[id];
@@ -236,7 +257,33 @@ fn matching(j: &Job, a: &Area, root: &str) -> Result<bool> {
             )?;
         }
     }
-    Ok(want == got && !text.contains("missing"))
+    if want != got {
+        return Ok(false);
+    }
+    let mut actual = BTreeSet::new();
+    for entry in
+        std::fs::read_dir(format!("/sys/fs/btrfs/{}/devinfo", a.fs_uuid)).map_err(unavailable)?
+    {
+        let entry = entry.map_err(unavailable)?;
+        let id = entry
+            .file_name()
+            .to_string_lossy()
+            .parse::<u64>()
+            .map_err(invalid)?;
+        let absent = std::fs::read_to_string(entry.path().join("missing")).map_err(unavailable)?;
+        require(matches!(absent.trim(), "0" | "1"), "unknown device state")?;
+        if absent.trim() == "1" {
+            actual.insert(id);
+        }
+    }
+    Ok(actual == missing)
+}
+fn missing_ids(j: &Job, a: &Area) -> BTreeSet<u64> {
+    a.legs
+        .iter()
+        .filter(|id| j.layout.retired.iter().any(|m| &m.records_guid == *id))
+        .map(|id| a.devices[id].devid)
+        .collect()
 }
 fn outcome(j: &Job, a: &Area, source: &str, target: Option<&str>) -> Result<Option<Area>> {
     let mut next = projected(a, source, target)?;
@@ -279,9 +326,12 @@ pub(super) fn observe(j: &Job, step: &Step) -> Result<Observation> {
         } => {
             let a = area(j, id)?;
             if let Some(after) = outcome(j, a, source, target.as_deref())?
-                && activation::probe(&j.pool, &j.layout, &after)?
+                && (activation::probe(&j.pool, &j.layout, &after)?
                     .status
                     .writable
+                    || (!missing_ids(j, &after).is_empty()
+                        && after.preset == SmartPreset::SuperSafe
+                        && target.is_some()))
             {
                 Ok(Observation::After)
             } else {
@@ -401,17 +451,13 @@ pub(super) fn apply(j: &Job, step: &Step) -> Result<()> {
             )?;
             if missing {
                 require(
-                    a.preset != SmartPreset::Fast
-                        && a.legs
-                            .iter()
-                            .filter(|leg| j.layout.retired.iter().any(|m| &m.records_guid == *leg))
-                            .count()
-                            == 1,
-                    "ambiguous missing source",
+                    a.preset != SmartPreset::Fast && !missing_ids(j, a).is_empty(),
+                    "invalid missing map",
                 )?;
                 command("umount", &[&root])?;
                 verified.mount("rw,degraded,nodev,nosuid,noexec,subvolid=5", &root)?;
                 require(mounted(&root, id, 5)?, "administrative mount failed")?;
+                super::pause("repair");
             }
             let replace = super::failpoint("repair")
                 .and_then(|_| command("btrfs", &["replace", "start", "-B", &devid, &lv, &root]));
@@ -427,25 +473,42 @@ pub(super) fn apply(j: &Job, step: &Step) -> Result<()> {
         }
         command("btrfs", &["filesystem", "sync", &root])?;
     }
-    convert(&root, &next)?;
+    if missing_ids(j, &next).is_empty() {
+        convert(&root, &next)?;
+    }
     super::failpoint("relocate")
 }
 impl Store {
-    pub(super) fn run_topology(&mut self, j: &Job, provider: &mut impl Provider) -> Result<()> {
-        let result = self.relocate(j, provider);
-        if result.is_err() {
-            let mut failure = None;
-            for step in &j.steps {
-                if let Step::Reconfigure { area, source, .. } = step
-                    && j.layout.retired.iter().any(|m| &m.records_guid == source)
-                    && let Err(e) = activation::protect(&activation::path(&j.pool, area), area)
-                {
-                    failure = Some(e);
+    pub(super) fn run_topology(
+        &mut self,
+        j: &Job,
+        provider: &mut (impl Provider + Send),
+    ) -> Result<()> {
+        let degraded=j.steps.iter().any(|step|matches!(step,Step::Reconfigure{source,..} if j.layout.retired.iter().any(|m|&m.records_guid==source)));
+        if !degraded {
+            return self.relocate(j, provider);
+        }
+        let pool = &j.pool;
+        require(
+            matches!(self.reconcile(pool)?,super::Assembly::Fenced(ref id) if id==&j.id),
+            "unverified repair",
+        )?;
+        let ids = j
+            .steps
+            .iter()
+            .filter_map(|s| {
+                if let Step::Reconfigure { area, .. } = s {
+                    Some(area.as_str())
+                } else {
+                    None
                 }
-            }
-            if let Some(e) = failure {
-                return Err(e);
-            }
+            })
+            .collect::<Vec<_>>();
+        let result = activation::isolated(pool, &ids, || self.relocate(j, provider));
+        if result.is_ok() {
+            self.activate(pool, false)?;
+        } else if self.history(pool)?.tip() == j.base.as_ref() {
+            mount_maps(j, true)?;
         }
         result
     }
@@ -466,91 +529,7 @@ impl Store {
         let mut next = j.layout.clone();
         let h = self.history(&j.pool)?;
         if h.tip() == j.base.as_ref() {
-            for m in &j.layout.members {
-                provision::report(&j.pool, m)?;
-                lvm(
-                    "vgchange",
-                    &[
-                        "-ay",
-                        "--activationmode",
-                        "complete",
-                        &provision::vg(&j.pool, m),
-                    ],
-                )?;
-            }
-            for step in &j.steps {
-                if let Step::Reconfigure {
-                    area: id,
-                    source,
-                    target,
-                } = step
-                {
-                    let a = area(j, id)?;
-                    let root = area_path(j, id)?;
-                    if mounted(&root, id, 5)?
-                        && j.layout.retired.iter().any(|m| &m.records_guid == source)
-                        && let Some(after) = outcome(j, a, source, target.as_deref())?
-                        && activation::probe(&j.pool, &j.layout, &after)?
-                            .status
-                            .writable
-                    {
-                        command("mount", &["-o", "remount,rw", &root])?;
-                    }
-                    if !mounted(&root, id, 5)? {
-                        let mut done = projected(a, source, target.as_deref())?;
-                        let missing = j.layout.retired.iter().any(|m| &m.records_guid == source);
-                        let mut replacement = false;
-                        if let Some(t) = target
-                            && let Some(uuid) = std::path::Path::new(&activation::lv_path(
-                                &j.pool,
-                                member(j, t)?,
-                                id,
-                            ))
-                            .try_exists()
-                            .map_err(unavailable)?
-                            .then(|| {
-                                present(
-                                    &activation::lv_path(&j.pool, member(j, t)?, id),
-                                    id,
-                                    a.devices[source].devid,
-                                )
-                            })
-                            .transpose()?
-                            .flatten()
-                        {
-                            replacement = true;
-                            done.devices
-                                .get_mut(t)
-                                .ok_or_else(|| invalid("missing target"))?
-                                .uuid = uuid;
-                        }
-                        // Never mount the former device when a replacement
-                        // carrying the same devid also survived the cut.
-                        let old = !missing
-                            && present(
-                                &activation::lv_path(&j.pool, member(j, source)?, id),
-                                id,
-                                a.devices[source].devid,
-                            )?
-                            .is_some();
-                        let completed =
-                            relocation_complete(old, replacement, missing, target.is_some())?;
-                        let v = activation::probe(
-                            &j.pool,
-                            &j.layout,
-                            if completed { &done } else { a },
-                        )?;
-                        require(v.status.readable, "no authoritative source")?;
-                        activation::private_dir(&root)?;
-                        let opts = if missing && !completed {
-                            "ro,degraded,rescue=nologreplay,nodev,nosuid,noexec,subvolid=5"
-                        } else {
-                            "rw,nodev,nosuid,noexec,subvolid=5"
-                        };
-                        v.mount(opts, &root)?;
-                    }
-                }
-            }
+            mount_maps(j, false)?;
             self.execute(j, provider)?;
         } else {
             // The decision and all provider steps may have survived a reset
@@ -659,4 +638,81 @@ fn relocation_recovery_requires_an_unambiguous_device_map() {
     assert!(relocation_complete(false, true, true, true).unwrap());
     assert!(relocation_complete(false, false, false, false).unwrap());
     assert!(!relocation_complete(true, false, false, false).unwrap());
+}
+
+pub(super) fn mount_maps(j: &Job, recovery: bool) -> Result<()> {
+    for m in &j.layout.members {
+        provision::report(&j.pool, m)?;
+        lvm(
+            "vgchange",
+            &[
+                "-ay",
+                "--activationmode",
+                "complete",
+                &provision::vg(&j.pool, m),
+            ],
+        )?;
+    }
+    for step in &j.steps {
+        if let Step::Reconfigure {
+            area: id,
+            source,
+            target,
+        } = step
+        {
+            let a = area(j, id)?;
+            let root = area_path(j, id)?;
+            if recovery && mounted(&root, id, 5)? {
+                activation::protect(&root, id)?;
+            }
+            if !mounted(&root, id, 5)? {
+                let mut done = projected(a, source, target.as_deref())?;
+                let missing = j.layout.retired.iter().any(|m| &m.records_guid == source);
+                let mut replacement = false;
+                if let Some(t) = target
+                    && let Some(uuid) =
+                        std::path::Path::new(&activation::lv_path(&j.pool, member(j, t)?, id))
+                            .try_exists()
+                            .map_err(unavailable)?
+                            .then(|| {
+                                present(
+                                    &activation::lv_path(&j.pool, member(j, t)?, id),
+                                    id,
+                                    a.devices[source].devid,
+                                )
+                            })
+                            .transpose()?
+                            .flatten()
+                {
+                    replacement = true;
+                    done.devices
+                        .get_mut(t)
+                        .ok_or_else(|| invalid("missing target"))?
+                        .uuid = uuid;
+                }
+                // Never mount the former device when a replacement
+                // carrying the same devid also survived the cut.
+                let old = !missing
+                    && present(
+                        &activation::lv_path(&j.pool, member(j, source)?, id),
+                        id,
+                        a.devices[source].devid,
+                    )?
+                    .is_some();
+                let completed = relocation_complete(old, replacement, missing, target.is_some())?;
+                let v = activation::probe(&j.pool, &j.layout, if completed { &done } else { a })?;
+                require(v.status.readable, "no authoritative source")?;
+                activation::private_dir(&root)?;
+                let opts = if recovery || (missing && !completed) {
+                    "ro,degraded,rescue=nologreplay,nodev,nosuid,noexec,subvolid=5"
+                } else if !missing_ids(j, &done).is_empty() {
+                    "rw,degraded,nodev,nosuid,noexec,subvolid=5"
+                } else {
+                    "rw,nodev,nosuid,noexec,subvolid=5"
+                };
+                v.mount(opts, &root)?;
+            }
+        }
+    }
+    Ok(())
 }
