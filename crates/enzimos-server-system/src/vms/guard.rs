@@ -301,6 +301,27 @@ pub fn agent_freeze(name: &str) -> Freeze {
     }
 }
 
+/// Before a new freeze: a guest still recorded as possibly frozen is thawed
+/// first. When that fails the new snapshot is refused and the record stays
+/// for the recovery to retry.
+pub fn settle_pending_thaw(
+    pending: bool,
+    thaw: impl FnOnce() -> bool,
+    clear: impl FnOnce(),
+) -> Result<(), Refusal> {
+    if !pending {
+        return Ok(());
+    }
+    if thaw() {
+        clear();
+        return Ok(());
+    }
+    Err(Refusal(
+        "guest-frozen",
+        "an earlier snapshot may have left the guest's file systems frozen and they could not be thawed yet; the server keeps trying, and restarting the VM thaws them for certain".into(),
+    ))
+}
+
 /// Whether a guest is recorded as possibly frozen.
 pub fn maybe_frozen(name: &str) -> bool {
     Path::new(FROZEN_DIR).join(name).exists()
@@ -765,6 +786,34 @@ mod tests {
         );
         assert_eq!(r.unwrap_err().0, "guest-frozen");
         assert!(!cleared.get());
+    }
+
+    #[test]
+    fn a_second_snapshot_never_cancels_a_pending_thaw() {
+        // The first request: the answer is lost and the thaw fails, so the
+        // guest stays recorded.
+        let marked = Cell::new(false);
+        let r: Result<((), bool), Refusal> = with_frozen(
+            || {
+                marked.set(true);
+                Ok(())
+            },
+            || Freeze::Unknown,
+            || Ok(()),
+            || false,
+            Duration::ZERO,
+            || marked.set(false),
+        );
+        assert!(r.is_err() && marked.get());
+        // The second, while the agent still does not answer: refused, and the
+        // record stays.
+        let r = settle_pending_thaw(marked.get(), || false, || marked.set(false));
+        assert_eq!(r.unwrap_err().0, "guest-frozen");
+        assert!(marked.get());
+        // Once a thaw succeeds, the record goes and snapshots go on.
+        assert!(settle_pending_thaw(marked.get(), || true, || marked.set(false)).is_ok());
+        assert!(!marked.get());
+        assert!(settle_pending_thaw(false, || panic!("no thaw needed"), || {}).is_ok());
     }
 
     #[test]

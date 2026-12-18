@@ -143,6 +143,16 @@ pub fn named_state(pool: &str, name: &str) -> Root {
 /// Reads a VM's configuration from a trusted root, refusing links, foreign
 /// owners and writable files on the way.
 pub fn read_config(paths: &VmPaths) -> Result<VmConfig, String> {
+    let config = read_config_unbound(paths)?;
+    if config.name != paths.name || config.pool != paths.pool {
+        return Err("its name or pool differs from its place".into());
+    }
+    Ok(config)
+}
+
+/// Like [`read_config`], but the configuration may name another pool or
+/// VM: what a snapshot brings back, before it is bound to its place again.
+pub fn read_config_unbound(paths: &VmPaths) -> Result<VmConfig, String> {
     let file = PathBuf::from(paths.config());
     if let Some(why) = chain_untrusted(&paths.pool, &file) {
         return Err(why);
@@ -156,10 +166,26 @@ pub fn read_config(paths: &VmPaths) -> Result<VmConfig, String> {
     std::io::Read::read_to_end(&mut f, &mut bytes).map_err(|e| e.to_string())?;
     let config: VmConfig = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     enzimos_server_vms::backup::check_config_shape(&config).map_err(|p| p.1)?;
-    if config.name != paths.name || config.pool != paths.pool {
-        return Err("its name or pool differs from its place".into());
-    }
     Ok(config)
+}
+
+/// Removes the rollback journals imported content brought along: they were
+/// written elsewhere and must not decide anything here.
+pub fn remove_rollback_journals(root: &Path) -> Result<(), Refusal> {
+    let dir = root.join(".snapshots");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Ok(());
+    };
+    for e in entries.flatten() {
+        let is_journal = e.file_name().to_string_lossy().ends_with(".rollback");
+        let plain = e.file_type().is_ok_and(|t| !t.is_dir());
+        if is_journal && plain {
+            std::fs::remove_file(e.path()).map_err(|err| {
+                Refusal("vm-import-failed", format!("{}: {err}", e.path().display()))
+            })?;
+        }
+    }
+    sync_dir(&dir).map_err(|err| Refusal("vm-import-failed", err.to_string()))
 }
 
 /// Makes `POOL/vms` a trusted root: created if missing, root's, with this

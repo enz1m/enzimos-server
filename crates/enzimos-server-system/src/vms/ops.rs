@@ -1118,7 +1118,7 @@ impl Provider for VmDelete {
             ));
         }
         let inventory = snapshot_inventory(&paths)?;
-        let snapshots = snapshot_summary(&inventory);
+        let snapshots = snapshot_summary(paths.kind, &inventory);
         Ok(json!({
             "vm": { "name": name, "action": "delete", "uuid": config.uuid },
             "generation": guard::generation(&paths)?,
@@ -1201,10 +1201,15 @@ fn snapshot_inventory(paths: &VmPaths) -> Result<Vec<String>, Refusal> {
 /// How a deletion names the snapshots it erases: from the checked
 /// inventory, one per snapshot (a ZFS snapshot spans the VM's volumes),
 /// with those this server did not make called out.
-fn snapshot_summary(inventory: &[String]) -> String {
+fn snapshot_summary(kind: PoolKind, inventory: &[String]) -> String {
+    // ZFS lists `DATASET@ID` per volume; btrfs lists each snapshot's whole
+    // folder name, which may contain `@` itself.
     let mut ids: Vec<&str> = inventory
         .iter()
-        .map(|s| s.rsplit_once('@').map_or(s.as_str(), |(_, id)| id))
+        .map(|s| match kind {
+            PoolKind::Zfs => s.rsplit_once('@').map_or(s.as_str(), |(_, id)| id),
+            PoolKind::Btrfs | PoolKind::Array => s.as_str(),
+        })
         .collect();
     ids.sort_unstable();
     ids.dedup();
@@ -1284,6 +1289,13 @@ pub fn set_label(paths: &VmPaths, id: &str, label: Option<Label>) -> Result<(), 
 /// Takes a snapshot, freezing the guest's file systems first when its agent
 /// answers and making sure they thaw. Returns whether the VM was running.
 pub fn take_snapshot(name: &str, paths: &VmPaths, id: &str, label: &str) -> Result<bool, Refusal> {
+    // An earlier freeze still waiting for its thaw is settled first; a new
+    // one would otherwise end with clearing its record.
+    guard::settle_pending_thaw(
+        guard::maybe_frozen(name),
+        || guard::agent_call("domfsthaw", name) || guard::confirmed_stopped(name).unwrap_or(false),
+        || guard::clear_frozen(name),
+    )?;
     let was_running = !guard::confirmed_stopped(name).unwrap_or(false);
     let ((), frozen) = guard::with_frozen(
         || {
@@ -1498,6 +1510,7 @@ impl Provider for VmSnapshotRollback {
         let id = param_str(params, "snapshot")?;
         let (config, paths) = vms.find(name)?;
         guard::require_stopped(name)?;
+        same_identity(&config, &snapshot_raw_config(&paths, id)?)?;
         let all = super::queries::snapshots(&paths);
         let snap = all
             .iter()
@@ -1552,7 +1565,7 @@ impl Provider for VmSnapshotRollback {
             "inventory": inventory,
             "changes": [format!("Return {name} to {}{}", id, if snap.label.is_empty() { String::new() } else { format!(" (“{}”)", snap.label) })],
             "commands": commands,
-            "warnings": ["Everything the VM wrote since the snapshot is lost, and its settings return to what they were then."],
+            "warnings": ["Everything the VM wrote since the snapshot is lost. Its processors, memory, firmware and virtual disks return to the snapshot. Its autostart, USB and PCI devices, physical disks, shared folders, networks, drive media and backup schedule stay as they are now."],
         });
         if !erased.is_empty() {
             plan["erases"] = json!(erased.join(", "));
@@ -1569,6 +1582,7 @@ impl Provider for VmSnapshotRollback {
             let _held = hold(&lock);
             let (current, paths) = same_vm(&vms, &plan)?;
             guard::require_stopped(&name)?;
+            same_identity(&current, &snapshot_raw_config(&paths, &id)?)?;
             if paths.kind == PoolKind::Zfs {
                 let planned: Inventory = from_plan(&plan, "inventory")?;
                 if zfs_inventory(&paths, &id)? != planned {
@@ -1585,17 +1599,16 @@ impl Provider for VmSnapshotRollback {
             // restored configuration carries this server's current host-side
             // choices; until then the VM does not start.
             let journal = guard::rollback_journal(&paths);
-            let mut record = plan.clone();
-            record["hostSide"] = serde_json::to_value(&current).expect("config");
-            super::write_private(&journal, record.to_string().as_bytes())?;
+            // A retry keeps the first attempt's host-side settings.
+            let host_side = begin_rollback(&journal, &current)?;
             run_all("vm-rollback-failed", &from_plan(&plan, "commands")?)?;
             // What a snapshot brings back may belong to another server's
-            // accounts.
+            // accounts, and name another pool or name.
             trust::adopt(Path::new(&paths.dir()), trust::tss_ids()?)
                 .map_err(|e| Refusal("vm-rollback-failed", e))?;
             let restored =
-                trust::read_config(&paths).map_err(|e| Refusal("vm-rollback-failed", e))?;
-            vms.write_config(&paths, &keep_host_side(&restored, &current))?;
+                trust::read_config_unbound(&paths).map_err(|e| Refusal("vm-rollback-failed", e))?;
+            vms.write_config(&paths, &keep_host_side(&restored, &host_side))?;
             seal(&paths)?;
             let _ = std::fs::remove_file(&journal);
             let kept: Vec<String> = super::queries::snapshots(&paths)
@@ -1615,6 +1628,79 @@ impl Provider for VmSnapshotRollback {
     }
 }
 
+/// The configuration stored in a snapshot, checked for shape only: it may
+/// name the pool or the VM as they were then.
+fn snapshot_raw_config(paths: &VmPaths, id: &str) -> Result<VmConfig, Refusal> {
+    let file = format!("{}/{}", paths.snapshot_path(id), layout::CONFIG_FILE);
+    let bytes =
+        std::fs::read(&file).map_err(|e| Refusal("snapshot-incomplete", format!("{file}: {e}")))?;
+    let c: VmConfig = serde_json::from_slice(&bytes)
+        .map_err(|e| Refusal("snapshot-incomplete", e.to_string()))?;
+    enzimos_server_vms::backup::check_config_shape(&c).map_err(refusal)?;
+    Ok(c)
+}
+
+/// A snapshot is rolled back to only when it is of this very VM, whatever
+/// its pool was called then.
+fn same_identity(current: &VmConfig, snapshot: &VmConfig) -> Result<(), Refusal> {
+    if snapshot.uuid != current.uuid {
+        return Err(Refusal(
+            "snapshot-foreign",
+            format!(
+                "this snapshot holds another VM ({}); {} cannot return to it",
+                snapshot.name, current.name
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// What a rollback journal holds: whose it is, and the host-side settings
+/// the VM had before the rollback began.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RollbackJournal {
+    server: String,
+    name: String,
+    uuid: String,
+    host_side: VmConfig,
+}
+
+/// The host-side settings of a rollback in progress, from its journal: only
+/// a journal this server wrote for this VM counts.
+pub fn pending_host_side(journal: &str, name: &str) -> Option<VmConfig> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW)
+        .open(journal)
+        .ok()?;
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut f, &mut bytes).ok()?;
+    let j: RollbackJournal = serde_json::from_slice(&bytes).ok()?;
+    (j.server == trust::machine_id()
+        && j.name == name
+        && j.host_side.name == name
+        && j.host_side.uuid == j.uuid)
+        .then_some(j.host_side)
+}
+
+/// Starts a rollback: writes the journal with `current`, or, when an earlier
+/// attempt left one, keeps it and returns its settings.
+fn begin_rollback(journal: &str, current: &VmConfig) -> Result<VmConfig, Refusal> {
+    if let Some(earlier) = pending_host_side(journal, &current.name) {
+        return Ok(earlier);
+    }
+    let record = RollbackJournal {
+        server: trust::machine_id(),
+        name: current.name.clone(),
+        uuid: current.uuid.clone(),
+        host_side: current.clone(),
+    };
+    super::write_private(journal, &serde_json::to_vec(&record).expect("journal"))?;
+    Ok(current.clone())
+}
+
 /// After a roll back: the snapshot's machine with this server's current
 /// host-side choices. A snapshot can predate an import or a change of
 /// permissions, so what reaches the host (autostart, USB, PCI, physical
@@ -1622,6 +1708,9 @@ impl Provider for VmSnapshotRollback {
 /// from it.
 pub fn keep_host_side(restored: &VmConfig, current: &VmConfig) -> VmConfig {
     let mut c = restored.clone();
+    c.name = current.name.clone();
+    c.pool = current.pool.clone();
+    c.uuid = current.uuid.clone();
     c.autostart = current.autostart.clone();
     c.usb = current.usb.clone();
     c.pci = current.pci.clone();
@@ -2545,6 +2634,7 @@ impl Provider for VmImport {
             // nothing here is used, whatever fails on the way. A marker the
             // content brought along goes before anything changes.
             trust::invalidate_marker(&root)?;
+            trust::remove_rollback_journals(&root)?;
             trust::adopt(&root, tss).map_err(|e| Refusal("vm-import-failed", e))?;
             for c in &configs {
                 let paths = vms.paths(&pool, &c.name)?;
@@ -2906,6 +2996,75 @@ mod tests {
     }
 
     #[test]
+    fn an_interrupted_rollback_is_retried_with_the_settings_from_before() {
+        let d = tempfile::tempdir().unwrap();
+        let journal = d.path().join("deb.rollback").to_string_lossy().into_owned();
+        let (before, _) = base();
+        // A snapshot from before an import: another pool name, autostart and
+        // a writable share.
+        let mut snap = before.clone();
+        snap.pool = "oldpool".into();
+        snap.autostart.enabled = true;
+        snap.shared_folders.push(
+            serde_json::from_value(json!({"share": "media", "tag": "media", "readOnly": false}))
+                .unwrap(),
+        );
+        // Interrupted after: 1 the journal, 2 the restored files, 3 the
+        // merged configuration; then rolled back again.
+        for step in 1..=3 {
+            let _ = std::fs::remove_file(&journal);
+            let mut on_disk = before.clone();
+            let host = begin_rollback(&journal, &on_disk).unwrap();
+            if step >= 2 {
+                on_disk = snap.clone();
+            }
+            if step >= 3 {
+                on_disk = keep_host_side(&snap, &host);
+            }
+            // What discovery offers while the journal is there.
+            let discovered = pending_host_side(&journal, "deb").unwrap_or(on_disk);
+            // Even handed what the snapshot brought back, a retry keeps the
+            // first attempt's settings.
+            let direct = begin_rollback(&journal, &snap).unwrap();
+            assert_eq!(direct.autostart, before.autostart, "step {step}");
+            assert!(direct.shared_folders.is_empty(), "step {step}");
+            let again = begin_rollback(&journal, &discovered).unwrap();
+            let done = keep_host_side(&snap, &again);
+            assert_eq!(done.autostart, before.autostart, "step {step}");
+            assert!(done.shared_folders.is_empty(), "step {step}");
+            assert_eq!(
+                (done.pool.as_str(), done.name.as_str()),
+                ("tank", "deb"),
+                "step {step}"
+            );
+        }
+        // A journal another server wrote decides nothing here.
+        let foreign =
+            json!({"server": "another", "name": "deb", "uuid": snap.uuid, "hostSide": snap});
+        std::fs::write(&journal, foreign.to_string()).unwrap();
+        assert!(pending_host_side(&journal, "deb").is_none());
+    }
+
+    #[test]
+    fn a_rollback_needs_a_snapshot_of_this_very_vm() {
+        let (current, _) = base();
+        let mut renamed = current.clone();
+        renamed.pool = "oldpool".into();
+        assert!(
+            same_identity(&current, &renamed).is_ok(),
+            "a pool renamed since is fine"
+        );
+        let merged = keep_host_side(&renamed, &current);
+        assert_eq!(merged.pool, "tank", "bound to the pool it is on now");
+        let mut other = current.clone();
+        other.uuid = "0f1b1e0a-8f3c-4d2e-9a7b-0c1d2e3f4a5c".into();
+        assert_eq!(
+            same_identity(&current, &other).unwrap_err().0,
+            "snapshot-foreign"
+        );
+    }
+
+    #[test]
     fn a_roll_back_never_brings_back_host_access_from_the_snapshot() {
         let (current, _) = base();
         let mut old = current.clone();
@@ -2971,14 +3130,20 @@ mod tests {
             "tank/vms/win11/disk0@manual".to_owned(),
         ];
         assert_eq!(
-            snapshot_summary(&inventory),
+            snapshot_summary(PoolKind::Zfs, &inventory),
             "3 snapshots (2 not made by this server)"
         );
         assert_eq!(
-            snapshot_summary(&["vm-20261218-101500".to_owned()]),
+            snapshot_summary(PoolKind::Btrfs, &["vm-20261218-101500".to_owned()]),
             "1 snapshot"
         );
-        assert_eq!(snapshot_summary(&[]), "0 snapshots");
+        assert_eq!(snapshot_summary(PoolKind::Zfs, &[]), "0 snapshots");
+        // On btrfs, `@` is part of the name.
+        let btrfs = ["daily@Sunday".to_owned(), "weekly@Sunday".to_owned()];
+        assert_eq!(
+            snapshot_summary(PoolKind::Btrfs, &btrfs),
+            "2 snapshots (2 not made by this server)"
+        );
     }
 
     #[test]

@@ -109,7 +109,14 @@ interrupted snapshot is thawed later. A freeze whose answer was lost
 is thawed too, and the VM's page says so while a thaw has not succeeded.
 A roll back restores the snapshot's machine but keeps the VM's current
 host-side choices (autostart, USB, PCI, physical disks, shared folders,
-networks, drive media, backups): a snapshot may predate an import.
+networks, drive media, backups): a snapshot may predate an import. The
+settings it keeps are recorded in a journal bound to this server and the
+VM before anything changes; until the rollback completes, the server
+uses them (never the restored files), a retry keeps them, and the VM
+does not start. A rollback refuses a snapshot of another VM and binds
+the restored configuration to the VM's current pool and name. A new
+snapshot first settles a guest still recorded as possibly frozen, and is
+refused while it cannot be thawed.
 Imported content loses any trust marker it carries before anything is
 changed, and the new marker is written atomically, last. Restores choose
 USB devices again, also for the same VM. VMs with USB or PCI devices

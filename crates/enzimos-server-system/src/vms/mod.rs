@@ -48,6 +48,19 @@ pub fn release_autostart(name: &str) {
     let _ = std::fs::remove_file(Path::new(HELD_DIR).join(name));
 }
 
+/// A VM's configuration as the server uses it: while a rollback of it is
+/// unfinished, the host-side settings it had before (from the journal),
+/// never what the snapshot brought back.
+pub fn effective_config(
+    paths: &VmPaths,
+    read: impl FnOnce() -> Result<VmConfig, String>,
+) -> Result<VmConfig, String> {
+    match ops::pending_host_side(&guard::rollback_journal(paths), &paths.name) {
+        Some(before) => Ok(before),
+        None => read(),
+    }
+}
+
 /// What the administrator should act on for a VM now, if anything.
 pub fn attention(name: &str) -> Option<String> {
     if guard::maybe_frozen(name) {
@@ -187,7 +200,7 @@ impl Vms {
                     continue;
                 }
                 let paths = VmPaths::new(kind, &pool, &name);
-                match trust::read_config(&paths) {
+                match effective_config(&paths, || trust::read_config(&paths)) {
                     Ok(config) => out.push((config, paths)),
                     Err(why) => tracing::warn!(dir = paths.dir(), why, "ignoring a VM"),
                 }
