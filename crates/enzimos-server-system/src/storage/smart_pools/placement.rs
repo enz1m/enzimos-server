@@ -92,9 +92,7 @@ pub fn place(p: SmartPreset, disks: &[Space], bytes: u64) -> Result<Vec<Leg>> {
         let needed = (per + METADATA).div_ceil(STEP) * STEP;
         if legs[count - 1].extents >= needed {
             chosen = Some((count, needed));
-            if p == SmartPreset::Fast {
-                break;
-            }
+            break;
         }
     }
     let (count, needed) = chosen.ok_or_else(|| invalid("insufficient independent extents"))?;
@@ -247,6 +245,9 @@ fn plans_around_stranded_tails_and_keeps_recovery_space() {
     assert!(place(SmartPreset::SuperSafe, &disks, 1).is_err());
     let fast = place(SmartPreset::Fast, &disks, 32 << 30).unwrap();
     assert_eq!(fast.len(), 2);
+    disks[0].disk_bytes = 64 << 30;
+    disks[0].free_extents = (64 << 30) / EXTENT;
+    assert_eq!(place(SmartPreset::Safe, &disks, 1).unwrap().len(), 3);
     disks[0].member = disks[1].member.clone();
     assert!(place(SmartPreset::Safe, &disks, 1).is_err());
 }
