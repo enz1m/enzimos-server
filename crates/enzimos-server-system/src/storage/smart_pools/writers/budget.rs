@@ -113,6 +113,72 @@ fn decision(
     Ok(capacity(available, required, preferred, extendable))
 }
 
+/// Resolve demand only at a drained boundary. The caller must close the
+/// previous cohort before acquiring Store. A grow invalidates every old
+/// binding, so the returned revision must be reauthorized before dispatch.
+pub enum Preparation {
+    Ready(super::Revision),
+    Full,
+}
+
+impl super::Store {
+    pub fn prepare_writers(
+        &mut self,
+        base: &super::Revision,
+        area: &str,
+        charge: Charge,
+        preferred: u64,
+        held: &BTreeMap<String, u64>,
+    ) -> Result<Preparation> {
+        let mut current = base.clone();
+        let mut goal = preferred;
+        let mut previous = None;
+        loop {
+            let layout = self.verified_layout(&current.pool)?;
+            super::super::jobs::verify_layout(&current, &layout)?;
+            require(
+                layout.writers_active.is_none()
+                    && super::cohort::Cohort::lookup(&current.pool).is_none(),
+                "admission must drain before growth",
+            )?;
+            match assess(&current.pool, &layout, area, charge, goal, held)? {
+                Capacity::Ready => return Ok(Preparation::Ready(current)),
+                Capacity::Full => return Ok(Preparation::Full),
+                Capacity::Grow(delta) => {
+                    require(
+                        previous.is_none_or(|last| delta < last),
+                        "writer growth made no measurable progress",
+                    )?;
+                    previous = Some(delta);
+                    current = self.grow_for_writers(&current, area, delta, held)?;
+                    // One speculative allocation per sample. Never keep
+                    // growing to chase an unavailable metadata chunk.
+                    goal = 0;
+                    let grown = self.verified_layout(&current.pool)?;
+                    super::super::jobs::verify_layout(&current, &grown)?;
+                    let (space, _) = growth::measure(
+                        &current.pool,
+                        &grown,
+                        grown
+                            .areas
+                            .iter()
+                            .find(|a| a.fs_uuid == area)
+                            .ok_or_else(|| invalid("missing grown area"))?,
+                    )?;
+                    require(
+                        space
+                            .free_metadata
+                            .saturating_sub(space.global_reserve)
+                            .saturating_sub(8 * MIB)
+                            >= charge.metadata,
+                        "metadata reserve requires maintenance",
+                    )?;
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -9,12 +9,10 @@ fn main() {
         std::env::args().collect::<Vec<_>>().try_into().unwrap();
     assert!(std::path::Path::new("/run/spf-manifest.json").is_file());
     let mut store = Store::open(backend::mount(&spec).unwrap()).unwrap();
-    let Assembly::Ready { revision, .. } = store.reconcile(&pool).unwrap() else {
+    let Assembly::Ready { revision, layout } = store.reconcile(&pool).unwrap() else {
         panic!("pool not ready")
     };
     use std::io::{Read, Write};
-    let cohort = store.begin_writers(&revision, &area).unwrap();
-    let layout = cohort.validate(&store).unwrap();
     assert_eq!(layout.folders.len(), 1);
     let f = &layout.folders[0];
     assert_eq!(f.area, area);
@@ -24,11 +22,33 @@ fn main() {
         f.id
     ))
     .unwrap();
+    let charge = budget::reserve(&req, Some(0)).unwrap();
+    let target = if std::env::var("CUT").as_deref() == Ok("failed") {
+        1 << 30
+    } else {
+        0
+    };
+    let budget::Preparation::Ready(head) = store
+        .prepare_writers(&revision, &area, charge, target, &Default::default())
+        .unwrap()
+    else {
+        panic!("insufficient capacity")
+    };
+    let cohort = store.begin_writers(&head, &area).unwrap();
+    let live = cohort.validate(&store).unwrap();
+    assert_eq!(live.folders, layout.folders);
+    if target != 0 {
+        assert_eq!(live.areas.len(), 1);
+        for (id, dev) in &live.areas[0].devices {
+            let delta = dev.bytes - layout.areas[0].devices[id].bytes;
+            assert_eq!(delta, 512 << 20);
+            println!("grew verified leg by {delta} bytes");
+        }
+    }
     let ticket = cohort.enqueue(&req).unwrap();
     assert_eq!(cohort.dispatch(), Some(ticket));
-    let charge = budget::reserve(&req, Some(0)).unwrap();
     assert_eq!(
-        budget::assess(&pool, &layout, &area, charge, 0, &Default::default()).unwrap(),
+        budget::assess(&pool, &live, &area, charge, 0, &Default::default()).unwrap(),
         Capacity::Ready
     );
     let mut bytes = vec![0; req.bytes];
