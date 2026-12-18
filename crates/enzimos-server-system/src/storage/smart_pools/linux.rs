@@ -172,6 +172,7 @@ impl Provider for Linux {
                 super::topology::observe(j, step)?
             }
 
+            Step::Reassign { .. } => super::audit::reassign(j, step, false)?,
             Step::DiscardFast { area, .. } => {
                 super::discard::fenced(j, area)?;
                 Observation::After
@@ -230,6 +231,9 @@ impl Provider for Linux {
 
     fn apply(&mut self, j: &Job, step: &Step) -> Result<()> {
         match step {
+            Step::Reassign { .. } => {
+                super::audit::reassign(j, step, true)?;
+            }
             Step::Reconfigure { .. } => super::topology::apply(j, step)?,
 
             Step::Extend { .. } | Step::Resize { .. } => {
@@ -393,6 +397,20 @@ impl Store {
                     .map(RecordDisk::open)
                     .collect::<Result<Vec<_>>>()?;
                 self.finish_folder(&j, &next, &disks)
+            }
+            SmartOperation::SmartPoolReassignOwners => {
+                if history.tip() == j.base.as_ref() {
+                    self.check_owner_principal(&j)?;
+                    self.execute(&j, &mut provider)?;
+                }
+                let disks = j
+                    .layout
+                    .members
+                    .iter()
+                    .cloned()
+                    .map(RecordDisk::open)
+                    .collect::<Result<Vec<_>>>()?;
+                self.finish_folder(&j, &j.layout, &disks)
             }
             SmartOperation::SmartPoolScrub => self.run_scrub(&j, &mut provider),
             SmartOperation::SmartPoolDestroy => self.run_destroy(&j, &mut provider),

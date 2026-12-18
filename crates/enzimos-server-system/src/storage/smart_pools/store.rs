@@ -683,6 +683,15 @@ impl Store {
         Ok(epoch)
     }
 
+    pub(super) fn check_owner_principal(&self, j: &super::jobs::Job) -> Result<()> {
+        let Some(super::jobs::Step::Reassign { principal, .. }) = j.steps.last() else {
+            return Err(invalid("missing owner transfer"));
+        };
+        require(
+            !self.grants()?.deleted.contains(principal),
+            "deleted destination identity",
+        )
+    }
     pub fn issue(&mut self, folder: &str, uid: &str, name: &str) -> Result<SmartGrant> {
         self.journal.admit()?;
         require(

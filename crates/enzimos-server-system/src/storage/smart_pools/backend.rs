@@ -160,6 +160,12 @@ impl Operation {
                 }
             }
         }
+        if self.kind == "smart-pool-reassign-owners" {
+            let steps = super::audit::owners(id, &layout, params)?;
+            return Ok(
+                json!({"params":params,"revision":revision,"layout":layout,"operation":enzimos_server_protocol::SmartOperation::SmartPoolReassignOwners,"steps":steps}),
+            );
+        }
         if self.kind == "smart-fast-discard" {
             let steps = super::discard::plan(id, &layout, params)?;
             return Ok(
@@ -296,7 +302,8 @@ impl Operation {
                 s.activate(id, false)?;
                 return Ok(json!({"pool":id}));
             }
-            "smart-fast-discard"
+            "smart-pool-reassign-owners"
+            | "smart-fast-discard"
             | "smart-pool-disk-remove"
             | "smart-pool-disk-replace"
             | "smart-pool-disk-rejoin" => {
@@ -555,6 +562,7 @@ pub fn register(
         "smart-pool-disk-add",
         "smart-fast-discard",
         "smart-pool-audit",
+        "smart-pool-reassign-owners",
         "smart-pool-disk-remove",
         "smart-pool-disk-replace",
         "smart-pool-disk-rejoin",

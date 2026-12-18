@@ -146,3 +146,109 @@ fn metadata_walk_skips_symlinks_and_visits_hard_links_once() {
     .unwrap();
     assert_eq!(n, 2);
 }
+
+use super::invalid;
+use super::jobs::{Job, Observation, Step};
+fn share_uid(name: &str) -> Result<u32> {
+    use crate::storage::shares;
+    require(shares::valid_user(name), "invalid target account")?;
+    let user = nix::unistd::User::from_name(name)
+        .map_err(unavailable)?
+        .ok_or_else(|| invalid("missing share account"))?;
+    let uid = user.uid.as_raw();
+    require(
+        user.name == name
+            && user.gecos.as_bytes() == shares::COMMENT.as_bytes()
+            && (20000..30000).contains(&uid),
+        "not a managed share login",
+    )?;
+    Ok(uid)
+}
+pub(super) fn owners(pool: &str, l: &Layout, p: &serde_json::Value) -> Result<Vec<Step>> {
+    let f = l
+        .folders
+        .iter()
+        .find(|f| p["folder"] == f.id && f.retained_until.is_none())
+        .ok_or_else(|| invalid("unknown live folder"))?;
+    require(
+        p["confirm"] == f.name && f.grants.is_empty(),
+        "remove grants and confirm the folder first",
+    )?;
+    let users: BTreeMap<String, String> =
+        serde_json::from_value(p["principals"].clone()).map_err(invalid)?;
+    let (uid, name) = users
+        .first_key_value()
+        .ok_or_else(|| invalid("missing target"))?;
+    require(
+        users.len() == 1 && crate::operation::valid_id(uid),
+        "choose one target account",
+    )?;
+    let to = share_uid(name)?;
+    let from: u32 = serde_json::from_value(p["fromUid"].clone()).map_err(invalid)?;
+    require(
+        from >= 1000
+            && from != u32::MAX
+            && from != to
+            && inspect(&root(pool, f)?)?.owners.contains_key(&from),
+        "invalid or absent source uid",
+    )?;
+    Ok(vec![
+        Step::Fence {
+            folder: f.id.clone(),
+        },
+        Step::UnmountFolder {
+            folder: f.id.clone(),
+        },
+        Step::Reassign {
+            folder: f.id.clone(),
+            from,
+            to,
+            name: name.clone(),
+            principal: uid.clone(),
+        },
+    ])
+}
+pub(super) fn reassign(j: &Job, step: &Step, apply: bool) -> Result<Observation> {
+    let Step::Reassign {
+        folder,
+        from,
+        to,
+        name,
+        ..
+    } = step
+    else {
+        return Err(invalid("wrong step"));
+    };
+    let f = j
+        .layout
+        .folders
+        .iter()
+        .find(|f| f.id == *folder && f.grants.is_empty() && f.retained_until.is_none())
+        .ok_or_else(|| invalid("folder no longer private"))?;
+    require(
+        share_uid(name)? == *to
+            && super::linux::inactive(folder)?
+            && !super::readiness::published(folder)?,
+        "owner mapping or fence changed",
+    )?;
+    let dir = root(&j.pool, f)?;
+    let mut found = false;
+    walk(&dir, 0, &mut BTreeSet::new(), &mut |file, m| {
+        if m.uid() == *from {
+            found = true;
+            if apply {
+                nix::unistd::fchown(file, Some(nix::unistd::Uid::from_raw(*to)), None)
+                    .map_err(unavailable)?;
+            }
+        }
+        Ok(())
+    })?;
+    if apply {
+        fs::syncfs(&dir).map_err(unavailable)?;
+    }
+    Ok(if found {
+        Observation::Before
+    } else {
+        Observation::After
+    })
+}

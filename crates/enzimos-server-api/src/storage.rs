@@ -70,6 +70,7 @@ pub const OPERATIONS: &[&str] = &[
     "smart-pool-disk-add",
     "smart-fast-discard",
     "smart-pool-audit",
+    "smart-pool-reassign-owners",
     "smart-pool-disk-remove",
     "smart-pool-disk-replace",
     "smart-pool-disk-rejoin",
@@ -374,7 +375,10 @@ async fn plan(
     if !req.params.is_object() {
         return Err(Error::bad_request("request-invalid", "params is an object"));
     }
-    if req.operation == "smart-folder-share" {
+    if matches!(
+        req.operation.as_str(),
+        "smart-folder-share" | "smart-pool-reassign-owners"
+    ) {
         let users: Vec<String> = serde_json::from_value(req.params["users"].clone())
             .map_err(|_| Error::bad_request("request-invalid", "users must be account names"))?;
         let verified = state
