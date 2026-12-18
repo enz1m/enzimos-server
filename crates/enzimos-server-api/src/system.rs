@@ -150,6 +150,7 @@ const CODES: &[&str] = &[
     "pool-conflict",
     "restore-running",
     "restore-interrupted",
+    "setup-running",
     "disk-busy",
     "pool-in-use",
     "catalogue-unavailable",

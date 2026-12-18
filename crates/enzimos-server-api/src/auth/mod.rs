@@ -285,10 +285,11 @@ async fn setup(
             "a settings backup is being restored",
         )
     })?;
-    // Not over a restore that didn't finish: the root service keeps that
-    // across restarts.
-    state.system.call(crate::system::Call::BeginSetup).await?;
     let hash = state.hasher.hash(req.password).await?;
+    // Right before the account is written: the root service turns this away
+    // over a restore that is running or didn't finish, and holds off a
+    // restore until setup closes.
+    state.system.call(crate::system::Call::BeginSetup).await?;
     let name = req.name.clone();
     let account = state
         .store

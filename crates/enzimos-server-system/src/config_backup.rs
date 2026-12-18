@@ -561,20 +561,115 @@ fn setup_allowed(journal: Option<&Journal>) -> Result<(), Refusal> {
     }
 }
 
-/// Asked by the API before it makes the first administrator.
+/// Who may change the server's setup now, at root, whatever the API
+/// remembers: a restore running (from before its first check to its end,
+/// so a restarted API can't start a setup beside it), or a first setup
+/// about to commit its administrator (for [`SETUP_HOLD_SECONDS`], or until
+/// setup closes).
+#[derive(Debug, Default)]
+struct Gate {
+    restoring: bool,
+    setup_until: i64,
+}
+
+static GATE: std::sync::Mutex<Gate> = std::sync::Mutex::new(Gate {
+    restoring: false,
+    setup_until: 0,
+});
+
+/// How long a first setup holds off a restore after asking to begin.
+const SETUP_HOLD_SECONDS: i64 = 120;
+
+impl Gate {
+    fn start_restore(&mut self, now: i64) -> Result<(), Refusal> {
+        if self.restoring {
+            return Err(Refusal(
+                "restore-running",
+                "a settings backup is being restored".into(),
+            ));
+        }
+        if self.setup_until > now {
+            return Err(Refusal(
+                "setup-running",
+                "the server is being set up".into(),
+            ));
+        }
+        self.restoring = true;
+        Ok(())
+    }
+
+    fn start_setup(&mut self, journal: Option<&Journal>, now: i64) -> Result<(), Refusal> {
+        if self.restoring {
+            return Err(Refusal(
+                "restore-running",
+                "a settings backup is being restored".into(),
+            ));
+        }
+        setup_allowed(journal)?;
+        self.setup_until = now + SETUP_HOLD_SECONDS;
+        Ok(())
+    }
+
+    fn may_discard(&self) -> Result<(), Refusal> {
+        if self.restoring {
+            return Err(Refusal(
+                "restore-running",
+                "a settings backup is being restored".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Marks a restore as running until it returns, however it returns.
+struct Restoring;
+
+impl Restoring {
+    fn enter() -> Result<Self, Refusal> {
+        GATE.lock().expect("gate").start_restore(unix_now())?;
+        Ok(Self)
+    }
+}
+
+impl Drop for Restoring {
+    fn drop(&mut self) {
+        GATE.lock().expect("gate").restoring = false;
+    }
+}
+
+/// Asked by the API right before it commits the first administrator.
 pub fn begin_setup() -> Result<(), Refusal> {
-    setup_allowed(journal().as_ref())
+    GATE.lock()
+        .expect("gate")
+        .start_setup(journal().as_ref(), unix_now())
 }
 
 /// `{code}`: discards a restore that didn't finish, with the console's
-/// setup code. What it already brought back (pools, logins) stays; the
-/// shares go on the network as they are.
+/// setup code. Its pools stay; its shares are turned off first, so nothing
+/// is shared before an administrator exists to choose what is.
 pub fn abandon_restore(state: &StateFiles, code: &str) -> Result<(), Refusal> {
     check_setup_code(code)?;
+    let gate = GATE.lock().expect("gate");
+    gate.may_discard()?;
+    discard_unfinished(state)?;
+    shares::apply(state)
+}
+
+fn discard_unfinished(state: &StateFiles) -> Result<(), Refusal> {
     match journal() {
         Some(j) if j.phase != "finished" => {}
         _ => return Err(Refusal("not-found", "no restore is waiting".into())),
     }
+    state.update_durable(|s| {
+        s.shares.clear();
+        Ok(())
+    })?;
     for path in [journal_path(), apps_path()] {
         match std::fs::remove_file(&path) {
             Ok(()) => {}
@@ -582,7 +677,7 @@ pub fn abandon_restore(state: &StateFiles, code: &str) -> Result<(), Refusal> {
             Err(e) => return Err(Refusal("state-write-failed", e.to_string())),
         }
     }
-    shares::apply(state)
+    Ok(())
 }
 
 /// The setup code proves the request comes from someone setting up this
@@ -676,7 +771,9 @@ fn write_display(display: &Path, code: &str) -> Result<(), Refusal> {
 /// Ends setup for good: after the first administrator exists or a backup
 /// is restored. Only ever narrows what anyone may do, so any caller may.
 pub fn close_setup() -> Result<(), Refusal> {
-    close_setup_in(Path::new(GRANT_DIR), Path::new(SETUP_DISPLAY))
+    close_setup_in(Path::new(GRANT_DIR), Path::new(SETUP_DISPLAY))?;
+    GATE.lock().expect("gate").setup_until = 0;
+    Ok(())
 }
 
 fn close_setup_in(dir: &Path, display: &Path) -> Result<(), Refusal> {
@@ -792,6 +889,7 @@ pub fn restore(
     code: &str,
     approve: &[String],
 ) -> Result<Value, Refusal> {
+    let _running = Restoring::enter()?;
     check_setup_code(code)?;
     // Both halves of the backup: the API's part is bound by its digest.
     let api = bundle["apiSha256"].as_str().unwrap_or_default();
@@ -1383,6 +1481,58 @@ mod tests {
         })
         .unwrap();
         assert!(setup_allowed(journal().as_ref()).is_ok());
+        TEST_JOURNAL.with(|d| *d.borrow_mut() = None);
+    }
+
+    #[test]
+    fn setup_and_restore_take_turns_at_root() {
+        let mut gate = Gate::default();
+        // A restore running (its API since restarted): no setup beside it.
+        gate.start_restore(100).unwrap();
+        assert_eq!(
+            gate.start_setup(None, 101).unwrap_err().0,
+            "restore-running"
+        );
+        assert_eq!(gate.may_discard().unwrap_err().0, "restore-running");
+        assert!(gate.start_restore(101).is_err());
+        gate.restoring = false;
+        // A setup about to commit holds off a restore, for a while.
+        gate.start_setup(None, 200).unwrap();
+        assert_eq!(gate.start_restore(201).unwrap_err().0, "setup-running");
+        assert!(gate.start_restore(200 + SETUP_HOLD_SECONDS).is_ok());
+    }
+
+    #[test]
+    fn a_discarded_restore_shares_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        TEST_JOURNAL.with(|d| *d.borrow_mut() = Some(dir.path().to_owned()));
+        let state = StateFiles::new(dir.path().join("storage.json"), dir.path().join("run.json"));
+        state
+            .update_durable(|s| {
+                s.shares.push(ShareConfig {
+                    name: "public".into(),
+                    path: "/srv/pools/tank/public".into(),
+                    source: "tank/public".into(),
+                    read_only: false,
+                    access: vec![],
+                    nfs: None,
+                    time_machine: None,
+                    guest: Some(enzimos_server_protocol::ShareLevel::Write),
+                });
+                Ok(())
+            })
+            .unwrap();
+        save_journal(&Journal {
+            id: "r1".into(),
+            phase: "storage".into(),
+            report: Value::Null,
+            apps: BTreeMap::new(),
+        })
+        .unwrap();
+        discard_unfinished(&state).unwrap();
+        assert!(state.durable().shares.is_empty());
+        assert!(journal().is_none());
+        assert_eq!(discard_unfinished(&state).unwrap_err().0, "not-found");
         TEST_JOURNAL.with(|d| *d.borrow_mut() = None);
     }
 
