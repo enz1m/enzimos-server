@@ -513,7 +513,22 @@ impl Operation {
                         .iter()
                         .find(|f| f.id == folder)
                         .ok_or_else(|| invalid("lost folder"))?;
-                    let c = s.begin_writers(&r, &home.area)?;
+                    use super::writers::budget::{Charge, Load, Preparation};
+                    let target = Load::default().target()?;
+                    let Preparation::Ready(head) = s.prepare_writers(
+                        &r,
+                        &home.area,
+                        Charge {
+                            data: 0,
+                            metadata: 4 << 20,
+                        },
+                        target,
+                        &Default::default(),
+                    )?
+                    else {
+                        return Err(invalid("insufficient initial writer headroom"));
+                    };
+                    let c = s.begin_writers(&head, &home.area)?;
                     super::audit::initial_acl(&r.pool, home)?;
                     (*c.validate(&s)?, c.revision.clone())
                 } else {

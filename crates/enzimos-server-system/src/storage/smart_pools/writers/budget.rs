@@ -44,7 +44,7 @@ pub fn watermark(dirty: u64, peak_per_second: u64, grow_p99_ms: u64) -> Result<u
         .div_ceil(1000);
     let needed = 2 * (u128::from(dirty) + incoming);
     let floor = if growth::QUANTUM == 512 * MIB {
-        512 * MIB
+        1024 * MIB
     } else {
         16 << 30
     };
@@ -89,7 +89,11 @@ pub fn assess(
         .free_metadata
         .saturating_sub(space.global_reserve)
         .saturating_sub(8 * MIB);
-    decision(available, metadata, charge, preferred, extendable)
+    let result = decision(available, metadata, charge, preferred, extendable)?;
+    if super::super::readiness::qualification_guest() {
+        tracing::info!(%pool,available,metadata,data_charge=charge.data,metadata_charge=charge.metadata,preferred,?result,"Smart admission sample");
+    }
+    Ok(result)
 }
 
 fn decision(
@@ -215,4 +219,77 @@ mod tests {
         );
         assert!(watermark(u64::MAX, u64::MAX, u64::MAX).is_err());
     }
+}
+
+/// Sample submitted bytes over a rolling second, including the current turn.
+/// There is only one executing mutation and every completion syncs. Queued
+/// payload has its own cap. Using the largest observed growth time also
+/// covers a p99 estimated from too few events to be useful.
+#[derive(Default)]
+pub(in super::super) struct Load {
+    samples: std::collections::VecDeque<(std::time::Instant, u64)>,
+    recent: u64,
+    peak: u64,
+    longest_ms: u64,
+}
+
+impl Load {
+    pub(super) fn observe(&mut self, now: std::time::Instant, bytes: u64) -> Result<u64> {
+        while let Some(&(t, n)) = self.samples.front() {
+            if now.duration_since(t) < std::time::Duration::from_secs(1) {
+                break;
+            }
+            self.recent -= n;
+            self.samples.pop_front();
+        }
+        self.recent = self
+            .recent
+            .checked_add(bytes)
+            .ok_or_else(|| invalid("writer rate overflow"))?;
+        if self.samples.len() >= 1024 {
+            // Coalesce into the newest bucket, never expire it early.
+            self.samples.clear();
+            self.samples.push_back((now, self.recent));
+        } else {
+            self.samples.push_back((now, bytes));
+        }
+        self.peak = self.peak.max(self.recent);
+        self.target()
+    }
+    pub(super) fn elapsed(&mut self, duration: std::time::Duration) {
+        self.longest_ms = self.longest_ms.max(
+            duration
+                .as_nanos()
+                .div_ceil(1_000_000)
+                .min(u64::MAX as u128) as u64,
+        );
+    }
+    pub(in super::super) fn target(&self) -> Result<u64> {
+        // The serialized, sync-before-next-turn broker bounds dirty data even
+        // when vm.dirty_bytes is zero (ratio-based system policy).
+        let dirty = std::fs::read_to_string("/proc/sys/vm/dirty_bytes")
+            .map_err(super::super::unavailable)?
+            .trim()
+            .parse::<u64>()
+            .map_err(invalid)?;
+        watermark(
+            dirty.max(super::admission::MAX_PAYLOAD as u64 + 32 * CLUSTER),
+            self.peak,
+            self.longest_ms,
+        )
+    }
+}
+#[test]
+fn burst_measurement_keeps_the_high_watermark_after_idle() {
+    let now = std::time::Instant::now();
+    let mut load = Load::default();
+    load.observe(now, 300).unwrap();
+    load.observe(now + std::time::Duration::from_millis(999), 800)
+        .unwrap();
+    load.observe(now + std::time::Duration::from_secs(2), 1)
+        .unwrap();
+    assert_eq!((load.recent, load.peak), (1, 1100));
+    load.elapsed(std::time::Duration::from_micros(1101));
+    load.elapsed(std::time::Duration::from_micros(300));
+    assert_eq!(load.longest_ms, 2);
 }

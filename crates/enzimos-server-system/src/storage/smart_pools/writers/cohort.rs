@@ -33,6 +33,7 @@ static POOLS: LazyLock<Mutex<Registry>> = LazyLock::new(Default::default);
 pub struct Cohort {
     pub revision: Revision,
     head: Mutex<Revision>,
+    load: Mutex<super::budget::Load>,
     pub area: String,
     epoch: String,
     gate: Mutex<Gate>,
@@ -85,6 +86,7 @@ impl Store {
             .map_err(|_| invalid("invalid writer epoch"))?;
         let cohort = Arc::new(Cohort {
             head: Mutex::new(revision.clone()),
+            load: Mutex::default(),
             revision,
             area: area.into(),
             epoch: epoch.clone(),
@@ -252,12 +254,16 @@ impl Cohort {
             let charge = budget::reserve(&request, displaced)?;
             let pool = &self.revision.pool;
             let held = BTreeMap::new();
-            let mut preferred = budget::watermark(charge.data, 0, 0)?;
+            let mut preferred = self
+                .load
+                .lock()
+                .map_err(|_| unavailable("load accounting unavailable"))?
+                .observe(std::time::Instant::now(), request.bytes as u64)?;
             if readiness::qualification_guest()
                 && std::path::Path::new("/root/spf/grow-on-write").is_file()
                 && request.bytes > 0
             {
-                preferred = 1 << 30;
+                preferred = preferred.saturating_add(super::growth::QUANTUM);
             }
             let mut decision = budget::assess(pool, &layout, &self.area, charge, preferred, &held)?;
             if let Capacity::Grow(delta) = decision {
@@ -295,6 +301,10 @@ impl Cohort {
                         self.authorize(store, &request)? == binding,
                         "grant changed during growth",
                     )?;
+                    self.load
+                        .lock()
+                        .map_err(|_| unavailable("load accounting unavailable"))?
+                        .elapsed(start.elapsed());
                     tracing::info!(%pool, delta, millis = start.elapsed().as_millis() as u64,"Smart writer growth");
                     budget::assess(pool, &next, &self.area, charge, 0, &held)
                 })();
