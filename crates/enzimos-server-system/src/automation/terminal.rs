@@ -1,0 +1,207 @@
+//! The supervisor retains the master and never records terminal bytes.
+use super::{Guard, Mode, runner, scripts};
+use data_encoding::BASE64;
+use nix::fcntl::{FcntlArg, OFlag, fcntl};
+use nix::pty::{Winsize, openpty};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::fd::AsFd;
+use std::process::{Child, Command, Stdio};
+use std::sync::{LazyLock, Mutex};
+use std::time::Instant;
+
+struct Terminal {
+    owner: String,
+    session: String,
+    epoch: Option<u128>,
+    opened: Instant,
+    input: Instant,
+    heartbeat: Instant,
+    master: File,
+    process: Child,
+    _unit: runner::Unit,
+}
+static LIVE: LazyLock<Mutex<BTreeMap<String, Terminal>>> = LazyLock::new(Default::default);
+fn expired(open: u64, idle: u64, lease: u64) -> bool {
+    open >= 3600 || idle >= 600 || lease >= 30
+}
+impl Terminal {
+    fn valid(&mut self, guard: Option<&Guard>) -> bool {
+        !expired(
+            self.opened.elapsed().as_secs(),
+            self.input.elapsed().as_secs(),
+            self.heartbeat.elapsed().as_secs(),
+        ) && self.epoch.is_none_or(|epoch| {
+            guard.is_some_and(|g| g.state.enabled() && g.state.epoch() == epoch)
+        }) && matches!(self.process.try_wait(), Ok(None))
+    }
+}
+fn close(key: &str, mut term: Terminal) {
+    drop(term.master);
+    std::thread::spawn({
+        let key = key.to_owned();
+        move || {
+            let _ = runner::stop(&key);
+            let _ = term.process.wait();
+        }
+    });
+}
+pub fn reap() {
+    let guard = Guard::open().ok();
+    let mut live = LIVE.lock().unwrap();
+    let ended: Vec<_> = live
+        .iter_mut()
+        .filter_map(|(k, t)| (!t.valid(guard.as_ref())).then_some(k.clone()))
+        .collect();
+    for key in ended {
+        if let Some(t) = live.remove(&key) {
+            close(&key, t)
+        }
+    }
+}
+
+fn size(rows: u16, cols: u16) -> Winsize {
+    Winsize {
+        ws_row: rows.clamp(2, 120),
+        ws_col: cols.clamp(10, 300),
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    }
+}
+pub(super) fn handle(
+    guard: &mut Guard,
+    actor: &str,
+    session: &str,
+    r: super::Request,
+) -> io::Result<Value> {
+    let mut live = LIVE.lock().unwrap();
+    if r.action == "logout" {
+        let keys: Vec<_> = live
+            .iter()
+            .filter(|(_, t)| t.session == session)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in keys {
+            if let Some(t) = live.remove(&key) {
+                close(&key, t)
+            }
+        }
+        return Ok(json!({}));
+    }
+    if r.action == "terminal-open" {
+        if live.len() >= 4 {
+            return Err(io::Error::other("Too many open terminals"));
+        }
+        let mode = r
+            .mode
+            .ok_or_else(|| io::Error::other("Choose a terminal mode"))?;
+        let epoch = if mode == Mode::Root {
+            Some(guard.state.epoch())
+        } else {
+            None
+        };
+        let key = scripts::id()?;
+        let mut unit = runner::unit(&key, &mode, true)?;
+        let pty = openpty(Some(&size(r.rows, r.cols)), None)?;
+        fcntl(&pty.master, FcntlArg::F_SETFL(OFlag::O_NONBLOCK))?;
+        fcntl(
+            &pty.master,
+            FcntlArg::F_SETFD(nix::fcntl::FdFlag::FD_CLOEXEC),
+        )?;
+        let slave = File::from(pty.slave);
+        guard.audit(
+            actor,
+            "terminal-open",
+            &key,
+            if epoch.is_some() { "root" } else { "sandbox" },
+        )?;
+        let process = unit
+            .cmd
+            .args([
+                "-c",
+                "exec /usr/bin/setsid --wait --ctty /usr/bin/bash --noprofile --norc -i",
+            ])
+            .stdin(slave.try_clone()?)
+            .stdout(slave.try_clone()?)
+            .stderr(slave)
+            .spawn()?;
+        let opened = Instant::now();
+        live.insert(
+            key.clone(),
+            Terminal {
+                owner: actor.into(),
+                session: session.into(),
+                epoch,
+                opened,
+                input: opened,
+                heartbeat: opened,
+                master: pty.master.into(),
+                process,
+                _unit: unit,
+            },
+        );
+        return Ok(json!({"id":key}));
+    }
+    let term = live
+        .get_mut(&r.id)
+        .filter(|t| t.owner == actor && t.session == session)
+        .ok_or_else(|| io::Error::other("Terminal closed"))?;
+    if !term.valid(Some(guard)) {
+        return Err(io::Error::other("Terminal expired"));
+    }
+    match r.action.as_str() {
+        "terminal-close" => {
+            guard.audit(actor, "terminal-close", &r.id, "requested")?;
+            if let Some(t) = live.remove(&r.id) {
+                close(&r.id, t)
+            }
+        }
+        "terminal-heartbeat" => term.heartbeat = Instant::now(),
+        "terminal-resize" => {
+            let dims = size(r.rows, r.cols);
+            if !Command::new("/usr/bin/stty")
+                .args([
+                    "rows",
+                    &dims.ws_row.to_string(),
+                    "cols",
+                    &dims.ws_col.to_string(),
+                ])
+                .stdin(Stdio::from(term.master.as_fd().try_clone_to_owned()?))
+                .status()?
+                .success()
+            {
+                return Err(io::Error::other("Resize failed"));
+            }
+        }
+        "terminal-input" => {
+            if r.input.is_empty() || r.input.len() > 4096 {
+                return Err(io::Error::other("Invalid input size"));
+            }
+            term.master.write_all(r.input.as_bytes())?;
+            term.input = Instant::now();
+        }
+        "terminal-read" => {
+            let mut out = [0; 16384];
+            let n = match term.master.read(&mut out) {
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => 0,
+                Err(_) => return Err(io::Error::other("Terminal closed")),
+            };
+            return Ok(json!({"bytes":BASE64.encode(&out[..n])}));
+        }
+        _ => return Err(io::Error::other("Invalid terminal request")),
+    }
+    Ok(json!({}))
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn lease_input_and_absolute_limits_are_independent() {
+        assert!(!super::expired(3599, 599, 29));
+        for (age, idle, lease) in [(3600, 0, 0), (600, 600, 0), (30, 0, 30)] {
+            assert!(super::expired(age, idle, lease));
+        }
+    }
+}

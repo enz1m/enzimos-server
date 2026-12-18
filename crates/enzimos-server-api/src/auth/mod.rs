@@ -494,6 +494,14 @@ async fn logout(
     signed_in: SignedIn,
 ) -> Result<Response> {
     let hash = signed_in.token_hash;
+    let _ = state
+        .system
+        .call(crate::system::Call::Automation {
+            actor: signed_in.account.name.clone(),
+            session: data_encoding::HEXLOWER.encode(&hash),
+            request: serde_json::json!({"action":"logout"}),
+        })
+        .await;
     state
         .store
         .run(move |conn| store::delete_session(conn, &hash))

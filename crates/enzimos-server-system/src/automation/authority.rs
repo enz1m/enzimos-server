@@ -118,9 +118,45 @@ impl Guard {
         fs::rename(tmp, dir.join(name))?;
         self._lock.sync_all()
     }
+    pub(super) fn audit(
+        &self,
+        actor: &str,
+        event: &str,
+        subject: &str,
+        result: &str,
+    ) -> io::Result<()> {
+        let dir = Path::new(DIR);
+        let path = dir.join("audit.jsonl");
+        if path.metadata().is_ok_and(|m| m.len() >= 1024 * 1024) {
+            fs::rename(&path, dir.join("audit.previous"))?;
+        }
+        let mut file = OpenOptions::new()
+            .append(true)
+            .create(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)?;
+        writeln!(
+            file,
+            "{}",
+            serde_json::json!({"time":super::now(),"actor":actor,"action":event,"subject":subject,"result":result})
+        )?;
+        file.sync_all()?;
+        self._lock.sync_all()
+    }
+
     pub fn disable(&mut self) -> io::Result<()> {
         self.state.revoke()?;
-        self.persist()
+        self.persist()?;
+        let stopped = std::process::Command::new("/usr/bin/systemctl")
+            .args(["stop", "enzimos-fullaccess.slice"])
+            .status()?;
+        if !stopped.success() {
+            return Err(io::Error::other(
+                "Access revoked, could not confirm all jobs stopped",
+            ));
+        }
+        Ok(())
     }
     pub fn approve(&mut self, code: &str, now: i64) -> io::Result<bool> {
         let accepted = self.state.verify(code, now);
@@ -141,6 +177,12 @@ impl Enrollment {
             return Err(io::Error::other("choose enable when off or rotate when on"));
         }
         guard.disable()?;
+        guard.audit(
+            "local",
+            if rotate { "rotate" } else { "enroll" },
+            "full-access",
+            "pending",
+        )?;
         let mut seed = [0; 20];
         File::open("/dev/urandom")?.read_exact(&mut seed)?;
         Ok(Self {
@@ -165,6 +207,12 @@ impl Enrollment {
         if !ok {
             guard.state.seed = None
         }
+        guard.audit(
+            "local",
+            "enroll",
+            "full-access",
+            if ok { "approved" } else { "refused" },
+        )?;
         guard.persist()?;
         Ok(ok)
     }

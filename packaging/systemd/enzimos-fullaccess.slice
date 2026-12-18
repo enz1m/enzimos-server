@@ -1,0 +1,7 @@
+[Unit]
+Description=Owner-approved automation and terminals
+StopWhenUnneeded=yes
+
+[Slice]
+TasksMax=256
+MemoryMax=2G

@@ -219,6 +219,23 @@ async fn operations_are_for_administrators_and_carry_the_actor() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+    for auth in [
+        &ben,
+        &Auth {
+            cookie: anna.cookie.clone(),
+            csrf: "wrong".into(),
+        },
+    ] {
+        let (status, _) = send(
+            &state,
+            "POST",
+            "/automation",
+            Some(json!({"action":"terminal-open","mode":"root"})),
+            auth,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
     let (status, _) = send(&state, "GET", "/storage", None, &ben).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }

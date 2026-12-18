@@ -275,6 +275,11 @@ async fn main() -> ExitCode {
     // A UPS shutdown that was on its way before a restart is back in hand
     // before anything can change the UPS settings.
     enzimos_server_system::ups::load_pending(&enzimos_server_system::ups::Store::system());
+    let automation_ready = state_dir == std::path::Path::new("/var/lib/enzimos-server-system")
+        && matches!(
+            tokio::task::spawn_blocking(enzimos_server_system::automation::reconcile).await,
+            Ok(Ok(()))
+        );
     let built = zbus::connection::Builder::system()
         .serve_at(OBJECT_PATH, service)
         .name(BUS_NAME)
@@ -343,6 +348,23 @@ async fn main() -> ExitCode {
         });
     }
     let worker = tokio::spawn(worker.run(connection.clone()));
+    tokio::spawn(async move {
+        if !automation_ready {
+            tracing::warn!("Automation scheduling disabled because reconciliation failed");
+            return;
+        }
+        loop {
+            let _ = tokio::task::spawn_blocking(enzimos_server_system::automation::tick).await;
+            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+        }
+    });
+    tokio::spawn(async {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            let _ = tokio::task::spawn_blocking(enzimos_server_system::automation::terminal::reap)
+                .await;
+        }
+    });
     let schedule = tokio::spawn(async move {
         let mut interval = tokio::time::interval(SNAPSHOT_INTERVAL);
         loop {

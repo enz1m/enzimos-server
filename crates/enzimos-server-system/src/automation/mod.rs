@@ -1,6 +1,9 @@
 pub mod authority;
 pub mod cron;
+mod grants;
+mod runner;
 pub mod scripts;
+pub mod terminal;
 
 use authority::{DIR, Guard};
 use scripts::{Draft, Library, Mode};
@@ -21,6 +24,13 @@ fn now() -> i64 {
 #[serde(deny_unknown_fields)]
 struct Request {
     action: String,
+    mode: Option<Mode>,
+    #[serde(default)]
+    input: String,
+    #[serde(default)]
+    rows: u16,
+    #[serde(default)]
+    cols: u16,
     #[serde(default)]
     id: String,
     #[serde(default)]
@@ -28,6 +38,8 @@ struct Request {
     draft: Option<Draft>,
     #[serde(default)]
     code: String,
+    #[serde(default)]
+    challenge: String,
 }
 
 impl Library {
@@ -54,13 +66,59 @@ pub fn request(actor: &str, session: &str, raw: &str) -> io::Result<Value> {
     let req: Request =
         serde_json::from_str(raw).map_err(|_| io::Error::other("Invalid automation request"))?;
     let mut guard = Guard::open()?;
+    if req.action == "logout" {
+        grants::cancel(session)
+    }
+    if req.action == "terminal-open"
+        && req.mode == Some(Mode::Root)
+        && let Some(challenge) =
+            grants::check(&mut guard, &req, actor, session, "interactive".into())?
+    {
+        return Ok(json!({"challenge":challenge}));
+    }
+    if req.action.starts_with("terminal-") || req.action == "logout" {
+        return terminal::handle(&mut guard, actor, session, req);
+    }
     if req.action == "disable" {
         guard.disable()?;
+        guard.audit(actor, "disable", "full-access", "off")?;
         return Ok(json!({"enabled":false}));
     }
     let mut library = Library::load()?;
+    if matches!(req.action.as_str(), "arm" | "run") {
+        let s = library.current(&req.id, &req.generation)?;
+        if s.draft.mode == Mode::Root
+            && let Some(challenge) = grants::check(&mut guard, &req, actor, session, s.digest())?
+        {
+            return Ok(json!({"challenge":challenge}));
+        }
+    }
     let mut selected = req.id.clone();
     match req.action.as_str() {
+        "history" => {
+            return Ok(json!(
+                runner::History::load()?
+                    .runs
+                    .into_iter()
+                    .filter(|r| r.script == req.id)
+                    .collect::<Vec<_>>()
+            ));
+        }
+        "stop" => {
+            if !runner::History::load()?
+                .runs
+                .iter()
+                .any(|r| r.id == req.id && r.status == "running")
+            {
+                return Err(io::Error::other("Run is not active"));
+            }
+            runner::stop(&req.id)?;
+            return Ok(json!({}));
+        }
+        "run" => {
+            let s = library.current(&req.id, &req.generation)?;
+            return Ok(json!({"run":runner::start(&guard,s,actor,"manual")?}));
+        }
         "list" => return Ok(library.overview(&guard)),
         "save" => {
             selected = library.save(
@@ -80,15 +138,52 @@ pub fn request(actor: &str, session: &str, raw: &str) -> io::Result<Value> {
         }
         "arm" => {
             let s = library.current(&req.id, &req.generation)?;
-            if s.draft.mode == Mode::Root && !guard.approve(&req.code, now())? {
-                return Err(io::Error::other(
-                    "Full access requires a fresh root authenticator code",
-                ));
-            }
             s.arm(actor, guard.state.epoch(), now())?;
         }
         _ => return Err(io::Error::other("Unknown automation action")),
     }
+    let subject = library
+        .scripts
+        .get(&selected)
+        .map(|s| s.digest())
+        .unwrap_or(selected.clone());
+    guard.audit(actor, &req.action, &subject, "accepted")?;
     guard.write("scripts.json", &library)?;
     Ok(json!({"selected":selected}))
+}
+
+pub fn reconcile() -> io::Result<()> {
+    let g = Guard::open()?;
+    let mut history = runner::History::load()?;
+    for run in &mut history.runs {
+        if run.status == "running" {
+            // The units are bound to this service. A crash can leave a claim,
+            // never a reason to run the same occurrence again.
+            run.status = "interrupted".to_owned();
+        }
+    }
+    history.save(&g)
+}
+
+pub fn tick() -> io::Result<()> {
+    let guard = Guard::open()?;
+    let mut lib = Library::load()?;
+    let time = now();
+    for key in lib.scripts.keys().cloned().collect::<Vec<_>>() {
+        let script = lib.scripts.get_mut(&key).unwrap();
+        if script.armed(&guard)
+            && let Some(minute) = script.due(time)
+        {
+            script.last = Some(minute);
+            let revision = script.clone();
+            guard.write("scripts.json", &lib)?;
+            let _ = runner::start(
+                &guard,
+                &revision,
+                &revision.approval.as_ref().unwrap().actor,
+                "cron",
+            );
+        }
+    }
+    Ok(())
 }
