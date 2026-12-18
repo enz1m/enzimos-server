@@ -231,3 +231,48 @@ async fn a_desktop_cannot_pair_as_a_server() {
     );
     assert!(peers(&tower).await.peers.is_empty());
 }
+
+#[tokio::test]
+async fn a_full_replication_frame_fits_only_the_peer_route() {
+    use enzimos_server_api::store;
+    let source = Server::start_named("tower").await;
+    let sink = Server::start_named("backup-box").await;
+    link(&source, &sink).await;
+    let row = source
+        .state
+        .store
+        .run(|db| store::peers(db))
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    let fixture: enzimos_server_link::Paired =
+        serde_json::from_slice(&source.state.sealer.open_sealed(&row.paired_sealed).unwrap())
+            .unwrap();
+    let client = fixture.client().unwrap();
+    sink.system.set("replication", json!({"accepted":true}));
+    let payload = json!({"action":"write","seq":0,"target":"a".repeat(32),"tx":{"id":"b".repeat(32),"generation":"c".repeat(32),"end":42,"base":null,"created":123},"data":"A".repeat((256usize*1024).div_ceil(3)*4)});
+    let route = "/api/v1/peer/replication";
+    let response = client
+        .send("POST", route, Some(serde_json::to_vec(&payload).unwrap()))
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    let response = client
+        .send(
+            "POST",
+            route,
+            Some(
+                serde_json::to_vec(&json!({"action":"write","data":"A".repeat(384*1024)})).unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 413);
+    assert_eq!(
+        sink.admin_raw("POST", "/api/v1/replication", Some(payload))
+            .await
+            .0,
+        413
+    );
+}

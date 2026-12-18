@@ -12,10 +12,14 @@ use axum::{Json, Router, extract::State, http::header, response::IntoResponse, r
 use enzimos_server_link::{Paired, client::fingerprint};
 use enzimos_server_protocol::DeviceFeature;
 use serde_json::{Value, json};
+// One 256 KiB binary frame becomes 349,528 bytes in base64. Reserve 4 KiB
+// for the closed transfer envelope. Keep the 64 KiB dashboard limit.
+const PEER_BODY_LIMIT: usize = (256usize * 1024).div_ceil(3) * 4 + 4096;
 pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/replication", post(admin))
-        .route("/peer/replication", post(incoming))
+    Router::new().route("/replication", post(admin)).route(
+        "/peer/replication",
+        post(incoming).layer(axum::extract::DefaultBodyLimit::max(PEER_BODY_LIMIT)),
+    )
 }
 fn denied() -> Error {
     Error::forbidden("A current linked server is required")
