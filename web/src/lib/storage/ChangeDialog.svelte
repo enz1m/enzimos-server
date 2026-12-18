@@ -2,7 +2,7 @@
   // One privileged change: fill in the form, review the root service's plan,
   // then run exactly that plan and wait for it.
   import type { Snippet } from "svelte";
-  import { api, finished } from "../api/client";
+  import { api, ApiFailure, finished } from "../api/client";
   import type { Operation } from "../api/generated/Operation";
   import { describe, describeOperationError } from "../errors";
   import { t } from "../i18n";
@@ -82,11 +82,32 @@
     }
   }
 
+  let reconnecting = $state("");
+  async function submitAndFollow(op: Operation) {
+    const until = performance.now() + 430_000;
+    let submit = true;
+    for (;;) {
+      try {
+        const current = submit ? await api.submit(op.id, op.planSha256) : await api.operation(op.id);
+        reconnecting = "";
+        if (current.state === "planned") return current;
+        return await finished(current, (step) => (stage = { kind: "running", step }));
+      } catch (e) {
+        if (op.operation !== "network-change" || !(e instanceof ApiFailure && e.status === 0) || performance.now() >= until) throw e;
+        // A dropped reply does not authorize submitting the change twice.
+        submit = false;
+        const ip = op.plan.ipv4 as {address?: string} | undefined;
+        reconnecting = [t("net-reconnecting"), ip?.address].filter(Boolean).join(" ");
+        await new Promise(resolve => setTimeout(resolve, 1500));
+      }
+    }
+  }
+
   async function run(op: Operation) {
+    reconnecting = "";
     stage = { kind: "running", step: "" };
     try {
-      const submitted = await api.submit(op.id, op.planSha256);
-      const result = await finished(submitted, (step) => (stage = { kind: "running", step }));
+      const result = await submitAndFollow(op);
       if (result.state === "completed") {
         open = false;
         showToast("success", done);
@@ -113,7 +134,7 @@
     {#if stage.kind === "review"}
       <PlanReview plan={stage.op.plan} />
     {:else if stage.kind === "running"}
-      <p class="status" role="status" aria-live="polite">{stage.step ? t(`step-${stage.step}`) : t("change-running")}</p>
+      <p class="status" role="status" aria-live="polite">{reconnecting || (stage.step ? t(`step-${stage.step}`) : t("change-running"))}</p>
     {:else if stage.kind === "planning"}
       <p class="status" role="status" aria-live="polite">{t("change-planning")}</p>
     {:else if form}

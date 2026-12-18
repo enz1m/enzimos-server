@@ -66,6 +66,7 @@ package_enzimos-server-system() {
     cd "enzimos-server-$pkgver"
     install -Dm755 "$srcdir/target/release/enzimos-server-system" "$pkgdir/usr/lib/enzimos-server/enzimos-server-system"
     install -Dm644 packaging/systemd/enzimos-server-system.service -t "$pkgdir/usr/lib/systemd/system"
+    install -Dm644 packaging/systemd/10-enzimos-network.conf -t "$pkgdir/usr/lib/systemd/system/NetworkManager.service.d"
     install -Dm644 packaging/dbus/dev.enzim.ServerSystem1.conf -t "$pkgdir/usr/share/dbus-1/system.d"
     install -Dm644 packaging/dbus/dev.enzim.ServerSystem1.service -t "$pkgdir/usr/share/dbus-1/system-services"
     install -Dm644 packaging/apps/app-catalogue-root.json -t "$pkgdir/usr/share/enzimos-server"

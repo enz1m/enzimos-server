@@ -25,7 +25,7 @@ export const network: NetworkOverview = {
   pending: null,
 };
 
-export const networkPending: NetworkOverview = { ...network, pending: { what: "address settings of enp1s0", revertAt: now + 94 } };
+export const networkPending: NetworkOverview = { ...network, pending: { id:"example", remaining:94, what: "address settings of enp1s0", revertAt: now + 94 } };
 
 export const vpn: VpnOverview = {
   enabled: true, port: 51820, endpoint: "home.example.net", lanAccess: true, subnet: "10.77.0.0/24", serverAddress: "10.77.0.1",

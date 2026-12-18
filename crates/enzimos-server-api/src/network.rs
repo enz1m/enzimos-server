@@ -31,8 +31,18 @@ async fn bridges(State(state): State<AppState>, _admin: Admin) -> Result<Json<Va
     Ok(Json(state.system.query("network-bridges").await?))
 }
 
-async fn decide(state: AppState, admin: String, client: String, keep: bool) -> Result<Json<Value>> {
-    let result = state.system.call(Call::NetworkConfirm { keep }).await;
+#[derive(serde::Deserialize)]
+struct Decision {
+    id: String,
+}
+async fn decide(
+    state: AppState,
+    id: String,
+    admin: String,
+    client: String,
+    keep: bool,
+) -> Result<Json<Value>> {
+    let result = state.system.call(Call::NetworkConfirm { keep, id }).await;
     let action = if keep { "network-keep" } else { "network-undo" };
     audit(
         &state,
@@ -51,8 +61,9 @@ async fn keep(
     State(state): State<AppState>,
     Admin(admin): Admin,
     Client(client): Client,
+    Json(body): Json<Decision>,
 ) -> Result<Json<Value>> {
-    decide(state, admin.account.name, client, true).await
+    decide(state, body.id, admin.account.name, client, true).await
 }
 
 /// `POST /api/v1/network/undo`: puts the old settings back now.
@@ -60,6 +71,7 @@ async fn undo(
     State(state): State<AppState>,
     Admin(admin): Admin,
     Client(client): Client,
+    Json(body): Json<Decision>,
 ) -> Result<Json<Value>> {
-    decide(state, admin.account.name, client, false).await
+    decide(state, body.id, admin.account.name, client, false).await
 }

@@ -44,6 +44,15 @@ async fn main() -> ExitCode {
         match arg.as_str() {
             // Early in boot, before the services: after starting from the
             // restore point, make it the system.
+            "--network-recover" => {
+                return match enzimos_server_system::network::recover_boot() {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        ExitCode::FAILURE
+                    }
+                };
+            }
             "--update-recover" => {
                 return match update::recover() {
                     Ok(outcome) => {
@@ -298,6 +307,16 @@ async fn main() -> ExitCode {
         tokio::task::spawn_blocking(move || {
             apps::guard_host_ports(&apps);
             update::finish_start(|id| apps.start(id));
+        });
+    }
+    if state_dir == std::path::Path::new("/var/lib/enzimos-server-system") {
+        tokio::spawn(async {
+            loop {
+                if let Err(e) = enzimos_server_system::network::recover_expired().await {
+                    tracing::warn!(%e,"network recovery");
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
         });
     }
     let worker = tokio::spawn(worker.run(connection.clone()));

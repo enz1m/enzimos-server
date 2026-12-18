@@ -9,8 +9,9 @@
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
-use std::path::PathBuf;
-use std::sync::Mutex;
+mod journal;
+use journal::{pending, saved};
+use tokio::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -200,21 +201,6 @@ pub struct Interface {
 #[serde(default)]
 pub struct Saved {
     pub originals: BTreeMap<String, BTreeMap<String, String>>,
-}
-
-fn saved() -> Saved {
-    std::fs::read(STATE)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
-}
-
-fn save(s: &Saved) -> Result<(), Refusal> {
-    let path = PathBuf::from(STATE);
-    let tmp = path.with_extension("json.new");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(s).expect("json"))
-        .and_then(|_| std::fs::rename(&tmp, &path))
-        .map_err(|e| Refusal("state-write-failed", e.to_string()))
 }
 
 fn default_route_device() -> String {
@@ -554,45 +540,31 @@ fn find<'a>(all: &'a [Interface], name: &str) -> Result<&'a Interface, Refusal> 
 #[serde(rename_all = "camelCase")]
 pub struct Pending {
     pub checkpoint: String,
+    id: String,
+    before: Saved,
+    profiles: BTreeMap<String, Vec<u8>>,
     pub what: String,
     pub expires: i64,
     /// What to record once the change is kept.
     pub keep: Saved,
 }
 
-const PENDING: &str = "/run/enzimos-server-system/network-pending.json";
-static LOCK: Mutex<()> = Mutex::new(());
+static LOCK: Mutex<()> = Mutex::const_new(());
+
+/// Executed before NetworkManager is allowed to activate persisted profiles.
+pub fn recover_boot() -> Result<(), Refusal> {
+    if let Some(p) = pending()? {
+        journal::restore_files(&p)?;
+        journal::clear()?;
+    }
+    Ok(())
+}
 
 fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
-}
-
-pub fn pending() -> Option<Pending> {
-    let p: Pending = serde_json::from_slice(&std::fs::read(PENDING).ok()?).ok()?;
-    if p.expires <= now() {
-        tracing::info!(what = %p.what, "network change no longer waiting: its time ran out");
-        let _ = std::fs::remove_file(PENDING);
-        return None;
-    }
-    Some(p)
-}
-
-fn set_pending(p: Option<&Pending>) -> Result<(), Refusal> {
-    match p {
-        None => {
-            let _ = std::fs::remove_file(PENDING);
-            Ok(())
-        }
-        Some(p) => {
-            tracing::info!(what = %p.what, expires = p.expires, "network change waiting to be kept");
-            let _ = std::fs::create_dir_all("/run/enzimos-server-system");
-            std::fs::write(PENDING, serde_json::to_vec(p).expect("json"))
-                .map_err(|e| Refusal("state-write-failed", e.to_string()))
-        }
-    }
 }
 
 const NM: &str = "org.freedesktop.NetworkManager";
@@ -624,43 +596,76 @@ async fn checkpoint_call(method: &str, path: &str) -> Result<(), Refusal> {
     let failed = |e: zbus::Error| Refusal("network-failed", format!("NetworkManager: {e}"));
     let bus = zbus::Connection::system().await.map_err(failed)?;
     let path = zbus::ObjectPath::try_from(path).map_err(|e| Refusal("internal", e.to_string()))?;
-    bus.call_method(Some(NM), NM_PATH, Some(NM), method, &(path,))
+    let reply = bus
+        .call_method(Some(NM), NM_PATH, Some(NM), method, &(path,))
         .await
         .map_err(failed)?;
+    if method == "CheckpointRollback" {
+        let results: BTreeMap<String, u32> = reply.body().deserialize().map_err(failed)?;
+        if results.values().any(|r| *r != 0) {
+            return Err(Refusal(
+                "network-failed",
+                format!("Incomplete rollback: {results:?}"),
+            ));
+        }
+    }
     Ok(())
 }
 
-/// Keeps the change that waits for confirmation.
-pub async fn confirm() -> Result<Value, Refusal> {
-    let Some(p) = pending() else {
-        return Err(Refusal(
-            "not-found",
-            "no network change is waiting; it may have been undone already".into(),
-        ));
-    };
-    checkpoint_call("CheckpointDestroy", &p.checkpoint)
-        .await
-        .map_err(|_| Refusal("not-found", "the change was already undone".into()))?;
-    let mut s = saved();
-    s.originals.extend(p.keep.originals.clone());
-    for (k, v) in &p.keep.originals {
-        if v.is_empty() {
-            s.originals.remove(k);
-        }
-    }
-    save(&s)?;
-    set_pending(None)?;
-    Ok(json!({ "kept": p.what }))
+fn waiting(id: &str) -> Result<Pending, Refusal> {
+    pending()?
+        .filter(|p| p.id == id && p.expires > now())
+        .ok_or_else(|| Refusal("not-found", "No matching change is waiting".into()))
 }
 
-/// Undoes the waiting change now.
-pub async fn undo() -> Result<Value, Refusal> {
-    let Some(p) = pending() else {
-        return Err(Refusal("not-found", "no network change is waiting".into()));
-    };
-    checkpoint_call("CheckpointRollback", &p.checkpoint).await?;
-    set_pending(None)?;
-    Ok(json!({ "undone": p.what }))
+async fn rollback(p: &Pending) -> Result<(), Refusal> {
+    let result = checkpoint_call("CheckpointRollback", &p.checkpoint).await;
+    journal::restore_files(p)?;
+    nmcli(&s(&["connection", "reload"]))?;
+    // NetworkManager may have fired its own timer already. If it cannot
+    // verify rollback, restart it against the durable confirmed profiles.
+    if result.is_err() {
+        run(
+            "network-failed",
+            "systemctl",
+            &["restart", "NetworkManager.service"],
+        )?;
+        result?;
+    }
+    journal::clear()
+}
+
+pub async fn recover_expired() -> Result<(), Refusal> {
+    let _guard = LOCK.lock().await;
+    if let Some(p) = pending()?
+        && p.expires <= now()
+    {
+        rollback(&p).await?;
+    }
+    Ok(())
+}
+
+pub async fn decide(id: &str, keep: bool) -> Result<Value, Refusal> {
+    let _guard = LOCK.lock().await;
+    let p = waiting(id)?;
+    if !keep {
+        rollback(&p).await?;
+        return Ok(json!({"undone":p.what}));
+    }
+    let mut confirmed = p.before.clone();
+    for (name, originals) in &p.keep.originals {
+        if originals.is_empty() {
+            confirmed.originals.remove(name);
+        } else {
+            confirmed.originals.insert(name.clone(), originals.clone());
+        }
+    }
+    journal::sync_profiles()?;
+    journal::save(&confirmed)?;
+    waiting(id)?;
+    checkpoint_call("CheckpointDestroy", &p.checkpoint).await?;
+    journal::clear()?;
+    Ok(json!({"kept":p.what}))
 }
 
 fn nmcli(args: &[String]) -> Result<String, Refusal> {
@@ -674,7 +679,7 @@ fn s(v: &[&str]) -> Vec<String> {
 
 /// The plan of a change, checked against the interfaces now.
 pub fn plan_change(params: &Value) -> Result<Value, Refusal> {
-    if let Some(p) = pending() {
+    if let Some(p) = pending()? {
         return Err(Refusal(
             "network-pending",
             format!("confirm or undo the last change first ({})", p.what),
@@ -1030,7 +1035,7 @@ fn apply(plan: &Value) -> Result<Saved, Refusal> {
         "remove" => {
             let name = param_str(plan, "interface")?;
             let i = find(&all, name)?.clone();
-            let mut originals = saved().originals.get(name).cloned().unwrap_or_default();
+            let mut originals = saved()?.originals.get(name).cloned().unwrap_or_default();
             let carrier = originals
                 .remove(CARRIER)
                 .or_else(|| i.ports.first().cloned())
@@ -1141,49 +1146,41 @@ impl Provider for Change {
 
     fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
         Box::pin(async move {
-            let what = describe(&plan);
-            {
-                let _guard = LOCK.lock().expect("network lock");
-                if pending().is_some() {
-                    return Err(Refusal(
-                        "network-pending",
-                        "another network change is waiting".into(),
-                    ));
-                }
+            let _guard = LOCK.lock().await;
+            if pending()?.is_some() {
+                return Err(Refusal(
+                    "network-pending",
+                    "another network change is waiting".into(),
+                ));
             }
-            progress("network-checkpoint");
-            let checkpoint = checkpoint_create().await?;
-            set_pending(Some(&Pending {
-                checkpoint: checkpoint.clone(),
-                what: what.clone(),
-                expires: now() + REVERT_SECONDS as i64,
+            let mut p = Pending {
+                id: std::fs::read_to_string("/proc/sys/kernel/random/uuid")
+                    .map_err(|e| bad(e.to_string()))?
+                    .trim()
+                    .to_owned(),
+                profiles: journal::capture()?,
+                before: saved()?,
+                checkpoint: String::new(),
+                what: describe(&plan),
+                expires: 0,
                 keep: Saved::default(),
-            }))?;
+            };
+            progress("network-checkpoint");
+            p.checkpoint = checkpoint_create().await?;
+            journal::write(&p)?;
             progress("network-apply");
-            let applied = tokio::task::spawn_blocking(move || apply(&plan))
-                .await
-                .map_err(|e| Refusal("internal", e.to_string()))?;
-            match applied {
-                Ok(keep) => {
-                    let expires = now() + REVERT_SECONDS as i64;
-                    // The countdown starts again now that the change is in.
-                    let _ = checkpoint_adjust(&checkpoint).await;
-                    set_pending(Some(&Pending {
-                        checkpoint,
-                        what: what.clone(),
-                        expires,
-                        keep,
-                    }))?;
-                    Ok(
-                        json!({ "pending": what, "revertAt": expires, "revertSeconds": REVERT_SECONDS }),
-                    )
-                }
-                Err(e) => {
-                    let _ = checkpoint_call("CheckpointRollback", &checkpoint).await;
-                    set_pending(None)?;
-                    Err(e)
-                }
+            let result=async {
+                p.keep=tokio::task::spawn_blocking(move ||apply(&plan)).await.map_err(|e|Refusal("internal",e.to_string()))??;
+                let expires=now()+i64::from(REVERT_SECONDS);
+                checkpoint_adjust(&p.checkpoint).await?;
+                p.expires=expires;
+                journal::write(&p)?;
+                Ok(json!({"pending":p.what,"id":p.id,"revertAt":expires,"revertSeconds":REVERT_SECONDS}))
+            }.await;
+            if result.is_err() {
+                rollback(&p).await?;
             }
+            result
         })
     }
 }
@@ -1231,7 +1228,7 @@ impl Query for NetworkQuery {
             "hostname": std::fs::read_to_string("/proc/sys/kernel/hostname").map(|h| h.trim().to_owned()).unwrap_or_default(),
             "interfaces": all,
             "bridges": bridges(&all),
-            "pending": pending().map(|p| json!({ "what": p.what, "revertAt": p.expires })),
+            "pending": pending()?.filter(|p| p.expires>now()).map(|p| json!({ "id":p.id,"what": p.what, "revertAt": p.expires, "remaining":(p.expires-now()).max(0) })),
         }))
     }
 }

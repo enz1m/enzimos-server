@@ -38,11 +38,14 @@
   let error = $state("");
   // Set while the server doesn't answer during a change.
   let unreachable = $state(false);
-  let now = $state(Math.floor(Date.now() / 1000));
+  let now = $state(0);
+  let deadline = $state(0);
 
   async function refresh() {
     try {
       net = await load();
+      now = performance.now();
+      deadline = now + (net.pending?.remaining ?? 0) * 1000;
       unreachable = false;
       error = "";
     } catch (e) {
@@ -55,18 +58,20 @@
   $effect(() => {
     if (!net?.pending && !unreachable) return;
     const timer = setInterval(() => {
-      now = Math.floor(Date.now() / 1000);
+      now = performance.now();
       refresh();
     }, 2000);
     return () => clearInterval(timer);
   });
   const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-  const left = $derived(net?.pending ? Math.max(0, net.pending.revertAt - now) : 0);
+  const left = $derived(net?.pending ? Math.max(0, Math.ceil((deadline - now) / 1000)) : 0);
   let deciding = $state(false);
   async function decide(keepIt: boolean) {
+    if (!net?.pending || !left) return;
+    const id = net.pending.id;
     deciding = true;
     try {
-      await (keepIt ? keep() : undo());
+      await (keepIt ? keep(id) : undo(id));
       showToast("success", keepIt ? t("net-kept") : t("net-undone"));
     } catch (e) {
       showToast("error", t("net-decide-failed"), describe(e));
@@ -107,7 +112,7 @@
   const canMtu = $derived(editing?.kind === "ethernet" || editing?.kind === "bond");
   function addressRequest() {
     if (!editing) return null;
-    if (ip.v4 === "manual" && (!ip.address.includes("/") || !ip.gateway.trim())) return null;
+    if (ip.v4 === "manual" && !ip.address.includes("/")) return null;
     const params: Record<string, unknown> = { change: "address", interface: editing.name, ...toRequest(ip) };
     if (canMtu) params.mtu = mtu.trim() ? Number(mtu) : 0;
     return { operation: "network-change", params };
@@ -199,8 +204,8 @@
       <p aria-live="off">{t("net-pending-body", { what: net.pending.what, time: clock(left) })}</p>
     </div>
     <div class="buttons">
-      <Button disabled={deciding || unreachable} onclick={() => decide(false)}>{t("net-undo")}</Button>
-      <Button variant="primary" disabled={deciding || unreachable} onclick={() => decide(true)}>{t("net-keep")}</Button>
+      <Button disabled={deciding || unreachable || !left} onclick={() => decide(false)}>{t("net-undo")}</Button>
+      <Button variant="primary" disabled={deciding || unreachable || !left} onclick={() => decide(true)}>{t("net-keep")}</Button>
     </div>
   </div>
 {/if}
@@ -278,9 +283,9 @@
   {#snippet form()}
     <div class="line">
       <span>{t("net-bond-mode")}</span>
-      <Select label={t("net-bond-mode")} bind:value={bondMode} options={["active-backup", "802.3ad", "balance-alb"].map((m) => ({ value: m, label: t(`net-bond-${m}`) }))} />
+      <Select label={t("net-bond-mode")} bind:value={bondMode} options={["active-backup", "802.3ad", "balance-alb"].map((m) => ({ value: m, label: t(`net-bond-${m === "802.3ad" ? "lacp" : m}`) }))} />
     </div>
-    <p class="hint">{t(`net-bond-${bondMode}-hint`)}</p>
+    <p class="hint">{t(`net-bond-${bondMode === "802.3ad" ? "lacp" : bondMode}-hint`)}</p>
     <fieldset>
       <legend>{t("net-bond-members")}</legend>
       {#each freeWired as i (i.name)}

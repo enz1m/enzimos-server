@@ -103,8 +103,8 @@ export const api = {
   appLogs: (id: string, lines = 300) => request<{ logs: string }>("GET", `/apps/${encodeURIComponent(id)}/logs?lines=${lines}`),
   setTimeZone: (timeZone: string) => request<void>("PUT", "/settings/time-zone", { timeZone }),
   network: () => request<NetworkOverview>("GET", "/network"),
-  keepNetwork: () => request<{ kept: string }>("POST", "/network/confirm", {}),
-  undoNetwork: () => request<{ undone: string }>("POST", "/network/undo", {}),
+  keepNetwork: (id: string) => request<{ kept: string }>("POST", "/network/confirm", {id}),
+  undoNetwork: (id: string) => request<{ undone: string }>("POST", "/network/undo", {id}),
   rename: (name: string) => request<{ name: string; host: string; caPem: string }>("PUT", "/settings/name", { name }),
   vpn: () => request<VpnOverview>("GET", "/vpn"),
   addVpnPeer: (name: string) => request<VpnPeerAdded>("POST", "/vpn/peers", { name }),
@@ -314,7 +314,7 @@ export type NetInterface = {
 };
 export type NetBridge = { name: string; ports: string[]; addresses: string[]; purpose: "lan" | "vlan" | "other"; managed: boolean };
 export type NetworkOverview = {
-  hostname: string; interfaces: NetInterface[]; bridges: NetBridge[]; pending: { what: string; revertAt: number } | null;
+  hostname: string; interfaces: NetInterface[]; bridges: NetBridge[]; pending: { id: string; what: string; revertAt: number; remaining: number } | null;
 };
 export type VpnPeer = {
   id: string; name: string; publicKey: string; address: string; created: number; device: string | null;

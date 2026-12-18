@@ -428,13 +428,10 @@ impl Service {
         #[zbus(header)] header: zbus::message::Header<'_>,
         #[zbus(connection)] connection: &zbus::Connection,
         keep: bool,
+        id: &str,
     ) -> Result<String, Error> {
         self.check_caller(&header, connection).await?;
-        let out = if keep {
-            crate::network::confirm().await?
-        } else {
-            crate::network::undo().await?
-        };
+        let out = crate::network::decide(id, keep).await?;
         Ok(out.to_string())
     }
 
@@ -746,7 +743,7 @@ pub trait ServerSystem {
     fn close_setup(&self) -> zbus::Result<()>;
     fn begin_setup(&self) -> zbus::Result<()>;
     fn abandon_restore(&self, code: &str) -> zbus::Result<()>;
-    fn network_confirm(&self, keep: bool) -> zbus::Result<String>;
+    fn network_confirm(&self, keep: bool, id: &str) -> zbus::Result<String>;
     fn set_hostname(&self, name: &str) -> zbus::Result<()>;
     fn vpn_add_peer(&self, name: &str, public_key: &str, device: &str) -> zbus::Result<String>;
     fn vpn_forget_device(&self, device: &str) -> zbus::Result<String>;

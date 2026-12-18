@@ -64,6 +64,7 @@ pub enum Call {
     /// Keeps or undoes the network change waiting for the dashboard.
     NetworkConfirm {
         keep: bool,
+        id: String,
     },
     /// Renames the server.
     SetHostname {
@@ -338,7 +339,7 @@ impl SystemClient for BusSystem {
                     .abandon_restore(&code)
                     .await
                     .map(|()| "null".to_owned()),
-                Call::NetworkConfirm { keep } => proxy.network_confirm(keep).await,
+                Call::NetworkConfirm { keep, id } => proxy.network_confirm(keep, &id).await,
                 Call::VpnAddPeer {
                     name,
                     public_key,
@@ -419,7 +420,7 @@ impl SystemClient for FixedSystem {
             Call::SetHostname { .. } => "set-hostname".into(),
             Call::VpnAddPeer { .. } => "vpn-add-peer".into(),
             Call::VpnForgetDevice { .. } => "vpn-forget-device".into(),
-            Call::NetworkConfirm { keep } => if *keep {
+            Call::NetworkConfirm { keep, .. } => if *keep {
                 "network-keep"
             } else {
                 "network-undo"
