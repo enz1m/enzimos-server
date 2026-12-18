@@ -13,6 +13,7 @@
   import { t } from "../lib/i18n";
   import LinkDialog from "../lib/servers/LinkDialog.svelte";
   import ServerCard from "../lib/servers/ServerCard.svelte";
+  import Replication from "./Replication.svelte";
   import { Button, Dialog, PageHeader, Row, Section, showToast } from "../lib/ui";
 
   let {
@@ -110,6 +111,8 @@
 {:else}
   <p class="loading">{t("loading")}</p>
 {/if}
+
+{#if list && load === api.peers}<Replication peers={list.peers} />{/if}
 
 <LinkDialog bind:open={linking} {server} {loadNearby} {start} {finish} onlinked={(peer) => { showToast("success", t("servers-linked", { name: peer.name })); refresh(); }} />
 

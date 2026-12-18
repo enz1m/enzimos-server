@@ -180,6 +180,7 @@ export const api = {
   updates: () => request<UpdateStatus>("GET", "/updates"),
   checkUpdates: () => request<UpdateStatus>("POST", "/updates/check", {}),
   setUpdateSchedule: (schedule: UpdateSchedule) => request<UpdateSchedule>("PUT", "/updates/schedule", schedule),
+  replication: <T,>(body: unknown) => request<T>("POST", "/replication", body),
   peers: () => request<PeerList>("GET", "/peers"),
   nearbyServers: () => request<NearbyServer[]>("GET", "/peers/nearby"),
   startLink: (body: PeerJoinStart) => request<PeerJoinStarted>("POST", "/peers/join", body),
