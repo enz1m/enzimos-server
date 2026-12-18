@@ -495,7 +495,7 @@ impl Store {
             .find(|f| f.id == folder && f.retained_until.is_none())
             .ok_or_else(|| invalid("missing folder"))?;
         stop(folder)?;
-        f.grants = self.replace_grants(folder, users)?;
+        f.grants = self.replace_grants(folder, users, &BTreeSet::new())?;
         let r = self.commit(
             &base.pool,
             Some(base),
@@ -531,6 +531,7 @@ fn runtime_share_is_bound_to_the_recorded_uid_and_folder() {
                 account_uid: uid.clone(),
                 installation_id: super::nonce().unwrap(),
                 name_at_grant: "anna".into(),
+                edit: None,
                 epoch: 2,
             }],
             retained_until: None,

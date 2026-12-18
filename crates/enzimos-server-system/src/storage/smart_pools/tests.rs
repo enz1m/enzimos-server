@@ -1183,7 +1183,10 @@ fn replacing_a_folder_grant_set_fences_removed_users_across_rollback() {
     let first = s.issue(&f, &a, "anna").unwrap();
     let kept = s.issue(&other, &a, "anna").unwrap();
     let users = std::collections::BTreeMap::from([(b.clone(), String::from("ben"))]);
-    let second = s.replace_grants(&f, &users).unwrap().remove(0);
+    let second = s
+        .replace_grants(&f, &users, &Default::default())
+        .unwrap()
+        .remove(0);
     drop(s);
     let mut restarted = Store::fixture(dir.path(), false).unwrap();
     assert!(!restarted.permits(&f, &first, Some((&a, "anna"))).unwrap());
@@ -1193,10 +1196,16 @@ fn replacing_a_folder_grant_set_fences_removed_users_across_rollback() {
             .unwrap()
     );
     assert!(restarted.permits(&f, &second, Some((&b, "ben"))).unwrap());
-    restarted.replace_grants(&f, &Default::default()).unwrap();
+    restarted
+        .replace_grants(&f, &Default::default(), &Default::default())
+        .unwrap();
     assert!(!restarted.permits(&f, &second, Some((&b, "ben"))).unwrap());
     restarted.revoke(&b, AccountEvent::Deleted).unwrap();
-    assert!(restarted.replace_grants(&f, &users).is_err());
+    assert!(
+        restarted
+            .replace_grants(&f, &users, &Default::default())
+            .is_err()
+    );
     assert!(
         restarted
             .permits(&other, &kept, Some((&a, "anna")))
@@ -1230,4 +1239,40 @@ fn loss_persists_across_head_advance_and_ack_is_incident_specific() {
     s.journal.replace(&path, &(&new, &members)).unwrap();
     assert!(s.acknowledge_loss(&p, &old).is_err());
     assert!(s.check_loss(&p).is_err());
+}
+
+#[test]
+fn edit_authority_cannot_survive_downgrade_or_be_inferred_from_a_layout() {
+    let (dir, mut s, _, _, _, _) = setup();
+    let uid = nonce().unwrap();
+    let f = nonce().unwrap();
+    let users = std::collections::BTreeMap::from([(uid.clone(), String::from("anna"))]);
+    let identity = Some((uid.as_str(), "anna"));
+    assert!(
+        s.replace_grants(&f, &users, &[nonce().unwrap()].into())
+            .is_err()
+    );
+    let edit = s
+        .replace_grants(&f, &users, &[uid.clone()].into())
+        .unwrap()
+        .remove(0);
+    assert_eq!(edit.edit, Some(true));
+    assert!(s.permits(&f, &edit, identity).unwrap());
+    let mut read = s
+        .replace_grants(&f, &users, &Default::default())
+        .unwrap()
+        .remove(0);
+    assert!(
+        !serde_json::to_value(&read)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .contains_key("edit")
+    );
+    drop(s);
+    let s = Store::fixture(dir.path(), false).unwrap();
+    assert!(!s.permits(&f, &edit, identity).unwrap());
+    assert!(s.permits(&f, &read, identity).unwrap());
+    read.edit = Some(true);
+    assert!(!s.permits(&f, &read, identity).unwrap());
 }

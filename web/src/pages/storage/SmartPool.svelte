@@ -306,6 +306,9 @@
           ? pool.audit.folders[folder.id].uncheckedFiles + " files outside protection checks"
           : "File coverage not checked"}
       </p>
+      {#if area?.preset === "superSafe" || area?.preset === "fast"}
+        <p>{t("smart-" + area.preset)} folders are read-only over SMB. People can open and copy files, but cannot save changes here.</p>
+      {/if}
       <p>
         {folder.publication?.length
           ? "Published read-only for " + folder.publication.join(", ")

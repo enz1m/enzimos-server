@@ -35,6 +35,10 @@ pub struct SmartGrant {
     pub account_uid: String,
     pub installation_id: String,
     pub name_at_grant: String,
+    // Absent in legacy read-only decisions. Only an explicit true grants edit access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub edit: Option<bool>,
     #[ts(type = "number")]
     pub epoch: u64,
 }

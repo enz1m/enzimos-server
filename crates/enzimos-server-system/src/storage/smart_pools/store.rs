@@ -12,7 +12,7 @@ use crate::operation::valid_id;
 use crate::storage::valid_name;
 use enzimos_server_protocol::{SmartGrant, SmartOperation};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -681,18 +681,25 @@ struct Change {
 }
 #[derive(Serialize, Deserialize)]
 enum Action {
-    Issue { folder: String, name: String },
+    Issue {
+        folder: String,
+        name: String,
+    },
     Revoke(AccountEvent),
     // Change.uid is the folder identity for this record. An empty set
     // permanently supersedes earlier grants, including on layout rollback.
-    ReplaceFolder { users: BTreeMap<String, String> },
+    ReplaceFolder {
+        users: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+        editors: BTreeSet<String>,
+    },
 }
 
 #[derive(Default)]
 struct Grants {
     deleted: std::collections::BTreeSet<String>,
     epoch: u64,
-    issued: BTreeMap<(String, String), (u64, String)>,
+    issued: BTreeMap<(String, String), (u64, String, bool)>,
 }
 
 const ACCOUNTS: &str = "accounts/revocations";
@@ -714,17 +721,23 @@ impl Store {
                         !g.deleted.contains(&change.uid),
                         "grant issued to retired identity",
                     )?;
-                    g.issued.insert((change.uid, folder), (change.epoch, name));
+                    g.issued
+                        .insert((change.uid, folder), (change.epoch, name, false));
                 }
-                Action::ReplaceFolder { users } => {
+                Action::ReplaceFolder { users, editors } => {
+                    require(
+                        editors.iter().all(|uid| users.contains_key(uid)),
+                        "editor outside grant set",
+                    )?;
                     g.issued.retain(|(_, folder), _| *folder != change.uid);
                     for (uid, name) in users {
                         require(
                             valid_id(&uid) && valid_name(&name) && !g.deleted.contains(&uid),
                             "invalid replacement principal",
                         )?;
+                        let edit = editors.contains(&uid);
                         g.issued
-                            .insert((uid, change.uid.clone()), (change.epoch, name));
+                            .insert((uid, change.uid.clone()), (change.epoch, name, edit));
                     }
                 }
                 Action::Revoke(reason) => {
@@ -773,11 +786,13 @@ impl Store {
         &mut self,
         folder: &str,
         users: &BTreeMap<String, String>,
+        editors: &BTreeSet<String>,
     ) -> Result<Vec<SmartGrant>> {
         self.journal.admit()?;
         let current = self.grants()?;
         require(
             valid_id(folder)
+                && editors.iter().all(|uid| users.contains_key(uid))
                 && users.iter().all(|(uid, name)| {
                     valid_id(uid) && valid_name(name) && !current.deleted.contains(uid)
                 }),
@@ -787,6 +802,7 @@ impl Store {
             folder,
             Action::ReplaceFolder {
                 users: users.clone(),
+                editors: editors.clone(),
             },
         )?;
         Ok(users
@@ -795,6 +811,7 @@ impl Store {
                 account_uid: uid.clone(),
                 installation_id: self.installation.clone(),
                 name_at_grant: name.clone(),
+                edit: editors.contains(uid).then_some(true),
                 epoch,
             })
             .collect())
@@ -817,6 +834,7 @@ impl Store {
             account_uid: uid.into(),
             installation_id: self.installation.clone(),
             name_at_grant: name.into(),
+            edit: None,
             epoch,
         })
     }
@@ -836,8 +854,10 @@ impl Store {
                 && grants
                     .issued
                     .get(&(grant.account_uid.clone(), folder.into()))
-                    .is_some_and(|(epoch, name)| {
-                        *epoch == grant.epoch && name == &grant.name_at_grant
+                    .is_some_and(|(epoch, name, edit)| {
+                        grant.edit == edit.then_some(true)
+                            && *epoch == grant.epoch
+                            && name == &grant.name_at_grant
                     })
         })
     }

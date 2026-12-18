@@ -566,6 +566,12 @@
             {:else}<p>Run Check file ownership first. No eligible source is verified.</p>{/each}
           </fieldset>
         {/if}
+        {#if kind === "share"}
+          {@const home = i?.areas.find((a) => a.id === f?.area)}
+          {#if home?.preset === "superSafe" || home?.preset === "fast"}
+            <p>{t("smart-" + home.preset)} folders are read-only over SMB. Sharing lets people open and copy files.</p>
+          {/if}
+        {/if}
         <fieldset>
           <legend>{kind === "share" ? "Accounts with read-only access" : "New owner"}</legend>
           {#each accounts.filter((a) => a.sharePassword) as user}

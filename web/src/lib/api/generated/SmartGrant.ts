@@ -4,4 +4,4 @@
  * Only the local account and installation identifiers confer authority.
  * A new grant must be issued after a revocation.
  */
-export type SmartGrant = { accountUid: string, installationId: string, nameAtGrant: string, epoch: number, };
+export type SmartGrant = { accountUid: string, installationId: string, nameAtGrant: string, edit?: boolean, epoch: number, };
