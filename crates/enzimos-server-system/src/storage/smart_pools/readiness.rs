@@ -458,10 +458,7 @@ impl Store {
             .find(|f| f.id == folder && f.retained_until.is_none())
             .ok_or_else(|| invalid("missing folder"))?;
         stop(folder)?;
-        f.grants.clear();
-        for (uid, name) in users {
-            f.grants.push(self.issue(folder, uid, name)?);
-        }
+        f.grants = self.replace_grants(folder, users)?;
         let r = self.commit(
             &base.pool,
             Some(base),

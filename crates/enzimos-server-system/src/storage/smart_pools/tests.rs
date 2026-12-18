@@ -1172,3 +1172,34 @@ fn active_writer_decision_survives_crash_without_loss_marker() {
         }
     }
 }
+
+#[test]
+fn replacing_a_folder_grant_set_fences_removed_users_across_rollback() {
+    let (dir, mut s, _, _, _, _) = setup();
+    let a = nonce().unwrap();
+    let b = nonce().unwrap();
+    let f = nonce().unwrap();
+    let other = nonce().unwrap();
+    let first = s.issue(&f, &a, "anna").unwrap();
+    let kept = s.issue(&other, &a, "anna").unwrap();
+    let users = std::collections::BTreeMap::from([(b.clone(), String::from("ben"))]);
+    let second = s.replace_grants(&f, &users).unwrap().remove(0);
+    drop(s);
+    let mut restarted = Store::fixture(dir.path(), false).unwrap();
+    assert!(!restarted.permits(&f, &first, Some((&a, "anna"))).unwrap());
+    assert!(
+        restarted
+            .permits(&other, &kept, Some((&a, "anna")))
+            .unwrap()
+    );
+    assert!(restarted.permits(&f, &second, Some((&b, "ben"))).unwrap());
+    restarted.replace_grants(&f, &Default::default()).unwrap();
+    assert!(!restarted.permits(&f, &second, Some((&b, "ben"))).unwrap());
+    restarted.revoke(&b, AccountEvent::Deleted).unwrap();
+    assert!(restarted.replace_grants(&f, &users).is_err());
+    assert!(
+        restarted
+            .permits(&other, &kept, Some((&a, "anna")))
+            .unwrap()
+    );
+}

@@ -683,6 +683,9 @@ struct Change {
 enum Action {
     Issue { folder: String, name: String },
     Revoke(AccountEvent),
+    // Change.uid is the folder identity for this record. An empty set
+    // permanently supersedes earlier grants, including on layout rollback.
+    ReplaceFolder { users: BTreeMap<String, String> },
 }
 
 #[derive(Default)]
@@ -712,6 +715,17 @@ impl Store {
                         "grant issued to retired identity",
                     )?;
                     g.issued.insert((change.uid, folder), (change.epoch, name));
+                }
+                Action::ReplaceFolder { users } => {
+                    g.issued.retain(|(_, folder), _| *folder != change.uid);
+                    for (uid, name) in users {
+                        require(
+                            valid_id(&uid) && valid_name(&name) && !g.deleted.contains(&uid),
+                            "invalid replacement principal",
+                        )?;
+                        g.issued
+                            .insert((uid, change.uid.clone()), (change.epoch, name));
+                    }
                 }
                 Action::Revoke(reason) => {
                     g.issued.retain(|(uid, _), _| *uid != change.uid);
@@ -755,6 +769,37 @@ impl Store {
             "deleted destination identity",
         )
     }
+    pub(super) fn replace_grants(
+        &mut self,
+        folder: &str,
+        users: &BTreeMap<String, String>,
+    ) -> Result<Vec<SmartGrant>> {
+        self.journal.admit()?;
+        let current = self.grants()?;
+        require(
+            valid_id(folder)
+                && users.iter().all(|(uid, name)| {
+                    valid_id(uid) && valid_name(name) && !current.deleted.contains(uid)
+                }),
+            "invalid replacement principal",
+        )?;
+        let epoch = self.account_change(
+            folder,
+            Action::ReplaceFolder {
+                users: users.clone(),
+            },
+        )?;
+        Ok(users
+            .iter()
+            .map(|(uid, name)| SmartGrant {
+                account_uid: uid.clone(),
+                installation_id: self.installation.clone(),
+                name_at_grant: name.clone(),
+                epoch,
+            })
+            .collect())
+    }
+
     pub fn issue(&mut self, folder: &str, uid: &str, name: &str) -> Result<SmartGrant> {
         self.journal.admit()?;
         require(
