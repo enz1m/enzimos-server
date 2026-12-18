@@ -845,3 +845,56 @@ fn adoption_advances_foreign_history_and_permanently_excludes_prior_grants() {
         )
         .unwrap();
 }
+
+#[test]
+fn snapshot_records_bind_unique_private_subvolumes_and_require_live_sources() {
+    let (_dir, s, _pool, mut l, _, _) = setup();
+    let folder = nonce().unwrap();
+    let snap = records::Snapshot {
+        id: nonce().unwrap(),
+        subvolume_id: 258,
+        subvolume_uuid: member(4).data_guid,
+        created: 42,
+        manifest: digest(b"history"),
+        bound: 1 << 20,
+    };
+    l.folders.push(Folder {
+        id: folder.clone(),
+        name: "docs".into(),
+        area: l.areas[0].fs_uuid.clone(),
+        grants: vec![],
+        retained_from: None,
+        retained_until: None,
+        subvolume_id: 257,
+        subvolume_uuid: member(3).data_guid,
+        snapshots: vec![snap.clone()],
+    });
+    let args = serde_json::json!({"folder":folder,"confirm":"docs"});
+    let (op, steps) = folders::steps("smart-folder-snapshot", &l, &args, 50).unwrap();
+    assert_eq!(op, SmartFolderSnapshot);
+    assert!(matches!(
+        steps.as_slice(),
+        [
+            jobs::Step::Fence { .. },
+            jobs::Step::UnmountFolder { .. },
+            jobs::Step::Snapshot { created: 50, .. }
+        ]
+    ));
+    l.validate(s.installation()).unwrap();
+    let bytes = encode(&l).unwrap();
+    assert_eq!(decode::<Layout>(&bytes).unwrap(), l);
+    l.folders[0].retained_until = Some(100);
+    assert!(folders::steps("smart-folder-snapshot", &l, &args, 51).is_err());
+    for corrupt in ["alias", "subvolume", "uuid", "digest", "count"] {
+        let mut bad = l.clone();
+        let f = &mut bad.folders[0];
+        match corrupt {
+            "alias" => f.snapshots[0].id = "../other".into(),
+            "subvolume" => f.snapshots[0].subvolume_id = f.subvolume_id,
+            "uuid" => f.snapshots[0].subvolume_uuid = f.subvolume_uuid.clone(),
+            "digest" => f.snapshots[0].manifest.clear(),
+            _ => f.snapshots.resize(257, snap.clone()),
+        }
+        assert!(bad.validate(s.installation()).is_err(), "{corrupt}");
+    }
+}
