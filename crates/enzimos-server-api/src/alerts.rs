@@ -63,12 +63,31 @@ fn destination(kind: &str) -> &'static [&'static str] {
     }
 }
 
-fn normalized(v: Option<&Value>) -> String {
-    v.and_then(Value::as_str)
-        .unwrap_or_default()
-        .trim()
-        .trim_end_matches('/')
-        .to_ascii_lowercase()
+/// A destination setting as compared: only what is case-blind by nature
+/// changes case (a URL's scheme and host, a host name); a path, a user or a
+/// chat keeps its case, since `/Team` and `/team` can be different tenants.
+fn normalized(key: &str, v: Option<&Value>) -> String {
+    let v = v.and_then(Value::as_str).unwrap_or_default().trim();
+    if key == "host" {
+        return v.to_ascii_lowercase();
+    }
+    let Some((scheme, rest)) = v.split_once("://") else {
+        return v.to_owned();
+    };
+    let (authority, path) = rest
+        .find(['/', '?', '#'])
+        .map_or((rest, ""), |i| rest.split_at(i));
+    let (user, host) = authority
+        .rsplit_once('@')
+        .map_or(("", authority), |(u, h)| (u, h));
+    let path = path.strip_suffix('/').unwrap_or(path);
+    format!(
+        "{}://{}{}{}{path}",
+        scheme.to_ascii_lowercase(),
+        user,
+        if user.is_empty() { "" } else { "@" },
+        host.to_ascii_lowercase()
+    )
 }
 
 /// An error's text without any of the agent's secret values.
@@ -283,7 +302,7 @@ fn merge(req: AgentRequest, old: Option<Stored>) -> Result<Stored> {
     let moved = old.as_ref().is_some_and(|o| {
         destination(&req.kind).iter().any(|k| {
             req.config.contains_key(*k)
-                && normalized(o.config.get(*k)) != normalized(req.config.get(*k))
+                && normalized(k, o.config.get(*k)) != normalized(k, req.config.get(*k))
         })
     });
     if moved {
@@ -964,6 +983,29 @@ mod tests {
         )
         .unwrap();
         assert_eq!(same.text("token"), Some("keep"));
+        // A path that differs only in case is another destination: a
+        // reverse proxy can route /Team and /team to different tenants.
+        let tenant = agent(
+            "gotify",
+            json!({ "server": "https://gotify.home/Team", "token": "keep" }),
+        );
+        let other = merge(
+            request(
+                "gotify",
+                json!({ "server": "https://gotify.home/team", "token": "" }),
+            ),
+            Some(tenant.clone()),
+        );
+        assert!(other.unwrap_err().message.contains("again"));
+        let host_case = merge(
+            request(
+                "gotify",
+                json!({ "server": "HTTPS://Gotify.Home/Team/", "token": "" }),
+            ),
+            Some(tenant),
+        )
+        .unwrap();
+        assert_eq!(host_case.text("token"), Some("keep"));
         // Another server: the token must be entered again.
         let moved = merge(
             request(
