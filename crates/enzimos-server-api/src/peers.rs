@@ -293,12 +293,18 @@ async fn pair_back(
     name: &str,
     paired: &link::Paired,
 ) -> Result<PeerRow> {
+    let ca_fingerprint = state
+        .pki
+        .as_ref()
+        .ok_or_else(|| Error::internal("Server identity unavailable"))?
+        .ca_fingerprint()?;
     let (pairing_id, code, _) = devices::begin(state, account, name.to_owned(), true, true)?;
     let (host, port) = state.reach();
     let request = PeerLinkBack {
         host,
         port,
         pairing_id: pairing_id.clone(),
+        ca_fingerprint,
         code,
     };
     let answer = async {
@@ -384,6 +390,7 @@ async fn link_back(
         &host,
         port,
         &req.pairing_id,
+        &req.ca_fingerprint,
         &req.code,
         &[DeviceFeature::Peer],
     )

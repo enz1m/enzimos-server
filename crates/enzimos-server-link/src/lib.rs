@@ -240,6 +240,7 @@ pub async fn finish_started(
     host: &str,
     port: u16,
     pairing_id: &str,
+    expected_pin: &str,
     code: &str,
     features: &[DeviceFeature],
 ) -> Result<Paired, Error> {
@@ -247,6 +248,9 @@ pub async fn finish_started(
         .json("GET", "/api/v1/tls", None::<&()>)
         .await?;
     let ca_fingerprint = client::fingerprint(&tls.ca_pem)?;
+    if !expected_pin.eq_ignore_ascii_case(&ca_fingerprint) {
+        return Err(Error::Tls("Reverse server identity changed".into()));
+    }
     let pairing = Pairing {
         host: host.to_owned(),
         port,

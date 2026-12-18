@@ -10,4 +10,4 @@ export type PeerLinkBack = {
 /**
  * Where to reach the calling server.
  */
-host: string, port: number, pairingId: string, code: string, };
+host: string, port: number, pairingId: string, caFingerprint: string, code: string, };

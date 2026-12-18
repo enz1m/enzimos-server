@@ -63,6 +63,7 @@ pub struct PeerLinkBack {
     #[ts(type = "number")]
     pub port: u16,
     pub pairing_id: String,
+    pub ca_fingerprint: String,
     pub code: String,
 }
 }
