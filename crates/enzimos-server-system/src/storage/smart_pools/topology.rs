@@ -415,9 +415,6 @@ pub(super) fn apply(j: &Job, step: &Step) -> Result<()> {
             }
             let replace = super::failpoint("repair")
                 .and_then(|_| command("btrfs", &["replace", "start", "-B", &devid, &lv, &root]));
-            if missing && replace.is_err() {
-                activation::protect(&root, id)?;
-            }
             replace?;
         } else {
             command(
@@ -435,6 +432,25 @@ pub(super) fn apply(j: &Job, step: &Step) -> Result<()> {
 }
 impl Store {
     pub(super) fn run_topology(&mut self, j: &Job, provider: &mut impl Provider) -> Result<()> {
+        let result = self.relocate(j, provider);
+        if result.is_err() {
+            let mut failure = None;
+            for step in &j.steps {
+                if let Step::Reconfigure { area, source, .. } = step
+                    && j.layout.retired.iter().any(|m| &m.records_guid == source)
+                    && let Err(e) = activation::protect(&activation::path(&j.pool, area), area)
+                {
+                    failure = Some(e);
+                }
+            }
+            if let Some(e) = failure {
+                return Err(e);
+            }
+        }
+        result
+    }
+
+    fn relocate(&mut self, j: &Job, provider: &mut impl Provider) -> Result<()> {
         require(
             matches!(self.reconcile(&j.pool)?,super::Assembly::Fenced(ref id) if id==&j.id),
             "topology not fenced",
@@ -471,6 +487,15 @@ impl Store {
                 {
                     let a = area(j, id)?;
                     let root = area_path(j, id)?;
+                    if mounted(&root, id, 5)?
+                        && j.layout.retired.iter().any(|m| &m.records_guid == source)
+                        && let Some(after) = outcome(j, a, source, target.as_deref())?
+                        && activation::probe(&j.pool, &j.layout, &after)?
+                            .status
+                            .writable
+                    {
+                        command("mount", &["-o", "remount,rw", &root])?;
+                    }
                     if !mounted(&root, id, 5)? {
                         let mut done = projected(a, source, target.as_deref())?;
                         let missing = j.layout.retired.iter().any(|m| &m.records_guid == source);
