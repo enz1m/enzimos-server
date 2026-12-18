@@ -4,7 +4,7 @@
   // access. A change waits for this page to keep it and undoes itself
   // otherwise, so a wrong address can't lock anyone out.
   import { onMount } from "svelte";
-  import { ApiFailure, api, type NetInterface, type NetworkOverview, type VpnOverview, type VpnPeerAdded } from "../lib/api/client";
+  import { api, type NetInterface, type NetworkOverview, type VpnOverview, type VpnPeerAdded } from "../lib/api/client";
   import { describe } from "../lib/errors";
   import { t } from "../lib/i18n";
   import IpFields, { fromProfile, toRequest, type IpForm } from "../lib/network/IpFields.svelte";
@@ -41,27 +41,39 @@
   let now = $state(0);
   let deadline = $state(0);
 
+  let retry = $state(0);
+  let attempt = $state(0);
+  let sequence = 0;
   async function refresh() {
+    const current = ++sequence;
     try {
-      net = await load();
+      const result = await load();
+      if (current !== sequence) return;
+      net = result;
+      retry = 0;
       now = performance.now();
       deadline = now + (net.pending?.remaining ?? 0) * 1000;
       unreachable = false;
       error = "";
     } catch (e) {
-      if (net?.pending && e instanceof ApiFailure && e.status === 0) unreachable = true;
-      else error = describe(e);
+      if (current !== sequence) return;
+      attempt++;
+      unreachable = true;
+      retry = Math.min(8000, retry ? retry * 2 : 500);
+      error = describe(e);
     }
   }
-  onMount(refresh);
+  onMount(() => {
+    void refresh();
+    return () => { sequence++; };
+  });
   // While a change waits, follow it every two seconds.
   $effect(() => {
     if (!net?.pending && !unreachable) return;
-    const timer = setInterval(() => {
-      now = performance.now();
-      refresh();
-    }, 2000);
-    return () => clearInterval(timer);
+    void attempt;
+    const timer = setTimeout(refresh, retry || 2000);
+    const clockTimer = setInterval(() => { now = performance.now(); }, 1000);
+    return () => { clearTimeout(timer); clearInterval(clockTimer); };
   });
   const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
   const left = $derived(net?.pending ? Math.max(0, Math.ceil((deadline - now) / 1000)) : 0);
