@@ -55,10 +55,22 @@ impl Hasher {
         }
     }
 
+    /// A slot of the shared limit. It moves into the blocking work, so a
+    /// caller that gives up waiting doesn't free the slot while that work
+    /// still runs.
+    async fn permit(&self) -> Result<tokio::sync::OwnedSemaphorePermit> {
+        self.permits
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(Error::internal)
+    }
+
     pub async fn hash(&self, password: String) -> Result<String> {
-        let _permit = self.permits.acquire().await.map_err(Error::internal)?;
+        let permit = self.permit().await?;
         let params = self.params.clone();
         tokio::task::spawn_blocking(move || {
+            let _permit = permit;
             let salt = SaltString::encode_b64(&random::bytes::<16>()).map_err(Error::internal)?;
             Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
                 .hash_password(password.as_bytes(), &salt)
@@ -75,10 +87,13 @@ impl Hasher {
         &self,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> Result<T> {
-        let _permit = self.permits.acquire().await.map_err(Error::internal)?;
-        tokio::task::spawn_blocking(work)
-            .await
-            .map_err(Error::internal)
+        let permit = self.permit().await?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            work()
+        })
+        .await
+        .map_err(Error::internal)
     }
 
     /// Verifies against `stored`, or against the decoy when `stored` is None.
@@ -87,10 +102,11 @@ impl Hasher {
         if password.len() > MAX_LENGTH {
             return Ok(false);
         }
-        let _permit = self.permits.acquire().await.map_err(Error::internal)?;
+        let permit = self.permit().await?;
         let known = stored.is_some();
         let stored = stored.unwrap_or_else(|| self.decoy.as_str().to_owned());
         let ok = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
             let hash = PasswordHash::new(&stored).map_err(Error::internal)?;
             // The stored hash carries its own parameters.
             Ok::<_, Error>(
@@ -139,6 +155,39 @@ mod tests {
         );
         assert!(!hasher.verify("wrong".into(), Some(hash)).await.unwrap());
         assert!(!hasher.verify("anything".into(), None).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn work_given_up_on_keeps_its_slot_until_it_ends() {
+        let hasher = Hasher::with(Hasher::for_tests().params, 1);
+        let (started_tx, started) = std::sync::mpsc::channel();
+        let (finish, finish_rx) = std::sync::mpsc::channel::<()>();
+        let (ended_tx, ended) = std::sync::mpsc::channel();
+        let waiting = hasher.limited(move || {
+            started_tx.send(()).unwrap();
+            finish_rx.recv().unwrap();
+            ended_tx.send(()).unwrap();
+        });
+        // The caller gives up once the work has started.
+        let given_up = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::select! {
+                _ = waiting => unreachable!("the work is still blocked"),
+                _ = tokio::task::spawn_blocking(move || started.recv().unwrap()) => {}
+            }
+        });
+        given_up.await.unwrap();
+        assert_eq!(hasher.permits.available_permits(), 0);
+        finish.send(()).unwrap();
+        tokio::task::spawn_blocking(move || ended.recv().unwrap())
+            .await
+            .unwrap();
+        for _ in 0..100 {
+            if hasher.permits.available_permits() == 1 {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("the slot never came back");
     }
 
     #[test]
