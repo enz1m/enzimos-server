@@ -243,6 +243,12 @@ impl Store {
         Self::load(Journal::open_mode(mount, true)?)?.activate_view(pool, true, true)
     }
 
+    pub(super) fn review_policy(mount: IntentMount) -> Result<Self> {
+        let mut journal = Journal::for_dispatch(mount)?;
+        journal.review = true;
+        Self::load(journal)
+    }
+
     pub(crate) fn review(mount: IntentMount) -> Result<Self> {
         let mut journal = Journal::open(mount)?;
         journal.review = true;

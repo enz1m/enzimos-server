@@ -471,6 +471,9 @@ pub fn start(mount: IntentMount) -> Result<()> {
         .spawn(move || {
             while ready.recv().is_ok() {
                 loop {
+                    let Ok(_turn) = super::priority::dispatch() else {
+                        return;
+                    };
                     let next = match dispatch.lock() {
                         Ok(mut q) => q.take(),
                         Err(_) => return,

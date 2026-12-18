@@ -357,7 +357,12 @@ impl Operation {
     }
 
     fn perform(&self, plan: &Value, progress: &ProgressFn) -> Result<Value> {
-        let mut s = Store::open(self.mount.clone())?;
+        let priority = super::writers::priority::policy(self.kind)?;
+        let mut s = if priority.is_some() {
+            Store::for_dispatch(self.mount.clone())?
+        } else {
+            Store::open(self.mount.clone())?
+        };
         progress("checking-smart-pool");
         if self.kind == "smart-pool-import" {
             require(
@@ -503,6 +508,9 @@ impl Operation {
                 if let Some(c) = &retiring {
                     require(c.head()? == base, "writer policy changed")?;
                     require(c.close_admission()?, "writer still executing")?;
+                    // Fenced tickets must now be dropped so withdrawal can
+                    // disconnect workers waiting for an admission response.
+                    drop(priority);
                     super::readiness::stop_pool(id)?;
                 }
                 let disks = layout
@@ -585,7 +593,12 @@ impl Provider for Operation {
         self.kind
     }
     fn plan(&self, params: &Value) -> Result<Value> {
-        let s = Store::review(self.mount.clone())?;
+        let priority = super::writers::priority::policy(self.kind)?;
+        let s = if priority.is_some() {
+            Store::review_policy(self.mount.clone())?
+        } else {
+            Store::review(self.mount.clone())?
+        };
         if self.kind == "smart-pool-create" {
             let req: Create = serde_json::from_value(params.clone()).map_err(invalid)?;
             s.check_new_name(&req.name)?;
