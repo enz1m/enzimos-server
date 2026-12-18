@@ -289,13 +289,6 @@ pub(super) fn initial_acl(pool: &str, folder: &super::Folder) -> Result<()> {
         "unexpected folder owner",
     )?;
     let path = format!("/proc/{}/fd/{}", std::process::id(), dir.as_raw_fd());
-    require(
-        std::fs::read_dir(&path)
-            .map_err(unavailable)?
-            .next()
-            .is_none(),
-        "existing content requires permission reconciliation",
-    )?;
     let mut roles = BTreeMap::new();
     for grant in &folder.grants {
         let id = share_uid(&grant.name_at_grant)?;
@@ -304,18 +297,53 @@ pub(super) fn initial_acl(pool: &str, folder: &super::Folder) -> Result<()> {
             "ambiguous editor UID",
         )?;
     }
-    let spec = folder_acl(&roles);
-    super::linux::command("setfacl", &["--set", &spec, &path])?;
-    fs::syncfs(&dir).map_err(unavailable)?;
-    let actual = super::linux::command("getfacl", &["-cEn", &path])?;
-    require(
-        actual
-            .lines()
-            .filter(|s| !s.is_empty())
-            .collect::<BTreeSet<_>>()
-            == spec.split(',').collect(),
-        "folder permissions differ",
-    )
+    if std::fs::read_dir(&path)
+        .map_err(unavailable)?
+        .next()
+        .is_none()
+    {
+        let spec = folder_acl(&roles);
+        super::linux::command("setfacl", &["--set", &spec, &path])?;
+        fs::syncfs(&dir).map_err(unavailable)?;
+    }
+    // A restart may require a new grant on a populated folder. Do not
+    // rewrite its ACLs or masks. Every pinned inode must still have the
+    // exact managed inheritance and a known owner.
+    let directory = managed_acl(&roles, true);
+    let regular = managed_acl(&roles, false);
+    let mut actual = vec![0u8; directory.len()];
+    walk(&dir, 0, &mut BTreeSet::new(), &mut |fd, meta| {
+        let matches = |key: &str, expected: &[u8], buf: &mut [u8]| {
+            fs::fgetxattr(fd, key, &mut *buf).is_ok_and(|n| &buf[..n] == expected)
+        };
+        let access = if meta.is_dir() { &directory } else { &regular };
+        require(
+            (meta.uid() == 0 || roles.get(&meta.uid()) == Some(&true))
+                && matches("system.posix_acl_access", access, &mut actual)
+                && (!meta.is_dir() || matches("system.posix_acl_default", &directory, &mut actual)),
+            "existing content requires permission reconciliation",
+        )
+    })
+}
+
+// Linux posix_acl_xattr.h v2. Named users keep inherited rwx/r-x bits
+// on regular files. The file owner and mask omit execute permission.
+fn managed_acl(roles: &BTreeMap<u32, bool>, directory: bool) -> Vec<u8> {
+    let mut bytes = 2u32.to_le_bytes().to_vec();
+    let mut push = |tag: u16, mode: u16, uid: u32| {
+        bytes.extend(tag.to_le_bytes());
+        bytes.extend(mode.to_le_bytes());
+        bytes.extend(uid.to_le_bytes());
+    };
+    let mode = if directory { 7 } else { 6 };
+    push(0x01, mode, u32::MAX);
+    for (&uid, &editor) in roles {
+        push(0x02, if editor { 7 } else { 5 }, uid);
+    }
+    push(0x04, 0, u32::MAX);
+    push(0x10, mode, u32::MAX);
+    push(0x20, 0, u32::MAX);
+    bytes
 }
 
 fn folder_acl(roles: &BTreeMap<u32, bool>) -> String {
@@ -347,4 +375,25 @@ fn editors_inherit_write_and_readers_only_search_and_read() {
             assert!(acl.split(',').any(|s| s == format!("{prefix}{entry}")));
         }
     }
+}
+
+#[test]
+fn existing_writer_files_require_unmodified_masks_and_named_roles() {
+    let roles = BTreeMap::from([(20000, true), (20001, false)]);
+    let dir = managed_acl(&roles, true);
+    let file = managed_acl(&roles, false);
+    assert_eq!(&file[..4], &2u32.to_le_bytes());
+    assert_eq!(&file[4..8], &[1, 0, 6, 0]);
+    assert_eq!(&file[12..16], &[2, 0, 7, 0]);
+    assert_eq!(&file[20..24], &[2, 0, 5, 0]);
+    assert_eq!(&file[36..40], &[16, 0, 6, 0]);
+    assert_eq!(&dir[36..40], &[16, 0, 7, 0]);
+    assert_ne!(
+        file,
+        managed_acl(&BTreeMap::from([(20000, true), (20001, true)]), false)
+    );
+    assert_ne!(
+        file,
+        managed_acl(&BTreeMap::from([(20000, true), (20002, false)]), false)
+    );
 }
