@@ -2,7 +2,7 @@
 //! one restore point and a boot that falls back to it.
 //!
 //! The system partition holds a btrfs file system whose subvolume `@` is the
-//! operating system: `/usr`, `/etc` and `/var` apart from logs and caches,
+//! operating system: `/usr`, `/etc` and `/var` except logs, caches and automation authority,
 //! which have subvolumes of their own. Data pools are on other disks and are
 //! never part of a restore point.
 //!

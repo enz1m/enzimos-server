@@ -262,11 +262,12 @@ pub fn kernel_options(luks_uuid: &str) -> String {
 
 /// The btrfs subvolumes of the system partition, with where they are
 /// mounted. `@` is the operating system and the only one a restore point
-/// copies; logs and caches keep their own history.
-pub const SUBVOLUMES: [(&str, &str); 3] = [
+/// copies; a rollback must never revive revoked automation grants.
+pub const SUBVOLUMES: [(&str, &str); 4] = [
     ("@", "/"),
     ("@var-log", "/var/log"),
     ("@var-cache", "/var/cache"),
+    ("@automation", "/var/lib/enzimos-server-automation"),
 ];
 
 const BTRFS_OPTIONS: &str = "rw,relatime,compress=zstd:1";
@@ -527,6 +528,7 @@ mod tests {
             "UUID=R / btrfs rw,relatime,compress=zstd:1 0 0\n\
              UUID=R /var/log btrfs rw,relatime,compress=zstd:1,subvol=/@var-log 0 0\n\
              UUID=R /var/cache btrfs rw,relatime,compress=zstd:1,subvol=/@var-cache 0 0\n\
+             UUID=R /var/lib/enzimos-server-automation btrfs rw,relatime,compress=zstd:1,subvol=/@automation 0 0\n\
              UUID=E /boot vfat rw,relatime,umask=0077 0 2\n"
         );
         let channel = serde_json::json!({"schema": 1, "channel": "alpha", "sequence": 1, "released": "2030-03-01",

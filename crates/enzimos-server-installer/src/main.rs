@@ -332,6 +332,13 @@ fn install(plan: &Plan, media: &Value) -> Result<(), String> {
             ],
         )?;
     }
+    run(
+        "chmod",
+        &[
+            "0700",
+            &format!("{TARGET}/var/lib/enzimos-server-automation"),
+        ],
+    )?;
     std::fs::create_dir_all(format!("{TARGET}/boot")).map_err(|e| e.to_string())?;
     run(
         "mount",
