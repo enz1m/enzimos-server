@@ -71,3 +71,37 @@ shell on the server, run
 Check that fingerprint independently. This grants package installation
 authority over the entire server. Physical enrollment of the automation
 authenticator does not change update keys.
+
+## Custom applications
+
+Only an administrator can request a custom application review. The dashboard
+converts supported README commands and Compose fields to a closed model.
+ServerSystem1 validates that model, resolves public images and generates the
+launch document. A digest pins content. It does not authenticate the author.
+Each review belongs to one session for ten minutes and covers the previous
+revision, requested permissions, resource identities, selected image
+digests, recipients and secret versions. An edit, image update, return to a
+previous definition or manual restart after stopping requires review again.
+
+Standard services run as assigned non-root users. They get a read-only
+image, bounded temporary storage, a quota on managed data, no capabilities
+and only the chosen managed mounts. A share grant can expose its entire
+contents, subject to file permissions. Published ports are reachable wherever
+their bind address routes. A macvlan address exposes every listener on that
+address to the LAN. The default firewall is off. Project networks do not
+block outbound access to other hosts.
+
+A privileged service, root user, host namespace, device or host path
+including the Docker socket makes the entire project full access. A root
+authenticator code approves that exact revision for supervised starts.
+Disabling full access or rotating the authenticator invalidates grants
+under the same lock used at launch and requests removal of managed root
+containers. An unavailable engine can delay cleanup. Check pending cleanup
+locally. An authorized root workload can establish independent persistence,
+modify files and escape limits. Revocation cannot undo those effects.
+
+Secret values are kept in private server state outside settings exports.
+Docker and recipient services can read them. Keep credentials out of
+commands, image names, ordinary environment fields and logs. A prior
+definition can retain its previous secrets until superseded or removed.
+See [custom app operations](docs/custom-apps.md) for recovery boundaries.

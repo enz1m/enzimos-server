@@ -1,0 +1,60 @@
+# Custom apps
+
+In Apps, open Custom and choose Add container or Paste from README. Use
+a public Linux amd64 image. For example, try this temporary HTTP service.
+
+```sh
+docker run -d -p 8080:8080 busybox:1.37 httpd -f -p 8080 -h /tmp
+```
+
+The example serves an empty directory on TCP 8080. It has no persistent
+files. A missing index can produce an HTTP error. Remove the mapping if
+you do not want that port reachable. Use a managed folder at /www and
+change the last argument to /www for a persistent document root.
+
+## What to check
+
+- Use an explicit list of command arguments. The importer never executes
+  pasted shell syntax. It rejects unsupported Compose fields, build steps,
+  aliases, duplicate keys and inherited environment files.
+- Choose a btrfs or ZFS pool and set a data limit. Every service gets its
+  own assigned user unless you explicitly request root. Map every image
+  volume. A managed folder belongs to a single service. An image that
+  initializes as root or writes outside declared storage may fail.
+- The image filesystem is read-only. Adjust temporary space at /tmp within
+  the memory budget. Use a quota-backed data folder for persistent writes.
+  The data limit excludes Docker images, historical snapshots and shared
+  folders. Leave room on the pool for them.
+- Use the secret control before review. Verify every recipient and publisher.
+  Approval pins the selected image, including its defaults. The service can
+  send data to its peers, the host, LAN and internet as routing permits.
+- Docker Hub, ghcr.io and lscr.io are the default registries. Other public
+  registries require separate confirmation. Private login, arbitrary token
+  services and redirects to unrelated hosts are unsupported.
+- To use macvlan, configure and confirm the managed LAN bridge, reserve an
+  IPv4 address outside DHCP and choose a single frontend. Remove host port
+  mappings. Every listener on the LAN address may be reachable. Switches
+  must allow multiple MAC addresses. A duplicate-address probe cannot find
+  offline devices. The host cannot directly contact that address via its
+  parent. No host shim is installed. Remove the app to release the address.
+- Full access requires local enrollment and a fresh root authenticator code.
+  Treat a root application as an administrator of the entire server.
+
+## Updates and recovery
+
+Review update resolves the current tag again. Compare the old and new
+digests and permissions. Starting a replacement stops the old project and
+takes a snapshot of its app dataset. A failed replacement can leave the
+project stopped. Review previous definition restores the last retained
+configuration, pinned images and secret versions within the same trust
+tier. It uses the current data. Confirm that the earlier software can read
+the data before approving. No database downgrade or snapshot restore is
+automatic.
+
+An app snapshot covers only managed app data. Shared folders follow their
+own backup policies. External host writes, Docker state, secrets and app
+grants are outside that snapshot. Neither system rollback nor settings
+export backs up the app dataset. Maintain an independent backup and test
+recovery before using a new image. Removal keeps app data unless you
+separately request deletion for a standard app. Snapshots can prevent ZFS
+dataset deletion. Inspect full-access data locally before removing it.
