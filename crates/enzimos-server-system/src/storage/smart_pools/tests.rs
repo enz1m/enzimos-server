@@ -705,3 +705,13 @@ fn deleted_uid_cannot_get_new_grants_after_rollback_even_if_name_matches() {
     assert!(!s.permits(&folder, &old, Some((&uid, "ben"))).unwrap());
     assert!(s.issue(&folder, &nonce().unwrap(), "ben").is_ok());
 }
+
+#[test]
+fn erased_prefix_does_not_hide_the_tail_of_either_slot() {
+    let (d, f) = disk(&member(1));
+    for (index, end) in [17 << 20, 33 << 20].into_iter().enumerate() {
+        assert!(matches!(d.slot(index).unwrap(), Slot::Empty));
+        f.write_all_at(b"x", end - 1).unwrap();
+        assert!(matches!(d.slot(index).unwrap(), Slot::Corrupt(None)));
+    }
+}

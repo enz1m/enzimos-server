@@ -10,6 +10,7 @@ use std::os::unix::fs::FileExt;
 
 const BLOCK: usize = 4096;
 const OFFSETS: [u64; 2] = [1 << 20, 17 << 20];
+const SLOT_BYTES: u64 = 16 << 20;
 const MAGIC: &[u8; 8] = b"ENZREC03";
 const CHECK: usize = BLOCK - 32;
 #[repr(align(4096))]
@@ -98,20 +99,13 @@ impl RecordDisk {
     pub(super) fn slot(&self, index: usize) -> Result<Slot> {
         let b = self.read_block(OFFSETS[index])?;
         if b.0.iter().all(|v| *v == 0) {
-            // A torn header can be entirely zero. A remaining body is
-            // evidence that this is not an unused slot.
-            return Ok(
-                if self
-                    .read_block(OFFSETS[index] + BLOCK as u64)?
-                    .0
-                    .iter()
-                    .all(|v| *v == 0)
-                {
-                    Slot::Empty
-                } else {
-                    Slot::Corrupt(None)
-                },
-            );
+            // A zeroed prefix is not proof of an empty slot. Look for
+            // remnants anywhere, including beyond a shorter replacement.
+            return Ok(if self.zero_range(OFFSETS[index], SLOT_BYTES)? {
+                Slot::Empty
+            } else {
+                Slot::Corrupt(None)
+            });
         }
         if Sha256::digest(&b.0[..CHECK])[..] != b.0[CHECK..] {
             return Ok(Slot::Corrupt(None));
@@ -199,15 +193,27 @@ impl RecordDisk {
     /// Only after a terminal decision. Verify the entire two-slot range,
     /// including old payload blocks past the last JSON frame.
     pub(super) fn slots_clear(&self) -> Result<bool> {
-        for offset in (OFFSETS[0]..OFFSETS[1] + (16 << 20)).step_by(BLOCK) {
-            if self.read_block(offset)?.0.iter().any(|b| *b != 0) {
+        self.zero_range(OFFSETS[0], 2 * SLOT_BYTES)
+    }
+
+    fn zero_range(&self, start: u64, len: u64) -> Result<bool> {
+        // Keep the address, offset and length aligned for direct I/O.
+        const WINDOW: usize = 128 << 10;
+        #[repr(align(4096))]
+        struct Window([u8; WINDOW]);
+        let mut buf = Window([0; WINDOW]);
+        for offset in (start..start + len).step_by(WINDOW) {
+            self.file
+                .read_exact_at(&mut buf.0, offset)
+                .map_err(unavailable)?;
+            if buf.0 != [0; WINDOW] {
                 return Ok(false);
             }
         }
         Ok(true)
     }
     pub(super) fn fingerprints(&self) -> Result<Vec<String>> {
-        (OFFSETS[0]..OFFSETS[1] + (16 << 20))
+        (OFFSETS[0]..OFFSETS[1] + SLOT_BYTES)
             .step_by(BLOCK)
             .map(|pos| Ok(digest(&self.read_block(pos)?.0)))
             .collect()
@@ -226,7 +232,7 @@ impl RecordDisk {
             "records changed during retirement",
         )?;
         let zero = Block([0; BLOCK]);
-        for offset in (OFFSETS[0]..OFFSETS[1] + (16 << 20)).step_by(BLOCK) {
+        for offset in (OFFSETS[0]..OFFSETS[1] + SLOT_BYTES).step_by(BLOCK) {
             self.file
                 .write_all_at(&zero.0, offset)
                 .map_err(unavailable)?;
