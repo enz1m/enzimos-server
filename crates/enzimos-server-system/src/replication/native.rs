@@ -383,11 +383,33 @@ fn token_fields(decoded: &str, name: &str, tx: &Transfer, raw: bool) -> Result<(
     }
     Ok(())
 }
+// zstream allocates the decoded nvlist size in the header before
+// decompressing it. Bound both representations before invoking it.
+fn bounded_token(token: &str) -> bool {
+    if token.len() > 8192 {
+        return false;
+    }
+    let mut parts = token.split('-');
+    let (Some("1"), Some(sum), Some(length), Some(payload), None) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) else {
+        return false;
+    };
+    !payload.is_empty()
+        && payload.len().is_multiple_of(2)
+        && sum.len() <= 16
+        && length.len() <= 16
+        && [sum, length, payload]
+            .iter()
+            .all(|v| !v.is_empty() && v.bytes().all(|c| c.is_ascii_hexdigit()))
+        && matches!(u64::from_str_radix(length, 16), Ok(1..=65536))
+}
 pub(super) fn verify_resume(token: &str, name: &str, tx: &Transfer, raw: bool) -> Result<()> {
-    if token.len() > 8192
-        || !token.starts_with("1-")
-        || !token.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
-    {
+    if !bounded_token(token) {
         return Err(invalid());
     }
     let decoded = query("/usr/bin/zstream", &["token", token])?;
@@ -475,6 +497,22 @@ impl Destination {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn token_sizes_are_bounded_before_native_decode() {
+        assert!(bounded_token("1-abc-100-12ff"));
+        for invalid in [
+            "1-abc-10001-12ff",
+            "1-a-0-12",
+            "1-abc-100-12f",
+            "1-abc-100-12ff-00",
+            "1-a-ff-",
+            "1--ff-aa",
+            "2-a-f-aa",
+            "1-+1-12-aa",
+        ] {
+            assert!(!bounded_token(invalid));
+        }
+    }
     #[test]
     fn resume_is_scoped_to_the_pinned_lineage_and_mode() {
         let t = Transfer {
