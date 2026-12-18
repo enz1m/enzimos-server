@@ -36,6 +36,7 @@
   function pick(event: Event) {
     file = (event.currentTarget as HTMLInputElement).files?.[0] ?? null;
     summary = null;
+    approve = [];
   }
 
   async function base64(f: File): Promise<string> {
@@ -63,6 +64,8 @@
     busy = true;
     try {
       data = await base64(file);
+      // Each reading is reviewed afresh: no pool stays chosen from before.
+      approve = [];
       summary = await read(code.trim(), passphrase, data);
     } catch (e) {
       fail(e);
@@ -75,7 +78,8 @@
     errors = {};
     busy = true;
     try {
-      report = await restore(code.trim(), passphrase, data, approve);
+      // Only pools this reviewed backup says wait for approval.
+      report = await restore(code.trim(), passphrase, data, approve.filter((p) => otherSystem.includes(p)));
     } catch (e) {
       fail(e);
     } finally {
@@ -139,7 +143,7 @@
         <legend>{t("restore-approve-title")}</legend>
         <p>{t("restore-approve-hint")}</p>
         {#each otherSystem as pool (pool)}
-          <label><input type="checkbox" checked={approve.includes(pool)} onchange={() => toggleApprove(pool)} />{t("restore-approve-pool", { pool })}</label>
+          <label><input type="checkbox" checked={approve.includes(pool)} disabled={busy} onchange={() => toggleApprove(pool)} />{t("restore-approve-pool", { pool })}</label>
         {/each}
       </fieldset>
     {/if}
@@ -154,7 +158,7 @@
     {/if}
     {#if errors.form}<p class="error" role="alert">{errors.form}</p>{/if}
     <div class="actions">
-      <Button onclick={() => (summary = null)} disabled={busy}>{t("restore-back")}</Button>
+      <Button onclick={() => { summary = null; approve = []; }} disabled={busy}>{t("restore-back")}</Button>
       <Button variant="primary" onclick={apply} disabled={busy || conflict.length > 0}>{busy ? t("restore-restoring") : t("restore-apply")}</Button>
     </div>
   </AuthCard>
