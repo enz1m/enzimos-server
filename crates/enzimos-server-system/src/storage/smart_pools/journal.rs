@@ -41,6 +41,38 @@ fn matches_mount(text: &str, id: &str, subvolume: u64) -> bool {
     })
 }
 
+/// Acknowledgement requires both the log fsync and atomic checkpoint.
+/// A valid prefix alone does not establish that it is the entire history.
+#[derive(Serialize, serde::Deserialize, PartialEq, Eq)]
+struct Checkpoint {
+    generation: u64,
+    length: u64,
+    chain: String,
+}
+
+impl Checkpoint {
+    fn initial(name: &str) -> Self {
+        Self {
+            generation: 0,
+            length: 0,
+            chain: digest(name.as_bytes()),
+        }
+    }
+
+    fn extend(&mut self, frame: &[u8]) -> Result<()> {
+        self.generation = self
+            .generation
+            .checked_add(1)
+            .ok_or_else(|| invalid("log exhausted"))?;
+        self.length = self
+            .length
+            .checked_add(frame.len() as u64)
+            .ok_or_else(|| invalid("log too large"))?;
+        self.chain = digest(&[self.chain.as_bytes(), frame].concat());
+        Ok(())
+    }
+}
+
 pub(super) struct Journal {
     root: File,
     mount: Option<IntentMount>,
@@ -144,6 +176,20 @@ impl Journal {
         self.private_dir(&format!("pools/{pool}"))
     }
 
+    pub fn reconcile_intents(&self, closed: impl Fn(&str) -> bool) -> Result<()> {
+        self.check()?;
+        for entry in std::fs::read_dir(self.path("intents")).map_err(unavailable)? {
+            let item = entry.map_err(unavailable)?;
+            if let Some(tx) = item.file_name().to_str()
+                && crate::operation::valid_id(tx)
+                && closed(tx)
+            {
+                self.close_intent(tx)?;
+            }
+        }
+        self.trim_closed()
+    }
+
     // Only copies explicitly marked closed are eligible for eviction.
     // The append-only log retains every intent and its terminal event.
     pub fn close_intent(&self, tx: &str) -> Result<()> {
@@ -154,6 +200,11 @@ impl Journal {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(unavailable(e)),
         }
+        self.trim_closed()
+    }
+
+    fn trim_closed(&self) -> Result<()> {
+        let dir = self.path("intents");
         let mut closed = Vec::new();
         for entry in std::fs::read_dir(&dir).map_err(unavailable)? {
             let item = entry.map_err(unavailable)?;
@@ -232,7 +283,8 @@ impl Journal {
             .open(&path)
             .map_err(unavailable)?;
         f.sync_all().map_err(unavailable)?;
-        sync_parent(&path)
+        sync_parent(&path)?;
+        self.replace(&format!("{name}.head"), &Checkpoint::initial(name))
     }
 
     pub fn replenish(&self) -> Result<()> {
@@ -306,6 +358,13 @@ impl Journal {
             .open(self.path(name))
             .map_err(unavailable)?;
         let offset = f.metadata().map_err(unavailable)?.len();
+        let anchor = format!("{name}.head");
+        let mut checkpoint: Checkpoint = self.single(&anchor)?;
+        require(
+            offset == checkpoint.length,
+            "log length changed before append",
+        )?;
+        checkpoint.extend(&bytes)?;
         // Under the exclusive store lock a short append can be retried at
         // precisely the same offset. Never issue an abort on sync ambiguity.
         let write = || f.write_all_at(&bytes, offset).and_then(|_| f.sync_all());
@@ -313,10 +372,41 @@ impl Journal {
             self.emergency(e)?;
             write().map_err(unavailable)?;
         }
-        Ok(())
+        self.replace(&anchor, &checkpoint)
     }
 
     pub fn scan<T: Serialize + DeserializeOwned>(
+        &self,
+        name: &str,
+        mut accept: impl FnMut(T) -> Result<()>,
+    ) -> Result<()> {
+        let anchor = format!("{name}.head");
+        let checkpoint: Checkpoint = self.single(&anchor)?;
+        let mut seen = Checkpoint::initial(name);
+        self.read_frames(name, |event: T| {
+            if seen.generation == checkpoint.generation {
+                require(seen == checkpoint, "divergent log prefix")?;
+            }
+            require(
+                seen.generation <= checkpoint.generation,
+                "log too far ahead",
+            )?;
+            seen.extend(&frame(&event)?)?;
+            accept(event)
+        })?;
+        if seen != checkpoint {
+            // Exactly one fully validated and synced frame can lead its
+            // checkpoint. Complete that interrupted append before continuing.
+            require(
+                seen.generation > checkpoint.generation,
+                "log truncated or divergent",
+            )?;
+            self.replace(&anchor, &seen)?;
+        }
+        Ok(())
+    }
+
+    fn read_frames<T: Serialize + DeserializeOwned>(
         &self,
         name: &str,
         mut accept: impl FnMut(T) -> Result<()>,
@@ -353,7 +443,7 @@ impl Journal {
 
     pub fn single<T: Serialize + DeserializeOwned>(&self, name: &str) -> Result<T> {
         let mut value = None;
-        self.scan(name, |v| {
+        self.read_frames(name, |v| {
             require(value.replace(v).is_none(), "duplicate journal entry")
         })?;
         value.ok_or_else(|| invalid("missing journal entry"))

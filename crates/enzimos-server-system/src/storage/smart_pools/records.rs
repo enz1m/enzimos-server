@@ -208,6 +208,7 @@ pub struct Revision {
     pub installation: String,
     pub generation: u64,
     pub writer_epoch: u64,
+    pub grant_epoch: u64,
     pub txid: String,
     pub parent: Option<String>,
     pub digest: String,
@@ -223,6 +224,7 @@ impl Revision {
                 && valid_id(&self.txid)
                 && hash(&self.digest)
                 && (1..=MAX_EPOCH).contains(&self.generation)
+                && self.grant_epoch <= MAX_EPOCH
                 && self.writer_epoch == self.generation
                 && match &self.parent {
                     None => self.generation == 1,

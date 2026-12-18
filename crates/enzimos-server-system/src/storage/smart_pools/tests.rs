@@ -383,6 +383,7 @@ fn planned_limits_inclusive() {
             installation: s.installation().into(),
             generation: 1,
             writer_epoch: 1,
+            grant_epoch: 0,
             txid: nonce().unwrap(),
             parent: None,
             digest: digest(b"x"),
@@ -468,4 +469,77 @@ fn owner_can_supersede_a_decision_after_loss_or_torn_finish_even_across_another_
             assert!(resolve(&mut s).is_err());
         }
     }
+}
+
+#[test]
+fn exact_log_prefixes_cannot_revive_access_or_a_destroyed_pool() {
+    for grants in [true, false] {
+        let (dir, mut s, p, l, d, _) = setup();
+        let uid = nonce().unwrap();
+        let folder = nonce().unwrap();
+        let grant = s.issue(&folder, &uid, "user").unwrap();
+        let r = create(&mut s, &p, &l, &d).unwrap();
+        let name = if grants {
+            "accounts/revocations".to_string()
+        } else {
+            format!("pools/{p}/decisions.log")
+        };
+        let path = dir.path().join(name);
+        let prefix = std::fs::read(&path).unwrap();
+        s.revoke(&uid, AccountEvent::Deleted).unwrap();
+        s.tombstone(&r, &digest(b"destroy")).unwrap();
+        drop(s);
+        for bytes in [&prefix[..], &[]] {
+            std::fs::write(&path, bytes).unwrap();
+            let mut s = Store::fixture(dir.path(), false).unwrap();
+            if grants {
+                assert!(s.permits(&folder, &grant, Some((&uid, "user"))).is_err());
+                assert!(s.issue(&folder, &uid, "user").is_err());
+            } else {
+                assert!(s.assemble(&p, &d).is_err());
+                assert!(s.expected_members(&p).is_err());
+            }
+        }
+    }
+}
+
+#[test]
+fn replay_repairs_a_one_frame_checkpoint_lag_and_closes_orphan_copies() {
+    let (dir, mut s, p, l, d, _) = setup();
+    let uid = nonce().unwrap();
+    let folder = nonce().unwrap();
+    let grant = s.issue(&folder, &uid, "user").unwrap();
+    let r = create(&mut s, &p, &l, &d).unwrap();
+    let copy = dir.path().join("intents").join(&r.txid);
+    std::fs::rename(copy.with_extension("closed"), &copy).unwrap();
+    let heads = [
+        dir.path().join("accounts/revocations.head"),
+        dir.path().join(format!("pools/{p}/decisions.log.head")),
+    ];
+    let stale = heads.each_ref().map(|h| std::fs::read(h).unwrap());
+    s.revoke(&uid, AccountEvent::Disabled).unwrap();
+    s.tombstone(&r, &digest(b"owner")).unwrap();
+    drop(s);
+    let latest = heads.each_ref().map(|h| std::fs::read(h).unwrap());
+    for (h, bytes) in heads.iter().zip(stale) {
+        std::fs::write(h, bytes).unwrap();
+    }
+    let mut s = Store::fixture(dir.path(), false).unwrap();
+    assert!(!s.permits(&folder, &grant, Some((&uid, "user"))).unwrap());
+    assert_eq!(s.assemble(&p, &d).unwrap(), Assembly::Destroyed);
+    assert_eq!(heads.each_ref().map(|h| std::fs::read(h).unwrap()), latest);
+    assert!(copy.with_extension("closed").exists());
+    assert!(!copy.exists());
+}
+
+#[test]
+fn media_refuses_an_older_account_store_even_with_matching_old_checkpoint() {
+    let (dir, mut s, p, l, d, _) = setup();
+    let path = dir.path().join("accounts/revocations.head");
+    let empty = std::fs::read(&path).unwrap();
+    s.revoke(&nonce().unwrap(), AccountEvent::Deleted).unwrap();
+    create(&mut s, &p, &l, &d).unwrap();
+    std::fs::write(path, empty).unwrap();
+    std::fs::write(dir.path().join("accounts/revocations"), []).unwrap();
+    assert!(s.assemble(&p, &d).is_err());
 }

@@ -101,6 +101,7 @@ impl History {
                         && r.installation == self.installation
                         && hash(&intent.plan_digest)
                         && r.generation == self.tip().map_or(1, |p| p.generation + 1)
+                        && self.tip().is_none_or(|p| r.grant_epoch >= p.grant_epoch)
                         && r.parent == self.tip().map(|p| p.digest.clone())
                         && !self.decisions.contains_key(&r.txid)
                         && !self.aborts.contains_key(&r.txid),
@@ -235,6 +236,11 @@ impl Store {
                 "head outside decision chain",
             )?;
         }
+        self.journal.reconcile_intents(|id| {
+            h.aborts.contains_key(id)
+                || (h.decisions.contains_key(id)
+                    && !(h.unfinished && h.tip().is_some_and(|r| r.txid == id)))
+        })?;
         Ok(h)
     }
 
@@ -266,7 +272,11 @@ impl Store {
             self.journal.replace(&head(pool), &h.head)?;
         }
         if !h.destroyed {
-            self.grants()?;
+            let grants = self.grants()?;
+            require(
+                h.tip().is_none_or(|r| r.grant_epoch <= grants.epoch),
+                "account ledger older than disk decision",
+            )?;
         }
         let result = assembly::assemble(&h, devices)?;
         if h.unfinished
@@ -409,7 +419,13 @@ impl Store {
         let bytes = encode(layout)?;
         require(bytes.len() <= MAX_BODY, "pool records full")?;
         let generation = expected.map_or(1, |r| r.generation + 1);
+        let grant_epoch = self.grants()?.epoch;
+        require(
+            expected.is_none_or(|r| r.grant_epoch <= grant_epoch),
+            "account ledger rollback",
+        )?;
         let revision = Revision {
+            grant_epoch,
             pool: pool.into(),
             installation: self.installation.clone(),
             generation,
