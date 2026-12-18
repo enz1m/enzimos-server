@@ -56,7 +56,7 @@ fn blank_space(m: &Member) -> Space {
 }
 
 impl Create {
-    pub fn plan(&self, state: &StateFiles) -> Result<Value> {
+    pub fn plan(&self, store: &Store, state: &StateFiles) -> Result<Value> {
         require(
             valid_name(&self.name) && (1..=32).contains(&self.disks.len()),
             "invalid pool or disk count",
@@ -70,7 +70,8 @@ impl Create {
                     .map_err(super::unavailable)?,
             "pool name in use",
         )?;
-        let disks = pools::select_empty(&self.disks, &inventory::gather(&durable)?)?;
+        let disks =
+            pools::select_empty(&self.disks, &inventory::gather_with(&durable, Some(store))?)?;
         let contents = erase::review(&disks)?;
         let mut members = Vec::new();
         for disk in disks {
@@ -226,7 +227,8 @@ impl Store {
                     .map_err(super::unavailable)?,
             "pool name in use",
         )?;
-        let checked = pools::select_empty(&req.disks, &inventory::gather(&durable)?)?;
+        let checked =
+            pools::select_empty(&req.disks, &inventory::gather_with(&durable, Some(self))?)?;
         require(
             !members.is_empty()
                 && members.len() <= 32
@@ -614,6 +616,7 @@ fn ensure_area(
 
 use super::jobs::{Job, Observation, Provider, Step};
 pub(super) fn reserve(
+    store: &Store,
     state: &StateFiles,
     pool: &str,
     l: &Layout,
@@ -625,7 +628,7 @@ pub(super) fn reserve(
         let id = p["disk"].as_str().ok_or_else(|| invalid("missing disk"))?;
         let disks = pools::select_empty(
             &[id.to_owned()],
-            &inventory::gather(&state.durable_checked()?)?,
+            &inventory::gather_with(&state.durable_checked()?, Some(store))?,
         )?;
         require(
             p["confirm"] == disks[0].serial

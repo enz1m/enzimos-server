@@ -279,6 +279,23 @@ impl Store {
         self.activate_view(pool, rescue, false)
     }
 
+    // Only a completed recovery can retire the read-only mounts it left
+    // behind. Never promote a read-only mount during ordinary discovery.
+    pub(super) fn after_repair(&mut self, pool: &str) -> Result<()> {
+        let layout = self.verified_layout(pool)?;
+        if !degraded(&layout) {
+            for a in &layout.areas {
+                let dir = path(pool, &a.fs_uuid);
+                if mounted(&dir, &a.fs_uuid, 5)? && option(&dir, "ro")? {
+                    super::readiness::stop_pool(pool)?;
+                    command("umount", &[&dir])?;
+                }
+            }
+        }
+        self.activate(pool, false)?;
+        Ok(())
+    }
+
     pub(super) fn activate_view(
         &mut self,
         pool: &str,
@@ -371,6 +388,7 @@ impl Store {
             )?;
             report(pool, m)?;
         }
+        let pool_degraded = degraded(&layout);
         let mut statuses = Vec::new();
         for a in &layout.areas {
             let degraded = a
@@ -399,7 +417,7 @@ impl Store {
             }
             let verified = probe(pool, &layout, a)?;
             let dir = path(pool, &a.fs_uuid);
-            let readonly = rescue || degraded || !verified.status.writable;
+            let readonly = rescue || pool_degraded || !verified.status.writable;
             if rescue {
                 let mounted_ids = command("findmnt", &["-rn", "-o", "UUID"])?;
                 require(
@@ -492,6 +510,14 @@ fn option(dir: &str, key: &str) -> Result<bool> {
             .split(',')
             .any(|v| v == key),
     )
+}
+
+pub(super) fn degraded(layout: &Layout) -> bool {
+    layout.areas.iter().any(|a| {
+        a.legs
+            .iter()
+            .any(|leg| layout.retired.iter().any(|m| m.records_guid == *leg))
+    })
 }
 
 pub(super) fn writable(pool: &str, l: &Layout) -> Result<()> {

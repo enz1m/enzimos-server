@@ -239,7 +239,7 @@ impl Store {
         Self::load(Journal::open_mode(mount, true)?)?.activate_view(pool, true, true)
     }
 
-    pub(super) fn review(mount: IntentMount) -> Result<Self> {
+    pub(crate) fn review(mount: IntentMount) -> Result<Self> {
         let mut journal = Journal::open(mount)?;
         journal.review = true;
         Self::load(journal)
@@ -782,6 +782,21 @@ impl Store {
 
     /// Supply the enabled account currently looked up in the account
     /// store. A missing or unreadable ledger must prevent publication.
+    // One verified revocation scan per inventory, independent of how many
+    // folders are present. A copy on a member can predate a revocation.
+    pub(super) fn issued_filter(&self) -> Result<impl Fn(&str, &SmartGrant) -> bool + '_> {
+        let grants = self.grants()?;
+        Ok(move |folder: &str, grant: &SmartGrant| {
+            grant.installation_id == self.installation
+                && grants
+                    .issued
+                    .get(&(grant.account_uid.clone(), folder.into()))
+                    .is_some_and(|(epoch, name)| {
+                        *epoch == grant.epoch && name == &grant.name_at_grant
+                    })
+        })
+    }
+
     pub fn permits(
         &self,
         folder: &str,
@@ -791,13 +806,8 @@ impl Store {
         let Some((uid, name)) = enabled_account else {
             return Ok(false);
         };
-        Ok(grant.installation_id == self.installation
-            && uid == grant.account_uid
+        Ok(uid == grant.account_uid
             && name == grant.name_at_grant
-            && self
-                .grants()?
-                .issued
-                .get(&(uid.into(), folder.into()))
-                .is_some_and(|(epoch, n)| *epoch == grant.epoch && n == name))
+            && self.issued_filter()?(folder, grant))
     }
 }

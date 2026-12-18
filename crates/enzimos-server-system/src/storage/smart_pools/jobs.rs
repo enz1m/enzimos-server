@@ -551,6 +551,49 @@ impl Store {
         self.record_job(pool, &mut log, Change::CancelAdd(job.id))
     }
 
+    // This predicate is shared by status and reviewed job control. Never run
+    // conversion or another write as part of computing an available action.
+    pub(super) fn stopped_action(&self, job: &Job) -> Result<&'static str> {
+        let h = self.history(&job.pool)?;
+        let log = self.job_log(&job.pool)?;
+        require(log.active.as_ref() == Some(job), "job changed")?;
+        if h.destroyed {
+            require(
+                job.operation == SmartOperation::SmartPoolDestroy,
+                "invalid tombstone",
+            )?;
+            return Ok("resume");
+        }
+        let lost = self.check_loss(&job.pool).is_err()
+            || h.head.as_ref().is_some_and(|head| {
+                head.required
+                    .iter()
+                    .any(|m| !std::path::Path::new(&m.disk.by_id).exists())
+            });
+        if lost && job.recoverable() && (job.base.as_ref() == h.tip() || h.decided_job(job)) {
+            return Ok("adjudicate");
+        }
+        if job.base.as_ref() == h.tip() && h.settled() {
+            match job.operation {
+                SmartOperation::SmartPoolDiskRemove
+                    if log.entered
+                        && !lost
+                        && super::topology::verify_stop(job, log.cursor).is_ok() =>
+                {
+                    return Ok("cancel");
+                }
+                SmartOperation::SmartPoolDiskAdd => return Ok("cancel"),
+                SmartOperation::SmartPoolScrub | SmartOperation::SmartFolderPurgeDeleted
+                    if lost =>
+                {
+                    return Ok("cancel");
+                }
+                _ => {}
+            }
+        }
+        Ok(if lost { "inspect" } else { "resume" })
+    }
+
     pub fn cancel_job(&mut self, pool: &str, id: &str) -> Result<()> {
         let mut log = self.job_log(pool)?;
         require(

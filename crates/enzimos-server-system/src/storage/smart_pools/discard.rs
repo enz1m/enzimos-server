@@ -160,6 +160,8 @@ impl Store {
             super::failpoint("discard-flush")?;
             device.sync_all().map_err(super::unavailable)?;
         }
-        self.end_job(j)
+        self.end_job(j)?;
+        drop(disks);
+        self.after_repair(pool)
     }
 }

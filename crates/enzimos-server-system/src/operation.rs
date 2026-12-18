@@ -193,6 +193,13 @@ impl Store {
         self.records.get(id)
     }
 
+    pub(crate) fn smart_activity(&self) -> Option<Value> {
+        self.records.values().filter(|r| r.operation.starts_with("smart-pool-") || r.operation.starts_with("smart-folder-") || r.operation=="smart-fast-discard")
+            .filter(|r|matches!(r.state,State::Running|State::Queued))
+            .min_by_key(|r|(r.state != State::Running,r.updated_at))
+            .map(|r|serde_json::json!({"id":r.id,"kind":r.operation,"pool":r.plan["params"]["pool"],"state":r.state,"progress":r.progress}))
+    }
+
     /// Queued operations, oldest first; the service resumes these at start.
     pub fn queued(&self) -> Vec<String> {
         let mut queued: Vec<&Record> = self

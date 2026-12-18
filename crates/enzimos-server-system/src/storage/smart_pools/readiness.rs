@@ -18,6 +18,8 @@ pub const INCLUDE: &str = "/run/enzimos-server-system/smart/smb-smart.conf";
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Binding {
+    #[serde(default)]
+    pool_id: String,
     pool: String,
     folder: Folder,
     mount_id: u64,
@@ -154,6 +156,36 @@ fn reload() -> Result<()> {
     )
 }
 
+pub(super) fn publication(
+    pool_id: &str,
+    pool: &str,
+    folder: &super::Folder,
+) -> Result<Vec<String>> {
+    let _lock = runtime()?;
+    if !active()?.contains(&folder.id) {
+        return Ok(vec![]);
+    }
+    let binding = read(&folder.id)?;
+    require(
+        binding.pool_id == pool_id && binding.pool == pool && binding.folder == *folder,
+        "publication changed",
+    )?;
+    binding.verify(&folder.id)?;
+    command("systemctl", &["is-active", "--quiet", &unit(&folder.id)])?;
+    command("systemctl", &["is-active", "--quiet", "smb.service"])?;
+    require(
+        std::fs::read_to_string(INCLUDE)
+            .map_err(unavailable)?
+            .contains(&binding.render())
+            && std::fs::read_to_string("/etc/samba/smb.conf")
+                .map_err(unavailable)?
+                .lines()
+                .any(|l| l.trim() == format!("include = {INCLUDE}")),
+        "sharing configuration changed",
+    )?;
+    Ok(binding.users.into_values().collect())
+}
+
 pub fn check(id: &str) -> Result<()> {
     let _lock = runtime()?;
     read(id)?.verify(id)
@@ -190,7 +222,7 @@ pub(super) fn stop_pool(pool: &str) -> Result<()> {
         tracked()?
     };
     for id in ids {
-        if read(&id).is_ok_and(|b| b.pool == pool) {
+        if read(&id).is_ok_and(|b| b.pool_id.is_empty() || b.pool_id == pool) {
             stop(&id)?;
         }
     }
@@ -269,6 +301,7 @@ impl Store {
             matches!(self.reconcile(&revision.pool)?,super::Assembly::Ready{revision:r,..} if r==*revision),
             "pool not ready",
         )?;
+        super::activation::writable(&revision.pool, layout)?;
         let f = layout
             .folders
             .iter()
@@ -324,6 +357,7 @@ impl Store {
             )?;
         }
         let b = Binding {
+            pool_id: revision.pool.clone(),
             pool: layout.name.clone(),
             folder: f.clone(),
             mount_id: mount_id(&path)?,
@@ -446,6 +480,7 @@ fn runtime_share_is_bound_to_the_recorded_uid_and_folder() {
     let id = super::nonce().unwrap();
     let uid = super::nonce().unwrap();
     let mut b = Binding {
+        pool_id: super::nonce().unwrap(),
         pool: "pool".into(),
         mount_id: 18,
         users: BTreeMap::from([(uid.clone(), "anna".into())]),
@@ -495,6 +530,9 @@ impl Store {
                 let super::Assembly::Ready { revision, layout } = self.reconcile(&pool)? else {
                     return Ok(());
                 };
+                if super::activation::degraded(&layout) {
+                    return Ok(());
+                }
                 for f in &layout.folders {
                     if f.retained_until.is_some() || f.grants.is_empty() {
                         continue;

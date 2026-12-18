@@ -368,6 +368,7 @@ impl Provider for Linux {
                 erase::resume_wipe(&m.disk, [&m.records_guid, &m.data_guid], saved, |receipt| {
                     store.journal.replace(&path, receipt)
                 })?;
+                super::failpoint("erase-complete")?;
                 self.erased.insert(id.clone());
             }
             _ => super::folders::apply(j, step)?,

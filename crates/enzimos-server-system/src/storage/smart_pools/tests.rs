@@ -199,6 +199,12 @@ fn cannot_resurrect_retired_or_destroyed_members() {
         s.commit(&p, Some(&r), SmartPoolDiskAdd, &plan, &original, &d)
             .is_err()
     );
+    // A disconnected or returning retiree cannot become a Classic erase
+    // target just because the newest decision excludes it.
+    assert_eq!(
+        s.protected_disks().unwrap(),
+        original.members.iter().map(|m| m.disk.id.clone()).collect()
+    );
     assert!(s.tombstone(&first, &plan).is_err());
     s.tombstone(&r, &plan).unwrap();
     drop(s);

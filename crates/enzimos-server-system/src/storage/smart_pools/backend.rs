@@ -42,6 +42,40 @@ struct Operation {
     state: StateFiles,
 }
 
+impl Store {
+    pub(crate) fn protected_disks(&self) -> Result<BTreeSet<String>> {
+        let mut ids = BTreeSet::new();
+        for pool in self.enrolled_pools()? {
+            let h = self.history(&pool)?;
+            let job = self.pending_job(&pool)?;
+            if h.destroyed && job.is_none() {
+                continue;
+            }
+            if let Some(head) = h.head.or(h.origin) {
+                ids.extend(
+                    head.required
+                        .into_iter()
+                        .chain(head.retired)
+                        .map(|m| m.disk.id),
+                );
+            } else {
+                let initial: Value = self.journal.single(&format!("pools/{pool}/provision"))?;
+                let members: Vec<super::Member> =
+                    serde_json::from_value(initial["members"].clone()).map_err(invalid)?;
+                ids.extend(members.into_iter().map(|m| m.disk.id));
+            }
+            if let Some(j) = job {
+                for step in j.steps {
+                    if let super::jobs::Step::NewDisk { member } = step {
+                        ids.insert(member.disk.id);
+                    }
+                }
+            }
+        }
+        Ok(ids)
+    }
+}
+
 impl Operation {
     fn review(&self, s: &Store, params: &Value) -> Result<Value> {
         if self.kind == "smart-pool-import" {
@@ -109,46 +143,25 @@ impl Operation {
         }
         if self.kind == "smart-pool-job-control" {
             let j = s.pending_job(id)?.ok_or_else(|| invalid("no active job"))?;
-            if j.recoverable() {
-                require(
-                    s.check_loss(id).is_ok()
-                        && h.head.as_ref().is_some_and(|head| {
-                            head.required
-                                .iter()
-                                .all(|m| Path::new(&m.disk.by_id).exists())
-                        }),
-                    "review surviving members first",
-                )?;
-            }
+            let action = s.stopped_action(&j)?;
             require(
                 params["job"] == j.id
-                    && matches!(params["action"].as_str(), Some("resume" | "cancel")),
-                "unexpected job control",
+                    && matches!(action, "resume" | "cancel")
+                    && params["action"] == action,
+                "job recovery action changed",
             )?;
-            return Ok(json!({"params":params,"job":j,"installation":s.installation()}));
+            return Ok(
+                json!({"params":params,"job":j,"revision":h.tip(),"installation":s.installation()}),
+            );
         }
         let interrupted = s.pending_job(id)?;
+        require(!h.destroyed, "pool destroyed")?;
         if let Some(job) = &interrupted {
             require(
-                job.recoverable()
-                    && (s.check_loss(id).is_err()
-                        || job
-                            .layout
-                            .members
-                            .iter()
-                            .any(|m| !Path::new(&m.disk.by_id).exists())),
+                self.kind == "smart-pool-adjudicate" && s.stopped_action(job)? == "adjudicate",
                 "resume the active job",
             )?;
         }
-        require(
-            (interrupted.is_none()
-                || (self.kind == "smart-pool-adjudicate"
-                    && interrupted.as_ref().is_some_and(|j| {
-                        j.recoverable() && (j.base.as_ref() == h.tip() || h.decided_job(j))
-                    })))
-                && !h.destroyed,
-            "job active or pool destroyed",
-        )?;
         let head = h
             .head
             .as_ref()
@@ -167,6 +180,11 @@ impl Operation {
             require(
                 !ids.is_empty() && ids.len() == chosen.len() && chosen.is_subset(&selected),
                 "unknown or duplicate survivor",
+            )?;
+            let decision = decision_inventory(s, id)?;
+            require(
+                decision["review"]["keep"] == params["keep"] && decision["offlineReady"] == true,
+                "verified survivors or offline prerequisites changed",
             )?;
             selected = chosen;
         } else {
@@ -223,16 +241,32 @@ impl Operation {
                 }
             }
         }
-        if self.kind.starts_with("smart-folder-")
-            || matches!(
-                self.kind,
-                "smart-pool-scrub"
-                    | "smart-pool-grow"
-                    | "smart-pool-area-create"
-                    | "smart-pool-reassign-owners"
-            )
-        {
-            super::activation::writable(id, &layout)?;
+        if !owner {
+            let degraded = super::activation::degraded(&layout);
+            if degraded {
+                let choice = repair_choice(id, &layout)?;
+                let allowed = match self.kind {
+                    "smart-fast-discard" => {
+                        choice["action"] == "discard-fast" && params["area"] == choice["area"]
+                    }
+                    "smart-pool-disk-add" => choice["action"] == "add",
+                    "smart-pool-disk-replace" | "smart-pool-disk-rejoin" => {
+                        choice["action"] == "replace"
+                            && params["member"] == choice["member"]
+                            && choice["targets"]
+                                .as_array()
+                                .is_some_and(|targets| targets.contains(&params["target"]))
+                    }
+                    _ => false,
+                };
+                require(allowed, "repair the degraded pool before ordinary changes")?;
+            } else {
+                super::activation::writable(id, &layout)?;
+                require(
+                    inventory(s, id, &layout, &revision)?["health"] == "ok",
+                    "pool not verified writable",
+                )?;
+            }
         }
         if self.kind == "smart-pool-reassign-owners" {
             let steps = super::audit::owners(id, &layout, params)?;
@@ -262,7 +296,7 @@ impl Operation {
         }
         if matches!(self.kind, "smart-pool-area-create" | "smart-pool-disk-add") {
             let reservation =
-                super::provision::reserve(&self.state, id, &layout, params, self.kind)?;
+                super::provision::reserve(s, &self.state, id, &layout, params, self.kind)?;
             return Ok(
                 json!({"params":params,"revision":revision,"layout":layout,"operation":self.kind,"reservation":reservation}),
             );
@@ -379,7 +413,11 @@ impl Operation {
                     &layout,
                     &disks,
                 )?;
+                drop(disks);
                 s.follow_decision(id)?;
+                if s.pending_job(id)?.is_none() {
+                    s.activate(id, false)?;
+                }
                 return Ok(json!(decided));
             }
             "smart-pool-area-create" | "smart-pool-disk-add" => {
@@ -476,7 +514,7 @@ impl Provider for Operation {
         if self.kind == "smart-pool-create" {
             let req: Create = serde_json::from_value(params.clone()).map_err(invalid)?;
             s.check_new_name(&req.name)?;
-            let mut plan = req.plan(&self.state)?;
+            let mut plan = req.plan(&s, &self.state)?;
             plan["installation"] = json!(s.installation());
             return Ok(plan);
         }
@@ -489,6 +527,30 @@ impl Provider for Operation {
                 .await
                 .map_err(super::unavailable)?
         })
+    }
+}
+
+#[test]
+fn stopped_status_is_bound_to_the_job_and_distinguishes_replay() {
+    for (state, expected) in [
+        ("destroyed", "resume"),
+        ("fenced", "cancel"),
+        ("needsReplay", "inspect"),
+        ("needsDecision", "adjudicate"),
+    ] {
+        let mut v = json!({"pool":"p","revision":{"generation":4},"recordState":state,"decision":{"review":{"keep":["m"]}}});
+        if matches!(state, "destroyed" | "fenced") {
+            v["job"] = json!({"id":"j","kind":"smart-pool-disk-remove"});
+            v["nextAction"] = json!(expected);
+        }
+        let g = guidance(&v);
+        assert_eq!(g["action"], expected);
+        assert_eq!(g["revision"], v["revision"]);
+        assert_eq!(g["job"], v["job"]["id"]);
+        assert_eq!(g["pool"], "p");
+        for key in ["reason", "prerequisite", "effect"] {
+            assert!(!g[key].as_str().unwrap().is_empty());
+        }
     }
 }
 
@@ -645,9 +707,35 @@ fn inventory(
     } else {
         SmartHealth::Ok
     };
-    let folders=layout.folders.iter().map(|f|json!({"id":f.id,"name":f.name,"area":f.area,"retainedUntil":f.retained_until,"snapshots":f.snapshots.len()})).collect::<Vec<_>>();
+    if health != SmartHealth::Ok {
+        for area in &mut areas {
+            area.writable = false;
+        }
+    }
+    let issued = s.issued_filter()?;
+    let folders = layout
+        .folders
+        .iter()
+        .map(|f| {
+            let grants = f
+                .grants
+                .iter()
+                .filter(|g| issued(&f.id, g))
+                .collect::<Vec<_>>();
+            let publication = super::readiness::publication(id, &layout.name, f)
+                .ok()
+                .filter(|users| {
+                    users
+                        .iter()
+                        .all(|u| grants.iter().any(|g| &g.name_at_grant == u))
+                });
+            json!({"id":f.id,"name":f.name,"area":f.area,"retainedUntil":f.retained_until,
+               "retainedFrom":f.retained_from,"snapshots":f.snapshots.len(),"grants":grants,
+               "recordedGrants":f.grants.len(),"publication":publication})
+        })
+        .collect::<Vec<_>>();
     Ok(
-        json!({"name":layout.name,"health":health,"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
+        json!({"name":layout.name,"members":layout.members,"retired":layout.retired,"bindings":layout.areas,"health":health,"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
     )
 }
 
@@ -688,10 +776,196 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
         .iter()
         .map(|d| &d.member.records_guid)
         .collect::<Vec<_>>();
-    let choice=s.resolution(id,&verified).ok().map(|(_,l)|json!({"kind":"smart-pool-adjudicate","pool":id,"keep":keep,"confirm":l.name,"requiresOffline":true}));
+    let resolved = s.resolution(id, &verified).ok().map(|(_, l)| l);
+    let mut offline = false;
+    let mut affected = None;
+    if let Some(l) = &resolved {
+        let mounted = super::linux::command("findmnt", &["-rn", "-o", "UUID"])?;
+        offline = l
+            .areas
+            .iter()
+            .all(|a| !mounted.lines().any(|uuid| uuid.trim() == a.fs_uuid));
+        for m in head
+            .required
+            .iter()
+            .filter(|m| !keep.contains(&&m.records_guid))
+        {
+            for a in &l.areas {
+                offline &= !Path::new(&super::activation::lv_path(id, m, &a.fs_uuid))
+                    .try_exists()
+                    .map_err(super::unavailable)?;
+            }
+        }
+        affected = Some(
+            l.folders
+                .iter()
+                .filter(|f| {
+                    l.areas.iter().any(|a| {
+                        a.fs_uuid == f.area && a.legs.iter().any(|leg| !keep.contains(&leg))
+                    })
+                })
+                .map(|f| &f.name)
+                .collect::<Vec<_>>(),
+        );
+    }
+    let choice=resolved.as_ref().map(|l|json!({"kind":"smart-pool-adjudicate","pool":id,"keep":keep,"confirm":l.name,"requiresOffline":true}));
     Ok(
-        json!({"expected":members,"retired":head.retired,"verified":keep,"review":choice,"revision":head.revision}),
+        json!({"expected":members,"retired":head.retired,"verified":keep,"review":choice,"revision":head.revision,"offlineReady":offline,"affected":affected}),
     )
+}
+
+fn repair_choice(pool: &str, l: &super::Layout) -> Result<Value> {
+    use enzimos_server_protocol::SmartPreset;
+    if let Some(a) = l.areas.iter().find(|a| {
+        a.preset == SmartPreset::Fast
+            && a.legs
+                .iter()
+                .any(|id| l.retired.iter().any(|m| &m.records_guid == id))
+    }) {
+        return Ok(json!({"action":"discard-fast","area":a.fs_uuid}));
+    }
+    let Some(m) = l
+        .retired
+        .iter()
+        .find(|m| l.areas.iter().any(|a| a.legs.contains(&m.records_guid)))
+    else {
+        return Ok(Value::Null);
+    };
+    let mut targets = Vec::new();
+    for spare in l
+        .members
+        .iter()
+        .filter(|d| !l.areas.iter().any(|a| a.legs.contains(&d.records_guid)))
+    {
+        let p = json!({"member":m.records_guid,"target":spare.records_guid,"confirm":m.disk.serial,"acceptSingleSurvivor":true});
+        let (_, steps) = super::topology::plan(l, &p, "smart-pool-disk-replace")?;
+        if super::topology::capacity(pool, l, &steps).is_ok() {
+            targets.push(&spare.records_guid);
+        }
+    }
+    let single = l.areas.iter().any(|a| {
+        a.legs.contains(&m.records_guid)
+            && a.legs
+                .iter()
+                .filter(|id| l.retired.iter().any(|d| d.records_guid == **id))
+                .count()
+                == 2
+    });
+    Ok(
+        json!({"action":if targets.is_empty(){"add"}else{"replace"},"member":m.records_guid,"targets":targets,"single":single}),
+    )
+}
+
+fn guidance(v: &Value) -> Value {
+    let state = v["recordState"].as_str().unwrap_or("unknown");
+    let explicit = v["nextAction"]
+        .as_str()
+        .or(v["provision"]["action"].as_str())
+        .or(v["repair"]["action"].as_str());
+    let action = explicit.unwrap_or_else(|| {
+        if v["decision"]["review"].is_object() && state != "needsReplay" {
+            "adjudicate"
+        } else if state == "enrolled" && v["inventory"]["health"] == "ok"
+            || state == "destroyed" && v["job"].is_null()
+        {
+            "none"
+        } else {
+            "inspect"
+        }
+    });
+    let action = if action == "adjudicate" && !v["decision"]["review"].is_object() {
+        "inspect"
+    } else {
+        action
+    };
+    let (reason, prerequisite, effect) = match action {
+        "adjudicate" => (
+            "Member identities need review.",
+            "Take the pool offline and deactivate excluded disks.",
+            "Record the verified set. Excluded copies become stale.",
+        ),
+        "resume" if state == "destroyed" => (
+            "Erasure is incomplete.",
+            "Reconnect the original disks.",
+            "Finish outstanding erasures. This cannot be undone.",
+        ),
+        "resume"
+            if matches!(
+                v["job"]["kind"].as_str(),
+                Some(
+                    "smart-pool-disk-remove" | "smart-pool-disk-replace" | "smart-pool-disk-rejoin"
+                )
+            ) =>
+        {
+            (
+                "Relocation stopped. Folders and shares may be offline.",
+                "Keep the original disks connected until verified removal.",
+                "Resume moves and checks. Completed moves cannot be undone. Data may remain on a removed disk.",
+            )
+        }
+        "resume" => (
+            "An earlier change stopped.",
+            "Keep the recorded disks connected.",
+            "Continue the same job from its verified state.",
+        ),
+        "cancel" if v["job"]["kind"] == "smart-pool-disk-remove" => (
+            "The source is still verified.",
+            "Keep the source connected.",
+            "Stop moving files. Completed moves stay in place.",
+        ),
+        "cancel" => (
+            "A change stopped before commitment.",
+            "Keep the existing members connected.",
+            "Release the job. Partly prepared media may need a separate erase.",
+        ),
+        "discard-provision" => (
+            "Formatting was interrupted.",
+            "Check every original disk.",
+            "Erase only the disks from this incomplete setup.",
+        ),
+        "abandon-provision" => (
+            "Preparation stopped.",
+            "Confirm the pool name.",
+            "Release setup. Partially prepared disks need separate cleanup.",
+        ),
+        "finish-provision" => (
+            "Setup stopped.",
+            "Verify original members.",
+            "Finish preparing the recorded allocation.",
+        ),
+        "finish-import" | "import" => (
+            "Adoption stopped.",
+            "Reconnect all original members.",
+            "Complete adoption without restoring old grants.",
+        ),
+        "discard-fast" => (
+            "Fast folders have lost a disk.",
+            "Check read-only rescue before discarding.",
+            "Remove the lost Fast folders permanently.",
+        ),
+        "add" => (
+            "A replacement disk is needed.",
+            "Select an eligible empty disk.",
+            "Prepare a spare without growing a level.",
+        ),
+        "replace" => (
+            "A disk is missing.",
+            "Select a verified spare.",
+            "Rebuild one disk and check the remaining copies.",
+        ),
+        "none" => ("", "", ""),
+        _ if state == "needsReplay" => (
+            "Record replay is incomplete.",
+            "Check the storage service at the console with the original disks connected.",
+            "Recheck after service recovery.",
+        ),
+        _ => (
+            "Access could not be verified.",
+            "Check disk identities and the intent mount at the server console.",
+            "Use read-only rescue before attempting any repair.",
+        ),
+    };
+    json!({"pool":v["pool"],"revision":v["revision"],"job":v["job"]["id"],"lifecycle":state,"action":action,"reason":reason,"prerequisite":prerequisite,"effect":effect})
 }
 
 struct Status(IntentMount);
@@ -717,20 +991,12 @@ impl Query for Status {
                 } else {
                     "enrolled"
                 };
-                let interrupted = job.as_ref().is_some_and(|j| j.recoverable());
-                let mut value = json!({"pool":id,"recordState":state,"schedule":s.schedule(&id)?,"revision":h.tip(),"job":job.map(|j|json!({"id":j.id,"kind":j.operation}))});
-                if interrupted {
-                    let head = h.head.as_ref().ok_or_else(|| invalid("no active head"))?;
-                    if s.check_loss(&id).is_err()
-                        || head
-                            .required
-                            .iter()
-                            .any(|m| !Path::new(&m.disk.by_id).exists())
-                    {
+                let mut value = json!({"pool":id,"recordState":state,"schedule":s.schedule(&id)?,"revision":h.tip(),"job":job.as_ref().map(|j|json!({"id":j.id,"kind":j.operation,"name":j.layout.name,"planSha256":j.plan_digest}))});
+                if let Some(j) = &job {
+                    let action = s.stopped_action(j)?;
+                    value["nextAction"] = json!(action);
+                    if action == "adjudicate" {
                         value["decision"] = decision_inventory(&s, &id)?;
-                        value["nextAction"] = json!("adjudicate");
-                    } else {
-                        value["nextAction"] = json!("resume");
                     }
                 }
                 if state == "needsReplay"
@@ -741,25 +1007,51 @@ impl Query for Status {
                 }
                 if state == "uncommitted" && h.origin.is_none() {
                     let plan: Value = s.journal.single(&format!("pools/{id}/provision"))?;
+                    value["planSha256"] = json!(plan_digest(&plan));
                     value["provision"] = json!({"confirm":plan["request"]["name"],"action": if s.partial_format(&id)? {"discard-provision"} else if s.journal.exists(&format!("pools/{id}/geometry"))? {"finish-provision"} else {"abandon-provision"}});
+                }
+                if state == "uncommitted"
+                    && let Some(origin) = &h.origin
+                {
+                    let plan: Value = s.journal.single(&format!("pools/{id}/provision"))?;
+                    value["recordState"] = json!("adopting");
+                    value["provision"] = json!({"action":"import","confirm":plan["request"]["name"],"revision":origin.revision,"members":origin.required});
                 }
                 if state == "enrolled" {
                     let layout = s.verified_layout(&id)?;
                     let revision = h.tip().ok_or_else(|| invalid("missing head"))?;
                     value["inventory"] = inventory(&s, &id, &layout, revision)?;
+                    if super::activation::degraded(&layout) {
+                        value["repair"] = repair_choice(&id, &layout)
+                            .unwrap_or_else(|_| json!({"action":"inspect"}));
+                    } else if h.origin.is_some()
+                        && layout
+                            .members
+                            .iter()
+                            .any(|m| super::provision::report(&id, m).is_err())
+                    {
+                        value["recordState"] = json!("adopting");
+                        value["provision"] =
+                            json!({"action":"finish-import","confirm":layout.name});
+                    }
                     value["audit"] = json!(s.recent_scan(revision, crate::storage::now()));
                 }
                 Ok(value)
             })();
-            pools.push(entry.unwrap_or_else(|_| {
+            let mut item = entry.unwrap_or_else(|_| {
                 let mut status = json!({"pool":id,"recordState":"needsDecision"});
-                if let Ok(decision) = decision_inventory(&s, &id) {
+                if matches!(s.pending_job(&id), Ok(None))
+                    && let Ok(decision) = decision_inventory(&s, &id)
+                {
+                    status["revision"] = decision["revision"].clone();
                     status["decision"] = decision;
                 }
                 status
-            }));
+            });
+            item["recovery"] = guidance(&item);
+            pools.push(item);
         }
-        Ok(json!({"pools":pools}))
+        Ok(json!({"version":2,"supported":true,"pools":pools,"protected":s.protected_disks().ok()}))
     }
 }
 

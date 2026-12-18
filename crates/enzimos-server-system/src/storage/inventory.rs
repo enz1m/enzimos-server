@@ -487,7 +487,28 @@ pub fn passive() -> Vec<enzimos_server_protocol::Disk> {
 }
 
 /// Reads the system and classifies every disk.
+// Every destructive provider gathers again before execution. Classify
+// unresolved Smart members here, before either dashboard can select them.
+static SMART: std::sync::OnceLock<super::smart_pools::IntentMount> = std::sync::OnceLock::new();
+pub fn protect_smart(mount: super::smart_pools::IntentMount) {
+    SMART.set(mount).expect("one intent mount per service");
+}
 pub fn gather(managed: &Durable) -> Result<Vec<StorageDisk>, Refusal> {
+    let store = SMART
+        .get()
+        .cloned()
+        .map(super::smart_pools::Store::review)
+        .transpose()?;
+    gather_with(managed, store.as_ref())
+}
+pub(crate) fn gather_with(
+    managed: &Durable,
+    store: Option<&super::smart_pools::Store>,
+) -> Result<Vec<StorageDisk>, Refusal> {
+    let protected = store
+        .map(|s| s.protected_disks())
+        .transpose()?
+        .unwrap_or_default();
     let listing = super::run(
         "lsblk-failed",
         "lsblk",
@@ -496,7 +517,7 @@ pub fn gather(managed: &Durable) -> Result<Vec<StorageDisk>, Refusal> {
             "--bytes",
             "--tree",
             "--output",
-            "NAME,TYPE,SIZE,MODEL,SERIAL,WWN,ROTA,TRAN,FSTYPE,LABEL,UUID,PTTYPE,START,RO,MOUNTPOINTS",
+            "NAME,TYPE,SIZE,MODEL,SERIAL,WWN,ROTA,TRAN,FSTYPE,LABEL,UUID,PTTYPE,PARTTYPE,START,RO,MOUNTPOINTS",
         ],
     )?;
     let listing: Value =
@@ -573,6 +594,18 @@ pub fn gather(managed: &Durable) -> Result<Vec<StorageDisk>, Refusal> {
                     role,
                     arrays.get(&disk.id).or(recorded_owner(managed, &disk.id)),
                 );
+                let role = if protected.contains(&disk.id)
+                    || block.all().iter().any(|d| {
+                        d.raw["parttype"].as_str().is_some_and(|t| {
+                            t.eq_ignore_ascii_case("9c3f4b8e-5a1d-4e7b-9b2a-7d3c1e5f6a10")
+                        })
+                    }) {
+                    DiskRole::InUse {
+                        reason: "Smart pool member or recovery disk".into(),
+                    }
+                } else {
+                    role
+                };
                 StorageDisk {
                     disk,
                     role,

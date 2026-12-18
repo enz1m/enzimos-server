@@ -370,6 +370,17 @@ impl Service {
         params: String,
     ) -> Result<String, Error> {
         self.check_caller(&header, connection).await?;
+        if name == "smart-pool-status" {
+            if self.smart_mount.is_none() {
+                return Ok(json!({"supported":false,"pools":[]}).to_string());
+            }
+            if let Some(activity) = self.store.lock().await.smart_activity() {
+                return Ok(
+                    json!({"supported":true,"version":2,"activity":activity,"pools":[]})
+                        .to_string(),
+                );
+            }
+        }
         let query = self
             .queries
             .get(&name)

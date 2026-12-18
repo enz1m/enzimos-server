@@ -407,7 +407,6 @@ pub(super) fn verify_stop(j: &Job, cursor: usize) -> Result<()> {
         command("btrfs", &["balance", "status", &dir])?.starts_with("No balance found"),
         "balance active",
     )?;
-    convert(&dir, a)?;
     let v = activation::probe(&j.pool, &j.layout, a)?;
     require(
         v.bindings == a.devices && v.status.writable && matching(j, a, &dir)?,
@@ -533,7 +532,7 @@ impl Store {
             .collect::<Vec<_>>();
         let result = activation::isolated(pool, &ids, || self.relocate(j, provider));
         if result.is_ok() {
-            self.activate(pool, false)?;
+            self.after_repair(pool)?;
         } else if self.history(pool)?.tip() == j.base.as_ref()
             && let Err(e) = mount_maps(j, true)
         {
