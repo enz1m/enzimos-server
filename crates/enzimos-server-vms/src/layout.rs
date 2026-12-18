@@ -329,9 +329,34 @@ impl VmPaths {
     pub fn destroy(&self) -> Vec<Vec<String>> {
         match self.kind {
             PoolKind::Zfs => vec![s(&["zfs", "destroy", "-r", &self.dataset()])],
+            // Each snapshot is a subvolume of its own: deleted as one, then
+            // the folder that held them.
             PoolKind::Btrfs | PoolKind::Array => vec![
                 s(&["btrfs", "subvolume", "delete", "-R", &self.dir()]),
-                s(&["rm", "-rf", "--one-file-system", "--", &self.snapshot_dir()]),
+                s(&[
+                    "install",
+                    "-d",
+                    "-m",
+                    "0700",
+                    &format!("{}/.snapshots", self.parent_dir()),
+                ]),
+                s(&["install", "-d", "-m", "0700", &self.snapshot_dir()]),
+                s(&[
+                    "find",
+                    &self.snapshot_dir(),
+                    "-mindepth",
+                    "1",
+                    "-maxdepth",
+                    "1",
+                    "-exec",
+                    "btrfs",
+                    "subvolume",
+                    "delete",
+                    "-R",
+                    "{}",
+                    "+",
+                ]),
+                s(&["rmdir", "--", &self.snapshot_dir()]),
             ],
         }
     }
@@ -446,6 +471,24 @@ mod tests {
             ]
         );
         assert_eq!(p.destroy(), [["zfs", "destroy", "-r", "tank/vms/win11"]]);
+    }
+
+    #[test]
+    fn deleting_a_btrfs_vm_deletes_its_snapshot_subvolumes() {
+        let p = VmPaths::new(PoolKind::Btrfs, "fast", "bt");
+        let cmds = p.destroy();
+        let snaps = "/srv/pools/fast/vms/.snapshots/bt";
+        assert!(
+            cmds.iter().any(|c| c[0] == "find"
+                && c[1] == snaps
+                && c.windows(3).any(|w| w == ["btrfs", "subvolume", "delete"])),
+            "{cmds:?}"
+        );
+        assert!(
+            !cmds.iter().any(|c| c[0] == "rm"),
+            "rm stops at subvolumes, which are other devices: {cmds:?}"
+        );
+        assert_eq!(cmds.last().unwrap(), &["rmdir", "--", snaps]);
     }
 
     #[test]
