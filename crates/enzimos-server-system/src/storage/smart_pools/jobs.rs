@@ -21,6 +21,10 @@ pub struct Job {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Step {
+    DiscardFast {
+        area: String,
+        volumes: std::collections::BTreeMap<String, String>,
+    },
     Transfer {
         folder: String,
         target: String,

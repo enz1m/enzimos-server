@@ -68,6 +68,7 @@ pub const OPERATIONS: &[&str] = &[
     "smart-pool-schedule-set",
     "smart-pool-area-create",
     "smart-pool-disk-add",
+    "smart-fast-discard",
     "smart-pool-disk-remove",
     "smart-pool-disk-replace",
     "smart-pool-disk-rejoin",

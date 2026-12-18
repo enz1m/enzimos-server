@@ -135,7 +135,7 @@ fn check_lvs(j: &Job, m: &Member) -> Result<()> {
     require(actual == expected, "volume inventory differs")
 }
 
-fn inactive(folder: &str) -> Result<bool> {
+pub(super) fn inactive(folder: &str) -> Result<bool> {
     let state = command(
         "systemctl",
         &[
@@ -172,6 +172,10 @@ impl Provider for Linux {
                 super::topology::observe(j, step)?
             }
 
+            Step::DiscardFast { area, .. } => {
+                super::discard::fenced(j, area)?;
+                Observation::After
+            }
             Step::Extend { .. } | Step::Resize { .. } => super::growth::run(j, step, false)?,
             Step::Scrub { area } => {
                 require(mounted(&area_path(j, area)?, area, 5)?, "area unavailable")?;
@@ -299,6 +303,15 @@ impl Store {
         let j = self
             .pending_job(pool)?
             .ok_or_else(|| invalid("no active job"))?;
+        if j.operation == SmartOperation::SmartFastDiscard {
+            return self.discard_fast(
+                &j,
+                &mut Linux {
+                    fingerprints: Default::default(),
+                    scrubbed: Default::default(),
+                },
+            );
+        }
         if matches!(
             j.operation,
             SmartOperation::SmartPoolAreaCreate | SmartOperation::SmartPoolDiskAdd

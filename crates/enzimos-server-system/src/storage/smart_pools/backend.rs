@@ -160,6 +160,12 @@ impl Operation {
                 }
             }
         }
+        if self.kind == "smart-fast-discard" {
+            let steps = super::discard::plan(id, &layout, params)?;
+            return Ok(
+                json!({"params":params,"revision":revision,"layout":layout,"operation":enzimos_server_protocol::SmartOperation::SmartFastDiscard,"steps":steps}),
+            );
+        }
         if self.kind.starts_with("smart-pool-disk-") && self.kind != "smart-pool-disk-add" {
             let (op, steps) = super::topology::plan(&layout, params, self.kind)?;
             return Ok(
@@ -287,7 +293,10 @@ impl Operation {
                 s.activate(id, false)?;
                 return Ok(json!({"pool":id}));
             }
-            "smart-pool-disk-remove" | "smart-pool-disk-replace" | "smart-pool-disk-rejoin" => {
+            "smart-fast-discard"
+            | "smart-pool-disk-remove"
+            | "smart-pool-disk-replace"
+            | "smart-pool-disk-rejoin" => {
                 let steps = serde_json::from_value(plan["steps"].clone()).map_err(invalid)?;
                 let op = serde_json::from_value(plan["operation"].clone()).map_err(invalid)?;
                 s.begin_job(&base, &layout, op, &digest, steps)?;
@@ -541,6 +550,7 @@ pub fn register(
         "smart-pool-schedule-set",
         "smart-pool-area-create",
         "smart-pool-disk-add",
+        "smart-fast-discard",
         "smart-pool-disk-remove",
         "smart-pool-disk-replace",
         "smart-pool-disk-rejoin",

@@ -71,6 +71,25 @@ fn slot(d: &RecordDisk, i: usize) -> Box<media::Header> {
     h
 }
 #[test]
+fn discard_requires_an_adjudicated_fast_loss() {
+    let (_, _, _, mut layout, _, _) = setup();
+    let id = layout.areas[0].fs_uuid.clone();
+    let params = serde_json::json!({"area":id,"confirm":layout.name,"discard":"Discard Fast data"});
+    assert!(discard::plan("pool", &layout, &params).is_err());
+    layout.areas[0].preset = SmartPreset::Fast;
+    assert!(discard::plan("pool", &layout, &params).is_err());
+    layout.retired.push(layout.members.pop().unwrap());
+    assert!(
+        discard::plan(
+            "pool",
+            &layout,
+            &serde_json::json!({"area":id,"confirm":layout.name})
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn replay_finishes_only_a_durable_decision_and_waits_for_inventory() {
     for cut in ["prepare", "decide", "head", "finish"] {
         let (dir, mut s, p, l, d, _) = setup();

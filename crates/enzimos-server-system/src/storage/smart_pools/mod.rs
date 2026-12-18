@@ -6,6 +6,7 @@ mod adoption;
 mod assembly;
 pub mod backend;
 mod conversion;
+mod discard;
 mod folders;
 mod growth;
 pub mod health;
