@@ -3,12 +3,9 @@ import type { Role } from "./Role";
 
 /**
  * A server account as the signed-in user sees it.
+ * The immutable uid128 is independent of the login name and Unix UID.
  */
 export type Account = { 
-/**
- * Immutable account identity, independent of login name and Unix UID.
- */
-uid128: string, 
 /**
  * Login name: lowercase letters, digits, `-` and `_`, starting with a letter.
  */
@@ -21,4 +18,4 @@ totpEnabled: boolean,
  * Whether the account has a share password; without one it has no
  * SMB access.
  */
-sharePassword: boolean, };
+sharePassword: boolean, uid128: string, };

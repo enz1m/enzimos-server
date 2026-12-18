@@ -55,12 +55,12 @@ pub struct SmartPoolDisk {
 }
 
 api_type! {
+/// Redundancy counts failures tolerated by the least protected live chunk.
 pub struct SmartArea {
     pub id: String,
     pub preset: SmartPreset,
     pub readable: bool,
     pub writable: bool,
-    /// Failures tolerated by the least protected live chunk.
     pub redundancy: u8,
     pub salvage: Salvage,
 }

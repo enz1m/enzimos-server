@@ -63,9 +63,8 @@ pub enum Role {
 
 api_type! {
 /// A server account as the signed-in user sees it.
+/// The immutable uid128 is independent of the login name and Unix UID.
 pub struct Account {
-    /// Immutable account identity, independent of login name and Unix UID.
-    pub uid128: String,
     /// Login name: lowercase letters, digits, `-` and `_`, starting with a letter.
     pub name: String,
     pub role: Role,
@@ -74,6 +73,7 @@ pub struct Account {
     /// Whether the account has a share password; without one it has no
     /// SMB access.
     pub share_password: bool,
+    pub uid128: String,
 }
 }
 

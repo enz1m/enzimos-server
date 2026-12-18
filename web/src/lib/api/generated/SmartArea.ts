@@ -2,8 +2,7 @@
 import type { Salvage } from "./Salvage";
 import type { SmartPreset } from "./SmartPreset";
 
-export type SmartArea = { id: string, preset: SmartPreset, readable: boolean, writable: boolean, 
 /**
- * Failures tolerated by the least protected live chunk.
+ * Redundancy counts failures tolerated by the least protected live chunk.
  */
-redundancy: number, salvage: Salvage, };
+export type SmartArea = { id: string, preset: SmartPreset, readable: boolean, writable: boolean, redundancy: number, salvage: Salvage, };
