@@ -11,6 +11,7 @@ pub enum MemberState {
     Current,
     Prepared,
     Stale,
+    Corrupt,
     Retired,
     Foreign,
     Missing,
@@ -61,9 +62,22 @@ pub(super) fn inspect(history: &History, disk: &RecordDisk) -> Result<Inspect> {
         state: MemberState::Stale,
         current: None,
     };
+    let mut damaged = false;
     for index in 0..2 {
-        let Slot::Valid(header) = disk.slot(index)? else {
-            continue;
+        let header = match disk.slot(index)? {
+            Slot::Empty => continue,
+            Slot::Valid(h) => h,
+            Slot::Corrupt(header) => {
+                damaged = true;
+                // Even if its payload is unreadable, a verified header
+                // still witnesses a potentially divergent decision.
+                let Some(h) = header else { continue };
+                require(
+                    history.decided(&h.revision) || (!h.decided && history.aborted(&h.revision)),
+                    "corrupt copy with conflicting history",
+                )?;
+                continue;
+            }
         };
         let revision = &header.revision;
         if revision.installation != history.installation || revision.pool != history.pool {
@@ -88,6 +102,10 @@ pub(super) fn inspect(history: &History, disk: &RecordDisk) -> Result<Inspect> {
         } else if !header.decided && !history.aborted(revision) && !history.decided(revision) {
             return Err(invalid("unrecognized prepared transaction"));
         }
+    }
+    if damaged {
+        result.state = MemberState::Corrupt;
+        result.current = None;
     }
     Ok(result)
 }
@@ -138,7 +156,11 @@ pub(super) fn assemble(history: &History, devices: &[RecordDisk]) -> Result<Asse
             continue;
         }
         let state = if head.retired.contains(&disk.member) {
-            MemberState::Retired
+            match inspect(history, disk)?.state {
+                MemberState::Stale => MemberState::Retired,
+                MemberState::Foreign => MemberState::Foreign,
+                _ => MemberState::Corrupt,
+            }
         } else {
             MemberState::Foreign
         };

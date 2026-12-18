@@ -40,7 +40,7 @@ impl Header {
 
 pub(super) enum Slot {
     Empty,
-    Corrupt,
+    Corrupt(Option<Box<Header>>),
     Valid(Box<Header>),
 }
 
@@ -85,10 +85,23 @@ impl RecordDisk {
     pub(super) fn slot(&self, index: usize) -> Result<Slot> {
         let b = self.read_block(OFFSETS[index])?;
         if b.0.iter().all(|v| *v == 0) {
-            return Ok(Slot::Empty);
+            // A torn header can be entirely zero. A remaining body is
+            // evidence that this is not an unused slot.
+            return Ok(
+                if self
+                    .read_block(OFFSETS[index] + BLOCK as u64)?
+                    .0
+                    .iter()
+                    .all(|v| *v == 0)
+                {
+                    Slot::Empty
+                } else {
+                    Slot::Corrupt(None)
+                },
+            );
         }
         if Sha256::digest(&b.0[..CHECK])[..] != b.0[CHECK..] {
-            return Ok(Slot::Corrupt);
+            return Ok(Slot::Corrupt(None));
         }
         require(&b.0[..8] == MAGIC, "unknown record magic")?;
         let n = u32::from_le_bytes(b.0[8..12].try_into().map_err(invalid)?) as usize;
@@ -101,7 +114,7 @@ impl RecordDisk {
         require(h.disk == self.member, "record belongs to another disk")?;
         let bytes = self.body(index, &h)?;
         if digest(&bytes) != h.revision.digest {
-            return Ok(Slot::Corrupt);
+            return Ok(Slot::Corrupt(Some(Box::new(h))));
         }
         let layout: Layout = decode(&bytes)?;
         layout.validate(&h.revision.installation)?;

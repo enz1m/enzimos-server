@@ -295,3 +295,109 @@ fn oversized_header_with_correct_checksum_is_rejected_before_decode() {
     files[0].write_all_at(&bytes, 1 << 20).unwrap();
     assert!(s.assemble(&p, &d).is_err());
 }
+
+#[test]
+fn no_corrupt_copy_can_be_ignored_or_overwritten() {
+    for index in 0..2 {
+        for decided in [false, true] {
+            for damage in 1..=7 {
+                let (_dir, mut s, p, l, d, f) = setup();
+                let r = create(&mut s, &p, &l, &d).unwrap();
+                let mut newer = r.clone();
+                newer.generation += 1;
+                newer.writer_epoch += 1;
+                newer.parent = Some(r.digest.clone());
+                newer.txid = nonce().unwrap();
+                if index == 0 {
+                    d[0].prepare(1, &r, &encode(&l).unwrap()).unwrap();
+                    d[0].finish(1, &r).unwrap();
+                }
+                d[0].prepare(index, &newer, &encode(&l).unwrap()).unwrap();
+                if decided {
+                    d[0].finish(index, &newer).unwrap();
+                }
+                let offset = [1 << 20, 17 << 20][index];
+                if damage & 1 != 0 {
+                    f[0].write_all_at(b"x", offset).unwrap();
+                }
+                if damage & 2 != 0 {
+                    f[0].write_all_at(b"x", offset + 4096).unwrap();
+                }
+                if damage & 4 != 0 {
+                    f[0].write_all_at(&[0; 4096], offset).unwrap();
+                }
+                d[1].prepare(0, &r, &encode(&l).unwrap()).unwrap();
+                assert!(!matches!(s.assemble(&p, &d), Ok(Assembly::Ready { .. })));
+                assert!(!slot(&d[1], 0).decided);
+                d[1].finish(0, &r).unwrap();
+                assert!(
+                    s.commit(&p, Some(&r), SmartPoolScheduleSet, &digest(b"x"), &l, &d)
+                        .is_err()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn returning_retiree_cannot_hide_a_fork() {
+    let (_dir, mut s, p, mut l, d, files) = setup();
+    let mut r = create(&mut s, &p, &l, &d).unwrap();
+    let bytes = encode(&l).unwrap();
+    l.retired.push(l.members.pop().unwrap());
+    s.stop = Some("head");
+    assert!(
+        s.commit(
+            &p,
+            Some(&r),
+            SmartPoolAdjudicate,
+            &digest(b"fence"),
+            &l,
+            &d[..1]
+        )
+        .is_err()
+    );
+    r.txid = nonce().unwrap();
+    d[1].prepare(1, &r, &bytes).unwrap();
+    d[1].finish(1, &r).unwrap();
+    for corrupt in [false, true] {
+        if corrupt {
+            files[1].write_all_at(b"x", (17 << 20) + 4096).unwrap();
+        }
+        assert!(s.assemble(&p, &d).is_err());
+        assert!(!slot(&d[0], 1).decided);
+    }
+}
+
+#[test]
+fn planned_limits_inclusive() {
+    let (_dir, s, _, mut l, d, _) = setup();
+    l.members = (1..=32).map(member).collect();
+    l.validate(s.installation()).unwrap();
+    l.members.push(member(33));
+    assert!(l.validate(s.installation()).is_err());
+    assert_eq!(records::MAX_BODY, 8 << 20);
+    let mut h = media::Header {
+        revision: Revision {
+            pool: nonce().unwrap(),
+            installation: s.installation().into(),
+            generation: 1,
+            writer_epoch: 1,
+            txid: nonce().unwrap(),
+            parent: None,
+            digest: digest(b"x"),
+            min_reader: 3,
+            min_writer: 3,
+        },
+        disk: member(1),
+        decided: false,
+        length: 8 << 20,
+    };
+    assert_eq!(d[0].body(0, &h).unwrap().len(), 8 << 20);
+    h.length += 1;
+    assert!(d[0].body(0, &h).is_err());
+    assert!(
+        d[0].prepare(0, &h.revision, &vec![0; h.length as usize])
+            .is_err()
+    );
+}

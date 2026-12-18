@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
 pub(super) const VERSION: u32 = 3;
-pub(super) const MAX_BODY: usize = (16 << 20) - 4096;
+pub(super) const MAX_BODY: usize = 8 << 20;
 pub(super) const MAX_EPOCH: u64 = (1 << 53) - 1;
 
 pub(super) fn digest(b: &[u8]) -> String {
@@ -121,7 +121,7 @@ pub struct Layout {
 impl Layout {
     pub(super) fn validate(&self, installation: &str) -> Result<()> {
         require(
-            valid_name(&self.name) && !self.members.is_empty() && self.members.len() <= 256,
+            valid_name(&self.name) && !self.members.is_empty() && self.members.len() <= 32,
             "invalid pool name or membership",
         )?;
         let mut ids = BTreeSet::new();
@@ -159,7 +159,7 @@ impl Layout {
             };
             require(
                 a.legs.len() >= min
-                    && a.legs.len() <= 256
+                    && a.legs.len() <= 32
                     && a.legs.iter().all(|leg| {
                         legs.insert(leg)
                             && self
