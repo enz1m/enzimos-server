@@ -912,16 +912,30 @@ fn prepare_folders(app: &App, installed: &Installed, uid: u32, gid: u32) -> Resu
             }
         }
     }
+    // The data folder and the shares can hold anything their users put
+    // there, links included: every folder is made and given its owner
+    // through handles that never follow one.
+    let fail =
+        |folder: &str, e: std::io::Error| Refusal("command-failed", format!("{folder}: {e}"));
+    let data = Path::new(&installed.data_path);
     for folder in folders {
-        std::fs::create_dir_all(&folder)
-            .map_err(|e| Refusal("command-failed", format!("{folder}: {e}")))?;
-        if folder.starts_with(&installed.data_path) {
-            run(
-                "command-failed",
-                "chown",
-                &[&format!("{uid}:{gid}"), &folder],
-            )?;
-            run("command-failed", "chmod", &["2770", &folder])?;
+        if let Ok(rel) = Path::new(&folder).strip_prefix(data) {
+            let base = crate::safe_fs::open_dir(data).map_err(|e| fail(&folder, e))?;
+            let fd =
+                crate::safe_fs::ensure_dirs(&base, rel, 0o2770).map_err(|e| fail(&folder, e))?;
+            crate::safe_fs::own(&fd, uid, gid, 0o2770).map_err(|e| fail(&folder, e))?;
+        } else {
+            let share = installed
+                .storage
+                .values()
+                .map(Path::new)
+                .find(|base| Path::new(&folder).starts_with(base))
+                .ok_or_else(|| fail(&folder, std::io::ErrorKind::InvalidInput.into()))?;
+            let rel = Path::new(&folder)
+                .strip_prefix(share)
+                .unwrap_or(Path::new("."));
+            let base = crate::safe_fs::open_dir(share).map_err(|e| fail(&folder, e))?;
+            crate::safe_fs::ensure_dirs(&base, rel, 0o2775).map_err(|e| fail(&folder, e))?;
         }
     }
     Ok(())
@@ -1098,17 +1112,7 @@ pub fn reinstall(apps: &Apps, backed: &Installed) -> Result<Value, Refusal> {
         return Err(Refusal("policy", problems.join("; ")));
     }
     let placement = place(apps, &app, &backed.pool, &backed.shares)?;
-    let mounted = try_run(
-        "zfs",
-        &["get", "-H", "-o", "value", "mounted", &placement.dataset],
-    )
-    .is_some_and(|m| m.trim() == "yes")
-        || try_run(
-            "findmnt",
-            &["-n", "-o", "FSTYPE", "--target", &placement.data_path],
-        )
-        .is_some_and(|f| f.trim() == "btrfs");
-    if !mounted || !Path::new(&placement.data_path).is_dir() {
+    if !crate::storage::mounted_exactly(&apps.storage, &placement.dataset, &placement.data_path) {
         return Err(Refusal(
             "pool-not-found",
             format!("{}'s data isn't on a restored pool", app.name),

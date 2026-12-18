@@ -745,6 +745,23 @@ pub fn restore(
     let on = |d: &str| restored.iter().any(|p| p == pool_of(d));
     durable.pools.retain(|p| restored.contains(&p.name));
     durable.shares.retain(|s| on(&s.source));
+    // A share goes on the network only from its own dataset, mounted where
+    // it belongs: not from a locked dataset's empty folder or a stand-in.
+    let pools = durable.pools.clone();
+    durable.shares.retain(|s| {
+        let here = crate::storage::mounted_exactly_in(
+            &pools,
+            &s.source,
+            &format!("{POOL_ROOT}/{}", s.source),
+        );
+        if !here {
+            notes.push(format!(
+                "share {} wasn't restored: {} isn't mounted (locked or missing)",
+                s.name, s.source
+            ));
+        }
+        here
+    });
     durable.snapshot_policies.retain(|d, _| on(d));
     durable.checks.retain(|k, _| on(k));
     durable.backups = durable.backups.filter(|d| on(d));

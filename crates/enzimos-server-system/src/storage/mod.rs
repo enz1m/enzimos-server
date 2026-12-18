@@ -65,6 +65,76 @@ pub fn try_run(program: &str, args: &[&str]) -> Option<String> {
     run("internal", program, args).ok()
 }
 
+/// `SOURCE FSTYPE` from findmnt, split.
+fn source_and_type(out: &str) -> (String, String) {
+    let line = out.lines().next().unwrap_or_default().trim();
+    let (source, fstype) = line.rsplit_once(char::is_whitespace).unwrap_or_default();
+    (source.trim().to_owned(), fstype.trim().to_owned())
+}
+
+/// The device a btrfs mount source names, without the subvolume
+/// (`/dev/sdb[/backups]` → `/dev/sdb`).
+fn btrfs_device(source: &str) -> &str {
+    source.split('[').next().unwrap_or(source)
+}
+
+/// Whether `dataset` of a managed pool is mounted at exactly `path`, its
+/// own folder under the pool: a ZFS dataset by its own mount there, a btrfs
+/// subvolume as a real subvolume (no link) inside its pool's mount. Never a
+/// plain folder, and never on the system disk.
+pub fn mounted_exactly(state: &state::StateFiles, dataset: &str, path: &str) -> bool {
+    mounted_exactly_in(&state.durable().pools, dataset, path)
+}
+
+/// [`mounted_exactly`] against a list of pools.
+pub fn mounted_exactly_in(pools: &[state::ManagedPool], dataset: &str, path: &str) -> bool {
+    let Some(pool) = pools
+        .iter()
+        .find(|p| Some(p.name.as_str()) == dataset.split('/').next())
+    else {
+        return false;
+    };
+    if path != format!("{POOL_ROOT}/{dataset}") {
+        return false;
+    }
+    let is_dir = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir());
+    match pool.kind {
+        enzimos_server_protocol::PoolKind::Zfs => {
+            let out = try_run(
+                "findmnt",
+                &["-n", "-o", "SOURCE,FSTYPE", "--mountpoint", path],
+            )
+            .unwrap_or_default();
+            let (source, fstype) = source_and_type(&out);
+            is_dir && fstype == "zfs" && source == dataset
+        }
+        enzimos_server_protocol::PoolKind::Btrfs => {
+            use std::os::unix::fs::MetadataExt;
+            let pool_path = format!("{POOL_ROOT}/{}", pool.name);
+            let mount = try_run(
+                "findmnt",
+                &["-n", "-o", "SOURCE,FSTYPE", "--mountpoint", &pool_path],
+            )
+            .unwrap_or_default();
+            let (pool_source, pool_type) = source_and_type(&mount);
+            let here =
+                try_run("findmnt", &["-n", "-o", "SOURCE,FSTYPE", "-T", path]).unwrap_or_default();
+            let (source, fstype) = source_and_type(&here);
+            // A subvolume's top folder has inode 256.
+            let subvolume = std::fs::symlink_metadata(path).is_ok_and(|m| m.ino() == 256);
+            is_dir
+                && subvolume
+                && pool_type == "btrfs"
+                && fstype == "btrfs"
+                && !pool_source.is_empty()
+                && btrfs_device(&source) == btrfs_device(&pool_source)
+                && try_run("findmnt", &["-n", "-o", "SOURCE", "/"])
+                    .is_none_or(|root| btrfs_device(root.trim()) != btrfs_device(&pool_source))
+        }
+        enzimos_server_protocol::PoolKind::Array => false,
+    }
+}
+
 /// Names users give pools, datasets and shares: a lowercase letter, then up
 /// to 31 lowercase letters, digits, `-` and `_`.
 pub fn valid_name(name: &str) -> bool {

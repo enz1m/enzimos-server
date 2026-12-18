@@ -19,6 +19,7 @@ pub mod power;
 pub mod power_settings;
 pub mod provider;
 pub mod query;
+pub(crate) mod safe_fs;
 pub mod service;
 pub mod settings;
 pub mod storage;
