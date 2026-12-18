@@ -122,9 +122,31 @@ pub(super) fn retire(j: &mut Job, reason: &str) {
     j.retiring.append(&mut j.pins);
     j.status = reason.into();
 }
+fn capacity(db: &Ledger, pool: u64, size: u64, free: u64, growth: u64) -> Result<()> {
+    let sources = db
+        .jobs
+        .values()
+        .filter(|j| {
+            j.source.pool_guid == pool
+                && (j.enabled || j.intent.is_some() || !j.retiring.is_empty())
+        })
+        .map(|j| j.source.quota);
+    let sinks = db
+        .targets
+        .values()
+        .filter(|d| d.pool_guid == pool)
+        .map(|d| d.quota);
+    if !super::budget::admit(size, free, growth, sources.chain(sinks)) {
+        return Err(io::Error::other(
+            "Replication quotas would consume the live pool reserve",
+        ));
+    }
+    Ok(())
+}
 fn approve_source(link: Link, v: &Value) -> Result<Value> {
     link.confirm(field(v, "pin")?)?;
-    let (source, _) = Source::inspect(field(v, "dataset")?)?;
+    let _guard = crate::apps::custom::storage_guard().map_err(|_| deny())?;
+    let (source, space) = Source::inspect(field(v, "dataset")?)?;
     let limits: Limits = if v["limits"].is_null() {
         Limits::default()
     } else {
@@ -160,6 +182,13 @@ fn approve_source(link: Link, v: &Value) -> Result<Value> {
     };
     transaction(|db| {
         job.link.checked(db)?;
+        capacity(
+            db,
+            job.source.pool_guid,
+            space.size,
+            space.free,
+            space.quota.saturating_sub(space.used),
+        )?;
         if db.jobs.len() >= 64
             || db.jobs.values().any(|old| {
                 old.source.dataset_guid == job.source.dataset_guid
@@ -197,9 +226,12 @@ fn accept(link: Link, v: &Value) -> Result<Value> {
     }
     let dataset = field(v, "dataset")?.to_owned();
     super::native::source_pool(&dataset)?;
+    let _guard = crate::apps::custom::storage_guard().map_err(|_| deny())?;
+    let (local_guid, size, free) = super::native::pool_info(pool)?;
     let target = id()?;
     let check = |db: &mut Ledger| {
         link.checked(db)?;
+        capacity(db, local_guid, size, free, quota)?;
         if db.targets.len() >= 64
             || db
                 .receivers
@@ -212,6 +244,9 @@ fn accept(link: Link, v: &Value) -> Result<Value> {
     };
     transaction(check)?;
     let dest = Destination::provision(pool, target.clone(), quota)?;
+    if dest.pool_guid != local_guid {
+        return Err(deny());
+    }
     transaction(|db| {
         check(db)?;
         let binding = Binding {
@@ -263,6 +298,7 @@ pub fn request(scope: &str, identity: &str, body: &str) -> Result<Value> {
     }
     // Recovery points are owned locally and survive unpairing.
     if scope == "admin" && matches!(action, "clone" | "prune") {
+        let _guard = crate::apps::custom::storage_guard().map_err(|_| deny())?;
         return super::transfer::history(action, &v);
     }
     let link: Link = serde_json::from_str(identity).map_err(|_| deny())?;

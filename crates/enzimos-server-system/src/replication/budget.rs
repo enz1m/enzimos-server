@@ -78,6 +78,37 @@ impl Limits {
         Ok(())
     }
 }
+/// Admission conservatively charges all existing grants at their full
+/// quota, even where some of that space is already used.
+pub(super) fn admit(
+    size: u64,
+    free: u64,
+    new_growth: u64,
+    mut existing: impl Iterator<Item = u64>,
+) -> bool {
+    let Some(growth) = existing.try_fold(new_growth, u64::checked_add) else {
+        return false;
+    };
+    let remaining = free.saturating_sub(growth);
+    size != 0
+        && free <= size
+        && remaining > 10 * GIB
+        && u128::from(remaining) * 100 > u128::from(size) * 15
+}
+
+#[test]
+fn aggregate_grants_preserve_the_live_pool_reserve() {
+    assert!(admit(100 * GIB, 50 * GIB, 14 * GIB, [20 * GIB].into_iter()));
+    assert!(!admit(
+        100 * GIB,
+        50 * GIB,
+        15 * GIB,
+        [20 * GIB].into_iter()
+    ));
+    assert!(!admit(40 * GIB, 30 * GIB, 20 * GIB, std::iter::empty()));
+    assert!(!admit(40 * GIB, 30 * GIB, 1, [u64::MAX].into_iter()));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

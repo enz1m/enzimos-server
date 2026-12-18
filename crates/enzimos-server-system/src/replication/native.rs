@@ -64,7 +64,7 @@ pub struct Source {
     pub raw: bool,
     pub quota: u64,
 }
-fn pool_info(pool: &str) -> Result<(u64, u64, u64)> {
+pub(super) fn pool_info(pool: &str) -> Result<(u64, u64, u64)> {
     if !storage::valid_name(pool)
         || !StateFiles::system()
             .durable_checked()
