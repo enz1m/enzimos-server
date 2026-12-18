@@ -136,7 +136,7 @@ fn link_error(e: link::Error) -> Error {
     }
 }
 
-fn open_paired(state: &AppState, row: &PeerRow) -> Result<link::Paired> {
+pub(crate) fn open_paired(state: &AppState, row: &PeerRow) -> Result<link::Paired> {
     let plain = state
         .sealer
         .open_sealed(&row.paired_sealed)
@@ -435,6 +435,7 @@ async fn unlink(
         .run(move |conn| store::peer(conn, &id))
         .await?
         .ok_or_else(|| Error::new(StatusCode::NOT_FOUND, "not-found", "no such server"))?;
+    crate::replication::fence(&state, &row.device_id).await?;
     if let Ok(paired) = open_paired(&state, &row) {
         let _ = tokio::time::timeout(SUMMARY_WAIT, paired.unpair()).await;
     }

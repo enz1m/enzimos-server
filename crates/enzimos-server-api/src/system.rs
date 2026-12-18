@@ -16,6 +16,11 @@ pub type QueryFuture<'a> = Pin<Box<dyn Future<Output = Result<Value>> + Send + '
 /// One request to the root service.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Call {
+    Replication {
+        scope: String,
+        identity: String,
+        request: Value,
+    },
     Automation {
         actor: String,
         session: String,
@@ -287,6 +292,15 @@ impl SystemClient for BusSystem {
                 .await
                 .map_err(|e| Error::internal(format_args!("system service: {e}")))?;
             let answer = match call {
+                Call::Replication {
+                    scope,
+                    identity,
+                    request,
+                } => {
+                    proxy
+                        .replication(&scope, &identity, &request.to_string())
+                        .await
+                }
                 Call::Automation {
                     actor,
                     session,
@@ -422,6 +436,7 @@ impl FixedSystem {
 impl SystemClient for FixedSystem {
     fn call(&self, call: Call) -> QueryFuture<'_> {
         let key = match &call {
+            Call::Replication { .. } => "replication".into(),
             Call::Automation { .. } => "automation".into(),
             Call::Query { name, .. } => name.clone(),
             Call::Plan { .. } => "plan".into(),
@@ -464,7 +479,8 @@ impl SystemClient for FixedSystem {
                 }
                 Some(answer) => Ok(answer),
                 // Share logins succeed unless a test says otherwise.
-                None if key == "share-user"
+                None if key == "replication"
+                    || key == "share-user"
                     || key == "set-time-zone"
                     || key == "bind-tpm"
                     || key == "lock-disks"

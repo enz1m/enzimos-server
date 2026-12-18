@@ -50,6 +50,12 @@ pub struct Receiver {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ledger {
+    #[serde(default)]
+    pub jobs: std::collections::BTreeMap<String, super::control::Job>,
+    #[serde(default)]
+    pub targets: std::collections::BTreeMap<String, super::native::Destination>,
+    #[serde(default)]
+    pub fenced: std::collections::BTreeSet<String>,
     pub receivers: std::collections::BTreeMap<String, Receiver>,
 }
 fn refused() -> io::Error {

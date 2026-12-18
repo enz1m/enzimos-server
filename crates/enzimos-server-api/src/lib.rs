@@ -15,6 +15,7 @@ pub mod files;
 pub mod network;
 pub mod peers;
 mod random;
+mod replication;
 pub mod restic;
 pub mod seal;
 pub mod serve;
@@ -423,6 +424,7 @@ pub fn router(state: AppState) -> Router {
         .merge(alerts::routes())
         .merge(devices::routes())
         .merge(peers::routes())
+        .merge(replication::routes())
         .merge(ai::routes())
         .merge(restic::routes())
         .merge(updates::routes())

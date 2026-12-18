@@ -695,6 +695,9 @@ async fn forget(
     actor: Option<String>,
     client: String,
 ) -> Result<()> {
+    if device.features.contains(&DeviceFeature::Peer) {
+        crate::replication::fence(state, &device.id).await?;
+    }
     // Its VPN peer goes with it.
     state
         .system

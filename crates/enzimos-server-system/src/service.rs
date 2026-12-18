@@ -314,6 +314,25 @@ impl Service {
         Ok(Self::public(&record))
     }
 
+    /// Fixed replication protocol, separate from generic plan replay.
+    async fn replication(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        scope: String,
+        identity: String,
+        request: String,
+    ) -> Result<String, Error> {
+        self.check_caller(&header, connection).await?;
+        tokio::task::spawn_blocking(move || {
+            crate::replication::request(&scope, &identity, &request)
+        })
+        .await
+        .map_err(|_| Error::Refused("internal: replication unavailable".into()))?
+        .map(|v| v.to_string())
+        .map_err(|e| Error::Refused(format!("request-invalid: {e}")))
+    }
+
     /// Interactive requests must never enter the replayable operation queue.
     async fn automation(
         &self,
@@ -749,6 +768,7 @@ pub trait ServerSystem {
     fn submit(&self, request_id: &str, plan_sha256: &str) -> zbus::Result<String>;
     fn status(&self, request_id: &str) -> zbus::Result<String>;
     fn cancel(&self, request_id: &str) -> zbus::Result<String>;
+    fn replication(&self, scope: &str, identity: &str, request: &str) -> zbus::Result<String>;
     fn automation(&self, actor: &str, session: &str, request: &str) -> zbus::Result<String>;
     fn query(&self, name: &str, params: &str) -> zbus::Result<String>;
     fn set_share_user(&self, name: &str, password: &str) -> zbus::Result<()>;

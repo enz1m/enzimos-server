@@ -356,6 +356,7 @@ async fn remove(
         })
         .await?;
     for id in &devices {
+        crate::replication::fence(&state, id).await?;
         state
             .system
             .call(Call::VpnForgetDevice { device: id.clone() })
