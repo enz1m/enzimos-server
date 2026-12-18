@@ -105,7 +105,12 @@
     stack = $state<HTMLElement>();
   function resetFocus() {
     const button = back?.querySelector("button");
-    if (invalid) button?.setAttribute("aria-describedby", alertId);
+    // Orca can interrupt the live event when focus returns to Cancel.
+    // Include the visible warning in that same focus announcement.
+    if (invalid && button) {
+      button.id = alertId + "-cancel";
+      button.setAttribute("aria-labelledby", button.id + " " + alertId);
+    }
     button?.focus({ preventScroll: true });
     stack?.scrollTo(0, 0);
   }
