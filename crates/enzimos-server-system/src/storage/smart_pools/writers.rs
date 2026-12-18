@@ -240,6 +240,7 @@ impl Store {
                 )?;
             }
             command("btrfs", &["device", "stats", "-c", &root])?;
+            super::pause("writer-verify");
             command("btrfs", &["scrub", "start", "-B", "-r", &root])?;
             require(
                 super::linux::clean_scrub(&command("btrfs", &["scrub", "status", &root])?),
@@ -258,10 +259,15 @@ impl Store {
     /// At service start an open epoch is not a clean boot, even if the
     /// watcher never got to record the incident. Verify before remounting.
     pub fn activate_at_start(&mut self, pool: &str) -> Result<()> {
+        // A service crash can leave readiness units and subvolume mounts
+        // alive. Even a failed reconciliation must not reuse those exports.
+        let stopped = super::readiness::stop_pool(pool);
         self.activate(pool, false)?;
+        stopped?;
         if let super::Assembly::Ready { revision, layout } = self.reconcile(pool)?
             && layout.writers_active.is_some()
         {
+            super::readiness::detach_folders(&layout)?;
             self.verify_writer_epoch(&revision)?;
             for a in &layout.areas {
                 let root = activation::path(pool, &a.fs_uuid);

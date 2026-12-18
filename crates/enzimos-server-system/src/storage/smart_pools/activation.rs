@@ -641,7 +641,14 @@ fn fence(j: &super::journal::Journal, pool: &str) -> Result<()> {
     let mut result = if flagged {
         incident.map(|_| ())
     } else {
-        super::nonce().and_then(|id| j.replace(&mark, &(id, &lost)))
+        super::pause("before-loss-record");
+        let saved = super::failpoint("loss-record")
+            .and_then(|_| super::nonce())
+            .and_then(|id| j.replace(&mark, &(id, &lost)));
+        if saved.is_err() {
+            super::pause("failed-loss-record");
+        }
+        saved
     };
     // Neither an unavailable service manager nor an intent I/O failure
     // should prevent protecting all other mounted areas.

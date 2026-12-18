@@ -242,6 +242,26 @@ pub(super) fn stop_pool(pool: &str) -> Result<()> {
     result
 }
 
+/// Never use a lazy unmount. An old consumer pinning a folder blocks
+/// verification even after Samba accepted a close-share request.
+pub(super) fn detach_folders(layout: &Layout) -> Result<()> {
+    for f in &layout.folders {
+        let path = target(&layout.name, &f.name);
+        require(
+            !published(&f.id)? && super::linux::inactive(&f.id)?,
+            "folder still active",
+        )?;
+        if mounted(&path, &f.area, f.subvolume_id)? {
+            command("umount", &[&path])?;
+            require(
+                !mounted(&path, &f.area, f.subvolume_id)?,
+                "folder still mounted",
+            )?;
+        }
+    }
+    Ok(())
+}
+
 pub fn stop(id: &str) -> Result<()> {
     require(valid_id(id), "bad readiness ID")?;
     let (present, retry) = {
