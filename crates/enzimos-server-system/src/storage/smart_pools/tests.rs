@@ -657,7 +657,8 @@ fn record_retirement_verifies_the_full_range_and_preserves_surrounding_bytes() {
     f[0].write_all_at(b"y", 33 << 20).unwrap();
     assert!(!d[0].slots_clear().unwrap());
     let prior = d[0].fingerprints().unwrap();
-    f[0].write_all_at(&[0; 4096], 1 << 20).unwrap();
+    // Torn zeroing of a header with the other seven sectors unchanged.
+    f[0].write_all_at(&[0; 512], 1 << 20).unwrap();
     f[0].write_all_at(b"unexpected", 17 << 20).unwrap();
     assert!(d[0].clear_slots(&prior).is_err());
     f[0].write_all_at(&[0; 4096], 17 << 20).unwrap();

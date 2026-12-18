@@ -126,7 +126,7 @@ async fn main() -> ExitCode {
                     .and_then(|mut s| s.activate(&pool, true))
                 {
                     Ok(areas) => {
-                        for area in areas {
+                        for area in areas.into_iter().filter(|a| a.readable) {
                             println!("{}", smart_pools::activation::path(&pool, &area.id));
                         }
                         ExitCode::SUCCESS

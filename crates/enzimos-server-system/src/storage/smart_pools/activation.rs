@@ -263,15 +263,51 @@ impl Store {
                                 != enzimos_server_protocol::SmartOperation::SmartPoolDestroy,
                         "pool being destroyed",
                     )?;
-                    // A private area may be needed for job replay. It never
-                    // grants permission to start any folder consumer.
-                    Box::new(job.layout)
+                    // A reset may follow the record decision but precede
+                    // end_job. Only the decided members may be activated.
+                    let h = self.history(pool)?;
+                    let head = h
+                        .head
+                        .as_ref()
+                        .ok_or_else(|| invalid("missing decided job layout"))?;
+                    let disks = head
+                        .required
+                        .iter()
+                        .cloned()
+                        .map(RecordDisk::preview)
+                        .collect::<Result<Vec<_>>>()?;
+                    let (revision, layout) = self.resolution(pool, &disks)?;
+                    if job.base.as_ref() == Some(&revision) {
+                        use enzimos_server_protocol::SmartOperation::*;
+                        require(
+                            !matches!(
+                                job.operation,
+                                SmartPoolDiskReplace | SmartPoolDiskRemove | SmartPoolDiskRejoin
+                            ),
+                            "relocation must probe both possible device maps before mounting",
+                        )?;
+                    }
+                    Box::new(layout)
                 }
                 _ => return Err(invalid("pool is offline or fenced")),
             }
         };
         for m in &layout.members {
-            report(pool, m)?;
+            // The devices file can lag verified records after an OS rollback.
+            // Re-enrol only the checked partition, never scan arbitrary PVs.
+            if report(pool, m).is_err() {
+                let _hold = RecordDisk::preview(m.clone())?;
+                command(
+                    "lvmdevices",
+                    &[
+                        "--devicesfile",
+                        super::linux::DEVICES,
+                        "--adddev",
+                        &super::linux::pv(m),
+                    ],
+                )?;
+                report(pool, m)?;
+            }
         }
         for m in &layout.members {
             lvm(

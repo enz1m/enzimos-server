@@ -213,22 +213,26 @@ impl RecordDisk {
         Ok(true)
     }
     pub(super) fn fingerprints(&self) -> Result<Vec<String>> {
-        (OFFSETS[0]..OFFSETS[1] + SLOT_BYTES)
-            .step_by(BLOCK)
-            .map(|pos| Ok(digest(&self.read_block(pos)?.0)))
-            .collect()
+        // The aligned I/O unit may contain eight independently durable
+        // physical sectors. Record only nonzero sectors, bound to offsets.
+        let mut sectors = Vec::new();
+        for pos in (OFFSETS[0]..OFFSETS[1] + SLOT_BYTES).step_by(BLOCK) {
+            let block = self.read_block(pos)?;
+            for (i, sector) in block.0.as_chunks::<512>().0.iter().enumerate() {
+                if *sector != [0; 512] {
+                    sectors.push(format!("{:08x}:{}", pos + i as u64 * 512, digest(sector)));
+                }
+            }
+        }
+        Ok(sectors)
     }
     pub(super) fn clear_slots(&self, expected: &[String]) -> Result<()> {
         // A crash may persist any subset of the zero writes. Compare every
-        // remaining nonzero block before modifying even one more byte.
-        let empty = digest(&[0; BLOCK]);
+        // remaining nonzero sector before modifying even one more byte.
         let observed = self.fingerprints()?;
+        let mut remaining = expected.iter();
         require(
-            observed.len() == expected.len()
-                && observed
-                    .iter()
-                    .zip(expected)
-                    .all(|(got, want)| got == want || got == &empty),
+            observed.iter().all(|got| remaining.any(|want| want == got)),
             "records changed during retirement",
         )?;
         let zero = Block([0; BLOCK]);
