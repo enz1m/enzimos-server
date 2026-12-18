@@ -242,6 +242,7 @@ impl Provider for Linux {
             | Step::UnmountArea { .. }
             | Step::Erase { .. }
             | Step::DiscardFast { .. }
+            | Step::KeepSource { .. }
             | Step::RetireMember { .. } => (),
             Step::NewArea { .. } | Step::NewDisk { .. } => return Err(invalid("wrong provider")),
         }
@@ -250,7 +251,7 @@ impl Provider for Linux {
 
     fn observe(&mut self, j: &Job, step: &Step) -> Result<Observation> {
         Ok(match step {
-            Step::Reconfigure { .. } | Step::RetireMember { .. } => {
+            Step::Reconfigure { .. } | Step::KeepSource { .. } | Step::RetireMember { .. } => {
                 super::topology::observe(j, step)?
             }
 

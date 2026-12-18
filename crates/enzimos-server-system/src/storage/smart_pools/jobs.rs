@@ -45,6 +45,9 @@ pub enum Step {
         source: String,
         target: Option<String>,
     },
+    KeepSource {
+        source: String,
+    },
     RetireMember {
         source: String,
     },
@@ -136,6 +139,7 @@ enum Change {
     Schedule(u32, i64),
     Cancel(String),
     CancelAdd(String),
+    StopRemoval(String),
     AbortTransfer(String),
 }
 
@@ -160,6 +164,29 @@ impl Log {
             )?;
             self.days = days;
             self.anchor = now;
+            return Ok(());
+        }
+        if let Change::StopRemoval(id) = event {
+            let j = self
+                .active
+                .as_mut()
+                .ok_or_else(|| invalid("no active removal"))?;
+            require(
+                j.id == id && self.entered && j.operation == SmartOperation::SmartPoolDiskRemove,
+                "not evacuating",
+            )?;
+            let Some(Step::Reconfigure {
+                source,
+                target: None,
+                ..
+            }) = j.steps.get(self.cursor)
+            else {
+                return Err(invalid("not at removal boundary"));
+            };
+            let source = source.clone();
+            j.steps.truncate(self.cursor);
+            j.steps.push(Step::KeepSource { source });
+            self.entered = false;
             return Ok(());
         }
         if let Change::Start(j) = event {
@@ -282,6 +309,19 @@ impl Store {
             !self.history(pool)?.destroyed,
             "destruction is irreversible",
         )?;
+        if let Some(j) = &log.active
+            && j.id == id
+            && j.operation == SmartOperation::SmartPoolDiskRemove
+            && log.entered
+        {
+            require(
+                self.history(pool)?.tip() == j.base.as_ref() && self.history(pool)?.settled(),
+                "decision in progress",
+            )?;
+            super::topology::verify_stop(j, log.cursor)?;
+            self.record_job(pool, &mut log, Change::StopRemoval(id.into()))?;
+            return self.resume_linux(pool);
+        }
         if let Some(j) = &log.active
             && j.id == id
             && j.operation == SmartOperation::SmartFolderPresetSet

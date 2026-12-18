@@ -33,6 +33,57 @@ struct Chunk {
     length: u64,
 }
 
+// Charge every allocated stripe, including metadata and system chunks.
+// Keep existing stripes charged until a complete replacement chunk fits.
+pub(super) fn evacuation(a: &Area, source: &str, tree: &str) -> Result<()> {
+    let old = a.devices[source].devid;
+    let n = a.legs.len() - 1;
+    let (data, meta) = profiles(a.preset, n)?;
+    let mut free = BTreeMap::new();
+    let reserve = if super::placement::STEP * super::placement::EXTENT == 1 << 30 {
+        64 << 20
+    } else {
+        1 << 30
+    };
+    for d in a.devices.values().filter(|d| d.devid != old) {
+        free.insert(d.devid, d.bytes.saturating_sub(reserve + (1 << 20)));
+    }
+    let mut incoming = 0u64;
+    for c in parse(tree)? {
+        let profile = if c.kind == "DATA" { data } else { meta };
+        let stripe = if c.profile == "raid0" {
+            c.length.div_ceil(c.stripes.len() as u64)
+        } else {
+            c.length
+        };
+        for &(id, _) in &c.stripes {
+            if id != old {
+                let left = free.get_mut(&id).ok_or_else(|| invalid("unknown stripe"))?;
+                *left = left
+                    .checked_sub(stripe)
+                    .ok_or_else(|| invalid("insufficient relocation workspace"))?;
+            }
+        }
+        if c.profile != profile || c.stripes.iter().any(|&(id, _)| id == old) {
+            let bytes = match profile {
+                "raid0" => c.length.div_ceil(n as u64),
+                "dup" => c
+                    .length
+                    .checked_mul(2)
+                    .ok_or_else(|| invalid("chunk overflow"))?,
+                _ => c.length,
+            };
+            incoming = incoming
+                .checked_add(bytes)
+                .ok_or_else(|| invalid("allocation overflow"))?;
+        }
+    }
+    require(
+        free.len() == n && free.values().all(|n| *n >= incoming),
+        "insufficient evacuation capacity including metadata",
+    )
+}
+
 fn number(s: &str) -> Result<u64> {
     s.parse().map_err(invalid)
 }

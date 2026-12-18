@@ -93,6 +93,85 @@ pub(super) fn plan(l: &Layout, p: &Value, kind: &str) -> Result<(SmartOperation,
     });
     Ok((op, steps))
 }
+fn fits(space: &placement::Space, mut legs: impl Iterator<Item = u64>) -> Result<()> {
+    let need = legs.try_fold(0u64, |sum, n| {
+        sum.checked_add(n.div_ceil(placement::EXTENT))
+            .ok_or_else(|| invalid("size overflow"))
+    })?;
+    require(
+        placement::available(space)? >= need,
+        "aggregate replacement exceeds spare or recovery reserve",
+    )
+}
+
+pub(super) fn capacity(pool: &str, l: &Layout, steps: &[Step]) -> Result<()> {
+    let mut legs = Vec::new();
+    let mut spare = None;
+    for step in steps {
+        if let Step::Reconfigure {
+            area,
+            source,
+            target,
+        } = step
+        {
+            let a = l
+                .areas
+                .iter()
+                .find(|a| &a.fs_uuid == area)
+                .ok_or_else(|| invalid("unknown relocation area"))?;
+            let dir = activation::path(pool, area);
+            require(mounted(&dir, area, 5)?, "relocation area offline")?;
+            if target.is_none() {
+                command("btrfs", &["filesystem", "sync", &dir])?;
+            }
+            let v = activation::probe(pool, l, a)?;
+            require(
+                v.bindings == a.devices && v.status.readable,
+                "relocation binding changed",
+            )?;
+            if let Some(t) = target {
+                spare = Some(
+                    l.members
+                        .iter()
+                        .find(|m| &m.records_guid == t)
+                        .ok_or_else(|| invalid("missing spare"))?,
+                );
+                // Replace the entire device, including metadata and system allocation.
+                legs.push(a.devices[source].bytes);
+            } else {
+                require(v.status.writable, "cannot evacuate degraded area")?;
+                health::evacuation(a, source, &v.tree)?;
+            }
+        }
+    }
+    if let Some(m) = spare {
+        let (_, free) = provision::report(pool, m)?;
+        fits(
+            &placement::Space {
+                member: m.records_guid.clone(),
+                disk_bytes: m.disk.size_bytes,
+                free_extents: free,
+                reserved_extents: 0,
+            },
+            legs.into_iter(),
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn aggregate_includes_recovery_reserve() {
+    let mut space = placement::Space {
+        member: "deadbeef-0000-0000-0000-000000000001".into(),
+        disk_bytes: 100 << 30,
+        free_extents: 2048 + 511,
+        reserved_extents: 0,
+    };
+    assert!(fits(&space, [1 << 30, 1 << 30].into_iter()).is_err());
+    space.free_extents += 1;
+    fits(&space, [1 << 30, 1 << 30].into_iter()).unwrap();
+}
+
 fn area<'a>(j: &'a Job, id: &str) -> Result<&'a Area> {
     j.layout
         .areas
@@ -192,7 +271,7 @@ fn outcome(j: &Job, a: &Area, source: &str, target: Option<&str>) -> Result<Opti
 }
 pub(super) fn observe(j: &Job, step: &Step) -> Result<Observation> {
     match step {
-        Step::RetireMember { .. } => Ok(Observation::After),
+        Step::KeepSource { .. } | Step::RetireMember { .. } => Ok(Observation::After),
         Step::Reconfigure {
             source,
             target,
@@ -229,6 +308,34 @@ fn convert(dir: &str, a: &Area) -> Result<()> {
     command("btrfs", &["filesystem", "sync", dir])?;
     Ok(())
 }
+// Preserve previously scrubbed relocations. Never retire the source or
+// clear the fence unless the interrupted area still has its original map.
+pub(super) fn verify_stop(j: &Job, cursor: usize) -> Result<()> {
+    let Some(Step::Reconfigure {
+        area: id,
+        target: None,
+        ..
+    }) = j.steps.get(cursor)
+    else {
+        return Err(invalid("removal already applied"));
+    };
+    let a = area(j, id)?;
+    let dir = area_path(j, id)?;
+    require(
+        mounted(&dir, id, 5)? && matching(j, a, &dir)?,
+        "device map changed",
+    )?;
+    require(
+        command("btrfs", &["balance", "status", &dir])?.starts_with("No balance found"),
+        "balance active",
+    )?;
+    convert(&dir, a)?;
+    let v = activation::probe(&j.pool, &j.layout, a)?;
+    require(
+        v.bindings == a.devices && v.status.writable && matching(j, a, &dir)?,
+        "original profile unavailable",
+    )
+}
 pub(super) fn apply(j: &Job, step: &Step) -> Result<()> {
     let Step::Reconfigure {
         area: id,
@@ -259,7 +366,15 @@ pub(super) fn apply(j: &Job, step: &Step) -> Result<()> {
                 .try_exists()
                 .map_err(unavailable)?
             {
-                require(free >= src.bytes / placement::EXTENT, "spare too small")?;
+                fits(
+                    &placement::Space {
+                        member: t.clone(),
+                        disk_bytes: m.disk.size_bytes,
+                        free_extents: free,
+                        reserved_extents: 0,
+                    },
+                    std::iter::once(src.bytes),
+                )?;
                 super::linux::mutate_pv(
                     m,
                     "lvcreate",
@@ -304,6 +419,7 @@ pub(super) fn apply(j: &Job, step: &Step) -> Result<()> {
                 "btrfs",
                 &["balance", "start", "-dusage=0", "-musage=0", &root],
             )?;
+            super::failpoint("enospc")?;
             convert(&root, &next)?;
             command("btrfs", &["device", "remove", &devid, &root])?;
         }
@@ -318,7 +434,8 @@ impl Store {
             matches!(self.reconcile(&j.pool)?,super::Assembly::Fenced(ref id) if id==&j.id),
             "topology not fenced",
         )?;
-        let Step::RetireMember { source } = j
+        let keep = matches!(j.steps.last(), Some(Step::KeepSource { .. }));
+        let (Step::RetireMember { source } | Step::KeepSource { source }) = j
             .steps
             .last()
             .ok_or_else(|| invalid("missing retirement"))?
@@ -446,7 +563,9 @@ impl Store {
                     }
                 }
             }
-            if let Some(index) = next.members.iter().position(|m| m.records_guid == *source) {
+            if !keep
+                && let Some(index) = next.members.iter().position(|m| m.records_guid == *source)
+            {
                 next.retired.push(next.members.remove(index));
             }
             return self.finish_folder(j, &next, &disks);
@@ -467,7 +586,7 @@ impl Store {
                     .ok_or_else(|| invalid("relocation not verified"))?;
             }
         }
-        if let Some(index) = next.members.iter().position(|m| m.records_guid == *source) {
+        if !keep && let Some(index) = next.members.iter().position(|m| m.records_guid == *source) {
             next.retired.push(next.members.remove(index));
         }
         let disks = next

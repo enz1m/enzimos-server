@@ -174,6 +174,7 @@ impl Operation {
         }
         if self.kind.starts_with("smart-pool-disk-") && self.kind != "smart-pool-disk-add" {
             let (op, steps) = super::topology::plan(&layout, params, self.kind)?;
+            super::topology::capacity(id, &layout, &steps)?;
             return Ok(
                 json!({"params":params,"revision":revision,"layout":layout,"operation":op,"steps":steps}),
             );
