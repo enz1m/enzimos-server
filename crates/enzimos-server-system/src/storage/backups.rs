@@ -239,8 +239,9 @@ fn bind_mount(source: &str) -> Result<(), Refusal> {
     );
     std::fs::write(format!("/etc/systemd/system/{unit}"), contents)
         .map_err(|e| Refusal("command-failed", e.to_string()))?;
-    run("command-failed", "systemctl", &["daemon-reload"])?;
-    run("command-failed", "systemctl", &["enable", "--now", unit])?;
+    run("command-failed", "systemctl", &["daemon-reload"])
+        .and_then(|_| run("command-failed", "systemctl", &["enable", "--now", unit]))
+        .inspect_err(|_| unbind())?;
     Ok(())
 }
 

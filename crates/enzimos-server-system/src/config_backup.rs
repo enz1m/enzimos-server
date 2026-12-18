@@ -1458,12 +1458,10 @@ mod tests {
                 apps: BTreeMap::new(),
             })
             .unwrap();
-            // After a restart too: the journal is on disk.
             assert_eq!(
                 setup_allowed(journal().as_ref()).unwrap_err().0,
                 "restore-interrupted"
             );
-            // The same backup can still go on.
             assert_eq!(
                 resume_point(journal().as_ref(), "r1", false).map(|r| r.is_some()),
                 Ok(phase == "storage")
