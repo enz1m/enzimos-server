@@ -72,20 +72,61 @@ impl Schedule {
         let local = Timestamp::from_second(seconds)
             .ok()?
             .to_zoned(self.zone.clone());
-        let [minute, hour, day, month, dow] = self.fields;
+        let [minute, hour, ..] = self.fields;
         let date = local.date();
+        (self.matches_date(date)
+            && minute & (1 << local.minute()) != 0
+            && hour & (1 << local.hour()) != 0)
+            .then(|| format!("{date}T{:02}:{:02}", local.hour(), local.minute()))
+    }
+
+    fn matches_date(&self, date: jiff::civil::Date) -> bool {
+        let [_, _, day, month, dow] = self.fields;
+        if month & (1 << date.month()) == 0 {
+            return false;
+        }
         let dom = day & (1 << date.day()) != 0;
         let weekday = dow & (1 << date.weekday().to_sunday_zero_offset()) != 0;
-        let matches_day = if self.either_day {
+        if self.either_day {
             dom || weekday
         } else {
             dom && weekday
-        };
-        (matches_day
-            && minute & (1 << local.minute()) != 0
-            && hour & (1 << local.hour()) != 0
-            && month & (1 << date.month()) != 0)
-            .then(|| format!("{date}T{:02}:{:02}", local.hour(), local.minute()))
+        }
+    }
+
+    /// Check only eligible civil dates. Converting back to local time
+    /// rejects times adjusted forward through a daylight-saving gap.
+    pub fn next(&self, after: i64, last: Option<&str>) -> Option<String> {
+        let mut date = Timestamp::from_second(after)
+            .ok()?
+            .to_zoned(self.zone.clone())
+            .date();
+        let [minutes, hours, ..] = self.fields;
+        for _ in 0..=366 * 8 {
+            if self.matches_date(date) {
+                for hour in 0..24 {
+                    if hours & (1 << hour) == 0 {
+                        continue;
+                    }
+                    for minute in 0..60 {
+                        if minutes & (1 << minute) == 0 {
+                            continue;
+                        }
+                        let civil = date.at(hour, minute, 0, 0);
+                        let local = civil.to_zoned(self.zone.clone()).ok()?;
+                        if local.datetime() != civil || local.timestamp().as_second() <= after {
+                            continue;
+                        }
+                        let key = format!("{date}T{hour:02}:{minute:02}");
+                        if last.is_none_or(|value| value < key.as_str()) {
+                            return Some(key);
+                        }
+                    }
+                }
+            }
+            date = date.tomorrow().ok()?;
+        }
+        None
     }
 }
 
@@ -120,6 +161,18 @@ mod tests {
         for h in 0..3 {
             assert_eq!(s.occurrence(at(&format!("2030-03-31T0{h}:30:00Z"))), None);
         }
+    }
+    #[test]
+    fn preview_skips_nonexistent_and_repeated_minutes() {
+        let s = Schedule::parse("30 1 * * *", "Europe/Dublin").unwrap();
+        assert_eq!(
+            s.next(at("2030-03-31T00:00:00Z"), None).as_deref(),
+            Some("2030-04-01T01:30")
+        );
+        assert_eq!(
+            s.next(at("2030-10-27T00:30:00Z"), None).as_deref(),
+            Some("2030-10-28T01:30")
+        );
     }
     #[test]
     fn lists_steps_and_day_union() {

@@ -6,7 +6,7 @@
 
   type Mode = "root" | "sandbox";
   type Draft = {name:string; mode:Mode; source:string; cron:string; zone:string};
-  type Script = {id:string; generation:string; digest:string; armed:boolean; draft:Draft};
+  type Script = {next:string|null; id:string; generation:string; digest:string; armed:boolean; draft:Draft};
   type Library = {scripts:Script[]; enabled:boolean; zone:string};
   type Run = {id:string; actor:string; trigger:string; started:number; status:string; output:string; truncated:boolean};
   const report = `jq -r '.disks[] | select(.usedPercent >= 80) | "\\(.name) \\(.usedPercent)%"' /report.json
@@ -147,6 +147,9 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
       <label>Cron schedule (optional)<input placeholder="0 2 * * *" bind:value={draft.cron} /></label>
       <label>Time zone<input bind:value={draft.zone} /></label>
     </div>
+    {#if saved && !changed && draft.cron}
+      <small>{saved.next ? (saved.armed ? "Next run" : "Next if armed") + " · " + saved.next.replace("T"," ") + " " + draft.zone : "No matching time in eight years."}</small>
+    {/if}
     <small>Minute, hour, day of month, month, weekday. Saving disarms this script. Run and Arm use the saved revision.</small>
     <div class="buttons">
       <Button variant="primary" disabled={!changed || !draft.name.trim() || !draft.source.trim()} onclick={() => act("save")}>Save</Button>

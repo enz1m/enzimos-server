@@ -52,7 +52,9 @@ impl Library {
         }
     }
     fn overview(&self, guard: &Guard) -> Value {
+        let time = now();
         let rows:Vec<_>=self.scripts.values().map(|s|json!({
+            "next":cron::Schedule::parse(&s.draft.cron,&s.draft.zone).and_then(|c|c.next(time,s.last.as_deref())),
             "id":s.id,"generation":s.generation,"draft":s.draft,"armed":s.armed(guard),"digest":s.digest()
         })).collect();
         json!({"enabled":guard.state.enabled(),"scripts":rows,"zone":crate::timezone::name()})
