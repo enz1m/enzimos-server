@@ -40,3 +40,13 @@ Only the disposable guest stores its random test credentials, in a
 root-only file outside the fetched evidence folder. Credentials expire
 with the guest. The workstation saves the attempt sources, boot IDs,
 guard diffs and console evidence.
+
+## Growth controls
+
+M1-M3GrowQueue raises the early growth target by a single quantum during
+the concurrent submit phase. M1-M3GrowCut stops the guest after the first
+lvextend and before the next write permit. Both compare observed device
+sizes with the two recorded starting sizes. The initial reserve can already
+have grown when the first client is admitted. After the cut, require the
+usual blocked-write interval, clean verification and the prior SMB witness.
+The pending write was never acknowledged.

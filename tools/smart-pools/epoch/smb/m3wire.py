@@ -63,7 +63,15 @@ assert (src/'report').read_bytes()==data
 smb('ben','del report')
 assert not (src/'report').exists()
 print('PASS editable SMB guest smoke')
+def legs():
+ report=sp.check_output(["btrfs","filesystem","show","--raw",str(src.parent)],text=True)
+ return sorted(int(x.split()[3]) for x in report.splitlines() if x.strip().startswith("devid"))
 if os.getenv("CONCURRENT"):
+ if os.getenv("GROW"):
+  before=legs()
+  print("BEFORE",before)
+  assert len(before)==2 and before[0]==before[1]>=1<<30
+  pathlib.Path('grow-on-write').touch()
  import concurrent.futures,threading
  start=threading.Barrier(4,timeout=10)
  def write(i):
@@ -76,6 +84,11 @@ if os.getenv("CONCURRENT"):
   print('CONCURRENT ACK',i,hashlib.sha256(buf).hexdigest())
  with concurrent.futures.ThreadPoolExecutor(4) as executor:
   list(executor.map(write,range(4)))
+ if os.getenv("GROW"):
+  pathlib.Path('grow-on-write').unlink()
+  print("AFTER",legs())
+  assert legs()==[n+(512<<20) for n in before]
+  print("PASS exact step on both legs with four active clients")
 if os.getenv("CUT"):
  smb("ben","put payload witness")
  path=src/'witness'
@@ -91,3 +104,46 @@ if os.getenv("CUT"):
   print("WRITER ID",identity(),path.stat().st_ino)
  os.sync()
  print('DURABLE',digest)
+if os.getenv('GROWCUT'):
+ before=legs()
+ assert len(before)==2 and before[0]==before[1]>=1<<30
+ print("PRIOR_LEG",before[0])
+ pathlib.Path('grow-on-write').touch()
+ pathlib.Path('pause-extend').touch()
+ with os.fdopen(os.open("one-use",os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600),"w") as private:
+  private.write("username = alice\npassword = "+accounts['alice']+"\n")
+ sp.run(['systemd-run','--quiet','--unit=spf-resize','--working-directory=/root/spf','/usr/bin/smbclient','//127.0.0.1/sp-'+f,'-A','/root/spf/one-use','-m','SMB3','-c','put payload pending'],check=True)
+ for _ in range(300):
+  if pathlib.Path('out/wait-extend').exists():break
+  time.sleep(.1)
+ else:raise AssertionError('no active resize')
+ pathlib.Path('one-use').unlink()
+ assert not (src/'pending').exists() or (src/'pending').stat().st_size==0
+ print("PASS stopped before write permit after first lvextend")
+if os.getenv('LOAD'):
+ import concurrent.futures,threading
+ n=int(os.environ['LOAD'])
+ assert 1<=n<=600
+ def digest_of(path):
+  with open(path,'rb') as file:return hashlib.file_digest(file,'sha256').hexdigest()
+ print('DIRTY',pathlib.Path('/proc/sys/vm/dirty_bytes').read_text().strip())
+ print(sp.check_output(['btrfs','filesystem','show','--raw',str(src.parent)],text=True))
+ starts=threading.Barrier(4,timeout=60)
+ def load(i):
+  name=['alice','ben'][i%2]
+  path=pathlib.Path(f'src{i}')
+  with path.open('xb') as payload:
+   for _ in range(n):payload.write(os.urandom(1048576))
+  expected=digest_of(path)
+  starts.wait()
+  begin=time.monotonic()
+  r=sp.run(['smbclient','//127.0.0.1/sp-'+f,'-U',name,'-m','SMB3','-t','150','-b','1048576','-c',f'put src{i} file{i}'],capture_output=True,env=dict(os.environ,PASSWD=accounts[name]),timeout=4600)
+  seconds=time.monotonic()-begin
+  print('LOAD',i,r.returncode,round(seconds,3),(r.stdout+r.stderr).decode(errors='replace')[-280:])
+  assert r.returncode==0 and b'NT_STATUS_' not in r.stdout+r.stderr
+  assert digest_of(src/f'file{i}')==expected
+  print('CONCURRENT ACK',i,expected)
+ with concurrent.futures.ThreadPoolExecutor(4) as executor:
+  list(executor.map(load,range(4)))
+ print(sp.check_output(['btrfs','filesystem','show','--raw',str(src.parent)],text=True))
+ os.sync()

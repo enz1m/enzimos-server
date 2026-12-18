@@ -22,7 +22,7 @@ def identity():
  assert len(sid)==1
  return [int(sp.check_output(['id','-u','ben'])),sid[0]]
 def smb(name,cmd,deny=False):
- r=sp.run(['smbclient','//127.0.0.1/sp-'+f,'-U',name,'-m','SMB3','-c',cmd],capture_output=True,env=dict(os.environ,PASSWD=accounts[name]),timeout=95)
+ r=sp.run(['smbclient','//127.0.0.1/sp-'+f,'-U',name,'-m','SMB3','-c',cmd],capture_output=True,env=dict(os.environ,PASSWD=accounts[name]),timeout=2000)
  print(name,cmd,r.returncode,(r.stdout+r.stderr).decode(errors='replace')[-240:])
  if deny:assert b'NT_STATUS_ACCESS_DENIED' in r.stdout+r.stderr or b'NT_STATUS_MEDIA_WRITE_PROTECTED' in r.stdout+r.stderr
  else:assert r.returncode==0 and b'NT_STATUS_' not in r.stdout+r.stderr
@@ -48,8 +48,9 @@ if 'revoked' in sys.argv:
 if pathlib.Path('src0').exists():
  for i in range(4):
   smb('alice',f'get file{i} reply{i}')
-  assert pathlib.Path(f'reply{i}').read_bytes()==pathlib.Path(f'src{i}').read_bytes()
-  print('COLD HASH',i,hashlib.sha256(pathlib.Path(f'reply{i}').read_bytes()).hexdigest())
+  assert sp.check_output(['sha256sum',f'reply{i}']).split()[0]==sp.check_output(['sha256sum',f'src{i}']).split()[0]
+  print('COLD HASH',i,sp.check_output(['sha256sum',f'reply{i}'],text=True).split()[0])
+  pathlib.Path(f'reply{i}').unlink()
 read('ben','same')
 print('PASS same identity reopen',digest)
 held=sp.Popen(['smbclient','//127.0.0.1/sp-'+f,'-U','ben','-m','SMB3'],stdin=sp.PIPE,stdout=sp.PIPE,stderr=sp.STDOUT,env=dict(os.environ,PASSWD=accounts['ben']))
