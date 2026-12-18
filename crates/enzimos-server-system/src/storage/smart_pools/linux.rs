@@ -168,6 +168,7 @@ struct Linux {
 impl Provider for Linux {
     fn observe(&mut self, j: &Job, step: &Step) -> Result<Observation> {
         Ok(match step {
+            Step::Extend { .. } | Step::Resize { .. } => super::growth::run(j, step, false)?,
             Step::Scrub { area } => {
                 require(mounted(&area_path(j, area)?, area, 5)?, "area unavailable")?;
                 removed(self.scrubbed.contains(area))
@@ -221,6 +222,9 @@ impl Provider for Linux {
 
     fn apply(&mut self, j: &Job, step: &Step) -> Result<()> {
         match step {
+            Step::Extend { .. } | Step::Resize { .. } => {
+                super::growth::run(j, step, true)?;
+            }
             Step::Scrub { area } => {
                 let path = area_path(j, area)?;
                 command("btrfs", &["scrub", "start", "-B", &path])?;
@@ -322,6 +326,10 @@ impl Store {
             scrubbed: BTreeSet::new(),
         };
         match j.operation {
+            SmartOperation::SmartPoolGrow => {
+                self.execute(&j, &mut provider)?;
+                self.end_job(&j)
+            }
             SmartOperation::SmartPoolScrub => self.run_scrub(&j, &mut provider),
             SmartOperation::SmartPoolDestroy => self.run_destroy(&j, &mut provider),
             SmartOperation::SmartFolderCreate

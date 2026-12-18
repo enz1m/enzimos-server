@@ -60,6 +60,7 @@ pub enum Step {
         to: u64,
     },
     Resize {
+        member: String,
         area: String,
         devid: u64,
         from: u64,

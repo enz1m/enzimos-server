@@ -5,6 +5,7 @@ pub mod activation;
 mod assembly;
 pub mod backend;
 mod folders;
+mod growth;
 pub mod health;
 pub mod jobs;
 mod journal;

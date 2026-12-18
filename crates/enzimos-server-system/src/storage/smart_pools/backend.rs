@@ -108,6 +108,12 @@ impl Operation {
             }
         }
         let (revision, layout) = s.resolution(id, &disks)?;
+        if self.kind == "smart-pool-grow" {
+            let steps = super::growth::plan(id, &layout, params)?;
+            return Ok(
+                json!({"params":params,"revision":revision,"layout":layout,"operation":self.kind,"steps":steps}),
+            );
+        }
         if self.kind == "smart-folder-share" {
             super::readiness::validate(&layout, params)?;
         } else if self.kind.starts_with("smart-folder-") {
@@ -172,6 +178,16 @@ impl Operation {
                     &layout,
                     &disks
                 )?));
+            }
+            "smart-pool-grow" => {
+                let steps = serde_json::from_value(plan["steps"].clone()).map_err(invalid)?;
+                s.begin_job(
+                    &base,
+                    &layout,
+                    enzimos_server_protocol::SmartOperation::SmartPoolGrow,
+                    &digest,
+                    steps,
+                )?;
             }
             "smart-pool-scrub" => {
                 s.schedule_scrub(&base, &layout, &digest)?;
@@ -285,9 +301,14 @@ impl Query for Forecast {
             let mut presets = Vec::new();
             for preset in [Safe, SuperSafe, Fast] {
                 // LV capacity cannot authorize a filesystem write.
-                let (capacity, witness) = placement::capacity(preset, &disks, None)?;
+                let estimate = layout
+                    .areas
+                    .iter()
+                    .find(|a| a.preset == preset)
+                    .and_then(|a| super::growth::estimate(id, &layout, a).ok());
+                let (capacity, witness) = placement::capacity(preset, &disks, estimate)?;
                 presets.push(
-                    json!({"capacity":capacity,"witness":witness,"writableEstimateKnown":false}),
+                    json!({"capacity":capacity,"witness":witness,"writableEstimateKnown":estimate.is_some()}),
                 );
             }
             return Ok(json!({"revision":revision,"presets":presets}));
@@ -381,6 +402,7 @@ pub fn register(
         "smart-folder-delete",
         "smart-folder-restore-deleted",
         "smart-folder-purge-deleted",
+        "smart-pool-grow",
         "smart-pool-create",
         "smart-pool-scrub",
         "smart-pool-destroy",

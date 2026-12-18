@@ -61,6 +61,7 @@ pub const OPERATIONS: &[&str] = &[
     "smart-folder-delete",
     "smart-folder-restore-deleted",
     "smart-folder-purge-deleted",
+    "smart-pool-grow",
     "smart-pool-create",
     "smart-pool-adjudicate",
     "smart-pool-scrub",

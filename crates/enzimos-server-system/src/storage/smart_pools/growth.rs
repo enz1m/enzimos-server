@@ -1,0 +1,248 @@
+//! An entire reviewed cohort is reserved in Start before any LV changes.
+//! Use absolute targets. A crash between LV and filesystem resize is normal.
+use super::jobs::{Job, Observation, Step};
+use super::linux::{command, lvm, mounted};
+use super::placement::{self, EXTENT, Space};
+use super::{Area, Layout, Member, Result, activation, health, invalid, require, unavailable};
+use std::collections::BTreeMap;
+
+const QUANTUM: u64 = 512 << 20;
+fn charge(bytes: u64) -> Result<u64> {
+    require(
+        bytes > 0 && bytes <= super::records::MAX_EPOCH,
+        "bad write budget",
+    )?;
+    Ok((bytes.div_ceil(QUANTUM) + 1) * QUANTUM)
+}
+fn field(out: &str, key: &str) -> Result<u64> {
+    let mut rows = out
+        .lines()
+        .map(str::split_whitespace)
+        .filter(|r| r.clone().next() == Some(key));
+    let n = rows
+        .next()
+        .and_then(|mut r| r.nth(1))
+        .ok_or_else(|| invalid("missing device field"))?;
+    require(rows.next().is_none(), "ambiguous device field")?;
+    n.parse().map_err(invalid)
+}
+fn sizes(pool: &str, m: &Member, area: &str, devid: u64) -> Result<(u64, u64)> {
+    let lv = activation::lv_path(pool, m, area);
+    let fs = command("btrfs", &["inspect-internal", "dump-super", &lv])?;
+    require(
+        field(&fs, "dev_item.devid")? == devid
+            && fs.lines().any(|l| l.split_whitespace().eq(["fsid", area])),
+        "leg changed",
+    )?;
+    let size = command("blockdev", &["--getsize64", &lv])?
+        .trim()
+        .parse()
+        .map_err(invalid)?;
+    Ok((size, field(&fs, "dev_item.total_bytes")?))
+}
+fn leg<'a>(layout: &'a Layout, id: &str) -> Result<&'a Member> {
+    layout
+        .members
+        .iter()
+        .find(|m| m.records_guid == id)
+        .ok_or_else(|| invalid("unknown leg"))
+}
+fn sync(pool: &str, a: &Area) -> Result<String> {
+    let path = activation::path(pool, &a.fs_uuid);
+    require(mounted(&path, &a.fs_uuid, 5)?, "area offline")?;
+    command("btrfs", &["filesystem", "sync", &path])?;
+    Ok(path)
+}
+
+pub(super) fn estimate(pool: &str, layout: &Layout, a: &Area) -> Result<u64> {
+    let path = sync(pool, a)?;
+    let v = activation::probe(pool, layout, a)?;
+    require(v.status.writable, "area not writable")?;
+    let mut device_bytes = BTreeMap::new();
+    for (&id, member) in &v.devices {
+        let (lv, size) = sizes(pool, leg(layout, member)?, &a.fs_uuid, id)?;
+        require(lv == size, "resize pending")?;
+        device_bytes.insert(id, size);
+    }
+    let read = |key: &str| -> Result<u64> {
+        std::fs::read_to_string(format!("/sys/fs/btrfs/{}/allocation/{key}", a.fs_uuid))
+            .map_err(unavailable)?
+            .trim()
+            .parse()
+            .map_err(invalid)
+    };
+    let free = |kind: &str| -> Result<u64> {
+        let mut left = read(&format!("{kind}/total_bytes"))?;
+        for key in [
+            "bytes_used",
+            "bytes_reserved",
+            "bytes_pinned",
+            "bytes_readonly",
+        ] {
+            left = left
+                .checked_sub(read(&format!("{kind}/{key}"))?)
+                .ok_or_else(|| invalid("inconsistent free space"))?;
+        }
+        Ok(left)
+    };
+    let out = command("stat", &["-f", "-c", "%a %S", &path])?;
+    let (blocks, size) = out
+        .trim()
+        .split_once(' ')
+        .ok_or_else(|| invalid("missing statfs"))?;
+    let statfs_available = blocks
+        .parse::<u64>()
+        .map_err(invalid)?
+        .checked_mul(size.parse().map_err(invalid)?)
+        .ok_or_else(|| invalid("statfs overflow"))?;
+    health::estimate(
+        a.preset,
+        &v.tree,
+        &health::SyncedSpace {
+            device_bytes,
+            free_data: free("data")?,
+            free_metadata: free("metadata")?,
+            global_reserve: read("global_rsv_size")?,
+            statfs_available,
+        },
+    )
+    .ok_or_else(|| invalid("no qualified estimate"))
+}
+pub(super) fn plan(pool: &str, l: &Layout, p: &serde_json::Value) -> Result<Vec<Step>> {
+    let a = l
+        .areas
+        .iter()
+        .find(|a| p["area"] == a.fs_uuid)
+        .ok_or_else(|| invalid("missing area"))?;
+    let delta = charge(
+        p["bytes"]
+            .as_u64()
+            .ok_or_else(|| invalid("missing budget"))?,
+    )?;
+    sync(pool, a)?;
+    let v = activation::probe(pool, l, a)?;
+    require(v.status.writable, "area frozen")?;
+    let mut steps = Vec::new();
+    let mut resize = Vec::new();
+    for (devid, member) in v.devices {
+        let m = leg(l, &member)?;
+        let (_, free_extents) = super::provision::report(pool, m)?;
+        let free = placement::available(&Space {
+            member: member.clone(),
+            disk_bytes: m.disk.size_bytes,
+            free_extents,
+            reserved_extents: 0,
+        })?;
+        let (from, fs) = sizes(pool, m, &a.fs_uuid, devid)?;
+        require(
+            from == fs && from % EXTENT == 0 && delta / EXTENT <= free,
+            "resize pending or insufficient free extents",
+        )?;
+        let to = from
+            .checked_add(delta)
+            .ok_or_else(|| invalid("target overflow"))?;
+        steps.push(Step::Extend {
+            member: member.clone(),
+            area: a.fs_uuid.clone(),
+            from,
+            to,
+        });
+        resize.push(Step::Resize {
+            member,
+            area: a.fs_uuid.clone(),
+            devid,
+            from,
+            to,
+        });
+    }
+    steps.extend(resize);
+    Ok(steps)
+}
+fn classify(lv: u64, fs: u64, from: u64, to: u64, resize: bool) -> Observation {
+    use Observation::*;
+    match (lv, fs) {
+        (x, y) if x == to && y == to => After,
+        (x, y) if x == to && y == from => {
+            if resize {
+                Before
+            } else {
+                After
+            }
+        }
+        (x, y) if x == from && y == from && !resize => Before,
+        _ => Ambiguous,
+    }
+}
+pub(super) fn run(j: &Job, step: &Step, apply: bool) -> Result<Observation> {
+    let (member, area, from, to, resize) = match step {
+        Step::Extend {
+            member,
+            area,
+            from,
+            to,
+        } => (member, area, *from, *to, false),
+        Step::Resize {
+            member,
+            area,
+            from,
+            to,
+            ..
+        } => (member, area, *from, *to, true),
+        _ => return Err(invalid("wrong resize step")),
+    };
+    let devid = j
+        .steps
+        .iter()
+        .find_map(|s| match s {
+            Step::Resize {
+                member: m,
+                area: a,
+                devid,
+                from: f,
+                to: t,
+            } if m == member && a == area && *f == from && *t == to => Some(*devid),
+            _ => None,
+        })
+        .ok_or_else(|| invalid("missing device binding"))?;
+    let m = leg(&j.layout, member)?;
+    let path = activation::path(&j.pool, area);
+    require(
+        mounted(&path, area, 5)? && from < to && to % EXTENT == 0,
+        "bad growth target",
+    )?;
+    let (lv, fs) = sizes(&j.pool, m, area, devid)?;
+    let state = classify(lv, fs, from, to, resize);
+    if apply {
+        require(state == Observation::Before, "growth state changed")?;
+        if resize {
+            command(
+                "btrfs",
+                &["filesystem", "resize", &format!("{devid}:{to}"), &path],
+            )?;
+            command("btrfs", &["filesystem", "sync", &path])?;
+        } else {
+            super::provision::report(&j.pool, m)?;
+            lvm(
+                "lvextend",
+                &[
+                    "-l",
+                    &(to / EXTENT).to_string(),
+                    &activation::lv_path(&j.pool, m, area),
+                ],
+            )?;
+        }
+    }
+    Ok(state)
+}
+#[test]
+fn targets_are_absolute_and_replay_distinguishes_both_layers() {
+    use Observation::*;
+    assert_eq!(charge(QUANTUM + 1).unwrap(), 3 * QUANTUM);
+    assert!(charge(u64::MAX).is_err());
+    assert_eq!(classify(1, 1, 1, 2, false), Before);
+    assert_eq!(classify(2, 1, 1, 2, false), After);
+    assert_eq!(classify(2, 1, 1, 2, true), Before);
+    assert_eq!(classify(2, 2, 1, 2, true), After);
+    assert_eq!(classify(3, 2, 1, 2, true), Ambiguous);
+    assert_eq!(classify(1, 2, 1, 2, true), Ambiguous);
+}
