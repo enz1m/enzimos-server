@@ -295,6 +295,14 @@ impl Store {
     /// At service start an open epoch is not a clean boot, even if the
     /// watcher never got to record the incident. Verify before remounting.
     pub fn activate_at_start(&mut self, pool: &str) -> Result<()> {
+        let result = self.recover_writers(pool);
+        if result.is_err() {
+            activation::protect_areas(pool)?;
+        }
+        result
+    }
+
+    fn recover_writers(&mut self, pool: &str) -> Result<()> {
         // A service crash can leave readiness units and subvolume mounts
         // alive. Even a failed reconciliation must not reuse those exports.
         let observed = cohort::offline_generation(pool);

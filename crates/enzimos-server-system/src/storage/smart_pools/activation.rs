@@ -674,6 +674,21 @@ fn fence(j: &super::journal::Journal, pool: &str) -> Result<()> {
     if let Err(e) = super::readiness::stop_pool(pool) {
         result = Err(e);
     }
+    if let Err(e) = protect_areas(pool) {
+        result = Err(e);
+    }
+    result
+}
+
+/// This fallback must work even when a failed journal read prevents assembly.
+/// Only touch exact, identity-verified top-level mounts in this pool.
+pub(super) fn protect_areas(pool: &str) -> Result<()> {
+    require(crate::operation::valid_id(pool), "invalid pool identity")?;
+    let dir = format!("/run/enzimos-server/pools/{pool}");
+    if !Path::new(&dir).try_exists().map_err(unavailable)? {
+        return Ok(());
+    }
+    let mut result = Ok(());
     for entry in std::fs::read_dir(&dir).map_err(unavailable)? {
         let name = match entry {
             Ok(entry) => entry.file_name(),
