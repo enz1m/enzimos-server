@@ -544,6 +544,7 @@ pub struct Pending {
     pub checkpoint: String,
     id: String,
     before: Saved,
+    lan: Vec<(String, String)>,
     profiles: BTreeMap<String, Vec<u8>>,
     pub what: String,
     pub expires: i64,
@@ -579,9 +580,25 @@ const NM_PATH: &str = "/org/freedesktop/NetworkManager";
 async fn checkpoint_create() -> Result<String, Refusal> {
     let failed = |e: zbus::Error| Refusal("network-failed", format!("NetworkManager: {e}"));
     let bus = zbus::Connection::system().await.map_err(failed)?;
-    // All devices; on rollback, delete connections the change added and
-    // disconnect devices it brought up.
-    let devices: Vec<zbus::ObjectPath<'_>> = Vec::new();
+    // Never roll back an independently managed tunnel or container link.
+    // NetworkManager treats an empty list as every device.
+    let mut devices: Vec<zbus::OwnedObjectPath> = Vec::new();
+    for interface in interfaces().into_iter().filter(|i| i.kind != "wireguard") {
+        let reply = bus
+            .call_method(
+                Some(NM),
+                NM_PATH,
+                Some(NM),
+                "GetDeviceByIpIface",
+                &(interface.name,),
+            )
+            .await
+            .map_err(failed)?;
+        devices.push(reply.body().deserialize().map_err(failed)?);
+    }
+    if devices.is_empty() {
+        return Err(bad("No network device available for checkpoint"));
+    }
     let reply = bus
         .call_method(
             Some(NM),
@@ -638,10 +655,20 @@ async fn rollback(p: &Pending) -> Result<(), Refusal> {
             &["restart", "NetworkManager.service"],
         )?;
         run("network-failed", "nm-online", &["-q", "-t", "30"])?;
-    } else {
+    }
+    // CheckpointRollback acknowledges reactivation before the address and
+    // default route necessarily exist. Keep the trial barrier until readback.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !p.lan.is_empty() && crate::vpn::lan_links() != p.lan {
+        if std::time::Instant::now() >= deadline {
+            return Err(bad("The confirmed LAN is not ready after rollback"));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    if pending()?.is_some() {
         journal::clear()?;
     }
-    crate::vpn::network_changed()
+    crate::vpn::refresh()
 }
 
 pub async fn recover_expired() -> Result<(), Refusal> {
@@ -1166,6 +1193,7 @@ impl Provider for Change {
                     .to_owned(),
                 profiles: journal::capture()?,
                 before: saved()?,
+                lan: crate::vpn::lan_links(),
                 checkpoint: String::new(),
                 what: describe(&plan),
                 expires: 0,
