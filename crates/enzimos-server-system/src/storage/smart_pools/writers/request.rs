@@ -4,7 +4,7 @@ use super::super::{Result, invalid, linux::command, require};
 use crate::operation::valid_id;
 use crate::storage::shares;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
     pub folder: String,
     pub session: u64,

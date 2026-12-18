@@ -24,7 +24,7 @@ def insert(data, anchor, before="", after=""):
 
 suffix = '\n\tstruct smart_request *smart;'
 base = checked(header, '1387bc5e70659afe8acba06d5c7835325a3cb7e3c9d738cb8a1da37cf5f331af')
-base = insert(base, 'struct smbd_smb2_request {', after=suffix)
+base = insert(base, 'uint8_t _body[0x58];\n\t} out;', after=suffix)
 text = checked(source, 'a6eb8f64269868799e802cb565e4401b79c6d1737fe17f7bff00497815def979')
 text = insert(text, 'NTSTATUS smbd_smb2_request_dispatch(struct smbd_smb2_request *req)\n{',
               before='#include "smart.inc"\n\n')

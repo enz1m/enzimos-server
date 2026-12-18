@@ -63,16 +63,24 @@ impl Channel {
             })
             .map_err(unavailable)
     }
-    pub fn dispatch(mut self) -> Result<Completion> {
-        self.stream
+    pub(super) fn permit(mut self) -> Result<Flight> {
+        self.stream.set_nonblocking(true).map_err(unavailable)?;
+        self.stream.write_all(b"A").map_err(unavailable)?;
+        Ok(Flight(self.stream))
+    }
+}
+pub(super) struct Flight(UnixStream);
+impl Flight {
+    pub(super) fn wait(mut self) -> Result<Completion> {
+        self.0.set_nonblocking(false).map_err(unavailable)?;
+        self.0
             .set_read_timeout(Some(Duration::from_secs(40)))
             .map_err(unavailable)?;
-        self.stream.write_all(b"A").map_err(unavailable)?;
         let mut message = [0u8; 5];
-        self.stream.read_exact(&mut message).map_err(unavailable)?;
+        self.0.read_exact(&mut message).map_err(unavailable)?;
         require(&message == b"DONE\n", "missing Samba completion")?;
-        self.stream.set_nonblocking(true).map_err(unavailable)?;
-        Ok(Completion(self.stream))
+        self.0.set_nonblocking(true).map_err(unavailable)?;
+        Ok(Completion(self.0))
     }
 }
 pub enum Refusal {
@@ -127,7 +135,9 @@ mod tests {
             });
             let receipt = Channel::frame(server)
                 .unwrap()
-                .dispatch()
+                .permit()
+                .unwrap()
+                .wait()
                 .unwrap()
                 .queue()
                 .unwrap();

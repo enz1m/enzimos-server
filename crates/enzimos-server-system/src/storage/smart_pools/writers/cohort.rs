@@ -208,3 +208,79 @@ impl Cohort {
         super::super::readiness::writer_binding(store, &self.revision, &layout, r)
     }
 }
+
+impl Cohort {
+    /// Serve an already scheduled request under Store. No client chooses
+    /// displacement cost. The provider must supply a verified upper bound.
+    pub fn serve(
+        &self,
+        store: &Store,
+        ticket: Ticket,
+        channel: super::channel::Channel,
+        displaced: Option<u64>,
+    ) -> Result<()> {
+        use super::{Capacity, budget, channel::Refusal};
+        let request = channel.request().clone();
+        let preflight: Result<_> = (|| {
+            let binding = self.authorize(store, &request)?;
+            if request.edits == 0 {
+                return Ok((binding, Capacity::Ready));
+            }
+            let layout = self.validate(store)?;
+            let charge = budget::reserve(&request, displaced)?;
+            let decision = budget::assess(
+                &self.revision.pool,
+                &layout,
+                &self.area,
+                charge,
+                0,
+                &Default::default(),
+            )?;
+            Ok((binding, decision))
+        })();
+        let binding = match preflight {
+            Ok((binding, Capacity::Ready)) => binding,
+            other => {
+                let reason = match other {
+                    Ok((_, Capacity::Full)) => Refusal::Full,
+                    Ok((_, Capacity::Grow(_))) => Refusal::Busy,
+                    _ => Refusal::Denied,
+                };
+                // No side effect has been admitted. A retry must reacquire
+                // both its turn and its grant after any controller activity.
+                self.gate
+                    .lock()
+                    .map_err(|_| unavailable("writer gate unavailable"))?
+                    .finish(ticket, &self.epoch, || {})
+                    .map_err(|_| invalid("withdrawn writer"))?;
+                return channel.refuse(reason);
+            }
+        };
+        let outcome = (|| {
+            let flight = {
+                let gate = self
+                    .gate
+                    .lock()
+                    .map_err(|_| unavailable("writer gate unavailable"))?;
+                require(gate.live(ticket, &self.epoch), "writer no longer admitted")?;
+                channel.permit()?
+            };
+            let completion = flight.wait()?;
+            require(
+                self.authorize(store, &request)? == binding,
+                "share or account changed",
+            )?;
+            let mut receipt = None;
+            self.complete(store, ticket, || receipt = Some(completion.queue()))?;
+            receipt
+                .ok_or_else(|| invalid("missing queue decision"))??
+                .confirm()
+        })();
+        if outcome.is_err() {
+            // Uncertain worker state. A missing completion cannot release
+            // an active charge. Require withdrawal and verification.
+            fence(&self.revision.pool);
+        }
+        outcome
+    }
+}

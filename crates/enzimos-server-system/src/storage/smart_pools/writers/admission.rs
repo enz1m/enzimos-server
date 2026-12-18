@@ -110,6 +110,10 @@ impl Gate {
         Some(t)
     }
 
+    pub(super) fn live(&self, ticket: Ticket, epoch: &str) -> bool {
+        self.active == Some(ticket) && self.epoch.as_deref() == Some(epoch)
+    }
+
     /// Invalidate success before attempting incident persistence. The
     /// executing request stays charged until completion or proven teardown.
     pub fn fence(&mut self) {
