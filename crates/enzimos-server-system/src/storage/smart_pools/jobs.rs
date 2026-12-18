@@ -627,7 +627,7 @@ impl Store {
                 self.record_job(pool, &mut log, Change::Enter(job.id.clone(), i))?;
             }
             super::boundary("enter", i as u64);
-            if matches!(step, Step::Extend { .. }) {
+            if matches!(step, Step::Extend { .. } | Step::CreateFolder { .. }) {
                 super::pause("enter");
             }
             if matches!(step, Step::NewDisk { .. }) {
