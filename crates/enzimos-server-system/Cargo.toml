@@ -22,7 +22,7 @@ toml = { version = "0.9", default-features = false, features = ["parse", "serde"
 tough = { version = "=0.24.0", features = ["http"] }
 futures-util = "0.3"
 url = "2"
-nix = { version = "0.30", default-features = false, features = ["user", "fs", "term", "poll"] }
+nix = { version = "0.30", default-features = false, features = ["user", "fs", "term", "poll", "process"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"

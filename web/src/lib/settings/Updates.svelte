@@ -23,6 +23,7 @@
 
   let status = $state<UpdateStatus | null>(null);
   let error = $state("");
+  let mirror = $state("");
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   async function refresh() {
@@ -132,11 +133,9 @@
         </span>
       {/snippet}
     </Row>
-    {#if status.source.custom}
-      <Row icon="globe" title={t("updates-custom-source")} subtitle={t("updates-custom-source-hint", { url: status.source.url, key: status.source.fingerprint ?? "" })}>
-        {#snippet trailing()}<Badge tone="warning">{t("updates-custom")}</Badge><Button onclick={() => (resetting = true)}>{t("updates-default-source")}</Button>{/snippet}
-      </Row>
-    {/if}
+    <Row icon="globe" title="Update mirror" subtitle={status.source.url}>
+      {#snippet trailing()}<Button onclick={() => {mirror=status?.source.url ?? ""; resetting=true;}}>Change mirror</Button>{/snippet}
+    </Row>
   {:else}
     <Row icon="download" title={t("loading")} />
   {/if}
@@ -161,12 +160,17 @@
 />
 <ChangeDialog
   bind:open={resetting}
-  title={t("updates-default-source-title")}
-  confirm={t("updates-default-source")}
-  done={t("updates-default-source-done")}
-  request={() => ({ operation: "update-source", params: {} })}
+  title="Update mirror"
+  confirm="Save mirror"
+  done="Update mirror saved"
+  request={() => ({operation:"update-source",params:mirror.trim()?{url:mirror.trim()}:{}})}
   ondone={refresh}
-/>
+>
+  {#snippet form()}
+    <label>Channel URL<input type="url" bind:value={mirror} /></label>
+    <p>Leave blank to use the locally configured source. The signing key stays the same.</p>
+  {/snippet}
+</ChangeDialog>
 
 <style>
   .schedule { display: inline-flex; align-items: center; gap: var(--enz-space-4); }

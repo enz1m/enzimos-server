@@ -35,3 +35,13 @@ pub use operation::{Record, State, Store};
 pub use provider::{Provider, Registry};
 pub use query::{Queries, Query};
 pub use service::{BUS_NAME, OBJECT_PATH, ServerSystemProxy, Service};
+
+/// Core collectors can ignore RLIMIT_CORE when core_pattern is a pipe.
+#[allow(unsafe_code, reason = "prctl takes only scalar arguments here")]
+pub fn disable_dumps() -> std::io::Result<()> {
+    // SAFETY: PR_SET_DUMPABLE consumes an integer and no pointers.
+    if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}

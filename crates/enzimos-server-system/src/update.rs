@@ -184,6 +184,25 @@ fn write_json(path: &Path, value: &impl Serialize) -> Result<(), Refusal> {
 }
 
 fn source() -> (String, PathBuf, Option<Source>) {
+    let (url, keyring, custom) = pinned_source();
+    if let Some(mirror) = read_json::<String>(&state("mirror.json"))
+        && !mirror.is_empty()
+    {
+        let fingerprint = custom
+            .map(|s| s.fingerprint)
+            .unwrap_or_else(|| "Installed archive key".into());
+        return (
+            mirror.clone(),
+            keyring,
+            Some(Source {
+                url: mirror,
+                fingerprint,
+            }),
+        );
+    }
+    (url, keyring, custom)
+}
+fn pinned_source() -> (String, PathBuf, Option<Source>) {
     match read_json::<Source>(&state("source.json")) {
         Some(s) if state("source.gpg").exists() => (s.url.clone(), state("source.gpg"), Some(s)),
         _ => (DEFAULT_CHANNEL.into(), KEYRING.into(), None),
@@ -657,6 +676,7 @@ pub fn recover() -> Result<Option<Outcome>, Refusal> {
             .join(STATE.trim_start_matches('/'))
             .join("journal.json"),
     );
+    write_json(&state("recovering"), &true)?;
     let outcome = reason(journal.as_ref());
     suspend_main()?;
     if subvolume_exists(&top, ROOT) {
@@ -713,6 +733,8 @@ pub fn recover() -> Result<Option<Outcome>, Refusal> {
         },
     )?;
     let _ = std::fs::remove_file(state("restore-point.json"));
+    std::fs::remove_file(state("recovering"))
+        .map_err(|e| refuse("restore-failed", e.to_string()))?;
     Ok(Some(outcome))
 }
 
@@ -1104,8 +1126,7 @@ impl Provider for SystemRollback {
     }
 }
 
-/// `update-source`: `{url, key}` sets where updates come from and the
-/// public key (ASCII armour) that signs them; `{}` returns to the default.
+/// The API may change the mirror, never the trusted signing authority.
 pub struct UpdateSource;
 
 fn import_fingerprint(armoured: &str, dir: &Path) -> Result<(PathBuf, String), Refusal> {
@@ -1157,71 +1178,100 @@ fn import_fingerprint(armoured: &str, dir: &Path) -> Result<(PathBuf, String), R
     Ok((keyring, fingerprints[0].to_owned()))
 }
 
+/// Invoked only by the real-root console executable. No provider, bus
+/// method or generic operation accepts a public key.
+pub fn local_source(url: &str, key_path: &str, expected: &str) -> Result<(), Refusal> {
+    if !nix::unistd::Uid::effective().is_root() || !url_ok(url) || expected.is_empty() {
+        return Err(refuse(
+            "request-invalid",
+            "Root, URL and expected fingerprint required",
+        ));
+    }
+    let dir = state("source-local");
+    let key =
+        std::fs::read_to_string(key_path).map_err(|e| refuse("key-invalid", e.to_string()))?;
+    let (keyring, fingerprint) = import_fingerprint(&key, &dir)?;
+    if fingerprint != expected.to_ascii_uppercase() {
+        return Err(refuse("key-invalid", "The fingerprint does not match"));
+    }
+    run(
+        "pacman-key",
+        &["--add", &dir.join("key.asc").to_string_lossy()],
+    )?;
+    run("pacman-key", &["--lsign-key", &fingerprint])?;
+    std::fs::rename(keyring, state("source.gpg"))
+        .map_err(|e| refuse("state-write-failed", e.to_string()))?;
+    write_json(
+        &state("source.json"),
+        &Source {
+            url: url.into(),
+            fingerprint,
+        },
+    )?;
+    write_json(&state("mirror.json"), &"")
+}
+
+fn mirror(params: &Value) -> Result<Value, Refusal> {
+    if !params
+        .as_object()
+        .is_some_and(|p| p.keys().all(|k| k == "url"))
+    {
+        return Err(refuse(
+            "request-invalid",
+            "Signing keys require the local root console",
+        ));
+    }
+    let url = match params.get("url") {
+        Some(Value::String(url)) if url_ok(url) => url.as_str(),
+        None => "",
+        _ => return Err(refuse("request-invalid", "Invalid mirror address")),
+    };
+    Ok(json!({"mirror":url}))
+}
+fn validate_mirror(plan: &Value) -> Result<&str, Refusal> {
+    let url = plan["mirror"]
+        .as_str()
+        .ok_or_else(|| refuse("request-invalid", "Invalid mirror plan"))?;
+    if plan != &json!({"mirror":url}) || (!url.is_empty() && !url_ok(url)) {
+        return Err(refuse("request-invalid", "Review the mirror again"));
+    }
+    Ok(url)
+}
 impl Provider for UpdateSource {
     fn name(&self) -> &'static str {
         "update-source"
     }
-
     fn plan(&self, params: &Value) -> Result<Value, Refusal> {
-        let url = params["url"].as_str().unwrap_or_default().trim();
-        if url.is_empty() {
-            return Ok(json!({ "default": true, "url": DEFAULT_CHANNEL }));
-        }
-        if !url_ok(url) {
-            return Err(refuse(
-                "request-invalid",
-                "the source must be a web address",
-            ));
-        }
-        let key = params["key"]
-            .as_str()
-            .ok_or_else(|| refuse("request-invalid", "key"))?;
-        let dir = state("source-plan");
-        let (_, fingerprint) = import_fingerprint(key, &dir)?;
-        Ok(json!({ "default": false, "url": url, "key": key, "fingerprint": fingerprint }))
+        mirror(params)
     }
-
     fn run(&self, plan: Value, _progress: ProgressFn) -> RunFuture {
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || {
-                let previous = read_json::<Source>(&state("source.json"));
-                if let Some(previous) = &previous {
-                    let _ = run("pacman-key", &["--delete", &previous.fingerprint]);
-                }
-                if plan["default"].as_bool() == Some(true) {
-                    let _ = std::fs::remove_file(state("source.json"));
-                    let _ = std::fs::remove_file(state("source.gpg"));
-                    let _ = std::fs::remove_file(state("last-check.json"));
-                    return Ok(json!({ "default": true }));
-                }
-                let url = plan["url"].as_str().unwrap_or_default().to_owned();
-                let dir = state("source-run");
-                let (keyring, fingerprint) =
-                    import_fingerprint(plan["key"].as_str().unwrap_or_default(), &dir)?;
-                if Some(fingerprint.as_str()) != plan["fingerprint"].as_str() {
-                    return Err(refuse("plan-stale", "the key changed"));
-                }
-                // pacman checks the source's packages with the same key.
-                run(
-                    "pacman-key",
-                    &["--add", &dir.join("key.asc").to_string_lossy()],
-                )?;
-                run("pacman-key", &["--lsign-key", &fingerprint])?;
-                std::fs::rename(&keyring, state("source.gpg"))
-                    .map_err(|e| refuse("state-write-failed", e.to_string()))?;
-                write_json(
-                    &state("source.json"),
-                    &Source {
-                        url: url.clone(),
-                        fingerprint: fingerprint.clone(),
-                    },
-                )?;
-                let _ = std::fs::remove_file(state("last-check.json"));
-                Ok(json!({ "url": url, "fingerprint": fingerprint }))
-            })
-            .await
-            .map_err(|e| refuse("internal", e.to_string()))?
+            let url = validate_mirror(&plan)?;
+            write_json(&state("mirror.json"), &url)?;
+            let _ = std::fs::remove_file(state("last-check.json"));
+            Ok(plan)
         })
+    }
+}
+
+/// A rename to @ alone is insufficient proof that promotion finished.
+/// The durable marker is in the promoted tree and survives another reboot.
+pub fn automation_ready() -> bool {
+    if [
+        PathBuf::from(TRIAL_FLAG),
+        PathBuf::from(STAGED_IMAGE),
+        state("recovering"),
+    ]
+    .iter()
+    .any(|p| p.try_exists().unwrap_or(true))
+    {
+        return false;
+    }
+    match std::fs::read(state("journal.json")) {
+        Ok(bytes) => {
+            serde_json::from_slice::<Journal>(&bytes).is_ok_and(|j| j.phase == Phase::Done)
+        }
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
     }
 }
 
@@ -1229,6 +1279,14 @@ impl Provider for UpdateSource {
 mod tests {
     use super::*;
 
+    #[test]
+    fn mirrors_never_install_a_key_even_from_a_queued_plan() {
+        let old = json!({"url":"https://mirror.invalid/channel","key":"untrusted","fingerprint":"caller-controlled","default":false});
+        assert!(UpdateSource.plan(&old).is_err());
+        assert!(validate_mirror(&old).is_err());
+        assert!(validate_mirror(&json!({"mirror":"","key":"x"})).is_err());
+        assert_eq!(validate_mirror(&mirror(&json!({})).unwrap()).unwrap(), "");
+    }
     fn channel() -> Channel {
         Channel {
             schema: 1,

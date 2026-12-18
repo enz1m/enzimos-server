@@ -65,7 +65,9 @@
 </script>
 
 <div class="review">
-  {#if typeof plan.revertSeconds === "number"}
+  {#if typeof plan.mirror === "string"}
+    <p>{plan.mirror || "Locally configured source"} · Signing key unchanged</p>
+  {:else if typeof plan.revertSeconds === "number"}
     {@const v4 = plan.ipv4 as { method?: string; address?: string; gateway?: string; dns?: string[] } | undefined}
     {@const v6 = plan.ipv6 as { method?: string; address?: string; gateway?: string; dns?: string[] } | undefined}
     <dl>

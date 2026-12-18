@@ -75,6 +75,18 @@ fn action(choice: &str) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
+    enzimos_server_system::disable_dumps()?;
+    use std::os::unix::fs::MetadataExt;
+    let input = std::fs::metadata("/proc/self/fd/0")?.rdev();
+    for fd in [1, 2] {
+        if std::fs::metadata(format!("/proc/self/fd/{fd}"))?.rdev() != input {
+            return Err(io::Error::other("Use one terminal for enrollment"));
+        }
+    }
+    if nix::unistd::tcgetpgrp(io::stdin())? != nix::unistd::getpgrp() {
+        return Err(io::Error::other("Use the foreground controlling terminal"));
+    }
+
     if !nix::unistd::Uid::effective().is_root()
         || !io::stdin().is_terminal()
         || !io::stdout().is_terminal()
@@ -89,23 +101,29 @@ fn main() -> io::Result<()> {
         {
             action(choice)
         }
-        [flag] if flag == "--local-menu" => loop {
-            clear();
-            let status = match Guard::open() {
-                Ok(g) if g.state.enabled() => "On",
-                Ok(_) => "Off",
-                Err(_) => "Off (storage unavailable)",
-            };
-            println!(
-                "enzimOS Server · Full access · {status}\n\n1  Enable and enroll full access\n2  Rotate authenticator\n3  Disable full access\n\nAlt+F1 returns to the dashboard."
-            );
-            print!("Choice: ");
-            let Ok(choice) = line(15_000) else { continue };
-            if let Err(e) = action(&choice) {
-                println!("{e}")
+        [command, url, file, fingerprint] if command == "update-source" => {
+            enzimos_server_system::update::local_source(url, file, fingerprint)
+                .map_err(|e| io::Error::other(e.to_string()))
+        }
+        [flag] if flag == "--local-menu" && input == std::fs::metadata("/dev/tty2")?.rdev() => {
+            loop {
+                clear();
+                let status = match Guard::open() {
+                    Ok(g) if g.state.enabled() => "On",
+                    Ok(_) => "Off",
+                    Err(_) => "Off (storage unavailable)",
+                };
+                println!(
+                    "enzimOS Server · Full access · {status}\n\n1  Enable and enroll full access\n2  Rotate authenticator\n3  Disable full access\n\nAlt+F1 returns to the dashboard."
+                );
+                print!("Choice: ");
+                let Ok(choice) = line(15_000) else { continue };
+                if let Err(e) = action(&choice) {
+                    println!("{e}")
+                }
+                std::thread::sleep(std::time::Duration::from_secs(3));
             }
-            std::thread::sleep(std::time::Duration::from_secs(3));
-        },
+        }
         _ => Err(io::Error::other(
             "usage: enzimos-server full-access enable|rotate|disable",
         )),
