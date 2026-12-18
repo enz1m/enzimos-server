@@ -494,9 +494,10 @@ impl Provider for PoolRemoveDevice {
                 if plan["vdev"] != vdev.as_str() {
                     return Err(Refusal("plan-stale", "the cache changed".into()));
                 }
+                let scope = scope_of(&disk.by_id, &member_devices(&pool))?;
                 progress("pool-remove-device");
                 run("command-failed", "zpool", &["remove", &pool.name, &vdev])?;
-                wipe(&disk.by_id)?;
+                wipe_checked(&disk.by_id, &scope)?;
                 state.update_durable(|s| {
                     if let Some(p) = s.pools.iter_mut().find(|p| p.name == pool.name) {
                         p.disks.retain(|d| *d != disk.disk.id);
@@ -511,55 +512,147 @@ impl Provider for PoolRemoveDevice {
     }
 }
 
-/// The devices a wipe may touch, from `lsblk -nrpo NAME,TYPE,MOUNTPOINT`
-/// of the disk: the disk and its plain partitions, partitions first. Anything
-/// else under it (an open LUKS mapping, LVM, RAID) or anything mounted means
-/// the disk is in use, and nothing is wiped.
-pub fn wipe_targets(listing: &str) -> Result<Vec<String>, Refusal> {
+/// One block device of a disk, from
+/// `lsblk -nrpbo NAME,TYPE,SIZE,FSTYPE,MOUNTPOINT`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub name: String,
+    pub kind: String,
+    pub size: u64,
+    pub fstype: String,
+}
+
+/// The largest partition taken for ZFS's reserved partition (8 MiB) beside
+/// a whole-disk member.
+const ZFS_RESERVED_MAX: u64 = 64 << 20;
+
+fn parse_listing(listing: &str) -> Result<Vec<Listed>, Refusal> {
     let busy = |why: String| Refusal("disk-busy", why);
     let mut out = Vec::new();
     for line in listing.lines().filter(|l| !l.trim().is_empty()) {
-        let mut fields = line.split(' ');
-        let name = fields.next().unwrap_or_default();
-        let kind = fields.next().unwrap_or_default();
-        let mount = fields.next().unwrap_or_default();
+        let f: Vec<&str> = line.split(' ').collect();
+        let field = |i: usize| f.get(i).copied().unwrap_or_default();
+        let (name, kind, mount) = (field(0), field(1), field(4));
         if !matches!(kind, "disk" | "part") {
             return Err(busy(format!("{name} is in use ({kind})")));
         }
         if !mount.is_empty() {
             return Err(busy(format!("{name} is mounted")));
         }
-        out.push(name.to_owned());
+        out.push(Listed {
+            name: name.to_owned(),
+            kind: kind.to_owned(),
+            size: field(2).parse().unwrap_or(0),
+            fstype: field(3).to_owned(),
+        });
     }
-    out.reverse();
     Ok(out)
 }
 
-/// Clears every signature from a disk and its partitions, so it shows as
-/// empty, and has the kernel forget the partitions. Refuses a disk with
-/// anything holding it or mounted.
-pub fn wipe(by_id: &str) -> Result<(), Refusal> {
-    super::burnin::guard([("", by_id)])?;
-    let listed = run(
+/// What wiping a disk may touch, decided before anything is torn down: the
+/// disk and its partitions, only when each partition is one of `members`
+/// (the devices the pool itself is on) or ZFS's small empty reserved
+/// partition beside one. An unrelated partition, a mapping or a mount
+/// refuses the wipe. Partitions come first, the disk last.
+pub fn wipe_scope(listing: &str, members: &[String]) -> Result<Vec<Listed>, Refusal> {
+    let mut listed = parse_listing(listing)?;
+    let other = |d: &Listed| {
+        Refusal(
+            "disk-busy",
+            format!(
+                "{} holds something besides this pool ({}); nothing was changed",
+                d.name,
+                if d.fstype.is_empty() {
+                    "a partition"
+                } else {
+                    &d.fstype
+                }
+            ),
+        )
+    };
+    let member = |d: &Listed| members.contains(&d.name);
+    let parts: Vec<&Listed> = listed.iter().filter(|d| d.kind == "part").collect();
+    let has_member = listed.iter().any(member);
+    if !has_member {
+        return Err(Refusal(
+            "disk-busy",
+            "the pool isn't on this disk any more; nothing was changed".into(),
+        ));
+    }
+    for d in &listed {
+        match d.kind.as_str() {
+            "disk" if !d.fstype.is_empty() && !member(d) => return Err(other(d)),
+            "part" if member(d) => {}
+            "part"
+                if d.fstype.is_empty()
+                    && d.size <= ZFS_RESERVED_MAX
+                    && parts.iter().any(|p| member(p)) => {}
+            "part" => return Err(other(d)),
+            _ => {}
+        }
+    }
+    listed.reverse();
+    Ok(listed)
+}
+
+fn lsblk(by_id: &str) -> Result<String, Refusal> {
+    run(
         "command-failed",
         "lsblk",
-        &["-nrpo", "NAME,TYPE,MOUNTPOINT", by_id],
-    )?;
-    let devices = wipe_targets(&listed)?;
-    for device in &devices {
-        let name = device.trim_start_matches("/dev/");
-        let holders = std::fs::read_dir(format!("/sys/class/block/{name}/holders"))
-            .map(|d| d.count())
-            .unwrap_or(0);
+        &["-nrpbo", "NAME,TYPE,SIZE,FSTYPE,MOUNTPOINT", by_id],
+    )
+}
+
+/// [`wipe_scope`] of one disk now.
+pub fn scope_of(by_id: &str, members: &[String]) -> Result<Vec<Listed>, Refusal> {
+    super::burnin::guard([("", by_id)])?;
+    wipe_scope(&lsblk(by_id)?, members)
+}
+
+/// Clears the signatures of a disk whose scope was decided before the pool
+/// let go of it, and has the kernel forget its partitions. The disk must
+/// still have exactly those devices (names, kinds and sizes), none mounted
+/// or held by another device.
+pub fn wipe_checked(by_id: &str, scope: &[Listed]) -> Result<(), Refusal> {
+    super::burnin::guard([("", by_id)])?;
+    let mut now = parse_listing(&lsblk(by_id)?)?;
+    now.reverse();
+    let shape = |l: &[Listed]| {
+        l.iter()
+            .map(|d| (d.name.clone(), d.kind.clone(), d.size))
+            .collect::<Vec<_>>()
+    };
+    if shape(&now) != shape(scope) {
+        return Err(Refusal(
+            "disk-busy",
+            format!("{by_id} changed since it was checked; not wiped"),
+        ));
+    }
+    for device in &now {
+        let name = device.name.trim_start_matches("/dev/");
+        let holders = match std::fs::read_dir(format!("/sys/class/block/{name}/holders")) {
+            Ok(d) => d.count(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(e) => {
+                return Err(Refusal(
+                    "disk-busy",
+                    format!("can't tell what holds {}: {e}", device.name),
+                ));
+            }
+        };
         if holders > 0 {
             return Err(Refusal(
                 "disk-busy",
-                format!("{device} is held by another device"),
+                format!("{} is held by another device", device.name),
             ));
         }
     }
-    for device in &devices {
-        run("command-failed", "wipefs", &["--all", "--force", device])?;
+    for device in &now {
+        run(
+            "command-failed",
+            "wipefs",
+            &["--all", "--force", &device.name],
+        )?;
     }
     // The kernel keeps the old partitions until it reads the table again;
     // a disk ZFS just let go of can stay busy for a moment.
@@ -573,6 +666,32 @@ pub fn wipe(by_id: &str) -> Result<(), Refusal> {
     }
     let _ = try_run("udevadm", &["settle"]);
     Ok(())
+}
+
+/// The devices a pool is on now, as kernel paths (`/dev/sdb1`): the exact
+/// partitions or disks, not the disks around them.
+pub fn member_devices(pool: &ManagedPool) -> Vec<String> {
+    let paths: Vec<String> = match pool.kind {
+        PoolKind::Zfs => try_run("zpool", &["status", "-P", &pool.name])
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.split_whitespace().next())
+            .filter(|t| t.starts_with('/'))
+            .map(String::from)
+            .collect(),
+        PoolKind::Btrfs => try_run("btrfs", &["filesystem", "show", &pool.uuid])
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.split(" path ").nth(1))
+            .map(|p| p.trim().to_owned())
+            .collect(),
+        PoolKind::Array => Vec::new(),
+    };
+    paths
+        .iter()
+        .filter_map(|p| std::fs::canonicalize(p).ok())
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect()
 }
 
 /// The whole disk a member path is on, as a kernel name (`sdb`).
@@ -818,6 +937,10 @@ impl Provider for PoolDestroy {
             ));
         }
         let (identity, disks) = live_pool(&self.state, &pool)?;
+        let members = member_devices(&pool);
+        for disk in &disks {
+            scope_of(&disk.by_id, &members)?;
+        }
         Ok(json!({
             "name": name,
             "confirm": name,
@@ -902,6 +1025,13 @@ fn destroy(
         &identity,
         &live,
     )?;
+    // What each disk's wipe may touch is settled now, while the pool still
+    // shows which partitions are its own.
+    let members = member_devices(&pool);
+    let scopes = disks
+        .iter()
+        .map(|d| scope_of(&d.by_id, &members))
+        .collect::<Result<Vec<_>, _>>()?;
     // Stop first and keep everything recorded: if the pool can't be
     // destroyed, the shares and apps come back as they were.
     progress("pool-stop-apps");
@@ -994,7 +1124,7 @@ fn destroy(
     // Only the disks the review named and the pool was on, each checked
     // again: the same disk, holding nothing but what this pool left.
     let now = inventory::gather(&state.durable())?;
-    for disk in &disks {
+    for (disk, scope) in disks.iter().zip(&scopes) {
         let found = now
             .iter()
             .find(|d| d.disk.id == disk.id && d.by_id == disk.by_id && d.disk.serial == disk.serial)
@@ -1011,7 +1141,7 @@ fn destroy(
                 format!("{} belongs to something else now; not wiped", disk.by_id),
             ));
         }
-        wipe(&disk.by_id)?;
+        wipe_checked(&disk.by_id, scope)?;
     }
     Ok(json!({ "destroyed": name, "disks": disks.len() }))
 }
@@ -1233,17 +1363,34 @@ errors: No known data errors
     }
 
     #[test]
-    fn wipes_touch_only_the_disk_and_its_plain_partitions() {
-        let plain = "/dev/sdb disk \n/dev/sdb1 part \n/dev/sdb9 part \n";
-        assert_eq!(
-            wipe_targets(plain).unwrap(),
-            ["/dev/sdb9", "/dev/sdb1", "/dev/sdb"]
-        );
-        let mapped = "/dev/sdb disk \n/dev/sdb1 part \n/dev/mapper/secret crypt \n";
-        assert_eq!(wipe_targets(mapped).unwrap_err().0, "disk-busy");
-        let mounted = "/dev/sdb disk \n/dev/sdb1 part /srv/data\n";
-        assert_eq!(wipe_targets(mounted).unwrap_err().0, "disk-busy");
-        let lvm = "/dev/sdb disk \n/dev/mapper/vg-lv lvm \n";
-        assert!(wipe_targets(lvm).is_err());
+    fn a_wipe_touches_only_what_the_pool_is_on() {
+        let members = vec!["/dev/sdb1".to_owned()];
+        // A whole-disk ZFS member: its data partition and the small reserved one.
+        let whole = "/dev/sdb disk 4000787030016  \n/dev/sdb1 part 4000776716288 zfs_member \n/dev/sdb9 part 8388608  \n";
+        let names: Vec<String> = wipe_scope(whole, &members)
+            .unwrap()
+            .into_iter()
+            .map(|d| d.name)
+            .collect();
+        assert_eq!(names, ["/dev/sdb9", "/dev/sdb1", "/dev/sdb"]);
+        // The pool on one partition beside an unrelated file system: refused
+        // before anything is torn down, so the other partition keeps its data.
+        let mixed = "/dev/sdb disk 4000787030016  \n/dev/sdb1 part 2000000000000 zfs_member \n/dev/sdb2 part 2000000000000 ext4 \n";
+        let refused = wipe_scope(mixed, &members).unwrap_err();
+        assert_eq!(refused.0, "disk-busy");
+        assert!(refused.1.contains("/dev/sdb2"));
+        // An unformatted large partition beside it is not ZFS's reserved one.
+        let blank = "/dev/sdb disk 4000787030016  \n/dev/sdb1 part 2000000000000 zfs_member \n/dev/sdb2 part 2000000000000  \n";
+        assert!(wipe_scope(blank, &members).is_err());
+        // A disk the pool isn't on, mappings and mounts.
+        assert!(wipe_scope(whole, &["/dev/sdc1".to_owned()]).is_err());
+        let mapped =
+            "/dev/sdb disk 1  \n/dev/sdb1 part 1 crypto_LUKS \n/dev/mapper/secret crypt 1 ext4 \n";
+        assert!(wipe_scope(mapped, &members).is_err());
+        let mounted = "/dev/sdb disk 1  \n/dev/sdb1 part 1 zfs_member /srv/data\n";
+        assert!(wipe_scope(mounted, &members).is_err());
+        // A whole-disk btrfs member.
+        let btrfs = "/dev/sdc disk 1 btrfs \n";
+        assert!(wipe_scope(btrfs, &["/dev/sdc".to_owned()]).is_ok());
     }
 }

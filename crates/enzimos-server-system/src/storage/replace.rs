@@ -302,15 +302,17 @@ fn replace(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Va
             if plan["upgrade"] == true {
                 let _ = try_run("zpool", &["set", "autoexpand=on", &pool.name]);
             }
+            // The old disk's wipe is settled while it is still a member.
+            let old_scope = (plan["upgrade"] == true && !old_by_id.is_empty())
+                .then(|| {
+                    super::layout::scope_of(&old_by_id, &super::layout::member_devices(&pool)).ok()
+                })
+                .flatten();
             replace_zfs(&pool, &old_id, &old_by_id, new, progress)?;
             // The old disk left the pool working; clear its labels so it
             // shows as empty, ready for another use.
-            if plan["upgrade"] == true && !old_by_id.is_empty() {
-                let _ = try_run(
-                    "zpool",
-                    &["labelclear", "-f", &format!("{old_by_id}-part1")],
-                );
-                let _ = super::layout::wipe(&old_by_id);
+            if let Some(scope) = old_scope {
+                let _ = super::layout::wipe_checked(&old_by_id, &scope);
             }
         }
         PoolKind::Btrfs => replace_btrfs(&pool, &old_by_id, new, progress)?,
