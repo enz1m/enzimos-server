@@ -107,7 +107,20 @@ pub struct Area {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+pub struct Snapshot {
+    pub id: String,
+    pub subvolume_id: u64,
+    pub subvolume_uuid: String,
+    pub created: i64,
+    pub manifest: String,
+    pub bound: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct Folder {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub snapshots: Vec<Snapshot>,
     pub retained_from: Option<String>,
     pub id: String,
     pub name: String,
@@ -212,7 +225,23 @@ impl Layout {
         let mut folders = BTreeSet::new();
         let mut sub_ids = BTreeSet::new();
         let mut subvols = BTreeSet::new();
+        let mut history = BTreeSet::new();
         for f in &self.folders {
+            require(f.snapshots.len() <= 256, "snapshot limit exceeded")?;
+            for snap in &f.snapshots {
+                require(
+                    valid_id(&snap.id)
+                        && history.insert(&snap.id)
+                        && snap.subvolume_id >= 256
+                        && subvols.insert((&f.area, snap.subvolume_id))
+                        && guid(&snap.subvolume_uuid)
+                        && sub_ids.insert(&snap.subvolume_uuid)
+                        && snap.created > 0
+                        && hash(&snap.manifest)
+                        && snap.bound > 0,
+                    "invalid snapshot binding",
+                )?;
+            }
             require(
                 valid_id(&f.id)
                     && folders.insert(&f.id)

@@ -62,6 +62,7 @@ pub const OPERATIONS: &[&str] = &[
     "smart-folder-restore-retained",
     "smart-folder-share",
     "smart-folder-create",
+    "smart-folder-snapshot",
     "smart-folder-delete",
     "smart-folder-restore-deleted",
     "smart-folder-purge-deleted",

@@ -28,7 +28,8 @@ pub(super) fn plan(pool: &str, l: &Layout, p: &Value) -> Result<Value> {
         mounted(&root, &f.area, 5)? && folders::check(&src, f)?,
         "source changed",
     )?;
-    let (digest, bound) = manifest(&src)?;
+    let (digest, live) = manifest(&src)?;
+    let bound = super::snapshots::bound(pool, f, live)?;
     require(
         super::growth::transfer_budget(pool, l, a)? >= bound,
         "grow the target before conversion",
@@ -99,7 +100,7 @@ fn paths<'a>(j: &'a Job, s: &'a Step) -> Result<Paths<'a>> {
         hash: manifest,
     })
 }
-fn field(path: &str, name: &str) -> Result<String> {
+pub(super) fn field(path: &str, name: &str) -> Result<String> {
     command("btrfs", &["subvolume", "show", path])?
         .lines()
         .filter_map(|s| s.split_once(':'))
@@ -107,7 +108,7 @@ fn field(path: &str, name: &str) -> Result<String> {
         .map(|(_, v)| v.trim().to_owned())
         .ok_or_else(|| invalid("missing snapshot lineage"))
 }
-fn transfer(snapshot: &str, root: &str) -> Result<()> {
+pub(super) fn transfer(snapshot: &str, root: &str) -> Result<()> {
     let mut send = Command::new("btrfs")
         .args(["send", snapshot])
         .stdout(Stdio::piped())
@@ -130,7 +131,7 @@ fn transfer(snapshot: &str, root: &str) -> Result<()> {
         "transfer failed, source retained",
     )
 }
-fn remove(path: &str) -> Result<()> {
+pub(super) fn remove(path: &str) -> Result<()> {
     if folders::identity(path)?.is_some() {
         command("btrfs", &["subvolume", "delete", "--commit-after", path])?;
     }
@@ -158,7 +159,11 @@ pub(super) fn observe(j: &Job, s: &Step) -> Result<Observation> {
 }
 pub(super) fn apply(j: &Job, s: &Step) -> Result<()> {
     let p = paths(j, s)?;
+    let Step::Transfer { target, .. } = s else {
+        return Err(invalid("wrong transfer step"));
+    };
     if folders::check(&p.src, p.f)? {
+        super::snapshots::history(j, p.f, target, super::snapshots::Mode::Send)?;
         require(
             manifest(&p.src)?.0 == p.hash,
             "source changed since approval",
@@ -201,6 +206,7 @@ pub(super) fn apply(j: &Job, s: &Step) -> Result<()> {
         .map_err(unavailable)?;
         command("btrfs", &["filesystem", "sync", &p.old])?;
     }
+    super::snapshots::history(j, p.f, target, super::snapshots::Mode::Finish)?;
     remove(&p.recv)?;
     remove(&p.snap)?;
     Ok(())
@@ -239,6 +245,10 @@ pub(super) fn abort(j: &Job) -> Result<()> {
         )?;
         remove(&p.dst)?;
     }
+    let Step::Transfer { target, .. } = step else {
+        return Err(invalid("wrong step"));
+    };
+    super::snapshots::history(j, p.f, target, super::snapshots::Mode::Abort)?;
     remove(&p.recv)?;
     remove(&p.snap)?;
     command("btrfs", &["filesystem", "sync", &p.root])?;
@@ -270,6 +280,7 @@ pub(super) fn changed(j: &Job) -> Result<Layout> {
     old.id = retained.clone();
     old.grants.clear();
     old.retained_until = Some(*until);
+    f.snapshots = super::snapshots::history(j, p.f, target, super::snapshots::Mode::Check)?;
     f.area = target.clone();
     (f.subvolume_id, f.subvolume_uuid) =
         folders::identity(&p.dst)?.ok_or_else(|| invalid("missing destination"))?;

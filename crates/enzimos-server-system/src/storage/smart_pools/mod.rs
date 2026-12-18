@@ -20,6 +20,7 @@ pub mod placement;
 pub mod provision;
 pub mod readiness;
 mod records;
+mod snapshots;
 mod store;
 mod topology;
 

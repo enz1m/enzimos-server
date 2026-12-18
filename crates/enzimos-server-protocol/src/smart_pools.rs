@@ -127,6 +127,7 @@ pub enum SmartOperation {
     SmartPoolSalvage,
     SmartPoolDestroy,
     SmartFolderCreate,
+    SmartFolderSnapshot,
     SmartFolderDelete,
     SmartFolderPresetSet,
     SmartFolderAcceptConversion,

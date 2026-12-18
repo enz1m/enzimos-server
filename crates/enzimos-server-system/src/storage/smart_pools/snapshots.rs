@@ -1,0 +1,183 @@
+//! Private immutable history travels with the folder. A received history
+//! entry never shares its identifier with the retained original.
+use super::conversion::{field, remove, transfer};
+use super::jobs::{Job, Observation, Step};
+use super::linux::{command, mounted};
+use super::manifest::manifest;
+use super::records::{Snapshot, digest};
+use super::{Folder, Result, activation, folders, invalid, require};
+
+fn path(pool: &str, area: &str, id: &str) -> Result<String> {
+    let root = activation::path(pool, area);
+    require(
+        crate::operation::valid_id(id) && mounted(&root, area, 5)?,
+        "snapshot home not mounted",
+    )?;
+    Ok(format!("{root}/.history-{id}"))
+}
+fn immutable(p: &str) -> Result<()> {
+    require(
+        command("btrfs", &["property", "get", "-ts", p, "ro"])?.trim() == "ro=true",
+        "snapshot is writable",
+    )
+}
+fn source<'a>(j: &'a Job, s: &Step) -> Result<(&'a Folder, String, String)> {
+    let Step::Snapshot {
+        area,
+        folder,
+        target,
+        ..
+    } = s
+    else {
+        return Err(invalid("wrong step"));
+    };
+    let f = j
+        .layout
+        .folders
+        .iter()
+        .find(|f| f.id == *folder && f.area == *area && f.retained_until.is_none())
+        .ok_or_else(|| invalid("missing snapshot source"))?;
+    let src = folders::location(j, area, folder, false)?;
+    require(folders::check(&src, f)?, "folder missing")?;
+    Ok((f, src, path(&j.pool, area, target)?))
+}
+pub(super) fn observe(j: &Job, s: &Step) -> Result<Observation> {
+    let (f, _, dst) = source(j, s)?;
+    if folders::identity(&dst)?.is_none() {
+        return Ok(Observation::Before);
+    }
+    immutable(&dst)?;
+    require(
+        field(&dst, "Parent UUID")? == f.subvolume_uuid,
+        "unexpected snapshot parent",
+    )?;
+    Ok(Observation::After)
+}
+pub(super) fn apply(j: &Job, s: &Step) -> Result<()> {
+    let (_, src, dst) = source(j, s)?;
+    command("btrfs", &["subvolume", "snapshot", "-r", &src, &dst])?;
+    command("btrfs", &["filesystem", "sync", &src])?;
+    Ok(())
+}
+pub(super) fn binding(j: &Job, s: &Step) -> Result<Snapshot> {
+    let Step::Snapshot {
+        target, created, ..
+    } = s
+    else {
+        return Err(invalid("wrong snapshot step"));
+    };
+    require(observe(j, s)? == Observation::After, "snapshot missing")?;
+    let (_, _, p) = source(j, s)?;
+    let (subvolume_id, subvolume_uuid) =
+        folders::identity(&p)?.ok_or_else(|| invalid("missing snapshot"))?;
+    let (manifest, bound) = manifest(&p)?;
+    Ok(Snapshot {
+        id: target.clone(),
+        created: *created,
+        subvolume_id,
+        subvolume_uuid,
+        manifest,
+        bound,
+    })
+}
+fn checked(pool: &str, f: &Folder, s: &Snapshot) -> Result<Option<String>> {
+    let p = path(pool, &f.area, &s.id)?;
+    let Some((id, uuid)) = folders::identity(&p)? else {
+        return Ok(None);
+    };
+    require(
+        id == s.subvolume_id && uuid == s.subvolume_uuid,
+        "snapshot binding changed",
+    )?;
+    immutable(&p)?;
+    Ok(Some(p))
+}
+pub(super) fn purge(j: &Job, f: &Folder) -> Result<()> {
+    for s in &f.snapshots {
+        if let Some(p) = checked(&j.pool, f, s)? {
+            remove(&p)?
+        }
+    }
+    Ok(())
+}
+pub(super) fn bound(pool: &str, f: &Folder, mut bytes: u64) -> Result<u64> {
+    for s in &f.snapshots {
+        let p = checked(pool, f, s)?.ok_or_else(|| invalid("historical copy missing"))?;
+        let (hash, size) = manifest(&p)?;
+        require(hash == s.manifest, "historical manifest changed")?;
+        bytes = bytes
+            .checked_add(size)
+            .ok_or_else(|| invalid("history exceeds transfer limit"))?;
+    }
+    Ok(bytes)
+}
+pub(super) enum Mode {
+    Send,
+    Check,
+    Abort,
+    Finish,
+}
+pub(super) fn history(j: &Job, f: &Folder, target: &str, mode: Mode) -> Result<Vec<Snapshot>> {
+    let mut result = Vec::new();
+    for s in &f.snapshots {
+        let src = checked(&j.pool, f, s)?.ok_or_else(|| invalid("snapshot missing"))?;
+        let id = digest(format!("{}{}", j.id, s.id).as_bytes())[..32].to_owned();
+        let temp = path(&j.pool, &f.area, &id)?;
+        let dest = path(&j.pool, target, &id)?;
+        let root = activation::path(&j.pool, target);
+        if matches!(mode, Mode::Send)
+            && folders::identity(&temp)?.is_none()
+            && folders::identity(&dest)?.is_none()
+        {
+            command("btrfs", &["subvolume", "snapshot", "-r", &src, &temp])?;
+            command("btrfs", &["filesystem", "sync", &temp])?;
+        }
+        let clone = folders::identity(&temp)?;
+        if clone.is_some() {
+            immutable(&temp)?;
+            require(
+                field(&temp, "Parent UUID")? == s.subvolume_uuid
+                    && manifest(&temp)?.0 == s.manifest,
+                "source snapshot changed",
+            )?;
+        }
+        if folders::identity(&dest)?.is_some() && field(&dest, "Received UUID")? == "-" {
+            require(
+                clone.is_some() && !matches!(mode, Mode::Check),
+                "unexpected partial history",
+            )?;
+            remove(&dest)?;
+        }
+        if matches!(mode, Mode::Send) && folders::identity(&dest)?.is_none() {
+            transfer(&temp, &root)?;
+            command("btrfs", &["filesystem", "sync", &root])?;
+        }
+        if let Some((subvolume_id, subvolume_uuid)) = folders::identity(&dest)? {
+            immutable(&dest)?;
+            let received = field(&dest, "Received UUID")?;
+            require(
+                super::records::guid(&received)
+                    && (!matches!(mode, Mode::Send) || clone.is_some())
+                    && clone.as_ref().is_none_or(|(_, uuid)| uuid == &received)
+                    && manifest(&dest)?.0 == s.manifest,
+                "history verification failed",
+            )?;
+            if matches!(mode, Mode::Abort) {
+                require(clone.is_some(), "missing source clone")?;
+                remove(&dest)?
+            }
+            result.push(Snapshot {
+                id,
+                subvolume_id,
+                subvolume_uuid,
+                ..s.clone()
+            });
+        } else {
+            require(matches!(mode, Mode::Abort), "history missing")?
+        }
+        if clone.is_some() && matches!(mode, Mode::Abort | Mode::Finish) {
+            remove(&temp)?
+        }
+    }
+    Ok(result)
+}

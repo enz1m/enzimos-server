@@ -678,6 +678,7 @@ fn folder_deletion_replays_once_and_restoration_never_resurrects_grants() {
         let id = nonce().unwrap();
         let grant = s.issue(&id, &nonce().unwrap(), "anna").unwrap();
         l.folders.push(Folder {
+            snapshots: vec![],
             retained_from: None,
             id: id.clone(),
             name: "docs".into(),
@@ -788,6 +789,7 @@ fn adoption_advances_foreign_history_and_permanently_excludes_prior_grants() {
     let id = nonce().unwrap();
     let grant = old.issue(&id, &uid, "anna").unwrap();
     l.folders.push(Folder {
+        snapshots: vec![],
         id: id.clone(),
         name: "docs".into(),
         area: l.areas[0].fs_uuid.clone(),

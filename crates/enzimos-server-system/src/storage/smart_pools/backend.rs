@@ -427,7 +427,7 @@ impl Query for Forecast {
         let layout = s.verified_layout(id)?;
         let revision = s.history(id)?.tip().cloned();
         if self.kind == "smart-pool-recovery-kit" {
-            let folders=layout.folders.iter().map(|f|json!({"id":f.id,"area":f.area,"subvolumeId":f.subvolume_id,"subvolumeUuid":f.subvolume_uuid,"retainedUntil":f.retained_until,"retainedFrom":f.retained_from})).collect::<Vec<_>>();
+            let folders=layout.folders.iter().map(|f|json!({"id":f.id,"area":f.area,"subvolumeId":f.subvolume_id,"subvolumeUuid":f.subvolume_uuid,"snapshots":f.snapshots,"retainedUntil":f.retained_until,"retainedFrom":f.retained_from})).collect::<Vec<_>>();
             return Ok(
                 json!({"schema":1,"revision":revision,"members":layout.members,"areas":layout.areas,"folders":folders,"readOnly":true}),
             );
@@ -554,6 +554,7 @@ pub fn register(
         "smart-folder-restore-retained",
         "smart-folder-share",
         "smart-folder-create",
+        "smart-folder-snapshot",
         "smart-folder-delete",
         "smart-folder-restore-deleted",
         "smart-folder-purge-deleted",

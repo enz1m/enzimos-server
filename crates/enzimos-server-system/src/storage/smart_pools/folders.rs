@@ -50,6 +50,7 @@ pub(super) fn validate(kind: &str, layout: &Layout, p: &Value) -> Result<SmartOp
     )?;
     require(p["confirm"] == f.name, "type the folder name to confirm")?;
     match (kind, f.retained_until) {
+        ("smart-folder-snapshot", None) if f.snapshots.len() < 256 => Ok(SmartFolderSnapshot),
         ("smart-folder-delete", None) => Ok(SmartFolderDelete),
         ("smart-folder-restore-retained", Some(_)) if f.retained_from.is_some() => {
             free_name(layout, &name(&p["name"])?)?;
@@ -97,6 +98,12 @@ pub(super) fn steps(
         },
     ];
     list.push(match op {
+        SmartFolderSnapshot => Step::Snapshot {
+            area: f.area.clone(),
+            folder: f.id.clone(),
+            created: now,
+            target: nonce()?,
+        },
         SmartFolderDelete => Step::Retain {
             folder: f.id.clone(),
             until: Some(
@@ -168,6 +175,7 @@ pub(super) fn check(path: &str, f: &Folder) -> Result<bool> {
 pub(super) fn observe(j: &Job, step: &Step) -> Result<Observation> {
     use Observation::*;
     Ok(match step {
+        Step::Snapshot { .. } => return super::snapshots::observe(j, step),
         Step::Transfer { .. } => return super::conversion::observe(j, step),
         Step::CreateFolder {
             area, folder: id, ..
@@ -213,6 +221,7 @@ pub(super) fn observe(j: &Job, step: &Step) -> Result<Observation> {
 
 pub(super) fn apply(j: &Job, step: &Step) -> Result<()> {
     let path = match step {
+        Step::Snapshot { .. } => return super::snapshots::apply(j, step),
         Step::Transfer { .. } => return super::conversion::apply(j, step),
         Step::CreateFolder {
             area, folder: id, ..
@@ -241,6 +250,7 @@ pub(super) fn apply(j: &Job, step: &Step) -> Result<()> {
         Step::RemoveFolder {
             area, folder: id, ..
         } => {
+            super::snapshots::purge(j, folder(&j.layout, id)?)?;
             let path = location(j, area, id, true)?;
             command("btrfs", &["subvolume", "delete", "--commit-after", &path])?;
             path
@@ -266,6 +276,7 @@ pub(super) fn changed(j: &Job, new: Option<(u64, String)>) -> Result<Layout> {
             let (subvolume_id, subvolume_uuid) =
                 new.ok_or_else(|| invalid("missing new folder"))?;
             l.folders.push(Folder {
+                snapshots: vec![],
                 retained_from: None,
                 id: folder.clone(),
                 area: area.clone(),
@@ -290,6 +301,15 @@ pub(super) fn changed(j: &Job, new: Option<(u64, String)>) -> Result<Layout> {
             f.retained_from = None;
             f.name = name.clone();
             f.grants.clear();
+        }
+        s @ Step::Snapshot { folder, .. } => {
+            let snap = super::snapshots::binding(j, s)?;
+            l.folders
+                .iter_mut()
+                .find(|f| f.id == *folder)
+                .ok_or_else(|| invalid("missing snapshot source"))?
+                .snapshots
+                .push(snap);
         }
         Step::Transfer { .. } => return super::conversion::changed(j),
         Step::RemoveFolder { folder, .. } => l.folders.retain(|f| f.id != *folder),

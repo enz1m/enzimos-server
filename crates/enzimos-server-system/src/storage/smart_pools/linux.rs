@@ -417,6 +417,7 @@ impl Store {
             SmartOperation::SmartFolderPresetSet
             | SmartOperation::SmartFolderAcceptConversion
             | SmartOperation::SmartFolderRestoreRetained
+            | SmartOperation::SmartFolderSnapshot
             | SmartOperation::SmartFolderCreate
             | SmartOperation::SmartFolderDelete
             | SmartOperation::SmartFolderRestoreDeleted
