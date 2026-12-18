@@ -128,6 +128,7 @@ struct Log {
     days: u32,
     anchor: i64,
     last_scrub: Option<i64>,
+    scrub_revision: Option<Revision>,
     cursor: usize,
     entered: bool,
     seen: std::collections::BTreeSet<String>,
@@ -156,6 +157,9 @@ impl Log {
             let base = j.base.as_ref().ok_or_else(|| invalid("missing base"))?;
             require(base.pool == pool, "wrong job pool")?;
             verify_layout(base, &j.layout)?;
+            // Starting another job invalidates the old health evidence,
+            // including a scrub that was interrupted before completion.
+            self.scrub_revision = None;
             self.active = Some(*j);
             self.cursor = 0;
             self.entered = false;
@@ -179,6 +183,7 @@ impl Log {
                 if j.operation == SmartOperation::SmartPoolScrub {
                     require(now > 0, "invalid scrub time")?;
                     self.last_scrub = Some(now);
+                    self.scrub_revision = j.base.clone();
                     self.anchor = now;
                 }
                 self.active = None
@@ -413,6 +418,9 @@ impl Log {
     }
 }
 impl Store {
+    pub(super) fn scrub_verified(&self, revision: &Revision) -> Result<bool> {
+        Ok(self.job_log(&revision.pool)?.scrub_revision.as_ref() == Some(revision))
+    }
     pub(super) fn schedule(&self, pool: &str) -> Result<serde_json::Value> {
         let log = self.job_log(pool)?;
         Ok(serde_json::json!({"days":log.days,"lastCompleted":log.last_scrub,"next":log.due()}))

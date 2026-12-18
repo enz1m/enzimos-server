@@ -594,11 +594,16 @@ fn jobs_fence_until_verified_and_do_not_repeat_completed_steps() {
         ..Default::default()
     };
     assert!(s.run_scrub(&j, &mut fake).is_err());
+    assert!(!s.scrub_verified(&r).unwrap());
     assert!(s.cancel_unstarted(&p, &j.id).is_err());
     drop(s);
     let mut s = Store::fixture(dir.path(), false).unwrap();
     s.run_scrub(&j, &mut fake).unwrap();
     assert_eq!(fake.done, j.steps);
+    assert!(s.scrub_verified(&r).unwrap());
+    let mut later = r.clone();
+    later.generation += 1;
+    assert!(!s.scrub_verified(&later).unwrap());
     assert!(matches!(
         s.assemble(&p, &d).unwrap(),
         Assembly::Ready { .. }
@@ -606,6 +611,7 @@ fn jobs_fence_until_verified_and_do_not_repeat_completed_steps() {
     let job = s
         .schedule_destroy(&r, &l, &digest(b"destroy"), &l.name)
         .unwrap();
+    assert!(!s.scrub_verified(&r).unwrap());
     fake.done.clear();
     fake.ambiguous = true;
     assert!(s.run_destroy(&job, &mut fake).is_err());

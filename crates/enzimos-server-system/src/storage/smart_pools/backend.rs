@@ -442,6 +442,8 @@ impl Query for Forecast {
             }
             return Ok(json!({"revision":revision,"presets":presets}));
         }
+        let scrubbed =
+            s.scrub_verified(revision.as_ref().ok_or_else(|| invalid("missing head"))?)?;
         let present = survivors(
             layout
                 .members
@@ -453,7 +455,7 @@ impl Query for Forecast {
         let mut areas = Vec::new();
         for area in &layout.areas {
             let v = activation::probe(id, &layout, area)?;
-            let forecast = health::assess(area, &v.tree, &v.devices, &present, false);
+            let forecast = health::assess(area, &v.tree, &v.devices, &present, scrubbed);
             let folders = layout
                 .folders
                 .iter()
@@ -462,7 +464,9 @@ impl Query for Forecast {
                 .collect::<Vec<_>>();
             areas.push(json!({"profileAfterLoss":forecast,"folders":folders}));
         }
-        Ok(json!({"revision":revision,"areas":areas,"lost":params["lost"],"scrubVerified":false}))
+        Ok(
+            json!({"revision":revision,"areas":areas,"lost":params["lost"],"scrubVerified":scrubbed}),
+        )
     }
 }
 
