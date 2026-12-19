@@ -2427,6 +2427,7 @@ impl Operation {
                 )?;
                 s.save_admission_ledger(&ledger)?;
                 let cajob_path = format!("pools/{id}/cache-attach-job");
+                let attach_gen = base.generation.saturating_add(1);
                 let mut cajob = super::ssd_tier::CacheAttachJob {
                     pool: id.to_owned(),
                     home_id: home_id.clone(),
@@ -2435,9 +2436,15 @@ impl Operation {
                     cache_bytes,
                     block_size_bytes,
                     journal_mib,
-                    lv_tag: format!("ezca-{}", &home_id[..home_id.len().min(12)]),
+                    lv_tag: format!(
+                        "ezca-{}-g{}",
+                        &home_id[..home_id.len().min(12)],
+                        attach_gen
+                    ),
                     base_txid: base.txid.clone(),
                     base_generation: base.generation,
+                    attachment_generation: attach_gen,
+                    cache_lv_uuids: std::collections::BTreeMap::new(),
                     decided: false,
                 };
                 s.journal.replace(&cajob_path, &Some(&cajob))?;
@@ -2451,6 +2458,8 @@ impl Operation {
                         &mount_dir,
                         &layout.members,
                     )?;
+                    cajob.cache_lv_uuids = rec.cache_lv_uuids.clone();
+                    s.journal.replace(&cajob_path, &Some(&cajob))?;
                     super::failpoint("cache-attach-before-commit")?;
                     Ok(rec)
                 })();
@@ -2482,7 +2491,7 @@ impl Operation {
                     }
                 };
                 let mut next = layout.clone();
-                next.cache_attachments.push(rec);
+                next.cache_attachments.push(rec.clone());
                 let disks = next
                     .members
                     .iter()
@@ -2498,6 +2507,11 @@ impl Operation {
                     &disks,
                 )?;
                 cajob.decided = true;
+                s.journal.replace(&cajob_path, &Some(&cajob))?;
+                // Failpoint AFTER canonical Finish is durable and BEFORE mounting writable!
+                super::failpoint("cache-attach-after-commit-before-mount")?;
+                // ONLY mount writable AFTER canonical Finish is durable on all required members (Blocker #4)!
+                super::ssd_tier::mount_cache_home(id, &rec, &origin_dev, &mount_dir, false)?;
                 s.journal
                     .replace(&cajob_path, &None::<super::ssd_tier::CacheAttachJob>)?;
                 super::store::set_cached_pool_pending_job(id, s.has_active_job(id).unwrap_or(false));
@@ -2505,6 +2519,7 @@ impl Operation {
                     "pool": id,
                     "homeId": home_id,
                     "mode": mode,
+                    "attachmentGeneration": attach_gen,
                     "generation": r.generation,
                 }));
             }
@@ -2532,17 +2547,22 @@ impl Operation {
                     base_txid: base.txid.clone(),
                     base_generation: base.generation,
                     phase: super::ssd_tier::CacheDetachPhase::Draining,
+                    lv_tag: ca.lv_tag.clone(),
+                    cache_members: ca.cache_members.iter().cloned().collect(),
+                    cache_lv_uuids: ca.cache_lv_uuids.clone(),
                     decided: false,
                 };
                 s.journal.replace(&cdjob_path, &Some(&cdjob))?;
                 pending_guard.arm(id);
-                if let Err(e) = super::ssd_tier::drain_and_detach_cache(
+
+                // Step 1: Drain with cleaner, suspend, verify post-suspend barrier + zero holders + origin health.
+                // NEVER falls through when target is absent & unreconstructable!
+                if let Err(e) = super::ssd_tier::drain_and_suspend_cache(
                     id,
                     &ca,
                     &origin_dev,
                     &mount_dir,
                     &layout.members,
-                    &layout,
                 ) {
                     let _ = s
                         .journal
@@ -2553,29 +2573,98 @@ impl Operation {
                     );
                     return Err(e);
                 }
-                let mut next = layout.clone();
-                next.cache_attachments.retain(|c| c.home_id != home_id);
-                let disks = next
+                super::failpoint("cache-detach-after-suspend-before-handoff")?;
+
+                // Step 2: Persist durable CleanHandoff (or keep Bypassed) BEFORE dmsetup remove or reclaim (Blocker #2)!
+                let disks = layout
                     .members
                     .iter()
                     .cloned()
                     .map(RecordDisk::open)
                     .collect::<Result<Vec<_>>>()?;
+                let (handoff_ca, handoff_rev) = if matches!(
+                    ca.ownership,
+                    super::ssd_tier::CacheOwnership::CleanHandoff { .. }
+                        | super::ssd_tier::CacheOwnership::Bypassed { .. }
+                ) {
+                    (ca.clone(), base.clone())
+                } else {
+                    let mut handoff_layout = layout.clone();
+                    let mut updated_ca = ca.clone();
+                    updated_ca.ownership = super::ssd_tier::CacheOwnership::CleanHandoff {
+                        attachment_generation: ca.attachment_generation,
+                        origin_uuid: ca.origin_uuid.clone(),
+                    };
+                    if let Some(slot) = handoff_layout
+                        .cache_attachments
+                        .iter_mut()
+                        .find(|c| c.home_id == home_id)
+                    {
+                        *slot = updated_ca.clone();
+                    }
+                    let h_digest = super::records::digest(
+                        format!(
+                            "cache-handoff:{}:{}:{}",
+                            id, home_id, ca.attachment_generation
+                        )
+                        .as_bytes(),
+                    );
+                    let hr = s.commit(
+                        id,
+                        Some(&base),
+                        enzimos_server_protocol::SmartOperation::SmartPoolGrow,
+                        &h_digest,
+                        &handoff_layout,
+                        &disks,
+                    )?;
+                    (updated_ca, hr)
+                };
+                cdjob.phase = super::ssd_tier::CacheDetachPhase::HandedOff;
+                cdjob.decided = true;
+                s.journal.replace(&cdjob_path, &Some(&cdjob))?;
+                super::failpoint("cache-detach-after-handoff-before-remove")?;
+
+                // Step 3: Remove suspended dm-cache target directly (NEVER resume!) and stop kernel stack fail-closed.
+                super::ssd_tier::stop_cache_after_handoff(id, &handoff_ca, &origin_dev)?;
+                super::failpoint("cache-detach-after-remove-before-reclaim")?;
+
+                // Step 4: Commit release of attachment from layout BEFORE guarded LV reclaim!
+                let mut next = layout.clone();
+                next.cache_attachments.retain(|c| c.home_id != home_id);
                 let r = s.commit(
                     id,
-                    Some(&base),
+                    Some(&handoff_rev),
                     enzimos_server_protocol::SmartOperation::SmartPoolGrow,
                     &digest,
                     &next,
                     &disks,
                 )?;
-                cdjob.decided = true;
+                cdjob.phase = super::ssd_tier::CacheDetachPhase::Reclaiming;
+                s.journal.replace(&cdjob_path, &Some(&cdjob))?;
+                super::failpoint("cache-detach-mid-reclaim")?;
+
+                // Step 5: Reclaim LVs strictly through guard.rs with actual committed layout, tag, and LV UUIDs!
+                super::ssd_tier::reclaim_cache_lvs_guarded(
+                    id,
+                    &home_id,
+                    &ca.lv_tag,
+                    &ca.cache_members,
+                    &ca.cache_lv_uuids,
+                    &next,
+                )?;
+                // Step 6: Clear detach job, release ledger charge, and mount verified bare origin!
                 s.journal
                     .replace(&cdjob_path, &None::<super::ssd_tier::CacheDetachJob>)?;
                 if let Ok(mut l) = s.admission_ledger() {
                     l.cache_attachments.remove(&format!("{id}:{home_id}:cache"));
                     s.save_admission_ledger(&l)?;
                 }
+                super::ssd_tier::mount_bare_origin(
+                    &origin_dev,
+                    ca.origin_sectors,
+                    &mount_dir,
+                    false,
+                )?;
                 super::store::set_cached_pool_pending_job(id, s.has_active_job(id).unwrap_or(false));
                 return Ok(json!({
                     "pool": id,

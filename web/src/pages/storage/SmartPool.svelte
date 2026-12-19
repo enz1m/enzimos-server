@@ -290,6 +290,11 @@
           message = prereq;
           return;
         }
+        const wantCache = policy.cache && policy.cache.members.length > 0 ? policy.cache : null;
+        if (wantCache && policy.recipe.kind !== "single" && policy.recipe.kind !== "parity") {
+          message = "SSD cache is only supported on single-disk (Unsafe) or distributed parity folders.";
+          return;
+        }
         if (policy.recipe.kind === "single") {
           const member = previewRes.participatingMembers[0];
           if (!member || !initialSizeBytes) {
@@ -311,7 +316,34 @@
             poolNotice = "";
             throw new Error("Server did not confirm the new Unsafe folder.");
           }
-          poolNotice = `Created Unsafe folder ${folderLabel} on 1 disk.`;
+          if (wantCache) {
+            const homeId = String(res.area).replace(/-/g, "");
+            try {
+              const cres = await runReviewedOp(
+                "smart-cache-attach",
+                {
+                  pool: pool.pool,
+                  homeId,
+                  mode: wantCache.mode,
+                  cacheMembers: wantCache.members,
+                  ...(wantCache.sizeBytes ? { cacheBytes: wantCache.sizeBytes } : {}),
+                },
+                (msg) => (message = msg),
+              );
+              if (!cres || cres.homeId !== homeId) {
+                throw new Error("Server did not confirm SSD cache attachment.");
+              }
+              poolNotice = `Created Unsafe folder ${folderLabel} with ${wantCache.mode === "writeBack" ? "Write-back" : "Write-through"} SSD cache.`;
+            } catch (e) {
+              const err = e instanceof Error ? e.message : String(e);
+              poolNotice = `Partial success: created Unsafe folder ${folderLabel}, but SSD cache attach failed (${err}). Folder is active without cache.`;
+              message = poolNotice;
+              open = false;
+              return;
+            }
+          } else {
+            poolNotice = `Created Unsafe folder ${folderLabel} on 1 disk.`;
+          }
           open = false;
           return;
         }
@@ -335,9 +367,36 @@
             poolNotice = "";
             throw new Error("Server did not confirm the new distributed parity folder.");
           }
-          poolNotice = res.createdNewSet
-            ? `Created distributed parity folder ${folderLabel} across ${previewRes.participatingMembers.length} disks.`
-            : `Created folder ${folderLabel} on the existing distributed parity set.`;
+          if (wantCache) {
+            const homeId = String(res.homeId ?? res.area).replace(/-/g, "");
+            try {
+              const cres = await runReviewedOp(
+                "smart-cache-attach",
+                {
+                  pool: pool.pool,
+                  homeId,
+                  mode: wantCache.mode,
+                  cacheMembers: wantCache.members,
+                  ...(wantCache.sizeBytes ? { cacheBytes: wantCache.sizeBytes } : {}),
+                },
+                (msg) => (message = msg),
+              );
+              if (!cres || cres.homeId !== homeId) {
+                throw new Error("Server did not confirm SSD cache attachment.");
+              }
+              poolNotice = `Created distributed parity folder ${folderLabel} with ${wantCache.mode === "writeBack" ? "Write-back" : "Write-through"} SSD cache.`;
+            } catch (e) {
+              const err = e instanceof Error ? e.message : String(e);
+              poolNotice = `Partial success: created distributed parity folder ${folderLabel}, but SSD cache attach failed (${err}). Folder is active without cache.`;
+              message = poolNotice;
+              open = false;
+              return;
+            }
+          } else {
+            poolNotice = res.createdNewSet
+              ? `Created distributed parity folder ${folderLabel} across ${previewRes.participatingMembers.length} disks.`
+              : `Created folder ${folderLabel} on the existing distributed parity set.`;
+          }
           open = false;
           return;
         }
@@ -637,21 +696,36 @@
         {/if}
       </div>
     {/each}
-    {#each (i?.cacheStatus ?? []).filter((c) => c.degraded || c.bypassed || c.fenced) as ca (ca.homeId)}
-      <div class="warning">
-        <Icon name="triangle-alert" size={18} />
-        <div>
-          <strong>
-            SSD cache {ca.fenced ? "fenced offline" : ca.bypassed ? "bypassed (write-through)" : "degraded"}.
-          </strong>
-          {#if ca.warning}<div>{ca.warning}</div>{/if}
+    {#each i?.cacheStatus ?? [] as ca (ca.homeId)}
+      {#if ca.degraded || ca.bypassed || ca.fenced}
+        <div class="warning">
+          <Icon name="triangle-alert" size={18} />
+          <div>
+            <strong>
+              SSD cache {ca.fenced ? "fenced offline" : ca.bypassed ? "bypassed (write-through)" : "degraded"}.
+            </strong>
+            {#if ca.warning}<div>{ca.warning}</div>{/if}
+          </div>
+          {#if !ca.fenced}
+            <button class="recovery" disabled={layoutSubmitting} onclick={() => detachSsdCache(ca)}>
+              Detach SSD cache
+            </button>
+          {/if}
         </div>
-        {#if !ca.fenced}
+      {:else}
+        <div class="info">
+          <Icon name="zap" size={18} />
+          <div>
+            <strong>
+              SSD cache active ({ca.mode === "writeBack" ? "Write-back" : "Write-through"}).
+            </strong>
+            <div>Mounted and healthy{ca.nrDirty != null ? ` · ${ca.nrDirty} dirty blocks` : ""}.</div>
+          </div>
           <button class="recovery" disabled={layoutSubmitting} onclick={() => detachSsdCache(ca)}>
             Detach SSD cache
           </button>
-        {/if}
-      </div>
+        </div>
+      {/if}
     {/each}
     {#if blocked}
       <div class="warning">
@@ -766,21 +840,36 @@
         {/if}
       </div>
     {/each}
-    {#each (i?.cacheStatus ?? []).filter((c) => c.degraded || c.bypassed || c.fenced) as ca (ca.homeId)}
-      <div class="warning">
-        <Icon name="triangle-alert" size={18} />
-        <div>
-          <strong>
-            SSD cache {ca.fenced ? "fenced offline" : ca.bypassed ? "bypassed (write-through)" : "degraded"}.
-          </strong>
-          {#if ca.warning}<div>{ca.warning}</div>{/if}
+    {#each i?.cacheStatus ?? [] as ca (ca.homeId)}
+      {#if ca.degraded || ca.bypassed || ca.fenced}
+        <div class="warning">
+          <Icon name="triangle-alert" size={18} />
+          <div>
+            <strong>
+              SSD cache {ca.fenced ? "fenced offline" : ca.bypassed ? "bypassed (write-through)" : "degraded"}.
+            </strong>
+            {#if ca.warning}<div>{ca.warning}</div>{/if}
+          </div>
+          {#if !ca.fenced}
+            <button class="recovery" disabled={layoutSubmitting} onclick={() => detachSsdCache(ca)}>
+              Detach SSD cache
+            </button>
+          {/if}
         </div>
-        {#if !ca.fenced}
+      {:else}
+        <div class="info">
+          <Icon name="zap" size={18} />
+          <div>
+            <strong>
+              SSD cache active ({ca.mode === "writeBack" ? "Write-back" : "Write-through"}).
+            </strong>
+            <div>Mounted and healthy{ca.nrDirty != null ? ` · ${ca.nrDirty} dirty blocks` : ""}.</div>
+          </div>
           <button class="recovery" disabled={layoutSubmitting} onclick={() => detachSsdCache(ca)}>
             Detach SSD cache
           </button>
-        {/if}
-      </div>
+        </div>
+      {/if}
     {/each}
     {#if blocked}<p class="notice">Changes are blocked for {name}. {r.reason}</p>{/if}
     {#if panel === "newFolder" && i}

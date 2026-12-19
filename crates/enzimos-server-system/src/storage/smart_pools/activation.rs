@@ -400,6 +400,89 @@ impl Store {
                 }
             }
         }
+        // Resolve any surviving SUSPENDED dm-cache target BEFORE lvm/report/vgchange scans block devices,
+        // otherwise kernel block I/O against a suspended dm-cache target deadlocks startup!
+        if !rescue {
+            let cdjob_path = format!("pools/{pool}/cache-detach-job");
+            if self.journal.exists(&cdjob_path)?
+                && let Some(mut cdjob) = self
+                    .journal
+                    .single::<Option<super::ssd_tier::CacheDetachJob>>(&cdjob_path)?
+            {
+                let dm_name = super::ssd_tier::cache_dm_name(pool, &cdjob.home_id);
+                if super::ssd_tier::dm_target_is_suspended(&dm_name).unwrap_or(false)
+                    && super::ssd_tier::verify_dm_zero_holders(&dm_name).is_ok()
+                {
+                    if let Some(ca) = layout
+                        .cache_attachments
+                        .iter()
+                        .find(|c| c.home_id == cdjob.home_id)
+                        .cloned()
+                    {
+                        if matches!(
+                            ca.ownership,
+                            super::ssd_tier::CacheOwnership::CleanHandoff { .. }
+                                | super::ssd_tier::CacheOwnership::Bypassed { .. }
+                        ) {
+                            let _ = command("dmsetup", &["remove", &dm_name]);
+                        } else if command("dmsetup", &["status", &dm_name])
+                            .and_then(|s| super::ssd_tier::parse_dm_cache_status(&s))
+                            .and_then(|st| st.verify_clean_handoff_barrier(ca.mode))
+                            .is_ok()
+                        {
+                            let mut h_layout = layout.clone();
+                            if let Some(slot) = h_layout
+                                .cache_attachments
+                                .iter_mut()
+                                .find(|c| c.home_id == ca.home_id)
+                            {
+                                slot.ownership = super::ssd_tier::CacheOwnership::CleanHandoff {
+                                    attachment_generation: ca.attachment_generation,
+                                    origin_uuid: ca.origin_uuid.clone(),
+                                };
+                            }
+                            let tip_now = self.history(pool).ok().and_then(|h| h.tip().cloned());
+                            let disks_res: Result<Vec<RecordDisk>> = h_layout
+                                .members
+                                .iter()
+                                .cloned()
+                                .map(RecordDisk::open)
+                                .collect();
+                            if let Ok(disks) = disks_res {
+                                let hd = super::records::digest(
+                                    format!(
+                                        "pre-lvm-cache-handoff:{}:{}:{}",
+                                        pool, ca.home_id, ca.attachment_generation
+                                    )
+                                    .as_bytes(),
+                                );
+                                if self
+                                    .commit_layout(
+                                        pool,
+                                        tip_now.as_ref(),
+                                        enzimos_server_protocol::SmartOperation::SmartPoolGrow,
+                                        &hd,
+                                        &h_layout,
+                                        &disks,
+                                    )
+                                    .is_ok()
+                                {
+                                    layout = h_layout;
+                                    cdjob.phase = super::ssd_tier::CacheDetachPhase::HandedOff;
+                                    cdjob.decided = true;
+                                    let _ = self.journal.replace(&cdjob_path, &Some(&cdjob));
+                                    let _ = command("dmsetup", &["remove", &dm_name]);
+                                }
+                            }
+                        } else {
+                            let _ = command("dmsetup", &["remove", &dm_name]);
+                        }
+                    } else {
+                        let _ = command("dmsetup", &["remove", &dm_name]);
+                    }
+                }
+            }
+        }
         for m in &layout.members {
             // The devices file can lag verified records after an OS rollback.
             // Re-enrol only the checked partition, never scan arbitrary PVs.
@@ -706,14 +789,13 @@ impl Store {
                 });
                 continue;
             }
-            // M-C1b: if this single-leg area is wrapped by a Stage D CacheAttachmentRecord,
-            // NEVER mount the bare origin here — `assemble_cache_home` owns its mount/bypass/fence!
+            // M-C1b (Blocker #5): if this single-leg area is wrapped by a Stage D CacheAttachmentRecord,
+            // NEVER mount the bare origin here (even in rescue mode!) — `assemble_cache_home` owns its mount/bypass/fence!
             let area_home = a.fs_uuid.replace('-', "");
-            if !rescue
-                && layout
-                    .cache_attachments
-                    .iter()
-                    .any(|c| c.home_id == area_home || c.home_id == a.fs_uuid)
+            if layout
+                .cache_attachments
+                .iter()
+                .any(|c| c.home_id == area_home || c.home_id == a.fs_uuid)
             {
                 continue;
             }
@@ -820,6 +902,8 @@ impl Store {
                 g.disarm();
             }
         } else if !recovered {
+            let mut parity_ro_homes: std::collections::BTreeMap<String, bool> =
+                std::collections::BTreeMap::new();
             for set in &layout.parity_sets {
                 if set.state == super::records::ParitySetState::Initialising {
                     continue;
@@ -842,24 +926,28 @@ impl Store {
                     },
                     Err(_) => true,
                 };
-                if let Err(e) =
-                    super::parity::assemble_parity_set(pool, set, &layout.members, unresolved_scrub)
-                {
-                    // Blocker C: ensure any existing rw mount is withdrawn on assembly/verify failure.
-                    if let Err(we) = super::parity::freeze_mount_readonly(pool, set) {
-                        tracing::error!(pool, home = %set.home_id, %we, "failed to withdraw parity mount");
-                        return Err(we);
-                    }
-                    tracing::warn!(pool, home = %set.home_id, %e, "parity set kept offline");
-                } else if layout
+                let has_cache = layout
                     .cache_attachments
                     .iter()
-                    .any(|c| c.home_id == set.home_id)
-                {
-                    // M-C1b: unmount bare parity origin immediately so Stage D cache assembly
-                    // owns the mount/bypass/fence exclusively!
-                    let pmnt = super::parity::mount_path(pool, &set.home_id);
-                    let _ = command("umount", &[&pmnt]);
+                    .any(|c| c.home_id == set.home_id);
+                match super::parity::assemble_parity_set_ex(
+                    pool,
+                    set,
+                    &layout.members,
+                    unresolved_scrub,
+                    has_cache,
+                ) {
+                    Ok((_decision, effective_ro)) => {
+                        parity_ro_homes.insert(set.home_id.clone(), effective_ro);
+                    }
+                    Err(e) => {
+                        // Blocker C: ensure any existing rw mount is withdrawn on assembly/verify failure.
+                        if let Err(we) = super::parity::freeze_mount_readonly(pool, set) {
+                            tracing::error!(pool, home = %set.home_id, %we, "failed to withdraw parity mount");
+                            return Err(we);
+                        }
+                        tracing::warn!(pool, home = %set.home_id, %e, "parity set kept offline");
+                    }
                 }
             }
             // M-C1a Blocker #2: reconcile ALREADY-COMMITTED FastMirrorReplaceJob BEFORE
@@ -1094,10 +1182,357 @@ impl Store {
                     }
                 }
             }
-            // M-C1b: assemble committed Stage D SSD cache homes (with ledger charge check,
-            // WT bypass, WB degraded assembly, and WB both-missing fence) + reconcile cache jobs.
+            // M-C1b (Blockers #2, #3, #4, #5, #6): reconcile cache jobs & orphaned ledger charges
+            // BEFORE ordinary Stage D cache assembly so interrupted attach/detach never strands a pool!
+            let mut active_layout = layout.clone();
+            let mut active_tip = self.history(pool).ok().and_then(|h| h.tip().cloned());
+
+            let cajob_path = format!("pools/{pool}/cache-attach-job");
+            if self.journal.exists(&cajob_path)?
+                && let Some(cajob) = self
+                    .journal
+                    .single::<Option<super::ssd_tier::CacheAttachJob>>(&cajob_path)?
+            {
+                let committed = active_layout
+                    .cache_attachments
+                    .iter()
+                    .any(|c| c.home_id == cajob.home_id);
+                if committed {
+                    // Finish is durable; clear job and let assemble_cache_home below mount through cache.
+                    self.journal
+                        .replace(&cajob_path, &None::<super::ssd_tier::CacheAttachJob>)?;
+                } else if let Ok((origin_dev, _u, mount_dir)) =
+                    super::ssd_tier::resolve_cache_origin(pool, &cajob.home_id, &active_layout)
+                    && super::ssd_tier::teardown_aborted_cache_attach(
+                        pool,
+                        &cajob,
+                        &origin_dev,
+                        &mount_dir,
+                        &active_layout,
+                    )
+                    .is_ok()
+                {
+                    self.journal
+                        .replace(&cajob_path, &None::<super::ssd_tier::CacheAttachJob>)?;
+                    if let Ok(mut l) = self.admission_ledger() {
+                        l.cache_attachments
+                            .remove(&format!("{pool}:{}:cache", cajob.home_id));
+                        let _ = self.save_admission_ledger(&l);
+                    }
+                }
+            }
+
+            let cdjob_path = format!("pools/{pool}/cache-detach-job");
+            if self.journal.exists(&cdjob_path)?
+                && let Some(mut cdjob) = self
+                    .journal
+                    .single::<Option<super::ssd_tier::CacheDetachJob>>(&cdjob_path)?
+            {
+                let existing_ca = active_layout
+                    .cache_attachments
+                    .iter()
+                    .find(|c| c.home_id == cdjob.home_id)
+                    .cloned();
+                match existing_ca {
+                    None => {
+                        // Attachment already removed from layout (Reclaiming phase): finish guarded LV reclaim + ledger cleanup.
+                        let mems: std::collections::BTreeSet<String> =
+                            cdjob.cache_members.iter().cloned().collect();
+                        if super::ssd_tier::reclaim_cache_lvs_guarded(
+                            pool,
+                            &cdjob.home_id,
+                            &cdjob.lv_tag,
+                            &mems,
+                            &cdjob.cache_lv_uuids,
+                            &active_layout,
+                        )
+                        .is_ok()
+                        {
+                            self.journal
+                                .replace(&cdjob_path, &None::<super::ssd_tier::CacheDetachJob>)?;
+                            if let Ok(mut l) = self.admission_ledger() {
+                                l.cache_attachments
+                                    .remove(&format!("{pool}:{}:cache", cdjob.home_id));
+                                let _ = self.save_admission_ledger(&l);
+                            }
+                            if let Ok((origin_dev, _u, mount_dir)) =
+                                super::ssd_tier::resolve_cache_origin(
+                                    pool,
+                                    &cdjob.home_id,
+                                    &active_layout,
+                                )
+                                && let Ok(sectors) = command("blockdev", &["--getsz", &origin_dev])
+                                    .and_then(|s| s.trim().parse::<u64>().map_err(invalid))
+                            {
+                                let ro = rescue
+                                    || parity_ro_homes
+                                        .get(&cdjob.home_id)
+                                        .copied()
+                                        .unwrap_or(false);
+                                let _ = super::ssd_tier::mount_bare_origin(
+                                    &origin_dev,
+                                    sectors,
+                                    &mount_dir,
+                                    ro,
+                                );
+                            }
+                        }
+                    }
+                    Some(ca)
+                        if matches!(
+                            ca.ownership,
+                            super::ssd_tier::CacheOwnership::CleanHandoff { .. }
+                                | super::ssd_tier::CacheOwnership::Bypassed { .. }
+                        ) || cdjob.phase == super::ssd_tier::CacheDetachPhase::HandedOff =>
+                    {
+                        // Durable CleanHandoff/Bypassed committed: roll forward stop -> release -> reclaim!
+                        if let Ok((origin_dev, _u, mount_dir)) =
+                            super::ssd_tier::resolve_cache_origin(pool, &ca.home_id, &active_layout)
+                            && super::ssd_tier::stop_cache_after_handoff(pool, &ca, &origin_dev)
+                                .is_ok()
+                        {
+                            let mut next = active_layout.clone();
+                            next.cache_attachments.retain(|c| c.home_id != ca.home_id);
+                            let disks_res: Result<Vec<RecordDisk>> = next
+                                .members
+                                .iter()
+                                .cloned()
+                                .map(RecordDisk::open)
+                                .collect();
+                            if let Ok(disks) = disks_res {
+                                let d = super::records::digest(
+                                    format!(
+                                        "resume-cache-detach:{}:{}:{}",
+                                        pool, ca.home_id, ca.attachment_generation
+                                    )
+                                    .as_bytes(),
+                                );
+                                if let Ok(r) = self.commit_layout(
+                                    pool,
+                                    active_tip.as_ref(),
+                                    enzimos_server_protocol::SmartOperation::SmartPoolGrow,
+                                    &d,
+                                    &next,
+                                    &disks,
+                                ) {
+                                    active_layout = next;
+                                    active_tip = Some(r);
+                                    cdjob.phase = super::ssd_tier::CacheDetachPhase::Reclaiming;
+                                    let _ = self.journal.replace(&cdjob_path, &Some(&cdjob));
+                                    if super::ssd_tier::reclaim_cache_lvs_guarded(
+                                        pool,
+                                        &ca.home_id,
+                                        &ca.lv_tag,
+                                        &ca.cache_members,
+                                        &ca.cache_lv_uuids,
+                                        &active_layout,
+                                    )
+                                    .is_ok()
+                                    {
+                                        self.journal.replace(
+                                            &cdjob_path,
+                                            &None::<super::ssd_tier::CacheDetachJob>,
+                                        )?;
+                                        if let Ok(mut l) = self.admission_ledger() {
+                                            l.cache_attachments
+                                                .remove(&format!("{pool}:{}:cache", ca.home_id));
+                                            let _ = self.save_admission_ledger(&l);
+                                        }
+                                        let ro = rescue
+                                            || parity_ro_homes
+                                                .get(&ca.home_id)
+                                                .copied()
+                                                .unwrap_or(false);
+                                        let _ = super::ssd_tier::mount_bare_origin(
+                                            &origin_dev,
+                                            ca.origin_sectors,
+                                            &mount_dir,
+                                            ro,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Some(ca) => {
+                        // Interrupted in Draining phase while ownership is still Attached:
+                        // If target is already suspended at verified clean barrier, roll forward to CleanHandoff;
+                        // otherwise clear the stale Draining job so the pool is NOT stranded and operator can retry!
+                        let dm_name = super::ssd_tier::cache_dm_name(pool, &ca.home_id);
+                        let clean_suspended = super::ssd_tier::dm_target_is_suspended(&dm_name)
+                            .unwrap_or(false)
+                            && command("dmsetup", &["status", &dm_name])
+                                .and_then(|s| super::ssd_tier::parse_dm_cache_status(&s))
+                                .and_then(|st| st.verify_clean_handoff_barrier(ca.mode))
+                                .is_ok();
+                        if clean_suspended
+                            && let Ok((origin_dev, _u, mount_dir)) =
+                                super::ssd_tier::resolve_cache_origin(
+                                    pool,
+                                    &ca.home_id,
+                                    &active_layout,
+                                )
+                            && super::ssd_tier::verify_dm_zero_holders(&dm_name).is_ok()
+                            && super::ssd_tier::verify_origin_healthy(&origin_dev, ca.origin_sectors)
+                                .is_ok()
+                        {
+                            let mut h_layout = active_layout.clone();
+                            let mut updated_ca = ca.clone();
+                            updated_ca.ownership = super::ssd_tier::CacheOwnership::CleanHandoff {
+                                attachment_generation: ca.attachment_generation,
+                                origin_uuid: ca.origin_uuid.clone(),
+                            };
+                            if let Some(slot) = h_layout
+                                .cache_attachments
+                                .iter_mut()
+                                .find(|c| c.home_id == ca.home_id)
+                            {
+                                *slot = updated_ca.clone();
+                            }
+                            let disks_res: Result<Vec<RecordDisk>> = h_layout
+                                .members
+                                .iter()
+                                .cloned()
+                                .map(RecordDisk::open)
+                                .collect();
+                            if let Ok(disks) = disks_res {
+                                let hd = super::records::digest(
+                                    format!(
+                                        "resume-cache-handoff:{}:{}:{}",
+                                        pool, ca.home_id, ca.attachment_generation
+                                    )
+                                    .as_bytes(),
+                                );
+                                if let Ok(hr) = self.commit_layout(
+                                    pool,
+                                    active_tip.as_ref(),
+                                    enzimos_server_protocol::SmartOperation::SmartPoolGrow,
+                                    &hd,
+                                    &h_layout,
+                                    &disks,
+                                ) {
+                                    active_layout = h_layout;
+                                    active_tip = Some(hr);
+                                    if super::ssd_tier::stop_cache_after_handoff(
+                                        pool,
+                                        &updated_ca,
+                                        &origin_dev,
+                                    )
+                                    .is_ok()
+                                    {
+                                        let mut next = active_layout.clone();
+                                        next.cache_attachments.retain(|c| c.home_id != ca.home_id);
+                                        let dd = super::records::digest(
+                                            format!(
+                                                "resume-cache-release:{}:{}:{}",
+                                                pool, ca.home_id, ca.attachment_generation
+                                            )
+                                            .as_bytes(),
+                                        );
+                                        if let Ok(rr) = self.commit_layout(
+                                            pool,
+                                            active_tip.as_ref(),
+                                            enzimos_server_protocol::SmartOperation::SmartPoolGrow,
+                                            &dd,
+                                            &next,
+                                            &disks,
+                                        ) {
+                                            active_layout = next;
+                                            active_tip = Some(rr);
+                                            if super::ssd_tier::reclaim_cache_lvs_guarded(
+                                                pool,
+                                                &ca.home_id,
+                                                &ca.lv_tag,
+                                                &ca.cache_members,
+                                                &ca.cache_lv_uuids,
+                                                &active_layout,
+                                            )
+                                            .is_ok()
+                                            {
+                                                self.journal.replace(
+                                                    &cdjob_path,
+                                                    &None::<super::ssd_tier::CacheDetachJob>,
+                                                )?;
+                                                if let Ok(mut l) = self.admission_ledger() {
+                                                    l.cache_attachments.remove(&format!(
+                                                        "{pool}:{}:cache",
+                                                        ca.home_id
+                                                    ));
+                                                    let _ = self.save_admission_ledger(&l);
+                                                }
+                                                let ro = rescue
+                                                    || parity_ro_homes
+                                                        .get(&ca.home_id)
+                                                        .copied()
+                                                        .unwrap_or(false);
+                                                let _ = super::ssd_tier::mount_bare_origin(
+                                                    &origin_dev,
+                                                    ca.origin_sectors,
+                                                    &mount_dir,
+                                                    ro,
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            // Safe abort of uncommitted Draining job: ownership is still Attached,
+                            // clear job so pool isn't stranded and assemble_cache_home restores normal cache!
+                            if super::ssd_tier::dm_target_is_suspended(&dm_name).unwrap_or(false) {
+                                let _ = command("dmsetup", &["remove", &dm_name]);
+                            }
+                            self.journal
+                                .replace(&cdjob_path, &None::<super::ssd_tier::CacheDetachJob>)?;
+                        }
+                    }
+                }
+            }
+
+            // Reconcile orphaned ledger cache_attachments entries (e.g. crash between ledger reservation and intent creation).
+            if let Ok(mut l) = self.admission_ledger() {
+                let has_ca_job = self
+                    .journal
+                    .exists(&cajob_path)
+                    .unwrap_or(false)
+                    && self
+                        .journal
+                        .single::<Option<super::ssd_tier::CacheAttachJob>>(&cajob_path)
+                        .ok()
+                        .flatten()
+                        .is_some();
+                let has_cd_job = self
+                    .journal
+                    .exists(&cdjob_path)
+                    .unwrap_or(false)
+                    && self
+                        .journal
+                        .single::<Option<super::ssd_tier::CacheDetachJob>>(&cdjob_path)
+                        .ok()
+                        .flatten()
+                        .is_some();
+                if !has_ca_job && !has_cd_job {
+                    let prefix = format!("{pool}:");
+                    let before = l.cache_attachments.len();
+                    l.cache_attachments.retain(|k, v| {
+                        if !k.starts_with(&prefix) {
+                            return true;
+                        }
+                        active_layout
+                            .cache_attachments
+                            .iter()
+                            .any(|c| c.home_id == v.home_id)
+                    });
+                    if l.cache_attachments.len() != before {
+                        let _ = self.save_admission_ledger(&l);
+                    }
+                }
+            }
+
+            // Assemble committed Stage D SSD cache homes (carrying read-only restrictions & committing WT Bypassed durably!).
             let cache_ledger = self.admission_ledger().ok();
-            for ca in &layout.cache_attachments {
+            let cache_list = active_layout.cache_attachments.clone();
+            for ca in &cache_list {
                 let ckey = format!("{pool}:{}:cache", ca.home_id);
                 let charged = cache_ledger
                     .as_ref()
@@ -1110,14 +1545,20 @@ impl Store {
                     );
                     continue;
                 }
-                match super::ssd_tier::resolve_cache_origin(pool, &ca.home_id, &layout).and_then(
+                let origin_ro = rescue
+                    || active_layout.writers_active.is_some()
+                    || parity_ro_homes.get(&ca.home_id).copied().unwrap_or(false);
+                let resolved =
+                    super::ssd_tier::resolve_cache_origin(pool, &ca.home_id, &active_layout);
+                match resolved.as_ref().map_err(|e| invalid(e.to_string())).and_then(
                     |(origin_dev, _origin_uuid, mount_dir)| {
                         super::ssd_tier::assemble_cache_home(
                             pool,
                             ca,
-                            &origin_dev,
-                            &mount_dir,
-                            &layout.members,
+                            origin_dev,
+                            mount_dir,
+                            &active_layout.members,
+                            origin_ro,
                         )
                     },
                 ) {
@@ -1128,11 +1569,77 @@ impl Store {
                             "Stage D SSD cache assembled DEGRADED (1 of 2 SSDs); drain or replace missing SSD"
                         );
                     }
+                    Ok(super::ssd_tier::CacheAssembleOutcome::NeedsWriteThroughBypass) => {
+                        // Blocker #6: persist durable Bypassed BEFORE mounting bare origin writable!
+                        if let Ok((origin_dev, _origin_uuid, mount_dir)) = resolved {
+                            let mut next = active_layout.clone();
+                            if let Some(slot) = next
+                                .cache_attachments
+                                .iter_mut()
+                                .find(|c| c.home_id == ca.home_id)
+                            {
+                                slot.ownership = super::ssd_tier::CacheOwnership::Bypassed {
+                                    attachment_generation: ca.attachment_generation,
+                                    origin_uuid: ca.origin_uuid.clone(),
+                                };
+                            }
+                            let disks_res: Result<Vec<RecordDisk>> = next
+                                .members
+                                .iter()
+                                .cloned()
+                                .map(RecordDisk::open)
+                                .collect();
+                            let bd = super::records::digest(
+                                format!(
+                                    "wt-bypass:{}:{}:{}",
+                                    pool, ca.home_id, ca.attachment_generation
+                                )
+                                .as_bytes(),
+                            );
+                            match disks_res.and_then(|disks| {
+                                self.commit_layout(
+                                    pool,
+                                    active_tip.as_ref(),
+                                    enzimos_server_protocol::SmartOperation::SmartPoolGrow,
+                                    &bd,
+                                    &next,
+                                    &disks,
+                                )
+                            }) {
+                                Ok(br) => {
+                                    active_layout = next;
+                                    active_tip = Some(br);
+                                    if let Err(me) = super::ssd_tier::mount_bare_origin(
+                                        &origin_dev,
+                                        ca.origin_sectors,
+                                        &mount_dir,
+                                        origin_ro,
+                                    ) {
+                                        tracing::warn!(pool, home = %ca.home_id, %me, "failed to mount bare origin after durable WT bypass");
+                                    } else {
+                                        tracing::warn!(
+                                            pool,
+                                            home = %ca.home_id,
+                                            "Stage D WriteThrough cache durably bypassed to bare origin (cache SSD missing)"
+                                        );
+                                    }
+                                }
+                                Err(ce) => {
+                                    tracing::error!(
+                                        pool,
+                                        home = %ca.home_id,
+                                        %ce,
+                                        "refusing bare-origin mount: durable WT Bypassed commit failed"
+                                    );
+                                }
+                            }
+                        }
+                    }
                     Ok(super::ssd_tier::CacheAssembleOutcome::Bypassed) => {
                         tracing::warn!(
                             pool,
                             home = %ca.home_id,
-                            "Stage D WriteThrough cache bypassed to bare origin (cache SSD missing)"
+                            "Stage D WriteThrough cache remains durably bypassed to bare origin"
                         );
                     }
                     Ok(_) => {}
@@ -1144,49 +1651,6 @@ impl Store {
                             "Stage D cache home fenced offline on activation"
                         );
                     }
-                }
-            }
-            let cajob_path = format!("pools/{pool}/cache-attach-job");
-            if self.journal.exists(&cajob_path)?
-                && let Some(cajob) = self
-                    .journal
-                    .single::<Option<super::ssd_tier::CacheAttachJob>>(&cajob_path)?
-            {
-                let committed = layout
-                    .cache_attachments
-                    .iter()
-                    .any(|c| c.home_id == cajob.home_id);
-                if committed {
-                    self.journal
-                        .replace(&cajob_path, &None::<super::ssd_tier::CacheAttachJob>)?;
-                } else if let Ok((origin_dev, _u, mount_dir)) =
-                    super::ssd_tier::resolve_cache_origin(pool, &cajob.home_id, &layout)
-                    && super::ssd_tier::teardown_aborted_cache_attach(
-                        pool,
-                        &cajob,
-                        &origin_dev,
-                        &mount_dir,
-                        &layout,
-                    )
-                    .is_ok()
-                {
-                    self.journal
-                        .replace(&cajob_path, &None::<super::ssd_tier::CacheAttachJob>)?;
-                }
-            }
-            let cdjob_path = format!("pools/{pool}/cache-detach-job");
-            if self.journal.exists(&cdjob_path)?
-                && let Some(cdjob) = self
-                    .journal
-                    .single::<Option<super::ssd_tier::CacheDetachJob>>(&cdjob_path)?
-            {
-                let detached = !layout
-                    .cache_attachments
-                    .iter()
-                    .any(|c| c.home_id == cdjob.home_id);
-                if detached {
-                    self.journal
-                        .replace(&cdjob_path, &None::<super::ssd_tier::CacheDetachJob>)?;
                 }
             }
             // M-B3 Blocker 1: reconcile ParityAttachJob AFTER parity sets are assembled & mounted!

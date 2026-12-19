@@ -98,6 +98,7 @@
   let ackRisk = $state(false);
   let calibrating = $state(false);
   let initialSizeGib = $state("16");
+  let cacheMode = $state<"writeThrough" | "writeBack">("writeThrough");
 
   const hasFastMirrorRole = $derived(
     preset === "custom" && disks.some((d) => d.media === "ssd" && diskRoles[d.memberGuid] === "fastMirror"),
@@ -118,6 +119,7 @@
       selectedMembers,
       diskRoles,
       disks,
+      cacheMode,
     }),
   );
 
@@ -529,6 +531,29 @@
               </div>
             {/each}
           </div>
+        </div>
+      {/if}
+
+      {#if policy.cache && policy.cache.members.length > 0}
+        <div class="group">
+          <div class="group-head">
+            <span class="group-label">SSD cache mode</span>
+          </div>
+          <fieldset class="role-pills" aria-label="SSD cache mode">
+            <label class="role-pill" class:selected={cacheMode === "writeThrough"}>
+              <input type="radio" name="cache-mode" value="writeThrough" bind:group={cacheMode} />
+              Write-through (read cache)
+            </label>
+            <label class="role-pill" class:selected={cacheMode === "writeBack"}>
+              <input type="radio" name="cache-mode" value="writeBack" bind:group={cacheMode} />
+              Write-back (2 SSDs required)
+            </label>
+          </fieldset>
+          {#if cacheMode === "writeBack"}
+            <p class="hint">
+              Write-back requires 2 mirrored SSDs. If both cache SSDs fail at the same time, acknowledged writes held only in the cache can be lost and the folder is fenced offline.
+            </p>
+          {/if}
         </div>
       {/if}
 

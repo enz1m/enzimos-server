@@ -67,6 +67,12 @@ pub struct CacheAttachmentRecord {
     /// True only once Finish is durable on all required pool members (Recheck2 Question a).
     #[serde(default)]
     pub finish_durable: bool,
+    /// Generation-specific LV tag (`ezca-<home12>-g<gen>`) bound at creation for guarded reclaim.
+    #[serde(default)]
+    pub lv_tag: String,
+    /// Exact LV UUIDs (`member_guid -> lv_uuid`) recorded at creation for guarded reclaim.
+    #[serde(default)]
+    pub cache_lv_uuids: std::collections::BTreeMap<String, String>,
 }
 
 /// Deterministic LV name for a FastMirror set leg on each SSD/HDD member VG.
@@ -143,6 +149,10 @@ pub struct CacheAttachJob {
     pub base_txid: String,
     pub base_generation: u64,
     #[serde(default)]
+    pub attachment_generation: u64,
+    #[serde(default)]
+    pub cache_lv_uuids: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
     pub decided: bool,
 }
 
@@ -167,6 +177,12 @@ pub struct CacheDetachJob {
     pub base_generation: u64,
     #[serde(default)]
     pub phase: CacheDetachPhase,
+    #[serde(default)]
+    pub lv_tag: String,
+    #[serde(default)]
+    pub cache_members: Vec<String>,
+    #[serde(default)]
+    pub cache_lv_uuids: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub decided: bool,
 }
@@ -196,6 +212,7 @@ pub struct CacheRuntimeStatus {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CacheAssembleOutcome {
     Attached { degraded: bool },
+    NeedsWriteThroughBypass,
     Bypassed,
     RolledForwardOrigin,
 }
@@ -2612,8 +2629,172 @@ pub fn resolve_cache_origin(
     )))
 }
 
-/// Partition a Stage D cache backing device into `-meta` (16 MiB, zeroed on create) and `-data`
-/// linear dm-targets.
+/// Return `major:minor` (decimal, matching `dmsetup table` output) for a block device path.
+fn device_maj_min(dev: &str) -> Result<String> {
+    let out = super::linux::command("lsblk", &["-dn", "-o", "MAJ:MIN", dev])?;
+    let mm = out.trim().to_owned();
+    require(
+        mm.contains(':'),
+        &format!("unreadable MAJ:MIN for block device '{dev}': '{mm}'"),
+    )?;
+    Ok(mm)
+}
+
+/// Fail-closed check that a dm target has zero upper holders in `/sys/block/<dm>/holders`.
+pub fn verify_dm_zero_holders(dm_name: &str) -> Result<()> {
+    let dm_path = format!("/dev/mapper/{dm_name}");
+    if !Path::new(&dm_path).try_exists().unwrap_or(false) {
+        return Ok(());
+    }
+    let real = std::fs::canonicalize(&dm_path).map_err(unavailable)?;
+    let kname = real
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| unavailable(format!("unreadable kernel dm name for {dm_path}")))?;
+    let holders_dir = format!("/sys/block/{kname}/holders");
+    let entries: Vec<String> = std::fs::read_dir(&holders_dir)
+        .map_err(unavailable)?
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    require(
+        entries.is_empty(),
+        &format!("dm target {dm_name} still has active holders: {entries:?}"),
+    )?;
+    Ok(())
+}
+
+/// Return true if `/dev/mapper/{dm_name}` exists and is currently suspended.
+pub fn dm_target_is_suspended(dm_name: &str) -> Result<bool> {
+    let dm_path = format!("/dev/mapper/{dm_name}");
+    if !Path::new(&dm_path).try_exists().unwrap_or(false) {
+        return Ok(false);
+    }
+    let out = super::linux::command(
+        "dmsetup",
+        &["info", "-c", "--noheadings", "-o", "attr", dm_name],
+    )?;
+    Ok(out.trim().contains('s'))
+}
+
+/// Verify the origin block device exists, matches expected sector count, and flushes buffers.
+pub fn verify_origin_healthy(origin_dev: &str, expected_sectors: u64) -> Result<()> {
+    require(
+        Path::new(origin_dev).try_exists().unwrap_or(false),
+        &format!("origin device '{origin_dev}' does not exist"),
+    )?;
+    let sectors: u64 = super::linux::command("blockdev", &["--getsz", origin_dev])?
+        .trim()
+        .parse()
+        .map_err(invalid)?;
+    require(
+        sectors == expected_sectors,
+        &format!(
+            "origin device '{origin_dev}' sector count mismatch (got {sectors}, expected {expected_sectors})"
+        ),
+    )?;
+    super::linux::command("blockdev", &["--flushbufs", origin_dev])?;
+    Ok(())
+}
+
+/// Verify that a live `dm-cache` target's kernel table binds the exact expected
+/// `origin_sectors`, `meta_dm`, `data_dm`, and `origin_dev` major:minor identities.
+pub fn verify_live_cache_table(
+    pool: &str,
+    ca: &CacheAttachmentRecord,
+    origin_dev: &str,
+) -> Result<()> {
+    let dm_name = cache_dm_name(pool, &ca.home_id);
+    let meta_dm = format!("/dev/mapper/{}", cache_meta_linear_name(pool, &ca.home_id));
+    let data_dm = format!("/dev/mapper/{}", cache_data_linear_name(pool, &ca.home_id));
+    let want_meta = device_maj_min(&meta_dm)?;
+    let want_data = device_maj_min(&data_dm)?;
+    let want_orig = device_maj_min(origin_dev)?;
+    let table = super::linux::command("dmsetup", &["table", &dm_name])?;
+    let line = table
+        .lines()
+        .next()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .ok_or_else(|| unavailable(format!("empty dmsetup table for {dm_name}")))?;
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    require(
+        parts.len() >= 6 && parts[0] == "0" && parts[2] == "cache",
+        &format!("unexpected dm-cache table for {dm_name}: {line}"),
+    )?;
+    let live_sectors: u64 = parts[1].parse().map_err(invalid)?;
+    require(
+        live_sectors == ca.origin_sectors,
+        &format!(
+            "dm-cache {dm_name} sector count mismatch (live={live_sectors}, expected={})",
+            ca.origin_sectors
+        ),
+    )?;
+    require(
+        parts[3] == want_meta && parts[4] == want_data && parts[5] == want_orig,
+        &format!(
+            "dm-cache {dm_name} table binding mismatch: live=({},{},{}) expected=({},{},{})",
+            parts[3], parts[4], parts[5], want_meta, want_data, want_orig
+        ),
+    )?;
+    Ok(())
+}
+
+/// Return true ONLY if `mount_dir` is mounted specifically from `expected_dev` (comparing MAJ:MIN).
+pub fn verify_mount_source(mount_dir: &str, expected_dev: &str) -> Result<bool> {
+    let out = match super::linux::command("findmnt", &["-rn", "-o", "SOURCE", "--mountpoint", mount_dir]) {
+        Ok(o) => o,
+        Err(_) => return Ok(false),
+    };
+    let src = out.trim();
+    if src.is_empty() {
+        return Ok(false);
+    }
+    let src_mm = match device_maj_min(src) {
+        Ok(m) => m,
+        Err(_) => return Ok(false),
+    };
+    let exp_mm = match device_maj_min(expected_dev) {
+        Ok(m) => m,
+        Err(_) => return Ok(false),
+    };
+    Ok(src_mm == exp_mm)
+}
+
+/// Verify `mdadm --examine` on each cache mirror integrity member before assembly:
+/// exact Array UUID match and non-faulty state (prevents assembling a stale/foreign leg).
+fn verify_cache_md_members(expected_uuid: &str, int_maps: &[String]) -> Result<()> {
+    require(
+        !int_maps.is_empty(),
+        "no integrity mappings available for mirrored cache assembly",
+    )?;
+    for map in int_maps {
+        let ex = super::linux::command("mdadm", &["--examine", map])?;
+        let uuid_line = ex
+            .lines()
+            .find(|l| l.trim_start().starts_with("Array UUID"))
+            .and_then(|l| l.split_once(':').map(|(_, v)| v.trim()))
+            .ok_or_else(|| unavailable(format!("missing Array UUID on cache mirror member {map}")))?;
+        require(
+            uuid_line == expected_uuid,
+            &format!(
+                "cache mirror member {map} Array UUID mismatch (got {uuid_line}, expected {expected_uuid})"
+            ),
+        )?;
+        let faulty = ex.lines().any(|l| {
+            let t = l.trim();
+            t.starts_with("Device Role") && t.to_ascii_lowercase().contains("faulty")
+        });
+        require(
+            !faulty,
+            &format!("cache mirror member {map} is marked faulty in md superblock; refusing stale leg"),
+        )?;
+    }
+    Ok(())
+}
+
+/// Partition a Stage D cache backing device into `-meta` (16 MiB, zeroed ONLY on fresh create)
+/// and `-data` linear dm-targets. Refuses to zero an existing metadata mapping.
 fn create_cache_linear_slices(
     pool: &str,
     home_id: &str,
@@ -2627,7 +2808,15 @@ fn create_cache_linear_slices(
     let data_name = cache_data_linear_name(pool, home_id);
     let meta_dm = format!("/dev/mapper/{meta_name}");
     let data_dm = format!("/dev/mapper/{data_name}");
-    if !Path::new(&meta_dm).try_exists().unwrap_or(false) {
+    let meta_exists = Path::new(&meta_dm).try_exists().unwrap_or(false);
+    let data_exists = Path::new(&data_dm).try_exists().unwrap_or(false);
+    if zero_meta {
+        require(
+            !meta_exists && !data_exists,
+            &format!("refusing to zero existing cache linear mappings ({meta_name}/{data_name})"),
+        )?;
+    }
+    if !meta_exists {
         let table = format!("0 {meta_sectors} linear {backing} 0");
         super::linux::command("dmsetup", &["create", &meta_name, "--table", &table])?;
     }
@@ -2646,7 +2835,7 @@ fn create_cache_linear_slices(
         )?;
         super::linux::command("blockdev", &["--flushbufs", &meta_dm])?;
     }
-    if !Path::new(&data_dm).try_exists().unwrap_or(false) {
+    if !data_exists {
         let table = format!("0 {data_sectors} linear {backing} {data_offset_sectors}");
         super::linux::command("dmsetup", &["create", &data_name, "--table", &table])?;
     }
@@ -2654,7 +2843,8 @@ fn create_cache_linear_slices(
 }
 
 /// Provision LVs, optional 2-SSD dm-integrity + RAID1 mirror, linear meta/data slices,
-/// and attach a Stage D `dm-cache` target over `origin_dev`, remounting `mount_dir`.
+/// and create the Stage D `dm-cache` target OFFLINE (DOES NOT MOUNT writable!).
+/// Caller MUST persist canonical `Finish` on all required pool members BEFORE calling `mount_cache_home`.
 pub fn provision_and_attach_cache(
     pool: &str,
     job: &CacheAttachJob,
@@ -2666,6 +2856,10 @@ pub fn provision_and_attach_cache(
     require(
         !job.cache_members.is_empty() && job.cache_members.len() <= 2,
         "Stage D SSD cache requires 1 or 2 cache SSDs",
+    )?;
+    require(
+        job.attachment_generation > 0,
+        "Stage D cache attachment_generation must be strictly positive",
     )?;
     if job.mode == CacheMode::WriteBack {
         require(
@@ -2696,6 +2890,7 @@ pub fn provision_and_attach_cache(
     let align = super::placement::EXTENT;
     let leg_bytes = job.cache_bytes.max(64 << 20).div_ceil(align) * align;
     let mut lvs = Vec::with_capacity(job.cache_members.len());
+    let mut cache_lv_uuids = std::collections::BTreeMap::new();
     for g in &job.cache_members {
         let m = members
             .iter()
@@ -2723,6 +2918,14 @@ pub fn provision_and_attach_cache(
                 &vg_name,
             ],
         )?;
+        let lv_uuid = super::linux::command(
+            "lvs",
+            &["--noheadings", "-o", "lv_uuid", &format!("{vg_name}/{lv_name}")],
+        )?
+        .trim()
+        .to_owned();
+        require(!lv_uuid.is_empty(), "created cache LV has empty UUID")?;
+        cache_lv_uuids.insert(g.clone(), lv_uuid);
         lvs.push(format!("/dev/{vg_name}/{lv_name}"));
     }
 
@@ -2733,7 +2936,9 @@ pub fn provision_and_attach_cache(
         let mut int_maps = Vec::with_capacity(2);
         for (idx, lv) in lvs.iter().enumerate() {
             let iname = cache_integrity_name(pool, &job.home_id, idx);
-            let _ = super::linux::command("integritysetup", &["close", &iname]);
+            if Path::new(&format!("/dev/mapper/{iname}")).try_exists().unwrap_or(false) {
+                super::linux::command("integritysetup", &["close", &iname])?;
+            }
             super::linux::command(
                 "integritysetup",
                 &[
@@ -2758,7 +2963,9 @@ pub fn provision_and_attach_cache(
             int_maps.push(map);
         }
         let md_path = cache_md_path(pool, &job.home_id);
-        let _ = super::linux::command("mdadm", &["--stop", &md_path]);
+        if Path::new(&md_path).try_exists().unwrap_or(false) {
+            super::linux::command("mdadm", &["--stop", &md_path])?;
+        }
         super::linux::command(
             "mdadm",
             &[
@@ -2809,7 +3016,6 @@ pub fn provision_and_attach_cache(
     )?;
 
     let dm_name = cache_dm_name(pool, &job.home_id);
-    let dm_path = format!("/dev/mapper/{dm_name}");
     let table = build_dm_cache_table(
         origin_sectors,
         &meta_dm,
@@ -2823,18 +3029,9 @@ pub fn provision_and_attach_cache(
     super::linux::command("dmsetup", &["create", &dm_name, "--table", &table])?;
     let status_out = super::linux::command("dmsetup", &["status", &dm_name])?;
     let parsed = parse_dm_cache_status(&status_out)?;
-    require(
-        matches!(parsed, DmCacheStatus::Active { .. }),
-        "dm-cache entered Fail mode immediately after creation",
-    )?;
+    parsed.verify_active_mode(job.mode)?;
 
-    std::fs::create_dir_all(mount_dir).map_err(unavailable)?;
-    super::linux::command(
-        "mount",
-        &["-t", "btrfs", "-o", "nodev,nosuid,noexec", &dm_path, mount_dir],
-    )?;
-
-    Ok(CacheAttachmentRecord {
+    let rec = CacheAttachmentRecord {
         home_id: job.home_id.clone(),
         origin_uuid: origin_uuid.to_owned(),
         origin_sectors,
@@ -2847,29 +3044,92 @@ pub fn provision_and_attach_cache(
         block_size_sectors,
         metadata_version: 2,
         mode: job.mode,
-        attachment_generation: 1,
+        attachment_generation: job.attachment_generation,
         ownership: CacheOwnership::Attached {
-            attachment_generation: 1,
+            attachment_generation: job.attachment_generation,
             mode: job.mode,
             exclusively_writethrough: job.mode == CacheMode::WriteThrough,
         },
+        // Caller sets finish_durable=true inside the canonical Finish commit and mounts ONLY AFTER!
         finish_durable: true,
-    })
+        lv_tag: job.lv_tag.clone(),
+        cache_lv_uuids,
+    };
+    verify_live_cache_table(pool, &rec, origin_dev)?;
+    Ok(rec)
 }
 
-/// Remove Stage D cache kernel stack (dm-cache, linear slices, md RAID1, dm-integrity).
-fn stop_cache_kernel_stack(pool: &str, home_id: &str) {
+/// Mount `mount_dir` through a verified, durably committed Stage D `dm-cache` target.
+/// NEVER call this before canonical `Finish` is durable on all required pool members!
+pub fn mount_cache_home(
+    pool: &str,
+    ca: &CacheAttachmentRecord,
+    origin_dev: &str,
+    mount_dir: &str,
+    read_only: bool,
+) -> Result<()> {
+    let dm_name = cache_dm_name(pool, &ca.home_id);
+    let dm_path = format!("/dev/mapper/{dm_name}");
+    verify_live_cache_table(pool, ca, origin_dev)?;
+    let status_out = super::linux::command("dmsetup", &["status", &dm_name])?;
+    let parsed = parse_dm_cache_status(&status_out)?;
+    parsed.verify_active_mode(ca.mode)?;
+    std::fs::create_dir_all(mount_dir).map_err(unavailable)?;
+    let opts = if read_only {
+        "ro,nodev,nosuid,noexec"
+    } else {
+        "nodev,nosuid,noexec"
+    };
+    super::linux::command("mount", &["-t", "btrfs", "-o", opts, &dm_path, mount_dir])?;
+    require(
+        verify_mount_source(mount_dir, &dm_path)?,
+        &format!("mount verification failed: {mount_dir} is not backed by {dm_path}"),
+    )?;
+    Ok(())
+}
+
+/// Fail-closed removal of Stage D cache kernel stack (dm-cache, linear slices, md RAID1, dm-integrity).
+/// Propagates any error when an existing target refuses to stop/close and verifies zero residuals.
+pub fn stop_cache_kernel_stack_strict(pool: &str, home_id: &str) -> Result<()> {
     let dm_name = cache_dm_name(pool, home_id);
-    let _ = super::linux::command("dmsetup", &["remove", &dm_name]);
-    let _ = super::linux::command("dmsetup", &["remove", &cache_data_linear_name(pool, home_id)]);
-    let _ = super::linux::command("dmsetup", &["remove", &cache_meta_linear_name(pool, home_id)]);
-    let _ = super::linux::command("mdadm", &["--stop", &cache_md_path(pool, home_id)]);
-    for idx in 0..2 {
-        let _ = super::linux::command("integritysetup", &["close", &cache_integrity_name(pool, home_id, idx)]);
+    let data_name = cache_data_linear_name(pool, home_id);
+    let meta_name = cache_meta_linear_name(pool, home_id);
+    let md_path = cache_md_path(pool, home_id);
+
+    for name in [&dm_name, &data_name, &meta_name] {
+        let p = format!("/dev/mapper/{name}");
+        if Path::new(&p).try_exists().unwrap_or(false) {
+            verify_dm_zero_holders(name)?;
+            super::linux::command("dmsetup", &["remove", name])?;
+            require(
+                !Path::new(&p).try_exists().unwrap_or(false),
+                &format!("residual dm target {p} survived dmsetup remove"),
+            )?;
+        }
     }
+    if Path::new(&md_path).try_exists().unwrap_or(false) {
+        super::linux::command("mdadm", &["--stop", &md_path])?;
+        require(
+            !Path::new(&md_path).try_exists().unwrap_or(false),
+            &format!("residual md array {md_path} survived mdadm --stop"),
+        )?;
+    }
+    for idx in 0..2 {
+        let iname = cache_integrity_name(pool, home_id, idx);
+        let p = format!("/dev/mapper/{iname}");
+        if Path::new(&p).try_exists().unwrap_or(false) {
+            super::linux::command("integritysetup", &["close", &iname])?;
+            require(
+                !Path::new(&p).try_exists().unwrap_or(false),
+                &format!("residual integrity target {p} survived integritysetup close"),
+            )?;
+        }
+    }
+    Ok(())
 }
 
-/// Guard-backed teardown of an aborted (pre-commit) `CacheAttachJob`, restoring bare origin mount.
+/// Guard-backed teardown of an aborted (pre-commit, never-mounted) `CacheAttachJob`,
+/// restoring the untouched bare origin mount.
 pub fn teardown_aborted_cache_attach(
     pool: &str,
     job: &CacheAttachJob,
@@ -2881,96 +3141,193 @@ pub fn teardown_aborted_cache_attach(
         !job.decided,
         "refusing to tear down an already-decided CacheAttachJob",
     )?;
-    let _ = super::linux::command("umount", &[mount_dir]);
-    stop_cache_kernel_stack(pool, &job.home_id);
-    let lv_name = cache_lv_name(&job.home_id);
-    let allowed: BTreeSet<String> = job.cache_members.iter().cloned().collect();
-    let mut discovered = Vec::new();
-    for m in &committed_layout.members {
-        if !allowed.contains(&m.records_guid) {
-            continue;
-        }
-        let vg_name = super::provision::vg(pool, m);
-        let out = match super::linux::command(
-            "lvs",
-            &[
-                "--noheadings",
-                "--separator",
-                "|",
-                "-o",
-                "vg_name,lv_name,lv_uuid,lv_tags",
-                &format!("{vg_name}/{lv_name}"),
-            ],
-        ) {
-            Ok(o) => o,
-            Err(e) if e.to_string().contains("Failed to find logical volume") => continue,
-            Err(e) => return Err(e),
-        };
-        for line in out.lines() {
-            let parts: Vec<&str> = line.trim().split('|').collect();
-            if parts.len() >= 4 {
-                discovered.push(super::guard::DiscoveredLv {
-                    vg_name: parts[0].trim().to_owned(),
-                    lv_name: parts[1].trim().to_owned(),
-                    lv_uuid: parts[2].trim().to_owned(),
-                    lv_tags: parts[3]
-                        .split(',')
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned)
-                        .collect(),
-                });
-            }
-        }
-    }
-    let plan = super::guard::validate_lv_removal_batch(
-        pool,
-        &committed_layout.members,
-        &allowed,
-        &lv_name,
-        Some(&job.lv_tag),
-        &std::collections::BTreeMap::new(),
-        &discovered,
-        Some(committed_layout),
-        None,
-    )?;
-    for item in plan {
-        let m = committed_layout
-            .members
+    require(
+        !committed_layout
+            .cache_attachments
             .iter()
-            .find(|m| m.records_guid == item.disk_guid)
-            .ok_or_else(|| invalid("missing member for guarded Cache LV removal"))?;
-        let target = format!("{}/{}", item.vg_name, item.lv_name);
-        super::linux::mutate_pv(m, "lvremove", &["-y", &target])?;
+            .any(|c| c.home_id == job.home_id),
+        "refusing to tear down a CacheAttachJob already committed in layout",
+    )?;
+    let dm_path = format!("/dev/mapper/{}", cache_dm_name(pool, &job.home_id));
+    if verify_mount_source(mount_dir, &dm_path).unwrap_or(false) {
+        super::linux::command("umount", &[mount_dir])?;
     }
-    if Path::new(origin_dev).try_exists().unwrap_or(false) {
+    stop_cache_kernel_stack_strict(pool, &job.home_id)?;
+    let allowed: BTreeSet<String> = job.cache_members.iter().cloned().collect();
+    reclaim_cache_lvs_guarded(
+        pool,
+        &job.home_id,
+        &job.lv_tag,
+        &allowed,
+        &job.cache_lv_uuids,
+        committed_layout,
+    )?;
+    if Path::new(origin_dev).try_exists().unwrap_or(false)
+        && !verify_mount_source(mount_dir, origin_dev).unwrap_or(false)
+    {
         std::fs::create_dir_all(mount_dir).map_err(unavailable)?;
-        let _ = super::linux::command(
+        super::linux::command(
             "mount",
             &["-t", "btrfs", "-o", "nodev,nosuid,noexec", origin_dev, mount_dir],
-        );
+        )?;
     }
     Ok(())
 }
 
-/// 4-step safe cleaner drain + Path B CleanHandoff detach of a Stage D dm-cache attachment.
-/// Aborts IMMEDIATELY without removing the cache if dm-cache enters Fail mode or stalls
-/// with `nr_dirty > 0` (e.g., origin I/O error via `dm-flakey`/`dm-error`).
-pub fn drain_and_detach_cache(
+/// Reconstruct an existing Stage D dm-cache target OFFLINE (without mounting),
+/// verifying member integrity, md superblock UUID/freshness, and live dm-cache table binding.
+fn reconstruct_cache_offline(
+    pool: &str,
+    ca: &CacheAttachmentRecord,
+    origin_dev: &str,
+    members: &[super::Member],
+) -> Result<usize> {
+    let dm_name = cache_dm_name(pool, &ca.home_id);
+    let dm_path = format!("/dev/mapper/{dm_name}");
+    let lv_name = cache_lv_name(&ca.home_id);
+    let mut present_lvs = Vec::new();
+    for (idx, g) in ca.cache_members.iter().enumerate() {
+        if let Some(m) = members.iter().find(|m| &m.records_guid == g) {
+            let p = format!("/dev/{}/{lv_name}", super::provision::vg(pool, m));
+            if Path::new(&p).try_exists().unwrap_or(false) {
+                if let Some(want_uuid) = ca.cache_lv_uuids.get(g) {
+                    let got_uuid = super::linux::command(
+                        "lvs",
+                        &["--noheadings", "-o", "lv_uuid", &p],
+                    )?
+                    .trim()
+                    .to_owned();
+                    require(
+                        &got_uuid == want_uuid,
+                        &format!(
+                            "cache LV {p} UUID mismatch (got {got_uuid}, expected {want_uuid}); refusing stale device"
+                        ),
+                    )?;
+                }
+                present_lvs.push((idx, p));
+            }
+        }
+    }
+    require(
+        !present_lvs.is_empty(),
+        "no verified cache SSD LVs present for cache reconstruction",
+    )?;
+    if Path::new(&dm_path).try_exists().unwrap_or(false) {
+        verify_live_cache_table(pool, ca, origin_dev)?;
+        return Ok(present_lvs.len());
+    }
+    let backing = if ca.cache_members.len() == 1 {
+        present_lvs[0].1.clone()
+    } else {
+        let mut int_maps = Vec::new();
+        for (idx, lv) in &present_lvs {
+            let iname = cache_integrity_name(pool, &ca.home_id, *idx);
+            let map = format!("/dev/mapper/{iname}");
+            if !Path::new(&map).try_exists().unwrap_or(false) {
+                super::linux::command(
+                    "integritysetup",
+                    &["open", "--buffer-sectors", "128", lv, &iname],
+                )?;
+            }
+            int_maps.push(map);
+        }
+        let md_path = cache_md_path(pool, &ca.home_id);
+        let want_uuid = ca
+            .cache_array_uuid
+            .as_deref()
+            .ok_or_else(|| unavailable("missing cache_array_uuid for 2-SSD mirrored cache"))?;
+        if !Path::new(&md_path).try_exists().unwrap_or(false) {
+            verify_cache_md_members(want_uuid, &int_maps)?;
+            let mut args = vec![
+                "--assemble".into(),
+                "--run".into(),
+                format!("--uuid={want_uuid}"),
+                md_path.clone(),
+            ];
+            args.extend(int_maps);
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            super::linux::command("mdadm", &refs)?;
+        } else {
+            let export = super::linux::command("mdadm", &["--detail", "--export", &md_path])?;
+            let got_uuid = export
+                .lines()
+                .find_map(|l| l.strip_prefix("MD_UUID="))
+                .map(str::trim)
+                .unwrap_or("");
+            require(
+                got_uuid == want_uuid,
+                &format!("existing {md_path} MD_UUID mismatch (got {got_uuid}, expected {want_uuid})"),
+            )?;
+        }
+        md_path
+    };
+    let (meta_dm, data_dm) = create_cache_linear_slices(
+        pool,
+        &ca.home_id,
+        &backing,
+        ca.meta_sectors,
+        ca.data_offset_sectors,
+        ca.data_sectors,
+        false,
+    )?;
+    let block_bytes = ca.block_size_sectors.saturating_mul(512);
+    let table = build_dm_cache_table(
+        ca.origin_sectors,
+        &meta_dm,
+        &data_dm,
+        origin_dev,
+        block_bytes,
+        ca.mode,
+        "smq",
+        true,
+    )?;
+    super::linux::command("dmsetup", &["create", &dm_name, "--table", &table])?;
+    verify_live_cache_table(pool, ca, origin_dev)?;
+    Ok(present_lvs.len())
+}
+
+/// Step 1 of durable detach: prove a live verified cache stack (refusing if absent and
+/// unreconstructable — NEVER falling through to reclaim or bare mount!), drain with `cleaner`,
+/// suspend, and verify post-suspend `verify_clean_handoff_barrier` + real zero holders + origin health.
+/// Leaves the target SUSPENDED so the caller can commit `CleanHandoff` durably BEFORE removal!
+pub fn drain_and_suspend_cache(
     pool: &str,
     ca: &CacheAttachmentRecord,
     origin_dev: &str,
     mount_dir: &str,
     members: &[super::Member],
-    committed_layout: &super::Layout,
 ) -> Result<()> {
+    if matches!(
+        ca.ownership,
+        CacheOwnership::CleanHandoff { .. } | CacheOwnership::Bypassed { .. }
+    ) {
+        return Ok(());
+    }
     let dm_name = cache_dm_name(pool, &ca.home_id);
     let dm_path = format!("/dev/mapper/{dm_name}");
+    if !Path::new(&dm_path).try_exists().unwrap_or(false) {
+        // NEVER discard Attached/Draining data when the target is absent!
+        // Require a proven reconstructed stack; refuse outright if SSDs are missing/corrupt.
+        reconstruct_cache_offline(pool, ca, origin_dev, members)?;
+    }
+    verify_live_cache_table(pool, ca, origin_dev)?;
     if super::linux::mounted(mount_dir, &ca.origin_uuid, 5).unwrap_or(false) {
         let _ = super::linux::command("btrfs", &["filesystem", "sync", mount_dir]);
         super::linux::command("umount", &[mount_dir])?;
     }
-    if Path::new(&dm_path).try_exists().unwrap_or(false) {
+    verify_dm_zero_holders(&dm_name)?;
+
+    // If already suspended after an interrupted drain, check whether it already satisfies the clean barrier.
+    let already_clean_suspended = if dm_target_is_suspended(&dm_name)? {
+        let st_out = super::linux::command("dmsetup", &["status", &dm_name])?;
+        parse_dm_cache_status(&st_out)
+            .and_then(|st| st.verify_clean_handoff_barrier(ca.mode))
+            .is_ok()
+    } else {
+        false
+    };
+
+    if !already_clean_suspended {
         let meta_dm = format!("/dev/mapper/{}", cache_meta_linear_name(pool, &ca.home_id));
         let data_dm = format!("/dev/mapper/{}", cache_data_linear_name(pool, &ca.home_id));
         let block_bytes = ca.block_size_sectors.saturating_mul(512);
@@ -3015,38 +3372,98 @@ pub fn drain_and_detach_cache(
             std::thread::sleep(std::time::Duration::from_millis(250));
         }
 
-        // Suspend -> verify Path B authorization -> remove (NEVER resume before remove!).
+        // Suspend the drained target (NEVER resume after this point!).
         super::linux::command("dmsetup", &["suspend", &dm_name])?;
-        let mut handoff_rec = ca.clone();
-        handoff_rec.ownership = CacheOwnership::CleanHandoff {
-            attachment_generation: ca.attachment_generation,
-            origin_uuid: ca.origin_uuid.clone(),
-        };
-        let auth = authorize_cache_teardown(
-            &handoff_rec,
-            &TeardownPath::CommittedWriteBackHandoff {
-                handoff_generation: ca.attachment_generation,
-                target_suspended_or_removed: true,
-                zero_holders: true,
-            },
-        )?;
-        require(
-            auth.allow_kernel_stop && auth.resume_before_remove_forbidden,
-            "Path B CleanHandoff teardown authorization failed",
-        )?;
-        super::linux::command("dmsetup", &["remove", &dm_name])?;
     }
 
-    stop_cache_kernel_stack(pool, &ca.home_id);
-    // Reclaim cache LVs via guard::validate_lv_removal_batch + mutate_pv (no cache ref in next layout).
-    let mut next_layout = committed_layout.clone();
-    next_layout
-        .cache_attachments
-        .retain(|c| c.home_id != ca.home_id);
-    let lv_name = cache_lv_name(&ca.home_id);
+    // POST-SUSPEND verification barrier (Revision 3 §3, Blocker #2):
+    require(
+        dm_target_is_suspended(&dm_name)?,
+        &format!("dm-cache target {dm_name} is not suspended at CleanHandoff barrier"),
+    )?;
+    let post_out = super::linux::command("dmsetup", &["status", &dm_name])?;
+    let post_status = parse_dm_cache_status(&post_out)?;
+    post_status.verify_clean_handoff_barrier(ca.mode)?;
+    verify_dm_zero_holders(&dm_name)?;
+    verify_origin_healthy(origin_dev, ca.origin_sectors)?;
+    Ok(())
+}
+
+/// Step 2 of durable detach (ONLY AFTER `CleanHandoff` or `Bypassed` is durably committed!):
+/// authorize Path B/C teardown with real holder verification, remove the suspended target
+/// directly (NEVER `dmsetup resume`), and stop the kernel stack fail-closed.
+pub fn stop_cache_after_handoff(
+    pool: &str,
+    ca: &CacheAttachmentRecord,
+    origin_dev: &str,
+) -> Result<()> {
+    let dm_name = cache_dm_name(pool, &ca.home_id);
+    let dm_path = format!("/dev/mapper/{dm_name}");
+    let target_present = Path::new(&dm_path).try_exists().unwrap_or(false);
+    let zero_holders = verify_dm_zero_holders(&dm_name).is_ok();
+    require(
+        zero_holders,
+        &format!("cannot stop {dm_name}: upper holders still present"),
+    )?;
+    match &ca.ownership {
+        CacheOwnership::CleanHandoff {
+            attachment_generation,
+            ..
+        } => {
+            let suspended_or_removed = !target_present || dm_target_is_suspended(&dm_name)?;
+            let auth = authorize_cache_teardown(
+                ca,
+                &TeardownPath::CommittedWriteBackHandoff {
+                    handoff_generation: *attachment_generation,
+                    target_suspended_or_removed: suspended_or_removed,
+                    zero_holders,
+                },
+            )?;
+            require(
+                auth.allow_kernel_stop && auth.resume_before_remove_forbidden,
+                "Path B CleanHandoff teardown authorization failed",
+            )?;
+        }
+        CacheOwnership::Bypassed { .. } => {
+            // Stop any residual target first so target_removed is truthfully verified.
+            if target_present {
+                super::linux::command("dmsetup", &["remove", &dm_name])?;
+            }
+            verify_origin_healthy(origin_dev, ca.origin_sectors)?;
+        }
+        _ => {
+            return Err(invalid(
+                "refusing to stop/remove cache kernel stack before durable CleanHandoff or Bypassed commit",
+            ));
+        }
+    }
+    stop_cache_kernel_stack_strict(pool, &ca.home_id)?;
+    Ok(())
+}
+
+/// Step 3 of durable detach (ONLY AFTER `ca` has been removed from `committed_layout.cache_attachments`!):
+/// reclaim cache LVs strictly through `guard::validate_lv_removal_batch` with generation-specific tag,
+/// recorded LV UUIDs, and the actual committed layout.
+pub fn reclaim_cache_lvs_guarded(
+    pool: &str,
+    home_id: &str,
+    lv_tag: &str,
+    cache_members: &BTreeSet<String>,
+    expected_uuids: &std::collections::BTreeMap<String, String>,
+    committed_layout: &super::Layout,
+) -> Result<()> {
+    require(
+        !committed_layout
+            .cache_attachments
+            .iter()
+            .any(|c| c.home_id == home_id),
+        "refusing to reclaim cache LVs while attachment is still committed in layout",
+    )?;
+    stop_cache_kernel_stack_strict(pool, home_id)?;
+    let lv_name = cache_lv_name(home_id);
     let mut discovered = Vec::new();
-    for m in members {
-        if !ca.cache_members.contains(&m.records_guid) {
+    for m in &committed_layout.members {
+        if !cache_members.contains(&m.records_guid) {
             continue;
         }
         let vg_name = super::provision::vg(pool, m);
@@ -3082,196 +3499,137 @@ pub fn drain_and_detach_cache(
             }
         }
     }
+    if discovered.is_empty() {
+        return Ok(());
+    }
+    let req_tag = if lv_tag.is_empty() {
+        None
+    } else {
+        Some(lv_tag)
+    };
     let plan = super::guard::validate_lv_removal_batch(
         pool,
-        members,
-        &ca.cache_members,
+        &committed_layout.members,
+        cache_members,
         &lv_name,
-        None,
-        &std::collections::BTreeMap::new(),
+        req_tag,
+        expected_uuids,
         &discovered,
-        Some(&next_layout),
+        Some(committed_layout),
         None,
     )?;
     for item in plan {
-        let m = members
+        let m = committed_layout
+            .members
             .iter()
             .find(|m| m.records_guid == item.disk_guid)
             .ok_or_else(|| invalid("missing member for guarded Cache LV reclaim"))?;
         let target = format!("{}/{}", item.vg_name, item.lv_name);
         super::linux::mutate_pv(m, "lvremove", &["-y", &target])?;
     }
+    Ok(())
+}
 
+/// Mount bare origin after durable CleanHandoff or Bypassed commit.
+pub fn mount_bare_origin(
+    origin_dev: &str,
+    origin_sectors: u64,
+    mount_dir: &str,
+    read_only: bool,
+) -> Result<()> {
+    verify_origin_healthy(origin_dev, origin_sectors)?;
+    if verify_mount_source(mount_dir, origin_dev).unwrap_or(false) {
+        return Ok(());
+    }
     std::fs::create_dir_all(mount_dir).map_err(unavailable)?;
-    super::linux::command(
-        "mount",
-        &["-t", "btrfs", "-o", "nodev,nosuid,noexec", origin_dev, mount_dir],
+    let opts = if read_only {
+        "ro,nodev,nosuid,noexec"
+    } else {
+        "nodev,nosuid,noexec"
+    };
+    super::linux::command("mount", &["-t", "btrfs", "-o", opts, origin_dev, mount_dir])?;
+    require(
+        verify_mount_source(mount_dir, origin_dev)?,
+        &format!("bare origin mount verification failed for {mount_dir}"),
     )?;
     Ok(())
 }
 
 /// Boot / restart assembly of a Stage D cached home following `reconcile_cache_on_boot`.
+/// Carries `read_only` (e.g. rescue or degraded parity origin) into the mount.
+/// Returns `NeedsWriteThroughBypass` so `activation.rs` can durably commit `Bypassed` BEFORE bare mount!
 pub fn assemble_cache_home(
     pool: &str,
     ca: &CacheAttachmentRecord,
     origin_dev: &str,
     mount_dir: &str,
     members: &[super::Member],
+    read_only: bool,
 ) -> Result<CacheAssembleOutcome> {
     let dm_name = cache_dm_name(pool, &ca.home_id);
     let dm_path = format!("/dev/mapper/{dm_name}");
     let lv_name = cache_lv_name(&ca.home_id);
-    let mut present_lvs = Vec::new();
-    for (idx, g) in ca.cache_members.iter().enumerate() {
+    let mut present_count = 0usize;
+    for g in &ca.cache_members {
         if let Some(m) = members.iter().find(|m| &m.records_guid == g) {
             let p = format!("/dev/{}/{lv_name}", super::provision::vg(pool, m));
             if Path::new(&p).try_exists().unwrap_or(false) {
-                present_lvs.push((idx, p));
+                present_count += 1;
             }
         }
     }
     let live_target = Path::new(&dm_path).try_exists().unwrap_or(false);
-    match reconcile_cache_on_boot(ca, present_lvs.len(), live_target, false) {
+    match reconcile_cache_on_boot(ca, present_count, live_target, false) {
         CacheBootAction::FenceAndPreserve { reason } => Err(unavailable(reason)),
-        CacheBootAction::RollForwardOrigin {
-            remove_surviving_suspended_target,
-        } => {
-            if remove_surviving_suspended_target {
-                let _ = super::linux::command("dmsetup", &["remove", &dm_name]);
-            }
-            stop_cache_kernel_stack(pool, &ca.home_id);
-            if !super::linux::mounted_rw_timeout(
-                mount_dir,
-                &ca.origin_uuid,
-                std::time::Duration::from_secs(2),
-            )
-            .unwrap_or(false)
-            {
-                std::fs::create_dir_all(mount_dir).map_err(unavailable)?;
-                super::linux::command(
-                    "mount",
-                    &["-t", "btrfs", "-o", "nodev,nosuid,noexec", origin_dev, mount_dir],
-                )?;
-            }
+        CacheBootAction::RollForwardOrigin { .. } => {
+            stop_cache_after_handoff(pool, ca, origin_dev)?;
+            mount_bare_origin(origin_dev, ca.origin_sectors, mount_dir, read_only)?;
             Ok(CacheAssembleOutcome::RolledForwardOrigin)
         }
         CacheBootAction::EligibleForWriteThroughBypass => {
+            // Stop any residual target cleanly, verify zero holders and origin health,
+            // and return NeedsWriteThroughBypass so activation.rs commits Bypassed DURABLY
+            // BEFORE enabling any bare-origin writes! (Blocker #6)
             if live_target {
-                let _ = super::linux::command("umount", &[mount_dir]);
-                super::linux::command("dmsetup", &["remove", &dm_name])?;
+                if verify_mount_source(mount_dir, &dm_path).unwrap_or(false) {
+                    super::linux::command("umount", &[mount_dir])?;
+                }
+                stop_cache_kernel_stack_strict(pool, &ca.home_id)?;
+            } else {
+                stop_cache_kernel_stack_strict(pool, &ca.home_id)?;
             }
-            stop_cache_kernel_stack(pool, &ca.home_id);
-            let _auth = authorize_cache_teardown(
-                ca,
-                &TeardownPath::JournaledWriteThroughBypass {
-                    target_removed: true,
-                    zero_holders: true,
-                    generation_invalidated: true,
-                    origin_verified: Path::new(origin_dev).try_exists().unwrap_or(false),
-                },
-            )?;
-            if !super::linux::mounted_rw_timeout(
-                mount_dir,
-                &ca.origin_uuid,
-                std::time::Duration::from_secs(2),
-            )
-            .unwrap_or(false)
-            {
-                std::fs::create_dir_all(mount_dir).map_err(unavailable)?;
-                super::linux::command(
-                    "mount",
-                    &["-t", "btrfs", "-o", "nodev,nosuid,noexec", origin_dev, mount_dir],
-                )?;
-            }
-            Ok(CacheAssembleOutcome::Bypassed)
+            verify_origin_healthy(origin_dev, ca.origin_sectors)?;
+            Ok(CacheAssembleOutcome::NeedsWriteThroughBypass)
         }
         CacheBootAction::ReconstructThroughCache => {
-            if super::linux::mounted_rw_timeout(
-                mount_dir,
-                &ca.origin_uuid,
-                std::time::Duration::from_secs(2),
-            )
-            .unwrap_or(false)
-                && live_target
+            // Only reuse an existing mount if BOTH the mount source is strictly `/dev/mapper/{dm_name}`
+            // AND the live dm-cache table binds our exact origin + meta + data devices!
+            if live_target
+                && verify_mount_source(mount_dir, &dm_path).unwrap_or(false)
+                && verify_live_cache_table(pool, ca, origin_dev).is_ok()
             {
+                let st_out = super::linux::command("dmsetup", &["status", &dm_name])?;
+                let st = parse_dm_cache_status(&st_out)?;
+                st.verify_active_mode(ca.mode)?;
                 return Ok(CacheAssembleOutcome::Attached {
-                    degraded: present_lvs.len() < ca.cache_members.len(),
+                    degraded: present_count < ca.cache_members.len(),
                 });
             }
-            // Unmount bare origin if Stage A mounted it before cache assembly!
-            if super::linux::mounted(mount_dir, &ca.origin_uuid, 5).unwrap_or(false) {
+            // Never mount over a stale bare-origin mount.
+            if verify_mount_source(mount_dir, origin_dev).unwrap_or(false) {
                 super::linux::command("umount", &[mount_dir])?;
             }
-            let backing = if ca.cache_members.len() == 1 {
-                present_lvs[0].1.clone()
-            } else {
-                let mut int_maps = Vec::new();
-                for (idx, lv) in &present_lvs {
-                    let iname = cache_integrity_name(pool, &ca.home_id, *idx);
-                    let map = format!("/dev/mapper/{iname}");
-                    if !Path::new(&map).try_exists().unwrap_or(false) {
-                        super::linux::command(
-                            "integritysetup",
-                            &["open", "--buffer-sectors", "128", lv, &iname],
-                        )?;
-                    }
-                    int_maps.push(map);
-                }
-                let md_path = cache_md_path(pool, &ca.home_id);
-                if !Path::new(&md_path).try_exists().unwrap_or(false) {
-                    let mut args = vec!["--assemble".into(), "--run".into()];
-                    if let Some(u) = &ca.cache_array_uuid {
-                        args.push(format!("--uuid={u}"));
-                    }
-                    args.push(md_path.clone());
-                    args.extend(int_maps);
-                    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-                    super::linux::command("mdadm", &refs)?;
-                }
-                md_path
-            };
-            let (meta_dm, data_dm) = create_cache_linear_slices(
-                pool,
-                &ca.home_id,
-                &backing,
-                ca.meta_sectors,
-                ca.data_offset_sectors,
-                ca.data_sectors,
-                false,
-            )?;
-            if !live_target {
-                let block_bytes = ca.block_size_sectors.saturating_mul(512);
-                let table = build_dm_cache_table(
-                    ca.origin_sectors,
-                    &meta_dm,
-                    &data_dm,
-                    origin_dev,
-                    block_bytes,
-                    ca.mode,
-                    "smq",
-                    true,
-                )?;
-                super::linux::command("dmsetup", &["create", &dm_name, "--table", &table])?;
-            }
-            let st_out = super::linux::command("dmsetup", &["status", &dm_name])?;
-            let st = parse_dm_cache_status(&st_out)?;
-            require(
-                matches!(st, DmCacheStatus::Active { .. }),
-                "dm-cache entered Fail mode during boot reconstruction; fencing home",
-            )?;
-            std::fs::create_dir_all(mount_dir).map_err(unavailable)?;
-            super::linux::command(
-                "mount",
-                &["-t", "btrfs", "-o", "nodev,nosuid,noexec", &dm_path, mount_dir],
-            )?;
+            let verified_present = reconstruct_cache_offline(pool, ca, origin_dev, members)?;
+            mount_cache_home(pool, ca, origin_dev, mount_dir, read_only)?;
             Ok(CacheAssembleOutcome::Attached {
-                degraded: present_lvs.len() < ca.cache_members.len(),
+                degraded: verified_present < ca.cache_members.len(),
             })
         }
     }
 }
 
-/// Probe live runtime health of a Stage D SSD cache attachment for `inventory()`, B16 diagnostics, and alerts.
+/// Fail-closed runtime health probe of a Stage D SSD cache attachment for `inventory()`,
+/// B16 diagnostics, and B16 alerts.
 pub fn probe_cache_status(
     pool: &str,
     ca: &CacheAttachmentRecord,
@@ -3289,6 +3647,7 @@ pub fn probe_cache_status(
     .unwrap_or(false);
     let mounted_any =
         mounted_rw || super::linux::mounted(mount_dir, &ca.origin_uuid, 5).unwrap_or(false);
+    let mounted_via_cache = live_target && verify_mount_source(mount_dir, &dm_path).unwrap_or(false);
     let lv_name = cache_lv_name(&ca.home_id);
     let present = ca
         .cache_members
@@ -3301,20 +3660,33 @@ pub fn probe_cache_status(
             })
         })
         .count();
+    // Fail CLOSED on probe/parse errors when a live target exists!
     let (nr_dirty, fail_mode) = if live_target {
-        super::linux::command("dmsetup", &["status", &dm_name])
-            .ok()
-            .and_then(|s| parse_dm_cache_status(&s).ok())
-            .map(|st| match st {
-                DmCacheStatus::Active { nr_dirty, .. } => (Some(nr_dirty), false),
-                DmCacheStatus::Fail { .. } => (None, true),
-            })
-            .unwrap_or((None, false))
+        match super::linux::command("dmsetup", &["status", &dm_name])
+            .and_then(|s| parse_dm_cache_status(&s))
+        {
+            Ok(DmCacheStatus::Active {
+                nr_dirty,
+                needs_check,
+                ..
+            }) => (Some(nr_dirty), needs_check),
+            Ok(DmCacheStatus::Fail { .. }) | Err(_) => (None, true),
+        }
     } else {
         (None, false)
     };
-    let bypassed = !live_target && mounted_any && ca.mode == CacheMode::WriteThrough;
-    let fenced = !mounted_any || fail_mode;
+    let is_bypassed_record = matches!(ca.ownership, CacheOwnership::Bypassed { .. });
+    let is_handoff_record = matches!(ca.ownership, CacheOwnership::CleanHandoff { .. });
+    let bypassed = is_bypassed_record && !live_target && mounted_any;
+    // Never report a bare-mounted WB origin without a live target as unfenced!
+    let illegal_bare_wb = !live_target
+        && !is_bypassed_record
+        && !is_handoff_record
+        && ca.mode == CacheMode::WriteBack;
+    let fenced = !mounted_any
+        || fail_mode
+        || illegal_bare_wb
+        || (live_target && mounted_any && !mounted_via_cache);
     let degraded = !bypassed && (present < ca.cache_members.len() || fail_mode);
     let ownership = match &ca.ownership {
         CacheOwnership::Attached { .. } => "attached",
@@ -3345,8 +3717,8 @@ pub fn probe_cache_status(
         home_id: ca.home_id.clone(),
         mode: ca.mode,
         ownership,
-        mounted: mounted_any,
-        writable: mounted_rw,
+        mounted: mounted_any && !illegal_bare_wb,
+        writable: mounted_rw && !fenced,
         degraded,
         bypassed,
         fenced,
@@ -3469,6 +3841,8 @@ mod tests {
             attachment_generation: 7,
             ownership,
             finish_durable: true,
+            lv_tag: "ezca-00000000-000-g7".into(),
+            cache_lv_uuids: std::collections::BTreeMap::new(),
         }
     }
 
@@ -3985,23 +4359,29 @@ mod tests {
             cache_bytes: 192 << 20,
             block_size_bytes: DEFAULT_CACHE_BLOCK_BYTES,
             journal_mib: 8,
-            lv_tag: "ezca-0123456789ab".into(),
+            lv_tag: "ezca-0123456789ab-g4".into(),
             base_txid: "tx-1".into(),
             base_generation: 3,
+            attachment_generation: 4,
+            cache_lv_uuids: std::collections::BTreeMap::new(),
             decided: false,
         };
         let dec_attach: CacheAttachJob =
             serde_json::from_str(&serde_json::to_string(&attach).unwrap()).unwrap();
         assert_eq!(dec_attach.mode, CacheMode::WriteBack);
         assert_eq!(dec_attach.cache_members.len(), 2);
+        assert_eq!(dec_attach.attachment_generation, 4);
 
         let detach = CacheDetachJob {
             pool: attach.pool.clone(),
             home_id: attach.home_id.clone(),
-            attachment_generation: 3,
+            attachment_generation: 4,
             base_txid: "tx-2".into(),
             base_generation: 4,
             phase: CacheDetachPhase::Draining,
+            lv_tag: attach.lv_tag.clone(),
+            cache_members: attach.cache_members.clone(),
+            cache_lv_uuids: std::collections::BTreeMap::new(),
             decided: false,
         };
         let dec_detach: CacheDetachJob =
@@ -4010,6 +4390,6 @@ mod tests {
 
         assert_eq!(cache_dm_name(&attach.pool, &attach.home_id), "ezc-abcdef01-01234567");
         assert_eq!(cache_lv_name(&attach.home_id), "ca0123456789ab");
-        const { assert!(super::super::policy::WRITEBACK_CACHE_ENABLED_DEFAULT); }
+        const { assert!(!super::super::policy::WRITEBACK_CACHE_ENABLED_DEFAULT); }
     }
 }

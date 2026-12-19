@@ -1,7 +1,7 @@
 // Pure layout policy model, presets, local fallback estimator, and plain-language recovery banners (M-B2).
 // Mirrors crates/enzimos-server-system/src/storage/smart_pools/{policy.rs, preview.rs}.
 
-export const WRITEBACK_CACHE_ENABLED_DEFAULT = true;
+export const WRITEBACK_CACHE_ENABLED_DEFAULT = false;
 
 export type PresetKey = "unsafe" | "safe" | "superSafe" | "fast" | "superFast" | "custom";
 export type MediaKind = "hdd" | "ssd" | "unknown";
@@ -270,8 +270,9 @@ export function buildLayoutPolicy(opts: {
   selectedMembers: string[];
   diskRoles: Record<string, DiskRole>;
   disks: DiskInfo[];
+  cacheMode?: "writeThrough" | "writeBack";
 }): LayoutPolicySpec {
-  const { preset, useParity, scopeMode, selectedMembers, diskRoles, disks } = opts;
+  const { preset, useParity, scopeMode, selectedMembers, diskRoles, disks, cacheMode = "writeThrough" } = opts;
   if (preset === "custom") {
     const dataMembers = disks
       .filter((d) => (diskRoles[d.memberGuid] ?? "data") === "data")
@@ -296,7 +297,7 @@ export function buildLayoutPolicy(opts: {
       recipe,
       scope: { mode: "exact", members },
       media: "any",
-      cache: cacheMembers.length > 0 ? { members: cacheMembers, mode: "writeThrough" } : null,
+      cache: cacheMembers.length > 0 ? { members: cacheMembers, mode: cacheMode } : null,
     };
   }
 

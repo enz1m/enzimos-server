@@ -947,6 +947,21 @@ pub fn assemble_parity_set(
     present_members: &[Member],
     unresolved_scrub: bool,
 ) -> Result<ExamineDecision> {
+    let (decision, _) =
+        assemble_parity_set_ex(pool, set, present_members, unresolved_scrub, false)?;
+    Ok(decision)
+}
+
+/// Assemble an existing ParitySet, optionally skipping the bare `md` mount when Stage D
+/// SSD cache owns the filesystem mount (`skip_mount = true`, Blocker #5).
+/// Returns `(ExamineDecision, effective_read_only)`.
+pub fn assemble_parity_set_ex(
+    pool: &str,
+    set: &ParitySet,
+    present_members: &[Member],
+    unresolved_scrub: bool,
+    skip_mount: bool,
+) -> Result<(ExamineDecision, bool)> {
     let md_dev = md_device_path(pool, &set.home_id);
     let dir = mount_path(pool, &set.home_id);
     if set.state == ParitySetState::Initialising || set.state == ParitySetState::DirtyDegraded {
@@ -957,7 +972,21 @@ pub fn assemble_parity_set(
         ));
     }
     let want_ro = set.state == ParitySetState::Frozen || unresolved_scrub;
-    if mounted(&dir, &set.fs_uuid, 5)? {
+    if skip_mount && std::path::Path::new(&md_dev).try_exists().unwrap_or(false) {
+        verify_running_md_geometry(
+            pool,
+            &md_dev,
+            set,
+            if want_ro {
+                set.members.len().saturating_sub(1)
+            } else {
+                set.members.len()
+            },
+            !want_ro,
+        )?;
+        return Ok((ExamineDecision::CleanFullWidth, want_ro));
+    }
+    if !skip_mount && mounted(&dir, &set.fs_uuid, 5)? {
         if want_ro {
             // Withdraw any existing writable mount immediately and verify ro/unmounted (R5, Blocker C).
             freeze_mount_readonly(pool, set)?;
@@ -988,7 +1017,7 @@ pub fn assemble_parity_set(
             }
             return Err(invalid("parity set mount write policy mismatch"));
         }
-        return Ok(ExamineDecision::CleanFullWidth);
+        return Ok((ExamineDecision::CleanFullWidth, want_ro));
     }
 
     let mut dm_paths = Vec::new();
@@ -1108,32 +1137,34 @@ pub fn assemble_parity_set(
         return Err(invalid("assembled parity filesystem UUID mismatch"));
     }
 
-    super::activation::private_dir(&dir)?;
-    let mode = if effective_ro { "ro" } else { "rw" };
-    command(
-        "mount",
-        &[
-            "-t",
-            "btrfs",
-            "-o",
-            &format!("{mode},nodev,nosuid,noexec,subvolid=5"),
-            &md_dev,
-            &dir,
-        ],
-    )?;
-    // Re-check running degraded state immediately after writable mount (Row 2):
-    // if a member dropped between examine and mount, withdraw rw immediately and propagate any withdrawal failure!
-    if !effective_ro
-        && let Err(e) = verify_running_md_geometry(pool, &md_dev, set, set.members.len(), true)
-    {
-        if let Err(we) = freeze_mount_readonly(pool, set) {
-            return Err(unavailable(format!(
-                "post-mount geometry failed ({e}) AND write withdrawal failed ({we})"
-            )));
+    if !skip_mount {
+        super::activation::private_dir(&dir)?;
+        let mode = if effective_ro { "ro" } else { "rw" };
+        command(
+            "mount",
+            &[
+                "-t",
+                "btrfs",
+                "-o",
+                &format!("{mode},nodev,nosuid,noexec,subvolid=5"),
+                &md_dev,
+                &dir,
+            ],
+        )?;
+        // Re-check running degraded state immediately after writable mount (Row 2):
+        // if a member dropped between examine and mount, withdraw rw immediately and propagate any withdrawal failure!
+        if !effective_ro
+            && let Err(e) = verify_running_md_geometry(pool, &md_dev, set, set.members.len(), true)
+        {
+            if let Err(we) = freeze_mount_readonly(pool, set) {
+                return Err(unavailable(format!(
+                    "post-mount geometry failed ({e}) AND write withdrawal failed ({we})"
+                )));
+            }
+            return Err(e);
         }
-        return Err(e);
     }
-    Ok(decision)
+    Ok((decision, effective_ro))
 }
 
 /// Immediately remount a damaged parity set read-only and VERIFY the mount is

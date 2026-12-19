@@ -29,10 +29,10 @@ pub const MAX_CACHE_BLOCK_BYTES: u32 = 512 * 1024;
 pub const MAX_CACHE_BLOCKS_PER_ATTACHMENT: u64 = 524_288;
 /// Initial per-host concurrency cap on active dm-cache attachments alongside Stage A/B.
 pub const MAX_ACTIVE_CACHES_PER_HOST: usize = 1;
-/// WriteBack SSD cache is enabled by default after passing Dell maximal QEMU power-loss
-/// qualification (`M1-MC1B-QUAL`, `M1-MC1B-E2E`, `M1-MC0-C01`), behind the 2-SSD requirement.
-/// Gate code is preserved so WriteBack can still be switched off via constant or env.
-pub const WRITEBACK_CACHE_ENABLED_DEFAULT: bool = true;
+/// WriteBack SSD cache is disabled by default until re-review approves the fixed ownership
+/// transitions and targeted qualification. Gate code and `ENZIMOS_SMART_WRITEBACK_QUALIFIED`
+/// override are preserved for qualification and future opt-in.
+pub const WRITEBACK_CACHE_ENABLED_DEFAULT: bool = false;
 
 /// Returns whether WriteBack SSD caching is enabled on this host.
 /// Set `ENZIMOS_SMART_WRITEBACK_QUALIFIED=0` (or flip `WRITEBACK_CACHE_ENABLED_DEFAULT`)
