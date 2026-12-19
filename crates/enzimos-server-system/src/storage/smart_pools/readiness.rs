@@ -167,6 +167,7 @@ fn tracked() -> Result<BTreeSet<String>> {
     Ok(ids)
 }
 fn reload() -> Result<()> {
+    let lock = runtime()?;
     let mut config = String::new();
     for id in active()? {
         let b = read(&id)?;
@@ -175,6 +176,7 @@ fn reload() -> Result<()> {
         }
     }
     replace(INCLUDE, config.as_bytes())?;
+    drop(lock);
     let included = shares::apply_config(&StateFiles::system())?;
     require(
         config.is_empty() || included,
@@ -275,12 +277,20 @@ fn withdrawal_needs_complete_tree_and_handle_evidence() {
 
 pub fn withdraw(id: &str) -> Result<()> {
     require(valid_id(id), "bad readiness ID")?;
-    let _lock = runtime()?;
-    let marker = format!("{ROOT}/{id}.ready");
+    // Commit withdrawal before any interaction with Samba. Its workers
+    // can be synchronously waiting on bound_folder() in this process.
     let closing = format!("{ROOT}/{id}.closing");
-    if Path::new(&marker).try_exists().map_err(unavailable)? {
-        std::fs::rename(marker, &closing).map_err(unavailable)?;
-    }
+    let (binding, token) = {
+        let _lock = runtime()?;
+        mark_closing(id)?;
+        if !Path::new(&closing).try_exists().map_err(unavailable)? {
+            return Ok(());
+        }
+        (
+            super::records::encode(&read(id)?)?,
+            File::open(&closing).map_err(unavailable)?,
+        )
+    };
     reload()?;
     match command(
         "systemctl",
@@ -290,6 +300,7 @@ pub fn withdraw(id: &str) -> Result<()> {
     {
         "active" => {
             command("smbcontrol", &["smbd", "reload-config"])?;
+            super::failpoint("share-close")?;
             command("smbcontrol", &["smbd", "close-share", &format!("sp-{id}")])?;
             // An accepted control message is not proof of withdrawal.
             // Leave .closing in place on timeout or incomplete evidence.
@@ -298,7 +309,15 @@ pub fn withdraw(id: &str) -> Result<()> {
         "inactive" => {}
         _ => return Err(invalid("Samba withdrawal unconfirmed")),
     }
+    let _lock = runtime()?;
     if Path::new(&closing).try_exists().map_err(unavailable)? {
+        require(
+            !active()?.contains(id)
+                && super::records::encode(&read(id)?)? == binding
+                && std::fs::metadata(&closing).map_err(unavailable)?.ino()
+                    == token.metadata().map_err(unavailable)?.ino(),
+            "binding changed during withdrawal",
+        )?;
         std::fs::remove_file(closing).map_err(unavailable)?;
     }
     Ok(())
@@ -354,7 +373,7 @@ pub fn stop(id: &str) -> Result<()> {
     if retry {
         withdraw(id)?;
     }
-    if present {
+    if present || retry {
         command("systemctl", &["stop", &unit(id)])?;
         let _lock = runtime()?;
         require(!tracked()?.contains(id), "share remains published")?;
@@ -362,21 +381,38 @@ pub fn stop(id: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn revoke(uid: &str) -> Result<()> {
+fn mark_closing(id: &str) -> Result<()> {
+    let ready = format!("{ROOT}/{id}.ready");
+    if Path::new(&ready).try_exists().map_err(unavailable)? {
+        std::fs::rename(ready, format!("{ROOT}/{id}.closing")).map_err(unavailable)?;
+    }
+    Ok(())
+}
+
+/// Lock order: policy turn, Store, runtime marker. Release all three
+/// before contacting systemd or waiting on a synchronous Samba worker.
+pub(crate) fn revoke_account(mount: super::IntentMount, uid: &str) -> Result<()> {
     let list = {
+        let _turn = super::writers::priority::policy("smart-folder-share")?;
+        let mut store = Store::for_dispatch(mount)?;
+        store.revoke(uid, super::AccountEvent::Deleted)?;
         let _lock = runtime()?;
         let mut list = Vec::new();
         for id in tracked()? {
             if read(&id)?.users.contains_key(uid) {
+                mark_closing(&id)?;
                 list.push(id);
             }
         }
         list
     };
+    let mut result = Ok(());
     for id in list {
-        stop(&id)?;
+        if let Err(e) = stop(&id) {
+            result = Err(e);
+        }
     }
-    Ok(())
+    result
 }
 
 fn guard_mountpoint(path: &str) -> Result<()> {
@@ -473,7 +509,24 @@ impl Store {
         if users.is_empty() {
             return Ok(());
         }
+        if editors.is_empty() {
+            super::audit::check_readers(&revision.pool, f, &users)?;
+        }
         let path = target(&layout.name, &f.name);
+        {
+            let _lock = runtime()?;
+            let export = Export {
+                pool: revision.pool.clone(),
+                name: layout.name.clone(),
+                folder: f.name.clone(),
+                area: f.area.clone(),
+                sub: f.subvolume_id,
+            };
+            replace(
+                &format!("{ROOT}/{id}.export"),
+                &super::records::encode(&export)?,
+            )?;
+        }
         let mode = if editors.is_empty() { "ro" } else { "rw" };
         if mounted(&path, &f.area, f.subvolume_id)? && !super::activation::option(&path, mode)? {
             command("umount", &[&path])?;
@@ -529,14 +582,19 @@ impl Store {
         command("systemctl", &["is-active", "--quiet", &unit(id)])?;
         b.verify(id)?;
         let ready = format!("{ROOT}/{id}.ready");
+        require(
+            !markers(".closing")?.contains(id)
+                && super::records::encode(&read(id)?)? == super::records::encode(&b)?,
+            "withdrawal in progress",
+        )?;
+        self.check_loss(&revision.pool)?;
         replace(&ready, b"")?;
+        drop(_lock);
         // A failed reload may have reached some Samba workers. Never
         // take the unchanged binding fast path until withdrawal succeeds.
         if let Err(e) =
             reload().and_then(|_| command("smbcontrol", &["smbd", "reload-config"]).map(|_| ()))
         {
-            std::fs::rename(ready, format!("{ROOT}/{id}.closing")).map_err(unavailable)?;
-            drop(_lock);
             withdraw(id)?;
             return Err(e);
         }
@@ -611,6 +669,9 @@ impl Store {
             .iter_mut()
             .find(|f| f.id == folder && f.retained_until.is_none())
             .ok_or_else(|| invalid("missing folder"))?;
+        if params.get("editors").is_none() {
+            super::audit::check_readers(&base.pool, f, users)?;
+        }
         stop(folder)?;
         let mut editors = BTreeSet::new();
         if let Some(names) = params["editors"].as_array() {
@@ -845,4 +906,86 @@ pub(super) fn advance_writers(old: &Revision, new: &Revision, layout: &Layout) -
         replace(&format!("{ROOT}/{id}.json"), &super::records::encode(&b)?)?;
     }
     Ok(())
+}
+
+// Keep the mount inventory independently of .ready/.closing. A process
+// crash can otherwise lose the subvolume between mount and publication.
+#[derive(Serialize, Deserialize)]
+struct Export {
+    pool: String,
+    name: String,
+    folder: String,
+    area: String,
+    sub: u64,
+}
+
+impl Export {
+    fn isolate(&self, detach: bool) -> Result<()> {
+        require(
+            valid_name(&self.name)
+                && valid_name(&self.folder)
+                && super::records::guid(&self.area)
+                && self.sub >= 256,
+            "invalid export identity",
+        )?;
+        let path = target(&self.name, &self.folder);
+        if !mounted(&path, &self.area, self.sub)? {
+            return Ok(());
+        }
+        if !super::activation::option(&path, "ro")? {
+            let point = if detach {
+                "folder-remount-retry"
+            } else {
+                "folder-remount"
+            };
+            let _ = super::failpoint(point).and_then(|_| {
+                command(
+                    "mount",
+                    &["-o", "remount,bind,ro,nodev,nosuid,noexec", &path],
+                )
+            });
+        }
+        if !detach {
+            return require(
+                super::activation::option(&path, "ro")?,
+                "folder remount failed",
+            );
+        }
+        // A lazy detach alone cannot prove cessation of I/O. Use it only
+        // after withdrawal and a verified worker exit, or a read-only bind.
+        if super::failpoint("folder-unmount")
+            .and_then(|_| command("umount", &[&path]))
+            .is_err()
+            && !super::activation::option(&path, "ro")?
+        {
+            command("umount", &["-l", &path])?;
+        }
+        require(
+            !mounted(&path, &self.area, self.sub)? || super::activation::option(&path, "ro")?,
+            "folder isolation incomplete",
+        )
+    }
+}
+
+pub(super) fn protect_exports(pool: &str, detach: bool) -> Result<()> {
+    let ids = {
+        let _lock = runtime()?;
+        markers(".export")?
+    };
+    let mut result = Ok(());
+    for id in ids {
+        let isolate = || -> Result<()> {
+            let record: Export = super::records::decode(
+                &std::fs::read(format!("{ROOT}/{id}.export")).map_err(unavailable)?,
+            )?;
+            if record.pool == pool {
+                record.isolate(detach)?;
+            }
+            Ok(())
+        };
+        if let Err(e) = isolate() {
+            result = Err(e);
+        }
+    }
+    result
 }

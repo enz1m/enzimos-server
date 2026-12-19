@@ -252,6 +252,15 @@ impl Operation {
             "finish adoption first",
         )?;
         if !owner {
+            require(
+                layout.writers_active.is_none()
+                    || super::activation::degraded(&layout)
+                    || matches!(
+                        self.kind,
+                        "smart-folder-share" | "smart-pool-schedule-set" | "smart-pool-audit"
+                    ),
+                "maintenance deferred while editors are active",
+            )?;
             let degraded = super::activation::degraded(&layout);
             if degraded {
                 let choice = repair_choice(s, &self.state, id, &layout)?;
@@ -504,14 +513,28 @@ impl Operation {
                 // A policy change invalidates every binding on this revision.
                 // Store excludes the VFS release. Never wait here for a
                 // dispatched worker that may itself need Store.
+                if params.get("editors").is_none() {
+                    let home = layout
+                        .folders
+                        .iter()
+                        .find(|f| f.id == folder)
+                        .ok_or_else(|| invalid("missing folder"))?;
+                    super::audit::check_readers(id, home, &accounts)?;
+                }
                 let retiring = super::writers::cohort::Cohort::lookup(id);
                 if let Some(c) = &retiring {
                     require(c.head()? == base, "writer policy changed")?;
                     require(c.close_admission()?, "writer still executing")?;
                     // Fenced tickets must now be dropped so withdrawal can
                     // disconnect workers waiting for an admission response.
+                    drop(s);
                     drop(priority);
                     super::readiness::stop_pool(id)?;
+                    s = Store::for_dispatch(self.mount.clone())?;
+                    require(
+                        c.head()? == base && self.review(&s, params)? == *plan,
+                        "pool changed during withdrawal",
+                    )?;
                 }
                 let disks = layout
                     .members

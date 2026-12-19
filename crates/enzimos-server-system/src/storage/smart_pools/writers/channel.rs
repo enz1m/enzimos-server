@@ -96,6 +96,58 @@ impl Completion {
     }
 }
 
+/// A concurrent loss can occur between permit and DONE. Hold a pidfd
+/// until the actual syscall returns, even if the VFS socket goes away.
+pub(super) struct Worker(std::os::fd::OwnedFd);
+
+impl Worker {
+    pub(super) fn terminate(&self) -> Result<()> {
+        use rustix::{
+            event::{PollFd, PollFlags, Timespec, poll},
+            process::{Signal, pidfd_send_signal},
+        };
+        match pidfd_send_signal(&self.0, Signal::KILL) {
+            Ok(()) | Err(rustix::io::Errno::SRCH) => {}
+            Err(e) => return Err(unavailable(e)),
+        }
+        let mut fds = [PollFd::new(&self.0, PollFlags::IN)];
+        poll(
+            &mut fds,
+            Some(&Timespec {
+                tv_sec: 3,
+                tv_nsec: 0,
+            }),
+        )
+        .map_err(unavailable)?;
+        require(
+            fds[0].revents().contains(PollFlags::IN),
+            "Samba worker still executing",
+        )
+    }
+}
+
+impl Channel {
+    pub(super) fn worker(&self) -> Result<Worker> {
+        let peer = rustix::net::sockopt::socket_peercred(&self.stream).map_err(unavailable)?;
+        let fd = rustix::process::pidfd_open(peer.pid, rustix::process::PidfdFlags::empty())
+            .map_err(unavailable)?;
+        trusted(&self.stream)?;
+        #[cfg(all(feature = "m0-guest", debug_assertions, not(test)))]
+        if super::super::readiness::qualification_guest()
+            && std::fs::remove_file("/root/spf/stall-worker").is_ok()
+        {
+            rustix::process::pidfd_send_signal(&fd, rustix::process::Signal::STOP)
+                .map_err(unavailable)?;
+            std::fs::write(
+                "/root/spf/out/stalled",
+                peer.pid.as_raw_nonzero().to_string(),
+            )
+            .map_err(unavailable)?;
+        }
+        Ok(Worker(fd))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

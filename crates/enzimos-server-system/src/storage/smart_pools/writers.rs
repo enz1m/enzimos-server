@@ -396,7 +396,7 @@ impl Store {
     pub fn activate_at_start(&mut self, pool: &str) -> Result<()> {
         let result = self.recover_writers(pool);
         if result.is_err() {
-            activation::protect_areas(pool)?;
+            activation::isolate_pool(pool)?;
         }
         result
     }

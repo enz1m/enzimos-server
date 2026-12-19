@@ -37,6 +37,7 @@ pub struct Cohort {
     pub area: String,
     epoch: String,
     gate: Mutex<Gate>,
+    worker: Mutex<Option<Arc<super::channel::Worker>>>,
 }
 
 pub(crate) fn fence(pool: &str) {
@@ -91,6 +92,7 @@ impl Store {
             area: area.into(),
             epoch: epoch.clone(),
             gate: Mutex::new(gate),
+            worker: Mutex::default(),
         });
         // A loss observed while opening must also invalidate the pending
         // gate, even if its incident write fails and both paths return.
@@ -107,6 +109,22 @@ impl Store {
     }
 }
 
+/// Only after fence(), which serializes with issuing A. No gate or
+/// registry lock may be held while waiting for the worker to exit.
+pub(crate) fn stop_worker(pool: &str) -> Result<()> {
+    if let Some(c) = Cohort::lookup(pool) {
+        let worker = c
+            .worker
+            .lock()
+            .map_err(|_| unavailable("worker unavailable"))?
+            .clone();
+        if let Some(w) = worker {
+            w.terminate()?;
+            tracing::warn!(pool, "isolated outstanding Samba worker");
+        }
+    }
+    Ok(())
+}
 impl Cohort {
     pub fn lookup(pool: &str) -> Option<Arc<Self>> {
         POOLS.lock().ok()?.active.get(pool).cloned()
@@ -371,9 +389,19 @@ impl Cohort {
                     .lock()
                     .map_err(|_| unavailable("writer gate unavailable"))?;
                 require(gate.live(ticket, &self.epoch), "writer no longer admitted")?;
+                *self
+                    .worker
+                    .lock()
+                    .map_err(|_| unavailable("worker unavailable"))? =
+                    Some(Arc::new(channel.worker()?));
                 channel.permit()?
             };
             let completion = flight.wait()?;
+            self.worker
+                .lock()
+                .map_err(|_| unavailable("worker unavailable"))?
+                .take();
+            super::super::pause("in-flight");
             require(
                 self.authorize(store, &request)? == binding,
                 "share or account changed",

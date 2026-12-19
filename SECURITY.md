@@ -125,3 +125,10 @@ compound request or original-handle continuity across restart is promised.
 Durable handles are requested when eligible. Samba still enforces access
 on reconnect. Physical loss of volatile drive caches requires separate
 qualification.
+
+A loss closes admission before isolation. The service tracks each folder
+mount separately from its readiness unit and pins the Samba process for
+each permit until the filesystem call finishes. If withdrawal fails, it
+can terminate that worker. If it cannot prove the worker stopped or the
+share closed, it stops Samba as a last resort. This can briefly interrupt
+Classic clients. A detached path alone never proves that writes stopped.

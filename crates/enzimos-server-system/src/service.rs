@@ -729,10 +729,7 @@ impl Service {
             return Ok(());
         };
         tokio::task::spawn_blocking(move || {
-            use crate::storage::smart_pools::{AccountEvent, Store};
-            let mut store = Store::open(mount)?;
-            store.revoke(&uid, AccountEvent::Deleted)?;
-            crate::storage::smart_pools::readiness::revoke(&uid)
+            crate::storage::smart_pools::readiness::revoke_account(mount, &uid)
         })
         .await
         .map_err(|e| Error::Refused(format!("internal: {e}")))??;

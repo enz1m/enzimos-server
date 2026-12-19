@@ -669,15 +669,52 @@ fn fence(j: &super::journal::Journal, pool: &str) -> Result<()> {
         }
         saved
     };
-    // Neither an unavailable service manager nor an intent I/O failure
-    // should prevent protecting all other mounted areas.
-    if let Err(e) = super::readiness::stop_pool(pool) {
-        result = Err(e);
-    }
-    if let Err(e) = protect_areas(pool) {
+    if let Err(e) = isolate_pool(pool) {
         result = Err(e);
     }
     result
+}
+
+/// The loss incident and open writer epoch remain authoritative until
+/// owner recovery. Fence first. Never infer a stopped worker from a
+/// disappeared pathname or from an accepted Samba control message.
+pub(super) fn isolate_pool(pool: &str) -> Result<()> {
+    use super::{readiness, writers::cohort};
+    cohort::fence(pool);
+    if let Err(e) = readiness::protect_exports(pool, false) {
+        tracing::warn!(pool,%e,"folder remount failed, escalating isolation");
+    }
+    let mut stopped = readiness::stop_pool(pool);
+    let worker = cohort::stop_worker(pool);
+    if stopped.is_err() {
+        tracing::warn!(
+            pool,
+            "share withdrawal failed, retrying after worker isolation"
+        );
+        stopped = super::failpoint("share-close-retry").and_then(|_| readiness::stop_pool(pool));
+    }
+    // A restart may have lost the pidfd. When per-tree closure cannot
+    // be proved, fail closed even if Samba also serves Classic shares.
+    let drained = if stopped.is_err() || worker.is_err() {
+        tracing::error!(pool, "quarantining pool, stopping Samba");
+        command("systemctl", &["stop", "smb.service"]).and_then(|_| {
+            require(
+                command(
+                    "systemctl",
+                    &["show", "--property=ActiveState", "--value", "smb.service"],
+                )?
+                .trim()
+                    == "inactive",
+                "Samba still running",
+            )?;
+            cohort::stop_worker(pool)
+        })
+    } else {
+        Ok(())
+    };
+    let folders = readiness::protect_exports(pool, drained.is_ok());
+    let areas = protect_areas(pool);
+    drained.and(folders).and(areas)
 }
 
 /// This fallback must work even when a failed journal read prevents assembly.
