@@ -147,6 +147,19 @@ pub fn touch(key: &str, grant: &str) -> Result<()> {
     lease.touched = Instant::now();
     Ok(())
 }
+fn release(key: &str, io: Arc<Mutex<Pipe>>) {
+    let removed = LIVE.lock().ok().and_then(|mut live| {
+        if live.get(key).is_some_and(|l| Arc::ptr_eq(&l.io, &io)) {
+            live.remove(key)
+        } else {
+            None
+        }
+    });
+    drop(io);
+    if let Some(lease) = removed {
+        stop(key, lease);
+    }
+}
 pub fn frame(key: &str, grant: &str, seq: u64, data: Option<&str>) -> Result<String> {
     let io = {
         let live = LIVE.lock().map_err(|_| deny())?;
@@ -157,45 +170,55 @@ pub fn frame(key: &str, grant: &str, seq: u64, data: Option<&str>) -> Result<Str
             .clone()
     };
     let mut p = io.try_lock().map_err(|_| deny())?;
-    if p.seq != seq {
-        return Err(deny());
-    }
-    let Pipe { child, filter, .. } = &mut *p;
-    let (result, end) = if let Some(frame) = data {
-        let bytes = BASE64.decode(frame.as_bytes()).map_err(|_| deny())?;
-        if bytes.len() > FRAME {
+    let outcome = (|| -> Result<(String, bool)> {
+        if p.seq != seq {
             return Err(deny());
         }
-        let input = child.stdin.as_mut().ok_or_else(deny)?;
-        if bytes.is_empty() {
-            filter.take().ok_or_else(deny)?.finish(input)?;
-            drop(child.stdin.take());
-        } else {
-            // A rejected frame may have emitted a prefix. Never let a
-            // retry continue this partially mutated filter.
-            let mut active = filter.take().ok_or_else(deny)?;
-            active.push(&bytes, input)?;
-            *filter = Some(active);
-        }
-        (String::new(), bytes.is_empty())
-    } else {
-        let mut bytes = vec![0; FRAME];
-        let mut n = 0;
-        let output = child.stdout.as_mut().ok_or_else(deny)?;
-        while n < FRAME {
-            let count = output.read(&mut bytes[n..])?;
-            if count == 0 {
-                break;
+        let Pipe { child, filter, .. } = &mut *p;
+        let (result, end) = if let Some(frame) = data {
+            let bytes = BASE64.decode(frame.as_bytes()).map_err(|_| deny())?;
+            if bytes.len() > FRAME {
+                return Err(deny());
             }
-            n += count;
+            let input = child.stdin.as_mut().ok_or_else(deny)?;
+            if bytes.is_empty() {
+                filter.take().ok_or_else(deny)?.finish(input)?;
+                drop(child.stdin.take());
+            } else {
+                // A rejected frame may have emitted a prefix. Never let a
+                // retry continue this partially mutated filter.
+                let mut active = filter.take().ok_or_else(deny)?;
+                active.push(&bytes, input)?;
+                *filter = Some(active);
+            }
+            (String::new(), bytes.is_empty())
+        } else {
+            let mut bytes = vec![0; FRAME];
+            let mut n = 0;
+            let output = child.stdout.as_mut().ok_or_else(deny)?;
+            while n < FRAME {
+                let count = output.read(&mut bytes[n..])?;
+                if count == 0 {
+                    break;
+                }
+                n += count;
+            }
+            (BASE64.encode(&bytes[..n]), n == 0)
+        };
+        if end && !child.wait()?.success() {
+            return Err(deny());
         }
-        (BASE64.encode(&bytes[..n]), n == 0)
-    };
-    if end && !child.wait()?.success() {
-        return Err(deny());
-    }
-    p.seq += 1;
+        p.seq += 1;
+        Ok((result, end))
+    })();
     drop(p);
+    let (result, end) = match outcome {
+        Ok(ok) => ok,
+        Err(e) => {
+            release(key, io);
+            return Err(e);
+        }
+    };
     let mut live = LIVE.lock().map_err(|_| deny())?;
     if !live.get(key).is_some_and(|l| Arc::ptr_eq(&l.io, &io)) {
         return Err(deny());
@@ -204,4 +227,48 @@ pub fn frame(key: &str, grant: &str, seq: u64, data: Option<&str>) -> Result<Str
         live.remove(key);
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_error_releases_lease_immediately() {
+        let key = "0123456789abcdef0123456789abcdef";
+        let grant = "fedcba9876543210fedcba9876543210";
+        let child = Command::new("/usr/bin/cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let expected = Expected {
+            name: "tank/data@replica-1".into(),
+            raw: false,
+            resume: false,
+            base: None,
+            end: 42,
+            max_bytes: 1024 * 1024,
+        };
+        LIVE.lock().unwrap().insert(
+            key.into(),
+            Lease {
+                pool: "pool-frame-err-test".into(),
+                device: "dev".into(),
+                grant: grant.into(),
+                touched: Instant::now(),
+                io: Arc::new(Mutex::new(Pipe {
+                    child,
+                    filter: Some(Filter::new(expected)),
+                    seq: 0,
+                })),
+            },
+        );
+        // Malformed ZFS stream header (312 zero bytes has invalid magic/version).
+        let bad = BASE64.encode(&[0u8; 312]);
+        assert!(frame(key, grant, 0, Some(&bad)).is_err());
+        assert!(!LIVE.lock().unwrap().contains_key(key));
+        assert!(touch(key, grant).is_err());
+    }
 }
