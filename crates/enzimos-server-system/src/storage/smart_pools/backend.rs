@@ -35,6 +35,48 @@ fn pool(params: &Value) -> Result<&str> {
         .ok_or_else(|| invalid("invalid pool ID"))
 }
 
+/// RAII guard for the per-pool cached pending-job flag.
+/// Declared before `Store` in `Operation::perform` so Rust's LIFO drop order guarantees
+/// any open `Store` lock is released before `Drop` reopens `Store` to reconcile
+/// `set_cached_pool_pending_job(pool, store.has_active_job(pool).unwrap_or(true))`.
+struct PendingJobCacheGuard {
+    pool: Option<String>,
+    mount: IntentMount,
+}
+
+impl PendingJobCacheGuard {
+    fn new(mount: &IntentMount) -> Self {
+        Self {
+            pool: None,
+            mount: mount.clone(),
+        }
+    }
+
+    fn arm(&mut self, pool: &str) {
+        self.pool = Some(pool.to_owned());
+        super::store::set_cached_pool_pending_job(pool, true);
+    }
+
+    fn refresh_with(&mut self, store: &Store) {
+        if let Some(pool) = self.pool.take() {
+            let pending = store.has_active_job(&pool).unwrap_or(true);
+            super::store::set_cached_pool_pending_job(&pool, pending);
+        }
+    }
+}
+
+impl Drop for PendingJobCacheGuard {
+    fn drop(&mut self) {
+        let Some(pool) = self.pool.take() else {
+            return;
+        };
+        let pending = Store::open_wait(self.mount.clone(), std::time::Duration::from_secs(2))
+            .and_then(|st| st.has_active_job(&pool))
+            .unwrap_or(true);
+        super::store::set_cached_pool_pending_job(&pool, pending);
+    }
+}
+
 fn parse_journal_mib(params: &Value) -> Result<u32> {
     let j_u64 = match params.get("journalMiB") {
         None | Some(Value::Null) => super::parity::DEFAULT_JOURNAL_BYTES >> 20,
@@ -1057,6 +1099,7 @@ impl Operation {
     }
 
     fn perform(&self, plan: &Value, progress: &ProgressFn) -> Result<Value> {
+        let mut pending_guard = PendingJobCacheGuard::new(&self.mount);
         let mut priority = super::writers::priority::policy(self.kind)?;
         let mut s = if priority.is_some() {
             Store::for_dispatch(self.mount.clone())?
@@ -1177,7 +1220,7 @@ impl Operation {
             }
             "smart-pool-grow" => {
                 // Blocker 2: invalidate free-extent witness and mark pending job BEFORE spending extents.
-                super::store::set_cached_pool_pending_job(id, true);
+                pending_guard.arm(id);
                 let steps = serde_json::from_value(plan["steps"].clone()).map_err(invalid)?;
                 s.begin_job(
                     &base,
@@ -1283,8 +1326,6 @@ impl Operation {
             }
             "smart-parity-set-create" => {
                 let _lease = super::acquire_pool_lease(id, self.kind)?;
-                // Blocker 2: invalidate cached free-extent witness and mark pending job BEFORE spending.
-                super::store::set_cached_pool_pending_job(id, true);
                 // Blocker D: fence new-slice entry point against full AND parity quarantine!
                 s.check_pool_admitted(id)?;
                 require(
@@ -1351,7 +1392,7 @@ impl Operation {
                 ledger.admit_slices(ledger_key.clone(), new_entry)?;
                 s.save_admission_ledger(&ledger)?;
                 s.journal.replace(&pjob_path, &Some(&job))?;
-                super::store::set_cached_pool_pending_job(id, true);
+                pending_guard.arm(id);
 
                 // Release Store lock before long wipe / zero-proof / mdadm / mkfs work
                 // while holding per-pool RAII lease `_lease` (R6, #11).
@@ -1435,6 +1476,7 @@ impl Operation {
                             {
                                 let _ = st.save_admission_ledger(&l);
                             }
+                            pending_guard.refresh_with(&st);
                         }
                         return Err(e);
                     }
@@ -1452,6 +1494,7 @@ impl Operation {
                     if l.release_slices(&ledger_key) {
                         s.save_admission_ledger(&l)?;
                     }
+                    pending_guard.refresh_with(&s);
                     return Err(invalid("pool layout changed during parity set creation"));
                 }
                 let mut next = layout.clone();
@@ -1475,7 +1518,7 @@ impl Operation {
                 super::failpoint("parity-create-after-commit")?;
                 s.journal
                     .replace(&pjob_path, &None::<super::parity::ParityCreateJob>)?;
-                super::store::set_cached_pool_pending_job(id, false);
+                pending_guard.refresh_with(&s);
                 let mut ledger = s.admission_ledger()?;
                 if let Some(entry) = ledger.mappings.get_mut(&ledger_key) {
                     entry.role = super::ledger::MappingRole::Open;
@@ -1548,7 +1591,7 @@ impl Operation {
                 )?;
                 s.save_admission_ledger(&ledger)?;
                 s.journal.replace(&ujob_path, &Some(&ujob))?;
-                super::store::set_cached_pool_pending_job(id, true);
+                pending_guard.arm(id);
 
                 let layout_snapshot = layout.clone();
                 let mount_clone = self.mount.clone();
@@ -1792,7 +1835,7 @@ impl Operation {
                         phase: super::parity::ParityAttachPhase::Creating,
                     };
                     s.journal.replace(&pajob_path, &Some(&pajob))?;
-                    super::store::set_cached_pool_pending_job(id, true);
+                    pending_guard.arm(id);
                     let subvol_path = format!("{dir}/f{folder_id}");
                     let subvol_res: Result<(u64, String)> = (|| {
                         super::linux::command("btrfs", &["subvolume", "create", &subvol_path])?;
@@ -1803,7 +1846,7 @@ impl Operation {
                         pajob.subvolume_uuid = Some(ident.1.clone());
                         pajob.phase = super::parity::ParityAttachPhase::Committing;
                         s.journal.replace(&pajob_path, &Some(&pajob))?;
-                    super::store::set_cached_pool_pending_job(id, true);
+                    pending_guard.arm(id);
                         super::failpoint("parity-folder-before-commit")?;
                         Ok(ident)
                     })();
@@ -1969,7 +2012,7 @@ impl Operation {
                 ledger.admit_slices(ledger_key.clone(), new_entry)?;
                 s.save_admission_ledger(&ledger)?;
                 s.journal.replace(&pjob_path, &Some(&job))?;
-                super::store::set_cached_pool_pending_job(id, true);
+                pending_guard.arm(id);
 
                 let members_snapshot = layout.members.clone();
                 let mount_clone = self.mount.clone();
@@ -2068,8 +2111,8 @@ impl Operation {
                             {
                                 let _ = st.save_admission_ledger(&l);
                             }
+                            pending_guard.refresh_with(&st);
                         }
-                        super::store::set_cached_pool_pending_job(id, false);
                         return Err(e);
                     }
                 };
@@ -2084,7 +2127,7 @@ impl Operation {
                     if l.release_slices(&ledger_key) {
                         s.save_admission_ledger(&l)?;
                     }
-                    super::store::set_cached_pool_pending_job(id, false);
+                    pending_guard.refresh_with(&s);
                     return Err(invalid("pool layout changed during parity folder creation"));
                 }
                 let mut next = layout.clone();
@@ -2108,7 +2151,7 @@ impl Operation {
                 super::failpoint("parity-create-after-commit")?;
                 s.journal
                     .replace(&pjob_path, &None::<super::parity::ParityCreateJob>)?;
-                super::store::set_cached_pool_pending_job(id, false);
+                pending_guard.refresh_with(&s);
                 let mut ledger = s.admission_ledger()?;
                 if let Some(entry) = ledger.mappings.get_mut(&ledger_key) {
                     entry.role = super::ledger::MappingRole::Open;
@@ -2848,7 +2891,7 @@ impl Operation {
                     decision_txid: None,
                 };
                 // Mark pending job & invalidate cached free extents right as the durable job is written.
-                super::store::set_cached_pool_pending_job(id, true);
+                pending_guard.arm(id);
                 s.journal.replace(&djob_path, &Some(&djob))?;
 
                 // Provision LVs for added members through the PV barrier (`mutate_pv`) with
@@ -2906,7 +2949,7 @@ impl Operation {
                         lv_uuid,
                     });
                     // Mark pending job & invalidate cached free extents right as the durable job is written.
-                super::store::set_cached_pool_pending_job(id, true);
+                pending_guard.arm(id);
                 s.journal.replace(&djob_path, &Some(&djob))?;
                     add_lvs.push(lv_path);
                 }
@@ -2923,7 +2966,7 @@ impl Operation {
 
                 djob.phase = super::live_change::DeviceChangePhase::Mutating;
                 // Mark pending job & invalidate cached free extents right as the durable job is written.
-                super::store::set_cached_pool_pending_job(id, true);
+                pending_guard.arm(id);
                 s.journal.replace(&djob_path, &Some(&djob))?;
 
                 // Drop Store lock during long btrfs add/balance/remove while holding `_lease` (#11, R6).
@@ -2995,7 +3038,7 @@ impl Operation {
                 djob.phase = super::live_change::DeviceChangePhase::Committed;
                 djob.decision_txid = Some(r.txid.clone());
                 // Mark pending job & invalidate cached free extents right as the durable job is written.
-                super::store::set_cached_pool_pending_job(id, true);
+                pending_guard.arm(id);
                 s.journal.replace(&djob_path, &Some(&djob))?;
                 // Record removed LVs in durable ReclaimLedger BEFORE clearing DeviceChangeJob.
                 let mut reclaim = if s.journal.exists(&reclaim_path)? {
@@ -3012,7 +3055,7 @@ impl Operation {
                 s.journal.replace(&reclaim_path, &reclaim)?;
                 s.journal
                     .replace(&djob_path, &None::<super::live_change::DeviceChangeJob>)?;
-                super::store::set_cached_pool_pending_job(id, false);
+                pending_guard.refresh_with(&s);
                 super::failpoint("device-change-before-reclaim")?;
                 // Drain ReclaimLedger using layout-checked, UUID-verified LV removal (R2, R3).
                 let mut remaining = Vec::new();
@@ -4178,4 +4221,88 @@ fn preview_enforces_parity_and_unsafe_requested_size_limits() {
         16u64 << 30,
     );
     assert!(!over_parity.valid && over_parity.refusals.iter().any(|r| r.code == "insufficient-space"));
+}
+
+#[test]
+fn pending_job_cache_guard_refreshes_on_cleanup_and_retains_when_job_remains() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::fixture(dir.path(), true).unwrap();
+    let pool_id = "deadbeef000000000000000000000001";
+    let dummy_mount = IntentMount {
+        filesystem_uuid: "10000000-0000-0000-0000-000000000001".into(),
+        subvolume_id: 256,
+    };
+    let rev = super::Revision {
+        installation: store.installation().to_owned(),
+        pool: pool_id.into(),
+        digest: "d1".into(),
+        generation: 1,
+        writer_epoch: 0,
+        grant_epoch: 0,
+        txid: "t1".into(),
+        parent: None,
+        min_reader: 4,
+        min_writer: 4,
+    };
+    let layout = super::Layout {
+        name: "p".into(),
+        members: vec![],
+        retired: vec![],
+        areas: vec![],
+        folders: vec![],
+        parity_sets: vec![],
+        writers_active: None,
+    };
+    super::store::cache_layout_snapshot(pool_id, &rev, &layout, 100, false);
+    assert!(!super::store::get_cached_layout_snapshot(pool_id).unwrap().has_pending_job);
+
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let pdir = dir.path().join(format!("pools/{pool_id}"));
+        std::fs::create_dir_all(&pdir).unwrap();
+        std::fs::set_permissions(&pdir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    store.journal.create(&super::jobs::path(pool_id)).unwrap();
+    let pjob_path = format!("pools/{pool_id}/parity-create-job");
+    let job = super::parity::ParityCreateJob {
+        pool: pool_id.into(),
+        home_id: "h1".into(),
+        members: vec![],
+        member_bytes: 256 << 20,
+        journal_mib: 8,
+        phase: super::parity::ParityCreatePhase::Provisioning,
+        progress: std::collections::BTreeMap::new(),
+        proved_members: vec![],
+        md_uuid: None,
+        fs_uuid: None,
+    };
+    // 1. Uncleared durable intent: guard refresh MUST retain has_pending_job = true (fail closed).
+    store.journal.replace(&pjob_path, &Some(&job)).unwrap();
+    {
+        let mut g = PendingJobCacheGuard::new(&dummy_mount);
+        g.arm(pool_id);
+        assert!(super::store::get_cached_layout_snapshot(pool_id).unwrap().has_pending_job);
+        g.refresh_with(&store);
+    }
+    assert!(super::store::get_cached_layout_snapshot(pool_id).unwrap().has_pending_job);
+
+    // 2. Cleanup clears durable intent: guard refresh MUST clear has_pending_job to false.
+    store
+        .journal
+        .replace(&pjob_path, &None::<super::parity::ParityCreateJob>)
+        .unwrap();
+    {
+        let mut g = PendingJobCacheGuard::new(&dummy_mount);
+        g.arm(pool_id);
+        assert!(super::store::get_cached_layout_snapshot(pool_id).unwrap().has_pending_job);
+        g.refresh_with(&store);
+    }
+    assert!(!super::store::get_cached_layout_snapshot(pool_id).unwrap().has_pending_job);
+
+    // 3. Unhandled early return / drop when store cannot be reopened: Drop fails closed to true.
+    {
+        let mut g = PendingJobCacheGuard::new(&dummy_mount);
+        g.arm(pool_id);
+    }
+    assert!(super::store::get_cached_layout_snapshot(pool_id).unwrap().has_pending_job);
 }
