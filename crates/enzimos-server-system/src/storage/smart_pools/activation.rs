@@ -316,7 +316,7 @@ impl Store {
             // Blocker D: consult the central per-pool admission fence at EVERY activation!
             self.check_pool_admitted(pool)?;
         }
-        let layout = if rescue {
+        let mut layout = if rescue {
             self.verified_layout(pool)?
         } else {
             match self.reconcile(pool)? {
@@ -362,6 +362,10 @@ impl Store {
                         if matches!(job.operation, SmartPoolDiskReplace | SmartPoolDiskRejoin)
                             && job.degraded_repair()
                         {
+                            // Row 9 / Blocker D: withdraw any surviving rw parity mounts BEFORE early return!
+                            for set in &layout.parity_sets {
+                                super::parity::freeze_mount_readonly(pool, set)?;
+                            }
                             super::topology::mount_maps(&job, true)?;
                             return Ok(Vec::new());
                         }
@@ -483,22 +487,10 @@ impl Store {
                     .journal
                     .single::<Option<super::live_change::DeviceChangeJob>>(&djob_path)?
             {
-                let current_txid = self.history(pool)?.tip().map(|r| r.txid.clone());
-                // Blocker B: bind roll-forward decision to base_txid, target_members, target_policy, AND exclusive_folder!
-                let decided_matches_target = current_txid.as_deref()
-                    != Some(djob.base_txid.as_str())
-                    && layout.areas.iter().any(|a| {
-                        a.fs_uuid == djob.area_uuid
-                            && a.policy.as_ref() == Some(&djob.target_policy)
-                            && a.exclusive_folder.as_deref() == Some(djob.folder_id.as_str())
-                            && {
-                                let a_set: BTreeSet<&String> = a.legs.iter().collect();
-                                let t_set: BTreeSet<&String> = djob.target_members.iter().collect();
-                                a_set == t_set
-                            }
-                    });
-                // Blocker B: NEVER accept Committed alone as proof of decision; require exact target match!
-                if decided_matches_target {
+                let tip = self.history(pool)?.tip().cloned();
+                // Blocker B: bind roll-forward strictly to the actual child decision of base_txid
+                // (or exact recorded decision_txid) AND exact target membership/policy/owner!
+                if device_change_decision_matches(tip.as_ref(), &layout, &djob) {
                     // R3 roll-forward: target membership is durably decided -> queue removed LVs & clear job.
                     for lv in djob.removed_lvs {
                         if !reclaim.entries.iter().any(|e| e.lv_uuid == lv.lv_uuid) {
@@ -530,13 +522,35 @@ impl Store {
                         }
                         super::live_change::DeviceChangePhase::Mutating
                         | super::live_change::DeviceChangePhase::Committed => {
-                            tracing::warn!(
+                            // Blocker B: recover using BOTH intended (target) and old maps without
+                            // failing on missing old superblocks first!
+                            let recovered_outcome = self.recover_mutating_device_change(
                                 pool,
-                                area = %djob.area_uuid,
-                                "interrupted or unverified native device change detected; keeping area read-only"
+                                tip.as_ref(),
+                                &mut layout,
+                                &djob,
+                                &mut reclaim,
+                                &reclaim_path,
+                                &djob_path,
                             );
-                            interrupted_device_change_areas.insert(djob.area_uuid.clone());
-                            active_djob = Some(djob);
+                            match recovered_outcome {
+                                Ok(true) => {
+                                    tracing::info!(
+                                        pool,
+                                        area = %djob.area_uuid,
+                                        "reconciled interrupted native device change cleanly"
+                                    );
+                                }
+                                Ok(false) | Err(_) => {
+                                    tracing::warn!(
+                                        pool,
+                                        area = %djob.area_uuid,
+                                        "interrupted native device change could not be reconciled; keeping area read-only"
+                                    );
+                                    interrupted_device_change_areas.insert(djob.area_uuid.clone());
+                                    active_djob = Some(djob);
+                                }
+                            }
                         }
                     }
                 }
@@ -591,8 +605,27 @@ impl Store {
                 });
                 continue;
             }
-            let verified = probe(pool, &layout, a)?;
             let dir = path(pool, &a.fs_uuid);
+            if interrupted_device_change_areas.contains(&a.fs_uuid)
+                && probe(pool, &layout, a).is_err()
+            {
+                // Blocker B: if an interrupted mid-mutation area cannot pass old-leg probe
+                // (e.g. removed leg lost its superblock), keep it fenced read-only without
+                // aborting pool activation!
+                if mounted(&dir, &a.fs_uuid, 5).unwrap_or(false) {
+                    let _ = command("mount", &["-o", "remount,ro", &dir]);
+                }
+                statuses.push(SmartArea {
+                    id: a.fs_uuid.clone(),
+                    preset: a.preset,
+                    readable: mounted(&dir, &a.fs_uuid, 5).unwrap_or(false),
+                    writable: false,
+                    redundancy: 0,
+                    salvage: enzimos_server_protocol::Salvage::Unknown,
+                });
+                continue;
+            }
+            let verified = probe(pool, &layout, a)?;
             let readonly = rescue
                 || layout.writers_active.is_some()
                 || pool_degraded
@@ -700,8 +733,9 @@ impl Store {
                     continue;
                 }
                 // Blocker D: consult central parity admission fence before opening ANY parity set!
+                // Never ignore a failed freeze/withdrawal!
                 if let Err(e) = self.check_parity_admitted(pool, &set.home_id) {
-                    let _ = super::parity::freeze_mount_readonly(pool, set);
+                    super::parity::freeze_mount_readonly(pool, set)?;
                     tracing::warn!(pool, home = %set.home_id, %e, "parity set blocked by admission fence");
                     continue;
                 }
@@ -990,18 +1024,27 @@ pub(super) fn protect_areas(pool: &str) -> Result<()> {
             .and_then(|v| v.strip_prefix('p'))
             .filter(|id| super::policy::valid_home_id(id))
         {
-            // Blocker C: fallback isolation treats unreadable mount options as potentially rw!
+            // Blocker C: fallback isolation verifies mountpoint ownership (under this pool's
+            // private runtime dir) and propagates any failure to achieve verified ro or absent!
             let pdir = super::parity::mount_path(pool, home_id);
             let is_ro = option(&pdir, "ro").unwrap_or(false);
-            let is_mounted_any = command("findmnt", &["-rn", "-o", "TARGET", "--mountpoint", &pdir])
-                .map(|o| !o.trim().is_empty())
-                .unwrap_or(true);
+            let findmnt_out = std::process::Command::new("findmnt")
+                .args(["-rn", "-o", "SOURCE,FSTYPE", "--mountpoint", &pdir])
+                .output();
+            let is_mounted_any = match &findmnt_out {
+                Ok(o) if o.status.success() => !String::from_utf8_lossy(&o.stdout).trim().is_empty(),
+                Ok(_) => false,
+                Err(_) => true,
+            };
             if is_mounted_any && !is_ro {
                 let _ = command("mount", &["-o", "remount,ro", &pdir]);
-                if !option(&pdir, "ro").unwrap_or(false)
-                    && let Err(e) = command("umount", &[&pdir])
-                {
-                    result = Err(e);
+                if !option(&pdir, "ro").unwrap_or(false) {
+                    // Own private runtime dir `/run/enzimos-server/pools/{pool}/p{home_id}` fallback withdrawal.
+                    if let Err(e) = command("umount", &[&pdir]) {
+                        result = Err(e);
+                    } else if option(&pdir, "rw").unwrap_or(false) {
+                        result = Err(invalid("parity mount still writable after fallback withdrawal"));
+                    }
                 }
             }
         }
@@ -1019,6 +1062,137 @@ pub fn watch(mount: super::IntentMount) -> Result<()> {
         }
     }
     result
+}
+
+/// Blocker B: verify that the pool's current decided layout is the EXACT decision
+/// produced by `djob` (exact `decision_txid` when recorded, or exact child of `base_txid`
+/// with matching area, target policy, target legs, and exclusive folder owner).
+pub(super) fn device_change_decision_matches(
+    tip: Option<&super::records::Revision>,
+    layout: &Layout,
+    djob: &super::live_change::DeviceChangeJob,
+) -> bool {
+    let Some(tip) = tip else {
+        return false;
+    };
+    let rev_ok = if let Some(ref dt) = djob.decision_txid {
+        tip.txid == *dt
+    } else {
+        tip.txid != djob.base_txid
+            && !djob.base_digest.is_empty()
+            && tip.parent.as_deref() == Some(djob.base_digest.as_str())
+    };
+    rev_ok
+        && layout.areas.iter().any(|a| {
+            a.fs_uuid == djob.area_uuid
+                && a.policy.as_ref() == Some(&djob.target_policy)
+                && a.exclusive_folder.as_deref() == Some(djob.folder_id.as_str())
+                && {
+                    let a_set: BTreeSet<&String> = a.legs.iter().collect();
+                    let t_set: BTreeSet<&String> = djob.target_members.iter().collect();
+                    a_set == t_set
+                }
+        })
+}
+
+impl Store {
+    /// Blocker B: recover an interrupted `Mutating` native device change using BOTH the
+    /// intended (target) map and the old map without failing on a missing old superblock.
+    /// Returns `Ok(true)` if cleanly rolled forward or rolled back; `Ok(false)` if genuinely
+    /// mid-mutation and must remain read-only.
+    #[allow(clippy::too_many_arguments)]
+    fn recover_mutating_device_change(
+        &mut self,
+        pool: &str,
+        tip: Option<&super::records::Revision>,
+        layout: &mut Box<Layout>,
+        djob: &super::live_change::DeviceChangeJob,
+        reclaim: &mut super::live_change::ReclaimLedger,
+        reclaim_path: &str,
+        djob_path: &str,
+    ) -> Result<bool> {
+        let Some(base) = tip.filter(|r| r.txid == djob.base_txid) else {
+            return Ok(false);
+        };
+        let Some(area_idx) = layout.areas.iter().position(|a| a.fs_uuid == djob.area_uuid) else {
+            return Ok(false);
+        };
+
+        // 1. Check whether the live btrfs filesystem ALREADY matches the complete TARGET map!
+        let target_set: BTreeSet<String> = djob.target_members.iter().cloned().collect();
+        let mut next = (**layout).clone();
+        next.areas[area_idx].legs = djob.target_members.clone();
+        next.areas[area_idx].policy = Some(djob.target_policy.clone());
+        next.areas[area_idx].exclusive_folder = Some(djob.folder_id.clone());
+        let mut target_probe_area = next.areas[area_idx].clone();
+        target_probe_area.devices.retain(|g, _| target_set.contains(g));
+
+        let added_uuids_ok = djob.added_lvs.iter().all(|added| {
+            super::live_change::lv_uuid_of(&added.vg_name, &added.lv_name)
+                .is_ok_and(|u| u == added.lv_uuid)
+        });
+        if added_uuids_ok
+            && let Ok(verified_target) = probe(pool, &next, &target_probe_area)
+            && verified_target.status.writable
+        {
+            next.areas[area_idx].devices = verified_target.bindings;
+            super::policy::check_record_budget(&next, true)?;
+            let disks = next
+                .members
+                .iter()
+                .cloned()
+                .map(RecordDisk::open)
+                .collect::<Result<Vec<_>>>()?;
+            let digest = super::records::digest(
+                serde_json::to_vec(&serde_json::json!({
+                    "pool": pool,
+                    "folderId": djob.folder_id,
+                    "area": djob.area_uuid,
+                    "recoveredMutating": true,
+                }))
+                .map_err(invalid)?
+                .as_slice(),
+            );
+            self.commit(
+                pool,
+                Some(base),
+                enzimos_server_protocol::SmartOperation::SmartPoolGrow,
+                &digest,
+                &next,
+                &disks,
+            )?;
+            for lv in &djob.removed_lvs {
+                if !reclaim.entries.iter().any(|e| e.lv_uuid == lv.lv_uuid) {
+                    reclaim.entries.push(lv.clone());
+                }
+            }
+            self.journal.replace(reclaim_path, reclaim)?;
+            self.journal
+                .replace(djob_path, &None::<super::live_change::DeviceChangeJob>)?;
+            **layout = next;
+            return Ok(true);
+        }
+
+        // 2. Otherwise check whether the live btrfs filesystem STILL matches the complete OLD map!
+        let old_area = &layout.areas[area_idx];
+        if let Ok(verified_old) = probe(pool, layout, old_area)
+            && verified_old.status.writable
+            && verified_old.devices.len() == old_area.legs.len()
+        {
+            let discovered = super::live_change::discover_tagged_lvs(pool, djob, layout)?;
+            for lv in djob.added_lvs.iter().cloned().chain(discovered) {
+                if !reclaim.entries.iter().any(|e| e.lv_uuid == lv.lv_uuid) {
+                    reclaim.entries.push(lv);
+                }
+            }
+            self.journal.replace(reclaim_path, reclaim)?;
+            self.journal
+                .replace(djob_path, &None::<super::live_change::DeviceChangeJob>)?;
+            return Ok(true);
+        }
+
+        Ok(false)
+    }
 }
 
 #[cfg(test)]
@@ -1045,5 +1219,79 @@ mod tests {
         assert_eq!(super_identity(s, id).unwrap().0, 2);
         assert!(super_identity(&s.repeat(2), id).is_err());
         assert!(super_identity(s, "other").is_err());
+    }
+    #[test]
+    fn device_change_decision_matches_requires_exact_decision_txid_or_direct_child_of_base() {
+        let m1 = super::super::tests::member(1);
+        let m2 = super::super::tests::member(2);
+        let area_uuid = "00000000-0000-0000-0000-0000000000aa".to_owned();
+        let folder_id = "0123456789abcdef0123456789abcdef".to_owned();
+        let policy = super::super::policy::LayoutPolicy {
+            recipe: super::super::policy::Recipe::Copies { n: 2 },
+            scope: super::super::policy::DiskScope::Exact {
+                members: BTreeSet::from([m1.records_guid.clone(), m2.records_guid.clone()]),
+            },
+            media: super::super::policy::MediaFilter::Any,
+            cache: None,
+        };
+        let pool_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned();
+        let installation_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned();
+        let layout = Layout {
+            name: "p".into(),
+            members: vec![m1.clone(), m2.clone()],
+            retired: vec![],
+            areas: vec![super::super::Area {
+                fs_uuid: area_uuid.clone(),
+                preset: enzimos_server_protocol::SmartPreset::Safe,
+                legs: vec![m1.records_guid.clone(), m2.records_guid.clone()],
+                devices: std::collections::BTreeMap::new(),
+                policy: Some(policy.clone()),
+                exclusive_folder: Some(folder_id.clone()),
+            }],
+            folders: vec![],
+            writers_active: None,
+            parity_sets: vec![],
+        };
+        let base_txid = "11111111111111111111111111111111".to_owned();
+        let base_digest = "a".repeat(64);
+        let child_txid = "22222222222222222222222222222222".to_owned();
+        let child_digest = "b".repeat(64);
+        let later_txid = "33333333333333333333333333333333".to_owned();
+        let make_rev = |txid: &str, parent: Option<&str>| super::super::records::Revision {
+            pool: pool_id.clone(),
+            installation: installation_id.clone(),
+            generation: 2,
+            writer_epoch: 1,
+            grant_epoch: 1,
+            txid: txid.into(),
+            parent: parent.map(str::to_owned),
+            digest: "0".repeat(64),
+            min_reader: 4,
+            min_writer: 4,
+        };
+        let mut job = super::super::live_change::DeviceChangeJob {
+            job_id: "job1".into(),
+            base_txid: base_txid.clone(),
+            base_digest: base_digest.clone(),
+            pool: pool_id.clone(),
+            folder_id,
+            area_uuid,
+            target_policy: policy,
+            target_members: vec![m1.records_guid, m2.records_guid],
+            added_lvs: vec![],
+            removed_lvs: vec![],
+            phase: super::super::live_change::DeviceChangePhase::Committed,
+            decision_txid: None,
+        };
+        // Unrelated later tip whose parent != base_digest MUST NOT match!
+        let unrelated = make_rev(&later_txid, Some(&child_digest));
+        assert!(!device_change_decision_matches(Some(&unrelated), &layout, &job));
+        // Direct child of base_digest matches!
+        let child = make_rev(&child_txid, Some(&base_digest));
+        assert!(device_change_decision_matches(Some(&child), &layout, &job));
+        // Recorded decision_txid must match tip exactly!
+        job.decision_txid = Some(later_txid);
+        assert!(!device_change_decision_matches(Some(&child), &layout, &job));
+        assert!(device_change_decision_matches(Some(&unrelated), &layout, &job));
     }
 }

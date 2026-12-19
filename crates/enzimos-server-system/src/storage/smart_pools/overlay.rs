@@ -13,7 +13,8 @@ struct Cow {
 impl Drop for Cow {
     fn drop(&mut self) {
         if let Some(name) = &self.name {
-            let _ = command("dmsetup", &["remove", "--deferred", name]);
+            // Own just-created `ez-rescue-<nonce>` snapshot target routed through central guard.
+            let _ = super::guard::verified_dm_remove_deferred(name, "ez-rescue-", Some("snapshot"));
         }
         let _ = command("losetup", &["-d", &self.device]);
     }
@@ -109,7 +110,8 @@ pub(super) fn mount(paths: &[String], dir: &str, uuid: &str) -> Result<()> {
         Ok(())
     })();
     if result.is_err() {
-        command("umount", &[dir])?;
+        // Own just-mounted rescue overlay routed through central guard.
+        super::guard::verified_unmount(dir, uuid)?;
     }
     result
 }

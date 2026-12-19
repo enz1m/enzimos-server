@@ -98,35 +98,119 @@ pub struct AdmissionLedger {
     pub default_journal_mib: u32,
 }
 
-/// Shared in-process temporary rescue reservations so concurrent rescue sessions
-/// cannot double-spend the same host headroom (Blocker D, R9).
-static ACTIVE_RESCUE_MAPPINGS: std::sync::OnceLock<std::sync::Mutex<BTreeMap<String, MappingEntry>>> =
-    std::sync::OnceLock::new();
+/// Host-visible rescue ledger directory (shared across separate CLI rescue invocations, Blocker D).
+const RESCUE_LEDGER_DIR: &str = "/run/enzimos-server";
 
-pub(super) fn admit_shared_rescue_slices(
+fn rescue_ledger_paths(dir: &str) -> (String, String) {
+    (
+        format!("{dir}/rescue-ledger.lock"),
+        format!("{dir}/rescue-ledger.json"),
+    )
+}
+
+fn with_host_rescue_lock<T>(
+    dir: &str,
+    f: impl FnOnce(&mut BTreeMap<String, MappingEntry>) -> Result<(T, bool)>,
+) -> Result<T> {
+    std::fs::create_dir_all(dir).map_err(super::unavailable)?;
+    let (lock_path, json_path) = rescue_ledger_paths(dir);
+    let lock_file = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(super::unavailable)?;
+    lock_file.lock().map_err(super::unavailable)?;
+    let mut map: BTreeMap<String, MappingEntry> = if std::path::Path::new(&json_path)
+        .try_exists()
+        .map_err(super::unavailable)?
+    {
+        let raw = std::fs::read_to_string(&json_path).map_err(super::unavailable)?;
+        serde_json::from_str(&raw).map_err(super::invalid)?
+    } else {
+        BTreeMap::new()
+    };
+    let (out, dirty) = f(&mut map)?;
+    if dirty {
+        let tmp = format!("{json_path}.tmp.{}", std::process::id());
+        let bytes = serde_json::to_vec(&map).map_err(super::invalid)?;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&tmp)
+            .map_err(super::unavailable)?;
+        std::io::Write::write_all(&mut f, &bytes).map_err(super::unavailable)?;
+        f.sync_all().map_err(super::unavailable)?;
+        std::fs::rename(&tmp, &json_path).map_err(super::unavailable)?;
+    }
+    Ok(out)
+}
+
+/// Check host-wide rescue budget against BOTH `base_ledger` AND the host-visible
+/// persisted rescue ledger (shared across CLI processes) BEFORE creating resources (Blocker D).
+pub(super) fn check_shared_rescue_budget(
+    base_ledger: &AdmissionLedger,
+    key: &str,
+    entry: &MappingEntry,
+) -> Result<()> {
+    check_shared_rescue_budget_in(RESCUE_LEDGER_DIR, base_ledger, key, entry)
+}
+
+pub(crate) fn check_shared_rescue_budget_in(
+    dir: &str,
+    base_ledger: &AdmissionLedger,
+    key: &str,
+    entry: &MappingEntry,
+) -> Result<()> {
+    with_host_rescue_lock(dir, |active| {
+        let mut combined = base_ledger.clone();
+        for (k, v) in active.iter() {
+            combined.mappings.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        combined.admit_slices(key.to_owned(), entry.clone())?;
+        Ok(((), false))
+    })
+}
+
+/// Persist a rescue reservation into the host-visible rescue ledger ONLY after
+/// rescue setup succeeds (Blocker D).
+pub(super) fn record_shared_rescue_slices(
     base_ledger: &AdmissionLedger,
     key: String,
     entry: MappingEntry,
 ) -> Result<()> {
-    let map = ACTIVE_RESCUE_MAPPINGS.get_or_init(|| std::sync::Mutex::new(BTreeMap::new()));
-    let mut active = map
-        .lock()
-        .map_err(|_| super::unavailable("rescue admission lock poisoned"))?;
-    let mut combined = base_ledger.clone();
-    for (k, v) in active.iter() {
-        combined.mappings.entry(k.clone()).or_insert_with(|| v.clone());
-    }
-    combined.admit_slices(key.clone(), entry.clone())?;
-    active.insert(key, entry);
-    Ok(())
+    record_shared_rescue_slices_in(RESCUE_LEDGER_DIR, base_ledger, key, entry)
 }
 
-pub(super) fn release_shared_rescue_slices(key: &str) {
-    if let Some(map) = ACTIVE_RESCUE_MAPPINGS.get()
-        && let Ok(mut active) = map.lock()
-    {
-        active.remove(key);
-    }
+pub(crate) fn record_shared_rescue_slices_in(
+    dir: &str,
+    base_ledger: &AdmissionLedger,
+    key: String,
+    entry: MappingEntry,
+) -> Result<()> {
+    with_host_rescue_lock(dir, |active| {
+        let mut combined = base_ledger.clone();
+        for (k, v) in active.iter() {
+            combined.mappings.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        combined.admit_slices(key.clone(), entry.clone())?;
+        active.insert(key, entry);
+        Ok(((), true))
+    })
+}
+
+/// Release a host-visible rescue reservation ONLY after cleanup is verified complete (Blocker D).
+pub(super) fn release_shared_rescue_slices(key: &str) -> Result<()> {
+    release_shared_rescue_slices_in(RESCUE_LEDGER_DIR, key)
+}
+
+pub(crate) fn release_shared_rescue_slices_in(dir: &str, key: &str) -> Result<()> {
+    with_host_rescue_lock(dir, |active| {
+        let changed = active.remove(key).is_some();
+        Ok(((), changed))
+    })
 }
 
 /// Result of per-pool boot admission reconstruction (Blocker D).
@@ -565,7 +649,19 @@ impl Store {
                             }) {
                                 stage_a_ok = false;
                                 let reason = e.to_string();
-                                let _ = super::activation::isolate_pool(&pool, Some(&self.journal));
+                                // Blocker D: never ignore isolation failure; retain charges unless verified closed!
+                                let iso_ok = super::activation::isolate_pool(&pool, Some(&self.journal)).is_ok();
+                                let parity_closed = layout
+                                    .parity_sets
+                                    .iter()
+                                    .all(|s| super::parity::verify_parity_mappings_closed(&pool, s));
+                                if !iso_ok || !parity_closed {
+                                    for (k, v) in &prev.mappings {
+                                        if v.pool == pool {
+                                            ledger.mappings.entry(k.clone()).or_insert_with(|| v.clone());
+                                        }
+                                    }
+                                }
                                 quarantined_pools.insert(pool.clone(), reason);
                                 break;
                             }
@@ -661,14 +757,17 @@ impl Store {
                             ledger = parity_trial;
                         }
                         Err(e) => {
-                            // Parity-only cap overflow: withdraw parity mounts, keep Stage A Safe homes available!
-                            let mut all_withdrawn = true;
+                            // Blocker D: parity-only cap overflow MUST withdraw mounts AND close md/dm mappings;
+                            // retain mapping charges in ledger unless ALL parity mappings are verified closed!
+                            let mut all_closed = true;
                             for set in &layout.parity_sets {
-                                if super::parity::freeze_mount_readonly(&pool, set).is_err() {
-                                    all_withdrawn = false;
+                                if super::parity::withdraw_and_close_parity_set(&pool, set).is_err()
+                                    || !super::parity::verify_parity_mappings_closed(&pool, set)
+                                {
+                                    all_closed = false;
                                 }
                             }
-                            if !all_withdrawn {
+                            if !all_closed {
                                 for (k, v) in &prev.mappings {
                                     if v.pool == pool {
                                         stage_a_trial
@@ -781,6 +880,52 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_visible_rescue_ledger_persists_across_calls_and_enforces_shared_cap() {
+        let dir = format!(
+            "/tmp/enz-rescue-ledger-test-{}",
+            std::process::id()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut base = AdmissionLedger::default();
+        // Fill 15 slices in base ledger (leaves room for one 3-slice rescue, refuses a second 3-slice rescue).
+        base.admit_slices(
+            "p1:h1:steady".into(),
+            MappingEntry {
+                pool: "p1".into(),
+                home_id: "h1".into(),
+                role: MappingRole::Open,
+                journal_mib: 8,
+                count: 15,
+            },
+        )
+        .unwrap();
+        let entry1 = MappingEntry {
+            pool: "p2".into(),
+            home_id: "h2".into(),
+            role: MappingRole::TemporaryRecovery,
+            journal_mib: 8,
+            count: 3,
+        };
+        check_shared_rescue_budget_in(&dir, &base, "p2:h2:rescue:s1", &entry1).unwrap();
+        record_shared_rescue_slices_in(&dir, &base, "p2:h2:rescue:s1".into(), entry1).unwrap();
+
+        // Second independent invocation sees the persisted rescue charge and refuses over-cap!
+        let entry2 = MappingEntry {
+            pool: "p3".into(),
+            home_id: "h3".into(),
+            role: MappingRole::TemporaryRecovery,
+            journal_mib: 8,
+            count: 3,
+        };
+        assert!(check_shared_rescue_budget_in(&dir, &base, "p3:h3:rescue:s2", &entry2).is_err());
+
+        // Verified cleanup releases the reservation and restores headroom.
+        release_shared_rescue_slices_in(&dir, "p2:h2:rescue:s1").unwrap();
+        check_shared_rescue_budget_in(&dir, &base, "p3:h3:rescue:s2", &entry2).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn ledger_reserves_recovery_slots_and_enforces_ram_and_home_caps() {

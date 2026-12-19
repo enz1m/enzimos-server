@@ -129,6 +129,8 @@ pub enum DeviceChangePhase {
 pub struct DeviceChangeJob {
     pub job_id: String,
     pub base_txid: String,
+    #[serde(default)]
+    pub base_digest: String,
     pub pool: String,
     pub folder_id: String,
     pub area_uuid: String,
@@ -137,6 +139,8 @@ pub struct DeviceChangeJob {
     pub added_lvs: Vec<ReclaimEntry>,
     pub removed_lvs: Vec<ReclaimEntry>,
     pub phase: DeviceChangePhase,
+    #[serde(default)]
+    pub decision_txid: Option<String>,
 }
 
 /// Durable LVM tag applied to every LV allocated by a `DeviceChangeJob` (Blocker B).
@@ -153,15 +157,32 @@ pub fn discover_tagged_lvs(
     layout: &super::Layout,
 ) -> Result<Vec<ReclaimEntry>> {
     let tag = lv_tag_for_job(&job.job_id);
-    let select = format!("lv_tags={tag}");
-    let discovered = super::guard::query_lvs_select(&select)?;
     let expected_lv_name = format!("a{}", job.area_uuid);
-    let allowed: BTreeSet<String> = job.target_members.iter().cloned().collect();
+    let committed_legs: BTreeSet<&String> = layout
+        .areas
+        .iter()
+        .find(|a| a.fs_uuid == job.area_uuid)
+        .map(|a| a.legs.iter().collect())
+        .unwrap_or_default();
+    let allowed: BTreeSet<String> = job
+        .target_members
+        .iter()
+        .filter(|g| !committed_legs.contains(g))
+        .cloned()
+        .collect();
     let recorded: std::collections::BTreeMap<String, String> = job
         .added_lvs
         .iter()
         .map(|e| (e.disk_guid.clone(), e.lv_uuid.clone()))
         .collect();
+    let discovered = super::guard::inventory_job_lvs(
+        pool,
+        &layout.members,
+        &allowed,
+        &expected_lv_name,
+        Some(&tag),
+        &recorded,
+    )?;
     let validated = super::guard::validate_lv_removal_batch(
         pool,
         &layout.members,

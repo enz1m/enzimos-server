@@ -11,6 +11,7 @@ use super::live_change::{DeviceChangeJob, ReclaimEntry, is_lv_referenced};
 use super::provision::vg;
 use super::{Layout, Member, Result, invalid, require, unavailable};
 use std::collections::{BTreeMap, BTreeSet};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 /// One LV row discovered from `lvs --noheadings --separator '|' -o vg_name,lv_name,lv_uuid,lv_tags`.
@@ -177,6 +178,273 @@ pub fn query_lvs_select(select: &str) -> Result<Vec<DiscoveredLv>> {
     Ok(rows)
 }
 
+/// Independently inventory LVs for a job across THREE orthogonal axes (Blocker B):
+/// 1. `lv_tags={tag}` (catches foreign/unrelated LVs carrying a stale or copied tag)
+/// 2. `vg_name={vg} && lv_name={expected_lv_name}` for every job member (catches recorded LVs missing their tag)
+/// 3. `lv_uuid={uuid}` for every recorded UUID (catches renamed/moved/untagged recorded LVs)
+///
+/// Never treats an LVM failure as empty, and deduplicates exact `(vg_name, lv_name, lv_uuid)` rows.
+pub fn inventory_job_lvs(
+    pool: &str,
+    pool_members: &[Member],
+    allowed_job_members: &BTreeSet<String>,
+    expected_lv_name: &str,
+    job_tag: Option<&str>,
+    recorded_uuids: &BTreeMap<String, String>,
+) -> Result<Vec<DiscoveredLv>> {
+    let mut merged: BTreeMap<(String, String, String), DiscoveredLv> = BTreeMap::new();
+    let mut ingest = |rows: Vec<DiscoveredLv>| {
+        for r in rows {
+            let key = (r.vg_name.clone(), r.lv_name.clone(), r.lv_uuid.clone());
+            merged.entry(key).or_insert(r);
+        }
+    };
+    if let Some(tag) = job_tag {
+        ingest(query_lvs_select(&format!("lv_tags={tag}"))?);
+    }
+    for guid in allowed_job_members {
+        if let Some(m) = pool_members.iter().find(|m| &m.records_guid == guid) {
+            let vg_name = vg(pool, m);
+            ingest(query_lvs_select(&format!(
+                "vg_name={vg_name} && lv_name={expected_lv_name}"
+            ))?);
+        }
+    }
+    for uuid in recorded_uuids.values() {
+        if !uuid.is_empty() {
+            ingest(query_lvs_select(&format!("lv_uuid={uuid}"))?);
+        }
+    }
+    Ok(merged.into_values().collect())
+}
+
+/// Pure parser for the component device table at the bottom of `mdadm --detail`.
+/// Extracts every component path (e.g. `/dev/mapper/...`, `/dev/sd...`, `/dev/loop...`)
+/// and its slot number so ownership checks NEVER ignore non-`/dev/mapper/` components.
+pub fn parse_md_detail_components(detail: &str) -> Result<Vec<(Option<usize>, String)>> {
+    let mut in_table = false;
+    let mut out = Vec::new();
+    for line in detail.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("Number") && trimmed.contains("RaidDevice") && trimmed.contains("State") {
+            in_table = true;
+            continue;
+        }
+        if !in_table || trimmed.is_empty() {
+            continue;
+        }
+        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+        if let Some(path) = tokens.iter().rev().find(|t| t.starts_with("/dev/")) {
+            let slot = tokens.get(3).and_then(|s| s.parse::<usize>().ok());
+            out.push((slot, (*path).to_owned()));
+        }
+    }
+    Ok(out)
+}
+
+/// Resolve an `mdadm --detail` component path (`/dev/mapper/<name>` or `/dev/dm-<N>`)
+/// to its exact device-mapper name, rejecting non-dm block devices like `/dev/sd*` or `/dev/loop*`.
+pub fn resolve_md_component_dm_name(path: &str) -> Result<String> {
+    if let Some(name) = path.strip_prefix("/dev/mapper/") {
+        return Ok(name.to_owned());
+    }
+    if let Some(kname) = path.strip_prefix("/dev/")
+        && kname.starts_with("dm-")
+        && kname[3..].chars().all(|c| c.is_ascii_digit())
+    {
+        let sys_name = format!("/sys/block/{kname}/dm/name");
+        let name = std::fs::read_to_string(&sys_name)
+            .map_err(unavailable)?
+            .trim()
+            .to_owned();
+        require(
+            !name.is_empty(),
+            &format!("empty dm name for kernel device '{path}'"),
+        )?;
+        return Ok(name);
+    }
+    Err(invalid(format!(
+        "refusing mdadm action: non-mapper component '{path}'"
+    )))
+}
+
+/// Pure validator for md component ownership: requires at least one component AND
+/// requires EVERY component to resolve to a device-mapper name in `allowed_dm_names`.
+pub fn validate_md_components(
+    md_dev: &str,
+    detail: &str,
+    expected_md_uuid: Option<&str>,
+    allowed_dm_names: &BTreeSet<String>,
+) -> Result<()> {
+    if let Some(uuid) = expected_md_uuid {
+        let matched = detail
+            .lines()
+            .any(|l| l.trim().strip_prefix("UUID :").is_some_and(|v| v.trim() == uuid));
+        require(
+            matched,
+            &format!("refusing mdadm action on {md_dev}: UUID does not match '{uuid}'"),
+        )?;
+    }
+    let components = parse_md_detail_components(detail)?;
+    require(
+        !components.is_empty(),
+        &format!("refusing mdadm action on {md_dev}: no verifiable component devices in mdadm --detail"),
+    )?;
+    for (_, path) in &components {
+        let name = resolve_md_component_dm_name(path)?;
+        require(
+            allowed_dm_names.contains(&name),
+            &format!("refusing mdadm action on {md_dev}: foreign component '{path}' (dm '{name}')"),
+        )?;
+    }
+    Ok(())
+}
+
+/// Return the canonical `major:minor` device number string for a block device path.
+fn block_dev_maj_min(path: &str) -> Result<String> {
+    let meta = std::fs::metadata(path).map_err(unavailable)?;
+    let rdev = meta.rdev();
+    let major = libc::major(rdev);
+    let minor = libc::minor(rdev);
+    Ok(format!("{major}:{minor}"))
+}
+
+/// Verify that dm-integrity mapping `name` has a `CRYPT-INTEGRITY-` UUID, matches
+/// `expected_dm_uuid` when recorded, and is backed by `expected_backing_dev` (exact
+/// `major:minor` via `/sys/block/<dm>/slaves/*`) when provided (Blocker B).
+/// Returns `Ok(true)` if the mapper exists and verified, `Ok(false)` if absent.
+pub fn verify_dm_identity(
+    name: &str,
+    expected_dm_uuid: Option<&str>,
+    expected_backing_dev: Option<&str>,
+) -> Result<bool> {
+    let mapper = format!("/dev/mapper/{name}");
+    if !Path::new(&mapper).try_exists().map_err(unavailable)? {
+        return Ok(false);
+    }
+    let actual_uuid = command("dmsetup", &["info", "-c", "--noheadings", "-o", "uuid", name])?
+        .trim()
+        .to_owned();
+    require(
+        actual_uuid.starts_with("CRYPT-INTEGRITY-"),
+        &format!("refusing dm-integrity action on '{name}': not a dm-integrity mapping"),
+    )?;
+    if let Some(expected) = expected_dm_uuid {
+        require(
+            actual_uuid == expected,
+            &format!(
+                "refusing dm-integrity action on '{name}': dm UUID mismatch (expected '{expected}', found '{actual_uuid}')"
+            ),
+        )?;
+    }
+    if let Some(backing) = expected_backing_dev {
+        let canon = std::fs::canonicalize(&mapper).map_err(unavailable)?;
+        let kname = canon
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| unavailable("unparseable dm kernel name"))?;
+        let slaves_dir = format!("/sys/block/{kname}/slaves");
+        let mut slaves = Vec::new();
+        for entry in std::fs::read_dir(&slaves_dir).map_err(unavailable)? {
+            let entry = entry.map_err(unavailable)?;
+            let dev_file = entry.path().join("dev");
+            let maj_min = std::fs::read_to_string(&dev_file)
+                .map_err(unavailable)?
+                .trim()
+                .to_owned();
+            slaves.push(maj_min);
+        }
+        require(
+            slaves.len() == 1,
+            &format!(
+                "refusing dm-integrity action on '{name}': expected 1 backing slave, found {}",
+                slaves.len()
+            ),
+        )?;
+        require(
+            Path::new(backing).try_exists().map_err(unavailable)?,
+            &format!(
+                "refusing dm-integrity action on '{name}': expected backing device '{backing}' is absent"
+            ),
+        )?;
+        let expected_mm = block_dev_maj_min(backing)?;
+        require(
+            slaves[0] == expected_mm,
+            &format!(
+                "refusing dm-integrity action on '{name}': backing device mismatch (expected {backing} [{expected_mm}], found [{}])",
+                slaves[0]
+            ),
+        )?;
+    }
+    Ok(true)
+}
+
+/// Pre-flight mount verification for teardown: verifies exact btrfs mount at `dir`
+/// matches `expected_source` (canonical block device) AND `expected_fs_uuid` when recorded.
+/// Returns `Ok(true)` if a verified matching mount is present, `Ok(false)` if not mounted.
+pub fn verify_mount_for_teardown(
+    dir: &str,
+    expected_fs_uuid: Option<&str>,
+    expected_source: Option<&str>,
+) -> Result<bool> {
+    if !Path::new(dir).try_exists().map_err(unavailable)? {
+        return Ok(false);
+    }
+    let out = std::process::Command::new("findmnt")
+        .args(["-rn", "-o", "SOURCE,UUID,FSTYPE", "--mountpoint", dir])
+        .output()
+        .map_err(unavailable)?;
+    if !out.status.success() {
+        return Ok(false);
+    }
+    let line = String::from_utf8(out.stdout).map_err(invalid)?;
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return Ok(false);
+    }
+    let parts: Vec<&str> = trimmed.split_whitespace().collect();
+    require(parts.len() >= 3, &format!("malformed findmnt row for {dir}"))?;
+    let (src, uuid, fstype) = (parts[0], parts[1], parts[2]);
+    require(
+        fstype == "btrfs",
+        &format!("refusing teardown unmount at {dir}: unexpected fstype '{fstype}'"),
+    )?;
+    if let Some(exp_uuid) = expected_fs_uuid {
+        require(
+            uuid == exp_uuid,
+            &format!("refusing teardown unmount at {dir}: UUID '{uuid}' != expected '{exp_uuid}'"),
+        )?;
+    }
+    if let Some(exp_src) = expected_source
+        && Path::new(exp_src).try_exists().map_err(unavailable)?
+    {
+        let actual_mm = block_dev_maj_min(src)?;
+        let expected_mm = block_dev_maj_min(exp_src)?;
+        require(
+            actual_mm == expected_mm,
+            &format!(
+                "refusing teardown unmount at {dir}: mount source '{src}' [{actual_mm}] != expected '{exp_src}' [{expected_mm}]"
+            ),
+        )?;
+    }
+    Ok(true)
+}
+
+/// Pre-flight verification for md array teardown (Blocker B).
+/// Returns `Ok(true)` if `md_dev` exists and matches both UUID (if recorded) and ALL components.
+pub fn verify_md_for_teardown(
+    md_dev: &str,
+    expected_md_uuid: Option<&str>,
+    allowed_dm_names: &BTreeSet<String>,
+) -> Result<bool> {
+    if !Path::new(md_dev).try_exists().map_err(unavailable)? {
+        return Ok(false);
+    }
+    let detail = command("mdadm", &["--detail", md_dev])?;
+    validate_md_components(md_dev, &detail, expected_md_uuid, allowed_dm_names)?;
+    Ok(true)
+}
+
 /// Execute a validated LV removal batch strictly through `linux::mutate_pv` (PV flush barrier).
 /// ZERO direct `lvm("lvremove", ...)` fallbacks exist here.
 pub fn execute_validated_lv_removals(
@@ -208,89 +476,134 @@ pub fn execute_validated_lv_removals(
     Ok(())
 }
 
-/// Identity-verified unmount: verifies exact btrfs `fs_uuid` at `dir` before unmounting.
+/// Identity-verified unmount: verifies exact btrfs `fs_uuid` (and optional source) at `dir`
+/// before unmounting, and verifies absence after unmounting.
 pub fn verified_unmount(dir: &str, expected_fs_uuid: &str) -> Result<()> {
-    if !Path::new(dir).try_exists().map_err(unavailable)? {
-        return Ok(());
-    }
-    if !mounted(dir, expected_fs_uuid, 5)? {
+    verified_unmount_opt(dir, Some(expected_fs_uuid), None)
+}
+
+/// Identity-verified unmount supporting optional `fs_uuid` (e.g. pre-commit teardown where
+/// source `md_dev` is verified) and verifying complete unmount afterwards.
+pub fn verified_unmount_opt(
+    dir: &str,
+    expected_fs_uuid: Option<&str>,
+    expected_source: Option<&str>,
+) -> Result<()> {
+    if !verify_mount_for_teardown(dir, expected_fs_uuid, expected_source)? {
         return Ok(());
     }
     command("umount", &[dir])?;
-    require(
-        !mounted(dir, expected_fs_uuid, 5)?,
-        &format!("mount at {dir} still present after verified unmount"),
-    )?;
+    if let Some(uuid) = expected_fs_uuid {
+        require(
+            !mounted(dir, uuid, 5)?,
+            &format!("mount at {dir} still present after verified unmount"),
+        )?;
+    } else {
+        require(
+            !verify_mount_for_teardown(dir, None, expected_source)?,
+            &format!("mount at {dir} still present after verified unmount"),
+        )?;
+    }
     Ok(())
 }
 
-/// Identity-verified `mdadm --stop`: checks exact `UUID : {expected_uuid}` when recorded,
-/// or verifies EVERY active component device in `mdadm --detail` belongs to `allowed_dm_names`.
+/// Identity-verified `mdadm --stop`: ALWAYS checks EVERY component device in `mdadm --detail`
+/// belongs to `allowed_dm_names` AND checks exact `UUID : {expected_uuid}` when recorded.
 pub fn verified_md_stop(
     md_dev: &str,
     expected_md_uuid: Option<&str>,
     allowed_dm_names: &BTreeSet<String>,
 ) -> Result<()> {
-    if !Path::new(md_dev).try_exists().map_err(unavailable)? {
+    if !verify_md_for_teardown(md_dev, expected_md_uuid, allowed_dm_names)? {
         return Ok(());
     }
-    let detail = command("mdadm", &["--detail", md_dev])?;
-    if let Some(uuid) = expected_md_uuid {
-        let matched = detail
-            .lines()
-            .any(|l| l.trim().strip_prefix("UUID :").is_some_and(|v| v.trim() == uuid));
-        require(
-            matched,
-            &format!("refusing mdadm --stop on {md_dev}: UUID does not match '{uuid}'"),
-        )?;
-    } else {
-        // Pre-UUID phase: verify every listed component device belongs to allowed_dm_names.
-        let mut saw_component = false;
-        for line in detail.lines() {
-            if let Some(idx) = line.find("/dev/mapper/") {
-                saw_component = true;
-                let dev = line[idx + "/dev/mapper/".len()..]
-                    .split_whitespace()
-                    .next()
-                    .unwrap_or("");
-                require(
-                    allowed_dm_names.contains(dev),
-                    &format!("refusing mdadm --stop on {md_dev}: foreign component '{dev}'"),
-                )?;
-            }
-        }
-        require(
-            saw_component,
-            &format!("refusing mdadm --stop on {md_dev}: could not verify component ownership"),
-        )?;
-    }
     command("mdadm", &["--stop", md_dev])?;
+    require(
+        !Path::new(md_dev).try_exists().map_err(unavailable)?,
+        &format!("md device {md_dev} still present after verified mdadm --stop"),
+    )?;
     Ok(())
 }
 
 /// Identity-verified `integritysetup close`: verifies `dmsetup info` reports a `CRYPT-INTEGRITY-`
-/// UUID (and matches `expected_dm_uuid` if recorded) before closing.
-pub fn verified_dm_close(name: &str, expected_dm_uuid: Option<&str>) -> Result<()> {
+/// UUID, matches `expected_dm_uuid` when recorded, and verifies the backing device when provided.
+pub fn verified_dm_close(
+    name: &str,
+    expected_dm_uuid: Option<&str>,
+    expected_backing_dev: Option<&str>,
+) -> Result<()> {
+    if !verify_dm_identity(name, expected_dm_uuid, expected_backing_dev)? {
+        return Ok(());
+    }
+    command("integritysetup", &["close", name])?;
+    let mapper = format!("/dev/mapper/{name}");
+    require(
+        !Path::new(&mapper).try_exists().map_err(unavailable)?,
+        &format!("dm-integrity mapping '{name}' still present after verified close"),
+    )?;
+    Ok(())
+}
+
+/// Identity-verified `dmsetup remove` for Smart pools rescue/overlay device-mapper targets.
+/// Verifies the mapping name starts with `expected_name_prefix` (and optional table target type)
+/// before removing, and verifies absence afterwards.
+pub fn verified_dm_remove(
+    name: &str,
+    expected_name_prefix: &str,
+    expected_target_type: Option<&str>,
+) -> Result<()> {
+    require(
+        name.starts_with(expected_name_prefix),
+        &format!("refusing dmsetup remove on '{name}': does not start with '{expected_name_prefix}'"),
+    )?;
     let mapper = format!("/dev/mapper/{name}");
     if !Path::new(&mapper).try_exists().map_err(unavailable)? {
         return Ok(());
     }
-    let actual_uuid = command("dmsetup", &["info", "-c", "--noheadings", "-o", "uuid", name])?
-        .trim()
-        .to_owned();
-    require(
-        actual_uuid.starts_with("CRYPT-INTEGRITY-"),
-        &format!("refusing integritysetup close on '{name}': not a dm-integrity mapping"),
-    )?;
-    if let Some(expected) = expected_dm_uuid {
+    if let Some(target) = expected_target_type {
+        let table = command("dmsetup", &["table", name])?;
+        let matches = table
+            .lines()
+            .all(|l| l.split_whitespace().nth(2) == Some(target));
         require(
-            actual_uuid == expected,
-            &format!(
-                "refusing integritysetup close on '{name}': dm UUID mismatch (expected '{expected}', found '{actual_uuid}')"
-            ),
+            !table.trim().is_empty() && matches,
+            &format!("refusing dmsetup remove on '{name}': table target is not '{target}'"),
         )?;
     }
-    command("integritysetup", &["close", name])?;
+    command("dmsetup", &["remove", name])?;
+    require(
+        !Path::new(&mapper).try_exists().map_err(unavailable)?,
+        &format!("dm mapping '{name}' still present after verified dmsetup remove"),
+    )?;
+    Ok(())
+}
+
+/// Identity-verified deferred `dmsetup remove --deferred` for own just-created `ez-rescue-*`
+/// Stage A recovery snapshots whose lifetime follows mount teardown.
+pub fn verified_dm_remove_deferred(
+    name: &str,
+    expected_name_prefix: &str,
+    expected_target_type: Option<&str>,
+) -> Result<()> {
+    require(
+        name.starts_with(expected_name_prefix),
+        &format!("refusing deferred dmsetup remove on '{name}': does not start with '{expected_name_prefix}'"),
+    )?;
+    let mapper = format!("/dev/mapper/{name}");
+    if !Path::new(&mapper).try_exists().map_err(unavailable)? {
+        return Ok(());
+    }
+    if let Some(target) = expected_target_type {
+        let table = command("dmsetup", &["table", name])?;
+        let matches = table
+            .lines()
+            .all(|l| l.split_whitespace().nth(2) == Some(target));
+        require(
+            !table.trim().is_empty() && matches,
+            &format!("refusing deferred dmsetup remove on '{name}': table target is not '{target}'"),
+        )?;
+    }
+    command("dmsetup", &["remove", "--deferred", name])?;
     Ok(())
 }
 
@@ -472,6 +785,44 @@ mod tests {
                 None,
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn md_component_validation_rejects_non_mapper_and_foreign_components_even_with_matching_uuid() {
+        let allowed = BTreeSet::from(["ezp-a-0".to_owned(), "ezp-a-1".to_owned(), "ezp-a-2".to_owned()]);
+        let uuid = "11111111:22222222:33333333:44444444";
+        let clean_detail = format!(
+            "        UUID : {uuid}\n\
+    Number   Major   Minor   RaidDevice State\n\
+       0     254        0        0      active sync   /dev/mapper/ezp-a-0\n\
+       1     254        1        1      active sync   /dev/mapper/ezp-a-1\n\
+       2     254        2        2      active sync   /dev/mapper/ezp-a-2\n"
+        );
+        validate_md_components("/dev/md/test", &clean_detail, Some(uuid), &allowed).unwrap();
+
+        // Non-mapper component (/dev/sdb1) MUST be rejected even when UUID matches and other rows match!
+        let non_mapper_detail = format!(
+            "        UUID : {uuid}\n\
+    Number   Major   Minor   RaidDevice State\n\
+       0     254        0        0      active sync   /dev/mapper/ezp-a-0\n\
+       1       8       17        1      active sync   /dev/sdb1\n"
+        );
+        assert!(
+            validate_md_components("/dev/md/test", &non_mapper_detail, Some(uuid), &allowed)
+                .is_err()
+        );
+
+        // Foreign mapper component MUST be rejected even when UUID matches!
+        let foreign_mapper_detail = format!(
+            "        UUID : {uuid}\n\
+    Number   Major   Minor   RaidDevice State\n\
+       0     254        0        0      active sync   /dev/mapper/ezp-a-0\n\
+       1     254        9        1      active sync   /dev/mapper/ezp-foreign-1\n"
+        );
+        assert!(
+            validate_md_components("/dev/md/test", &foreign_mapper_detail, Some(uuid), &allowed)
+                .is_err()
         );
     }
 }

@@ -415,10 +415,25 @@ pub fn provision_and_prove_member(
         let cur_uuid = lvm("lvs", &["--noheadings", "-o", "lv_uuid", &lv_path])?
             .trim()
             .to_owned();
-        cur_uuid == p.lv_uuid && p.next_offset > 0
+        require(
+            cur_uuid == p.lv_uuid,
+            "resumed parity LV UUID does not match recorded progress",
+        )?;
+        p.next_offset > 0
     } else {
         false
     };
+    // Audit table: refuse unexplained pre-existing non-resuming LV or dm-integrity mapper!
+    require(
+        !lv_exists || resuming,
+        &format!("refusing to overwrite unexplained pre-existing parity LV '{lv_path}'"),
+    )?;
+    if !resuming {
+        require(
+            !Path::new(&mapper).try_exists().map_err(unavailable)?,
+            &format!("refusing to close unexplained pre-existing mapper '{mapper}'"),
+        )?;
+    }
 
     if !lv_exists {
         let size_arg = format!("{member_bytes}b");
@@ -450,9 +465,6 @@ pub fn provision_and_prove_member(
     require(!lv_uuid.is_empty(), "missing parity LV UUID")?;
 
     if !resuming {
-        if Path::new(&mapper).try_exists().map_err(unavailable)? {
-            command("integritysetup", &["close", &name])?;
-        }
         let j_str = journal_bytes.to_string();
         command(
             "integritysetup",
@@ -472,7 +484,8 @@ pub fn provision_and_prove_member(
     // Mandatory flush + reopen before O_DIRECT zero-proof (§3 rule 2, B-01/B-02).
     command("blockdev", &["--flushbufs", &lv_path])?;
     if Path::new(&mapper).try_exists().map_err(unavailable)? {
-        command("integritysetup", &["close", &name])?;
+        let exp_dm = existing_progress.as_ref().map(|p| p.dm_uuid.as_str());
+        super::guard::verified_dm_close(&name, exp_dm, Some(&lv_path))?;
     }
     command(
         "integritysetup",
@@ -515,7 +528,7 @@ pub fn provision_and_prove_member(
             ZERO_PROOF_RANGE_BYTES
         };
         if let Err(e) = verify_zero_odirect_ranged(&mapper, &mut progress, range, &mut on_range) {
-            let _ = command("integritysetup", &["close", &name]);
+            let _ = super::guard::verified_dm_close(&name, Some(&dm_uuid), Some(&lv_path));
             return Err(e);
         }
     }
@@ -533,13 +546,16 @@ pub fn provision_and_prove_member(
 }
 
 /// Create a RAID5 + PPL array over already-opened, zero-proven dm-integrity
-/// members, verify mdadm geometry & PPL, and format with btrfs (d=single, m=dup).
+/// members, verify ALL member headers and running md geometry, format with btrfs
+/// (d=single, m=dup), persist `md_uuid` and `fs_uuid` via `on_stack_created` BEFORE
+/// mounting `rw`, and then mount `rw` (Blocker B, Row 2).
 pub fn create_parity_set_on_linux(
     pool: &str,
     home_id: &str,
     policy: super::policy::LayoutPolicy,
     member_bytes: u64,
     members: Vec<ParityMember>,
+    on_stack_created: &mut impl FnMut(&str, &str) -> Result<()>,
 ) -> Result<ParitySet> {
     require(
         (3..=6).contains(&members.len()) && members.iter().all(|m| m.verified),
@@ -570,21 +586,52 @@ pub fn create_parity_set_on_linux(
     }
     command("mdadm", &args)?;
 
-    let ex = command("mdadm", &["--examine", &dm_paths[0]])?;
-    let parsed = parse_member_examine(&ex)?;
-    let detail = command("mdadm", &["--detail", &md_dev])?;
-    require(
-        detail
-            .lines()
-            .any(|l| l.trim().starts_with("Consistency Policy :") && l.contains("ppl")),
-        "md array missing PPL consistency policy",
-    )?;
+    // Row 2: examine EVERY member header, not only the first!
+    let mut parsed_first = None;
+    for (idx, p) in dm_paths.iter().enumerate() {
+        let ex = command("mdadm", &["--examine", p])?;
+        let parsed = parse_member_examine(&ex)?;
+        require(
+            parsed.raid_devices == members.len() as u32
+                && parsed.device_role == idx as u32,
+            "created md member header geometry or role mismatch",
+        )?;
+        if let Some(ref first) = parsed_first {
+            let first: &MemberExamine = first;
+            require(
+                parsed.array_uuid == first.array_uuid
+                    && parsed.data_offset_sectors == first.data_offset_sectors,
+                "created md member headers disagree on UUID or data offset",
+            )?;
+        } else {
+            parsed_first = Some(parsed);
+        }
+    }
+    let parsed = parsed_first.ok_or_else(|| invalid("missing examined md member"))?;
 
     command("mkfs.btrfs", &["-q", "-d", "single", "-m", "dup", &md_dev])?;
     let fs_uuid = command("blkid", &["-s", "UUID", "-o", "value", &md_dev])?
         .trim()
         .to_owned();
     require(super::records::guid(&fs_uuid), "invalid parity btrfs UUID")?;
+
+    // Blocker B: persist md_uuid and fs_uuid durably BEFORE mounting rw!
+    on_stack_created(&parsed.array_uuid, &fs_uuid)?;
+
+    let set = ParitySet {
+        home_id: home_id.to_owned(),
+        md_uuid: parsed.array_uuid,
+        fs_uuid,
+        data_offset_sectors: parsed.data_offset_sectors,
+        chunk_bytes: RAID5_CHUNK_BYTES,
+        member_bytes,
+        state: ParitySetState::Ready,
+        policy,
+        members,
+    };
+
+    // Row 2: verify full running md geometry + slot-to-mapper bindings BEFORE rw mount!
+    verify_running_md_geometry(pool, &md_dev, &set, set.members.len(), true)?;
 
     let dir = mount_path(pool, home_id);
     super::activation::private_dir(&dir)?;
@@ -600,24 +647,63 @@ pub fn create_parity_set_on_linux(
         ],
     )?;
 
-    Ok(ParitySet {
-        home_id: home_id.to_owned(),
-        md_uuid: parsed.array_uuid,
-        fs_uuid,
-        data_offset_sectors: parsed.data_offset_sectors,
-        chunk_bytes: RAID5_CHUNK_BYTES,
-        member_bytes,
-        state: ParitySetState::Ready,
-        policy,
-        members,
-    })
+    Ok(set)
+}
+
+/// Merge recorded LV and dm-integrity UUIDs from BOTH `job.proved_members` AND `job.progress`,
+/// rejecting any conflicting UUID for the same member (Blocker B, partial zero proof).
+pub fn merge_job_expected_uuids(
+    job: &ParityCreateJob,
+) -> Result<(
+    std::collections::BTreeMap<String, String>,
+    std::collections::BTreeMap<String, String>,
+)> {
+    let mut lv_uuids = std::collections::BTreeMap::new();
+    let mut dm_uuids = std::collections::BTreeMap::new();
+    for pm in &job.proved_members {
+        if let Some(prev) = lv_uuids.insert(pm.member_guid.clone(), pm.lv_uuid.clone()) {
+            require(
+                prev == pm.lv_uuid,
+                &format!("conflicting proved LV UUID for member '{}'", pm.member_guid),
+            )?;
+        }
+        if let Some(prev) = dm_uuids.insert(pm.member_guid.clone(), pm.dm_uuid.clone()) {
+            require(
+                prev == pm.dm_uuid,
+                &format!("conflicting proved dm UUID for member '{}'", pm.member_guid),
+            )?;
+        }
+    }
+    for (guid, prog) in &job.progress {
+        if let Some(prev) = lv_uuids.get(guid) {
+            require(
+                prev == &prog.lv_uuid,
+                &format!(
+                    "conflicting LV UUID between proved_members and progress for member '{guid}'"
+                ),
+            )?;
+        } else {
+            lv_uuids.insert(guid.clone(), prog.lv_uuid.clone());
+        }
+        if let Some(prev) = dm_uuids.get(guid) {
+            require(
+                prev == &prog.dm_uuid,
+                &format!(
+                    "conflicting dm UUID between proved_members and progress for member '{guid}'"
+                ),
+            )?;
+        } else {
+            dm_uuids.insert(guid.clone(), prog.dm_uuid.clone());
+        }
+    }
+    Ok((lv_uuids, dm_uuids))
 }
 
 /// Tear down and verify complete cleanup of a half-built or aborted parity set
 /// strictly through the central destructive-action guard (`guard.rs`, Blocker B, R1).
-/// Validates ALL discovered LVs (exact LV name, job membership, pool VG, recorded UUID)
-/// BEFORE acting, verifies mount/md/dm ownership, and uses `linux::mutate_pv` only
-/// (zero direct `lvremove` fallbacks).
+/// Validates ALL stack dependencies (merged proved+progress UUIDs, independent LV inventory
+/// by tag + VG/name + UUID, mount ownership, md UUID + all components, and every mapper's
+/// UUID + backing device) BEFORE executing the first destructive step.
 pub fn teardown_aborted_parity_set(
     pool: &str,
     job: &ParityCreateJob,
@@ -626,21 +712,24 @@ pub fn teardown_aborted_parity_set(
     let home_id = &job.home_id;
     let allowed_job_members: BTreeSet<String> = job.members.iter().cloned().collect();
     let expected_lv_name = parity_lv_name(home_id);
-    let mut recorded_uuids = std::collections::BTreeMap::new();
-    let mut expected_dm_uuids = std::collections::BTreeMap::new();
-    for pm in &job.proved_members {
-        recorded_uuids.insert(pm.member_guid.clone(), pm.lv_uuid.clone());
-        expected_dm_uuids.insert(pm.member_guid.clone(), pm.dm_uuid.clone());
-    }
+    let (recorded_uuids, expected_dm_uuids) = merge_job_expected_uuids(job)?;
     let allowed_dm_names: BTreeSet<String> = allowed_job_members
         .iter()
         .map(|g| dm_name(pool, g, home_id))
         .collect();
-
-    // 1. Query and validate the ENTIRE LV batch BEFORE any destructive action!
     let job_tag = format!("enz_pc_{home_id}");
-    let tag_select = format!("lv_tags={job_tag}");
-    let discovered = super::guard::query_lvs_select(&tag_select)?;
+    let dir = mount_path(pool, home_id);
+    let md_dev = md_device_path(pool, home_id);
+
+    // PRE-FLIGHT 1: Independently inventory LVs by tag + VG/name + recorded UUIDs and validate ALL!
+    let discovered = super::guard::inventory_job_lvs(
+        pool,
+        members,
+        &allowed_job_members,
+        &expected_lv_name,
+        Some(&job_tag),
+        &recorded_uuids,
+    )?;
     let removals = super::guard::validate_lv_removal_batch(
         pool,
         members,
@@ -653,25 +742,56 @@ pub fn teardown_aborted_parity_set(
         None,
     )?;
 
-    // 2. Identity-verified unmount (only if fs_uuid was recorded).
-    if let Some(fs_uuid) = &job.fs_uuid {
-        let dir = mount_path(pool, home_id);
-        super::guard::verified_unmount(&dir, fs_uuid)?;
-    }
+    // PRE-FLIGHT 2: Validate mount ownership (handles mounted array even if fs_uuid wasn't persisted yet).
+    let _ = super::guard::verify_mount_for_teardown(&dir, job.fs_uuid.as_deref(), Some(&md_dev))?;
 
-    // 3. Identity-verified mdadm --stop (exact UUID or verified component map).
-    let md_dev = md_device_path(pool, home_id);
-    super::guard::verified_md_stop(&md_dev, job.md_uuid.as_deref(), &allowed_dm_names)?;
+    // PRE-FLIGHT 3: Validate md array UUID AND every component device before stopping anything.
+    let _ = super::guard::verify_md_for_teardown(&md_dev, job.md_uuid.as_deref(), &allowed_dm_names)?;
 
-    // 4. Identity-verified dm-integrity close for job members only.
+    // PRE-FLIGHT 4: Validate EVERY present dm-integrity mapper's UUID AND backing LV device before touching anything!
+    let mut backing_paths = std::collections::BTreeMap::new();
     for guid in &allowed_job_members {
         let name = dm_name(pool, guid, home_id);
-        super::guard::verified_dm_close(&name, expected_dm_uuids.get(guid).map(String::as_str))?;
+        let backing = members
+            .iter()
+            .find(|m| &m.records_guid == guid)
+            .map(|m| parity_lv_path(pool, m, home_id));
+        let _ = super::guard::verify_dm_identity(
+            &name,
+            expected_dm_uuids.get(guid).map(String::as_str),
+            backing.as_deref(),
+        )?;
+        if let Some(b) = backing {
+            backing_paths.insert(guid.clone(), b);
+        }
     }
 
-    // 5. Execute validated LV removals strictly via `linux::mutate_pv` + verify absence.
+    // EXECUTE 1: Identity-verified unmount.
+    super::guard::verified_unmount_opt(&dir, job.fs_uuid.as_deref(), Some(&md_dev))?;
+
+    // EXECUTE 2: Identity-verified mdadm --stop.
+    super::guard::verified_md_stop(&md_dev, job.md_uuid.as_deref(), &allowed_dm_names)?;
+
+    // EXECUTE 3: Identity-verified dm-integrity close for job members only.
+    for guid in &allowed_job_members {
+        let name = dm_name(pool, guid, home_id);
+        super::guard::verified_dm_close(
+            &name,
+            expected_dm_uuids.get(guid).map(String::as_str),
+            backing_paths.get(guid).map(String::as_str),
+        )?;
+    }
+
+    // EXECUTE 4: Execute validated LV removals strictly via `linux::mutate_pv` + independent absence proof!
     super::guard::execute_validated_lv_removals(members, &removals)?;
-    let remaining = super::guard::query_lvs_select(&tag_select)?;
+    let remaining = super::guard::inventory_job_lvs(
+        pool,
+        members,
+        &allowed_job_members,
+        &expected_lv_name,
+        Some(&job_tag),
+        &recorded_uuids,
+    )?;
     require(
         remaining.is_empty(),
         "aborted parity LV still present in LVM metadata after guarded teardown",
@@ -679,9 +799,10 @@ pub fn teardown_aborted_parity_set(
     Ok(())
 }
 
-/// Verify the live running md array geometry, width, roles, chunk size, PPL,
-/// and sysfs degraded count after assembly and before writable mount (Row 2).
+/// Verify the live running md array geometry, width, roles, slot-to-mapper bindings,
+/// chunk size, PPL, and sysfs degraded count after assembly and before writable mount (Row 2, C).
 pub fn verify_running_md_geometry(
+    pool: &str,
     md_dev: &str,
     set: &ParitySet,
     expected_active: usize,
@@ -723,6 +844,27 @@ pub fn verify_running_md_geometry(
         active_devices.is_some_and(|a| a >= expected_active) && failed_devices == Some(0),
         "running md array active/failed device counts do not match expected membership",
     )?;
+    // Blocker C / Row 2: verify EVERY component device is an authorized dm-integrity mapper
+    // for this parity set AND matches its recorded dm_uuid!
+    let allowed_dm_names: BTreeSet<String> = set
+        .members
+        .iter()
+        .map(|pm| dm_name(pool, &pm.member_guid, &set.home_id))
+        .collect();
+    super::guard::validate_md_components(md_dev, &detail, Some(&set.md_uuid), &allowed_dm_names)?;
+    let components = super::guard::parse_md_detail_components(&detail)?;
+    for (_, path) in &components {
+        let name = super::guard::resolve_md_component_dm_name(path)?;
+        let pm = set
+            .members
+            .iter()
+            .find(|pm| dm_name(pool, &pm.member_guid, &set.home_id) == name)
+            .ok_or_else(|| invalid("md component does not belong to parity set"))?;
+        require(
+            super::guard::verify_dm_identity(&name, Some(&pm.dm_uuid), None)?,
+            "md component dm-integrity mapping identity mismatch",
+        )?;
+    }
     let real = std::fs::canonicalize(md_dev).map_err(unavailable)?;
     let kname = real
         .file_name()
@@ -767,6 +909,7 @@ pub fn assemble_parity_set(
             freeze_mount_readonly(pool, set)?;
         }
         if let Err(e) = verify_running_md_geometry(
+            pool,
             &md_dev,
             set,
             if want_ro {
@@ -798,7 +941,8 @@ pub fn assemble_parity_set(
     let mut opened_names = Vec::new();
     let close_opened = |names: &[String]| {
         for n in names {
-            let _ = command("integritysetup", &["close", n]);
+            // Own just-opened dm-integrity mapping routed through central guard.
+            let _ = super::guard::verified_dm_close(n, None, None);
         }
     };
 
@@ -885,9 +1029,15 @@ pub fn assemble_parity_set(
         return Err(e);
     }
 
+    let allowed_dm_names: BTreeSet<String> = set
+        .members
+        .iter()
+        .map(|pm| dm_name(pool, &pm.member_guid, &set.home_id))
+        .collect();
     let effective_ro = want_ro || decision != ExamineDecision::CleanFullWidth;
-    if let Err(e) = verify_running_md_geometry(&md_dev, set, dm_paths.len(), !effective_ro) {
-        let _ = command("mdadm", &["--stop", &md_dev]);
+    if let Err(e) = verify_running_md_geometry(pool, &md_dev, set, dm_paths.len(), !effective_ro) {
+        // Own just-assembled array (verified via guard against our set's components).
+        let _ = super::guard::verified_md_stop(&md_dev, None, &allowed_dm_names);
         close_opened(&opened_names);
         return Err(e);
     }
@@ -897,7 +1047,7 @@ pub fn assemble_parity_set(
         .trim()
         .to_owned();
     if actual_fs != set.fs_uuid {
-        let _ = command("mdadm", &["--stop", &md_dev]);
+        let _ = super::guard::verified_md_stop(&md_dev, Some(&set.md_uuid), &allowed_dm_names);
         close_opened(&opened_names);
         return Err(invalid("assembled parity filesystem UUID mismatch"));
     }
@@ -916,21 +1066,26 @@ pub fn assemble_parity_set(
         ],
     )?;
     // Re-check running degraded state immediately after writable mount (Row 2):
-    // if a member dropped between examine and mount, withdraw rw immediately.
+    // if a member dropped between examine and mount, withdraw rw immediately and propagate any withdrawal failure!
     if !effective_ro
-        && let Err(e) = verify_running_md_geometry(&md_dev, set, set.members.len(), true)
+        && let Err(e) = verify_running_md_geometry(pool, &md_dev, set, set.members.len(), true)
     {
-        let _ = freeze_mount_readonly(pool, set);
+        if let Err(we) = freeze_mount_readonly(pool, set) {
+            return Err(unavailable(format!(
+                "post-mount geometry failed ({e}) AND write withdrawal failed ({we})"
+            )));
+        }
         return Err(e);
     }
     Ok(decision)
 }
 
 /// Immediately remount a damaged parity set read-only and VERIFY the mount is
-/// read-only (or unmounted if remount fails). Returns Ok(()) once write withdrawal
-/// is verified (either ro or unmounted) so callers proceed to durable Frozen commit (Blocker C, R5).
+/// read-only (or unmounted via `guard::verified_unmount_opt` if remount fails).
+/// Returns Ok(()) ONLY once write withdrawal is verified (Blocker C, R5).
 pub fn freeze_mount_readonly(pool: &str, set: &ParitySet) -> Result<()> {
     let dir = mount_path(pool, &set.home_id);
+    let md_dev = md_device_path(pool, &set.home_id);
     if !mounted(&dir, &set.fs_uuid, 5)? {
         return Ok(());
     }
@@ -941,8 +1096,8 @@ pub fn freeze_mount_readonly(pool: &str, set: &ParitySet) -> Result<()> {
     if is_ro {
         return Ok(());
     }
-    // Remount RO failed or did not take effect: unmount and verify absence.
-    command("umount", &[&dir])?;
+    // Remount RO failed or did not take effect: identity-verified unmount via guard.rs!
+    super::guard::verified_unmount_opt(&dir, Some(&set.fs_uuid), Some(&md_dev))?;
     require(
         !mounted(&dir, &set.fs_uuid, 5)?,
         "failed to withdraw writable parity mount",
@@ -951,21 +1106,18 @@ pub fn freeze_mount_readonly(pool: &str, set: &ParitySet) -> Result<()> {
 }
 
 /// Exact, ordered, gap-checked, progress-based kernel-agnostic md check observer (Blocker C, Major #9).
-/// Verifies exact recorded md UUID and btrfs mount identity BOTH before and after check.
+/// Verifies exact recorded md UUID, geometry, component dm-integrity bindings, AND btrfs mount
+/// source + UUID BOTH before and after check (zero substring matches).
 pub fn run_verified_md_check(pool: &str, set: &ParitySet) -> Result<ScrubProof> {
     let home_id = &set.home_id;
     let dir = mount_path(pool, home_id);
     let md_dev = md_device_path(pool, home_id);
-    // Blocker C: bind exact md UUID and mounted btrfs fs_uuid BEFORE starting check.
+    // Blocker C: bind exact mount source (md_dev), btrfs fs_uuid, md UUID, and all components BEFORE check.
     require(
-        mounted(&dir, &set.fs_uuid, 5)?,
-        "parity set btrfs filesystem is not mounted with expected UUID before scrub",
+        super::guard::verify_mount_for_teardown(&dir, Some(&set.fs_uuid), Some(&md_dev))?,
+        "parity set btrfs filesystem is not mounted from expected md array before scrub",
     )?;
-    let detail_before = command("mdadm", &["--detail", &md_dev])?;
-    require(
-        detail_before.contains(&set.md_uuid),
-        "running md array UUID mismatch before parity scrub",
-    )?;
+    verify_running_md_geometry(pool, &md_dev, set, set.members.len(), false)?;
     let real = std::fs::canonicalize(&md_dev).map_err(unavailable)?;
     let kname = real
         .file_name()
@@ -1129,16 +1281,12 @@ pub fn run_verified_md_check(pool: &str, set: &ParitySet) -> Result<ScrubProof> 
         .parse::<u64>()
         .map_err(invalid)?;
 
-    // Blocker C: re-verify exact md UUID and btrfs mount identity AFTER check finishes.
+    // Blocker C: re-verify exact mount source (md_dev), btrfs fs_uuid, md UUID, and components AFTER check.
     require(
-        mounted(&dir, &set.fs_uuid, 5)?,
-        "parity set btrfs mount disappeared or changed during scrub",
+        super::guard::verify_mount_for_teardown(&dir, Some(&set.fs_uuid), Some(&md_dev))?,
+        "parity set btrfs mount disappeared or changed source during scrub",
     )?;
-    let detail_after = command("mdadm", &["--detail", &md_dev])?;
-    require(
-        detail_after.contains(&set.md_uuid),
-        "running md array UUID changed during parity scrub",
-    )?;
+    verify_running_md_geometry(pool, &md_dev, set, set.members.len(), false)?;
 
     Ok(ScrubProof {
         started_after_observer: started,
@@ -1154,30 +1302,84 @@ pub fn run_verified_md_check(pool: &str, set: &ParitySet) -> Result<ScrubProof> 
     })
 }
 
-/// Scoped rescue teardown guard that unwinds all rescue resources in strict reverse order (R9).
+/// Verify that ALL kernel resources for a parity set (mount, md array, and every dm-integrity
+/// mapping) are closed/absent so ledger charges may be safely released (Blocker D).
+pub fn verify_parity_mappings_closed(pool: &str, set: &ParitySet) -> bool {
+    let dir = mount_path(pool, &set.home_id);
+    if mounted(&dir, &set.fs_uuid, 5).unwrap_or(true) {
+        return false;
+    }
+    let md_dev = md_device_path(pool, &set.home_id);
+    if Path::new(&md_dev).try_exists().unwrap_or(true) {
+        return false;
+    }
+    for pm in &set.members {
+        let name = dm_name(pool, &pm.member_guid, &set.home_id);
+        let mapper = format!("/dev/mapper/{name}");
+        if Path::new(&mapper).try_exists().unwrap_or(true) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Withdraw mount, stop md array, and close every dm-integrity mapping for a quarantined
+/// parity set strictly through `guard.rs`, verifying complete closure afterwards (Blocker D).
+pub fn withdraw_and_close_parity_set(pool: &str, set: &ParitySet) -> Result<()> {
+    let dir = mount_path(pool, &set.home_id);
+    let md_dev = md_device_path(pool, &set.home_id);
+    let allowed_dm_names: BTreeSet<String> = set
+        .members
+        .iter()
+        .map(|pm| dm_name(pool, &pm.member_guid, &set.home_id))
+        .collect();
+    // Always attempt RO freeze first so even if unmount is busy, writes are withdrawn.
+    let _ = freeze_mount_readonly(pool, set);
+    super::guard::verified_unmount_opt(&dir, Some(&set.fs_uuid), Some(&md_dev))?;
+    super::guard::verified_md_stop(&md_dev, Some(&set.md_uuid), &allowed_dm_names)?;
+    for pm in &set.members {
+        let name = dm_name(pool, &pm.member_guid, &set.home_id);
+        super::guard::verified_dm_close(&name, Some(&pm.dm_uuid), None)?;
+    }
+    require(
+        verify_parity_mappings_closed(pool, set),
+        "parity mappings remain open after guarded withdrawal",
+    )?;
+    Ok(())
+}
+
+/// Scoped rescue teardown guard that unwinds all rescue resources in strict reverse order
+/// strictly through `guard.rs`, releasing the host-visible rescue reservation ONLY when
+/// every cleanup step succeeds (Blocker D, R9).
 pub(super) struct RescueGuard {
     ledger_key: Option<String>,
     mount_dir: Option<String>,
+    fs_uuid: Option<String>,
     md_dev: Option<String>,
+    allowed_md_components: BTreeSet<String>,
     dm_snapshots_top: Vec<String>,
     integrity_devs: Vec<String>,
     dm_snapshots_base: Vec<String>,
     loop_devs: Vec<String>,
     scratch_files: Vec<String>,
+    reserved: bool,
     armed: bool,
 }
 
 impl RescueGuard {
-    fn new(ledger_key: String) -> Self {
+    fn new(ledger_key: String, fs_uuid: String) -> Self {
         Self {
             ledger_key: Some(ledger_key),
             mount_dir: None,
+            fs_uuid: Some(fs_uuid),
             md_dev: None,
+            allowed_md_components: BTreeSet::new(),
             dm_snapshots_top: Vec::new(),
             integrity_devs: Vec::new(),
             dm_snapshots_base: Vec::new(),
             loop_devs: Vec::new(),
             scratch_files: Vec::new(),
+            reserved: false,
             armed: true,
         }
     }
@@ -1185,29 +1387,52 @@ impl RescueGuard {
         self.armed = false;
     }
     fn unwind(&self) {
-        if let Some(dir) = &self.mount_dir {
-            let _ = command("umount", &[dir]);
+        let mut all_ok = true;
+        if let Some(dir) = &self.mount_dir
+            && super::guard::verified_unmount_opt(
+                dir,
+                self.fs_uuid.as_deref(),
+                self.md_dev.as_deref(),
+            )
+            .is_err()
+        {
+            all_ok = false;
         }
-        if let Some(md) = &self.md_dev {
-            let _ = command("mdadm", &["--stop", md]);
+        if let Some(md) = &self.md_dev
+            && super::guard::verified_md_stop(md, None, &self.allowed_md_components).is_err()
+        {
+            all_ok = false;
         }
         for name in self.dm_snapshots_top.iter().rev() {
-            let _ = command("dmsetup", &["remove", name]);
+            if super::guard::verified_dm_remove(name, "ezr-", Some("snapshot")).is_err() {
+                all_ok = false;
+            }
         }
         for name in self.integrity_devs.iter().rev() {
-            let _ = command("integritysetup", &["close", name]);
+            if super::guard::verified_dm_close(name, None, None).is_err() {
+                all_ok = false;
+            }
         }
         for name in self.dm_snapshots_base.iter().rev() {
-            let _ = command("dmsetup", &["remove", name]);
+            if super::guard::verified_dm_remove(name, "ezr-", Some("snapshot")).is_err() {
+                all_ok = false;
+            }
         }
         for dev in self.loop_devs.iter().rev() {
-            let _ = command("losetup", &["-d", dev]);
+            if command("losetup", &["-d", dev]).is_err() {
+                all_ok = false;
+            }
         }
         for f in self.scratch_files.iter().rev() {
-            let _ = std::fs::remove_file(f);
+            if std::fs::remove_file(f).is_err() {
+                all_ok = false;
+            }
         }
-        if let Some(key) = &self.ledger_key {
-            super::ledger::release_shared_rescue_slices(key);
+        // Blocker D: release host-visible rescue reservation ONLY after verified cleanup!
+        if all_ok && self.reserved
+            && let Some(key) = &self.ledger_key
+        {
+            let _ = super::ledger::release_shared_rescue_slices(key);
         }
     }
 }
@@ -1237,19 +1462,15 @@ pub(super) fn rescue_parity_set(
         .unwrap_or(8);
     let sess = &super::nonce()?[..8];
     let ledger_key = format!("{pool}:{}:rescue:{sess}", set.home_id);
-    // Blocker D: charge the shared host-wide rescue admission mutex so concurrent rescue
-    // sessions cannot double-spend the same recovery headroom!
-    super::ledger::admit_shared_rescue_slices(
-        ledger,
-        ledger_key.clone(),
-        super::ledger::MappingEntry {
-            pool: pool.to_owned(),
-            home_id: set.home_id.clone(),
-            role: super::ledger::MappingRole::TemporaryRecovery,
-            journal_mib: j_mib,
-            count: set.members.len(),
-        },
-    )?;
+    let mapping_entry = super::ledger::MappingEntry {
+        pool: pool.to_owned(),
+        home_id: set.home_id.clone(),
+        role: super::ledger::MappingRole::TemporaryRecovery,
+        journal_mib: j_mib,
+        count: set.members.len(),
+    };
+    // Blocker D: check host-visible rescue budget FIRST without leaking a reservation if setup fails!
+    super::ledger::check_shared_rescue_budget(ledger, &ledger_key, &mapping_entry)?;
 
     let p8 = &pool[..pool.len().min(8)];
     let h8 = &set.home_id[..set.home_id.len().min(8)];
@@ -1259,7 +1480,7 @@ pub(super) fn rescue_parity_set(
     super::activation::private_dir(&scratch_dir)?;
 
     let md_dev = format!("/dev/md/ezr-{p8}-{h8}-{sess}");
-    let mut guard = RescueGuard::new(ledger_key);
+    let mut guard = RescueGuard::new(ledger_key.clone(), set.fs_uuid.clone());
     let mut md_members = Vec::new();
 
     for (idx, pm) in set.members.iter().enumerate() {
@@ -1309,6 +1530,7 @@ pub(super) fn rescue_parity_set(
                 ],
             )?;
             guard.integrity_devs.push(ir.clone());
+            guard.allowed_md_components.insert(ir.clone());
             md_members.push(format!("/dev/mapper/{ir}"));
         } else {
             command(
@@ -1342,6 +1564,7 @@ pub(super) fn rescue_parity_set(
                 ],
             )?;
             guard.dm_snapshots_top.push(mov.clone());
+            guard.allowed_md_components.insert(mov.clone());
             md_members.push(format!("/dev/mapper/{mov}"));
         }
     }
@@ -1370,32 +1593,58 @@ pub(super) fn rescue_parity_set(
     };
     command("mount", &["-t", "btrfs", "-o", opts, &md_dev, &dir])?;
     guard.mount_dir = Some(dir.clone());
+    // Blocker D: persist host-visible rescue reservation ONLY after setup succeeds!
+    super::ledger::record_shared_rescue_slices(ledger, ledger_key, mapping_entry)?;
+    guard.reserved = true;
     // R9: return the still-armed RescueGuard so multi-set rescue unwinds earlier sets if a later set fails!
     Ok((dir, guard))
-}
-
-pub fn stop_parity_set(pool: &str, set: &ParitySet) -> Result<()> {
-    let dir = mount_path(pool, &set.home_id);
-    if mounted(&dir, &set.fs_uuid, 5)? {
-        command("umount", &[&dir])?;
-    }
-    let md_dev = md_device_path(pool, &set.home_id);
-    if Path::new(&md_dev).try_exists().map_err(unavailable)? {
-        command("mdadm", &["--stop", &md_dev])?;
-    }
-    for pm in &set.members {
-        let name = dm_name(pool, &pm.member_guid, &set.home_id);
-        let mapper = format!("/dev/mapper/{name}");
-        if Path::new(&mapper).try_exists().map_err(unavailable)? {
-            command("integritysetup", &["close", &name])?;
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merge_job_expected_uuids_merges_progress_only_and_rejects_conflicts() {
+        let mut job = ParityCreateJob {
+            pool: "p".into(),
+            home_id: "h".into(),
+            members: vec!["m1".into(), "m2".into(), "m3".into()],
+            member_bytes: 1 << 30,
+            journal_mib: 8,
+            phase: ParityCreatePhase::Provisioning,
+            progress: std::collections::BTreeMap::from([(
+                "m1".into(),
+                ZeroProofProgress {
+                    lv_uuid: "lv-1".into(),
+                    dm_uuid: "CRYPT-INTEGRITY-1".into(),
+                    size_bytes: 1 << 30,
+                    next_offset: 64 << 20,
+                    verified: false,
+                },
+            )]),
+            proved_members: vec![],
+            md_uuid: None,
+            fs_uuid: None,
+        };
+        // Crash between persisting job.progress and appending proved_members: UUIDs MUST be preserved!
+        let (lvs, dms) = merge_job_expected_uuids(&job).unwrap();
+        assert_eq!(lvs.get("m1").map(String::as_str), Some("lv-1"));
+        assert_eq!(dms.get("m1").map(String::as_str), Some("CRYPT-INTEGRITY-1"));
+
+        // Conflicting UUID between proved_members and job.progress MUST be rejected!
+        job.proved_members.push(ParityMember {
+            member_guid: "m1".into(),
+            lv_uuid: "lv-conflict".into(),
+            dm_uuid: "CRYPT-INTEGRITY-1".into(),
+            provided_data_sectors: 1024,
+            sector_size: 4096,
+            tag_size: 4,
+            journal_size: 8 << 20,
+            verified: true,
+        });
+        assert!(merge_job_expected_uuids(&job).is_err());
+    }
 
     fn hdr(uuid: &str, role: u32, events: u64, state: &str, arr: &str) -> String {
         format!(

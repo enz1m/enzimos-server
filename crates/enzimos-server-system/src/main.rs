@@ -229,7 +229,9 @@ async fn main() -> ExitCode {
                     tracing::warn!(%pool,%e,"Smart pool offline");
                 }
             }
-            let _ = s.reconstruct_ledger();
+            if let Err(e) = s.reconstruct_ledger() {
+                tracing::error!(%e, "post-activation Smart pool admission ledger reconstruction failed");
+            }
             Ok(())
         });
         if let Err(e) = result {

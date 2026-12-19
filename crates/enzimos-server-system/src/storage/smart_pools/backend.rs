@@ -687,6 +687,8 @@ impl Operation {
                     params["job"].as_str().ok_or_else(|| invalid("no job ID"))?,
                 )?;
             } else {
+                // Blocker D: fence job-resume entry point against quarantined pools!
+                s.check_pool_admitted(id)?;
                 s.resume_linux(id)?;
             }
             return Ok(json!({"pool":id}));
@@ -855,6 +857,14 @@ impl Operation {
             }
             "smart-parity-set-create" => {
                 let _lease = super::acquire_pool_lease(id, self.kind)?;
+                // Blocker D: fence new-slice entry point against full AND parity quarantine!
+                s.check_pool_admitted(id)?;
+                require(
+                    !s.admission_ledger()?
+                        .parity_quarantined_pools
+                        .contains_key(id),
+                    "pool parity sets are quarantined by admission fence; refusing new parity set",
+                )?;
                 let raw_members: Vec<String> =
                     serde_json::from_value(params["members"].clone()).map_err(invalid)?;
                 let selected = super::policy::validate_raw_members(&raw_members)?;
@@ -951,20 +961,22 @@ impl Operation {
                         let st = Store::open_wait(mount_clone.clone(), wait_dur)?;
                         st.journal.replace(&pjob_path, &Some(&job))?;
                     }
+                    let mut persist_stack = |md_uuid: &str, fs_uuid: &str| -> Result<()> {
+                        job.md_uuid = Some(md_uuid.to_owned());
+                        job.fs_uuid = Some(fs_uuid.to_owned());
+                        job.phase = super::parity::ParityCreatePhase::Committing;
+                        let st = Store::open_wait(mount_clone.clone(), wait_dur)?;
+                        st.journal.replace(&pjob_path, &Some(&job))?;
+                        Ok(())
+                    };
                     let set = super::parity::create_parity_set_on_linux(
                         id,
                         &home_id,
                         policy,
                         member_bytes,
                         proved,
+                        &mut persist_stack,
                     )?;
-                    job.md_uuid = Some(set.md_uuid.clone());
-                    job.fs_uuid = Some(set.fs_uuid.clone());
-                    job.phase = super::parity::ParityCreatePhase::Committing;
-                    {
-                        let st = Store::open_wait(mount_clone.clone(), wait_dur)?;
-                        st.journal.replace(&pjob_path, &Some(&job))?;
-                    }
                     super::failpoint("parity-create-before-commit")?;
                     Ok(set)
                 })();
@@ -1047,6 +1059,9 @@ impl Operation {
                     .find(|ps| ps.home_id == home_id)
                     .ok_or_else(|| invalid("unknown parity set"))?
                     .clone();
+                // Blocker D: check parity admission BEFORE starting scrub!
+                s.check_parity_admitted(id, &home_id)?;
+                let scrub_base = base.clone();
                 // R4/R5: persist unresolved scrub marker BEFORE starting so any crash/interruption
                 // retains the fence across restart until a verified clean scrub completes.
                 let scrub_path = format!("pools/{id}/parity-scrub-{home_id}");
@@ -1158,24 +1173,40 @@ impl Operation {
                         "parity set scrub incomplete ({reason}); writable mount withdrawn"
                     )));
                 }
-                // Blocker C: keep `parity-scrub-{home_id}` through final revalidation of current
-                // decision, running md geometry, mount identity, and rw mode — clear marker LAST!
-                // On ANY failure (including marker clearance), withdraw to verified ro/absent and return Err.
+                // Blocker C & D: keep `parity-scrub-{home_id}` through final revalidation of
+                // admission fence, exact revision, exact checked set, mount source/UUID, running
+                // md geometry/components, and rw mode — clear marker LAST!
+                // On ANY failure, NEVER discard withdrawal errors; escalate until ro or absent is verified.
                 let finalize_res: Result<()> = (|| {
                     let st = Store::open_wait(self.mount.clone(), wait_dur)?;
+                    // Blocker D: re-check parity admission under Store BEFORE remounting rw!
+                    st.check_parity_admitted(id, &home_id)?;
+                    require(
+                        st.history(id)?.tip() == Some(&scrub_base),
+                        "pool revision changed during parity scrub; refusing rw return",
+                    )?;
                     let cur_layout = st.verified_layout(id)?;
                     let cur_set = cur_layout
                         .parity_sets
                         .iter()
                         .find(|ps| ps.home_id == home_id && ps.state == super::records::ParitySetState::Ready)
                         .ok_or_else(|| invalid("parity set no longer Ready during scrub finalization"))?;
+                    require(
+                        cur_set == &set,
+                        "parity set definition changed during scrub; refusing rw return",
+                    )?;
                     let dir = super::parity::mount_path(id, &home_id);
                     let md_dev = super::parity::md_device_path(id, &home_id);
                     require(
-                        super::linux::mounted(&dir, &cur_set.fs_uuid, 5)?,
-                        "parity mount missing or replaced during scrub finalization",
+                        super::guard::verify_mount_for_teardown(
+                            &dir,
+                            Some(&cur_set.fs_uuid),
+                            Some(&md_dev),
+                        )?,
+                        "parity mount missing or source changed during scrub finalization",
                     )?;
                     super::parity::verify_running_md_geometry(
+                        id,
                         &md_dev,
                         cur_set,
                         cur_set.members.len(),
@@ -1185,8 +1216,11 @@ impl Operation {
                         super::linux::command("mount", &["-o", "remount,rw", &dir])?;
                     }
                     require(
-                        super::linux::mounted(&dir, &cur_set.fs_uuid, 5)?
-                            && super::activation::option(&dir, "rw")?,
+                        super::guard::verify_mount_for_teardown(
+                            &dir,
+                            Some(&cur_set.fs_uuid),
+                            Some(&md_dev),
+                        )? && super::activation::option(&dir, "rw")?,
                         "failed to verify rw parity mount before clearing scrub marker",
                     )?;
                     // Clear unresolved scrub marker LAST, only after rw service is verified!
@@ -1194,7 +1228,17 @@ impl Operation {
                     Ok(())
                 })();
                 if let Err(e) = finalize_res {
-                    let _ = super::parity::freeze_mount_readonly(id, &set);
+                    // Blocker C: NEVER discard withdrawal result; escalate and propagate on failure!
+                    let withdraw_res = super::parity::freeze_mount_readonly(id, &set).or_else(|_| {
+                        let dir = super::parity::mount_path(id, &home_id);
+                        let md_dev = super::parity::md_device_path(id, &home_id);
+                        super::guard::verified_unmount_opt(&dir, Some(&set.fs_uuid), Some(&md_dev))
+                    });
+                    if let Err(we) = withdraw_res {
+                        return Err(super::unavailable(format!(
+                            "scrub finalization failed ({e}) AND write withdrawal failed ({we}); parity set remains fenced"
+                        )));
+                    }
                     return Err(e);
                 }
                 return Ok(json!({"pool": id, "homeId": set.home_id, "mismatchCnt": mismatch_cnt, "scrubClean": true}));
@@ -1270,17 +1314,8 @@ impl Operation {
                     &target_policy,
                     &target_members,
                 )?;
-                // Promote sole-resident Auto home to dedicated home in AdmissionLedger (#4).
-                if area.exclusive_folder.is_none() {
-                    let mut ledger = s.admission_ledger()?;
-                    ledger.admit_dedicated_home(super::ledger::DedicatedHomeEntry {
-                        pool: id.to_owned(),
-                        home_id: area_id.clone(),
-                        folder_id: exclusive_folder_id.clone(),
-                    })?;
-                    s.save_admission_ledger(&ledger)?;
-                }
-                // Major #8: explicitly fence/retire active writer cohort and invalidate WriterResume.
+                // Major #8: explicitly fence/retire active writer cohort and invalidate WriterResume
+                // BEFORE charging a new dedicated-home slot (so a busy refusal never leaks a slot!).
                 if dev_plan.invalidate_writer_epoch {
                     let retiring = super::writers::cohort::Cohort::lookup(id);
                     if let Some(c) = retiring {
@@ -1298,6 +1333,17 @@ impl Operation {
                         super::writers::RenewalReason::PoolChanged,
                         true,
                     )?;
+                }
+                // Promote sole-resident Auto home to dedicated home in AdmissionLedger (#4)
+                // AFTER writer admission has closed so a busy refusal consumes no slot!
+                if area.exclusive_folder.is_none() {
+                    let mut ledger = s.admission_ledger()?;
+                    ledger.admit_dedicated_home(super::ledger::DedicatedHomeEntry {
+                        pool: id.to_owned(),
+                        home_id: area_id.clone(),
+                        folder_id: exclusive_folder_id.clone(),
+                    })?;
+                    s.save_admission_ledger(&ledger)?;
                 }
                 // Refresh head/layout if writer retirement advanced generation.
                 let base = s
@@ -1333,6 +1379,7 @@ impl Operation {
                 let mut djob = super::live_change::DeviceChangeJob {
                     job_id,
                     base_txid: base.txid.clone(),
+                    base_digest: base.digest.clone(),
                     pool: id.to_owned(),
                     folder_id: exclusive_folder_id.clone(),
                     area_uuid: area_id.clone(),
@@ -1341,6 +1388,7 @@ impl Operation {
                     added_lvs: Vec::new(),
                     removed_lvs: removed_entries.clone(),
                     phase: super::live_change::DeviceChangePhase::Prepared,
+                    decision_txid: None,
                 };
                 s.journal.replace(&djob_path, &Some(&djob))?;
 
@@ -1428,6 +1476,7 @@ impl Operation {
                     &remove_lvs,
                     &retained_dev_path,
                 )?;
+                super::failpoint("device-change-before-commit")?;
 
                 // Reacquire Store lock via bounded wait, preserve retained bindings for probe() (#7),
                 // verify added LV UUIDs, commit v4 layout, then persist Committed + ReclaimLedger (R2, R3).
@@ -1478,6 +1527,7 @@ impl Operation {
                 // R3 failpoint: crash AFTER durable records commit and BEFORE updating reclaim-ledger.
                 super::failpoint("device-change-after-commit")?;
                 djob.phase = super::live_change::DeviceChangePhase::Committed;
+                djob.decision_txid = Some(r.txid.clone());
                 s.journal.replace(&djob_path, &Some(&djob))?;
                 // Record removed LVs in durable ReclaimLedger BEFORE clearing DeviceChangeJob.
                 let mut reclaim = if s.journal.exists(&reclaim_path)? {
