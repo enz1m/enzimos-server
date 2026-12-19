@@ -269,7 +269,8 @@ export function smartDemo(path: string, init?: RequestInit) {
     const body = JSON.parse(String(init?.body ?? "{}"));
     const policy = body.policy as LayoutPolicySpec;
     const isChange = body.op?.op === "changeFolder";
-    const demoDisks: DiskInfo[] = mb2All.map((m) => ({
+    const sourceMembers = mode === "mb2" || mode === "mb2-recovery" ? mb2All : all;
+    const demoDisks: DiskInfo[] = sourceMembers.map((m) => ({
       memberGuid: m.records_guid,
       model: m.disk.model,
       serial: m.disk.serial,

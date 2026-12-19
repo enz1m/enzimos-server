@@ -250,7 +250,7 @@
     return null;
   }
   function createPrereqError(policy: LayoutPolicySpec, participatingMembers: string[]): string | null {
-    if (policy.recipe.kind === "single") {
+    if (policy.recipe.kind === "single" || policy.recipe.kind === "fastMirror") {
       return null;
     }
     if (policy.recipe.kind === "parity") {
@@ -701,7 +701,9 @@
         budget={hostBudget}
         prereqError={createPrereqError}
         needsNewAllocation={(p, members) =>
-          p.recipe.kind === "single" || (p.recipe.kind === "parity" && !matchingReadyParitySet(members))}
+          p.recipe.kind === "single" ||
+          p.recipe.kind === "fastMirror" ||
+          (p.recipe.kind === "parity" && !matchingReadyParitySet(members))}
         submitting={layoutSubmitting}
         {canCalibrate}
         onSubmit={submitLayout}
