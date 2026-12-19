@@ -87,11 +87,21 @@ pub(super) fn check_no_blocking_intent_jobs(store: &Store, pool: &str) -> Result
             .single::<Option<super::super::ssd_tier::FastMirrorReplaceJob>>(&fmrjob_path)?
     {
         require(
-            fmrjob.phase != super::super::ssd_tier::FastMirrorReplacePhase::Allocating,
-            "cannot admit writers while a FastMirror replacement is allocating",
+            fmrjob.phase == super::super::ssd_tier::FastMirrorReplacePhase::Rebuilding,
+            "cannot admit writers while a FastMirror replacement is allocating or cutting over",
         )?;
     }
     Ok(())
+}
+
+/// Read-only loss generation lookup for home-scoped closure (does NOT fence sibling cohorts!).
+pub(super) fn pool_loss_version(pool: &str) -> Result<u64> {
+    let registry = POOLS
+        .lock()
+        .map_err(|_| unavailable("writer registry unavailable"))?;
+    let generation = registry.version(pool);
+    require(generation != u64::MAX, "loss generation exhausted")?;
+    Ok(generation)
 }
 
 pub struct Cohort {
@@ -183,7 +193,9 @@ impl Store {
             "writer opening interrupted by loss",
         )?;
         // Advance sibling cohorts' heads & live SMB bindings to the new pool revision before publishing this cohort.
-        let _ = super::super::readiness::advance_writers(base, &revision, &layout);
+        if pools.active.keys().any(|(p, _)| p == &base.pool) {
+            super::super::readiness::advance_writers(base, &revision, &layout)?;
+        }
         for ((p, _), sibling) in &pools.active {
             if p == &base.pool
                 && let Ok(mut h) = sibling.head.lock()
@@ -362,9 +374,8 @@ impl Cohort {
         gate.fence();
         Ok(true)
     }
-    /// Home-scoped cohort retirement (Follow-up #4): closes ONLY this home's writer epoch
-    /// when sibling cohorts remain active in the same pool, or runs full pool verification
-    /// when this is the last active cohort in the pool.
+    /// Home-scoped cohort retirement: verifies ONLY this home's replicas before clearing ONLY
+    /// this home's durable epoch when siblings remain active, preserving all sibling epochs & shares.
     pub fn retire_home(self: &Arc<Self>, store: &mut Store) -> Result<()> {
         require(self.close_admission()?, "writer still executing")?;
         let pool = &self.revision.pool;
@@ -375,16 +386,15 @@ impl Cohort {
         let has_siblings = Self::lookup_all(pool).len() > 1;
         if has_siblings {
             let head = self.head()?;
-            let observed = POOLS
-                .lock()
-                .map_err(|_| unavailable("writer registry unavailable"))?
-                .version(pool);
+            let observed = pool_loss_version(pool)?;
             let next = store.close_writer_home_epoch(&head, &self.area, observed)?;
+            let next_layout = store.verified_layout(pool)?;
             POOLS
                 .lock()
                 .map_err(|_| unavailable("writer registry unavailable"))?
                 .active
                 .remove(&(pool.clone(), self.area.clone()));
+            super::super::readiness::advance_writers(&head, &next, &next_layout)?;
             Self::advance_pool_heads(pool, &next);
             return Ok(());
         }
@@ -403,52 +413,82 @@ impl Cohort {
         self.retire_home(store)
     }
 
-    /// Pool-wide retirement across all active home cohorts in `pool`.
+    /// Pool-wide retirement across ALL active home cohorts in `pool` (Blocker fix):
+    /// Drains all gates and runs pool-wide `activate_at_start` which verifies EVERY durable writer
+    /// home's replicas before clearing ANY epoch. Never clears a sibling epoch without verifying it!
     pub fn retire_all(pool: &str, store: &mut Store) -> Result<()> {
-        for c in Self::lookup_all(pool) {
-            c.retire_home(store)?;
+        let active = Self::lookup_all(pool);
+        for c in &active {
+            require(c.close_admission()?, "writer still executing")?;
         }
+        store.activate_at_start(pool)?;
+        let l = store.verified_layout(pool)?;
+        require(!l.has_active_writers(), "writer verification incomplete")?;
+        let mut pools = POOLS
+            .lock()
+            .map_err(|_| unavailable("writer registry unavailable"))?;
+        pools.active.retain(|(p, _), _| p != pool);
         Ok(())
     }
 
-    fn clean_shutdown(self: &Arc<Self>, mount: IntentMount) -> Result<()> {
-        let pool = &self.revision.pool;
-        let (folders, mut drained) = self
-            .gate
-            .lock()
-            .map_err(|_| unavailable("writer gate unavailable"))?
-            .begin_clean_close();
-        let folders = folders.ok_or_else(|| invalid("writer cohort already fenced"))?;
-        for _ in 0..50 {
-            if drained {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            drained = self
+    /// Pool-wide clean shutdown verifying EVERY durable writer home before clearing ANY epoch
+    /// (Blocker fix — never lets home A's shutdown clear unverified sibling B's durable epoch!).
+    fn clean_shutdown_pool(
+        pool: &str,
+        cohorts: &[Arc<Cohort>],
+        mount: IntentMount,
+    ) -> Result<()> {
+        require(!cohorts.is_empty(), "empty shutdown cohort list")?;
+        let mut closed_folders: Vec<(String, std::collections::BTreeSet<String>)> = Vec::new();
+        for c in cohorts {
+            let (folders, mut drained) = c
                 .gate
                 .lock()
                 .map_err(|_| unavailable("writer gate unavailable"))?
-                .drained();
+                .begin_clean_close();
+            let folders = folders.ok_or_else(|| invalid("writer cohort already fenced"))?;
+            for _ in 0..50 {
+                if drained {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                drained = c
+                    .gate
+                    .lock()
+                    .map_err(|_| unavailable("writer gate unavailable"))?
+                    .drained();
+            }
+            require(drained, "writer still executing")?;
+            require(
+                Self::lookup_home(pool, &c.area).is_some_and(|cur| Arc::ptr_eq(&cur, c)),
+                "writer cohort changed",
+            )?;
+            closed_folders.push((c.area.clone(), folders));
         }
-        require(drained, "writer still executing")?;
-        require(
-            Self::lookup_home(pool, &self.area).is_some_and(|c| Arc::ptr_eq(&c, self)),
-            "writer cohort changed",
-        )?;
         // Release all in-memory locks before contacting Samba.
         super::super::readiness::stop_pool(pool)?;
         let mut store = Store::for_dispatch(mount)?;
         let observed = offline_generation(pool)?;
         store.check_loss(pool)?;
-        let head = self.head()?;
+        let head = cohorts[0].head()?;
+        for c in cohorts {
+            require(c.head()? == head, "sibling cohort heads diverged")?;
+        }
         let layout = store.verified_layout(pool)?;
         super::super::jobs::verify_layout(&head, &layout)?;
+        let durable = layout.active_writer_home_ids();
         require(
-            layout.writer_epoch_for(&self.area) == Some(self.epoch.as_str())
-                && !activation::degraded(&layout),
+            !durable.is_empty() && !activation::degraded(&layout),
             "writer epoch changed during shutdown",
         )?;
+        for c in cohorts {
+            require(
+                layout.writer_epoch_for(&c.area) == Some(c.epoch.as_str()),
+                "writer epoch mismatch during shutdown",
+            )?;
+        }
         super::super::readiness::detach_folders(&layout)?;
+        let mut verified = std::collections::BTreeSet::new();
         for a in &layout.areas {
             let root = activation::path(pool, &a.fs_uuid);
             require(
@@ -462,13 +502,21 @@ impl Cohort {
                     && activation::option(&root, "ro")?,
                 "clean close remount failed",
             )?;
-            if a.fs_uuid == self.area {
+            if durable.contains(&a.fs_uuid) {
                 let live = activation::probe(pool, &layout, a)?;
                 require(
                     super::eligible(&layout, a)
                         && live.status.writable
                         && live.bindings == a.devices,
                     "writer legs changed during clean close",
+                )?;
+                let allowed_refs: Vec<&str> = live.paths.iter().map(String::as_str).collect();
+                require(
+                    super::super::readiness::verify_mount_backing_device_in_set(
+                        &root,
+                        &allowed_refs,
+                    )?,
+                    "shutdown root backing device mismatch",
                 )?;
                 let mut generation = None;
                 for member in layout
@@ -499,8 +547,11 @@ impl Cohort {
                     )?;
                 }
                 command("btrfs", &["device", "stats", "-c", &root])?;
+                verified.insert(a.fs_uuid.clone());
             }
         }
+        // CRITICAL BLOCKER FIX: require EVERY durable writer home verified BEFORE clearing ANY epoch!
+        super::require_all_durable_homes_verified(&durable, &verified)?;
         store.check_loss(pool)?;
         require(
             offline_generation(pool)? == observed,
@@ -512,12 +563,15 @@ impl Cohort {
             offline_generation(pool)? == observed,
             "loss during clean writer shutdown",
         )?;
-        let resume = if store.grant_epoch()? == self.grant_epoch && !folders.is_empty() {
+        let resume = if cohorts.len() == 1
+            && store.grant_epoch()? == cohorts[0].grant_epoch
+            && !closed_folders[0].1.is_empty()
+        {
             super::WriterResume::Clean {
                 revision: Box::new(closed),
-                area: self.area.clone(),
-                folders,
-                grant_epoch: self.grant_epoch,
+                area: closed_folders[0].0.clone(),
+                folders: closed_folders[0].1.clone(),
+                grant_epoch: cohorts[0].grant_epoch,
             }
         } else {
             super::WriterResume::RenewalRequired {
@@ -531,31 +585,32 @@ impl Cohort {
                 command("umount", &[&root])?;
             }
         }
-        POOLS
+        let mut pools = POOLS
             .lock()
-            .map_err(|_| unavailable("writer registry unavailable"))?
-            .active
-            .remove(&(pool.clone(), self.area.clone()));
-        tracing::info!(%pool, area = %self.area, "closed Smart writer epoch cleanly for shutdown");
+            .map_err(|_| unavailable("writer registry unavailable"))?;
+        pools.active.retain(|(p, _), _| p != pool);
+        tracing::info!(%pool, homes = verified.len(), "closed all Smart writer epochs cleanly for shutdown");
         Ok(())
     }
 }
 
 pub fn shutdown(mount: IntentMount) {
-    let active: Vec<((String, String), Arc<Cohort>)> = {
+    let mut by_pool: BTreeMap<String, Vec<Arc<Cohort>>> = BTreeMap::new();
+    {
         let Ok(pools) = POOLS.lock() else { return };
-        pools
-            .active
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect()
-    };
-    for ((pool, _area), cohort) in active {
-        if let Err(e) = cohort.clean_shutdown(mount.clone()) {
+        for ((pool, _area), cohort) in &pools.active {
+            by_pool
+                .entry(pool.clone())
+                .or_default()
+                .push(cohort.clone());
+        }
+    }
+    for (pool, cohorts) in by_pool {
+        if let Err(e) = Cohort::clean_shutdown_pool(&pool, &cohorts, mount.clone()) {
             tracing::warn!(
                 %pool,
                 %e,
-                "Smart writer clean shutdown incomplete; renewal will be required"
+                "Smart writer clean shutdown incomplete; all durable epochs preserved for offline verification"
             );
         }
     }

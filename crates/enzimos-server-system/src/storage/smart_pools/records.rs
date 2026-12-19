@@ -209,6 +209,14 @@ impl Layout {
         self.writers_active.is_some() || !self.active_writer_homes.is_empty()
     }
 
+    pub fn active_writer_home_ids(&self) -> BTreeSet<String> {
+        let mut set: BTreeSet<String> = self.active_writer_homes.keys().cloned().collect();
+        if let Some((_, area)) = &self.writers_active {
+            set.insert(area.clone());
+        }
+        set
+    }
+
     pub fn writer_epoch_for(&self, fs_uuid: &str) -> Option<&str> {
         if let Some(epoch) = self.active_writer_homes.get(fs_uuid) {
             return Some(epoch.as_str());

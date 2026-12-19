@@ -865,10 +865,7 @@ impl Store {
                 } else if !rescue
                     && !pool_degraded
                     && verified.status.writable
-                    && layout
-                        .writers_active
-                        .as_ref()
-                        .is_some_and(|(_, area)| area == &a.fs_uuid)
+                    && layout.writer_epoch_for(&a.fs_uuid).is_some()
                     && verified.paths.iter().all(|lv| {
                         command("btrfs", &["inspect-internal", "dump-super", lv])
                             .and_then(|sb| super::growth::field(&sb, "log_root"))
@@ -892,6 +889,11 @@ impl Store {
                 }
             } else {
                 require(!rescue, "rescue requires an unmounted area")?;
+                let allowed_refs = verified.paths.iter().map(String::as_str).collect::<Vec<_>>();
+                require(
+                    super::readiness::verify_mount_backing_device_in_set(&dir, &allowed_refs)?,
+                    "reused area backing device mismatch",
+                )?;
                 if readonly {
                     protect(&dir, &a.fs_uuid)?;
                 }

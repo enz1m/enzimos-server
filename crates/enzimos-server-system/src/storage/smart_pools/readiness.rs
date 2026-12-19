@@ -335,6 +335,28 @@ pub fn withdraw(id: &str) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn stop_area_folders(pool: &str, area: &str) -> Result<()> {
+    let ids = {
+        let _lock = runtime()?;
+        tracked()?
+    };
+    let mut result = Ok(());
+    for id in ids {
+        match read(&id) {
+            Ok(b) if b.validate(&id).is_ok() && (b.pool_id != pool || b.folder.area != area) => {
+                continue;
+            }
+            Err(e) => result = Err(e),
+            _ => {}
+        }
+        // An unreadable binding cannot safely be attributed to another area.
+        if let Err(e) = stop(&id) {
+            result = Err(e);
+        }
+    }
+    result
+}
+
 pub(super) fn stop_pool(pool: &str) -> Result<()> {
     let ids = {
         let _lock = runtime()?;
@@ -944,6 +966,19 @@ pub(super) fn writer_binding(
             && layout.writer_epoch_for(&f.area).is_some(),
         "stale writer binding",
     )?;
+    if let Some(area) = layout.areas.iter().find(|a| a.fs_uuid == f.area) {
+        let allowed = layout
+            .members
+            .iter()
+            .filter(|m| area.legs.contains(&m.records_guid))
+            .map(|m| super::activation::lv_path(&head.pool, m, &area.fs_uuid))
+            .collect::<Vec<_>>();
+        let allowed_refs = allowed.iter().map(String::as_str).collect::<Vec<_>>();
+        require(
+            verify_mount_backing_device_in_set(&target(&layout.name, &f.name), &allowed_refs)?,
+            "export backing device mismatch",
+        )?;
+    }
     let account = nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(request.uid))
         .map_err(unavailable)?
         .ok_or_else(|| invalid("missing Unix identity"))?;

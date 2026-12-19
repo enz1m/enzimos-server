@@ -1530,6 +1530,9 @@ impl Operation {
                     .map(|f| f.area.clone())
                     .ok_or_else(|| invalid("missing folder"))?;
                 let retiring = super::writers::cohort::Cohort::lookup_home(id, &folder_area);
+                let has_siblings = super::writers::cohort::Cohort::lookup_all(id)
+                    .iter()
+                    .any(|c| c.area != folder_area);
                 if let Some(c) = &retiring {
                     require(c.head()? == base, "writer policy changed")?;
                     require(c.close_admission()?, "writer still executing")?;
@@ -1537,7 +1540,11 @@ impl Operation {
                     // disconnect workers waiting for an admission response.
                     drop(s);
                     drop(priority);
-                    super::readiness::stop_pool(id)?;
+                    if has_siblings {
+                        super::readiness::stop_area_folders(id, &folder_area)?;
+                    } else {
+                        super::readiness::stop_pool(id)?;
+                    }
                     s = Store::for_dispatch(self.mount.clone())?;
                     require(
                         c.head()? == base && self.review(&s, params)? == *plan,
@@ -1554,7 +1561,11 @@ impl Operation {
                     &base, layout, &folder, &accounts, params, &digest, &disks,
                 )?;
                 drop(disks);
-                let _ = super::readiness::advance_writers(&base, &r, &next);
+                if has_siblings {
+                    super::readiness::advance_writers(&base, &r, &next)?;
+                } else {
+                    let _ = super::readiness::advance_writers(&base, &r, &next);
+                }
                 super::writers::cohort::Cohort::advance_pool_heads(id, &r);
                 let edit = params.get("editors").is_some();
                 let (next, r) = if let Some(c) = retiring {

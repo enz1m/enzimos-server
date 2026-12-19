@@ -136,6 +136,8 @@ pub fn parse_fixed_usage(usage_out: &str) -> Result<(u64, u64, u64)> {
             meta_dup = Some(2);
         } else if t.starts_with("Metadata,RAID1C3:") {
             meta_dup = Some(3);
+        } else if t.starts_with("Metadata,") {
+            return Err(invalid("unsupported Metadata profile in btrfs usage"));
         } else if t.starts_with("Data,DUP:") {
             data_dup = Some(2);
         } else if t.starts_with("Data,single:") {
@@ -144,6 +146,8 @@ pub fn parse_fixed_usage(usage_out: &str) -> Result<(u64, u64, u64)> {
             data_dup = Some(2);
         } else if t.starts_with("Data,RAID1C3:") {
             data_dup = Some(3);
+        } else if t.starts_with("Data,") {
+            return Err(invalid("unsupported Data profile in btrfs usage"));
         }
     }
     Ok((
@@ -457,7 +461,12 @@ impl super::Store {
                         "writer growth made no measurable progress",
                     )?;
                     previous = Some(delta);
+                    let prev = current.clone();
                     current = self.grow_for_writers(&current, area, delta, held)?;
+                    if !super::cohort::Cohort::lookup_all(&current.pool).is_empty() {
+                        let next_layout = self.verified_layout(&current.pool)?;
+                        super::super::readiness::advance_writers(&prev, &current, &next_layout)?;
+                    }
                     super::cohort::Cohort::advance_pool_heads(&current.pool, &current);
                     // One speculative allocation per sample. Never keep
                     // growing to chase an unavailable metadata chunk.
@@ -731,4 +740,9 @@ Metadata,DUP: Size:33554432B, Used:262144B (0.78%)
 ";
     assert_eq!(parse_fixed_usage(sample).unwrap(), (134_217_728, 2, 1));
     assert!(parse_fixed_usage("incomplete output").is_err());
+    // Unrecognized additional profile alongside recognized ones must fail closed.
+    let unknown_profile = format!("{sample}Data,RAID5: Size:33554432B, Used:0B (0.00%)\n");
+    assert!(parse_fixed_usage(&unknown_profile).is_err());
+    let unknown_meta = format!("{sample}Metadata,RAID1C4: Size:33554432B, Used:0B (0.00%)\n");
+    assert!(parse_fixed_usage(&unknown_meta).is_err());
 }

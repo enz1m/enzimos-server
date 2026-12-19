@@ -117,12 +117,13 @@ impl WriterHome {
     }
 }
 
-pub fn area_has_attached_cache(layout: &Layout, area: &Area) -> bool {
+/// Exclude ANY area with an active or bypassed cache attachment record until Part (b).
+pub fn area_has_cache_attachment(layout: &Layout, area: &Area) -> bool {
     let bare = area.fs_uuid.replace('-', "");
-    layout.cache_attachments.iter().any(|c| {
-        (c.home_id == bare || c.home_id == area.fs_uuid)
-            && matches!(c.ownership, super::ssd_tier::CacheOwnership::Attached { .. })
-    })
+    layout
+        .cache_attachments
+        .iter()
+        .any(|c| c.home_id == bare || c.home_id == area.fs_uuid)
 }
 
 pub fn is_growable_area(area: &Area) -> bool {
@@ -138,7 +139,7 @@ pub fn is_unsafe_single_area(area: &Area) -> bool {
 }
 
 pub fn eligible(layout: &Layout, area: &Area) -> bool {
-    if area_has_attached_cache(layout, area) {
+    if area_has_cache_attachment(layout, area) {
         return false;
     }
     let expected_legs = if is_unsafe_single_area(area) {
@@ -293,6 +294,52 @@ fn automatic_growth_uses_the_last_step_and_preserves_safe_existing_capacity() {
     assert_eq!(capacity(0, u64::MAX, u64::MAX, [u64::MAX; 2]), Full);
 }
 
+/// Pure guard requiring the verified home UUID set to equal the durable active writer set.
+pub fn require_all_durable_homes_verified(
+    durable: &BTreeSet<String>,
+    verified: &BTreeSet<String>,
+) -> Result<()> {
+    require(
+        !durable.is_empty() && durable == verified,
+        "not all durable writer homes passed replica verification",
+    )
+}
+
+/// Derive the target area UUID from a growth job's `Extend` steps so multi-home pools
+/// apply interrupted-resize exceptions ONLY to the growing home and verify siblings normally.
+pub(super) fn growth_target_area(job: &super::jobs::Job) -> Option<String> {
+    let mut found: Option<String> = None;
+    for step in &job.steps {
+        if let super::jobs::Step::Extend { area, .. } = step {
+            if let Some(ref prev) = found
+                && prev != area
+            {
+                return None;
+            }
+            found = Some(area.clone());
+        }
+    }
+    found
+}
+
+#[test]
+fn pool_closure_requires_exact_set_of_durable_writer_homes() {
+    let a = "00000000-0000-0000-0000-00000000000a".to_owned();
+    let b = "00000000-0000-0000-0000-00000000000b".to_owned();
+    let both = BTreeSet::from([a.clone(), b.clone()]);
+    let only_a = BTreeSet::from([a.clone()]);
+    let only_b = BTreeSet::from([b.clone()]);
+    let empty = BTreeSet::new();
+
+    // Missing sibling B (or A) MUST refuse — never clear any epoch on partial verification!
+    assert!(require_all_durable_homes_verified(&both, &only_a).is_err());
+    assert!(require_all_durable_homes_verified(&both, &only_b).is_err());
+    assert!(require_all_durable_homes_verified(&empty, &empty).is_err());
+    // Exact match passes (both single-home legacy and multi-home).
+    assert!(require_all_durable_homes_verified(&both, &both).is_ok());
+    assert!(require_all_durable_homes_verified(&only_a, &only_a).is_ok());
+}
+
 impl Store {
     pub(super) fn persist_epoch_update(
         &mut self,
@@ -386,29 +433,158 @@ impl Store {
         })
     }
 
-    /// Home-scoped writer epoch closure: removes ONLY `area` from `active_writer_homes`
-    /// while preserving any sibling cohorts open in the same pool.
+    /// Home-scoped writer epoch closure: verifies `area`'s replicas offline (sync, remount ro,
+    /// backing-device check, equal superblock generations, log_root == 0, device stats, scrub)
+    /// BEFORE clearing ONLY `area` from `active_writer_homes`. Preserves sibling epochs untouched!
     pub(super) fn close_writer_home_epoch(
         &mut self,
         base: &Revision,
         area: &str,
         observed: u64,
     ) -> Result<Revision> {
+        use super::linux::{command, mounted};
         let layout = self.verified_layout(&base.pool)?;
         super::jobs::verify_layout(base, &layout)?;
         require(
-            layout.writer_epoch_for(area).is_some(),
-            "writer home not active",
+            layout.writer_epoch_for(area).is_some() && !activation::degraded(&layout),
+            "writer home not active or pool degraded",
+        )?;
+        let a = layout
+            .areas
+            .iter()
+            .find(|a| a.fs_uuid == area)
+            .ok_or_else(|| invalid("missing writer home for closure"))?
+            .clone();
+        for folder in layout.folders.iter().filter(|f| f.area == area) {
+            require(
+                super::linux::inactive(&folder.id)?,
+                "folder in retiring home still published",
+            )?;
+        }
+        let root = activation::path(&base.pool, area);
+        require(mounted(&root, area, 5)?, "retiring home unmounted")?;
+        command("btrfs", &["filesystem", "sync", &root])?;
+        command("mount", &["-o", "remount,ro", &root])?;
+        require(
+            mounted(&root, area, 5)? && activation::option(&root, "ro")?,
+            "retiring home remount ro failed",
+        )?;
+        self.verify_single_home_replicas(&base.pool, &layout, &a, None)?;
+        require(
+            cohort::pool_loss_version(&base.pool)? == observed,
+            "loss during home writer verification",
         )?;
         let area_owned = area.to_owned();
         let closed = self.persist_epoch_update(base, &layout, move |next| {
             next.clear_writer_home(&area_owned);
         })?;
         require(
-            cohort::offline_generation(&base.pool)? == observed,
-            "loss during writer closure",
+            cohort::pool_loss_version(&base.pool)? == observed,
+            "loss during home writer closure",
         )?;
+        let _ = command("mount", &["-o", "remount,rw", &root]);
         Ok(closed)
+    }
+
+    /// Verify a single offline read-only writer home's replicas (backing device, probe,
+    /// equal superblock generation, log_root == 0, device stats == 0, read-only btrfs scrub).
+    pub(super) fn verify_single_home_replicas(
+        &self,
+        pool: &str,
+        layout: &Layout,
+        a: &Area,
+        growing_for_this_area: Option<&super::jobs::Job>,
+    ) -> Result<()> {
+        use super::linux::{command, mounted};
+        let root = activation::path(pool, &a.fs_uuid);
+        require(
+            mounted(&root, &a.fs_uuid, 5)? && activation::option(&root, "ro")?,
+            "verification requires offline read-only area",
+        )?;
+        require(eligible(layout, a), "ineligible writer home")?;
+        let checkpoint = || -> Result<(u64, String)> {
+            let live = activation::probe(pool, layout, a)?;
+            require(
+                live.status.writable
+                    && (live.bindings == a.devices || growing_for_this_area.is_some()),
+                "unverified recovery legs",
+            )?;
+            let allowed_refs: Vec<&str> = live.paths.iter().map(String::as_str).collect();
+            require(
+                super::readiness::verify_mount_backing_device_in_set(&root, &allowed_refs)?,
+                "recovery root backing device mismatch",
+            )?;
+            if let Some(job) = growing_for_this_area {
+                let mut seen = std::collections::BTreeSet::new();
+                for step in &job.steps {
+                    if let super::jobs::Step::Extend {
+                        member, area, from, ..
+                    } = step
+                    {
+                        require(
+                            area == &a.fs_uuid
+                                && seen.insert(member)
+                                && a.devices.get(member).is_some_and(|d| d.bytes == *from)
+                                && growth::run(job, step, false)?
+                                    != super::jobs::Observation::Ambiguous,
+                            "unrecognized interrupted resize",
+                        )?;
+                    }
+                }
+                require(seen.len() == a.legs.len(), "incomplete growth ledger")?;
+            }
+            let mut generation = None;
+            for member in layout
+                .members
+                .iter()
+                .filter(|m| a.legs.contains(&m.records_guid))
+            {
+                super::linux::open_pv(member)?
+                    .sync_all()
+                    .map_err(super::unavailable)?;
+                let lv = activation::lv_path(pool, member, &a.fs_uuid);
+                let sb = command("btrfs", &["inspect-internal", "dump-super", &lv])?;
+                let (devid, uuid) = activation::super_identity(&sb, &a.fs_uuid)?;
+                require(
+                    a.devices
+                        .get(&member.records_guid)
+                        .is_some_and(|d| d.devid == devid && d.uuid == uuid),
+                    "recovery device changed",
+                )?;
+                let g = super::growth::field(&sb, "generation")?;
+                require(
+                    g > 0 && generation.replace(g).is_none_or(|old| old == g),
+                    "writer replicas disagree",
+                )?;
+                require(
+                    super::growth::field(&sb, "log_root")? == 0,
+                    "pending log requires offline recovery",
+                )?;
+            }
+            command("btrfs", &["device", "stats", "-c", &root])?;
+            let mount_id = command("findmnt", &["-rn", "-o", "ID", "--mountpoint", &root])?;
+            require(
+                mounted(&root, &a.fs_uuid, 5)? && activation::option(&root, "ro")?,
+                "recovery mount changed",
+            )?;
+            Ok((
+                generation.ok_or_else(|| invalid("missing writer generation"))?,
+                mount_id,
+            ))
+        };
+        let before = checkpoint()?;
+        super::pause("writer-verify");
+        command("btrfs", &["scrub", "start", "-B", "-r", &root])?;
+        require(
+            super::linux::clean_scrub(&command("btrfs", &["scrub", "status", &root])?),
+            "writer verification incomplete",
+        )?;
+        require(
+            checkpoint()? == before,
+            "writer checkpoint changed during verification",
+        )?;
+        self.check_loss(pool)?;
+        Ok(())
     }
 
     /// Verification is deliberately offline. The broker drains before
@@ -432,10 +608,11 @@ impl Store {
         observed: u64,
         growing: Option<&super::jobs::Job>,
     ) -> Result<()> {
-        use super::linux::{command, mounted};
+        use super::linux::mounted;
         super::jobs::verify_layout(base, layout)?;
+        let durable = layout.active_writer_home_ids();
         require(
-            layout.writers_active.is_some() && !activation::degraded(layout),
+            !durable.is_empty() && !activation::degraded(layout),
             "no complete writer cohort",
         )?;
         for folder in &layout.folders {
@@ -444,97 +621,32 @@ impl Store {
                 "folder still published",
             )?;
         }
-        let mut checked = 0;
+        let growing_area = growing.and_then(growth_target_area);
+        if growing.is_some() {
+            require(
+                growing_area.as_deref().is_some_and(|g| durable.contains(g)),
+                "growth job does not match an active writer home",
+            )?;
+        }
+        let mut verified = BTreeSet::new();
         for a in &layout.areas {
             let root = activation::path(&base.pool, &a.fs_uuid);
             require(
                 mounted(&root, &a.fs_uuid, 5)? && activation::option(&root, "ro")?,
                 "verification requires offline read-only areas",
             )?;
-            if !eligible(layout, a) || layout.writer_epoch_for(&a.fs_uuid).is_none() {
+            if !durable.contains(&a.fs_uuid) {
                 continue;
             }
-            let checkpoint = || -> Result<(u64, String)> {
-                let live = activation::probe(&base.pool, layout, a)?;
-                require(
-                    live.status.writable && (live.bindings == a.devices || growing.is_some()),
-                    "unverified recovery legs",
-                )?;
-                if let Some(job) = growing {
-                    // Only recorded old, LV-only and fully grown sizes are
-                    // admissible. probe already checked the device identities.
-                    let mut seen = std::collections::BTreeSet::new();
-                    for step in &job.steps {
-                        if let super::jobs::Step::Extend {
-                            member, area, from, ..
-                        } = step
-                        {
-                            require(
-                                area == &a.fs_uuid
-                                    && seen.insert(member)
-                                    && a.devices.get(member).is_some_and(|d| d.bytes == *from)
-                                    && growth::run(job, step, false)?
-                                        != super::jobs::Observation::Ambiguous,
-                                "unrecognized interrupted resize",
-                            )?;
-                        }
-                    }
-                    require(seen.len() == a.legs.len(), "incomplete growth ledger")?;
-                }
-                let mut generation = None;
-                for member in layout
-                    .members
-                    .iter()
-                    .filter(|m| a.legs.contains(&m.records_guid))
-                {
-                    super::linux::open_pv(member)?
-                        .sync_all()
-                        .map_err(super::unavailable)?;
-                    let lv = activation::lv_path(&base.pool, member, &a.fs_uuid);
-                    let sb = command("btrfs", &["inspect-internal", "dump-super", &lv])?;
-                    let (devid, uuid) = activation::super_identity(&sb, &a.fs_uuid)?;
-                    require(
-                        a.devices
-                            .get(&member.records_guid)
-                            .is_some_and(|d| d.devid == devid && d.uuid == uuid),
-                        "recovery device changed",
-                    )?;
-                    let g = super::growth::field(&sb, "generation")?;
-                    require(
-                        g > 0 && generation.replace(g).is_none_or(|old| old == g),
-                        "writer replicas disagree",
-                    )?;
-                    require(
-                        super::growth::field(&sb, "log_root")? == 0,
-                        "pending log requires offline recovery",
-                    )?;
-                }
-                command("btrfs", &["device", "stats", "-c", &root])?;
-                let mount_id = command("findmnt", &["-rn", "-o", "ID", "--mountpoint", &root])?;
-                require(
-                    mounted(&root, &a.fs_uuid, 5)? && activation::option(&root, "ro")?,
-                    "recovery mount changed",
-                )?;
-                Ok((
-                    generation.ok_or_else(|| invalid("missing writer generation"))?,
-                    mount_id,
-                ))
+            let job_for_area = if growing_area.as_deref() == Some(a.fs_uuid.as_str()) {
+                growing
+            } else {
+                None
             };
-            let before = checkpoint()?;
-            super::pause("writer-verify");
-            command("btrfs", &["scrub", "start", "-B", "-r", &root])?;
-            require(
-                super::linux::clean_scrub(&command("btrfs", &["scrub", "status", &root])?),
-                "writer verification incomplete",
-            )?;
-            require(
-                checkpoint()? == before,
-                "writer checkpoint changed during verification",
-            )?;
-            self.check_loss(&base.pool)?;
-            checked += 1;
+            self.verify_single_home_replicas(&base.pool, layout, a, job_for_area)?;
+            verified.insert(a.fs_uuid.clone());
         }
-        require(checked != 0, "no qualified writer replicas")?;
+        require_all_durable_homes_verified(&durable, &verified)?;
         require(
             cohort::offline_generation(&base.pool)? == observed,
             "loss during writer verification",
@@ -548,10 +660,8 @@ impl Store {
             .base
             .as_ref()
             .ok_or_else(|| invalid("missing growth base"))?;
-        let (_, area) = job
-            .layout
-            .writers_active
-            .clone()
+        let area = growth_target_area(&job)
+            .or_else(|| job.layout.writers_active.as_ref().map(|(_, a)| a.clone()))
             .ok_or_else(|| invalid("missing writer epoch"))?;
         let h = self.history(&pool)?;
         if h.decided_job(&job) {
@@ -612,12 +722,12 @@ impl Store {
         let observed = observed?;
         if let Some(job) = self.pending_job(pool)?
             && job.operation == SmartOperation::SmartPoolGrow
-            && job.layout.writers_active.is_some()
+            && !job.layout.active_writer_home_ids().is_empty()
         {
             self.replay_writer_growth(job, observed)?;
         }
         if let super::Assembly::Ready { revision, layout } = self.reconcile(pool)?
-            && layout.writers_active.is_some()
+            && !layout.active_writer_home_ids().is_empty()
         {
             super::readiness::detach_folders(&layout)?;
             self.verify_writer_epoch(&revision, observed)?;
