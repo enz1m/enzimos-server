@@ -216,6 +216,32 @@ pub(super) fn prepare(plan: &Plan, id: &str) -> Result<()> {
     Ok(())
 }
 
+fn check_no_nested_mounts(root: &Path, dataset: &str, mountinfo: &str) -> Result<()> {
+    for line in mountinfo.lines() {
+        let mut fields = line.split_whitespace();
+        let mroot = fields.nth(3).ok_or("Mount table unavailable")?;
+        let point = fields
+            .next()
+            .ok_or("Mount table unavailable")?
+            .replace("\\040", " ")
+            .replace("\\134", "\\");
+        let p = Path::new(&point);
+        if p.starts_with(root)
+            && (p != root || mroot != "/" || !line.contains(&format!(" - zfs {dataset} ")))
+        {
+            return Err("Nested or unexpected mount under app data root".into());
+        }
+    }
+    Ok(())
+}
+
+fn check_data_identity(root: (u64, u64), folder: (u64, u64)) -> Result<()> {
+    if folder.0 != root.0 || folder.1 == root.1 {
+        return Err("App data folder crossed a mount boundary".into());
+    }
+    Ok(())
+}
+
 pub(super) fn verify(plan: &Plan, id: &str) -> Result<Vec<File>> {
     let (data, mut pins) = resolve(&plan.id, &plan.stack)?;
     if data != plan.storage
@@ -224,6 +250,12 @@ pub(super) fn verify(plan: &Plan, id: &str) -> Result<Vec<File>> {
     {
         return Err("Storage identity changed, review again".into());
     }
+    let root_path = Path::new(&data.root);
+    let (root_file, root_id) = boundary::directory(root_path).map_err(|e| e.1)?;
+    let mountinfo =
+        std::fs::read_to_string("/proc/self/mountinfo").map_err(|_| "Mount table unavailable")?;
+    check_no_nested_mounts(root_path, &data.dataset, &mountinfo)?;
+    pins.push(root_file);
     quota(
         plan,
         pool(&StateFiles::system(), &plan.stack.pool)?.0,
@@ -232,7 +264,8 @@ pub(super) fn verify(plan: &Plan, id: &str) -> Result<Vec<File>> {
     for (key, s) in &plan.stack.services {
         for (m, path) in s.mounts.iter().zip(&data.paths[key]) {
             if m.kind == Kind::Data {
-                let (folder, _) = boundary::directory(Path::new(path)).map_err(|e| e.1)?;
+                let (folder, folder_id) = boundary::directory(Path::new(path)).map_err(|e| e.1)?;
+                check_data_identity(root_id, folder_id)?;
                 if folder.metadata().map_err(|_| "Folder unavailable")?.uid() != plan.users[key] {
                     return Err("App data ownership changed".into());
                 }
@@ -363,4 +396,37 @@ pub(super) fn delete_data(plan: &Plan, id: &str) -> Result<()> {
             Ok(())
         })
         .map_err(|_| "Cannot update dataset inventory".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn data_root_rejects_nested_and_foreign_mounts_and_device_crossings() {
+        let root = Path::new("/srv/pools/vault/app-custom-1");
+        let zfs_ok = "101 20 0:50 / /srv/pools/vault/app-custom-1 rw - zfs vault/app-custom-1 rw\n";
+        assert!(check_no_nested_mounts(root, "vault/app-custom-1", zfs_ok).is_ok());
+
+        let btrfs_root = Path::new("/srv/pools/fast/app-custom-1");
+        let btrfs_ok = "102 20 0:51 / /srv/pools/fast rw - btrfs /dev/sda1 rw\n";
+        assert!(check_no_nested_mounts(btrfs_root, "fast/app-custom-1", btrfs_ok).is_ok());
+
+        let nested = format!(
+            "{zfs_ok}103 101 0:99 /etc /srv/pools/vault/app-custom-1/web rw - ext4 /dev/vda1 rw\n"
+        );
+        assert!(check_no_nested_mounts(root, "vault/app-custom-1", &nested).is_err());
+
+        let bind_at_root =
+            "104 20 0:50 /sub /srv/pools/vault/app-custom-1 rw - zfs vault/app-custom-1 rw\n";
+        assert!(check_no_nested_mounts(root, "vault/app-custom-1", bind_at_root).is_err());
+
+        let foreign_at_root =
+            "105 20 0:52 / /srv/pools/vault/app-custom-1 rw - zfs vault/other rw\n";
+        assert!(check_no_nested_mounts(root, "vault/app-custom-1", foreign_at_root).is_err());
+
+        assert!(check_data_identity((50, 10), (50, 11)).is_ok());
+        assert!(check_data_identity((50, 10), (51, 11)).is_err());
+        assert!(check_data_identity((50, 10), (50, 10)).is_err());
+    }
 }
