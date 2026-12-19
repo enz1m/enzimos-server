@@ -480,14 +480,6 @@ import-counts = { $data ->
     [one] {" · 1 parity disk (not connected)"}
    *[other] {" · "}{ $gone } parity disks (not connected)
 }
-}{ $missing ->
-    [0] {""}
-   *[other] {" ("}{ $missing } missing{")"}
-}{ $untouched ->
-    [0] {""}
-    [one] {" · 1 parity disk"}
-   *[other] {" · "}{ $untouched } parity disks
-}
 import-untouched = Left untouched
 import-read-only = Read-only
 import-shared-as = Shared read-only as { $shares }
@@ -525,7 +517,6 @@ import-dataset-locked-children = Encrypted · locked. Its files and the { $child
     [one] dataset inside
    *[other] { $children } datasets inside
 } aren't shown until you unlock it.
-}, so their files aren't shown
 import-dataset-unlock = Unlock…
 import-dataset-unlock-title = Unlock { $name }
 import-dataset-unlock-passphrase = Enter the passphrase you set for this dataset. Its files become read-only shares; nothing on the disks changes. The passphrase isn't stored, so you'll enter it again after the server restarts.
