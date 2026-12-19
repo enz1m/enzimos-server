@@ -86,7 +86,8 @@ export function parse(raw:string,name:string,pool:string){
   if(new TextEncoder().encode(raw).length>131072)throw Error("Limit imports to 128 KiB.");
   const notes:string[]=[],errors:string[]=[];
   const data=/^docker\s+run\s/.test(raw.trim())?docker(raw.trim(),notes):compose(raw);
-  const stack:Stack={version:1,name,pool,dataGib:10,services:Object.create(null),registries:[]};
+  const services = new Map<string, Service>();
+  const stack:Stack={version:1,name,pool,dataGib:10,services:{},registries:[]};
   for(const k of Object.keys(data))if(!["services","volumes"].includes(k))errors.push(k+" is unsupported. Use only services and named volumes.");
   if(data.volumes!==undefined){
     if(!map(data.volumes))errors.push("Declare volumes by name.");
@@ -97,7 +98,7 @@ export function parse(raw:string,name:string,pool:string){
     if(!map(body)||typeof body.image!=="string"){errors.push(key+" needs an image.");continue;}
     if(!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(key)||["constructor","prototype"].includes(key)){errors.push("Use simple lowercase service names.");continue;}
     const s=service(body.image);
-    stack.services[key]=s;
+    services.set(key,s);
     for(const [field,v] of Object.entries(body)){
       const expect=(condition:boolean,hint:string)=>{if(!condition)throw Error(hint);};
       try{
@@ -150,5 +151,6 @@ export function parse(raw:string,name:string,pool:string){
     if(full(s))notes.push(key+" needs Full access (root).");
   }
   if(errors.length)throw Error(errors.join("\n"));
+  stack.services=Object.fromEntries(services);
   return {stack,notes};
 }

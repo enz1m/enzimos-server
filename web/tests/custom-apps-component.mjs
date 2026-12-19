@@ -1,0 +1,178 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { Window } from "happy-dom";
+import { build } from "vite";
+import { svelte } from "@sveltejs/vite-plugin-svelte";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(here, "..");
+const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "enzimos-custom-apps-test-"));
+
+try {
+  const entry = path.join(outDir, "entry.js");
+  fs.writeFileSync(
+    entry,
+    `export { mount, unmount, flushSync } from "svelte";\nexport { default as CustomApps } from ${JSON.stringify(path.join(root, "src/pages/apps/CustomApps.svelte"))};\n`
+  );
+  await build({
+    configFile: false,
+    root,
+    logLevel: "silent",
+    plugins: [svelte()],
+    build: {
+      outDir: path.join(outDir, "dist"),
+      emptyOutDir: true,
+      minify: false,
+      lib: {
+        entry,
+        formats: ["es"],
+        fileName: () => "bundle.mjs",
+      },
+    },
+  });
+
+  const win = new Window({ url: "https://localhost/" });
+  const globals = {
+    window: win,
+    document: win.document,
+    navigator: win.navigator,
+    HTMLElement: win.HTMLElement,
+    HTMLInputElement: win.HTMLInputElement,
+    HTMLTextAreaElement: win.HTMLTextAreaElement,
+    HTMLSelectElement: win.HTMLSelectElement,
+    Node: win.Node,
+    Element: win.Element,
+    DocumentFragment: win.DocumentFragment,
+    Comment: win.Comment,
+    Text: win.Text,
+    Event: win.Event,
+    CustomEvent: win.CustomEvent,
+    MouseEvent: win.MouseEvent,
+    InputEvent: win.InputEvent,
+    KeyboardEvent: win.KeyboardEvent,
+    MutationObserver: win.MutationObserver,
+    requestAnimationFrame: (cb) => setTimeout(cb, 0),
+    cancelAnimationFrame: (id) => clearTimeout(id),
+    fetch: async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => "application/json" },
+      json: async () => ({
+        apps: [],
+        pools: ["tank"],
+        shares: ["media"],
+        enabled: true,
+      }),
+      text: async () =>
+        JSON.stringify({
+          apps: [],
+          pools: ["tank"],
+          shares: ["media"],
+          enabled: true,
+        }),
+    }),
+  };
+  for (const [k, v] of Object.entries(globals)) {
+    Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true });
+  }
+
+  const mod = await import(pathToFileURL(path.join(outDir, "dist/bundle.mjs")).href);
+  const { mount, unmount, flushSync, CustomApps } = mod;
+  const target = win.document.createElement("div");
+  win.document.body.appendChild(target);
+  const app = mount(CustomApps, { target });
+  await new Promise((r) => setTimeout(r, 20));
+  flushSync();
+
+  const button = (label) => {
+    const el = [...target.querySelectorAll("button")].find(
+      (b) => b.textContent?.trim() === label
+    );
+    assert.ok(el, `button "${label}" not found`);
+    return el;
+  };
+  const inputByLabel = (prefix) => {
+    const label = [...target.querySelectorAll("label")].find((l) =>
+      l.textContent?.trim().startsWith(prefix)
+    );
+    assert.ok(label, `label "${prefix}" not found`);
+    const input = label.querySelector("input, textarea, select");
+    assert.ok(input, `control for "${prefix}" not found`);
+    return input;
+  };
+  const setVal = (el, value) => {
+    el.value = value;
+    el.dispatchEvent(new win.Event("input", { bubbles: true }));
+    el.dispatchEvent(new win.Event("change", { bubbles: true }));
+    flushSync();
+  };
+
+  // Import the example via the UI.
+  button("Paste from README").click();
+  flushSync();
+  button("Use example").click();
+  flushSync();
+  button("Check and convert").click();
+  flushSync();
+
+  // Add a folder and verify the new row renders reactively.
+  assert.equal(
+    [...target.querySelectorAll("button")].filter(
+      (b) => b.textContent?.trim() === "Remove folder"
+    ).length,
+    0
+  );
+  button("Add folder").click();
+  flushSync();
+  assert.equal(
+    [...target.querySelectorAll("button")].filter(
+      (b) => b.textContent?.trim() === "Remove folder"
+    ).length,
+    1,
+    "Add folder must render a new mount row after import"
+  );
+
+  // Edit the folder's source and destination.
+  const srcInput = inputByLabel("Source");
+  const dstInput = inputByLabel("Destination");
+  setVal(srcInput, "webdata");
+  setVal(dstInput, "/www");
+  assert.equal(srcInput.value, "webdata");
+  assert.equal(dstInput.value, "/www");
+
+  // Remove the folder and verify it disappears.
+  button("Remove folder").click();
+  flushSync();
+  assert.equal(
+    [...target.querySelectorAll("button")].filter(
+      (b) => b.textContent?.trim() === "Remove folder"
+    ).length,
+    0,
+    "Remove folder must remove the mount row"
+  );
+
+  // Change image to a non-default registry and verify derived registry confirmation appears.
+  const imgInput = inputByLabel("Image and tag");
+  assert.ok(!target.textContent.includes("quay.io"));
+  setVal(imgInput, "quay.io/example/demo:1");
+  assert.ok(
+    target.textContent.includes("Also contact quay.io over HTTPS for this review."),
+    "Changing imported service image must update derived registry list"
+  );
+
+  // Change back to a default registry and verify the confirmation disappears.
+  setVal(imgInput, "busybox:1.37");
+  assert.ok(
+    !target.textContent.includes("Also contact quay.io"),
+    "Changing back to default registry must clear derived registry list"
+  );
+
+  unmount(app);
+  await win.happyDOM.close();
+  console.log("CustomApps component reactivity checks passed");
+} finally {
+  fs.rmSync(outDir, { recursive: true, force: true });
+}

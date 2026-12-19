@@ -22,4 +22,6 @@ for(const raw of [
   "services: {app: {image: a, environment: [__proto__=x]}}",
   "services: {app: {image: a, ports: [{target: 80, mode: host}]}}",
 ]) assert.throws(()=>convert(raw));
+assert.equal(Object.getPrototypeOf(run.stack.services), Object.prototype);
+await import("./custom-apps-component.mjs");
 console.log("Custom import checks passed");
