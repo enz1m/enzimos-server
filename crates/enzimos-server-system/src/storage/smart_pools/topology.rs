@@ -44,7 +44,7 @@ pub(super) fn plan(l: &Layout, p: &Value, kind: &str) -> Result<(SmartOperation,
             .find(|m| p["target"] == m.records_guid)
             .ok_or_else(|| invalid("enroll a spare first"))?;
         require(
-            m.records_guid != source && !l.areas.iter().any(|a| a.legs.contains(&m.records_guid)),
+            m.records_guid != source && !member_in_use(l, &m.records_guid),
             "target is not a spare",
         )?;
         if op == SmartPoolDiskRejoin {
@@ -55,6 +55,25 @@ pub(super) fn plan(l: &Layout, p: &Value, kind: &str) -> Result<(SmartOperation,
         }
         Some(m.records_guid.clone())
     };
+    // Blocker #5: Stage A disk retirement/replacement must never silently retire a
+    // parity-set member or an Exact-pinned member without explicit parity/pin handling.
+    require(
+        !l.parity_sets
+            .iter()
+            .any(|ps| ps.members.iter().any(|pm| pm.member_guid == source)),
+        "disk participates in a parity set; replace or evacuate the parity set first",
+    )?;
+    if target.is_none() {
+        require(
+            !l.areas.iter().any(|a| {
+                matches!(
+                    &a.policy,
+                    Some(pol) if matches!(&pol.scope, super::policy::DiskScope::Exact { members } if members.contains(source))
+                )
+            }),
+            "disk is pinned by an Exact folder policy; update that folder's disks first",
+        )?;
+    }
     let mut steps = Vec::new();
     for a in l.areas.iter().filter(|a| a.devices.contains_key(source)) {
         let n = a.legs.len() - usize::from(target.is_none());
@@ -657,8 +676,16 @@ impl Store {
                     .iter_mut()
                     .find(|a| a.fs_uuid == *id)
                     .ok_or_else(|| invalid("unknown area"))?;
-                *a = outcome(j, a, source, target.as_deref())?
+                let mut updated = outcome(j, a, source, target.as_deref())?
                     .ok_or_else(|| invalid("relocation not verified"))?;
+                if let Some(pol) = &mut updated.policy
+                    && let super::policy::DiskScope::Exact { members } = &mut pol.scope
+                    && members.remove(source)
+                    && let Some(t) = target
+                {
+                    members.insert(t.clone());
+                }
+                *a = updated;
             }
         }
         if !keep && let Some(index) = next.members.iter().position(|m| m.records_guid == *source) {
@@ -672,6 +699,19 @@ impl Store {
             .collect::<Result<Vec<_>>>()?;
         self.finish_folder(j, &next, &disks)
     }
+}
+
+pub(super) fn member_in_use(l: &Layout, guid: &str) -> bool {
+    l.areas.iter().any(|a| {
+        a.legs.iter().any(|leg| leg == guid)
+            || matches!(
+                &a.policy,
+                Some(pol) if matches!(&pol.scope, super::policy::DiskScope::Exact { members } if members.contains(guid))
+            )
+    }) || l
+        .parity_sets
+        .iter()
+        .any(|ps| ps.members.iter().any(|pm| pm.member_guid == guid))
 }
 
 fn relocation_complete(
@@ -781,4 +821,71 @@ pub(super) fn mount_maps(j: &Job, recovery: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod parity_retirement_tests {
+    use super::*;
+    use crate::storage::smart_pools::policy::{DiskScope, LayoutPolicy, MediaFilter, Recipe};
+    use crate::storage::smart_pools::records::{ParityMember, ParitySet, ParitySetState};
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn member_in_use_blocks_retiring_parity_members_and_exact_pins() {
+        let m1 = super::super::tests::member(1);
+        let m2 = super::super::tests::member(2);
+        let m3 = super::super::tests::member(3);
+        let m4 = super::super::tests::member(4);
+        let parity_policy = LayoutPolicy {
+            recipe: Recipe::Parity { p: 1 },
+            scope: DiskScope::Exact {
+                members: BTreeSet::from([
+                    m1.records_guid.clone(),
+                    m2.records_guid.clone(),
+                    m3.records_guid.clone(),
+                ]),
+            },
+            media: MediaFilter::Any,
+            cache: None,
+        };
+        let layout = Layout {
+            writers_active: None,
+            name: "p".into(),
+            members: vec![m1.clone(), m2.clone(), m3.clone(), m4.clone()],
+            retired: vec![],
+            areas: vec![],
+            parity_sets: vec![ParitySet {
+                home_id: "0123456789abcdef0123456789abcdef".into(),
+                md_uuid: "00000000:00000000:00000000:00000001".into(),
+                fs_uuid: "00000000-0000-0000-0000-000000000099".into(),
+                data_offset_sectors: 262_144,
+                chunk_bytes: 128 << 10,
+                member_bytes: 512 << 20,
+                state: ParitySetState::Ready,
+                policy: parity_policy,
+                members: vec![m1.records_guid.clone(), m2.records_guid.clone(), m3.records_guid.clone()]
+                    .into_iter()
+                    .map(|g| ParityMember {
+                        member_guid: g,
+                        lv_uuid: "a".into(),
+                        dm_uuid: "b".into(),
+                        provided_data_sectors: 1000,
+                        sector_size: 4096,
+                        tag_size: 4,
+                        journal_size: 8 << 20,
+                        verified: true,
+                    })
+                    .collect(),
+            }],
+            folders: vec![],
+        };
+        assert!(member_in_use(&layout, &m1.records_guid));
+        assert!(!member_in_use(&layout, &m4.records_guid));
+        // Stage A disk-remove must refuse to retire a disk held by a parity set.
+        let remove_params = serde_json::json!({
+            "member": m1.records_guid,
+            "confirm": m1.disk.serial,
+        });
+        assert!(plan(&layout, &remove_params, "smart-pool-disk-remove").is_err());
+    }
 }

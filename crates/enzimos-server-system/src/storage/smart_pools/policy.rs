@@ -136,6 +136,14 @@ impl LayoutPolicy {
         }
     }
 
+    pub fn from_stage_a_area(preset: SmartPreset, legs: usize) -> Self {
+        if preset == SmartPreset::Fast && legs == 1 {
+            Self::from_template(PresetTemplate::Unsafe)
+        } else {
+            Self::from_stage_a_preset(preset)
+        }
+    }
+
     pub fn min_legs(&self) -> usize {
         match self.recipe {
             Recipe::Single => 1,

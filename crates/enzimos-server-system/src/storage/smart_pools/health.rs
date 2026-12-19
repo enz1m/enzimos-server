@@ -26,11 +26,11 @@ pub fn profiles(p: SmartPreset, n: usize) -> Result<(&'static str, &'static str)
 }
 
 #[derive(Debug)]
-struct Chunk {
-    kind: String,
-    profile: String,
-    stripes: Vec<(u64, u64)>,
-    length: u64,
+pub(super) struct Chunk {
+    pub(super) kind: String,
+    pub(super) profile: String,
+    pub(super) stripes: Vec<(u64, u64)>,
+    pub(super) length: u64,
 }
 
 // Charge every allocated stripe, including metadata and system chunks.
@@ -87,7 +87,7 @@ pub(super) fn evacuation(a: &Area, source: &str, tree: &str) -> Result<()> {
 fn number(s: &str) -> Result<u64> {
     s.parse().map_err(invalid)
 }
-fn parse(tree: &str) -> Result<Vec<Chunk>> {
+pub(super) fn parse(tree: &str) -> Result<Vec<Chunk>> {
     let mut chunks = Vec::new();
     let mut logical = BTreeSet::new();
     let mut kinds = BTreeSet::new();

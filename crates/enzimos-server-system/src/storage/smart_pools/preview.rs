@@ -143,6 +143,28 @@ pub struct LayoutPreview {
     pub change: Option<ChangePreview>,
 }
 
+/// Exact n-copy usable capacity across arbitrary asymmetric disk sizes via water-filling.
+fn copies_usable_bytes(capacities: &[u64], n: usize) -> u64 {
+    if n == 0 || capacities.len() < n {
+        return 0;
+    }
+    let mut caps: Vec<u64> = capacities.to_vec();
+    caps.sort_unstable_by(|a, b| b.cmp(a));
+    let mut rem_n = n as u64;
+    let mut slice = caps.as_slice();
+    while !slice.is_empty() && rem_n > 1 {
+        let sum: u128 = slice.iter().map(|&c| u128::from(c)).sum();
+        let avg = (sum / u128::from(rem_n)) as u64;
+        if slice[0] > avg {
+            slice = &slice[1..];
+            rem_n -= 1;
+        } else {
+            return avg;
+        }
+    }
+    slice.iter().copied().fold(0u64, u64::saturating_add)
+}
+
 /// Pure, deterministic preview function — zero I/O, zero mutations.
 pub fn preview(
     snapshot: &PoolSnapshot,
@@ -260,11 +282,10 @@ pub fn preview(
                 (DECIMAL_TB / k.max(1), min_leg.saturating_mul(k))
             }
             Recipe::Copies { n } => {
-                let n64 = u64::from(n.max(1));
-                let total_alloc: u64 = chosen.iter().map(|d| d.allocatable_bytes).sum();
-                let max_single = chosen.iter().map(|d| d.allocatable_bytes).max().unwrap_or(0);
-                let usable = (total_alloc / n64).min(total_alloc.saturating_sub(max_single));
-                let share = DECIMAL_TB.saturating_mul(n64) / k.max(1);
+                let n_usize = usize::from(n.max(1));
+                let caps: Vec<u64> = chosen.iter().map(|d| d.allocatable_bytes).collect();
+                let usable = copies_usable_bytes(&caps, n_usize);
+                let share = DECIMAL_TB.saturating_mul(u64::from(n.max(1))) / k.max(1);
                 (share, usable)
             }
             Recipe::Parity { p } => {
@@ -310,6 +331,21 @@ pub fn preview(
         })
         .collect();
 
+    if requested_bytes > 0
+        && (requested_bytes > usable_bytes
+            || allocation_per_tb
+                .iter()
+                .any(|a| a.incremental_lv_bytes > a.allocatable_bytes))
+    {
+        refusals.push(PolicyRefusal {
+            code: "insufficient-capacity".into(),
+            message: format!(
+                "Requested {} B exceeds available usable capacity ({} B) on the selected disks",
+                requested_bytes, usable_bytes
+            ),
+        });
+    }
+
     // Calibrated speed estimates (unknown until all participating disks have cached DiskPerf)
     let speed_estimate = estimate_speeds(policy, &chosen);
 
@@ -334,11 +370,18 @@ pub fn preview(
     // Optional change preview for an existing folder
     let change = match op {
         PreviewOp::CreateFolder => None,
-        PreviewOp::ChangeFolder { folder_id } => snapshot
-            .folders
-            .iter()
-            .find(|f| f.id == *folder_id)
-            .map(|f| preview_change(f, policy, &chosen, &speed_estimate)),
+        PreviewOp::ChangeFolder { folder_id } => {
+            match snapshot.folders.iter().find(|f| f.id == *folder_id) {
+                Some(f) => Some(preview_change(f, policy, &chosen, &speed_estimate)),
+                None => {
+                    refusals.push(PolicyRefusal {
+                        code: "unknown-folder".into(),
+                        message: format!("Unknown folder '{folder_id}'"),
+                    });
+                    None
+                }
+            }
+        }
     };
 
     LayoutPreview {
@@ -432,10 +475,22 @@ fn preview_change(
     let smb_editing_becomes_readonly =
         folder.smb_editing_active && !target.supports_smb_editing(chosen.len());
 
+    let current_set: BTreeSet<&str> = folder
+        .participating_members
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let target_set: BTreeSet<&str> = chosen.iter().map(|d| d.member_guid.as_str()).collect();
+    let removing_disks = current_set.iter().any(|m| !target_set.contains(m));
+
     let (vg_extents_released_immediately, release_note) = match mode {
-        ChangeMode::Online => (
+        ChangeMode::Online if removing_disks => (
             true,
             "Detached leg LV is removed after membership commit, returning extents to that disk's VG.".into(),
+        ),
+        ChangeMode::Online => (
+            false,
+            "No disks are being removed; existing leg LVs remain allocated.".into(),
         ),
         ChangeMode::ShortPause | ChangeMode::Offline => (
             false,
@@ -569,6 +624,30 @@ mod tests {
         let cp = ch.change.unwrap();
         assert_eq!(cp.mode, ChangeMode::Online);
         assert!(cp.smb_editing_becomes_readonly);
-        assert!(cp.vg_extents_released_immediately);
+        // Adding a disk does not remove any leg LV, so vg_extents_released_immediately is false.
+        assert!(!cp.vg_extents_released_immediately);
+
+        // Unknown folder_id is refused with valid = false
+        let bad = preview(
+            &s,
+            &host,
+            &PreviewOp::ChangeFolder {
+                folder_id: "does-not-exist".into(),
+            },
+            &safe3,
+            0,
+        );
+        assert!(!bad.valid);
+        assert!(bad.refusals.iter().any(|r| r.code == "unknown-folder"));
+
+        // Asymmetric 3-copy water-filling: [10, 10, 1] with n=3 yields 1 TB, not 7 TB
+        assert_eq!(copies_usable_bytes(&[10, 10, 1], 3), 1);
+        assert_eq!(copies_usable_bytes(&[10, 4, 4], 2), 8);
+        assert_eq!(copies_usable_bytes(&[10, 10, 10], 2), 15);
+
+        // Oversized requested_bytes is refused
+        let over = preview(&s, &host, &PreviewOp::CreateFolder, &parity3, 10 * DECIMAL_TB);
+        assert!(!over.valid);
+        assert!(over.refusals.iter().any(|r| r.code == "insufficient-capacity"));
     }
 }

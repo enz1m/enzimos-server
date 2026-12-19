@@ -194,7 +194,12 @@ impl Store {
     }
 
     pub(crate) fn smart_activity(&self) -> Option<Value> {
-        self.records.values().filter(|r| r.operation.starts_with("smart-pool-") || r.operation.starts_with("smart-folder-") || r.operation=="smart-fast-discard")
+        self.records.values().filter(|r| {
+            r.operation.starts_with("smart-pool-")
+                || r.operation.starts_with("smart-folder-")
+                || r.operation.starts_with("smart-parity-")
+                || r.operation == "smart-fast-discard"
+        })
             .filter(|r|matches!(r.state,State::Running|State::Queued))
             .min_by_key(|r|(r.state != State::Running,r.updated_at))
             .map(|r|serde_json::json!({"id":r.id,"kind":r.operation,"pool":r.plan["params"]["pool"],"state":r.state,"progress":r.progress}))

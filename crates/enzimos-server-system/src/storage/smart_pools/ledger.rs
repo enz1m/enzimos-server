@@ -189,13 +189,19 @@ impl AdmissionLedger {
         }
     }
 
-    /// Admit steady-state parity slices (always preserving RECOVERY_MAPPING_RESERVE).
+    /// Admit steady-state or recovery parity slices (always preserving RECOVERY_MAPPING_RESERVE
+    /// for steady-state requests and enforcing the 300 MiB RAM budget on every role).
     pub fn admit_slices(
         &mut self,
         key: String,
         entry: MappingEntry,
     ) -> Result<()> {
         require(entry.count > 0, "empty slice reservation")?;
+        require(
+            entry.journal_mib == 4 || entry.journal_mib == 8,
+            "unsupported integrity journal size (only 4 MiB and 8 MiB are qualified)",
+        )?;
+        require(!self.mappings.contains_key(&key), "duplicate slice reservation")?;
         if entry.role == MappingRole::TemporaryRecovery {
             let total = self.steady_mappings() + self.temporary_mappings() + entry.count;
             require(
@@ -214,15 +220,16 @@ impl AdmissionLedger {
                     self.steady_mappings()
                 ),
             )?;
-            let ram = self.projected_ram_mib(entry.count, entry.journal_mib, 0);
-            require(
-                ram <= HOST_RAM_BUDGET_MIB,
-                &format!(
-                    "host storage memory budget exceeded ({ram} MiB projected > {HOST_RAM_BUDGET_MIB} MiB cap)"
-                ),
-            )?;
         }
-        require(!self.mappings.contains_key(&key), "duplicate slice reservation")?;
+        let mut trial = self.clone();
+        trial.mappings.insert(key.clone(), entry.clone());
+        let ram = trial.projected_ram_mib(0, trial.default_journal_mib, 0);
+        require(
+            ram <= HOST_RAM_BUDGET_MIB,
+            &format!(
+                "host storage memory budget exceeded ({ram} MiB projected > {HOST_RAM_BUDGET_MIB} MiB cap)"
+            ),
+        )?;
         self.mappings.insert(key, entry);
         Ok(())
     }
@@ -281,20 +288,59 @@ impl Store {
         Ok(self.admission_ledger()?.budget())
     }
 
-    /// Reconstruct the host-wide admission ledger from verified pool layouts on boot.
+    /// Reconstruct the host-wide admission ledger from verified pool layouts,
+    /// in-flight parity create jobs, and unsettled offline pool entries on boot.
     pub fn reconstruct_ledger(&mut self) -> Result<AdmissionLedger> {
-        let prev_journal = self
-            .admission_ledger()
-            .map(|l| l.default_journal_mib)
-            .unwrap_or(8);
+        let prev = self.admission_ledger().unwrap_or_else(|_| AdmissionLedger {
+            default_journal_mib: default_journal_mib(),
+            ..Default::default()
+        });
+        let prev_journal = prev.default_journal_mib;
         let mut ledger = AdmissionLedger {
             default_journal_mib: prev_journal,
             ..Default::default()
         };
+        let mut verified_pools = std::collections::BTreeSet::new();
         for pool in self.enrolled_pools()? {
+            // Account for any in-flight parity-create-job before layout commit.
+            let create_job_path = format!("pools/{pool}/parity-create-job");
+            if self.journal.exists(&create_job_path).unwrap_or(false)
+                && let Ok(Some(job)) = self
+                    .journal
+                    .single::<Option<super::parity::ParityCreateJob>>(&create_job_path)
+            {
+                let key = format!("{pool}:{}:steady", job.home_id);
+                let j_mib = if job.journal_mib == 4 { 4 } else { 8 };
+                ledger.mappings.insert(
+                    key,
+                    MappingEntry {
+                        pool: pool.clone(),
+                        home_id: job.home_id,
+                        role: MappingRole::Initialising,
+                        journal_mib: j_mib,
+                        count: job.members.len(),
+                    },
+                );
+            }
             let Ok(layout) = self.verified_layout(&pool) else {
+                // Offline/unsettled pool: preserve its prior ledger entries conservatively
+                // rather than silently dropping resource accounting.
+                for (k, v) in &prev.mappings {
+                    if v.pool == pool {
+                        ledger.mappings.entry(k.clone()).or_insert_with(|| v.clone());
+                    }
+                }
+                for (k, v) in &prev.dedicated_homes {
+                    if v.pool == pool {
+                        ledger
+                            .dedicated_homes
+                            .entry(k.clone())
+                            .or_insert_with(|| v.clone());
+                    }
+                }
                 continue;
             };
+            verified_pools.insert(pool.clone());
             for set in &layout.parity_sets {
                 let role = match set.state {
                     super::records::ParitySetState::Initialising => MappingRole::Initialising,
@@ -328,6 +374,12 @@ impl Store {
                         },
                     );
                 }
+            }
+        }
+        // Preserve any active TemporaryRecovery overlay reservations.
+        for (k, v) in &prev.mappings {
+            if v.role == MappingRole::TemporaryRecovery && !verified_pools.is_empty() {
+                ledger.mappings.entry(k.clone()).or_insert_with(|| v.clone());
             }
         }
         self.save_admission_ledger(&ledger)?;
@@ -455,5 +507,66 @@ mod tests {
                 .unwrap();
         }
         assert!(ledger.budget().estimated_ram_mib <= HOST_RAM_BUDGET_MIB);
+
+        // Unsupported journal size (e.g. 64 MiB) must be rejected, never billed at 8 MiB rate.
+        assert!(
+            ledger
+                .admit_slices(
+                    "pool:badj".into(),
+                    MappingEntry {
+                        pool: "pool".into(),
+                        home_id: "badj".into(),
+                        role: MappingRole::TemporaryRecovery,
+                        journal_mib: 64,
+                        count: 1,
+                    },
+                )
+                .is_err()
+        );
+
+        // TemporaryRecovery must also respect the 300 MiB RAM cap.
+        let mut tight = AdmissionLedger {
+            default_journal_mib: 8,
+            ..Default::default()
+        };
+        for i in 0..3 {
+            tight
+                .admit_slices(
+                    format!("pool:s{i}"),
+                    MappingEntry {
+                        pool: "pool".into(),
+                        home_id: format!("s{i}"),
+                        role: MappingRole::Open,
+                        journal_mib: 8,
+                        count: 4,
+                    },
+                )
+                .unwrap();
+        }
+        // Adding 10 dedicated homes raises RAM close to the 300 MiB ceiling,
+        // so admitting extra TemporaryRecovery slices beyond the reserve must be refused.
+        for i in 0..8 {
+            tight
+                .admit_dedicated_home(DedicatedHomeEntry {
+                    pool: "pool".into(),
+                    home_id: format!("dh{i}"),
+                    folder_id: format!("df{i}"),
+                })
+                .unwrap();
+        }
+        assert!(
+            tight
+                .admit_slices(
+                    "pool:rec-over".into(),
+                    MappingEntry {
+                        pool: "pool".into(),
+                        home_id: "rec-over".into(),
+                        role: MappingRole::TemporaryRecovery,
+                        journal_mib: 8,
+                        count: 8,
+                    },
+                )
+                .is_err()
+        );
     }
 }

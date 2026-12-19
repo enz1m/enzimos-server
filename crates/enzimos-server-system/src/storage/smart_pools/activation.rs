@@ -308,7 +308,12 @@ impl Store {
             self.verified_layout(pool)?
         } else {
             match self.reconcile(pool)? {
-                Assembly::Ready { layout, .. } => layout,
+                Assembly::Ready { revision, layout } => {
+                    let _ = self
+                        .journal
+                        .replace(&format!("pools/{pool}/layout-cache"), &(&revision, &*layout));
+                    layout
+                }
                 Assembly::Fenced(id) => {
                     let job = self
                         .pending_job(pool)?
@@ -396,6 +401,92 @@ impl Store {
             report(pool, m)?;
         }
         let pool_degraded = degraded(&layout);
+        // Reconcile any interrupted M-B1 intent jobs and drain UUID-bound LV reclaim ledger.
+        let mut interrupted_device_change_areas = BTreeSet::new();
+        if !rescue && !recovered {
+            let pjob_path = format!("pools/{pool}/parity-create-job");
+            if self.journal.exists(&pjob_path).unwrap_or(false)
+                && let Ok(Some(pjob)) = self
+                    .journal
+                    .single::<Option<super::parity::ParityCreateJob>>(&pjob_path)
+            {
+                tracing::warn!(pool, home = %pjob.home_id, "cleaning up interrupted parity create job");
+                if let Err(e) =
+                    super::parity::teardown_aborted_parity_set(pool, &pjob.home_id, &layout.members)
+                {
+                    tracing::warn!(pool, home = %pjob.home_id, %e, "interrupted parity create teardown incomplete");
+                } else {
+                    let _ = self
+                        .journal
+                        .replace(&pjob_path, &None::<super::parity::ParityCreateJob>);
+                    if let Ok(mut ledger) = self.admission_ledger() {
+                        let key = format!("{pool}:{}:steady", pjob.home_id);
+                        if ledger.release_slices(&key) {
+                            let _ = self.save_admission_ledger(&ledger);
+                        }
+                    }
+                }
+            }
+            let djob_path = format!("pools/{pool}/device-change-job");
+            let reclaim_path = format!("pools/{pool}/reclaim-ledger");
+            let mut reclaim = if self.journal.exists(&reclaim_path).unwrap_or(false) {
+                self.journal
+                    .single::<super::live_change::ReclaimLedger>(&reclaim_path)
+                    .unwrap_or_default()
+            } else {
+                super::live_change::ReclaimLedger::default()
+            };
+            if self.journal.exists(&djob_path).unwrap_or(false)
+                && let Ok(Some(djob)) = self
+                    .journal
+                    .single::<Option<super::live_change::DeviceChangeJob>>(&djob_path)
+            {
+                match djob.phase {
+                    super::live_change::DeviceChangePhase::Prepared => {
+                        for lv in djob.added_lvs {
+                            if !reclaim.entries.iter().any(|e| e.lv_uuid == lv.lv_uuid) {
+                                reclaim.entries.push(lv);
+                            }
+                        }
+                        let _ = self.journal.replace(&reclaim_path, &reclaim);
+                        let _ = self
+                            .journal
+                            .replace(&djob_path, &None::<super::live_change::DeviceChangeJob>);
+                    }
+                    super::live_change::DeviceChangePhase::Mutating => {
+                        tracing::warn!(
+                            pool,
+                            area = %djob.area_uuid,
+                            "interrupted native device change detected; keeping area read-only"
+                        );
+                        interrupted_device_change_areas.insert(djob.area_uuid);
+                    }
+                    super::live_change::DeviceChangePhase::Committed => {
+                        let _ = self
+                            .journal
+                            .replace(&djob_path, &None::<super::live_change::DeviceChangeJob>);
+                    }
+                }
+            }
+            if !reclaim.entries.is_empty() {
+                let mut remaining = Vec::new();
+                for entry in reclaim.entries {
+                    if let Err(e) = super::live_change::reclaim_detached_lv_verified(&entry) {
+                        tracing::warn!(
+                            pool,
+                            lv = %format!("{}/{}", entry.vg_name, entry.lv_name),
+                            %e,
+                            "deferred LV reclaim retry"
+                        );
+                        remaining.push(entry);
+                    }
+                }
+                let _ = self.journal.replace(
+                    &reclaim_path,
+                    &super::live_change::ReclaimLedger { entries: remaining },
+                );
+            }
+        }
         let mut statuses = Vec::new();
         for a in &layout.areas {
             let degraded = a
@@ -427,6 +518,7 @@ impl Store {
             let readonly = rescue
                 || layout.writers_active.is_some()
                 || pool_degraded
+                || interrupted_device_change_areas.contains(&a.fs_uuid)
                 || !verified.status.writable;
             if rescue {
                 for lv in &verified.paths {
@@ -502,13 +594,20 @@ impl Store {
             status.writable &= !readonly;
             statuses.push(status);
         }
-        if !rescue && !recovered {
+        if rescue {
+            for set in &layout.parity_sets {
+                if set.state == super::records::ParitySetState::Initialising {
+                    continue;
+                }
+                super::parity::rescue_parity_set(pool, set, &layout.members, recovered)?;
+            }
+        } else if !recovered {
             for set in &layout.parity_sets {
                 if set.state == super::records::ParitySetState::Initialising {
                     continue;
                 }
                 if let Err(e) =
-                    super::parity::assemble_parity_set(pool, set, &layout.members, false)
+                    super::parity::assemble_parity_set(pool, set, &layout.members)
                 {
                     tracing::warn!(pool, home = %set.home_id, %e, "parity set kept offline");
                 }

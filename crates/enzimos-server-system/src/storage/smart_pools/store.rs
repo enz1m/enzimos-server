@@ -637,7 +637,26 @@ impl Store {
         self.journal
             .append(&log(pool), &Event::Done(revision.txid.clone()))?;
         self.journal.close_intent(&revision.txid)?;
+        let _ = self
+            .journal
+            .replace(&format!("pools/{pool}/layout-cache"), &(&revision, layout));
         Ok(revision)
+    }
+
+    /// Pure cached layout snapshot from `@storage-intents` — ZERO device probes,
+    /// ZERO `lsblk`, ZERO disk reads. Used by `smart-pool-layout-preview`.
+    pub(super) fn cached_head_layout(&self, pool: &str) -> Result<(Revision, Layout)> {
+        let h = self.history(pool)?;
+        require(!h.destroyed, "pool destroyed")?;
+        let tip = h.tip().ok_or_else(|| invalid("pool has no head"))?;
+        let path = format!("pools/{pool}/layout-cache");
+        require(
+            self.journal.exists(&path)?,
+            "layout cache unavailable; activate pool first",
+        )?;
+        let (rev, layout): (Revision, Layout) = self.journal.single(&path)?;
+        require(&rev == tip, "cached layout snapshot is stale")?;
+        Ok((rev, layout))
     }
 
     /// Terminal decision only. No disk erasure is performed here.

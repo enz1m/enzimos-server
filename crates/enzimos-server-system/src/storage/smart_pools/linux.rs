@@ -143,13 +143,18 @@ fn check_lvs(j: &Job, m: &Member) -> Result<()> {
             &group(j, m),
         ],
     )?;
-    let expected = j
+    let mut expected = j
         .layout
         .areas
         .iter()
         .filter(|a| a.legs.contains(&m.records_guid))
         .map(|a| format!("a{}", a.fs_uuid))
         .collect::<BTreeSet<_>>();
+    for ps in &j.layout.parity_sets {
+        if ps.members.iter().any(|pm| pm.member_guid == m.records_guid) {
+            expected.insert(super::parity::parity_lv_name(&ps.home_id));
+        }
+    }
     let mut actual = BTreeSet::new();
     for row in out.lines() {
         let f = row.split('|').map(str::trim).collect::<Vec<_>>();

@@ -247,12 +247,24 @@ impl Layout {
                 "duplicate disk",
             )?;
         }
+        let active_set: BTreeSet<String> = self
+            .members
+            .iter()
+            .map(|m| m.records_guid.clone())
+            .collect();
+        let retired_set: BTreeSet<String> = self
+            .retired
+            .iter()
+            .map(|m| m.records_guid.clone())
+            .collect();
         let mut areas = BTreeSet::new();
         let mut presets = BTreeSet::new();
         for a in &self.areas {
             let mut legs = BTreeSet::new();
             require(
-                guid(&a.fs_uuid) && areas.insert(&a.fs_uuid) && presets.insert(a.preset),
+                guid(&a.fs_uuid)
+                    && areas.insert(&a.fs_uuid)
+                    && (a.exclusive_folder.is_some() || presets.insert(a.preset)),
                 "invalid or duplicate area",
             )?;
             let min = match a.preset {
@@ -265,15 +277,87 @@ impl Layout {
                     && a.legs.len() <= 32
                     && a.legs.iter().all(|leg| {
                         legs.insert(leg)
-                            && self
-                                .members
-                                .iter()
-                                .chain(&self.retired)
-                                .any(|m| &m.records_guid == leg)
+                            && (active_set.contains(leg) || retired_set.contains(leg))
                     }),
                 "invalid area legs",
             )?;
+            if let Some(pol) = &a.policy {
+                require(
+                    super::policy::validate_policy(
+                        pol,
+                        &active_set,
+                        &retired_set,
+                        super::policy::ValidationMode::LoadOrRecovery,
+                    )
+                    .is_ok(),
+                    "invalid area layout policy",
+                )?;
+            }
+            if let Some(fid) = &a.exclusive_folder {
+                let live_on_area: Vec<&Folder> = self
+                    .folders
+                    .iter()
+                    .filter(|f| f.retained_until.is_none() && f.area == a.fs_uuid)
+                    .collect();
+                require(
+                    valid_id(fid)
+                        && live_on_area.len() <= 1
+                        && live_on_area.iter().all(|f| f.id == *fid),
+                    "dedicated area has conflicting or sibling folders",
+                )?;
+            }
         }
+        let mut parity_homes = BTreeSet::new();
+        let mut parity_mds = BTreeSet::new();
+        for ps in &self.parity_sets {
+            require(
+                super::policy::valid_home_id(&ps.home_id)
+                    && parity_homes.insert(&ps.home_id)
+                    && !ps.md_uuid.is_empty()
+                    && parity_mds.insert(&ps.md_uuid)
+                    && guid(&ps.fs_uuid)
+                    && areas.insert(&ps.fs_uuid)
+                    && ps.data_offset_sectors > 0
+                    && ps.chunk_bytes == super::parity::RAID5_CHUNK_BYTES
+                    && ((256 << 20)..=super::preview::MAX_PARITY_MEMBER_BYTES)
+                        .contains(&ps.member_bytes)
+                    && ps.member_bytes.is_multiple_of(super::placement::EXTENT)
+                    && (3..=6).contains(&ps.members.len()),
+                "invalid parity set geometry",
+            )?;
+            require(
+                super::policy::validate_policy(
+                    &ps.policy,
+                    &active_set,
+                    &retired_set,
+                    super::policy::ValidationMode::LoadOrRecovery,
+                )
+                .is_ok(),
+                "invalid parity set policy",
+            )?;
+            let mut seen_pm = BTreeSet::new();
+            for pm in &ps.members {
+                require(
+                    guid(&pm.member_guid)
+                        && seen_pm.insert(&pm.member_guid)
+                        && (active_set.contains(&pm.member_guid)
+                            || retired_set.contains(&pm.member_guid))
+                        && !pm.lv_uuid.is_empty()
+                        && !pm.dm_uuid.is_empty()
+                        && pm.provided_data_sectors > 0
+                        && pm.sector_size == 4096
+                        && pm.tag_size == 4
+                        && matches!(
+                            pm.journal_size,
+                            super::parity::COMPACT_JOURNAL_BYTES
+                                | super::parity::DEFAULT_JOURNAL_BYTES
+                        )
+                        && (ps.state != ParitySetState::Ready || pm.verified),
+                    "invalid parity member proof or geometry",
+                )?;
+            }
+        }
+        super::policy::check_record_budget(self, false)?;
         let mut names = BTreeSet::new();
         let mut folders = BTreeSet::new();
         let mut sub_ids = BTreeSet::new();
