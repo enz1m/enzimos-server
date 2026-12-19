@@ -1430,20 +1430,53 @@ fn summarize_smart_pools(status: &Value) -> Option<String> {
                     p["recordState"].as_str(),
                     Some("fenced" | "needsReplay" | "needsDecision")
                 )
+                || p["inventory"]["fastMirrorStatus"]
+                    .as_array()
+                    .is_some_and(|fms| fms.iter().any(|f| f["rebuilding"].as_bool() == Some(true)))
         })
         .count();
+    let mut fm_degraded = 0usize;
+    let mut fm_rebuilding = 0usize;
+    let mut fm_replace_needed = 0usize;
     let attention = pools
         .iter()
         .filter(|p| {
+            let mut fm_unhealthy = false;
+            if let Some(fms) = p["inventory"]["fastMirrorStatus"].as_array() {
+                for f in fms {
+                    let deg = f["degraded"].as_bool() == Some(true)
+                        || f["mounted"].as_bool() == Some(false);
+                    let reb = f["rebuilding"].as_bool() == Some(true);
+                    let rep = f["nextAction"].as_str() == Some("replace-side");
+                    if deg {
+                        fm_degraded += 1;
+                        fm_unhealthy = true;
+                    }
+                    if reb {
+                        fm_rebuilding += 1;
+                    }
+                    if rep {
+                        fm_replace_needed += 1;
+                        fm_unhealthy = true;
+                    }
+                }
+            }
             p["repair"].is_object()
                 || p["inventory"]["degraded"].as_bool() == Some(true)
                 || p["inventory"]["quarantined"].as_bool() == Some(true)
                 || p["inventory"]["frozen"].as_bool() == Some(true)
+                || fm_unhealthy
         })
         .count();
-    Some(format!(
+    let mut summary = format!(
         "Smart pools: {total} enrolled, {attention} degraded/quarantined, {fenced_or_pending} with pending jobs or recovery"
-    ))
+    );
+    if fm_degraded > 0 || fm_rebuilding > 0 || fm_replace_needed > 0 {
+        summary.push_str(&format!(
+            " (Fast mirrors: {fm_degraded} degraded, {fm_rebuilding} rebuilding, {fm_replace_needed} replace-needed)"
+        ));
+    }
+    Some(summary)
 }
 
 #[cfg(test)]
@@ -1971,5 +2004,29 @@ mod tests {
         // URL normalization: IDN host is punycoded so ureq parses the exact same URL.
         let norm = validate_http_url("https://bücher.example/hook", false, None).unwrap();
         assert_eq!(norm, "https://xn--bcher-kva.example/hook");
+    }
+
+    #[test]
+    fn summarize_smart_pools_reports_fast_mirror_degraded_rebuilding_and_replace_needed() {
+        let status = json!({
+            "pools": [{
+                "pool": "p1",
+                "recordState": "ready",
+                "inventory": {
+                    "degraded": false,
+                    "fastMirrorStatus": [
+                        { "mounted": true, "degraded": true, "rebuilding": false, "nextAction": "replace-side" },
+                        { "mounted": true, "degraded": true, "rebuilding": true, "nextAction": "rebuilding" }
+                    ]
+                }
+            }]
+        });
+        let line = summarize_smart_pools(&status).unwrap();
+        assert!(line.contains("1 degraded/quarantined"), "{line}");
+        assert!(line.contains("1 with pending jobs or recovery"), "{line}");
+        assert!(
+            line.contains("Fast mirrors: 2 degraded, 1 rebuilding, 1 replace-needed"),
+            "{line}"
+        );
     }
 }

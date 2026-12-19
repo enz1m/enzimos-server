@@ -2038,8 +2038,11 @@ pub fn validate_replace_resume_authority(
         "FastMirror replacement side must be 'ssd' or 'hdd'",
     )?;
     require(
-        (job.base_txid.is_empty() || job.base_txid == tip_txid)
-            && (job.base_generation == 0 || job.base_generation == tip_generation),
+        !job.base_txid.is_empty() && job.base_generation > 0,
+        "FastMirrorReplaceJob must record a non-empty base_txid and positive base_generation",
+    )?;
+    require(
+        job.base_txid == tip_txid && job.base_generation == tip_generation,
         "FastMirrorReplaceJob base decision does not match current pool tip",
     )?;
     let surv_side = if job.side == "ssd" { "hdd" } else { "ssd" };
@@ -3068,9 +3071,15 @@ mod tests {
             validate_replace_resume_authority(&decoded, Some(&hdd_auth), "tx-base-1", 7).unwrap(),
             "hdd"
         );
-        // Base txid/generation mismatch -> refused!
+        // Base txid/generation mismatch, empty txid, or zero generation -> refused!
         assert!(validate_replace_resume_authority(&decoded, Some(&hdd_auth), "tx-other", 7).is_err());
         assert!(validate_replace_resume_authority(&decoded, Some(&hdd_auth), "tx-base-1", 8).is_err());
+        let mut empty_tx = decoded.clone();
+        empty_tx.base_txid.clear();
+        assert!(validate_replace_resume_authority(&empty_tx, Some(&hdd_auth), "tx-base-1", 7).is_err());
+        let mut zero_gen = decoded.clone();
+        zero_gen.base_generation = 0;
+        assert!(validate_replace_resume_authority(&zero_gen, Some(&hdd_auth), "tx-base-1", 7).is_err());
         // Conflicting authority (SSD marked authoritative while replacing SSD) -> refused!
         let ssd_auth = FastMirrorAuthority {
             authoritative_side: "ssd".into(),

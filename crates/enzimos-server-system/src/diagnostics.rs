@@ -577,6 +577,29 @@ pub fn smart_pools_summary(status: Option<&Value>) -> String {
                     sets.len()
                 ));
             }
+            if let Some(fms) = inv.get("fastMirrorStatus").and_then(Value::as_array)
+                && !fms.is_empty()
+            {
+                let fm_deg = fms
+                    .iter()
+                    .filter(|f| {
+                        f["degraded"].as_bool() == Some(true)
+                            || f["mounted"].as_bool() == Some(false)
+                    })
+                    .count();
+                let fm_reb = fms
+                    .iter()
+                    .filter(|f| f["rebuilding"].as_bool() == Some(true))
+                    .count();
+                let fm_rep = fms
+                    .iter()
+                    .filter(|f| f["nextAction"].as_str() == Some("replace-side"))
+                    .count();
+                line.push_str(&format!(
+                    "\tfast_mirrors={}\tfast_mirror_degraded={fm_deg}\tfast_mirror_rebuilding={fm_reb}\tfast_mirror_replace_needed={fm_rep}",
+                    fms.len()
+                ));
+            }
         }
         if let Some(next) = p["nextAction"].as_str() {
             line.push_str(&format!("\tnext_action={next}"));
@@ -794,5 +817,27 @@ Dec 18 kernel: usb 1-1: new high-speed USB device
         assert!(text.contains("[PRIVATE KEY]"));
         assert!(text.contains("[REDACTED]"));
         assert!(text.contains("[TOKEN]"));
+    }
+
+    #[test]
+    fn smart_pools_summary_includes_fast_mirror_health() {
+        let status = json!({
+            "pools": [{
+                "pool": "p1",
+                "recordState": "ready",
+                "inventory": {
+                    "degraded": false,
+                    "fastMirrorStatus": [
+                        { "mounted": true, "degraded": true, "rebuilding": false, "nextAction": "replace-side" },
+                        { "mounted": true, "degraded": true, "rebuilding": true, "nextAction": "rebuilding" }
+                    ]
+                }
+            }]
+        });
+        let out = smart_pools_summary(Some(&status));
+        assert!(out.contains("fast_mirrors=2"), "{out}");
+        assert!(out.contains("fast_mirror_degraded=2"), "{out}");
+        assert!(out.contains("fast_mirror_rebuilding=1"), "{out}");
+        assert!(out.contains("fast_mirror_replace_needed=1"), "{out}");
     }
 }
