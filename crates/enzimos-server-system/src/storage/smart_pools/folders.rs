@@ -128,11 +128,14 @@ pub(super) fn steps(
 }
 
 pub(super) fn location(j: &Job, area: &str, id: &str, deleted: bool) -> Result<String> {
-    require(
-        crate::operation::valid_id(id) && j.layout.areas.iter().any(|a| a.fs_uuid == area),
-        "bad folder binding",
-    )?;
-    let dir = super::activation::path(&j.pool, area);
+    require(crate::operation::valid_id(id), "bad folder binding")?;
+    let dir = if j.layout.areas.iter().any(|a| a.fs_uuid == area) {
+        super::activation::path(&j.pool, area)
+    } else if let Some(ps) = j.layout.parity_sets.iter().find(|ps| ps.fs_uuid == area) {
+        super::parity::mount_path(&j.pool, &ps.home_id)
+    } else {
+        return Err(invalid("bad folder binding"));
+    };
     require(mounted(&dir, area, 5)?, "wrong folder home")?;
     let prefix = if deleted { ".deleted-" } else { "f" };
     Ok(format!("{dir}/{prefix}{id}"))

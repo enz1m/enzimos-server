@@ -20,7 +20,7 @@ pub struct Create {
     pub bytes: u64,
 }
 
-fn guid() -> Result<String> {
+pub(super) fn guid() -> Result<String> {
     let s = nonce()?;
     Ok(format!(
         "{}-{}-4{}-8{}-{}",

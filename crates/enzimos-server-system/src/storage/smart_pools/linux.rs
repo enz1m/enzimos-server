@@ -69,23 +69,25 @@ pub(super) fn is_probe_stuck(key: &str) -> bool {
 fn drain_bounded<R: std::io::Read + Send + 'static>(
     mut reader: R,
     limit: usize,
-) -> std::thread::JoinHandle<Vec<u8>> {
-    std::thread::spawn(move || {
-        let mut out = Vec::new();
-        let mut buf = [0u8; 4096];
-        loop {
-            match reader.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    let take = n.min(limit.saturating_sub(out.len()));
-                    if take > 0 {
-                        out.extend_from_slice(&buf[..take]);
+) -> std::io::Result<std::thread::JoinHandle<Vec<u8>>> {
+    std::thread::Builder::new()
+        .name("sp-probe-pipe".into())
+        .spawn(move || {
+            let mut out = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let take = n.min(limit.saturating_sub(out.len()));
+                        if take > 0 {
+                            out.extend_from_slice(&buf[..take]);
+                        }
                     }
                 }
             }
-        }
-        out
-    })
+            out
+        })
 }
 
 /// Run a subprocess on a sole-owner worker thread with a hard caller deadline (M-B2 Final Blocker 1).
@@ -130,8 +132,31 @@ pub(super) fn command_timeout_detached(
                     return;
                 }
             };
-            let stdout_h = child.stdout.take().map(|r| drain_bounded(r, 64 * 1024));
-            let stderr_h = child.stderr.take().map(|r| drain_bounded(r, 64 * 1024));
+            let stdout_h = match child.stdout.take().map(|r| drain_bounded(r, 64 * 1024)).transpose() {
+                Ok(h) => h,
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = tx.send(Err(unavailable(format!(
+                        "failed to spawn stdout reader for {prog_owned}: {e}"
+                    ))));
+                    return;
+                }
+            };
+            let stderr_h = match child.stderr.take().map(|r| drain_bounded(r, 64 * 1024)).transpose() {
+                Ok(h) => h,
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    if let Some(h) = stdout_h {
+                        let _ = h.join();
+                    }
+                    let _ = tx.send(Err(unavailable(format!(
+                        "failed to spawn stderr reader for {prog_owned}: {e}"
+                    ))));
+                    return;
+                }
+            };
 
             let status_res = loop {
                 match child.try_wait() {

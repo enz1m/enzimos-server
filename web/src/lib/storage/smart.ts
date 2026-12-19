@@ -41,6 +41,14 @@ export type Folder = {
 import type { HostBudgetSummary, ParitySetStatus } from "./layout";
 
 type Binding = { fs_uuid: string; legs: string[]; preset: SmartPreset };
+export type ParitySetRecord = {
+  home_id: string;
+  fs_uuid: string;
+  md_uuid: string;
+  member_bytes: number;
+  state: string;
+  members: { member_guid: string }[];
+};
 type Inventory = {
   name: string;
   health: string;
@@ -50,6 +58,7 @@ type Inventory = {
   areas: SmartArea[];
   folders: Folder[];
   scrubVerified: boolean;
+  paritySets?: ParitySetRecord[];
   parityHealth?: string;
   paritySetStatus?: ParitySetStatus[];
   quarantinedReason?: string | null;
@@ -264,7 +273,10 @@ export function status(raw: unknown): Status {
           );
         for (const f of i.folders)
           ensure(
-            f.name && f.id && i.areas.some((a) => a.id === f.area) && (f.publication == null || Array.isArray(f.publication)),
+            f.name &&
+              f.id &&
+              (i.areas.some((a) => a.id === f.area) || Boolean(i.paritySets?.some((ps) => ps.fs_uuid === f.area))) &&
+              (f.publication == null || Array.isArray(f.publication)),
           );
         if (p.repair?.action === "replace" || p.repair?.action === "rejoin")
           ensure(

@@ -471,6 +471,325 @@ impl Operation {
                 state: super::records::ParitySetState::Ready,
             });
             super::policy::check_record_budget(&projected, true)?;
+        } else if self.kind == "smart-unsafe-folder-create" {
+            s.check_pool_admitted(id)?;
+            require(
+                !super::pool_busy(id),
+                "pool is busy with another operation; retry once idle",
+            )?;
+            let pjob_path = format!("pools/{id}/parity-create-job");
+            if s.journal.exists(&pjob_path)? {
+                let active_job: Option<super::parity::ParityCreateJob> =
+                    s.journal.single(&pjob_path)?;
+                require(active_job.is_none(), "another parity create job is already in flight")?;
+            }
+            let fname = params["name"]
+                .as_str()
+                .filter(|v| crate::storage::valid_name(v))
+                .ok_or_else(|| invalid("invalid folder name"))?;
+            require(layout.folders.len() < 1024, "folder limit reached")?;
+            require(
+                !layout
+                    .folders
+                    .iter()
+                    .any(|f| f.name == fname && f.retained_until.is_none()),
+                "folder name is taken",
+            )?;
+            require(
+                params["ackSingleDiskLoss"].as_bool() == Some(true),
+                "explicit single-disk loss acknowledgement is required for an Unsafe folder",
+            )?;
+            let member_guid = params["member"]
+                .as_str()
+                .ok_or_else(|| invalid("missing member disk"))?;
+            let member = layout
+                .members
+                .iter()
+                .find(|m| m.records_guid == member_guid)
+                .ok_or_else(|| invalid("selected disk is not an active member of this pool"))?;
+            let bytes = params["bytes"]
+                .as_u64()
+                .ok_or_else(|| invalid("missing initial size bytes"))?;
+            require(
+                ((256 << 20)..=(16u64 << 40)).contains(&bytes)
+                    && bytes.is_multiple_of(super::placement::EXTENT),
+                "invalid initial size for Unsafe folder",
+            )?;
+            let extents = bytes / super::placement::EXTENT;
+            let (_, free) = super::provision::report(id, member)?;
+            let space = super::placement::Space {
+                free_extents: free,
+                ..super::provision::blank_space(member)
+            };
+            require(
+                extents <= super::placement::available(&space)?,
+                "not enough free space on the selected disk (after recovery reserve)",
+            )?;
+            let policy = super::policy::LayoutPolicy {
+                recipe: super::policy::Recipe::Single,
+                scope: super::policy::DiskScope::Exact {
+                    members: BTreeSet::from([member_guid.to_owned()]),
+                },
+                media: super::policy::MediaFilter::Any,
+                cache: None,
+            };
+            let active: BTreeSet<String> = layout
+                .members
+                .iter()
+                .map(|m| m.records_guid.clone())
+                .collect();
+            let retired: BTreeSet<String> = layout
+                .retired
+                .iter()
+                .map(|m| m.records_guid.clone())
+                .collect();
+            if let Err(refusals) = super::policy::validate_policy(
+                &policy,
+                &active,
+                &retired,
+                super::policy::ValidationMode::CreateOrModify,
+            ) {
+                return Err(invalid(
+                    refusals
+                        .into_iter()
+                        .map(|r| r.message)
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                ));
+            }
+            // Enforce host dedicated-home count & RAM envelope before spending extents.
+            let mut probe_ledger = s.admission_ledger()?;
+            probe_ledger.admit_dedicated_home_with_live_rescue(
+                super::ledger::DedicatedHomeEntry {
+                    pool: id.to_owned(),
+                    home_id: "00000000-0000-0000-0000-000000000000".into(),
+                    folder_id: "00000000000000000000000000000000".into(),
+                },
+            )?;
+            let mut projected = layout.clone();
+            projected.areas.push(super::records::Area {
+                preset: enzimos_server_protocol::SmartPreset::Fast,
+                fs_uuid: "00000000-0000-0000-0000-000000000000".into(),
+                legs: vec![member_guid.to_owned()],
+                devices: Default::default(),
+                policy: Some(policy),
+                exclusive_folder: Some("00000000000000000000000000000000".into()),
+            });
+            projected.folders.push(super::records::Folder {
+                id: "00000000000000000000000000000000".into(),
+                name: fname.to_owned(),
+                area: "00000000-0000-0000-0000-000000000000".into(),
+                subvolume_id: 256,
+                subvolume_uuid: "00000000-0000-0000-0000-000000000001".into(),
+                retained_until: None,
+                retained_from: None,
+                snapshots: Vec::new(),
+                grants: Vec::new(),
+            });
+            super::policy::check_record_budget(&projected, true)?;
+        } else if self.kind == "smart-parity-folder-create" {
+            s.check_pool_admitted(id)?;
+            require(
+                !s.admission_ledger()?
+                    .parity_quarantined_pools
+                    .contains_key(id),
+                "pool parity sets are quarantined by admission fence; refusing parity folder creation",
+            )?;
+            require(
+                !super::pool_busy(id),
+                "pool is busy with another operation; retry once idle",
+            )?;
+            let pjob_path = format!("pools/{id}/parity-create-job");
+            if s.journal.exists(&pjob_path)? {
+                let active_job: Option<super::parity::ParityCreateJob> =
+                    s.journal.single(&pjob_path)?;
+                require(active_job.is_none(), "another parity create job is already in flight")?;
+            }
+            let fname = params["name"]
+                .as_str()
+                .filter(|v| crate::storage::valid_name(v))
+                .ok_or_else(|| invalid("invalid folder name"))?;
+            require(layout.folders.len() < 1024, "folder limit reached")?;
+            require(
+                !layout
+                    .folders
+                    .iter()
+                    .any(|f| f.name == fname && f.retained_until.is_none()),
+                "folder name is taken",
+            )?;
+            let raw_members: Vec<String> =
+                serde_json::from_value(params["members"].clone()).map_err(invalid)?;
+            let members = super::policy::validate_raw_members(&raw_members)?;
+            let policy = super::policy::LayoutPolicy {
+                recipe: super::policy::Recipe::Parity { p: 1 },
+                scope: super::policy::DiskScope::Exact {
+                    members: members.clone(),
+                },
+                media: super::policy::MediaFilter::Any,
+                cache: None,
+            };
+            let active: BTreeSet<String> = layout
+                .members
+                .iter()
+                .map(|m| m.records_guid.clone())
+                .collect();
+            let retired: BTreeSet<String> = layout
+                .retired
+                .iter()
+                .map(|m| m.records_guid.clone())
+                .collect();
+            if let Err(refusals) = super::policy::validate_policy(
+                &policy,
+                &active,
+                &retired,
+                super::policy::ValidationMode::CreateOrModify,
+            ) {
+                return Err(invalid(
+                    refusals
+                        .into_iter()
+                        .map(|r| r.message)
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                ));
+            }
+            let matching = layout.parity_sets.iter().find(|ps| {
+                ps.state == super::records::ParitySetState::Ready
+                    && ps
+                        .members
+                        .iter()
+                        .map(|pm| pm.member_guid.clone())
+                        .collect::<BTreeSet<_>>()
+                        == members
+            });
+            let mut projected = layout.clone();
+            if let Some(ps) = matching {
+                let scrub_path = format!("pools/{id}/parity-scrub-{}", ps.home_id);
+                let unresolved = s.journal.exists(&scrub_path)?
+                    && s.journal
+                        .single::<Option<bool>>(&scrub_path)
+                        .unwrap_or(Some(true))
+                        .unwrap_or(false);
+                require(
+                    !unresolved,
+                    "matching parity set has an unresolved integrity check; run integrity check first",
+                )?;
+                let dir = super::parity::mount_path(id, &ps.home_id);
+                require(
+                    super::linux::mounted_rw_timeout(
+                        &dir,
+                        &ps.fs_uuid,
+                        std::time::Duration::from_secs(3),
+                    )?,
+                    "matching parity set is not mounted writable",
+                )?;
+                projected.folders.push(super::records::Folder {
+                    id: "00000000000000000000000000000000".into(),
+                    name: fname.to_owned(),
+                    area: ps.fs_uuid.clone(),
+                    subvolume_id: 256,
+                    subvolume_uuid: "00000000-0000-0000-0000-000000000001".into(),
+                    retained_until: None,
+                    retained_from: None,
+                    snapshots: Vec::new(),
+                    grants: Vec::new(),
+                });
+                super::policy::check_record_budget(&projected, true)?;
+            } else {
+                let member_bytes = params["memberBytes"]
+                    .as_u64()
+                    .ok_or_else(|| invalid("missing memberBytes for new parity set"))?;
+                let j_u64 = params["journalMiB"]
+                    .as_u64()
+                    .unwrap_or(super::parity::DEFAULT_JOURNAL_BYTES >> 20);
+                require(
+                    j_u64 == 4 || j_u64 == 8,
+                    "unsupported integrity journal size (only 4 MiB and 8 MiB are qualified)",
+                )?;
+                let journal_mib = j_u64 as u32;
+                require(
+                    ((256 << 20)..=super::preview::MAX_PARITY_MEMBER_BYTES).contains(&member_bytes)
+                        && member_bytes.is_multiple_of(super::placement::EXTENT),
+                    "invalid parity member size",
+                )?;
+                let extents = member_bytes / super::placement::EXTENT;
+                for guid in &members {
+                    let m = layout
+                        .members
+                        .iter()
+                        .find(|m| &m.records_guid == guid)
+                        .ok_or_else(|| invalid("missing pool member"))?;
+                    let (_, free) = super::provision::report(id, m)?;
+                    let space = super::placement::Space {
+                        free_extents: free,
+                        ..super::provision::blank_space(m)
+                    };
+                    require(
+                        extents <= super::placement::available(&space)?,
+                        "not enough free space on one of the selected disks (after recovery reserve)",
+                    )?;
+                }
+                let budget = s.host_budget()?;
+                require(
+                    members.len() <= budget.slices_available,
+                    &format!(
+                        "this server supports up to {} protected parity slices ({} available, {} needed)",
+                        budget.sellable_slices,
+                        budget.slices_available,
+                        members.len()
+                    ),
+                )?;
+                let mut probe_ledger = s.admission_ledger()?;
+                let live_rescue = super::ledger::reconcile_host_rescue_ledger()?;
+                for (rk, rv) in live_rescue {
+                    probe_ledger.mappings.entry(rk).or_insert(rv);
+                }
+                probe_ledger.admit_slices(
+                    format!("{id}:00000000000000000000000000000000:steady"),
+                    super::ledger::MappingEntry {
+                        pool: id.to_owned(),
+                        home_id: "00000000000000000000000000000000".into(),
+                        role: super::ledger::MappingRole::Initialising,
+                        journal_mib,
+                        count: members.len(),
+                    },
+                )?;
+                let stub_members = members
+                    .iter()
+                    .map(|g| super::records::ParityMember {
+                        member_guid: g.clone(),
+                        lv_uuid: "000000-0000-0000-0000-0000-0000-000000".into(),
+                        dm_uuid: "CRYPT-INTEGRITY-00000000000000000000000000000000".into(),
+                        provided_data_sectors: member_bytes / 512,
+                        sector_size: 4096,
+                        tag_size: 4,
+                        journal_size: u64::from(journal_mib) << 20,
+                        verified: true,
+                    })
+                    .collect();
+                projected.parity_sets.push(super::records::ParitySet {
+                    home_id: "00000000000000000000000000000000".into(),
+                    policy,
+                    md_uuid: "00000000:00000000:00000000:00000000".into(),
+                    fs_uuid: "00000000-0000-0000-0000-000000000000".into(),
+                    data_offset_sectors: 262_144,
+                    chunk_bytes: super::parity::RAID5_CHUNK_BYTES,
+                    member_bytes,
+                    members: stub_members,
+                    state: super::records::ParitySetState::Ready,
+                });
+                projected.folders.push(super::records::Folder {
+                    id: "00000000000000000000000000000000".into(),
+                    name: fname.to_owned(),
+                    area: "00000000-0000-0000-0000-000000000000".into(),
+                    subvolume_id: 256,
+                    subvolume_uuid: "00000000-0000-0000-0000-000000000001".into(),
+                    retained_until: None,
+                    retained_from: None,
+                    snapshots: Vec::new(),
+                    grants: Vec::new(),
+                });
+                super::policy::check_record_budget(&projected, true)?;
+            }
         } else if self.kind == "smart-parity-set-scrub" {
             let home = params["homeId"]
                 .as_str()
@@ -1164,6 +1483,541 @@ impl Operation {
                 }
                 s.save_admission_ledger(&ledger)?;
                 return Ok(json!({"pool": id, "homeId": set.home_id, "fsUuid": set.fs_uuid, "mdUuid": set.md_uuid, "generation": r.generation}));
+            }
+            "smart-unsafe-folder-create" => {
+                let _lease = super::acquire_pool_lease(id, self.kind)?;
+                super::store::set_cached_pool_pending_job(id, true);
+                s.check_pool_admitted(id)?;
+                let fname = params["name"]
+                    .as_str()
+                    .filter(|v| crate::storage::valid_name(v))
+                    .ok_or_else(|| invalid("invalid folder name"))?
+                    .to_owned();
+                require(
+                    params["ackSingleDiskLoss"].as_bool() == Some(true),
+                    "explicit single-disk loss acknowledgement is required for an Unsafe folder",
+                )?;
+                let member_guid = params["member"]
+                    .as_str()
+                    .ok_or_else(|| invalid("missing member disk"))?
+                    .to_owned();
+                let bytes = params["bytes"]
+                    .as_u64()
+                    .ok_or_else(|| invalid("missing initial size bytes"))?;
+                let extents = bytes / super::placement::EXTENT;
+                let member = layout
+                    .members
+                    .iter()
+                    .find(|m| m.records_guid == member_guid)
+                    .ok_or_else(|| invalid("selected disk is not an active member of this pool"))?
+                    .clone();
+                let fs_uuid = super::provision::guid()?;
+                let folder_id = super::nonce()?;
+                let lv_name = format!("a{fs_uuid}");
+                let vg_name = super::provision::vg(id, &member);
+                let lv_path = super::activation::lv_path(id, &member, &fs_uuid);
+                let dir = super::activation::path(id, &fs_uuid);
+                let policy = super::policy::LayoutPolicy {
+                    recipe: super::policy::Recipe::Single,
+                    scope: super::policy::DiskScope::Exact {
+                        members: BTreeSet::from([member_guid.clone()]),
+                    },
+                    media: super::policy::MediaFilter::Any,
+                    cache: None,
+                };
+                // Admit dedicated home in host-wide ledger BEFORE allocating extents.
+                let mut ledger = s.admission_ledger()?;
+                ledger.admit_dedicated_home_with_live_rescue(
+                    super::ledger::DedicatedHomeEntry {
+                        pool: id.to_owned(),
+                        home_id: fs_uuid.clone(),
+                        folder_id: folder_id.clone(),
+                    },
+                )?;
+                s.save_admission_ledger(&ledger)?;
+
+                let members_snapshot = layout.members.clone();
+                let layout_snapshot = layout.clone();
+                let mount_clone = self.mount.clone();
+                let wait_dur = std::time::Duration::from_secs(5);
+                drop(s);
+                drop(priority);
+
+                let teardown_unsafe = |pool_id: &str| -> Result<()> {
+                    super::guard::verified_unmount_opt(&dir, Some(&fs_uuid), Some(&lv_path))?;
+                    let allowed = BTreeSet::from([member_guid.clone()]);
+                    let discovered = super::guard::inventory_job_lvs(
+                        pool_id,
+                        &members_snapshot,
+                        &allowed,
+                        &lv_name,
+                        None,
+                        &std::collections::BTreeMap::new(),
+                    )?;
+                    if !discovered.is_empty() {
+                        let removals = super::guard::validate_lv_removal_batch(
+                            pool_id,
+                            &members_snapshot,
+                            &allowed,
+                            &lv_name,
+                            Some("enz_lv"),
+                            &std::collections::BTreeMap::new(),
+                            &discovered,
+                            Some(&layout_snapshot),
+                            None,
+                        )?;
+                        super::guard::execute_validated_lv_removals(&members_snapshot, &removals)?;
+                    }
+                    Ok(())
+                };
+
+                let build_res: Result<(super::records::Area, super::records::Folder)> = (|| {
+                    super::linux::mutate_pv(
+                        &member,
+                        "lvcreate",
+                        &[
+                            "--wipesignatures",
+                            "y",
+                            "--yes",
+                            "--type",
+                            "linear",
+                            "-n",
+                            &lv_name,
+                            "-l",
+                            &extents.to_string(),
+                            "--addtag",
+                            "enz_lv",
+                            &vg_name,
+                        ],
+                    )?;
+                    super::failpoint("unsafe-folder-after-lv")?;
+                    super::linux::command(
+                        "mkfs.btrfs",
+                        &[
+                            "-U",
+                            &fs_uuid,
+                            "-O",
+                            "block-group-tree,squota",
+                            "-d",
+                            "single",
+                            "-m",
+                            "dup",
+                            &lv_path,
+                        ],
+                    )?;
+                    let mut area = super::records::Area {
+                        preset: enzimos_server_protocol::SmartPreset::Fast,
+                        fs_uuid: fs_uuid.clone(),
+                        legs: vec![member_guid.clone()],
+                        devices: Default::default(),
+                        policy: Some(policy.clone()),
+                        exclusive_folder: Some(folder_id.clone()),
+                    };
+                    let verified = super::activation::probe(id, &layout_snapshot, &area)?;
+                    require(
+                        verified.status.writable,
+                        "new Unsafe filesystem failed profile verification",
+                    )?;
+                    area.devices = verified.bindings.clone();
+                    super::activation::private_dir(&dir)?;
+                    verified.mount("subvolid=5", &dir)?;
+                    let subvol_path = format!("{dir}/f{folder_id}");
+                    super::linux::command("btrfs", &["subvolume", "create", &subvol_path])?;
+                    let (subvolume_id, subvolume_uuid) = super::folders::identity(&subvol_path)?
+                        .ok_or_else(|| invalid("unreadable new Unsafe folder subvolume"))?;
+                    super::failpoint("unsafe-folder-before-commit")?;
+                    let folder = super::records::Folder {
+                        id: folder_id.clone(),
+                        name: fname.clone(),
+                        area: fs_uuid.clone(),
+                        subvolume_id,
+                        subvolume_uuid,
+                        retained_until: None,
+                        retained_from: None,
+                        snapshots: Vec::new(),
+                        grants: Vec::new(),
+                    };
+                    Ok((area, folder))
+                })();
+
+                let (area, folder) = match build_res {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        let cleaned = teardown_unsafe(id);
+                        if cleaned.is_ok()
+                            && let Ok(mut st) = Store::open_wait(mount_clone, wait_dur)
+                            && let Ok(mut l) = st.admission_ledger()
+                            && l.release_dedicated_home(&fs_uuid)
+                        {
+                            let _ = st.save_admission_ledger(&l);
+                        }
+                        super::store::set_cached_pool_pending_job(id, false);
+                        return Err(e);
+                    }
+                };
+
+                let mut s = Store::open_wait(self.mount.clone(), wait_dur)?;
+                let live_h = s.history(id)?;
+                if live_h.tip() != Some(&base) {
+                    teardown_unsafe(id)?;
+                    let mut l = s.admission_ledger()?;
+                    if l.release_dedicated_home(&fs_uuid) {
+                        s.save_admission_ledger(&l)?;
+                    }
+                    super::store::set_cached_pool_pending_job(id, false);
+                    return Err(invalid("pool layout changed during Unsafe folder creation"));
+                }
+                let mut next = layout.clone();
+                next.areas.push(area);
+                next.folders.push(folder.clone());
+                super::policy::check_record_budget(&next, true)?;
+                let disks = next
+                    .members
+                    .iter()
+                    .cloned()
+                    .map(RecordDisk::open)
+                    .collect::<Result<Vec<_>>>()?;
+                let r = s.commit(
+                    id,
+                    Some(&base),
+                    enzimos_server_protocol::SmartOperation::SmartFolderCreate,
+                    &digest,
+                    &next,
+                    &disks,
+                )?;
+                super::store::set_cached_pool_pending_job(id, false);
+                return Ok(json!({
+                    "pool": id,
+                    "folder": folder.id,
+                    "name": folder.name,
+                    "area": fs_uuid,
+                    "member": member_guid,
+                    "preset": "unsafe",
+                    "generation": r.generation,
+                }));
+            }
+            "smart-parity-folder-create" => {
+                let _lease = super::acquire_pool_lease(id, self.kind)?;
+                super::store::set_cached_pool_pending_job(id, true);
+                s.check_pool_admitted(id)?;
+                require(
+                    !s.admission_ledger()?
+                        .parity_quarantined_pools
+                        .contains_key(id),
+                    "pool parity sets are quarantined by admission fence; refusing parity folder creation",
+                )?;
+                let fname = params["name"]
+                    .as_str()
+                    .filter(|v| crate::storage::valid_name(v))
+                    .ok_or_else(|| invalid("invalid folder name"))?
+                    .to_owned();
+                let raw_members: Vec<String> =
+                    serde_json::from_value(params["members"].clone()).map_err(invalid)?;
+                let selected = super::policy::validate_raw_members(&raw_members)?;
+                let matching = layout
+                    .parity_sets
+                    .iter()
+                    .find(|ps| {
+                        ps.state == super::records::ParitySetState::Ready
+                            && ps
+                                .members
+                                .iter()
+                                .map(|pm| pm.member_guid.clone())
+                                .collect::<BTreeSet<_>>()
+                                == selected
+                    })
+                    .cloned();
+
+                if let Some(ps) = matching {
+                    // Path A: attach a new subvolume folder to an existing Ready parity set.
+                    let folder_id = super::nonce()?;
+                    let dir = super::parity::mount_path(id, &ps.home_id);
+                    require(
+                        super::linux::mounted_rw_timeout(
+                            &dir,
+                            &ps.fs_uuid,
+                            std::time::Duration::from_secs(5),
+                        )?,
+                        "matching parity set is not mounted writable",
+                    )?;
+                    let subvol_path = format!("{dir}/f{folder_id}");
+                    let subvol_res: Result<(u64, String)> = (|| {
+                        super::linux::command("btrfs", &["subvolume", "create", &subvol_path])?;
+                        let ident = super::folders::identity(&subvol_path)?
+                            .ok_or_else(|| invalid("unreadable parity folder subvolume"))?;
+                        super::failpoint("parity-folder-before-commit")?;
+                        Ok(ident)
+                    })();
+                    let (subvolume_id, subvolume_uuid) = match subvol_res {
+                        Ok(ident) => ident,
+                        Err(e) => {
+                            let _ = super::linux::command(
+                                "btrfs",
+                                &["subvolume", "delete", "--commit-after", &subvol_path],
+                            );
+                            super::store::set_cached_pool_pending_job(id, false);
+                            return Err(e);
+                        }
+                    };
+                    let folder = super::records::Folder {
+                        id: folder_id.clone(),
+                        name: fname.clone(),
+                        area: ps.fs_uuid.clone(),
+                        subvolume_id,
+                        subvolume_uuid,
+                        retained_until: None,
+                        retained_from: None,
+                        snapshots: Vec::new(),
+                        grants: Vec::new(),
+                    };
+                    let mut next = layout.clone();
+                    next.folders.push(folder.clone());
+                    super::policy::check_record_budget(&next, true)?;
+                    let disks = next
+                        .members
+                        .iter()
+                        .cloned()
+                        .map(RecordDisk::open)
+                        .collect::<Result<Vec<_>>>()?;
+                    let r = match s.commit(
+                        id,
+                        Some(&base),
+                        enzimos_server_protocol::SmartOperation::SmartFolderCreate,
+                        &digest,
+                        &next,
+                        &disks,
+                    ) {
+                        Ok(r) => r,
+                        Err(e) => {
+                            let _ = super::linux::command(
+                                "btrfs",
+                                &["subvolume", "delete", "--commit-after", &subvol_path],
+                            );
+                            super::store::set_cached_pool_pending_job(id, false);
+                            return Err(e);
+                        }
+                    };
+                    super::store::set_cached_pool_pending_job(id, false);
+                    return Ok(json!({
+                        "pool": id,
+                        "folder": folder.id,
+                        "name": folder.name,
+                        "homeId": ps.home_id,
+                        "area": ps.fs_uuid,
+                        "members": selected,
+                        "createdNewSet": false,
+                        "generation": r.generation,
+                    }));
+                }
+
+                // Path B: create a new parity set + the named folder atomically in ONE commit.
+                let member_bytes = params["memberBytes"]
+                    .as_u64()
+                    .ok_or_else(|| invalid("missing memberBytes"))?;
+                let j_u64 = params["journalMiB"]
+                    .as_u64()
+                    .unwrap_or(super::parity::DEFAULT_JOURNAL_BYTES >> 20);
+                require(
+                    j_u64 == 4 || j_u64 == 8,
+                    "unsupported integrity journal size (only 4 MiB and 8 MiB are qualified)",
+                )?;
+                let journal_mib = j_u64 as u32;
+                let journal_bytes = u64::from(journal_mib) << 20;
+                let home_id = super::nonce()?;
+                let folder_id = super::nonce()?;
+                let policy = super::policy::LayoutPolicy {
+                    recipe: super::policy::Recipe::Parity { p: 1 },
+                    scope: super::policy::DiskScope::Exact {
+                        members: selected.clone(),
+                    },
+                    media: super::policy::MediaFilter::Any,
+                    cache: None,
+                };
+                let pjob_path = format!("pools/{id}/parity-create-job");
+                let mut job = super::parity::ParityCreateJob {
+                    pool: id.to_owned(),
+                    home_id: home_id.clone(),
+                    members: selected.iter().cloned().collect(),
+                    member_bytes,
+                    journal_mib,
+                    phase: super::parity::ParityCreatePhase::Provisioning,
+                    progress: std::collections::BTreeMap::new(),
+                    proved_members: Vec::new(),
+                    md_uuid: None,
+                    fs_uuid: None,
+                };
+                let mut ledger = s.admission_ledger()?;
+                let live_rescue = super::ledger::reconcile_host_rescue_ledger()?;
+                let mut combined = ledger.clone();
+                for (rk, rv) in &live_rescue {
+                    combined.mappings.entry(rk.clone()).or_insert_with(|| rv.clone());
+                }
+                let ledger_key = format!("{id}:{home_id}:steady");
+                let new_entry = super::ledger::MappingEntry {
+                    pool: id.to_owned(),
+                    home_id: home_id.clone(),
+                    role: super::ledger::MappingRole::Initialising,
+                    journal_mib,
+                    count: selected.len(),
+                };
+                combined.admit_slices(ledger_key.clone(), new_entry.clone())?;
+                ledger.admit_slices(ledger_key.clone(), new_entry)?;
+                s.save_admission_ledger(&ledger)?;
+                s.journal.replace(&pjob_path, &Some(&job))?;
+
+                let members_snapshot = layout.members.clone();
+                let mount_clone = self.mount.clone();
+                let wait_dur = std::time::Duration::from_secs(5);
+                drop(s);
+                drop(priority);
+
+                let build_res: Result<(super::records::ParitySet, super::records::Folder)> = (|| {
+                    let mut proved = Vec::new();
+                    for guid in &selected {
+                        let m = members_snapshot
+                            .iter()
+                            .find(|m| m.records_guid == *guid)
+                            .ok_or_else(|| invalid("missing pool member"))?;
+                        let existing_prog = job.progress.get(guid).cloned();
+                        let mut persist_progress =
+                            |prog: &super::parity::ZeroProofProgress| -> Result<()> {
+                                job.progress.insert(guid.clone(), prog.clone());
+                                let st = Store::open_wait(mount_clone.clone(), wait_dur)?;
+                                st.journal.replace(&pjob_path, &Some(&job))?;
+                                Ok(())
+                            };
+                        let pm = super::parity::provision_and_prove_member(
+                            id,
+                            m,
+                            &home_id,
+                            member_bytes,
+                            journal_bytes,
+                            existing_prog,
+                            &mut persist_progress,
+                        )?;
+                        job.proved_members.push(pm.clone());
+                        proved.push(pm);
+                        let st = Store::open_wait(mount_clone.clone(), wait_dur)?;
+                        st.journal.replace(&pjob_path, &Some(&job))?;
+                    }
+                    super::failpoint("parity-create-after-lv")?;
+                    job.phase = super::parity::ParityCreatePhase::ArrayCreating;
+                    {
+                        let st = Store::open_wait(mount_clone.clone(), wait_dur)?;
+                        st.journal.replace(&pjob_path, &Some(&job))?;
+                    }
+                    let mut persist_stack = |md_uuid: &str, fs_uuid: &str| -> Result<()> {
+                        job.md_uuid = Some(md_uuid.to_owned());
+                        job.fs_uuid = Some(fs_uuid.to_owned());
+                        job.phase = super::parity::ParityCreatePhase::Committing;
+                        let st = Store::open_wait(mount_clone.clone(), wait_dur)?;
+                        st.journal.replace(&pjob_path, &Some(&job))?;
+                        Ok(())
+                    };
+                    let set = super::parity::create_parity_set_on_linux(
+                        id,
+                        &home_id,
+                        policy,
+                        member_bytes,
+                        proved,
+                        &mut persist_stack,
+                    )?;
+                    let dir = super::parity::mount_path(id, &home_id);
+                    let subvol_path = format!("{dir}/f{folder_id}");
+                    super::linux::command("btrfs", &["subvolume", "create", &subvol_path])?;
+                    let (subvolume_id, subvolume_uuid) = super::folders::identity(&subvol_path)?
+                        .ok_or_else(|| invalid("unreadable new parity folder subvolume"))?;
+                    super::failpoint("parity-create-before-commit")?;
+                    let folder = super::records::Folder {
+                        id: folder_id.clone(),
+                        name: fname.clone(),
+                        area: set.fs_uuid.clone(),
+                        subvolume_id,
+                        subvolume_uuid,
+                        retained_until: None,
+                        retained_from: None,
+                        snapshots: Vec::new(),
+                        grants: Vec::new(),
+                    };
+                    Ok((set, folder))
+                })();
+
+                let (set, folder) = match build_res {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        let cleaned = super::parity::teardown_aborted_parity_set(
+                            id,
+                            &job,
+                            &members_snapshot,
+                        );
+                        if cleaned.is_ok()
+                            && let Ok(mut st) = Store::open_wait(mount_clone, wait_dur)
+                        {
+                            let _ = st
+                                .journal
+                                .replace(&pjob_path, &None::<super::parity::ParityCreateJob>);
+                            if let Ok(mut l) = st.admission_ledger()
+                                && l.release_slices(&ledger_key)
+                            {
+                                let _ = st.save_admission_ledger(&l);
+                            }
+                        }
+                        super::store::set_cached_pool_pending_job(id, false);
+                        return Err(e);
+                    }
+                };
+
+                let mut s = Store::open_wait(self.mount.clone(), wait_dur)?;
+                let live_h = s.history(id)?;
+                if live_h.tip() != Some(&base) {
+                    super::parity::teardown_aborted_parity_set(id, &job, &members_snapshot)?;
+                    s.journal
+                        .replace(&pjob_path, &None::<super::parity::ParityCreateJob>)?;
+                    let mut l = s.admission_ledger()?;
+                    if l.release_slices(&ledger_key) {
+                        s.save_admission_ledger(&l)?;
+                    }
+                    super::store::set_cached_pool_pending_job(id, false);
+                    return Err(invalid("pool layout changed during parity folder creation"));
+                }
+                let mut next = layout.clone();
+                next.parity_sets.push(set.clone());
+                next.folders.push(folder.clone());
+                super::policy::check_record_budget(&next, true)?;
+                let disks = next
+                    .members
+                    .iter()
+                    .cloned()
+                    .map(RecordDisk::open)
+                    .collect::<Result<Vec<_>>>()?;
+                let r = s.commit(
+                    id,
+                    Some(&base),
+                    enzimos_server_protocol::SmartOperation::SmartPoolAreaCreate,
+                    &digest,
+                    &next,
+                    &disks,
+                )?;
+                super::failpoint("parity-create-after-commit")?;
+                s.journal
+                    .replace(&pjob_path, &None::<super::parity::ParityCreateJob>)?;
+                super::store::set_cached_pool_pending_job(id, false);
+                let mut ledger = s.admission_ledger()?;
+                if let Some(entry) = ledger.mappings.get_mut(&ledger_key) {
+                    entry.role = super::ledger::MappingRole::Open;
+                }
+                s.save_admission_ledger(&ledger)?;
+                return Ok(json!({
+                    "pool": id,
+                    "folder": folder.id,
+                    "name": folder.name,
+                    "homeId": set.home_id,
+                    "area": set.fs_uuid,
+                    "mdUuid": set.md_uuid,
+                    "members": selected,
+                    "createdNewSet": true,
+                    "generation": r.generation,
+                }));
             }
             "smart-parity-set-scrub" => {
                 let _lease = super::acquire_pool_lease(id, self.kind)?;
@@ -2341,6 +3195,12 @@ fn inventory(
                 }
             }
         };
+        let parity_folders: Vec<&str> = layout
+            .folders
+            .iter()
+            .filter(|f| f.area == ps.fs_uuid && f.retained_until.is_none())
+            .map(|f| f.name.as_str())
+            .collect();
         parity_statuses.push(json!({
             "homeId": ps.home_id,
             "state": ps.state,
@@ -2348,6 +3208,7 @@ fn inventory(
             "unresolvedScrub": unresolved_scrub,
             "writable": is_rw && !unresolved_scrub && ps.state == super::records::ParitySetState::Ready,
             "nextAction": next_action,
+            "folders": parity_folders,
         }));
     }
     let area_missing = layout
@@ -3020,6 +3881,8 @@ pub fn register(
         "smart-folder-restore-retained",
         "smart-folder-share",
         "smart-folder-create",
+        "smart-unsafe-folder-create",
+        "smart-parity-folder-create",
         "smart-folder-snapshot",
         "smart-folder-delete",
         "smart-folder-restore-deleted",
@@ -3077,5 +3940,7 @@ fn providers_only_exist_with_a_trusted_mount() {
     let m = mount("10000000-0000-0000-0000-000000000001/256").unwrap();
     let (r, q) = register(r, q, &store, Some(m));
     assert!(r.get("smart-pool-create").is_some() && q.get("smart-pool-status").is_some());
+    assert!(r.get("smart-unsafe-folder-create").is_some());
+    assert!(r.get("smart-parity-folder-create").is_some());
     assert!(r.get("pool-create").is_none());
 }

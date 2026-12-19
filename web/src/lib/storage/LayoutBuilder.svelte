@@ -37,6 +37,7 @@
     initialPreset = "safe",
     initialUseParity = false,
     prereqError,
+    needsNewAllocation,
     submitting = false,
     canCalibrate = true,
     onSubmit,
@@ -60,9 +61,15 @@
     initialPreset?: PresetKey;
     initialUseParity?: boolean;
     prereqError?: (policy: LayoutPolicySpec, participatingMembers: string[]) => string | null;
+    needsNewAllocation?: (policy: LayoutPolicySpec, participatingMembers: string[]) => boolean;
     submitting?: boolean;
     canCalibrate?: boolean;
-    onSubmit?: (policy: LayoutPolicySpec, folderName: string, preview: LayoutPreviewResult) => Promise<void> | void;
+    onSubmit?: (
+      policy: LayoutPolicySpec,
+      folderName: string,
+      preview: LayoutPreviewResult,
+      initialSizeBytes?: number | null,
+    ) => Promise<void> | void;
     onCancel?: () => void;
     onCalibrate?: () => Promise<void> | void;
   } = $props();
@@ -91,6 +98,7 @@
   let step = $state<"edit" | "confirm">("edit");
   let ackRisk = $state(false);
   let calibrating = $state(false);
+  let initialSizeGib = $state("16");
 
   const hasFastMirrorRole = $derived(
     preset === "custom" && disks.some((d) => d.media === "ssd" && diskRoles[d.memberGuid] === "fastMirror"),
@@ -183,13 +191,48 @@
       ? prereqError(policy, serverPreview.participatingMembers)
       : null,
   );
+  const showInitialSize = $derived.by(() => {
+    if (mode !== "create") return false;
+    const members = preview.participatingMembers;
+    if (needsNewAllocation) return needsNewAllocation(policy, members);
+    return policy.recipe.kind === "single" || policy.recipe.kind === "parity";
+  });
+  const parsedSizeGib = $derived.by(() => {
+    const raw = initialSizeGib.trim();
+    if (!/^\d+$/.test(raw)) return null;
+    const n = Number(raw);
+    return Number.isSafeInteger(n) ? n : null;
+  });
+  const initialSizeBytes = $derived(
+    showInitialSize && parsedSizeGib != null ? parsedSizeGib * 1024 * 1024 * 1024 : null,
+  );
+  const sizeError = $derived.by(() => {
+    if (!showInitialSize) return "";
+    if (parsedSizeGib == null || parsedSizeGib < 1) {
+      return "Enter a whole number of GiB (at least 1 GiB).";
+    }
+    if (parsedSizeGib > 16384) {
+      return "Initial allocation cannot exceed 16,384 GiB per disk.";
+    }
+    const members = preview.participatingMembers;
+    const allocs = members
+      .map((g) => disks.find((d) => d.memberGuid === g)?.allocatableBytes)
+      .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+    if (allocs.length > 0 && initialSizeBytes != null) {
+      const minFree = Math.min(...allocs);
+      if (initialSizeBytes > minFree) {
+        return `Selected size (${bytes(initialSizeBytes)}) exceeds free space on the smallest chosen disk (${bytes(minFree)}).`;
+      }
+    }
+    return "";
+  });
   const canProceed = $derived(
     previewState === "verified" &&
       serverPreview != null &&
       serverPreview.valid &&
       !activePrereq &&
       !isUnchanged &&
-      (mode !== "create" || (folderName.trim().length > 0 && !nameError)),
+      (mode !== "create" || (folderName.trim().length > 0 && !nameError && !sizeError)),
   );
   const duringAccessText = $derived.by(() => {
     const ch = preview.change;
@@ -345,13 +388,11 @@
             {@const unavailNote =
               item.key === "superFast"
                 ? "Unavailable on this server"
-                : item.key === "unsafe" && mode === "create"
-                  ? "Unavailable for new folders"
-                  : item.key === "superSafe" && disks.length < 3
-                    ? "Needs 3 disks"
-                    : (item.key === "safe" || item.key === "fast") && disks.length < 2
-                      ? "Needs 2 disks"
-                      : null}
+                : item.key === "superSafe" && disks.length < 3
+                  ? "Needs 3 disks"
+                  : (item.key === "safe" || item.key === "fast") && disks.length < 2
+                    ? "Needs 2 disks"
+                    : null}
             <label class="preset-card" class:active={preset === item.key}>
               <input
                 class="sr-only"
@@ -381,8 +422,6 @@
             <p class="muted">
               {#if hasFastMirrorRole}
                 Unavailable while an SSD is assigned to Fast mirror. Change SSD role to Data or Not used to enable distributed parity.
-              {:else if mode === "create"}
-                Spreads 1 disk's worth of parity across all chosen disks (needs at least 3 disks). Not yet available for new folder creation on this server.
               {:else}
                 Spreads 1 disk's worth of parity across all chosen disks (needs at least 3 disks).
               {/if}
@@ -490,6 +529,22 @@
               </div>
             {/each}
           </div>
+        </div>
+      {/if}
+
+      {#if showInitialSize}
+        <div class="group">
+          <TextField
+            label={policy.recipe.kind === "parity" ? "Initial size per disk (GiB)" : "Initial folder size (GiB)"}
+            bind:value={initialSizeGib}
+            placeholder="16"
+            hint={policy.recipe.kind === "parity"
+              ? `Allocates this size on each of the ${Math.max(3, preview.participatingMembers.length)} chosen disks (${parsedSizeGib != null && parsedSizeGib >= 1 ? bytes(parsedSizeGib * Math.max(2, preview.participatingMembers.length - 1) * 1024 * 1024 * 1024) : "—"} usable after 1 disk's worth of distributed parity).`
+              : "Allocates a dedicated single-disk area of this size on the chosen disk."}
+          />
+          {#if sizeError}
+            <p class="field-err" role="alert">{sizeError}</p>
+          {/if}
         </div>
       {/if}
 
@@ -740,6 +795,20 @@
           <p class="muted">
             <strong>Disks:</strong> {combinedBars.map((b) => b.label).join(", ")}
           </p>
+          {#if showInitialSize && initialSizeBytes != null}
+            <p class="muted">
+              <strong>Initial allocation:</strong>
+              {policy.recipe.kind === "parity"
+                ? `${bytes(initialSizeBytes)} per disk (${bytes(initialSizeBytes * Math.max(1, preview.participatingMembers.length - 1))} usable)`
+                : bytes(initialSizeBytes)}
+            </p>
+          {/if}
+          {#if policy.recipe.kind === "parity"}
+            <div class="alert info">
+              <Icon name="info" size={16} />
+              <span>Distributed parity folders are read-only over SMB. People can open and copy files, but cannot save changes over the network.</span>
+            </div>
+          {/if}
         {/if}
 
         {#if losesProtectionOrEdit}
@@ -757,7 +826,7 @@
         <Button
           variant="primary"
           disabled={!canProceed || submitting || (losesProtectionOrEdit && !ackRisk)}
-          onclick={() => onSubmit(policy, folderName.trim(), serverPreview!)}
+          onclick={() => onSubmit(policy, folderName.trim(), serverPreview!, initialSizeBytes)}
         >
           {submitting ? "Submitting…" : mode === "create" ? "Create folder" : "Apply layout"}
         </Button>

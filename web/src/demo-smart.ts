@@ -171,6 +171,18 @@ function fixture(mode: string): Pool {
       members: isMb2 ? mb2All : repair ? [all[0], member(4)] : mixed ? all.slice(0, 2) : all,
       retired: repair ? all.slice(1) : mixed ? all.slice(2) : [],
       scrubVerified: !repair && !isMb2Recovery,
+      paritySets: isMb2
+        ? [
+            {
+              home_id: "a6f6b0575c6fd1e46b5e5f474dcdeaef",
+              fs_uuid: "99999999-4878-4417-8150-266a91819fe7",
+              md_uuid: "11111111:22222222:33333333:44444444",
+              member_bytes: 64 * 1024 * 1024 * 1024,
+              state: isMb2Recovery ? "frozen" : "ready",
+              members: [slot(1), slot(2), slot(3)].map((g) => ({ member_guid: g })),
+            },
+          ]
+        : undefined,
       parityHealth: isMb2Recovery ? "frozen" : isMb2 ? "ready" : undefined,
       paritySetStatus: isMb2
         ? [
@@ -209,6 +221,17 @@ function fixture(mode: string): Pool {
             ]
           : []),
         { ...folder, id: "3".repeat(32), name: "originals" },
+        ...(isMb2
+          ? [
+              {
+                ...folder,
+                id: "9".repeat(32),
+                area: "99999999-4878-4417-8150-266a91819fe7",
+                name: "archives",
+                snapshots: 2,
+              },
+            ]
+          : []),
         ...(!repair ? [{ ...folder, id: "4".repeat(32), area: fast, name: "previews", snapshots: 0 }] : []),
       ],
     },
@@ -382,6 +405,35 @@ export function smartDemo(path: string, init?: RequestInit) {
         ...planned,
         state: "succeeded",
         result: { calibrated: mb2All.length, note: "Cached 16 MiB sequential read calibration complete." },
+      });
+    if (operation === "smart-unsafe-folder-create")
+      return Response.json({
+        ...planned,
+        state: "succeeded",
+        result: {
+          pool,
+          folder: "e".repeat(32),
+          name: params.name ?? "scratch",
+          area: "88888888-4878-4417-8150-266a91819fe7",
+          member: params.member ?? slot(1),
+          preset: "unsafe",
+          generation: revision.generation + 1,
+        },
+      });
+    if (operation === "smart-parity-folder-create")
+      return Response.json({
+        ...planned,
+        state: "succeeded",
+        result: {
+          pool,
+          folder: "f".repeat(32),
+          name: params.name ?? "backups",
+          homeId: "a6f6b0575c6fd1e46b5e5f474dcdeaef",
+          area: "99999999-4878-4417-8150-266a91819fe7",
+          members: params.members ?? [slot(1), slot(2), slot(3)],
+          createdNewSet: Boolean(params.memberBytes),
+          generation: revision.generation + 1,
+        },
       });
     if (operation === "smart-parity-set-maintenance")
       return Response.json({

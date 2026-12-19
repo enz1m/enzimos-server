@@ -234,12 +234,40 @@
     }
     return null;
   }
-  function createPrereqError(policy: LayoutPolicySpec, participatingMembers: string[]): string | null {
-    if (policy.recipe.kind === "parity") {
-      return "Distributed parity is not yet available for new folder creation on this server.";
+  function matchingReadyParitySet(participatingMembers: string[]) {
+    if (!i?.paritySets?.length) return null;
+    const wantSet = new Set(participatingMembers);
+    if (wantSet.size < 3) return null;
+    for (const ps of i.paritySets) {
+      if (ps.state !== "ready") continue;
+      const status = i.paritySetStatus?.find((s) => s.homeId === ps.home_id);
+      if (status && (!status.writable || status.unresolvedScrub)) continue;
+      const members = new Set(ps.members.map((m) => m.member_guid));
+      if (members.size === wantSet.size && [...wantSet].every((g) => members.has(g))) {
+        return ps;
+      }
     }
+    return null;
+  }
+  function createPrereqError(policy: LayoutPolicySpec, participatingMembers: string[]): string | null {
     if (policy.recipe.kind === "single") {
-      return "Single-disk Unsafe is not yet available for new folder creation on this server.";
+      return null;
+    }
+    if (policy.recipe.kind === "parity") {
+      if (i?.parityQuarantinedReason) {
+        return "Distributed parity sets on this pool are quarantined. Resolve the recovery banner first.";
+      }
+      const wantSet = new Set(participatingMembers);
+      const blockedExisting = i?.paritySets?.find((ps) => {
+        const members = new Set(ps.members.map((m) => m.member_guid));
+        if (members.size !== wantSet.size || ![...wantSet].every((g) => members.has(g))) return false;
+        const st = i.paritySetStatus?.find((s) => s.homeId === ps.home_id);
+        return ps.state !== "ready" || Boolean(st && (!st.writable || st.unresolvedScrub));
+      });
+      if (blockedExisting) {
+        return "An existing parity set on these exact disks is not writable right now. Resolve its recovery banner before adding a folder.";
+      }
+      return null;
     }
     if (!matchingAreaId(policy, participatingMembers)) {
       return "No existing protection area matches this exact layout and disk set yet. Set up Safe, Super safe, or Fast under Change pool first.";
@@ -250,6 +278,7 @@
     policy: LayoutPolicySpec,
     folderLabel: string,
     previewRes: LayoutPreviewResult,
+    initialSizeBytes?: number | null,
   ) {
     if (layoutSubmitting) return;
     layoutSubmitting = true;
@@ -259,6 +288,57 @@
         const prereq = createPrereqError(policy, previewRes.participatingMembers);
         if (prereq) {
           message = prereq;
+          return;
+        }
+        if (policy.recipe.kind === "single") {
+          const member = previewRes.participatingMembers[0];
+          if (!member || !initialSizeBytes) {
+            message = "Select one disk and an initial size to create an Unsafe folder.";
+            return;
+          }
+          const res = await runReviewedOp(
+            "smart-unsafe-folder-create",
+            {
+              pool: pool.pool,
+              name: folderLabel,
+              member,
+              bytes: initialSizeBytes,
+              ackSingleDiskLoss: true,
+            },
+            (msg) => (message = msg),
+          );
+          if (!res || !res.folder || res.name !== folderLabel || !res.area) {
+            poolNotice = "";
+            throw new Error("Server did not confirm the new Unsafe folder.");
+          }
+          poolNotice = `Created Unsafe folder ${folderLabel} on 1 disk.`;
+          open = false;
+          return;
+        }
+        if (policy.recipe.kind === "parity") {
+          const existing = matchingReadyParitySet(previewRes.participatingMembers);
+          if (!existing && !initialSizeBytes) {
+            message = "Enter an initial per-disk size to create a new distributed parity set.";
+            return;
+          }
+          const res = await runReviewedOp(
+            "smart-parity-folder-create",
+            {
+              pool: pool.pool,
+              name: folderLabel,
+              members: previewRes.participatingMembers,
+              ...(existing ? {} : { memberBytes: initialSizeBytes }),
+            },
+            (msg) => (message = msg),
+          );
+          if (!res || !res.folder || res.name !== folderLabel || !res.area) {
+            poolNotice = "";
+            throw new Error("Server did not confirm the new distributed parity folder.");
+          }
+          poolNotice = res.createdNewSet
+            ? `Created distributed parity folder ${folderLabel} across ${previewRes.participatingMembers.length} disks.`
+            : `Created folder ${folderLabel} on the existing distributed parity set.`;
+          open = false;
           return;
         }
         const areaId = matchingAreaId(policy, previewRes.participatingMembers)!;
@@ -597,6 +677,8 @@
         disks={diskInfos}
         budget={hostBudget}
         prereqError={createPrereqError}
+        needsNewAllocation={(p, members) =>
+          p.recipe.kind === "single" || (p.recipe.kind === "parity" && !matchingReadyParitySet(members))}
         submitting={layoutSubmitting}
         {canCalibrate}
         onSubmit={submitLayout}
@@ -677,14 +759,27 @@
       {#if can}<Row title={labels.grow} onclick={() => begin("grow")} />{/if}
     {:else if panel === "folder" && folder}
       {@const area = i?.areas.find((a) => a.id === folder?.area)}
-      <p>{t("smart-" + area?.preset)} · {folder.snapshots} snapshots · {area?.readable ? "Readable" : "Unavailable"}</p>
+      {@const binding = i?.bindings.find((b) => b.fs_uuid === folder?.area)}
+      {@const paritySet = i?.paritySets?.find((ps) => ps.fs_uuid === folder?.area)}
+      {@const parityStatus = paritySet ? i?.paritySetStatus?.find((s) => s.homeId === paritySet.home_id) : undefined}
+      {@const folderLayoutLabel = paritySet
+        ? "Distributed parity"
+        : area?.preset === "fast" && binding?.legs.length === 1
+          ? "Unsafe"
+          : t("smart-" + area?.preset)}
+      {@const folderReadable = paritySet
+        ? Boolean(parityStatus ? parityStatus.mounted : paritySet.state === "ready")
+        : Boolean(area?.readable)}
+      <p>{folderLayoutLabel} · {folder.snapshots} snapshots · {folderReadable ? "Readable" : "Unavailable"}</p>
       <p>
         {pool.audit?.folders?.[folder.id]
           ? pool.audit.folders[folder.id].uncheckedFiles + " files outside protection checks"
           : "File coverage not checked"}
       </p>
-      {#if area?.preset === "superSafe" || area?.preset === "fast"}
-        <p>{t("smart-" + area.preset)} folders are read-only over SMB. People can open and copy files, but cannot save changes here.</p>
+      {#if paritySet}
+        <p>Distributed parity folders are read-only over SMB. People can open and copy files, but cannot save changes here.</p>
+      {:else if area?.preset === "superSafe" || area?.preset === "fast"}
+        <p>{folderLayoutLabel} folders are read-only over SMB. People can open and copy files, but cannot save changes here.</p>
       {/if}
       <p>
         {folder.publication?.length
