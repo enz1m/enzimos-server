@@ -349,6 +349,126 @@ impl Operation {
         }
         if self.kind == "smart-folder-share" {
             super::readiness::validate(&layout, params)?;
+        } else if self.kind == "smart-parity-set-create" {
+            let raw_members: Vec<String> =
+                serde_json::from_value(params["members"].clone()).map_err(invalid)?;
+            let members = super::policy::validate_raw_members(&raw_members)?;
+            let member_bytes = params["memberBytes"]
+                .as_u64()
+                .ok_or_else(|| invalid("missing memberBytes"))?;
+            require(
+                ((256 << 20)..=super::preview::MAX_PARITY_MEMBER_BYTES).contains(&member_bytes)
+                    && member_bytes.is_multiple_of(super::placement::EXTENT),
+                "invalid parity member size",
+            )?;
+            let policy = super::policy::LayoutPolicy {
+                recipe: super::policy::Recipe::Parity { p: 1 },
+                scope: super::policy::DiskScope::Exact {
+                    members: members.clone(),
+                },
+                media: super::policy::MediaFilter::Any,
+                cache: None,
+            };
+            let active: BTreeSet<String> = layout
+                .members
+                .iter()
+                .map(|m| m.records_guid.clone())
+                .collect();
+            let retired: BTreeSet<String> = layout
+                .retired
+                .iter()
+                .map(|m| m.records_guid.clone())
+                .collect();
+            if let Err(refusals) = super::policy::validate_policy(
+                &policy,
+                &active,
+                &retired,
+                super::policy::ValidationMode::CreateOrModify,
+            ) {
+                return Err(invalid(
+                    refusals
+                        .into_iter()
+                        .map(|r| r.message)
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                ));
+            }
+            let budget = s.host_budget()?;
+            require(
+                members.len() <= budget.slices_available,
+                &format!(
+                    "this server supports up to {} protected parity slices ({} available, {} needed)",
+                    budget.sellable_slices,
+                    budget.slices_available,
+                    members.len()
+                ),
+            )?;
+            super::policy::check_record_budget(&layout, true)?;
+        } else if self.kind == "smart-parity-set-scrub" {
+            let home = params["homeId"]
+                .as_str()
+                .ok_or_else(|| invalid("missing homeId"))?;
+            require(
+                layout
+                    .parity_sets
+                    .iter()
+                    .any(|ps| ps.home_id == home && ps.state == super::records::ParitySetState::Ready),
+                "unknown or non-ready parity set",
+            )?;
+        } else if self.kind == "smart-folder-device-change" {
+            let area_id = params["area"]
+                .as_str()
+                .ok_or_else(|| invalid("missing area"))?;
+            let area = layout
+                .areas
+                .iter()
+                .find(|a| a.fs_uuid == area_id)
+                .ok_or_else(|| invalid("unknown area"))?;
+            let raw_target: Vec<String> =
+                serde_json::from_value(params["members"].clone()).map_err(invalid)?;
+            let target_members = super::policy::validate_raw_members(&raw_target)?;
+            let current_members: BTreeSet<String> = area.legs.iter().cloned().collect();
+            let current_policy = area
+                .policy
+                .clone()
+                .unwrap_or_else(|| super::policy::LayoutPolicy::from_stage_a_preset(area.preset));
+            let target_policy = super::policy::LayoutPolicy {
+                scope: super::policy::DiskScope::Exact {
+                    members: target_members.clone(),
+                },
+                ..current_policy.clone()
+            };
+            let active: BTreeSet<String> = layout
+                .members
+                .iter()
+                .map(|m| m.records_guid.clone())
+                .collect();
+            let retired: BTreeSet<String> = layout
+                .retired
+                .iter()
+                .map(|m| m.records_guid.clone())
+                .collect();
+            if let Err(refusals) = super::policy::validate_policy(
+                &target_policy,
+                &active,
+                &retired,
+                super::policy::ValidationMode::CreateOrModify,
+            ) {
+                return Err(invalid(
+                    refusals
+                        .into_iter()
+                        .map(|r| r.message)
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                ));
+            }
+            super::live_change::plan_native_device_change(
+                area_id,
+                &current_policy,
+                &current_members,
+                &target_policy,
+                &target_members,
+            )?;
         } else if self.kind.starts_with("smart-folder-") {
             super::folders::validate(self.kind, &layout, params)?;
         }
@@ -585,6 +705,232 @@ impl Operation {
                 };
                 s.publish(&r, &next, &folder, &accounts)?;
                 return Ok(json!({"pool":id,"folder":folder,"readOnly":!edit}));
+            }
+            "smart-parity-set-create" => {
+                let raw_members: Vec<String> =
+                    serde_json::from_value(params["members"].clone()).map_err(invalid)?;
+                let selected = super::policy::validate_raw_members(&raw_members)?;
+                let member_bytes = params["memberBytes"]
+                    .as_u64()
+                    .ok_or_else(|| invalid("missing memberBytes"))?;
+                let journal_mib = params["journalMiB"]
+                    .as_u64()
+                    .unwrap_or(super::parity::DEFAULT_JOURNAL_BYTES >> 20)
+                    as u32;
+                let journal_bytes = u64::from(journal_mib) << 20;
+                let home_id = super::nonce()?;
+                let policy = super::policy::LayoutPolicy {
+                    recipe: super::policy::Recipe::Parity { p: 1 },
+                    scope: super::policy::DiskScope::Exact {
+                        members: selected.clone(),
+                    },
+                    media: super::policy::MediaFilter::Any,
+                    cache: None,
+                };
+                // Admit slices in host-wide ledger before provisioning any LV.
+                let mut ledger = s.admission_ledger()?;
+                let ledger_key = format!("{id}:{home_id}:steady");
+                ledger.admit_slices(
+                    ledger_key.clone(),
+                    super::ledger::MappingEntry {
+                        pool: id.to_owned(),
+                        home_id: home_id.clone(),
+                        role: super::ledger::MappingRole::Initialising,
+                        journal_mib,
+                        count: selected.len(),
+                    },
+                )?;
+                s.save_admission_ledger(&ledger)?;
+
+                let mut proved = Vec::new();
+                let build_res: Result<super::records::ParitySet> = (|| {
+                    for guid in &selected {
+                        let m = layout
+                            .members
+                            .iter()
+                            .find(|m| m.records_guid == *guid)
+                            .ok_or_else(|| invalid("missing pool member"))?;
+                        proved.push(super::parity::provision_and_prove_member(
+                            id,
+                            m,
+                            &home_id,
+                            member_bytes,
+                            journal_bytes,
+                        )?);
+                    }
+                    super::parity::create_parity_set_on_linux(
+                        id,
+                        &home_id,
+                        policy,
+                        member_bytes,
+                        proved,
+                    )
+                })();
+                let set = match build_res {
+                    Ok(set) => set,
+                    Err(e) => {
+                        let _ = ledger.release_slices(&ledger_key);
+                        let _ = s.save_admission_ledger(&ledger);
+                        return Err(e);
+                    }
+                };
+
+                let mut next = layout.clone();
+                next.parity_sets.push(set.clone());
+                super::policy::check_record_budget(&next, false)?;
+                let disks = next
+                    .members
+                    .iter()
+                    .cloned()
+                    .map(RecordDisk::open)
+                    .collect::<Result<Vec<_>>>()?;
+                let r = s.commit(
+                    id,
+                    Some(&base),
+                    enzimos_server_protocol::SmartOperation::SmartPoolAreaCreate,
+                    &digest,
+                    &next,
+                    &disks,
+                )?;
+                if let Some(entry) = ledger.mappings.get_mut(&ledger_key) {
+                    entry.role = super::ledger::MappingRole::Open;
+                }
+                s.save_admission_ledger(&ledger)?;
+                return Ok(json!({"pool": id, "homeId": set.home_id, "fsUuid": set.fs_uuid, "mdUuid": set.md_uuid, "generation": r.generation}));
+            }
+            "smart-parity-set-scrub" => {
+                let home_id = params["homeId"]
+                    .as_str()
+                    .ok_or_else(|| invalid("missing homeId"))?;
+                let set = layout
+                    .parity_sets
+                    .iter()
+                    .find(|ps| ps.home_id == home_id)
+                    .ok_or_else(|| invalid("unknown parity set"))?
+                    .clone();
+                let proof = super::parity::run_verified_md_check(id, home_id)?;
+                let dir = super::parity::mount_path(id, home_id);
+                super::linux::command("btrfs", &["scrub", "start", "-B", &dir])?;
+                let status = super::linux::command("btrfs", &["scrub", "status", &dir])?;
+                require(
+                    super::linux::clean_scrub(&status),
+                    "parity set btrfs scrub found errors",
+                )?;
+                return Ok(json!({"pool": id, "homeId": set.home_id, "mismatchCnt": proof.mismatch_cnt, "scrubClean": true}));
+            }
+            "smart-folder-device-change" => {
+                let area_id = params["area"]
+                    .as_str()
+                    .ok_or_else(|| invalid("missing area"))?;
+                let area = layout
+                    .areas
+                    .iter()
+                    .find(|a| a.fs_uuid == area_id)
+                    .ok_or_else(|| invalid("unknown area"))?
+                    .clone();
+                let raw_target: Vec<String> =
+                    serde_json::from_value(params["members"].clone()).map_err(invalid)?;
+                let target_members = super::policy::validate_raw_members(&raw_target)?;
+                let current_members: BTreeSet<String> = area.legs.iter().cloned().collect();
+                let current_policy = area
+                    .policy
+                    .clone()
+                    .unwrap_or_else(|| super::policy::LayoutPolicy::from_stage_a_preset(area.preset));
+                let target_policy = super::policy::LayoutPolicy {
+                    scope: super::policy::DiskScope::Exact {
+                        members: target_members.clone(),
+                    },
+                    ..current_policy.clone()
+                };
+                let dev_plan = super::live_change::plan_native_device_change(
+                    area_id,
+                    &current_policy,
+                    &current_members,
+                    &target_policy,
+                    &target_members,
+                )?;
+                // Provision LVs for added members (matching existing leg byte size).
+                let leg_bytes = area
+                    .devices
+                    .values()
+                    .map(|d| d.bytes)
+                    .min()
+                    .ok_or_else(|| invalid("missing existing leg size"))?;
+                let mut add_lvs = Vec::new();
+                for guid in &dev_plan.add_members {
+                    let m = layout
+                        .members
+                        .iter()
+                        .find(|m| m.records_guid == *guid)
+                        .ok_or_else(|| invalid("missing target member"))?;
+                    let vg_name = super::provision::vg(id, m);
+                    let lv_name = format!("a{area_id}");
+                    let lv_path = format!("/dev/{vg_name}/{lv_name}");
+                    if !std::path::Path::new(&lv_path)
+                        .try_exists()
+                        .map_err(super::unavailable)?
+                    {
+                        let sz = format!("{leg_bytes}b");
+                        super::linux::lvm(
+                            "lvcreate",
+                            &["-y", "-W", "y", "-Z", "n", "--addtag", "enz_lv", "-L", &sz, "-n", &lv_name, &vg_name],
+                        )?;
+                    }
+                    add_lvs.push(lv_path);
+                }
+                let mut remove_lvs = Vec::new();
+                let mut remove_vg_lv = Vec::new();
+                for guid in &dev_plan.remove_members {
+                    let m = layout
+                        .members
+                        .iter()
+                        .find(|m| m.records_guid == *guid)
+                        .ok_or_else(|| invalid("missing removed member"))?;
+                    let vg_name = super::provision::vg(id, m);
+                    let lv_name = format!("a{area_id}");
+                    remove_lvs.push(format!("/dev/{vg_name}/{lv_name}"));
+                    remove_vg_lv.push((vg_name, lv_name));
+                }
+                let root = super::activation::path(id, area_id);
+                super::live_change::execute_native_device_change(
+                    &root,
+                    &dev_plan,
+                    &add_lvs,
+                    &remove_lvs,
+                )?;
+                let mut next = layout.clone();
+                let area_idx = next
+                    .areas
+                    .iter()
+                    .position(|a| a.fs_uuid == area_id)
+                    .ok_or_else(|| invalid("lost area"))?;
+                let new_legs: Vec<String> = target_members.iter().cloned().collect();
+                next.areas[area_idx].legs = new_legs.clone();
+                next.areas[area_idx].policy = Some(target_policy);
+                // Re-probe actual device UUIDs and devids before committing!
+                let mut probe_area = next.areas[area_idx].clone();
+                probe_area.devices.clear();
+                let verified = super::activation::probe(id, &next, &probe_area)?;
+                next.areas[area_idx].devices = verified.bindings;
+                let disks = next
+                    .members
+                    .iter()
+                    .cloned()
+                    .map(RecordDisk::open)
+                    .collect::<Result<Vec<_>>>()?;
+                let r = s.commit(
+                    id,
+                    Some(&base),
+                    enzimos_server_protocol::SmartOperation::SmartPoolGrow,
+                    &digest,
+                    &next,
+                    &disks,
+                )?;
+                // Only AFTER durable membership commit, reclaim detached LVs to free VG extents!
+                for (vg_name, lv_name) in remove_vg_lv {
+                    super::live_change::reclaim_detached_lv(&vg_name, &lv_name)?;
+                }
+                return Ok(json!({"pool": id, "area": area_id, "legs": new_legs, "generation": r.generation}));
             }
             kind if kind.starts_with("smart-folder-") => {
                 let (op, steps) =
@@ -858,7 +1204,7 @@ fn inventory(
         })
         .collect::<Vec<_>>();
     Ok(
-        json!({"name":layout.name,"members":layout.members,"retired":layout.retired,"bindings":layout.areas,"health":health,"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
+        json!({"name":layout.name,"members":layout.members,"retired":layout.retired,"bindings":layout.areas,"paritySets":layout.parity_sets,"health":health,"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
     )
 }
 
@@ -1392,6 +1738,9 @@ pub fn register(
         "smart-folder-purge-deleted",
         "smart-pool-schedule-set",
         "smart-pool-area-create",
+        "smart-parity-set-create",
+        "smart-parity-set-scrub",
+        "smart-folder-device-change",
         "smart-pool-disk-add",
         "smart-fast-discard",
         "smart-pool-audit",

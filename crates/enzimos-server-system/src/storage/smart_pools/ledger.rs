@@ -30,7 +30,7 @@ pub const RAM_PER_4M_MAPPING_MIB: u64 = 9;
 /// Conservative per-dedicated-btrfs-home memory charge (MiB, incl. mount/cache/workers).
 pub const RAM_PER_DEDICATED_HOME_MIB: u64 = 4;
 
-const LEDGER_PATH: &str = "host/admission-ledger";
+const LEDGER_PATH: &str = "admission-ledger";
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

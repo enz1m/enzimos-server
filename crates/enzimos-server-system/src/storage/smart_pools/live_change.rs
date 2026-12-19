@@ -161,6 +161,67 @@ pub fn plan_native_device_change(
     })
 }
 
+/// Execute an intent-wrapped native btrfs device add/remove/convert on Linux.
+/// Caller persists the intent job BEFORE calling this, commits updated membership
+/// AFTER this returns Ok, and only then calls `reclaim_detached_lv` idempotently.
+pub fn execute_native_device_change(
+    area_mount: &str,
+    plan: &NativeDevicePlan,
+    add_lv_paths: &[String],
+    remove_lv_paths: &[String],
+) -> Result<()> {
+    use super::linux::command;
+    if plan.pre_convert_metadata_to_raid1 {
+        command(
+            "btrfs",
+            &[
+                "balance",
+                "start",
+                "-mconvert=raid1,soft",
+                "-sconvert=raid1,soft",
+                "-f",
+                area_mount,
+            ],
+        )?;
+    }
+    for lv in add_lv_paths {
+        command("btrfs", &["device", "add", "-f", lv, area_mount])?;
+    }
+    if plan.rebalance_required {
+        let d = format!("-dconvert={},soft", plan.target_data_profile);
+        let m = format!("-mconvert={},soft", plan.target_metadata_profile);
+        let s = format!("-sconvert={},soft", plan.target_metadata_profile);
+        command("btrfs", &["balance", "start", &d, &m, &s, "-f", area_mount])?;
+    }
+    for lv in remove_lv_paths {
+        command("btrfs", &["device", "remove", lv, area_mount])?;
+    }
+    command("btrfs", &["filesystem", "sync", area_mount])?;
+    // Verify actual chunk profiles via `btrfs filesystem usage` before caller commits.
+    let usage = command("btrfs", &["filesystem", "usage", "-b", area_mount])?.to_ascii_uppercase();
+    let want_data = format!("DATA,{}", plan.target_data_profile.to_ascii_uppercase());
+    let want_meta = format!("METADATA,{}", plan.target_metadata_profile.to_ascii_uppercase());
+    let data_ok = !usage.contains("DATA,") || usage.contains(&want_data);
+    require(
+        data_ok && usage.contains(&want_meta),
+        "post-change btrfs chunk profiles did not match target",
+    )?;
+    Ok(())
+}
+
+/// Reclaim a detached LV back to its disk's VG ONLY after the membership commit is durable.
+pub fn reclaim_detached_lv(vg_name: &str, lv_name: &str) -> Result<()> {
+    let target = format!("{vg_name}/{lv_name}");
+    let dev_path = format!("/dev/{target}");
+    if std::path::Path::new(&dev_path)
+        .try_exists()
+        .map_err(super::unavailable)?
+    {
+        super::linux::lvm("lvremove", &["-qy", &target])?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -502,6 +502,18 @@ impl Store {
             status.writable &= !readonly;
             statuses.push(status);
         }
+        if !rescue && !recovered {
+            for set in &layout.parity_sets {
+                if set.state == super::records::ParitySetState::Initialising {
+                    continue;
+                }
+                if let Err(e) =
+                    super::parity::assemble_parity_set(pool, set, &layout.members, false)
+                {
+                    tracing::warn!(pool, home = %set.home_id, %e, "parity set kept offline");
+                }
+            }
+        }
         Ok(statuses)
     }
 }
