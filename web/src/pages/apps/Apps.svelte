@@ -12,7 +12,7 @@
   import { describe } from "../../lib/errors";
   import { t } from "../../lib/i18n";
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
-  import { Badge, Button, Dialog, PageHeader, Row, SearchField, Section, Segmented, SelectField, Switch } from "../../lib/ui";
+  import { Badge, Button, Dialog, PageHeader, Row, SearchField, Section, Segmented, SelectField, Switch, TextField } from "../../lib/ui";
 
   let {
     apps,
@@ -121,6 +121,7 @@
   let shareChoice = $state<Record<string, string>>({});
   let gpu = $state(false);
   let coral = $state(false);
+  let lanAddress = $state("");
 
   async function openApp(app: CatalogueApp) {
     chosen = app;
@@ -139,14 +140,19 @@
   function startInstall() {
     pool = storage.pools[0]?.name ?? "";
     shareChoice = Object.fromEntries(shareStorage.map((s) => [s.key, sharesFor(s.access)[0]?.value ?? ""]));
-    gpu = details?.permissions.gpu !== "none" && !!details?.gpuAvailable;
-    coral = !!details?.permissions.coral && details.permissions.coral !== "none" && !!details?.coralAvailable;
+    gpu = details?.permissions.gpu === "required" && !!details?.gpuAvailable;
+    coral = details?.permissions.coral === "required" && !!details?.coralAvailable;
+    lanAddress = "";
     detailsOpen = false;
     installOpen = true;
   }
   function installRequest() {
     if (!chosen || !pool || shareStorage.some((s) => !shareChoice[s.key])) return null;
-    return { operation: "app-install", params: { id: chosen.id, pool, storage: shareChoice, gpu, coral } };
+    const lan = lanAddress.trim();
+    return {
+      operation: "app-install",
+      params: { id: chosen.id, pool, storage: shareChoice, gpu, coral, ...(lan ? { lanAddress: lan } : {}) },
+    };
   }
 
   $effect(() => {
@@ -406,6 +412,9 @@
           <span>{t("apps-coral")}<span class="hint">{details.coralAvailable ? t("apps-coral-hint") : t("apps-coral-none")}</span></span>
           <Switch label={t("apps-coral")} bind:checked={coral} disabled={!details.coralAvailable} />
         </div>
+      {/if}
+      {#if details && details.permissions.macvlan}
+        <TextField label={t("apps-macvlan-address")} bind:value={lanAddress} placeholder="192.168.1.50" hint={t("apps-macvlan-hint")} />
       {/if}
     </div>
   {/snippet}

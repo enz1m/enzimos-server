@@ -98,13 +98,15 @@ def check_catalogue(root: pathlib.Path) -> int:
 
 def main() -> int:
     if "--resolve-b17" in sys.argv:
+        rc = 0
         for key, ref, tag in B17_TARGETS:
             try:
                 d = resolve_digest(ref, tag)
                 print(f"{key:18s} {ref}:{tag}@{d}")
             except Exception as ex:
                 print(f"{key:18s} ERROR {ref}:{tag}: {ex}", file=sys.stderr)
-        return 0
+                rc = 1
+        return rc
     root = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else pathlib.Path("catalogue")
     return check_catalogue(root)
 

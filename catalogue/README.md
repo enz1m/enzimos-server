@@ -58,6 +58,7 @@ the pinned image.
 ## Maintenance and updates
 
 - Every service image is pinned to an immutable `@sha256:` manifest digest (`policy::pinned_image`).
+- **Host networking exception:** `catalogue/tailscale/app.toml` is the sole pre-existing `[network.host]` exception (mesh VPN daemon). Home Assistant uses optional `[network.macvlan]` on `enzimos-lan` (never host networking), and no new catalogue app uses host networking.
 - Run `tools/catalogue/check-updates.py` (read-only) to compare pinned digests against upstream OCI registries.
 - Routine catalogue refreshes happen monthly; security bumps for credential-holding or network-facing apps happen within 48 hours.
 - Every digest bump requires inspecting the OCI image config diff, verifying `cargo test -p enzimos-server-apps -p enzimos-server-system`, reviewing `permissions_diff(old, new)`, and smoke-testing the container healthcheck.

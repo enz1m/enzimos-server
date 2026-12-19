@@ -833,6 +833,7 @@ impl Provider for AppInstall {
                 ));
             }
         };
+        let other_lan_ips = other_catalogue_lan_ips(apps, id);
         let lan_address = params["lanAddress"]
             .as_str()
             .map(str::trim)
@@ -840,7 +841,8 @@ impl Provider for AppInstall {
             .map(str::to_owned);
         let lan_network = match (&app.network.macvlan, &lan_address) {
             (Some(mv), Some(addr)) => {
-                let (net, _ip) = custom::ensure_catalogue_lan(id, &mv.service, addr, false)?;
+                let (net, _ip) =
+                    custom::ensure_catalogue_lan(id, &mv.service, addr, &other_lan_ips, false)?;
                 Some(net)
             }
             (None, Some(_)) => {
@@ -999,14 +1001,18 @@ fn prepare_folders(app: &App, installed: &Installed, uid: u32, gid: u32) -> Resu
 /// Detects Coral PCIe/M.2 (`/dev/apex_*`) and Google Coral USB devices
 /// (`1a6e:089a` / `18d1:9302` -> `/dev/bus/usb/BBB/DDD`) if present.
 fn detect_coral_devices() -> Vec<String> {
+    detect_coral_in(Path::new("/dev"), Path::new("/sys/bus/usb/devices"))
+}
+
+fn detect_coral_in(dev_root: &Path, usb_sys_root: &Path) -> Vec<String> {
     let mut out = Vec::new();
     for i in 0..4 {
-        let p = format!("/dev/apex_{i}");
-        if std::path::Path::new(&p).exists() {
-            out.push(p);
+        let p = dev_root.join(format!("apex_{i}"));
+        if p.exists() {
+            out.push(format!("/dev/apex_{i}"));
         }
     }
-    if let Ok(entries) = std::fs::read_dir("/sys/bus/usb/devices") {
+    if let Ok(entries) = std::fs::read_dir(usb_sys_root) {
         for entry in entries.flatten() {
             let path = entry.path();
             let vendor = std::fs::read_to_string(path.join("idVendor"))
@@ -1030,9 +1036,9 @@ fn detect_coral_devices() -> Vec<String> {
                     .trim()
                     .parse::<u32>(),
             ) {
-                let node = format!("/dev/bus/usb/{bus:03}/{dev:03}");
-                if std::path::Path::new(&node).exists() {
-                    out.push(node);
+                let rel = format!("bus/usb/{bus:03}/{dev:03}");
+                if dev_root.join(&rel).exists() {
+                    out.push(format!("/dev/{rel}"));
                 }
             }
         }
@@ -1040,6 +1046,22 @@ fn detect_coral_devices() -> Vec<String> {
     out.sort();
     out.dedup();
     out
+}
+
+fn other_catalogue_lan_ips(apps: &Apps, except: &str) -> Vec<String> {
+    apps.installed()
+        .into_iter()
+        .filter(|(inst, _)| inst.id != except)
+        .filter_map(|(inst, _)| inst.lan_address)
+        .collect()
+}
+
+fn resolve_optional_hardware(mode: GpuUse, requested: bool, available: bool) -> bool {
+    match mode {
+        GpuUse::None => false,
+        GpuUse::Optional => requested && available,
+        GpuUse::Required => available,
+    }
 }
 
 fn render_for(apps: &Apps, app: &App, installed: &Installed) -> Result<Value, Refusal> {
@@ -1137,6 +1159,7 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
     for name in render::secret_names(&app) {
         secrets.insert(name, random_secret()?);
     }
+    let other_lan_ips = other_catalogue_lan_ips(apps, &id);
     let lan_address = plan["lanAddress"]
         .as_str()
         .map(str::trim)
@@ -1144,7 +1167,8 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
         .map(str::to_owned);
     let lan_network = match (&app.network.macvlan, &lan_address) {
         (Some(mv), Some(addr)) => {
-            let (net, _ip) = custom::ensure_catalogue_lan(&id, &mv.service, addr, true)?;
+            let (net, _ip) =
+                custom::ensure_catalogue_lan(&id, &mv.service, addr, &other_lan_ips, true)?;
             Some(net)
         }
         _ => None,
@@ -1287,10 +1311,30 @@ pub fn reinstall(apps: &Apps, backed: &Installed) -> Result<Value, Refusal> {
         GpuUse::Optional => backed.gpu && gpu_available(),
         GpuUse::Required => gpu_available(),
     };
-    let coral = match app.devices.coral {
-        GpuUse::None => false,
-        GpuUse::Optional => backed.coral && !detect_coral_devices().is_empty(),
-        GpuUse::Required => !detect_coral_devices().is_empty(),
+    let coral = resolve_optional_hardware(
+        app.devices.coral,
+        backed.coral,
+        !detect_coral_devices().is_empty(),
+    );
+    let other_lan_ips = other_catalogue_lan_ips(apps, &id);
+    let (lan_address, lan_network) = match backed
+        .lan_address
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(addr) => {
+            let mv = app.network.macvlan.as_ref().ok_or_else(|| {
+                Refusal(
+                    "backup-invalid",
+                    format!("{} does not allow a dedicated LAN address", app.name),
+                )
+            })?;
+            let (net, ip) =
+                custom::ensure_catalogue_lan(&id, &mv.service, addr, &other_lan_ips, true)?;
+            (Some(ip), Some(net))
+        }
+        None => (None, None),
     };
     let installed = Installed {
         id: id.clone(),
@@ -1304,8 +1348,8 @@ pub fn reinstall(apps: &Apps, backed: &Installed) -> Result<Value, Refusal> {
         shares: placement.shares,
         gpu,
         coral,
-        lan_address: backed.lan_address.clone(),
-        lan_network: backed.lan_network.clone(),
+        lan_address,
+        lan_network,
         web_port,
         secrets,
     };
@@ -2085,5 +2129,137 @@ mod tests {
             name.chars()
                 .all(|c| c.is_ascii_alphanumeric() || "-.".contains(c))
         );
+    }
+
+    #[test]
+    fn app_share_binds_to_fast_mirror_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = StateFiles::new(
+            dir.path().join("durable.json"),
+            dir.path().join("runtime.json"),
+        );
+        let fm_path = "/srv/smart-pools/sp1/folders/fast-recordings";
+        storage
+            .update_durable(|d| {
+                d.pools.push(crate::storage::state::ManagedPool {
+                    name: "tank".into(),
+                    kind: PoolKind::Zfs,
+                    layout: enzimos_server_protocol::PoolLayout::Single,
+                    disks: vec!["wwn-test".into()],
+                    uuid: String::new(),
+                    datasets: vec!["tank".into()],
+                    array: None,
+                });
+                d.shares.push(crate::storage::state::ShareConfig {
+                    name: "fast-recordings".into(),
+                    path: fm_path.into(),
+                    source: "sp1/fast-recordings".into(),
+                    read_only: false,
+                    access: vec![],
+                    nfs: None,
+                    time_machine: None,
+                    guest: None,
+                });
+                Ok(())
+            })
+            .unwrap();
+        let apps = Apps {
+            state: dir.path().join("apps"),
+            storage: storage.clone(),
+        };
+        let frigate_toml = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../catalogue/frigate/app.toml"),
+        )
+        .unwrap();
+        let frigate = enzimos_server_apps::parse(&frigate_toml).unwrap();
+        let choices = BTreeMap::from([("recordings".into(), "fast-recordings".into())]);
+        let placement = place(&apps, &frigate, "tank", &choices).expect("bind FastMirror share");
+        assert_eq!(placement.storage["recordings"], fm_path);
+        assert_eq!(placement.shares["recordings"], "fast-recordings");
+
+        let compose = render(
+            &frigate,
+            &Install {
+                project: "enzimos-app-frigate".into(),
+                time_zone: "UTC".into(),
+                web_url: "https://tower-frigate.local".into(),
+                uid: 20100,
+                gid: 961,
+                storage: placement.storage.clone(),
+                secrets: BTreeMap::new(),
+                gpu: None,
+                coral: Vec::new(),
+                lan: None,
+                web_port: Some(5000),
+                ai_url: String::new(),
+                ai_token: String::new(),
+                web_loopback: true,
+            },
+        )
+        .unwrap();
+        let allowed: Vec<String> = placement
+            .storage
+            .values()
+            .cloned()
+            .chain([placement.data_path.clone()])
+            .collect();
+        assert!(policy::check_rendered(&frigate, &compose, &allowed).is_empty());
+
+        // When a FastMirror folder is read-only, an rw app share must be refused.
+        storage
+            .update_durable(|d| {
+                d.shares[0].read_only = true;
+                Ok(())
+            })
+            .unwrap();
+        let err = place(&apps, &frigate, "tank", &choices)
+            .err()
+            .expect("read-only FastMirror share refused for rw app");
+        assert_eq!(err.0, "read-only");
+    }
+
+    #[test]
+    fn optional_hardware_defaults_off_and_coral_detection_matches_known_nodes() {
+        // Optional GPU/Coral stay OFF when not explicitly requested, even if hardware is present.
+        assert!(!resolve_optional_hardware(GpuUse::Optional, false, true));
+        assert!(resolve_optional_hardware(GpuUse::Optional, true, true));
+        assert!(!resolve_optional_hardware(GpuUse::Optional, true, false));
+        assert!(!resolve_optional_hardware(GpuUse::None, true, true));
+        assert!(resolve_optional_hardware(GpuUse::Required, false, true));
+
+        // Positive Coral detection for both PCIe (/dev/apex_0) and Google Coral USB (18d1:9302).
+        let dir = tempfile::tempdir().unwrap();
+        let dev = dir.path().join("dev");
+        let usb = dir.path().join("usb");
+        std::fs::create_dir_all(dev.join("bus/usb/001")).unwrap();
+        std::fs::write(dev.join("apex_0"), b"").unwrap();
+        std::fs::write(dev.join("bus/usb/001/004"), b"").unwrap();
+        let coral_sys = usb.join("1-4");
+        std::fs::create_dir_all(&coral_sys).unwrap();
+        std::fs::write(coral_sys.join("idVendor"), "18d1\n").unwrap();
+        std::fs::write(coral_sys.join("idProduct"), "9302\n").unwrap();
+        std::fs::write(coral_sys.join("busnum"), "1\n").unwrap();
+        std::fs::write(coral_sys.join("devnum"), "4\n").unwrap();
+        // Unrelated USB device must be ignored.
+        let other_sys = usb.join("1-5");
+        std::fs::create_dir_all(&other_sys).unwrap();
+        std::fs::write(other_sys.join("idVendor"), "dead\n").unwrap();
+        std::fs::write(other_sys.join("idProduct"), "beef\n").unwrap();
+        std::fs::write(other_sys.join("busnum"), "1\n").unwrap();
+        std::fs::write(other_sys.join("devnum"), "5\n").unwrap();
+        assert_eq!(
+            detect_coral_in(&dev, &usb),
+            vec!["/dev/apex_0", "/dev/bus/usb/001/004"]
+        );
+
+        // Duplicate LAN IP across catalogue apps is refused before touching Docker/network.
+        let dup = custom::ensure_catalogue_lan(
+            "home-assistant",
+            "server",
+            "192.168.1.55",
+            &["192.168.1.55".into()],
+            false,
+        );
+        assert_eq!(dup.unwrap_err().0, "network-invalid");
     }
 }

@@ -689,16 +689,26 @@ pub(crate) fn check_storage(
 
 /// Validates and (when `create` is true) probes + ensures the `enzimos-lan`
 /// macvlan Docker network for a catalogue app that declares `[network.macvlan]`.
+/// Fails closed if custom-apps state cannot be read or if any other app reserves
+/// the same IPv4 address.
 pub(crate) fn ensure_catalogue_lan(
     id: &str,
     service: &str,
     address: &str,
+    other_catalogue_ips: &[String],
     create: bool,
 ) -> std::result::Result<(String, String), Refusal> {
     let ip: std::net::Ipv4Addr = address
         .trim()
         .parse()
         .map_err(|_| Refusal("request-invalid", "Invalid LAN IPv4 address".into()))?;
+    let ip_str = ip.to_string();
+    if other_catalogue_ips.iter().any(|other| other == &ip_str) {
+        return Err(Refusal(
+            "network-invalid",
+            "Address already reserved by another app".into(),
+        ));
+    }
     let lan_cfg = custom::Lan {
         parent: "enzimos-lan".into(),
         service: service.to_owned(),
@@ -707,7 +717,7 @@ pub(crate) fn ensure_catalogue_lan(
         exposed: true,
     };
     let _net_guard = network_guard()?;
-    let db = State::read().unwrap_or_default();
+    let db = State::read().map_err(|e| Refusal("state-read-failed", e))?;
     let parent = lan::resolve(&lan_cfg, &db, id).map_err(|e| Refusal("network-invalid", e))?;
     if create {
         lan::probe(&lan_cfg).map_err(|e| Refusal("network-invalid", e))?;
@@ -715,5 +725,5 @@ pub(crate) fn ensure_catalogue_lan(
         let existing = existing.as_deref().map(str::trim).filter(|s| !s.is_empty());
         let _ = lan::ensure(&parent, existing).map_err(|e| Refusal("network-invalid", e))?;
     }
-    Ok((parent.name, ip.to_string()))
+    Ok((parent.name, ip_str))
 }
