@@ -343,82 +343,446 @@ fn pacman_conf(dbpath: Option<&Path>, repository: &str, archive: &str) -> String
 }
 
 const MODULE_SIG_MAGIC: &[u8] = b"~Module signature appended~\n";
+const MODULE_SIGNER_CERT: &str = "/etc/enzimos-server/secure-boot/module-signer.crt";
+const PACMAN_SYNC_DIR: &str = "/var/lib/pacman/sync";
+const PACMAN_CACHE_DIR: &str = "/var/cache/pacman/pkg";
+const EXTRA_BOOT_KERNELS: [&str; 3] = ["linux-lts", "linux-zen", "linux-hardened"];
 
-pub fn has_module_signature(module_bytes: &[u8]) -> bool {
-    module_bytes.ends_with(MODULE_SIG_MAGIC)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncDesc {
+    pub name: String,
+    pub version: String,
+    pub depends: Vec<String>,
 }
 
-pub fn check_kernel_zfs_plan(planned: &[Change], zfs_info: Option<&str>) -> Result<(), Refusal> {
-    let Some(kernel) = planned.iter().find(|c| c.name == "linux") else {
-        return Ok(());
+/// Parses pacman's canonical locale-independent `desc` file from a sync `.db` archive.
+pub fn parse_sync_desc(desc: &str) -> Option<SyncDesc> {
+    let mut section = "";
+    let mut name = String::new();
+    let mut version = String::new();
+    let mut depends = Vec::new();
+    for line in desc.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            section = "";
+            continue;
+        }
+        if trimmed.starts_with('%') && trimmed.ends_with('%') {
+            section = trimmed;
+            continue;
+        }
+        match section {
+            "%NAME%" => name = trimmed.to_owned(),
+            "%VERSION%" => version = trimmed.to_owned(),
+            "%DEPENDS%" => depends.push(trimmed.to_owned()),
+            _ => {}
+        }
+    }
+    if name.is_empty() || version.is_empty() {
+        None
+    } else {
+        Some(SyncDesc {
+            name,
+            version,
+            depends,
+        })
+    }
+}
+
+fn read_sync_desc(sync_dir: &Path, db_name: &str, pkg_name: &str) -> Option<SyncDesc> {
+    let db = sync_dir.join(format!("{db_name}.db"));
+    let listing = run("tar", &["-tf", &db.to_string_lossy()]).ok()?;
+    let prefix = format!("{pkg_name}-");
+    let entry = listing.lines().find(|l| {
+        l.starts_with(&prefix)
+            && l.ends_with("/desc")
+            && l[prefix.len()..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_digit())
+    })?;
+    let body = run("tar", &["-xOf", &db.to_string_lossy(), entry]).ok()?;
+    parse_sync_desc(&body)
+}
+
+/// Classifies a kernel/ZFS dependency mismatch from structured sync-db metadata
+/// as `kernel-zfs-held`, even when pacman fails before returning a transaction.
+pub fn classify_repo_kernel_zfs(
+    installed_linux: Option<&str>,
+    repo_linux: Option<&SyncDesc>,
+    repo_zfs: Option<&SyncDesc>,
+) -> Result<(), Refusal> {
+    let target_linux = match (installed_linux, repo_linux) {
+        (Some(cur), Some(next)) if cur != next.version => Some(next.version.as_str()),
+        (None, Some(next)) => Some(next.version.as_str()),
+        _ => None,
     };
-    let zfs_planned = planned.iter().any(|c| c.name == "enzimos-driver-zfs");
-    let wanted = format!("linux={}", kernel.to);
-    let matches_depends = zfs_info.is_some_and(|info| {
-        info.lines()
-            .find(|l| l.starts_with("Depends On"))
-            .is_some_and(|line| line.split_whitespace().any(|tok| tok == wanted))
-    });
-    if !zfs_planned || !matches_depends {
+    if let Some(target) = target_linux {
+        let wanted = format!("linux={target}");
+        let has_match = repo_zfs.is_some_and(|z| z.depends.iter().any(|d| d == &wanted));
+        if !has_match {
+            return Err(refuse(
+                "kernel-zfs-held",
+                format!(
+                    "Kernel update to linux {target} held: matching signed ZFS module is not available"
+                ),
+            ));
+        }
+    } else if let (Some(cur), Some(zfs)) = (installed_linux, repo_zfs) {
+        let wanted = format!("linux={cur}");
+        if !zfs.depends.iter().any(|d| d == &wanted) {
+            return Err(refuse(
+                "kernel-zfs-held",
+                format!(
+                    "ZFS driver update held: repository module does not match installed linux {cur}"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn installed_version<'a>(local: &'a str, pkg: &str) -> Option<&'a str> {
+    local
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .find(|(name, _)| *name == pkg)
+        .map(|(_, ver)| ver.trim())
+}
+
+pub fn kernel_release_from_tar_listing(listing: &str) -> Option<String> {
+    for line in listing.lines().map(str::trim) {
+        let norm = line.strip_prefix('/').unwrap_or(line);
+        if let Some(rest) = norm.strip_prefix("usr/lib/modules/")
+            && let Some(release) = rest.strip_suffix("/vmlinuz")
+            && !release.is_empty()
+            && !release.contains('/')
+        {
+            return Some(release.to_owned());
+        }
+    }
+    None
+}
+
+pub fn has_vermagic(module_bytes: &[u8], release: &str) -> bool {
+    let needle = format!("\0vermagic={release} ");
+    module_bytes
+        .windows(needle.len())
+        .any(|w| w == needle.as_bytes())
+}
+
+/// Parses Linux's appended `struct module_signature` trailer + DER CMS blob.
+pub fn parse_module_signature(raw: &[u8]) -> Option<(&[u8], &[u8])> {
+    let before_magic = raw.strip_suffix(MODULE_SIG_MAGIC)?;
+    if before_magic.len() < 12 {
+        return None;
+    }
+    let (body, hdr) = before_magic.split_at(before_magic.len() - 12);
+    let id_type = hdr[2];
+    let sig_len = u32::from_be_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]) as usize;
+    if id_type != 2 || sig_len == 0 || sig_len > body.len() {
+        return None;
+    }
+    let (payload, sig) = body.split_at(body.len() - sig_len);
+    Some((payload, sig))
+}
+
+pub fn verify_module_bytes(raw: &[u8], release: &str, trusted_cert: &Path) -> Result<(), Refusal> {
+    let hold = |detail: &str| {
+        refuse(
+            "kernel-zfs-held",
+            format!("Kernel/ZFS update held for {release}: {detail}"),
+        )
+    };
+    if !has_vermagic(raw, release) {
+        return Err(hold("module vermagic does not match target kernel release"));
+    }
+    let (payload, sig) = parse_module_signature(raw)
+        .ok_or_else(|| hold("module lacks a valid CMS signature trailer"))?;
+    if !trusted_cert.is_file() {
+        return Err(hold("trusted module signer certificate is unavailable"));
+    }
+    let work = tempfile::tempdir().map_err(|_| hold("cannot allocate verification workspace"))?;
+    let payload_path = work.path().join("module.ko");
+    let sig_path = work.path().join("module.sig");
+    std::fs::write(&payload_path, payload).map_err(|_| hold("cannot stage module payload"))?;
+    std::fs::write(&sig_path, sig).map_err(|_| hold("cannot stage module signature"))?;
+    let status = Command::new("openssl")
+        .args([
+            "cms",
+            "-verify",
+            "-inform",
+            "DER",
+            "-in",
+            &sig_path.to_string_lossy(),
+            "-binary",
+            "-content",
+            &payload_path.to_string_lossy(),
+            "-CAfile",
+            &trusted_cert.to_string_lossy(),
+            "-certfile",
+            &trusted_cert.to_string_lossy(),
+            "-purpose",
+            "any",
+            "-no_check_time",
+            "-out",
+            "/dev/null",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map_err(|_| hold("cannot invoke openssl cms verification"))?;
+    if !status.success() {
+        return Err(hold("module CMS signature is not trusted"));
+    }
+    Ok(())
+}
+
+/// Streams `tar -xOf <pkg> <entry>` directly into `zstd -dc` and drains stdout
+/// while both processes run, avoiding pipe deadlocks on multi-megabyte modules.
+fn extract_compressed_module(pkg: &Path, entry: &str) -> Result<Vec<u8>, Refusal> {
+    let hold = |detail: &str| {
+        refuse(
+            "kernel-zfs-held",
+            format!("ZFS verification failed: {detail}"),
+        )
+    };
+    let mut tar = Command::new("tar")
+        .args(["-xOf", &pkg.to_string_lossy(), entry])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|_| hold("cannot start tar"))?;
+    let tar_stdout = tar
+        .stdout
+        .take()
+        .ok_or_else(|| hold("cannot pipe tar output"))?;
+    let zstd = Command::new("zstd")
+        .args(["-dc"])
+        .stdin(std::process::Stdio::from(tar_stdout))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|_| {
+            let _ = tar.kill();
+            let _ = tar.wait();
+            hold("cannot start zstd")
+        })?;
+    let out = zstd.wait_with_output().map_err(|_| {
+        let _ = tar.kill();
+        let _ = tar.wait();
+        hold("cannot read decompressed module")
+    })?;
+    let tar_status = tar
+        .wait()
+        .map_err(|_| hold("cannot wait for tar extraction"))?;
+    if !tar_status.success() || !out.status.success() {
+        return Err(hold("failed to extract or decompress kernel module"));
+    }
+    Ok(out.stdout)
+}
+
+pub fn verify_zfs_package(
+    pkg: &Path,
+    kernel_ver: &str,
+    kernel_release: &str,
+    trusted_cert: &Path,
+) -> Result<(), Refusal> {
+    let hold = |detail: &str| {
+        refuse(
+            "kernel-zfs-held",
+            format!("Kernel/ZFS update for linux {kernel_ver} held: {detail}"),
+        )
+    };
+    let pkginfo = run("tar", &["-xOf", &pkg.to_string_lossy(), ".PKGINFO"])
+        .map_err(|_| hold("matching ZFS module package is not in cache"))?;
+    let wanted = format!("depend = linux={kernel_ver}");
+    if !pkginfo.lines().any(|l| l.trim() == wanted) {
+        return Err(hold("ZFS module package targets a different kernel"));
+    }
+    let listing = run("tar", &["-tf", &pkg.to_string_lossy()])
+        .map_err(|_| hold("cannot inspect ZFS package"))?;
+    for module in ["spl.ko.zst", "zfs.ko.zst"] {
+        let exact = format!("usr/lib/modules/{kernel_release}/extra/{module}");
+        if !listing.lines().any(|l| l.trim() == exact) {
+            return Err(hold(&format!("missing exact module path {exact}")));
+        }
+        let raw = extract_compressed_module(pkg, &exact)?;
+        verify_module_bytes(&raw, kernel_release, trusted_cert)?;
+    }
+    Ok(())
+}
+
+pub fn check_kernel_zfs_plan(
+    planned: &[Change],
+    local: &str,
+    repo_zfs: Option<&SyncDesc>,
+) -> Result<(), Refusal> {
+    if let Some(extra) = planned
+        .iter()
+        .find(|c| EXTRA_BOOT_KERNELS.contains(&c.name.as_str()))
+    {
         return Err(refuse(
             "kernel-zfs-held",
             format!(
-                "Kernel update to linux {} held: matching signed ZFS module is not available",
-                kernel.to
+                "Update held: unsupported extra boot kernel {} in transaction",
+                extra.name
+            ),
+        ));
+    }
+    let kernel_change = planned.iter().find(|c| c.name == "linux");
+    let zfs_change = planned.iter().find(|c| c.name == "enzimos-driver-zfs");
+    if kernel_change.is_none() && zfs_change.is_none() {
+        return Ok(());
+    }
+    let target_linux = if let Some(k) = kernel_change {
+        k.to.as_str()
+    } else {
+        installed_version(local, "linux").ok_or_else(|| {
+            refuse(
+                "kernel-zfs-held",
+                "ZFS driver update held: installed linux version unknown",
+            )
+        })?
+    };
+    if kernel_change.is_some() && zfs_change.is_none() {
+        return Err(refuse(
+            "kernel-zfs-held",
+            format!(
+                "Kernel update to linux {target_linux} held: matching signed ZFS module is not available"
+            ),
+        ));
+    }
+    let wanted = format!("linux={target_linux}");
+    let matches_depends = repo_zfs.is_some_and(|z| z.depends.iter().any(|d| d == &wanted));
+    if !matches_depends {
+        return Err(refuse(
+            "kernel-zfs-held",
+            format!(
+                "Kernel/ZFS update for linux {target_linux} held: matching signed ZFS module is not available"
             ),
         ));
     }
     Ok(())
 }
 
-fn verify_downloaded_zfs_modules(kernel_ver: &str, zfs_ver: &str) -> Result<(), Refusal> {
-    let pkg = format!("/var/cache/pacman/pkg/enzimos-driver-zfs-{zfs_ver}-x86_64.pkg.tar.zst");
-    let hold = |detail: &str| {
-        refuse(
-            "kernel-zfs-held",
-            format!("Kernel update to linux {kernel_ver} held: {detail}"),
-        )
-    };
-    let pkginfo = run("tar", &["-xOf", &pkg, ".PKGINFO"])
-        .map_err(|_| hold("matching ZFS module package is not in cache"))?;
-    let wanted = format!("depend = linux={kernel_ver}");
-    if !pkginfo.lines().any(|l| l.trim() == wanted) {
-        return Err(hold("ZFS module package targets a different kernel"));
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinnedPackage {
+    pub name: String,
+    pub version: String,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinnedTransaction {
+    pub sync_db_digests: std::collections::BTreeMap<String, String>,
+    pub packages: Vec<PinnedPackage>,
+}
+
+fn sha256_file(path: &Path) -> Result<String, Refusal> {
+    use sha2::{Digest, Sha256};
+    let mut file =
+        std::fs::File::open(path).map_err(|e| refuse("update-verify-failed", e.to_string()))?;
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut file, &mut hasher)
+        .map_err(|e| refuse("update-verify-failed", e.to_string()))?;
+    let digest = hasher.finalize();
+    Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn parse_planned_with_files(planned_lines: &str) -> Result<Vec<(String, String, String)>, Refusal> {
+    let mut out = Vec::new();
+    for line in planned_lines
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+    {
+        let mut parts = line.splitn(3, ' ');
+        let (Some(name), Some(version), Some(location)) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            return Err(refuse(
+                "update-verify-failed",
+                "could not parse planned pacman transaction",
+            ));
+        };
+        let filename = location
+            .rsplit('/')
+            .next()
+            .filter(|f| !f.is_empty())
+            .ok_or_else(|| {
+                refuse(
+                    "update-verify-failed",
+                    "planned package has no archive filename",
+                )
+            })?;
+        out.push((name.to_owned(), version.to_owned(), filename.to_owned()));
     }
-    let listing = run("tar", &["-tf", &pkg]).map_err(|_| hold("cannot inspect ZFS package"))?;
-    for module in ["zfs.ko.zst", "spl.ko.zst"] {
-        let entry = listing
-            .lines()
-            .find(|l| l.ends_with(&format!("/extra/{module}")))
-            .ok_or_else(|| hold("missing required ZFS kernel module"))?;
-        let compressed = Command::new("tar")
-            .args(["-xOf", &pkg, entry])
-            .output()
-            .map_err(|_| hold("cannot read ZFS kernel module"))?;
-        if !compressed.status.success() {
-            return Err(hold("cannot extract ZFS kernel module"));
+    Ok(out)
+}
+
+fn snapshot_pinned_transaction(
+    planned_lines: &str,
+    sync_dir: &Path,
+    cache_dir: &Path,
+) -> Result<PinnedTransaction, Refusal> {
+    let mut sync_db_digests = std::collections::BTreeMap::new();
+    let entries = std::fs::read_dir(sync_dir)
+        .map_err(|e| refuse("update-verify-failed", format!("sync db dir: {e}")))?;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".db") && entry.path().is_file() {
+            sync_db_digests.insert(name, sha256_file(&entry.path())?);
         }
-        let mut child = Command::new("zstd")
-            .args(["-dc"])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .map_err(|_| hold("cannot verify ZFS module signature"))?;
-        if let Some(mut stdin) = child.stdin.take() {
-            use std::io::Write;
-            stdin
-                .write_all(&compressed.stdout)
-                .map_err(|_| hold("cannot decompress ZFS module"))?;
-        }
-        let out = child
-            .wait_with_output()
-            .map_err(|_| hold("cannot verify ZFS module signature"))?;
-        if !out.status.success() || !has_module_signature(&out.stdout) {
-            return Err(hold("ZFS kernel module is not signed"));
-        }
+    }
+    let mut packages = Vec::new();
+    for (name, version, filename) in parse_planned_with_files(planned_lines)? {
+        let sha256 = sha256_file(&cache_dir.join(&filename))?;
+        packages.push(PinnedPackage {
+            name,
+            version,
+            sha256,
+        });
+    }
+    packages.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(PinnedTransaction {
+        sync_db_digests,
+        packages,
+    })
+}
+
+pub fn verify_pinned_transaction(
+    expected: &PinnedTransaction,
+    current: &PinnedTransaction,
+) -> Result<(), Refusal> {
+    if expected != current {
+        return Err(refuse(
+            "update-transaction-changed",
+            "package transaction changed between verification and installation",
+        ));
     }
     Ok(())
+}
+
+fn resolve_apply_queries(
+    planned_res: Result<String, Refusal>,
+    local_res: Result<String, Refusal>,
+) -> Result<(String, String), Refusal> {
+    let planned = planned_res.map_err(|e| {
+        refuse(
+            "update-verify-failed",
+            format!("cannot determine update transaction: {}", e.1),
+        )
+    })?;
+    let local = local_res.map_err(|e| {
+        refuse(
+            "update-verify-failed",
+            format!("cannot read installed packages: {}", e.1),
+        )
+    })?;
+    Ok((planned, local))
 }
 
 /// The packages `channel` would change, worked out in a copy of the package
@@ -449,7 +813,11 @@ fn plan_changes(channel: &Channel, dir: &Path) -> Result<Vec<Change>, Refusal> {
     let conf = conf.to_string_lossy();
     run("pacman", &["--config", &conf, "-Sy", "--noconfirm"])
         .map_err(|e| refuse("channel-unreachable", e.1))?;
-    let planned = run(
+    let local = run("pacman", &["-Q"])?;
+    let sync_dir = db.join("sync");
+    let repo_linux = read_sync_desc(&sync_dir, "core", "linux");
+    let repo_zfs = read_sync_desc(&sync_dir, "enzimos-server", "enzimos-driver-zfs");
+    let planned = match run(
         "pacman",
         &[
             "--config",
@@ -459,16 +827,19 @@ fn plan_changes(channel: &Channel, dir: &Path) -> Result<Vec<Change>, Refusal> {
             "--print-format",
             "%n %v",
         ],
-    )
-    .map_err(|e| refuse("update-unresolvable", e.1))?;
-    let local = run("pacman", &["-Q"])?;
-    let diff = changes(&planned, &local);
-    let zfs_info = if diff.iter().any(|c| c.name == "linux") {
-        run("pacman", &["--config", &conf, "-Si", "enzimos-driver-zfs"]).ok()
-    } else {
-        None
+    ) {
+        Ok(p) => p,
+        Err(e) => {
+            classify_repo_kernel_zfs(
+                installed_version(&local, "linux"),
+                repo_linux.as_ref(),
+                repo_zfs.as_ref(),
+            )?;
+            return Err(refuse("update-unresolvable", e.1));
+        }
     };
-    check_kernel_zfs_plan(&diff, zfs_info.as_deref())?;
+    let diff = changes(&planned, &local);
+    check_kernel_zfs_plan(&diff, &local, repo_zfs.as_ref())?;
     Ok(diff)
 }
 
@@ -1053,35 +1424,117 @@ fn apply(
         std::fs::write(path, body).map_err(|e| refuse("state-write-failed", e.to_string()))?;
     }
     if let Err(e) = run("pacman", &["-Syuw", "--noconfirm"]) {
+        let local = run("pacman", &["-Q"]).ok();
+        let sync_dir = Path::new(PACMAN_SYNC_DIR);
+        let repo_linux = read_sync_desc(sync_dir, "core", "linux");
+        let repo_zfs = read_sync_desc(sync_dir, "enzimos-server", "enzimos-driver-zfs");
         restore_includes();
+        if let Some(ref local) = local {
+            classify_repo_kernel_zfs(
+                installed_version(local, "linux"),
+                repo_linux.as_ref(),
+                repo_zfs.as_ref(),
+            )?;
+        }
         return Err(refuse("update-download-failed", e.1));
     }
-    if let Ok(planned) = run(
-        "pacman",
-        &["-Sup", "--noconfirm", "--print-format", "%n %v"],
-    ) && let Ok(local) = run("pacman", &["-Q"])
-    {
-        let diff = changes(&planned, &local);
-        if let Some(kernel) = diff.iter().find(|c| c.name == "linux") {
-            let zfs_info = run("pacman", &["-Si", "enzimos-driver-zfs"]).ok();
-            let verify = check_kernel_zfs_plan(&diff, zfs_info.as_deref()).and_then(|()| {
-                let zfs_pkg = diff
+    let sync_dir = Path::new(PACMAN_SYNC_DIR);
+    let cache_dir = Path::new(PACMAN_CACHE_DIR);
+    let pinned = (|| -> Result<PinnedTransaction, Refusal> {
+        let (planned_with_files, local) = resolve_apply_queries(
+            run(
+                "pacman",
+                &["-Sup", "--noconfirm", "--print-format", "%n %v %l"],
+            ),
+            run("pacman", &["-Q"]),
+        )?;
+        let entries = parse_planned_with_files(&planned_with_files)?;
+        let planned_nv = entries
+            .iter()
+            .map(|(n, v, _)| format!("{n} {v}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let diff = changes(&planned_nv, &local);
+        let repo_zfs = read_sync_desc(sync_dir, "enzimos-server", "enzimos-driver-zfs");
+        check_kernel_zfs_plan(&diff, &local, repo_zfs.as_ref())?;
+        let kernel_change = diff.iter().find(|c| c.name == "linux");
+        let zfs_change = diff.iter().find(|c| c.name == "enzimos-driver-zfs");
+        if kernel_change.is_some() || zfs_change.is_some() {
+            let zfs_pkg = zfs_change.ok_or_else(|| {
+                refuse(
+                    "kernel-zfs-held",
+                    "Kernel update held: matching ZFS module is not in transaction",
+                )
+            })?;
+            let zfs_file = entries
+                .iter()
+                .find(|(n, _, _)| n == "enzimos-driver-zfs")
+                .map(|(_, _, f)| cache_dir.join(f))
+                .ok_or_else(|| {
+                    refuse(
+                        "kernel-zfs-held",
+                        "Kernel/ZFS update held: driver archive missing from transaction",
+                    )
+                })?;
+            let (target_kernel_ver, target_kernel_release) = if let Some(k) = kernel_change {
+                let kfile = entries
                     .iter()
-                    .find(|c| c.name == "enzimos-driver-zfs")
+                    .find(|(n, _, _)| n == "linux")
+                    .map(|(_, _, f)| cache_dir.join(f))
                     .ok_or_else(|| {
                         refuse(
                             "kernel-zfs-held",
-                            "Kernel update held: matching ZFS module is not in transaction",
+                            "Kernel update held: linux archive missing from transaction",
                         )
                     })?;
-                verify_downloaded_zfs_modules(&kernel.to, &zfs_pkg.to)
-            });
-            if let Err(e) = verify {
-                restore_includes();
-                return Err(e);
-            }
+                let klist = run("tar", &["-tf", &kfile.to_string_lossy()]).map_err(|_| {
+                    refuse(
+                        "kernel-zfs-held",
+                        "Kernel update held: cannot inspect cached linux package",
+                    )
+                })?;
+                let rel = kernel_release_from_tar_listing(&klist).ok_or_else(|| {
+                    refuse(
+                        "kernel-zfs-held",
+                        "Kernel update held: cached linux package has no kernel release",
+                    )
+                })?;
+                (k.to.clone(), rel)
+            } else {
+                let cur_ver = installed_version(&local, "linux")
+                    .ok_or_else(|| {
+                        refuse(
+                            "kernel-zfs-held",
+                            "ZFS driver update held: installed linux version unknown",
+                        )
+                    })?
+                    .to_owned();
+                let cur_kernel = tree_kernel()?;
+                let cur_rel = kernel_release_from_tar_listing(&cur_kernel).ok_or_else(|| {
+                    refuse(
+                        "kernel-zfs-held",
+                        "ZFS driver update held: installed kernel release unknown",
+                    )
+                })?;
+                (cur_ver, cur_rel)
+            };
+            let _ = zfs_pkg;
+            verify_zfs_package(
+                &zfs_file,
+                &target_kernel_ver,
+                &target_kernel_release,
+                Path::new(MODULE_SIGNER_CERT),
+            )?;
         }
-    }
+        snapshot_pinned_transaction(&planned_with_files, sync_dir, cache_dir)
+    })();
+    let pinned = match pinned {
+        Ok(p) => p,
+        Err(e) => {
+            restore_includes();
+            return Err(e);
+        }
+    };
     // Apps stop cleanly; the list survives in the restore point too.
     progress("apps-stop");
     let running = apps.running();
@@ -1132,6 +1585,16 @@ fn apply(
     progress("update-install");
     std::fs::create_dir_all("/run/enzimos-server").ok();
     std::fs::write(TRIAL_FLAG, b"").map_err(|e| refuse("state-write-failed", e.to_string()))?;
+    let current_planned = run(
+        "pacman",
+        &["-Sup", "--noconfirm", "--print-format", "%n %v %l"],
+    )
+    .and_then(|lines| snapshot_pinned_transaction(&lines, sync_dir, cache_dir))
+    .and_then(|current| verify_pinned_transaction(&pinned, &current));
+    if let Err(e) = current_planned {
+        restart_soon();
+        return Err(e);
+    }
     let installed_ok = run("pacman", &["-Su", "--noconfirm"]);
     if let Err(e) = installed_ok {
         // The system may be partly updated: return to the restore point.
@@ -1523,6 +1986,7 @@ mod tests {
 
     #[test]
     fn kernel_update_is_held_without_matching_signed_zfs_module() {
+        let local = "linux 7.3.8.arch1-1\nenzimos-driver-zfs 2.4.5-1\nbash 5.3-1\n";
         let matching = vec![
             Change {
                 name: "linux".into(),
@@ -1535,31 +1999,299 @@ mod tests {
                 to: "2.4.5-2".into(),
             },
         ];
-        let ok_info = "Name : enzimos-driver-zfs\nDepends On : linux=7.3.9.arch1-1\n";
-        let old_info = "Name : enzimos-driver-zfs\nDepends On : linux=7.3.8.arch1-1\n";
-        assert!(check_kernel_zfs_plan(&matching, Some(ok_info)).is_ok());
+        let ok_desc = parse_sync_desc(
+            "%NAME%\nenzimos-driver-zfs\n\n%VERSION%\n2.4.5-2\n\n%DEPENDS%\nlinux=7.3.9.arch1-1\n",
+        )
+        .unwrap();
+        let old_desc = parse_sync_desc(
+            "%NAME%\nenzimos-driver-zfs\n\n%VERSION%\n2.4.5-1\n\n%DEPENDS%\nlinux=7.3.8.arch1-1\n",
+        )
+        .unwrap();
+        assert!(check_kernel_zfs_plan(&matching, local, Some(&ok_desc)).is_ok());
         assert_eq!(
-            check_kernel_zfs_plan(&matching, Some(old_info))
+            check_kernel_zfs_plan(&matching, local, Some(&old_desc))
                 .unwrap_err()
                 .0,
             "kernel-zfs-held"
         );
         assert_eq!(
-            check_kernel_zfs_plan(&matching[..1], Some(ok_info))
+            check_kernel_zfs_plan(&matching[..1], local, Some(&ok_desc))
                 .unwrap_err()
                 .0,
             "kernel-zfs-held"
         );
-        let non_kernel = vec![Change {
-            name: "bash".into(),
-            from: Some("5.3-1".into()),
-            to: "5.3-2".into(),
+        // Driver-only update is validated against the installed linux version.
+        let driver_only = vec![Change {
+            name: "enzimos-driver-zfs".into(),
+            from: Some("2.4.5-1".into()),
+            to: "2.4.5-2".into(),
         }];
-        assert!(check_kernel_zfs_plan(&non_kernel, None).is_ok());
-        assert!(has_module_signature(
-            b"\x7fELF...~Module signature appended~\n"
-        ));
-        assert!(!has_module_signature(b"\x7fELF...unsigned"));
+        assert!(check_kernel_zfs_plan(&driver_only, local, Some(&old_desc)).is_ok());
+        assert_eq!(
+            check_kernel_zfs_plan(&driver_only, local, Some(&ok_desc))
+                .unwrap_err()
+                .0,
+            "kernel-zfs-held"
+        );
+        // Extra boot kernel is rejected.
+        let extra = vec![Change {
+            name: "linux-lts".into(),
+            from: None,
+            to: "6.18.68-2".into(),
+        }];
+        assert_eq!(
+            check_kernel_zfs_plan(&extra, local, None).unwrap_err().0,
+            "kernel-zfs-held"
+        );
+        // Structured sync-db classification holds when core advances linux without a ZFS rebuild.
+        let repo_linux = parse_sync_desc("%NAME%\nlinux\n\n%VERSION%\n7.3.10.arch1-1\n").unwrap();
+        assert_eq!(
+            classify_repo_kernel_zfs(Some("7.3.9.arch1-1"), Some(&repo_linux), Some(&ok_desc))
+                .unwrap_err()
+                .0,
+            "kernel-zfs-held"
+        );
+        let matching_linux =
+            parse_sync_desc("%NAME%\nlinux\n\n%VERSION%\n7.3.9.arch1-1\n").unwrap();
+        assert!(
+            classify_repo_kernel_zfs(Some("7.3.8.arch1-1"), Some(&matching_linux), Some(&ok_desc))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn failed_apply_queries_and_changed_transactions_fail_closed() {
+        assert_eq!(
+            resolve_apply_queries(Err(refuse("x", "sup failed")), Ok("linux 7.3.9-1\n".into()))
+                .unwrap_err()
+                .0,
+            "update-verify-failed"
+        );
+        assert_eq!(
+            resolve_apply_queries(
+                Ok("linux 7.3.9-1 file:///a.pkg.tar.zst\n".into()),
+                Err(refuse("x", "q failed"))
+            )
+            .unwrap_err()
+            .0,
+            "update-verify-failed"
+        );
+        let base = PinnedTransaction {
+            sync_db_digests: std::collections::BTreeMap::from([("core.db".into(), "aaa".into())]),
+            packages: vec![PinnedPackage {
+                name: "linux".into(),
+                version: "7.3.9.arch1-1".into(),
+                sha256: "111".into(),
+            }],
+        };
+        assert!(verify_pinned_transaction(&base, &base).is_ok());
+        let mut changed_ver = base.clone();
+        changed_ver.packages[0].version = "7.3.10.arch1-1".into();
+        assert_eq!(
+            verify_pinned_transaction(&base, &changed_ver)
+                .unwrap_err()
+                .0,
+            "update-transaction-changed"
+        );
+        let mut changed_db = base.clone();
+        changed_db
+            .sync_db_digests
+            .insert("core.db".into(), "bbb".into());
+        assert_eq!(
+            verify_pinned_transaction(&base, &changed_db).unwrap_err().0,
+            "update-transaction-changed"
+        );
+    }
+
+    #[test]
+    fn zfs_package_verifier_checks_streaming_extract_paths_vermagic_and_cms() {
+        let dir = tempfile::tempdir().unwrap();
+        let make_cert = |prefix: &str| {
+            let key = dir.path().join(format!("{prefix}.key"));
+            let cert = dir.path().join(format!("{prefix}.crt"));
+            let ok = Command::new("openssl")
+                .args([
+                    "req",
+                    "-x509",
+                    "-newkey",
+                    "rsa:2048",
+                    "-nodes",
+                    "-sha256",
+                    "-days",
+                    "1",
+                    "-subj",
+                    &format!("/CN={prefix}"),
+                    "-keyout",
+                    &key.to_string_lossy(),
+                    "-out",
+                    &cert.to_string_lossy(),
+                ])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(ok.success());
+            (key, cert)
+        };
+        let (good_key, good_cert) = make_cert("trusted");
+        let (bad_key, bad_cert) = make_cert("untrusted");
+
+        let sign_ko = |vermagic: &str, key: &Path, cert: &Path, pad_bytes: usize| -> Vec<u8> {
+            let mut payload = vec![0u8; pad_bytes];
+            payload.extend_from_slice(
+                format!("\0vermagic={vermagic} SMP preempt mod_unload \0").as_bytes(),
+            );
+            let mod_path = dir.path().join("tmp.ko");
+            std::fs::write(&mod_path, &payload).unwrap();
+            let sig = Command::new("openssl")
+                .args([
+                    "cms",
+                    "-sign",
+                    "-binary",
+                    "-noattr",
+                    "-nocerts",
+                    "-md",
+                    "sha512",
+                    "-signer",
+                    &cert.to_string_lossy(),
+                    "-inkey",
+                    &key.to_string_lossy(),
+                    "-outform",
+                    "DER",
+                    "-in",
+                    &mod_path.to_string_lossy(),
+                ])
+                .output()
+                .unwrap();
+            assert!(sig.status.success());
+            let mut out = payload;
+            out.extend_from_slice(&sig.stdout);
+            let mut hdr = [0u8; 12];
+            hdr[2] = 2;
+            hdr[8..12].copy_from_slice(&(sig.stdout.len() as u32).to_be_bytes());
+            out.extend_from_slice(&hdr);
+            out.extend_from_slice(MODULE_SIG_MAGIC);
+            out
+        };
+
+        let make_pkg = |name: &str,
+                        dep_linux: &str,
+                        release: &str,
+                        modules: &[(&str, Vec<u8>)]|
+         -> std::path::PathBuf {
+            let root = dir.path().join(name);
+            let mod_dir = root.join(format!("usr/lib/modules/{release}/extra"));
+            std::fs::create_dir_all(&mod_dir).unwrap();
+            std::fs::write(
+                root.join(".PKGINFO"),
+                format!("depend = linux={dep_linux}\n"),
+            )
+            .unwrap();
+            for (mname, raw) in modules {
+                let raw_path = mod_dir.join(mname);
+                std::fs::write(&raw_path, raw).unwrap();
+                let st = Command::new("zstd")
+                    .args(["-q", "-1", "--rm", &raw_path.to_string_lossy()])
+                    .status()
+                    .unwrap();
+                assert!(st.success());
+            }
+            let pkg_path = dir.path().join(format!("{name}.pkg.tar.zst"));
+            let st = Command::new("tar")
+                .args([
+                    "--zstd",
+                    "-cf",
+                    &pkg_path.to_string_lossy(),
+                    "-C",
+                    &root.to_string_lossy(),
+                    ".PKGINFO",
+                    "usr",
+                ])
+                .status()
+                .unwrap();
+            assert!(st.success());
+            pkg_path
+        };
+
+        // 1. Valid large (>2 MiB) signed pair: exercises streaming extraction without pipe deadlock.
+        let zfs_ok = sign_ko("7.3.9-arch1-1", &good_key, &good_cert, 2 * 1024 * 1024);
+        let spl_ok = sign_ko("7.3.9-arch1-1", &good_key, &good_cert, 256 * 1024);
+        let good_pkg = make_pkg(
+            "good",
+            "7.3.9.arch1-1",
+            "7.3.9-arch1-1",
+            &[("zfs.ko", zfs_ok.clone()), ("spl.ko", spl_ok.clone())],
+        );
+        assert!(
+            verify_zfs_package(&good_pkg, "7.3.9.arch1-1", "7.3.9-arch1-1", &good_cert).is_ok()
+        );
+
+        // 2. Wrong release directory / vermagic.
+        assert_eq!(
+            verify_zfs_package(&good_pkg, "7.3.9.arch1-1", "7.3.10-arch1-1", &good_cert)
+                .unwrap_err()
+                .0,
+            "kernel-zfs-held"
+        );
+        let wrong_vermagic = make_pkg(
+            "wrong-vermagic",
+            "7.3.9.arch1-1",
+            "7.3.9-arch1-1",
+            &[
+                (
+                    "zfs.ko",
+                    sign_ko("7.3.8-arch1-1", &good_key, &good_cert, 4096),
+                ),
+                ("spl.ko", spl_ok.clone()),
+            ],
+        );
+        assert_eq!(
+            verify_zfs_package(
+                &wrong_vermagic,
+                "7.3.9.arch1-1",
+                "7.3.9-arch1-1",
+                &good_cert
+            )
+            .unwrap_err()
+            .0,
+            "kernel-zfs-held"
+        );
+
+        // 3. Missing spl.ko.zst.
+        let missing_spl = make_pkg(
+            "missing-spl",
+            "7.3.9.arch1-1",
+            "7.3.9-arch1-1",
+            &[("zfs.ko", zfs_ok)],
+        );
+        assert_eq!(
+            verify_zfs_package(&missing_spl, "7.3.9.arch1-1", "7.3.9-arch1-1", &good_cert)
+                .unwrap_err()
+                .0,
+            "kernel-zfs-held"
+        );
+
+        // 4. Untrusted signer (valid CMS signature, wrong certificate).
+        let untrusted = make_pkg(
+            "untrusted",
+            "7.3.9.arch1-1",
+            "7.3.9-arch1-1",
+            &[
+                (
+                    "zfs.ko",
+                    sign_ko("7.3.9-arch1-1", &bad_key, &bad_cert, 4096),
+                ),
+                (
+                    "spl.ko",
+                    sign_ko("7.3.9-arch1-1", &bad_key, &bad_cert, 4096),
+                ),
+            ],
+        );
+        assert_eq!(
+            verify_zfs_package(&untrusted, "7.3.9.arch1-1", "7.3.9-arch1-1", &good_cert)
+                .unwrap_err()
+                .0,
+            "kernel-zfs-held"
+        );
     }
 
     #[test]
