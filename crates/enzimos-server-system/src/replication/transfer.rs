@@ -555,7 +555,7 @@ fn cleanup() {
                 .as_ref()
                 .is_some_and(|c| now().saturating_sub(c.received_at) >= 86400)
             {
-                r.revoke()?;
+                r.expire_candidate();
             }
         }
         Ok((db.targets.clone(), db.receivers.clone()))

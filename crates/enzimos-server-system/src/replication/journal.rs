@@ -160,6 +160,13 @@ impl Receiver {
         self.candidate = None;
         Ok(())
     }
+    /// Abort an expired incomplete transfer without disabling the receiver grant.
+    /// `discard` blocks new `begin` calls until native cleanup finishes.
+    pub fn expire_candidate(&mut self) {
+        if let Some(c) = self.candidate.take() {
+            self.discard = Some(c.transfer);
+        }
+    }
     /// Fence before aborting the native receive. Retain the identity for
     /// idempotent cleanup, never an old resume token or challenge.
     pub fn revoke(&mut self) -> io::Result<()> {
@@ -277,5 +284,22 @@ mod tests {
         r.candidate.as_mut().unwrap().resume = Some("private-token".into());
         r.revoke().unwrap();
         assert!(!serde_json::to_string(&r).unwrap().contains("private-token"));
+    }
+    #[test]
+    fn expiring_candidate_discards_partial_without_revoking_grant() {
+        let (mut r, b, t) = fixture();
+        let generation = r.binding.generation.clone();
+        r.begin(&b, t.clone()).unwrap();
+        r.candidate.as_mut().unwrap().resume = Some("private-token".into());
+        r.expire_candidate();
+        assert!(r.enabled);
+        assert_eq!(r.binding.generation, generation);
+        assert!(r.candidate.is_none());
+        assert_eq!(r.discard.as_ref(), Some(&t));
+        assert!(!serde_json::to_string(&r).unwrap().contains("private-token"));
+        assert!(r.authorize(&b).is_err());
+        r.discard = None;
+        assert!(r.authorize(&b).is_ok());
+        r.begin(&b, t).unwrap();
     }
 }
