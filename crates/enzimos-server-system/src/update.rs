@@ -934,39 +934,53 @@ pub fn pacman_u_args(closed_conf: &Path, staged: &[PathBuf]) -> Vec<String> {
     args
 }
 
+fn parse_local_packages(listing: &str) -> std::collections::BTreeMap<&str, &str> {
+    let mut map = std::collections::BTreeMap::new();
+    for line in listing.lines() {
+        let mut parts = line.split_whitespace();
+        if let (Some(name), Some(ver)) = (parts.next(), parts.next()) {
+            map.insert(name, ver);
+        }
+    }
+    map
+}
+
 pub fn verify_installed_matches_pinned(
     pinned: &PinnedTransaction,
     pre_local: &str,
     post_local: &str,
 ) -> Result<(), Refusal> {
+    let mut expected = parse_local_packages(pre_local);
     for pkg in &pinned.packages {
-        let got = installed_version(post_local, &pkg.name);
-        if got != Some(pkg.version.as_str()) {
-            return Err(refuse(
-                "update-transaction-changed",
-                format!(
-                    "installed package {} version mismatch: expected {}, got {}",
-                    pkg.name,
-                    pkg.version,
-                    got.unwrap_or("missing")
-                ),
-            ));
+        expected.insert(pkg.name.as_str(), pkg.version.as_str());
+    }
+    let actual = parse_local_packages(post_local);
+    for (name, exp_ver) in &expected {
+        match actual.get(name) {
+            Some(act_ver) if act_ver == exp_ver => {}
+            Some(act_ver) => {
+                return Err(refuse(
+                    "update-transaction-changed",
+                    format!(
+                        "installed package {name} version mismatch: expected {exp_ver}, got {act_ver}"
+                    ),
+                ));
+            }
+            None => {
+                return Err(refuse(
+                    "update-transaction-changed",
+                    format!(
+                        "unexpected package removal outside pinned transaction: {name} {exp_ver}"
+                    ),
+                ));
+            }
         }
     }
-    let pinned_names: std::collections::BTreeSet<&str> =
-        pinned.packages.iter().map(|p| p.name.as_str()).collect();
-    for line in post_local.lines() {
-        let mut parts = line.split_whitespace();
-        let (Some(name), Some(ver)) = (parts.next(), parts.next()) else {
-            continue;
-        };
-        if pinned_names.contains(name) {
-            continue;
-        }
-        if installed_version(pre_local, name) != Some(ver) {
+    for (name, act_ver) in &actual {
+        if !expected.contains_key(name) {
             return Err(refuse(
                 "update-transaction-changed",
-                format!("unexpected package change outside pinned transaction: {name} {ver}"),
+                format!("unexpected package addition outside pinned transaction: {name} {act_ver}"),
             ));
         }
     }
@@ -2445,6 +2459,15 @@ mod tests {
             "bash 5.3-1\nlinux 7.3.9.arch1-1\nenzimos-driver-zfs 2.4.5-1\nunpinned-dep 1.0-1\n";
         assert_eq!(
             verify_installed_matches_pinned(&staged_tx.pinned, pre_local, post_extra)
+                .unwrap_err()
+                .0,
+            "update-transaction-changed"
+        );
+        // Unplanned removal of an unpinned package (bash removed while pinned targets match)
+        // must also fail closed.
+        let post_unplanned_removal = "linux 7.3.9.arch1-1\nenzimos-driver-zfs 2.4.5-1\n";
+        assert_eq!(
+            verify_installed_matches_pinned(&staged_tx.pinned, pre_local, post_unplanned_removal)
                 .unwrap_err()
                 .0,
             "update-transaction-changed"
