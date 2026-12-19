@@ -936,14 +936,21 @@ impl Store {
                         .find(|f| f.home_id == fmrjob.home_id)
                         .cloned()
                     {
+                        let tip = self.history(pool).ok().and_then(|h| h.tip().cloned());
+                        let (tip_txid, tip_gen) = tip
+                            .as_ref()
+                            .map(|t| (t.txid.as_str(), t.generation))
+                            .unwrap_or(("", 0));
                         match super::ssd_tier::resume_fast_mirror_replace_job(
                             pool,
                             &fm,
                             &fmrjob,
                             &layout.members,
+                            &self.journal,
+                            tip_txid,
+                            tip_gen,
                         ) {
                             Ok(()) => {
-                                let tip = self.history(pool).ok().and_then(|h| h.tip().cloned());
                                 let base_ok = tip.as_ref().is_some_and(|t| {
                                     (fmrjob.base_txid.is_empty() || t.txid == fmrjob.base_txid)
                                         && (fmrjob.base_generation == 0

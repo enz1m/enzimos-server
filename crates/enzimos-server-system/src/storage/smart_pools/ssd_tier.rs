@@ -2023,17 +2023,105 @@ pub fn wait_and_verify_fast_mirror_rebuild(
     Ok(())
 }
 
+/// Pure pre-device validation for resuming an interrupted `FastMirrorReplaceJob` (Recheck 3 Blocker):
+/// validates the job's recorded base decision `(base_txid, base_generation)` against the current
+/// pool tip and confirms the durable `FastMirrorAuthority` agrees with the surviving side BEFORE
+/// opening any block devices, ignoring any stale fenced LV that may still be visible on disk.
+pub fn validate_replace_resume_authority(
+    job: &FastMirrorReplaceJob,
+    authority: Option<&FastMirrorAuthority>,
+    tip_txid: &str,
+    tip_generation: u64,
+) -> Result<String> {
+    require(
+        job.side == "ssd" || job.side == "hdd",
+        "FastMirror replacement side must be 'ssd' or 'hdd'",
+    )?;
+    require(
+        (job.base_txid.is_empty() || job.base_txid == tip_txid)
+            && (job.base_generation == 0 || job.base_generation == tip_generation),
+        "FastMirrorReplaceJob base decision does not match current pool tip",
+    )?;
+    let surv_side = if job.side == "ssd" { "hdd" } else { "ssd" };
+    if let Some(auth) = authority {
+        require(
+            auth.authoritative_side == surv_side,
+            &format!(
+                "FastMirrorAuthority writer '{}' conflicts with replace job survivor '{surv_side}'",
+                auth.authoritative_side
+            ),
+        )?;
+    }
+    Ok(surv_side.to_owned())
+}
+
 /// Resume an interrupted `FastMirrorReplaceJob` in `Rebuilding` or `ReadyToCommit` phase
-/// after a service crash/restart: ensures the replacement dm-integrity mapping is open,
-/// re-assembles the parent RAID1 with both surviving + replacement devices if stopped,
-/// waits for rebuild completion, and verifies exact member slot + `in_sync` + `write_mostly`.
-pub fn resume_fast_mirror_replace_job(
+/// after a service crash/restart (including a cold restart where the old fenced LV is still
+/// visible on disk): validates base decision & authority BEFORE opening devices, independently
+/// opens the verified surviving side (ignoring any fenced old LV), opens the replacement side,
+/// re-assembles the parent RAID1 & mounts Btrfs, waits for rebuild completion, and verifies
+/// exact member slot + `in_sync` + `write_mostly`.
+pub(super) fn resume_fast_mirror_replace_job(
     pool: &str,
     fm: &FastMirrorRecord,
     job: &FastMirrorReplaceJob,
     members: &[super::Member],
+    journal: &super::journal::Journal,
+    tip_txid: &str,
+    tip_generation: u64,
 ) -> Result<()> {
+    let auth_path = fast_mirror_authority_path(pool, &fm.home_id);
+    let authority: Option<FastMirrorAuthority> = if journal.exists(&auth_path)? {
+        journal.single(&auth_path)?
+    } else {
+        None
+    };
+    let surv_side =
+        validate_replace_resume_authority(job, authority.as_ref(), tip_txid, tip_generation)?;
+
     let lv_name = fast_mirror_lv_name(&fm.home_id);
+    // 1. Independently reconstruct & open the verified surviving side (never blocked by old fenced LV).
+    let surv_guids = if surv_side == "ssd" {
+        &fm.ssd_side
+    } else {
+        &fm.hdd_side
+    };
+    let mut surv_lvs = Vec::with_capacity(surv_guids.len());
+    for g in surv_guids {
+        let m = members
+            .iter()
+            .find(|m| &m.records_guid == g)
+            .ok_or_else(|| invalid(format!("unknown surviving member {g} during rebuild resume")))?;
+        let p = format!("/dev/{}/{lv_name}", super::provision::vg(pool, m));
+        require(
+            Path::new(&p).try_exists().unwrap_or(false),
+            &format!("surviving LV {p} missing during rebuild resume"),
+        )?;
+        surv_lvs.push(p);
+    }
+    let surv_tag = if surv_side == "ssd" { "s" } else { "h" };
+    let surv_backing = if surv_lvs.len() == 1 {
+        surv_lvs[0].clone()
+    } else {
+        let r0 = fast_mirror_side_md_path(pool, &fm.home_id, surv_tag);
+        if !Path::new(&r0).try_exists().unwrap_or(false) {
+            let mut args = vec!["--assemble".into(), "--run".into(), r0.clone()];
+            args.extend(surv_lvs);
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            super::linux::command("mdadm", &refs)?;
+        }
+        r0
+    };
+    let surv_int_name = fast_mirror_integrity_name(pool, &fm.home_id, &surv_side);
+    let surv_map = format!("/dev/mapper/{surv_int_name}");
+    if !Path::new(&surv_map).try_exists().unwrap_or(false) {
+        super::linux::command(
+            "integritysetup",
+            &["open", "--buffer-sectors", "128", &surv_backing, &surv_int_name],
+        )?;
+    }
+
+    // 2. Open the replacement side dm-integrity mapping.
     let mut rep_lvs = Vec::with_capacity(job.replacement_members.len());
     for g in &job.replacement_members {
         let m = members
@@ -2068,11 +2156,11 @@ pub fn resume_fast_mirror_replace_job(
             &["open", "--buffer-sectors", "128", &backing, &int_name],
         )?;
     }
+
+    // 3. Assemble parent RAID1 with survivor + replacement (or degrade-assemble survivor & add replacement).
     let md_path = fast_mirror_md_path(pool, &fm.home_id);
-    let surv_side = if job.side == "ssd" { "hdd" } else { "ssd" };
-    let surv_map = format!("/dev/mapper/{}", fast_mirror_integrity_name(pool, &fm.home_id, surv_side));
     if !Path::new(&md_path).try_exists().unwrap_or(false) {
-        super::linux::command(
+        if super::linux::command(
             "mdadm",
             &[
                 "--assemble",
@@ -2082,7 +2170,23 @@ pub fn resume_fast_mirror_replace_job(
                 &surv_map,
                 &map,
             ],
-        )?;
+        )
+        .is_err()
+        {
+            super::linux::command(
+                "mdadm",
+                &[
+                    "--assemble",
+                    "--run",
+                    &format!("--uuid={}", fm.md_uuid),
+                    &md_path,
+                    &surv_map,
+                ],
+            )?;
+            let add_args = build_fast_mirror_replace_args(&md_path, &map, job.side == "hdd", true)?;
+            let add_refs: Vec<&str> = add_args.iter().map(String::as_str).collect();
+            super::linux::command("mdadm", &add_refs)?;
+        }
     } else {
         // If parent md is running degraded without the replacement device yet, re-add it.
         let real_md = std::fs::canonicalize(&md_path).map_err(unavailable)?;
@@ -2102,6 +2206,16 @@ pub fn resume_fast_mirror_replace_job(
             let add_refs: Vec<&str> = add_args.iter().map(String::as_str).collect();
             super::linux::command("mdadm", &add_refs)?;
         }
+    }
+    let mount_dir = fast_mirror_mount_path(pool, &fm.home_id);
+    if !super::linux::mounted_rw_timeout(&mount_dir, &fm.fs_uuid, std::time::Duration::from_secs(2))
+        .unwrap_or(false)
+    {
+        std::fs::create_dir_all(&mount_dir).map_err(unavailable)?;
+        super::linux::command(
+            "mount",
+            &["-t", "btrfs", "-o", "nodev,nosuid,noexec", &md_path, &mount_dir],
+        )?;
     }
     wait_and_verify_fast_mirror_rebuild(pool, fm, job)
 }
@@ -2939,8 +3053,29 @@ mod tests {
         };
         // Teardown MUST refuse once the job has entered Rebuilding or ReadyToCommit!
         assert!(teardown_aborted_fast_mirror_replace("p1", &decoded, &empty_layout).is_err());
-        let mut ready = decoded;
+        let mut ready = decoded.clone();
         ready.phase = FastMirrorReplacePhase::ReadyToCommit;
         assert!(teardown_aborted_fast_mirror_replace("p1", &ready, &empty_layout).is_err());
+
+        // Recheck 3 Blocker: validate_replace_resume_authority accepts matching base + matching HDD writer,
+        // and rejects mismatched base decision or conflicting authority BEFORE opening any device!
+        let hdd_auth = FastMirrorAuthority {
+            authoritative_side: "hdd".into(),
+            fenced_peer_members: vec!["ssd-old".into()],
+            degraded_writer_epoch: 1,
+        };
+        assert_eq!(
+            validate_replace_resume_authority(&decoded, Some(&hdd_auth), "tx-base-1", 7).unwrap(),
+            "hdd"
+        );
+        // Base txid/generation mismatch -> refused!
+        assert!(validate_replace_resume_authority(&decoded, Some(&hdd_auth), "tx-other", 7).is_err());
+        assert!(validate_replace_resume_authority(&decoded, Some(&hdd_auth), "tx-base-1", 8).is_err());
+        // Conflicting authority (SSD marked authoritative while replacing SSD) -> refused!
+        let ssd_auth = FastMirrorAuthority {
+            authoritative_side: "ssd".into(),
+            ..hdd_auth
+        };
+        assert!(validate_replace_resume_authority(&decoded, Some(&ssd_auth), "tx-base-1", 7).is_err());
     }
 }
