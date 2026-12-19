@@ -2,7 +2,7 @@ id = "home-assistant"
 name = "Home Assistant"
 version = "2026.12.2"
 summary = "Run your smart home locally, without a cloud"
-description = "Connects lights, sensors, heating and thousands of other devices, with automations that run on your server."
+description = "Connects lights, sensors, heating and thousands of other devices, with automations that run on your server. Runs on an isolated bridge network by default, with optional enzimos-lan macvlan attachment for local mDNS/SSDP device discovery (never host networking)."
 categories = ["home"]
 license = "Apache-2.0"
 homepage = "https://www.home-assistant.io"
@@ -16,9 +16,9 @@ kind = "data"
 access = "rw"
 label = "Configuration"
 
-[network.host]
+[network.macvlan]
 service = "server"
-reason = "Finds devices on the home network with mDNS, SSDP and broadcasts, which do not cross a bridge network."
+reason = "Optional dedicated LAN address on enzimos-lan for mDNS, SSDP and local smart-home device discovery without host networking."
 
 [services.server]
 image = "ghcr.io/home-assistant/home-assistant:2026.12.2@sha256:03c0f60f78b6957be16883a996aca11ba3b8bb9cdde4110e6f926a85cdcb2c6d"
