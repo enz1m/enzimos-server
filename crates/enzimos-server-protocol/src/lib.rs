@@ -298,6 +298,7 @@ pub struct Notification {
 mod alerts;
 mod apps;
 mod devices;
+pub mod outbound;
 mod peers;
 mod smart_pools;
 mod storage;

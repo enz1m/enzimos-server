@@ -4,26 +4,13 @@ use enzimos_server_apps::custom::{Image, reference, sha};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io::{self, Write};
-use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
+use std::net::{IpAddr, ToSocketAddrs};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use url::Url;
 
 type Result<T> = std::result::Result<T, String>;
 const ACCEPT: &str = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json";
-fn public(ip: Ipv4Addr) -> bool {
-    let [a, b, c, _] = ip.octets();
-    !(ip.is_private()
-        || ip.is_loopback()
-        || ip.is_link_local()
-        || ip.is_documentation()
-        || a == 0
-        || a >= 224
-        || matches!(
-            (a, b, c),
-            (100, 64..=127, _) | (192, 0, 0) | (192, 88, 99) | (198, 18..=19, _)
-        ))
-}
 fn hash(data: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(data))
 }
@@ -34,35 +21,9 @@ enum Request {
     Blob,
 }
 
-fn public_address(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v) => public(v),
-        IpAddr::V6(v) => {
-            let [a, b, ..] = v.segments();
-            // Global unicast only. Exclude protocol assignments, documentation
-            // and transition prefixes that can encode a non-public IPv4 host.
-            (0x2000..0x4000).contains(&a)
-                && !(a == 0x2001 && (b <= 0x01ff || b == 0x0db8))
-                && a != 0x2002
-                && !(a == 0x3fff && b < 0x1000)
-        }
-    }
-}
-
-fn choose_address(mut addresses: impl Iterator<Item = IpAddr>) -> Result<IpAddr> {
-    let mut selected = addresses.next().ok_or("Registry unavailable")?;
-    if !public_address(selected) {
-        return Err("Non-public registry address".into());
-    }
-    for ip in addresses {
-        if !public_address(ip) {
-            return Err("Non-public registry address".into());
-        }
-        if ip.is_ipv4() && selected.is_ipv6() {
-            selected = ip;
-        }
-    }
-    Ok(selected)
+fn choose_address(addresses: impl Iterator<Item = IpAddr>) -> Result<IpAddr> {
+    enzimos_server_protocol::outbound::choose_outbound_ip(addresses, false)
+        .map_err(|_| "Non-public registry address".into())
 }
 
 fn pinned(reg: &str, host: &str, kind: Request) -> bool {
@@ -396,7 +357,9 @@ mod tests {
             "0.0.0.0",
             "224.0.0.1",
         ] {
-            assert!(!super::public(ip.parse().unwrap()));
+            assert!(!enzimos_server_protocol::outbound::is_public_v4(
+                ip.parse().unwrap()
+            ));
         }
     }
     #[test]
