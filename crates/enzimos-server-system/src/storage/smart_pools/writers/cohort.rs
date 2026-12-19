@@ -65,6 +65,10 @@ pub(super) fn offline_generation(pool: &str) -> Result<u64> {
 impl Store {
     /// Store is already exclusive and no worker may run while opening.
     pub fn begin_writers(&mut self, base: &Revision, area: &str) -> Result<Arc<Cohort>> {
+        require(
+            !super::super::pool_busy(&base.pool),
+            "pool is owned by an active storage operation",
+        )?;
         let before = {
             let pools = POOLS
                 .lock()

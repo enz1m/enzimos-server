@@ -37,9 +37,58 @@ pub use records::{Area, Folder, Layout, Member, Revision};
 pub use store::{AccountEvent, IntentMount, Store};
 
 use crate::operation::Refusal;
+use std::collections::BTreeMap;
 use std::io::Read;
+use std::sync::{Mutex, OnceLock};
 
 type Result<T> = std::result::Result<T, Refusal>;
+
+static POOL_OWNERS: OnceLock<Mutex<BTreeMap<String, String>>> = OnceLock::new();
+
+fn pool_owners() -> &'static Mutex<BTreeMap<String, String>> {
+    POOL_OWNERS.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+/// RAII per-pool ownership fence held across unlocked long-running M-B1 work (R6).
+/// Prevents concurrent activation, writer admission, topology changes, or a second
+/// M-B1 job on the SAME pool while allowing other pools to dispatch freely.
+pub(super) struct PoolLease {
+    pool: String,
+    owner: String,
+}
+
+impl Drop for PoolLease {
+    fn drop(&mut self) {
+        if let Ok(mut map) = pool_owners().lock()
+            && map.get(&self.pool).is_some_and(|v| v == &self.owner)
+        {
+            map.remove(&self.pool);
+        }
+    }
+}
+
+pub(super) fn acquire_pool_lease(pool: &str, owner: &str) -> Result<PoolLease> {
+    let mut map = pool_owners()
+        .lock()
+        .map_err(|_| unavailable("pool ownership lock poisoned"))?;
+    if let Some(existing) = map.get(pool) {
+        return Err(unavailable(format!(
+            "pool {pool} is currently owned by active operation '{existing}'"
+        )));
+    }
+    map.insert(pool.to_owned(), owner.to_owned());
+    Ok(PoolLease {
+        pool: pool.to_owned(),
+        owner: owner.to_owned(),
+    })
+}
+
+pub(super) fn pool_busy(pool: &str) -> bool {
+    pool_owners()
+        .lock()
+        .map(|map| map.contains_key(pool))
+        .unwrap_or(true)
+}
 
 // Guest-only ordering evidence. A collector forwards each marker to
 // the host witness before acknowledging. Never open a socket in release.

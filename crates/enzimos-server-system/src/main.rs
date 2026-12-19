@@ -211,9 +211,8 @@ async fn main() -> ExitCode {
             tracing::warn!(%e,"Smart SMB admission unavailable");
         }
         let result = smart_pools::Store::open(mount).and_then(|mut s| {
-            if let Err(e) = s.reconstruct_ledger() {
-                tracing::warn!(%e, "Smart admission ledger reconstruction failed");
-            }
+            // R7: fail closed if boot admission ledger cannot account for every obligation.
+            s.reconstruct_ledger()?;
             for pool in s.enrolled_pools()? {
                 if let Err(e) = s
                     .rollback_enrollment(&pool)
@@ -222,9 +221,7 @@ async fn main() -> ExitCode {
                     tracing::warn!(%pool,%e,"Smart pool offline");
                 }
             }
-            if let Err(e) = s.reconstruct_ledger() {
-                tracing::warn!(%e, "Smart admission ledger post-activation refresh failed");
-            }
+            s.reconstruct_ledger()?;
             Ok(())
         });
         if let Err(e) = result {

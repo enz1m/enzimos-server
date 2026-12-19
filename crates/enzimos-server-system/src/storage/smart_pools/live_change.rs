@@ -210,7 +210,7 @@ pub fn plan_native_device_change(
     let rebalance_required = !add_members.is_empty() || profile_changed;
     let invalidate_writer_epoch = !target_policy.supports_smb_editing(target_members.len())
         || current_members != target_members
-        || current_policy.recipe != target_policy.recipe;
+        || current_policy != target_policy;
 
     Ok(NativeDevicePlan {
         home_id: home_id.to_owned(),
@@ -313,28 +313,74 @@ pub fn lv_uuid_of(vg_name: &str, lv_name: &str) -> Result<String> {
     Ok(uuid)
 }
 
-/// Reclaim a detached LV ONLY when its LVM UUID matches `entry.lv_uuid`, and verify
-/// absence via `lvs` (never relying on `/dev` node absence alone).
-pub fn reclaim_detached_lv_verified(entry: &ReclaimEntry) -> Result<()> {
+/// Check whether an LV reclaim entry is still referenced by ANY committed area leg
+/// or parity set member in `layout`, or by an active `DeviceChangeJob` (R2).
+pub fn is_lv_referenced(
+    layout: &super::Layout,
+    active_job: Option<&DeviceChangeJob>,
+    entry: &ReclaimEntry,
+) -> bool {
+    for area in &layout.areas {
+        if format!("a{}", area.fs_uuid) == entry.lv_name
+            && area.legs.iter().any(|g| g == &entry.disk_guid)
+        {
+            return true;
+        }
+    }
+    for ps in &layout.parity_sets {
+        if super::parity::parity_lv_name(&ps.home_id) == entry.lv_name
+            && ps
+                .members
+                .iter()
+                .any(|pm| pm.member_guid == entry.disk_guid || pm.lv_uuid == entry.lv_uuid)
+        {
+            return true;
+        }
+    }
+    if let Some(job) = active_job
+        && format!("a{}", job.area_uuid) == entry.lv_name
+        && (job.target_members.iter().any(|g| g == &entry.disk_guid)
+            || job.added_lvs.iter().any(|l| l.lv_uuid == entry.lv_uuid))
+    {
+        return true;
+    }
+    false
+}
+
+/// Reclaim a detached LV ONLY when:
+/// 1. It is NOT referenced by any committed area, parity set, or active device-change job (R2),
+/// 2. Its live LVM UUID matches `entry.lv_uuid`, AND
+/// 3. Post-removal `lvs --select lv_uuid=...` succeeds and returns empty (never treating LVM errors as absent, R3).
+pub fn reclaim_detached_lv_verified(
+    layout: &super::Layout,
+    active_job: Option<&DeviceChangeJob>,
+    entry: &ReclaimEntry,
+) -> Result<()> {
+    require(
+        !is_lv_referenced(layout, active_job, entry),
+        &format!(
+            "refusing to reclaim {}/{}: leg is still referenced by committed layout or active job",
+            entry.vg_name, entry.lv_name
+        ),
+    )?;
     let target = format!("{}/{}", entry.vg_name, entry.lv_name);
     let select = format!("lv_uuid={}", entry.lv_uuid);
-    let existing = super::linux::lvm("lvs", &["--noheadings", "-o", "lv_uuid", &target]);
-    match existing {
-        Ok(out) if !out.trim().is_empty() => {
-            let actual = out.trim();
-            require(
-                actual == entry.lv_uuid,
-                &format!(
-                    "refusing to reclaim {target}: lv_uuid mismatch (expected {}, found {actual})",
-                    entry.lv_uuid
-                ),
-            )?;
-            super::linux::lvm("lvremove", &["-qy", &target])?;
-        }
-        _ => {}
+    // Query by lv_uuid via --select: exits 0 with empty stdout if absent, Err only on LVM failure.
+    let by_uuid = super::linux::lvm("lvs", &["--noheadings", "-o", "vg_name,lv_name,lv_uuid", "--select", &select])?;
+    if by_uuid.trim().is_empty() {
+        return Ok(());
     }
-    let remaining = super::linux::lvm("lvs", &["--noheadings", "-o", "lv_uuid", "--select", &select])
-        .unwrap_or_default();
+    let existing = super::linux::lvm("lvs", &["--noheadings", "-o", "lv_uuid", &target])?;
+    let actual = existing.trim();
+    require(
+        actual == entry.lv_uuid,
+        &format!(
+            "refusing to reclaim {target}: lv_uuid mismatch (expected {}, found {actual})",
+            entry.lv_uuid
+        ),
+    )?;
+    super::linux::lvm("lvremove", &["-qy", &target])?;
+    let remaining = super::linux::lvm("lvs", &["--noheadings", "-o", "lv_uuid", "--select", &select])?;
     require(
         remaining.trim().is_empty(),
         &format!("LV {} still present in LVM metadata after reclaim", entry.lv_uuid),
@@ -439,5 +485,49 @@ stripe 1 devid 2 offset 3145728
         assert!(verify_chunk_profiles(tree_raid1c3, "raid1", "raid1").is_err());
         // SYSTEM|RAID1 must NOT satisfy expected "raid1c3"
         assert!(verify_chunk_profiles(tree_raid1c3, "raid1c3", "raid1c3").is_err());
+    }
+
+    #[test]
+    fn r2_reclaim_refuses_reattached_leg_and_r6_pool_lease_isolates_per_pool() {
+        let m1 = super::super::tests::member(1);
+        let m2 = super::super::tests::member(2);
+        let area_uuid = "00000000-0000-0000-0000-0000000000aa".to_owned();
+        let layout = super::super::Layout {
+            writers_active: None,
+            name: "p".into(),
+            members: vec![m1.clone(), m2.clone()],
+            retired: vec![],
+            areas: vec![super::super::Area {
+                fs_uuid: area_uuid.clone(),
+                preset: SmartPreset::Safe,
+                legs: vec![m1.records_guid.clone(), m2.records_guid.clone()],
+                devices: Default::default(),
+                policy: None,
+                exclusive_folder: None,
+            }],
+            parity_sets: vec![],
+            folders: vec![],
+        };
+        let entry = ReclaimEntry {
+            disk_guid: m1.records_guid.clone(),
+            vg_name: "vg1".into(),
+            lv_name: format!("a{area_uuid}"),
+            lv_uuid: "u1".into(),
+        };
+        // R2: leg is referenced in committed layout -> MUST refuse reclaim!
+        assert!(is_lv_referenced(&layout, None, &entry));
+        assert!(reclaim_detached_lv_verified(&layout, None, &entry).is_err());
+
+        // R6: per-pool lease blocks same pool, allows distinct pool, releases on drop.
+        let lease_a = super::super::acquire_pool_lease("pool-a", "smart-parity-set-create").unwrap();
+        assert!(super::super::pool_busy("pool-a"));
+        assert!(!super::super::pool_busy("pool-b"));
+        assert!(super::super::acquire_pool_lease("pool-a", "smart-folder-device-change").is_err());
+        let lease_b = super::super::acquire_pool_lease("pool-b", "smart-parity-set-scrub").unwrap();
+        drop(lease_a);
+        assert!(!super::super::pool_busy("pool-a"));
+        assert!(super::super::pool_busy("pool-b"));
+        drop(lease_b);
+        assert!(!super::super::pool_busy("pool-b"));
     }
 }

@@ -291,9 +291,15 @@ pub fn preview(
             Recipe::Parity { p } => {
                 let p64 = u64::from(p.max(1));
                 let data_disks = k.saturating_sub(p64).max(1);
+                // Account for dm-integrity journal + tag/superblock + md metadata overhead (~4% + journal).
+                let journal_overhead = u64::from(host.default_journal_mib) << 20;
                 let min_leg = chosen
                     .iter()
-                    .map(|d| d.allocatable_bytes.min(MAX_PARITY_MEMBER_BYTES))
+                    .map(|d| {
+                        let capped = d.allocatable_bytes.min(MAX_PARITY_MEMBER_BYTES);
+                        let after_j = capped.saturating_sub(journal_overhead.saturating_add(4 << 20));
+                        after_j.saturating_mul(96) / 100
+                    })
                     .min()
                     .unwrap_or(0);
                 let share = DECIMAL_TB / data_disks;

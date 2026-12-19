@@ -292,23 +292,34 @@ impl Layout {
                     .is_ok(),
                     "invalid area layout policy",
                 )?;
+                if let super::policy::DiskScope::Exact { members } = &pol.scope {
+                    let leg_set: BTreeSet<&String> = a.legs.iter().collect();
+                    let pin_set: BTreeSet<&String> = members.iter().collect();
+                    require(
+                        leg_set == pin_set,
+                        "area Exact policy members must match area legs",
+                    )?;
+                }
             }
             if let Some(fid) = &a.exclusive_folder {
-                let live_on_area: Vec<&Folder> = self
+                // Row 4: check ALL folders on the area (both live AND retained siblings).
+                let all_on_area: Vec<&Folder> = self
                     .folders
                     .iter()
-                    .filter(|f| f.retained_until.is_none() && f.area == a.fs_uuid)
+                    .filter(|f| f.area == a.fs_uuid)
                     .collect();
                 require(
                     valid_id(fid)
-                        && live_on_area.len() <= 1
-                        && live_on_area.iter().all(|f| f.id == *fid),
-                    "dedicated area has conflicting or sibling folders",
+                        && all_on_area.len() <= 1
+                        && all_on_area.iter().all(|f| f.id == *fid),
+                    "dedicated area has conflicting or sibling folders (including retained)",
                 )?;
             }
         }
         let mut parity_homes = BTreeSet::new();
         let mut parity_mds = BTreeSet::new();
+        let mut parity_lv_uuids = BTreeSet::new();
+        let mut parity_dm_uuids = BTreeSet::new();
         for ps in &self.parity_sets {
             require(
                 super::policy::valid_home_id(&ps.home_id)
@@ -326,13 +337,14 @@ impl Layout {
                 "invalid parity set geometry",
             )?;
             require(
-                super::policy::validate_policy(
-                    &ps.policy,
-                    &active_set,
-                    &retired_set,
-                    super::policy::ValidationMode::LoadOrRecovery,
-                )
-                .is_ok(),
+                matches!(ps.policy.recipe, super::policy::Recipe::Parity { p: 1 })
+                    && super::policy::validate_policy(
+                        &ps.policy,
+                        &active_set,
+                        &retired_set,
+                        super::policy::ValidationMode::LoadOrRecovery,
+                    )
+                    .is_ok(),
                 "invalid parity set policy",
             )?;
             let mut seen_pm = BTreeSet::new();
@@ -343,7 +355,9 @@ impl Layout {
                         && (active_set.contains(&pm.member_guid)
                             || retired_set.contains(&pm.member_guid))
                         && !pm.lv_uuid.is_empty()
+                        && parity_lv_uuids.insert(&pm.lv_uuid)
                         && !pm.dm_uuid.is_empty()
+                        && parity_dm_uuids.insert(&pm.dm_uuid)
                         && pm.provided_data_sectors > 0
                         && pm.sector_size == 4096
                         && pm.tag_size == 4
@@ -354,6 +368,13 @@ impl Layout {
                         )
                         && (ps.state != ParitySetState::Ready || pm.verified),
                     "invalid parity member proof or geometry",
+                )?;
+            }
+            if let super::policy::DiskScope::Exact { members } = &ps.policy.scope {
+                let pin_set: BTreeSet<&String> = members.iter().collect();
+                require(
+                    seen_pm == pin_set,
+                    "parity set Exact policy members must match parity members",
                 )?;
             }
         }

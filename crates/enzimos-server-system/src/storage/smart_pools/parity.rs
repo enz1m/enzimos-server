@@ -113,7 +113,7 @@ pub fn parse_member_examine(out: &str) -> Result<MemberExamine> {
     let mut state_clean = false;
     let mut state_dirty = false;
     let mut state_seen = false;
-    let mut array_degraded = false;
+    let mut array_state_raw: Option<String> = None;
     let mut has_ppl = false;
 
     for line in out.lines() {
@@ -144,9 +144,7 @@ pub fn parse_member_examine(out: &str) -> Result<MemberExamine> {
             }
         } else if let Some(v) = t.strip_prefix("Array State :") {
             let s = v.split_whitespace().next().unwrap_or("");
-            if s.contains('.') {
-                array_degraded = true;
-            }
+            array_state_raw = Some(s.to_owned());
         } else if t.starts_with("PPL :")
             || (t.starts_with("Consistency Policy :") && t.contains("ppl"))
         {
@@ -154,13 +152,22 @@ pub fn parse_member_examine(out: &str) -> Result<MemberExamine> {
         }
     }
 
+    let raid_devices = raid_devices.ok_or_else(|| invalid("missing Raid Devices"))?;
+    let array_state = array_state_raw.ok_or_else(|| invalid("missing Array State"))?;
+    require(
+        array_state.len() == raid_devices as usize
+            && array_state.chars().all(|c| c == 'A' || c == '.'),
+        "malformed Array State in md examine header",
+    )?;
+    let array_degraded = array_state.contains('.');
+
     require(
         state_seen && (state_clean ^ state_dirty) && has_ppl,
         "incomplete or non-PPL md examine header",
     )?;
     Ok(MemberExamine {
         array_uuid: array_uuid.ok_or_else(|| invalid("missing Array UUID"))?,
-        raid_devices: raid_devices.ok_or_else(|| invalid("missing Raid Devices"))?,
+        raid_devices,
         data_offset_sectors: data_offset_sectors.ok_or_else(|| invalid("missing Data Offset"))?,
         device_role: device_role.ok_or_else(|| invalid("missing Device Role"))?,
         events: events.ok_or_else(|| invalid("missing Events"))?,
@@ -476,16 +483,22 @@ pub fn provision_and_prove_member(
         .parse::<u64>()
         .map_err(invalid)?;
 
+    let actual_bytes = sectors
+        .checked_mul(512)
+        .ok_or_else(|| invalid("dm-integrity size overflow"))?;
     let mut progress = if resuming {
-        let mut p = existing_progress.unwrap();
+        let p = existing_progress.unwrap();
         require(p.dm_uuid == dm_uuid, "resumed dm-integrity UUID changed")?;
-        p.size_bytes = sectors * 512;
+        require(
+            p.size_bytes == actual_bytes,
+            "resumed dm-integrity proved size changed; refusing to overwrite proved size",
+        )?;
         p
     } else {
         ZeroProofProgress {
             lv_uuid: lv_uuid.clone(),
             dm_uuid: dm_uuid.clone(),
-            size_bytes: sectors * 512,
+            size_bytes: actual_bytes,
             next_offset: 0,
             verified: false,
         }
@@ -632,22 +645,103 @@ pub fn teardown_aborted_parity_set(
     Ok(())
 }
 
-/// Assemble an existing ParitySet with strict per-slot examine verification
-/// (Blocker #2). Never authorizes DirtyDegraded or Ambiguous sets.
+/// Verify the live running md array geometry, width, roles, chunk size, PPL,
+/// and sysfs degraded count after assembly and before writable mount (Row 2).
+pub fn verify_running_md_geometry(
+    md_dev: &str,
+    set: &ParitySet,
+    expected_active: usize,
+    require_full_healthy: bool,
+) -> Result<()> {
+    let detail = command("mdadm", &["--detail", md_dev])?;
+    let mut raid_level_ok = false;
+    let mut raid_devices_ok = false;
+    let mut chunk_ok = false;
+    let mut ppl_ok = false;
+    let mut uuid_ok = false;
+    let mut active_devices: Option<usize> = None;
+    let mut failed_devices: Option<usize> = None;
+    let expected_chunk = format!("{}K", set.chunk_bytes / 1024);
+
+    for line in detail.lines() {
+        let t = line.trim();
+        if let Some(v) = t.strip_prefix("Raid Level :") {
+            raid_level_ok = v.trim() == "raid5";
+        } else if let Some(v) = t.strip_prefix("Raid Devices :") {
+            raid_devices_ok = v.trim().parse::<usize>().ok() == Some(set.members.len());
+        } else if let Some(v) = t.strip_prefix("Chunk Size :") {
+            chunk_ok = v.trim() == expected_chunk;
+        } else if let Some(v) = t.strip_prefix("Consistency Policy :") {
+            ppl_ok = v.trim() == "ppl";
+        } else if let Some(v) = t.strip_prefix("UUID :") {
+            uuid_ok = v.trim() == set.md_uuid;
+        } else if let Some(v) = t.strip_prefix("Active Devices :") {
+            active_devices = v.trim().parse::<usize>().ok();
+        } else if let Some(v) = t.strip_prefix("Failed Devices :") {
+            failed_devices = v.trim().parse::<usize>().ok();
+        }
+    }
+    require(
+        raid_level_ok && raid_devices_ok && chunk_ok && ppl_ok && uuid_ok,
+        "running md array geometry, UUID, chunk size, or PPL policy mismatch",
+    )?;
+    require(
+        active_devices.is_some_and(|a| a >= expected_active) && failed_devices == Some(0),
+        "running md array active/failed device counts do not match expected membership",
+    )?;
+    let real = std::fs::canonicalize(md_dev).map_err(unavailable)?;
+    let kname = real
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| invalid("invalid md kernel device name"))?;
+    let degraded = std::fs::read_to_string(format!("/sys/block/{kname}/md/degraded"))
+        .map_err(unavailable)?
+        .trim()
+        .parse::<u64>()
+        .map_err(invalid)?;
+    if require_full_healthy {
+        require(
+            degraded == 0 && active_devices == Some(set.members.len()),
+            "md array became degraded before writable mount",
+        )?;
+    }
+    Ok(())
+}
+
+/// Assemble an existing ParitySet with strict per-slot examine verification,
+/// running md geometry verification, and writable-mount withdrawal (Blocker #2, R5).
+/// Never authorizes DirtyDegraded or Ambiguous sets.
 pub fn assemble_parity_set(
     pool: &str,
     set: &ParitySet,
     present_members: &[Member],
+    unresolved_scrub: bool,
 ) -> Result<ExamineDecision> {
-    require(
-        set.state != ParitySetState::Initialising
-            && set.state != ParitySetState::DirtyDegraded,
-        "parity set requires recovery or controlled maintenance before assembly",
-    )?;
     let md_dev = md_device_path(pool, &set.home_id);
     let dir = mount_path(pool, &set.home_id);
-    let want_ro = set.state == ParitySetState::Frozen;
+    if set.state == ParitySetState::Initialising || set.state == ParitySetState::DirtyDegraded {
+        // Withdraw any existing mount before refusing assembly (R5).
+        let _ = freeze_mount_readonly(pool, set);
+        return Err(invalid(
+            "parity set requires recovery or controlled maintenance before assembly",
+        ));
+    }
+    let want_ro = set.state == ParitySetState::Frozen || unresolved_scrub;
     if mounted(&dir, &set.fs_uuid, 5)? {
+        if want_ro {
+            // Withdraw any existing writable mount immediately and verify ro/unmounted (R5).
+            freeze_mount_readonly(pool, set)?;
+        }
+        verify_running_md_geometry(
+            &md_dev,
+            set,
+            if want_ro {
+                set.members.len().saturating_sub(1)
+            } else {
+                set.members.len()
+            },
+            !want_ro,
+        )?;
         let opts = command("findmnt", &["-rn", "-o", "OPTIONS", "--mountpoint", &dir])?;
         let has_mode = opts
             .trim()
@@ -748,6 +842,13 @@ pub fn assemble_parity_set(
         return Err(e);
     }
 
+    let effective_ro = want_ro || decision != ExamineDecision::CleanFullWidth;
+    if let Err(e) = verify_running_md_geometry(&md_dev, set, dm_paths.len(), !effective_ro) {
+        let _ = command("mdadm", &["--stop", &md_dev]);
+        close_opened(&opened_names);
+        return Err(e);
+    }
+
     // Verify resulting btrfs filesystem UUID before mounting.
     let actual_fs = command("blkid", &["-s", "UUID", "-o", "value", &md_dev])?
         .trim()
@@ -759,7 +860,7 @@ pub fn assemble_parity_set(
     }
 
     super::activation::private_dir(&dir)?;
-    let mode = if want_ro { "ro" } else { "rw" };
+    let mode = if effective_ro { "ro" } else { "rw" };
     command(
         "mount",
         &[
@@ -771,16 +872,38 @@ pub fn assemble_parity_set(
             &dir,
         ],
     )?;
+    // Re-check running degraded state immediately after writable mount (Row 2):
+    // if a member dropped between examine and mount, withdraw rw immediately.
+    if !effective_ro
+        && let Err(e) = verify_running_md_geometry(&md_dev, set, set.members.len(), true)
+    {
+        let _ = freeze_mount_readonly(pool, set);
+        return Err(e);
+    }
     Ok(decision)
 }
 
-/// Immediately remount a damaged parity set read-only (Blocker #6).
+/// Immediately remount a damaged parity set read-only and VERIFY the mount is
+/// read-only (or unmounted if remount fails). Never returns Ok while rw (Blocker #6, R5).
 pub fn freeze_mount_readonly(pool: &str, set: &ParitySet) -> Result<()> {
     let dir = mount_path(pool, &set.home_id);
-    if mounted(&dir, &set.fs_uuid, 5)? {
-        command("mount", &["-o", "remount,ro", &dir])?;
+    if !mounted(&dir, &set.fs_uuid, 5)? {
+        return Ok(());
     }
-    Ok(())
+    let remount_res = command("mount", &["-o", "remount,ro", &dir]);
+    let is_ro = command("findmnt", &["-rn", "-o", "OPTIONS", "--mountpoint", &dir])
+        .map(|o| o.trim().split(',').any(|x| x == "ro"))
+        .unwrap_or(false);
+    if is_ro {
+        return Ok(());
+    }
+    // Remount RO failed or did not take effect: unmount and verify absence.
+    command("umount", &[&dir])?;
+    require(
+        !mounted(&dir, &set.fs_uuid, 5)?,
+        "failed to withdraw writable parity mount",
+    )?;
+    remount_res.map(|_| ())
 }
 
 /// Exact, ordered, gap-checked, progress-based kernel-agnostic md check observer (Major #9).
@@ -965,18 +1088,104 @@ pub fn run_verified_md_check(pool: &str, home_id: &str) -> Result<ScrubProof> {
     })
 }
 
+/// Scoped rescue teardown guard that unwinds all rescue resources in strict reverse order (R9).
+struct RescueGuard {
+    mount_dir: Option<String>,
+    md_dev: Option<String>,
+    dm_snapshots_top: Vec<String>,
+    integrity_devs: Vec<String>,
+    dm_snapshots_base: Vec<String>,
+    loop_devs: Vec<String>,
+    scratch_files: Vec<String>,
+    armed: bool,
+}
+
+impl RescueGuard {
+    fn new() -> Self {
+        Self {
+            mount_dir: None,
+            md_dev: None,
+            dm_snapshots_top: Vec::new(),
+            integrity_devs: Vec::new(),
+            dm_snapshots_base: Vec::new(),
+            loop_devs: Vec::new(),
+            scratch_files: Vec::new(),
+            armed: true,
+        }
+    }
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+    fn unwind(&self) {
+        if let Some(dir) = &self.mount_dir {
+            let _ = command("umount", &[dir]);
+        }
+        if let Some(md) = &self.md_dev {
+            let _ = command("mdadm", &["--stop", md]);
+        }
+        for name in self.dm_snapshots_top.iter().rev() {
+            let _ = command("dmsetup", &["remove", name]);
+        }
+        for name in self.integrity_devs.iter().rev() {
+            let _ = command("integritysetup", &["close", name]);
+        }
+        for name in self.dm_snapshots_base.iter().rev() {
+            let _ = command("dmsetup", &["remove", name]);
+        }
+        for dev in self.loop_devs.iter().rev() {
+            let _ = command("losetup", &["-d", dev]);
+        }
+        for f in self.scratch_files.iter().rev() {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+}
+
+impl Drop for RescueGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.unwind();
+        }
+    }
+}
+
 /// B-08 stacked overlay rescue for a parity set (zero writes to originals).
-/// - `recovered = false`: pre-replay unverified view (overlay below `--integrity-recovery-mode` + tiny overlay above `pir` for `mdadm --assemble --readonly --run` + `btrfs nologreplay`).
-/// - `recovered = true`: recovered view (overlay below normal `dm-integrity open` + `mdadm --run` + btrfs).
+/// Scopes all dm/md/scratch names by pool, home_id, and session; accounts for
+/// temporary recovery slices in `AdmissionLedger`; unwinds in reverse order on error (R7, R9).
 pub fn rescue_parity_set(
     pool: &str,
     set: &ParitySet,
     present_members: &[Member],
     recovered: bool,
+    ledger: &mut super::ledger::AdmissionLedger,
 ) -> Result<String> {
+    let j_mib = set
+        .members
+        .first()
+        .map(|m| (m.journal_size >> 20) as u32)
+        .unwrap_or(8);
+    let sess = &super::nonce()?[..8];
+    let ledger_key = format!("{pool}:{}:rescue:{sess}", set.home_id);
+    ledger.admit_slices(
+        ledger_key,
+        super::ledger::MappingEntry {
+            pool: pool.to_owned(),
+            home_id: set.home_id.clone(),
+            role: super::ledger::MappingRole::TemporaryRecovery,
+            journal_mib: j_mib,
+            count: set.members.len(),
+        },
+    )?;
+
+    let p8 = &pool[..pool.len().min(8)];
+    let h8 = &set.home_id[..set.home_id.len().min(8)];
     let dir = mount_path(pool, &set.home_id);
+    let scratch_dir = format!("/run/enzimos-server/rescue/{pool}/{}/{sess}", set.home_id);
     super::activation::private_dir(&dir)?;
-    let md_dev = format!("/dev/md/ezr-{}", &set.home_id[..set.home_id.len().min(8)]);
+    super::activation::private_dir(&scratch_dir)?;
+
+    let md_dev = format!("/dev/md/ezr-{p8}-{h8}-{sess}");
+    let mut guard = RescueGuard::new();
     let mut md_members = Vec::new();
 
     for (idx, pm) in set.members.iter().enumerate() {
@@ -995,23 +1204,70 @@ pub fn rescue_parity_set(
             "parity rescue requires write-blocked original LVs",
         )?;
         let sz = command("blockdev", &["--getsz", &lv])?.trim().to_owned();
-        let sc = format!("/run/enzimos-server/pools/{pool}/rescue-sc-{idx}.img");
+        let sc = format!("{scratch_dir}/sc-{idx}.img");
         command("truncate", &["-s", "64M", &sc])?;
-        let loop_dev = command("losetup", &["--find", "--show", &sc])?.trim().to_owned();
-        let ov = format!("ezr-ov-{idx}");
-        command("dmsetup", &["create", &ov, "--table", &format!("0 {sz} snapshot {lv} {loop_dev} N 8")])?;
-        let ir = format!("ezr-ir-{idx}");
+        guard.scratch_files.push(sc.clone());
+        let loop_dev = command("losetup", &["--find", "--show", &sc])?
+            .trim()
+            .to_owned();
+        guard.loop_devs.push(loop_dev.clone());
+        let ov = format!("ezr-{p8}-{h8}-{sess}-ov-{idx}");
+        command(
+            "dmsetup",
+            &[
+                "create",
+                &ov,
+                "--table",
+                &format!("0 {sz} snapshot {lv} {loop_dev} N 8"),
+            ],
+        )?;
+        guard.dm_snapshots_base.push(ov.clone());
+        let ir = format!("ezr-{p8}-{h8}-{sess}-ir-{idx}");
         if recovered {
-            command("integritysetup", &["open", "--buffer-sectors", "128", &format!("/dev/mapper/{ov}"), &ir])?;
+            command(
+                "integritysetup",
+                &[
+                    "open",
+                    "--buffer-sectors",
+                    "128",
+                    &format!("/dev/mapper/{ov}"),
+                    &ir,
+                ],
+            )?;
+            guard.integrity_devs.push(ir.clone());
             md_members.push(format!("/dev/mapper/{ir}"));
         } else {
-            command("integritysetup", &["open", "--integrity-recovery-mode", &format!("/dev/mapper/{ov}"), &ir])?;
-            let isz = command("blockdev", &["--getsz", &format!("/dev/mapper/{ir}")])?.trim().to_owned();
-            let msc = format!("/run/enzimos-server/pools/{pool}/rescue-msc-{idx}.img");
+            command(
+                "integritysetup",
+                &[
+                    "open",
+                    "--integrity-recovery-mode",
+                    &format!("/dev/mapper/{ov}"),
+                    &ir,
+                ],
+            )?;
+            guard.integrity_devs.push(ir.clone());
+            let isz = command("blockdev", &["--getsz", &format!("/dev/mapper/{ir}")])?
+                .trim()
+                .to_owned();
+            let msc = format!("{scratch_dir}/msc-{idx}.img");
             command("truncate", &["-s", "16M", &msc])?;
-            let mloop = command("losetup", &["--find", "--show", &msc])?.trim().to_owned();
-            let mov = format!("ezr-mov-{idx}");
-            command("dmsetup", &["create", &mov, "--table", &format!("0 {isz} snapshot /dev/mapper/{ir} {mloop} N 8")])?;
+            guard.scratch_files.push(msc.clone());
+            let mloop = command("losetup", &["--find", "--show", &msc])?
+                .trim()
+                .to_owned();
+            guard.loop_devs.push(mloop.clone());
+            let mov = format!("ezr-{p8}-{h8}-{sess}-mov-{idx}");
+            command(
+                "dmsetup",
+                &[
+                    "create",
+                    &mov,
+                    "--table",
+                    &format!("0 {isz} snapshot /dev/mapper/{ir} {mloop} N 8"),
+                ],
+            )?;
+            guard.dm_snapshots_top.push(mov.clone());
             md_members.push(format!("/dev/mapper/{mov}"));
         }
     }
@@ -1025,12 +1281,22 @@ pub fn rescue_parity_set(
         args.push(p);
     }
     command("mdadm", &args)?;
+    guard.md_dev = Some(md_dev.clone());
+    let actual_fs = command("blkid", &["-s", "UUID", "-o", "value", &md_dev])?
+        .trim()
+        .to_owned();
+    require(
+        actual_fs == set.fs_uuid,
+        "rescued parity filesystem UUID mismatch",
+    )?;
     let opts = if recovered {
         "ro,nodev,nosuid,noexec,subvolid=5"
     } else {
         "ro,rescue=nologreplay,nodev,nosuid,noexec,subvolid=5"
     };
     command("mount", &["-t", "btrfs", "-o", opts, &md_dev, &dir])?;
+    guard.mount_dir = Some(dir.clone());
+    guard.disarm();
     Ok(dir)
 }
 
@@ -1146,8 +1412,35 @@ Consistency Policy : ppl
         deg.degraded_during_check = true;
         assert!(verify_scrub_completion(&deg).is_err());
 
-        let mut mm = ok;
+        let mut mm = ok.clone();
         mm.mismatch_cnt = 1;
         assert!(verify_scrub_completion(&mm).is_err());
+
+        // R4: interrupted or still-running scrub with 0 mismatches MUST fail verification.
+        let mut intr = ok.clone();
+        intr.interrupted_line_seen = true;
+        assert!(verify_scrub_completion(&intr).is_err());
+
+        let mut running = ok;
+        running.drained_idle = false;
+        assert!(verify_scrub_completion(&running).is_err());
+    }
+
+    #[test]
+    fn row2_missing_or_malformed_array_state_fails_closed() {
+        let u = "6a410983:719190d0:4cb19c8e:f1eb420a";
+        let h0 = hdr(u, 0, 10, "clean", "AAA");
+        let h1 = hdr(u, 1, 10, "clean", "AAA");
+        let h2 = hdr(u, 2, 10, "clean", "AAA");
+        let bad_arr = hdr(u, 0, 10, "clean", "AA?");
+        assert_eq!(
+            classify_per_member_examine(u, 4096, 3, &[&bad_arr, &h1, &h2]),
+            ExamineDecision::AmbiguousOffline
+        );
+        let no_arr = h0.replace("Array State : AAA", "");
+        assert_eq!(
+            classify_per_member_examine(u, 4096, 3, &[&no_arr, &h1, &h2]),
+            ExamineDecision::AmbiguousOffline
+        );
     }
 }

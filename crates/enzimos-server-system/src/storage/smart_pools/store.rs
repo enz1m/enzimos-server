@@ -212,6 +212,70 @@ pub struct Store {
     installation: String,
 }
 
+/// Immutable cached pool snapshot for strictly zero-probe preview queries (R8).
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct CachedLayoutSnapshot {
+    pub revision: Revision,
+    pub layout: Layout,
+    pub captured_at: i64,
+}
+
+static PREVIEW_LAYOUT_CACHE: std::sync::OnceLock<
+    std::sync::RwLock<std::collections::BTreeMap<String, CachedLayoutSnapshot>>,
+> = std::sync::OnceLock::new();
+static PREVIEW_LEDGER_CACHE: std::sync::OnceLock<
+    std::sync::RwLock<Option<super::ledger::AdmissionLedger>>,
+> = std::sync::OnceLock::new();
+
+pub(super) fn cache_layout_snapshot(pool: &str, revision: &Revision, layout: &Layout, captured_at: i64) {
+    let map = PREVIEW_LAYOUT_CACHE.get_or_init(|| std::sync::RwLock::new(Default::default()));
+    if let Ok(mut guard) = map.write() {
+        guard.insert(
+            pool.to_owned(),
+            CachedLayoutSnapshot {
+                revision: revision.clone(),
+                layout: layout.clone(),
+                captured_at,
+            },
+        );
+    }
+}
+
+pub(super) fn get_cached_layout_snapshot(pool: &str) -> Option<CachedLayoutSnapshot> {
+    let map = PREVIEW_LAYOUT_CACHE.get_or_init(|| std::sync::RwLock::new(Default::default()));
+    map.read().ok().and_then(|g| g.get(pool).cloned())
+}
+
+pub(super) fn cache_ledger(ledger: &super::ledger::AdmissionLedger) {
+    let cell = PREVIEW_LEDGER_CACHE.get_or_init(|| std::sync::RwLock::new(None));
+    if let Ok(mut guard) = cell.write() {
+        *guard = Some(ledger.clone());
+    }
+}
+
+pub(super) fn get_cached_ledger() -> Option<super::ledger::AdmissionLedger> {
+    let cell = PREVIEW_LEDGER_CACHE.get_or_init(|| std::sync::RwLock::new(None));
+    cell.read().ok().and_then(|g| g.clone())
+}
+
+impl Store {
+    /// Bounded retry when reacquiring Store after unlocked long-running work (R6).
+    pub(super) fn open_wait(mount: IntentMount, timeout: std::time::Duration) -> Result<Self> {
+        let start = std::time::Instant::now();
+        loop {
+            match Self::open(mount.clone()) {
+                Ok(s) => return Ok(s),
+                Err(e) if start.elapsed() < timeout => {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    let _ = e;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
 impl Store {
     pub fn initialize(mount: IntentMount) -> Result<Self> {
         let journal = Journal::open(mount)?;
@@ -637,15 +701,22 @@ impl Store {
         self.journal
             .append(&log(pool), &Event::Done(revision.txid.clone()))?;
         self.journal.close_intent(&revision.txid)?;
+        let now = crate::storage::now();
+        let snap = CachedLayoutSnapshot {
+            revision: revision.clone(),
+            layout: layout.clone(),
+            captured_at: now,
+        };
         let _ = self
             .journal
-            .replace(&format!("pools/{pool}/layout-cache"), &(&revision, layout));
+            .replace(&format!("pools/{pool}/layout-cache"), &snap);
+        cache_layout_snapshot(pool, &revision, layout, now);
         Ok(revision)
     }
 
     /// Pure cached layout snapshot from `@storage-intents` — ZERO device probes,
-    /// ZERO `lsblk`, ZERO disk reads. Used by `smart-pool-layout-preview`.
-    pub(super) fn cached_head_layout(&self, pool: &str) -> Result<(Revision, Layout)> {
+    /// ZERO `lsblk`, ZERO disk reads. Used as cold-start fallback for `smart-pool-layout-preview`.
+    pub(super) fn cached_head_layout(&self, pool: &str) -> Result<CachedLayoutSnapshot> {
         let h = self.history(pool)?;
         require(!h.destroyed, "pool destroyed")?;
         let tip = h.tip().ok_or_else(|| invalid("pool has no head"))?;
@@ -654,9 +725,10 @@ impl Store {
             self.journal.exists(&path)?,
             "layout cache unavailable; activate pool first",
         )?;
-        let (rev, layout): (Revision, Layout) = self.journal.single(&path)?;
-        require(&rev == tip, "cached layout snapshot is stale")?;
-        Ok((rev, layout))
+        let snap: CachedLayoutSnapshot = self.journal.single(&path)?;
+        require(&snap.revision == tip, "cached layout snapshot is stale")?;
+        cache_layout_snapshot(pool, &snap.revision, &snap.layout, snap.captured_at);
+        Ok(snap)
     }
 
     /// Terminal decision only. No disk erasure is performed here.
