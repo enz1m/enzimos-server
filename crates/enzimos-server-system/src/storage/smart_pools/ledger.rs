@@ -152,6 +152,22 @@ fn with_host_rescue_lock<T>(
     Ok(out)
 }
 
+/// Identify volatile rescue-session keys (`{pool}:{home_id}:rescue:{sess}`) that belong
+/// EXCLUSIVELY in the live host store under `/run` and MUST NEVER persist across reboot (Blocker D).
+pub(crate) fn is_rescue_session_key(key: &str) -> bool {
+    let mut parts = key.split(':');
+    matches!(
+        (parts.next(), parts.next(), parts.next(), parts.next(), parts.next()),
+        (Some(_), Some(_), Some("rescue"), Some(_), None)
+    )
+}
+
+/// Remove volatile rescue-session keys from a persistent `AdmissionLedger` while
+/// preserving steady and unrelated non-session `TemporaryRecovery` obligations.
+pub(crate) fn strip_rescue_sessions(ledger: &mut AdmissionLedger) {
+    ledger.mappings.retain(|k, _| !is_rescue_session_key(k));
+}
+
 /// Check whether ANY live kernel dm-integrity or md device exists for a rescue session
 /// whose ledger key is `{pool}:{home_id}:rescue:{sess}` (prefix `ezr-{p8}-{h8}-{sess}`).
 fn rescue_session_has_live_resources(key: &str, dm_dir: &str, md_dir: &str) -> bool {
@@ -254,6 +270,8 @@ pub(crate) fn reserve_shared_rescue_slices_in(
     with_host_rescue_lock(dir, |active| {
         active.retain(|k, _| rescue_session_has_live_resources(k, dm_dir, md_dir));
         let mut combined = base_ledger.clone();
+        // Blocker D: reconcile the base too — never carry stale rescue-session keys from persistent state!
+        strip_rescue_sessions(&mut combined);
         for (k, v) in active.iter() {
             combined.mappings.entry(k.clone()).or_insert_with(|| v.clone());
         }
@@ -558,7 +576,10 @@ impl Store {
                 ..Default::default()
             });
         }
-        self.journal.single(LEDGER_PATH)
+        let mut ledger: AdmissionLedger = self.journal.single(LEDGER_PATH)?;
+        // Blocker D: volatile rescue-session keys live exclusively in `/run`.
+        strip_rescue_sessions(&mut ledger);
+        Ok(ledger)
     }
 
     pub fn save_admission_ledger(&mut self, ledger: &AdmissionLedger) -> Result<()> {
@@ -566,8 +587,10 @@ impl Store {
             ledger.default_journal_mib == 4 || ledger.default_journal_mib == 8,
             "unsupported journal size",
         )?;
-        self.journal.replace(LEDGER_PATH, ledger)?;
-        super::store::cache_ledger(ledger);
+        let mut clean = ledger.clone();
+        strip_rescue_sessions(&mut clean);
+        self.journal.replace(LEDGER_PATH, &clean)?;
+        super::store::cache_ledger(&clean);
         Ok(())
     }
 
@@ -656,7 +679,7 @@ impl Store {
             if !iso_ok || live {
                 let mut copied = 0usize;
                 for (k, v) in &prev.mappings {
-                    if v.pool == pool {
+                    if v.pool == pool && !is_rescue_session_key(k) {
                         ledger.mappings.entry(k.clone()).or_insert_with(|| v.clone());
                         copied += 1;
                     }
@@ -883,7 +906,7 @@ impl Store {
                     if self.pending_job(&pool)?.is_some() {
                         let mut copied = 0usize;
                         for (k, v) in &prev.mappings {
-                            if v.pool == pool {
+                            if v.pool == pool && !is_rescue_session_key(k) {
                                 ledger.mappings.entry(k.clone()).or_insert_with(|| v.clone());
                                 copied += 1;
                             }
@@ -916,7 +939,10 @@ impl Store {
                     let mut trial = ledger.clone();
                     let restore_res: Result<()> = (|| {
                         for (k, v) in &prev.mappings {
-                            if v.pool == pool && !trial.mappings.contains_key(k) {
+                            if v.pool == pool
+                                && !is_rescue_session_key(k)
+                                && !trial.mappings.contains_key(k)
+                            {
                                 trial.admit_slices(k.clone(), v.clone())?;
                             }
                         }
@@ -942,22 +968,12 @@ impl Store {
                 }
             }
         }
-        // Blocker D: reconcile abandoned rescue sessions against live dm/md resources at
-        // startup and fold all surviving rescue obligations into steady admission accounting!
-        if let Ok(live_rescue) = reconcile_host_rescue_ledger() {
-            for (k, v) in live_rescue {
-                ledger.mappings.entry(k).or_insert(v);
-            }
-        }
-        // Propagate errors restoring TemporaryRecovery reservations (never suppress with `let _ =`).
-        for (k, v) in &prev.mappings {
-            if v.role == MappingRole::TemporaryRecovery
-                && !quarantined_pools.contains_key(&v.pool)
-                && !ledger.mappings.contains_key(k)
-            {
-                ledger.admit_slices(k.clone(), v.clone())?;
-            }
-        }
+        // Blocker D: reconcile abandoned rescue sessions under `/run` at startup, keeping
+        // rescue-session charges EXCLUSIVELY in the live host store (NEVER persisted into
+        // `admission-ledger` where they would survive cleanup or reboot!).
+        let _ = reconcile_host_rescue_ledger();
+        // Propagate errors restoring unrelated (non-rescue-session) TemporaryRecovery obligations.
+        restore_non_session_temporary_obligations(&prev, &quarantined_pools, &mut ledger)?;
         ledger.quarantined_pools = quarantined_pools.clone();
         ledger.parity_quarantined_pools = parity_quarantined_pools.clone();
         self.save_admission_ledger(&ledger)?;
@@ -969,9 +985,158 @@ impl Store {
     }
 }
 
+/// Restore unrelated (non-rescue-session) `TemporaryRecovery` obligations from `prev` into
+/// `ledger`, filtering out volatile rescue-session keys (`{pool}:{home}:rescue:{sess}`) so
+/// dead rescue sessions NEVER survive cleanup or reboot (Blocker D).
+pub(crate) fn restore_non_session_temporary_obligations(
+    prev: &AdmissionLedger,
+    quarantined_pools: &BTreeMap<String, String>,
+    ledger: &mut AdmissionLedger,
+) -> Result<()> {
+    for (k, v) in &prev.mappings {
+        if v.role == MappingRole::TemporaryRecovery
+            && !is_rescue_session_key(k)
+            && !quarantined_pools.contains_key(&v.pool)
+            && !ledger.mappings.contains_key(k)
+        {
+            ledger.admit_slices(k.clone(), v.clone())?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rescue_session_charges_never_leak_into_persistent_ledger_across_reconstruct_and_reboot() {
+        let base_dir = format!("/tmp/enz-rescue-reboot-test-{}", std::process::id());
+        let dm_dir = format!("{base_dir}/mapper");
+        let md_dir = format!("{base_dir}/md");
+        let _ = std::fs::remove_dir_all(&base_dir);
+        std::fs::create_dir_all(&dm_dir).unwrap();
+        std::fs::create_dir_all(&md_dir).unwrap();
+
+        // Start with 15 steady slices + 1 unrelated non-session TemporaryRecovery obligation.
+        let mut persistent = AdmissionLedger::default();
+        persistent
+            .admit_slices(
+                "p1:h1:steady".into(),
+                MappingEntry {
+                    pool: "p1".into(),
+                    home_id: "h1".into(),
+                    role: MappingRole::Open,
+                    journal_mib: 8,
+                    count: 15,
+                },
+            )
+            .unwrap();
+        persistent
+            .admit_slices(
+                "p9:h9:rebuild-temp".into(),
+                MappingEntry {
+                    pool: "p9".into(),
+                    home_id: "h9".into(),
+                    role: MappingRole::TemporaryRecovery,
+                    journal_mib: 8,
+                    count: 1,
+                },
+            )
+            .unwrap();
+
+        // 1. Live rescue reserves 3 slices in /run and creates a live dm mapping.
+        let dead_key = "poolaaaa:homebbbb:rescue:sess1111".to_owned();
+        reserve_shared_rescue_slices_in(
+            &base_dir,
+            &dm_dir,
+            &md_dir,
+            &persistent,
+            dead_key.clone(),
+            MappingEntry {
+                pool: "poolaaaa".into(),
+                home_id: "homebbbb".into(),
+                role: MappingRole::TemporaryRecovery,
+                journal_mib: 8,
+                count: 3,
+            },
+        )
+        .unwrap();
+        let live_dm = format!("{dm_dir}/ezr-poolaaaa-homebbbb-sess1111-ir-0");
+        std::fs::write(&live_dm, b"").unwrap();
+
+        // Even if a legacy persistent ledger had the rescue-session key imported & saved,
+        // strip_rescue_sessions + restore_non_session_temporary_obligations scrubs it!
+        persistent.mappings.insert(
+            dead_key.clone(),
+            MappingEntry {
+                pool: "poolaaaa".into(),
+                home_id: "homebbbb".into(),
+                role: MappingRole::TemporaryRecovery,
+                journal_mib: 8,
+                count: 3,
+            },
+        );
+        strip_rescue_sessions(&mut persistent);
+        assert!(!persistent.mappings.contains_key(&dead_key));
+        assert!(persistent.mappings.contains_key("p9:h9:rebuild-temp"));
+
+        // 2. Simulate reboot: wipe /run rescue ledger and live device directories, then reconstruct TWICE!
+        std::fs::remove_file(&live_dm).unwrap();
+        let _ = std::fs::remove_file(format!("{base_dir}/rescue-ledger.json"));
+        let mut prev = persistent.clone();
+        // Inject stale key into `prev` to verify two reconstruction passes BOTH filter it out
+        // while preserving unrelated `p9:h9:rebuild-temp`.
+        prev.mappings.insert(
+            dead_key.clone(),
+            MappingEntry {
+                pool: "poolaaaa".into(),
+                home_id: "homebbbb".into(),
+                role: MappingRole::TemporaryRecovery,
+                journal_mib: 8,
+                count: 3,
+            },
+        );
+        for _ in 0..2 {
+            let live = reconcile_host_rescue_ledger_in(&base_dir, &dm_dir, &md_dir).unwrap();
+            assert!(live.is_empty());
+            let mut next = AdmissionLedger::default();
+            next.admit_slices(
+                "p1:h1:steady".into(),
+                MappingEntry {
+                    pool: "p1".into(),
+                    home_id: "h1".into(),
+                    role: MappingRole::Open,
+                    journal_mib: 8,
+                    count: 15,
+                },
+            )
+            .unwrap();
+            restore_non_session_temporary_obligations(&prev, &BTreeMap::new(), &mut next).unwrap();
+            strip_rescue_sessions(&mut next);
+            assert!(!next.mappings.contains_key(&dead_key));
+            assert!(next.mappings.contains_key("p9:h9:rebuild-temp"));
+            prev = next;
+        }
+
+        // 3. Fresh 3-slice rescue MUST succeed (15 steady + 1 unrelated temp + 3 fresh = 19 <= 20)!
+        reserve_shared_rescue_slices_in(
+            &base_dir,
+            &dm_dir,
+            &md_dir,
+            &prev,
+            "poolcccc:homedddd:rescue:sess2222".into(),
+            MappingEntry {
+                pool: "poolcccc".into(),
+                home_id: "homedddd".into(),
+                role: MappingRole::TemporaryRecovery,
+                journal_mib: 8,
+                count: 3,
+            },
+        )
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
 
     #[test]
     fn rescue_cli_killed_mid_open_retains_charge_until_live_resources_disappear_and_counts_in_steady() {
