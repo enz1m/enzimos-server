@@ -490,6 +490,21 @@ pub fn request(actor: &str, session: &str, raw: &str) -> Result<Value> {
     }
 }
 
+// A failed cleanup delays retry. It never grants a restart to a stopped
+// app, an ambiguous start, or a revision that exhausted its retry budget.
+fn retry_allowed(desired: bool, in_flight: bool, attempts: u8) -> bool {
+    desired && !in_flight && attempts < 3
+}
+
+#[test]
+fn cold_boot_retry_preserves_only_unambiguous_requests() {
+    assert!(retry_allowed(true, false, 1));
+    assert!(retry_allowed(true, false, 2));
+    assert!(!retry_allowed(true, false, 3));
+    assert!(!retry_allowed(false, false, 1));
+    assert!(!retry_allowed(true, true, 1));
+}
+
 pub fn supervise() {
     let Ok(_work) = WORK.try_lock() else { return };
     if !crate::update::automation_ready() {
@@ -498,29 +513,32 @@ pub fn supervise() {
     let Ok(db) = State::read() else { return };
     for id in db.apps.keys().cloned().collect::<Vec<_>>() {
         let mut r = db.apps[&id].clone();
-        if !r.desired {
-            if r.cleanup_pending && runtime::stop(&r).is_ok() {
-                r.cleanup_pending = false;
-                r.status = "stopped".into();
-                r.in_flight = None;
-                r.containers.clear();
-                if let Ok(g) = lock() {
-                    let _ = runtime::persist(&g, &r);
-                }
+        if r.cleanup_pending {
+            // Docker can still be starting at the first boot reconciliation.
+            // Never launch until removal is verified, even on a later pass.
+            if runtime::stop(&r).is_err() {
+                continue;
             }
+            r.cleanup_pending = false;
+            r.containers.clear();
+            r.in_flight = None;
+            if !r.desired {
+                r.status = "stopped".into();
+            }
+        } else if !r.desired {
             continue;
         }
-        if let Err(e) = runtime::reconcile(&mut r, &db) {
-            r.status = e;
+        if r.desired
+            && let Err(e) = runtime::reconcile(&mut r, &db)
+        {
             r.attempts = r.attempts.saturating_add(1);
-            if runtime::stop(&r).is_err() {
-                r.cleanup_pending = true;
-                r.desired = false;
-                r.status = "Container cleanup pending".into();
-            }
-            if r.attempts >= 3 {
-                r.desired = false;
-            }
+            r.desired = retry_allowed(r.desired, r.in_flight.is_some(), r.attempts);
+            r.cleanup_pending = runtime::stop(&r).is_err();
+            r.status = if r.cleanup_pending {
+                format!("Container cleanup pending · {e}")
+            } else {
+                e
+            };
         }
         if let Ok(g) = lock() {
             let _ = runtime::persist(&g, &r);
