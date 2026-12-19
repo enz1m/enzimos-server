@@ -90,6 +90,57 @@ def repack(package: Path, key: Path, certificate: Path) -> int:
         return len(modules)
 
 
+def verify_signed_package(package: Path, certificate: Path, repo: Path) -> None:
+    """Verify the finished repacked driver archive independently."""
+    files_list = run("bsdtar", "-tf", str(package), capture_output=True, text=True).stdout.splitlines()
+    releases = sorted({
+        f.split("/")[3]
+        for f in files_list
+        if f.startswith("usr/lib/modules/") and len(f.split("/")) > 4
+    })
+    if len(releases) != 1:
+        raise SystemExit(f"{package.name}: expected 1 release after repack, found {releases}")
+    release = releases[0]
+    kpkgs = sorted(repo.glob("linux-[0-9]*-x86_64.pkg.tar.zst"))
+    if kpkgs:
+        kpkg = kpkgs[0]
+        kver = kpkg.name.removeprefix("linux-").removesuffix("-x86_64.pkg.tar.zst")
+        pkginfo = run("bsdtar", "-xOf", str(package), ".PKGINFO", capture_output=True, text=True).stdout
+        if f"depend = linux={kver}" not in pkginfo.splitlines():
+            raise SystemExit(f"{package.name}: dependency does not match {kpkg.name}")
+        kfiles = run("bsdtar", "-tf", str(kpkg), capture_output=True, text=True).stdout.splitlines()
+        if f"usr/lib/modules/{release}/vmlinuz" not in kfiles:
+            raise SystemExit(f"{package.name}: release {release} does not match {kpkg.name}")
+    with tempfile.TemporaryDirectory(dir=package.parent) as tmp:
+        for mod in ("spl.ko.zst", "zfs.ko.zst"):
+            entry = f"usr/lib/modules/{release}/extra/{mod}"
+            if entry not in files_list:
+                raise SystemExit(f"{package.name}: missing {entry} after repack")
+            p1 = subprocess.Popen(["bsdtar", "-xOf", str(package), entry], stdout=subprocess.PIPE)
+            p2 = subprocess.Popen(["zstd", "-dc"], stdin=p1.stdout, stdout=subprocess.PIPE)
+            assert p1.stdout is not None
+            p1.stdout.close()
+            raw = p2.communicate()[0]
+            if p1.wait() != 0 or p2.returncode != 0:
+                raise SystemExit(f"{package.name}: failed to extract {entry}")
+            if f"\x00vermagic={release} ".encode() not in raw or not raw.endswith(MAGIC):
+                raise SystemExit(f"{package.name}: invalid vermagic or missing signature on {entry}")
+            hdr = raw[-len(MAGIC) - 12:-len(MAGIC)]
+            _, _, id_type, _, _, sig_len = struct.unpack(">BBBBB3xI", hdr)
+            if id_type != 2 or sig_len == 0 or sig_len > len(raw) - len(MAGIC) - 12:
+                raise SystemExit(f"{package.name}: invalid signature header on {entry}")
+            sig_start = len(raw) - len(MAGIC) - 12 - sig_len
+            payload, sig = Path(tmp) / "mod.ko", Path(tmp) / "mod.sig"
+            payload.write_bytes(raw[:sig_start])
+            sig.write_bytes(raw[sig_start:sig_start + sig_len])
+            run(
+                "openssl", "cms", "-verify", "-inform", "DER", "-in", str(sig),
+                "-binary", "-content", str(payload), "-CAfile", str(certificate),
+                "-certfile", str(certificate), "-purpose", "any", "-no_check_time",
+                "-out", "/dev/null",
+            )
+
+
 def main():
     repo, key, certificate = (Path(a) for a in sys.argv[1:4])
     packages = sorted(repo.glob("enzimos-driver-zfs-*.pkg.tar.zst"))
@@ -101,6 +152,7 @@ def main():
         count = repack(package, key, certificate)
         if count != 2:
             raise SystemExit(f"{package.name}: expected 2 signed modules, got {count}")
+        verify_signed_package(package, certificate, repo)
         print(f"{package.name}: {count} modules signed")
     (repo / "module-signer.crt").write_bytes(certificate.read_bytes())
 

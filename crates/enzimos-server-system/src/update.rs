@@ -389,37 +389,69 @@ pub fn parse_sync_desc(desc: &str) -> Option<SyncDesc> {
     }
 }
 
-fn read_sync_desc(sync_dir: &Path, db_name: &str, pkg_name: &str) -> Option<SyncDesc> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DescLookup {
+    Found(SyncDesc),
+    Missing,
+    Unreadable,
+}
+
+impl DescLookup {
+    pub fn as_found(&self) -> Option<&SyncDesc> {
+        match self {
+            Self::Found(d) => Some(d),
+            Self::Missing | Self::Unreadable => None,
+        }
+    }
+}
+
+fn read_sync_desc(sync_dir: &Path, db_name: &str, pkg_name: &str) -> DescLookup {
     let db = sync_dir.join(format!("{db_name}.db"));
-    let listing = run("tar", &["-tf", &db.to_string_lossy()]).ok()?;
+    let Ok(listing) = run("tar", &["-tf", &db.to_string_lossy()]) else {
+        return DescLookup::Unreadable;
+    };
     let prefix = format!("{pkg_name}-");
-    let entry = listing.lines().find(|l| {
-        l.starts_with(&prefix)
-            && l.ends_with("/desc")
-            && l[prefix.len()..]
+    let Some(entry) = listing.lines().find(|l| {
+        let norm = l.strip_prefix("./").unwrap_or(l);
+        norm.starts_with(&prefix)
+            && norm.ends_with("/desc")
+            && norm[prefix.len()..]
                 .chars()
                 .next()
                 .is_some_and(|c| c.is_ascii_digit())
-    })?;
-    let body = run("tar", &["-xOf", &db.to_string_lossy(), entry]).ok()?;
-    parse_sync_desc(&body)
+    }) else {
+        return DescLookup::Missing;
+    };
+    let Ok(body) = run("tar", &["-xOf", &db.to_string_lossy(), entry]) else {
+        return DescLookup::Unreadable;
+    };
+    match parse_sync_desc(&body) {
+        Some(desc) => DescLookup::Found(desc),
+        None => DescLookup::Unreadable,
+    }
 }
 
 /// Classifies a kernel/ZFS dependency mismatch from structured sync-db metadata
 /// as `kernel-zfs-held`, even when pacman fails before returning a transaction.
+/// Unreadable or corrupt sync metadata is never misclassified as a missing rebuild.
 pub fn classify_repo_kernel_zfs(
     installed_linux: Option<&str>,
-    repo_linux: Option<&SyncDesc>,
-    repo_zfs: Option<&SyncDesc>,
+    repo_linux: &DescLookup,
+    repo_zfs: &DescLookup,
 ) -> Result<(), Refusal> {
-    let target_linux = match (installed_linux, repo_linux) {
+    if matches!(repo_linux, DescLookup::Unreadable) || matches!(repo_zfs, DescLookup::Unreadable) {
+        return Ok(());
+    }
+    let target_linux = match (installed_linux, repo_linux.as_found()) {
         (Some(cur), Some(next)) if cur != next.version => Some(next.version.as_str()),
         (None, Some(next)) => Some(next.version.as_str()),
         _ => None,
     };
     if let Some(target) = target_linux {
         let wanted = format!("linux={target}");
-        let has_match = repo_zfs.is_some_and(|z| z.depends.iter().any(|d| d == &wanted));
+        let has_match = repo_zfs
+            .as_found()
+            .is_some_and(|z| z.depends.iter().any(|d| d == &wanted));
         if !has_match {
             return Err(refuse(
                 "kernel-zfs-held",
@@ -428,7 +460,7 @@ pub fn classify_repo_kernel_zfs(
                 ),
             ));
         }
-    } else if let (Some(cur), Some(zfs)) = (installed_linux, repo_zfs) {
+    } else if let (Some(cur), Some(zfs)) = (installed_linux, repo_zfs.as_found()) {
         let wanted = format!("linux={cur}");
         if !zfs.depends.iter().any(|d| d == &wanted) {
             return Err(refuse(
@@ -672,6 +704,7 @@ pub fn check_kernel_zfs_plan(
 pub struct PinnedPackage {
     pub name: String,
     pub version: String,
+    pub filename: String,
     pub sha256: String,
 }
 
@@ -743,6 +776,7 @@ fn snapshot_pinned_transaction(
         packages.push(PinnedPackage {
             name,
             version,
+            filename,
             sha256,
         });
     }
@@ -751,6 +785,82 @@ fn snapshot_pinned_transaction(
         sync_db_digests,
         packages,
     })
+}
+
+/// Copies the verified, digest-pinned archives into a private root-only staging
+/// directory and re-verifies every staged copy's SHA-256 so `pacman -U` installs
+/// only the inspected files regardless of any concurrent sync DB changes.
+pub fn stage_pinned_packages(
+    pinned: &PinnedTransaction,
+    cache_dir: &Path,
+    stage_dir: &Path,
+) -> Result<Vec<PathBuf>, Refusal> {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::remove_dir_all(stage_dir);
+    std::fs::create_dir_all(stage_dir)
+        .map_err(|e| refuse("state-write-failed", format!("stage dir: {e}")))?;
+    let _ = std::fs::set_permissions(stage_dir, std::fs::Permissions::from_mode(0o700));
+    let mut staged = Vec::with_capacity(pinned.packages.len());
+    for pkg in &pinned.packages {
+        if pkg.filename.contains('/')
+            || pkg.filename.is_empty()
+            || pkg.filename == "."
+            || pkg.filename == ".."
+        {
+            return Err(refuse(
+                "update-verify-failed",
+                "invalid package archive filename",
+            ));
+        }
+        let src = cache_dir.join(&pkg.filename);
+        let dst = stage_dir.join(&pkg.filename);
+        std::fs::copy(&src, &dst).map_err(|e| {
+            refuse(
+                "update-verify-failed",
+                format!("stage {}: {e}", pkg.filename),
+            )
+        })?;
+        if sha256_file(&dst)? != pkg.sha256 {
+            return Err(refuse(
+                "update-transaction-changed",
+                format!("package archive {} changed during staging", pkg.filename),
+            ));
+        }
+        staged.push(dst);
+    }
+    Ok(staged)
+}
+
+pub fn verify_staged_packages(
+    pinned: &PinnedTransaction,
+    staged: &[PathBuf],
+) -> Result<(), Refusal> {
+    if pinned.packages.len() != staged.len() {
+        return Err(refuse(
+            "update-transaction-changed",
+            "staged package count differs from verified transaction",
+        ));
+    }
+    for (pkg, path) in pinned.packages.iter().zip(staged) {
+        if sha256_file(path)? != pkg.sha256 {
+            return Err(refuse(
+                "update-transaction-changed",
+                format!(
+                    "staged archive {} changed before installation",
+                    pkg.filename
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn pacman_u_args(staged: &[PathBuf]) -> Vec<String> {
+    let mut args = vec!["-U".to_owned(), "--noconfirm".to_owned()];
+    for path in staged {
+        args.push(path.to_string_lossy().into_owned());
+    }
+    args
 }
 
 pub fn verify_pinned_transaction(
@@ -830,16 +940,12 @@ fn plan_changes(channel: &Channel, dir: &Path) -> Result<Vec<Change>, Refusal> {
     ) {
         Ok(p) => p,
         Err(e) => {
-            classify_repo_kernel_zfs(
-                installed_version(&local, "linux"),
-                repo_linux.as_ref(),
-                repo_zfs.as_ref(),
-            )?;
+            classify_repo_kernel_zfs(installed_version(&local, "linux"), &repo_linux, &repo_zfs)?;
             return Err(refuse("update-unresolvable", e.1));
         }
     };
     let diff = changes(&planned, &local);
-    check_kernel_zfs_plan(&diff, &local, repo_zfs.as_ref())?;
+    check_kernel_zfs_plan(&diff, &local, repo_zfs.as_found())?;
     Ok(diff)
 }
 
@@ -1430,17 +1536,14 @@ fn apply(
         let repo_zfs = read_sync_desc(sync_dir, "enzimos-server", "enzimos-driver-zfs");
         restore_includes();
         if let Some(ref local) = local {
-            classify_repo_kernel_zfs(
-                installed_version(local, "linux"),
-                repo_linux.as_ref(),
-                repo_zfs.as_ref(),
-            )?;
+            classify_repo_kernel_zfs(installed_version(local, "linux"), &repo_linux, &repo_zfs)?;
         }
         return Err(refuse("update-download-failed", e.1));
     }
     let sync_dir = Path::new(PACMAN_SYNC_DIR);
     let cache_dir = Path::new(PACMAN_CACHE_DIR);
-    let pinned = (|| -> Result<PinnedTransaction, Refusal> {
+    let stage_dir = dir.join("staged");
+    let prepared = (|| -> Result<(PinnedTransaction, Vec<PathBuf>), Refusal> {
         let (planned_with_files, local) = resolve_apply_queries(
             run(
                 "pacman",
@@ -1456,7 +1559,7 @@ fn apply(
             .join("\n");
         let diff = changes(&planned_nv, &local);
         let repo_zfs = read_sync_desc(sync_dir, "enzimos-server", "enzimos-driver-zfs");
-        check_kernel_zfs_plan(&diff, &local, repo_zfs.as_ref())?;
+        check_kernel_zfs_plan(&diff, &local, repo_zfs.as_found())?;
         let kernel_change = diff.iter().find(|c| c.name == "linux");
         let zfs_change = diff.iter().find(|c| c.name == "enzimos-driver-zfs");
         if kernel_change.is_some() || zfs_change.is_some() {
@@ -1526,11 +1629,14 @@ fn apply(
                 Path::new(MODULE_SIGNER_CERT),
             )?;
         }
-        snapshot_pinned_transaction(&planned_with_files, sync_dir, cache_dir)
+        let pinned = snapshot_pinned_transaction(&planned_with_files, sync_dir, cache_dir)?;
+        let staged = stage_pinned_packages(&pinned, cache_dir, &stage_dir)?;
+        Ok((pinned, staged))
     })();
-    let pinned = match pinned {
+    let (pinned, staged) = match prepared {
         Ok(p) => p,
         Err(e) => {
+            let _ = std::fs::remove_dir_all(&stage_dir);
             restore_includes();
             return Err(e);
         }
@@ -1585,17 +1691,22 @@ fn apply(
     progress("update-install");
     std::fs::create_dir_all("/run/enzimos-server").ok();
     std::fs::write(TRIAL_FLAG, b"").map_err(|e| refuse("state-write-failed", e.to_string()))?;
-    let current_planned = run(
-        "pacman",
-        &["-Sup", "--noconfirm", "--print-format", "%n %v %l"],
-    )
-    .and_then(|lines| snapshot_pinned_transaction(&lines, sync_dir, cache_dir))
-    .and_then(|current| verify_pinned_transaction(&pinned, &current));
-    if let Err(e) = current_planned {
+    if let Err(e) = verify_staged_packages(&pinned, &staged) {
+        let _ = std::fs::remove_dir_all(&stage_dir);
         restart_soon();
         return Err(e);
     }
-    let installed_ok = run("pacman", &["-Su", "--noconfirm"]);
+    // Commit ONLY the verified, digest-pinned staged archive files via `pacman -U`.
+    // pacman -U does not read sync databases, so a concurrent sync cannot change
+    // the selected packages after verification.
+    let installed_ok = if staged.is_empty() {
+        Ok(String::new())
+    } else {
+        let u_args = pacman_u_args(&staged);
+        let refs: Vec<&str> = u_args.iter().map(String::as_str).collect();
+        run("pacman", &refs)
+    };
+    let _ = std::fs::remove_dir_all(&stage_dir);
     if let Err(e) = installed_ok {
         // The system may be partly updated: return to the restore point.
         restart_soon();
@@ -2043,24 +2154,41 @@ mod tests {
             check_kernel_zfs_plan(&extra, local, None).unwrap_err().0,
             "kernel-zfs-held"
         );
-        // Structured sync-db classification holds when core advances linux without a ZFS rebuild.
+        // Structured sync-db classification holds when core advances linux without a ZFS rebuild,
+        // and preserves the underlying error when sync metadata is unreadable/corrupt.
         let repo_linux = parse_sync_desc("%NAME%\nlinux\n\n%VERSION%\n7.3.10.arch1-1\n").unwrap();
         assert_eq!(
-            classify_repo_kernel_zfs(Some("7.3.9.arch1-1"), Some(&repo_linux), Some(&ok_desc))
-                .unwrap_err()
-                .0,
+            classify_repo_kernel_zfs(
+                Some("7.3.9.arch1-1"),
+                &DescLookup::Found(repo_linux.clone()),
+                &DescLookup::Found(ok_desc.clone())
+            )
+            .unwrap_err()
+            .0,
             "kernel-zfs-held"
+        );
+        assert!(
+            classify_repo_kernel_zfs(
+                Some("7.3.9.arch1-1"),
+                &DescLookup::Found(repo_linux),
+                &DescLookup::Unreadable
+            )
+            .is_ok()
         );
         let matching_linux =
             parse_sync_desc("%NAME%\nlinux\n\n%VERSION%\n7.3.9.arch1-1\n").unwrap();
         assert!(
-            classify_repo_kernel_zfs(Some("7.3.8.arch1-1"), Some(&matching_linux), Some(&ok_desc))
-                .is_ok()
+            classify_repo_kernel_zfs(
+                Some("7.3.8.arch1-1"),
+                &DescLookup::Found(matching_linux),
+                &DescLookup::Found(ok_desc)
+            )
+            .is_ok()
         );
     }
 
     #[test]
-    fn failed_apply_queries_and_changed_transactions_fail_closed() {
+    fn failed_apply_queries_and_staged_pinned_install_ignore_post_verify_sync_changes() {
         assert_eq!(
             resolve_apply_queries(Err(refuse("x", "sup failed")), Ok("linux 7.3.9-1\n".into()))
                 .unwrap_err()
@@ -2081,6 +2209,7 @@ mod tests {
             packages: vec![PinnedPackage {
                 name: "linux".into(),
                 version: "7.3.9.arch1-1".into(),
+                filename: "linux-7.3.9.arch1-1-x86_64.pkg.tar.zst".into(),
                 sha256: "111".into(),
             }],
         };
@@ -2093,12 +2222,60 @@ mod tests {
                 .0,
             "update-transaction-changed"
         );
-        let mut changed_db = base.clone();
-        changed_db
-            .sync_db_digests
-            .insert("core.db".into(), "bbb".into());
+
+        // Simulate a concurrent sync DB and cache mutation AFTER verification/staging.
+        let dir = tempfile::tempdir().unwrap();
+        let sync_dir = dir.path().join("sync");
+        let cache_dir = dir.path().join("cache");
+        let stage_dir = dir.path().join("staged");
+        std::fs::create_dir_all(&sync_dir).unwrap();
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        std::fs::write(sync_dir.join("core.db"), b"sync-v1").unwrap();
+        std::fs::write(sync_dir.join("enzimos-server.db"), b"srv-v1").unwrap();
+        std::fs::write(
+            cache_dir.join("linux-7.3.9.arch1-1-x86_64.pkg.tar.zst"),
+            b"verified-linux-7.3.9",
+        )
+        .unwrap();
+        std::fs::write(
+            cache_dir.join("enzimos-driver-zfs-2.4.5-1-x86_64.pkg.tar.zst"),
+            b"verified-zfs-2.4.5",
+        )
+        .unwrap();
+        let planned = "linux 7.3.9.arch1-1 file:///cache/linux-7.3.9.arch1-1-x86_64.pkg.tar.zst\n\
+                       enzimos-driver-zfs 2.4.5-1 file:///cache/enzimos-driver-zfs-2.4.5-1-x86_64.pkg.tar.zst\n";
+        let pinned = snapshot_pinned_transaction(planned, &sync_dir, &cache_dir).unwrap();
+        let staged = stage_pinned_packages(&pinned, &cache_dir, &stage_dir).unwrap();
+
+        // Concurrent sync replaces sync DBs and cache archives after verification.
+        std::fs::write(sync_dir.join("core.db"), b"sync-v2-different-kernel").unwrap();
+        std::fs::write(
+            sync_dir.join("enzimos-server.db"),
+            b"srv-v2-unverified-driver",
+        )
+        .unwrap();
+        std::fs::write(
+            cache_dir.join("enzimos-driver-zfs-2.4.5-1-x86_64.pkg.tar.zst"),
+            b"mutated-cache-bytes",
+        )
+        .unwrap();
+
+        // Staged files still verify against the pinned digests and pacman -U installs ONLY them.
+        assert!(verify_staged_packages(&pinned, &staged).is_ok());
+        let args = pacman_u_args(&staged);
+        assert_eq!(args[0], "-U");
+        assert_eq!(args[1], "--noconfirm");
+        assert_eq!(args.len(), 4);
+        assert!(
+            args[2..]
+                .iter()
+                .all(|p| p.starts_with(stage_dir.to_str().unwrap()))
+        );
+
+        // Tampering with a staged file is caught before installation.
+        std::fs::write(&staged[0], b"tampered").unwrap();
         assert_eq!(
-            verify_pinned_transaction(&base, &changed_db).unwrap_err().0,
+            verify_staged_packages(&pinned, &staged).unwrap_err().0,
             "update-transaction-changed"
         );
     }
