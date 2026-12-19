@@ -1279,7 +1279,95 @@ impl Query for Status {
             item["recovery"] = guidance(&item);
             pools.push(item);
         }
-        Ok(json!({"version":2,"supported":true,"pools":pools,"protected":s.protected_disks().ok()}))
+        let host_budget = s.host_budget().ok();
+        Ok(json!({"version":2,"supported":true,"pools":pools,"protected":s.protected_disks().ok(),"hostBudget":host_budget}))
+    }
+}
+
+struct LayoutPreviewQuery(IntentMount);
+impl Query for LayoutPreviewQuery {
+    fn name(&self) -> &'static str {
+        "smart-pool-layout-preview"
+    }
+    fn run(&self, params: &Value) -> Result<Value> {
+        let s = Store::review(self.0.clone())?;
+        let pool_id = params["pool"]
+            .as_str()
+            .ok_or_else(|| invalid("missing pool"))?;
+        let policy: super::policy::LayoutPolicy =
+            serde_json::from_value(params["policy"].clone()).map_err(invalid)?;
+        let op: super::preview::PreviewOp = if let Some(v) = params.get("op") {
+            serde_json::from_value(v.clone()).map_err(invalid)?
+        } else {
+            super::preview::PreviewOp::CreateFolder
+        };
+        let requested_bytes = params["requestedBytes"].as_u64().unwrap_or(0);
+        let h = s.history(pool_id)?;
+        let rev = h.tip().ok_or_else(|| invalid("pool has no head"))?;
+        let layout = s.verified_layout(pool_id)?;
+        let host = s.host_budget()?;
+        let active_members = layout
+            .members
+            .iter()
+            .map(|m| super::preview::DiskSnapshot {
+                member_guid: m.records_guid.clone(),
+                model: m.disk.model.clone(),
+                serial: m.disk.serial.clone(),
+                size_bytes: m.disk.size_bytes,
+                allocatable_bytes: m.disk.size_bytes.saturating_sub(256 << 20),
+                reserved_bytes: 0,
+                media: super::preview::MediaKind::Hdd,
+                perf: None,
+            })
+            .collect();
+        let retired_members = layout
+            .retired
+            .iter()
+            .map(|m| m.records_guid.clone())
+            .collect();
+        let folders = layout
+            .folders
+            .iter()
+            .filter(|f| f.retained_until.is_none())
+            .map(|f| {
+                let area = layout.areas.iter().find(|a| a.fs_uuid == f.area);
+                let policy = area
+                    .and_then(|a| a.policy.clone())
+                    .or_else(|| area.map(|a| super::policy::LayoutPolicy::from_stage_a_preset(a.preset)))
+                    .unwrap_or_else(|| super::policy::LayoutPolicy::from_template(super::policy::PresetTemplate::Safe));
+                let participating_members = area.map(|a| a.legs.clone()).unwrap_or_default();
+                let shared_with_siblings = layout
+                    .folders
+                    .iter()
+                    .filter(|other| other.retained_until.is_none() && other.area == f.area && other.id != f.id)
+                    .count()
+                    > 0;
+                super::preview::FolderSnapshot {
+                    id: f.id.clone(),
+                    name: f.name.clone(),
+                    home_id: f.area.clone(),
+                    policy,
+                    participating_members,
+                    shared_with_siblings,
+                    used_bytes: None,
+                    snapshot_history_bytes: None,
+                    smb_editing_active: f.grants.iter().any(|g| g.edit == Some(true)),
+                }
+            })
+            .collect();
+        let snapshot = super::preview::PoolSnapshot {
+            pool_id: pool_id.to_owned(),
+            generation: rev.generation,
+            captured_at: crate::storage::now(),
+            healthy: !super::activation::degraded(&layout),
+            active_members,
+            retired_members,
+            folders,
+            physical_units_used: super::policy::physical_units(&layout),
+            physical_units_cap: super::policy::MAX_PHYSICAL_UNITS,
+        };
+        let out = super::preview::preview(&snapshot, &host, &op, &policy, requested_bytes);
+        serde_json::to_value(out).map_err(invalid)
     }
 }
 
@@ -1325,7 +1413,9 @@ pub fn register(
             state: state.clone(),
         });
     }
-    let mut queries = queries.with(Status(mount.clone(), state.clone()));
+    let mut queries = queries
+        .with(Status(mount.clone(), state.clone()))
+        .with(LayoutPreviewQuery(mount.clone()));
     for kind in [
         "smart-pool-space",
         "smart-pool-failure-preview",

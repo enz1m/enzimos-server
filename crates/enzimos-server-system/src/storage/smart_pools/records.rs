@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
-pub(super) const VERSION: u32 = 3;
+pub(super) const VERSION: u32 = 4;
 pub(super) const MAX_BODY: usize = 8 << 20;
 pub(super) const MAX_EPOCH: u64 = (1 << 53) - 1;
 
@@ -103,6 +103,47 @@ pub struct Area {
     pub preset: SmartPreset,
     /// Partition GUIDs in leg order. A fenced leg remains here until rebuilt.
     pub legs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<super::policy::LayoutPolicy>,
+    /// Set when this btrfs area is a dedicated per-folder home (hybrid isolation).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclusive_folder: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ParitySetState {
+    Initialising,
+    Ready,
+    DirtyDegraded,
+    Frozen,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ParityMember {
+    pub member_guid: String,
+    pub lv_uuid: String,
+    pub dm_uuid: String,
+    pub provided_data_sectors: u64,
+    pub sector_size: u32,
+    pub tag_size: u32,
+    pub journal_size: u64,
+    pub verified: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ParitySet {
+    pub home_id: String,
+    pub md_uuid: String,
+    pub fs_uuid: String,
+    pub data_offset_sectors: u64,
+    pub chunk_bytes: u64,
+    pub member_bytes: u64,
+    pub state: ParitySetState,
+    pub policy: super::policy::LayoutPolicy,
+    pub members: Vec<ParityMember>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -143,6 +184,8 @@ pub struct Layout {
     /// Removed identities never become current by reappearing.
     pub retired: Vec<Member>,
     pub areas: Vec<Area>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parity_sets: Vec<ParitySet>,
     pub folders: Vec<Folder>,
 }
 

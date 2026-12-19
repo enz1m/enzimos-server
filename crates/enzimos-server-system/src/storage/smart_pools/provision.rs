@@ -95,6 +95,8 @@ impl Create {
             fs_uuid: guid()?,
             preset: self.preset,
             legs: legs.iter().map(|l| l.member.clone()).collect(),
+            policy: Some(super::policy::LayoutPolicy::from_stage_a_preset(self.preset)),
+            exclusive_folder: None,
         };
         // LVM assigns the actual VG UUID. Keep its temporary value out of
         // the authority until the single-PV VG is read back.
@@ -306,6 +308,7 @@ impl Store {
             members,
             retired: vec![],
             areas: vec![area],
+            parity_sets: vec![],
             folders: vec![],
         };
         layout.validate_geometry(self.installation())?;
@@ -678,11 +681,14 @@ pub(super) fn allocation(kind: &str, res: &Value) -> Result<(SmartOperation, Ste
     } else {
         let legs: Vec<placement::Leg> =
             serde_json::from_value(res["legs"].clone()).map_err(invalid)?;
+        let preset: SmartPreset = serde_json::from_value(res["preset"].clone()).map_err(invalid)?;
         let area = Area {
             devices: Default::default(),
             fs_uuid: guid()?,
-            preset: serde_json::from_value(res["preset"].clone()).map_err(invalid)?,
+            preset,
             legs: legs.iter().map(|l| l.member.clone()).collect(),
+            policy: Some(super::policy::LayoutPolicy::from_stage_a_preset(preset)),
+            exclusive_folder: None,
         };
         Ok((
             SmartOperation::SmartPoolAreaCreate,

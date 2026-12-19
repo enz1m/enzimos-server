@@ -1,0 +1,574 @@
+//! Pure, side-effect-free planner preview API.
+//!
+//! Takes an immutable revisioned PoolSnapshot, HostBudget, and cached DiskPerf
+//! measurements. Never calls btrfs filesystem sync, device probes, mounts, or
+//! writes any cache/journal state.
+
+use super::ledger::HostBudget;
+use super::policy::{
+    DiskScope, LayoutPolicy, PolicyRefusal, Recipe, ValidationMode, validate_policy,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Decimal 1 TB (10^12 B) for the owner's per-1-TB allocation graph, distinct
+/// from the 1 TiB (2^40 B) parity member size cap.
+pub const DECIMAL_TB: u64 = 1_000_000_000_000;
+
+/// Default maximum fixed-size parity member (1 TiB).
+pub const MAX_PARITY_MEMBER_BYTES: u64 = 1u64 << 40;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum MediaKind {
+    Hdd,
+    Ssd,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskPerf {
+    pub seq_read_mb_s: u64,
+    pub seq_write_mb_s: u64,
+    pub media: MediaKind,
+    pub measured_at: i64,
+    pub method: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskSnapshot {
+    pub member_guid: String,
+    pub model: String,
+    pub serial: String,
+    pub size_bytes: u64,
+    pub allocatable_bytes: u64,
+    pub reserved_bytes: u64,
+    pub media: MediaKind,
+    pub perf: Option<DiskPerf>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderSnapshot {
+    pub id: String,
+    pub name: String,
+    pub home_id: String,
+    pub policy: LayoutPolicy,
+    pub participating_members: Vec<String>,
+    pub shared_with_siblings: bool,
+    pub used_bytes: Option<u64>,
+    pub snapshot_history_bytes: Option<u64>,
+    pub smb_editing_active: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PoolSnapshot {
+    pub pool_id: String,
+    pub generation: u64,
+    pub captured_at: i64,
+    pub healthy: bool,
+    pub active_members: Vec<DiskSnapshot>,
+    pub retired_members: BTreeSet<String>,
+    pub folders: Vec<FolderSnapshot>,
+    pub physical_units_used: usize,
+    pub physical_units_cap: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "op", rename_all = "camelCase")]
+pub enum PreviewOp {
+    CreateFolder,
+    ChangeFolder { folder_id: String },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskAllocation {
+    pub member_guid: String,
+    pub model: String,
+    pub modeled_bytes_per_tb: u64,
+    pub incremental_lv_bytes: u64,
+    pub allocatable_bytes: u64,
+    pub fits_one_tb: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeedEstimate {
+    pub calibrated: bool,
+    pub label: String,
+    pub single_stream_read_mb_s: Option<u64>,
+    pub concurrent_read_mb_s: Option<u64>,
+    pub sustained_write_mb_s: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ChangeMode {
+    Online,
+    ShortPause,
+    Offline,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangePreview {
+    pub mode: ChangeMode,
+    pub bytes_to_move: Option<u64>,
+    pub estimated_seconds: Option<u64>,
+    pub protection_during_change: String,
+    pub smb_editing_becomes_readonly: bool,
+    pub retained_days: u32,
+    pub vg_extents_released_immediately: bool,
+    pub release_note: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LayoutPreview {
+    pub valid: bool,
+    pub freshness_at: i64,
+    pub generation: u64,
+    pub refusals: Vec<PolicyRefusal>,
+    pub warnings: Vec<String>,
+    pub participating_members: Vec<String>,
+    pub allocation_per_tb: Vec<DiskAllocation>,
+    pub usable_bytes: u64,
+    pub failures_tolerated: u8,
+    pub failure_summary: String,
+    pub speed_estimate: SpeedEstimate,
+    pub host_budget: HostBudget,
+    pub change: Option<ChangePreview>,
+}
+
+/// Pure, deterministic preview function — zero I/O, zero mutations.
+pub fn preview(
+    snapshot: &PoolSnapshot,
+    host: &HostBudget,
+    op: &PreviewOp,
+    policy: &LayoutPolicy,
+    requested_bytes: u64,
+) -> LayoutPreview {
+    let active_ids: BTreeSet<String> = snapshot
+        .active_members
+        .iter()
+        .map(|d| d.member_guid.clone())
+        .collect();
+    let by_id: BTreeMap<&str, &DiskSnapshot> = snapshot
+        .active_members
+        .iter()
+        .map(|d| (d.member_guid.as_str(), d))
+        .collect();
+
+    let mut refusals = match validate_policy(
+        policy,
+        &active_ids,
+        &snapshot.retired_members,
+        ValidationMode::CreateOrModify,
+    ) {
+        Ok(()) => Vec::new(),
+        Err(errs) => errs,
+    };
+    let mut warnings = Vec::new();
+
+    // Resolve participating disks (no silent subsetting for Exact scope).
+    let chosen: Vec<&DiskSnapshot> = match &policy.scope {
+        DiskScope::Auto => {
+            let mut eligible: Vec<&DiskSnapshot> = snapshot
+                .active_members
+                .iter()
+                .filter(|d| match policy.media {
+                    super::policy::MediaFilter::Any => true,
+                    super::policy::MediaFilter::HddOnly => d.media == MediaKind::Hdd,
+                    super::policy::MediaFilter::SsdOnly => d.media == MediaKind::Ssd,
+                })
+                .collect();
+            eligible.sort_by(|a, b| {
+                b.allocatable_bytes
+                    .cmp(&a.allocatable_bytes)
+                    .then_with(|| a.member_guid.cmp(&b.member_guid))
+            });
+            eligible.truncate(policy.max_legs());
+            eligible
+        }
+        DiskScope::Exact { members } => {
+            warnings.push(format!(
+                "Pinned to {} disk(s) — adding more disks to the pool later will not expand this folder.",
+                members.len()
+            ));
+            members
+                .iter()
+                .filter_map(|id| by_id.get(id.as_str()).copied())
+                .collect()
+        }
+    };
+
+    if chosen.len() < policy.min_legs() && !refusals.iter().any(|r| r.code == "insufficient-disks") {
+        refusals.push(PolicyRefusal {
+            code: "insufficient-disks".into(),
+            message: format!(
+                "This layout needs at least {} eligible disks ({} matched)",
+                policy.min_legs(),
+                chosen.len()
+            ),
+        });
+    }
+
+    // Check host-wide slice cap for parity and dedicated-home cap for Exact scope.
+    if let Recipe::Parity { .. } = policy.recipe {
+        let need_slices = chosen.len();
+        if need_slices > host.slices_available {
+            refusals.push(PolicyRefusal {
+                code: "host-slice-cap".into(),
+                message: format!(
+                    "This server supports up to {} protected parity slices ({} available, {} needed)",
+                    host.sellable_slices, host.slices_available, need_slices
+                ),
+            });
+        }
+    }
+    if matches!(policy.scope, DiskScope::Exact { .. })
+        && host.dedicated_homes_used >= host.dedicated_homes_max
+    {
+        refusals.push(PolicyRefusal {
+            code: "dedicated-home-cap".into(),
+            message: format!(
+                "This server supports up to {} dedicated folder layouts ({} already in use)",
+                host.dedicated_homes_max, host.dedicated_homes_used
+            ),
+        });
+    }
+
+    if policy.requires_unprotected_confirmation() {
+        warnings.push(
+            "Unprotected layout: losing any participating disk can lose every file in this folder."
+                .into(),
+        );
+    }
+
+    // Per-1-TB (decimal 10^12 B) modeled allocation & usable capacity
+    let k = chosen.len() as u64;
+    let (per_tb_each, usable_bytes) = if chosen.is_empty() {
+        (0, 0)
+    } else {
+        match policy.recipe {
+            Recipe::Single => (DECIMAL_TB, chosen[0].allocatable_bytes),
+            Recipe::Stripe => {
+                let min_leg = chosen.iter().map(|d| d.allocatable_bytes).min().unwrap_or(0);
+                (DECIMAL_TB / k.max(1), min_leg.saturating_mul(k))
+            }
+            Recipe::Copies { n } => {
+                let n64 = u64::from(n.max(1));
+                let total_alloc: u64 = chosen.iter().map(|d| d.allocatable_bytes).sum();
+                let max_single = chosen.iter().map(|d| d.allocatable_bytes).max().unwrap_or(0);
+                let usable = (total_alloc / n64).min(total_alloc.saturating_sub(max_single));
+                let share = DECIMAL_TB.saturating_mul(n64) / k.max(1);
+                (share, usable)
+            }
+            Recipe::Parity { p } => {
+                let p64 = u64::from(p.max(1));
+                let data_disks = k.saturating_sub(p64).max(1);
+                let min_leg = chosen
+                    .iter()
+                    .map(|d| d.allocatable_bytes.min(MAX_PARITY_MEMBER_BYTES))
+                    .min()
+                    .unwrap_or(0);
+                let share = DECIMAL_TB / data_disks;
+                (share, min_leg.saturating_mul(data_disks))
+            }
+            _ => (0, 0),
+        }
+    };
+
+    let allocation_per_tb: Vec<DiskAllocation> = chosen
+        .iter()
+        .map(|d| {
+            let inc = if requested_bytes == 0 {
+                0
+            } else {
+                match policy.recipe {
+                    Recipe::Parity { p } => {
+                        let data_disks = k.saturating_sub(u64::from(p.max(1))).max(1);
+                        requested_bytes.div_ceil(data_disks)
+                    }
+                    Recipe::Copies { n } => {
+                        requested_bytes.saturating_mul(u64::from(n.max(1))).div_ceil(k.max(1))
+                    }
+                    _ => requested_bytes.div_ceil(k.max(1)),
+                }
+            };
+            DiskAllocation {
+                member_guid: d.member_guid.clone(),
+                model: d.model.clone(),
+                modeled_bytes_per_tb: per_tb_each,
+                incremental_lv_bytes: inc,
+                allocatable_bytes: d.allocatable_bytes,
+                fits_one_tb: d.allocatable_bytes >= per_tb_each,
+            }
+        })
+        .collect();
+
+    // Calibrated speed estimates (unknown until all participating disks have cached DiskPerf)
+    let speed_estimate = estimate_speeds(policy, &chosen);
+
+    // Survivability summary (plain words, including distributed parity group semantics)
+    let failures_tolerated = policy.healthy_survivability();
+    let failure_summary = match policy.recipe {
+        Recipe::Single | Recipe::Stripe => {
+            "0 disk failures tolerated — any participating disk failure loses data.".into()
+        }
+        Recipe::Copies { n: 2 } => {
+            "1 disk failure tolerated (2 copies across participating disks).".into()
+        }
+        Recipe::Copies { n: 3 } => {
+            "2 disk failures tolerated (3 copies across participating disks).".into()
+        }
+        Recipe::Parity { p: 1 } => format!(
+            "1 disk failure tolerated per group (1 disk's worth of distributed parity across {k} disks)."
+        ),
+        _ => "Unsupported layout.".into(),
+    };
+
+    // Optional change preview for an existing folder
+    let change = match op {
+        PreviewOp::CreateFolder => None,
+        PreviewOp::ChangeFolder { folder_id } => snapshot
+            .folders
+            .iter()
+            .find(|f| f.id == *folder_id)
+            .map(|f| preview_change(f, policy, &chosen, &speed_estimate)),
+    };
+
+    LayoutPreview {
+        valid: refusals.is_empty(),
+        freshness_at: snapshot.captured_at,
+        generation: snapshot.generation,
+        refusals,
+        warnings,
+        participating_members: chosen.iter().map(|d| d.member_guid.clone()).collect(),
+        allocation_per_tb,
+        usable_bytes,
+        failures_tolerated,
+        failure_summary,
+        speed_estimate,
+        host_budget: host.clone(),
+        change,
+    }
+}
+
+fn estimate_speeds(policy: &LayoutPolicy, chosen: &[&DiskSnapshot]) -> SpeedEstimate {
+    let label = "Estimated max sequential speed — actual speed depends on file size and network"
+        .to_owned();
+    if chosen.is_empty() || !chosen.iter().all(|d| d.perf.is_some()) {
+        return SpeedEstimate {
+            calibrated: false,
+            label,
+            single_stream_read_mb_s: None,
+            concurrent_read_mb_s: None,
+            sustained_write_mb_s: None,
+        };
+    }
+    let min_read = chosen
+        .iter()
+        .filter_map(|d| d.perf.as_ref().map(|p| p.seq_read_mb_s))
+        .min()
+        .unwrap_or(0);
+    let min_write = chosen
+        .iter()
+        .filter_map(|d| d.perf.as_ref().map(|p| p.seq_write_mb_s))
+        .min()
+        .unwrap_or(0);
+    let k = chosen.len() as u64;
+    let (single_r, conc_r, write) = match policy.recipe {
+        Recipe::Single => (min_read, min_read, min_write),
+        Recipe::Stripe => (min_read * k, min_read * k, min_write * k),
+        Recipe::Copies { n } => (
+            min_read,
+            min_read * k.min(u64::from(n)),
+            min_write,
+        ),
+        Recipe::Parity { p } => {
+            let data = k.saturating_sub(u64::from(p)).max(1);
+            // Conservative cap on journaled dm-integrity write throughput.
+            (min_read * data, min_read * data, (min_write * data).min(200 * data))
+        }
+        _ => (0, 0, 0),
+    };
+    SpeedEstimate {
+        calibrated: true,
+        label,
+        single_stream_read_mb_s: Some(single_r),
+        concurrent_read_mb_s: Some(conc_r),
+        sustained_write_mb_s: Some(write),
+    }
+}
+
+fn preview_change(
+    folder: &FolderSnapshot,
+    target: &LayoutPolicy,
+    chosen: &[&DiskSnapshot],
+    speed: &SpeedEstimate,
+) -> ChangePreview {
+    let cross_stack = matches!(folder.policy.recipe, Recipe::Parity { .. })
+        != matches!(target.recipe, Recipe::Parity { .. })
+        || matches!(target.recipe, Recipe::Parity { .. });
+
+    let mode = if cross_stack {
+        ChangeMode::Offline
+    } else if !folder.shared_with_siblings {
+        ChangeMode::Online
+    } else {
+        ChangeMode::ShortPause
+    };
+
+    let bytes_to_move = folder.used_bytes.map(|u| u.saturating_add(folder.snapshot_history_bytes.unwrap_or(0)));
+    let estimated_seconds = bytes_to_move.and_then(|b| {
+        let rate = speed.sustained_write_mb_s.filter(|&r| r > 0)?;
+        Some((b / 1_000_000).div_ceil(rate))
+    });
+
+    let smb_editing_becomes_readonly =
+        folder.smb_editing_active && !target.supports_smb_editing(chosen.len());
+
+    let (vg_extents_released_immediately, release_note) = match mode {
+        ChangeMode::Online => (
+            true,
+            "Detached leg LV is removed after membership commit, returning extents to that disk's VG.".into(),
+        ),
+        ChangeMode::ShortPause | ChangeMode::Offline => (
+            false,
+            if folder.shared_with_siblings {
+                "Old copy is retained 14 days and sibling folders share the old LV; extents on removed disks are not freed immediately.".into()
+            } else {
+                "Old copy is retained 14 days before its extents are returned to the pool.".into()
+            },
+        ),
+    };
+
+    let protection_during_change = match mode {
+        ChangeMode::Online => format!(
+            "Stays online; protection remains at {} failure(s) until conversion is verified complete.",
+            folder.policy.healthy_survivability().min(target.healthy_survivability())
+        ),
+        ChangeMode::ShortPause => {
+            "Live copy while old home serves reads/writes, followed by a brief fenced cutover.".into()
+        }
+        ChangeMode::Offline => {
+            "Folder is fenced offline during transfer; old copy stays intact for 14 days.".into()
+        }
+    };
+
+    ChangePreview {
+        mode,
+        bytes_to_move,
+        estimated_seconds,
+        protection_during_change,
+        smb_editing_becomes_readonly,
+        retained_days: if mode == ChangeMode::Online { 0 } else { 14 },
+        vg_extents_released_immediately,
+        release_note,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::smart_pools::ledger::AdmissionLedger;
+    use crate::storage::smart_pools::policy::{MediaFilter, PresetTemplate};
+
+    fn g(n: u8) -> String {
+        format!("00000000-0000-0000-0000-{n:012}")
+    }
+
+    fn snap() -> PoolSnapshot {
+        PoolSnapshot {
+            pool_id: "pool1".into(),
+            generation: 5,
+            captured_at: 1_797_700_000,
+            healthy: true,
+            active_members: (1..=4)
+                .map(|i| DiskSnapshot {
+                    member_guid: g(i),
+                    model: format!("HDD-{i}"),
+                    serial: format!("S{i}"),
+                    size_bytes: 4 * DECIMAL_TB,
+                    allocatable_bytes: 3 * DECIMAL_TB,
+                    reserved_bytes: 0,
+                    media: MediaKind::Hdd,
+                    perf: Some(DiskPerf {
+                        seq_read_mb_s: 180,
+                        seq_write_mb_s: 160,
+                        media: MediaKind::Hdd,
+                        measured_at: 1_797_700_000,
+                        method: "enrollment-direct-256m".into(),
+                    }),
+                })
+                .collect(),
+            retired_members: BTreeSet::new(),
+            folders: vec![FolderSnapshot {
+                id: "f1".into(),
+                name: "media".into(),
+                home_id: "h1".into(),
+                policy: LayoutPolicy::from_template(PresetTemplate::Safe),
+                participating_members: vec![g(1), g(2)],
+                shared_with_siblings: false,
+                used_bytes: Some(500_000_000_000),
+                snapshot_history_bytes: Some(0),
+                smb_editing_active: true,
+            }],
+            physical_units_used: 12,
+            physical_units_cap: 512,
+        }
+    }
+
+    #[test]
+    fn preview_computes_decimal_1tb_parity_shares_and_flags_smb_readonly_transition() {
+        let s = snap();
+        let host = AdmissionLedger {
+            default_journal_mib: 8,
+            ..Default::default()
+        }
+        .budget();
+        let parity3 = LayoutPolicy {
+            recipe: Recipe::Parity { p: 1 },
+            scope: DiskScope::Exact {
+                members: BTreeSet::from([g(1), g(2), g(3)]),
+            },
+            media: MediaFilter::Any,
+            cache: None,
+        };
+        let out = preview(&s, &host, &PreviewOp::CreateFolder, &parity3, 0);
+        assert!(out.valid);
+        assert_eq!(out.allocation_per_tb.len(), 3);
+        // 3-disk RAID5: per decimal 1 TB of payload, each disk holds 0.5 TB (500 GB)
+        assert_eq!(out.allocation_per_tb[0].modeled_bytes_per_tb, 500_000_000_000);
+        assert_eq!(out.failures_tolerated, 1);
+        assert!(out.failure_summary.contains("1 disk's worth of distributed parity"));
+
+        // Changing a 2-leg Safe SMB-editable folder to 3-leg Safe warns that SMB becomes read-only
+        let safe3 = LayoutPolicy {
+            recipe: Recipe::Copies { n: 2 },
+            scope: DiskScope::Exact {
+                members: BTreeSet::from([g(1), g(2), g(3)]),
+            },
+            media: MediaFilter::Any,
+            cache: None,
+        };
+        let ch = preview(
+            &s,
+            &host,
+            &PreviewOp::ChangeFolder {
+                folder_id: "f1".into(),
+            },
+            &safe3,
+            0,
+        );
+        assert!(ch.valid);
+        let cp = ch.change.unwrap();
+        assert_eq!(cp.mode, ChangeMode::Online);
+        assert!(cp.smb_editing_becomes_readonly);
+        assert!(cp.vg_extents_released_immediately);
+    }
+}

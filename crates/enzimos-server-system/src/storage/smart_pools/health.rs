@@ -401,6 +401,8 @@ mod tests {
             fs_uuid: "test".into(),
             legs: vec!["a".into(), "b".into()],
             preset: SmartPreset::Safe,
+            policy: None,
+            exclusive_folder: None,
         };
         let ids = BTreeMap::from([(1, "a".into()), (2, "b".into())]);
         let live = BTreeSet::from(["a".into()]);

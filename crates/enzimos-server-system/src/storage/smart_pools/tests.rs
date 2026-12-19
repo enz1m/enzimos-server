@@ -51,6 +51,8 @@ fn setup() -> (TempDir, Store, String, Layout, Vec<RecordDisk>, Vec<File>) {
         fs_uuid: "20000000-0000-0000-0000-000000000001".into(),
         preset: SmartPreset::Safe,
         legs: members.iter().map(|m| m.records_guid.clone()).collect(),
+        policy: None,
+        exclusive_folder: None,
     };
     let layout = Layout {
         writers_active: None,
@@ -58,6 +60,7 @@ fn setup() -> (TempDir, Store, String, Layout, Vec<RecordDisk>, Vec<File>) {
         members,
         retired: vec![],
         areas: vec![area],
+        parity_sets: vec![],
         folders: vec![],
     };
     (dir, store, pool, layout, disks, files)
