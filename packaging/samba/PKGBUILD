@@ -4,7 +4,7 @@ pkgrel=1
 arch=(x86_64)
 pkgdesc='Smart pool admission filter for stock Samba'
 license=('GPL-3.0-or-later')
-depends=('samba=2:4.25.3-1' 'smbclient=2:4.25.3-1')
+depends=(glibc tevent talloc 'samba=2:4.25.3-1' 'smbclient=2:4.25.3-1')
 options=(!debug !lto)
 build() {
   local src=${SAMBA_SRC:?Supply the pristine Samba source directory with generated headers}
