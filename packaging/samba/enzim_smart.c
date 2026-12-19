@@ -6,6 +6,7 @@
 #include "auth.h"
 #include "../libcli/security/security.h"
 #include <sys/un.h>
+#include <dirent.h>
 #if SMB_VFS_INTERFACE_VERSION != 53
 #error Review Smart VFS coverage before updating Samba
 #endif
@@ -102,7 +103,7 @@ static int smart_openat(vfs_handle_struct *h, const files_struct *dir,
 {
     if (!(how->flags & (O_CREAT | O_TRUNC | O_WRONLY | O_RDWR)))
         return SMB_VFS_NEXT_OPENAT(h, dir, name, fsp, how);
-    int permit = admit(h, true, 0);
+    int permit = admit(h, true, (how->flags & O_TRUNC) ? (128U << 10) : 0);
     if (permit < 0) return -1;
     int fd = SMB_VFS_NEXT_OPENAT(h, dir, name, fsp, how);
     if (complete(permit)) return fd;
@@ -118,14 +119,79 @@ static ssize_t smart_pread(vfs_handle_struct *h, files_struct *f, void *buf, siz
 {
     GUARDED(false, 0, SMB_VFS_NEXT_PREAD(h, f, buf, n, off));
 }
+/* The share root is a dedicated Btrfs subvolume (inode 256). Count from
+ * the actual parent descriptor, after admission, never from a client path.
+ * Only directories count against the traversal limit. */
+static int parent_depth(const files_struct *dir)
+{
+    int fd = openat(fsp_get_pathref_fd(dir), ".", O_PATH | O_DIRECTORY | O_CLOEXEC);
+    for (int depth = 0; fd >= 0 && depth <= 128; depth++) {
+        struct stat st;
+        if (fstat(fd, &st) < 0) break;
+        if (st.st_ino == 256) {
+            close(fd);
+            return depth;
+        }
+        int next = openat(fd, "..", O_PATH | O_DIRECTORY | O_CLOEXEC);
+        close(fd);
+        fd = next;
+    }
+    if (fd >= 0) close(fd);
+    return -1;
+}
+
+static bool fits_tree(int parent, const char *name, int depth)
+{
+    struct stat st;
+    if (strchr(name, '/') || fstatat(parent, name, &st, AT_SYMLINK_NOFOLLOW)) return false;
+    if (!S_ISDIR(st.st_mode)) return true;
+    if (depth > 128 || st.st_ino == 256) return false;
+    int fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return false;
+    DIR *dir = fdopendir(fd);
+    if (!dir) { close(fd); return false; }
+    bool ok = false;
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(dir);
+        if (!entry) { ok = errno == 0; break; }
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+        if (!fits_tree(fd, entry->d_name, depth + 1)) break;
+    }
+    closedir(dir);
+    return ok;
+}
+
+static int checked_mkdir(vfs_handle_struct *h, files_struct *dir,
+        const struct smb_filename *name, mode_t mode)
+{
+    int depth = parent_depth(dir);
+    if (depth < 0 || depth >= 128 || strchr(name->base_name, '/')) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    return SMB_VFS_NEXT_MKDIRAT(h, dir, name, mode);
+}
+static int checked_rename(vfs_handle_struct *h, files_struct *src, const struct smb_filename *a,
+        files_struct *dst, const struct smb_filename *b, const struct vfs_rename_how *how)
+{
+    int depth = parent_depth(dst);
+    if (depth < 0 || strchr(b->base_name, '/') ||
+        !fits_tree(fsp_get_pathref_fd(src), a->base_name, depth + 1)) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    return SMB_VFS_NEXT_RENAMEAT(h, src, a, dst, b, how);
+}
+
 static int smart_mkdir(vfs_handle_struct *h, files_struct *dir, const struct smb_filename *name, mode_t mode)
 {
-    GUARDED(true, 0, SMB_VFS_NEXT_MKDIRAT(h, dir, name, mode));
+    GUARDED(true, 0, checked_mkdir(h, dir, name, mode));
 }
 static int smart_rename(vfs_handle_struct *h, files_struct *src, const struct smb_filename *a,
         files_struct *dst, const struct smb_filename *b, const struct vfs_rename_how *how)
 {
-    GUARDED(true, 0, SMB_VFS_NEXT_RENAMEAT(h, src, a, dst, b, how));
+    GUARDED(true, 0, checked_rename(h, src, a, dst, b, how));
 }
 static int smart_unlink(vfs_handle_struct *h, files_struct *dir, const struct smb_filename *name, int flags)
 {
@@ -133,7 +199,8 @@ static int smart_unlink(vfs_handle_struct *h, files_struct *dir, const struct sm
 }
 static int smart_truncate(vfs_handle_struct *h, files_struct *f, off_t size)
 {
-    GUARDED(true, 0, SMB_VFS_NEXT_FTRUNCATE(h, f, size));
+    /* Charge a full compression cluster even for a one-byte tail. */
+    GUARDED(true, 128U << 10, SMB_VFS_NEXT_FTRUNCATE(h, f, size));
 }
 static int smart_times(vfs_handle_struct *h, files_struct *f, struct smb_file_time *ft)
 {

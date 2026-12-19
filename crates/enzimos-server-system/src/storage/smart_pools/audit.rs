@@ -28,7 +28,7 @@ fn walk(
 ) -> Result<()> {
     let m = file.metadata().map_err(unavailable)?;
     require(
-        depth <= 128 && (depth == 0 || m.ino() != 256),
+        (depth <= 128 || m.is_file()) && (depth == 0 || m.ino() != 256),
         "unexpected nested subvolume or depth",
     )?;
     require(m.is_file() || m.is_dir(), "unexpected file type")?;
@@ -396,4 +396,73 @@ fn existing_writer_files_require_unmodified_masks_and_named_roles() {
         file,
         managed_acl(&BTreeMap::from([(20000, true), (20002, false)]), false)
     );
+}
+// Verify effective access without rewriting existing restrictions. A named
+// entry overrides group and other, and is limited by the ACL mask. For
+// legacy mode-only content require both possible non-owner classes.
+fn readable(uid: u32, owner: u32, mode: u32, directory: bool, acl: Option<&[u8]>) -> bool {
+    let need = if directory { 5 } else { 4 };
+    let has = |bits: u32| bits & need == need;
+    if uid == owner {
+        return has(mode >> 6);
+    }
+    let Some(bytes) = acl else {
+        return has(mode >> 3) && has(mode);
+    };
+    if !bytes.starts_with(&2u32.to_le_bytes()) || !(bytes.len() - 4).is_multiple_of(8) {
+        return false;
+    }
+    let mut named = None;
+    let mut mask = None;
+    for entry in bytes[4..].as_chunks::<8>().0 {
+        let bits = u32::from(u16::from_le_bytes([entry[2], entry[3]]));
+        match u16::from_le_bytes([entry[0], entry[1]]) {
+            2 if entry[4..] == uid.to_le_bytes() => named = Some(bits),
+            16 => mask = Some(bits),
+            _ => {}
+        }
+    }
+    named
+        .zip(mask)
+        .is_some_and(|(entry, mask)| has(entry & mask))
+}
+
+pub(super) fn check_readers(
+    pool: &str,
+    folder: &super::Folder,
+    users: &BTreeMap<String, String>,
+) -> Result<()> {
+    if users.is_empty() {
+        return Ok(());
+    }
+    let ids = users
+        .values()
+        .map(|name| share_uid(name))
+        .collect::<Result<Vec<_>>>()?;
+    let dir = root(pool, folder)?;
+    let mut buf = vec![0u8; 65536];
+    walk(&dir, 0, &mut BTreeSet::new(), &mut |fd, m| {
+        let acl = match fs::fgetxattr(fd, "system.posix_acl_access", &mut buf[..]) {
+            Ok(n) => Some(&buf[..n]),
+            Err(rustix::io::Errno::NODATA) => None,
+            Err(e) => return Err(unavailable(e)),
+        };
+        require(
+            ids.iter()
+                .all(|u| readable(*u, m.uid(), m.mode(), m.is_dir(), acl)),
+            "existing content requires permission reconciliation",
+        )
+    })
+}
+
+#[test]
+fn read_grants_require_traversal_and_the_effective_mask() {
+    let mut acl = managed_acl(&BTreeMap::from([(20001, true), (20002, false)]), true);
+    assert!(readable(20002, 0, 0o770, true, Some(&acl)));
+    assert!(!readable(20003, 0, 0o777, true, Some(&acl)));
+    acl[4 + 4 * 8 + 2] = 4;
+    assert!(!readable(20002, 0, 0o770, true, Some(&acl)));
+    assert!(readable(20002, 0, 0o640, false, Some(&acl)));
+    assert!(readable(20002, 0, 0o755, true, None));
+    assert!(!readable(20002, 0, 0o700, true, None));
 }

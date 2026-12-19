@@ -454,3 +454,29 @@ fn data_chunk_slack_is_recomputed_before_using_the_last_quantum() {
     assert_eq!(cost(q, q, 2 * q).2, Capacity::Grow(2 * q));
     assert_eq!(cost(q, 0, q).2, Capacity::Ready);
 }
+
+#[test]
+fn truncate_reserves_a_data_chunk_but_unlink_can_reclaim_the_tail() {
+    let parse = |op, bytes: u64| {
+        let wire = format!(
+            "{op} 0123456789abcdef0123456789abcdef 11 20000 S-1-5-21-3-4-5-6 1 1 {bytes}\n"
+        );
+        let req = Request::parse(&wire).unwrap();
+        reserve(&req, Some(req.displacement(|| Ok(8)).unwrap())).unwrap()
+    };
+    let truncate = parse("SPW", CLUSTER);
+    let unlink = parse("SP1", 0);
+    assert!(truncate.allocate && !unlink.allocate);
+    assert!(truncate.data >= CLUSTER && truncate.metadata > unlink.metadata);
+    let chunk = 1 << 30;
+    let tail = chunk + unlink.data;
+    let (.., capacity) =
+        decision(tail, truncate.metadata, tail, chunk, truncate, 0, [0, 0]).unwrap();
+    assert_eq!(capacity, Capacity::Full);
+    assert_eq!(
+        decision(tail, truncate.metadata, tail, 0, unlink, 0, [0, 0])
+            .unwrap()
+            .2,
+        Capacity::Ready
+    );
+}
