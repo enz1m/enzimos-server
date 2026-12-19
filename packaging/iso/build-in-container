@@ -68,14 +68,25 @@ stage_repo() {
         grep -qx "$(basename "$f")" "$repo/unsigned.txt" && continue
         pacman-key --verify "$f.sig" "$f" >/dev/null 2>&1 || { echo "bad Arch signature on $f" >&2; exit 1; }
     done
-    # The ZFS module must be for the exact kernel the installation gets.
-    local kernel wanted
+    # The ZFS module must be for the exact kernel the installation gets,
+    # with both spl.ko.zst and zfs.ko.zst under its exact release tree and matching vermagic.
+    local kernel wanted kpkg zpkg krel zfiles
     kernel=$(ls "$repo" | sed -n 's/^linux-\([0-9][^-]*-[0-9]*\)-x86_64.pkg.tar.zst$/\1/p')
     wanted=$(tar -xOf "$repo"/enzimos-driver-zfs-*.pkg.tar.zst .PKGINFO | sed -n 's/^depend = linux=//p')
     if [[ -z $kernel || $kernel != "$wanted" ]]; then
         echo "the ZFS module is for linux $wanted, but the medium has $kernel" >&2
         exit 1
     fi
+    kpkg="$repo/linux-${kernel}-x86_64.pkg.tar.zst"
+    zpkg=$(ls "$repo"/enzimos-driver-zfs-*.pkg.tar.zst | head -1)
+    krel=$(tar -tf "$kpkg" | sed -n 's|^usr/lib/modules/\([^/]*\)/vmlinuz$|\1|p' | head -1)
+    [[ -n $krel ]] || { echo "could not determine kernel release from $kpkg" >&2; exit 1; }
+    zfiles=$(tar -tf "$zpkg")
+    for mod in spl.ko.zst zfs.ko.zst; do
+        local entry="usr/lib/modules/$krel/extra/$mod"
+        grep -Fxq "$entry" <<<"$zfiles" || { echo "missing $entry in $zpkg" >&2; exit 1; }
+        tar -xOf "$zpkg" "$entry" | zstd -dc | grep -aqF "vermagic=$krel " || { echo "$entry vermagic != $krel" >&2; exit 1; }
+    done
     echo "repository ready: $(ls "$repo"/*.pkg.tar.zst | wc -l) packages, $(wc -l <"$repo/unsigned.txt") to sign"
 }
 
@@ -97,6 +108,43 @@ stage_image() {
     mkdir -p "$media"
     cp -a /repo-source "$repo"
     rm -f "$repo/unsigned.txt" "$repo/signer"
+    [[ -s "$repo/module-signer.crt" ]] || { echo "missing module-signer.crt in signed repo" >&2; exit 1; }
+    mv "$repo/module-signer.crt" "$media/module-signer.crt"
+    # Verify both signed ZFS modules against the trusted media certificate.
+    python3 - "$repo" "$media/module-signer.crt" <<'PY'
+import struct, subprocess, sys, tempfile
+from pathlib import Path
+MAGIC = b"~Module signature appended~\n"
+repo, cert = Path(sys.argv[1]), Path(sys.argv[2])
+kpkg = next(repo.glob("linux-[0-9]*-x86_64.pkg.tar.zst"))
+zpkg = next(repo.glob("enzimos-driver-zfs-*.pkg.tar.zst"))
+kfiles = subprocess.run(["tar", "-tf", str(kpkg)], check=True, capture_output=True, text=True).stdout.splitlines()
+krel = next(f.split("/")[3] for f in kfiles if f.startswith("usr/lib/modules/") and f.endswith("/vmlinuz"))
+with tempfile.TemporaryDirectory() as tmp:
+    for mod in ("spl.ko.zst", "zfs.ko.zst"):
+        entry = f"usr/lib/modules/{krel}/extra/{mod}"
+        p1 = subprocess.Popen(["tar", "-xOf", str(zpkg), entry], stdout=subprocess.PIPE)
+        p2 = subprocess.Popen(["zstd", "-dc"], stdin=p1.stdout, stdout=subprocess.PIPE)
+        p1.stdout.close()
+        raw = p2.communicate()[0]
+        if p1.wait() != 0 or p2.returncode != 0:
+            raise SystemExit(f"failed to extract {entry}")
+        if f"\x00vermagic={krel} ".encode() not in raw or not raw.endswith(MAGIC):
+            raise SystemExit(f"invalid vermagic or missing signature on {entry}")
+        hdr = raw[-len(MAGIC)-12:-len(MAGIC)]
+        _, _, id_type, _, _, sig_len = struct.unpack(">BBBBB3xI", hdr)
+        if id_type != 2 or sig_len == 0 or sig_len > len(raw) - len(MAGIC) - 12:
+            raise SystemExit(f"invalid module signature header on {entry}")
+        sig_start = len(raw) - len(MAGIC) - 12 - sig_len
+        payload, sig = Path(tmp)/"mod.ko", Path(tmp)/"mod.sig"
+        payload.write_bytes(raw[:sig_start])
+        sig.write_bytes(raw[sig_start:sig_start+sig_len])
+        subprocess.run([
+            "openssl", "cms", "-verify", "-inform", "DER", "-in", str(sig),
+            "-binary", "-content", str(payload), "-CAfile", str(cert),
+            "-certfile", str(cert), "-purpose", "any", "-no_check_time", "-out", "/dev/null"
+        ], check=True)
+PY
     # Every package and the database must carry a good signature.
     for f in "$repo"/*.pkg.tar.zst "$repo"/enzimos-server-media.db.tar.zst; do
         pacman-key --verify "$f.sig" "$f" >/dev/null 2>&1 || { echo "bad signature on $f" >&2; exit 1; }

@@ -477,6 +477,13 @@ fn make_bootable(plan: &Plan, system: &str) -> Result<(), String> {
         "arch-chroot",
         &[TARGET, SECURE_BOOT, "setup", &plan.hostname],
     )?;
+    let media_signer = Path::new("/opt/enzimos-server/module-signer.crt");
+    if media_signer.exists() {
+        use std::os::unix::fs::PermissionsExt;
+        let dest = format!("{TARGET}/etc/enzimos-server/secure-boot/module-signer.crt");
+        std::fs::copy(media_signer, &dest).map_err(|e| format!("module signer cert: {e}"))?;
+        let _ = std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o644));
+    }
     run("arch-chroot", &[TARGET, "mkinitcpio", "-P"])?;
     for directory in ["EFI/enzimos", "EFI/BOOT"] {
         std::fs::create_dir_all(format!("{TARGET}/boot/{directory}")).map_err(|e| e.to_string())?;

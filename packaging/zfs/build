@@ -8,8 +8,8 @@ output=$(realpath -m "${2:?usage: build SOURCE_DIR OUTPUT_DIR}")
 image=${ENZIMOS_SERVER_ARCH_IMAGE:-enzimos-server-arch:latest}
 work=$(mktemp -d "${TMPDIR:-/tmp}/enzimos-zfs-pkg.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
-mkdir -p -- "$output"
-if [[ $(id -u) == 0 ]]; then chown 1000:1000 "$output"; fi
+mkdir -p -- "$output" "$work/out-new"
+if [[ $(id -u) == 0 ]]; then chown 1000:1000 "$output" "$work/out-new"; fi
 cp "$source_dir/packaging/zfs/PKGBUILD" "$work/"
 chmod -R a+rwX "$work"
 docker run --rm --network host -v "$work:/build" -v "$output:/out" -w /build -u root "$image" bash -euo pipefail -c '
@@ -19,11 +19,22 @@ kernver=$(pacman -Qlq linux-headers | sed -n "s|^/usr/lib/modules/\([^/]*\)/buil
 kernpkgver=$(pacman -Q linux-headers | cut -d" " -f2)
 sed -i "s/^_kernver=.*/_kernver=$kernver/; s/^_kernpkgver=.*/_kernpkgver=$kernpkgver/" PKGBUILD
 echo "building for linux $kernpkgver ($kernver)"
-su builder -c "gpg --batch --keyserver hkps://keyserver.ubuntu.com --recv-keys C33DF142657ED1F7C328A2960AB9E991C6AF658B 4F3BA9AB6D1F8D683DC2DFB56AD860EED4598027 2>&1 | tail -2
-MAKEFLAGS=-j\$(nproc) makepkg --noconfirm --nodeps -f PKGDEST=/out 2>&1 | grep -E \"Validating|signature|ERROR|==> (Finished|Starting)\" "
-pkg=$(ls /out/enzimos-driver-zfs-*.pkg.tar.zst | head -1)
+su builder -c "set -euo pipefail
+gpg --batch --keyserver hkps://keyserver.ubuntu.com --recv-keys C33DF142657ED1F7C328A2960AB9E991C6AF658B 4F3BA9AB6D1F8D683DC2DFB56AD860EED4598027 2>&1 | tail -2
+if ! MAKEFLAGS=-j\$(nproc) makepkg --noconfirm --nodeps -f PKGDEST=/build/out-new >/build/makepkg.log 2>&1; then
+    tail -40 /build/makepkg.log >&2
+    exit 1
+fi
+grep -E \"Validating|signature|ERROR|==> (Finished|Starting)\" /build/makepkg.log || true"
+shopt -s nullglob
+drivers=(/build/out-new/enzimos-driver-zfs-*.pkg.tar.zst)
+(( ${#drivers[@]} == 1 )) || { echo "expected exactly 1 newly built driver package, found ${#drivers[@]}" >&2; exit 1; }
+pkg=${drivers[0]}
+pkginfo=$(tar -xOf "$pkg" .PKGINFO)
+grep -Fxq "depend = linux=$kernpkgver" <<<"$pkginfo" || { echo "driver package does not depend on linux=$kernpkgver" >&2; exit 1; }
 files=$(tar -tf "$pkg")
-grep -qx "usr/lib/modules/$kernver/extra/zfs.ko.zst" <<<"$files" || { echo "missing zfs.ko.zst for $kernver" >&2; exit 1; }
-grep -qx "usr/lib/modules/$kernver/extra/spl.ko.zst" <<<"$files" || { echo "missing spl.ko.zst for $kernver" >&2; exit 1; }
+grep -Fxq "usr/lib/modules/$kernver/extra/zfs.ko.zst" <<<"$files" || { echo "missing zfs.ko.zst for $kernver" >&2; exit 1; }
+grep -Fxq "usr/lib/modules/$kernver/extra/spl.ko.zst" <<<"$files" || { echo "missing spl.ko.zst for $kernver" >&2; exit 1; }
+mv -f /build/out-new/enzimos-*zfs*.pkg.tar.zst /out/
 '
 ls -l "$output"/enzimos-*zfs*.pkg.tar.zst

@@ -43,14 +43,32 @@ def files(root: Path):
     return [n for n in names if n != ".MTREE"]
 
 
+def verify_vermagic(module: Path, release: str) -> None:
+    data = module.read_bytes()
+    needle = f"\x00vermagic={release} ".encode()
+    if needle not in data:
+        raise SystemExit(f"{module} vermagic does not match kernel release {release}")
+
+
 def repack(package: Path, key: Path, certificate: Path) -> int:
     with tempfile.TemporaryDirectory(dir=package.parent) as work:
         root = Path(work)
         run("bsdtar", "-xpf", str(package), "-C", work)
+        releases = sorted(p.name for p in (root / "usr/lib/modules").glob("*") if p.is_dir())
+        if len(releases) != 1:
+            raise SystemExit(f"{package.name}: expected 1 kernel release dir, found {releases}")
+        release = releases[0]
+        expected = [
+            root / "usr/lib/modules" / release / "extra/spl.ko.zst",
+            root / "usr/lib/modules" / release / "extra/zfs.ko.zst",
+        ]
         modules = sorted(root.glob("usr/lib/modules/*/**/*.ko.zst"))
-        for compressed in modules:
+        if modules != expected or not all(p.is_file() for p in expected):
+            raise SystemExit(f"{package.name}: expected exact spl.ko.zst and zfs.ko.zst pair for {release}")
+        for compressed in expected:
             plain = compressed.with_suffix("")
             run("zstd", "-q", "-d", "--rm", str(compressed))
+            verify_vermagic(plain, release)
             sign(plain, key, certificate)
             run("zstd", "-q", "-19", "--rm", str(plain))
         size = sum(p.stat().st_size for p in root.rglob("*") if p.is_file() and not p.name.startswith("."))
@@ -81,9 +99,10 @@ def main():
         if (package.parent / (package.name + ".sig")).exists():
             raise SystemExit(f"{package.name} already has a pacman signature; sign modules first")
         count = repack(package, key, certificate)
-        if count == 0:
-            raise SystemExit(f"{package.name} has no modules")
+        if count != 2:
+            raise SystemExit(f"{package.name}: expected 2 signed modules, got {count}")
         print(f"{package.name}: {count} modules signed")
+    (repo / "module-signer.crt").write_bytes(certificate.read_bytes())
 
 
 if __name__ == "__main__":
