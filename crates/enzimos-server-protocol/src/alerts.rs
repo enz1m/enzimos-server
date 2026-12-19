@@ -20,7 +20,11 @@ pub const EVENTS: &[&str] = &[
     "pools",
     "checks",
     "power",
+    "network",
     "apps",
+    "automation",
+    "replication",
+    "vms",
     "updates",
     "backups",
     "devices",
@@ -40,6 +44,10 @@ pub struct NotificationAgent {
     /// One of [`AGENT_KINDS`].
     pub kind: String,
     pub enabled: bool,
+    /// Explicit opt-in for private RFC1918/ULA LAN hosts (ntfy, Gotify, webhook,
+    /// SMTP). Default false; loopback and link-local addresses are always blocked.
+    #[serde(default)]
+    pub allow_local_network: bool,
     /// The least urgent notification it receives.
     pub min_level: NotificationLevel,
     /// Which of [`EVENTS`] it receives.
@@ -63,6 +71,8 @@ pub struct AgentRequest {
     pub name: String,
     pub kind: String,
     pub enabled: bool,
+    #[serde(default)]
+    pub allow_local_network: bool,
     pub min_level: NotificationLevel,
     pub events: Vec<String>,
     #[ts(type = "Record<string, string>")]

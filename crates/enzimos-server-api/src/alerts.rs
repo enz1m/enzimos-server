@@ -3,37 +3,88 @@
 //! enabled agent that takes its event and level, besides the dashboard and
 //! paired desktops. A daily summary goes to agents that take `summary`.
 
-use std::time::Duration;
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
+use enzimos_server_protocol::outbound::{choose_outbound_ip, is_allowed_outbound_ip};
 use enzimos_server_protocol::{
     AGENT_KINDS, AgentRequest, AlertSettings, EVENTS, Notification, NotificationAgent,
     NotificationLevel,
 };
 use hmac::{Hmac, Mac};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde_json::{Map, Value, json};
 use sha2::Sha256;
+use url::{Host, Url};
 
 use crate::AppState;
 use crate::auth::{Admin, Client, audit};
 use crate::error::{Error, Result};
+use crate::seal::Sealer;
 
+/// Agent secrets are encrypted at rest with `AppState.sealer` (XChaCha20-Poly1305),
+/// whose 32-byte key lives in the service's private `0600` file
+/// `/var/lib/enzimos-server-api/share-key` alongside the SQLite database.
 pub const SCHEMA: &str = "
 CREATE TABLE notification_agents (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
     kind TEXT NOT NULL,
     enabled INTEGER NOT NULL,
+    allow_local_network INTEGER NOT NULL DEFAULT 0,
     min_level TEXT NOT NULL,
     events TEXT NOT NULL,
     config TEXT NOT NULL,
+    sealed_secrets BLOB NOT NULL DEFAULT X'',
     last_error TEXT
 );
 ";
+
+const TEST_RATE_WINDOW: Duration = Duration::from_secs(60);
+const TEST_RATE_MAX: usize = 5;
+const DISPATCH_RATE_WINDOW: Duration = Duration::from_secs(60);
+const DISPATCH_RATE_MAX: usize = 20;
+
+static TEST_LIMITER: LazyLock<Mutex<HashMap<i64, Vec<Instant>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static DISPATCH_LIMITER: LazyLock<Mutex<HashMap<i64, Vec<Instant>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static DISPATCH_SEMAPHORE: LazyLock<tokio::sync::Semaphore> =
+    LazyLock::new(|| tokio::sync::Semaphore::new(4));
+
+fn check_rate_limit(
+    map: &Mutex<HashMap<i64, Vec<Instant>>>,
+    id: i64,
+    window: Duration,
+    max: usize,
+    now: Instant,
+) -> std::result::Result<(), u64> {
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    let hits = guard.entry(id).or_default();
+    hits.retain(|t| now.saturating_duration_since(*t) < window);
+    if hits.len() >= max {
+        let oldest = hits[0];
+        let wait = window
+            .saturating_sub(now.saturating_duration_since(oldest))
+            .as_secs()
+            .max(1);
+        return Err(wait);
+    }
+    hits.push(now);
+    Ok(())
+}
+
+/// Agent kinds that can legitimately target self-hosted LAN hosts when the
+/// administrator explicitly opts in via `allow_local_network`.
+pub fn supports_local_network(kind: &str) -> bool {
+    matches!(kind, "ntfy" | "gotify" | "webhook" | "smtp")
+}
 
 const SUMMARY_HOUR: &str = "alerts_summary_hour";
 const SUMMARY_SENT: &str = "alerts_summary_sent";
@@ -147,13 +198,14 @@ fn parse_level(text: &str) -> NotificationLevel {
     serde_json::from_value(Value::String(text.into())).unwrap_or(NotificationLevel::Warning)
 }
 
-/// A stored agent, with its secrets.
+/// A stored agent, with its secrets decrypted in memory.
 #[derive(Debug, Clone)]
 struct Stored {
     id: i64,
     name: String,
     kind: String,
     enabled: bool,
+    allow_local_network: bool,
     min_level: NotificationLevel,
     events: Vec<String>,
     config: Map<String, Value>,
@@ -168,6 +220,7 @@ impl Stored {
             name: self.name.clone(),
             kind: self.kind.clone(),
             enabled: self.enabled,
+            allow_local_network: self.allow_local_network,
             min_level: self.min_level,
             events: self.events.clone(),
             config: self
@@ -200,57 +253,129 @@ impl Stored {
     }
 }
 
-fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Stored> {
-    let events: String = r.get(5)?;
-    let config: String = r.get(6)?;
+/// Splits an agent's config map into non-secret JSON and sealed secret bytes
+/// using `sealer` (XChaCha20-Poly1305).
+pub fn split_and_seal_config(
+    kind: &str,
+    full: &Map<String, Value>,
+    sealer: &Sealer,
+) -> (String, Vec<u8>) {
+    let hidden = secrets(kind);
+    let mut public = Map::new();
+    let mut secret_map = Map::new();
+    for (k, v) in full {
+        if hidden.contains(&k.as_str()) {
+            if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                secret_map.insert(k.clone(), Value::String(s.to_owned()));
+            }
+        } else {
+            public.insert(k.clone(), v.clone());
+        }
+    }
+    let public_json = serde_json::to_string(&public).expect("json");
+    let sealed = if secret_map.is_empty() {
+        Vec::new()
+    } else {
+        let plain = serde_json::to_vec(&secret_map).expect("json");
+        sealer.seal(&plain)
+    };
+    (public_json, sealed)
+}
+
+fn decode_row(r: &rusqlite::Row<'_>, sealer: &Sealer) -> Result<Stored> {
+    let id: i64 = r.get(0)?;
+    let name: String = r.get(1)?;
+    let kind: String = r.get(2)?;
+    let enabled = r.get::<_, i64>(3)? != 0;
+    let allow_local_network = r.get::<_, i64>(4)? != 0;
+    let min_level = parse_level(&r.get::<_, String>(5)?);
+    let events: String = r.get(6)?;
+    let config_str: String = r.get(7)?;
+    let sealed: Vec<u8> = r.get(8)?;
+    let last_error: Option<String> = r.get(9)?;
+    let mut config: Map<String, Value> = serde_json::from_str(&config_str).unwrap_or_default();
+    if !sealed.is_empty() {
+        let plain = sealer.open_sealed(&sealed).ok_or_else(|| {
+            Error::internal(format!("notification agent {id} secrets failed to decrypt"))
+        })?;
+        let secret_map: Map<String, Value> = serde_json::from_slice(&plain).map_err(|_| {
+            Error::internal(format!("notification agent {id} secrets are corrupted"))
+        })?;
+        for (k, v) in secret_map {
+            config.insert(k, v);
+        }
+    }
     Ok(Stored {
-        id: r.get(0)?,
-        name: r.get(1)?,
-        kind: r.get(2)?,
-        enabled: r.get::<_, i64>(3)? != 0,
-        min_level: parse_level(&r.get::<_, String>(4)?),
+        id,
+        name,
+        kind,
+        enabled,
+        allow_local_network,
+        min_level,
         events: serde_json::from_str(&events).unwrap_or_default(),
-        config: serde_json::from_str(&config).unwrap_or_default(),
-        last_error: r.get(7)?,
+        config,
+        last_error,
     })
 }
 
-const COLUMNS: &str = "id, name, kind, enabled, min_level, events, config, last_error";
+const COLUMNS: &str =
+    "id, name, kind, enabled, allow_local_network, min_level, events, config, sealed_secrets, last_error";
 
-fn all(conn: &Connection) -> Result<Vec<Stored>> {
+fn all(conn: &Connection, sealer: &Sealer) -> Result<Vec<Stored>> {
     let mut statement = conn.prepare(&format!(
         "SELECT {COLUMNS} FROM notification_agents ORDER BY id"
     ))?;
-    let rows = statement
-        .query_map([], row)?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows)
+    let mut rows = statement.query([])?;
+    let mut out = Vec::new();
+    while let Some(r) = rows.next()? {
+        out.push(decode_row(r, sealer)?);
+    }
+    Ok(out)
 }
 
-fn one(conn: &Connection, id: i64) -> Result<Option<Stored>> {
-    Ok(conn
-        .query_row(
-            &format!("SELECT {COLUMNS} FROM notification_agents WHERE id = ?1"),
-            [id],
-            row,
-        )
-        .optional()?)
+fn one(conn: &Connection, id: i64, sealer: &Sealer) -> Result<Option<Stored>> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM notification_agents WHERE id = ?1"
+    ))?;
+    let mut rows = statement.query([id])?;
+    match rows.next()? {
+        Some(r) => Ok(Some(decode_row(r, sealer)?)),
+        None => Ok(None),
+    }
 }
 
-fn save(conn: &Connection, agent: &Stored) -> Result<i64> {
+fn save(conn: &Connection, agent: &Stored, sealer: &Sealer) -> Result<i64> {
     let events = serde_json::to_string(&agent.events).expect("json");
-    let config = serde_json::to_string(&agent.config).expect("json");
+    let (config, sealed_secrets) = split_and_seal_config(&agent.kind, &agent.config, sealer);
     let level = level_name(agent.min_level);
     if agent.id == 0 {
         conn.execute(
-            "INSERT INTO notification_agents (name, kind, enabled, min_level, events, config) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![agent.name, agent.kind, agent.enabled as i64, level, events, config],
+            "INSERT INTO notification_agents (name, kind, enabled, allow_local_network, min_level, events, config, sealed_secrets) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                agent.name,
+                agent.kind,
+                agent.enabled as i64,
+                agent.allow_local_network as i64,
+                level,
+                events,
+                config,
+                sealed_secrets
+            ],
         )?;
         Ok(conn.last_insert_rowid())
     } else {
         conn.execute(
-            "UPDATE notification_agents SET name = ?2, enabled = ?3, min_level = ?4, events = ?5, config = ?6, last_error = NULL WHERE id = ?1",
-            params![agent.id, agent.name, agent.enabled as i64, level, events, config],
+            "UPDATE notification_agents SET name = ?2, enabled = ?3, allow_local_network = ?4, min_level = ?5, events = ?6, config = ?7, sealed_secrets = ?8, last_error = NULL WHERE id = ?1",
+            params![
+                agent.id,
+                agent.name,
+                agent.enabled as i64,
+                agent.allow_local_network as i64,
+                level,
+                events,
+                config,
+                sealed_secrets
+            ],
         )?;
         Ok(agent.id)
     }
@@ -276,7 +401,8 @@ async fn list(
     State(state): State<AppState>,
     _admin: Admin,
 ) -> Result<Json<Vec<NotificationAgent>>> {
-    let agents = state.store.run(|c| all(c)).await?;
+    let sealer = state.sealer.clone();
+    let agents = state.store.run(move |c| all(c, &sealer)).await?;
     Ok(Json(agents.iter().map(Stored::view).collect()))
 }
 
@@ -289,6 +415,12 @@ fn merge(req: AgentRequest, old: Option<Stored>) -> Result<Stored> {
     }
     if old.as_ref().is_some_and(|o| o.kind != req.kind) {
         return Err(bad("an agent's kind can't change".into()));
+    }
+    if req.allow_local_network && !supports_local_network(&req.kind) {
+        return Err(bad(format!(
+            "{} cannot use local network delivery",
+            req.kind
+        )));
     }
     let name = req.name.trim();
     if name.is_empty() || name.chars().count() > 60 {
@@ -332,6 +464,7 @@ fn merge(req: AgentRequest, old: Option<Stored>) -> Result<Stored> {
         name: name.to_owned(),
         kind: req.kind,
         enabled: req.enabled,
+        allow_local_network: req.allow_local_network,
         min_level: req.min_level,
         events: req.events,
         config,
@@ -355,7 +488,7 @@ fn merge(req: AgentRequest, old: Option<Stored>) -> Result<Stored> {
             "password is needed again for the new destination".into()
         ));
     }
-    // The message must be buildable: addresses parse, URLs are http(s).
+    // The message must be buildable: addresses parse, URLs pass SSRF policy.
     build(&agent, &Message::test("check"))?;
     Ok(agent)
 }
@@ -367,11 +500,12 @@ async fn create(
     Json(req): Json<AgentRequest>,
 ) -> Result<(StatusCode, Json<NotificationAgent>)> {
     let agent = merge(req, None)?;
+    let sealer = state.sealer.clone();
     let saved = state
         .store
         .run(move |conn| {
-            let id = save(conn, &agent)?;
-            one(conn, id)
+            let id = save(conn, &agent, &sealer)?;
+            one(conn, id, &sealer)
         })
         .await?
         .ok_or_else(|| Error::internal("agent vanished"))?;
@@ -393,17 +527,19 @@ async fn update(
     Path(id): Path<i64>,
     Json(req): Json<AgentRequest>,
 ) -> Result<Json<NotificationAgent>> {
+    let sealer = state.sealer.clone();
     let old = state
         .store
-        .run(move |conn| one(conn, id))
+        .run(move |conn| one(conn, id, &sealer))
         .await?
         .ok_or_else(not_found)?;
     let agent = merge(req, Some(old))?;
+    let sealer = state.sealer.clone();
     let saved = state
         .store
         .run(move |conn| {
-            save(conn, &agent)?;
-            one(conn, id)
+            save(conn, &agent, &sealer)?;
+            one(conn, id, &sealer)
         })
         .await?
         .ok_or_else(not_found)?;
@@ -449,15 +585,26 @@ async fn remove(
 }
 
 /// `POST /api/v1/alerts/agents/{id}/test`: sends a test message now and
-/// reports what the service answered.
+/// reports what the service answered. Rate-limited per agent.
 async fn test(
     State(state): State<AppState>,
-    _admin: Admin,
+    Admin(admin): Admin,
+    Client(client): Client,
     Path(id): Path<i64>,
 ) -> Result<Json<Value>> {
+    if let Err(wait) = check_rate_limit(
+        &TEST_LIMITER,
+        id,
+        TEST_RATE_WINDOW,
+        TEST_RATE_MAX,
+        Instant::now(),
+    ) {
+        return Err(Error::too_many(wait));
+    }
+    let sealer = state.sealer.clone();
     let agent = state
         .store
-        .run(move |conn| one(conn, id))
+        .run(move |conn| one(conn, id, &sealer))
         .await?
         .ok_or_else(not_found)?;
     let message = Message::test(&crate::hostname());
@@ -467,6 +614,14 @@ async fn test(
         .store
         .run(move |conn| record_result(conn, id, error.as_deref()))
         .await?;
+    audit(
+        &state,
+        Some(admin.account.name),
+        "alerts-agent-test",
+        client,
+        if result.is_ok() { "ok" } else { "failed" },
+    )
+    .await;
     match result {
         Ok(()) => Ok(Json(json!({ "sent": true }))),
         Err(e) => Err(Error::new(StatusCode::BAD_GATEWAY, "send-failed", e)),
@@ -487,7 +642,8 @@ async fn read_settings(
 
 async fn write_settings(
     State(state): State<AppState>,
-    _admin: Admin,
+    Admin(admin): Admin,
+    Client(client): Client,
     Json(settings): Json<AlertSettings>,
 ) -> Result<Json<AlertSettings>> {
     if settings.summary_hour.is_some_and(|h| h > 23) {
@@ -501,6 +657,14 @@ async fn write_settings(
         .store
         .run(move |conn| crate::store::set_setting(conn, SUMMARY_HOUR, value.as_deref()))
         .await?;
+    audit(
+        &state,
+        Some(admin.account.name),
+        "alerts-settings-change",
+        client,
+        "ok",
+    )
+    .await;
     Ok(Json(settings))
 }
 
@@ -539,6 +703,7 @@ pub enum Outgoing {
         url: String,
         headers: Vec<(String, String)>,
         body: String,
+        allow_local_network: bool,
     },
     Mail {
         host: String,
@@ -550,20 +715,182 @@ pub enum Outgoing {
         to: Vec<String>,
         subject: String,
         body: String,
+        allow_local_network: bool,
     },
 }
 
-fn http_url(text: &str) -> Result<String> {
-    let lower = text.to_ascii_lowercase();
-    if !(lower.starts_with("https://") || lower.starts_with("http://"))
-        || text.contains(char::is_whitespace)
+#[derive(Clone, Copy)]
+enum SaasKind {
+    Discord,
+    Slack,
+}
+
+fn is_localhost_name(host: &str) -> bool {
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
+    lower == "localhost" || lower.ends_with(".localhost")
+}
+
+fn validate_http_url(
+    text: &str,
+    allow_local_network: bool,
+    saas: Option<SaasKind>,
+) -> Result<String> {
+    let bad = |msg: String| Error::bad_request("request-invalid", msg);
+    if text.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(bad("address must not contain whitespace or control characters".into()));
+    }
+    let parsed = Url::parse(text).map_err(|_| bad(format!("{text} is not a valid http(s) address")))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(bad(format!("{text} is not an http(s) address")));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(bad("credentials in the URL are not allowed".into()));
+    }
+    let host = parsed
+        .host()
+        .ok_or_else(|| bad("address must include a host".into()))?;
+    match saas {
+        Some(SaasKind::Discord) => {
+            if parsed.scheme() != "https" {
+                return Err(bad("Discord webhooks must use https://".into()));
+            }
+            let Host::Domain(domain) = host else {
+                return Err(bad("Discord webhook host must be discord.com".into()));
+            };
+            let lower = domain.to_ascii_lowercase();
+            if !matches!(
+                lower.as_str(),
+                "discord.com" | "discordapp.com" | "ptb.discord.com" | "canary.discord.com"
+            ) || !parsed.path().starts_with("/api/webhooks/")
+            {
+                return Err(bad("Discord webhook must point to https://discord.com/api/webhooks/…".into()));
+            }
+        }
+        Some(SaasKind::Slack) => {
+            if parsed.scheme() != "https" {
+                return Err(bad("Slack webhooks must use https://".into()));
+            }
+            let Host::Domain(domain) = host else {
+                return Err(bad("Slack webhook host must be hooks.slack.com".into()));
+            };
+            if !domain.eq_ignore_ascii_case("hooks.slack.com")
+                || !parsed.path().starts_with("/services/")
+            {
+                return Err(bad("Slack webhook must point to https://hooks.slack.com/services/…".into()));
+            }
+        }
+        None => match host {
+            Host::Domain(domain) => {
+                if is_localhost_name(domain) {
+                    return Err(bad("localhost is not allowed as a notification target".into()));
+                }
+            }
+            Host::Ipv4(v4) => {
+                if !is_allowed_outbound_ip(IpAddr::V4(v4), allow_local_network) {
+                    return Err(bad(if allow_local_network {
+                        "loopback, link-local and reserved addresses are not allowed".into()
+                    } else {
+                        "private and local network addresses require enabling local network delivery".into()
+                    }));
+                }
+            }
+            Host::Ipv6(v6) => {
+                if !is_allowed_outbound_ip(IpAddr::V6(v6), allow_local_network) {
+                    return Err(bad(if allow_local_network {
+                        "loopback, link-local and reserved addresses are not allowed".into()
+                    } else {
+                        "private and local network addresses require enabling local network delivery".into()
+                    }));
+                }
+            }
+        },
+    }
+    Ok(text.trim_end_matches('/').to_owned())
+}
+
+fn validate_ntfy_topic(topic: &str) -> Result<&str> {
+    if topic.is_empty()
+        || topic.len() > 64
+        || !topic
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     {
         return Err(Error::bad_request(
             "request-invalid",
-            format!("{text} is not an http(s) address"),
+            "ntfy topic may only use letters, digits, - and _ (up to 64 characters)",
         ));
     }
-    Ok(text.trim_end_matches('/').to_owned())
+    Ok(topic)
+}
+
+fn validate_telegram_token(token: &str) -> Result<&str> {
+    let Some((id, secret)) = token.split_once(':') else {
+        return Err(Error::bad_request(
+            "request-invalid",
+            "Telegram bot token must be <id>:<token>",
+        ));
+    };
+    if id.is_empty()
+        || !id.bytes().all(|b| b.is_ascii_digit())
+        || secret.is_empty()
+        || !secret
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(Error::bad_request(
+            "request-invalid",
+            "Telegram bot token contains invalid characters",
+        ));
+    }
+    Ok(token)
+}
+
+fn validate_telegram_chat(chat: &str) -> Result<&str> {
+    let rest = chat.strip_prefix(['-', '@']).unwrap_or(chat);
+    if rest.is_empty()
+        || rest.len() > 64
+        || !rest
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return Err(Error::bad_request(
+            "request-invalid",
+            "Telegram chat id contains invalid characters",
+        ));
+    }
+    Ok(chat)
+}
+
+fn validate_smtp_host(host: &str, allow_local_network: bool) -> Result<&str> {
+    if host.is_empty()
+        || host.len() > 253
+        || host.chars().any(|c| c.is_whitespace() || c.is_control() || c == '/')
+    {
+        return Err(Error::bad_request("request-invalid", "invalid SMTP host"));
+    }
+    if is_localhost_name(host) {
+        return Err(Error::bad_request(
+            "request-invalid",
+            "localhost is not allowed as an SMTP host",
+        ));
+    }
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+    if let Ok(ip) = bare.parse::<IpAddr>()
+        && !is_allowed_outbound_ip(ip, allow_local_network)
+    {
+        return Err(Error::bad_request(
+            "request-invalid",
+            if allow_local_network {
+                "loopback, link-local and reserved SMTP addresses are not allowed"
+            } else {
+                "private and local SMTP addresses require enabling local network delivery"
+            },
+        ));
+    }
+    Ok(host)
 }
 
 fn form(pairs: &[(&str, &str)]) -> String {
@@ -589,8 +916,27 @@ fn build(agent: &Stored, m: &Message) -> Result<Outgoing> {
     let get = |k: &str| agent.text(k).unwrap_or_default().to_owned();
     let json_type = ("Content-Type".to_owned(), "application/json".to_owned());
     let urgent = rank(m.level);
+    let allow_lan = agent.allow_local_network && supports_local_network(&agent.kind);
     Ok(match agent.kind.as_str() {
         "smtp" => {
+            let host = validate_smtp_host(&get("host"), allow_lan)?.to_owned();
+            let port_str = get("port");
+            let port: u16 = if port_str.is_empty() {
+                587
+            } else {
+                port_str
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|&p| p > 0)
+                    .ok_or_else(|| Error::bad_request("request-invalid", "port must be 1..65535"))?
+            };
+            let security = agent.text("security").unwrap_or("starttls").to_owned();
+            if !matches!(security.as_str(), "starttls" | "tls" | "none") {
+                return Err(Error::bad_request(
+                    "request-invalid",
+                    "SMTP security must be starttls, tls or none",
+                ));
+            }
             let to: Vec<String> = get("to").split([',', ' ']).filter(|s| !s.is_empty()).map(String::from).collect();
             for address in to.iter().chain(std::iter::once(&get("from"))) {
                 address
@@ -598,18 +944,20 @@ fn build(agent: &Stored, m: &Message) -> Result<Outgoing> {
                     .map_err(|_| Error::bad_request("request-invalid", format!("{address} is not an email address")))?;
             }
             Outgoing::Mail {
-                host: get("host"),
-                port: get("port").parse().unwrap_or(587),
-                security: agent.text("security").unwrap_or("starttls").to_owned(),
+                host,
+                port,
+                security,
                 user: agent.text("user").map(String::from),
                 password: agent.text("password").map(String::from),
                 from: get("from"),
                 to,
                 subject: m.subject(),
                 body: format!("{}\n\n{}\n", m.body, m.server),
+                allow_local_network: allow_lan,
             }
         }
         "ntfy" => {
+            let topic = validate_ntfy_topic(&get("topic"))?.to_owned();
             let mut headers = vec![
                 ("Title".to_owned(), m.subject()),
                 ("Priority".to_owned(), ["default", "high", "urgent"][urgent as usize].to_owned()),
@@ -618,33 +966,47 @@ fn build(agent: &Stored, m: &Message) -> Result<Outgoing> {
             if let Some(token) = agent.text("token") {
                 headers.push(("Authorization".into(), format!("Bearer {token}")));
             }
-            Outgoing::Http { url: format!("{}/{}", http_url(&get("server"))?, get("topic")), headers, body: m.body.clone() }
+            Outgoing::Http {
+                url: format!("{}/{topic}", validate_http_url(&get("server"), allow_lan, None)?),
+                headers,
+                body: m.body.clone(),
+                allow_local_network: allow_lan,
+            }
         }
         "gotify" => Outgoing::Http {
-            url: format!("{}/message?{}", http_url(&get("server"))?, form(&[("token", &get("token"))])),
+            url: format!("{}/message?{}", validate_http_url(&get("server"), allow_lan, None)?, form(&[("token", &get("token"))])),
             headers: vec![json_type],
             body: json!({ "title": m.subject(), "message": m.body, "priority": ([3, 6, 9][urgent as usize]) }).to_string(),
+            allow_local_network: allow_lan,
         },
         "pushover" => Outgoing::Http {
             url: "https://api.pushover.net/1/messages.json".into(),
             headers: vec![("Content-Type".into(), "application/x-www-form-urlencoded".into())],
             body: form(&[("token", &get("token")), ("user", &get("user")), ("title", &m.subject()), ("message", &m.body), ("priority", ["0", "1", "1"][urgent as usize])]),
+            allow_local_network: false,
         },
         "discord" => Outgoing::Http {
-            url: http_url(&get("url"))?,
+            url: validate_http_url(&get("url"), false, Some(SaasKind::Discord))?,
             headers: vec![json_type],
             body: json!({ "username": m.server, "embeds": [{ "title": m.title, "description": m.body, "color": ([0x3b82f6, 0xf59e0b, 0xdc2626][urgent as usize]) }] }).to_string(),
+            allow_local_network: false,
         },
         "slack" => Outgoing::Http {
-            url: http_url(&get("url"))?,
+            url: validate_http_url(&get("url"), false, Some(SaasKind::Slack))?,
             headers: vec![json_type],
             body: json!({ "text": format!("*{}*\n{}", m.subject(), m.body) }).to_string(),
+            allow_local_network: false,
         },
-        "telegram" => Outgoing::Http {
-            url: format!("https://api.telegram.org/bot{}/sendMessage", get("token")),
-            headers: vec![json_type],
-            body: json!({ "chat_id": get("chat"), "text": format!("{}\n{}", m.subject(), m.body) }).to_string(),
-        },
+        "telegram" => {
+            let token = validate_telegram_token(&get("token"))?.to_owned();
+            let chat = validate_telegram_chat(&get("chat"))?.to_owned();
+            Outgoing::Http {
+                url: format!("https://api.telegram.org/bot{token}/sendMessage"),
+                headers: vec![json_type],
+                body: json!({ "chat_id": chat, "text": format!("{}\n{}", m.subject(), m.body) }).to_string(),
+                allow_local_network: false,
+            }
+        }
         "webhook" => {
             let body = json!({ "server": m.server, "event": m.event, "level": level_name(m.level), "title": m.title, "body": m.body, "at": m.at }).to_string();
             let mut headers = vec![json_type];
@@ -654,10 +1016,54 @@ fn build(agent: &Stored, m: &Message) -> Result<Outgoing> {
                 let hex: String = mac.finalize().into_bytes().iter().map(|b| format!("{b:02x}")).collect();
                 headers.push(("X-Enzimos-Signature".into(), format!("sha256={hex}")));
             }
-            Outgoing::Http { url: http_url(&get("url"))?, headers, body }
+            Outgoing::Http {
+                url: validate_http_url(&get("url"), allow_lan, None)?,
+                headers,
+                body,
+                allow_local_network: allow_lan,
+            }
         }
         other => return Err(Error::bad_request("request-invalid", format!("unknown agent kind {other}"))),
     })
+}
+
+/// Custom `ureq` resolver that resolves the destination once, validates EVERY
+/// returned IP against `enzimos_server_protocol::outbound::choose_outbound_ip`,
+/// and hands `ureq` only that single pinned `SocketAddr` (defeating DNS
+/// rebinding while preserving the original hostname for TLS SNI and `Host`).
+#[derive(Debug)]
+struct PinnedResolver {
+    allow_local_network: bool,
+}
+
+impl ureq::unversioned::resolver::Resolver for PinnedResolver {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        _config: &ureq::config::Config,
+        _timeout: ureq::unversioned::transport::NextTimeout,
+    ) -> std::result::Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+        let host = uri
+            .host()
+            .ok_or_else(|| ureq::Error::Other("missing host".into()))?;
+        let port = uri.port_u16().unwrap_or_else(|| match uri.scheme_str() {
+            Some("https") => 443,
+            _ => 80,
+        });
+        let bare = host
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(host);
+        let addrs: Vec<SocketAddr> = (bare, port)
+            .to_socket_addrs()
+            .map_err(ureq::Error::Io)?
+            .collect();
+        let ip = choose_outbound_ip(addrs.iter().map(SocketAddr::ip), self.allow_local_network)
+            .map_err(|msg| ureq::Error::Other(msg.into()))?;
+        let mut out = self.empty();
+        out.push(SocketAddr::new(ip, port));
+        Ok(out)
+    }
 }
 
 /// Sends one message through one agent; the error says what went wrong.
@@ -671,12 +1077,24 @@ async fn deliver(agent: Stored, message: Message) -> std::result::Result<(), Str
 
 fn send(outgoing: Outgoing) -> std::result::Result<(), String> {
     match outgoing {
-        Outgoing::Http { url, headers, body } => {
-            let agent: ureq::Agent = ureq::Agent::config_builder()
+        Outgoing::Http {
+            url,
+            headers,
+            body,
+            allow_local_network,
+        } => {
+            let config = ureq::Agent::config_builder()
                 .timeout_global(Some(Duration::from_secs(20)))
+                .max_redirects(0)
                 .http_status_as_error(false)
-                .build()
-                .into();
+                .build();
+            let agent = ureq::Agent::with_parts(
+                config,
+                ureq::unversioned::transport::DefaultConnector::default(),
+                PinnedResolver {
+                    allow_local_network,
+                },
+            );
             let mut request = agent.post(&url);
             for (k, v) in &headers {
                 request = request.header(k, v);
@@ -699,9 +1117,20 @@ fn send(outgoing: Outgoing) -> std::result::Result<(), String> {
             to,
             subject,
             body,
+            allow_local_network,
         } => {
             use lettre::Transport;
             use lettre::message::header::ContentType;
+            let bare = host
+                .strip_prefix('[')
+                .and_then(|s| s.strip_suffix(']'))
+                .unwrap_or(&host);
+            let addrs: Vec<SocketAddr> = (bare, port)
+                .to_socket_addrs()
+                .map_err(|e| format!("could not resolve SMTP host: {e}"))?
+                .collect();
+            choose_outbound_ip(addrs.iter().map(SocketAddr::ip), allow_local_network)
+                .map_err(str::to_owned)?;
             let mut builder = lettre::Message::builder()
                 .from(from.parse().map_err(|e| format!("{e}"))?)
                 .subject(subject)
@@ -732,7 +1161,7 @@ fn send(outgoing: Outgoing) -> std::result::Result<(), String> {
 }
 
 /// Sends a recorded notification to every agent that takes it, in the
-/// background.
+/// background, with bounded concurrency and per-agent burst rate limiting.
 pub fn dispatch(state: &AppState, event: &str, notification: &Notification) {
     let message = Message {
         server: crate::hostname(),
@@ -744,7 +1173,8 @@ pub fn dispatch(state: &AppState, event: &str, notification: &Notification) {
     };
     let state = state.clone();
     tokio::spawn(async move {
-        let Ok(agents) = state.store.run(|c| all(c)).await else {
+        let sealer = state.sealer.clone();
+        let Ok(agents) = state.store.run(move |c| all(c, &sealer)).await else {
             return;
         };
         for agent in agents
@@ -752,6 +1182,21 @@ pub fn dispatch(state: &AppState, event: &str, notification: &Notification) {
             .filter(|a| a.takes(&message.event, message.level))
         {
             let id = agent.id;
+            if check_rate_limit(
+                &DISPATCH_LIMITER,
+                id,
+                DISPATCH_RATE_WINDOW,
+                DISPATCH_RATE_MAX,
+                Instant::now(),
+            )
+            .is_err()
+            {
+                tracing::warn!(agent = id, "notification rate-limited");
+                continue;
+            }
+            let Ok(_permit) = DISPATCH_SEMAPHORE.acquire().await else {
+                return;
+            };
             let result = deliver(agent, message.clone()).await;
             if let Err(e) = &result {
                 tracing::warn!(agent = id, error = %e, "notification not delivered");
@@ -810,7 +1255,8 @@ pub fn spawn_summary(state: AppState) {
                 body,
                 at: state.now(),
             };
-            let Ok(agents) = state.store.run(|c| all(c)).await else {
+            let sealer = state.sealer.clone();
+            let Ok(agents) = state.store.run(move |c| all(c, &sealer)).await else {
                 continue;
             };
             for agent in agents
@@ -868,6 +1314,26 @@ pub async fn summary(state: &AppState) -> String {
             .count();
         lines.push(format!("Apps: {running} of {} running", installed.len()));
     }
+    if let Ok(vms) = state.system.query("vms").await
+        && let Some(list) = vms["vms"].as_array()
+        && !list.is_empty()
+    {
+        let running = list.iter().filter(|v| v["state"] == "running").count();
+        lines.push(format!("VMs: {running} of {} running", list.len()));
+    }
+    if let Ok(rep) = state.system.query("replication-overview").await
+        && let Some(jobs) = rep["schedules"].as_array()
+        && !jobs.is_empty()
+    {
+        let failed = jobs
+            .iter()
+            .filter(|j| j["lastError"].as_str().is_some_and(|e| !e.is_empty()))
+            .count();
+        lines.push(format!(
+            "Replication: {} schedules, {failed} with errors",
+            jobs.len()
+        ));
+    }
     let since = state.now() - 86_400;
     if let Ok(recent) = state
         .store
@@ -898,6 +1364,7 @@ mod tests {
             name: "a".into(),
             kind: kind.into(),
             enabled: true,
+            allow_local_network: false,
             min_level: NotificationLevel::Warning,
             events: vec!["disks".into()],
             config: config.as_object().unwrap().clone(),
@@ -942,6 +1409,7 @@ mod tests {
             name: "phone".into(),
             kind: "ntfy".into(),
             enabled: true,
+            allow_local_network: false,
             min_level: NotificationLevel::Info,
             events: vec!["pools".into()],
             config: json!({ "server": "https://ntfy.sh", "topic": "u", "token": "" })
@@ -960,6 +1428,7 @@ mod tests {
             name: "phone".into(),
             kind: kind.into(),
             enabled: true,
+            allow_local_network: false,
             min_level: NotificationLevel::Info,
             events: vec!["pools".into()],
             config: config.as_object().unwrap().clone(),
@@ -1064,7 +1533,9 @@ mod tests {
     #[test]
     fn requests_per_service() {
         let m = message(NotificationLevel::Error);
-        let Outgoing::Http { url, headers, body } = build(
+        let Outgoing::Http {
+            url, headers, body, ..
+        } = build(
             &agent(
                 "ntfy",
                 json!({ "server": "https://ntfy.example/", "topic": "home", "token": "tk" }),
@@ -1080,14 +1551,14 @@ mod tests {
                 && headers.contains(&("Authorization".into(), "Bearer tk".into()))
         );
         assert_eq!(body, "5 bad sectors");
-        let Outgoing::Http { url, .. } = build(
-            &agent(
-                "gotify",
-                json!({ "server": "http://10.0.0.2:80", "token": "a b" }),
-            ),
-            &m,
-        )
-        .unwrap() else {
+        let mut lan_gotify = agent(
+            "gotify",
+            json!({ "server": "http://10.0.0.2:80", "token": "a b" }),
+        );
+        // LAN address is refused by default, allowed with explicit opt-in.
+        assert!(build(&lan_gotify, &m).is_err());
+        lan_gotify.allow_local_network = true;
+        let Outgoing::Http { url, .. } = build(&lan_gotify, &m).unwrap() else {
             panic!()
         };
         assert_eq!(url, "http://10.0.0.2:80/message?token=a%20b");
@@ -1170,5 +1641,171 @@ mod tests {
             .collect();
         assert_eq!(signature, format!("sha256={hex}"));
         assert!(body.contains("\"event\":\"disks\"") && body.contains("\"level\":\"warning\""));
+    }
+
+    #[test]
+    fn ssrf_and_host_allowlists_are_enforced() {
+        let m = message(NotificationLevel::Warning);
+        // Loopback, metadata, link-local, localhost, and credentials in URL are
+        // always rejected even with allow_local_network = true.
+        for bad in [
+            "http://127.0.0.1:8080/hook",
+            "http://[::1]:8080/hook",
+            "http://[::ffff:127.0.0.1]/hook",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[::ffff:169.254.169.254]/latest",
+            "http://[fe80::1]/hook",
+            "http://localhost/hook",
+            "http://sub.localhost/hook",
+            "https://user:pass@example.com/hook",
+        ] {
+            let mut a = agent("webhook", json!({ "url": bad }));
+            assert!(build(&a, &m).is_err(), "{bad} default");
+            a.allow_local_network = true;
+            assert!(build(&a, &m).is_err(), "{bad} allow_local_network");
+        }
+        // RFC1918 LAN is refused by default and allowed when opted in.
+        let mut lan_hook = agent("webhook", json!({ "url": "http://192.168.1.50:9000/hook" }));
+        assert!(build(&lan_hook, &m).is_err());
+        lan_hook.allow_local_network = true;
+        assert!(build(&lan_hook, &m).is_ok());
+
+        // Discord and Slack enforce HTTPS + exact host & path allowlists and refuse local opt-in.
+        assert!(
+            build(
+                &agent("discord", json!({ "url": "https://discord.com/api/webhooks/1/tok" })),
+                &m
+            )
+            .is_ok()
+        );
+        assert!(
+            build(
+                &agent("discord", json!({ "url": "https://evil.example/api/webhooks/1/tok" })),
+                &m
+            )
+            .is_err()
+        );
+        assert!(
+            build(
+                &agent("slack", json!({ "url": "https://hooks.slack.com/services/T/B/X" })),
+                &m
+            )
+            .is_ok()
+        );
+        assert!(
+            build(
+                &agent("slack", json!({ "url": "https://evil.example/services/T/B/X" })),
+                &m
+            )
+            .is_err()
+        );
+        let mut bad_discord = request(
+            "discord",
+            json!({ "url": "https://discord.com/api/webhooks/1/tok" }),
+        );
+        bad_discord.allow_local_network = true;
+        assert!(merge(bad_discord, None).is_err());
+
+        // ntfy topic & telegram token/chat injection rejected.
+        assert!(
+            build(
+                &agent("ntfy", json!({ "server": "https://ntfy.sh", "topic": "../admin" })),
+                &m
+            )
+            .is_err()
+        );
+        assert!(
+            build(
+                &agent("telegram", json!({ "token": "123:abc/../../x", "chat": "42" })),
+                &m
+            )
+            .is_err()
+        );
+        // SMTP refuses localhost / loopback / link-local even with allow_local_network.
+        let mut bad_smtp = agent(
+            "smtp",
+            json!({ "host": "127.0.0.1", "from": "a@b.c", "to": "d@e.f" }),
+        );
+        bad_smtp.allow_local_network = true;
+        assert!(build(&bad_smtp, &m).is_err());
+    }
+
+    #[test]
+    fn secrets_are_sealed_at_rest_and_tamper_fails_closed() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let sealer = Sealer::for_tests();
+        let a = agent(
+            "webhook",
+            json!({ "url": "https://hook.example/x", "secret": "super-secret-hmac-key" }),
+        );
+        let id = save(&conn, &a, &sealer).unwrap();
+        // Raw DB row must never contain the plaintext secret.
+        let (raw_config, raw_sealed): (String, Vec<u8>) = conn
+            .query_row(
+                "SELECT config, sealed_secrets FROM notification_agents WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert!(!raw_config.contains("super-secret-hmac-key"));
+        assert!(!raw_sealed.is_empty());
+        assert!(
+            !raw_sealed
+                .windows("super-secret-hmac-key".len())
+                .any(|w| w == b"super-secret-hmac-key")
+        );
+        // Round-trip decrypts cleanly with the right sealer.
+        let loaded = one(&conn, id, &sealer).unwrap().unwrap();
+        assert_eq!(loaded.text("secret"), Some("super-secret-hmac-key"));
+        // Wrong key or tampered ciphertext fails closed.
+        let wrong_sealer = Sealer::for_tests();
+        assert!(one(&conn, id, &wrong_sealer).is_err());
+        let mut tampered = raw_sealed;
+        *tampered.last_mut().unwrap() ^= 1;
+        conn.execute(
+            "UPDATE notification_agents SET sealed_secrets = ?2 WHERE id = ?1",
+            params![id, tampered],
+        )
+        .unwrap();
+        assert!(one(&conn, id, &sealer).is_err());
+    }
+
+    #[test]
+    fn rate_limiter_blocks_burst_and_recovers_after_window() {
+        let map: Mutex<HashMap<i64, Vec<Instant>>> = Mutex::new(HashMap::new());
+        let t0 = Instant::now();
+        for i in 0..TEST_RATE_MAX {
+            assert!(
+                check_rate_limit(
+                    &map,
+                    7,
+                    TEST_RATE_WINDOW,
+                    TEST_RATE_MAX,
+                    t0 + Duration::from_secs(i as u64)
+                )
+                .is_ok()
+            );
+        }
+        let wait = check_rate_limit(
+            &map,
+            7,
+            TEST_RATE_WINDOW,
+            TEST_RATE_MAX,
+            t0 + Duration::from_secs(10),
+        )
+        .unwrap_err();
+        assert!((45..=60).contains(&wait), "wait={wait}");
+        // After window elapses, requests succeed again.
+        assert!(
+            check_rate_limit(
+                &map,
+                7,
+                TEST_RATE_WINDOW,
+                TEST_RATE_MAX,
+                t0 + Duration::from_secs(61)
+            )
+            .is_ok()
+        );
     }
 }

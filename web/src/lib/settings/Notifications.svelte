@@ -29,7 +29,8 @@
     webhook: [{ key: "url", placeholder: "https://example.com/hook" }, { key: "secret", secret: true, optional: true }],
   };
   const KINDS = Object.keys(FIELDS);
-  const EVENTS = ["disks", "temperature", "smart", "burn-in", "pools", "checks", "power", "apps", "updates", "backups", "devices", "system", "summary"];
+  const LAN_KINDS = new Set(["smtp", "ntfy", "gotify", "webhook"]);
+  const EVENTS = ["disks", "temperature", "smart", "burn-in", "pools", "checks", "power", "network", "apps", "automation", "replication", "vms", "updates", "backups", "devices", "system", "summary"];
   const DEFAULT_EVENTS = EVENTS.filter((e) => e !== "summary");
 
   let { load = api.agents, preview }: { load?: () => Promise<NotificationAgent[]>; /** Opens the first agent at once (screenshots). */ preview?: boolean } = $props();
@@ -71,6 +72,7 @@
   let kind = $state("ntfy");
   let name = $state("");
   let enabled = $state(true);
+  let allowLocalNetwork = $state(false);
   let level = $state<NotificationLevel>("warning");
   let events = $state<string[]>([]);
   let config = $state<Record<string, string>>(Object.fromEntries(FIELDS.ntfy.map((f) => [f.key, ""])));
@@ -81,6 +83,7 @@
     kind = agent?.kind ?? "ntfy";
     name = agent?.name ?? "";
     enabled = agent?.enabled ?? true;
+    allowLocalNetwork = agent?.allowLocalNetwork ?? false;
     level = agent?.minLevel ?? "warning";
     events = agent ? [...agent.events] : [...DEFAULT_EVENTS];
     config = Object.fromEntries((FIELDS[kind] ?? []).map((f) => [f.key, (agent?.config?.[f.key] as string | undefined) ?? (f.options ? f.options[0] : "")]));
@@ -88,11 +91,13 @@
     open = true;
   }
   const fields = $derived(FIELDS[kind] ?? []);
+  const supportsLan = $derived(LAN_KINDS.has(kind));
   // Every field of the chosen kind has a value to bind to.
   $effect(() => {
     for (const f of fields) {
       if (config[f.key] === undefined) config[f.key] = f.options ? f.options[0] : "";
     }
+    if (!supportsLan) allowLocalNetwork = false;
   });
   const missing = $derived(
     fields.some((f) => !f.optional && !f.secret && !(config[f.key] ?? "").trim()) ||
@@ -102,7 +107,15 @@
   async function save(thenTest = false) {
     busy = true;
     formError = "";
-    const request = { name: name.trim() || t(`alerts-kind-${kind}`), kind, enabled, minLevel: level, events, config };
+    const request = {
+      name: name.trim() || t(`alerts-kind-${kind}`),
+      kind,
+      enabled,
+      allowLocalNetwork: supportsLan ? allowLocalNetwork : false,
+      minLevel: level,
+      events,
+      config,
+    };
     try {
       const saved = editing ? await api.changeAgent(editing.id, request) : await api.addAgent(request);
       editing = saved;
@@ -209,6 +222,10 @@
       </div>
     </fieldset>
     <div class="line"><span>{t("alerts-enabled")}</span><Switch label={t("alerts-enabled")} bind:checked={enabled} /></div>
+    {#if supportsLan}
+      <div class="line"><span>{t("alerts-allow-lan")}</span><Switch label={t("alerts-allow-lan")} bind:checked={allowLocalNetwork} /></div>
+      {#if allowLocalNetwork}<p class="hint">{t("alerts-allow-lan-warning")}</p>{/if}
+    {/if}
     {#if missing || events.length === 0}<p class="muted">{events.length === 0 ? t("alerts-needs-event") : t("alerts-needs-fields")}</p>{/if}
     {#if formError}<p class="error" role="alert">{formError}</p>{/if}
   </div>

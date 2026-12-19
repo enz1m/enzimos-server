@@ -160,15 +160,27 @@ fn export_api(
         })?
         .collect::<rusqlite::Result<_>>()?;
     let agents: Vec<Value> = conn
-        .prepare("SELECT name, kind, enabled, min_level, events, config FROM notification_agents ORDER BY id")?
+        .prepare("SELECT name, kind, enabled, allow_local_network, min_level, events, config, sealed_secrets FROM notification_agents ORDER BY id")?
         .query_map([], |r| {
+            let mut config: serde_json::Map<String, Value> =
+                serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default();
+            let sealed: Vec<u8> = r.get(7)?;
+            if !sealed.is_empty()
+                && let Some(plain) = open(&sealed)
+                && let Ok(secrets) = serde_json::from_slice::<serde_json::Map<String, Value>>(&plain)
+            {
+                for (k, v) in secrets {
+                    config.insert(k, v);
+                }
+            }
             Ok(json!({
                 "name": r.get::<_, String>(0)?,
                 "kind": r.get::<_, String>(1)?,
                 "enabled": r.get::<_, i64>(2)? != 0,
-                "minLevel": r.get::<_, String>(3)?,
-                "events": r.get::<_, String>(4)?,
-                "config": r.get::<_, String>(5)?,
+                "allowLocalNetwork": r.get::<_, i64>(3)? != 0,
+                "minLevel": r.get::<_, String>(4)?,
+                "events": r.get::<_, String>(5)?,
+                "config": serde_json::to_string(&config).unwrap_or_else(|_| "{}".into()),
             }))
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -477,15 +489,22 @@ fn import_api(
         }
     }
     for g in api["agents"].as_array().into_iter().flatten() {
+        let kind = g["kind"].as_str().unwrap_or_default();
+        let full_config: serde_json::Map<String, Value> =
+            serde_json::from_str(g["config"].as_str().unwrap_or("{}")).unwrap_or_default();
+        let (public_json, sealed_secrets) =
+            crate::alerts::split_and_seal_config(kind, &full_config, sealer);
         tx.execute(
-            "INSERT INTO notification_agents (name, kind, enabled, min_level, events, config) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO notification_agents (name, kind, enabled, allow_local_network, min_level, events, config, sealed_secrets) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 g["name"].as_str().unwrap_or_default(),
-                g["kind"].as_str().unwrap_or_default(),
+                kind,
                 g["enabled"] == true,
+                g["allowLocalNetwork"] == true,
                 g["minLevel"].as_str().unwrap_or("warning"),
                 g["events"].as_str().unwrap_or("[]"),
-                g["config"].as_str().unwrap_or("{}"),
+                public_json,
+                sealed_secrets,
             ],
         )?;
     }
