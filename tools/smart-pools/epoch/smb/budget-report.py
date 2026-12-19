@@ -22,8 +22,10 @@ for line in raw.splitlines():
  if extra:
   group_slack.append(extra)
   assert field(line,'tail')>=reserve+extra+field(line,'data_charge')
- if required>allocated:
-  chunk=reserve-(required-allocated)
+ deficit=field(line,'deficit') if 'deficit=' in line else max(0,required-allocated)
+ assert deficit>=max(0,required-allocated)
+ if deficit:
+  chunk=reserve-deficit
   assert (1<<20)<=chunk<=(1<<30) and chunk%65536==0
   assert field(line,'tail')>=reserve+field(line,'data_charge')
   slack.append(chunk)

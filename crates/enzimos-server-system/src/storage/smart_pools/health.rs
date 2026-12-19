@@ -282,6 +282,18 @@ pub(super) fn safe_tail(tree: &str, sizes: &BTreeMap<u64, u64>) -> Result<u64> {
 /// Estimate only the geometries qualified by the fill tests. Physical gaps
 /// never span an allocated range, even if aggregate space is ample.
 pub fn estimate(p: SmartPreset, tree: &str, space: &SyncedSpace) -> Option<u64> {
+    let (data, floor) = data_and_metadata(p, tree, space)?;
+    (space.free_metadata.checked_sub(space.global_reserve)? >= floor).then_some(data)
+}
+
+/// The dashboard can promise only currently allocated metadata. Admission
+/// can instead reserve the shortfall in verified, paired physical tails.
+/// Neither path may skip the stripe, overlap and statfs checks below.
+pub(super) fn data_and_metadata(
+    p: SmartPreset,
+    tree: &str,
+    space: &SyncedSpace,
+) -> Option<(u64, u64)> {
     const M: u64 = 1 << 20;
     let n = space.device_bytes.len();
     let width = if p == SmartPreset::SuperSafe { 3 } else { 2 };
@@ -348,10 +360,8 @@ pub fn estimate(p: SmartPreset, tree: &str, space: &SyncedSpace) -> Option<u64> 
             64 << 10
         })?)?;
     }
-    if space.free_metadata.checked_sub(space.global_reserve)? < logical / 100 + 8 * M {
-        return None;
-    }
-    Some(((logical / (4 * M)).saturating_sub(2) * 4 * M).min(space.statfs_available))
+    let data = ((logical / (4 * M)).saturating_sub(2) * 4 * M).min(space.statfs_available);
+    Some((data, logical / 100 + 8 * M))
 }
 
 #[cfg(test)]
@@ -412,6 +422,24 @@ mod tests {
             .salvage,
             Salvage::Unknown
         );
+    }
+    #[test]
+    fn production_growth_keeps_the_metadata_target_separate_from_data() {
+        let s = SyncedSpace {
+            device_bytes: BTreeMap::from([(1, 32 << 30), (2, 32 << 30)]),
+            free_data: 0,
+            free_metadata: 256 << 20,
+            global_reserve: 16 << 20,
+            statfs_available: 31 << 30,
+        };
+        let map = tree("RAID1");
+        assert_eq!(estimate(SmartPreset::Safe, &map, &s), None);
+        let (bytes, floor) = data_and_metadata(SmartPreset::Safe, &map, &s).unwrap();
+        assert_eq!(bytes, s.statfs_available);
+        assert!(floor > s.free_metadata);
+        assert!(data_and_metadata(SmartPreset::Safe, &tree("RAID0"), &s).is_none());
+        let overlap = map.replace("offset 3145728", "offset 2097152");
+        assert!(data_and_metadata(SmartPreset::Safe, &overlap, &s).is_none());
     }
     #[test]
     fn estimate_requires_metadata_and_respects_statfs() {

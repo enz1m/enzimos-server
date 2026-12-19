@@ -88,13 +88,17 @@ pub fn assess(
             reserved_extents: held.get(id).copied().unwrap_or_default(),
         })? * placement::EXTENT;
     }
-    let available = health::estimate(home.preset, &live.tree, &space)
+    let (available, floor) = health::data_and_metadata(home.preset, &live.tree, &space)
         .ok_or_else(|| invalid("unverified writer space"))?;
-    let metadata = space
-        .free_metadata
-        .saturating_sub(space.global_reserve)
-        .saturating_sub(8 * MIB);
-    let deficit = charge.metadata.saturating_sub(metadata);
+    // A data LV extension does not itself allocate Btrfs metadata.
+    // Back the larger of the geometry floor and the per-operation charge
+    // (plus protected slack), in addition to the global reserve.
+    let (metadata, deficit) = metadata_budget(
+        space.free_metadata,
+        space.global_reserve,
+        floor,
+        charge.metadata,
+    )?;
     let tail = health::safe_tail(&live.tree, &space.device_bytes)?;
     let reserve = if deficit == 0 {
         0
@@ -155,7 +159,7 @@ pub fn assess(
             preferred_result
         };
     if super::super::readiness::qualification_guest() {
-        tracing::info!(%pool,available,metadata,allocated_metadata,tail,reserve,data_slack,data_charge=charge.data,metadata_charge=charge.metadata,preferred,?result,"Smart admission sample");
+        tracing::info!(%pool,available,metadata,allocated_metadata,deficit,tail,reserve,data_slack,data_charge=charge.data,metadata_charge=charge.metadata,preferred,?result,"Smart admission sample");
     }
     Ok(result)
 }
@@ -185,6 +189,17 @@ fn with_chunk_slack(
         }
     }
     Err(invalid("unstable writer reservation"))
+}
+
+fn metadata_budget(free: u64, global: u64, floor: u64, charge: u64) -> Result<(u64, u64)> {
+    let target = charge
+        .checked_add(8 * MIB)
+        .and_then(|n| global.checked_add(n.max(floor)))
+        .ok_or_else(|| invalid("writer metadata overflow"))?;
+    Ok((
+        free.saturating_sub(global).saturating_sub(8 * MIB),
+        target.saturating_sub(free),
+    ))
 }
 
 // An LV extension increases unallocated space, never allocated metadata.
@@ -284,6 +299,19 @@ impl super::Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn production_floor_and_global_reserve_are_fully_backed() {
+        let floor = 328 * MIB;
+        assert_eq!(
+            metadata_budget(256 * MIB, 16 * MIB, floor, MIB).unwrap(),
+            (232 * MIB, 88 * MIB)
+        );
+        assert_eq!(
+            metadata_budget(2 * MIB, 4 * MIB, 0, MIB).unwrap(),
+            (0, 11 * MIB)
+        );
+        assert!(metadata_budget(1, u64::MAX, floor, 0).is_err());
+    }
     #[test]
     fn overwrites_and_namespace_changes_are_charged_independently() {
         let req = Request::parse(
