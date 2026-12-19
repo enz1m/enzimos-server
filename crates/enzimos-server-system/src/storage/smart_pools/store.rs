@@ -867,6 +867,22 @@ impl Store {
                 Err(_) => return Ok(true),
             }
         }
+        let uc_path = format!("pools/{pool}/unsafe-create-job");
+        if self.journal.exists(&uc_path)? {
+            match self.journal.single::<Option<super::live_change::UnsafeCreateJob>>(&uc_path) {
+                Ok(Some(_)) => return Ok(true),
+                Ok(None) => {}
+                Err(_) => return Ok(true),
+            }
+        }
+        let pa_path = format!("pools/{pool}/parity-attach-job");
+        if self.journal.exists(&pa_path)? {
+            match self.journal.single::<Option<super::parity::ParityAttachJob>>(&pa_path) {
+                Ok(Some(_)) => return Ok(true),
+                Ok(None) => {}
+                Err(_) => return Ok(true),
+            }
+        }
         Ok(false)
     }
 

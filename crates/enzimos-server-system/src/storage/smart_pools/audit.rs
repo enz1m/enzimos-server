@@ -64,7 +64,14 @@ fn walk(
     Ok(())
 }
 fn root(pool: &str, f: &super::Folder) -> Result<File> {
-    let path = super::activation::path(pool, &f.area);
+    root_in_layout(pool, None, f)
+}
+fn root_in_layout(pool: &str, layout: Option<&super::Layout>, f: &super::Folder) -> Result<File> {
+    let path = if let Some(ps) = layout.and_then(|l| l.parity_sets.iter().find(|ps| ps.fs_uuid == f.area)) {
+        super::parity::mount_path(pool, &ps.home_id)
+    } else {
+        super::activation::path(pool, &f.area)
+    };
     require(
         super::linux::mounted(&path, &f.area, 5)?,
         "area unavailable for scan",
@@ -114,7 +121,7 @@ impl Store {
     pub(super) fn scan(&self, revision: &Revision, layout: &Layout, now: i64) -> Result<Scan> {
         let mut folders = BTreeMap::new();
         for f in layout.folders.iter().filter(|f| f.retained_until.is_none()) {
-            folders.insert(f.id.clone(), inspect(&root(&revision.pool, f)?)?);
+            folders.insert(f.id.clone(), inspect(&root_in_layout(&revision.pool, Some(layout), f)?)?);
         }
         let scan = Scan {
             revision: revision.clone(),
@@ -429,6 +436,7 @@ fn readable(uid: u32, owner: u32, mode: u32, directory: bool, acl: Option<&[u8]>
 
 pub(super) fn check_readers(
     pool: &str,
+    layout: &super::Layout,
     folder: &super::Folder,
     users: &BTreeMap<String, String>,
 ) -> Result<()> {
@@ -439,7 +447,7 @@ pub(super) fn check_readers(
         .values()
         .map(|name| share_uid(name))
         .collect::<Result<Vec<_>>>()?;
-    let dir = root(pool, folder)?;
+    let dir = root_in_layout(pool, Some(layout), folder)?;
     let mut buf = vec![0u8; 65536];
     walk(&dir, 0, &mut BTreeSet::new(), &mut |fd, m| {
         let acl = match fs::fgetxattr(fd, "system.posix_acl_access", &mut buf[..]) {

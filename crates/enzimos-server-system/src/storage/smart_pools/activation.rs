@@ -474,6 +474,62 @@ impl Store {
                     }
                 }
             }
+            // M-B3 Blocker 2: reconcile UnsafeCreateJob against decided layout!
+            // Committed -> roll forward & keep dedicated-home admission; uncommitted -> guarded teardown via guard.rs.
+            let ujob_path = format!("pools/{pool}/unsafe-create-job");
+            if self.journal.exists(&ujob_path)?
+                && let Some(ujob) = self
+                    .journal
+                    .single::<Option<super::live_change::UnsafeCreateJob>>(&ujob_path)?
+            {
+                let committed = layout.areas.iter().any(|a| a.fs_uuid == ujob.fs_uuid)
+                    && layout.folders.iter().any(|f| f.id == ujob.folder_id);
+                if committed {
+                    tracing::info!(
+                        pool,
+                        area = %ujob.fs_uuid,
+                        folder = %ujob.folder_id,
+                        "rolling forward committed Unsafe folder after crash before job clear"
+                    );
+                    if let Some(m) = layout
+                        .members
+                        .iter()
+                        .find(|m| m.records_guid == ujob.member_guid)
+                    {
+                        let target = format!("{}/{}", vg(pool, m), ujob.lv_name);
+                        let _ = super::linux::mutate_pv(
+                            m,
+                            "lvchange",
+                            &["--deltag", &ujob.job_tag, &target],
+                        );
+                    }
+                    let mut ledger = self.admission_ledger()?;
+                    let _ = ledger.admit_dedicated_home_with_live_rescue(
+                        super::ledger::DedicatedHomeEntry {
+                            pool: pool.to_owned(),
+                            home_id: ujob.fs_uuid.clone(),
+                            folder_id: ujob.folder_id.clone(),
+                        },
+                    );
+                    self.save_admission_ledger(&ledger)?;
+                    self.journal
+                        .replace(&ujob_path, &None::<super::live_change::UnsafeCreateJob>)?;
+                } else {
+                    tracing::warn!(
+                        pool,
+                        area = %ujob.fs_uuid,
+                        folder = %ujob.folder_id,
+                        "cleaning up uncommitted interrupted Unsafe folder create job via guard.rs"
+                    );
+                    super::live_change::teardown_aborted_unsafe_create(pool, &ujob, &layout)?;
+                    self.journal
+                        .replace(&ujob_path, &None::<super::live_change::UnsafeCreateJob>)?;
+                    let mut ledger = self.admission_ledger()?;
+                    if ledger.release_dedicated_home(&ujob.fs_uuid) {
+                        self.save_admission_ledger(&ledger)?;
+                    }
+                }
+            }
             // R2 & R3: read reclaim-ledger strictly (fail closed if unreadable) and reconcile DeviceChangeJob.
             let djob_path = format!("pools/{pool}/device-change-job");
             let reclaim_path = format!("pools/{pool}/reclaim-ledger");
@@ -774,6 +830,36 @@ impl Store {
                         return Err(we);
                     }
                     tracing::warn!(pool, home = %set.home_id, %e, "parity set kept offline");
+                }
+            }
+            // M-B3 Blocker 1: reconcile ParityAttachJob AFTER parity sets are assembled & mounted!
+            // Committed -> roll forward (NEVER delete committed folder); uncommitted -> guarded subvolume delete.
+            let pajob_path = format!("pools/{pool}/parity-attach-job");
+            if self.journal.exists(&pajob_path)?
+                && let Some(pajob) = self
+                    .journal
+                    .single::<Option<super::parity::ParityAttachJob>>(&pajob_path)?
+            {
+                let committed = layout.folders.iter().any(|f| f.id == pajob.folder_id);
+                if committed {
+                    tracing::info!(
+                        pool,
+                        home = %pajob.home_id,
+                        folder = %pajob.folder_id,
+                        "rolling forward committed parity folder attach after crash before job clear"
+                    );
+                    self.journal
+                        .replace(&pajob_path, &None::<super::parity::ParityAttachJob>)?;
+                } else {
+                    tracing::warn!(
+                        pool,
+                        home = %pajob.home_id,
+                        folder = %pajob.folder_id,
+                        "cleaning up uncommitted interrupted parity folder attach job"
+                    );
+                    super::parity::teardown_aborted_parity_attach(pool, &pajob, &layout)?;
+                    self.journal
+                        .replace(&pajob_path, &None::<super::parity::ParityAttachJob>)?;
                 }
             }
         }

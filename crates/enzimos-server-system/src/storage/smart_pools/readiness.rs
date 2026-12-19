@@ -479,16 +479,26 @@ impl Store {
                 users.insert(uid.clone(), grant.name_at_grant.clone());
             }
         }
-        let a = layout
-            .areas
+        let (source, is_parity) = if let Some(a) = layout.areas.iter().find(|a| a.fs_uuid == f.area) {
+            let home = super::activation::path(&revision.pool, &f.area);
+            require(mounted(&home, &f.area, 5)?, "area unavailable")?;
+            let verified = super::activation::probe(&revision.pool, layout, a)?;
+            require(verified.status.readable, "unreadable folder")?;
+            (verified.source, false)
+        } else if let Some(ps) = layout
+            .parity_sets
             .iter()
-            .find(|a| a.fs_uuid == f.area)
-            .ok_or_else(|| invalid("missing home"))?;
-        let home = super::activation::path(&revision.pool, &f.area);
-        require(mounted(&home, &f.area, 5)?, "area unavailable")?;
-        let verified = super::activation::probe(&revision.pool, layout, a)?;
-        require(verified.status.readable, "unreadable folder")?;
-        let editors = if editing_available()
+            .find(|ps| ps.fs_uuid == f.area)
+        {
+            let home = super::parity::mount_path(&revision.pool, &ps.home_id);
+            require(mounted(&home, &f.area, 5)?, "parity set unavailable")?;
+            let md = super::parity::md_device_path(&revision.pool, &ps.home_id);
+            (md, true)
+        } else {
+            return Err(invalid("missing home"));
+        };
+        let editors = if !is_parity
+            && editing_available()
             && super::writers::cohort::Cohort::lookup(&revision.pool).is_some_and(|c| {
                 c.head().is_ok_and(|h| h == *revision) && c.area == f.area && c.permits_folder(id)
             }) {
@@ -522,7 +532,7 @@ impl Store {
             return Ok(());
         }
         if editors.is_empty() {
-            super::audit::check_readers(&revision.pool, f, &users)?;
+            super::audit::check_readers(&revision.pool, layout, f, &users)?;
         }
         let path = target(&layout.name, &f.name);
         {
@@ -552,7 +562,7 @@ impl Store {
                     "btrfs",
                     "-o",
                     &format!("{mode},nodev,nosuid,noexec,subvolid={}", f.subvolume_id),
-                    &verified.source,
+                    &source,
                     &path,
                 ],
             )?;
@@ -676,14 +686,20 @@ impl Store {
                 && self.pending_job(&base.pool)?.is_none(),
             "pool changed",
         )?;
+        let f_snap = layout
+            .folders
+            .iter()
+            .find(|f| f.id == folder && f.retained_until.is_none())
+            .ok_or_else(|| invalid("missing folder"))?
+            .clone();
+        if params.get("editors").is_none() {
+            super::audit::check_readers(&base.pool, &layout, &f_snap, users)?;
+        }
         let f = layout
             .folders
             .iter_mut()
             .find(|f| f.id == folder && f.retained_until.is_none())
             .ok_or_else(|| invalid("missing folder"))?;
-        if params.get("editors").is_none() {
-            super::audit::check_readers(&base.pool, f, users)?;
-        }
         stop(folder)?;
         let mut editors = BTreeSet::new();
         if let Some(names) = params["editors"].as_array() {

@@ -59,6 +59,61 @@ pub struct ParityCreateJob {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub enum ParityAttachPhase {
+    Creating,
+    Committing,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ParityAttachJob {
+    pub pool: String,
+    pub home_id: String,
+    pub fs_uuid: String,
+    pub folder_id: String,
+    pub folder_name: String,
+    pub subvolume_id: Option<u64>,
+    pub subvolume_uuid: Option<String>,
+    pub phase: ParityAttachPhase,
+}
+
+/// Guarded rollback for an uncommitted Path A parity folder attach job.
+/// Verifies that the target folder is NOT in `committed_layout`, verifies the exact parity
+/// mount `fs_uuid`, and verifies recorded subvolume identity before deleting `f{folder_id}`.
+pub fn teardown_aborted_parity_attach(
+    pool: &str,
+    job: &ParityAttachJob,
+    committed_layout: &super::Layout,
+) -> Result<()> {
+    require(
+        !committed_layout
+            .folders
+            .iter()
+            .any(|f| f.id == job.folder_id),
+        "refusing parity attach teardown: folder is already committed in decided layout",
+    )?;
+    let dir = mount_path(pool, &job.home_id);
+    require(
+        super::linux::mounted_rw_timeout(&dir, &job.fs_uuid, std::time::Duration::from_secs(5))?,
+        "refusing parity attach teardown while parity set is not mounted writable",
+    )?;
+    let subvol_path = format!("{dir}/f{}", job.folder_id);
+    let Some((actual_id, actual_uuid)) = super::folders::identity(&subvol_path)? else {
+        return Ok(());
+    };
+    if let (Some(exp_id), Some(exp_uuid)) = (job.subvolume_id, job.subvolume_uuid.as_deref()) {
+        require(
+            actual_id == exp_id && actual_uuid == exp_uuid,
+            "refusing parity attach teardown: subvolume identity mismatch",
+        )?;
+    }
+    command("btrfs", &["subvolume", "delete", "--commit-after", &subvol_path])?;
+    command("btrfs", &["filesystem", "sync", &dir])?;
+    Ok(())
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct ZeroProofProgress {
     pub lv_uuid: String,
     pub dm_uuid: String,

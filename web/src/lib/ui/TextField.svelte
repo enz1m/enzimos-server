@@ -4,6 +4,7 @@
     label,
     placeholder,
     type = "text",
+    inputmode,
     autocomplete,
     hint,
     error,
@@ -12,6 +13,7 @@
     label: string;
     placeholder?: string;
     type?: "text" | "password" | "email" | "url" | "number";
+    inputmode?: "none" | "text" | "tel" | "url" | "email" | "numeric" | "decimal" | "search";
     autocomplete?: AutoFill;
     /** Help shown under the field until there is an error. */
     hint?: string;
@@ -22,8 +24,8 @@
 
 <div class="field" class:invalid={!!error}>
   <label for={id}>{label}</label>
-  <input {id} {type} {placeholder} {autocomplete} bind:value aria-invalid={!!error} aria-describedby={error || hint ? `${id}-note` : undefined} />
-  {#if error}<span class="error" id="{id}-note">{error}</span>{:else if hint}<span class="hint" id="{id}-note">{hint}</span>{/if}
+  <input {id} {type} {inputmode} {placeholder} {autocomplete} bind:value aria-invalid={!!error} aria-describedby={error || hint ? `${id}-note` : undefined} />
+  {#if error}<span class="error" id="{id}-note" role="alert">{error}</span>{:else if hint}<span class="hint" id="{id}-note">{hint}</span>{/if}
 </div>
 
 <style>

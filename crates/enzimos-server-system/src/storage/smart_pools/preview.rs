@@ -15,8 +15,11 @@ use std::collections::{BTreeMap, BTreeSet};
 /// from the 1 TiB (2^40 B) parity member size cap.
 pub const DECIMAL_TB: u64 = 1_000_000_000_000;
 
-/// Default maximum fixed-size parity member (1 TiB).
+/// Default maximum fixed-size parity member (1 TiB = 1,024 GiB).
 pub const MAX_PARITY_MEMBER_BYTES: u64 = 1u64 << 40;
+
+/// Maximum initial size for an Unsafe single-disk folder (16 TiB = 16,384 GiB).
+pub const MAX_UNSAFE_BYTES: u64 = 16u64 << 40;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -287,6 +290,42 @@ pub fn preview(
                 host.dedicated_homes_max, host.dedicated_homes_used
             ),
         });
+    }
+
+    // M-B3 Design Blocker 1: validate requested initial allocation size against recipe ceiling
+    // AND against participating disks' allocatable bytes (after recovery reserve).
+    if matches!(op, PreviewOp::CreateFolder) && requested_bytes > 0 {
+        match policy.recipe {
+            Recipe::Parity { .. } => {
+                if !((256 << 20)..=MAX_PARITY_MEMBER_BYTES).contains(&requested_bytes) {
+                    refusals.push(PolicyRefusal {
+                        code: "parity-member-size".into(),
+                        message: "Initial size per disk must be between 1 GiB and 1,024 GiB for distributed parity.".into(),
+                    });
+                } else if chosen.iter().any(|d| d.allocatable_bytes < requested_bytes) {
+                    refusals.push(PolicyRefusal {
+                        code: "insufficient-space".into(),
+                        message: "Selected per-disk size exceeds available space on one or more chosen disks (after recovery reserve).".into(),
+                    });
+                }
+            }
+            Recipe::Single => {
+                if !((256 << 20)..=MAX_UNSAFE_BYTES).contains(&requested_bytes) {
+                    refusals.push(PolicyRefusal {
+                        code: "unsafe-size".into(),
+                        message: "Initial folder size must be between 1 GiB and 16,384 GiB.".into(),
+                    });
+                } else if let Some(d) = chosen.first()
+                    && d.allocatable_bytes < requested_bytes
+                {
+                    refusals.push(PolicyRefusal {
+                        code: "insufficient-space".into(),
+                        message: "Selected size exceeds available space on the chosen disk (after recovery reserve).".into(),
+                    });
+                }
+            }
+            _ => {}
+        }
     }
 
     if policy.requires_unprotected_confirmation() {

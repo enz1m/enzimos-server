@@ -35,6 +35,20 @@ fn pool(params: &Value) -> Result<&str> {
         .ok_or_else(|| invalid("invalid pool ID"))
 }
 
+fn parse_journal_mib(params: &Value) -> Result<u32> {
+    let j_u64 = match params.get("journalMiB") {
+        None | Some(Value::Null) => super::parity::DEFAULT_JOURNAL_BYTES >> 20,
+        Some(v) => v
+            .as_u64()
+            .ok_or_else(|| invalid("invalid integrity journal size (must be 4 or 8 MiB)"))?,
+    };
+    require(
+        j_u64 == 4 || j_u64 == 8,
+        "unsupported integrity journal size (only 4 MiB and 8 MiB are qualified)",
+    )?;
+    Ok(j_u64 as u32)
+}
+
 #[derive(Clone)]
 struct Operation {
     kind: &'static str,
@@ -474,15 +488,9 @@ impl Operation {
         } else if self.kind == "smart-unsafe-folder-create" {
             s.check_pool_admitted(id)?;
             require(
-                !super::pool_busy(id),
+                !super::pool_busy(id) && !s.has_active_job(id)?,
                 "pool is busy with another operation; retry once idle",
             )?;
-            let pjob_path = format!("pools/{id}/parity-create-job");
-            if s.journal.exists(&pjob_path)? {
-                let active_job: Option<super::parity::ParityCreateJob> =
-                    s.journal.single(&pjob_path)?;
-                require(active_job.is_none(), "another parity create job is already in flight")?;
-            }
             let fname = params["name"]
                 .as_str()
                 .filter(|v| crate::storage::valid_name(v))
@@ -596,15 +604,9 @@ impl Operation {
                 "pool parity sets are quarantined by admission fence; refusing parity folder creation",
             )?;
             require(
-                !super::pool_busy(id),
+                !super::pool_busy(id) && !s.has_active_job(id)?,
                 "pool is busy with another operation; retry once idle",
             )?;
-            let pjob_path = format!("pools/{id}/parity-create-job");
-            if s.journal.exists(&pjob_path)? {
-                let active_job: Option<super::parity::ParityCreateJob> =
-                    s.journal.single(&pjob_path)?;
-                require(active_job.is_none(), "another parity create job is already in flight")?;
-            }
             let fname = params["name"]
                 .as_str()
                 .filter(|v| crate::storage::valid_name(v))
@@ -682,6 +684,9 @@ impl Operation {
                     )?,
                     "matching parity set is not mounted writable",
                 )?;
+                // M-B3 Blocker 4: prove live md redundancy (degraded == 0, no failed/missing legs) before attach!
+                let md = super::parity::md_device_path(id, &ps.home_id);
+                super::parity::verify_running_md_geometry(id, &md, ps, ps.members.len(), true)?;
                 projected.folders.push(super::records::Folder {
                     id: "00000000000000000000000000000000".into(),
                     name: fname.to_owned(),
@@ -698,14 +703,7 @@ impl Operation {
                 let member_bytes = params["memberBytes"]
                     .as_u64()
                     .ok_or_else(|| invalid("missing memberBytes for new parity set"))?;
-                let j_u64 = params["journalMiB"]
-                    .as_u64()
-                    .unwrap_or(super::parity::DEFAULT_JOURNAL_BYTES >> 20);
-                require(
-                    j_u64 == 4 || j_u64 == 8,
-                    "unsupported integrity journal size (only 4 MiB and 8 MiB are qualified)",
-                )?;
-                let journal_mib = j_u64 as u32;
+                let journal_mib = parse_journal_mib(params)?;
                 require(
                     ((256 << 20)..=super::preview::MAX_PARITY_MEMBER_BYTES).contains(&member_bytes)
                         && member_bytes.is_multiple_of(super::placement::EXTENT),
@@ -1216,7 +1214,7 @@ impl Operation {
                         .iter()
                         .find(|f| f.id == folder)
                         .ok_or_else(|| invalid("missing folder"))?;
-                    super::audit::check_readers(id, home, &accounts)?;
+                    super::audit::check_readers(id, &layout, home, &accounts)?;
                 }
                 let retiring = super::writers::cohort::Cohort::lookup(id);
                 if let Some(c) = &retiring {
@@ -1514,6 +1512,7 @@ impl Operation {
                 let fs_uuid = super::provision::guid()?;
                 let folder_id = super::nonce()?;
                 let lv_name = format!("a{fs_uuid}");
+                let job_tag = format!("enz_uc_{folder_id}");
                 let vg_name = super::provision::vg(id, &member);
                 let lv_path = super::activation::lv_path(id, &member, &fs_uuid);
                 let dir = super::activation::path(id, &fs_uuid);
@@ -1525,7 +1524,20 @@ impl Operation {
                     media: super::policy::MediaFilter::Any,
                     cache: None,
                 };
-                // Admit dedicated home in host-wide ledger BEFORE allocating extents.
+                // M-B3 Blocker 2: admit dedicated home AND persist durable UnsafeCreateJob BEFORE lvcreate!
+                let ujob_path = format!("pools/{id}/unsafe-create-job");
+                let mut ujob = super::live_change::UnsafeCreateJob {
+                    pool: id.to_owned(),
+                    fs_uuid: fs_uuid.clone(),
+                    folder_id: folder_id.clone(),
+                    folder_name: fname.clone(),
+                    member_guid: member_guid.clone(),
+                    bytes,
+                    lv_name: lv_name.clone(),
+                    job_tag: job_tag.clone(),
+                    lv_uuid: None,
+                    phase: super::live_change::UnsafeCreatePhase::Provisioning,
+                };
                 let mut ledger = s.admission_ledger()?;
                 ledger.admit_dedicated_home_with_live_rescue(
                     super::ledger::DedicatedHomeEntry {
@@ -1535,41 +1547,13 @@ impl Operation {
                     },
                 )?;
                 s.save_admission_ledger(&ledger)?;
+                s.journal.replace(&ujob_path, &Some(&ujob))?;
 
-                let members_snapshot = layout.members.clone();
                 let layout_snapshot = layout.clone();
                 let mount_clone = self.mount.clone();
                 let wait_dur = std::time::Duration::from_secs(5);
                 drop(s);
                 drop(priority);
-
-                let teardown_unsafe = |pool_id: &str| -> Result<()> {
-                    super::guard::verified_unmount_opt(&dir, Some(&fs_uuid), Some(&lv_path))?;
-                    let allowed = BTreeSet::from([member_guid.clone()]);
-                    let discovered = super::guard::inventory_job_lvs(
-                        pool_id,
-                        &members_snapshot,
-                        &allowed,
-                        &lv_name,
-                        None,
-                        &std::collections::BTreeMap::new(),
-                    )?;
-                    if !discovered.is_empty() {
-                        let removals = super::guard::validate_lv_removal_batch(
-                            pool_id,
-                            &members_snapshot,
-                            &allowed,
-                            &lv_name,
-                            Some("enz_lv"),
-                            &std::collections::BTreeMap::new(),
-                            &discovered,
-                            Some(&layout_snapshot),
-                            None,
-                        )?;
-                        super::guard::execute_validated_lv_removals(&members_snapshot, &removals)?;
-                    }
-                    Ok(())
-                };
 
                 let build_res: Result<(super::records::Area, super::records::Folder)> = (|| {
                     super::linux::mutate_pv(
@@ -1587,9 +1571,23 @@ impl Operation {
                             &extents.to_string(),
                             "--addtag",
                             "enz_lv",
+                            "--addtag",
+                            &job_tag,
                             &vg_name,
                         ],
                     )?;
+                    let lv_uuid = super::linux::lvm(
+                        "lvs",
+                        &["--noheadings", "-o", "lv_uuid", &format!("{vg_name}/{lv_name}")],
+                    )?
+                    .trim()
+                    .to_owned();
+                    require(!lv_uuid.is_empty(), "missing lv_uuid for new Unsafe leg")?;
+                    ujob.lv_uuid = Some(lv_uuid);
+                    {
+                        let st = Store::open_wait(mount_clone.clone(), wait_dur)?;
+                        st.journal.replace(&ujob_path, &Some(&ujob))?;
+                    }
                     super::failpoint("unsafe-folder-after-lv")?;
                     super::linux::command(
                         "mkfs.btrfs",
@@ -1623,8 +1621,14 @@ impl Operation {
                     verified.mount("subvolid=5", &dir)?;
                     let subvol_path = format!("{dir}/f{folder_id}");
                     super::linux::command("btrfs", &["subvolume", "create", &subvol_path])?;
+                    super::linux::command("btrfs", &["filesystem", "sync", &dir])?;
                     let (subvolume_id, subvolume_uuid) = super::folders::identity(&subvol_path)?
                         .ok_or_else(|| invalid("unreadable new Unsafe folder subvolume"))?;
+                    ujob.phase = super::live_change::UnsafeCreatePhase::Committing;
+                    {
+                        let st = Store::open_wait(mount_clone.clone(), wait_dur)?;
+                        st.journal.replace(&ujob_path, &Some(&ujob))?;
+                    }
                     super::failpoint("unsafe-folder-before-commit")?;
                     let folder = super::records::Folder {
                         id: folder_id.clone(),
@@ -1643,15 +1647,27 @@ impl Operation {
                 let (area, folder) = match build_res {
                     Ok(pair) => pair,
                     Err(e) => {
-                        let cleaned = teardown_unsafe(id);
+                        let cleaned = super::live_change::teardown_aborted_unsafe_create(
+                            id,
+                            &ujob,
+                            &layout_snapshot,
+                        );
                         if cleaned.is_ok()
                             && let Ok(mut st) = Store::open_wait(mount_clone, wait_dur)
-                            && let Ok(mut l) = st.admission_ledger()
-                            && l.release_dedicated_home(&fs_uuid)
                         {
-                            let _ = st.save_admission_ledger(&l);
+                            let _ = st
+                                .journal
+                                .replace(&ujob_path, &None::<super::live_change::UnsafeCreateJob>);
+                            if let Ok(mut l) = st.admission_ledger()
+                                && l.release_dedicated_home(&fs_uuid)
+                            {
+                                let _ = st.save_admission_ledger(&l);
+                            }
+                            super::store::set_cached_pool_pending_job(
+                                id,
+                                st.has_active_job(id).unwrap_or(true),
+                            );
                         }
-                        super::store::set_cached_pool_pending_job(id, false);
                         return Err(e);
                     }
                 };
@@ -1659,12 +1675,21 @@ impl Operation {
                 let mut s = Store::open_wait(self.mount.clone(), wait_dur)?;
                 let live_h = s.history(id)?;
                 if live_h.tip() != Some(&base) {
-                    teardown_unsafe(id)?;
+                    super::live_change::teardown_aborted_unsafe_create(
+                        id,
+                        &ujob,
+                        &layout_snapshot,
+                    )?;
+                    s.journal
+                        .replace(&ujob_path, &None::<super::live_change::UnsafeCreateJob>)?;
                     let mut l = s.admission_ledger()?;
                     if l.release_dedicated_home(&fs_uuid) {
                         s.save_admission_ledger(&l)?;
                     }
-                    super::store::set_cached_pool_pending_job(id, false);
+                    super::store::set_cached_pool_pending_job(
+                        id,
+                        s.has_active_job(id).unwrap_or(true),
+                    );
                     return Err(invalid("pool layout changed during Unsafe folder creation"));
                 }
                 let mut next = layout.clone();
@@ -1685,7 +1710,18 @@ impl Operation {
                     &next,
                     &disks,
                 )?;
-                super::store::set_cached_pool_pending_job(id, false);
+                super::failpoint("unsafe-folder-after-commit")?;
+                let _ = super::linux::mutate_pv(
+                    &member,
+                    "lvchange",
+                    &["--deltag", &job_tag, &format!("{vg_name}/{lv_name}")],
+                );
+                s.journal
+                    .replace(&ujob_path, &None::<super::live_change::UnsafeCreateJob>)?;
+                super::store::set_cached_pool_pending_job(
+                    id,
+                    s.has_active_job(id).unwrap_or(true),
+                );
                 return Ok(json!({
                     "pool": id,
                     "folder": folder.id,
@@ -1740,22 +1776,47 @@ impl Operation {
                         )?,
                         "matching parity set is not mounted writable",
                     )?;
+                    // M-B3 Blocker 4: prove live md redundancy (degraded == 0, no failed/missing legs) before attach!
+                    let md = super::parity::md_device_path(id, &ps.home_id);
+                    super::parity::verify_running_md_geometry(id, &md, &ps, ps.members.len(), true)?;
+                    // M-B3 Blocker 1: persist durable ParityAttachJob BEFORE creating subvolume!
+                    let pajob_path = format!("pools/{id}/parity-attach-job");
+                    let mut pajob = super::parity::ParityAttachJob {
+                        pool: id.to_owned(),
+                        home_id: ps.home_id.clone(),
+                        fs_uuid: ps.fs_uuid.clone(),
+                        folder_id: folder_id.clone(),
+                        folder_name: fname.clone(),
+                        subvolume_id: None,
+                        subvolume_uuid: None,
+                        phase: super::parity::ParityAttachPhase::Creating,
+                    };
+                    s.journal.replace(&pajob_path, &Some(&pajob))?;
                     let subvol_path = format!("{dir}/f{folder_id}");
                     let subvol_res: Result<(u64, String)> = (|| {
                         super::linux::command("btrfs", &["subvolume", "create", &subvol_path])?;
+                        super::linux::command("btrfs", &["filesystem", "sync", &dir])?;
                         let ident = super::folders::identity(&subvol_path)?
                             .ok_or_else(|| invalid("unreadable parity folder subvolume"))?;
+                        pajob.subvolume_id = Some(ident.0);
+                        pajob.subvolume_uuid = Some(ident.1.clone());
+                        pajob.phase = super::parity::ParityAttachPhase::Committing;
+                        s.journal.replace(&pajob_path, &Some(&pajob))?;
                         super::failpoint("parity-folder-before-commit")?;
                         Ok(ident)
                     })();
                     let (subvolume_id, subvolume_uuid) = match subvol_res {
                         Ok(ident) => ident,
                         Err(e) => {
-                            let _ = super::linux::command(
-                                "btrfs",
-                                &["subvolume", "delete", "--commit-after", &subvol_path],
+                            if super::parity::teardown_aborted_parity_attach(id, &pajob, &layout).is_ok() {
+                                let _ = s
+                                    .journal
+                                    .replace(&pajob_path, &None::<super::parity::ParityAttachJob>);
+                            }
+                            super::store::set_cached_pool_pending_job(
+                                id,
+                                s.has_active_job(id).unwrap_or(true),
                             );
-                            super::store::set_cached_pool_pending_job(id, false);
                             return Err(e);
                         }
                     };
@@ -1789,15 +1850,64 @@ impl Operation {
                     ) {
                         Ok(r) => r,
                         Err(e) => {
-                            let _ = super::linux::command(
-                                "btrfs",
-                                &["subvolume", "delete", "--commit-after", &subvol_path],
+                            // M-B3 Blocker 1: NEVER blindly delete after commit error!
+                            // Resolve decided layout first: roll forward if decided, retain if ambiguous,
+                            // delete ONLY when proven uncommitted.
+                            if let Ok(decided) = s.verified_layout(id) {
+                                if decided.folders.iter().any(|f| f.id == folder.id) {
+                                    tracing::warn!(
+                                        pool = id,
+                                        folder = %folder.id,
+                                        %e,
+                                        "Path A commit returned error after Decide; rolling forward committed folder"
+                                    );
+                                    let _ = s.journal.replace(
+                                        &pajob_path,
+                                        &None::<super::parity::ParityAttachJob>,
+                                    );
+                                    super::store::set_cached_pool_pending_job(
+                                        id,
+                                        s.has_active_job(id).unwrap_or(true),
+                                    );
+                                    let generation = s
+                                        .history(id)
+                                        .ok()
+                                        .and_then(|h| h.tip().map(|t| t.generation))
+                                        .unwrap_or(base.generation + 1);
+                                    return Ok(json!({
+                                        "pool": id,
+                                        "folder": folder.id,
+                                        "name": folder.name,
+                                        "homeId": ps.home_id,
+                                        "area": ps.fs_uuid,
+                                        "members": selected,
+                                        "createdNewSet": false,
+                                        "generation": generation,
+                                    }));
+                                }
+                                if super::parity::teardown_aborted_parity_attach(id, &pajob, &decided)
+                                    .is_ok()
+                                {
+                                    let _ = s.journal.replace(
+                                        &pajob_path,
+                                        &None::<super::parity::ParityAttachJob>,
+                                    );
+                                }
+                            }
+                            super::store::set_cached_pool_pending_job(
+                                id,
+                                s.has_active_job(id).unwrap_or(true),
                             );
-                            super::store::set_cached_pool_pending_job(id, false);
                             return Err(e);
                         }
                     };
-                    super::store::set_cached_pool_pending_job(id, false);
+                    super::failpoint("parity-folder-after-commit")?;
+                    s.journal
+                        .replace(&pajob_path, &None::<super::parity::ParityAttachJob>)?;
+                    super::store::set_cached_pool_pending_job(
+                        id,
+                        s.has_active_job(id).unwrap_or(true),
+                    );
                     return Ok(json!({
                         "pool": id,
                         "folder": folder.id,
@@ -1814,14 +1924,7 @@ impl Operation {
                 let member_bytes = params["memberBytes"]
                     .as_u64()
                     .ok_or_else(|| invalid("missing memberBytes"))?;
-                let j_u64 = params["journalMiB"]
-                    .as_u64()
-                    .unwrap_or(super::parity::DEFAULT_JOURNAL_BYTES >> 20);
-                require(
-                    j_u64 == 4 || j_u64 == 8,
-                    "unsupported integrity journal size (only 4 MiB and 8 MiB are qualified)",
-                )?;
-                let journal_mib = j_u64 as u32;
+                let journal_mib = parse_journal_mib(params)?;
                 let journal_bytes = u64::from(journal_mib) << 20;
                 let home_id = super::nonce()?;
                 let folder_id = super::nonce()?;
@@ -1925,6 +2028,7 @@ impl Operation {
                     let dir = super::parity::mount_path(id, &home_id);
                     let subvol_path = format!("{dir}/f{folder_id}");
                     super::linux::command("btrfs", &["subvolume", "create", &subvol_path])?;
+                    super::linux::command("btrfs", &["filesystem", "sync", &dir])?;
                     let (subvolume_id, subvolume_uuid) = super::folders::identity(&subvol_path)?
                         .ok_or_else(|| invalid("unreadable new parity folder subvolume"))?;
                     super::failpoint("parity-create-before-commit")?;
@@ -3943,4 +4047,87 @@ fn providers_only_exist_with_a_trusted_mount() {
     assert!(r.get("smart-unsafe-folder-create").is_some());
     assert!(r.get("smart-parity-folder-create").is_some());
     assert!(r.get("pool-create").is_none());
+}
+
+#[test]
+fn journal_mib_parser_rejects_malformed_values() {
+    assert_eq!(parse_journal_mib(&json!({})).unwrap(), 8);
+    assert_eq!(parse_journal_mib(&json!({"journalMiB": null})).unwrap(), 8);
+    assert_eq!(parse_journal_mib(&json!({"journalMiB": 4})).unwrap(), 4);
+    assert_eq!(parse_journal_mib(&json!({"journalMiB": 8})).unwrap(), 8);
+    assert!(parse_journal_mib(&json!({"journalMiB": "8"})).is_err());
+    assert!(parse_journal_mib(&json!({"journalMiB": 16})).is_err());
+    assert!(parse_journal_mib(&json!({"journalMiB": -4})).is_err());
+}
+
+#[test]
+fn preview_enforces_parity_and_unsafe_requested_size_limits() {
+    use super::ledger::HostBudget;
+    use super::policy::{DiskScope, LayoutPolicy, MediaFilter, Recipe};
+    use super::preview::{DiskSnapshot, MediaKind, PoolSnapshot, PreviewOp, preview};
+    let snap = PoolSnapshot {
+        pool_id: "p1".into(),
+        generation: 1,
+        captured_at: 100,
+        healthy: true,
+        active_members: (1..=3)
+            .map(|i| DiskSnapshot {
+                member_guid: format!("00000000-0000-4000-8000-00000000000{i}"),
+                model: "HDD".into(),
+                serial: format!("S{i}"),
+                size_bytes: 4u64 << 40,
+                allocatable_bytes: 2u64 << 40,
+                reserved_bytes: 0,
+                free_extents: Some((2u64 << 40) / super::placement::EXTENT),
+                media: MediaKind::Hdd,
+                perf: None,
+            })
+            .collect(),
+        retired_members: BTreeSet::new(),
+        folders: vec![],
+        physical_units_used: 0,
+        physical_units_cap: 512,
+        has_pending_allocations: false,
+    };
+    let host = HostBudget {
+        default_journal_mib: 4,
+        max_total_slices: 20,
+        reserved_for_recovery: 4,
+        sellable_slices: 16,
+        slices_in_use: 0,
+        slices_preparing: 0,
+        slices_available: 16,
+        dedicated_homes_used: 0,
+        dedicated_homes_max: 8,
+        estimated_ram_mib: 128,
+        ram_budget_mib: 2048,
+    };
+    let parity = LayoutPolicy {
+        recipe: Recipe::Parity { p: 1 },
+        scope: DiskScope::Auto,
+        media: MediaFilter::Any,
+        cache: None,
+    };
+    // 1,024 GiB is allowed on 2 TiB free disks
+    let ok = preview(&snap, &host, &PreviewOp::CreateFolder, &parity, 1024u64 << 30);
+    assert!(ok.valid, "{:?}", ok.refusals);
+    // 1,025 GiB exceeds parity member ceiling (1,024 GiB)
+    let too_big = preview(&snap, &host, &PreviewOp::CreateFolder, &parity, 1025u64 << 30);
+    assert!(!too_big.valid);
+    assert!(too_big.refusals.iter().any(|r| r.code == "parity-member-size"));
+    // Undersized disk refused
+    let mut small = snap.clone();
+    small.active_members[0].allocatable_bytes = 8u64 << 30;
+    let no_fit = preview(&small, &host, &PreviewOp::CreateFolder, &parity, 16u64 << 30);
+    assert!(!no_fit.valid);
+    assert!(no_fit.refusals.iter().any(|r| r.code == "insufficient-space"));
+    // Unsafe allows > 1,024 GiB up to 16,384 GiB when disk fits
+    let unsafe_pol = LayoutPolicy {
+        recipe: Recipe::Single,
+        scope: DiskScope::Auto,
+        media: MediaFilter::Any,
+        cache: None,
+    };
+    let ok_unsafe = preview(&snap, &host, &PreviewOp::CreateFolder, &unsafe_pol, 1500u64 << 30);
+    assert!(ok_unsafe.valid, "{:?}", ok_unsafe.refusals);
 }

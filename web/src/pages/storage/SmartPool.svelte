@@ -198,7 +198,7 @@
     if (!res || res.pool !== pool.pool || res.homeId !== homeId || res.state !== "ready" || res.writable !== true) {
       throw new Error("Verification did not confirm writable return to service; parity set remains read-only.");
     }
-    poolNotice = `Parity set ${homeId.slice(0, 8)} verified and returned to writable service — saving is available again.`;
+    poolNotice = `Parity set ${homeId.slice(0, 8)} verified and returned to writable service — local server writes are available again (SMB remains read-only).`;
     message = poolNotice;
   }
   async function handleBannerAction(b: { actionKind?: string; homeId?: string }) {
@@ -777,9 +777,9 @@
           : "File coverage not checked"}
       </p>
       {#if paritySet}
-        <p>Distributed parity folders are read-only over SMB. People can open and copy files, but cannot save changes here.</p>
+        <p>Distributed parity folders are read-only over SMB. People can open and copy files, but cannot save changes over the network.</p>
       {:else if area?.preset === "superSafe" || area?.preset === "fast"}
-        <p>{folderLayoutLabel} folders are read-only over SMB. People can open and copy files, but cannot save changes here.</p>
+        <p>{folderLayoutLabel} folders are read-only over SMB. People can open and copy files, but cannot save changes over the network.</p>
       {/if}
       <p>
         {folder.publication?.length

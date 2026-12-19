@@ -49,6 +49,84 @@ pub enum RecoveryAction {
     PublishNewHomeForward,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum UnsafeCreatePhase {
+    Provisioning,
+    Committing,
+}
+
+/// Durable intent job persisted BEFORE `lvcreate` for `smart-unsafe-folder-create`.
+/// Ensures a hard crash right after `lvcreate` or `mkfs.btrfs` can never strand an LV
+/// or leak a dedicated-home ledger charge.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UnsafeCreateJob {
+    pub pool: String,
+    pub fs_uuid: String,
+    pub folder_id: String,
+    pub folder_name: String,
+    pub member_guid: String,
+    pub bytes: u64,
+    pub lv_name: String,
+    pub job_tag: String,
+    pub lv_uuid: Option<String>,
+    pub phase: UnsafeCreatePhase,
+}
+
+/// Guarded rollback for an uncommitted `UnsafeCreateJob`.
+/// Refuses if the area or folder is already committed in `committed_layout`, unmounts via
+/// `guard::verified_unmount_opt`, and removes the tagged LV strictly through `guard.rs` + `mutate_pv`.
+pub fn teardown_aborted_unsafe_create(
+    pool: &str,
+    job: &UnsafeCreateJob,
+    committed_layout: &super::Layout,
+) -> Result<()> {
+    require(
+        !committed_layout.areas.iter().any(|a| a.fs_uuid == job.fs_uuid)
+            && !committed_layout
+                .folders
+                .iter()
+                .any(|f| f.id == job.folder_id),
+        "refusing Unsafe create teardown: area or folder is already committed in decided layout",
+    )?;
+    let dir = super::activation::path(pool, &job.fs_uuid);
+    let lv_path = committed_layout
+        .members
+        .iter()
+        .find(|m| m.records_guid == job.member_guid)
+        .map(|m| super::activation::lv_path(pool, m, &job.fs_uuid));
+    super::guard::verified_unmount_opt(&dir, Some(&job.fs_uuid), lv_path.as_deref())?;
+    let allowed = BTreeSet::from([job.member_guid.clone()]);
+    let mut recorded_uuids = std::collections::BTreeMap::new();
+    if let Some(uuid) = &job.lv_uuid {
+        recorded_uuids.insert(job.member_guid.clone(), uuid.clone());
+    }
+    let discovered = super::guard::inventory_job_lvs(
+        pool,
+        &committed_layout.members,
+        &allowed,
+        &job.lv_name,
+        Some(&job.job_tag),
+        &recorded_uuids,
+    )?;
+    if !discovered.is_empty() {
+        let removals = super::guard::validate_lv_removal_batch(
+            pool,
+            &committed_layout.members,
+            &allowed,
+            &job.lv_name,
+            Some("enz_lv"),
+            &recorded_uuids,
+            &discovered,
+            Some(committed_layout),
+            None,
+        )?;
+        super::guard::execute_validated_lv_removals(&committed_layout.members, &removals)?;
+    }
+    Ok(())
+}
+
 impl CutoverJob {
     pub fn write_owner(&self) -> WriteOwner {
         match self.phase {

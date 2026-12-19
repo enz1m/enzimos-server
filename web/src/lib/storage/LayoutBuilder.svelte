@@ -141,9 +141,10 @@
   let previewError = $state("");
   let previewSeq = 0;
 
-  // Bind server preview strictly to current policy; clear stale response immediately on change (Blocker 5 / Design #2).
+  // Bind server preview strictly to current policy & requested allocation size; clear stale response immediately on change.
   $effect(() => {
     const reqPolicy = policy;
+    const reqBytes = showInitialSize && initialSizeBytes != null && initialSizeBytes > 0 ? initialSizeBytes : 0;
     const seq = ++previewSeq;
     serverPreview = null;
     previewState = "loading";
@@ -151,7 +152,7 @@
     const payload: Record<string, unknown> = {
       pool: poolId,
       policy: reqPolicy,
-      requestedBytes: 0,
+      requestedBytes: reqBytes,
       ...(mode === "change" && folderId ? { op: { op: "changeFolder", folder_id: folderId } } : {}),
     };
     void api
@@ -206,22 +207,29 @@
   const initialSizeBytes = $derived(
     showInitialSize && parsedSizeGib != null ? parsedSizeGib * 1024 * 1024 * 1024 : null,
   );
+  const maxSizeGib = $derived(policy.recipe.kind === "parity" ? 1024 : 16384);
   const sizeError = $derived.by(() => {
     if (!showInitialSize) return "";
     if (parsedSizeGib == null || parsedSizeGib < 1) {
       return "Enter a whole number of GiB (at least 1 GiB).";
     }
-    if (parsedSizeGib > 16384) {
-      return "Initial allocation cannot exceed 16,384 GiB per disk.";
+    if (parsedSizeGib > maxSizeGib) {
+      return policy.recipe.kind === "parity"
+        ? "Initial size per disk cannot exceed 1,024 GiB for distributed parity."
+        : "Initial folder size cannot exceed 16,384 GiB.";
     }
     const members = preview.participatingMembers;
     const allocs = members
-      .map((g) => disks.find((d) => d.memberGuid === g)?.allocatableBytes)
+      .map((g) => {
+        const fromPreview = preview.allocationPerTb.find((a) => a.memberGuid === g)?.allocatableBytes;
+        const fromDisk = disks.find((d) => d.memberGuid === g)?.allocatableBytes;
+        return typeof fromPreview === "number" && Number.isFinite(fromPreview) ? fromPreview : fromDisk;
+      })
       .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
     if (allocs.length > 0 && initialSizeBytes != null) {
       const minFree = Math.min(...allocs);
       if (initialSizeBytes > minFree) {
-        return `Selected size (${bytes(initialSizeBytes)}) exceeds free space on the smallest chosen disk (${bytes(minFree)}).`;
+        return `Selected size (${parsedSizeGib} GiB) exceeds free space on the smallest chosen disk (${bytes(minFree)}).`;
       }
     }
     return "";
@@ -264,7 +272,7 @@
   );
   const riskAckLabel = $derived.by(() => {
     if (preview.failuresTolerated === 0) {
-      return "I understand that one disk failure can lose this folder.";
+      return "I understand that if this disk fails, I’ll lose all files in this folder.";
     }
     if (preview.change?.smbEditingBecomesReadonly) {
       return "I understand that anyone editing over the network will lose the ability to save.";
@@ -374,10 +382,8 @@
             bind:value={folderName}
             placeholder="media"
             hint="Start with a lowercase letter (a–z), then lowercase letters, numbers, hyphens, or underscores (1–32 characters)."
+            error={nameError || undefined}
           />
-          {#if nameError}
-            <p class="field-err" role="alert">{nameError}</p>
-          {/if}
         </div>
       {/if}
 
@@ -478,12 +484,6 @@
             <p class="muted">
               SSD roles: <strong>Cache</strong> speeds up reads without adding a protected copy; <strong>Fast mirror</strong> keeps a copy on SSD{useParity ? " (turn off distributed parity to select Fast mirror)" : ""}.
             </p>
-            {#if customDataCount === 1 && !hasFastMirrorRole}
-              <div class="alert warning" role="alert">
-                <Icon name="triangle-alert" size={15} />
-                <span>Only one data disk selected — protection is lost if this disk fails.</span>
-              </div>
-            {/if}
           {/if}
           <div class="disk-list">
             {#each disks as d (d.memberGuid)}
@@ -536,15 +536,16 @@
         <div class="group">
           <TextField
             label={policy.recipe.kind === "parity" ? "Initial size per disk (GiB)" : "Initial folder size (GiB)"}
+            inputmode="numeric"
             bind:value={initialSizeGib}
             placeholder="16"
             hint={policy.recipe.kind === "parity"
-              ? `Allocates this size on each of the ${Math.max(3, preview.participatingMembers.length)} chosen disks (${parsedSizeGib != null && parsedSizeGib >= 1 ? bytes(parsedSizeGib * Math.max(2, preview.participatingMembers.length - 1) * 1024 * 1024 * 1024) : "—"} usable after 1 disk's worth of distributed parity).`
-              : "Allocates a dedicated single-disk area of this size on the chosen disk."}
+              ? preview.valid && preview.participatingMembers.length >= 3 && parsedSizeGib != null && parsedSizeGib >= 1
+                ? `${parsedSizeGib} GiB per disk · ${parsedSizeGib * (preview.participatingMembers.length - 1)} GiB before filesystem and integrity overhead (${preview.participatingMembers.length} disks, 1 disk's worth of distributed parity; max 1,024 GiB per disk).`
+                : "Allocates this size on each chosen disk (1–1,024 GiB per disk; needs at least 3 disks)."
+              : "Allocates a dedicated single-disk area of this size on the chosen disk (1–16,384 GiB)."}
+            error={sizeError || undefined}
           />
-          {#if sizeError}
-            <p class="field-err" role="alert">{sizeError}</p>
-          {/if}
         </div>
       {/if}
 
@@ -586,10 +587,10 @@
 
         <div class="stats">
           <div class="stat">
-            <span class="stat-label">Usable space</span>
+            <span class="stat-label">Layout capacity</span>
             <strong>{preview.usableBytes != null ? bytes(preview.usableBytes) : "Unknown"}</strong>
             <span class="muted">
-              {preview.capacityApproximate ? "Approximate — free space not yet checked" : "Free space checked"}
+              {preview.capacityApproximate ? "Approximate — free space not yet checked" : showInitialSize && initialSizeBytes != null && !sizeError ? "Verified fit · free space checked" : "Free space checked"}
               {#if preview.capacityApproximate && onCalibrate && canCalibrate}
                 · <button type="button" class="link-btn" disabled={calibrating} onclick={runCalibrate}>
                   {calibrating ? "Refreshing…" : "Refresh free space"}
@@ -795,18 +796,23 @@
           <p class="muted">
             <strong>Disks:</strong> {combinedBars.map((b) => b.label).join(", ")}
           </p>
-          {#if showInitialSize && initialSizeBytes != null}
+          {#if showInitialSize && parsedSizeGib != null && parsedSizeGib >= 1}
             <p class="muted">
               <strong>Initial allocation:</strong>
               {policy.recipe.kind === "parity"
-                ? `${bytes(initialSizeBytes)} per disk (${bytes(initialSizeBytes * Math.max(1, preview.participatingMembers.length - 1))} usable)`
-                : bytes(initialSizeBytes)}
+                ? `${parsedSizeGib} GiB per disk · ${parsedSizeGib * Math.max(1, preview.participatingMembers.length - 1)} GiB before filesystem and integrity overhead`
+                : `${parsedSizeGib} GiB on 1 disk`}
             </p>
           {/if}
           {#if policy.recipe.kind === "parity"}
             <div class="alert info">
               <Icon name="info" size={16} />
               <span>Distributed parity folders are read-only over SMB. People can open and copy files, but cannot save changes over the network.</span>
+            </div>
+          {:else if policy.recipe.kind === "single"}
+            <div class="alert info">
+              <Icon name="info" size={16} />
+              <span>Unsafe folders are read-only over SMB. People can open and copy files, but cannot save changes over the network.</span>
             </div>
           {/if}
         {/if}
@@ -1173,11 +1179,6 @@
     font: inherit;
     cursor: pointer;
     text-decoration: underline;
-  }
-  .field-err {
-    margin: 4px 0 0;
-    font-size: var(--enz-text-footnote);
-    color: var(--enz-danger);
   }
   .ack-row {
     display: flex;
