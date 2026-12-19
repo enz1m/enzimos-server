@@ -230,10 +230,19 @@ impl LayoutPolicy {
         }
     }
 
-    /// True when this policy can host qualified VFS-admitted SMB editing
-    /// (currently strictly 2-leg Safe).
+    /// True when this policy can host qualified VFS-admitted SMB editing.
+    /// Part (a): Safe (2-copy), Super safe (3-copy raid1c3), and bare Unsafe (1-disk).
+    /// Parity, FastMirror, and SSD-cached homes are enabled in Part (b).
     pub fn supports_smb_editing(&self, active_legs: usize) -> bool {
-        matches!(self.recipe, Recipe::Copies { n: 2 }) && self.cache.is_none() && active_legs == 2
+        if self.cache.is_some() {
+            return false;
+        }
+        match self.recipe {
+            Recipe::Copies { n: 2 } => active_legs == 2,
+            Recipe::Copies { n: 3 } => active_legs == 3,
+            Recipe::Single => active_legs == 1,
+            _ => false,
+        }
     }
 
     /// Healthy survivability = min arbitrary participating disk losses that can
@@ -713,10 +722,19 @@ mod tests {
     }
 
     #[test]
-    fn smb_editing_gate_is_strictly_two_leg_safe() {
+    fn smb_editing_gate_part_a_safe_supersafe_and_bare_unsafe() {
         let safe = LayoutPolicy::from_template(PresetTemplate::Safe);
         assert!(safe.supports_smb_editing(2));
         assert!(!safe.supports_smb_editing(3));
+
+        let super_safe = LayoutPolicy::from_template(PresetTemplate::SuperSafe);
+        assert!(super_safe.supports_smb_editing(3));
+        assert!(!super_safe.supports_smb_editing(2));
+
+        let unsafe_single = LayoutPolicy::from_template(PresetTemplate::Unsafe);
+        assert!(unsafe_single.supports_smb_editing(1));
+        assert!(!unsafe_single.supports_smb_editing(2));
+
         let parity = LayoutPolicy {
             recipe: Recipe::Parity { p: 1 },
             scope: DiskScope::Auto,
@@ -724,13 +742,13 @@ mod tests {
             cache: None,
         };
         assert!(!parity.supports_smb_editing(3));
-        assert!(!LayoutPolicy::from_template(PresetTemplate::SuperSafe).supports_smb_editing(3));
     }
 
     #[test]
     fn record_unit_boundaries_511_512_513() {
         let mut layout = Layout {
             writers_active: None,
+            active_writer_homes: Default::default(),
             name: "p".into(),
             members: vec![],
             retired: vec![],

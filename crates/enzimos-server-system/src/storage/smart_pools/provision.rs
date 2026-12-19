@@ -306,6 +306,7 @@ impl Store {
         }
         let layout = Layout {
             writers_active: None,
+            active_writer_homes: Default::default(),
             name: req.name,
             members,
             retired: vec![],

@@ -4694,6 +4694,7 @@ mod tests {
 
         let empty_layout = super::super::Layout {
             writers_active: None,
+            active_writer_homes: Default::default(),
             name: "p1".into(),
             members: vec![],
             retired: vec![],

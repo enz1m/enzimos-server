@@ -479,18 +479,54 @@ impl Store {
                 users.insert(uid.clone(), grant.name_at_grant.clone());
             }
         }
-        let (source, is_parity) = if let Some(a) = layout.areas.iter().find(|a| a.fs_uuid == f.area)
+        let (source, allowed_devs, is_parity) = if let Some(a) =
+            layout.areas.iter().find(|a| a.fs_uuid == f.area)
         {
             let home = super::activation::path(&revision.pool, &f.area);
             require(mounted(&home, &f.area, 5)?, "area unavailable")?;
-            let verified = super::activation::probe(&revision.pool, layout, a)?;
-            require(verified.status.readable, "unreadable folder")?;
-            (verified.source, false)
+            let bare_id = a.fs_uuid.replace('-', "");
+            if let Some(ca) = layout.cache_attachments.iter().find(|c| {
+                (c.home_id == bare_id || c.home_id == a.fs_uuid)
+                    && matches!(c.ownership, super::ssd_tier::CacheOwnership::Attached { .. })
+            }) {
+                let dm = format!(
+                    "/dev/mapper/{}",
+                    super::ssd_tier::cache_dm_name(&revision.pool, &ca.home_id)
+                );
+                require(
+                    verify_mount_backing_device_in_set(&home, &[dm.as_str()])?,
+                    "cached area root backing device mismatch",
+                )?;
+                (dm.clone(), vec![dm], true)
+            } else {
+                let verified = super::activation::probe(&revision.pool, layout, a)?;
+                require(verified.status.readable, "unreadable folder")?;
+                let allowed_refs: Vec<&str> = verified.paths.iter().map(String::as_str).collect();
+                require(
+                    verify_mount_backing_device_in_set(&home, &allowed_refs)?,
+                    "area root backing device mismatch",
+                )?;
+                (verified.source, verified.paths, false)
+            }
         } else if let Some(ps) = layout.parity_sets.iter().find(|ps| ps.fs_uuid == f.area) {
             let home = super::parity::mount_path(&revision.pool, &ps.home_id);
             require(mounted(&home, &f.area, 5)?, "parity set unavailable")?;
-            let md = super::parity::md_device_path(&revision.pool, &ps.home_id);
-            (md, true)
+            let dev = if let Some(ca) = layout.cache_attachments.iter().find(|c| {
+                c.home_id == ps.home_id
+                    && matches!(c.ownership, super::ssd_tier::CacheOwnership::Attached { .. })
+            }) {
+                format!(
+                    "/dev/mapper/{}",
+                    super::ssd_tier::cache_dm_name(&revision.pool, &ca.home_id)
+                )
+            } else {
+                super::parity::md_device_path(&revision.pool, &ps.home_id)
+            };
+            require(
+                verify_mount_backing_device_in_set(&home, &[dev.as_str()])?,
+                "parity root backing device mismatch",
+            )?;
+            (dev.clone(), vec![dev], true)
         } else if let Some(fm) = layout
             .fast_mirrors
             .iter()
@@ -499,15 +535,20 @@ impl Store {
             let home = super::ssd_tier::fast_mirror_mount_path(&revision.pool, &fm.home_id);
             require(mounted(&home, &f.area, 5)?, "fast mirror unavailable")?;
             let md = super::ssd_tier::fast_mirror_md_path(&revision.pool, &fm.home_id);
-            (md, true)
+            require(
+                verify_mount_backing_device_in_set(&home, &[md.as_str()])?,
+                "fast mirror root backing device mismatch",
+            )?;
+            (md.clone(), vec![md], true)
         } else {
             return Err(invalid("missing home"));
         };
+        let allowed_refs: Vec<&str> = allowed_devs.iter().map(String::as_str).collect();
         let editors = if !is_parity
             && editing_available()
-            && super::writers::cohort::Cohort::lookup(&revision.pool).is_some_and(|c| {
-                c.head().is_ok_and(|h| h == *revision) && c.area == f.area && c.permits_folder(id)
-            }) {
+            && super::writers::cohort::Cohort::lookup_home(&revision.pool, &f.area).is_some_and(
+                |c| c.head().is_ok_and(|h| h == *revision) && c.area == f.area && c.permits_folder(id),
+            ) {
             f.grants
                 .iter()
                 .filter(|g| g.edit == Some(true) && users.contains_key(&g.account_uid))
@@ -516,6 +557,7 @@ impl Store {
         } else {
             Vec::new()
         };
+        let path = target(&layout.name, &f.name);
         let ready = {
             let _lock = runtime()?;
             active()?.contains(id)
@@ -529,6 +571,7 @@ impl Store {
             && current.editors == editors
             && current.users == users
             && current.verify(id).is_ok()
+            && verify_mount_backing_device_in_set(&path, &allowed_refs).unwrap_or(false)
             && command("systemctl", &["is-active", "--quiet", &unit(id)]).is_ok()
         {
             return Ok(());
@@ -540,7 +583,6 @@ impl Store {
         if editors.is_empty() {
             super::audit::check_readers(&revision.pool, layout, f, &users)?;
         }
-        let path = target(&layout.name, &f.name);
         {
             let _lock = runtime()?;
             let export = Export {
@@ -556,7 +598,10 @@ impl Store {
             )?;
         }
         let mode = if editors.is_empty() { "ro" } else { "rw" };
-        if mounted(&path, &f.area, f.subvolume_id)? && !super::activation::option(&path, mode)? {
+        if mounted(&path, &f.area, f.subvolume_id)?
+            && (!super::activation::option(&path, mode)?
+                || !verify_mount_backing_device_in_set(&path, &allowed_refs).unwrap_or(false))
+        {
             command("umount", &[&path])?;
         }
         if !mounted(&path, &f.area, f.subvolume_id)? {
@@ -573,6 +618,10 @@ impl Store {
                 ],
             )?;
         }
+        require(
+            verify_mount_backing_device_in_set(&path, &allowed_refs)?,
+            "published SMB export backing device mismatch",
+        )?;
         let b = Binding {
             pool_id: revision.pool.clone(),
             generation: revision.generation,
@@ -630,6 +679,45 @@ impl Store {
     }
 }
 
+/// Pure helper for comparing canonical block device `st_rdev` identities (major:minor).
+pub fn same_block_rdev(actual_rdev: Option<u64>, expected_rdev: Option<u64>) -> bool {
+    matches!((actual_rdev, expected_rdev), (Some(a), Some(b)) if a != 0 && a == b)
+}
+
+/// Resolve symlinks/dm aliases and verify that `mount_dir`'s actual mounted backing source
+/// has a canonical block `st_rdev` (major:minor) matching one of `allowed_devs` (Blocker #2).
+/// Never falls back to filesystem UUID matching alone!
+pub(super) fn verify_mount_backing_device_in_set(
+    mount_dir: &str,
+    allowed_devs: &[&str],
+) -> Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    if allowed_devs.is_empty() {
+        return Ok(false);
+    }
+    let src_out = command("findmnt", &["-rn", "-o", "SOURCE", "--mountpoint", mount_dir])?;
+    let raw_src = src_out
+        .lines()
+        .next()
+        .map(str::trim)
+        .unwrap_or_default();
+    let actual_dev = raw_src.split('[').next().unwrap_or(raw_src).trim();
+    if actual_dev.is_empty() {
+        return Ok(false);
+    }
+    let actual_rdev = std::fs::canonicalize(actual_dev)
+        .ok()
+        .and_then(|p| std::fs::metadata(p).ok())
+        .map(|m| m.rdev());
+    Ok(allowed_devs.iter().any(|expected_dev| {
+        let expected_rdev = std::fs::canonicalize(expected_dev)
+            .ok()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .map(|m| m.rdev());
+        same_block_rdev(actual_rdev, expected_rdev)
+    }))
+}
+
 pub(super) fn published(id: &str) -> Result<bool> {
     let _lock = runtime()?;
     Ok(tracked()?.contains(id))
@@ -661,7 +749,7 @@ pub(super) fn validate(
         let names: Vec<String> = serde_json::from_value(value.clone()).map_err(invalid)?;
         require(
             editing_available()
-                && layout.writers_active.is_none()
+                && layout.writer_epoch_for(&folder.area).is_none()
                 && !names.is_empty()
                 && names.iter().all(|name| users.values().any(|n| n == name))
                 && layout
@@ -853,10 +941,7 @@ pub(super) fn writer_binding(
             && b.generation == head.generation
             && b.pool == layout.name
             && layout.folders.contains(f)
-            && layout
-                .writers_active
-                .as_ref()
-                .is_some_and(|(_, area)| area == &f.area),
+            && layout.writer_epoch_for(&f.area).is_some(),
         "stale writer binding",
     )?;
     let account = nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(request.uid))

@@ -6,7 +6,7 @@ use crate::storage::{erase, pools::PlannedDisk, valid_name};
 use enzimos_server_protocol::{SmartGrant, SmartPreset};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) const VERSION: u32 = 4;
 pub(super) const MAX_BODY: usize = 8 << 20;
@@ -179,6 +179,11 @@ pub struct Layout {
     /// Old readers reject the unknown field instead of mounting an uncertain pool.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub writers_active: Option<(String, String)>,
+    /// Per-home active SMB writer epochs (`fs_uuid -> epoch`). Allows concurrent
+    /// editing of multiple qualified homes within the same Smart Pool while keeping
+    /// `writers_active` populated whenever any writer cohort is open.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub active_writer_homes: BTreeMap<String, String>,
     pub name: String,
     pub members: Vec<Member>,
     /// Removed identities never become current by reappearing.
@@ -194,12 +199,64 @@ pub struct Layout {
 }
 
 impl Layout {
+    pub fn has_home_fs_uuid(&self, fs_uuid: &str) -> bool {
+        self.areas.iter().any(|a| a.fs_uuid == fs_uuid)
+            || self.parity_sets.iter().any(|p| p.fs_uuid == fs_uuid)
+            || self.fast_mirrors.iter().any(|f| f.fs_uuid == fs_uuid)
+    }
+
+    pub fn has_active_writers(&self) -> bool {
+        self.writers_active.is_some() || !self.active_writer_homes.is_empty()
+    }
+
+    pub fn writer_epoch_for(&self, fs_uuid: &str) -> Option<&str> {
+        if let Some(epoch) = self.active_writer_homes.get(fs_uuid) {
+            return Some(epoch.as_str());
+        }
+        self.writers_active
+            .as_ref()
+            .and_then(|(epoch, area)| (area == fs_uuid).then_some(epoch.as_str()))
+    }
+
+    pub fn set_writer_home(&mut self, fs_uuid: String, epoch: String) {
+        self.active_writer_homes.insert(fs_uuid.clone(), epoch.clone());
+        if self.writers_active.is_none() {
+            self.writers_active = Some((epoch, fs_uuid));
+        }
+    }
+
+    pub fn clear_writer_home(&mut self, fs_uuid: &str) {
+        self.active_writer_homes.remove(fs_uuid);
+        if self
+            .writers_active
+            .as_ref()
+            .is_some_and(|(_, area)| area == fs_uuid)
+        {
+            self.writers_active = self
+                .active_writer_homes
+                .iter()
+                .next()
+                .map(|(area, epoch)| (epoch.clone(), area.clone()));
+        }
+    }
+
+    pub fn clear_all_writers(&mut self) {
+        self.writers_active = None;
+        self.active_writer_homes.clear();
+    }
+
     pub(super) fn validate(&self, installation: &str) -> Result<()> {
         require(
-            self.writers_active.as_ref().is_none_or(|(id, area)| {
-                valid_id(id) && guid(area) && self.areas.iter().any(|a| a.fs_uuid == *area)
-            }),
+            self.writers_active
+                .as_ref()
+                .is_none_or(|(id, area)| valid_id(id) && guid(area) && self.has_home_fs_uuid(area)),
             "invalid active writer epoch",
+        )?;
+        require(
+            self.active_writer_homes
+                .iter()
+                .all(|(area, id)| valid_id(id) && guid(area) && self.has_home_fs_uuid(area)),
+            "invalid active writer home epoch",
         )?;
         self.validate_geometry(installation)?;
         let mut uuids = BTreeSet::new();

@@ -830,7 +830,7 @@
           {:else if policy.recipe.kind === "single"}
             <div class="alert info">
               <Icon name="info" size={16} />
-              <span>Unsafe folders are read-only over SMB. People can open and copy files, but cannot save changes over the network.</span>
+              <span>Unsafe folders are writable over SMB, with no redundancy: losing this disk loses its files.</span>
             </div>
           {/if}
         {/if}

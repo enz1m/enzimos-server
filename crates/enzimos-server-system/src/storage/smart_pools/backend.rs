@@ -1523,7 +1523,13 @@ impl Operation {
                         .ok_or_else(|| invalid("missing folder"))?;
                     super::audit::check_readers(id, &layout, home, &accounts)?;
                 }
-                let retiring = super::writers::cohort::Cohort::lookup(id);
+                let folder_area = layout
+                    .folders
+                    .iter()
+                    .find(|f| f.id == folder)
+                    .map(|f| f.area.clone())
+                    .ok_or_else(|| invalid("missing folder"))?;
+                let retiring = super::writers::cohort::Cohort::lookup_home(id, &folder_area);
                 if let Some(c) = &retiring {
                     require(c.head()? == base, "writer policy changed")?;
                     require(c.close_admission()?, "writer still executing")?;
@@ -1548,6 +1554,8 @@ impl Operation {
                     &base, layout, &folder, &accounts, params, &digest, &disks,
                 )?;
                 drop(disks);
+                let _ = super::readiness::advance_writers(&base, &r, &next);
+                super::writers::cohort::Cohort::advance_pool_heads(id, &r);
                 let edit = params.get("editors").is_some();
                 let (next, r) = if let Some(c) = retiring {
                     // Revocation is already durable. A failed scrub must leave
@@ -3849,14 +3857,16 @@ impl Operation {
                 // Major #8: explicitly fence/retire active writer cohort and invalidate WriterResume
                 // BEFORE charging a new dedicated-home slot (so a busy refusal never leaks a slot!).
                 if dev_plan.invalidate_writer_epoch {
-                    let retiring = super::writers::cohort::Cohort::lookup(id);
-                    if let Some(c) = retiring {
-                        require(c.close_admission()?, "writer still executing")?;
+                    let retiring = super::writers::cohort::Cohort::lookup_all(id);
+                    if !retiring.is_empty() {
+                        for c in &retiring {
+                            require(c.close_admission()?, "writer still executing")?;
+                        }
                         drop(s);
                         drop(priority);
                         super::readiness::stop_pool(id)?;
                         s = Store::for_dispatch(self.mount.clone())?;
-                        c.retire(&mut s)?;
+                        super::writers::cohort::Cohort::retire_all(id, &mut s)?;
                         priority = None;
                     }
                     super::writers::record_renewal(
@@ -5403,6 +5413,7 @@ fn pending_job_cache_guard_refreshes_on_cleanup_and_retains_when_job_remains() {
         fast_mirrors: vec![],
         cache_attachments: vec![],
         writers_active: None,
+        active_writer_homes: Default::default(),
     };
     super::store::cache_layout_snapshot(pool_id, &rev, &layout, 100, false);
     assert!(

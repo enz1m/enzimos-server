@@ -10,7 +10,9 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 #[derive(Default)]
 struct Registry {
-    active: BTreeMap<String, Arc<Cohort>>,
+    /// Active cohorts keyed by `(pool_id, area_fs_uuid)` so multiple qualified homes
+    /// within the same Smart Pool can be edited concurrently without cross-blocking.
+    active: BTreeMap<(String, String), Arc<Cohort>>,
     generation: BTreeMap<String, u64>,
 }
 impl Registry {
@@ -20,15 +22,77 @@ impl Registry {
     fn invalidate(&mut self, pool: &str) {
         let n = self.generation.entry(pool.to_owned()).or_default();
         *n = n.saturating_add(1);
-        if let Some(c) = self.active.get(pool) {
-            c.gate.lock().unwrap_or_else(|e| e.into_inner()).fence();
+        for ((p, _), c) in &self.active {
+            if p == pool {
+                c.gate.lock().unwrap_or_else(|e| e.into_inner()).fence();
+            }
         }
     }
+    #[cfg(test)]
     fn unchanged(&self, pool: &str, prior: u64) -> bool {
-        prior != u64::MAX && self.version(pool) == prior && !self.active.contains_key(pool)
+        prior != u64::MAX
+            && self.version(pool) == prior
+            && !self.active.keys().any(|(p, _)| p == pool)
+    }
+    fn unchanged_home(&self, pool: &str, area: &str, prior: u64) -> bool {
+        prior != u64::MAX
+            && self.version(pool) == prior
+            && !self.active.contains_key(&(pool.to_owned(), area.to_owned()))
     }
 }
 static POOLS: LazyLock<Mutex<Registry>> = LazyLock::new(Default::default);
+
+/// Verify no unsettled pool/home intent job blocks SMB writer admission or completion (Follow-up #4).
+pub(super) fn check_no_blocking_intent_jobs(store: &Store, pool: &str) -> Result<()> {
+    let pjob_path = format!("pools/{pool}/parity-create-job");
+    if store.journal.exists(&pjob_path)? {
+        let pjob: Option<super::super::parity::ParityCreateJob> =
+            store.journal.single(&pjob_path)?;
+        require(
+            pjob.is_none(),
+            "cannot admit writers while a parity create job is unsettled",
+        )?;
+    }
+    let djob_path = format!("pools/{pool}/device-change-job");
+    if store.journal.exists(&djob_path)? {
+        let djob: Option<super::super::live_change::DeviceChangeJob> =
+            store.journal.single(&djob_path)?;
+        require(
+            djob.is_none(),
+            "cannot admit writers while a device change job is unsettled",
+        )?;
+    }
+    let cajob_path = format!("pools/{pool}/cache-attach-job");
+    if store.journal.exists(&cajob_path)? {
+        let cajob: Option<super::super::ssd_tier::CacheAttachJob> =
+            store.journal.single(&cajob_path)?;
+        require(
+            cajob.is_none(),
+            "cannot admit writers while a cache attach job is unsettled",
+        )?;
+    }
+    let cdjob_path = format!("pools/{pool}/cache-detach-job");
+    if store.journal.exists(&cdjob_path)? {
+        let cdjob: Option<super::super::ssd_tier::CacheDetachJob> =
+            store.journal.single(&cdjob_path)?;
+        require(
+            cdjob.is_none(),
+            "cannot admit writers while a cache detach job is unsettled",
+        )?;
+    }
+    let fmrjob_path = format!("pools/{pool}/fast-mirror-replace-job");
+    if store.journal.exists(&fmrjob_path)?
+        && let Some(fmrjob) = store
+            .journal
+            .single::<Option<super::super::ssd_tier::FastMirrorReplaceJob>>(&fmrjob_path)?
+    {
+        require(
+            fmrjob.phase != super::super::ssd_tier::FastMirrorReplacePhase::Allocating,
+            "cannot admit writers while a FastMirror replacement is allocating",
+        )?;
+    }
+    Ok(())
+}
 
 pub struct Cohort {
     pub revision: Revision,
@@ -54,8 +118,10 @@ pub(super) fn offline_generation(pool: &str) -> Result<u64> {
     let registry = POOLS
         .lock()
         .map_err(|_| unavailable("writer registry unavailable"))?;
-    if let Some(cohort) = registry.active.get(pool) {
-        require(cohort.close_admission()?, "unconfirmed writer completion")?;
+    for ((p, _), cohort) in &registry.active {
+        if p == pool {
+            require(cohort.close_admission()?, "unconfirmed writer completion")?;
+        }
     }
     let generation = registry.version(pool);
     require(generation != u64::MAX, "loss generation exhausted")?;
@@ -71,32 +137,17 @@ impl Store {
         )?;
         // Blocker D: consult the central per-pool admission fence at writer admission.
         self.check_pool_admitted(&base.pool)?;
-        // Blocker A: enforce durable M-B1 fences at writer admission too.
-        let pjob_path = format!("pools/{}/parity-create-job", base.pool);
-        if self.journal.exists(&pjob_path)? {
-            let pjob: Option<super::super::parity::ParityCreateJob> =
-                self.journal.single(&pjob_path)?;
-            require(
-                pjob.is_none(),
-                "cannot open writers while a parity create job is unsettled",
-            )?;
-        }
-        let djob_path = format!("pools/{}/device-change-job", base.pool);
-        if self.journal.exists(&djob_path)? {
-            let djob: Option<super::super::live_change::DeviceChangeJob> =
-                self.journal.single(&djob_path)?;
-            require(
-                djob.is_none(),
-                "cannot open writers while a device change job is unsettled",
-            )?;
-        }
+        // Blocker A & Follow-up #4: enforce all durable intent fences at writer admission.
+        check_no_blocking_intent_jobs(self, &base.pool)?;
         let before = {
             let pools = POOLS
                 .lock()
                 .map_err(|_| unavailable("writer registry unavailable"))?;
             require(
-                !pools.active.contains_key(&base.pool),
-                "previous writer cohort remains",
+                !pools
+                    .active
+                    .contains_key(&(base.pool.clone(), area.to_owned())),
+                "previous writer cohort remains for home",
             )?;
             pools.version(&base.pool)
         };
@@ -104,20 +155,19 @@ impl Store {
         let grant_epoch = self.grant_epoch()?;
         let layout = self.verified_layout(&base.pool)?;
         super::super::jobs::verify_layout(&revision, &layout)?;
-        let (epoch, home) = layout
-            .writers_active
-            .as_ref()
-            .ok_or_else(|| invalid("missing writer epoch"))?;
-        require(home == area, "writer home changed")?;
+        let epoch = layout
+            .writer_epoch_for(area)
+            .ok_or_else(|| invalid("missing writer epoch"))?
+            .to_owned();
         let mut gate = Gate::default();
-        gate.open(epoch)
+        gate.open(&epoch)
             .map_err(|_| invalid("invalid writer epoch"))?;
         let cohort = Arc::new(Cohort {
             head: Mutex::new(revision.clone()),
             load: Mutex::default(),
-            revision,
+            revision: revision.clone(),
             area: area.into(),
-            epoch: epoch.clone(),
+            epoch,
             grant_epoch,
             gate: Mutex::new(gate),
             worker: Mutex::default(),
@@ -129,10 +179,21 @@ impl Store {
             .lock()
             .map_err(|_| unavailable("writer registry unavailable"))?;
         require(
-            pools.unchanged(&base.pool, before),
+            pools.unchanged_home(&base.pool, area, before),
             "writer opening interrupted by loss",
         )?;
-        pools.active.insert(base.pool.clone(), cohort.clone());
+        // Advance sibling cohorts' heads & live SMB bindings to the new pool revision before publishing this cohort.
+        let _ = super::super::readiness::advance_writers(base, &revision, &layout);
+        for ((p, _), sibling) in &pools.active {
+            if p == &base.pool
+                && let Ok(mut h) = sibling.head.lock()
+            {
+                *h = revision.clone();
+            }
+        }
+        pools
+            .active
+            .insert((base.pool.clone(), area.to_owned()), cohort.clone());
         Ok(cohort)
     }
 }
@@ -140,7 +201,7 @@ impl Store {
 /// Only after fence(), which serializes with issuing A. No gate or
 /// registry lock may be held while waiting for the worker to exit.
 pub(crate) fn stop_worker(pool: &str) -> Result<()> {
-    if let Some(c) = Cohort::lookup(pool) {
+    for c in Cohort::lookup_all(pool) {
         let worker = c
             .worker
             .lock()
@@ -148,14 +209,49 @@ pub(crate) fn stop_worker(pool: &str) -> Result<()> {
             .clone();
         if let Some(w) = worker {
             w.terminate()?;
-            tracing::warn!(pool, "isolated outstanding Samba worker");
+            tracing::warn!(pool, area = %c.area, "isolated outstanding Samba worker");
         }
     }
     Ok(())
 }
 impl Cohort {
     pub fn lookup(pool: &str) -> Option<Arc<Self>> {
-        POOLS.lock().ok()?.active.get(pool).cloned()
+        let pools = POOLS.lock().ok()?;
+        pools
+            .active
+            .iter()
+            .find(|((p, _), _)| p == pool)
+            .map(|(_, c)| c.clone())
+    }
+    pub fn lookup_home(pool: &str, area: &str) -> Option<Arc<Self>> {
+        POOLS
+            .lock()
+            .ok()?
+            .active
+            .get(&(pool.to_owned(), area.to_owned()))
+            .cloned()
+    }
+    pub fn lookup_all(pool: &str) -> Vec<Arc<Self>> {
+        let Ok(pools) = POOLS.lock() else {
+            return Vec::new();
+        };
+        pools
+            .active
+            .iter()
+            .filter(|((p, _), _)| p == pool)
+            .map(|(_, c)| c.clone())
+            .collect()
+    }
+    pub(in super::super) fn advance_pool_heads(pool: &str, next: &Revision) {
+        if let Ok(pools) = POOLS.lock() {
+            for ((p, _), c) in &pools.active {
+                if p == pool
+                    && let Ok(mut h) = c.head.lock()
+                {
+                    *h = next.clone();
+                }
+            }
+        }
     }
     pub(in super::super) fn prepare_folder(
         &self,
@@ -198,12 +294,11 @@ impl Cohort {
     }
     pub fn validate(&self, store: &Store) -> Result<Box<Layout>> {
         let pool = &self.revision.pool;
+        check_no_blocking_intent_jobs(store, pool)?;
         let l = store.verified_layout(pool)?;
         super::super::jobs::verify_layout(&self.head()?, &l)?;
         require(
-            l.writers_active
-                .as_ref()
-                .is_some_and(|(id, area)| id == &self.epoch && area == &self.area),
+            l.writer_epoch_for(&self.area) == Some(self.epoch.as_str()),
             "stale writer capability",
         )?;
         activation::writable(pool, &l)?;
@@ -217,10 +312,13 @@ impl Cohort {
             super::eligible(&l, a) && v.status.writable && v.bindings == a.devices,
             "writer device changed",
         )?;
-        command(
-            "btrfs",
-            &["device", "stats", "-c", &activation::path(pool, &self.area)],
+        let root = activation::path(pool, &self.area);
+        let allowed_refs: Vec<&str> = v.paths.iter().map(String::as_str).collect();
+        require(
+            super::super::readiness::verify_mount_backing_device_in_set(&root, &allowed_refs)?,
+            "writer root backing device mismatch",
         )?;
+        command("btrfs", &["device", "stats", "-c", &root])?;
         Ok(l)
     }
     /// Hold Store through durable verification and the nonblocking release
@@ -264,21 +362,52 @@ impl Cohort {
         gate.fence();
         Ok(true)
     }
-    pub fn retire(self: &Arc<Self>, store: &mut Store) -> Result<()> {
+    /// Home-scoped cohort retirement (Follow-up #4): closes ONLY this home's writer epoch
+    /// when sibling cohorts remain active in the same pool, or runs full pool verification
+    /// when this is the last active cohort in the pool.
+    pub fn retire_home(self: &Arc<Self>, store: &mut Store) -> Result<()> {
         require(self.close_admission()?, "writer still executing")?;
         let pool = &self.revision.pool;
         require(
-            Self::lookup(pool).is_some_and(|c| Arc::ptr_eq(&c, self)),
+            Self::lookup_home(pool, &self.area).is_some_and(|c| Arc::ptr_eq(&c, self)),
             "writer cohort changed",
         )?;
+        let has_siblings = Self::lookup_all(pool).len() > 1;
+        if has_siblings {
+            let head = self.head()?;
+            let observed = POOLS
+                .lock()
+                .map_err(|_| unavailable("writer registry unavailable"))?
+                .version(pool);
+            let next = store.close_writer_home_epoch(&head, &self.area, observed)?;
+            POOLS
+                .lock()
+                .map_err(|_| unavailable("writer registry unavailable"))?
+                .active
+                .remove(&(pool.clone(), self.area.clone()));
+            Self::advance_pool_heads(pool, &next);
+            return Ok(());
+        }
         store.activate_at_start(pool)?;
         let l = store.verified_layout(pool)?;
-        require(l.writers_active.is_none(), "writer verification incomplete")?;
+        require(!l.has_active_writers(), "writer verification incomplete")?;
         POOLS
             .lock()
             .map_err(|_| unavailable("writer registry unavailable"))?
             .active
-            .remove(pool);
+            .remove(&(pool.clone(), self.area.clone()));
+        Ok(())
+    }
+
+    pub fn retire(self: &Arc<Self>, store: &mut Store) -> Result<()> {
+        self.retire_home(store)
+    }
+
+    /// Pool-wide retirement across all active home cohorts in `pool`.
+    pub fn retire_all(pool: &str, store: &mut Store) -> Result<()> {
+        for c in Self::lookup_all(pool) {
+            c.retire_home(store)?;
+        }
         Ok(())
     }
 
@@ -303,7 +432,7 @@ impl Cohort {
         }
         require(drained, "writer still executing")?;
         require(
-            Self::lookup(pool).is_some_and(|c| Arc::ptr_eq(&c, self)),
+            Self::lookup_home(pool, &self.area).is_some_and(|c| Arc::ptr_eq(&c, self)),
             "writer cohort changed",
         )?;
         // Release all in-memory locks before contacting Samba.
@@ -315,10 +444,7 @@ impl Cohort {
         let layout = store.verified_layout(pool)?;
         super::super::jobs::verify_layout(&head, &layout)?;
         require(
-            layout
-                .writers_active
-                .as_ref()
-                .is_some_and(|(id, area)| id == &self.epoch && area == &self.area)
+            layout.writer_epoch_for(&self.area) == Some(self.epoch.as_str())
                 && !activation::degraded(&layout),
             "writer epoch changed during shutdown",
         )?;
@@ -409,14 +535,14 @@ impl Cohort {
             .lock()
             .map_err(|_| unavailable("writer registry unavailable"))?
             .active
-            .remove(pool);
-        tracing::info!(%pool, "closed Smart writer epoch cleanly for shutdown");
+            .remove(&(pool.clone(), self.area.clone()));
+        tracing::info!(%pool, area = %self.area, "closed Smart writer epoch cleanly for shutdown");
         Ok(())
     }
 }
 
 pub fn shutdown(mount: IntentMount) {
-    let active: Vec<(String, Arc<Cohort>)> = {
+    let active: Vec<((String, String), Arc<Cohort>)> = {
         let Ok(pools) = POOLS.lock() else { return };
         pools
             .active
@@ -424,7 +550,7 @@ pub fn shutdown(mount: IntentMount) {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect()
     };
-    for (pool, cohort) in active {
+    for ((pool, _area), cohort) in active {
         if let Err(e) = cohort.clean_shutdown(mount.clone()) {
             tracing::warn!(
                 %pool,
@@ -518,14 +644,12 @@ impl Cohort {
                     super::super::jobs::verify_layout(&head, &next)?;
                     require(
                         next.writers_active == layout.writers_active
+                            && next.active_writer_homes == layout.active_writer_homes
                             && next.folders == layout.folders,
                         "growth changed writer scope",
                     )?;
                     readiness::advance_writers(&current, &head, &next)?;
-                    *self
-                        .head
-                        .lock()
-                        .map_err(|_| unavailable("writer head unavailable"))? = head;
+                    Self::advance_pool_heads(pool, &head);
                     require(
                         self.authorize(store, &request)? == binding,
                         "grant changed during growth",
@@ -710,9 +834,9 @@ pub fn start(mount: IntentMount) -> Result<()> {
             for connection in socket.incoming() {
                 let result = (|| -> Result<()> {
                     let client = Channel::accept(connection.map_err(unavailable)?)?;
-                    let (pool, _) = readiness::bound_folder(&client.request().folder)?;
-                    let cohort =
-                        Cohort::lookup(&pool).ok_or_else(|| invalid("no active writers"))?;
+                    let (pool, folder) = readiness::bound_folder(&client.request().folder)?;
+                    let cohort = Cohort::lookup_home(&pool, &folder.area)
+                        .ok_or_else(|| invalid("no active writers"))?;
                     let mut q = queue
                         .lock()
                         .map_err(|_| unavailable("writer queue unavailable"))?;

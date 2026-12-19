@@ -917,6 +917,7 @@ stripe 1 devid 2 offset 3145728
         let area_uuid = "00000000-0000-0000-0000-0000000000aa".to_owned();
         let layout = super::super::Layout {
             writers_active: None,
+            active_writer_homes: Default::default(),
             name: "p".into(),
             members: vec![m1.clone(), m2.clone()],
             retired: vec![],

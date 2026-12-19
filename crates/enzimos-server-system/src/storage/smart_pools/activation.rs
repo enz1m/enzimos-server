@@ -84,7 +84,7 @@ pub(super) fn super_identity(out: &str, area: &str) -> Result<(u64, String)> {
 }
 
 pub(super) struct VerifiedArea {
-    paths: Vec<String>,
+    pub(super) paths: Vec<String>,
     pub tree: String,
     pub source: String,
     pub bindings: BTreeMap<String, super::records::Device>,
@@ -2342,6 +2342,7 @@ mod tests {
             }],
             folders: vec![],
             writers_active: None,
+            active_writer_homes: Default::default(),
             parity_sets: vec![],
             fast_mirrors: vec![],
             cache_attachments: vec![],

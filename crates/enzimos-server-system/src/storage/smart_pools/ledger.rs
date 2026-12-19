@@ -1641,6 +1641,7 @@ mod tests {
             cache_attachments: vec![],
             folders: vec![],
             writers_active: None,
+            active_writer_homes: Default::default(),
             parity_sets: vec![super::super::records::ParitySet {
                 home_id: "f0000000000000000000000000000001".into(),
                 md_uuid: "11111111:22222222:33333333:44444444".into(),
@@ -2212,6 +2213,7 @@ mod tests {
         let m3 = super::super::tests::member(3);
         let imported = super::super::Layout {
             writers_active: None,
+            active_writer_homes: Default::default(),
             name: "imported".into(),
             members: vec![m1.clone(), m2.clone(), m3.clone()],
             retired: vec![],

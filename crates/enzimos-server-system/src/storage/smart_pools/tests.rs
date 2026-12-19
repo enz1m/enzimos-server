@@ -56,6 +56,7 @@ fn setup() -> (TempDir, Store, String, Layout, Vec<RecordDisk>, Vec<File>) {
     };
     let layout = Layout {
         writers_active: None,
+        active_writer_homes: Default::default(),
         name: "pool".into(),
         members,
         retired: vec![],

@@ -868,6 +868,7 @@ mod parity_retirement_tests {
         };
         let layout = Layout {
             writers_active: None,
+            active_writer_homes: Default::default(),
             name: "p".into(),
             members: vec![m1.clone(), m2.clone(), m3.clone(), m4.clone()],
             retired: vec![],

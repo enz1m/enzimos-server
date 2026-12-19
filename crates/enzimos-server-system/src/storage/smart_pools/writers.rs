@@ -78,10 +78,82 @@ pub(super) fn record_renewal(
     )
 }
 
+/// Typed home descriptor for SMB writer admission, budgeting, and mount verification.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WriterHome {
+    Area { fs_uuid: String },
+    ParitySet { home_id: String, fs_uuid: String },
+    FastMirror { home_id: String, fs_uuid: String },
+}
+
+impl WriterHome {
+    pub fn resolve(layout: &Layout, fs_uuid: &str) -> Option<Self> {
+        if layout.areas.iter().any(|a| a.fs_uuid == fs_uuid) {
+            return Some(Self::Area {
+                fs_uuid: fs_uuid.to_owned(),
+            });
+        }
+        if let Some(ps) = layout.parity_sets.iter().find(|p| p.fs_uuid == fs_uuid) {
+            return Some(Self::ParitySet {
+                home_id: ps.home_id.clone(),
+                fs_uuid: ps.fs_uuid.clone(),
+            });
+        }
+        if let Some(fm) = layout.fast_mirrors.iter().find(|f| f.fs_uuid == fs_uuid) {
+            return Some(Self::FastMirror {
+                home_id: fm.home_id.clone(),
+                fs_uuid: fm.fs_uuid.clone(),
+            });
+        }
+        None
+    }
+
+    pub fn fs_uuid(&self) -> &str {
+        match self {
+            Self::Area { fs_uuid }
+            | Self::ParitySet { fs_uuid, .. }
+            | Self::FastMirror { fs_uuid, .. } => fs_uuid,
+        }
+    }
+}
+
+pub fn area_has_attached_cache(layout: &Layout, area: &Area) -> bool {
+    let bare = area.fs_uuid.replace('-', "");
+    layout.cache_attachments.iter().any(|c| {
+        (c.home_id == bare || c.home_id == area.fs_uuid)
+            && matches!(c.ownership, super::ssd_tier::CacheOwnership::Attached { .. })
+    })
+}
+
+pub fn is_growable_area(area: &Area) -> bool {
+    matches!(area.preset, SmartPreset::Safe | SmartPreset::SuperSafe)
+}
+
+pub fn is_unsafe_single_area(area: &Area) -> bool {
+    area.legs.len() == 1
+        && area
+            .policy
+            .as_ref()
+            .is_some_and(|p| matches!(p.recipe, super::policy::Recipe::Single))
+}
+
 pub fn eligible(layout: &Layout, area: &Area) -> bool {
-    area.preset == SmartPreset::Safe
-        && area.legs.len() == 2
-        && area.devices.len() == 2
+    if area_has_attached_cache(layout, area) {
+        return false;
+    }
+    let expected_legs = if is_unsafe_single_area(area) {
+        1
+    } else {
+        match area.preset {
+            SmartPreset::Safe => 2,
+            SmartPreset::SuperSafe => 3,
+            _ => return false,
+        }
+    };
+    let distinct_legs: BTreeSet<&str> = area.legs.iter().map(String::as_str).collect();
+    area.legs.len() == expected_legs
+        && distinct_legs.len() == expected_legs
+        && area.devices.len() == expected_legs
         && area.devices.values().map(|d| d.bytes).min()
             == area.devices.values().map(|d| d.bytes).max()
         && area.legs.iter().all(|id| {
@@ -98,10 +170,16 @@ pub enum Capacity {
 }
 
 /// Inputs are *per leg*, in bytes, after metadata and other commitments.
-/// A speculative early grow must never cause a spurious disk-full response.
-pub fn capacity(available: u64, required: u64, preferred: u64, extendable: [u64; 2]) -> Capacity {
+/// Uses the smallest extension allowance across all participating legs (`n = 2` for Safe,
+/// `n = 3` for Super safe). A speculative early grow must never cause a spurious disk-full response.
+pub fn capacity_for_legs(
+    available: u64,
+    required: u64,
+    preferred: u64,
+    extendable: &[u64],
+) -> Capacity {
     let q = growth::QUANTUM;
-    let limit = extendable[0].min(extendable[1]) / q;
+    let limit = extendable.iter().copied().min().unwrap_or(0) / q;
     let need = required.saturating_sub(available).div_ceil(q);
     let goal = preferred
         .max(required)
@@ -118,6 +196,10 @@ pub fn capacity(available: u64, required: u64, preferred: u64, extendable: [u64;
     }
 }
 
+pub fn capacity(available: u64, required: u64, preferred: u64, extendable: [u64; 2]) -> Capacity {
+    capacity_for_legs(available, required, preferred, &extendable)
+}
+
 impl Store {
     /// Called only after draining mutations. The caller must measure a fresh
     /// budget after this returns and reauthorize against the new generation.
@@ -132,7 +214,7 @@ impl Store {
         let l = self.verified_layout(pool)?;
         super::jobs::verify_layout(base, &l)?;
         require(
-            l.writers_active.is_none(),
+            l.writer_epoch_for(area).is_none(),
             "drain and verify active writers before growth",
         )?;
         self.extend_home(base, area, delta, held_extents, &l)
@@ -153,7 +235,10 @@ impl Store {
             .iter()
             .find(|a| a.fs_uuid == area)
             .ok_or_else(|| invalid("missing writer home"))?;
-        require(eligible(l, a), "unsupported writer geometry")?;
+        require(
+            eligible(l, a) && is_growable_area(a),
+            "unsupported writer geometry",
+        )?;
         let steps = growth::exact_steps(pool, l, a, delta, held_extents)?;
         let digest = super::records::digest(&super::records::encode(&(base, &steps))?);
         self.check_loss(pool)?;
@@ -209,11 +294,11 @@ fn automatic_growth_uses_the_last_step_and_preserves_safe_existing_capacity() {
 }
 
 impl Store {
-    pub(super) fn persist_epoch(
+    pub(super) fn persist_epoch_update(
         &mut self,
         base: &Revision,
         layout: &Layout,
-        active: Option<(String, String)>,
+        mutate: impl FnOnce(&mut Layout),
     ) -> Result<Revision> {
         super::jobs::verify_layout(base, layout)?;
         self.check_loss(&base.pool)?;
@@ -224,9 +309,12 @@ impl Store {
             .map(super::RecordDisk::open)
             .collect::<Result<Vec<_>>>()?;
         let mut next = layout.clone();
-        next.writers_active = active;
-        let digest =
-            super::records::digest(&super::records::encode(&(base, &next.writers_active))?);
+        mutate(&mut next);
+        let digest = super::records::digest(&super::records::encode(&(
+            base,
+            &next.writers_active,
+            &next.active_writer_homes,
+        ))?);
         let revision = self.commit(
             &base.pool,
             Some(base),
@@ -248,13 +336,27 @@ impl Store {
         Ok(revision)
     }
 
+    pub(super) fn persist_epoch(
+        &mut self,
+        base: &Revision,
+        layout: &Layout,
+        active: Option<(String, String)>,
+    ) -> Result<Revision> {
+        self.persist_epoch_update(base, layout, |next| {
+            next.clear_all_writers();
+            if let Some((epoch, area)) = active {
+                next.set_writer_home(area, epoch);
+            }
+        })
+    }
+
     /// The caller holds exclusive admission. Do not dispatch even a CREATE
     /// disposition until this returns a fresh, fully witnessed revision.
     pub fn open_writer_epoch(&mut self, base: &Revision, area: &str) -> Result<Revision> {
         let layout = self.verified_layout(&base.pool)?;
         super::jobs::verify_layout(base, &layout)?;
         require(
-            layout.writers_active.is_none(),
+            layout.writer_epoch_for(area).is_none(),
             "writer reconciliation required",
         )?;
         activation::writable(&base.pool, &layout)?;
@@ -277,7 +379,36 @@ impl Store {
             RenewalReason::UncleanRestart,
             false,
         )?;
-        self.persist_epoch(base, &layout, Some((super::nonce()?, area.to_owned())))
+        let epoch = super::nonce()?;
+        let area_owned = area.to_owned();
+        self.persist_epoch_update(base, &layout, move |next| {
+            next.set_writer_home(area_owned, epoch);
+        })
+    }
+
+    /// Home-scoped writer epoch closure: removes ONLY `area` from `active_writer_homes`
+    /// while preserving any sibling cohorts open in the same pool.
+    pub(super) fn close_writer_home_epoch(
+        &mut self,
+        base: &Revision,
+        area: &str,
+        observed: u64,
+    ) -> Result<Revision> {
+        let layout = self.verified_layout(&base.pool)?;
+        super::jobs::verify_layout(base, &layout)?;
+        require(
+            layout.writer_epoch_for(area).is_some(),
+            "writer home not active",
+        )?;
+        let area_owned = area.to_owned();
+        let closed = self.persist_epoch_update(base, &layout, move |next| {
+            next.clear_writer_home(&area_owned);
+        })?;
+        require(
+            cohort::offline_generation(&base.pool)? == observed,
+            "loss during writer closure",
+        )?;
+        Ok(closed)
     }
 
     /// Verification is deliberately offline. The broker drains before
@@ -320,12 +451,7 @@ impl Store {
                 mounted(&root, &a.fs_uuid, 5)? && activation::option(&root, "ro")?,
                 "verification requires offline read-only areas",
             )?;
-            if !eligible(layout, a)
-                || !layout
-                    .writers_active
-                    .as_ref()
-                    .is_some_and(|(_, id)| *id == a.fs_uuid)
-            {
+            if !eligible(layout, a) || layout.writer_epoch_for(&a.fs_uuid).is_none() {
                 continue;
             }
             let checkpoint = || -> Result<(u64, String)> {

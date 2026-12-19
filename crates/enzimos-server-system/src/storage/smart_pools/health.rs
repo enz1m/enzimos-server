@@ -242,11 +242,24 @@ pub struct SyncedSpace {
     pub statfs_available: u64,
 }
 
-/// Contiguous, unallocated physical suffix common to both Safe legs.
+/// Contiguous, unallocated physical suffix common to all participating mirrored legs
+/// (`Safe`: 2-leg `raid1`; `SuperSafe`: 3-leg `raid1c3` on 3 distinct devices).
 /// Account for the superblock mirrors even if the chunk tree is sparse.
 /// Call only after estimate has rejected overlaps and invalid profiles.
-pub(super) fn safe_tail(tree: &str, sizes: &BTreeMap<u64, u64>) -> Result<u64> {
-    require(sizes.len() == 2, "need a pair of Safe devices")?;
+pub(super) fn mirrored_tail(
+    preset: SmartPreset,
+    tree: &str,
+    sizes: &BTreeMap<u64, u64>,
+) -> Result<u64> {
+    let (width, expected_profile) = match preset {
+        SmartPreset::Safe => (2usize, "raid1"),
+        SmartPreset::SuperSafe => (3usize, "raid1c3"),
+        _ => return Err(invalid("unsupported mirrored tail preset")),
+    };
+    require(
+        sizes.len() == width,
+        "unexpected device count for mirrored tail",
+    )?;
     let mut end = BTreeMap::new();
     for (&id, &size) in sizes {
         let start = [1 << 20, 65 << 20, (256u64 << 30) + (1 << 20)]
@@ -257,7 +270,13 @@ pub(super) fn safe_tail(tree: &str, sizes: &BTreeMap<u64, u64>) -> Result<u64> {
         end.insert(id, start);
     }
     for c in parse(tree)? {
-        require(c.profile == "raid1" && c.stripes.len() == 2, "not mirrored")?;
+        let distinct: BTreeSet<u64> = c.stripes.iter().map(|(id, _)| *id).collect();
+        require(
+            c.profile == expected_profile
+                && c.stripes.len() == width
+                && distinct.len() == width,
+            "not mirrored across distinct devices",
+        )?;
         for (id, offset) in c.stripes {
             let last = end
                 .get_mut(&id)
@@ -277,6 +296,11 @@ pub(super) fn safe_tail(tree: &str, sizes: &BTreeMap<u64, u64>) -> Result<u64> {
         tail = tail.min(sizes[&id].saturating_sub(aligned));
     }
     Ok(tail)
+}
+
+#[cfg(test)]
+pub(super) fn safe_tail(tree: &str, sizes: &BTreeMap<u64, u64>) -> Result<u64> {
+    mirrored_tail(SmartPreset::Safe, tree, sizes)
 }
 
 /// Estimate only the geometries qualified by the fill tests. Physical gaps

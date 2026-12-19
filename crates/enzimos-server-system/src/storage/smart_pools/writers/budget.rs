@@ -3,7 +3,7 @@
 use super::super::{
     Layout, Result, activation, growth, health, invalid, placement, provision, require,
 };
-use super::{Capacity, capacity, eligible, request::Request};
+use super::{Capacity, eligible, request::Request};
 use std::collections::BTreeMap;
 
 const MIB: u64 = 1 << 20;
@@ -56,6 +56,172 @@ pub fn watermark(dirty: u64, peak_per_second: u64, grow_p99_ms: u64) -> Result<u
     Ok(floor.max(u64::try_from(needed).map_err(invalid)?))
 }
 
+/// Live btrfs space telemetry for a fixed-size SMB writer home (Unsafe, Parity p=1,
+/// FastMirror, or SSD-cached home) read from the verified mount root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FixedSpaceTelemetry {
+    pub free_data: u64,
+    pub free_metadata: u64,
+    pub global_reserve: u64,
+    pub unallocated_bytes: u64,
+    pub statfs_available: u64,
+    pub meta_chunk_size: u64,
+    pub meta_dup_factor: u64,
+    pub data_dup_factor: u64,
+}
+
+/// Pure, fail-closed fixed-size capacity evaluator (Follow-up #5).
+/// Conservatively accounts for physical chunk backing, profile replication (including DUP
+/// metadata where present), shared unallocated space, global reserve, and displaced extents
+/// WITHOUT double-counting the same unallocated bytes for both data and metadata.
+pub fn assess_fixed_space(t: FixedSpaceTelemetry, charge: Charge) -> Result<Capacity> {
+    require(
+        (1..=3).contains(&t.meta_dup_factor)
+            && (1..=3).contains(&t.data_dup_factor)
+            && (MIB..=1 << 30).contains(&t.meta_chunk_size)
+            && t.meta_chunk_size.is_multiple_of(64 << 10),
+        "unknown fixed-home btrfs allocation telemetry",
+    )?;
+    // Metadata safety floor: global_reserve + max(8 MiB floor, charge.metadata + 8 MiB slack).
+    let meta_floor = 8 * MIB;
+    let (_free_meta_usable, meta_deficit) =
+        metadata_budget(t.free_metadata, t.global_reserve, meta_floor, charge.metadata)?;
+    let meta_unalloc_needed = if meta_deficit == 0 {
+        0
+    } else {
+        backing(meta_deficit, t.meta_chunk_size)?
+            .checked_mul(t.meta_dup_factor)
+            .ok_or_else(|| invalid("fixed-home metadata backing overflow"))?
+    };
+    if t.unallocated_bytes < meta_unalloc_needed {
+        return Ok(Capacity::Full);
+    }
+    // Single shared pool: subtract metadata backing BEFORE computing remaining data headroom!
+    let remaining_unalloc = t.unallocated_bytes - meta_unalloc_needed;
+    let logical_unalloc_for_data = remaining_unalloc / t.data_dup_factor;
+    // Reserve 8 MiB chunk-rounding slack when allocating new data.
+    let data_slack = if charge.allocate { 8 * MIB } else { 0 };
+    let usable_data = t
+        .free_data
+        .saturating_add(logical_unalloc_for_data)
+        .min(t.statfs_available)
+        .saturating_sub(data_slack);
+    if charge.data > usable_data {
+        return Ok(Capacity::Full);
+    }
+    Ok(Capacity::Ready)
+}
+
+/// Parse `Device unallocated:` and metadata/data profile replication factors (`DUP` = 2, `single` = 1)
+/// from `btrfs filesystem usage -b <mount_dir>`. Unknown output fails closed!
+pub fn parse_fixed_usage(usage_out: &str) -> Result<(u64, u64, u64)> {
+    let mut unallocated: Option<u64> = None;
+    let mut meta_dup: Option<u64> = None;
+    let mut data_dup: Option<u64> = None;
+    for line in usage_out.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("Device unallocated:") {
+            let num = rest
+                .trim()
+                .trim_end_matches("B")
+                .trim()
+                .parse::<u64>()
+                .map_err(invalid)?;
+            unallocated = Some(num);
+        } else if t.starts_with("Metadata,DUP:") {
+            meta_dup = Some(2);
+        } else if t.starts_with("Metadata,single:") {
+            meta_dup = Some(meta_dup.unwrap_or(1));
+        } else if t.starts_with("Metadata,RAID1:") {
+            meta_dup = Some(2);
+        } else if t.starts_with("Metadata,RAID1C3:") {
+            meta_dup = Some(3);
+        } else if t.starts_with("Data,DUP:") {
+            data_dup = Some(2);
+        } else if t.starts_with("Data,single:") {
+            data_dup = Some(data_dup.unwrap_or(1));
+        } else if t.starts_with("Data,RAID1:") {
+            data_dup = Some(2);
+        } else if t.starts_with("Data,RAID1C3:") {
+            data_dup = Some(3);
+        }
+    }
+    Ok((
+        unallocated.ok_or_else(|| invalid("missing Device unallocated in btrfs usage"))?,
+        meta_dup.ok_or_else(|| invalid("missing Metadata profile in btrfs usage"))?,
+        data_dup.ok_or_else(|| invalid("missing Data profile in btrfs usage"))?,
+    ))
+}
+
+/// Live fixed-size capacity check from the verified mount root (never reads raw bare LVs).
+pub fn assess_fixed_home(
+    pool: &str,
+    fs_uuid: &str,
+    mount_dir: &str,
+    charge: Charge,
+) -> Result<Capacity> {
+    let read = |key: &str| -> Result<u64> {
+        std::fs::read_to_string(format!("/sys/fs/btrfs/{fs_uuid}/allocation/{key}"))
+            .map_err(super::super::unavailable)?
+            .trim()
+            .parse()
+            .map_err(invalid)
+    };
+    let free = |kind: &str| -> Result<u64> {
+        let mut left = read(&format!("{kind}/total_bytes"))?;
+        for key in [
+            "bytes_used",
+            "bytes_reserved",
+            "bytes_may_use",
+            "bytes_pinned",
+            "bytes_readonly",
+        ] {
+            left = left
+                .checked_sub(read(&format!("{kind}/{key}"))?)
+                .ok_or_else(|| invalid("inconsistent fixed-home btrfs free space"))?;
+        }
+        Ok(left)
+    };
+    let out = super::super::linux::command("stat", &["-f", "-c", "%a %S", mount_dir])?;
+    let (blocks, size) = out
+        .trim()
+        .split_once(' ')
+        .ok_or_else(|| invalid("missing statfs"))?;
+    let statfs_available = blocks
+        .parse::<u64>()
+        .map_err(invalid)?
+        .checked_mul(size.parse().map_err(invalid)?)
+        .ok_or_else(|| invalid("statfs overflow"))?;
+    let usage = super::super::linux::command("btrfs", &["filesystem", "usage", "-b", mount_dir])?;
+    let (unallocated_bytes, meta_dup_factor, data_dup_factor) = parse_fixed_usage(&usage)?;
+    let telemetry = FixedSpaceTelemetry {
+        free_data: free("data")?,
+        free_metadata: free("metadata")?,
+        global_reserve: read("global_rsv_size")?,
+        unallocated_bytes,
+        statfs_available,
+        meta_chunk_size: read("metadata/chunk_size")?,
+        meta_dup_factor,
+        data_dup_factor,
+    };
+    let result = assess_fixed_space(telemetry, charge)?;
+    if super::super::readiness::qualification_guest() {
+        tracing::info!(
+            %pool,
+            %fs_uuid,
+            free_data = telemetry.free_data,
+            free_metadata = telemetry.free_metadata,
+            unallocated = telemetry.unallocated_bytes,
+            meta_dup = telemetry.meta_dup_factor,
+            data_charge = charge.data,
+            metadata_charge = charge.metadata,
+            ?result,
+            "Smart fixed-home admission sample"
+        );
+    }
+    Ok(result)
+}
+
 pub fn assess(
     pool: &str,
     layout: &Layout,
@@ -71,22 +237,27 @@ pub fn assess(
         .ok_or_else(|| invalid("unknown writer home"))?;
     require(eligible(layout, home), "ineligible writer layout")?;
     activation::writable(pool, layout)?;
+    if !super::is_growable_area(home) {
+        return assess_fixed_home(pool, &home.fs_uuid, &activation::path(pool, &home.fs_uuid), charge);
+    }
     let (space, live) = growth::measure(pool, layout, home)?;
     require(live.bindings == home.devices, "changed writer devices")?;
-    let mut extendable = [0u64; 2];
-    for (slot, id) in extendable.iter_mut().zip(&home.legs) {
+    let mut extendable = Vec::with_capacity(home.legs.len());
+    for id in &home.legs {
         let member = layout
             .members
             .iter()
             .find(|m| &m.records_guid == id)
             .ok_or_else(|| invalid("missing writer PV"))?;
         let (_, free_extents) = provision::report(pool, member)?;
-        *slot = placement::available(&placement::Space {
-            member: id.clone(),
-            disk_bytes: member.disk.size_bytes,
-            free_extents,
-            reserved_extents: held.get(id).copied().unwrap_or_default(),
-        })? * placement::EXTENT;
+        extendable.push(
+            placement::available(&placement::Space {
+                member: id.clone(),
+                disk_bytes: member.disk.size_bytes,
+                free_extents,
+                reserved_extents: held.get(id).copied().unwrap_or_default(),
+            })? * placement::EXTENT,
+        );
     }
     let (available, floor) = health::data_and_metadata(home.preset, &live.tree, &space)
         .ok_or_else(|| invalid("unverified writer space"))?;
@@ -99,7 +270,7 @@ pub fn assess(
         floor,
         charge.metadata,
     )?;
-    let tail = health::safe_tail(&live.tree, &space.device_bytes)?;
+    let tail = health::mirrored_tail(home.preset, &live.tree, &space.device_bytes)?;
     let reserve = if deficit == 0 {
         0
     } else {
@@ -144,7 +315,7 @@ pub fn assess(
                 combined,
                 Charge { data, ..charge },
                 0,
-                extendable,
+                &extendable,
             )
         })
     };
@@ -222,14 +393,14 @@ fn decision(
     reserve: u64,
     charge: Charge,
     preferred: u64,
-    extendable: [u64; 2],
+    extendable: &[u64],
 ) -> Result<(u64, u64, Capacity)> {
     if reserve == 0 {
         require(metadata >= charge.metadata, "unbacked metadata")?;
         return Ok((
             available,
             metadata,
-            capacity(available, charge.data, preferred, extendable),
+            super::capacity_for_legs(available, charge.data, preferred, extendable),
         ));
     }
     let combined = charge
@@ -240,7 +411,7 @@ fn decision(
     // chunks cannot pay a metadata deficit, even with ample statfs space.
     let usable = available.min(tail);
     let goal = preferred.saturating_add(reserve);
-    let decision = capacity(usable, combined, goal, extendable);
+    let decision = super::capacity_for_legs(usable, combined, goal, extendable);
     let backed = if tail >= reserve {
         charge.metadata
     } else {
@@ -273,8 +444,8 @@ impl super::Store {
             let layout = self.verified_layout(&current.pool)?;
             super::super::jobs::verify_layout(&current, &layout)?;
             require(
-                layout.writers_active.is_none()
-                    && super::cohort::Cohort::lookup(&current.pool).is_none(),
+                layout.writer_epoch_for(area).is_none()
+                    && super::cohort::Cohort::lookup_home(&current.pool, area).is_none(),
                 "admission must drain before growth",
             )?;
             match assess(&current.pool, &layout, area, charge, goal, held)? {
@@ -287,6 +458,7 @@ impl super::Store {
                     )?;
                     previous = Some(delta);
                     current = self.grow_for_writers(&current, area, delta, held)?;
+                    super::cohort::Cohort::advance_pool_heads(&current.pool, &current);
                     // One speculative allocation per sample. Never keep
                     // growing to chase an unavailable metadata chunk.
                     goal = 0;
@@ -324,7 +496,7 @@ mod tests {
         assert!(c.data > MIB && reserve(&req, Some(100)).unwrap().metadata > c.metadata);
         let q = growth::QUANTUM;
         assert_eq!(
-            decision(c.data, c.metadata, 0, 0, c, 2 * q, [0, q])
+            decision(c.data, c.metadata, 0, 0, c, 2 * q, &[0, q])
                 .unwrap()
                 .2,
             Capacity::Ready
@@ -332,22 +504,22 @@ mod tests {
         let reserve = backing(1, 1 << 30).unwrap();
         let need = reserve + c.data;
         assert_eq!(
-            decision(need, c.metadata - 1, need - 1, reserve, c, 0, [q, q])
+            decision(need, c.metadata - 1, need - 1, reserve, c, 0, &[q, q])
                 .unwrap()
                 .2,
             Capacity::Grow(q)
         );
         assert_eq!(
-            decision(need, c.metadata - 1, need - 1, reserve, c, 0, [0, q])
+            decision(need, c.metadata - 1, need - 1, reserve, c, 0, &[0, q])
                 .unwrap()
                 .2,
             Capacity::Full
         );
         assert_eq!(
-            decision(need, c.metadata - 1, need, reserve, c, 0, [0, q]).unwrap(),
+            decision(need, c.metadata - 1, need, reserve, c, 0, &[0, q]).unwrap(),
             (c.data, c.metadata, Capacity::Ready)
         );
-        assert!(decision(need, c.metadata - 1, need, 0, c, 0, [0, q]).is_err());
+        assert!(decision(need, c.metadata - 1, need, 0, c, 0, &[0, q]).is_err());
         assert!(backing(u64::MAX, 1 << 30).is_err());
     }
     #[test]
@@ -442,7 +614,7 @@ fn data_chunk_slack_is_recomputed_before_using_the_last_quantum() {
             Ok((
                 available,
                 0,
-                capacity(available, required + extra, 0, [extendable; 2]),
+                super::capacity(available, required + extra, 0, [extendable; 2]),
             ))
         })
         .unwrap()
@@ -471,12 +643,92 @@ fn truncate_reserves_a_data_chunk_but_unlink_can_reclaim_the_tail() {
     let chunk = 1 << 30;
     let tail = chunk + unlink.data;
     let (.., capacity) =
-        decision(tail, truncate.metadata, tail, chunk, truncate, 0, [0, 0]).unwrap();
+        decision(tail, truncate.metadata, tail, chunk, truncate, 0, &[0, 0]).unwrap();
     assert_eq!(capacity, Capacity::Full);
     assert_eq!(
-        decision(tail, truncate.metadata, tail, 0, unlink, 0, [0, 0])
+        decision(tail, truncate.metadata, tail, 0, unlink, 0, &[0, 0])
             .unwrap()
             .2,
         Capacity::Ready
     );
+}
+
+#[test]
+fn three_leg_supersafe_uses_limiting_third_leg() {
+    let q = growth::QUANTUM;
+    let c = Charge {
+        data: 4 * MIB,
+        metadata: 2 * MIB,
+        allocate: true,
+    };
+    // Third leg is 0 -> cannot grow even though legs 0 & 1 have ample room!
+    assert_eq!(
+        decision(0, c.metadata, 0, 0, c, q, &[4 * q, 4 * q, 0])
+            .unwrap()
+            .2,
+        Capacity::Full
+    );
+    // Third leg has 1 quantum -> grows by exactly 1 quantum.
+    assert_eq!(
+        decision(0, c.metadata, 0, 0, c, 3 * q, &[4 * q, 4 * q, q])
+            .unwrap()
+            .2,
+        Capacity::Grow(q)
+    );
+}
+
+#[test]
+fn fixed_home_budget_accounts_for_dup_without_double_counting_and_fails_closed() {
+    let base = FixedSpaceTelemetry {
+        free_data: 0,
+        free_metadata: 16 * MIB,
+        global_reserve: 16 * MIB,
+        unallocated_bytes: 128 * MIB,
+        statfs_available: 128 * MIB,
+        meta_chunk_size: 32 * MIB,
+        meta_dup_factor: 2,
+        data_dup_factor: 1,
+    };
+    // Metadata deficit = (16+10 - 16) = 10 MiB; backing = (10 + 32) * 2 (DUP) = 84 MiB!
+    // Remaining unallocated for data = 128 - 84 = 44 MiB; minus 8 MiB data slack = 36 MiB usable.
+    let c_fit = Charge {
+        data: 36 * MIB,
+        metadata: 2 * MIB,
+        allocate: true,
+    };
+    assert_eq!(assess_fixed_space(base, c_fit).unwrap(), Capacity::Ready);
+
+    // Asking for 37 MiB data must NOT double-count the 84 MiB reserved for DUP metadata!
+    let c_over_data = Charge {
+        data: 37 * MIB,
+        metadata: 2 * MIB,
+        allocate: true,
+    };
+    assert_eq!(assess_fixed_space(base, c_over_data).unwrap(), Capacity::Full);
+
+    // Metadata pressure exhausting unallocated bytes -> Capacity::Full.
+    let tight_meta = FixedSpaceTelemetry {
+        unallocated_bytes: 80 * MIB,
+        ..base
+    };
+    assert_eq!(assess_fixed_space(tight_meta, c_fit).unwrap(), Capacity::Full);
+
+    // Unknown/invalid telemetry -> fails closed with Err!
+    let bad = FixedSpaceTelemetry {
+        meta_dup_factor: 0,
+        ..base
+    };
+    assert!(assess_fixed_space(bad, c_fit).is_err());
+
+    // Usage parser extracts DUP metadata & single data and fails closed on missing fields.
+    let sample = "\
+Overall:
+    Device size:                 268435456B
+    Device allocated:            134217728B
+    Device unallocated:          134217728B
+Data,single: Size:67108864B, Used:4194304B (6.25%)
+Metadata,DUP: Size:33554432B, Used:262144B (0.78%)
+";
+    assert_eq!(parse_fixed_usage(sample).unwrap(), (134_217_728, 2, 1));
+    assert!(parse_fixed_usage("incomplete output").is_err());
 }

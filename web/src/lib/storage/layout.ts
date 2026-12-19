@@ -643,8 +643,12 @@ export function computeLocalPreview(input: {
         bytesToMove != null && speedEstimate.sustainedWriteMbS
           ? Math.ceil(bytesToMove / 1_000_000 / speedEstimate.sustainedWriteMbS)
           : null;
+      const noCache = !policy.cache || policy.cache.members.length === 0;
       const supportsSmbEdit =
-        recipe.kind === "copies" && recipe.n === 2 && k === 2 && (!policy.cache || policy.cache.members.length === 0);
+        noCache &&
+        ((recipe.kind === "copies" && recipe.n === 2 && k === 2) ||
+          (recipe.kind === "copies" && recipe.n === 3 && k === 3) ||
+          (recipe.kind === "single" && k === 1));
       const smbEditingBecomesReadonly = currentFolder.smbEditingActive && !supportsSmbEdit;
       const removing = [...curSet].some((g) => !tgtSet.has(g));
       const beforeK = Math.max(1, currentFolder.participatingMembers.length);
