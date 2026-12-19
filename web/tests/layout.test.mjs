@@ -312,6 +312,30 @@ test("change layout preview reports before/after bytes, ETA, online/offline mode
   assert.ok(ssNoEd.change);
   assert.equal(ssNoEd.change.smbEditingSupported, false);
   assert.equal(ssNoEd.change.smbEditingBecomesReadonly, false);
+
+  // Final Blocker 3: online disk removal must not promise immediate free space when cleanup can be deferred.
+  const current3 = {
+    ...current,
+    policy: {
+      recipe: { kind: "copies", n: 2 },
+      scope: { mode: "exact", members: [DISKS[0].memberGuid, DISKS[1].memberGuid, DISKS[2].memberGuid] },
+      media: "any",
+      cache: null,
+    },
+    participatingMembers: [DISKS[0].memberGuid, DISKS[1].memberGuid, DISKS[2].memberGuid],
+  };
+  const shrink2 = buildLayoutPolicy({
+    preset: "safe",
+    useParity: false,
+    scopeMode: "exact",
+    selectedMembers: [DISKS[0].memberGuid, DISKS[1].memberGuid],
+    diskRoles: {},
+    disks: DISKS,
+  });
+  const shrinkRes = computeLocalPreview({ disks: DISKS, policy: shrink2, budget: BUDGET, currentFolder: current3 });
+  assert.ok(shrinkRes.change);
+  assert.equal(shrinkRes.change.vgExtentsReleasedImmediately, false);
+  assert.match(shrinkRes.change.releaseNote, /after post-move cleanup/);
 });
 
 test("recovery banners lead with file access, include affected folders, and map internal job kinds", () => {

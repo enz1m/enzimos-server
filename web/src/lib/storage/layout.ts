@@ -624,10 +624,10 @@ export function computeLocalPreview(input: {
         smbEditingSupported: supportsSmbEdit,
         smbEditingBecomesReadonly,
         retainedDays: mode === "online" ? 0 : 14,
-        vgExtentsReleasedImmediately: mode === "online" && removing,
+        vgExtentsReleasedImmediately: false,
         releaseNote:
           mode === "online" && removing
-            ? "Space on removed disks is freed immediately once the move completes."
+            ? "Space on removed disks returns after post-move cleanup completes (and retries automatically if deferred)."
             : mode === "online"
               ? "No disks are being removed; existing allocations stay in place."
               : "Old copy is kept for 14 days before its space is returned to the pool.",

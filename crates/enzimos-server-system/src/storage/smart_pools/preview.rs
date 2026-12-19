@@ -577,59 +577,60 @@ pub fn calibrate_disk_perf_with_timeout(
     timeout: std::time::Duration,
 ) -> super::Result<DiskPerf> {
     use std::io::Read;
-    if super::linux::is_probe_stuck(dev_path) {
-        return Err(super::unavailable(format!(
-            "calibration unavailable on {dev_path}: a previous probe is still stuck in kernel I/O"
-        )));
-    }
+    let guard = super::linux::try_reserve_probe(dev_path)?;
     let path = dev_path.to_owned();
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    std::thread::spawn(move || {
-        let res = (|| -> super::Result<DiskPerf> {
-            let mut f = std::fs::File::open(&path).map_err(|e| {
-                super::unavailable(format!("disk calibration failed to open {path}: {e}"))
-            })?;
-            let target_bytes: usize = 16 << 20;
-            let mut buf = vec![0u8; 1 << 20];
-            let mut read_total: usize = 0;
-            let start = std::time::Instant::now();
-            while read_total < target_bytes {
-                let n = f.read(&mut buf).map_err(|e| {
-                    super::unavailable(format!("disk calibration read error on {path}: {e}"))
+    let spawn_res = std::thread::Builder::new()
+        .name("sp-cal-read".into())
+        .spawn(move || {
+            // `_guard` is owned solely by this worker and dropped once I/O finishes.
+            let _guard = guard;
+            let res = (|| -> super::Result<DiskPerf> {
+                let mut f = std::fs::File::open(&path).map_err(|e| {
+                    super::unavailable(format!("disk calibration failed to open {path}: {e}"))
                 })?;
-                if n == 0 {
-                    return Err(super::unavailable(format!(
-                        "disk calibration short read on {path}: got {read_total} bytes, required {target_bytes}"
-                    )));
+                let target_bytes: usize = 16 << 20;
+                let mut buf = vec![0u8; 1 << 20];
+                let mut read_total: usize = 0;
+                let start = std::time::Instant::now();
+                while read_total < target_bytes {
+                    let n = f.read(&mut buf).map_err(|e| {
+                        super::unavailable(format!("disk calibration read error on {path}: {e}"))
+                    })?;
+                    if n == 0 {
+                        return Err(super::unavailable(format!(
+                            "disk calibration short read on {path}: got {read_total} bytes, required {target_bytes}"
+                        )));
+                    }
+                    read_total += n;
                 }
-                read_total += n;
-            }
-            let elapsed_ms = start.elapsed().as_millis().max(1) as u64;
-            let read_mb_s = ((read_total as u64) * 1000 / (elapsed_ms * 1_000_000)).max(1);
-            let write_mb_s = match media {
-                MediaKind::Hdd => (read_mb_s * 85 / 100).max(1),
-                MediaKind::Ssd => (read_mb_s * 75 / 100).max(1),
-            };
-            Ok(DiskPerf {
-                seq_read_mb_s: read_mb_s,
-                seq_write_mb_s: write_mb_s,
-                media,
-                measured_at: now,
-                method: "buffered-seq-read-16m-inferred-write".into(),
-            })
-        })();
-        super::linux::clear_probe_stuck(&path);
-        let _ = tx.send(res);
-    });
+                let elapsed_ms = start.elapsed().as_millis().max(1) as u64;
+                let read_mb_s = ((read_total as u64) * 1000 / (elapsed_ms * 1_000_000)).max(1);
+                let write_mb_s = match media {
+                    MediaKind::Hdd => (read_mb_s * 85 / 100).max(1),
+                    MediaKind::Ssd => (read_mb_s * 75 / 100).max(1),
+                };
+                Ok(DiskPerf {
+                    seq_read_mb_s: read_mb_s,
+                    seq_write_mb_s: write_mb_s,
+                    media,
+                    measured_at: now,
+                    method: "buffered-seq-read-16m-inferred-write".into(),
+                })
+            })();
+            let _ = tx.send(res);
+        });
+    if let Err(e) = spawn_res {
+        return Err(super::unavailable(format!(
+            "failed to spawn disk calibration worker for {dev_path}: {e}"
+        )));
+    }
     match rx.recv_timeout(timeout) {
         Ok(res) => res,
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-            super::linux::mark_probe_stuck(dev_path);
-            Err(super::unavailable(format!(
-                "calibration unavailable: disk read timed out after {} ms on {dev_path}",
-                timeout.as_millis()
-            )))
-        }
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(super::unavailable(format!(
+            "calibration unavailable: disk read timed out after {} ms on {dev_path}",
+            timeout.as_millis()
+        ))),
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(super::unavailable(format!(
             "disk calibration worker terminated unexpectedly on {dev_path}"
         ))),
@@ -679,8 +680,8 @@ fn preview_change(
 
     let (vg_extents_released_immediately, release_note) = match mode {
         ChangeMode::Online if removing_disks => (
-            true,
-            "Space on removed disks is freed immediately once the move completes.".into(),
+            false,
+            "Space on removed disks returns after post-move cleanup completes (and retries automatically if deferred).".into(),
         ),
         ChangeMode::Online => (
             false,
@@ -982,10 +983,11 @@ mod tests {
 
     #[test]
     fn mb2_recheck_blocker6_command_timeout_kills_stalled_subprocess_and_invalid_preview_zeroes_tolerance() {
-        // Blocker 6 / Code #2: stalled subprocess is detached after deadline, marks key stuck,
-        // and immediately refuses a second probe on that key while stuck without blocking.
+        // Final Blocker 1: timeout detaches child; sole owner kills via Child handle and releases
+        // ProbeGuard on exit, allowing a subsequent retry on the EXACT SAME key!
+        let key = "test-retry-after-timeout-key";
         let err = super::super::linux::command_timeout_detached(
-            "test-stuck-disk-key",
+            key,
             "sleep",
             &["5"],
             std::time::Duration::from_millis(60),
@@ -995,17 +997,59 @@ mod tests {
             err.to_string().contains("calibration unavailable"),
             "expected calibration unavailable error, got: {err}"
         );
-        // Simulate a still-stuck key (e.g. D-state I/O where SIGKILL is pending) and confirm refusal.
-        super::super::linux::mark_probe_stuck("test-dstate-disk-key");
+        // Wait briefly for the detached worker to kill & reap `sleep 5` and drop ProbeGuard.
+        let mut retried = None;
+        for _ in 0..40 {
+            if let Ok(out) = super::super::linux::command_timeout_detached(
+                key,
+                "echo",
+                &["ok"],
+                std::time::Duration::from_secs(1),
+            ) {
+                retried = Some(out);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert_eq!(retried.as_deref().map(str::trim), Some("ok"));
+
+        // Concurrent atomic reservation rejects overlapping probe on the same key.
+        let _g = super::super::linux::try_reserve_probe("test-concurrent-key").unwrap();
         let err2 = super::super::linux::command_timeout_detached(
-            "test-dstate-disk-key",
+            "test-concurrent-key",
             "true",
             &[],
             std::time::Duration::from_secs(1),
         )
         .unwrap_err();
         assert!(err2.to_string().contains("calibration unavailable"));
-        super::super::linux::clear_probe_stuck("test-dstate-disk-key");
+        drop(_g);
+
+        // Final Blocker 2: exact Btrfs root subvolume (subvolid=5) + rw + single mount validation.
+        let u = "11111111-2222-3333-4444-555555555555";
+        assert!(super::super::linux::parse_mounted_rw_btrfs(
+            &format!("btrfs {u} rw,relatime,subvolid=5,subvol=/\n"),
+            u,
+            5,
+        ));
+        // Wrong subvolume with the SAME UUID MUST be rejected!
+        assert!(!super::super::linux::parse_mounted_rw_btrfs(
+            &format!("btrfs {u} rw,relatime,subvolid=256,subvol=/other\n"),
+            u,
+            5,
+        ));
+        // Read-only root mount MUST be rejected!
+        assert!(!super::super::linux::parse_mounted_rw_btrfs(
+            &format!("btrfs {u} ro,relatime,subvolid=5,subvol=/\n"),
+            u,
+            5,
+        ));
+        // Stacked mounts (2 lines) MUST be rejected!
+        assert!(!super::super::linux::parse_mounted_rw_btrfs(
+            &format!("btrfs {u} rw,subvolid=5\nbtrfs {u} rw,subvolid=5\n"),
+            u,
+            5,
+        ));
 
         // Code #1: preset_for_policy maps Copies(3) -> SuperSafe and Copies(2) -> Safe so
         // normal commit and Mutating recovery always agree on the target preset.

@@ -279,8 +279,16 @@
             },
             (msg) => (message = msg),
           );
-          if (!res || typeof res.area !== "string" || !Array.isArray(res.legs)) {
-            throw new Error("Layout change did not return a confirmed area and disk list.");
+          const wantLegs = new Set(previewRes.participatingMembers);
+          if (
+            !res ||
+            res.area !== folder.area ||
+            !Array.isArray(res.legs) ||
+            res.legs.length !== wantLegs.size ||
+            !res.legs.every((g) => typeof g === "string" && wantLegs.has(g))
+          ) {
+            poolNotice = "";
+            throw new Error("Layout change did not confirm the requested area and disk set.");
           }
           poolNotice = `Updated layout for ${folder.name} across ${res.legs.length} disks.`;
           open = false;

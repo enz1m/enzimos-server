@@ -19,32 +19,57 @@ pub(super) fn lvm(program: &str, args: &[&str]) -> Result<String> {
     scoped.extend(args);
     command(program, &scoped)
 }
-/// Process-wide tracker of disks/keys whose previous calibration/probe worker is still stuck in
-/// kernel I/O (e.g. D-state). Refuses new probes on that key until the detached reaper exits.
+/// Process-wide tracker of active/stuck probes with a global cap (M-B2 Final Blocker 1).
+/// Keys are reserved atomically before launch and released ONLY by the worker-owned `ProbeGuard`
+/// on exit — the caller never reinserts or clears a key on timeout, eliminating the late-send race.
 static STUCK_PROBES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
     std::sync::OnceLock::new();
+const MAX_CONCURRENT_PROBES: usize = 16;
 
-pub(super) fn stuck_probes() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+fn stuck_probes() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
     STUCK_PROBES.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+}
+
+pub(super) struct ProbeGuard {
+    key: String,
+}
+
+impl Drop for ProbeGuard {
+    fn drop(&mut self) {
+        if let Ok(mut g) = stuck_probes().lock() {
+            g.remove(&self.key);
+        }
+    }
+}
+
+pub(super) fn try_reserve_probe(key: &str) -> Result<ProbeGuard> {
+    let mut g = stuck_probes()
+        .lock()
+        .map_err(|_| unavailable("probe tracker lock poisoned"))?;
+    if g.contains(key) {
+        return Err(unavailable(format!(
+            "calibration unavailable for {key}: a previous probe is still active or stuck in kernel I/O"
+        )));
+    }
+    if g.len() >= MAX_CONCURRENT_PROBES {
+        return Err(unavailable(
+            "calibration unavailable: too many concurrent probes in flight",
+        ));
+    }
+    g.insert(key.to_owned());
+    Ok(ProbeGuard {
+        key: key.to_owned(),
+    })
 }
 
 pub(super) fn is_probe_stuck(key: &str) -> bool {
     stuck_probes().lock().map(|g| g.contains(key)).unwrap_or(false)
 }
 
-pub(super) fn mark_probe_stuck(key: &str) {
-    if let Ok(mut g) = stuck_probes().lock() {
-        g.insert(key.to_owned());
-    }
-}
-
-pub(super) fn clear_probe_stuck(key: &str) {
-    if let Ok(mut g) = stuck_probes().lock() {
-        g.remove(key);
-    }
-}
-
-fn drain_bounded<R: std::io::Read + Send + 'static>(mut reader: R, limit: usize) -> std::thread::JoinHandle<Vec<u8>> {
+fn drain_bounded<R: std::io::Read + Send + 'static>(
+    mut reader: R,
+    limit: usize,
+) -> std::thread::JoinHandle<Vec<u8>> {
     std::thread::spawn(move || {
         let mut out = Vec::new();
         let mut buf = [0u8; 4096];
@@ -63,10 +88,11 @@ fn drain_bounded<R: std::io::Read + Send + 'static>(mut reader: R, limit: usize)
     })
 }
 
-/// Run a subprocess on a detached worker thread with a hard caller deadline (M-B2 Code #2).
-/// Drains bounded stdout/stderr concurrently, sends SIGKILL on deadline WITHOUT blocking the
-/// caller on `child.wait()` (safe against D-state I/O), and marks `key` as calibration-unavailable
-/// until the detached reaper finishes waiting on the child.
+/// Run a subprocess on a sole-owner worker thread with a hard caller deadline (M-B2 Final Blocker 1).
+/// - Reserves `key` atomically via `ProbeGuard` before spawning; releases ONLY when the worker exits.
+/// - Sole `Child` owner kills through `Child::kill()` (never by saved PID after possible reap) and
+///   reaps asynchronously if the caller timed out.
+/// - Drains bounded stdout/stderr (64 KiB each) concurrently.
 pub(super) fn command_timeout_detached(
     key: &str,
     program: &str,
@@ -77,53 +103,80 @@ pub(super) fn command_timeout_detached(
     if let Some(output) = fixture::invoke(program, args) {
         return Ok(output);
     }
-    if is_probe_stuck(key) {
+    let guard = try_reserve_probe(key)?;
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cancel_w = cancel.clone();
+    let prog_owned = program.to_owned();
+    let args_owned: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+
+    let spawn_res = std::thread::Builder::new()
+        .name(format!("sp-probe-{}", &key[..key.len().min(16)]))
+        .spawn(move || {
+            // `_guard` stays alive until the worker exits (including post-timeout reaping).
+            let _guard = guard;
+            let mut child = match std::process::Command::new(&prog_owned)
+                .args(&args_owned)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+            {
+                Ok(c) => c,
+                Err(e) => {
+                    let _ = tx.send(Err(unavailable(format!(
+                        "failed to spawn {prog_owned}: {e}"
+                    ))));
+                    return;
+                }
+            };
+            let stdout_h = child.stdout.take().map(|r| drain_bounded(r, 64 * 1024));
+            let stderr_h = child.stderr.take().map(|r| drain_bounded(r, 64 * 1024));
+
+            let status_res = loop {
+                match child.try_wait() {
+                    Ok(Some(st)) => break Ok(st),
+                    Ok(None) => {
+                        if cancel_w.load(std::sync::atomic::Ordering::Acquire) {
+                            // Sole Child owner kills through Child handle (zero PID-reuse race)
+                            // and reaps asynchronously in this background thread.
+                            let _ = child.kill();
+                            break child.wait();
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(15));
+                    }
+                    Err(e) => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break Err(e);
+                    }
+                }
+            };
+            let stdout = stdout_h.and_then(|h| h.join().ok()).unwrap_or_default();
+            let stderr = stderr_h.and_then(|h| h.join().ok()).unwrap_or_default();
+            let res = match status_res {
+                Ok(status) if status.success() => Ok(String::from_utf8_lossy(&stdout).into_owned()),
+                Ok(status) => Err(unavailable(format!(
+                    "{prog_owned} failed ({status}): {}",
+                    String::from_utf8_lossy(&stderr).trim()
+                ))),
+                Err(e) => Err(unavailable(format!("failed waiting on {prog_owned}: {e}"))),
+            };
+            let _ = tx.send(res);
+            // `_guard` drops here, releasing `key` exactly once after `child.wait()` completes.
+        });
+
+    if let Err(e) = spawn_res {
+        // Thread never started, so `guard` was already dropped on error.
         return Err(unavailable(format!(
-            "calibration unavailable for {key}: a previous probe is still stuck in kernel I/O"
+            "failed to spawn probe worker for {program}: {e}"
         )));
     }
-    let mut child = std::process::Command::new(program)
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| unavailable(format!("failed to spawn {program}: {e}")))?;
-    let pid = child.id();
-    let stdout_h = child.stdout.take().map(|r| drain_bounded(r, 64 * 1024));
-    let stderr_h = child.stderr.take().map(|r| drain_bounded(r, 64 * 1024));
-
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let key_owned = key.to_owned();
-    let prog_owned = program.to_owned();
-    std::thread::spawn(move || {
-        let status_res = child.wait();
-        let stdout = stdout_h.and_then(|h| h.join().ok()).unwrap_or_default();
-        let stderr = stderr_h.and_then(|h| h.join().ok()).unwrap_or_default();
-        clear_probe_stuck(&key_owned);
-        let res = match status_res {
-            Ok(status) if status.success() => Ok(String::from_utf8_lossy(&stdout).into_owned()),
-            Ok(status) => Err(unavailable(format!(
-                "{prog_owned} failed ({status}): {}",
-                String::from_utf8_lossy(&stderr).trim()
-            ))),
-            Err(e) => Err(unavailable(format!("failed waiting on {prog_owned}: {e}"))),
-        };
-        let _ = tx.send(res);
-    });
 
     match rx.recv_timeout(timeout) {
         Ok(res) => res,
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-            // Mark stuck BEFORE signaling so new requests on this disk are refused until the
-            // detached reaper exits `child.wait()`. Send SIGKILL without blocking on wait()!
-            mark_probe_stuck(key);
-            let _ = std::process::Command::new("kill")
-                .args(["-9", &pid.to_string()])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
+            cancel.store(true, std::sync::atomic::Ordering::Release);
             Err(unavailable(format!(
                 "calibration unavailable: {program} timed out after {} ms and was detached",
                 timeout.as_millis()
@@ -146,27 +199,57 @@ pub(super) fn lvm_timeout(
     command_timeout_detached(key, program, &scoped, timeout)
 }
 
-/// Bounded `findmnt` check for live parity mount health during calibration (M-B2 Code #2).
+/// Pure validator for `findmnt -rn -o FSTYPE,UUID,OPTIONS --mountpoint <dir>` output:
+/// requires a single line, `btrfs`, exact filesystem UUID, exact `subvolid={sub}`, and `rw`.
+pub(super) fn parse_mounted_rw_btrfs(text: &str, uuid: &str, sub: u64) -> bool {
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    if lines.len() != 1 {
+        return false;
+    }
+    let cols: Vec<&str> = lines[0].split_whitespace().collect();
+    if cols.len() != 3 || cols[0] != "btrfs" || cols[1] != uuid {
+        return false;
+    }
+    let want_sub = format!("subvolid={sub}");
+    let mut has_sub = false;
+    let mut has_rw = false;
+    for opt in cols[2].split(',') {
+        if opt == want_sub {
+            has_sub = true;
+        }
+        if opt == "rw" {
+            has_rw = true;
+        }
+    }
+    has_sub && has_rw
+}
+
+/// Bounded exact-subvolume `findmnt` check for live parity mount health during calibration (M-B2 Final Blocker 2).
+/// Rejects stacked mounts, non-btrfs mounts, wrong UUIDs, wrong subvolume IDs (must be `subvolid=5`), and read-only mounts.
 pub(super) fn mounted_rw_timeout(
     dir: &str,
     uuid: &str,
     timeout: std::time::Duration,
 ) -> Result<bool> {
+    let mounts = std::fs::read_to_string("/proc/thread-self/mountinfo").map_err(unavailable)?;
+    let hits = mounts
+        .lines()
+        .filter(|l| l.split_whitespace().nth(4) == Some(dir))
+        .count();
+    if hits != 1 {
+        return Ok(false);
+    }
     let key = format!("findmnt:{dir}");
     let out = match command_timeout_detached(
         &key,
         "findmnt",
-        &["-rn", "-o", "UUID,OPTIONS", "--target", dir],
+        &["-rn", "-o", "FSTYPE,UUID,OPTIONS", "--mountpoint", dir],
         timeout,
     ) {
         Ok(s) => s,
         Err(_) => return Ok(false),
     };
-    let line = out.lines().next().unwrap_or("").trim();
-    let mut parts = line.split_whitespace();
-    let found_uuid = parts.next().unwrap_or("");
-    let opts = parts.next().unwrap_or("");
-    Ok(found_uuid == uuid && opts.split(',').any(|o| o == "rw"))
+    Ok(parse_mounted_rw_btrfs(&out, uuid, 5))
 }
 /// LVM tool exit alone does not force the component drive's volatile
 /// cache. Pin the verified PV and flush it before the job can record

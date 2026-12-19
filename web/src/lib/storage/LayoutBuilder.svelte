@@ -381,6 +381,8 @@
             <p class="muted">
               {#if hasFastMirrorRole}
                 Unavailable while an SSD is assigned to Fast mirror. Change SSD role to Data or Not used to enable distributed parity.
+              {:else if mode === "create"}
+                Spreads 1 disk's worth of parity across all chosen disks (needs at least 3 disks). Not yet available for new folder creation on this server.
               {:else}
                 Spreads 1 disk's worth of parity across all chosen disks (needs at least 3 disks).
               {/if}
