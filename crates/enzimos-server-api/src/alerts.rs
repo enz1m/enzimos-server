@@ -66,8 +66,11 @@ fn check_rate_limit(
     now: Instant,
 ) -> std::result::Result<(), u64> {
     let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    guard.retain(|_, v| {
+        v.retain(|t| now.saturating_duration_since(*t) < window);
+        !v.is_empty()
+    });
     let hits = guard.entry(id).or_default();
-    hits.retain(|t| now.saturating_duration_since(*t) < window);
     if hits.len() >= max {
         let oldest = hits[0];
         let wait = window
@@ -584,13 +587,19 @@ async fn remove(
 }
 
 /// `POST /api/v1/alerts/agents/{id}/test`: sends a test message now and
-/// reports what the service answered. Rate-limited per agent.
+/// reports what the service answered. Rate-limited per existing agent.
 async fn test(
     State(state): State<AppState>,
     Admin(admin): Admin,
     Client(client): Client,
     Path(id): Path<i64>,
 ) -> Result<Json<Value>> {
+    let sealer = state.sealer.clone();
+    let agent = state
+        .store
+        .run(move |conn| one(conn, id, &sealer))
+        .await?
+        .ok_or_else(not_found)?;
     if let Err(wait) = check_rate_limit(
         &TEST_LIMITER,
         id,
@@ -600,12 +609,6 @@ async fn test(
     ) {
         return Err(Error::too_many(wait));
     }
-    let sealer = state.sealer.clone();
-    let agent = state
-        .store
-        .run(move |conn| one(conn, id, &sealer))
-        .await?
-        .ok_or_else(not_found)?;
     let message = Message::test(&crate::hostname());
     let result = deliver(agent.clone(), message).await;
     let error = result.as_ref().err().cloned();
@@ -813,7 +816,7 @@ fn validate_http_url(
             }
         },
     }
-    Ok(text.trim_end_matches('/').to_owned())
+    Ok(parsed.as_str().trim_end_matches('/').to_owned())
 }
 
 fn validate_ntfy_topic(topic: &str) -> Result<&str> {
@@ -886,17 +889,40 @@ fn validate_smtp_host(host: &str, allow_local_network: bool) -> Result<&str> {
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
         .unwrap_or(host);
-    if let Ok(ip) = bare.parse::<IpAddr>()
-        && !is_allowed_outbound_ip(ip, allow_local_network)
-    {
-        return Err(Error::bad_request(
-            "request-invalid",
-            if allow_local_network {
-                "loopback, link-local and reserved SMTP addresses are not allowed"
-            } else {
-                "private and local SMTP addresses require enabling local network delivery"
-            },
-        ));
+    match Host::parse(bare) {
+        Ok(Host::Ipv4(v4)) => {
+            if !is_allowed_outbound_ip(IpAddr::V4(v4), allow_local_network) {
+                return Err(Error::bad_request(
+                    "request-invalid",
+                    if allow_local_network {
+                        "loopback, link-local and reserved SMTP addresses are not allowed"
+                    } else {
+                        "private and local SMTP addresses require enabling local network delivery"
+                    },
+                ));
+            }
+        }
+        Ok(Host::Ipv6(v6)) => {
+            if !is_allowed_outbound_ip(IpAddr::V6(v6), allow_local_network) {
+                return Err(Error::bad_request(
+                    "request-invalid",
+                    if allow_local_network {
+                        "loopback, link-local and reserved SMTP addresses are not allowed"
+                    } else {
+                        "private and local SMTP addresses require enabling local network delivery"
+                    },
+                ));
+            }
+        }
+        Ok(Host::Domain(domain)) => {
+            if is_localhost_name(&domain) {
+                return Err(Error::bad_request(
+                    "request-invalid",
+                    "localhost is not allowed as an SMTP host",
+                ));
+            }
+        }
+        Err(_) => return Err(Error::bad_request("request-invalid", "invalid SMTP host")),
     }
     Ok(host)
 }
@@ -1083,6 +1109,37 @@ async fn deliver(agent: Stored, message: Message) -> std::result::Result<(), Str
         .map_err(|e| without_secrets(&agent, &e))
 }
 
+/// Resolves the SMTP host ONCE, validates EVERY returned IP against
+/// `choose_outbound_ip`, and pins `lettre`'s dial target to that single
+/// validated IP while preserving TLS SNI and certificate verification against
+/// the original hostname (defeating DNS rebinding).
+fn build_smtp_transport(
+    host: &str,
+    port: u16,
+    security: &str,
+    allow_local_network: bool,
+    resolve: impl FnOnce(&str, u16) -> std::result::Result<Vec<SocketAddr>, String>,
+) -> std::result::Result<(IpAddr, lettre::transport::smtp::SmtpTransportBuilder), String> {
+    use lettre::transport::smtp::client::{Tls, TlsParameters};
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+    let addrs = resolve(bare, port)?;
+    let pinned = choose_outbound_ip(addrs.iter().map(SocketAddr::ip), allow_local_network)
+        .map_err(str::to_owned)?;
+    let tls = match security {
+        "tls" => Tls::Wrapper(TlsParameters::new(bare.to_owned()).map_err(|e| e.to_string())?),
+        "none" => Tls::None,
+        _ => Tls::Required(TlsParameters::new(bare.to_owned()).map_err(|e| e.to_string())?),
+    };
+    let builder = lettre::SmtpTransport::builder_dangerous(pinned.to_string())
+        .port(port)
+        .timeout(Some(Duration::from_secs(20)))
+        .tls(tls);
+    Ok((pinned, builder))
+}
+
 fn send(outgoing: Outgoing) -> std::result::Result<(), String> {
     match outgoing {
         Outgoing::Http {
@@ -1129,16 +1186,13 @@ fn send(outgoing: Outgoing) -> std::result::Result<(), String> {
         } => {
             use lettre::Transport;
             use lettre::message::header::ContentType;
-            let bare = host
-                .strip_prefix('[')
-                .and_then(|s| s.strip_suffix(']'))
-                .unwrap_or(&host);
-            let addrs: Vec<SocketAddr> = (bare, port)
-                .to_socket_addrs()
-                .map_err(|e| format!("could not resolve SMTP host: {e}"))?
-                .collect();
-            choose_outbound_ip(addrs.iter().map(SocketAddr::ip), allow_local_network)
-                .map_err(str::to_owned)?;
+            let (_pinned, mut transport) =
+                build_smtp_transport(&host, port, &security, allow_local_network, |h, p| {
+                    (h, p)
+                        .to_socket_addrs()
+                        .map(Iterator::collect)
+                        .map_err(|e| format!("could not resolve SMTP host: {e}"))
+                })?;
             let mut builder = lettre::Message::builder()
                 .from(from.parse().map_err(|e| format!("{e}"))?)
                 .subject(subject)
@@ -1147,13 +1201,6 @@ fn send(outgoing: Outgoing) -> std::result::Result<(), String> {
                 builder = builder.to(address.parse().map_err(|e| format!("{e}"))?);
             }
             let email = builder.body(body).map_err(|e| e.to_string())?;
-            let transport = match security.as_str() {
-                "tls" => lettre::SmtpTransport::relay(&host),
-                "none" => Ok(lettre::SmtpTransport::builder_dangerous(&host)),
-                _ => lettre::SmtpTransport::starttls_relay(&host),
-            }
-            .map_err(|e| e.to_string())?;
-            let mut transport = transport.port(port).timeout(Some(Duration::from_secs(20)));
             if let (Some(user), Some(password)) = (user, password) {
                 transport = transport.credentials(
                     lettre::transport::smtp::authentication::Credentials::new(user, password),
@@ -1607,7 +1654,7 @@ mod tests {
         let Outgoing::Http { url, .. } = build(&lan_gotify, &m).unwrap() else {
             panic!()
         };
-        assert_eq!(url, "http://10.0.0.2:80/message?token=a%20b");
+        assert_eq!(url, "http://10.0.0.2/message?token=a%20b");
         let Outgoing::Http { url, body, .. } = build(
             &agent("telegram", json!({ "token": "1:x", "chat": "-100" })),
             &m,
@@ -1861,16 +1908,68 @@ mod tests {
         )
         .unwrap_err();
         assert!((45..=60).contains(&wait), "wait={wait}");
-        // After window elapses, requests succeed again.
+        // After window elapses, requests succeed again and stale keys are pruned.
         assert!(
             check_rate_limit(
                 &map,
-                7,
+                8,
                 TEST_RATE_WINDOW,
                 TEST_RATE_MAX,
-                t0 + Duration::from_secs(61)
+                t0 + Duration::from_secs(65)
             )
             .is_ok()
         );
+        assert!(
+            !map.lock().unwrap().contains_key(&7),
+            "stale key 7 should be pruned"
+        );
+    }
+
+    #[test]
+    fn smtp_pins_resolved_ip_against_dns_rebinding_and_rejects_alternate_ipv4_literals() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        // Resolver that would rebind to 127.0.0.1 if called a second time.
+        let calls = AtomicUsize::new(0);
+        let rebinding_resolver =
+            |_h: &str, p: u16| -> std::result::Result<Vec<SocketAddr>, String> {
+                let n = calls.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    Ok(vec![SocketAddr::new("93.184.216.34".parse().unwrap(), p)])
+                } else {
+                    Ok(vec![SocketAddr::new("127.0.0.1".parse().unwrap(), p)])
+                }
+            };
+        let (pinned, _builder) = build_smtp_transport(
+            "mail.example.com",
+            587,
+            "starttls",
+            false,
+            rebinding_resolver,
+        )
+        .unwrap();
+        assert_eq!(pinned, "93.184.216.34".parse::<IpAddr>().unwrap());
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "resolver must be called exactly once"
+        );
+        // Second call now sees 127.0.0.1 and fails closed even with allow_local_network=true.
+        assert!(
+            build_smtp_transport("mail.example.com", 587, "none", true, rebinding_resolver,)
+                .is_err()
+        );
+        // Alternate IPv4 encodings are rejected at save time too.
+        let m = message(NotificationLevel::Warning);
+        for encoded in ["2130706433", "0x7f000001", "127.1"] {
+            let mut bad = agent(
+                "smtp",
+                json!({ "host": encoded, "from": "a@b.c", "to": "d@e.f" }),
+            );
+            bad.allow_local_network = true;
+            assert!(build(&bad, &m).is_err(), "{encoded} should fail save check");
+        }
+        // URL normalization: IDN host is punycoded so ureq parses the exact same URL.
+        let norm = validate_http_url("https://bücher.example/hook", false, None).unwrap();
+        assert_eq!(norm, "https://xn--bcher-kva.example/hook");
     }
 }

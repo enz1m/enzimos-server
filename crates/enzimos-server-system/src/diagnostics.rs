@@ -440,14 +440,18 @@ fn redact_line(line: &str) -> String {
             from = (i + 7).min(s.len());
         }
     }
-    // key=value, key: value, "key": "value"
+    // key=value, key: value, "key": "value" (including camelCase like privateKey=)
     let lower = s.to_ascii_lowercase();
+    let orig_bytes = s.as_bytes();
     let mut spans: Vec<(usize, usize)> = Vec::new();
     for key in SECRET_KEYS {
         let mut from = 0;
         while let Some(pos) = lower[from..].find(key).map(|i| i + from) {
             from = pos + key.len();
-            let before_ok = pos == 0 || !lower.as_bytes()[pos - 1].is_ascii_alphanumeric();
+            let before_ok = pos == 0
+                || !lower.as_bytes()[pos - 1].is_ascii_alphanumeric()
+                || (orig_bytes[pos - 1].is_ascii_lowercase()
+                    && orig_bytes[pos].is_ascii_uppercase());
             let mut i = pos + key.len();
             // Allow a suffix such as `_hash`? No: only the word itself, then
             // an optional closing quote.
@@ -485,8 +489,17 @@ fn redact_line(line: &str) -> String {
         }
     }
     spans.sort();
-    spans.dedup();
-    for (a, b) in spans.into_iter().rev() {
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (a, b) in spans {
+        if let Some((_, last_b)) = merged.last_mut()
+            && a <= *last_b
+        {
+            *last_b = (*last_b).max(b);
+            continue;
+        }
+        merged.push((a, b));
+    }
+    for (a, b) in merged.into_iter().rev() {
         if b <= s.len() {
             s.replace_range(a..b, "[REDACTED]");
         }
@@ -742,7 +755,7 @@ Dec 18 kernel: usb 1-1: new high-speed USB device
             ),
             (
                 "network-vpn.txt".to_owned(),
-                "wg0\npeer 10.20.30.40 api_key=SecretApiKey42 serial S3R1AL999\n".to_owned(),
+                "wg0\npeer 10.20.30.40 api_key=SecretApiKey42 privateKey=WgPrivKey88 presharedKey=WgPsk77 password=\"my secret=123 ümlaut\" serial S3R1AL999\n".to_owned(),
             ),
         ];
         let scrubbed: Vec<(String, String)> = raw_files
@@ -765,6 +778,9 @@ Dec 18 kernel: usb 1-1: new high-speed USB device
             "SuperSecretWebhookToken99",
             "DummyPrivateKey",
             "SecretApiKey42",
+            "WgPrivKey88",
+            "WgPsk77",
+            "secret=123",
             "nasbox",
             "alice",
             "S3R1AL999",

@@ -159,31 +159,37 @@ fn export_api(
             Ok(json!({ "key": r.get::<_, String>(0)?, "value": r.get::<_, String>(1)? }))
         })?
         .collect::<rusqlite::Result<_>>()?;
-    let agents: Vec<Value> = conn
-        .prepare("SELECT name, kind, enabled, allow_local_network, min_level, events, config, sealed_secrets FROM notification_agents ORDER BY id")?
-        .query_map([], |r| {
-            let mut config: serde_json::Map<String, Value> =
-                serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default();
-            let sealed: Vec<u8> = r.get(7)?;
-            if !sealed.is_empty()
-                && let Some(plain) = open(&sealed)
-                && let Ok(secrets) = serde_json::from_slice::<serde_json::Map<String, Value>>(&plain)
-            {
-                for (k, v) in secrets {
-                    config.insert(k, v);
-                }
+    let mut stmt = conn.prepare(
+        "SELECT name, kind, enabled, allow_local_network, min_level, events, config, sealed_secrets FROM notification_agents ORDER BY id",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut agents: Vec<Value> = Vec::new();
+    while let Some(r) = rows.next()? {
+        let mut config: serde_json::Map<String, Value> =
+            serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default();
+        let sealed: Vec<u8> = r.get(7)?;
+        if !sealed.is_empty() {
+            let plain = open(&sealed).ok_or_else(|| {
+                Error::internal("notification agent secrets failed to decrypt during backup")
+            })?;
+            let secrets: serde_json::Map<String, Value> =
+                serde_json::from_slice(&plain).map_err(|_| {
+                    Error::internal("notification agent secrets are corrupted during backup")
+                })?;
+            for (k, v) in secrets {
+                config.insert(k, v);
             }
-            Ok(json!({
-                "name": r.get::<_, String>(0)?,
-                "kind": r.get::<_, String>(1)?,
-                "enabled": r.get::<_, i64>(2)? != 0,
-                "allowLocalNetwork": r.get::<_, i64>(3)? != 0,
-                "minLevel": r.get::<_, String>(4)?,
-                "events": r.get::<_, String>(5)?,
-                "config": serde_json::to_string(&config).unwrap_or_else(|_| "{}".into()),
-            }))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
+        }
+        agents.push(json!({
+            "name": r.get::<_, String>(0)?,
+            "kind": r.get::<_, String>(1)?,
+            "enabled": r.get::<_, i64>(2)? != 0,
+            "allowLocalNetwork": r.get::<_, i64>(3)? != 0,
+            "minLevel": r.get::<_, String>(4)?,
+            "events": r.get::<_, String>(5)?,
+            "config": serde_json::to_string(&config).unwrap_or_else(|_| "{}".into()),
+        }));
+    }
     Ok(json!({ "accounts": accounts, "settings": settings, "agents": agents }))
 }
 
@@ -1011,5 +1017,31 @@ mod tests {
         tampered[10] ^= 1;
         assert!(decrypt("correct horse battery", &tampered).is_err());
         assert!(decrypt("correct horse battery", b"ENZSCFG1").is_err());
+    }
+
+    #[tokio::test]
+    async fn export_api_fails_closed_on_tampered_agent_secrets() {
+        let store = crate::store::Store::in_memory().unwrap();
+        let sealer = crate::seal::Sealer::for_tests();
+        let sealed = sealer.seal(br#"{"secret":"top-secret"}"#);
+        let mut tampered = sealed;
+        *tampered.last_mut().unwrap() ^= 1;
+        store
+            .run(move |conn| {
+                conn.execute(
+                    "INSERT INTO notification_agents (name, kind, enabled, allow_local_network, min_level, events, config, sealed_secrets) VALUES (?1, ?2, 1, 0, 'warning', '[\"disks\"]', ?3, ?4)",
+                    params!["hook", "webhook", r#"{"url":"https://hook.example/a"}"#, tampered],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let res = store
+            .run(move |conn| export_api(conn, |s| sealer.open_sealed(s)))
+            .await;
+        assert!(
+            res.is_err(),
+            "tampered sealed_secrets must fail export closed"
+        );
     }
 }
