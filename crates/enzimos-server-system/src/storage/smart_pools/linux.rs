@@ -457,6 +457,14 @@ impl Store {
             );
         }
         if j.operation != SmartOperation::SmartPoolDestroy {
+            require(
+                j.layout.writers_active.is_none()
+                    || !matches!(
+                        j.operation,
+                        SmartOperation::SmartPoolScrub | SmartOperation::SmartFolderPurgeDeleted
+                    ),
+                "maintenance deferred while editors are active",
+            )?;
             self.activate(pool, false)?;
             if matches!(
                 j.operation,

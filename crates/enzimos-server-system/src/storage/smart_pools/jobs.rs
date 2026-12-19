@@ -458,6 +458,14 @@ impl Store {
         review: &str,
         steps: Vec<Step>,
     ) -> Result<Job> {
+        require(
+            layout.writers_active.is_none()
+                || !matches!(
+                    operation,
+                    SmartOperation::SmartPoolScrub | SmartOperation::SmartFolderPurgeDeleted
+                ),
+            "maintenance deferred while editors are active",
+        )?;
         self.journal.admit()?;
         let pool = &base.pool;
         let h = self.history(pool)?;
@@ -875,6 +883,17 @@ impl Store {
             return Ok(());
         }
         let layout = self.verified_layout(id)?;
+        if layout.writers_active.is_some() {
+            if log.due().is_some_and(|t| t <= now)
+                || layout
+                    .folders
+                    .iter()
+                    .any(|f| f.retained_until.is_some_and(|t| t <= now))
+            {
+                tracing::warn!(pool = id, "maintenance deferred while editors are active");
+            }
+            return Ok(());
+        }
         super::activation::writable(id, &layout)?;
         let base = h.tip().ok_or_else(|| invalid("missing head"))?;
         if let Some(f) = layout
