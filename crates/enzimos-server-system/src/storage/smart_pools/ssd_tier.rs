@@ -1148,12 +1148,32 @@ pub enum P12Verdict {
     Ambiguous { reason: String },
 }
 
+/// Returns true when `auth` fenced a peer side whose member GUIDs have ALREADY been
+/// completely replaced in the committed `fm` record (Blocker #2: prevents an old
+/// authority file from stranding a healthy rebuilt mirror after a crash between
+/// layout commit and authority clear).
+pub fn authority_superseded_by_layout(
+    auth: &FastMirrorAuthority,
+    fm: &FastMirrorRecord,
+) -> bool {
+    !auth.fenced_peer_members.is_empty()
+        && auth
+            .fenced_peer_members
+            .iter()
+            .all(|g| !fm.ssd_side.contains(g) && !fm.hdd_side.contains(g))
+}
+
 /// Pure P-12 authority check over read-only `mdadm --examine` metadata + durable writer authority.
+///
+/// `ssd_peer_retired` / `hdd_peer_retired` indicate whether the opposite side's member(s)
+/// were already retired by explicit owner pool adjudication.
 pub fn evaluate_p12_authority(
     ssd: Option<&MdExamineInfo>,
     hdd: Option<&MdExamineInfo>,
     expected_md_uuid: &str,
     authority: Option<&FastMirrorAuthority>,
+    ssd_retired: bool,
+    hdd_retired: bool,
 ) -> P12Verdict {
     let clean_state = |s: &str| s.to_ascii_lowercase().contains("clean");
     let full_active = |a: &str| {
@@ -1227,16 +1247,22 @@ pub fn evaluate_p12_authority(
                     ),
                 };
             }
-            if let Some(auth) = authority
-                && auth.authoritative_side != "ssd"
-            {
-                return P12Verdict::FencedPeer {
-                    authoritative_side: auth.authoritative_side.clone(),
-                    present_side: "ssd".into(),
-                    reason: format!(
-                        "FastMirror SSD side is fenced by degraded writer epoch {} on {}; refusing alternating-side writable assembly",
-                        auth.degraded_writer_epoch, auth.authoritative_side
-                    ),
+            if let Some(auth) = authority {
+                if auth.authoritative_side != "ssd" {
+                    return P12Verdict::FencedPeer {
+                        authoritative_side: auth.authoritative_side.clone(),
+                        present_side: "ssd".into(),
+                        reason: format!(
+                            "FastMirror SSD side is fenced by degraded writer epoch {} on {}; refusing alternating-side writable assembly",
+                            auth.degraded_writer_epoch, auth.authoritative_side
+                        ),
+                    };
+                }
+            } else if !hdd_retired && full_active(&s.array_state) {
+                // Blocker #1: an unrecorded singleton whose superblock still claims full array
+                // state `AA` while its HDD peer is NOT retired could be a stale dropped side!
+                return P12Verdict::Ambiguous {
+                    reason: "FastMirror SSD singleton has no prior degraded authority, HDD peer is not retired, and superblock still claims full array state AA; refusing to fence absent HDD without adjudication".into(),
                 };
             }
             P12Verdict::DegradedSingleSide { side: "ssd".into() }
@@ -1250,16 +1276,22 @@ pub fn evaluate_p12_authority(
                     ),
                 };
             }
-            if let Some(auth) = authority
-                && auth.authoritative_side != "hdd"
-            {
-                return P12Verdict::FencedPeer {
-                    authoritative_side: auth.authoritative_side.clone(),
-                    present_side: "hdd".into(),
-                    reason: format!(
-                        "FastMirror HDD side is fenced by degraded writer epoch {} on {}; refusing alternating-side writable assembly",
-                        auth.degraded_writer_epoch, auth.authoritative_side
-                    ),
+            if let Some(auth) = authority {
+                if auth.authoritative_side != "hdd" {
+                    return P12Verdict::FencedPeer {
+                        authoritative_side: auth.authoritative_side.clone(),
+                        present_side: "hdd".into(),
+                        reason: format!(
+                            "FastMirror HDD side is fenced by degraded writer epoch {} on {}; refusing alternating-side writable assembly",
+                            auth.degraded_writer_epoch, auth.authoritative_side
+                        ),
+                    };
+                }
+            } else if !ssd_retired && full_active(&h.array_state) {
+                // Blocker #1: an unrecorded singleton whose superblock still claims full array
+                // state `AA` while its SSD peer is NOT retired could be a stale dropped side!
+                return P12Verdict::Ambiguous {
+                    reason: "FastMirror HDD singleton has no prior degraded authority, SSD peer is not retired, and superblock still claims full array state AA; refusing to fence absent SSD without adjudication".into(),
                 };
             }
             P12Verdict::DegradedSingleSide { side: "hdd".into() }
@@ -1661,6 +1693,78 @@ fn examine_side_readonly(backing: &str, tmp_name: &str) -> Result<MdExamineInfo>
     res
 }
 
+/// Detect live degradation on an already-running FastMirror md array and immediately
+/// persist `FastMirrorAuthority` for the single active `in_sync` surviving side (Blocker #1).
+pub(super) fn record_live_fast_mirror_authority(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    journal: &super::journal::Journal,
+) -> Result<Option<FastMirrorAuthority>> {
+    let md_path = fast_mirror_md_path(pool, &fm.home_id);
+    let Ok(real_md) = std::fs::canonicalize(&md_path) else {
+        return Ok(None);
+    };
+    let Some(md_kname) = real_md.file_name().and_then(|s| s.to_str()) else {
+        return Ok(None);
+    };
+    let deg = std::fs::read_to_string(format!("/sys/block/{md_kname}/md/degraded"))
+        .unwrap_or_default();
+    if deg.trim() != "1" {
+        return Ok(None);
+    }
+    let md_members = read_md_members(md_kname)?;
+    let active: Vec<&MdMemberSysfs> = md_members
+        .iter()
+        .filter(|m| {
+            (m.slot == "0" || m.slot == "1")
+                && m.state.split(',').any(|t| t.trim() == "in_sync")
+                && !m.state.split(',').any(|t| t.trim() == "faulty")
+        })
+        .collect();
+    if active.len() != 1 {
+        return Ok(None);
+    }
+    let surv_k = &active[0].kname;
+    let ssd_map = format!("/dev/mapper/{}", fast_mirror_integrity_name(pool, &fm.home_id, "ssd"));
+    let hdd_map = format!("/dev/mapper/{}", fast_mirror_integrity_name(pool, &fm.home_id, "hdd"));
+    let ssd_k = std::fs::canonicalize(&ssd_map)
+        .ok()
+        .and_then(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()));
+    let hdd_k = std::fs::canonicalize(&hdd_map)
+        .ok()
+        .and_then(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()));
+    let (auth_side, fenced_peer): (&str, Vec<String>) = if ssd_k.as_deref() == Some(surv_k.as_str())
+    {
+        ("ssd", fm.hdd_side.iter().cloned().collect())
+    } else if hdd_k.as_deref() == Some(surv_k.as_str()) {
+        ("hdd", fm.ssd_side.iter().cloned().collect())
+    } else {
+        return Ok(None);
+    };
+    let auth_path = fast_mirror_authority_path(pool, &fm.home_id);
+    let existing: Option<FastMirrorAuthority> = if journal.exists(&auth_path)? {
+        journal.single(&auth_path)?
+    } else {
+        None
+    };
+    if let Some(ref ex) = existing
+        && ex.authoritative_side == auth_side
+        && ex.fenced_peer_members == fenced_peer
+    {
+        return Ok(existing);
+    }
+    let next_epoch = existing
+        .as_ref()
+        .map_or(1, |a| a.degraded_writer_epoch.saturating_add(1));
+    let new_auth = FastMirrorAuthority {
+        authoritative_side: auth_side.to_owned(),
+        fenced_peer_members: fenced_peer,
+        degraded_writer_epoch: next_epoch,
+    };
+    journal.replace(&auth_path, &Some(&new_auth))?;
+    Ok(Some(new_auth))
+}
+
 /// Assemble and mount a committed Stage C FastMirror home during pool activation/boot.
 /// Strictly enforces P-12 freshness & durable writer-epoch authority BEFORE writable assembly:
 /// - Never silently assembles a stale or returning fenced side.
@@ -1681,6 +1785,9 @@ pub(super) fn assemble_fast_mirror_home(
     )
     .unwrap_or(false)
     {
+        // Blocker #1: if the already-mounted FastMirror degraded live before restart,
+        // durably persist `FastMirrorAuthority` for the live survivor right now!
+        let _ = record_live_fast_mirror_authority(pool, fm, journal)?;
         let st = probe_fast_mirror_status(pool, fm, members);
         return Ok(st.degraded);
     }
@@ -1719,11 +1826,19 @@ pub(super) fn assemble_fast_mirror_home(
     )?;
 
     let auth_path = fast_mirror_authority_path(pool, &fm.home_id);
-    let authority: Option<FastMirrorAuthority> = if journal.exists(&auth_path)? {
+    let mut authority: Option<FastMirrorAuthority> = if journal.exists(&auth_path)? {
         journal.single(&auth_path)?
     } else {
         None
     };
+    // Blocker #2 defense-in-depth: if an old authority fenced a side whose member GUIDs have
+    // already been replaced in the committed layout, retire it before P-12 evaluation.
+    if let Some(ref auth) = authority
+        && authority_superseded_by_layout(auth, fm)
+    {
+        journal.replace(&auth_path, &None::<FastMirrorAuthority>)?;
+        authority = None;
+    }
 
     // Read-only P-12 inspection BEFORE opening RW or calling mdadm --assemble.
     let ssd_int = fast_mirror_integrity_name(pool, &fm.home_id, "ssd");
@@ -1737,11 +1852,16 @@ pub(super) fn assemble_fast_mirror_home(
         None => None,
     };
 
+    let active_guids: BTreeSet<&str> = members.iter().map(|m| m.records_guid.as_str()).collect();
+    let ssd_retired = fm.ssd_side.iter().any(|g| !active_guids.contains(g.as_str()));
+    let hdd_retired = fm.hdd_side.iter().any(|g| !active_guids.contains(g.as_str()));
     let verdict = evaluate_p12_authority(
         ssd_info.as_ref(),
         hdd_info.as_ref(),
         &fm.md_uuid,
         authority.as_ref(),
+        ssd_retired,
+        hdd_retired,
     );
     let (selected_sides, degraded) = match verdict {
         P12Verdict::HealthyMatch => (vec![(&ssd_backing, &ssd_int), (&hdd_backing, &hdd_int)], false),
@@ -2595,7 +2715,7 @@ mod tests {
         let s1 = sample(42, "clean", "AA");
         let h1 = sample(42, "clean", "AA");
         assert_eq!(
-            evaluate_p12_authority(Some(&s1), Some(&h1), uuid, None),
+            evaluate_p12_authority(Some(&s1), Some(&h1), uuid, None, false, false),
             P12Verdict::HealthyMatch
         );
 
@@ -2603,7 +2723,7 @@ mod tests {
         let s2 = sample(50, "clean", "A.");
         let h2 = sample(42, "clean", "AA");
         assert!(matches!(
-            evaluate_p12_authority(Some(&s2), Some(&h2), uuid, None),
+            evaluate_p12_authority(Some(&s2), Some(&h2), uuid, None, false, false),
             P12Verdict::StaleSide {
                 ref authoritative_side,
                 ref stale_side,
@@ -2618,7 +2738,7 @@ mod tests {
             degraded_writer_epoch: 1,
         };
         assert!(matches!(
-            evaluate_p12_authority(Some(&s1), Some(&h1), uuid, Some(&auth)),
+            evaluate_p12_authority(Some(&s1), Some(&h1), uuid, Some(&auth), false, false),
             P12Verdict::StaleSide {
                 ref authoritative_side,
                 ref stale_side,
@@ -2628,7 +2748,7 @@ mod tests {
 
         // 4. Alternating-side split-brain: only the fenced SSD side is present -> FencedPeer refused!
         assert!(matches!(
-            evaluate_p12_authority(Some(&s1), None, uuid, Some(&auth)),
+            evaluate_p12_authority(Some(&s1), None, uuid, Some(&auth), false, false),
             P12Verdict::FencedPeer {
                 ref authoritative_side,
                 ref present_side,
@@ -2638,16 +2758,48 @@ mod tests {
 
         // 5. Authoritative HDD side alone -> DegradedSingleSide allowed.
         assert_eq!(
-            evaluate_p12_authority(None, Some(&h1), uuid, Some(&auth)),
+            evaluate_p12_authority(None, Some(&h1), uuid, Some(&auth), true, false),
             P12Verdict::DegradedSingleSide { side: "hdd".into() }
         );
 
-        // 6. Unclean state on return -> Ambiguous (offline for overlay inspection).
-        let dirty = sample(42, "active", "AA");
+        // 6. Blocker #1: unrecorded singleton claiming full array state AA with non-retired peer -> Ambiguous!
         assert!(matches!(
-            evaluate_p12_authority(Some(&dirty), Some(&h1), uuid, None),
+            evaluate_p12_authority(Some(&s1), None, uuid, None, false, false),
             P12Verdict::Ambiguous { .. }
         ));
+        // But when the peer IS retired (owner adjudicated) OR superblock shows A. (degraded survivor) -> allowed!
+        assert_eq!(
+            evaluate_p12_authority(Some(&s1), None, uuid, None, false, true),
+            P12Verdict::DegradedSingleSide { side: "ssd".into() }
+        );
+        assert_eq!(
+            evaluate_p12_authority(Some(&s2), None, uuid, None, false, false),
+            P12Verdict::DegradedSingleSide { side: "ssd".into() }
+        );
+
+        // 7. Unclean state on return -> Ambiguous (offline for overlay inspection).
+        let dirty = sample(42, "active", "AA");
+        assert!(matches!(
+            evaluate_p12_authority(Some(&dirty), Some(&h1), uuid, None, false, false),
+            P12Verdict::Ambiguous { .. }
+        ));
+
+        // 8. Blocker #2: authority superseded once fenced_peer_members are replaced in committed layout!
+        let replaced_fm = FastMirrorRecord {
+            home_id: "0123456789abcdef0123456789abcdef".into(),
+            ssd_side: BTreeSet::from(["ssd-2".into()]),
+            hdd_side: BTreeSet::from(["hdd-1".into()]),
+            md_uuid: uuid.into(),
+            fs_uuid: "00000000-0000-0000-0000-000000000001".into(),
+            exported_sectors: 1000,
+            degraded_writer_epoch: false,
+        };
+        assert!(authority_superseded_by_layout(&auth, &replaced_fm));
+        let unreplaced_fm = FastMirrorRecord {
+            ssd_side: BTreeSet::from(["ssd-1".into()]),
+            ..replaced_fm
+        };
+        assert!(!authority_superseded_by_layout(&auth, &unreplaced_fm));
     }
 
     #[test]

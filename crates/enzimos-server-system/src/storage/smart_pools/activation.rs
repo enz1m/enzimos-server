@@ -842,8 +842,42 @@ impl Store {
                     tracing::warn!(pool, home = %set.home_id, %e, "parity set kept offline");
                 }
             }
+            // M-C1a Blocker #2: reconcile ALREADY-COMMITTED FastMirrorReplaceJob BEFORE
+            // assembling FastMirrors, retiring FastMirrorAuthority FIRST and the job SECOND
+            // so a crash between commit and cleanup never strands a healthy rebuilt mirror!
+            let fmrjob_path = format!("pools/{pool}/fast-mirror-replace-job");
+            if self.journal.exists(&fmrjob_path)?
+                && let Some(fmrjob) = self
+                    .journal
+                    .single::<Option<super::ssd_tier::FastMirrorReplaceJob>>(&fmrjob_path)?
+            {
+                let rep_set: std::collections::BTreeSet<String> =
+                    fmrjob.replacement_members.iter().cloned().collect();
+                let committed = layout.fast_mirrors.iter().any(|f| {
+                    f.home_id == fmrjob.home_id
+                        && if fmrjob.side == "ssd" {
+                            f.ssd_side == rep_set
+                        } else {
+                            f.hdd_side == rep_set
+                        }
+                });
+                if committed {
+                    let auth_path =
+                        super::ssd_tier::fast_mirror_authority_path(pool, &fmrjob.home_id);
+                    tracing::info!(
+                        pool,
+                        home = %fmrjob.home_id,
+                        side = %fmrjob.side,
+                        "retiring authority & rolling forward committed FastMirrorReplaceJob before assembly"
+                    );
+                    self.journal
+                        .replace(&auth_path, &None::<super::ssd_tier::FastMirrorAuthority>)?;
+                    self.journal
+                        .replace(&fmrjob_path, &None::<super::ssd_tier::FastMirrorReplaceJob>)?;
+                }
+            }
             // M-C1a: assemble committed FastMirror sets (healthy OR degraded) with strict P-12
-            // authority & ledger-charge verification, and reconcile/resume pending replace jobs.
+            // authority & ledger-charge verification, then resume/clean any uncommitted replace job.
             let active_ledger = self.admission_ledger().ok();
             for fm in &layout.fast_mirrors {
                 let fm_key = format!("{pool}:{}:fast-mirror", fm.home_id);
@@ -877,7 +911,6 @@ impl Store {
                     }
                 }
             }
-            let fmrjob_path = format!("pools/{pool}/fast-mirror-replace-job");
             if self.journal.exists(&fmrjob_path)?
                 && let Some(fmrjob) = self
                     .journal
@@ -885,29 +918,9 @@ impl Store {
             {
                 let rep_set: std::collections::BTreeSet<String> =
                     fmrjob.replacement_members.iter().cloned().collect();
-                let committed = layout.fast_mirrors.iter().any(|f| {
-                    f.home_id == fmrjob.home_id
-                        && if fmrjob.side == "ssd" {
-                            f.ssd_side == rep_set
-                        } else {
-                            f.hdd_side == rep_set
-                        }
-                });
                 let auth_path =
                     super::ssd_tier::fast_mirror_authority_path(pool, &fmrjob.home_id);
-                if committed {
-                    tracing::info!(
-                        pool,
-                        home = %fmrjob.home_id,
-                        side = %fmrjob.side,
-                        "rolling forward committed FastMirrorReplaceJob after crash before job clear"
-                    );
-                    self.journal
-                        .replace(&fmrjob_path, &None::<super::ssd_tier::FastMirrorReplaceJob>)?;
-                    let _ = self
-                        .journal
-                        .replace(&auth_path, &None::<super::ssd_tier::FastMirrorAuthority>);
-                } else if fmrjob.phase != super::ssd_tier::FastMirrorReplacePhase::Allocating
+                if fmrjob.phase != super::ssd_tier::FastMirrorReplacePhase::Allocating
                     || super::ssd_tier::replacement_joined_to_parent_md(pool, &fmrjob)
                 {
                     tracing::info!(
@@ -930,52 +943,68 @@ impl Store {
                             &layout.members,
                         ) {
                             Ok(()) => {
-                                let mut next = layout.clone();
-                                if let Some(target_fm) = next
-                                    .fast_mirrors
-                                    .iter_mut()
-                                    .find(|f| f.home_id == fmrjob.home_id)
-                                {
-                                    if fmrjob.side == "ssd" {
-                                        target_fm.ssd_side = rep_set.clone();
-                                    } else {
-                                        target_fm.hdd_side = rep_set.clone();
-                                    }
-                                    target_fm.degraded_writer_epoch = false;
-                                }
-                                let disks_res: Result<Vec<RecordDisk>> = next
-                                    .members
-                                    .iter()
-                                    .cloned()
-                                    .map(RecordDisk::open)
-                                    .collect();
-                                if let Ok(disks) = disks_res {
-                                    let resume_digest = super::records::digest(
-                                        format!("resume-fm-replace:{}:{}:{}", pool, fmrjob.home_id, fmrjob.side).as_bytes(),
-                                    );
-                                    let tip = self.history(pool).ok().and_then(|h| h.tip().cloned());
-                                    if let Ok(_r) = self.commit_layout(
+                                let tip = self.history(pool).ok().and_then(|h| h.tip().cloned());
+                                let base_ok = tip.as_ref().is_some_and(|t| {
+                                    (fmrjob.base_txid.is_empty() || t.txid == fmrjob.base_txid)
+                                        && (fmrjob.base_generation == 0
+                                            || t.generation == fmrjob.base_generation)
+                                });
+                                if !base_ok {
+                                    tracing::warn!(
                                         pool,
-                                        tip.as_ref(),
-                                        enzimos_server_protocol::SmartOperation::SmartPoolDiskReplace,
-                                        &resume_digest,
-                                        &next,
-                                        &disks,
-                                    ) {
-                                        self.journal.replace(
-                                            &fmrjob_path,
-                                            &None::<super::ssd_tier::FastMirrorReplaceJob>,
-                                        )?;
-                                        let _ = self.journal.replace(
-                                            &auth_path,
-                                            &None::<super::ssd_tier::FastMirrorAuthority>,
+                                        home = %fmrjob.home_id,
+                                        base_txid = %fmrjob.base_txid,
+                                        base_gen = fmrjob.base_generation,
+                                        "skipping resumed FastMirrorReplaceJob commit: pool tip diverged from job base decision"
+                                    );
+                                } else {
+                                    let mut next = layout.clone();
+                                    if let Some(target_fm) = next
+                                        .fast_mirrors
+                                        .iter_mut()
+                                        .find(|f| f.home_id == fmrjob.home_id)
+                                    {
+                                        if fmrjob.side == "ssd" {
+                                            target_fm.ssd_side = rep_set.clone();
+                                        } else {
+                                            target_fm.hdd_side = rep_set.clone();
+                                        }
+                                        target_fm.degraded_writer_epoch = false;
+                                    }
+                                    let disks_res: Result<Vec<RecordDisk>> = next
+                                        .members
+                                        .iter()
+                                        .cloned()
+                                        .map(RecordDisk::open)
+                                        .collect();
+                                    if let Ok(disks) = disks_res {
+                                        let resume_digest = super::records::digest(
+                                            format!("resume-fm-replace:{}:{}:{}", pool, fmrjob.home_id, fmrjob.side).as_bytes(),
                                         );
-                                        tracing::info!(
+                                        if let Ok(_r) = self.commit_layout(
                                             pool,
-                                            home = %fmrjob.home_id,
-                                            side = %fmrjob.side,
-                                            "resumed FastMirrorReplaceJob verified and committed"
-                                        );
+                                            tip.as_ref(),
+                                            enzimos_server_protocol::SmartOperation::SmartPoolDiskReplace,
+                                            &resume_digest,
+                                            &next,
+                                            &disks,
+                                        ) {
+                                            // Clear authority FIRST, job SECOND (Blocker #2).
+                                            self.journal.replace(
+                                                &auth_path,
+                                                &None::<super::ssd_tier::FastMirrorAuthority>,
+                                            )?;
+                                            self.journal.replace(
+                                                &fmrjob_path,
+                                                &None::<super::ssd_tier::FastMirrorReplaceJob>,
+                                            )?;
+                                            tracing::info!(
+                                                pool,
+                                                home = %fmrjob.home_id,
+                                                side = %fmrjob.side,
+                                                "resumed FastMirrorReplaceJob verified and committed"
+                                            );
+                                        }
                                     }
                                 }
                             }

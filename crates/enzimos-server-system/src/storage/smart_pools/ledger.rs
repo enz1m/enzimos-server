@@ -243,18 +243,23 @@ fn rescue_session_has_live_resources(key: &str, dm_dir: &str, md_dir: &str) -> b
     false
 }
 
-/// Check whether ANY live kernel parity dm-integrity or md device exists for `pool`
-/// (`ezp-{p8}-*` under `/dev/mapper` or `/dev/md`). Fails closed (`true`) if `/dev/mapper`
-/// cannot be read (Blocker D).
+/// Check whether ANY live kernel parity, FastMirror, or cache dm-integrity/md device exists
+/// for `pool` (`ezp-{p8}-`, `ezfm-{p8}-`, or `ezc-{p8}-` under `/dev/mapper` or `/dev/md`).
+/// Fails closed (`true`) if `/dev/mapper` cannot be read (Blocker D / M-C1a Blocker #3).
 pub(crate) fn pool_has_live_parity_mappings_in(pool: &str, dm_dir: &str, md_dir: &str) -> bool {
     let p8 = &pool[..pool.len().min(8)];
-    let prefix = format!("ezp-{p8}-");
+    let prefixes = [
+        format!("ezp-{p8}-"),
+        format!("ezfm-{p8}-"),
+        format!("ezc-{p8}-"),
+    ];
+    let matches_any = |name: &str| prefixes.iter().any(|p| name.starts_with(p));
     let Ok(entries) = std::fs::read_dir(dm_dir) else {
         return true;
     };
     for e in entries.flatten() {
         if let Some(name) = e.file_name().to_str()
-            && name.starts_with(&prefix)
+            && matches_any(name)
         {
             return true;
         }
@@ -262,13 +267,66 @@ pub(crate) fn pool_has_live_parity_mappings_in(pool: &str, dm_dir: &str, md_dir:
     if let Ok(entries) = std::fs::read_dir(md_dir) {
         for e in entries.flatten() {
             if let Some(name) = e.file_name().to_str()
-                && name.starts_with(&prefix)
+                && matches_any(name)
             {
                 return true;
             }
         }
     }
     false
+}
+
+/// Retain all prior parity, FastMirror, cache, and dedicated-home charges for a quarantined
+/// `pool` whenever isolation failed OR any live `ezp-` / `ezfm-` / `ezc-` kernel mapping
+/// survived. Marks `accounting_incomplete = true` if live mappings exist without prior charges.
+pub(crate) fn retain_live_pool_charges_in(
+    pool: &str,
+    iso_ok: bool,
+    had_prior: bool,
+    prev: &AdmissionLedger,
+    dm_dir: &str,
+    md_dir: &str,
+    ledger: &mut AdmissionLedger,
+) {
+    let live = pool_has_live_parity_mappings_in(pool, dm_dir, md_dir);
+    if !iso_ok || live {
+        let mut copied = 0usize;
+        for (k, v) in &prev.mappings {
+            if v.pool == pool && !is_rescue_session_key(k) {
+                ledger.mappings.entry(k.clone()).or_insert_with(|| v.clone());
+                copied += 1;
+            }
+        }
+        for (fk, fv) in &prev.fast_mirrors {
+            if fv.pool == pool {
+                ledger
+                    .fast_mirrors
+                    .entry(fk.clone())
+                    .or_insert_with(|| fv.clone());
+                copied += 1;
+            }
+        }
+        for (ck, cv) in &prev.cache_attachments {
+            if cv.pool == pool {
+                ledger
+                    .cache_attachments
+                    .entry(ck.clone())
+                    .or_insert_with(|| cv.clone());
+                copied += 1;
+            }
+        }
+        for (hk, hv) in &prev.dedicated_homes {
+            if hv.pool == pool {
+                ledger
+                    .dedicated_homes
+                    .entry(hk.clone())
+                    .or_insert_with(|| hv.clone());
+            }
+        }
+        if !had_prior || (live && copied == 0) {
+            ledger.accounting_incomplete = true;
+        }
+    }
 }
 
 pub(crate) fn pool_has_live_parity_mappings(pool: &str) -> bool {
@@ -1105,27 +1163,19 @@ impl Store {
         let mut quarantined_pools = BTreeMap::new();
         let mut parity_quarantined_pools = BTreeMap::new();
 
-        // Blocker D helper: retain prior charges for `pool` whenever isolation failed OR ANY
-        // live parity dm-integrity/md mapping still exists for `pool`. If prior accounting is
-        // unavailable/empty despite live mappings, mark `accounting_incomplete = true` to block
-        // new parity capacity spending while keeping independent Safe service available.
+        // Blocker D / M-C1a Blocker #3 helper: retain ALL prior parity, FastMirror, cache,
+        // and dedicated-home charges for `pool` whenever isolation failed OR ANY live `ezp-`,
+        // `ezfm-`, or `ezc-` dm-integrity/md mapping still exists for `pool`.
         let retain_charges_if_live = |pool: &str, iso_ok: bool, ledger: &mut AdmissionLedger| {
-            let live = pool_has_live_parity_mappings(pool);
-            if !iso_ok || live {
-                let mut copied = 0usize;
-                for (k, v) in &prev.mappings {
-                    if v.pool == pool && !is_rescue_session_key(k) {
-                        ledger
-                            .mappings
-                            .entry(k.clone())
-                            .or_insert_with(|| v.clone());
-                        copied += 1;
-                    }
-                }
-                if !had_prior || (live && copied == 0) {
-                    ledger.accounting_incomplete = true;
-                }
-            }
+            retain_live_pool_charges_in(
+                pool,
+                iso_ok,
+                had_prior,
+                &prev,
+                "/dev/mapper",
+                "/dev/md",
+                ledger,
+            );
         };
 
         for pool in self.enrolled_pools()? {
@@ -2259,5 +2309,77 @@ mod tests {
                 .restore_covered_pool_charges("p1", &bad_prev, &cov)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn quarantine_retains_live_fast_mirror_charges_until_verified_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let dm = dir.path().join("mapper");
+        let md = dir.path().join("md");
+        std::fs::create_dir_all(&dm).unwrap();
+        std::fs::create_dir_all(&md).unwrap();
+
+        let pool = "deadbeef1234567890abcdef12345678";
+        let home = "0123456789abcdef0123456789abcdef";
+        let fm_key = format!("{pool}:{home}:fast-mirror");
+        let mut prev = AdmissionLedger::default();
+        prev.admit_fast_mirror(
+            fm_key.clone(),
+            FastMirrorCharge {
+                pool: pool.into(),
+                home_id: home.into(),
+                integrity_mappings: 2,
+                journal_mib: 8,
+            },
+        )
+        .unwrap();
+
+        // Create a surviving live FastMirror dm-integrity mapper (`ezfm-deadbeef-...`).
+        let live_dm = dm.join("ezfm-deadbeef-01234567-ssd");
+        std::fs::write(&live_dm, b"").unwrap();
+
+        // Even when `iso_ok == true`, surviving `ezfm-` device MUST retain FastMirror & dedicated-home charges!
+        let mut quarantined = AdmissionLedger::default();
+        retain_live_pool_charges_in(
+            pool,
+            true,
+            true,
+            &prev,
+            dm.to_str().unwrap(),
+            md.to_str().unwrap(),
+            &mut quarantined,
+        );
+        assert!(quarantined.fast_mirrors.contains_key(&fm_key));
+        assert!(quarantined.dedicated_homes.contains_key(home));
+        assert_eq!(quarantined.steady_mappings(), 2);
+        assert!(!quarantined.accounting_incomplete);
+
+        // If prior accounting was unavailable while `ezfm-` is still live -> accounting_incomplete blocks new spending!
+        let mut unknown = AdmissionLedger::default();
+        retain_live_pool_charges_in(
+            pool,
+            true,
+            false,
+            &AdmissionLedger::default(),
+            dm.to_str().unwrap(),
+            md.to_str().unwrap(),
+            &mut unknown,
+        );
+        assert!(unknown.accounting_incomplete);
+
+        // Once the live `ezfm-` mapping is actually closed/removed, quarantine releases the charge.
+        std::fs::remove_file(&live_dm).unwrap();
+        let mut closed = AdmissionLedger::default();
+        retain_live_pool_charges_in(
+            pool,
+            true,
+            true,
+            &prev,
+            dm.to_str().unwrap(),
+            md.to_str().unwrap(),
+            &mut closed,
+        );
+        assert!(closed.fast_mirrors.is_empty());
+        assert_eq!(closed.steady_mappings(), 0);
     }
 }

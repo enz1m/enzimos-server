@@ -2240,12 +2240,15 @@ impl Operation {
                     &disks,
                 )?;
                 fmrjob.decided = true;
+                // Test hook for Blocker #2 crash window: crash right after layout commit and
+                // before retiring FastMirrorAuthority / clearing FastMirrorReplaceJob!
+                super::failpoint("fast-mirror-replace-after-commit-before-auth-clear")?;
+                // Clear authority FIRST (propagating error), THEN clear the replace job SECOND!
+                let auth_path = super::ssd_tier::fast_mirror_authority_path(id, &home_id);
+                s.journal
+                    .replace(&auth_path, &None::<super::ssd_tier::FastMirrorAuthority>)?;
                 s.journal
                     .replace(&fmrjob_path, &None::<super::ssd_tier::FastMirrorReplaceJob>)?;
-                let auth_path = super::ssd_tier::fast_mirror_authority_path(id, &home_id);
-                let _ = s
-                    .journal
-                    .replace(&auth_path, &None::<super::ssd_tier::FastMirrorAuthority>);
                 super::store::set_cached_pool_pending_job(id, s.has_active_job(id).unwrap_or(false));
                 return Ok(json!({
                     "pool": id,
@@ -3947,7 +3950,10 @@ fn inventory(
     let fm_statuses: Vec<super::ssd_tier::FastMirrorRuntimeStatus> = layout
         .fast_mirrors
         .iter()
-        .map(|fm| super::ssd_tier::probe_fast_mirror_status(id, fm, &layout.members))
+        .map(|fm| {
+            let _ = super::ssd_tier::record_live_fast_mirror_authority(id, fm, &s.journal);
+            super::ssd_tier::probe_fast_mirror_status(id, fm, &layout.members)
+        })
         .collect();
     let fm_health = if fm_statuses.iter().any(|s| !s.mounted) {
         "offline"
