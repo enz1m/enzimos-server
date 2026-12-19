@@ -7,6 +7,15 @@
   import { bytes } from "../../lib/format";
   import { t } from "../../lib/i18n";
   import SmartFolder from "./SmartFolder.svelte";
+  import LayoutBuilder from "../../lib/storage/LayoutBuilder.svelte";
+  import ParityMaintenanceDialog from "../../lib/storage/ParityMaintenanceDialog.svelte";
+  import {
+    buildRecoveryBanners,
+    type DiskInfo,
+    type HostBudgetSummary,
+    type LayoutPolicySpec,
+    type ParitySetStatus,
+  } from "../../lib/storage/layout";
   import {
     sourceRefusal,
     actionLabel,
@@ -52,11 +61,68 @@
   const level = $derived(i?.areas.find((a) => a.id === selected));
   const titles: Record<string, string> = {
     folder: "Folder",
+    newFolder: "New folder",
+    changeLayout: "Change layout",
     space: "Space and protection",
     change: "Change pool",
     rescue: "Check recovery",
     disks: "Pool disks",
   };
+  let newFolderName = $state("");
+  let maintOpen = $state(false);
+  let maintSet = $state<ParitySetStatus | null>(null);
+  const recoveryBanners = $derived(
+    buildRecoveryBanners({
+      quarantinedReason: i?.quarantinedReason ?? null,
+      parityQuarantinedReason: i?.parityQuarantinedReason ?? null,
+      paritySets: i?.paritySetStatus ?? [],
+    }),
+  );
+  const diskInfos = $derived<DiskInfo[]>(
+    (i?.members ?? []).map((m) => ({
+      memberGuid: m.records_guid,
+      model: m.disk.model,
+      serial: m.disk.serial,
+      sizeBytes: m.disk.sizeBytes,
+      allocatableBytes: Math.max(0, m.disk.sizeBytes - 256 * 1024 * 1024),
+      media: m.disk.model.toLowerCase().includes("ssd") || m.disk.model.toLowerCase().includes("nvme") ? "ssd" : "hdd",
+      seqReadMbS: null,
+      seqWriteMbS: null,
+      freeExtents: null,
+    })),
+  );
+  const defaultBudget: HostBudgetSummary = {
+    defaultJournalMib: 8,
+    maxTotalSlices: 20,
+    reservedForRecovery: 4,
+    sellableSlices: 16,
+    slicesInUse: 0,
+    slicesPreparing: 0,
+    slicesAvailable: 16,
+    dedicatedHomesUsed: 0,
+    dedicatedHomesMax: 16,
+    estimatedRamMib: 0,
+    ramBudgetMib: 300,
+  };
+  async function handleBannerAction(b: { actionKind?: string; homeId?: string }) {
+    if (b.actionKind === "maintenance" && b.homeId) {
+      maintSet = (i?.paritySetStatus ?? []).find((ps) => ps.homeId === b.homeId) ?? null;
+      maintOpen = Boolean(maintSet);
+    } else if (b.actionKind === "scrub") {
+      await begin("scrub");
+    } else {
+      show("rescue");
+    }
+  }
+  async function submitLayout(policy: LayoutPolicySpec, folderLabel: string) {
+    open = false;
+    await tick();
+    if (panel === "newFolder") {
+      change({ kind: "folder", pool, folderName: folderLabel });
+    } else if (folder) {
+      change({ kind: "move", pool, folder, area: policy.recipe.kind });
+    }
+  }
   let request = 0;
   const hints: Record<string, string> = {
     add: "Enroll a spare disk without increasing usable space.",
@@ -189,13 +255,36 @@
     </div>
     {#if !blocked}
       <div class="buttons">
-        <Button disabled={!can} onclick={() => begin("folder")} icon="plus">
+        <Button disabled={!can} onclick={() => show("newFolder")} icon="plus">
           New folder<span class="sr"> in {name}</span>
         </Button><Button disabled={!can} onclick={() => show("change")}>Change pool<span class="sr"> {name}</span></Button>
       </div>
     {:else}<Badge tone="warning">{i?.areas.some((a) => a.readable) ? "Read-only" : "Access paused"}</Badge>{/if}
   </header>
   <Section>
+    {#if i?.activeIntentJob}
+      <div class="intent-progress" role="status">
+        <Icon name="info" size={16} />
+        <div>
+          <strong>Running storage job · {i.activeIntentJob.kind}</strong>
+          <span>{i.activeIntentJob.progress}</span>
+        </div>
+      </div>
+    {/if}
+    {#each recoveryBanners as b}
+      <div class="warning" class:danger-banner={b.tone === "danger"}>
+        <Icon name="triangle-alert" size={18} />
+        <div>
+          <strong>{b.title}</strong>
+          <span>{b.body}</span>
+        </div>
+        {#if b.actionLabel}
+          <button class="recovery" onclick={() => handleBannerAction(b)}>
+            {b.actionLabel}
+          </button>
+        {/if}
+      </div>
+    {/each}
     {#if blocked}
       <div class="warning">
         <Icon name="triangle-alert" size={18} />
@@ -259,8 +348,69 @@
 
 <Dialog bind:open wide title={(panel === "folder" ? folder?.name : titles[panel]) + " · " + name}>
   <div class="stack">
+    {#if i?.activeIntentJob}
+      <div class="intent-progress" role="status">
+        <Icon name="info" size={16} />
+        <div>
+          <strong>Running storage job · {i.activeIntentJob.kind}</strong>
+          <span>{i.activeIntentJob.progress}</span>
+        </div>
+      </div>
+    {/if}
+    {#each recoveryBanners as b}
+      <div class="warning" class:danger-banner={b.tone === "danger"}>
+        <Icon name="triangle-alert" size={18} />
+        <div>
+          <strong>{b.title}</strong>
+          <span>{b.body}</span>
+        </div>
+        {#if b.actionLabel}
+          <button class="recovery" onclick={() => handleBannerAction(b)}>
+            {b.actionLabel}
+          </button>
+        {/if}
+      </div>
+    {/each}
     {#if blocked}<p class="notice">Changes are blocked for {name}. {r.reason}</p>{/if}
-    {#if panel === "change" && can}
+    {#if panel === "newFolder" && i}
+      <LayoutBuilder
+        mode="create"
+        poolId={pool.pool}
+        bind:folderName={newFolderName}
+        disks={diskInfos}
+        budget={defaultBudget}
+        onSubmit={submitLayout}
+      />
+    {:else if panel === "changeLayout" && i && folder}
+      {@const curArea = i.areas.find((a) => a.id === folder.area)}
+      {@const curBinding = i.bindings.find((b) => b.fs_uuid === folder.area)}
+      <LayoutBuilder
+        mode="change"
+        poolId={pool.pool}
+        folderId={folder.id}
+        folderName={folder.name}
+        disks={diskInfos}
+        budget={defaultBudget}
+        currentFolder={{
+          policy: {
+            recipe:
+              curArea?.preset === "superSafe"
+                ? { kind: "copies", n: 3 }
+                : curArea?.preset === "fast"
+                  ? { kind: "stripe" }
+                  : { kind: "copies", n: 2 },
+            scope: { mode: "exact", members: curBinding?.legs ?? [] },
+            media: "any",
+            cache: null,
+          },
+          participatingMembers: curBinding?.legs ?? [],
+          sharedWithSiblings: i.folders.filter((other) => other.area === folder.area && other.id !== folder.id).length > 0,
+          usedBytes: 250 * 1000 * 1000 * 1000,
+          smbEditingActive: Boolean(folder.editors?.length),
+        }}
+        onSubmit={submitLayout}
+      />
+    {:else if panel === "change" && can}
       {#each ["add", "area", "grow", "replace", "remove", "scrub", "schedule", "audit", "destroy"] as kind}
         {#if kind !== "area" || i?.areas.length !== 3}
           {@const why = reason(kind)}<Row
@@ -323,6 +473,14 @@
         <p>{renewalMessage(folder.renewalReason)}</p>
       {/if}
       {#if can}
+        {#if !folder.retainedUntil}
+          <Row
+            title="Change layout"
+            subtitle="Add or remove disks, or switch preset with a live before/after preview"
+            icon="sliders-horizontal"
+            onclick={() => show("changeLayout", folder.id)}
+          />
+        {/if}
         {#each folder.retainedUntil ? (folder.retainedFrom ? ["retained", "accept"] : ["restore", "purge"]) : ["snapshot", "share", "move", "owners", "delete"] as kind}
           {#if !["owners", "share"].includes(kind) || Array.isArray(folder.grants)}
             {@const why = reason(kind)}<Row
@@ -405,7 +563,30 @@
   {#snippet actions()}<Button autofocus onclick={() => (open = false)}>Close</Button>{/snippet}
 </Dialog>
 
+<ParityMaintenanceDialog
+  bind:open={maintOpen}
+  poolName={name}
+  paritySet={maintSet}
+/>
+
 <style>
+  .intent-progress {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    background: var(--enz-accent-soft);
+    color: var(--enz-text);
+    font-size: var(--enz-text-footnote);
+  }
+  .intent-progress strong {
+    display: block;
+  }
+  .danger-banner {
+    background: var(--enz-danger-soft);
+    color: var(--enz-danger);
+  }
   .smart,
   .stack,
   fieldset {

@@ -425,7 +425,10 @@ pub fn parse_chunk_tree_dev_items(dump_tree: &str) -> Result<std::collections::B
     for line in dump_tree.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with("item ") {
-            cur_devid = None;
+            require(
+                cur_devid.is_none(),
+                "incomplete DEV_ITEM entry missing uuid in chunk tree",
+            )?;
             if let Some(rest) = trimmed.split(" DEV_ITEM ").nth(1)
                 && let Some(id_str) = rest.split(')').next()
             {
@@ -448,6 +451,10 @@ pub fn parse_chunk_tree_dev_items(dump_tree: &str) -> Result<std::collections::B
             cur_devid = None;
         }
     }
+    require(
+        cur_devid.is_none(),
+        "incomplete trailing DEV_ITEM entry missing uuid in chunk tree",
+    )?;
     require(!items.is_empty(), "chunk tree contained no DEV_ITEM entries")?;
     Ok(items)
 }
@@ -545,7 +552,7 @@ pub fn verify_complete_btrfs_inventory(
             "mounted btrfs sysfs devinfo IDs do not match expected membership",
         )?;
         // Sync before reading on-disk chunk tree so newly added DEV_ITEMs are visible on disk.
-        let _ = command("btrfs", &["filesystem", "sync", &dir]);
+        command("btrfs", &["filesystem", "sync", &dir])?;
     }
     // Cold or mounted: verify on-disk chunk tree DEV_ITEMs match exact (devid -> dev_uuid) set!
     let probe_lv = first_lv.ok_or_else(|| invalid("no leg LV for chunk tree inspection"))?;

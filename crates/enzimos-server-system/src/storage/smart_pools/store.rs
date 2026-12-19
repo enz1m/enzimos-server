@@ -227,6 +227,54 @@ static PREVIEW_LAYOUT_CACHE: std::sync::OnceLock<
 static PREVIEW_LEDGER_CACHE: std::sync::OnceLock<
     std::sync::RwLock<Option<super::ledger::AdmissionLedger>>,
 > = std::sync::OnceLock::new();
+static PREVIEW_DISK_PERF_CACHE: std::sync::OnceLock<
+    std::sync::RwLock<
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, super::preview::DiskPerf>>,
+    >,
+> = std::sync::OnceLock::new();
+static PREVIEW_FREE_EXTENTS_CACHE: std::sync::OnceLock<
+    std::sync::RwLock<std::collections::BTreeMap<String, std::collections::BTreeMap<String, u64>>>,
+> = std::sync::OnceLock::new();
+
+pub(super) fn cache_disk_perf(
+    pool: &str,
+    perf: std::collections::BTreeMap<String, super::preview::DiskPerf>,
+) {
+    let map = PREVIEW_DISK_PERF_CACHE.get_or_init(|| std::sync::RwLock::new(Default::default()));
+    if let Ok(mut guard) = map.write() {
+        guard.insert(pool.to_owned(), perf);
+    }
+}
+
+pub(super) fn get_cached_disk_perf(
+    pool: &str,
+) -> std::collections::BTreeMap<String, super::preview::DiskPerf> {
+    let map = PREVIEW_DISK_PERF_CACHE.get_or_init(|| std::sync::RwLock::new(Default::default()));
+    map.read()
+        .ok()
+        .and_then(|g| g.get(pool).cloned())
+        .unwrap_or_default()
+}
+
+pub(super) fn cache_free_extents(
+    pool: &str,
+    extents: std::collections::BTreeMap<String, u64>,
+) {
+    let map =
+        PREVIEW_FREE_EXTENTS_CACHE.get_or_init(|| std::sync::RwLock::new(Default::default()));
+    if let Ok(mut guard) = map.write() {
+        guard.insert(pool.to_owned(), extents);
+    }
+}
+
+pub(super) fn get_cached_free_extents(pool: &str) -> std::collections::BTreeMap<String, u64> {
+    let map =
+        PREVIEW_FREE_EXTENTS_CACHE.get_or_init(|| std::sync::RwLock::new(Default::default()));
+    map.read()
+        .ok()
+        .and_then(|g| g.get(pool).cloned())
+        .unwrap_or_default()
+}
 
 pub(super) fn cache_layout_snapshot(pool: &str, revision: &Revision, layout: &Layout, captured_at: i64) {
     let map = PREVIEW_LAYOUT_CACHE.get_or_init(|| std::sync::RwLock::new(Default::default()));
@@ -251,6 +299,16 @@ pub(super) fn evict_cached_layout_snapshot(pool: &str) {
     let map = PREVIEW_LAYOUT_CACHE.get_or_init(|| std::sync::RwLock::new(Default::default()));
     if let Ok(mut guard) = map.write() {
         guard.remove(pool);
+    }
+    if let Some(m) = PREVIEW_DISK_PERF_CACHE.get()
+        && let Ok(mut g) = m.write()
+    {
+        g.remove(pool);
+    }
+    if let Some(m) = PREVIEW_FREE_EXTENTS_CACHE.get()
+        && let Ok(mut g) = m.write()
+    {
+        g.remove(pool);
     }
 }
 

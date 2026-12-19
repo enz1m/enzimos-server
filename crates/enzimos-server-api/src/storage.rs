@@ -42,6 +42,7 @@ async fn forecast(
         "recovery-kit" => "smart-pool-recovery-kit",
         "space" => "smart-pool-space",
         "failure-preview" => "smart-pool-failure-preview",
+        "layout-preview" => "smart-pool-layout-preview",
         _ => return Err(Error::bad_request("request-invalid", "unknown forecast")),
     };
     Ok(Json(
@@ -68,6 +69,11 @@ pub const OPERATIONS: &[&str] = &[
     "smart-folder-purge-deleted",
     "smart-pool-schedule-set",
     "smart-pool-area-create",
+    "smart-parity-set-create",
+    "smart-parity-set-scrub",
+    "smart-parity-set-maintenance",
+    "smart-pool-calibrate-disks",
+    "smart-folder-device-change",
     "smart-pool-disk-add",
     "smart-fast-discard",
     "smart-pool-audit",

@@ -485,6 +485,46 @@ impl Operation {
                 super::linux::mounted(&dir, &ps.fs_uuid, 5)?,
                 "parity set must be mounted with its recorded filesystem UUID before scrub",
             )?;
+        } else if self.kind == "smart-pool-calibrate-disks" {
+            // Read-only bounded speed calibration + cached free-extent witness refresh (Row 12).
+            require(!layout.members.is_empty(), "pool has no active disks to calibrate")?;
+        } else if self.kind == "smart-parity-set-maintenance" {
+            // Row 14: guided maintenance for dirty-degraded or frozen parity sets.
+            let home = params["homeId"]
+                .as_str()
+                .ok_or_else(|| invalid("missing homeId"))?;
+            let action = params["action"]
+                .as_str()
+                .ok_or_else(|| invalid("missing maintenance action (evidence or rebuild-and-verify)"))?;
+            require(
+                matches!(action, "evidence" | "rebuild-and-verify"),
+                "unsupported maintenance action",
+            )?;
+            let ps = layout
+                .parity_sets
+                .iter()
+                .find(|ps| ps.home_id == home)
+                .ok_or_else(|| invalid("unknown parity set"))?;
+            if action == "rebuild-and-verify" {
+                require(
+                    params["confirm"].as_str() == Some(home),
+                    "owner confirmation (confirm == homeId) required for guided rebuild",
+                )?;
+                let ev_path = format!("pools/{id}/parity-maintenance-evidence-{home}");
+                require(
+                    s.journal.exists(&ev_path)?,
+                    "capture diagnostic evidence first before guided rebuild",
+                )?;
+                require(
+                    matches!(
+                        ps.state,
+                        super::records::ParitySetState::Frozen
+                            | super::records::ParitySetState::DirtyDegraded
+                            | super::records::ParitySetState::Ready
+                    ),
+                    "parity set is not eligible for guided rebuild",
+                )?;
+            }
         } else if self.kind == "smart-folder-device-change" {
             let djob_path = format!("pools/{id}/device-change-job");
             if s.journal.exists(&djob_path)? {
@@ -531,14 +571,17 @@ impl Operation {
                     "folder does not exclusively own this area",
                 )?;
             }
-            // If promoting a sole-resident Auto home to dedicated Exact, check dedicated-home cap now.
+            // If promoting a sole-resident Auto home to dedicated Exact, check dedicated-home cap
+            // including live `/run` rescue RAM (RECHECK8 follow-up).
             if area.exclusive_folder.is_none() {
                 let mut trial_ledger = s.admission_ledger()?;
-                trial_ledger.admit_dedicated_home(super::ledger::DedicatedHomeEntry {
-                    pool: id.to_owned(),
-                    home_id: area_id.to_owned(),
-                    folder_id: live_folders[0].id.clone(),
-                })?;
+                trial_ledger.admit_dedicated_home_with_live_rescue(
+                    super::ledger::DedicatedHomeEntry {
+                        pool: id.to_owned(),
+                        home_id: area_id.to_owned(),
+                        folder_id: live_folders[0].id.clone(),
+                    },
+                )?;
             }
             let raw_target: Vec<String> =
                 serde_json::from_value(params["members"].clone()).map_err(invalid)?;
@@ -1249,6 +1292,164 @@ impl Operation {
                 }
                 return Ok(json!({"pool": id, "homeId": set.home_id, "mismatchCnt": mismatch_cnt, "scrubClean": true}));
             }
+            "smart-pool-calibrate-disks" => {
+                // Row 12: bounded read-only sequential read calibration + VG free-extent witness refresh.
+                let now = crate::storage::now();
+                let mut speeds = std::collections::BTreeMap::new();
+                let mut extents = std::collections::BTreeMap::new();
+                for m in &layout.members {
+                    let media = super::preview::MediaKind::Hdd;
+                    if let Ok(perf) = super::preview::calibrate_disk_perf(&m.disk.by_id, media, now) {
+                        speeds.insert(m.records_guid.clone(), perf);
+                    }
+                    let vg_name = super::provision::vg(id, m);
+                    if let Ok(out) = super::linux::lvm(
+                        "vgs",
+                        &["--noheadings", "-o", "vg_free_count", &vg_name],
+                    ) && let Ok(cnt) = out.trim().parse::<u64>()
+                    {
+                        extents.insert(m.records_guid.clone(), cnt);
+                    }
+                }
+                s.journal.replace(&format!("pools/{id}/disk-speeds"), &speeds)?;
+                s.journal.replace(&format!("pools/{id}/free-extents"), &extents)?;
+                super::store::cache_disk_perf(id, speeds.clone());
+                super::store::cache_free_extents(id, extents.clone());
+                return Ok(json!({
+                    "pool": id,
+                    "calibrated": speeds.len(),
+                    "diskSpeeds": speeds,
+                    "freeExtents": extents,
+                }));
+            }
+            "smart-parity-set-maintenance" => {
+                // Row 14: guided maintenance flow for dirty-degraded or frozen parity sets.
+                let _lease = super::acquire_pool_lease(id, self.kind)?;
+                let home_id = params["homeId"]
+                    .as_str()
+                    .ok_or_else(|| invalid("missing homeId"))?
+                    .to_owned();
+                let action = params["action"]
+                    .as_str()
+                    .ok_or_else(|| invalid("missing maintenance action"))?;
+                let set = layout
+                    .parity_sets
+                    .iter()
+                    .find(|ps| ps.home_id == home_id)
+                    .ok_or_else(|| invalid("unknown parity set"))?
+                    .clone();
+                let ev_path = format!("pools/{id}/parity-maintenance-evidence-{home_id}");
+                if action == "evidence" {
+                    let mut member_evidence = Vec::new();
+                    for pm in &set.members {
+                        let name = super::parity::dm_name(id, &pm.member_guid, &home_id);
+                        let mapper = format!("/dev/mapper/{name}");
+                        let dm_status = super::linux::command("dmsetup", &["status", &name])
+                            .unwrap_or_else(|e| format!("unavailable: {e}"));
+                        let md_exam = super::linux::command("mdadm", &["--examine", &mapper])
+                            .unwrap_or_else(|e| format!("unavailable: {e}"));
+                        member_evidence.push(json!({
+                            "memberGuid": pm.member_guid,
+                            "dmName": name,
+                            "dmStatus": dm_status.trim(),
+                            "mdExamine": md_exam.trim(),
+                        }));
+                    }
+                    let md_dev = super::parity::md_device_path(id, &home_id);
+                    let md_detail = super::linux::command("mdadm", &["--detail", &md_dev])
+                        .unwrap_or_else(|e| format!("unavailable: {e}"));
+                    let bundle = json!({
+                        "pool": id,
+                        "homeId": home_id,
+                        "state": set.state,
+                        "capturedAt": crate::storage::now(),
+                        "mdDetail": md_detail.trim(),
+                        "members": member_evidence,
+                    });
+                    s.journal.replace(&ev_path, &bundle)?;
+                    return Ok(bundle);
+                }
+                // action == "rebuild-and-verify": require captured evidence, full verified scrub,
+                // and transition to Ready + rw ONLY when 0 mismatches & degraded == 0!
+                require(
+                    s.journal.exists(&ev_path)?,
+                    "capture diagnostic evidence first before guided rebuild",
+                )?;
+                s.check_parity_admitted(id, &home_id)?;
+                let scrub_path = format!("pools/{id}/parity-scrub-{home_id}");
+                s.journal.replace(&scrub_path, &Some(true))?;
+                let wait_dur = std::time::Duration::from_secs(5);
+                let members_snap = layout.members.clone();
+                drop(s);
+                drop(priority);
+
+                let md_dev = super::parity::md_device_path(id, &home_id);
+                let dir = super::parity::mount_path(id, &home_id);
+                if !super::linux::mounted(&dir, &set.fs_uuid, 5).unwrap_or(false) {
+                    let mut ro_set = set.clone();
+                    ro_set.state = super::records::ParitySetState::Ready;
+                    super::parity::assemble_parity_set(id, &ro_set, &members_snap, true)?;
+                }
+                let proof = super::parity::run_verified_md_check(id, &set)?;
+                super::parity::verify_scrub_completion(&proof)?;
+                require(
+                    proof.mismatch_cnt == 0 && !proof.degraded_during_check,
+                    &format!(
+                        "guided rebuild verification failed (mismatches={}, degraded={})",
+                        proof.mismatch_cnt, proof.degraded_during_check
+                    ),
+                )?;
+                super::parity::verify_running_md_geometry(id, &md_dev, &set, set.members.len(), true)?;
+                super::linux::command("btrfs", &["scrub", "start", "-B", "-r", &dir])?;
+                let b_status = super::linux::command("btrfs", &["scrub", "status", &dir])?;
+                require(
+                    super::linux::clean_scrub(&b_status),
+                    "guided rebuild btrfs scrub reported errors",
+                )?;
+
+                let mut st = Store::open_wait(self.mount.clone(), wait_dur)?;
+                st.check_parity_admitted(id, &home_id)?;
+                let cur_layout = st.verified_layout(id)?;
+                let cur_tip = st
+                    .history(id)?
+                    .tip()
+                    .cloned()
+                    .ok_or_else(|| invalid("missing pool head during guided rebuild"))?;
+                let mut next = (*cur_layout).clone();
+                if let Some(ps) = next.parity_sets.iter_mut().find(|ps| ps.home_id == home_id) {
+                    ps.state = super::records::ParitySetState::Ready;
+                }
+                let disks = next
+                    .members
+                    .iter()
+                    .cloned()
+                    .map(RecordDisk::open)
+                    .collect::<Result<Vec<_>>>()?;
+                let r = st.commit(
+                    id,
+                    Some(&cur_tip),
+                    enzimos_server_protocol::SmartOperation::SmartPoolScrub,
+                    &digest,
+                    &next,
+                    &disks,
+                )?;
+                if super::activation::option(&dir, "ro")? {
+                    super::linux::command("mount", &["-o", "remount,rw", &dir])?;
+                }
+                require(
+                    super::guard::verify_mount_for_teardown(&dir, Some(&set.fs_uuid), Some(&md_dev))?
+                        && super::activation::option(&dir, "rw")?,
+                    "failed to verify rw parity mount after guided rebuild",
+                )?;
+                st.journal.replace(&scrub_path, &None::<bool>)?;
+                return Ok(json!({
+                    "pool": id,
+                    "homeId": home_id,
+                    "state": "ready",
+                    "writable": true,
+                    "generation": r.generation,
+                }));
+            }
             "smart-folder-device-change" => {
                 let _lease = super::acquire_pool_lease(id, self.kind)?;
                 let area_id = if let Some(fid) = params["folder"].as_str() {
@@ -1341,14 +1542,16 @@ impl Operation {
                     )?;
                 }
                 // Promote sole-resident Auto home to dedicated home in AdmissionLedger (#4)
-                // AFTER writer admission has closed so a busy refusal consumes no slot!
+                // AFTER writer admission has closed, including live `/run` rescue RAM (RECHECK8)!
                 if area.exclusive_folder.is_none() {
                     let mut ledger = s.admission_ledger()?;
-                    ledger.admit_dedicated_home(super::ledger::DedicatedHomeEntry {
-                        pool: id.to_owned(),
-                        home_id: area_id.clone(),
-                        folder_id: exclusive_folder_id.clone(),
-                    })?;
+                    ledger.admit_dedicated_home_with_live_rescue(
+                        super::ledger::DedicatedHomeEntry {
+                            pool: id.to_owned(),
+                            home_id: area_id.clone(),
+                            folder_id: exclusive_folder_id.clone(),
+                        },
+                    )?;
                     s.save_admission_ledger(&ledger)?;
                 }
                 // Refresh head/layout if writer retirement advanced generation.
@@ -1843,6 +2046,7 @@ fn inventory(
             "homeId": ps.home_id,
             "state": ps.state,
             "mounted": is_mounted,
+            "unresolvedScrub": unresolved_scrub,
             "writable": is_rw && !unresolved_scrub && ps.state == super::records::ParitySetState::Ready,
             "nextAction": next_action,
         }));
@@ -2386,6 +2590,8 @@ impl Query for LayoutPreviewQuery {
         let rev = &snap.revision;
         let layout = &snap.layout;
         let captured_at = snap.captured_at;
+        let cached_perf = super::store::get_cached_disk_perf(pool_id);
+        let cached_extents = super::store::get_cached_free_extents(pool_id);
         let active_members = layout
             .members
             .iter()
@@ -2407,11 +2613,20 @@ impl Query for LayoutPreviewQuery {
                     .sum();
                 let reserve: u64 = 256 << 20;
                 let allocated = area_used.saturating_add(parity_used);
-                let allocatable = m
-                    .disk
-                    .size_bytes
-                    .saturating_sub(reserve)
-                    .saturating_sub(allocated);
+                let free_extents = cached_extents.get(&m.records_guid).copied();
+                let allocatable = free_extents
+                    .map(|e| e.saturating_mul(4 << 20))
+                    .unwrap_or_else(|| {
+                        m.disk
+                            .size_bytes
+                            .saturating_sub(reserve)
+                            .saturating_sub(allocated)
+                    });
+                let perf = cached_perf.get(&m.records_guid).cloned();
+                let media = perf
+                    .as_ref()
+                    .map(|p| p.media)
+                    .unwrap_or(super::preview::MediaKind::Hdd);
                 super::preview::DiskSnapshot {
                     member_guid: m.records_guid.clone(),
                     model: m.disk.model.clone(),
@@ -2419,8 +2634,9 @@ impl Query for LayoutPreviewQuery {
                     size_bytes: m.disk.size_bytes,
                     allocatable_bytes: allocatable,
                     reserved_bytes: reserve.saturating_add(allocated),
-                    media: super::preview::MediaKind::Hdd,
-                    perf: None,
+                    media,
+                    perf,
+                    free_extents,
                 }
             })
             .collect();
@@ -2507,6 +2723,8 @@ pub fn register(
         "smart-pool-area-create",
         "smart-parity-set-create",
         "smart-parity-set-scrub",
+        "smart-parity-set-maintenance",
+        "smart-pool-calibrate-disks",
         "smart-folder-device-change",
         "smart-pool-disk-add",
         "smart-fast-discard",

@@ -157,7 +157,10 @@ export const api = {
   notifications: () => request<Notification[]>("GET", "/notifications"),
   markRead: (upTo: number) => request<void>("POST", "/notifications/read", { upTo }),
   smartPools: () => request<unknown>("GET", "/storage/smart-pools"),
-  smartForecast: (kind: "space" | "failure-preview" | "recovery-kit", params: Record<string, unknown>) => request<unknown>("POST", "/storage/smart-pools/" + kind, params),
+  smartForecast: (
+    kind: "space" | "failure-preview" | "recovery-kit" | "layout-preview",
+    params: Record<string, unknown>,
+  ) => request<unknown>("POST", "/storage/smart-pools/" + kind, params),
   storage: () => request<StorageOverview>("GET", "/storage"),
   snapshots: (dataset: string) => request<Snapshot[]>("GET", `/storage/snapshots?dataset=${encodeURIComponent(dataset)}`),
   plan: (operation: string, params: Record<string, unknown>) => request<Operation>("POST", "/operations", { operation, params }),

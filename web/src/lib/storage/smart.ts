@@ -38,6 +38,8 @@ export type Folder = {
   canEdit?: boolean;
   renewalReason?: RenewalReason | null;
 };
+import type { HostBudgetSummary, ParitySetStatus } from "./layout";
+
 type Binding = { fs_uuid: string; legs: string[]; preset: SmartPreset };
 type Inventory = {
   name: string;
@@ -48,6 +50,11 @@ type Inventory = {
   areas: SmartArea[];
   folders: Folder[];
   scrubVerified: boolean;
+  parityHealth?: string;
+  paritySetStatus?: ParitySetStatus[];
+  quarantinedReason?: string | null;
+  parityQuarantinedReason?: string | null;
+  activeIntentJob?: { kind: string; progress: string } | null;
 };
 export type Decision = {
   expected: { expected: Member; state: string }[];
@@ -86,6 +93,7 @@ export type Status = {
   version?: number;
   protected?: string[];
   pools: Pool[];
+  hostBudget?: HostBudgetSummary;
   activity?: { id: string; kind: string; progress: string };
 };
 export type Params = Record<string, unknown>;

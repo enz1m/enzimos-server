@@ -9,32 +9,46 @@ const area = "ec51c347-4878-4417-8150-266a91819fe7";
 const fast = "87a9f82b-dbcf-4e8d-aafb-ffd707347d0c";
 const slot = (n: number) => "00000000-0000-4000-8000-00000000000" + n;
 function member(n: number): Member {
-  const serial = ["", "WCP18T72", "WCP18T83", "WCP18T94", "WCP18T95"][n];
+  const serial = ["", "WCP18T72", "WCP18T83", "WCP18T94", "WCP18T95", "S64GNX0T1001"][n];
+  const isSsd = n === 5;
   return {
     records_guid: slot(n),
     disk: {
-      id: "wwn-50014ee2" + serial,
-      model: "WDC WD80EFZZ",
-      sizeBytes: 8e12,
+      id: (isSsd ? "nvme-eui." : "wwn-50014ee2") + serial,
+      model: isSsd ? "Samsung SSD 990 PRO 2TB" : "WDC WD80EFZZ",
+      sizeBytes: isSsd ? 2e12 : 8e12,
       serial,
-      byId: "/dev/disk/by-id/wwn-50014ee2" + serial,
+      byId: "/dev/disk/by-id/" + (isSsd ? "nvme-eui." : "wwn-50014ee2") + serial,
     },
   };
 }
 const all = [member(1), member(2), member(3)];
+const mb2All = [member(1), member(2), member(3), member(4), member(5)];
 const sample = (d: StorageDisk, n: number) => ({
   records_guid: slot(n),
   disk: { id: d.disk.id, model: d.disk.model, serial: d.disk.serial, sizeBytes: d.disk.sizeBytes, byId: d.byId },
 });
 export function fixtureStorage() {
   const mode = new URLSearchParams(location.search).get("smart");
-  const physical = mode === "mixed" ? all.slice(0, 2) : mode === "repair" ? [all[0], member(4)] : all;
-  const disks = physical.map(({ disk: d }, n): StorageDisk => ({
-    byId: d.byId,
-    identityShared: false,
-    role: { kind: "inUse", reason: "Smart pool · photos" },
-    disk: { ...d, rotational: true, transport: "sata", name: "sdk" + n, health: "good", healthNotes: [], asleep: false },
-  }));
+  const isMb2 = mode === "mb2" || mode === "mb2-recovery";
+  const physical = isMb2 ? mb2All : mode === "mixed" ? all.slice(0, 2) : mode === "repair" ? [all[0], member(4)] : all;
+  const disks = physical.map(({ disk: d }, n): StorageDisk => {
+    const isSsd = d.id.startsWith("nvme-");
+    return {
+      byId: d.byId,
+      identityShared: false,
+      role: { kind: "inUse", reason: "Smart pool · photos" },
+      disk: {
+        ...d,
+        rotational: !isSsd,
+        transport: isSsd ? "nvme" : "sata",
+        name: isSsd ? "nvme1n1" : "sdk" + n,
+        health: "good",
+        healthNotes: [],
+        asleep: false,
+      },
+    };
+  });
   return {
     ...storage,
     disks: [
@@ -139,6 +153,8 @@ function fixture(mode: string): Pool {
       },
     };
   const preset = repair ? "superSafe" : "safe";
+  const isMb2 = mode === "mb2" || mode === "mb2-recovery";
+  const isMb2Recovery = mode === "mb2-recovery";
   const folder = { area, retainedFrom: null, retainedUntil: null, grants: [], publication: [], snapshots: 4 };
   return {
     ...base,
@@ -151,9 +167,28 @@ function fixture(mode: string): Pool {
     inventory: {
       name: "photos",
       health: mixed ? "partlyLost" : repair ? "degraded" : "ok",
-      members: repair ? [all[0], member(4)] : mixed ? all.slice(0, 2) : all,
+      members: isMb2 ? mb2All : repair ? [all[0], member(4)] : mixed ? all.slice(0, 2) : all,
       retired: repair ? all.slice(1) : mixed ? all.slice(2) : [],
-      scrubVerified: !repair,
+      scrubVerified: !repair && !isMb2Recovery,
+      parityHealth: isMb2Recovery ? "frozen" : isMb2 ? "ready" : undefined,
+      paritySetStatus: isMb2
+        ? [
+            {
+              homeId: "a6f6b0575c6fd1e46b5e5f474dcdeaef",
+              state: isMb2Recovery ? "frozen" : "ready",
+              mounted: true,
+              writable: !isMb2Recovery,
+              unresolvedScrub: isMb2Recovery,
+              nextAction: isMb2Recovery ? "Capture evidence and run guided maintenance." : null,
+            },
+          ]
+        : undefined,
+      activeIntentJob: isMb2Recovery
+        ? {
+            kind: "smart-folder-device-change",
+            progress: "Rebalancing folder copies across selected disks (62% complete).",
+          }
+        : undefined,
       areas: [
         { id: area, preset, readable: true, writable: !mixed && !repair, redundancy: repair ? 0 : 1, salvage: "known" },
         ...(!repair
@@ -177,14 +212,124 @@ function fixture(mode: string): Pool {
     },
   };
 }
+const mb2HostBudget = {
+  defaultJournalMib: 8,
+  maxTotalSlices: 20,
+  reservedForRecovery: 4,
+  sellableSlices: 16,
+  slicesInUse: 3,
+  slicesPreparing: 0,
+  slicesAvailable: 13,
+  dedicatedHomesUsed: 1,
+  dedicatedHomesMax: 8,
+  estimatedRamMib: 384,
+  ramBudgetMib: 2048,
+};
 export function smartDemo(path: string, init?: RequestInit) {
   const mode = new URLSearchParams(location.search).get("smart");
   const p = fixture(mode ?? "");
+  const isMb2 = mode === "mb2" || mode === "mb2-recovery";
   const status: Status = mode
-    ? { supported: true, version: 2, protected: all.map((m) => m.disk.id), pools: [p] }
+    ? {
+        supported: true,
+        version: 2,
+        protected: (isMb2 ? mb2All : all).map((m) => m.disk.id),
+        pools: [p],
+        ...(isMb2 ? { hostBudget: mb2HostBudget } : {}),
+      }
     : { supported: false, pools: [] };
   if (mode === "outage") return Response.json({}, { status: 503 });
   if (path === "/api/v1/storage/smart-pools") return Response.json(status);
+  if (path === "/api/v1/storage/smart-pools/layout-preview") {
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    const policy = body.policy ?? {};
+    const recipe = policy.recipe ?? {};
+    const members: string[] =
+      Array.isArray(policy.scope?.members) && policy.scope.members.length
+        ? policy.scope.members
+        : [slot(1), slot(2), slot(3)];
+    const kind = recipe.kind ?? "copies";
+    const copies = kind === "copies" ? Number(recipe.n ?? 2) : kind === "fastMirror" ? 2 : 1;
+    const isParity = kind === "parity";
+    const k = Math.max(1, members.length);
+    const tb = 1_000_000_000_000;
+    const perDisk = isParity ? Math.round(tb / Math.max(1, k - 1)) : Math.round((tb * copies) / k);
+    const beforeMembers: string[] = [slot(1), slot(2)];
+    const beforePerDisk = Math.round((tb * 2) / beforeMembers.length);
+    const memberInfo = (guid: string) => mb2All.find((m) => m.records_guid === guid) ?? member(1);
+    const alloc = (guids: string[], bytes: number) =>
+      guids.map((guid) => {
+        const m = memberInfo(guid);
+        return {
+          memberGuid: guid,
+          model: m.disk.model,
+          modeledBytesPerTb: bytes,
+          incrementalLvBytes: bytes,
+          allocatableBytes: m.disk.sizeBytes,
+          fitsOneTb: bytes <= m.disk.sizeBytes,
+        };
+      });
+    const refusals =
+      isParity && k < 3 ? [{ code: "insufficient-disks", message: "Parity needs at least 3 disks." }] : [];
+    const isChange = body.op?.op === "changeFolder";
+    return Response.json({
+      valid: refusals.length === 0,
+      freshnessAt: 1797668000,
+      generation: revision.generation,
+      refusals,
+      warnings: isParity
+        ? ["Distributed parity uses 1 disk's worth of space across all selected disks (never a dedicated parity disk)."]
+        : [],
+      participatingMembers: members,
+      allocationPerTb: alloc(members, perDisk),
+      usableBytes: isParity ? (k - 1) * 7.2e12 : Math.round((k * 7.2e12) / copies),
+      capacityApproximate: false,
+      freeExtentWitness: members.map((guid) => {
+        const m = memberInfo(guid);
+        return {
+          memberGuid: guid,
+          model: m.disk.model,
+          freeExtents: 1_716_613,
+          extentBytes: 4 * 1024 * 1024,
+          freeBytes: 7.2e12,
+          verified: true,
+        };
+      }),
+      failuresTolerated: isParity ? 1 : Math.max(0, copies - 1),
+      failureSummary: isParity
+        ? "Survives 1 disk failure across this parity group (1 disk's worth of distributed parity)."
+        : copies >= 3
+          ? "Survives any 2 disk failures."
+          : copies === 2
+            ? "Survives any 1 disk failure."
+            : "No redundancy — any disk failure loses data.",
+      speedEstimate: {
+        calibrated: true,
+        label: "Estimated from cached 16 MiB disk calibration",
+        singleStreamReadMbS: isParity ? 340 : 215,
+        concurrentReadMbS: isParity ? 510 : 390,
+        sustainedWriteMbS: isParity ? 185 : 210,
+      },
+      hostBudget: mb2HostBudget,
+      change: isChange
+        ? {
+            mode: isParity ? "offline" : "online",
+            bytesToMove: 480_000_000_000,
+            estimatedSeconds: isParity ? 2400 : 1280,
+            protectionDuringChange: isParity
+              ? "Offline conversion: original folder stays intact for 14 days."
+              : "Protected throughout: copies rebalance online while folder stays mounted.",
+            smbEditingBecomesReadonly: isParity || !(copies === 2 && k === 2),
+            retainedDays: isParity ? 14 : 0,
+            vgExtentsReleasedImmediately: !isParity,
+            releaseNote: isParity
+              ? "Old area extents are freed after the 14-day retention window."
+              : "Removed disk extents are released back to the pool immediately.",
+            beforePerDiskBytes: alloc(beforeMembers, beforePerDisk),
+          }
+        : null,
+    });
+  }
   if (path === "/api/v1/storage/smart-pools/space")
     return Response.json({
       revision,
@@ -253,6 +398,28 @@ export function smartDemo(path: string, init?: RequestInit) {
             plan_digest: p.job?.planSha256,
             steps: all.map((m) => ({ Erase: { member: m.records_guid } })),
             layout: { name: "photos", folders: [{ id: "1", name: "originals" }], members: all },
+          },
+        },
+      });
+    if (operation === "smart-pool-calibrate-disks")
+      return Response.json({
+        ...planned,
+        state: "succeeded",
+        result: { calibrated: mb2All.length, note: "Cached 16 MiB sequential read calibration complete." },
+      });
+    if (operation === "smart-parity-set-maintenance")
+      return Response.json({
+        ...planned,
+        plan: {
+          params,
+          revision,
+          evidence: {
+            homeId: params.homeId ?? "a6f6b0575c6fd1e46b5e5f474dcdeaef",
+            state: "frozen",
+            members: [slot(1), slot(2), slot(3)],
+            unresolvedScrub: true,
+            mdDetail: "md127 : active raid5 dm-1[0] dm-2[1] dm-3[2] (frozen read-only)",
+            capturedAt: 1797668000,
           },
         },
       });

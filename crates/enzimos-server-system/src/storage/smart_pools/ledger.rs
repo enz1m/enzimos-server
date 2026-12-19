@@ -497,6 +497,20 @@ impl AdmissionLedger {
         Ok(())
     }
 
+    pub fn admit_dedicated_home_with_live_rescue(
+        &mut self,
+        entry: DedicatedHomeEntry,
+    ) -> Result<()> {
+        let live_rescue = reconcile_host_rescue_ledger()?;
+        let mut combined = self.clone();
+        strip_rescue_sessions(&mut combined);
+        for (k, v) in live_rescue {
+            combined.mappings.entry(k).or_insert(v);
+        }
+        combined.admit_dedicated_home(entry.clone())?;
+        self.admit_dedicated_home(entry)
+    }
+
     pub fn release_dedicated_home(&mut self, home_id: &str) -> bool {
         self.dedicated_homes.remove(home_id).is_some()
     }
@@ -1062,8 +1076,11 @@ mod tests {
         std::fs::create_dir_all(&dm_dir).unwrap();
         std::fs::create_dir_all(&md_dir).unwrap();
 
-        // 12 steady 8 MiB slices on normal installation.
-        let mut ledger = AdmissionLedger::default();
+        // 12 steady 8 MiB slices on normal installation (explicitly set default_journal_mib = 8).
+        let mut ledger = AdmissionLedger {
+            default_journal_mib: 8,
+            ..Default::default()
+        };
         ledger
             .admit_slices(
                 "p1:h1:steady".into(),
@@ -1139,14 +1156,29 @@ mod tests {
         };
 
         // 1. Refused BEFORE enrollment while 6 live rescue charges exist (12 + 6 + 4 = 22 > 20)!
+        let err = ledger
+            .admit_pool_layout_with_live_rescue_in(
+                &base_dir, &dm_dir, &md_dir, "foreign1", "tx1", 1, &foreign,
+            )
+            .unwrap_err()
+            .to_string();
         assert!(
-            ledger
-                .admit_pool_layout_with_live_rescue_in(
-                    &base_dir, &dm_dir, &md_dir, "foreign1", "tx1", 1, &foreign
-                )
-                .is_err()
+            err.contains("host mapping ceiling"),
+            "expected mapping ceiling refusal, got: {err}"
         );
         assert!(!ledger.mappings.contains_key("foreign1:f0000000000000000000000000000001:steady"));
+
+        // 1b. An import that DOES fit alongside the 6 live rescue charges (e.g. 2 slices: 12+6+2 = 20 <= 20)
+        //     must be accepted on a clone without leaking rescue keys into persistent state!
+        let mut small_foreign = foreign.clone();
+        small_foreign.parity_sets[0].members.truncate(2);
+        let mut small_ledger = ledger.clone();
+        small_ledger
+            .admit_pool_layout_with_live_rescue_in(
+                &base_dir, &dm_dir, &md_dir, "foreign_small", "tx_s", 1, &small_foreign,
+            )
+            .unwrap();
+        assert!(!small_ledger.mappings.keys().any(|k| is_rescue_session_key(k)));
 
         // 2. Simulate service restart (persistent ledger stripped, /run reconciled) -> STILL refused!
         strip_rescue_sessions(&mut ledger);

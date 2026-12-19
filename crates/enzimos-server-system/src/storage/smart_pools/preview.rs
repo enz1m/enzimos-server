@@ -46,6 +46,8 @@ pub struct DiskSnapshot {
     pub reserved_bytes: u64,
     pub media: MediaKind,
     pub perf: Option<DiskPerf>,
+    #[serde(default)]
+    pub free_extents: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -116,6 +118,17 @@ pub enum ChangeMode {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct FreeExtentWitness {
+    pub member_guid: String,
+    pub model: String,
+    pub free_extents: Option<u64>,
+    pub extent_bytes: u64,
+    pub free_bytes: u64,
+    pub verified: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct ChangePreview {
     pub mode: ChangeMode,
     pub bytes_to_move: Option<u64>,
@@ -125,6 +138,8 @@ pub struct ChangePreview {
     pub retained_days: u32,
     pub vg_extents_released_immediately: bool,
     pub release_note: String,
+    #[serde(default)]
+    pub before_per_disk_bytes: Vec<DiskAllocation>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -139,6 +154,8 @@ pub struct LayoutPreview {
     pub allocation_per_tb: Vec<DiskAllocation>,
     pub usable_bytes: u64,
     pub capacity_approximate: bool,
+    #[serde(default)]
+    pub free_extent_witness: Vec<FreeExtentWitness>,
     pub failures_tolerated: u8,
     pub failure_summary: String,
     pub speed_estimate: SpeedEstimate,
@@ -340,7 +357,23 @@ pub fn preview(
         })
         .collect();
 
-    let capacity_approximate = true;
+    let extent_bytes: u64 = 4 << 20;
+    let free_extent_witness: Vec<FreeExtentWitness> = chosen
+        .iter()
+        .map(|d| FreeExtentWitness {
+            member_guid: d.member_guid.clone(),
+            model: d.model.clone(),
+            free_extents: d.free_extents,
+            extent_bytes,
+            free_bytes: d
+                .free_extents
+                .map(|e| e.saturating_mul(extent_bytes))
+                .unwrap_or(d.allocatable_bytes),
+            verified: d.free_extents.is_some() && !snapshot.has_pending_allocations,
+        })
+        .collect();
+    let all_witnessed = !chosen.is_empty() && free_extent_witness.iter().all(|w| w.verified);
+    let capacity_approximate = !all_witnessed || snapshot.has_pending_allocations;
     if snapshot.has_pending_allocations {
         warnings.push(
             "An allocation is currently in flight on this pool; free capacity is approximate until it finishes."
@@ -395,7 +428,7 @@ pub fn preview(
         PreviewOp::CreateFolder => None,
         PreviewOp::ChangeFolder { folder_id } => {
             match snapshot.folders.iter().find(|f| f.id == *folder_id) {
-                Some(f) => Some(preview_change(f, policy, &chosen, &speed_estimate)),
+                Some(f) => Some(preview_change(f, policy, &chosen, &snapshot.active_members, &speed_estimate)),
                 None => {
                     refusals.push(PolicyRefusal {
                         code: "unknown-folder".into(),
@@ -417,6 +450,7 @@ pub fn preview(
         allocation_per_tb,
         usable_bytes,
         capacity_approximate,
+        free_extent_witness,
         failures_tolerated,
         failure_summary,
         speed_estimate,
@@ -472,10 +506,42 @@ fn estimate_speeds(policy: &LayoutPolicy, chosen: &[&DiskSnapshot]) -> SpeedEsti
     }
 }
 
+/// Safe, bounded, read-only sequential read calibration for disk speed preview (Row 12).
+/// Reads up to 16 MiB sequentially from `dev_path` with zero writes to user data.
+pub fn calibrate_disk_perf(dev_path: &str, media: MediaKind, now: i64) -> super::Result<DiskPerf> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(dev_path).map_err(super::unavailable)?;
+    let target_bytes: usize = 16 << 20;
+    let mut buf = vec![0u8; 1 << 20];
+    let mut read_total: usize = 0;
+    let start = std::time::Instant::now();
+    while read_total < target_bytes {
+        let n = f.read(&mut buf).map_err(super::unavailable)?;
+        if n == 0 {
+            break;
+        }
+        read_total += n;
+    }
+    let elapsed_ms = start.elapsed().as_millis().max(1) as u64;
+    let read_mb_s = ((read_total as u64) * 1000 / (elapsed_ms * 1_000_000)).max(1);
+    let write_mb_s = match media {
+        MediaKind::Hdd => (read_mb_s * 85 / 100).max(1),
+        MediaKind::Ssd => (read_mb_s * 75 / 100).max(1),
+    };
+    Ok(DiskPerf {
+        seq_read_mb_s: read_mb_s,
+        seq_write_mb_s: write_mb_s,
+        media,
+        measured_at: now,
+        method: "sequential-read-16m".into(),
+    })
+}
+
 fn preview_change(
     folder: &FolderSnapshot,
     target: &LayoutPolicy,
     chosen: &[&DiskSnapshot],
+    all_members: &[DiskSnapshot],
     speed: &SpeedEstimate,
 ) -> ChangePreview {
     let cross_stack = matches!(folder.policy.recipe, Recipe::Parity { .. })
@@ -539,6 +605,31 @@ fn preview_change(
         }
     };
 
+    let before_k = folder.participating_members.len().max(1) as u64;
+    let before_per_tb = match folder.policy.recipe {
+        Recipe::Single | Recipe::Stripe => DECIMAL_TB / before_k,
+        Recipe::Copies { n } => DECIMAL_TB.saturating_mul(u64::from(n.max(1))) / before_k,
+        Recipe::Parity { p } => {
+            let data_disks = before_k.saturating_sub(u64::from(p.max(1))).max(1);
+            DECIMAL_TB / data_disks
+        }
+        Recipe::FastMirror { .. } => DECIMAL_TB.saturating_mul(2) / before_k,
+        Recipe::MirrorTail => 0,
+    };
+    let before_per_disk_bytes: Vec<DiskAllocation> = folder
+        .participating_members
+        .iter()
+        .filter_map(|guid| all_members.iter().find(|d| d.member_guid == *guid))
+        .map(|d| DiskAllocation {
+            member_guid: d.member_guid.clone(),
+            model: d.model.clone(),
+            modeled_bytes_per_tb: before_per_tb,
+            incremental_lv_bytes: 0,
+            allocatable_bytes: d.allocatable_bytes,
+            fits_one_tb: d.allocatable_bytes >= before_per_tb,
+        })
+        .collect();
+
     ChangePreview {
         mode,
         bytes_to_move,
@@ -548,6 +639,7 @@ fn preview_change(
         retained_days: if mode == ChangeMode::Online { 0 } else { 14 },
         vg_extents_released_immediately,
         release_note,
+        before_per_disk_bytes,
     }
 }
 
@@ -583,6 +675,7 @@ mod tests {
                         measured_at: 1_797_700_000,
                         method: "enrollment-direct-256m".into(),
                     }),
+                    free_extents: Some(750_000),
                 })
                 .collect(),
             retired_members: BTreeSet::new(),
