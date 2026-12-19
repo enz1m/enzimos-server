@@ -336,7 +336,7 @@
               poolNotice = `Created Unsafe folder ${folderLabel} with ${wantCache.mode === "writeBack" ? "Write-back" : "Write-through"} SSD cache.`;
             } catch (e) {
               const err = e instanceof Error ? e.message : String(e);
-              poolNotice = `Partial success: created Unsafe folder ${folderLabel}, but SSD cache attach failed (${err}). Folder is active without cache.`;
+              poolNotice = `Created Unsafe folder ${folderLabel}, but SSD cache attach did not confirm (${err}). Refresh pool status to check whether the cache attached and whether the folder is online.`;
               message = poolNotice;
               open = false;
               return;
@@ -387,7 +387,7 @@
               poolNotice = `Created distributed parity folder ${folderLabel} with ${wantCache.mode === "writeBack" ? "Write-back" : "Write-through"} SSD cache.`;
             } catch (e) {
               const err = e instanceof Error ? e.message : String(e);
-              poolNotice = `Partial success: created distributed parity folder ${folderLabel}, but SSD cache attach failed (${err}). Folder is active without cache.`;
+              poolNotice = `Created distributed parity folder ${folderLabel}, but SSD cache attach did not confirm (${err}). Refresh pool status to check whether the cache attached and whether the folder is online.`;
               message = poolNotice;
               open = false;
               return;

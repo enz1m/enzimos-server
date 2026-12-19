@@ -792,6 +792,13 @@ impl Operation {
                 .filter(|v| super::policy::valid_home_id(v))
                 .ok_or_else(|| invalid("invalid cache origin homeId"))?;
             let _ = super::ssd_tier::resolve_cache_origin(id, home_id, &layout)?;
+            if let Some(ps) = layout.parity_sets.iter().find(|p| p.home_id == home_id) {
+                s.check_parity_admitted(id, home_id)?;
+                require(
+                    ps.state == super::records::ParitySetState::Ready,
+                    "cannot attach SSD cache to a parity set that is not Ready",
+                )?;
+            }
             require(
                 !layout.cache_attachments.iter().any(|c| c.home_id == home_id),
                 "SSD cache is already attached to this home",
@@ -879,6 +886,13 @@ impl Operation {
                 "no SSD cache is attached to this home",
             )?;
             let _ = super::ssd_tier::resolve_cache_origin(id, home_id, &layout)?;
+            if let Some(ps) = layout.parity_sets.iter().find(|p| p.home_id == home_id) {
+                s.check_parity_admitted(id, home_id)?;
+                require(
+                    ps.state == super::records::ParitySetState::Ready,
+                    "cannot attach SSD cache to a parity set that is not Ready",
+                )?;
+            }
         } else if self.kind == "smart-parity-folder-create" {
             s.check_pool_admitted(id)?;
             require(
@@ -2366,6 +2380,13 @@ impl Operation {
                     .to_owned();
                 let (origin_dev, origin_uuid, mount_dir) =
                     super::ssd_tier::resolve_cache_origin(id, &home_id, &layout)?;
+                if let Some(ps) = layout.parity_sets.iter().find(|p| p.home_id == home_id) {
+                    s.check_parity_admitted(id, &home_id)?;
+                    require(
+                        ps.state == super::records::ParitySetState::Ready,
+                        "cannot attach SSD cache to a parity set that is not Ready",
+                    )?;
+                }
                 let mode: super::policy::CacheMode =
                     serde_json::from_value(params["mode"].clone()).map_err(invalid)?;
                 if mode == super::policy::CacheMode::WriteBack {
@@ -2557,19 +2578,24 @@ impl Operation {
 
                 // Step 1: Drain with cleaner, suspend, verify post-suspend barrier + zero holders + origin health.
                 // NEVER falls through when target is absent & unreconstructable!
+                // Retain cache-detach-job if the target remains suspended (Finding 3).
                 if let Err(e) = super::ssd_tier::drain_and_suspend_cache(
                     id,
                     &ca,
                     &origin_dev,
                     &mount_dir,
-                    &layout.members,
+                    &layout,
+                    &s.journal,
                 ) {
-                    let _ = s
-                        .journal
-                        .replace(&cdjob_path, &None::<super::ssd_tier::CacheDetachJob>);
+                    let dm_name = super::ssd_tier::cache_dm_name(id, &home_id);
+                    if !super::ssd_tier::dm_target_is_suspended(&dm_name).unwrap_or(true) {
+                        let _ = s
+                            .journal
+                            .replace(&cdjob_path, &None::<super::ssd_tier::CacheDetachJob>);
+                    }
                     super::store::set_cached_pool_pending_job(
                         id,
-                        s.has_active_job(id).unwrap_or(false),
+                        s.has_active_job(id).unwrap_or(true),
                     );
                     return Err(e);
                 }
@@ -2652,18 +2678,30 @@ impl Operation {
                     &ca.cache_lv_uuids,
                     &next,
                 )?;
-                // Step 6: Clear detach job, release ledger charge, and mount verified bare origin!
+                // Step 6: Clear detach job & P-12 authority, release ledger charge, and mount verified bare origin!
+                let auth_path = super::ssd_tier::cache_authority_path(id, &home_id);
+                if s.journal.exists(&auth_path).unwrap_or(false) {
+                    let _ = s
+                        .journal
+                        .replace(&auth_path, &None::<super::ssd_tier::CacheMirrorAuthority>);
+                }
                 s.journal
                     .replace(&cdjob_path, &None::<super::ssd_tier::CacheDetachJob>)?;
                 if let Ok(mut l) = s.admission_ledger() {
                     l.cache_attachments.remove(&format!("{id}:{home_id}:cache"));
                     s.save_admission_ledger(&l)?;
                 }
+                let bare_ro = layout.writers_active.is_some()
+                    || layout
+                        .parity_sets
+                        .iter()
+                        .find(|p| p.home_id == home_id)
+                        .is_some_and(|p| p.state != super::records::ParitySetState::Ready);
                 super::ssd_tier::mount_bare_origin(
                     &origin_dev,
                     ca.origin_sectors,
                     &mount_dir,
-                    false,
+                    bare_ro,
                 )?;
                 super::store::set_cached_pool_pending_job(id, s.has_active_job(id).unwrap_or(false));
                 return Ok(json!({

@@ -187,6 +187,70 @@ pub struct CacheDetachJob {
     pub decided: bool,
 }
 
+/// Durable P-12 degraded-writer authority for a 2-SSD mirrored Stage D cache RAID1.
+/// Mirrors `FastMirrorAuthority`: persisted BEFORE degraded writes so a stale lone
+/// peer returning later is strictly fenced and can never replay stale cache contents.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CacheMirrorAuthority {
+    pub attachment_generation: u64,
+    pub authoritative_member: String,
+    pub fenced_peer_member: String,
+    pub degraded_writer_epoch: u64,
+}
+
+/// Journal path for a 2-SSD Stage D cache mirror's durable P-12 authority record.
+pub fn cache_authority_path(pool: &str, home_id: &str) -> String {
+    format!("pools/{pool}/cache-authority-{home_id}")
+}
+
+/// Pure P-12 validator for assembling a 2-SSD mirrored Stage D cache with only 1 surviving leg.
+/// Returns `Ok(Some(new_auth))` when the sole survivor is explicitly adjudicated and requires
+/// durable authority persistence BEFORE mounting degraded RW, `Ok(None)` when already authorized,
+/// or `Err` (FENCE) when the lone returning leg is stale/fenced or un-adjudicated!
+pub fn validate_cache_mirror_survivor(
+    ca: &CacheAttachmentRecord,
+    surviving_guid: &str,
+    existing_authority: Option<&CacheMirrorAuthority>,
+    retired_members: &BTreeSet<String>,
+) -> Result<Option<CacheMirrorAuthority>> {
+    require(
+        ca.cache_members.len() == 2 && ca.cache_members.contains(surviving_guid),
+        "validate_cache_mirror_survivor requires a 2-SSD cache and a member survivor",
+    )?;
+    let peer_guid = ca
+        .cache_members
+        .iter()
+        .find(|g| g.as_str() != surviving_guid)
+        .ok_or_else(|| unavailable("missing peer member in 2-SSD cache record"))?;
+    if let Some(auth) = existing_authority
+        && auth.attachment_generation == ca.attachment_generation
+    {
+        require(
+            auth.authoritative_member == surviving_guid && auth.fenced_peer_member == *peer_guid,
+            &format!(
+                "P-12 fence: returning cache SSD {surviving_guid} is not authoritative (authoritative={}, fenced={}); refusing stale replay",
+                auth.authoritative_member, auth.fenced_peer_member
+            ),
+        )?;
+        return Ok(None);
+    }
+    // No authority yet for this generation: require explicit owner adjudication (peer in retired)
+    // before promoting the sole survivor to authoritative degraded writer!
+    require(
+        retired_members.contains(peer_guid),
+        &format!(
+            "P-12 fence: lone 2-SSD cache leg {surviving_guid} cannot assemble without peer {peer_guid} adjudicated retired or prior durable authority"
+        ),
+    )?;
+    Ok(Some(CacheMirrorAuthority {
+        attachment_generation: ca.attachment_generation,
+        authoritative_member: surviving_guid.to_owned(),
+        fenced_peer_member: peer_guid.clone(),
+        degraded_writer_epoch: 1,
+    }))
+}
+
 /// Runtime health & state for a Stage D SSD cache attachment surfaced in `inventory()`,
 /// B16 diagnostics, and B16 alerts.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -2875,10 +2939,14 @@ pub fn provision_and_attach_cache(
         Path::new(origin_dev).try_exists().unwrap_or(false),
         &format!("Stage D cache origin device {origin_dev} does not exist"),
     )?;
-    // Unmount consumer cleanly before wrapping origin with dm-cache.
-    if super::linux::mounted(mount_dir, origin_uuid, 5).unwrap_or(false) {
+    // Propagate mount probe errors (stacked mounts / failed findmnt / unexpected identity) and prove offline!
+    if super::linux::mounted(mount_dir, origin_uuid, 5)? {
         let _ = super::linux::command("btrfs", &["filesystem", "sync", mount_dir]);
         super::linux::command("umount", &[mount_dir])?;
+        require(
+            !super::linux::mounted(mount_dir, origin_uuid, 5)?,
+            &format!("origin mount {mount_dir} remained mounted after umount"),
+        )?;
     }
     let origin_sectors: u64 = super::linux::command("blockdev", &["--getsz", origin_dev])?
         .trim()
@@ -3175,19 +3243,26 @@ pub fn teardown_aborted_cache_attach(
 }
 
 /// Reconstruct an existing Stage D dm-cache target OFFLINE (without mounting),
-/// verifying member integrity, md superblock UUID/freshness, and live dm-cache table binding.
+/// enforcing P-12 degraded-mirror authority, member LV UUIDs, md superblock UUID/freshness,
+/// and live dm-cache table binding (never short-circuiting lower-stack checks when live).
 fn reconstruct_cache_offline(
     pool: &str,
     ca: &CacheAttachmentRecord,
     origin_dev: &str,
-    members: &[super::Member],
+    layout: &super::Layout,
+    journal: &super::journal::Journal,
 ) -> Result<usize> {
     let dm_name = cache_dm_name(pool, &ca.home_id);
     let dm_path = format!("/dev/mapper/{dm_name}");
     let lv_name = cache_lv_name(&ca.home_id);
-    let mut present_lvs = Vec::new();
+    let retired_set: BTreeSet<String> = layout
+        .retired
+        .iter()
+        .map(|r| r.records_guid.clone())
+        .collect();
+    let mut present_lvs: Vec<(usize, String, String)> = Vec::new();
     for (idx, g) in ca.cache_members.iter().enumerate() {
-        if let Some(m) = members.iter().find(|m| &m.records_guid == g) {
+        if let Some(m) = layout.members.iter().find(|m| &m.records_guid == g) {
             let p = format!("/dev/{}/{lv_name}", super::provision::vg(pool, m));
             if Path::new(&p).try_exists().unwrap_or(false) {
                 if let Some(want_uuid) = ca.cache_lv_uuids.get(g) {
@@ -3204,7 +3279,7 @@ fn reconstruct_cache_offline(
                         ),
                     )?;
                 }
-                present_lvs.push((idx, p));
+                present_lvs.push((idx, g.clone(), p));
             }
         }
     }
@@ -3212,15 +3287,53 @@ fn reconstruct_cache_offline(
         !present_lvs.is_empty(),
         "no verified cache SSD LVs present for cache reconstruction",
     )?;
+    // P-12 authority gate for 2-SSD mirrored cache with 1 surviving leg:
+    // ALWAYS enforced (even if a live target already exists!) and persisted BEFORE degraded mount!
+    if ca.cache_members.len() == 2 && present_lvs.len() == 1 {
+        let auth_path = cache_authority_path(pool, &ca.home_id);
+        let existing_auth = if journal.exists(&auth_path)? {
+            journal.single::<Option<CacheMirrorAuthority>>(&auth_path)?
+        } else {
+            None
+        };
+        if let Some(new_auth) = validate_cache_mirror_survivor(
+            ca,
+            &present_lvs[0].1,
+            existing_auth.as_ref(),
+            &retired_set,
+        )? {
+            journal.replace(&auth_path, &Some(&new_auth))?;
+        }
+    }
+    // Verify lower md mirror UUID even when a live dm-cache target already exists (Finding 7).
+    if ca.cache_members.len() == 2 {
+        let md_path = cache_md_path(pool, &ca.home_id);
+        let want_uuid = ca
+            .cache_array_uuid
+            .as_deref()
+            .ok_or_else(|| unavailable("missing cache_array_uuid for 2-SSD mirrored cache"))?;
+        if Path::new(&md_path).try_exists().unwrap_or(false) {
+            let export = super::linux::command("mdadm", &["--detail", "--export", &md_path])?;
+            let got_uuid = export
+                .lines()
+                .find_map(|l| l.strip_prefix("MD_UUID="))
+                .map(str::trim)
+                .unwrap_or("");
+            require(
+                got_uuid == want_uuid,
+                &format!("existing {md_path} MD_UUID mismatch (got {got_uuid}, expected {want_uuid})"),
+            )?;
+        }
+    }
     if Path::new(&dm_path).try_exists().unwrap_or(false) {
         verify_live_cache_table(pool, ca, origin_dev)?;
         return Ok(present_lvs.len());
     }
     let backing = if ca.cache_members.len() == 1 {
-        present_lvs[0].1.clone()
+        present_lvs[0].2.clone()
     } else {
         let mut int_maps = Vec::new();
-        for (idx, lv) in &present_lvs {
+        for (idx, _g, lv) in &present_lvs {
             let iname = cache_integrity_name(pool, &ca.home_id, *idx);
             let map = format!("/dev/mapper/{iname}");
             if !Path::new(&map).try_exists().unwrap_or(false) {
@@ -3247,17 +3360,6 @@ fn reconstruct_cache_offline(
             args.extend(int_maps);
             let refs: Vec<&str> = args.iter().map(String::as_str).collect();
             super::linux::command("mdadm", &refs)?;
-        } else {
-            let export = super::linux::command("mdadm", &["--detail", "--export", &md_path])?;
-            let got_uuid = export
-                .lines()
-                .find_map(|l| l.strip_prefix("MD_UUID="))
-                .map(str::trim)
-                .unwrap_or("");
-            require(
-                got_uuid == want_uuid,
-                &format!("existing {md_path} MD_UUID mismatch (got {got_uuid}, expected {want_uuid})"),
-            )?;
         }
         md_path
     };
@@ -3290,12 +3392,13 @@ fn reconstruct_cache_offline(
 /// unreconstructable — NEVER falling through to reclaim or bare mount!), drain with `cleaner`,
 /// suspend, and verify post-suspend `verify_clean_handoff_barrier` + real zero holders + origin health.
 /// Leaves the target SUSPENDED so the caller can commit `CleanHandoff` durably BEFORE removal!
-pub fn drain_and_suspend_cache(
+pub(super) fn drain_and_suspend_cache(
     pool: &str,
     ca: &CacheAttachmentRecord,
     origin_dev: &str,
     mount_dir: &str,
-    members: &[super::Member],
+    layout: &super::Layout,
+    journal: &super::journal::Journal,
 ) -> Result<()> {
     if matches!(
         ca.ownership,
@@ -3304,16 +3407,17 @@ pub fn drain_and_suspend_cache(
         return Ok(());
     }
     let dm_name = cache_dm_name(pool, &ca.home_id);
-    let dm_path = format!("/dev/mapper/{dm_name}");
-    if !Path::new(&dm_path).try_exists().unwrap_or(false) {
-        // NEVER discard Attached/Draining data when the target is absent!
-        // Require a proven reconstructed stack; refuse outright if SSDs are missing/corrupt.
-        reconstruct_cache_offline(pool, ca, origin_dev, members)?;
-    }
+    // Always validate P-12 authority + lower-stack bindings + live table (even if target exists!).
+    reconstruct_cache_offline(pool, ca, origin_dev, layout, journal)?;
     verify_live_cache_table(pool, ca, origin_dev)?;
-    if super::linux::mounted(mount_dir, &ca.origin_uuid, 5).unwrap_or(false) {
+    // Propagate mount probe errors and prove mount_dir is unmounted before draining!
+    if super::linux::mounted(mount_dir, &ca.origin_uuid, 5)? {
         let _ = super::linux::command("btrfs", &["filesystem", "sync", mount_dir]);
         super::linux::command("umount", &[mount_dir])?;
+        require(
+            !super::linux::mounted(mount_dir, &ca.origin_uuid, 5)?,
+            &format!("cache mount {mount_dir} remained mounted after umount"),
+        )?;
     }
     verify_dm_zero_holders(&dm_name)?;
 
@@ -3518,7 +3622,7 @@ pub fn reclaim_cache_lvs_guarded(
         Some(committed_layout),
         None,
     )?;
-    for item in plan {
+    for (idx, item) in plan.iter().enumerate() {
         let m = committed_layout
             .members
             .iter()
@@ -3526,6 +3630,9 @@ pub fn reclaim_cache_lvs_guarded(
             .ok_or_else(|| invalid("missing member for guarded Cache LV reclaim"))?;
         let target = format!("{}/{}", item.vg_name, item.lv_name);
         super::linux::mutate_pv(m, "lvremove", &["-y", &target])?;
+        if idx == 0 && plan.len() > 1 {
+            super::failpoint("cache-detach-between-lvremoves")?;
+        }
     }
     Ok(())
 }
@@ -3558,12 +3665,13 @@ pub fn mount_bare_origin(
 /// Boot / restart assembly of a Stage D cached home following `reconcile_cache_on_boot`.
 /// Carries `read_only` (e.g. rescue or degraded parity origin) into the mount.
 /// Returns `NeedsWriteThroughBypass` so `activation.rs` can durably commit `Bypassed` BEFORE bare mount!
-pub fn assemble_cache_home(
+pub(super) fn assemble_cache_home(
     pool: &str,
     ca: &CacheAttachmentRecord,
     origin_dev: &str,
     mount_dir: &str,
-    members: &[super::Member],
+    layout: &super::Layout,
+    journal: &super::journal::Journal,
     read_only: bool,
 ) -> Result<CacheAssembleOutcome> {
     let dm_name = cache_dm_name(pool, &ca.home_id);
@@ -3571,7 +3679,7 @@ pub fn assemble_cache_home(
     let lv_name = cache_lv_name(&ca.home_id);
     let mut present_count = 0usize;
     for g in &ca.cache_members {
-        if let Some(m) = members.iter().find(|m| &m.records_guid == g) {
+        if let Some(m) = layout.members.iter().find(|m| &m.records_guid == g) {
             let p = format!("/dev/{}/{lv_name}", super::provision::vg(pool, m));
             if Path::new(&p).try_exists().unwrap_or(false) {
                 present_count += 1;
@@ -3587,9 +3695,6 @@ pub fn assemble_cache_home(
             Ok(CacheAssembleOutcome::RolledForwardOrigin)
         }
         CacheBootAction::EligibleForWriteThroughBypass => {
-            // Stop any residual target cleanly, verify zero holders and origin health,
-            // and return NeedsWriteThroughBypass so activation.rs commits Bypassed DURABLY
-            // BEFORE enabling any bare-origin writes! (Blocker #6)
             if live_target {
                 if verify_mount_source(mount_dir, &dm_path).unwrap_or(false) {
                     super::linux::command("umount", &[mount_dir])?;
@@ -3602,8 +3707,9 @@ pub fn assemble_cache_home(
             Ok(CacheAssembleOutcome::NeedsWriteThroughBypass)
         }
         CacheBootAction::ReconstructThroughCache => {
-            // Only reuse an existing mount if BOTH the mount source is strictly `/dev/mapper/{dm_name}`
-            // AND the live dm-cache table binds our exact origin + meta + data devices!
+            // Always validate lower-stack (LV UUIDs, P-12 authority, md UUID) BEFORE reusing or mounting!
+            let verified_present =
+                reconstruct_cache_offline(pool, ca, origin_dev, layout, journal)?;
             if live_target
                 && verify_mount_source(mount_dir, &dm_path).unwrap_or(false)
                 && verify_live_cache_table(pool, ca, origin_dev).is_ok()
@@ -3611,15 +3717,33 @@ pub fn assemble_cache_home(
                 let st_out = super::linux::command("dmsetup", &["status", &dm_name])?;
                 let st = parse_dm_cache_status(&st_out)?;
                 st.verify_active_mode(ca.mode)?;
+                // Finding 5: NEVER ignore a positive read_only decision when reusing an existing rw mount!
+                if read_only {
+                    let opts = super::linux::command(
+                        "findmnt",
+                        &["-rn", "-o", "OPTIONS", "--mountpoint", mount_dir],
+                    )?;
+                    let is_ro = opts.trim().split(',').any(|o| o == "ro");
+                    if !is_ro {
+                        super::linux::command("mount", &["-o", "remount,ro", mount_dir])?;
+                        let after = super::linux::command(
+                            "findmnt",
+                            &["-rn", "-o", "OPTIONS", "--mountpoint", mount_dir],
+                        )?;
+                        require(
+                            after.trim().split(',').any(|o| o == "ro"),
+                            &format!("failed to transition live cache mount {mount_dir} to read-only"),
+                        )?;
+                    }
+                }
                 return Ok(CacheAssembleOutcome::Attached {
-                    degraded: present_count < ca.cache_members.len(),
+                    degraded: verified_present < ca.cache_members.len(),
                 });
             }
             // Never mount over a stale bare-origin mount.
             if verify_mount_source(mount_dir, origin_dev).unwrap_or(false) {
                 super::linux::command("umount", &[mount_dir])?;
             }
-            let verified_present = reconstruct_cache_offline(pool, ca, origin_dev, members)?;
             mount_cache_home(pool, ca, origin_dev, mount_dir, read_only)?;
             Ok(CacheAssembleOutcome::Attached {
                 degraded: verified_present < ca.cache_members.len(),
@@ -4391,5 +4515,41 @@ mod tests {
         assert_eq!(cache_dm_name(&attach.pool, &attach.home_id), "ezc-abcdef01-01234567");
         assert_eq!(cache_lv_name(&attach.home_id), "ca0123456789ab");
         const { assert!(!super::super::policy::WRITEBACK_CACHE_ENABLED_DEFAULT); }
+    }
+
+    #[test]
+    fn p12_cache_mirror_authority_fences_stale_and_unadjudicated_lone_legs() {
+        let ca = sample_record(
+            CacheMode::WriteBack,
+            CacheOwnership::Attached {
+                attachment_generation: 7,
+                mode: CacheMode::WriteBack,
+                exclusively_writethrough: false,
+            },
+        );
+        let ssd_a = "00000000-0000-0000-0000-00000000000a";
+        let ssd_b = "00000000-0000-0000-0000-00000000000b";
+        let empty_retired = BTreeSet::new();
+
+        // 1) Neither peer retired and no prior authority -> FENCE!
+        assert!(validate_cache_mirror_survivor(&ca, ssd_b, None, &empty_retired).is_err());
+
+        // 2) SSD A adjudicated retired -> SSD B promoted to authoritative degraded writer!
+        let retired_a = BTreeSet::from([ssd_a.to_owned()]);
+        let new_auth = validate_cache_mirror_survivor(&ca, ssd_b, None, &retired_a)
+            .unwrap()
+            .expect("must return new authority to persist before degraded writes");
+        assert_eq!(new_auth.authoritative_member, ssd_b);
+        assert_eq!(new_auth.fenced_peer_member, ssd_a);
+
+        // 3) Authoritative SSD B returning on restart -> ALLOWED (Ok(None))!
+        assert_eq!(
+            validate_cache_mirror_survivor(&ca, ssd_b, Some(&new_auth), &retired_a).unwrap(),
+            None
+        );
+
+        // 4) Stale SSD A returning alone (even if someone retired B later!) -> STRICTLY FENCED!
+        let retired_b = BTreeSet::from([ssd_b.to_owned()]);
+        assert!(validate_cache_mirror_survivor(&ca, ssd_a, Some(&new_auth), &retired_b).is_err());
     }
 }
