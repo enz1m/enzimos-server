@@ -124,6 +124,94 @@ assert (src/'report').read_bytes()==data
 smb('ben','del report')
 assert not (src/'report').exists()
 print('PASS editable SMB guest smoke')
+if os.getenv('REVIEW'):
+ # Seed 127 levels locally. Test the two boundary creates and move via SMB.
+ deep=src
+ for _ in range(127):
+  deep=deep/'d'
+  deep.mkdir()
+ root='/'.join(['d']*127)
+ smb('alice','mkdir '+root+'/end')
+ def rejected(cmd):
+  r=sp.run(['smbclient','//127.0.0.1/sp-'+f,'-U','alice','-m','SMB3','-c',cmd],capture_output=True,env=dict(os.environ,PASSWD=accounts['alice']),timeout=45)
+  print('REJECT',r.returncode,(r.stdout+r.stderr)[-100:])
+  assert b'NT_STATUS_' in r.stdout+r.stderr
+ rejected('mkdir '+root+'/end/extra')
+ smb('alice','mkdir tree; mkdir tree/child')
+ rejected('rename tree '+root+'/tree')
+ assert (src/'tree/child').is_dir() and not (deep/'end/extra').exists()
+ smb('alice','put payload outside')
+ smb('alice','rmdir '+root+'/end')
+ assert not (deep/'end').exists() and (src/'outside').read_bytes()==data
+ print('PASS directory boundary and subtree move, unrelated edit and removal')
+ sp.run(['useradd','-u','20003','-c','enzimOS Server account','-g','enzimos-shares','-M','dana'],check=True)
+ sp.run(['smbpasswd','-s','-a','dana'],input=(secrets.token_hex(18)+'\n')*2,text=True,check=True)
+ roles={**uids,secrets.token_hex(16):'dana'}
+ acl=os.getxattr(src,'system.posix_acl_access')
+ try:
+  op('smart-folder-share',pool=p,folder=f,users=list(roles.values()),principals=roles)
+ except AssertionError as error:
+  assert 'permission reconciliation' in str(error)
+ else:raise AssertionError('unreadable grant accepted')
+ assert os.getxattr(src,'system.posix_acl_access')==acl
+ smb('alice','put payload after_acl')
+ print('PASS new reader refused without changing existing permissions')
+ op('smart-pool-schedule-set',pool=p,days=1)
+ sp.run(['date','-s','+2 days'],stdout=sp.DEVNULL,check=True)
+ for _ in range(85):
+  if 'maintenance deferred while editors are active' in pathlib.Path('out/service.log').read_text():break
+  time.sleep(1)
+ else:raise AssertionError('due scrub never deferred')
+ r=sp.run(['busctl','--timeout=30','call',bus,'/dev/enzim/ServerSystem1',bus,'Plan','ssss',secrets.token_hex(16),'smart-pool-scrub',json.dumps({'pool':p}),'owner'],capture_output=True)
+ assert r.returncode!=0 and b'maintenance deferred' in r.stderr,r.stderr
+ smb('alice','put payload after_scrub')
+ assert (src/'after_scrub').read_bytes()==data
+ print('PASS scheduled scrub deferred and manual scrub refused before journaling, editor saved')
+ pathlib.Path('pause-in-flight').touch()
+ def client(label):
+  return sp.Popen(['smbclient','//127.0.0.1/sp-'+f,'-U','ben','-m','SMB3','-c','put payload '+label],env=dict(os.environ,PASSWD=accounts['ben']),stdout=sp.DEVNULL,stderr=sp.DEVNULL)
+ first=client('active')
+ barrier=pathlib.Path('out/wait-in-flight')
+ for _ in range(120):
+  if barrier.exists():break
+  time.sleep(.1)
+ else:raise AssertionError('no in-flight callback')
+ queued=client('queued')
+ time.sleep(.5)
+ assert first.poll() is None and queued.poll() is None
+ revoke=sp.Popen(['busctl','--timeout=60','call',bus,'/dev/enzim/ServerSystem1',bus,'RevokeSmartAccount','s',next(k for k,v in uids.items() if v=='ben')])
+ time.sleep(.3)
+ assert revoke.poll() is None
+ barrier.unlink()
+ assert revoke.wait(timeout=45)==0
+ assert queued.wait(timeout=15)!=0
+ first.wait(timeout=15)
+ assert not (src/'queued').exists()
+ assert not list(pathlib.Path('/run/enzimos-server-system/smart').glob('*.closing'))
+ print('PASS account withdrawal during admitted and queued callbacks')
+ raise SystemExit(0)
+
+if os.getenv('ISOLATE'):
+ smb('alice','put payload before')
+ pathlib.Path('fail-folder-remount').touch()
+ pathlib.Path('fail-share-close').touch()
+ if os.getenv('ESCALATE'):
+  for point in ['share-close-retry','folder-remount-retry','folder-unmount']:
+   pathlib.Path('fail-'+point).touch()
+ pathlib.Path('stall-worker').touch()
+ worker=sp.Popen(['smbclient','//127.0.0.1/sp-'+f,'-U','alice','-m','SMB3','-c','put payload stalled'],env=dict(os.environ,PASSWD=accounts['alice']),stdout=sp.DEVNULL,stderr=sp.DEVNULL)
+ for _ in range(140):
+  if pathlib.Path('out/stalled').exists():break
+  time.sleep(.1)
+ else:raise AssertionError('no stalled smbd')
+ pid=int(pathlib.Path('out/stalled').read_text())
+ assert 'State:\tT' in pathlib.Path(f'/proc/{pid}/status').read_text()
+ pathlib.Path('out/roots').write_text(str(src.parent)+'\n/srv/pools/pool/docs\n')
+ print('STALLED',pid)
+ assert worker.wait(timeout=120)!=0
+ print('PASS outstanding client stopped')
+ raise SystemExit(0)
+
 if os.getenv("CONCURRENT"):
  if os.getenv("GROW"):
   before=legs()
@@ -312,6 +400,29 @@ if os.getenv('EXHAUST'):
  assert (src/'fill').stat().st_size>0
  smb('ben','get preserved prior')
  assert pathlib.Path('prior').read_bytes()==data
+ if os.getenv('SINGLE'):
+  import ctypes as c
+  lib=c.CDLL('libsmbclient.so.0',use_errno=True)
+  auth=c.CFUNCTYPE(None,c.c_char_p,c.c_char_p,*([c.c_void_p,c.c_int]*3))
+  @auth
+  def login(server,share,domain,nd,user,nu,password,np):
+   for ptr,size,value in [(domain,nd,'WORKGROUP'),(user,nu,'ben'),(password,np,accounts['ben'])]:
+    raw=value.encode()+bytes(1)
+    if len(raw)<=size:c.memmove(ptr,raw,len(raw))
+  assert lib.smbc_init(login,0)==0
+  import errno
+  size=(src/'fill').stat().st_size
+  assert size>4096
+  end=(size & ~4095)-1
+  fd=lib.smbc_open(('smb://127.0.0.1/sp-'+f+'/fill').encode(),os.O_RDWR,0)
+  assert fd>=0,c.get_errno()
+  rc=lib.smbc_ftruncate(fd,c.c_longlong(end))
+  err=c.get_errno()
+  print('UNALIGNED',size,end,rc,err)
+  assert lib.smbc_close(fd)==0
+  if rc==0:assert (src/'fill').stat().st_size==end
+  else:assert err==errno.ENOSPC and (src/'fill').stat().st_size==size
+  print('PASS unaligned shrink at last quantum')
  smb('alice','del fill')
  assert not (src/'fill').exists()
  smb('ben','put payload resumed')

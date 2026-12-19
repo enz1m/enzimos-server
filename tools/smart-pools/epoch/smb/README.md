@@ -125,3 +125,23 @@ an unchanged manifest, a different host boot ID, the stored limits, regular
 preallocated disks and a matching acknowledged witness. Recheck the host
 inventory and remove any temporary unlock token. This procedure cannot
 qualify removal of power from volatile drive caches.
+
+### Review fault cases
+
+Use the guarded M0 runner with the debug guest service and the separately
+packaged 4.25.3-2 filter. All injected markers live inside the disposable
+guest. Keep the host guard snapshots and the per-attempt service log.
+
+- M1-M3Review advances only the guest clock by two days to make a one-day
+  scrub due. It checks the depth boundary, denied reader, subsequent save,
+  manual and scheduled deferral and deletion of an account with concurrent
+  requests. Extracting the evidence can warn about future timestamps.
+- M1-M3Isolation stops the authenticated smbd worker at permit delivery,
+  unplugs a guest member and faults the folder remount and close-share.
+  Require the client to fail, the worker to exit, no ready or closing
+  markers and each mount to be detached or read-only.
+- M1-M3Escalate also faults the second remount, ordinary unmount and
+  withdrawal retry. Verify emergency isolation and recovery of Classic.
+- M1-M3Close issues a real unaligned ftruncate at the final growth step.
+  Verify the exact resulting size or an unchanged file on ENOSPC, then
+  delete the file and save again.
