@@ -24,7 +24,15 @@ pub struct AppPermissions {
     pub storage: Vec<AppStorage>,
     /// `none`, `optional` or `required`.
     pub gpu: String,
+    /// Optional Google Coral USB/PCIe TPU passthrough (`optional` or `required`).
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coral: Option<String>,
     pub host_network: bool,
+    /// Optional dedicated LAN IP via `enzimos-lan` macvlan (without host networking).
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub macvlan: Option<bool>,
     /// Ports reachable from the home network besides the web interface,
     /// such as `2284/udp`.
     pub lan_ports: Vec<String>,
@@ -65,6 +73,10 @@ pub struct AppDetails {
     pub web_port: Option<u16>,
     /// The server has a GPU the app could use.
     pub gpu_available: bool,
+    /// The server has a Google Coral USB or PCIe TPU attached.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coral_available: Option<bool>,
     /// How many screenshots `/api/v1/apps/{id}/screenshots/{n}` has.
     #[serde(default)]
     pub screenshots: u32,
@@ -106,6 +118,12 @@ pub struct InstalledApp {
     /// The dataset that holds its data.
     pub dataset: String,
     pub gpu: bool,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coral: Option<bool>,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lan_address: Option<String>,
     /// Storage key to the share or folder it uses.
     pub storage: Vec<(String, String)>,
     /// The catalogue's newer version, if any.

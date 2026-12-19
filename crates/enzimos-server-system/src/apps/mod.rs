@@ -59,6 +59,12 @@ pub struct Installed {
     /// The share chosen per share-kind storage key.
     pub shares: BTreeMap<String, String>,
     pub gpu: bool,
+    #[serde(default)]
+    pub coral: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lan_address: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lan_network: Option<String>,
     pub web_port: Option<u16>,
     pub secrets: BTreeMap<String, String>,
 }
@@ -212,7 +218,13 @@ fn permissions_view(p: &Permissions, app: Option<&App>) -> AppPermissions {
             GpuUse::Required => "required",
         }
         .into(),
+        coral: match p.coral {
+            GpuUse::None => None,
+            GpuUse::Optional => Some("optional".into()),
+            GpuUse::Required => Some("required".into()),
+        },
         host_network: p.host_network,
+        macvlan: p.macvlan.then_some(true),
         lan_ports: p
             .lan_ports
             .iter()
@@ -501,6 +513,8 @@ impl Query for AppsQuery {
                     },
                     dataset: installed.dataset.clone(),
                     gpu: installed.gpu,
+                    coral: installed.coral.then_some(true),
+                    lan_address: installed.lan_address.clone(),
                     storage: installed
                         .storage
                         .iter()
@@ -577,6 +591,7 @@ impl Query for DetailsQuery {
             permissions: permissions_view(&app.permissions(), Some(&app)),
             web_port: app.web.as_ref().map(|w| w.port),
             gpu_available: gpu_available(),
+            coral_available: Some(!detect_coral_devices().is_empty()),
         };
         serde_json::to_value(details).map_err(|e| Refusal("internal", e.to_string()))
     }
@@ -802,6 +817,40 @@ impl Provider for AppInstall {
                 ));
             }
         };
+        let want_coral = params["coral"] == true;
+        let coral_present = !detect_coral_devices().is_empty();
+        let coral = match app.devices.coral {
+            GpuUse::None => false,
+            GpuUse::Optional => want_coral && coral_present,
+            GpuUse::Required if coral_present => true,
+            GpuUse::Required => {
+                return Err(Refusal(
+                    "no-coral",
+                    format!(
+                        "{} needs a Coral TPU, and this server has none attached",
+                        app.name
+                    ),
+                ));
+            }
+        };
+        let lan_address = params["lanAddress"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let lan_network = match (&app.network.macvlan, &lan_address) {
+            (Some(mv), Some(addr)) => {
+                let (net, _ip) = custom::ensure_catalogue_lan(id, &mv.service, addr, false)?;
+                Some(net)
+            }
+            (None, Some(_)) => {
+                return Err(Refusal(
+                    "request-invalid",
+                    format!("{} does not support a dedicated LAN address", app.name),
+                ));
+            }
+            _ => None,
+        };
         let taken = taken_ports(apps, id);
         for port in &app.network.lan_ports {
             if taken.contains(&port.port) || RESERVED_PORTS.contains(&port.port) {
@@ -848,6 +897,9 @@ impl Provider for AppInstall {
             })).collect::<Vec<_>>(),
             "choices": choices,
             "gpu": gpu,
+            "coral": coral,
+            "lanAddress": lan_address,
+            "lanNetwork": lan_network,
             "webPort": web_port,
             "webUrl": web_url(&app, web_port),
             "lanPorts": permissions_view(&app.permissions(), Some(&app)).lan_ports,
@@ -944,6 +996,52 @@ fn prepare_folders(app: &App, installed: &Installed, uid: u32, gid: u32) -> Resu
     Ok(())
 }
 
+/// Detects Coral PCIe/M.2 (`/dev/apex_*`) and Google Coral USB devices
+/// (`1a6e:089a` / `18d1:9302` -> `/dev/bus/usb/BBB/DDD`) if present.
+fn detect_coral_devices() -> Vec<String> {
+    let mut out = Vec::new();
+    for i in 0..4 {
+        let p = format!("/dev/apex_{i}");
+        if std::path::Path::new(&p).exists() {
+            out.push(p);
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir("/sys/bus/usb/devices") {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let vendor = std::fs::read_to_string(path.join("idVendor"))
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            let product = std::fs::read_to_string(path.join("idProduct"))
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            if matches!(
+                (vendor.as_str(), product.as_str()),
+                ("1a6e", "089a") | ("18d1", "9302")
+            ) && let (Ok(bus), Ok(dev)) = (
+                std::fs::read_to_string(path.join("busnum"))
+                    .unwrap_or_default()
+                    .trim()
+                    .parse::<u32>(),
+                std::fs::read_to_string(path.join("devnum"))
+                    .unwrap_or_default()
+                    .trim()
+                    .parse::<u32>(),
+            ) {
+                let node = format!("/dev/bus/usb/{bus:03}/{dev:03}");
+                if std::path::Path::new(&node).exists() {
+                    out.push(node);
+                }
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 fn render_for(apps: &Apps, app: &App, installed: &Installed) -> Result<Value, Refusal> {
     let uid = ids(APPS_USER, false)
         .ok_or_else(|| Refusal("internal", format!("no {APPS_USER} account")))?;
@@ -961,6 +1059,20 @@ fn render_for(apps: &Apps, app: &App, installed: &Installed) -> Result<Value, Re
             ids("render", true)
         } else {
             None
+        },
+        coral: if app.devices.coral != GpuUse::None && installed.coral {
+            detect_coral_devices()
+        } else {
+            Vec::new()
+        },
+        lan: match (&installed.lan_network, &installed.lan_address) {
+            (Some(network), Some(address)) if app.network.macvlan.is_some() => {
+                Some(enzimos_server_apps::render::LanAttachment {
+                    network: network.clone(),
+                    address: address.clone(),
+                })
+            }
+            _ => None,
         },
         web_port: installed.web_port,
         web_loopback: !apps.plain_web_ports(),
@@ -1025,6 +1137,18 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
     for name in render::secret_names(&app) {
         secrets.insert(name, random_secret()?);
     }
+    let lan_address = plan["lanAddress"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let lan_network = match (&app.network.macvlan, &lan_address) {
+        (Some(mv), Some(addr)) => {
+            let (net, _ip) = custom::ensure_catalogue_lan(&id, &mv.service, addr, true)?;
+            Some(net)
+        }
+        _ => None,
+    };
     let installed = Installed {
         id: id.clone(),
         name: app.name.clone(),
@@ -1036,6 +1160,9 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
         storage: placement.storage,
         shares: placement.shares,
         gpu: plan["gpu"] == true,
+        coral: plan["coral"] == true,
+        lan_address,
+        lan_network,
         web_port: plan["webPort"].as_u64().and_then(|p| u16::try_from(p).ok()),
         secrets,
     };
@@ -1160,6 +1287,11 @@ pub fn reinstall(apps: &Apps, backed: &Installed) -> Result<Value, Refusal> {
         GpuUse::Optional => backed.gpu && gpu_available(),
         GpuUse::Required => gpu_available(),
     };
+    let coral = match app.devices.coral {
+        GpuUse::None => false,
+        GpuUse::Optional => backed.coral && !detect_coral_devices().is_empty(),
+        GpuUse::Required => !detect_coral_devices().is_empty(),
+    };
     let installed = Installed {
         id: id.clone(),
         name: app.name.clone(),
@@ -1171,6 +1303,9 @@ pub fn reinstall(apps: &Apps, backed: &Installed) -> Result<Value, Refusal> {
         storage: placement.storage,
         shares: placement.shares,
         gpu,
+        coral,
+        lan_address: backed.lan_address.clone(),
+        lan_network: backed.lan_network.clone(),
         web_port,
         secrets,
     };

@@ -14,6 +14,10 @@ webPort?: number,
  */
 gpuAvailable: boolean, 
 /**
+ * The server has a Google Coral USB or PCIe TPU attached.
+ */
+coralAvailable?: boolean, 
+/**
  * How many screenshots `/api/v1/apps/{id}/screenshots/{n}` has.
  */
 screenshots: number, };

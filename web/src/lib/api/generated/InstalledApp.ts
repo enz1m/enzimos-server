@@ -24,7 +24,7 @@ plainUrl?: string,
 /**
  * The dataset that holds its data.
  */
-dataset: string, gpu: boolean, 
+dataset: string, gpu: boolean, coral?: boolean, lanAddress?: string, 
 /**
  * Storage key to the share or folder it uses.
  */

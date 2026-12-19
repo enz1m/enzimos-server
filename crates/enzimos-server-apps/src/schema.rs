@@ -94,6 +94,9 @@ pub enum GpuUse {
 pub struct Devices {
     #[serde(default)]
     pub gpu: GpuUse,
+    /// Optional Google Coral USB/PCIe TPU passthrough (e.g. Frigate).
+    #[serde(default)]
+    pub coral: GpuUse,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -120,6 +123,10 @@ pub struct Network {
     /// reviewer accepted.
     #[serde(default)]
     pub host: Option<HostNetwork>,
+    /// Optional dedicated LAN IP on the managed `enzimos-lan` macvlan bridge
+    /// for local broadcast/mDNS/SSDP discovery without host networking.
+    #[serde(default)]
+    pub macvlan: Option<HostNetwork>,
     #[serde(default)]
     pub lan_ports: Vec<LanPort>,
 }
@@ -229,6 +236,9 @@ pub struct Service {
     /// Receives the GPU when the administrator grants it.
     #[serde(default)]
     pub gpu: bool,
+    /// Receives detected Coral TPU devices when the administrator grants it.
+    #[serde(default)]
+    pub coral: bool,
     #[serde(default)]
     pub memory_mb: Option<u32>,
     #[serde(default)]
@@ -242,7 +252,11 @@ pub struct Permissions {
     /// `key: kind access` per storage.
     pub storage: BTreeMap<String, (StorageKind, Access)>,
     pub gpu: GpuUse,
+    #[serde(default)]
+    pub coral: GpuUse,
     pub host_network: bool,
+    #[serde(default)]
+    pub macvlan: bool,
     pub lan_ports: Vec<(u16, Protocol)>,
     pub capabilities: Vec<String>,
     pub ai: bool,
@@ -271,7 +285,9 @@ impl App {
                 .map(|(k, s)| (k.clone(), (s.kind, s.access)))
                 .collect(),
             gpu: self.devices.gpu,
+            coral: self.devices.coral,
             host_network: self.network.host.is_some(),
+            macvlan: self.network.macvlan.is_some(),
             lan_ports,
             capabilities,
             ai: self.integrations.ai,
@@ -310,8 +326,22 @@ impl Permissions {
                 .into(),
             );
         }
+        if new.coral > self.coral {
+            add(
+                "coral",
+                if new.coral == GpuUse::Required {
+                    "required"
+                } else {
+                    "optional"
+                }
+                .into(),
+            );
+        }
         if new.host_network && !self.host_network {
             add("host-network", String::new());
+        }
+        if new.macvlan && !self.macvlan {
+            add("macvlan", String::new());
         }
         for port in &new.lan_ports {
             if !self.lan_ports.contains(port) {

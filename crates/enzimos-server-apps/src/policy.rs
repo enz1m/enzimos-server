@@ -172,6 +172,7 @@ pub fn check(app: &App) -> Vec<String> {
     }
     let mut used = BTreeSet::new();
     let mut gpu_used = false;
+    let mut coral_used = false;
     let names: BTreeSet<&str> = app.services.keys().map(String::as_str).collect();
     for (name, service) in &app.services {
         if !valid_key(name) {
@@ -249,6 +250,21 @@ pub fn check(app: &App) -> Vec<String> {
                 ));
             }
         }
+        if service.coral {
+            coral_used = true;
+            if app.devices.coral == GpuUse::None {
+                fail(format!(
+                    "service {name} wants a Coral TPU, but [devices] coral is none"
+                ));
+            }
+        }
+        if let Some(shm) = service.shm_mb
+            && !(16..=1024).contains(&shm)
+        {
+            fail(format!(
+                "service {name}: shm_mb must be between 16 and 1024"
+            ));
+        }
         if let Some(health) = &service.healthcheck
             && health.test.first().map(String::as_str) != Some("CMD")
             && health.test.first().map(String::as_str) != Some("CMD-SHELL")
@@ -270,6 +286,9 @@ pub fn check(app: &App) -> Vec<String> {
     if app.devices.gpu != GpuUse::None && !gpu_used {
         fail("[devices] gpu is declared, but no service uses it".into());
     }
+    if app.devices.coral != GpuUse::None && !coral_used {
+        fail("[devices] coral is declared, but no service uses it".into());
+    }
     for key in app.storage.keys() {
         if !used.contains(key) {
             fail(format!("storage {key} is declared but never mounted"));
@@ -281,6 +300,28 @@ pub fn check(app: &App) -> Vec<String> {
         }
         if host.reason.trim().len() < 20 {
             fail("host network needs a reason for reviewers".into());
+        }
+    }
+    if let Some(macvlan) = &app.network.macvlan {
+        if !names.contains(macvlan.service.as_str()) {
+            fail(format!(
+                "macvlan network for unknown service {}",
+                macvlan.service
+            ));
+        }
+        if macvlan.reason.trim().len() < 20 {
+            fail("macvlan network needs a reason for reviewers".into());
+        }
+        if app
+            .network
+            .host
+            .as_ref()
+            .is_some_and(|h| h.service == macvlan.service)
+        {
+            fail(format!(
+                "service {}: cannot declare both host and macvlan networking",
+                macvlan.service
+            ));
         }
     }
     let mut ports = BTreeSet::new();
@@ -356,10 +397,31 @@ pub fn check_rendered(app: &App, compose: &Value, allowed_paths: &[String]) -> V
             .host
             .as_ref()
             .is_some_and(|h| &h.service == name);
+        let macvlan = app
+            .network
+            .macvlan
+            .as_ref()
+            .is_some_and(|m| &m.service == name);
         match service["network_mode"].as_str() {
             None => {}
             Some("host") if host => {}
             Some(other) => problems.push(format!("{name}: network mode {other}")),
+        }
+        if let Some(nets) = service["networks"].as_object() {
+            for net_key in nets.keys() {
+                if net_key == "app" {
+                    continue;
+                }
+                let lan_ok = net_key == "lan"
+                    && macvlan
+                    && compose["networks"]["lan"]["external"] == Value::Bool(true)
+                    && compose["networks"]["lan"]["name"]
+                        .as_str()
+                        .is_some_and(|n| n.starts_with("enzimos-mac-"));
+                if !lan_ok {
+                    problems.push(format!("{name}: unexpected network {net_key}"));
+                }
+            }
         }
         for volume in service["volumes"].as_array().into_iter().flatten() {
             let source = volume["source"].as_str().unwrap_or_default();
@@ -371,8 +433,13 @@ pub fn check_rendered(app: &App, compose: &Value, allowed_paths: &[String]) -> V
             }
         }
         for device in service["devices"].as_array().into_iter().flatten() {
-            let ok = declared.gpu && device.as_str().is_some_and(|d| d.starts_with("/dev/dri"));
-            if !ok {
+            let s = device.as_str().unwrap_or_default();
+            let gpu_ok = declared.gpu && s.starts_with("/dev/dri") && !s.contains("..");
+            let coral_ok = declared.coral
+                && !s.contains("..")
+                && (s.starts_with("/dev/apex_")
+                    || (s.starts_with("/dev/bus/usb/") && s.matches('/').count() >= 5));
+            if !(gpu_ok || coral_ok) {
                 problems.push(format!("{name}: device {device}"));
             }
         }

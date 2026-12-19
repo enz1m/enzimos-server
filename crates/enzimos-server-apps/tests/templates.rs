@@ -19,6 +19,8 @@ fn install(gpu: bool) -> Install {
         ]),
         secrets: BTreeMap::from([("db".to_owned(), "generated-secret".to_owned())]),
         gpu: gpu.then_some(989),
+        coral: Vec::new(),
+        lan: None,
         web_port: Some(2283),
         web_loopback: false,
         ai_url: String::new(),
@@ -283,4 +285,64 @@ fn closed_web_ports_publish_on_loopback_only() {
     }
     let open = render(&app, &install(false)).unwrap();
     assert!(!open.to_string().contains("host_ip"));
+}
+
+#[test]
+fn coral_shm_and_macvlan_policy_are_enforced() {
+    let with_coral = GALLERY
+        .replace("[devices]\ngpu = \"optional\"", "[devices]\ngpu = \"optional\"\ncoral = \"optional\"")
+        .replace("gpu = true", "gpu = true\ncoral = true\nshm_mb = 256")
+        .replace(
+            "[integrations]",
+            "[network.macvlan]\nservice = \"server\"\nreason = \"Dedicated LAN address on enzimos-lan for local mDNS discovery without host networking.\"\n\n[integrations]",
+        );
+    let app = parse(&with_coral).unwrap();
+    assert!(policy::check(&app).is_empty(), "{:?}", policy::check(&app));
+
+    let mut inst = install(false);
+    inst.coral = vec!["/dev/apex_0".into(), "/dev/bus/usb/001/002".into()];
+    inst.lan = Some(enzimos_server_apps::render::LanAttachment {
+        network: "enzimos-mac-0123456789abcdef".into(),
+        address: "192.168.1.55".into(),
+    });
+    let compose = render(&app, &inst).unwrap();
+    let allowed = vec![
+        "/srv/pools/tank/photos".to_owned(),
+        "/srv/pools/tank/app-gallery".to_owned(),
+    ];
+    assert!(
+        policy::check_rendered(&app, &compose, &allowed).is_empty(),
+        "{:?}",
+        policy::check_rendered(&app, &compose, &allowed)
+    );
+    assert_eq!(compose["services"]["ml"]["shm_size"], "256m");
+    assert_eq!(
+        compose["services"]["ml"]["devices"],
+        serde_json::json!([
+            "/dev/apex_0:/dev/apex_0",
+            "/dev/bus/usb/001/002:/dev/bus/usb/001/002"
+        ])
+    );
+    assert_eq!(
+        compose["services"]["server"]["networks"]["lan"]["ipv4_address"],
+        "192.168.1.55"
+    );
+    assert_eq!(
+        compose["networks"]["lan"]["name"],
+        "enzimos-mac-0123456789abcdef"
+    );
+
+    // Host networking is still rejected on a macvlan app.
+    let mut bad_host = compose.clone();
+    bad_host["services"]["server"]["network_mode"] = serde_json::json!("host");
+    assert!(!policy::check_rendered(&app, &bad_host, &allowed).is_empty());
+
+    // Undeclared / arbitrary device nodes are rejected even with coral enabled.
+    let mut bad_dev = compose.clone();
+    bad_dev["services"]["server"]["devices"] = serde_json::json!(["/dev/sda:/dev/sda"]);
+    assert!(!policy::check_rendered(&app, &bad_dev, &allowed).is_empty());
+
+    // Out-of-range shm_mb is rejected by policy::check.
+    let bad_shm = with_coral.replace("shm_mb = 256", "shm_mb = 4096");
+    assert!(!policy::check(&parse(&bad_shm).unwrap()).is_empty());
 }

@@ -120,6 +120,7 @@
   let pool = $state("");
   let shareChoice = $state<Record<string, string>>({});
   let gpu = $state(false);
+  let coral = $state(false);
 
   async function openApp(app: CatalogueApp) {
     chosen = app;
@@ -139,12 +140,13 @@
     pool = storage.pools[0]?.name ?? "";
     shareChoice = Object.fromEntries(shareStorage.map((s) => [s.key, sharesFor(s.access)[0]?.value ?? ""]));
     gpu = details?.permissions.gpu !== "none" && !!details?.gpuAvailable;
+    coral = !!details?.permissions.coral && details.permissions.coral !== "none" && !!details?.coralAvailable;
     detailsOpen = false;
     installOpen = true;
   }
   function installRequest() {
     if (!chosen || !pool || shareStorage.some((s) => !shareChoice[s.key])) return null;
-    return { operation: "app-install", params: { id: chosen.id, pool, storage: shareChoice, gpu } };
+    return { operation: "app-install", params: { id: chosen.id, pool, storage: shareChoice, gpu, coral } };
   }
 
   $effect(() => {
@@ -397,6 +399,12 @@
         <div class="line">
           <span>{t("apps-gpu")}<span class="hint">{details.gpuAvailable ? t("apps-gpu-hint") : t("apps-gpu-none")}</span></span>
           <Switch label={t("apps-gpu")} bind:checked={gpu} disabled={!details.gpuAvailable} />
+        </div>
+      {/if}
+      {#if details && details.permissions.coral === "optional"}
+        <div class="line">
+          <span>{t("apps-coral")}<span class="hint">{details.coralAvailable ? t("apps-coral-hint") : t("apps-coral-none")}</span></span>
+          <Switch label={t("apps-coral")} bind:checked={coral} disabled={!details.coralAvailable} />
         </div>
       {/if}
     </div>

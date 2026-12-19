@@ -9,7 +9,9 @@ export function describePermissions(p: AppPermissions): string[] {
     out.push(t(`permission-storage-${s.kind}-${s.access}`, { label: s.label }));
   }
   if (p.gpu !== "none") out.push(t(`permission-gpu-${p.gpu}`));
+  if (p.coral && p.coral !== "none") out.push(t(`permission-coral-${p.coral}`));
   if (p.hostNetwork) out.push(t("permission-host-network"));
+  if (p.macvlan) out.push(t("permission-macvlan"));
   if (p.lanPorts.length) out.push(t("permission-lan-ports", { ports: p.lanPorts.join(", ") }));
   for (const c of p.capabilities) out.push(capability(c));
   if (p.ai) out.push(t("permission-ai"));
@@ -32,8 +34,12 @@ export function describeExpansion(x: AppExpansion): string {
       return t("expansion-storage-access", { key: x.value });
     case "gpu":
       return t(`permission-gpu-${x.value === "required" ? "required" : "optional"}`);
+    case "coral":
+      return t(`permission-coral-${x.value === "required" ? "required" : "optional"}`);
     case "host-network":
       return t("permission-host-network");
+    case "macvlan":
+      return t("permission-macvlan");
     case "port":
       return t("permission-lan-ports", { ports: x.value });
     case "capability":

@@ -686,3 +686,34 @@ pub(crate) fn check_storage(
     }
     Ok(())
 }
+
+/// Validates and (when `create` is true) probes + ensures the `enzimos-lan`
+/// macvlan Docker network for a catalogue app that declares `[network.macvlan]`.
+pub(crate) fn ensure_catalogue_lan(
+    id: &str,
+    service: &str,
+    address: &str,
+    create: bool,
+) -> std::result::Result<(String, String), Refusal> {
+    let ip: std::net::Ipv4Addr = address
+        .trim()
+        .parse()
+        .map_err(|_| Refusal("request-invalid", "Invalid LAN IPv4 address".into()))?;
+    let lan_cfg = custom::Lan {
+        parent: "enzimos-lan".into(),
+        service: service.to_owned(),
+        address: ip,
+        reserved: true,
+        exposed: true,
+    };
+    let _net_guard = network_guard()?;
+    let db = State::read().unwrap_or_default();
+    let parent = lan::resolve(&lan_cfg, &db, id).map_err(|e| Refusal("network-invalid", e))?;
+    if create {
+        lan::probe(&lan_cfg).map_err(|e| Refusal("network-invalid", e))?;
+        let existing = engine(&["network", "inspect", "-f", "{{.Id}}", &parent.name]).ok();
+        let existing = existing.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let _ = lan::ensure(&parent, existing).map_err(|e| Refusal("network-invalid", e))?;
+    }
+    Ok((parent.name, ip.to_string()))
+}

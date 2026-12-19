@@ -1404,6 +1404,9 @@ mod tests {
             storage: BTreeMap::new(),
             shares: BTreeMap::new(),
             gpu: false,
+            coral: false,
+            lan_address: None,
+            lan_network: None,
             web_port: None,
             secrets: BTreeMap::new(),
         };

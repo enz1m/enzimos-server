@@ -1720,6 +1720,8 @@ mod tests {
             plain_url: None,
             dataset: "tank/apps/jellyfin".into(),
             gpu: false,
+            coral: None,
+            lan_address: None,
             storage: vec![],
             update: None,
             update_expansions: vec![],

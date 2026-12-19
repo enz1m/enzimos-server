@@ -7,6 +7,15 @@ use serde_json::{Map, Value, json};
 
 use crate::schema::{App, Protocol};
 
+/// Optional attachment to an existing `enzimos-lan` macvlan network.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LanAttachment {
+    /// Docker macvlan network name (`enzimos-mac-*`).
+    pub network: String,
+    /// Reserved IPv4 address on the LAN subnet.
+    pub address: String,
+}
+
 /// Everything an install decides.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Install {
@@ -24,6 +33,10 @@ pub struct Install {
     pub secrets: BTreeMap<String, String>,
     /// The administrator granted the GPU, with the render group's id.
     pub gpu: Option<u32>,
+    /// Validated host Coral TPU device nodes (`/dev/apex_*` or `/dev/bus/usb/BBB/DDD`).
+    pub coral: Vec<String>,
+    /// Optional `enzimos-lan` macvlan attachment for local discovery without host networking.
+    pub lan: Option<LanAttachment>,
     /// The port on the server where the web interface is published.
     pub web_port: Option<u16>,
     /// The server's AI for apps that use it: an OpenAI-compatible address
@@ -118,6 +131,8 @@ pub fn secret_names(app: &App) -> Vec<String> {
 /// The compose file for `app` installed as `install`.
 pub fn render(app: &App, install: &Install) -> Result<Value, String> {
     let host = app.network.host.as_ref().map(|h| h.service.as_str());
+    let macvlan = app.network.macvlan.as_ref().map(|m| m.service.as_str());
+    let mut lan_attached = false;
     let mut services = Map::new();
     for (name, service) in &app.services {
         let mut s = Map::new();
@@ -200,11 +215,20 @@ pub fn render(app: &App, install: &Install) -> Result<Value, String> {
                 }),
             );
         }
+        let mut devices = Vec::new();
         if service.gpu
             && let Some(render_gid) = install.gpu
         {
-            s.insert("devices".into(), json!(["/dev/dri:/dev/dri"]));
+            devices.push(Value::from("/dev/dri:/dev/dri"));
             s.insert("group_add".into(), json!([render_gid.to_string()]));
+        }
+        if service.coral {
+            for dev in &install.coral {
+                devices.push(Value::from(format!("{dev}:{dev}")));
+            }
+        }
+        if !devices.is_empty() {
+            s.insert("devices".into(), Value::Array(devices));
         }
         if let Some(mb) = service.memory_mb {
             s.insert("mem_limit".into(), format!("{mb}m").into());
@@ -252,6 +276,20 @@ pub fn render(app: &App, install: &Install) -> Result<Value, String> {
         if host == Some(name.as_str()) {
             // On the host network the app's ports are the host's.
             s.insert("network_mode".into(), "host".into());
+        } else if macvlan == Some(name.as_str())
+            && let Some(lan) = &install.lan
+        {
+            lan_attached = true;
+            s.insert(
+                "networks".into(),
+                json!({
+                    "app": {},
+                    "lan": { "ipv4_address": lan.address, "gw_priority": 1 },
+                }),
+            );
+            if !ports.is_empty() {
+                s.insert("ports".into(), ports.into());
+            }
         } else {
             s.insert("networks".into(), json!(["app"]));
             if !ports.is_empty() {
@@ -260,10 +298,14 @@ pub fn render(app: &App, install: &Install) -> Result<Value, String> {
         }
         services.insert(name.clone(), Value::Object(s));
     }
+    let mut networks = json!({ "app": { "driver": "bridge" } });
+    if lan_attached && let Some(lan) = &install.lan {
+        networks["lan"] = json!({ "external": true, "name": lan.network });
+    }
     Ok(json!({
         "name": install.project,
         "services": services,
-        "networks": { "app": { "driver": "bridge" } },
+        "networks": networks,
     }))
 }
 

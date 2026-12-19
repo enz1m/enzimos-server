@@ -8,7 +8,15 @@ export type AppPermissions = { storage: Array<AppStorage>,
 /**
  * `none`, `optional` or `required`.
  */
-gpu: string, hostNetwork: boolean, 
+gpu: string, 
+/**
+ * Optional Google Coral USB/PCIe TPU passthrough (`optional` or `required`).
+ */
+coral?: string, hostNetwork: boolean, 
+/**
+ * Optional dedicated LAN IP via `enzimos-lan` macvlan (without host networking).
+ */
+macvlan?: boolean, 
 /**
  * Ports reachable from the home network besides the web interface,
  * such as `2284/udp`.
