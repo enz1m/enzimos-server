@@ -322,7 +322,7 @@ impl Destination {
             "-Hp",
             "-o",
             "property,value",
-            "type,canmount,mountpoint,readonly,sharenfs,sharesmb,exec,devices,setuid,mounted,keylocation",
+            "type,canmount,mountpoint,readonly,sharenfs,sharesmb,exec,devices,setuid,mounted,keylocation,encryption,keystatus",
             &path,
         ])?;
         check_properties(&flags, child_raw)
@@ -343,6 +343,18 @@ fn check_properties(flags: &str, child_raw: Option<bool>) -> Result<()> {
         let expected = if raw { "prompt" } else { "none" };
         if actual.get("keylocation").copied() != Some(expected) {
             return Err(invalid());
+        }
+        if raw {
+            match actual.get("encryption").copied() {
+                Some(
+                    "aes-128-ccm" | "aes-192-ccm" | "aes-256-ccm" | "aes-128-gcm" | "aes-192-gcm"
+                    | "aes-256-gcm",
+                ) => {}
+                _ => return Err(invalid()),
+            }
+            if actual.get("keystatus").copied() != Some("unavailable") {
+                return Err(invalid());
+            }
         }
     }
     Ok(())
@@ -511,6 +523,674 @@ impl Destination {
     }
 }
 
+static RESTORE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Unwraps the 32-byte raw ZFS wrapping key for `(replica_dataset, snapshot_name, snap_guid)`.
+/// In OpenZFS, an incremental raw receive after `zfs change-key` propagates the new
+/// wrapping key to the entire `history` dataset (including older retained snapshots),
+/// whereas a recovery-key-only rotation or pre-incremental state matches the snapshot's
+/// own pinned ledger/property envelope. Try the dataset's live envelope first (matching
+/// OpenZFS's current `dsl_crypto_key_t`), then the snapshot's pinned generation envelope.
+fn unwrap_snapshot_key(
+    replica_dataset: &str,
+    snapshot_name: &str,
+    snap_guid: u64,
+    recovery_key: &str,
+) -> std::result::Result<crate::storage::encryption::LockedKey32, crate::operation::Refusal> {
+    use crate::operation::Refusal;
+    use crate::storage::encryption::{RecoveryEnvelope, ZFS_ENVELOPE_PROP};
+    use crate::storage::pool_crypto::read_zfs_envelope_prop;
+
+    let mut candidates: Vec<RecoveryEnvelope> = Vec::new();
+    // 1. Live dataset envelope (reflects latest propagated `zfs change-key` wrapping key).
+    if let Ok(live_env) = read_zfs_envelope_prop(replica_dataset, ZFS_ENVELOPE_PROP) {
+        candidates.push(live_env);
+    }
+    // 2. Snapshot's pinned ledger record (by exact snapshot GUID).
+    let transfer_id = snapshot_name.strip_prefix("replica-");
+    let ledger_encoded: Option<String> = super::journal::transaction(|db| {
+        for r in db.receivers.values() {
+            for t in &r.history {
+                if t.end == snap_guid && transfer_id.is_none_or(|id| t.id == id) {
+                    return Ok(t.recovery_envelope.clone());
+                }
+            }
+        }
+        Ok(None)
+    })
+    .ok()
+    .flatten();
+    if let Some(encoded) = ledger_encoded
+        && let Ok(env) = RecoveryEnvelope::decode_property(&encoded)
+        && !candidates.iter().any(|c| c == &env)
+    {
+        candidates.push(env);
+    }
+    // 3. Snapshot-local property.
+    let source_snap = format!("{replica_dataset}@{snapshot_name}");
+    if let Ok(snap_env) = read_zfs_envelope_prop(&source_snap, ZFS_ENVELOPE_PROP)
+        && !candidates.iter().any(|c| c == &snap_env)
+    {
+        candidates.push(snap_env);
+    }
+
+    if candidates.is_empty() {
+        return Err(Refusal(
+            "envelope-missing",
+            format!("no recovery envelope recorded for snapshot {source_snap} (guid {snap_guid})"),
+        ));
+    }
+    let mut last_err = Refusal(
+        "authentication-failed",
+        "recovery key incorrect or envelope damaged".into(),
+    );
+    for env in &candidates {
+        match env.unwrap(
+            recovery_key,
+            Some(&env.source_pool_guid),
+            Some(&env.encryption_root_guid),
+        ) {
+            Ok(raw) => return Ok(raw),
+            Err(e) if e.0 == "memory-lock-failed" => return Err(e),
+            Err(e) => last_err = e,
+        }
+    }
+    Err(last_err)
+}
+
+/// Pure verification helper: confirms `findmnt -rn -o SOURCE --target <path>`
+/// matches the exact expected ZFS dataset name.
+pub(crate) fn check_mount_source_output(
+    stdout: &str,
+    expected_dataset: &str,
+) -> std::result::Result<(), crate::operation::Refusal> {
+    let actual = stdout.lines().next().unwrap_or("").trim();
+    if actual != expected_dataset {
+        return Err(crate::operation::Refusal(
+            "mount-failed",
+            format!("mount target source mismatch: expected {expected_dataset}, got '{actual}'"),
+        ));
+    }
+    Ok(())
+}
+
+fn verify_mount_source(
+    target_path: &str,
+    expected_dataset: &str,
+) -> std::result::Result<(), crate::operation::Refusal> {
+    let out = storage::run(
+        "mount-failed",
+        "findmnt",
+        &["-rn", "-o", "SOURCE", "--target", target_path],
+    )?;
+    check_mount_source_output(&out, expected_dataset)
+}
+
+/// Classifies `zfs list -H -o name <ds>` exit status + stderr into `Ok(true)`
+/// (exists), `Ok(false)` (authoritatively absent), or `Err` (fail closed on
+/// transient/unexpected ZFS error).
+pub(crate) fn classify_zfs_exists(
+    success: bool,
+    stderr: &str,
+    dataset: &str,
+) -> std::result::Result<bool, crate::operation::Refusal> {
+    if success {
+        return Ok(true);
+    }
+    if stderr.contains("does not exist") {
+        return Ok(false);
+    }
+    Err(crate::operation::Refusal(
+        "command-failed",
+        format!(
+            "unable to inspect ZFS dataset {dataset}: {}",
+            stderr.lines().last().unwrap_or("zfs list failed").trim()
+        ),
+    ))
+}
+
+fn zfs_dataset_exists(dataset: &str) -> std::result::Result<bool, crate::operation::Refusal> {
+    let out = Command::new("/usr/bin/zfs")
+        .args(["list", "-H", "-o", "name", dataset])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| crate::operation::Refusal("command-failed", format!("zfs list: {e}")))?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    classify_zfs_exists(out.status.success(), &stderr, dataset)
+}
+
+const RESTORE_DATASET_GUID_PROP: &str = "dev.enzim.server:restore-dataset-guid";
+const RESTORE_TARGET_PROP: &str = "dev.enzim.server:restore-target";
+const RESTORE_OWNER_PROP: &str = "dev.enzim.server:restore-owner";
+const RESTORE_POOL_GUID_PROP: &str = "dev.enzim.server:restore-pool-guid";
+const RESTORE_SNAP_GUID_PROP: &str = "dev.enzim.server:restore-snap-guid";
+
+fn read_local_zfs_prop(dataset: &str, prop: &str) -> Option<String> {
+    let out = storage::try_run("zfs", &["get", "-H", "-o", "value,source", prop, dataset])?;
+    local_restore_property(&out).map(str::to_owned)
+}
+
+fn local_restore_property(out: &str) -> Option<&str> {
+    let (value, source) = out.trim_end_matches('\n').split_once('\t')?;
+    (source == "local" && !value.is_empty() && value != "-").then_some(value)
+}
+
+/// Verifies that `dataset` is live-encrypted with an available wrapping key
+/// under a valid encryption root (never permitting plaintext restore).
+pub(crate) fn check_live_encrypted_destination(
+    encryption: &str,
+    encryptionroot: &str,
+    keystatus: &str,
+) -> std::result::Result<(), crate::operation::Refusal> {
+    let enc = encryption.trim();
+    let root = encryptionroot.trim();
+    let ks = keystatus.trim();
+    if enc.is_empty() || enc == "off" || root.is_empty() || root == "-" {
+        return Err(crate::operation::Refusal(
+            "encryption-required",
+            "restore destination dataset is not encrypted".into(),
+        ));
+    }
+    if ks != "available" {
+        return Err(crate::operation::Refusal(
+            "pool-locked",
+            format!("restore destination encryption root {root} key is not available"),
+        ));
+    }
+    Ok(())
+}
+
+fn verify_live_encrypted_destination(
+    dataset: &str,
+    expected_root: &str,
+) -> std::result::Result<(), crate::operation::Refusal> {
+    let out = storage::run(
+        "command-failed",
+        "zfs",
+        &[
+            "get",
+            "-H",
+            "-o",
+            "value",
+            "encryption,encryptionroot,keystatus",
+            dataset,
+        ],
+    )?;
+    let mut lines = out.lines();
+    let enc = lines.next().unwrap_or("");
+    let root = lines.next().unwrap_or("");
+    let ks = lines.next().unwrap_or("");
+    check_live_encrypted_destination(enc, root, ks)?;
+    if root.trim() != expected_root {
+        return Err(crate::operation::Refusal(
+            "pool-mismatch",
+            "unexpected restore encryption root".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Copies a locked replica through private staging into a managed encrypted root.
+/// Local identity properties allow a retry to register a published dataset after a crash.
+pub fn restore_encrypted_replica(
+    state: &StateFiles,
+    replica_dataset: &str,
+    snapshot_name: &str,
+    dest_pool: &str,
+    restore_name: &str,
+    recovery_key: &str,
+) -> std::result::Result<serde_json::Value, crate::operation::Refusal> {
+    use crate::operation::Refusal;
+    use crate::storage::encryption::{check_secret_environment, run_with_raw_key};
+    use enzimos_server_protocol::PoolKind;
+
+    check_secret_environment()?;
+    if !storage::valid_name(dest_pool) || !storage::valid_name(restore_name) {
+        return Err(Refusal(
+            "invalid-name",
+            "destination pool or restore dataset name is invalid".into(),
+        ));
+    }
+    if !replica_dataset.contains("/.enzimos-replica-")
+        || snapshot_name.contains('/')
+        || snapshot_name.contains('@')
+        || snapshot_name.is_empty()
+    {
+        return Err(Refusal(
+            "invalid-replica",
+            "source must be a managed replicated dataset and snapshot name".into(),
+        ));
+    }
+
+    let _guard = RESTORE_LOCK
+        .lock()
+        .map_err(|_| Refusal("internal", "restore lock poisoned".into()))?;
+    let durable = state.durable_checked()?;
+    let dest_pool_record = durable
+        .pools
+        .iter()
+        .find(|p| p.name == dest_pool && p.kind == PoolKind::Zfs)
+        .ok_or_else(|| {
+            Refusal(
+                "not-found",
+                format!("destination pool {dest_pool} is not a managed ZFS pool"),
+            )
+        })?;
+    if !dest_pool_record.encrypted {
+        return Err(Refusal(
+            "encryption-required",
+            format!(
+                "destination pool {dest_pool} is not encrypted; encrypted replicas must be restored onto an encrypted ZFS pool"
+            ),
+        ));
+    }
+    let dest_pool_guid = storage::pool_crypto::zfs_pool_guid(dest_pool)?;
+    if dest_pool_guid.parse::<u64>().unwrap_or_default() == 0
+        || dest_pool_record.pool_guid != dest_pool_guid
+    {
+        return Err(Refusal(
+            "pool-mismatch",
+            format!("destination pool {dest_pool} GUID does not match managed state"),
+        ));
+    }
+
+    let source_snap = format!("{replica_dataset}@{snapshot_name}");
+    let snap_guid = snapshot_guid(&source_snap)
+        .map_err(|_| Refusal("not-found", format!("snapshot {source_snap} not found")))?;
+    let raw_key = unwrap_snapshot_key(replica_dataset, snapshot_name, snap_guid, recovery_key)?;
+
+    verify_live_encrypted_destination(dest_pool, dest_pool)?;
+    let target_ds = format!("{dest_pool}/{restore_name}");
+    let mountpoint = format!("{}/{target_ds}", storage::POOL_ROOT);
+
+    let identity_matches = || {
+        let Ok(dataset_guid) = snapshot_guid(&target_ds) else {
+            return false;
+        };
+        read_local_zfs_prop(&target_ds, RESTORE_DATASET_GUID_PROP).as_deref()
+            == Some(&dataset_guid.to_string())
+            && read_local_zfs_prop(&target_ds, RESTORE_POOL_GUID_PROP).as_deref()
+                == Some(&dest_pool_guid)
+            && read_local_zfs_prop(&target_ds, RESTORE_SNAP_GUID_PROP).as_deref()
+                == Some(&snap_guid.to_string())
+            && read_local_zfs_prop(&target_ds, RESTORE_TARGET_PROP).as_deref() == Some(&target_ds)
+    };
+    let register = || -> std::result::Result<(), Refusal> {
+        verify_live_encrypted_destination(&target_ds, dest_pool)?;
+        let mounted = storage::run(
+            "mount-failed",
+            "zfs",
+            &["get", "-H", "-o", "value", "mounted", &target_ds],
+        )?;
+        if mounted.trim() != "yes" {
+            storage::run("mount-failed", "zfs", &["mount", &target_ds])?;
+        }
+        verify_mount_source(&mountpoint, &target_ds)?;
+        state.update_durable(|d| {
+            let pool = d
+                .pools
+                .iter_mut()
+                .find(|p| {
+                    p.name == dest_pool
+                        && p.kind == PoolKind::Zfs
+                        && p.encrypted
+                        && p.pool_guid == dest_pool_guid
+                })
+                .ok_or_else(|| Refusal("pool-mismatch", "managed restore pool changed".into()))?;
+            if storage::pool_crypto::zfs_pool_guid(dest_pool)? != dest_pool_guid
+                || !identity_matches()
+            {
+                return Err(Refusal(
+                    "pool-mismatch",
+                    "published restore identity changed".into(),
+                ));
+            }
+            if !pool.datasets.contains(&target_ds) {
+                pool.datasets.push(target_ds.clone());
+            }
+            Ok(())
+        })
+    };
+
+    // Authoritative listing: fail closed on lookup error, never treat error as absence.
+    let existing = zfs(&["list", "-H", "-r", "-o", "name", dest_pool]).map_err(|_| {
+        Refusal(
+            "command-failed",
+            format!("unable to list datasets on destination pool {dest_pool}"),
+        )
+    })?;
+    if existing.lines().any(|l| l.trim() == target_ds) {
+        if !dest_pool_record.datasets.contains(&target_ds) && identity_matches() {
+            register()?;
+            let backup_ks = zfs(&["get", "-H", "-o", "value", "keystatus", replica_dataset])
+                .unwrap_or_default();
+            let backup_mounted =
+                zfs(&["get", "-H", "-o", "value", "mounted", replica_dataset]).unwrap_or_default();
+            return Ok(serde_json::json!({
+                "restored": true,
+                "reconciled": true,
+                "dataset": target_ds,
+                "mountpoint": mountpoint,
+                "snapshotGuid": snap_guid,
+                "backupKeystatus": backup_ks,
+                "backupMounted": backup_mounted,
+            }));
+        }
+        return Err(Refusal(
+            "already-exists",
+            format!("{target_ds} already exists"),
+        ));
+    }
+
+    let mut nonce_bytes = [0u8; 12];
+    getrandom::fill(&mut nonce_bytes).map_err(|e| Refusal("internal", e.to_string()))?;
+    let nonce: String = nonce_bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let staging_ds = format!("{dest_pool}/.enzimos-restore-{nonce}");
+    let staging_snap = format!("{staging_ds}@{snapshot_name}");
+    let staging_mnt = format!("/run/enzimos-server/restore-{nonce}");
+    let temp_dest_ds = format!("{dest_pool}/.enzimos-dest-{nonce}");
+    let temp_dest_mnt = format!("/run/enzimos-server/dest-{nonce}");
+
+    // Prove staging_ds does not exist BEFORE spawning receive.
+    if zfs_dataset_exists(&staging_ds)? {
+        return Err(Refusal(
+            "already-exists",
+            format!("staging dataset {staging_ds} already exists"),
+        ));
+    }
+
+    let cleanup_staging = |attempted_receive: bool| -> std::result::Result<(), Refusal> {
+        if !attempted_receive {
+            let _ = std::fs::remove_dir(&staging_mnt);
+            return Ok(());
+        }
+        // Fail closed on inspection errors: never treat a failed probe as absence.
+        if !zfs_dataset_exists(&staging_ds)? {
+            let _ = std::fs::remove_dir(&staging_mnt);
+            return Ok(());
+        }
+        // Verify explicit ownership property stamped by THIS receive before destroying.
+        if read_local_zfs_prop(&staging_ds, RESTORE_OWNER_PROP).as_deref() != Some(nonce.as_str()) {
+            return Err(Refusal(
+                "restore-failed",
+                format!("refusing to destroy staging dataset {staging_ds}: ownership tag mismatch"),
+            ));
+        }
+        let mut first_err: Option<Refusal> = None;
+        match storage::run(
+            "restore-failed",
+            "zfs",
+            &["get", "-H", "-o", "value", "mounted", &staging_ds],
+        ) {
+            Ok(v) if v.trim() == "yes" => {
+                if let Err(e) = storage::run("restore-failed", "zfs", &["unmount", &staging_ds]) {
+                    first_err.get_or_insert(e);
+                }
+            }
+            Ok(_) => {}
+            Err(e) => {
+                first_err.get_or_insert(e);
+            }
+        }
+        match storage::run(
+            "restore-failed",
+            "zfs",
+            &["get", "-H", "-o", "value", "keystatus", &staging_ds],
+        ) {
+            Ok(v) if v.trim() == "available" => {
+                if let Err(e) = storage::run("restore-failed", "zfs", &["unload-key", &staging_ds])
+                {
+                    first_err.get_or_insert(e);
+                }
+            }
+            Ok(_) => {}
+            Err(e) => {
+                first_err.get_or_insert(e);
+            }
+        }
+        // Destroy strictly the owned snapshot and owned staging dataset (never recursive).
+        match zfs_dataset_exists(&staging_snap) {
+            Ok(true) => {
+                if let Err(e) = storage::run("restore-failed", "zfs", &["destroy", &staging_snap]) {
+                    first_err.get_or_insert(e);
+                }
+            }
+            Ok(false) => {}
+            Err(e) => {
+                first_err.get_or_insert(e);
+            }
+        }
+        if let Err(e) = storage::run("restore-failed", "zfs", &["destroy", &staging_ds]) {
+            first_err.get_or_insert(e);
+        }
+        let _ = std::fs::remove_dir(&staging_mnt);
+        if let Some(e) = first_err {
+            return Err(e);
+        }
+        // Authoritatively verify staging absence before allowing promotion.
+        if zfs_dataset_exists(&staging_ds)? {
+            return Err(Refusal(
+                "restore-failed",
+                format!("staging dataset {staging_ds} still exists after cleanup"),
+            ));
+        }
+        Ok(())
+    };
+
+    let cleanup_temp_dest = || {
+        if read_local_zfs_prop(&temp_dest_ds, RESTORE_OWNER_PROP).as_deref() != Some(&nonce) {
+            return;
+        }
+        let _ = storage::try_run("zfs", &["unmount", &temp_dest_ds]);
+        let _ = storage::try_run("zfs", &["destroy", &temp_dest_ds]);
+        let _ = std::fs::remove_dir(&temp_dest_mnt);
+    };
+
+    // Create private temporary destination dataset (inherits dest_pool's encryption),
+    // stamp reconciliation identity properties, verify its live encryption root,
+    // and mount it under a private nonce path until copy and staging cleanup succeed.
+    std::fs::create_dir_all(&temp_dest_mnt).map_err(|e| Refusal("internal", e.to_string()))?;
+    storage::run(
+        "command-failed",
+        "zfs",
+        &[
+            "create",
+            "-o",
+            "canmount=noauto",
+            "-o",
+            &format!("mountpoint={temp_dest_mnt}"),
+            "-o",
+            &format!("{RESTORE_OWNER_PROP}={nonce}"),
+            "-o",
+            &format!("{RESTORE_TARGET_PROP}={target_ds}"),
+            "-o",
+            &format!("{RESTORE_POOL_GUID_PROP}={dest_pool_guid}"),
+            "-o",
+            &format!("{RESTORE_SNAP_GUID_PROP}={snap_guid}"),
+            &temp_dest_ds,
+        ],
+    )?;
+    if let Err(e) = verify_live_encrypted_destination(&temp_dest_ds, dest_pool)
+        .and_then(|()| storage::run("mount-failed", "zfs", &["mount", &temp_dest_ds]).map(|_| ()))
+        .and_then(|()| verify_mount_source(&temp_dest_mnt, &temp_dest_ds))
+    {
+        cleanup_temp_dest();
+        return Err(e);
+    }
+
+    let mut attempted_receive = false;
+    let copy_res = (|| -> std::result::Result<(), Refusal> {
+        std::fs::create_dir_all(&staging_mnt).map_err(|e| Refusal("internal", e.to_string()))?;
+        let mut send = Command::new("/usr/bin/zfs")
+            .args(["send", "-w", &source_snap])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| Refusal("command-failed", e.to_string()))?;
+        let send_out = send
+            .stdout
+            .take()
+            .ok_or_else(|| Refusal("command-failed", "zfs send stdout missing".into()))?;
+        attempted_receive = true;
+        let recv = Command::new("/usr/bin/zfs")
+            .args([
+                "receive",
+                "-u",
+                "-o",
+                "keylocation=prompt",
+                "-o",
+                "canmount=noauto",
+                "-o",
+                &format!("mountpoint={staging_mnt}"),
+                "-o",
+                "readonly=on",
+                "-o",
+                "exec=off",
+                "-o",
+                "devices=off",
+                "-o",
+                "setuid=off",
+                "-o",
+                &format!("{RESTORE_OWNER_PROP}={nonce}"),
+                &staging_ds,
+            ])
+            .stdin(Stdio::from(send_out))
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(|e| Refusal("command-failed", e.to_string()))?;
+        let send_status = send
+            .wait_with_output()
+            .map_err(|e| Refusal("command-failed", e.to_string()))?;
+        if !send_status.status.success() || !recv.status.success() {
+            return Err(Refusal(
+                "restore-failed",
+                "isolated raw send/receive into read-only staging failed".into(),
+            ));
+        }
+
+        // Verify the received snapshot GUID matches the pinned source snapshot GUID.
+        let received_guid = snapshot_guid(&staging_snap).map_err(|_| {
+            Refusal(
+                "restore-failed",
+                "unable to read received staging snapshot GUID".into(),
+            )
+        })?;
+        if received_guid != snap_guid {
+            return Err(Refusal(
+                "restore-failed",
+                format!("received snapshot GUID {received_guid} != expected {snap_guid}"),
+            ));
+        }
+
+        // Load key ONLY into the nonce-owned read-only staging dataset and verify mount source.
+        run_with_raw_key("zfs", &["load-key", &staging_ds], &raw_key)?;
+        storage::run("mount-failed", "zfs", &["mount", &staging_ds])?;
+        verify_mount_source(&staging_mnt, &staging_ds)?;
+
+        verify_live_encrypted_destination(&temp_dest_ds, dest_pool)?;
+        verify_mount_source(&temp_dest_mnt, &temp_dest_ds)?;
+        storage::run(
+            "restore-failed",
+            "rsync",
+            &[
+                "-aHAX",
+                "--numeric-ids",
+                &format!("{staging_mnt}/"),
+                &format!("{temp_dest_mnt}/"),
+            ],
+        )?;
+        let _ = storage::try_run("sync", &[]);
+        Ok(())
+    })();
+
+    let cleanup_res = cleanup_staging(attempted_receive);
+
+    match (copy_res, cleanup_res) {
+        (Err(copy_err), Err(clean_err)) => {
+            cleanup_temp_dest();
+            return Err(Refusal(
+                copy_err.0,
+                format!(
+                    "{}; staging cleanup also failed: {}",
+                    copy_err.1, clean_err.1
+                ),
+            ));
+        }
+        (Err(e), Ok(())) => {
+            cleanup_temp_dest();
+            return Err(e);
+        }
+        (Ok(()), Err(e)) => {
+            cleanup_temp_dest();
+            return Err(e);
+        }
+        (Ok(()), Ok(())) => {}
+    }
+
+    // Configure the final mountpoint BEFORE atomic `zfs rename` so even a power
+    // loss immediately after rename never leaves `<target_ds>` with a `/run` mountpoint.
+    if let Err(e) = (|| -> std::result::Result<(), Refusal> {
+        storage::run("mount-failed", "zfs", &["unmount", &temp_dest_ds])?;
+        let _ = std::fs::remove_dir(&temp_dest_mnt);
+        // A rename preserves the dataset GUID, while a replacement at the same path does not.
+        let dataset_guid = snapshot_guid(&temp_dest_ds)
+            .map_err(|_| Refusal("restore-failed", "missing destination dataset GUID".into()))?;
+        storage::run(
+            "restore-failed",
+            "zfs",
+            &[
+                "set",
+                &format!("{RESTORE_DATASET_GUID_PROP}={dataset_guid}"),
+                &temp_dest_ds,
+            ],
+        )?;
+        storage::run(
+            "mount-failed",
+            "zfs",
+            &["set", &format!("mountpoint={mountpoint}"), &temp_dest_ds],
+        )?;
+        storage::run(
+            "restore-failed",
+            "zfs",
+            &["rename", &temp_dest_ds, &target_ds],
+        )?;
+        Ok(())
+    })() {
+        cleanup_temp_dest();
+        return Err(e);
+    }
+    #[cfg(feature = "test-failpoints")]
+    if std::fs::remove_file("/run/enzimos-server/exit-after-restore-rename").is_ok() {
+        std::process::exit(75);
+    }
+    register()?;
+
+    // Verify backup dataset remains untouched (keystatus=unavailable, mounted=no).
+    let backup_ks =
+        zfs(&["get", "-H", "-o", "value", "keystatus", replica_dataset]).unwrap_or_default();
+    let backup_mounted =
+        zfs(&["get", "-H", "-o", "value", "mounted", replica_dataset]).unwrap_or_default();
+    if backup_ks != "unavailable" || backup_mounted != "no" {
+        return Err(Refusal(
+            "isolation-violated",
+            "backup dataset keystatus or mount state changed unexpectedly".into(),
+        ));
+    }
+
+    Ok(serde_json::json!({
+        "restored": true,
+        "dataset": target_ds,
+        "mountpoint": mountpoint,
+        "snapshotGuid": snap_guid,
+        "backupKeystatus": backup_ks,
+        "backupMounted": backup_mounted,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -538,6 +1218,7 @@ mod tests {
             base: Some(10),
             end: 15,
             created: 9,
+            recovery_envelope: None,
         };
         let name = "tank/data@replica-a";
         let decoded = "     fromguid: 10
@@ -596,14 +1277,85 @@ mod tests {
         assert!(!plain_args.iter().any(|a| a.starts_with("keylocation=")));
 
         let base = "type\tfilesystem\ncanmount\toff\nmountpoint\tnone\nreadonly\ton\nsharenfs\toff\nsharesmb\toff\nexec\toff\ndevices\toff\nsetuid\toff\nmounted\tno\n";
-        let prompt = format!("{base}keylocation\tprompt\n");
-        let none = format!("{base}keylocation\tnone\n");
-        let file = format!("{base}keylocation\tfile:///etc/key\n");
+        let prompt =
+            format!("{base}keylocation\tprompt\nencryption\taes-256-gcm\nkeystatus\tunavailable\n");
+        let prompt_available =
+            format!("{base}keylocation\tprompt\nencryption\taes-256-gcm\nkeystatus\tavailable\n");
+        let prompt_plain = format!("{base}keylocation\tprompt\nencryption\toff\nkeystatus\tnone\n");
+        let none = format!("{base}keylocation\tnone\nencryption\toff\nkeystatus\tnone\n");
+        let file = format!(
+            "{base}keylocation\tfile:///etc/key\nencryption\taes-256-gcm\nkeystatus\tunavailable\n"
+        );
         assert!(check_properties(&prompt, Some(true)).is_ok());
+        assert!(check_properties(&prompt_available, Some(true)).is_err());
+        assert!(check_properties(&prompt_plain, Some(true)).is_err());
         assert!(check_properties(&none, Some(true)).is_err());
         assert!(check_properties(&file, Some(true)).is_err());
         assert!(check_properties(&none, Some(false)).is_ok());
         assert!(check_properties(&prompt, Some(false)).is_err());
         assert!(check_properties(&none, None).is_ok());
+    }
+
+    #[test]
+    fn mount_source_verification_rejects_mismatch_or_empty() {
+        assert!(
+            check_mount_source_output("tank/.enzimos-restore-abc\n", "tank/.enzimos-restore-abc")
+                .is_ok()
+        );
+        assert!(
+            check_mount_source_output("/dev/nvme0n1p2\n", "tank/.enzimos-restore-abc").is_err()
+        );
+        assert!(check_mount_source_output("", "tank/.enzimos-restore-abc").is_err());
+    }
+
+    #[test]
+    fn zfs_exists_distinguishes_absence_from_transient_errors() {
+        assert!(classify_zfs_exists(true, "", "tank/a").unwrap());
+        assert!(
+            !classify_zfs_exists(
+                false,
+                "cannot open 'tank/a': dataset does not exist\n",
+                "tank/a"
+            )
+            .unwrap()
+        );
+        assert_eq!(
+            classify_zfs_exists(false, "cannot open 'tank/a': I/O error\n", "tank/a")
+                .unwrap_err()
+                .0,
+            "command-failed"
+        );
+    }
+
+    #[test]
+    fn only_a_local_property_can_prove_staging_ownership() {
+        assert_eq!(local_restore_property("nonce\tlocal\n"), Some("nonce"));
+        for output in [
+            "nonce\treceived",
+            "nonce\tinherited from tank",
+            "-\t-",
+            "-\tlocal",
+            "nonce",
+            "nonce\tlocal\nother\tlocal",
+        ] {
+            assert_eq!(local_restore_property(output), None);
+        }
+    }
+
+    #[test]
+    fn live_encrypted_destination_refuses_plaintext_and_locked_roots() {
+        assert!(check_live_encrypted_destination("aes-256-gcm", "enctank", "available").is_ok());
+        assert_eq!(
+            check_live_encrypted_destination("off", "-", "none")
+                .unwrap_err()
+                .0,
+            "encryption-required"
+        );
+        assert_eq!(
+            check_live_encrypted_destination("aes-256-gcm", "enctank", "unavailable")
+                .unwrap_err()
+                .0,
+            "pool-locked"
+        );
     }
 }

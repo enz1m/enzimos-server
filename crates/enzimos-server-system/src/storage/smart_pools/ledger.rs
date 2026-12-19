@@ -293,7 +293,10 @@ pub(crate) fn retain_live_pool_charges_in(
         let mut copied = 0usize;
         for (k, v) in &prev.mappings {
             if v.pool == pool && !is_rescue_session_key(k) {
-                ledger.mappings.entry(k.clone()).or_insert_with(|| v.clone());
+                ledger
+                    .mappings
+                    .entry(k.clone())
+                    .or_insert_with(|| v.clone());
                 copied += 1;
             }
         }
@@ -464,7 +467,11 @@ impl AdmissionLedger {
             .values()
             .map(|c| c.integrity_mappings)
             .sum();
-        let fm: usize = self.fast_mirrors.values().map(|f| f.integrity_mappings).sum();
+        let fm: usize = self
+            .fast_mirrors
+            .values()
+            .map(|f| f.integrity_mappings)
+            .sum();
         base + cache + fm
     }
 
@@ -648,7 +655,9 @@ impl AdmissionLedger {
         let ram = trial.projected_ram_mib(0, charge.journal_mib, 0);
         require(
             ram <= HOST_RAM_BUDGET_MIB,
-            &format!("SSD cache projected peak RAM ({ram} MiB) exceeds host budget ({HOST_RAM_BUDGET_MIB} MiB)"),
+            &format!(
+                "SSD cache projected peak RAM ({ram} MiB) exceeds host budget ({HOST_RAM_BUDGET_MIB} MiB)"
+            ),
         )?;
         self.cache_attachments.insert(key, charge);
         Ok(())
@@ -690,7 +699,9 @@ impl AdmissionLedger {
         let ram = trial.projected_ram_mib(0, charge.journal_mib, 0);
         require(
             ram <= HOST_RAM_BUDGET_MIB,
-            &format!("Fast mirror projected peak RAM ({ram} MiB) exceeds host budget ({HOST_RAM_BUDGET_MIB} MiB)"),
+            &format!(
+                "Fast mirror projected peak RAM ({ram} MiB) exceeds host budget ({HOST_RAM_BUDGET_MIB} MiB)"
+            ),
         )?;
         *self = trial;
         Ok(())

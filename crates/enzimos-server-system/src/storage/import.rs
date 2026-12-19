@@ -930,6 +930,7 @@ mod tests {
                 locked: vec![],
                 shares: vec![],
             }],
+            locked_pools: Default::default(),
         };
         let found = candidates(&inventory, &Durable::default(), &runtime, &[]);
         let unraid = found.iter().find(|c| c.id == "unraid").unwrap();

@@ -144,6 +144,18 @@ export const api = {
   unlockDataset: (dataset: string, passphrase: string) => request<{ shares: string[] }>("POST", "/storage/datasets/unlock", { dataset, passphrase }),
   lockUnraid: () => request<void>("POST", "/storage/unraid/lock"),
   unlockPool: (pool: string, passphrase: string) => request<{ health: string }>("POST", `/storage/pools/${encodeURIComponent(pool)}/unlock`, { passphrase }),
+  prepareEncryption: (passphrase?: string) =>
+    request<{ prepId: string; recoveryKey: string }>("POST", "/storage/encryption/prepare", passphrase ? { passphrase } : {}),
+  confirmEncryption: (prepId: string, lastTwoGroups: string) =>
+    request<{ confirmed: boolean }>("POST", "/storage/encryption/confirm", { prepId, lastTwoGroups }),
+  unlockEncryptedPool: (pool: string, secret: string) =>
+    request<{ unlocked: boolean; name: string }>("POST", `/storage/pools/${encodeURIComponent(pool)}/unlock-encrypted`, { secret }),
+  resealPoolTpm: (pool: string, recoveryKey: string) =>
+    request<{ resealed: boolean; name: string }>("POST", `/storage/pools/${encodeURIComponent(pool)}/reseal-tpm`, { recoveryKey }),
+  rotatePoolKey: (pool: string, recoveryKey: string, prepId: string, opts?: { rotateWrappingKey?: boolean; retirePassphrase?: boolean; retireTpm?: boolean }) =>
+    request<{ rotated: boolean; keyGeneration: number }>("POST", `/storage/pools/${encodeURIComponent(pool)}/rotate-key`, { recoveryKey, prepId, ...opts }),
+  recoverZfsPool: (pool: string, recoveryKey: string) =>
+    request<{ recovered: boolean; pool: string }>("POST", "/storage/pools/recover-zfs", { pool, recoveryKey }),
   login: (name: string, password: string) => request<LoginResponse>("POST", "/auth/login", { name, password }),
   loginCode: (pendingToken: string, code: string) =>
     request<LoginResponse>("POST", "/auth/login/totp", { pendingToken, code }),

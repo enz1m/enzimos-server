@@ -10,6 +10,29 @@ mod pipes;
 mod transfer;
 pub use transfer::watch;
 
+pub(crate) fn ensure_no_raw_send(pool: &str) -> Result<(), crate::operation::Refusal> {
+    use crate::operation::Refusal;
+    let busy = journal::transaction(|db| {
+        Ok(db
+            .jobs
+            .values()
+            .any(|job| transfer::pins_wrapping_key(job, pool)))
+    })
+    .map_err(|_| {
+        Refusal(
+            "replication-unavailable",
+            "cannot verify raw transfer state".into(),
+        )
+    })?;
+    if busy {
+        return Err(Refusal(
+            "pool-in-use",
+            "finish or cancel raw replication before rotating keys".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Keep the lease deadline independent of slow ZFS maintenance.
 pub fn expire_leases() {
     pipes::cancel(None, None);

@@ -678,10 +678,16 @@ impl Operation {
                 media: super::policy::MediaFilter::Any,
                 cache: None,
             };
-            let active: BTreeSet<String> =
-                layout.members.iter().map(|m| m.records_guid.clone()).collect();
-            let retired: BTreeSet<String> =
-                layout.retired.iter().map(|m| m.records_guid.clone()).collect();
+            let active: BTreeSet<String> = layout
+                .members
+                .iter()
+                .map(|m| m.records_guid.clone())
+                .collect();
+            let retired: BTreeSet<String> = layout
+                .retired
+                .iter()
+                .map(|m| m.records_guid.clone())
+                .collect();
             if let Err(refusals) = super::policy::validate_policy(
                 &policy,
                 &active,
@@ -710,7 +716,10 @@ impl Operation {
                     .ok_or_else(|| invalid("unknown SSD member"))?;
                 require(
                     detect_member_media(m) == super::preview::MediaKind::Ssd,
-                    &format!("Disk {} is not an SSD and cannot be assigned to the Fast mirror SSD side", m.disk.model),
+                    &format!(
+                        "Disk {} is not an SSD and cannot be assigned to the Fast mirror SSD side",
+                        m.disk.model
+                    ),
                 )?;
             }
             for g in &hdd_side {
@@ -721,7 +730,10 @@ impl Operation {
                     .ok_or_else(|| invalid("unknown HDD member"))?;
                 require(
                     detect_member_media(m) == super::preview::MediaKind::Hdd,
-                    &format!("Disk {} is not an HDD and cannot be assigned to the Fast mirror HDD side", m.disk.model),
+                    &format!(
+                        "Disk {} is not an HDD and cannot be assigned to the Fast mirror HDD side",
+                        m.disk.model
+                    ),
                 )?;
             }
             let mut trial = s.admission_ledger()?;
@@ -759,7 +771,11 @@ impl Operation {
                 serde_json::from_value(params["replacementMembers"].clone()).map_err(invalid)?;
             let rep = super::policy::validate_raw_members(&raw_rep)?;
             require(!rep.is_empty(), "select at least 1 replacement disk")?;
-            let surviving = if side == "ssd" { &fm.hdd_side } else { &fm.ssd_side };
+            let surviving = if side == "ssd" {
+                &fm.hdd_side
+            } else {
+                &fm.ssd_side
+            };
             require(
                 rep.is_disjoint(surviving),
                 "replacement disk cannot overlap the surviving Fast mirror side",
@@ -777,7 +793,10 @@ impl Operation {
                     .ok_or_else(|| invalid("unknown replacement member"))?;
                 require(
                     detect_member_media(m) == want_media,
-                    &format!("Replacement disk {} has wrong media type for Fast mirror {side} side", m.disk.model),
+                    &format!(
+                        "Replacement disk {} has wrong media type for Fast mirror {side} side",
+                        m.disk.model
+                    ),
                 )?;
             }
             super::ssd_tier::verify_degraded_fast_mirror_for_replace(id, fm, side)?;
@@ -1379,6 +1398,10 @@ impl Operation {
             return super::adoption::perform(&mut s, plan);
         }
         if self.kind == "smart-pool-create" {
+            require(
+                plan["request"]["encrypted"].as_bool() != Some(true),
+                "encrypted Smart pools are not supported in Phase 1",
+            )?;
             require(
                 plan["installation"] == s.installation(),
                 "installation changed",
@@ -2093,7 +2116,10 @@ impl Operation {
                         .ok_or_else(|| invalid("unknown SSD member"))?;
                     require(
                         detect_member_media(m) == super::preview::MediaKind::Ssd,
-                        &format!("Disk {} is not an SSD and cannot be assigned to the Fast mirror SSD side", m.disk.model),
+                        &format!(
+                            "Disk {} is not an SSD and cannot be assigned to the Fast mirror SSD side",
+                            m.disk.model
+                        ),
                     )?;
                 }
                 for g in &hdd_side {
@@ -2104,7 +2130,10 @@ impl Operation {
                         .ok_or_else(|| invalid("unknown HDD member"))?;
                     require(
                         detect_member_media(m) == super::preview::MediaKind::Hdd,
-                        &format!("Disk {} is not an HDD and cannot be assigned to the Fast mirror HDD side", m.disk.model),
+                        &format!(
+                            "Disk {} is not an HDD and cannot be assigned to the Fast mirror HDD side",
+                            m.disk.model
+                        ),
                     )?;
                 }
                 let home_id = super::nonce()?;
@@ -2146,11 +2175,8 @@ impl Operation {
                 pending_guard.arm(id);
 
                 let prov_res: Result<super::ssd_tier::ProvisionedFastMirror> = (|| {
-                    let p = super::ssd_tier::provision_fast_mirror_home(
-                        id,
-                        &fmjob,
-                        &layout.members,
-                    )?;
+                    let p =
+                        super::ssd_tier::provision_fast_mirror_home(id, &fmjob, &layout.members)?;
                     fmjob.md_uuid = Some(p.record.md_uuid.clone());
                     fmjob.fs_uuid = Some(p.record.fs_uuid.clone());
                     fmjob.exported_sectors = Some(p.record.exported_sectors);
@@ -2167,9 +2193,10 @@ impl Operation {
                         if super::ssd_tier::teardown_aborted_fast_mirror(id, &fmjob, &layout)
                             .is_ok()
                         {
-                            let _ = s
-                                .journal
-                                .replace(&fmjob_path, &None::<super::ssd_tier::FastMirrorCreateJob>);
+                            let _ = s.journal.replace(
+                                &fmjob_path,
+                                &None::<super::ssd_tier::FastMirrorCreateJob>,
+                            );
                             if let Ok(mut l) = s.admission_ledger() {
                                 l.fast_mirrors.remove(&charge_key);
                                 l.dedicated_homes.remove(&home_id);
@@ -2222,9 +2249,7 @@ impl Operation {
                                     &None::<super::ssd_tier::FastMirrorCreateJob>,
                                 );
                             } else if super::ssd_tier::teardown_aborted_fast_mirror(
-                                id,
-                                &fmjob,
-                                &decided,
+                                id, &fmjob, &decided,
                             )
                             .is_ok()
                             {
@@ -2249,7 +2274,10 @@ impl Operation {
                 fmjob.decided = true;
                 s.journal
                     .replace(&fmjob_path, &None::<super::ssd_tier::FastMirrorCreateJob>)?;
-                super::store::set_cached_pool_pending_job(id, s.has_active_job(id).unwrap_or(false));
+                super::store::set_cached_pool_pending_job(
+                    id,
+                    s.has_active_job(id).unwrap_or(false),
+                );
                 return Ok(json!({
                     "pool": id,
                     "homeId": home_id,
@@ -2280,7 +2308,8 @@ impl Operation {
                     .cloned()
                     .ok_or_else(|| invalid("unknown FastMirror home"))?;
                 let raw_rep: Vec<String> =
-                    serde_json::from_value(params["replacementMembers"].clone()).map_err(invalid)?;
+                    serde_json::from_value(params["replacementMembers"].clone())
+                        .map_err(invalid)?;
                 let rep = super::policy::validate_raw_members(&raw_rep)?;
                 let want_media = if side == "ssd" {
                     super::preview::MediaKind::Ssd
@@ -2295,7 +2324,10 @@ impl Operation {
                         .ok_or_else(|| invalid("unknown replacement member"))?;
                     require(
                         detect_member_media(m) == want_media,
-                        &format!("Replacement disk {} has wrong media type for Fast mirror {side} side", m.disk.model),
+                        &format!(
+                            "Replacement disk {} has wrong media type for Fast mirror {side} side",
+                            m.disk.model
+                        ),
                     )?;
                 }
                 let journal_mib = s.admission_ledger()?.default_journal_mib;
@@ -2303,7 +2335,10 @@ impl Operation {
                     .exported_sectors
                     .saturating_mul(512)
                     .saturating_add((u64::from(journal_mib) << 20).saturating_add(32 << 20));
-                let side_bytes = params["sideBytes"].as_u64().unwrap_or(min_side_bytes).max(min_side_bytes);
+                let side_bytes = params["sideBytes"]
+                    .as_u64()
+                    .unwrap_or(min_side_bytes)
+                    .max(min_side_bytes);
                 let fmrjob_path = format!("pools/{id}/fast-mirror-replace-job");
                 let mut fmrjob = super::ssd_tier::FastMirrorReplaceJob {
                     pool: id.to_owned(),
@@ -2335,10 +2370,9 @@ impl Operation {
                         )
                         .is_ok()
                     {
-                        let _ = s.journal.replace(
-                            &fmrjob_path,
-                            &None::<super::ssd_tier::FastMirrorReplaceJob>,
-                        );
+                        let _ = s
+                            .journal
+                            .replace(&fmrjob_path, &None::<super::ssd_tier::FastMirrorReplaceJob>);
                     }
                     super::store::set_cached_pool_pending_job(
                         id,
@@ -2380,7 +2414,10 @@ impl Operation {
                     .replace(&auth_path, &None::<super::ssd_tier::FastMirrorAuthority>)?;
                 s.journal
                     .replace(&fmrjob_path, &None::<super::ssd_tier::FastMirrorReplaceJob>)?;
-                super::store::set_cached_pool_pending_job(id, s.has_active_job(id).unwrap_or(false));
+                super::store::set_cached_pool_pending_job(
+                    id,
+                    s.has_active_job(id).unwrap_or(false),
+                );
                 return Ok(json!({
                     "pool": id,
                     "homeId": home_id,
@@ -4161,6 +4198,10 @@ impl Provider for Operation {
             Store::review(self.mount.clone())?
         };
         if self.kind == "smart-pool-create" {
+            require(
+                params["encrypted"].as_bool() != Some(true),
+                "encrypted Smart pools are not supported in Phase 1",
+            )?;
             let req: Create = serde_json::from_value(params.clone()).map_err(invalid)?;
             s.check_new_name(&req.name)?;
             let mut plan = req.plan(&s, &self.state)?;
@@ -5031,7 +5072,9 @@ impl Query for LayoutPreviewQuery {
                     std::fs::canonicalize(&m.disk.by_id)
                         .ok()
                         .and_then(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()))
-                        .and_then(|k| std::fs::read_to_string(format!("/sys/block/{k}/queue/rotational")).ok())
+                        .and_then(|k| {
+                            std::fs::read_to_string(format!("/sys/block/{k}/queue/rotational")).ok()
+                        })
                         .filter(|r| r.trim() == "0")
                         .map(|_| super::preview::MediaKind::Ssd)
                         .unwrap_or(super::preview::MediaKind::Hdd)

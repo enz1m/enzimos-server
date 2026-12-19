@@ -296,25 +296,26 @@ async fn set_password(
     password::check_new(&req.password)?;
     let hash = state.hasher.hash(req.password).await?;
     let target = name.clone();
-    let changed = state
+    let deleted = state
         .store
         .run(move |conn| {
             let Some(row) = store::account_by_name(conn, &target)? else {
-                return Ok(false);
+                return Ok(None);
             };
             store::set_password(conn, row.id, &hash)?;
             // Every session of that account ends.
-            store::delete_other_sessions(conn, row.id, &[0; 32])?;
-            Ok(true)
+            let deleted = store::delete_other_sessions(conn, row.id, &[0; 32])?;
+            Ok(Some(deleted))
         })
         .await?;
-    if !changed {
+    let Some(deleted) = deleted else {
         return Err(Error::new(
             StatusCode::NOT_FOUND,
             "not-found",
             "no such account",
         ));
-    }
+    };
+    crate::auth::purge_encryption_sessions(&state, &deleted).await;
     audit(
         &state,
         Some(signed_in.account.name),
@@ -373,7 +374,7 @@ async fn remove(
         .run(move |conn| {
             let tx = conn.transaction()?;
             let Some(row) = store::account_by_name(&tx, &target)? else {
-                return Ok(false);
+                return Ok(None);
             };
             if row.uid128 != uid {
                 return Err(Error::new(
@@ -393,6 +394,7 @@ async fn remove(
                     "Paired devices changed. Review the account again.",
                 ));
             }
+            let deleted_sessions = store::session_hashes_for_account(&tx, row.id)?;
             store::delete_account(&tx, row.id)?;
             if store::admin_count(&tx)? == 0 {
                 return Err(Error::new(
@@ -402,16 +404,17 @@ async fn remove(
                 ));
             }
             tx.commit()?;
-            Ok(true)
+            Ok(Some(deleted_sessions))
         })
         .await?;
-    if !removed {
+    let Some(deleted_sessions) = removed else {
         return Err(Error::new(
             StatusCode::NOT_FOUND,
             "not-found",
             "no such account",
         ));
-    }
+    };
+    crate::auth::purge_encryption_sessions(&state, &deleted_sessions).await;
     for id in devices {
         let _ = state
             .updates

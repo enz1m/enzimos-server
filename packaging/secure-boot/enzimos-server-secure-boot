@@ -52,7 +52,7 @@ build() {
     local kernel=$1 initramfs=$2 cmdline=$3 osrel=$4 output=$5
     args=(--linux "$kernel" --initrd "$initramfs" --cmdline "$cmdline" --os-release "@$osrel")
     [[ -e $key ]] && args+=(--signtool sbsign --secureboot-private-key "$key" --secureboot-certificate "$certificate")
-    [[ -e $pcr_key ]] && args+=(--pcr-private-key "$pcr_key" --pcr-public-key "$pcr_public")
+    [[ -e $pcr_key ]] && args+=(--pcr-private-key "$pcr_key" --pcr-public-key "$pcr_public" --phases "enter-initrd enter-initrd:leave-initrd enter-initrd:leave-initrd:sysinit enter-initrd:leave-initrd:sysinit:ready")
     mkdir -p "$linux"
     /usr/lib/systemd/ukify build "${args[@]}" --output "$output.new" >/dev/null 2>&1
     [[ -e $key ]] && sbverify --cert "$certificate" "$output.new" >/dev/null 2>&1

@@ -718,21 +718,64 @@ pub fn delete_session(conn: &Connection, token_hash: &[u8; 32]) -> Result<()> {
     Ok(())
 }
 
-/// Ends every session of an account except `keep`.
-pub fn delete_other_sessions(conn: &Connection, account_id: i64, keep: &[u8; 32]) -> Result<()> {
+/// Returns every session token hash currently belonging to `account_id`.
+pub fn session_hashes_for_account(conn: &Connection, account_id: i64) -> Result<Vec<[u8; 32]>> {
+    let mut stmt = conn.prepare("SELECT token_hash FROM sessions WHERE account_id = ?1")?;
+    let rows = stmt.query_map([account_id], |r| r.get::<_, Vec<u8>>(0))?;
+    let mut out = Vec::new();
+    for row in rows {
+        if let Ok(arr) = <[u8; 32]>::try_from(row?) {
+            out.push(arr);
+        }
+    }
+    Ok(out)
+}
+
+/// Ends every session of an account except `keep`, returning the deleted token hashes.
+pub fn delete_other_sessions(
+    conn: &Connection,
+    account_id: i64,
+    keep: &[u8; 32],
+) -> Result<Vec<[u8; 32]>> {
+    let mut stmt =
+        conn.prepare("SELECT token_hash FROM sessions WHERE account_id = ?1 AND token_hash != ?2")?;
+    let rows = stmt.query_map(params![account_id, &keep[..]], |r| r.get::<_, Vec<u8>>(0))?;
+    let mut deleted = Vec::new();
+    for row in rows {
+        if let Ok(arr) = <[u8; 32]>::try_from(row?) {
+            deleted.push(arr);
+        }
+    }
     conn.execute(
         "DELETE FROM sessions WHERE account_id = ?1 AND token_hash != ?2",
         params![account_id, &keep[..]],
     )?;
-    Ok(())
+    Ok(deleted)
 }
 
-/// Removes sessions idle since `idle_before` or created before `created_before`.
-pub fn expire_sessions(conn: &Connection, idle_before: i64, created_before: i64) -> Result<usize> {
-    Ok(conn.execute(
+/// Removes sessions idle since `idle_before` or created before `created_before`,
+/// returning the deleted token hashes.
+pub fn expire_sessions(
+    conn: &Connection,
+    idle_before: i64,
+    created_before: i64,
+) -> Result<Vec<[u8; 32]>> {
+    let mut stmt =
+        conn.prepare("SELECT token_hash FROM sessions WHERE last_seen < ?1 OR created_at < ?2")?;
+    let rows = stmt.query_map(params![idle_before, created_before], |r| {
+        r.get::<_, Vec<u8>>(0)
+    })?;
+    let mut deleted = Vec::new();
+    for row in rows {
+        if let Ok(arr) = <[u8; 32]>::try_from(row?) {
+            deleted.push(arr);
+        }
+    }
+    conn.execute(
         "DELETE FROM sessions WHERE last_seen < ?1 OR created_at < ?2",
         params![idle_before, created_before],
-    )?)
+    )?;
+    Ok(deleted)
 }
 
 pub fn audit(

@@ -162,6 +162,24 @@ pub struct Pool {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<String>,
+    /// At-rest encryption enabled at creation (ZFS native or Btrfs LUKS2).
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encrypted: Option<bool>,
+    /// Whether TPM2 automatic boot unlock is configured for this pool.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tpm_auto_unlock: Option<bool>,
+    /// True while an encrypted pool is locked and fenced from consumers.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked: Option<bool>,
+    /// Machine-readable reason why the pool is locked (`manual-unlock-required`,
+    /// `tpm-refused`, `missing-member`, `envelope-missing`, `envelope-corrupt`,
+    /// `mount-failed`).
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_reason: Option<String>,
 }
 
 /// One part of a ZFS pool: a group of disks with a role.

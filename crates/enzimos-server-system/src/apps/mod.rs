@@ -2153,6 +2153,10 @@ mod tests {
                     uuid: String::new(),
                     datasets: vec!["tank".into()],
                     array: None,
+                    encrypted: false,
+                    tpm_auto_unlock: false,
+                    pool_guid: String::new(),
+                    luks_members: Vec::new(),
                 });
                 d.shares.push(crate::storage::state::ShareConfig {
                     name: "fast-recordings".into(),

@@ -37,4 +37,20 @@ vdevs: Array<PoolVdev>,
 /**
  * ZFS: a resilver or RAIDZ expansion running now, as ZFS words it.
  */
-activity?: string, };
+activity?: string, 
+/**
+ * Whether this pool was created with encryption at rest.
+ */
+encrypted?: boolean, 
+/**
+ * Whether TPM2 automatic unlock is enabled for this encrypted pool.
+ */
+tpmAutoUnlock?: boolean, 
+/**
+ * Whether this encrypted pool is currently locked.
+ */
+locked?: boolean, 
+/**
+ * Machine-readable reason when `locked` is true.
+ */
+lockReason?: string, };

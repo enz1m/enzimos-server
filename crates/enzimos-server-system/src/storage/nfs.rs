@@ -16,6 +16,7 @@ use super::{run, try_run};
 use crate::operation::Refusal;
 
 const EXPORTS: &str = "/etc/exports.d/enzimos-server.exports";
+pub const RUNTIME_EXPORTS: &str = "/run/enzimos-server/nfs-exports.exports";
 const SERVICE: &str = "nfsv4-server.service";
 /// The anonymous user NFS clients act as.
 const NOBODY: u32 = 65534;
@@ -102,17 +103,68 @@ fn shares_gid() -> Result<u32, Refusal> {
     .ok_or_else(|| Refusal("share-config-failed", "no shares group".into()))
 }
 
+/// Ensures `/etc/exports.d/enzimos-server.exports` is a symlink to the tmpfs
+/// `RUNTIME_EXPORTS` file and that `RUNTIME_EXPORTS` exists (empty header-only
+/// if not yet written). Safe to call unconditionally at early boot BEFORE
+/// durable state or group lookups so a first upgrade can never expose stale
+/// persistent NFS exports from `/etc/exports.d`.
+pub fn ensure_runtime_exports_symlink() -> Result<(), Refusal> {
+    ensure_runtime_exports_symlink_at(
+        std::path::Path::new(RUNTIME_EXPORTS),
+        std::path::Path::new(EXPORTS),
+    )
+}
+
+pub fn ensure_runtime_exports_symlink_at(
+    runtime_path: &std::path::Path,
+    link_path: &std::path::Path,
+) -> Result<(), Refusal> {
+    if let Some(parent) = runtime_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
+    }
+    if let Some(parent) = link_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
+    }
+    if !runtime_path.exists() {
+        let tmp = runtime_path.with_extension("exports.new");
+        std::fs::write(
+            &tmp,
+            "# Written by enzimOS Server; changes here are replaced.\n",
+        )
+        .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
+        std::fs::rename(&tmp, runtime_path)
+            .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
+    }
+    let already_linked = std::fs::read_link(link_path).is_ok_and(|p| p == runtime_path);
+    if !already_linked {
+        let _ = std::fs::remove_file(link_path);
+        std::os::unix::fs::symlink(runtime_path, link_path)
+            .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// Writes the NFS exports file into tmpfs (`RUNTIME_EXPORTS`) and migrates
+/// `/etc/exports.d/enzimos-server.exports` to a symlink pointing at it so
+/// cold boot always starts with zero stale NFS exports. Safe to call during
+/// early boot (`Before=nfsv4-server.service`) without invoking `systemctl`.
+pub fn write_runtime_exports(shares: &[ShareConfig]) -> Result<(), Refusal> {
+    ensure_runtime_exports_symlink()?;
+    let gid = shares_gid()?;
+    let temporary = format!("{RUNTIME_EXPORTS}.new");
+    std::fs::write(&temporary, render(shares, gid))
+        .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
+    std::fs::rename(&temporary, RUNTIME_EXPORTS)
+        .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
+    Ok(())
+}
+
 /// Writes the exports and runs the NFS server while something is exported.
 pub fn apply(shares: &[ShareConfig]) -> Result<(), Refusal> {
     let exported = shares.iter().any(|s| s.nfs.is_some());
-    let gid = shares_gid()?;
-    std::fs::create_dir_all("/etc/exports.d")
-        .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
-    let temporary = format!("{EXPORTS}.new");
-    std::fs::write(&temporary, render(shares, gid))
-        .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
-    std::fs::rename(&temporary, EXPORTS)
-        .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
+    write_runtime_exports(shares)?;
     let service = if exported {
         "--add-service=nfs"
     } else {
@@ -208,5 +260,20 @@ mod tests {
         assert!(lines[1].starts_with("\"/srv/pools/tank/archive\" 192.168.1.0/24(ro,"));
         assert_ne!(fsid("media"), fsid("archive"));
         assert_ne!(fsid(""), 0);
+    }
+
+    #[test]
+    fn ensure_runtime_exports_symlink_replaces_stale_regular_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = dir.path().join("run/nfs-exports.exports");
+        let etc_link = dir.path().join("etc/exports.d/enzimos-server.exports");
+        std::fs::create_dir_all(etc_link.parent().unwrap()).unwrap();
+        std::fs::write(&etc_link, "\"/srv/pools/vault/secret\" 10.0.0.0/8(rw)\n").unwrap();
+
+        ensure_runtime_exports_symlink_at(&runtime, &etc_link).unwrap();
+
+        assert_eq!(std::fs::read_link(&etc_link).unwrap(), runtime);
+        let contents = std::fs::read_to_string(&etc_link).unwrap();
+        assert!(!contents.contains("/srv/pools/vault/secret"));
     }
 }

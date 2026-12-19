@@ -11,6 +11,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::operation::Refusal;
 
+/// One LUKS2-encrypted member partition of a Btrfs pool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LuksMember {
+    pub id: String,
+    pub by_id: String,
+    pub luks_uuid: String,
+    pub mapper: String,
+}
+
 /// A pool created here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,6 +39,18 @@ pub struct ManagedPool {
     /// For an adopted array: its disks and parity.
     #[serde(default)]
     pub array: Option<ArrayConfig>,
+    /// At-rest encryption enabled on creation (ZFS native or Btrfs LUKS2).
+    #[serde(default)]
+    pub encrypted: bool,
+    /// TPM2 automatic unlock bound to PCR 7 + signed PCR 11.
+    #[serde(default)]
+    pub tpm_auto_unlock: bool,
+    /// Immutable ZFS pool GUID (decimal) for encrypted ZFS pools.
+    #[serde(default)]
+    pub pool_guid: String,
+    /// LUKS2 member mappings for encrypted Btrfs pools.
+    #[serde(default)]
+    pub luks_members: Vec<LuksMember>,
 }
 
 /// An adopted array: independent data disks, merged by mergerfs.
@@ -203,6 +225,9 @@ pub struct ActiveImport {
 #[serde(rename_all = "camelCase", default)]
 pub struct Runtime {
     pub imports: Vec<ActiveImport>,
+    /// Encrypted pools currently locked and fenced from consumers: `pool_name -> reason`.
+    #[serde(default)]
+    pub locked_pools: BTreeMap<String, String>,
 }
 
 /// Both parts, each saved atomically to its own file.

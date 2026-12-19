@@ -290,6 +290,32 @@ impl Provider for PoolCreate {
         crate::vms::refuse_vm_disks(&self.state, &ids)?;
         let sizes: Vec<u64> = disks.iter().map(|d| d.size_bytes).collect();
         let capacity = capacity(kind, layout, &sizes)?;
+        let encrypted = params["encrypted"] == true;
+        let tpm_auto_unlock = params["tpmAutoUnlock"] == true;
+        let prep_id = params["prepId"].as_str().unwrap_or("").trim().to_owned();
+        let prep_actor = params["prepActor"].as_str().unwrap_or("").trim().to_owned();
+        let prep_session = params["prepSession"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        if encrypted {
+            if kind == PoolKind::Array {
+                return Err(Refusal(
+                    "unsupported",
+                    "encryption is supported for ZFS and btrfs pools".into(),
+                ));
+            }
+            if prep_id.is_empty() {
+                return Err(Refusal(
+                    "confirmation-required",
+                    "prepare and confirm a recovery key before creating an encrypted pool".into(),
+                ));
+            }
+            if tpm_auto_unlock {
+                super::encryption::tpm_seal_preconditions()?;
+            }
+        }
         Ok(json!({
             "kind": kind,
             "name": name,
@@ -298,6 +324,11 @@ impl Provider for PoolCreate {
             "capacityBytes": capacity,
             "contents": super::erase::review(&disks)?,
             "disks": disks,
+            "encrypted": encrypted,
+            "tpmAutoUnlock": tpm_auto_unlock,
+            "prepId": if encrypted { Value::String(prep_id) } else { Value::Null },
+            "prepActor": if encrypted { Value::String(prep_actor) } else { Value::Null },
+            "prepSession": if encrypted { Value::String(prep_session) } else { Value::Null },
             "commands": create_commands(kind, layout, name, &disks),
             "erases": "Everything on these disks is replaced by the new pool.",
         }))
@@ -325,27 +356,80 @@ fn create_pool(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Resul
         state,
         &disks.iter().map(|d| d.id.clone()).collect::<Vec<_>>(),
     )?;
+    let encrypted = plan["encrypted"] == true;
+    let tpm_auto_unlock = plan["tpmAutoUnlock"] == true;
+    let pending_secret = if encrypted {
+        let prep_id = plan["prepId"].as_str().unwrap_or("");
+        let prep_actor = plan["prepActor"].as_str().unwrap_or("");
+        let prep_session = plan["prepSession"].as_str().unwrap_or("");
+        Some(super::encryption::PENDING_SECRETS.consume(prep_id, prep_actor, prep_session)?)
+    } else {
+        None
+    };
+
     // The commands come from the checked plan values, not from the stored
     // command list, so a tampered record cannot run anything else.
     let commands = create_commands(kind, layout, &name, &disks);
     let mut changes = super::erase::Changes::default();
     let prepared = super::erase::erase_all(plan, &disks, &mut changes)?;
     progress("creating");
-    super::erase::handoff(&prepared, || {
-        commands.iter().try_for_each(|c| exec(c).map(|_| ()))
-    })
-    .map_err(|e| changes.fail(e))?;
     let mut uuid = String::new();
-    if kind == PoolKind::Btrfs {
-        let _ = try_run("udevadm", &["settle"]);
-        uuid = run(
-            "command-failed",
-            "blkid",
-            &["-s", "UUID", "-o", "value", &disks[0].by_id],
-        )?
-        .trim()
-        .to_owned();
-        mount_btrfs(&name, &uuid)?;
+    let mut pool_guid = String::new();
+    let mut luks_members = Vec::new();
+    if let Some(secret) = pending_secret {
+        match kind {
+            PoolKind::Zfs => {
+                let (guid, _) = super::erase::handoff(&prepared, || {
+                    super::pool_crypto::create_encrypted_zfs(
+                        &name,
+                        layout,
+                        &disks,
+                        &secret.recovery_key,
+                        secret.passphrase.as_deref(),
+                        tpm_auto_unlock,
+                    )
+                })
+                .map_err(|e| changes.fail(e))?;
+                pool_guid = guid;
+            }
+            PoolKind::Btrfs => {
+                let (btrfs_uuid, members) = super::erase::handoff(&prepared, || {
+                    super::pool_crypto::create_encrypted_btrfs(
+                        &name,
+                        layout,
+                        &disks,
+                        &secret.recovery_key,
+                        secret.passphrase.as_deref(),
+                        tpm_auto_unlock,
+                    )
+                })
+                .map_err(|e| changes.fail(e))?;
+                uuid = btrfs_uuid;
+                luks_members = members;
+            }
+            PoolKind::Array => {
+                return Err(Refusal(
+                    "unsupported",
+                    "encrypted arrays unsupported".into(),
+                ));
+            }
+        }
+    } else {
+        super::erase::handoff(&prepared, || {
+            commands.iter().try_for_each(|c| exec(c).map(|_| ()))
+        })
+        .map_err(|e| changes.fail(e))?;
+        if kind == PoolKind::Btrfs {
+            let _ = try_run("udevadm", &["settle"]);
+            uuid = run(
+                "command-failed",
+                "blkid",
+                &["-s", "UUID", "-o", "value", &disks[0].by_id],
+            )?
+            .trim()
+            .to_owned();
+            mount_btrfs(&name, &uuid)?;
+        }
     }
     state.update_durable(|s| {
         s.pools.push(ManagedPool {
@@ -356,10 +440,14 @@ fn create_pool(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Resul
             uuid,
             datasets: Vec::new(),
             array: None,
+            encrypted,
+            tpm_auto_unlock,
+            pool_guid,
+            luks_members,
         });
         Ok(())
     })?;
-    Ok(json!({ "pool": name, "path": format!("{POOL_ROOT}/{name}") }))
+    Ok(json!({ "pool": name, "path": format!("{POOL_ROOT}/{name}"), "encrypted": encrypted }))
 }
 
 /// Mounts a btrfs pool now and at every boot through a systemd mount unit.
@@ -477,14 +565,37 @@ impl Provider for DatasetCreate {
                 progress("creating");
                 let path = format!("{POOL_ROOT}/{full}");
                 match pool.kind {
-                    PoolKind::Zfs => match quota {
-                        Some(n) => run(
-                            "command-failed",
-                            "zfs",
-                            &["create", "-o", &format!("quota={n}G"), &full],
-                        )?,
-                        None => run("command-failed", "zfs", &["create", &full])?,
-                    },
+                    PoolKind::Zfs => {
+                        let out = match (quota, pool.encrypted) {
+                            (Some(n), true) => run(
+                                "command-failed",
+                                "zfs",
+                                &[
+                                    "create",
+                                    "-o",
+                                    "canmount=noauto",
+                                    "-o",
+                                    &format!("quota={n}G"),
+                                    &full,
+                                ],
+                            )?,
+                            (None, true) => run(
+                                "command-failed",
+                                "zfs",
+                                &["create", "-o", "canmount=noauto", &full],
+                            )?,
+                            (Some(n), false) => run(
+                                "command-failed",
+                                "zfs",
+                                &["create", "-o", &format!("quota={n}G"), &full],
+                            )?,
+                            (None, false) => run("command-failed", "zfs", &["create", &full])?,
+                        };
+                        if pool.encrypted {
+                            run("mount-failed", "zfs", &["mount", &full])?;
+                        }
+                        out
+                    }
                     PoolKind::Btrfs => {
                         run("command-failed", "btrfs", &["subvolume", "create", &path])?
                     }
@@ -656,9 +767,39 @@ pub fn list(durable: &Durable) -> Vec<Pool> {
             } else {
                 (Vec::new(), None)
             };
+            let locked = if !pool.encrypted {
+                false
+            } else {
+                match pool.kind {
+                    PoolKind::Zfs => try_run(
+                        "zfs",
+                        &["get", "-H", "-o", "value", "keystatus", &pool.name],
+                    )
+                    .map(|v| v.trim() != "available")
+                    .unwrap_or(true),
+                    PoolKind::Btrfs => !super::mounted_at(&path),
+                    PoolKind::Array => false,
+                }
+            };
+            let lock_reason = if locked {
+                Some(
+                    if pool.tpm_auto_unlock {
+                        "tpm-refused"
+                    } else {
+                        "manual-unlock-required"
+                    }
+                    .to_owned(),
+                )
+            } else {
+                None
+            };
             Pool {
                 vdevs,
                 activity,
+                encrypted: pool.encrypted.then_some(true),
+                tpm_auto_unlock: pool.encrypted.then_some(pool.tpm_auto_unlock),
+                locked: locked.then_some(true),
+                lock_reason,
                 name: pool.name.clone(),
                 kind: pool.kind,
                 layout: pool.layout,

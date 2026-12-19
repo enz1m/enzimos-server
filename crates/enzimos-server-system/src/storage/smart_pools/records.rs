@@ -459,9 +459,11 @@ impl Layout {
                     && !fm.ssd_side.is_empty()
                     && !fm.hdd_side.is_empty()
                     && fm.ssd_side.is_disjoint(&fm.hdd_side)
-                    && fm.ssd_side.iter().chain(fm.hdd_side.iter()).all(|g| {
-                        guid(g) && (active_set.contains(g) || retired_set.contains(g))
-                    }),
+                    && fm
+                        .ssd_side
+                        .iter()
+                        .chain(fm.hdd_side.iter())
+                        .all(|g| guid(g) && (active_set.contains(g) || retired_set.contains(g))),
                 "invalid FastMirror geometry",
             )?;
         }
@@ -474,9 +476,10 @@ impl Layout {
                     && ca.origin_sectors > 0
                     && ca.metadata_version == 2
                     && (1..=2).contains(&ca.cache_members.len())
-                    && ca.cache_members.iter().all(|g| {
-                        guid(g) && (active_set.contains(g) || retired_set.contains(g))
-                    }),
+                    && ca
+                        .cache_members
+                        .iter()
+                        .all(|g| guid(g) && (active_set.contains(g) || retired_set.contains(g))),
                 "invalid SSD cache attachment geometry",
             )?;
         }

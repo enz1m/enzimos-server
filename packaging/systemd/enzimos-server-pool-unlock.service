@@ -1,0 +1,20 @@
+[Unit]
+Description=Unlock encrypted enzimOS Server storage pools
+Documentation=https://github.com/enz1m/enzimos-server
+DefaultDependencies=no
+After=systemd-pcrphase-sysinit.service local-fs.target systemd-udev-settle.service zfs-import-cache.service
+Before=systemd-pcrphase.service smb.service nfsv4-server.service nfs-server.service docker.service virtqemud.socket enzimos-server-system.service
+Wants=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+LimitCORE=0
+CoredumpFilter=0x0
+MemorySwapMax=0
+LimitMEMLOCK=infinity
+MemoryDenyWriteExecute=yes
+ExecStart=/usr/lib/enzimos-server/enzimos-server-system --unlock-pools
+
+[Install]
+WantedBy=multi-user.target

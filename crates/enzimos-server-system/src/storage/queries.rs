@@ -1,8 +1,10 @@
 //! Read-only storage queries.
 
-use enzimos_server_protocol::StorageOverview;
-use serde_json::Value;
+use enzimos_server_protocol::{PoolKind, StorageOverview};
+use serde_json::{Value, json};
 
+use super::encryption::PENDING_SECRETS;
+use super::pool_crypto;
 use super::state::StateFiles;
 use super::{import, inventory, pools, shares, snapshots, try_run};
 use crate::operation::Refusal;
@@ -26,6 +28,13 @@ impl Query for Storage {
             .map(|o| import::parse_zpool_scan(&o))
             .unwrap_or_default();
         let mut listed = pools::list(&durable);
+        for pool in &mut listed {
+            if pool.locked == Some(true)
+                && let Some(reason) = runtime.locked_pools.get(&pool.name)
+            {
+                pool.lock_reason = Some(reason.clone());
+            }
+        }
         super::health::annotate(&mut listed, &durable, &disks, super::now());
         let overview = StorageOverview {
             imports: import::candidates(&disks, &durable, &runtime, &scan),
@@ -68,5 +77,308 @@ impl Query for Snapshots {
         let dataset = super::param_str(params, "dataset")?;
         serde_json::to_value(snapshots::list(&self.state, dataset))
             .map_err(|e| Refusal("internal", e.to_string()))
+    }
+}
+
+/// Non-persistent secret preparation for encrypted pool creation.
+/// Secrets stay in volatile RAM only and never enter SQLite or operation records.
+pub struct EncryptionPrepare;
+
+impl Query for EncryptionPrepare {
+    fn name(&self) -> &'static str {
+        "encryption-prepare"
+    }
+
+    fn run(&self, params: &Value) -> Result<Value, Refusal> {
+        super::encryption::check_secret_environment()?;
+        let actor = super::param_str(params, "actor")?;
+        let session_id = super::param_str(params, "sessionId")?;
+        let passphrase = params
+            .get("passphrase")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let (prep_id, recovery_key) = PENDING_SECRETS.prepare(actor, session_id, passphrase)?;
+        Ok(json!({
+            "prepId": prep_id,
+            "recoveryKey": recovery_key.as_str(),
+        }))
+    }
+}
+
+/// Confirms the owner recorded the generated recovery key (last 2 groups).
+pub struct EncryptionConfirm;
+
+impl Query for EncryptionConfirm {
+    fn name(&self) -> &'static str {
+        "encryption-confirm"
+    }
+
+    fn run(&self, params: &Value) -> Result<Value, Refusal> {
+        super::encryption::check_secret_environment()?;
+        let prep_id = super::param_str(params, "prepId")?;
+        let actor = super::param_str(params, "actor")?;
+        let session_id = super::param_str(params, "sessionId")?;
+        let last_two = super::param_str(params, "lastTwoGroups")?;
+        PENDING_SECRETS.confirm(prep_id, actor, session_id, last_two)?;
+        Ok(json!({ "confirmed": true }))
+    }
+}
+
+/// Purges any unconsumed prepared secrets when an admin session logs out or expires.
+pub struct EncryptionPurgeSession;
+
+impl Query for EncryptionPurgeSession {
+    fn name(&self) -> &'static str {
+        "encryption-purge-session"
+    }
+
+    fn run(&self, params: &Value) -> Result<Value, Refusal> {
+        if let Some(arr) = params.get("sessionIds").and_then(Value::as_array) {
+            let ids: Vec<String> = arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            PENDING_SECRETS.purge_sessions(&ids);
+        } else {
+            let session_id = super::param_str(params, "sessionId")?;
+            PENDING_SECRETS.purge_session(session_id);
+        }
+        Ok(json!({ "ok": true }))
+    }
+}
+
+/// Non-persistent unlock of a locked encrypted pool via recovery key or passphrase.
+pub struct PoolUnlock {
+    pub state: StateFiles,
+}
+
+impl Query for PoolUnlock {
+    fn name(&self) -> &'static str {
+        "pool-unlock"
+    }
+
+    fn run(&self, params: &Value) -> Result<Value, Refusal> {
+        let name = super::param_str(params, "name")?;
+        let secret = super::param_str(params, "secret")?;
+        let durable = self.state.durable_checked()?;
+        let pool = durable
+            .pools
+            .iter()
+            .find(|p| p.name == name)
+            .ok_or_else(|| Refusal("not-found", format!("pool {name} not found")))?;
+        if !pool.encrypted {
+            return Err(Refusal(
+                "not-encrypted",
+                format!("pool {name} is not encrypted"),
+            ));
+        }
+        match pool.kind {
+            PoolKind::Zfs => {
+                let _ = pool_crypto::unlock_zfs_pool_secret(&self.state, pool, secret)?;
+            }
+            PoolKind::Btrfs => pool_crypto::unlock_btrfs_pool_secret(pool, secret)?,
+            PoolKind::Array => {
+                return Err(Refusal(
+                    "not-supported",
+                    "encrypted array pools are not supported".into(),
+                ));
+            }
+        }
+        let _ = self.state.update_runtime(|r| {
+            r.locked_pools.remove(name);
+            Ok(())
+        });
+        shares::sync_runtime_exports(&self.state)?;
+        Ok(json!({ "unlocked": true, "name": name }))
+    }
+}
+
+/// Non-persistent TPM2 reseal for an encrypted pool after firmware/PCR change.
+pub struct PoolResealTpm {
+    pub state: StateFiles,
+}
+
+impl Query for PoolResealTpm {
+    fn name(&self) -> &'static str {
+        "pool-reseal-tpm"
+    }
+
+    fn run(&self, params: &Value) -> Result<Value, Refusal> {
+        let name = super::param_str(params, "name")?;
+        let recovery_key = super::param_str(params, "recoveryKey")?;
+        let durable = self.state.durable_checked()?;
+        let pool = durable
+            .pools
+            .iter()
+            .find(|p| p.name == name)
+            .ok_or_else(|| Refusal("not-found", format!("pool {name} not found")))?;
+        if !pool.encrypted {
+            return Err(Refusal(
+                "not-encrypted",
+                format!("pool {name} is not encrypted"),
+            ));
+        }
+        match pool.kind {
+            PoolKind::Zfs => pool_crypto::reseal_zfs_tpm(&self.state, pool, recovery_key)?,
+            PoolKind::Btrfs => pool_crypto::reseal_btrfs_tpm(&self.state, pool, recovery_key)?,
+            PoolKind::Array => {
+                return Err(Refusal(
+                    "not-supported",
+                    "encrypted array pools are not supported".into(),
+                ));
+            }
+        }
+        Ok(json!({ "resealed": true, "name": name }))
+    }
+}
+
+/// Non-persistent two-phase key rotation for an encrypted ZFS pool.
+pub struct PoolRotateKey {
+    pub state: StateFiles,
+}
+
+impl Query for PoolRotateKey {
+    fn name(&self) -> &'static str {
+        "pool-rotate-key"
+    }
+
+    fn run(&self, params: &Value) -> Result<Value, Refusal> {
+        let name = super::param_str(params, "name")?;
+        let current_recovery = super::param_str(params, "recoveryKey")?;
+        let prep_id = params
+            .get("prepId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        let prep_actor = super::param_str(params, "prepActor")?;
+        let prep_session = super::param_str(params, "prepSession")?;
+        let rotate_wrapping_key = params
+            .get("rotateWrappingKey")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let retire_passphrase = params
+            .get("retirePassphrase")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let retire_tpm = params
+            .get("retireTpm")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let current_passphrase = params
+            .get("currentPassphrase")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        #[cfg(feature = "test-failpoints")]
+        let failpoint = params.get("failpoint").and_then(Value::as_str);
+        #[cfg(not(feature = "test-failpoints"))]
+        let failpoint: Option<&str> = None;
+        let durable = self.state.durable_checked()?;
+        let pool = durable
+            .pools
+            .iter()
+            .find(|p| p.name == name)
+            .ok_or_else(|| Refusal("not-found", format!("pool {name} not found")))?;
+        if !pool.encrypted {
+            return Err(Refusal(
+                "not-encrypted",
+                format!("pool {name} is not encrypted"),
+            ));
+        }
+        // Require a prepared & confirmed replacement recovery key BEFORE touching storage
+        // for any new rotation (prepId may be omitted only to resume a pending ZFS rotation).
+        let pending = match prep_id {
+            Some(id) => Some(PENDING_SECRETS.consume(id, prep_actor, prep_session)?),
+            None => None,
+        };
+        let key_gen = match pool.kind {
+            PoolKind::Zfs => {
+                let req = pool_crypto::RotateZfsRequest {
+                    current_recovery,
+                    new_recovery: pending.as_ref().map(|p| p.recovery_key.as_str()),
+                    rotate_wrapping_key,
+                    new_passphrase: pending.as_ref().and_then(|p| p.passphrase.as_deref()),
+                    retire_passphrase,
+                    retire_tpm,
+                    failpoint,
+                };
+                pool_crypto::two_phase_rotate_zfs(&self.state, pool, &req)?
+            }
+            PoolKind::Btrfs => {
+                let pending = pending.ok_or_else(|| {
+                    Refusal(
+                        "request-invalid",
+                        "missing prepId for Btrfs key rotation".into(),
+                    )
+                })?;
+                let req = pool_crypto::RotateBtrfsRequest {
+                    current_recovery,
+                    new_recovery: pending.recovery_key.as_str(),
+                    new_passphrase: pending.passphrase.as_deref(),
+                    current_passphrase,
+                    retire_passphrase,
+                    retire_tpm,
+                };
+                pool_crypto::two_phase_rotate_btrfs(&self.state, pool, &req)?
+            }
+            PoolKind::Array => {
+                return Err(Refusal(
+                    "not-supported",
+                    "key rotation is not supported for array pools".into(),
+                ));
+            }
+        };
+        Ok(json!({
+            "rotated": true,
+            "name": name,
+            "keyGeneration": key_gen,
+        }))
+    }
+}
+
+/// Fresh-install portable recovery of an encrypted ZFS pool using ONLY the recovery key.
+pub struct PoolRecoverZfs {
+    pub state: StateFiles,
+}
+
+impl Query for PoolRecoverZfs {
+    fn name(&self) -> &'static str {
+        "pool-recover-zfs"
+    }
+
+    fn run(&self, params: &Value) -> Result<Value, Refusal> {
+        let pool = super::param_str(params, "pool")?;
+        let recovery_key = super::param_str(params, "recoveryKey")?;
+        let out = pool_crypto::recover_zfs_pool_with_key_only(&self.state, pool, recovery_key)?;
+        shares::sync_runtime_exports(&self.state)?;
+        Ok(out)
+    }
+}
+
+/// Isolated raw-send restore of an encrypted replicated snapshot into an
+/// independent recovery root using the owner's recovery key.
+pub struct ReplicationRestoreEncrypted {
+    pub state: StateFiles,
+}
+
+impl Query for ReplicationRestoreEncrypted {
+    fn name(&self) -> &'static str {
+        "replication-restore-encrypted"
+    }
+
+    fn run(&self, params: &Value) -> Result<Value, Refusal> {
+        let replica_dataset = super::param_str(params, "replicaDataset")?;
+        let snapshot = super::param_str(params, "snapshot")?;
+        let dest_pool = super::param_str(params, "destPool")?;
+        let restore_name = super::param_str(params, "restoreName")?;
+        let recovery_key = super::param_str(params, "recoveryKey")?;
+        crate::replication::native::restore_encrypted_replica(
+            &self.state,
+            replica_dataset,
+            snapshot,
+            dest_pool,
+            restore_name,
+            recovery_key,
+        )
     }
 }

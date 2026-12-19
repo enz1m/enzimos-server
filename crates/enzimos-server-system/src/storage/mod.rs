@@ -7,6 +7,7 @@
 pub mod array;
 pub mod backups;
 pub mod burnin;
+pub mod encryption;
 pub mod erase;
 pub mod health;
 pub mod import;
@@ -14,6 +15,7 @@ pub mod inventory;
 pub mod layout;
 pub mod lvm;
 pub mod nfs;
+pub mod pool_crypto;
 pub mod pools;
 pub mod queries;
 pub mod replace;
@@ -86,6 +88,11 @@ fn btrfs_device(source: &str) -> &str {
 /// plain folder, and never on the system disk.
 pub fn mounted_exactly(state: &state::StateFiles, dataset: &str, path: &str) -> bool {
     mounted_exactly_in(&state.durable().pools, dataset, path)
+}
+
+/// True when `path` is an active mountpoint.
+pub fn mounted_at(path: &str) -> bool {
+    try_run("findmnt", &["-n", "--mountpoint", path]).is_some_and(|out| !out.trim().is_empty())
 }
 
 /// [`mounted_exactly`] against a list of pools.

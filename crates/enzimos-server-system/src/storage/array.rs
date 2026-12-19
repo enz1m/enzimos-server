@@ -713,6 +713,10 @@ fn adopt(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Valu
                 parity_mode: "none".into(),
                 parity_disk: parity_disk.clone(),
             }),
+            encrypted: false,
+            tpm_auto_unlock: false,
+            pool_guid: String::new(),
+            luks_members: Vec::new(),
         });
         s.shares.extend(new_shares.clone());
         s.shares.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1016,6 +1020,10 @@ mod tests {
                     ..disk(9, 20)
                 }),
             }),
+            encrypted: false,
+            tpm_auto_unlock: false,
+            pool_guid: String::new(),
+            luks_members: Vec::new(),
         }];
         let members = member_disks(&pools);
         assert_eq!(members.get("serial-D1").map(String::as_str), Some("tower"));

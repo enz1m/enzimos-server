@@ -1048,8 +1048,7 @@ impl Store {
             {
                 let rep_set: std::collections::BTreeSet<String> =
                     fmrjob.replacement_members.iter().cloned().collect();
-                let auth_path =
-                    super::ssd_tier::fast_mirror_authority_path(pool, &fmrjob.home_id);
+                let auth_path = super::ssd_tier::fast_mirror_authority_path(pool, &fmrjob.home_id);
                 if fmrjob.phase != super::ssd_tier::FastMirrorReplacePhase::Allocating
                     || super::ssd_tier::replacement_joined_to_parent_md(pool, &fmrjob)
                 {
@@ -1116,7 +1115,11 @@ impl Store {
                                         .collect();
                                     if let Ok(disks) = disks_res {
                                         let resume_digest = super::records::digest(
-                                            format!("resume-fm-replace:{}:{}:{}", pool, fmrjob.home_id, fmrjob.side).as_bytes(),
+                                            format!(
+                                                "resume-fm-replace:{}:{}:{}",
+                                                pool, fmrjob.home_id, fmrjob.side
+                                            )
+                                            .as_bytes(),
                                         );
                                         if let Ok(_r) = self.commit_layout(
                                             pool,
@@ -1162,12 +1165,8 @@ impl Store {
                         side = %fmrjob.side,
                         "cleaning up uncommitted Allocating-phase FastMirrorReplaceJob after crash"
                     );
-                    if super::ssd_tier::teardown_aborted_fast_mirror_replace(
-                        pool,
-                        &fmrjob,
-                        &layout,
-                    )
-                    .is_ok()
+                    if super::ssd_tier::teardown_aborted_fast_mirror_replace(pool, &fmrjob, &layout)
+                        .is_ok()
                     {
                         self.journal.replace(
                             &fmrjob_path,
@@ -1182,7 +1181,10 @@ impl Store {
                     .journal
                     .single::<Option<super::ssd_tier::FastMirrorCreateJob>>(&fmjob_path)?
             {
-                let committed = layout.fast_mirrors.iter().any(|f| f.home_id == fmjob.home_id);
+                let committed = layout
+                    .fast_mirrors
+                    .iter()
+                    .any(|f| f.home_id == fmjob.home_id);
                 if committed {
                     tracing::info!(
                         pool,

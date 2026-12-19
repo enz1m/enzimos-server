@@ -706,6 +706,10 @@ mod tests {
             replaceable: replaceable.iter().map(|s| s.to_string()).collect(),
             vdevs: vec![],
             activity: None,
+            encrypted: None,
+            tpm_auto_unlock: None,
+            locked: None,
+            lock_reason: None,
         }
     }
 

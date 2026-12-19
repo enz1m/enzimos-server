@@ -19,7 +19,7 @@
   import { navigation } from "./lib/storage/navigation";
   import PlanReview from "./lib/storage/PlanReview.svelte";
   import { Button, Dialog } from "./lib/ui";
-  import { storage as plainStorage, accounts, snapshots, poolPlan, importPlan, adoptPlan, parityPlan, adopted, incompleteImport, troubled, replacePlan, arrayReplacePlan, realImports, cachePlan, destroyPlan, erasePlan } from "./demo-storage";
+  import { storage as plainStorage, accounts, snapshots, poolPlan, importPlan, adoptPlan, parityPlan, adopted, incompleteImport, troubled, lockedEncrypted, replacePlan, arrayReplacePlan, realImports, cachePlan, destroyPlan, erasePlan } from "./demo-storage";
   import { apps as demoApps, immichDetails, installPlan } from "./demo-apps";
   import { devices as demoDevices, linkPairing as demoLinkPairing, pairing as demoPairing } from "./demo-devices";
   import { rollbackPlan, unsupported, upToDate, updatePlan, updates as demoUpdates } from "./demo-updates";
@@ -97,10 +97,12 @@
   if (review) page = review.page;
   // Pools after adopting the Unraid array: "pools-array" without parity, "pools-snapraid" with it.
   // Trouble: "pools-troubled" (a lost disk, a locked array, a failed parity update), "import-incomplete" (a missing, encrypted array).
-  if (initial === "pools-array" || initial === "pools-snapraid" || initial === "pools-troubled") page = "pools";
+  if (initial === "pools-array" || initial === "pools-snapraid" || initial === "pools-troubled" || initial === "pools-locked") page = "pools";
   if (initial === "import-incomplete" || initial === "import-real") page = "import";
   const storage =
-    initial === "pools-snapraid"
+    initial === "pools-locked"
+      ? lockedEncrypted()
+      : initial === "pools-snapraid"
       ? adopted("snapraid")
       : initial === "pools-array" || initial === "parity-review"
         ? adopted("none")

@@ -255,8 +255,10 @@ pub fn preview(
                     });
                     (Vec::new(), BTreeSet::new(), BTreeSet::new())
                 } else {
-                    let s_ids: BTreeSet<String> = ssds.iter().map(|d| d.member_guid.clone()).collect();
-                    let h_ids: BTreeSet<String> = hdds.iter().map(|d| d.member_guid.clone()).collect();
+                    let s_ids: BTreeSet<String> =
+                        ssds.iter().map(|d| d.member_guid.clone()).collect();
+                    let h_ids: BTreeSet<String> =
+                        hdds.iter().map(|d| d.member_guid.clone()).collect();
                     let mut all = ssds;
                     all.extend(hdds);
                     (all, s_ids, h_ids)
@@ -363,7 +365,10 @@ pub fn preview(
             {
                 refusals.push(PolicyRefusal {
                     code: "wrong-media-for-role".into(),
-                    message: format!("Disk {} is not an SSD and cannot be assigned the Cache role", d.model),
+                    message: format!(
+                        "Disk {} is not an SSD and cannot be assigned the Cache role",
+                        d.model
+                    ),
                 });
             }
         }
@@ -377,8 +382,9 @@ pub fn preview(
             });
         }
         extra_slices = extra_slices.saturating_add(cache.integrity_mappings());
-        let cache_ram_with_margin =
-            super::ledger::RAM_PER_ACTIVE_CACHE_PEAK_MIB.saturating_mul(115).div_ceil(100);
+        let cache_ram_with_margin = super::ledger::RAM_PER_ACTIVE_CACHE_PEAK_MIB
+            .saturating_mul(115)
+            .div_ceil(100);
         if host.estimated_ram_mib.saturating_add(cache_ram_with_margin) > host.ram_budget_mib {
             refusals.push(PolicyRefusal {
                 code: "host-ram-budget-exceeded".into(),
@@ -502,12 +508,18 @@ pub fn preview(
                 let ssd_cap: u64 = chosen
                     .iter()
                     .filter(|d| fm_ssd_ids.contains(&d.member_guid))
-                    .map(|d| d.allocatable_bytes.saturating_sub(journal_overhead.saturating_add(4 << 20)))
+                    .map(|d| {
+                        d.allocatable_bytes
+                            .saturating_sub(journal_overhead.saturating_add(4 << 20))
+                    })
                     .fold(0u64, u64::saturating_add);
                 let hdd_cap: u64 = chosen
                     .iter()
                     .filter(|d| fm_hdd_ids.contains(&d.member_guid))
-                    .map(|d| d.allocatable_bytes.saturating_sub(journal_overhead.saturating_add(4 << 20)))
+                    .map(|d| {
+                        d.allocatable_bytes
+                            .saturating_sub(journal_overhead.saturating_add(4 << 20))
+                    })
                     .fold(0u64, u64::saturating_add);
                 let usable = ssd_cap.min(hdd_cap).saturating_mul(96) / 100;
                 (DECIMAL_TB, usable)
@@ -747,7 +759,8 @@ fn estimate_speeds(policy: &LayoutPolicy, chosen: &[&DiskSnapshot], now: i64) ->
                 .filter(|d| d.media == MediaKind::Ssd)
                 .filter_map(|d| d.perf.as_ref().map(|p| p.seq_read_mb_s))
                 .collect();
-            let ssd_r = ssd_reads.iter().copied().min().unwrap_or(min_read) * (ssd_reads.len() as u64).max(1);
+            let ssd_r = ssd_reads.iter().copied().min().unwrap_or(min_read)
+                * (ssd_reads.len() as u64).max(1);
             // Synchronous dual commit (no write-behind): writes are bounded by the slower side + integrity overhead.
             (ssd_r, ssd_r, min_write.min(200))
         }

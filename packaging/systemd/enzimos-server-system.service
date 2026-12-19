@@ -6,6 +6,9 @@ After=smb.service
 [Service]
 LimitCORE=0
 CoredumpFilter=0x0
+MemorySwapMax=0
+LimitMEMLOCK=infinity
+MemoryDenyWriteExecute=yes
 Type=dbus
 BusName=dev.enzim.ServerSystem1
 ExecStart=/usr/lib/enzimos-server/enzimos-server-system --state-dir /var/lib/enzimos-server-system --allow-user enzimos-server

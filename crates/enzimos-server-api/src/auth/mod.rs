@@ -124,22 +124,32 @@ impl FromRequestParts<AppState> for SignedIn {
             .store
             .run(move |conn| {
                 let Some(row) = store::session(conn, &token_hash)? else {
-                    return Ok(None);
+                    return Ok((None, false));
                 };
                 if row.last_seen < now - IDLE_SECONDS
                     || row.created_at < now - ABSOLUTE_SECONDS
                     || row.account.disabled
                 {
                     store::delete_session(conn, &token_hash)?;
-                    return Ok(None);
+                    return Ok((None, true));
                 }
                 if now - row.last_seen >= 60 {
                     store::touch_session(conn, &token_hash, now)?;
                 }
-                Ok(Some(row))
+                Ok((Some(row), false))
             })
-            .await?
-            .ok_or_else(Error::unauthorized)?;
+            .await?;
+        if row.1 {
+            let session_id = data_encoding::HEXLOWER.encode(&token_hash);
+            let _ = state
+                .system
+                .call(crate::system::Call::Query {
+                    name: "encryption-purge-session".into(),
+                    params: serde_json::json!({ "sessionId": session_id }),
+                })
+                .await;
+        }
+        let row = row.0.ok_or_else(Error::unauthorized)?;
         if !matches!(parts.method, Method::GET | Method::HEAD) {
             check_same_origin(&parts.headers)?;
             let sent = parts
@@ -223,6 +233,24 @@ pub(crate) async fn audit(
     }
 }
 
+/// Purges any unconsumed prepared encryption secrets for the deleted session token hashes.
+pub(crate) async fn purge_encryption_sessions(state: &AppState, hashes: &[[u8; 32]]) {
+    if hashes.is_empty() {
+        return;
+    }
+    let ids: Vec<String> = hashes
+        .iter()
+        .map(|h| data_encoding::HEXLOWER.encode(h))
+        .collect();
+    let _ = state
+        .system
+        .call(crate::system::Call::Query {
+            name: "encryption-purge-session".into(),
+            params: serde_json::json!({ "sessionIds": ids }),
+        })
+        .await;
+}
+
 /// Creates a session and returns the response that sets its cookie.
 async fn start_session(state: &AppState, account: AccountRow, client: String) -> Result<Response> {
     let token = random::token();
@@ -230,13 +258,15 @@ async fn start_session(state: &AppState, account: AccountRow, client: String) ->
     let csrf_token = random::token();
     let now = state.now();
     let (id, csrf, c) = (account.id, csrf_token.clone(), client.clone());
-    state
+    let expired = state
         .store
         .run(move |conn| {
-            store::expire_sessions(conn, now - IDLE_SECONDS, now - ABSOLUTE_SECONDS)?;
-            store::insert_session(conn, &token_hash, id, &csrf, now, &c)
+            let expired = store::expire_sessions(conn, now - IDLE_SECONDS, now - ABSOLUTE_SECONDS)?;
+            store::insert_session(conn, &token_hash, id, &csrf, now, &c)?;
+            Ok(expired)
         })
         .await?;
+    purge_encryption_sessions(state, &expired).await;
     audit(state, Some(account.name.clone()), "sign-in", client, "ok").await;
     let body = LoginResponse::SignedIn {
         session: Session {
@@ -495,12 +525,20 @@ async fn logout(
     signed_in: SignedIn,
 ) -> Result<Response> {
     let hash = signed_in.token_hash;
+    let session_id = data_encoding::HEXLOWER.encode(&hash);
     let _ = state
         .system
         .call(crate::system::Call::Automation {
             actor: signed_in.account.name.clone(),
-            session: data_encoding::HEXLOWER.encode(&hash),
+            session: session_id.clone(),
             request: serde_json::json!({"action":"logout"}),
+        })
+        .await;
+    let _ = state
+        .system
+        .call(crate::system::Call::Query {
+            name: "encryption-purge-session".into(),
+            params: serde_json::json!({ "sessionId": session_id }),
         })
         .await;
     state
@@ -563,13 +601,14 @@ async fn change_password(
     password::check_new(&req.new_password)?;
     let hash = state.hasher.hash(req.new_password).await?;
     let (id, keep) = (signed_in.account.id, signed_in.token_hash);
-    state
+    let deleted = state
         .store
         .run(move |conn| {
             store::set_password(conn, id, &hash)?;
             store::delete_other_sessions(conn, id, &keep)
         })
         .await?;
+    purge_encryption_sessions(&state, &deleted).await;
     audit(
         &state,
         Some(signed_in.account.name),

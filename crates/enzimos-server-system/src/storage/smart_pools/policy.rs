@@ -353,7 +353,10 @@ pub fn validate_policy(
         }
         for id in &cache.members {
             if !super::records::guid(id) {
-                push("invalid-member-id", format!("Invalid cache disk identity {id}"));
+                push(
+                    "invalid-member-id",
+                    format!("Invalid cache disk identity {id}"),
+                );
                 continue;
             }
             let known_active = active_members.contains(id);
@@ -388,11 +391,14 @@ pub fn validate_policy(
             );
         }
         if let Some(bs) = cache.block_size_bytes
-            && (!(MIN_CACHE_BLOCK_BYTES..=MAX_CACHE_BLOCK_BYTES).contains(&bs) || bs % (32 * 1024) != 0)
+            && (!(MIN_CACHE_BLOCK_BYTES..=MAX_CACHE_BLOCK_BYTES).contains(&bs)
+                || bs % (32 * 1024) != 0)
         {
             push(
                 "invalid-cache-block-size",
-                format!("Cache block size must be a 32 KiB multiple between 64 KiB and 512 KiB (got {bs} B)"),
+                format!(
+                    "Cache block size must be a 32 KiB multiple between 64 KiB and 512 KiB (got {bs} B)"
+                ),
             );
         }
         if let Some(sz) = cache.size_bytes {

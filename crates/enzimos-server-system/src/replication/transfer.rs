@@ -60,6 +60,14 @@ fn due(l: &Link) -> Result<Value> {
         Ok(json!(jobs))
     })
 }
+// The durable intent precedes the locked envelope read. The send keeps this
+// generation fenced across process restarts and resumable stream boundaries.
+pub(super) fn pins_wrapping_key(job: &Job, pool: &str) -> bool {
+    job.source.raw
+        && job.source.dataset.split('/').next() == Some(pool)
+        && (job.intent.is_some() || job.sending.is_some())
+}
+
 static CREATING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 fn prepare(l: &Link, k: &str, v: &Value) -> Result<Value> {
     let _creation = CREATING.try_lock().map_err(|_| deny())?;
@@ -86,6 +94,13 @@ fn prepare(l: &Link, k: &str, v: &Value) -> Result<Value> {
     })?;
     if let Some(key) = &j.sending {
         let tx = j.pins.last().filter(|t| t.id == *key).ok_or_else(deny)?;
+        if j.source.raw {
+            crate::storage::pool_crypto::verify_encryption_root_envelope_for_send(
+                &j.source.dataset,
+                tx.recovery_envelope.as_deref().ok_or_else(deny)?,
+            )
+            .map_err(|_| deny())?;
+        }
         return Ok(json!(tx));
     }
     j.source.check(&j.limits, &j.pins, true)?;
@@ -98,6 +113,26 @@ fn prepare(l: &Link, k: &str, v: &Value) -> Result<Value> {
         live.intent = Some(key.clone());
         Ok(())
     })?;
+    let recovery_envelope = if j.source.raw {
+        match crate::storage::pool_crypto::read_encryption_root_envelope(&j.source.dataset)
+            .and_then(|(_, env)| env.encode_property())
+        {
+            Ok(encoded) => Some(encoded),
+            Err(_) => {
+                transaction(|db| {
+                    let live = db.jobs.get_mut(k).ok_or_else(deny)?;
+                    if live.intent.as_ref() == Some(&key) {
+                        live.intent = None;
+                        live.status = "Recovery envelope unavailable".into();
+                    }
+                    Ok(())
+                })?;
+                return Err(deny());
+            }
+        }
+    } else {
+        None
+    };
     let end = j.source.create_pin(&key)?;
     let t = Transfer {
         id: key.clone(),
@@ -105,6 +140,7 @@ fn prepare(l: &Link, k: &str, v: &Value) -> Result<Value> {
         base: j.pins.last().map(|t| t.end),
         end,
         created: now() as u64,
+        recovery_envelope,
     };
     let accepted = transaction(|db| {
         let live = db
@@ -139,6 +175,14 @@ fn sender(l: &Link, k: &str, v: &Value, a: &str) -> Result<Value> {
     match a {
         "start" => {
             j.source.check(&j.limits, &j.pins, false)?;
+            if j.source.raw {
+                let expected = tx.recovery_envelope.as_deref().ok_or_else(deny)?;
+                crate::storage::pool_crypto::verify_encryption_root_envelope_for_send(
+                    &j.source.dataset,
+                    expected,
+                )
+                .map_err(|_| deny())?;
+            }
             let name = j.source.snapshot(&tx.id)?;
             if snapshot_guid(&name)? != tx.end {
                 return Err(deny());
@@ -186,6 +230,14 @@ fn sender(l: &Link, k: &str, v: &Value, a: &str) -> Result<Value> {
         }
         "heartbeat" => pipes::touch(&tx.id, &j.generation)?,
         "permit" => {
+            if j.source.raw {
+                let expected = tx.recovery_envelope.as_deref().ok_or_else(deny)?;
+                crate::storage::pool_crypto::verify_encryption_root_envelope_for_send(
+                    &j.source.dataset,
+                    expected,
+                )
+                .map_err(|_| deny())?;
+            }
             return transaction(|db| {
                 let j = job(db, l, k)?;
                 let challenge = field(v, "challenge")?;
@@ -242,6 +294,30 @@ fn finish_received(
     snap: &str,
 ) -> Result<Value> {
     dest.verify(Some(b.raw))?;
+    if b.raw {
+        let encoded = tx.recovery_envelope.as_deref().ok_or_else(deny)?;
+        let env = crate::storage::encryption::RecoveryEnvelope::decode_property(encoded)
+            .map_err(|_| deny())?;
+        if env.source_pool_guid != b.pool_guid.to_string() {
+            return Err(deny());
+        }
+        let child = dest.child()?;
+        let prop_arg = format!(
+            "{}={}",
+            crate::storage::encryption::ZFS_ENVELOPE_PROP,
+            encoded
+        );
+        zfs(&["set", &prop_arg, &child])?;
+        zfs(&["set", &prop_arg, snap])?;
+        let readback = crate::storage::pool_crypto::read_zfs_envelope_prop(
+            snap,
+            crate::storage::encryption::ZFS_ENVELOPE_PROP,
+        )
+        .map_err(|_| deny())?;
+        if readback != env {
+            return Err(deny());
+        }
+    }
     if snapshot_guid(snap)? != tx.end {
         return Err(deny());
     }
@@ -491,6 +567,7 @@ pub fn watch() {
                         end,
                         base: None,
                         created: now() as u64,
+                        recovery_envelope: None,
                     });
                 }
                 live.intent = None;
@@ -661,6 +738,19 @@ mod tests {
         );
     }
 
+    #[test]
+    fn raw_intent_and_resumable_send_pin_only_their_own_pool() {
+        let (mut job, tx) = fence_job(false);
+        assert!(!pins_wrapping_key(&job, "tank"));
+        job.source.raw = true;
+        assert!(pins_wrapping_key(&job, "tank"));
+        assert!(!pins_wrapping_key(&job, "tan"));
+        job.sending = None;
+        assert!(!pins_wrapping_key(&job, "tank"));
+        job.intent = Some(tx.id);
+        assert!(pins_wrapping_key(&job, "tank"));
+    }
+
     fn fence_job(permitted: bool) -> (Job, Transfer) {
         let generation = "a".repeat(32);
         let tx = Transfer {
@@ -669,6 +759,7 @@ mod tests {
             base: None,
             end: 99,
             created: 500,
+            recovery_envelope: None,
         };
         let target = "c".repeat(32);
         let job = Job {

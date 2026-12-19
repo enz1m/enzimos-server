@@ -1613,6 +1613,10 @@ mod tests {
             uuid: String::new(),
             datasets: vec![],
             array: None,
+            encrypted: false,
+            tpm_auto_unlock: false,
+            pool_guid: String::new(),
+            luks_members: Vec::new(),
         }
     }
 

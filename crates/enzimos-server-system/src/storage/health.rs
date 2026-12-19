@@ -556,6 +556,10 @@ mod tests {
                 parity_mode: "snapraid".into(),
                 parity_disk: None,
             }),
+            encrypted: false,
+            tpm_auto_unlock: false,
+            pool_guid: String::new(),
+            luks_members: Vec::new(),
         };
         assert_eq!(
             name_disks(&pool, "Disk 'd2' is not mounted. Disk 'd11' too."),

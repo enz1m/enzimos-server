@@ -215,6 +215,17 @@
   let kind = $state("zfs");
   let layout = $state("mirror");
   let chosen = $state<string[]>([]);
+  let encryptPool = $state(false);
+  let tpmAutoUnlock = $state(true);
+  let encPassphrase = $state("");
+  let prepId = $state("");
+  let recoveryKey = $state("");
+  let prepConfirmed = $state(false);
+  let recoveryModalOpen = $state(false);
+  let confirmLastTwo = $state("");
+  let recoveryError = $state("");
+  let preparingKey = $state(false);
+  let confirmingKey = $state(false);
   const minimum: Record<string, number> = { single: 1, mirror: 2, raidz1: 3, raidz2: 4 };
   const layouts = $derived(
     (kind === "zfs" ? ["mirror", "raidz1", "raidz2", "single"] : ["mirror", "single"]).map((value) => ({
@@ -231,7 +242,61 @@
     kind = "zfs";
     layout = empty.length >= 2 ? "mirror" : "single";
     chosen = [];
+    encryptPool = false;
+    tpmAutoUnlock = true;
+    encPassphrase = "";
+    prepId = "";
+    recoveryKey = "";
+    prepConfirmed = false;
+    confirmLastTwo = "";
+    recoveryError = "";
     creating = true;
+  }
+  async function generateKey() {
+    preparingKey = true;
+    recoveryError = "";
+    try {
+      const res = await api.prepareEncryption(encPassphrase || undefined);
+      prepId = res.prepId;
+      recoveryKey = res.recoveryKey;
+      prepConfirmed = false;
+      confirmLastTwo = "";
+      recoveryModalOpen = true;
+    } catch (e) {
+      showToast("error", describe(e));
+    } finally {
+      preparingKey = false;
+    }
+  }
+  async function confirmKey() {
+    if (!prepId || !confirmLastTwo.trim()) return;
+    confirmingKey = true;
+    recoveryError = "";
+    try {
+      await api.confirmEncryption(prepId, confirmLastTwo.trim());
+      prepConfirmed = true;
+      recoveryModalOpen = false;
+      showToast("success", t("pool-recovery-confirmed"));
+    } catch (e) {
+      recoveryError = describe(e);
+    } finally {
+      confirmingKey = false;
+    }
+  }
+  function copyRecoveryKey() {
+    if (!recoveryKey) return;
+    void navigator.clipboard?.writeText(recoveryKey);
+    showToast("success", t("pool-recovery-copied"));
+  }
+  function downloadRecoveryKey() {
+    if (!recoveryKey) return;
+    const blob = new Blob([`enzimOS Server Pool Recovery Key (${name || "pool"})\n\n${recoveryKey}\n`], { type: "text/plain" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${name || "pool"}-recovery-key.txt`;
+    a.click();
+    URL.revokeObjectURL(url);
   }
   function toggle(id: string) {
     chosen = chosen.includes(id) ? chosen.filter((c) => c !== id) : [...chosen, id];
@@ -253,9 +318,18 @@
   let parityOpen = $state(false);
   const healthTone = (h: string) => (h === "online" ? "success" : h === "degraded" || h === "locked" ? "warning" : "error");
 
-  // Unlocking an encrypted array after a start.
+  // Unlocking an encrypted array or pool after a start.
   let unlockPool = $state<Pool | null>(null);
   let unlockOpen = $state(false);
+  let resealPool = $state<Pool | null>(null);
+  let resealOpen = $state(false);
+  const isLocked = (p: Pool) => Boolean(p.locked) || p.health === "locked";
+  function lockReasonText(p: Pool): string {
+    if (p.kind === "array") return t("pool-locked-hint", { name: p.name });
+    const key = p.lockReason ? `pool-lock-reason-${p.lockReason}` : "pool-lock-reason-default";
+    const resolved = t(key, { name: p.name });
+    return resolved === key ? t("pool-lock-reason-default", { name: p.name }) : resolved;
+  }
 
   // Replacing a missing or failing disk.
   let replacePool = $state<Pool | null>(null);
@@ -323,6 +397,29 @@
     ];
   }
   $effect(() => {
+    if (preview === "encrypt-create") {
+      untrack(() => {
+        name = "vault";
+        kind = "zfs";
+        layout = "mirror";
+        chosen = empty.slice(0, 2).map((d) => d.disk.id);
+        encryptPool = true;
+        tpmAutoUnlock = true;
+        prepConfirmed = false;
+        creating = true;
+      });
+      return;
+    }
+    if (preview === "encrypt-confirm") {
+      untrack(() => {
+        name = "vault";
+        recoveryKey = "bcdefghj-klnrtuvb-cdefghjk-lnrtuvbc-defghjkl-nrtuvbcd-efghjkln-rtuvbcde";
+        prepId = "preview";
+        confirmLastTwo = "efghjkln-rtuvbcde";
+        recoveryModalOpen = true;
+      });
+      return;
+    }
     const first = untrack(() => storage.pools[0]);
     if (!preview || !first) return;
     untrack(() => (preview === "chooser" ? choose(first) : startChange(first, preview as ChangeMode)));
@@ -405,16 +502,21 @@
 
 {#each storage.pools as pool (pool.name)}
   <Section title={pool.name} description={t("pool-summary", { kind: t(`kind-${pool.kind}`), layout: t(`layout-${pool.layout}`), disks: dataDisks(pool) })}>
-    <Row icon="database" title={pool.health === "locked" ? t("pool-size-locked") : t("pool-usage", { used: bytes(pool.usedBytes), size: bytes(pool.sizeBytes) })} subtitle={pool.path}>
+    <Row icon="database" title={isLocked(pool) ? t("pool-size-locked") : t("pool-usage", { used: bytes(pool.usedBytes), size: bytes(pool.sizeBytes) })} subtitle={pool.path}>
       {#snippet trailing()}
-        {#if pool.parity?.mode === "none" && pool.health === "online"}
+        {#if pool.encrypted}
+          <Badge>{t("pool-encrypted-badge")}</Badge>
+        {/if}
+        {#if isLocked(pool)}
+          <Badge tone="warning">{t("health-pool-locked")}</Badge>
+        {:else if pool.parity?.mode === "none" && pool.health === "online"}
           <Badge tone="warning">{t("array-unprotected")}</Badge>
         {:else}
           <Badge tone={healthTone(pool.health)}>{t(`health-pool-${pool.health}`)}</Badge>
         {/if}
       {/snippet}
     </Row>
-    {#if pool.health !== "locked"}<div class="meter"><Meter label={pool.name} value={pool.usedBytes} max={Math.max(pool.sizeBytes, 1)} /></div>{/if}
+    {#if !isLocked(pool)}<div class="meter"><Meter label={pool.name} value={pool.usedBytes} max={Math.max(pool.sizeBytes, 1)} /></div>{/if}
     {#if pool.activity}
       <Row icon="refresh-cw" title={t("pool-activity")} subtitle={pool.activity} />
     {/if}
@@ -432,9 +534,14 @@
         {/snippet}
       </Row>
     {/each}
-    {#if pool.health === "locked"}
-      <Row icon="lock" title={t("pool-locked")} subtitle={t("pool-locked-hint", { name: pool.name })}>
-        {#snippet trailing()}<Button variant="primary" onclick={() => { unlockPool = pool; unlockOpen = true; }}>{t("pool-unlock")}</Button>{/snippet}
+    {#if isLocked(pool)}
+      <Row icon="lock" title={t("pool-locked")} subtitle={lockReasonText(pool)}>
+        {#snippet trailing()}
+          {#if pool.encrypted && pool.kind !== "array"}
+            <Button variant="ghost" onclick={() => { resealPool = pool; resealOpen = true; }}>{t("pool-reseal-tpm")}</Button>
+          {/if}
+          <Button variant="primary" onclick={() => { unlockPool = pool; unlockOpen = true; }}>{t("pool-unlock")}</Button>
+        {/snippet}
       </Row>
     {/if}
     {#each pool.replaceable as id (id)}
@@ -486,7 +593,7 @@
         {#snippet trailing()}{dataset.usedBytes ? bytes(dataset.usedBytes) : ""}{/snippet}
       </Row>
     {/each}
-    {#if pool.health !== "locked"}
+    {#if !isLocked(pool)}
       <div class="footer">
         <Button variant="ghost" icon="plus" onclick={() => startDataset(pool)}>{t("dataset-new")}</Button>
         {#if changes(pool).length}<Button variant="ghost" icon="sliders-horizontal" onclick={() => choose(pool)}>{t("pool-change")}</Button>{/if}
@@ -503,7 +610,7 @@
   confirm={t("pool-create-confirm", { count: chosen.length })}
   destructive
   done={t("pool-created", { name })}
-  request={() => (NAME.test(name) && disksOk && chosen.every(id=>empty.some(d=>d.disk.id===id)) ? { operation: "pool-create", params: { kind, name, layout, disks: chosen } } : null)}
+  request={() => (NAME.test(name) && disksOk && chosen.every(id=>empty.some(d=>d.disk.id===id)) && (!encryptPool || (Boolean(prepId) && prepConfirmed)) ? { operation: "pool-create", params: { kind, name, layout, disks: chosen, ...(encryptPool ? { encrypted: true, tpmAutoUnlock, prepId } : {}) } } : null)}
   ondone={onchanged}
 >
   {#snippet form()}
@@ -512,6 +619,29 @@
       <div class="line"><span>{t("pool-filesystem")}</span><Segmented label={t("pool-filesystem")} bind:value={kind} options={[{ value: "zfs", label: "ZFS" }, { value: "btrfs", label: "btrfs" }]} /></div>
       <div class="line"><span>{t("pool-layout")}</span><Select label={t("pool-layout")} bind:value={layout} options={layouts} /></div>
       <p class="hint">{t(`layout-${layout}-hint`)}</p>
+      <div class="enc-box">
+        <label class="enc-toggle">
+          <input type="checkbox" bind:checked={encryptPool} onchange={() => { prepId = ""; recoveryKey = ""; prepConfirmed = false; }} />
+          <span>{t("pool-encrypt")}</span>
+        </label>
+        <p class="enc-hint">{t("pool-encrypt-hint")}</p>
+        {#if encryptPool}
+          <label class="enc-toggle">
+            <input type="checkbox" bind:checked={tpmAutoUnlock} />
+            <span>{t("pool-tpm-auto")}</span>
+          </label>
+          <p class="enc-notice">{t("pool-tpm-boundary")}</p>
+          <TextField label={t("pool-passphrase-optional")} type="password" bind:value={encPassphrase} hint={t("pool-passphrase-hint")} />
+          <div class="enc-key-row">
+            {#if prepConfirmed}
+              <Badge tone="success">{t("pool-recovery-confirmed")}</Badge>
+              <Button variant="ghost" disabled={preparingKey} onclick={generateKey}>{t("pool-recovery-generate")}</Button>
+            {:else}
+              <Button variant="primary" disabled={preparingKey} onclick={generateKey}>{t("pool-recovery-generate")}</Button>
+            {/if}
+          </div>
+        {/if}
+      </div>
       <fieldset>
         <legend>{t("pool-disks", { count: minimum[layout] })}</legend>
         {#each empty as d (d.disk.id)}
@@ -562,11 +692,43 @@
 <UnlockDialog
   bind:open={unlockOpen}
   title={t("pool-unlock-title", { name: unlockPool?.name ?? "" })}
-  body={t("pool-unlock-body")}
+  body={unlockPool?.encrypted && unlockPool?.kind !== "array" ? t("pool-unlock-encrypted-body") : t("pool-unlock-body")}
   confirm={t("pool-unlock-confirm")}
-  unlock={(passphrase) => api.unlockPool(unlockPool?.name ?? "", passphrase)}
+  unlock={(secret) => (unlockPool?.encrypted && unlockPool?.kind !== "array" ? api.unlockEncryptedPool(unlockPool.name, secret) : api.unlockPool(unlockPool?.name ?? "", secret))}
   ondone={onchanged}
 />
+
+<UnlockDialog
+  bind:open={resealOpen}
+  title={t("pool-reseal-title", { name: resealPool?.name ?? "" })}
+  body={t("pool-reseal-body")}
+  confirm={t("pool-reseal-confirm")}
+  unlock={(recoveryKey) => api.resealPoolTpm(resealPool?.name ?? "", recoveryKey)}
+  ondone={() => { showToast("success", t("pool-reseal-done", { name: resealPool?.name ?? "" })); onchanged(); }}
+/>
+
+<Dialog bind:open={recoveryModalOpen} wide title={t("pool-recovery-title")}>
+  <div class="form">
+    <p class="enc-warning">{t("pool-recovery-warning")}</p>
+    <div class="recovery-key-box">
+      <code>{recoveryKey}</code>
+    </div>
+    <div class="enc-key-row">
+      <Button variant="ghost" icon="copy" onclick={copyRecoveryKey}>{t("pool-recovery-copy")}</Button>
+      <Button variant="ghost" icon="download" onclick={downloadRecoveryKey}>{t("pool-recovery-download")}</Button>
+    </div>
+    <TextField
+      label={t("pool-recovery-confirm-label")}
+      bind:value={confirmLastTwo}
+      hint={t("pool-recovery-confirm-hint")}
+      error={recoveryError || undefined}
+    />
+  </div>
+  {#snippet actions()}
+    <Button onclick={() => (recoveryModalOpen = false)}>{t("cancel")}</Button>
+    <Button variant="primary" disabled={confirmingKey || !confirmLastTwo.trim()} onclick={confirmKey}>{t("pool-recovery-confirm-btn")}</Button>
+  {/snippet}
+</Dialog>
 
 <ChangeDialog
   bind:open={replaceOpen} guard={stamp}
@@ -643,4 +805,12 @@
   .disk { display: grid; grid-template-columns: auto 1fr; column-gap: var(--enz-space-4); align-items: center; padding: var(--enz-space-3) var(--enz-space-4); border-radius: var(--enz-shape-row); background: var(--enz-surface); cursor: pointer; }
   .disk input { accent-color: var(--enz-accent); width: 16px; height: 16px; margin: 0; }
   .disk .detail { grid-column: 2; font-size: var(--enz-text-label); color: var(--enz-text-muted); }
+  .enc-box { display: flex; flex-direction: column; gap: var(--enz-space-3); padding: var(--enz-space-4); border-radius: var(--enz-shape-row); background: var(--enz-surface); border: var(--enz-stroke-hairline) solid var(--enz-border); }
+  .enc-toggle { display: flex; align-items: center; gap: var(--enz-space-3); font-weight: var(--enz-weight-medium); cursor: pointer; }
+  .enc-toggle input { accent-color: var(--enz-accent); width: 16px; height: 16px; margin: 0; }
+  .enc-hint, .enc-notice { margin: 0; font-size: var(--enz-text-footnote); color: var(--enz-text-muted); }
+  .enc-notice { padding: var(--enz-space-3); border-radius: var(--enz-shape-row); background: var(--enz-tone-warning-bg, var(--enz-surface-raised)); color: var(--enz-text); border-left: 3px solid var(--enz-tone-warning-fg); }
+  .enc-warning { margin: 0; padding: var(--enz-space-3) var(--enz-space-4); border-radius: var(--enz-shape-row); background: var(--enz-tone-warning-bg, var(--enz-surface-raised)); color: var(--enz-text); border-left: 3px solid var(--enz-tone-warning-fg); font-size: var(--enz-text-footnote); }
+  .enc-key-row { display: flex; align-items: center; gap: var(--enz-space-3); flex-wrap: wrap; }
+  .recovery-key-box { padding: var(--enz-space-4); border-radius: var(--enz-shape-row); background: var(--enz-surface); border: var(--enz-stroke-hairline) solid var(--enz-border); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.95rem; letter-spacing: 0.04em; word-break: break-all; user-select: all; }
 </style>

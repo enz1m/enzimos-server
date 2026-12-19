@@ -29,6 +29,9 @@ pub const GUEST: &str = "enzimos-guest";
 /// Marks system users this server created.
 pub const COMMENT: &str = "enzimOS Server account";
 const SMB_CONF: &str = "/etc/samba/smb.conf";
+/// Runtime-only share stanzas under tmpfs `/run`: always empty after reboot so
+/// stale exports for locked encrypted pools can never be served before unlock.
+pub const RUNTIME_SHARES_CONF: &str = "/run/enzimos-server/smb-shares.conf";
 
 /// Account names, as the API accepts them.
 pub fn valid_user(name: &str) -> bool {
@@ -201,19 +204,84 @@ fn invalid_smart_include_is_omitted() {
     assert!(!smart_include(link.to_str().unwrap()));
 }
 
-/// Writes `smb.conf` from the durable and imported shares and makes Samba
-/// use it: running while there are shares, stopped otherwise.
+/// Filters durable shares to those whose backing pool is unlocked and (for
+/// encrypted pools) whose exact dataset/subvolume is mounted.
+pub fn eligible_shares(state: &StateFiles) -> Result<Vec<ShareConfig>, Refusal> {
+    let durable = state.durable_checked()?;
+    let runtime = state.runtime();
+    let mut out = Vec::new();
+    for share in durable.shares {
+        let pool_name = share.source.split('/').next().unwrap_or("");
+        if runtime.locked_pools.contains_key(pool_name) {
+            continue;
+        }
+        if let Some(pool) = durable.pools.iter().find(|p| p.name == pool_name)
+            && pool.encrypted
+            && !super::mounted_exactly_in(&durable.pools, &share.source, &share.path)
+        {
+            continue;
+        }
+        out.push(share);
+    }
+    out.extend(runtime.imports.into_iter().flat_map(|i| i.shares));
+    Ok(out)
+}
+
+/// Refreshes runtime SMB and NFS exports for verified unlocked pools only.
+pub fn sync_runtime_exports(state: &StateFiles) -> Result<(), Refusal> {
+    let eligible = eligible_shares(state)?;
+    apply(state)?;
+    super::nfs::apply(&eligible)?;
+    Ok(())
+}
+
+/// Writes the tmpfs runtime SMB share include and NFS exports during early boot
+/// (`enzimos-server-pool-unlock.service`, ordered `Before=smb.service nfsv4-server.service`).
+/// Deliberately does NOT call `systemctl` so it never deadlocks boot ordering.
+pub fn sync_runtime_exports_at_boot(state: &StateFiles) -> Result<(), Refusal> {
+    let shares = eligible_shares(state)?;
+    let full = render(&shares);
+    let share_stanzas = match full.find("\n[") {
+        Some(idx) => &full[idx + 1..],
+        None => "",
+    };
+    let _ = std::fs::create_dir_all("/run/enzimos-server");
+    let tmp_rt = format!("{RUNTIME_SHARES_CONF}.new");
+    std::fs::write(&tmp_rt, share_stanzas)
+        .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
+    std::fs::rename(&tmp_rt, RUNTIME_SHARES_CONF)
+        .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
+    super::nfs::write_runtime_exports(&shares)?;
+    Ok(())
+}
+
+/// Writes `smb.conf` (global + include of tmpfs `RUNTIME_SHARES_CONF`) and makes
+/// Samba use it: running while there are verified unlocked shares, stopped otherwise.
 pub fn apply(state: &StateFiles) -> Result<(), Refusal> {
     apply_config(state).map(drop)
 }
 
 pub(super) fn apply_config(state: &StateFiles) -> Result<bool, Refusal> {
-    let mut shares = state.durable_checked()?.shares;
+    let shares = eligible_shares(state)?;
     for share in &shares {
-        crate::apps::boundary::check_share(state, Path::new(&share.path))?;
+        if !share.read_only {
+            crate::apps::boundary::check_share(state, Path::new(&share.path))?;
+        }
     }
-    shares.extend(state.runtime().imports.into_iter().flat_map(|i| i.shares));
-    let mut config = render(&shares);
+    // Render share stanzas into tmpfs so reboot always starts with zero stale exports.
+    let full = render(&shares);
+    let (global_part, share_stanzas) = match full.find("\n[") {
+        Some(idx) => (&full[..=idx], &full[idx + 1..]),
+        None => (full.as_str(), ""),
+    };
+    let _ = std::fs::create_dir_all("/run/enzimos-server");
+    let tmp_rt = format!("{RUNTIME_SHARES_CONF}.new");
+    std::fs::write(&tmp_rt, share_stanzas)
+        .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
+    std::fs::rename(&tmp_rt, RUNTIME_SHARES_CONF)
+        .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
+
+    let mut config = format!("{global_part}\tinclude = {RUNTIME_SHARES_CONF}\n");
     let include = super::smart_pools::readiness::INCLUDE;
     let mut smart = smart_include(include);
     let temporary = format!("{SMB_CONF}.new");

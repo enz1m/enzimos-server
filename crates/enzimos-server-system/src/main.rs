@@ -97,6 +97,17 @@ async fn main() -> ExitCode {
                     ExitCode::FAILURE
                 };
             }
+            "--unlock-pools" => {
+                return match enzimos_server_system::storage::pool_crypto::unlock_all_at_boot(
+                    &StateFiles::system(),
+                ) {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(e) => {
+                        eprintln!("{}: {}", e.0, e.1);
+                        ExitCode::FAILURE
+                    }
+                };
+            }
             _ => {}
         }
         match (arg.as_str(), args.next()) {
@@ -401,6 +412,24 @@ async fn main() -> ExitCode {
                 .with(queries::Snapshots {
                     state: storage.clone(),
                 })
+                .with(queries::EncryptionPrepare)
+                .with(queries::EncryptionConfirm)
+                .with(queries::EncryptionPurgeSession)
+                .with(queries::PoolUnlock {
+                    state: storage.clone(),
+                })
+                .with(queries::PoolResealTpm {
+                    state: storage.clone(),
+                })
+                .with(queries::PoolRotateKey {
+                    state: storage.clone(),
+                })
+                .with(queries::PoolRecoverZfs {
+                    state: storage.clone(),
+                })
+                .with(queries::ReplicationRestoreEncrypted {
+                    state: storage.clone(),
+                })
                 .with(vms::queries::VmsQuery(vms.clone()))
                 .with(vms::queries::VmQuery(vms.clone()))
                 .with(vms::queries::HostQuery(vms.clone()))
@@ -556,6 +585,13 @@ async fn main() -> ExitCode {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             let _ = tokio::task::spawn_blocking(enzimos_server_system::automation::terminal::reap)
                 .await;
+        }
+    });
+    tokio::spawn(async {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+        loop {
+            interval.tick().await;
+            enzimos_server_system::storage::encryption::PENDING_SECRETS.sweep_expired();
         }
     });
     let schedule = tokio::spawn(async move {

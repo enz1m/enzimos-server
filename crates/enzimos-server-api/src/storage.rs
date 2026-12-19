@@ -3,6 +3,8 @@
 //! the API passes the reviewed plan's digest back unchanged.
 
 use axum::extract::{Path, Query, State};
+use axum::http::{HeaderValue, header};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use enzimos_server_protocol::{
@@ -166,6 +168,349 @@ pub fn routes() -> Router<AppState> {
         .route("/storage/unraid/lock", post(lock_unraid))
         .route("/storage/pools/{name}/unlock", post(unlock_pool))
         .route("/storage/datasets/unlock", post(unlock_dataset))
+        .merge(
+            Router::new()
+                .route("/storage/encryption/prepare", post(encryption_prepare))
+                .route("/storage/encryption/confirm", post(encryption_confirm))
+                .route(
+                    "/storage/pools/{name}/unlock-encrypted",
+                    post(unlock_encrypted_pool),
+                )
+                .route("/storage/pools/{name}/reseal-tpm", post(reseal_pool_tpm))
+                .route("/storage/pools/{name}/rotate-key", post(rotate_pool_key))
+                .route("/storage/pools/recover-zfs", post(recover_zfs_pool))
+                .route(
+                    "/storage/replication/restore-encrypted",
+                    post(restore_encrypted_replica),
+                )
+                .layer(axum::middleware::from_fn(secret_route_guard)),
+        )
+}
+
+/// Middleware on all secret-bearing routes:
+/// 1. Verifies runtime secret-handling hardening (swap, dumpable, RLIMIT_CORE) in the API process.
+/// 2. Forces `Cache-Control: no-store` on EVERY response, including 4xx/5xx errors.
+async fn secret_route_guard(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    if let Err(e) = enzimos_server_system::storage::encryption::check_secret_environment() {
+        let mut resp = Error::bad_request(e.0, e.1).into_response();
+        resp.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return resp;
+    }
+    let mut resp = next.run(req).await;
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+fn no_store_json(value: serde_json::Value) -> Response {
+    let mut resp = Json(value).into_response();
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+fn valid_pool_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EncryptionPrepareRequest {
+    #[serde(default)]
+    passphrase: Option<String>,
+}
+
+async fn encryption_prepare(
+    State(state): State<AppState>,
+    Admin(signed_in): Admin,
+    Client(client): Client,
+    Json(req): Json<EncryptionPrepareRequest>,
+) -> Result<Response> {
+    if let Some(p) = &req.passphrase
+        && p.len() > 512
+    {
+        return Err(Error::bad_request(
+            "request-invalid",
+            "passphrase must be at most 512 bytes",
+        ));
+    }
+    let session_id = data_encoding::HEXLOWER.encode(&signed_in.token_hash);
+    let result = state
+        .system
+        .call(Call::Query {
+            name: "encryption-prepare".into(),
+            params: json!({
+                "actor": signed_in.account.name,
+                "sessionId": session_id,
+                "passphrase": req.passphrase,
+            }),
+        })
+        .await;
+    let outcome = if result.is_ok() { "ok" } else { "refused" };
+    audit(
+        &state,
+        Some(signed_in.account.name),
+        "encryption-prepare",
+        client,
+        outcome,
+    )
+    .await;
+    Ok(no_store_json(result?))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EncryptionConfirmRequest {
+    prep_id: String,
+    last_two_groups: String,
+}
+
+async fn encryption_confirm(
+    State(state): State<AppState>,
+    Admin(signed_in): Admin,
+    Client(client): Client,
+    Json(req): Json<EncryptionConfirmRequest>,
+) -> Result<Response> {
+    let session_id = data_encoding::HEXLOWER.encode(&signed_in.token_hash);
+    let result = state
+        .system
+        .call(Call::Query {
+            name: "encryption-confirm".into(),
+            params: json!({
+                "prepId": req.prep_id,
+                "actor": signed_in.account.name,
+                "sessionId": session_id,
+                "lastTwoGroups": req.last_two_groups,
+            }),
+        })
+        .await;
+    let outcome = if result.is_ok() { "ok" } else { "refused" };
+    audit(
+        &state,
+        Some(signed_in.account.name),
+        "encryption-confirm",
+        client,
+        outcome,
+    )
+    .await;
+    Ok(no_store_json(result?))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EncryptedUnlockRequest {
+    secret: String,
+}
+
+async fn unlock_encrypted_pool(
+    State(state): State<AppState>,
+    Admin(signed_in): Admin,
+    Client(client): Client,
+    Path(name): Path<String>,
+    Json(req): Json<EncryptedUnlockRequest>,
+) -> Result<Response> {
+    if !valid_pool_name(&name) {
+        return Err(Error::bad_request("request-invalid", "not a pool name"));
+    }
+    if req.secret.is_empty() || req.secret.len() > 512 {
+        return Err(Error::bad_request(
+            "request-invalid",
+            "secret must be 1 to 512 bytes",
+        ));
+    }
+    let result = state
+        .system
+        .call(Call::Query {
+            name: "pool-unlock".into(),
+            params: json!({ "name": name, "secret": req.secret }),
+        })
+        .await;
+    let outcome = if result.is_ok() { "ok" } else { "refused" };
+    audit(
+        &state,
+        Some(signed_in.account.name),
+        "pool-unlock",
+        client,
+        outcome,
+    )
+    .await;
+    Ok(no_store_json(result?))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ResealTpmRequest {
+    recovery_key: String,
+}
+
+async fn reseal_pool_tpm(
+    State(state): State<AppState>,
+    Admin(signed_in): Admin,
+    Client(client): Client,
+    Path(name): Path<String>,
+    Json(req): Json<ResealTpmRequest>,
+) -> Result<Response> {
+    if !valid_pool_name(&name) {
+        return Err(Error::bad_request("request-invalid", "not a pool name"));
+    }
+    let result = state
+        .system
+        .call(Call::Query {
+            name: "pool-reseal-tpm".into(),
+            params: json!({ "name": name, "recoveryKey": req.recovery_key }),
+        })
+        .await;
+    let outcome = if result.is_ok() { "ok" } else { "refused" };
+    audit(
+        &state,
+        Some(signed_in.account.name),
+        "pool-reseal-tpm",
+        client,
+        outcome,
+    )
+    .await;
+    Ok(no_store_json(result?))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RotateKeyRequest {
+    recovery_key: String,
+    #[serde(default)]
+    prep_id: Option<String>,
+    #[serde(default = "default_true")]
+    rotate_wrapping_key: bool,
+    #[serde(default)]
+    retire_passphrase: bool,
+    #[serde(default)]
+    retire_tpm: bool,
+    #[serde(default)]
+    current_passphrase: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+async fn rotate_pool_key(
+    State(state): State<AppState>,
+    Admin(signed_in): Admin,
+    Client(client): Client,
+    Path(name): Path<String>,
+    Json(req): Json<RotateKeyRequest>,
+) -> Result<Response> {
+    if !valid_pool_name(&name) {
+        return Err(Error::bad_request("request-invalid", "not a pool name"));
+    }
+    let session_id = data_encoding::HEXLOWER.encode(&signed_in.token_hash);
+    let result = state
+        .system
+        .call(Call::Query {
+            name: "pool-rotate-key".into(),
+            params: json!({
+                "name": name,
+                "recoveryKey": req.recovery_key,
+                "prepId": req.prep_id,
+                "prepActor": signed_in.account.name,
+                "prepSession": session_id,
+                "rotateWrappingKey": req.rotate_wrapping_key,
+                "retirePassphrase": req.retire_passphrase,
+                "retireTpm": req.retire_tpm,
+                "currentPassphrase": req.current_passphrase,
+            }),
+        })
+        .await;
+    let outcome = if result.is_ok() { "ok" } else { "refused" };
+    audit(
+        &state,
+        Some(signed_in.account.name),
+        "pool-rotate-key",
+        client,
+        outcome,
+    )
+    .await;
+    Ok(no_store_json(result?))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RecoverZfsRequest {
+    pool: String,
+    recovery_key: String,
+}
+
+async fn recover_zfs_pool(
+    State(state): State<AppState>,
+    Admin(signed_in): Admin,
+    Client(client): Client,
+    Json(req): Json<RecoverZfsRequest>,
+) -> Result<Response> {
+    if !valid_pool_name(&req.pool) {
+        return Err(Error::bad_request("request-invalid", "not a pool name"));
+    }
+    let result = state
+        .system
+        .call(Call::Query {
+            name: "pool-recover-zfs".into(),
+            params: json!({ "pool": req.pool, "recoveryKey": req.recovery_key }),
+        })
+        .await;
+    let outcome = if result.is_ok() { "ok" } else { "refused" };
+    audit(
+        &state,
+        Some(signed_in.account.name),
+        "pool-recover-zfs",
+        client,
+        outcome,
+    )
+    .await;
+    Ok(no_store_json(result?))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RestoreEncryptedReplicaRequest {
+    replica_dataset: String,
+    snapshot: String,
+    dest_pool: String,
+    restore_name: String,
+    recovery_key: String,
+}
+
+async fn restore_encrypted_replica(
+    State(state): State<AppState>,
+    Admin(signed_in): Admin,
+    Client(client): Client,
+    Json(req): Json<RestoreEncryptedReplicaRequest>,
+) -> Result<Response> {
+    let result = state
+        .system
+        .call(Call::Query {
+            name: "replication-restore-encrypted".into(),
+            params: json!({
+                "replicaDataset": req.replica_dataset,
+                "snapshot": req.snapshot,
+                "destPool": req.dest_pool,
+                "restoreName": req.restore_name,
+                "recoveryKey": req.recovery_key,
+            }),
+        })
+        .await;
+    let outcome = if result.is_ok() { "ok" } else { "refused" };
+    audit(
+        &state,
+        Some(signed_in.account.name),
+        "replication-restore-encrypted",
+        client,
+        outcome,
+    )
+    .await;
+    Ok(no_store_json(result?))
 }
 
 /// An encrypted disk passphrase. It goes straight to the root service and
@@ -387,6 +732,17 @@ async fn plan(
     };
     if !req.params.is_object() {
         return Err(Error::bad_request("request-invalid", "params is an object"));
+    }
+    if req.operation == "smart-pool-create" && req.params["encrypted"].as_bool() == Some(true) {
+        return Err(Error::bad_request(
+            "not-supported",
+            "encrypted Smart pools are not supported in Phase 1",
+        ));
+    }
+    if req.operation == "pool-create" && req.params["encrypted"].as_bool() == Some(true) {
+        let session_id = data_encoding::HEXLOWER.encode(&signed_in.token_hash);
+        req.params["prepActor"] = json!(signed_in.account.name);
+        req.params["prepSession"] = json!(session_id);
     }
     if matches!(
         req.operation.as_str(),

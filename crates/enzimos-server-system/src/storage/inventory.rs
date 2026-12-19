@@ -689,6 +689,10 @@ mod tests {
                 uuid: String::new(),
                 datasets: Vec::new(),
                 array: None,
+                encrypted: false,
+                tpm_auto_unlock: false,
+                pool_guid: String::new(),
+                luks_members: Vec::new(),
             }],
             ..Default::default()
         };
@@ -805,6 +809,10 @@ mod tests {
             uuid: String::new(),
             datasets: vec![],
             array: None,
+            encrypted: false,
+            tpm_auto_unlock: false,
+            pool_guid: String::new(),
+            luks_members: Vec::new(),
         });
         context.managed.pools.push(ManagedPool {
             name: "fast".into(),
@@ -814,6 +822,10 @@ mod tests {
             uuid: "u-1".into(),
             datasets: vec![],
             array: None,
+            encrypted: false,
+            tpm_auto_unlock: false,
+            pool_guid: String::new(),
+            luks_members: Vec::new(),
         });
         let mut root = part("sda2", 2048, "ext4");
         root.mountpoints = vec!["/".into()];

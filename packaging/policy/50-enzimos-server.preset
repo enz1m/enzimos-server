@@ -1,5 +1,6 @@
 enable enzimos-server-api.service
 enable enzimos-server-system.service
+enable enzimos-server-pool-unlock.service
 # The local console is the server's display manager.
 enable enzimos-server-console.service
 enable enzimos-server-full-access.service

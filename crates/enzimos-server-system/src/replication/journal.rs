@@ -32,6 +32,8 @@ pub struct Transfer {
     pub base: Option<u64>,
     pub end: u64,
     pub created: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_envelope: Option<String>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Candidate {
@@ -204,6 +206,7 @@ mod tests {
             base: None,
             end: 1,
             created: 123,
+            recovery_envelope: None,
         };
         let t = Transfer {
             id: id().unwrap(),
@@ -211,6 +214,7 @@ mod tests {
             base: Some(1),
             end: 2,
             created: 127,
+            recovery_envelope: None,
         };
         (
             Receiver {

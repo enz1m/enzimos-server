@@ -132,6 +132,39 @@ export const adoptPlan = {
 };
 
 /** The same server after adopting the Unraid array, with or without parity. */
+export function lockedEncrypted(): StorageOverview {
+  return {
+    ...storage,
+    pools: [
+      {
+        name: "vault",
+        kind: "zfs",
+        layout: "mirror",
+        health: "unavailable",
+        sizeBytes: 8 * TB,
+        usedBytes: 0,
+        path: "/srv/pools/vault",
+        disks: ["wwn-ZGY9T1U2", "wwn-ZGY9V3W4"],
+        datasets: [],
+        parity: null,
+        checks: [],
+        replaceable: [],
+        vdevs: [],
+        encrypted: true,
+        tpmAutoUnlock: true,
+        locked: true,
+        lockReason: "tpm-refused",
+      },
+      {
+        ...storage.pools[0],
+        encrypted: true,
+        tpmAutoUnlock: true,
+        locked: false,
+      },
+    ],
+  };
+}
+
 export function adopted(mode: "none" | "snapraid"): StorageOverview {
   const members = ["wwn-ZA1K2L3M", "wwn-WKD1A2B3", "wwn-WCC4N5P6", "wwn-ZA2Q7R8S"];
   return {
