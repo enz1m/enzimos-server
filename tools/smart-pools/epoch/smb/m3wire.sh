@@ -32,5 +32,5 @@ if [[ ${CLASSIC:-} == 1 ]]; then
  mkdir -m750 /srv/classic
  mount -o nodev,nosuid,noexec "$disk" /srv/classic
 fi
-if [[ ${STOCK:-} != 1 ]]; then touch smart-vfs-verified; fi
+if [[ ${STOCK:-} != 1 && ${PRODUCTION:-} != 1 ]]; then touch smart-vfs-verified; fi
 exec env DRIVER=m3wire.py bash /root/spf/m1.sh

@@ -97,3 +97,31 @@ marker absent. A 32 MiB tmpfs below a separate Classic Btrfs share
 supplies a reproducible disk-full error. Compare default and single-write
 client windows for a secondary close diagnostic. Only disk full is required
 from the control. Preserve the observed close messages for comparison.
+
+## Production geometry
+
+Run geometry-run.py from the workstation with the M0 guest directory and
+the private artifact directory as arguments. Set SMART_GEOMETRY_SSH to the
+approved SSH command and use a temporary agent containing only the fixture
+key. The artifact directory contains the stripped service built with
+--release and no guest features. Its sibling wire directory holds the VFS
+package and discovery.tar. Stage stock.zst in the private /srv/smart-pools
+directory from the verified base.qcow2 using zstd. The host checks the
+original image hash, acquires the shared lock with a 90-minute bound and
+limits guest time to 30 minutes. Use this runner only with prior host
+approval. It uses one 8 GiB guest without a NIC or TPM, two preallocated
+48 GiB test members, a fresh guest UUID and the M0 serial and token guards.
+Verify 16 GiB initial legs and 32 GiB after opening admission. Require four
+successful transfers and the live retirement check, then verify teardown.
+The controller never forwards the workstation agent to the host.
+
+## Host cuts
+
+host-phase.sh runs on the dedicated Dell under its own task lock. It must
+only be used by a workstation controller with explicit host-crash approval.
+The controller records the launch manifest digest and the final SMB receipt
+outside the Dell before triggering the cut. The recovery phase accepts only
+an unchanged manifest, a different host boot ID, the stored limits, regular
+preallocated disks and a matching acknowledged witness. Recheck the host
+inventory and remove any temporary unlock token. This procedure cannot
+qualify removal of power from volatile drive caches.

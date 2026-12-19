@@ -83,10 +83,17 @@ if os.getenv('ACLFAIL'):
  assert 'ro' in flags.strip().split(',') and (src/'existing').read_bytes()==b'preserve'
  print('PASS refused unverified permissions even after explicit refresh')
  raise SystemExit(0)
-op("smart-folder-share",pool=p,folder=f,users=users,principals=uids,editors=users[:2])
 def legs():
  report=sp.check_output(["btrfs","filesystem","show","--raw",str(src.parent)],text=True)
  return sorted(int(x.split()[3]) for x in report.splitlines() if x.strip().startswith("devid"))
+if os.getenv('PRODUCTION'):
+ assert not pathlib.Path('smart-vfs-verified').exists()
+ assert legs()==[16<<30]*2, legs()
+ print('PRODUCTION initial legs',legs())
+op("smart-folder-share",pool=p,folder=f,users=users,principals=uids,editors=users[:2])
+if os.getenv('PRODUCTION'):
+ assert legs()==[32<<30]*2, legs()
+ print('PRODUCTION after reservation',legs())
 if os.getenv('EXHAUST'):
  def remaining():
   report=sp.check_output(['pvs','--devicesfile','enzimos-pools.devices','--noheadings','-o','vg_free_count'],text=True)
@@ -140,6 +147,25 @@ if os.getenv("CONCURRENT"):
   print("AFTER",legs())
   assert legs()==[n+(512<<20) for n in before]
   print("PASS exact step on both legs with four active clients")
+if os.getenv("HOSTCUT"):
+ # Persist the test oracle before writing the last value. Nothing in the
+ # guest issues a global sync after the final SMB acknowledgement.
+ smb("ben","put payload witness")
+ path=src/'witness'
+ final=secrets.token_bytes(1<<20)
+ digest=hashlib.sha256(final).hexdigest()
+ pathlib.Path('last').write_bytes(final)
+ pathlib.Path('out/epoch').write_text(f'{src.parent}\n{path}\n{digest}\n')
+ pathlib.Path('pause-writer-verify').touch()
+ with os.fdopen(os.open("reopen-private",os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600),"w") as private:
+  json.dump([p,f,accounts,uids,identity(),digest,path.stat().st_ino],private)
+ os.sync()
+ print('HOSTREADY',digest,flush=True)
+ assert input()=='COMMIT'
+ smb("ben","put last witness")
+ print("HOSTACK",digest,flush=True)
+ time.sleep(120)
+ raise AssertionError('host did not stop')
 if os.getenv("CUT"):
  smb("ben","put payload witness")
  path=src/'witness'
