@@ -1039,17 +1039,24 @@ pub(super) fn bound_folder(id: &str) -> Result<(String, Folder)> {
     Ok((binding.pool_id, binding.folder))
 }
 
-/// Rebind only unchanged live trees. A partial runtime-file replacement is
-/// never enough to grant access. The caller fences on any failed advance.
+fn is_writer_binding_for_pool(b: &Binding, pool_id: &str) -> bool {
+    b.pool_id == pool_id && !b.editors.is_empty()
+}
+
+/// Rebind only unchanged live editor trees. Read-only bindings are skipped so an
+/// existing read-only share at an older pool generation can never interrupt an
+/// active writer on another home. Validates all editor bindings before writing any
+/// runtime file so a failure never leaves a partial replacement.
 pub(super) fn advance_writers(old: &Revision, new: &Revision, layout: &Layout) -> Result<()> {
     let _lock = runtime()?;
     require(
         old.pool == new.pool && new.parent.as_ref() == Some(&old.digest),
         "unrelated writer heads",
     )?;
+    let mut updates = Vec::new();
     for id in active()? {
         let mut b = read(&id)?;
-        if b.pool_id != old.pool {
+        if !is_writer_binding_for_pool(&b, &old.pool) {
             continue;
         }
         b.verify(&id)?;
@@ -1058,9 +1065,54 @@ pub(super) fn advance_writers(old: &Revision, new: &Revision, layout: &Layout) -
             "live folder changed during resize",
         )?;
         b.generation = new.generation;
-        replace(&format!("{ROOT}/{id}.json"), &super::records::encode(&b)?)?;
+        updates.push((id, super::records::encode(&b)?));
+    }
+    for (id, bytes) in updates {
+        replace(&format!("{ROOT}/{id}.json"), &bytes)?;
     }
     Ok(())
+}
+
+#[test]
+fn advance_writers_skips_read_only_bindings_and_keeps_strict_editor_check() {
+    use enzimos_server_protocol::SmartGrant;
+    let pool_id = super::nonce().unwrap();
+    let other_pool = super::nonce().unwrap();
+    let uid = super::nonce().unwrap();
+    let mk = |pool: &str, generation: u64, editors: Vec<String>| Binding {
+        editors,
+        pool_id: pool.into(),
+        generation,
+        pool: "pool".into(),
+        mount_id: 18,
+        users: BTreeMap::from([(uid.clone(), "anna".into())]),
+        folder: Folder {
+            snapshots: vec![],
+            retained_from: None,
+            id: super::nonce().unwrap(),
+            name: "docs".into(),
+            area: "area".into(),
+            subvolume_id: 257,
+            subvolume_uuid: "uuid".into(),
+            grants: vec![SmartGrant {
+                account_uid: uid.clone(),
+                installation_id: super::nonce().unwrap(),
+                name_at_grant: "anna".into(),
+                edit: None,
+                epoch: 2,
+            }],
+            retained_until: None,
+        },
+    };
+    // Read-only binding R at an older generation G is NOT a writer binding and is skipped.
+    let ro = mk(&pool_id, 5, vec![]);
+    assert!(!is_writer_binding_for_pool(&ro, &pool_id));
+    // Active editor binding A in the same pool IS selected for strict generation advancement.
+    let rw = mk(&pool_id, 6, vec!["anna".into()]);
+    assert!(is_writer_binding_for_pool(&rw, &pool_id));
+    // Active editor binding in a different pool is skipped.
+    let other = mk(&other_pool, 6, vec!["anna".into()]);
+    assert!(!is_writer_binding_for_pool(&other, &pool_id));
 }
 
 // Keep the mount inventory independently of .ready/.closing. A process

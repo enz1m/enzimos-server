@@ -129,23 +129,23 @@ pub fn parse_fixed_usage(usage_out: &str) -> Result<(u64, u64, u64)> {
                 .map_err(invalid)?;
             unallocated = Some(num);
         } else if t.starts_with("Metadata,DUP:") {
-            meta_dup = Some(2);
+            meta_dup = Some(meta_dup.unwrap_or(0).max(2));
         } else if t.starts_with("Metadata,single:") {
-            meta_dup = Some(meta_dup.unwrap_or(1));
+            meta_dup = Some(meta_dup.unwrap_or(0).max(1));
         } else if t.starts_with("Metadata,RAID1:") {
-            meta_dup = Some(2);
+            meta_dup = Some(meta_dup.unwrap_or(0).max(2));
         } else if t.starts_with("Metadata,RAID1C3:") {
-            meta_dup = Some(3);
+            meta_dup = Some(meta_dup.unwrap_or(0).max(3));
         } else if t.starts_with("Metadata,") {
             return Err(invalid("unsupported Metadata profile in btrfs usage"));
         } else if t.starts_with("Data,DUP:") {
-            data_dup = Some(2);
+            data_dup = Some(data_dup.unwrap_or(0).max(2));
         } else if t.starts_with("Data,single:") {
-            data_dup = Some(data_dup.unwrap_or(1));
+            data_dup = Some(data_dup.unwrap_or(0).max(1));
         } else if t.starts_with("Data,RAID1:") {
-            data_dup = Some(2);
+            data_dup = Some(data_dup.unwrap_or(0).max(2));
         } else if t.starts_with("Data,RAID1C3:") {
-            data_dup = Some(3);
+            data_dup = Some(data_dup.unwrap_or(0).max(3));
         } else if t.starts_with("Data,") {
             return Err(invalid("unsupported Data profile in btrfs usage"));
         }

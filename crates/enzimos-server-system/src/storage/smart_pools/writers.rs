@@ -482,7 +482,7 @@ impl Store {
             cohort::pool_loss_version(&base.pool)? == observed,
             "loss during home writer closure",
         )?;
-        let _ = command("mount", &["-o", "remount,rw", &root]);
+        command("mount", &["-o", "remount,rw", &root])?;
         Ok(closed)
     }
 
