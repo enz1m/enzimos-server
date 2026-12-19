@@ -167,9 +167,7 @@ impl LayoutPolicy {
     /// True when this policy can host qualified VFS-admitted SMB editing
     /// (currently strictly 2-leg Safe).
     pub fn supports_smb_editing(&self, active_legs: usize) -> bool {
-        matches!(self.recipe, Recipe::Copies { n: 2 })
-            && self.cache.is_none()
-            && active_legs == 2
+        matches!(self.recipe, Recipe::Copies { n: 2 }) && self.cache.is_none() && active_legs == 2
     }
 
     /// Healthy survivability = min arbitrary participating disk losses that can
@@ -423,7 +421,9 @@ mod tests {
             media: MediaFilter::Any,
             cache: None,
         };
-        assert!(validate_policy(&parity, &active, &retired, ValidationMode::CreateOrModify).is_ok());
+        assert!(
+            validate_policy(&parity, &active, &retired, ValidationMode::CreateOrModify).is_ok()
+        );
 
         // Reject invalid tuples: copies=1, copies=4, parity=2, parity on 2 disks, parity on 7 disks
         for bad in [

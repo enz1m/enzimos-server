@@ -107,7 +107,10 @@ pub fn teardown_aborted_parity_attach(
             "refusing parity attach teardown: subvolume identity mismatch",
         )?;
     }
-    command("btrfs", &["subvolume", "delete", "--commit-after", &subvol_path])?;
+    command(
+        "btrfs",
+        &["subvolume", "delete", "--commit-after", &subvol_path],
+    )?;
     command("btrfs", &["filesystem", "sync", &dir])?;
     Ok(())
 }
@@ -308,8 +311,7 @@ pub fn matches_md_device(line: &str, kname: &str) -> bool {
         if &bytes[i..i + needle.len()] == needle {
             let before_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
             let after_idx = i + needle.len();
-            let after_ok =
-                after_idx == bytes.len() || !bytes[after_idx].is_ascii_alphanumeric();
+            let after_ok = after_idx == bytes.len() || !bytes[after_idx].is_ascii_alphanumeric();
             if before_ok && after_ok {
                 return true;
             }
@@ -405,11 +407,17 @@ pub fn verify_zero_odirect_ranged(
         .trim()
         .parse::<u64>()
         .map_err(invalid)?;
-    require(size > 0 && size.is_multiple_of(4096), "invalid integrity mapping size")?;
+    require(
+        size > 0 && size.is_multiple_of(4096),
+        "invalid integrity mapping size",
+    )?;
     if progress.size_bytes == 0 {
         progress.size_bytes = size;
     } else {
-        require(progress.size_bytes == size, "integrity mapping size changed")?;
+        require(
+            progress.size_bytes == size,
+            "integrity mapping size changed",
+        )?;
     }
     let mut backing = vec![0u8; READ_SZ + 4096];
     let misalign = (backing.as_ptr() as usize) % 4096;
@@ -497,20 +505,8 @@ pub fn provision_and_prove_member(
             member,
             "lvcreate",
             &[
-                "-y",
-                "-W",
-                "y",
-                "-Z",
-                "n",
-                "--addtag",
-                "enz_lv",
-                "--addtag",
-                &job_tag,
-                "-L",
-                &size_arg,
-                "-n",
-                &lv_name,
-                &vg_name,
+                "-y", "-W", "y", "-Z", "n", "--addtag", "enz_lv", "--addtag", &job_tag, "-L",
+                &size_arg, "-n", &lv_name, &vg_name,
             ],
         )?;
     }
@@ -547,9 +543,12 @@ pub fn provision_and_prove_member(
         &["open", "--buffer-sectors", "128", &lv_path, &name],
     )?;
 
-    let dm_uuid = command("dmsetup", &["info", "-c", "--noheadings", "-o", "uuid", &name])?
-        .trim()
-        .to_owned();
+    let dm_uuid = command(
+        "dmsetup",
+        &["info", "-c", "--noheadings", "-o", "uuid", &name],
+    )?
+    .trim()
+    .to_owned();
     let sectors = command("blockdev", &["--getsz", &mapper])?
         .trim()
         .parse::<u64>()
@@ -647,8 +646,7 @@ pub fn create_parity_set_on_linux(
         let ex = command("mdadm", &["--examine", p])?;
         let parsed = parse_member_examine(&ex)?;
         require(
-            parsed.raid_devices == members.len() as u32
-                && parsed.device_role == idx as u32,
+            parsed.raid_devices == members.len() as u32 && parsed.device_role == idx as u32,
             "created md member header geometry or role mismatch",
         )?;
         if let Some(ref first) = parsed_first {
@@ -801,7 +799,8 @@ pub fn teardown_aborted_parity_set(
     let _ = super::guard::verify_mount_for_teardown(&dir, job.fs_uuid.as_deref(), Some(&md_dev))?;
 
     // PRE-FLIGHT 3: Validate md array UUID AND every component device before stopping anything.
-    let _ = super::guard::verify_md_for_teardown(&md_dev, job.md_uuid.as_deref(), &allowed_dm_names)?;
+    let _ =
+        super::guard::verify_md_for_teardown(&md_dev, job.md_uuid.as_deref(), &allowed_dm_names)?;
 
     // PRE-FLIGHT 4: Validate EVERY present dm-integrity mapper's UUID AND backing LV device before touching anything!
     let mut backing_paths = std::collections::BTreeMap::new();
@@ -1032,10 +1031,12 @@ pub fn assemble_parity_set(
             }
             opened_names.push(name.clone());
         }
-        let actual_dm_uuid =
-            command("dmsetup", &["info", "-c", "--noheadings", "-o", "uuid", &name])?
-                .trim()
-                .to_owned();
+        let actual_dm_uuid = command(
+            "dmsetup",
+            &["info", "-c", "--noheadings", "-o", "uuid", &name],
+        )?
+        .trim()
+        .to_owned();
         if actual_dm_uuid != pm.dm_uuid {
             close_opened(&opened_names);
             return Err(invalid("parity member dm-integrity UUID mismatch"));
@@ -1293,7 +1294,8 @@ pub fn run_verified_md_check(pool: &str, set: &ParitySet) -> Result<ScrubProof> 
             last_completed = completed;
             last_progress = Instant::now();
         }
-        if action == "idle" && (st.done_after_start || st.interrupted || st.log_gap || degraded_seen)
+        if action == "idle"
+            && (st.done_after_start || st.interrupted || st.log_gap || degraded_seen)
         {
             break;
         }
@@ -1484,7 +1486,8 @@ impl RescueGuard {
             }
         }
         // Blocker D: release host-visible rescue reservation ONLY after verified cleanup!
-        if all_ok && self.reserved
+        if all_ok
+            && self.reserved
             && let Some(key) = &self.ledger_key
         {
             let _ = super::ledger::release_shared_rescue_slices(key);
@@ -1624,7 +1627,10 @@ pub(super) fn rescue_parity_set(
             md_members.push(format!("/dev/mapper/{mov}"));
         }
     }
-    require(!md_members.is_empty(), "no present members for parity rescue")?;
+    require(
+        !md_members.is_empty(),
+        "no present members for parity rescue",
+    )?;
     let mut args: Vec<&str> = if recovered {
         vec!["--assemble", "--run", &md_dev]
     } else {
@@ -1760,7 +1766,10 @@ Consistency Policy : ppl
         assert!(matches_md_device("md: md1: check done.", "md1"));
         assert!(!matches_md_device("md: md10: check done.", "md1"));
         assert!(matches_md_device("md: check of RAID array md127", "md127"));
-        assert!(!matches_md_device("md: check of RAID array md1270", "md127"));
+        assert!(!matches_md_device(
+            "md: check of RAID array md1270",
+            "md127"
+        ));
 
         let (seq, msg) = parse_kmsg_line("6,1042,1234567,-;md: md1: check done.").unwrap();
         assert_eq!(seq, 1042);

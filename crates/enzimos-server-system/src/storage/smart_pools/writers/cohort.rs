@@ -788,7 +788,12 @@ mod tests {
         };
         let folder_id = u128::from_str_radix(&folder, 16).unwrap();
         // Enqueue and dispatch a real in-flight write.
-        let _t1 = cohort.gate.lock().unwrap().enqueue(folder_id, 1, 4096).unwrap();
+        let _t1 = cohort
+            .gate
+            .lock()
+            .unwrap()
+            .enqueue(folder_id, 1, 4096)
+            .unwrap();
         let inflight = cohort.dispatch().expect("dispatched in-flight ticket");
 
         // Blocker A: close_admission must refuse while write is executing AND leave gate usable.

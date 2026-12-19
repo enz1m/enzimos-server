@@ -318,8 +318,7 @@ fn decode_row(r: &rusqlite::Row<'_>, sealer: &Sealer) -> Result<Stored> {
     })
 }
 
-const COLUMNS: &str =
-    "id, name, kind, enabled, allow_local_network, min_level, events, config, sealed_secrets, last_error";
+const COLUMNS: &str = "id, name, kind, enabled, allow_local_network, min_level, events, config, sealed_secrets, last_error";
 
 fn all(conn: &Connection, sealer: &Sealer) -> Result<Vec<Stored>> {
     let mut statement = conn.prepare(&format!(
@@ -737,9 +736,12 @@ fn validate_http_url(
 ) -> Result<String> {
     let bad = |msg: String| Error::bad_request("request-invalid", msg);
     if text.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err(bad("address must not contain whitespace or control characters".into()));
+        return Err(bad(
+            "address must not contain whitespace or control characters".into(),
+        ));
     }
-    let parsed = Url::parse(text).map_err(|_| bad(format!("{text} is not a valid http(s) address")))?;
+    let parsed =
+        Url::parse(text).map_err(|_| bad(format!("{text} is not a valid http(s) address")))?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(bad(format!("{text} is not an http(s) address")));
     }
@@ -763,7 +765,9 @@ fn validate_http_url(
                 "discord.com" | "discordapp.com" | "ptb.discord.com" | "canary.discord.com"
             ) || !parsed.path().starts_with("/api/webhooks/")
             {
-                return Err(bad("Discord webhook must point to https://discord.com/api/webhooks/…".into()));
+                return Err(bad(
+                    "Discord webhook must point to https://discord.com/api/webhooks/…".into(),
+                ));
             }
         }
         Some(SaasKind::Slack) => {
@@ -776,13 +780,17 @@ fn validate_http_url(
             if !domain.eq_ignore_ascii_case("hooks.slack.com")
                 || !parsed.path().starts_with("/services/")
             {
-                return Err(bad("Slack webhook must point to https://hooks.slack.com/services/…".into()));
+                return Err(bad(
+                    "Slack webhook must point to https://hooks.slack.com/services/…".into(),
+                ));
             }
         }
         None => match host {
             Host::Domain(domain) => {
                 if is_localhost_name(domain) {
-                    return Err(bad("localhost is not allowed as a notification target".into()));
+                    return Err(bad(
+                        "localhost is not allowed as a notification target".into()
+                    ));
                 }
             }
             Host::Ipv4(v4) => {
@@ -849,9 +857,7 @@ fn validate_telegram_chat(chat: &str) -> Result<&str> {
     let rest = chat.strip_prefix(['-', '@']).unwrap_or(chat);
     if rest.is_empty()
         || rest.len() > 64
-        || !rest
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        || !rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
     {
         return Err(Error::bad_request(
             "request-invalid",
@@ -864,7 +870,9 @@ fn validate_telegram_chat(chat: &str) -> Result<&str> {
 fn validate_smtp_host(host: &str, allow_local_network: bool) -> Result<&str> {
     if host.is_empty()
         || host.len() > 253
-        || host.chars().any(|c| c.is_whitespace() || c.is_control() || c == '/')
+        || host
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '/')
     {
         return Err(Error::bad_request("request-invalid", "invalid SMTP host"));
     }
@@ -1334,6 +1342,11 @@ pub async fn summary(state: &AppState) -> String {
             jobs.len()
         ));
     }
+    if let Ok(sp) = state.system.query("smart-pool-status").await
+        && let Some(line) = summarize_smart_pools(&sp)
+    {
+        lines.push(line);
+    }
     let since = state.now() - 86_400;
     if let Ok(recent) = state
         .store
@@ -1352,6 +1365,38 @@ pub async fn summary(state: &AppState) -> String {
         }
     }
     lines.join("\n")
+}
+
+/// Read-only Smart pools summary line for daily alerts: pool/parity health,
+/// frozen or quarantined sets, and pending jobs, with no device secrets.
+fn summarize_smart_pools(status: &Value) -> Option<String> {
+    let pools = status["pools"].as_array()?;
+    if pools.is_empty() {
+        return None;
+    }
+    let total = pools.len();
+    let fenced_or_pending = pools
+        .iter()
+        .filter(|p| {
+            p["job"].is_object()
+                || matches!(
+                    p["recordState"].as_str(),
+                    Some("fenced" | "needsReplay" | "needsDecision")
+                )
+        })
+        .count();
+    let attention = pools
+        .iter()
+        .filter(|p| {
+            p["repair"].is_object()
+                || p["inventory"]["degraded"].as_bool() == Some(true)
+                || p["inventory"]["quarantined"].as_bool() == Some(true)
+                || p["inventory"]["frozen"].as_bool() == Some(true)
+        })
+        .count();
+    Some(format!(
+        "Smart pools: {total} enrolled, {attention} degraded/quarantined, {fenced_or_pending} with pending jobs or recovery"
+    ))
 }
 
 #[cfg(test)]
@@ -1542,7 +1587,8 @@ mod tests {
             ),
             &m,
         )
-        .unwrap() else {
+        .unwrap()
+        else {
             panic!()
         };
         assert_eq!(url, "https://ntfy.example/home");
@@ -1673,28 +1719,40 @@ mod tests {
         // Discord and Slack enforce HTTPS + exact host & path allowlists and refuse local opt-in.
         assert!(
             build(
-                &agent("discord", json!({ "url": "https://discord.com/api/webhooks/1/tok" })),
+                &agent(
+                    "discord",
+                    json!({ "url": "https://discord.com/api/webhooks/1/tok" })
+                ),
                 &m
             )
             .is_ok()
         );
         assert!(
             build(
-                &agent("discord", json!({ "url": "https://evil.example/api/webhooks/1/tok" })),
+                &agent(
+                    "discord",
+                    json!({ "url": "https://evil.example/api/webhooks/1/tok" })
+                ),
                 &m
             )
             .is_err()
         );
         assert!(
             build(
-                &agent("slack", json!({ "url": "https://hooks.slack.com/services/T/B/X" })),
+                &agent(
+                    "slack",
+                    json!({ "url": "https://hooks.slack.com/services/T/B/X" })
+                ),
                 &m
             )
             .is_ok()
         );
         assert!(
             build(
-                &agent("slack", json!({ "url": "https://evil.example/services/T/B/X" })),
+                &agent(
+                    "slack",
+                    json!({ "url": "https://evil.example/services/T/B/X" })
+                ),
                 &m
             )
             .is_err()
@@ -1709,14 +1767,20 @@ mod tests {
         // ntfy topic & telegram token/chat injection rejected.
         assert!(
             build(
-                &agent("ntfy", json!({ "server": "https://ntfy.sh", "topic": "../admin" })),
+                &agent(
+                    "ntfy",
+                    json!({ "server": "https://ntfy.sh", "topic": "../admin" })
+                ),
                 &m
             )
             .is_err()
         );
         assert!(
             build(
-                &agent("telegram", json!({ "token": "123:abc/../../x", "chat": "42" })),
+                &agent(
+                    "telegram",
+                    json!({ "token": "123:abc/../../x", "chat": "42" })
+                ),
                 &m
             )
             .is_err()
@@ -1735,10 +1799,11 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(SCHEMA).unwrap();
         let sealer = Sealer::for_tests();
-        let a = agent(
+        let mut a = agent(
             "webhook",
             json!({ "url": "https://hook.example/x", "secret": "super-secret-hmac-key" }),
         );
+        a.id = 0;
         let id = save(&conn, &a, &sealer).unwrap();
         // Raw DB row must never contain the plaintext secret.
         let (raw_config, raw_sealed): (String, Vec<u8>) = conn

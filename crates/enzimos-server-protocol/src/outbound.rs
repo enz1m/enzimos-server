@@ -79,7 +79,9 @@ pub fn choose_outbound_ip(
     mut addresses: impl Iterator<Item = IpAddr>,
     allow_local_network: bool,
 ) -> Result<IpAddr, &'static str> {
-    let mut selected = addresses.next().ok_or("destination could not be resolved")?;
+    let mut selected = addresses
+        .next()
+        .ok_or("destination could not be resolved")?;
     if !is_allowed_outbound_ip(selected, allow_local_network) {
         return Err(if allow_local_network {
             "loopback, link-local and reserved addresses are not allowed"

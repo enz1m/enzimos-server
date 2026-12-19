@@ -157,6 +157,15 @@ fn accounts() -> Vec<String> {
 
 /// Every file of the bundle, scrubbed, by name.
 pub fn collect(state: &StateFiles) -> Vec<(String, String)> {
+    collect_with_smart_pools(state, None)
+}
+
+/// Every file of the bundle, scrubbed, by name, including read-only Smart pools
+/// state when configured.
+pub fn collect_with_smart_pools(
+    state: &StateFiles,
+    smart_status: Option<&Value>,
+) -> Vec<(String, String)> {
     let durable = state.durable();
     let disks = inventory::gather(&durable).unwrap_or_default();
     let host = std::fs::read_to_string("/proc/sys/kernel/hostname")
@@ -221,6 +230,7 @@ pub fn collect(state: &StateFiles) -> Vec<(String, String)> {
         ("custom-apps.txt".into(), custom_apps_summary()),
         ("vms.txt".into(), [out("virsh", &["list", "--all"]), out("systemctl", &["list-units", "--no-pager", "--plain", "--all", "libvirtd*", "virtqemud*"])].concat()),
         ("replication.txt".into(), replication_summary()),
+        ("smart-pools.txt".into(), smart_pools_summary(smart_status)),
         ("memory-and-load.txt".into(), [std::fs::read_to_string("/proc/meminfo").unwrap_or_default(), std::fs::read_to_string("/proc/loadavg").unwrap_or_default()].concat()),
     ];
     for disk in &disks {
@@ -508,6 +518,62 @@ fn redact_line(line: &str) -> String {
     result
 }
 
+/// Read-only summary of Smart pools: pool and parity health, frozen or
+/// quarantined sets, and pending jobs, with no device secrets.
+pub fn smart_pools_summary(status: Option<&Value>) -> String {
+    let Some(status) = status else {
+        return "smart pools not configured\n".into();
+    };
+    let Some(pools) = status["pools"].as_array() else {
+        return "no smart pools\n".into();
+    };
+    if pools.is_empty() {
+        return "no smart pools\n".into();
+    }
+    let mut lines = Vec::new();
+    for p in pools {
+        let id = p["pool"].as_str().unwrap_or("?");
+        let state = p["recordState"].as_str().unwrap_or("?");
+        let mut line = format!("pool={id}\tstate={state}");
+        if let Some(job) = p["job"].as_object() {
+            let jid = job.get("id").and_then(Value::as_str).unwrap_or("?");
+            let jkind = job.get("kind").and_then(Value::as_str).unwrap_or("?");
+            line.push_str(&format!("\tpending_job={jid}:{jkind}"));
+        }
+        if let Some(inv) = p["inventory"].as_object() {
+            if let Some(deg) = inv.get("degraded").and_then(Value::as_bool) {
+                line.push_str(&format!("\tdegraded={deg}"));
+            }
+            if let Some(q) = inv.get("quarantined").and_then(Value::as_bool) {
+                line.push_str(&format!("\tquarantined={q}"));
+            }
+            if let Some(f) = inv.get("frozen").and_then(Value::as_bool) {
+                line.push_str(&format!("\tfrozen={f}"));
+            }
+            if let Some(sets) = inv.get("paritySets").and_then(Value::as_array) {
+                let unhealthy = sets
+                    .iter()
+                    .filter(|s| {
+                        s["degraded"].as_bool() == Some(true)
+                            || s["frozen"].as_bool() == Some(true)
+                            || s["quarantined"].as_bool() == Some(true)
+                    })
+                    .count();
+                line.push_str(&format!(
+                    "\tparity_sets={}\tparity_unhealthy={unhealthy}",
+                    sets.len()
+                ));
+            }
+        }
+        if let Some(next) = p["nextAction"].as_str() {
+            line.push_str(&format!("\tnext_action={next}"));
+        }
+        line.push('\n');
+        lines.push(line);
+    }
+    lines.concat()
+}
+
 /// Packages scrubbed files into a `.tar.gz` inside a fresh `0700` temp dir.
 pub fn build_archive(files: &[(String, String)], parent: &Path) -> Result<Vec<u8>, Refusal> {
     use std::os::unix::fs::PermissionsExt;
@@ -544,6 +610,7 @@ pub fn build_archive(files: &[(String, String)], parent: &Path) -> Result<Vec<u8
 /// `diagnostics`: the bundle, base64-encoded, with its file name.
 pub struct DiagnosticsQuery {
     pub state: StateFiles,
+    pub smart_status: Option<std::sync::Arc<dyn Query>>,
 }
 
 impl Query for DiagnosticsQuery {
@@ -552,7 +619,11 @@ impl Query for DiagnosticsQuery {
     }
 
     fn run(&self, _params: &Value) -> Result<Value, Refusal> {
-        let files = collect(&self.state);
+        let sp = self
+            .smart_status
+            .as_ref()
+            .and_then(|q| q.run(&json!({})).ok());
+        let files = collect_with_smart_pools(&self.state, sp.as_ref());
         let bytes = build_archive(&files, Path::new("/run/enzimos-server-system"))?;
         let stamp = jiff::Zoned::now().strftime("%Y%m%d-%H%M").to_string();
         Ok(

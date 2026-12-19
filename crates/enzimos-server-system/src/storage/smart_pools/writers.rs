@@ -52,10 +52,7 @@ fn resume_path(pool: &str) -> String {
     format!("pools/{pool}/writer-resume")
 }
 
-pub(super) fn read_resume(
-    j: &super::journal::Journal,
-    pool: &str,
-) -> Result<Option<WriterResume>> {
+pub(super) fn read_resume(j: &super::journal::Journal, pool: &str) -> Result<Option<WriterResume>> {
     let path = resume_path(pool);
     if !j.exists(&path)? {
         return Ok(None);
@@ -75,7 +72,10 @@ pub(super) fn record_renewal(
     {
         return Ok(());
     }
-    j.replace(&resume_path(pool), &WriterResume::RenewalRequired { reason })
+    j.replace(
+        &resume_path(pool),
+        &WriterResume::RenewalRequired { reason },
+    )
 }
 
 pub fn eligible(layout: &Layout, area: &Area) -> bool {
@@ -271,7 +271,12 @@ impl Store {
         )?;
         // Clear any prior clean-close marker before opening a live epoch so an
         // unexpected crash always requires explicit renewal.
-        record_renewal(&self.journal, &base.pool, RenewalReason::UncleanRestart, false)?;
+        record_renewal(
+            &self.journal,
+            &base.pool,
+            RenewalReason::UncleanRestart,
+            false,
+        )?;
         self.persist_epoch(base, &layout, Some((super::nonce()?, area.to_owned())))
     }
 
@@ -531,10 +536,14 @@ impl Store {
         if self.loss_epoch(pool).ok().flatten().is_some() || activation::degraded(layout) {
             return Some(RenewalReason::MemberLoss);
         }
-        let all_editors_issued = folder.grants.iter().filter(|g| g.edit == Some(true)).all(|g| {
-            issued_grants.contains(&g)
-                && published.is_none_or(|(users, _)| users.contains(&g.name_at_grant))
-        });
+        let all_editors_issued = folder
+            .grants
+            .iter()
+            .filter(|g| g.edit == Some(true))
+            .all(|g| {
+                issued_grants.contains(&g)
+                    && published.is_none_or(|(users, _)| users.contains(&g.name_at_grant))
+            });
         match self.writer_resume(pool).ok().flatten() {
             Some(WriterResume::RenewalRequired { reason }) => Some(reason),
             Some(WriterResume::Clean {

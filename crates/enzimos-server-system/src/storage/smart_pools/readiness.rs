@@ -479,17 +479,14 @@ impl Store {
                 users.insert(uid.clone(), grant.name_at_grant.clone());
             }
         }
-        let (source, is_parity) = if let Some(a) = layout.areas.iter().find(|a| a.fs_uuid == f.area) {
+        let (source, is_parity) = if let Some(a) = layout.areas.iter().find(|a| a.fs_uuid == f.area)
+        {
             let home = super::activation::path(&revision.pool, &f.area);
             require(mounted(&home, &f.area, 5)?, "area unavailable")?;
             let verified = super::activation::probe(&revision.pool, layout, a)?;
             require(verified.status.readable, "unreadable folder")?;
             (verified.source, false)
-        } else if let Some(ps) = layout
-            .parity_sets
-            .iter()
-            .find(|ps| ps.fs_uuid == f.area)
-        {
+        } else if let Some(ps) = layout.parity_sets.iter().find(|ps| ps.fs_uuid == f.area) {
             let home = super::parity::mount_path(&revision.pool, &ps.home_id);
             require(mounted(&home, &f.area, 5)?, "parity set unavailable")?;
             let md = super::parity::md_device_path(&revision.pool, &ps.home_id);

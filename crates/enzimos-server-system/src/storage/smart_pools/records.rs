@@ -276,8 +276,7 @@ impl Layout {
                 a.legs.len() >= min
                     && a.legs.len() <= 32
                     && a.legs.iter().all(|leg| {
-                        legs.insert(leg)
-                            && (active_set.contains(leg) || retired_set.contains(leg))
+                        legs.insert(leg) && (active_set.contains(leg) || retired_set.contains(leg))
                     }),
                 "invalid area legs",
             )?;

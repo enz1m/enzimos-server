@@ -157,7 +157,13 @@ fn with_host_rescue_lock<T>(
 pub(crate) fn is_rescue_session_key(key: &str) -> bool {
     let mut parts = key.split(':');
     matches!(
-        (parts.next(), parts.next(), parts.next(), parts.next(), parts.next()),
+        (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next()
+        ),
         (Some(_), Some(_), Some("rescue"), Some(_), None)
     )
 }
@@ -256,7 +262,14 @@ pub(super) fn reserve_shared_rescue_slices(
     key: String,
     entry: MappingEntry,
 ) -> Result<()> {
-    reserve_shared_rescue_slices_in(RESCUE_LEDGER_DIR, "/dev/mapper", "/dev/md", base_ledger, key, entry)
+    reserve_shared_rescue_slices_in(
+        RESCUE_LEDGER_DIR,
+        "/dev/mapper",
+        "/dev/md",
+        base_ledger,
+        key,
+        entry,
+    )
 }
 
 pub(crate) fn reserve_shared_rescue_slices_in(
@@ -273,7 +286,10 @@ pub(crate) fn reserve_shared_rescue_slices_in(
         // Blocker D: reconcile the base too — never carry stale rescue-session keys from persistent state!
         strip_rescue_sessions(&mut combined);
         for (k, v) in active.iter() {
-            combined.mappings.entry(k.clone()).or_insert_with(|| v.clone());
+            combined
+                .mappings
+                .entry(k.clone())
+                .or_insert_with(|| v.clone());
         }
         combined.admit_slices(key.clone(), entry.clone())?;
         active.insert(key, entry);
@@ -368,7 +384,12 @@ impl AdmissionLedger {
     }
 
     /// Projected peak RAM in MiB including worst-case recovery overlap and 15% safety margin.
-    pub fn projected_ram_mib(&self, extra_slices: usize, extra_journal_mib: u32, extra_homes: usize) -> u64 {
+    pub fn projected_ram_mib(
+        &self,
+        extra_slices: usize,
+        extra_journal_mib: u32,
+        extra_homes: usize,
+    ) -> u64 {
         let mut base: u64 = 0;
         for m in self.mappings.values() {
             let per = if m.journal_mib <= 4 {
@@ -420,17 +441,16 @@ impl AdmissionLedger {
 
     /// Admit steady-state or recovery parity slices (always preserving RECOVERY_MAPPING_RESERVE
     /// for steady-state requests and enforcing the 300 MiB RAM budget on every role).
-    pub fn admit_slices(
-        &mut self,
-        key: String,
-        entry: MappingEntry,
-    ) -> Result<()> {
+    pub fn admit_slices(&mut self, key: String, entry: MappingEntry) -> Result<()> {
         require(entry.count > 0, "empty slice reservation")?;
         require(
             entry.journal_mib == 4 || entry.journal_mib == 8,
             "unsupported integrity journal size (only 4 MiB and 8 MiB are qualified)",
         )?;
-        require(!self.mappings.contains_key(&key), "duplicate slice reservation")?;
+        require(
+            !self.mappings.contains_key(&key),
+            "duplicate slice reservation",
+        )?;
         if entry.role == MappingRole::TemporaryRecovery {
             let total = self.steady_mappings() + self.temporary_mappings() + entry.count;
             require(
@@ -730,15 +750,16 @@ impl Store {
         // live parity dm-integrity/md mapping still exists for `pool`. If prior accounting is
         // unavailable/empty despite live mappings, mark `accounting_incomplete = true` to block
         // new parity capacity spending while keeping independent Safe service available.
-        let retain_charges_if_live = |pool: &str,
-                                      iso_ok: bool,
-                                      ledger: &mut AdmissionLedger| {
+        let retain_charges_if_live = |pool: &str, iso_ok: bool, ledger: &mut AdmissionLedger| {
             let live = pool_has_live_parity_mappings(pool);
             if !iso_ok || live {
                 let mut copied = 0usize;
                 for (k, v) in &prev.mappings {
                     if v.pool == pool && !is_rescue_session_key(k) {
-                        ledger.mappings.entry(k.clone()).or_insert_with(|| v.clone());
+                        ledger
+                            .mappings
+                            .entry(k.clone())
+                            .or_insert_with(|| v.clone());
                         copied += 1;
                     }
                 }
@@ -754,7 +775,8 @@ impl Store {
                 Err(e) => {
                     let reason = e.to_string();
                     tracing::error!(%pool, %reason, "quarantining pool with unreadable history");
-                    let iso_ok = super::activation::isolate_pool(&pool, Some(&self.journal)).is_ok();
+                    let iso_ok =
+                        super::activation::isolate_pool(&pool, Some(&self.journal)).is_ok();
                     retain_charges_if_live(&pool, iso_ok, &mut ledger);
                     quarantined_pools.insert(pool, reason);
                     continue;
@@ -813,15 +835,19 @@ impl Store {
                                 stage_a_ok = false;
                                 let reason = e.to_string();
                                 // Blocker D: never ignore isolation failure; retain charges unless verified closed!
-                                let iso_ok = super::activation::isolate_pool(&pool, Some(&self.journal)).is_ok();
-                                let parity_closed = layout
-                                    .parity_sets
-                                    .iter()
-                                    .all(|s| super::parity::verify_parity_mappings_closed(&pool, s));
+                                let iso_ok =
+                                    super::activation::isolate_pool(&pool, Some(&self.journal))
+                                        .is_ok();
+                                let parity_closed = layout.parity_sets.iter().all(|s| {
+                                    super::parity::verify_parity_mappings_closed(&pool, s)
+                                });
                                 if !iso_ok || !parity_closed {
                                     for (k, v) in &prev.mappings {
                                         if v.pool == pool {
-                                            ledger.mappings.entry(k.clone()).or_insert_with(|| v.clone());
+                                            ledger
+                                                .mappings
+                                                .entry(k.clone())
+                                                .or_insert_with(|| v.clone());
                                         }
                                     }
                                 }
@@ -966,7 +992,10 @@ impl Store {
                         let mut copied = 0usize;
                         for (k, v) in &prev.mappings {
                             if v.pool == pool && !is_rescue_session_key(k) {
-                                ledger.mappings.entry(k.clone()).or_insert_with(|| v.clone());
+                                ledger
+                                    .mappings
+                                    .entry(k.clone())
+                                    .or_insert_with(|| v.clone());
                                 copied += 1;
                             }
                         }
@@ -1077,7 +1106,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn import_admit_pool_layout_refuses_over_cap_with_six_live_rescue_charges_across_restart_and_accepts_after_cleanup() {
+    fn import_admit_pool_layout_refuses_over_cap_with_six_live_rescue_charges_across_restart_and_accepts_after_cleanup()
+     {
         let base_dir = format!("/tmp/enz-import-rescue-test-{}", std::process::id());
         let dm_dir = format!("{base_dir}/mapper");
         let md_dir = format!("{base_dir}/md");
@@ -1175,7 +1205,11 @@ mod tests {
             err.contains("host mapping ceiling"),
             "expected mapping ceiling refusal, got: {err}"
         );
-        assert!(!ledger.mappings.contains_key("foreign1:f0000000000000000000000000000001:steady"));
+        assert!(
+            !ledger
+                .mappings
+                .contains_key("foreign1:f0000000000000000000000000000001:steady")
+        );
 
         // 1b. An import that DOES fit alongside the 6 live rescue charges (e.g. 2 slices: 12+6+2 = 20 <= 20)
         //     must be accepted on a clone without leaking rescue keys into persistent state!
@@ -1184,10 +1218,21 @@ mod tests {
         let mut small_ledger = ledger.clone();
         small_ledger
             .admit_pool_layout_with_live_rescue_in(
-                &base_dir, &dm_dir, &md_dir, "foreign_small", "tx_s", 1, &small_foreign,
+                &base_dir,
+                &dm_dir,
+                &md_dir,
+                "foreign_small",
+                "tx_s",
+                1,
+                &small_foreign,
             )
             .unwrap();
-        assert!(!small_ledger.mappings.keys().any(|k| is_rescue_session_key(k)));
+        assert!(
+            !small_ledger
+                .mappings
+                .keys()
+                .any(|k| is_rescue_session_key(k))
+        );
 
         // 2. Simulate service restart (persistent ledger stripped, /run reconciled) -> STILL refused!
         strip_rescue_sessions(&mut ledger);
@@ -1210,7 +1255,11 @@ mod tests {
                 &base_dir, &dm_dir, &md_dir, "foreign1", "tx1", 1, &foreign,
             )
             .unwrap();
-        assert!(ledger.mappings.contains_key("foreign1:f0000000000000000000000000000001:steady"));
+        assert!(
+            ledger
+                .mappings
+                .contains_key("foreign1:f0000000000000000000000000000001:steady")
+        );
         assert!(!ledger.mappings.keys().any(|k| is_rescue_session_key(k)));
         let _ = std::fs::remove_dir_all(&base_dir);
     }
@@ -1345,7 +1394,8 @@ mod tests {
     }
 
     #[test]
-    fn rescue_cli_killed_mid_open_retains_charge_until_live_resources_disappear_and_counts_in_steady() {
+    fn rescue_cli_killed_mid_open_retains_charge_until_live_resources_disappear_and_counts_in_steady()
+     {
         let base_dir = format!("/tmp/enz-rescue-ledger-test-{}", std::process::id());
         let dm_dir = format!("{base_dir}/mapper");
         let md_dir = format!("{base_dir}/md");

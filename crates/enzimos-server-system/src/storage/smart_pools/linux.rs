@@ -63,7 +63,10 @@ pub(super) fn try_reserve_probe(key: &str) -> Result<ProbeGuard> {
 }
 
 pub(super) fn is_probe_stuck(key: &str) -> bool {
-    stuck_probes().lock().map(|g| g.contains(key)).unwrap_or(false)
+    stuck_probes()
+        .lock()
+        .map(|g| g.contains(key))
+        .unwrap_or(false)
 }
 
 fn drain_bounded<R: std::io::Read + Send + 'static>(
@@ -132,7 +135,12 @@ pub(super) fn command_timeout_detached(
                     return;
                 }
             };
-            let stdout_h = match child.stdout.take().map(|r| drain_bounded(r, 64 * 1024)).transpose() {
+            let stdout_h = match child
+                .stdout
+                .take()
+                .map(|r| drain_bounded(r, 64 * 1024))
+                .transpose()
+            {
                 Ok(h) => h,
                 Err(e) => {
                     let _ = child.kill();
@@ -143,7 +151,12 @@ pub(super) fn command_timeout_detached(
                     return;
                 }
             };
-            let stderr_h = match child.stderr.take().map(|r| drain_bounded(r, 64 * 1024)).transpose() {
+            let stderr_h = match child
+                .stderr
+                .take()
+                .map(|r| drain_bounded(r, 64 * 1024))
+                .transpose()
+            {
                 Ok(h) => h,
                 Err(e) => {
                     let _ = child.kill();

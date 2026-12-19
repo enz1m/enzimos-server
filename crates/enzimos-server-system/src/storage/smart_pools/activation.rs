@@ -332,7 +332,13 @@ impl Store {
                     let _ = self
                         .journal
                         .replace(&format!("pools/{pool}/layout-cache"), &snap);
-                    super::store::cache_layout_snapshot(pool, &revision, &layout, now, has_pending_job);
+                    super::store::cache_layout_snapshot(
+                        pool,
+                        &revision,
+                        &layout,
+                        now,
+                        has_pending_job,
+                    );
                     layout
                 }
                 Assembly::Fenced(id) => {
@@ -460,11 +466,7 @@ impl Store {
                         home = %pjob.home_id,
                         "cleaning up uncommitted interrupted parity create job"
                     );
-                    super::parity::teardown_aborted_parity_set(
-                        pool,
-                        &pjob,
-                        &layout.members,
-                    )?;
+                    super::parity::teardown_aborted_parity_set(pool, &pjob, &layout.members)?;
                     self.journal
                         .replace(&pjob_path, &None::<super::parity::ParityCreateJob>)?;
                     let mut ledger = self.admission_ledger()?;
@@ -566,16 +568,16 @@ impl Store {
                     self.journal.replace(&reclaim_path, &reclaim)?;
                     self.journal
                         .replace(&djob_path, &None::<super::live_change::DeviceChangeJob>)?;
-                    super::store::set_cached_pool_pending_job(pool, self.has_active_job(pool).unwrap_or(true));
+                    super::store::set_cached_pool_pending_job(
+                        pool,
+                        self.has_active_job(pool).unwrap_or(true),
+                    );
                 } else {
                     match djob.phase {
                         super::live_change::DeviceChangePhase::Prepared => {
                             // Blocker B: discover and validate all tagged LVs through `guard.rs`!
-                            let discovered = super::live_change::discover_tagged_lvs(
-                                pool,
-                                &djob,
-                                &layout,
-                            )?;
+                            let discovered =
+                                super::live_change::discover_tagged_lvs(pool, &djob, &layout)?;
                             for lv in djob.added_lvs.into_iter().chain(discovered) {
                                 if !reclaim.entries.iter().any(|e| e.lv_uuid == lv.lv_uuid) {
                                     reclaim.entries.push(lv);
@@ -586,7 +588,10 @@ impl Store {
                                 &djob_path,
                                 &None::<super::live_change::DeviceChangeJob>,
                             )?;
-                            super::store::set_cached_pool_pending_job(pool, self.has_active_job(pool).unwrap_or(true));
+                            super::store::set_cached_pool_pending_job(
+                                pool,
+                                self.has_active_job(pool).unwrap_or(true),
+                            );
                         }
                         super::live_change::DeviceChangePhase::Mutating
                         | super::live_change::DeviceChangePhase::Committed => {
@@ -826,12 +831,9 @@ impl Store {
                     },
                     Err(_) => true,
                 };
-                if let Err(e) = super::parity::assemble_parity_set(
-                    pool,
-                    set,
-                    &layout.members,
-                    unresolved_scrub,
-                ) {
+                if let Err(e) =
+                    super::parity::assemble_parity_set(pool, set, &layout.members, unresolved_scrub)
+                {
                     // Blocker C: ensure any existing rw mount is withdrawn on assembly/verify failure.
                     if let Err(we) = super::parity::freeze_mount_readonly(pool, set) {
                         tracing::error!(pool, home = %set.home_id, %we, "failed to withdraw parity mount");
@@ -1142,7 +1144,9 @@ pub(super) fn protect_areas(pool: &str) -> Result<()> {
                 .args(["-rn", "-o", "SOURCE,FSTYPE", "--mountpoint", &pdir])
                 .output();
             let is_mounted_any = match &findmnt_out {
-                Ok(o) if o.status.success() => !String::from_utf8_lossy(&o.stdout).trim().is_empty(),
+                Ok(o) if o.status.success() => {
+                    !String::from_utf8_lossy(&o.stdout).trim().is_empty()
+                }
                 Ok(_) => false,
                 Err(_) => true,
             };
@@ -1153,7 +1157,9 @@ pub(super) fn protect_areas(pool: &str) -> Result<()> {
                     if let Err(e) = command("umount", &[&pdir]) {
                         result = Err(e);
                     } else if option(&pdir, "rw").unwrap_or(false) {
-                        result = Err(invalid("parity mount still writable after fallback withdrawal"));
+                        result = Err(invalid(
+                            "parity mount still writable after fallback withdrawal",
+                        ));
                     }
                 }
             }
@@ -1224,7 +1230,11 @@ impl Store {
         let Some(base) = tip.filter(|r| r.txid == djob.base_txid) else {
             return Ok(false);
         };
-        let Some(area_idx) = layout.areas.iter().position(|a| a.fs_uuid == djob.area_uuid) else {
+        let Some(area_idx) = layout
+            .areas
+            .iter()
+            .position(|a| a.fs_uuid == djob.area_uuid)
+        else {
             return Ok(false);
         };
 
@@ -1240,7 +1250,9 @@ impl Store {
             djob.folder_id.clone(),
         );
         let mut target_probe_area = next.areas[area_idx].clone();
-        target_probe_area.devices.retain(|g, _| target_set.contains(g));
+        target_probe_area
+            .devices
+            .retain(|g, _| target_set.contains(g));
 
         let added_uuids_ok = djob.added_lvs.iter().all(|added| {
             super::live_change::lv_uuid_of(&added.vg_name, &added.lv_name)
@@ -1291,7 +1303,10 @@ impl Store {
             self.journal.replace(reclaim_path, reclaim)?;
             self.journal
                 .replace(djob_path, &None::<super::live_change::DeviceChangeJob>)?;
-            super::store::set_cached_pool_pending_job(pool, self.has_active_job(pool).unwrap_or(true));
+            super::store::set_cached_pool_pending_job(
+                pool,
+                self.has_active_job(pool).unwrap_or(true),
+            );
             **layout = next;
             return Ok(true);
         }
@@ -1320,7 +1335,10 @@ impl Store {
             self.journal.replace(reclaim_path, reclaim)?;
             self.journal
                 .replace(djob_path, &None::<super::live_change::DeviceChangeJob>)?;
-            super::store::set_cached_pool_pending_job(pool, self.has_active_job(pool).unwrap_or(true));
+            super::store::set_cached_pool_pending_job(
+                pool,
+                self.has_active_job(pool).unwrap_or(true),
+            );
             return Ok(true);
         }
 
@@ -1418,13 +1436,21 @@ mod tests {
         };
         // Unrelated later tip whose parent != base_digest MUST NOT match!
         let unrelated = make_rev(&later_txid, Some(&child_digest));
-        assert!(!device_change_decision_matches(Some(&unrelated), &layout, &job));
+        assert!(!device_change_decision_matches(
+            Some(&unrelated),
+            &layout,
+            &job
+        ));
         // Direct child of base_digest matches!
         let child = make_rev(&child_txid, Some(&base_digest));
         assert!(device_change_decision_matches(Some(&child), &layout, &job));
         // Recorded decision_txid must match tip exactly!
         job.decision_txid = Some(later_txid);
         assert!(!device_change_decision_matches(Some(&child), &layout, &job));
-        assert!(device_change_decision_matches(Some(&unrelated), &layout, &job));
+        assert!(device_change_decision_matches(
+            Some(&unrelated),
+            &layout,
+            &job
+        ));
     }
 }

@@ -863,19 +863,23 @@ mod parity_retirement_tests {
                 member_bytes: 512 << 20,
                 state: ParitySetState::Ready,
                 policy: parity_policy,
-                members: vec![m1.records_guid.clone(), m2.records_guid.clone(), m3.records_guid.clone()]
-                    .into_iter()
-                    .map(|g| ParityMember {
-                        member_guid: g,
-                        lv_uuid: "a".into(),
-                        dm_uuid: "b".into(),
-                        provided_data_sectors: 1000,
-                        sector_size: 4096,
-                        tag_size: 4,
-                        journal_size: 8 << 20,
-                        verified: true,
-                    })
-                    .collect(),
+                members: vec![
+                    m1.records_guid.clone(),
+                    m2.records_guid.clone(),
+                    m3.records_guid.clone(),
+                ]
+                .into_iter()
+                .map(|g| ParityMember {
+                    member_guid: g,
+                    lv_uuid: "a".into(),
+                    dm_uuid: "b".into(),
+                    provided_data_sectors: 1000,
+                    sector_size: 4096,
+                    tag_size: 4,
+                    journal_size: 8 << 20,
+                    verified: true,
+                })
+                .collect(),
             }],
             folders: vec![],
         };

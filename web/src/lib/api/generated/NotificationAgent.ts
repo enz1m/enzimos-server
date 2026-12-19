@@ -11,6 +11,11 @@ export type NotificationAgent = { id: number, name: string,
  */
 kind: string, enabled: boolean, 
 /**
+ * Explicit opt-in for private RFC1918/ULA LAN hosts (ntfy, Gotify, webhook,
+ * SMTP). Default false; loopback and link-local addresses are always blocked.
+ */
+allowLocalNetwork: boolean, 
+/**
  * The least urgent notification it receives.
  */
 minLevel: NotificationLevel, 

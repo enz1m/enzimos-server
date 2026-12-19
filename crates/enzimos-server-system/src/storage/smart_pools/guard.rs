@@ -226,7 +226,10 @@ pub fn parse_md_detail_components(detail: &str) -> Result<Vec<(Option<usize>, St
     let mut out = Vec::new();
     for line in detail.lines() {
         let trimmed = line.trim();
-        if trimmed.starts_with("Number") && trimmed.contains("RaidDevice") && trimmed.contains("State") {
+        if trimmed.starts_with("Number")
+            && trimmed.contains("RaidDevice")
+            && trimmed.contains("State")
+        {
             in_table = true;
             continue;
         }
@@ -277,9 +280,11 @@ pub fn validate_md_components(
     allowed_dm_names: &BTreeSet<String>,
 ) -> Result<()> {
     if let Some(uuid) = expected_md_uuid {
-        let matched = detail
-            .lines()
-            .any(|l| l.trim().strip_prefix("UUID :").is_some_and(|v| v.trim() == uuid));
+        let matched = detail.lines().any(|l| {
+            l.trim()
+                .strip_prefix("UUID :")
+                .is_some_and(|v| v.trim() == uuid)
+        });
         require(
             matched,
             &format!("refusing mdadm action on {md_dev}: UUID does not match '{uuid}'"),
@@ -288,7 +293,9 @@ pub fn validate_md_components(
     let components = parse_md_detail_components(detail)?;
     require(
         !components.is_empty(),
-        &format!("refusing mdadm action on {md_dev}: no verifiable component devices in mdadm --detail"),
+        &format!(
+            "refusing mdadm action on {md_dev}: no verifiable component devices in mdadm --detail"
+        ),
     )?;
     for (_, path) in &components {
         let name = resolve_md_component_dm_name(path)?;
@@ -322,9 +329,12 @@ pub fn verify_dm_identity(
     if !Path::new(&mapper).try_exists().map_err(unavailable)? {
         return Ok(false);
     }
-    let actual_uuid = command("dmsetup", &["info", "-c", "--noheadings", "-o", "uuid", name])?
-        .trim()
-        .to_owned();
+    let actual_uuid = command(
+        "dmsetup",
+        &["info", "-c", "--noheadings", "-o", "uuid", name],
+    )?
+    .trim()
+    .to_owned();
     require(
         actual_uuid.starts_with("CRYPT-INTEGRITY-"),
         &format!("refusing dm-integrity action on '{name}': not a dm-integrity mapping"),
@@ -403,7 +413,10 @@ pub fn verify_mount_for_teardown(
         return Ok(false);
     }
     let parts: Vec<&str> = trimmed.split_whitespace().collect();
-    require(parts.len() >= 3, &format!("malformed findmnt row for {dir}"))?;
+    require(
+        parts.len() >= 3,
+        &format!("malformed findmnt row for {dir}"),
+    )?;
     let (src, uuid, fstype) = (parts[0], parts[1], parts[2]);
     require(
         fstype == "btrfs",
@@ -554,7 +567,9 @@ pub fn verified_dm_remove(
 ) -> Result<()> {
     require(
         name.starts_with(expected_name_prefix),
-        &format!("refusing dmsetup remove on '{name}': does not start with '{expected_name_prefix}'"),
+        &format!(
+            "refusing dmsetup remove on '{name}': does not start with '{expected_name_prefix}'"
+        ),
     )?;
     let mapper = format!("/dev/mapper/{name}");
     if !Path::new(&mapper).try_exists().map_err(unavailable)? {
@@ -587,7 +602,9 @@ pub fn verified_dm_remove_deferred(
 ) -> Result<()> {
     require(
         name.starts_with(expected_name_prefix),
-        &format!("refusing deferred dmsetup remove on '{name}': does not start with '{expected_name_prefix}'"),
+        &format!(
+            "refusing deferred dmsetup remove on '{name}': does not start with '{expected_name_prefix}'"
+        ),
     )?;
     let mapper = format!("/dev/mapper/{name}");
     if !Path::new(&mapper).try_exists().map_err(unavailable)? {
@@ -600,7 +617,9 @@ pub fn verified_dm_remove_deferred(
             .all(|l| l.split_whitespace().nth(2) == Some(target));
         require(
             !table.trim().is_empty() && matches,
-            &format!("refusing deferred dmsetup remove on '{name}': table target is not '{target}'"),
+            &format!(
+                "refusing deferred dmsetup remove on '{name}': table target is not '{target}'"
+            ),
         )?;
     }
     command("dmsetup", &["remove", "--deferred", name])?;
@@ -627,7 +646,8 @@ mod tests {
     }
 
     #[test]
-    fn destructive_guard_rejects_foreign_vg_non_job_member_stale_uuid_unrelated_name_missing_tag_and_duplicate() {
+    fn destructive_guard_rejects_foreign_vg_non_job_member_stale_uuid_unrelated_name_missing_tag_and_duplicate()
+     {
         let (pool, members, job_members, lv) = setup();
         let vg1 = vg(&pool, &members[0]);
         let vg4 = vg(&pool, &members[3]);
@@ -790,7 +810,11 @@ mod tests {
 
     #[test]
     fn md_component_validation_rejects_non_mapper_and_foreign_components_even_with_matching_uuid() {
-        let allowed = BTreeSet::from(["ezp-a-0".to_owned(), "ezp-a-1".to_owned(), "ezp-a-2".to_owned()]);
+        let allowed = BTreeSet::from([
+            "ezp-a-0".to_owned(),
+            "ezp-a-1".to_owned(),
+            "ezp-a-2".to_owned(),
+        ]);
         let uuid = "11111111:22222222:33333333:44444444";
         let clean_detail = format!(
             "        UUID : {uuid}\n\

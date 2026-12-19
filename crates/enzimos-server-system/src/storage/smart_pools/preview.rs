@@ -256,7 +256,8 @@ pub fn preview(
         }
     };
 
-    if chosen.len() < policy.min_legs() && !refusals.iter().any(|r| r.code == "insufficient-disks") {
+    if chosen.len() < policy.min_legs() && !refusals.iter().any(|r| r.code == "insufficient-disks")
+    {
         refusals.push(PolicyRefusal {
             code: "insufficient-disks".into(),
             message: format!(
@@ -343,7 +344,11 @@ pub fn preview(
         match policy.recipe {
             Recipe::Single => (DECIMAL_TB, chosen[0].allocatable_bytes),
             Recipe::Stripe => {
-                let min_leg = chosen.iter().map(|d| d.allocatable_bytes).min().unwrap_or(0);
+                let min_leg = chosen
+                    .iter()
+                    .map(|d| d.allocatable_bytes)
+                    .min()
+                    .unwrap_or(0);
                 (DECIMAL_TB / k.max(1), min_leg.saturating_mul(k))
             }
             Recipe::Copies { n } => {
@@ -362,7 +367,8 @@ pub fn preview(
                     .iter()
                     .map(|d| {
                         let capped = d.allocatable_bytes.min(MAX_PARITY_MEMBER_BYTES);
-                        let after_j = capped.saturating_sub(journal_overhead.saturating_add(4 << 20));
+                        let after_j =
+                            capped.saturating_sub(journal_overhead.saturating_add(4 << 20));
                         after_j.saturating_mul(96) / 100
                     })
                     .min()
@@ -382,9 +388,9 @@ pub fn preview(
             } else {
                 match policy.recipe {
                     Recipe::Parity { .. } => requested_bytes,
-                    Recipe::Copies { n } => {
-                        requested_bytes.saturating_mul(u64::from(n.max(1))).div_ceil(k.max(1))
-                    }
+                    Recipe::Copies { n } => requested_bytes
+                        .saturating_mul(u64::from(n.max(1)))
+                        .div_ceil(k.max(1)),
                     _ => requested_bytes.div_ceil(k.max(1)),
                 }
             };
@@ -460,7 +466,13 @@ pub fn preview(
                     if f.policy.recipe == policy.recipe && cur_set == tgt_set {
                         None
                     } else {
-                        Some(preview_change(f, policy, &chosen, &snapshot.active_members, &speed_estimate))
+                        Some(preview_change(
+                            f,
+                            policy,
+                            &chosen,
+                            &snapshot.active_members,
+                            &speed_estimate,
+                        ))
                     }
                 }
                 None => {
@@ -520,11 +532,7 @@ pub fn preview(
     }
 }
 
-fn estimate_speeds(
-    policy: &LayoutPolicy,
-    chosen: &[&DiskSnapshot],
-    now: i64,
-) -> SpeedEstimate {
+fn estimate_speeds(policy: &LayoutPolicy, chosen: &[&DiskSnapshot], now: i64) -> SpeedEstimate {
     let label = "Buffered sequential read estimate (writes inferred; repeated reads can reflect page cache)"
         .to_owned();
     if chosen.is_empty() || !chosen.iter().all(|d| d.perf.is_some()) {
@@ -558,15 +566,15 @@ fn estimate_speeds(
     let (single_r, conc_r, write) = match policy.recipe {
         Recipe::Single => (min_read, min_read, min_write),
         Recipe::Stripe => (min_read * k, min_read * k, min_write * k),
-        Recipe::Copies { n } => (
-            min_read,
-            min_read * k.min(u64::from(n)),
-            min_write,
-        ),
+        Recipe::Copies { n } => (min_read, min_read * k.min(u64::from(n)), min_write),
         Recipe::Parity { p } => {
             let data = k.saturating_sub(u64::from(p)).max(1);
             // Conservative cap on journaled dm-integrity write throughput.
-            (min_read * data, min_read * data, (min_write * data).min(200 * data))
+            (
+                min_read * data,
+                min_read * data,
+                (min_write * data).min(200 * data),
+            )
         }
         _ => (0, 0, 0),
     };
@@ -697,7 +705,9 @@ fn preview_change(
         ChangeMode::ShortPause
     };
 
-    let bytes_to_move = folder.used_bytes.map(|u| u.saturating_add(folder.snapshot_history_bytes.unwrap_or(0)));
+    let bytes_to_move = folder
+        .used_bytes
+        .map(|u| u.saturating_add(folder.snapshot_history_bytes.unwrap_or(0)));
     let estimated_seconds = bytes_to_move.and_then(|b| {
         let rate = speed.sustained_write_mb_s.filter(|&r| r > 0)?;
         Some((b / 1_000_000).div_ceil(rate))
@@ -872,9 +882,15 @@ mod tests {
         assert!(out.valid);
         assert_eq!(out.allocation_per_tb.len(), 3);
         // 3-disk RAID5: per decimal 1 TB of payload, each disk holds 0.5 TB (500 GB)
-        assert_eq!(out.allocation_per_tb[0].modeled_bytes_per_tb, 500_000_000_000);
+        assert_eq!(
+            out.allocation_per_tb[0].modeled_bytes_per_tb,
+            500_000_000_000
+        );
         assert_eq!(out.failures_tolerated, 1);
-        assert!(out.failure_summary.contains("1 disk's worth of distributed parity"));
+        assert!(
+            out.failure_summary
+                .contains("1 disk's worth of distributed parity")
+        );
 
         // Changing a 2-leg Safe SMB-editable folder to 3-leg Safe warns that SMB becomes read-only
         let safe3 = LayoutPolicy {
@@ -920,9 +936,19 @@ mod tests {
         assert_eq!(copies_usable_bytes(&[10, 10, 10], 2), 15);
 
         // Oversized requested_bytes is refused
-        let over = preview(&s, &host, &PreviewOp::CreateFolder, &parity3, 10 * DECIMAL_TB);
+        let over = preview(
+            &s,
+            &host,
+            &PreviewOp::CreateFolder,
+            &parity3,
+            10 * DECIMAL_TB,
+        );
         assert!(!over.valid);
-        assert!(over.refusals.iter().any(|r| r.code == "insufficient-capacity"));
+        assert!(
+            over.refusals
+                .iter()
+                .any(|r| r.code == "insufficient-capacity")
+        );
     }
 
     #[test]
@@ -945,13 +971,15 @@ mod tests {
 
         // 2. Nonexistent / unreadable path must fail explicitly.
         let missing = dir.path().join("does-not-exist.bin");
-        assert!(calibrate_disk_perf_with_timeout(
-            missing.to_str().unwrap(),
-            MediaKind::Hdd,
-            1_700_000_000,
-            std::time::Duration::from_secs(2),
-        )
-        .is_err());
+        assert!(
+            calibrate_disk_perf_with_timeout(
+                missing.to_str().unwrap(),
+                MediaKind::Hdd,
+                1_700_000_000,
+                std::time::Duration::from_secs(2),
+            )
+            .is_err()
+        );
 
         // 3. Stalled device (FIFO with no writer, opened O_RDWR on another handle or blocking read)
         // must time out cleanly instead of hanging.
@@ -1018,7 +1046,8 @@ mod tests {
     }
 
     #[test]
-    fn mb2_recheck_blocker6_command_timeout_kills_stalled_subprocess_and_invalid_preview_zeroes_tolerance() {
+    fn mb2_recheck_blocker6_command_timeout_kills_stalled_subprocess_and_invalid_preview_zeroes_tolerance()
+     {
         // Final Blocker 1: timeout detaches child; sole owner kills via Child handle and releases
         // ProbeGuard on exit, allowing a subsequent retry on the EXACT SAME key!
         let key = "test-retry-after-timeout-key";

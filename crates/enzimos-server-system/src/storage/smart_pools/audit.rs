@@ -67,7 +67,9 @@ fn root(pool: &str, f: &super::Folder) -> Result<File> {
     root_in_layout(pool, None, f)
 }
 fn root_in_layout(pool: &str, layout: Option<&super::Layout>, f: &super::Folder) -> Result<File> {
-    let path = if let Some(ps) = layout.and_then(|l| l.parity_sets.iter().find(|ps| ps.fs_uuid == f.area)) {
+    let path = if let Some(ps) =
+        layout.and_then(|l| l.parity_sets.iter().find(|ps| ps.fs_uuid == f.area))
+    {
         super::parity::mount_path(pool, &ps.home_id)
     } else {
         super::activation::path(pool, &f.area)
@@ -121,7 +123,10 @@ impl Store {
     pub(super) fn scan(&self, revision: &Revision, layout: &Layout, now: i64) -> Result<Scan> {
         let mut folders = BTreeMap::new();
         for f in layout.folders.iter().filter(|f| f.retained_until.is_none()) {
-            folders.insert(f.id.clone(), inspect(&root_in_layout(&revision.pool, Some(layout), f)?)?);
+            folders.insert(
+                f.id.clone(),
+                inspect(&root_in_layout(&revision.pool, Some(layout), f)?)?,
+            );
         }
         let scan = Scan {
             revision: revision.clone(),

@@ -351,6 +351,7 @@ async fn main() -> ExitCode {
         &storage,
         smart_mount.clone(),
     );
+    let smart_status = queries.get("smart-pool-status");
     let (service, worker) = Service::new(store, registry, allowed);
     let service = service
         .with_smart_mount(smart_mount.clone())
@@ -384,6 +385,7 @@ async fn main() -> ExitCode {
                 ))
                 .with(enzimos_server_system::diagnostics::DiagnosticsQuery {
                     state: storage.clone(),
+                    smart_status,
                 })
                 .with(smart::DetailsQuery {
                     state: storage.clone(),
@@ -588,9 +590,8 @@ async fn main() -> ExitCode {
             .await;
         }
     });
-    let mut sigterm =
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("install SIGTERM handler");
+    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .expect("install SIGTERM handler");
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {}
         _ = sigterm.recv() => {}

@@ -83,7 +83,10 @@ pub fn teardown_aborted_unsafe_create(
     committed_layout: &super::Layout,
 ) -> Result<()> {
     require(
-        !committed_layout.areas.iter().any(|a| a.fs_uuid == job.fs_uuid)
+        !committed_layout
+            .areas
+            .iter()
+            .any(|a| a.fs_uuid == job.fs_uuid)
             && !committed_layout
                 .folders
                 .iter()
@@ -367,8 +370,14 @@ pub fn plan_native_device_change(
         "target disk set below recipe minimum",
     )?;
 
-    let add_members: Vec<String> = target_members.difference(current_members).cloned().collect();
-    let remove_members: Vec<String> = current_members.difference(target_members).cloned().collect();
+    let add_members: Vec<String> = target_members
+        .difference(current_members)
+        .cloned()
+        .collect();
+    let remove_members: Vec<String> = current_members
+        .difference(target_members)
+        .cloned()
+        .collect();
 
     let (cur_data, cur_meta) = target_profiles(&current_policy.recipe, current_members.len())?;
     let (target_data_profile, target_metadata_profile) =
@@ -383,8 +392,7 @@ pub fn plan_native_device_change(
             None
         };
 
-    let profile_changed =
-        cur_data != target_data_profile || cur_meta != target_metadata_profile;
+    let profile_changed = cur_data != target_data_profile || cur_meta != target_metadata_profile;
     let rebalance_required = !add_members.is_empty() || profile_changed;
     let invalidate_writer_epoch = !target_policy.supports_smb_editing(target_members.len())
         || current_members != target_members
@@ -452,7 +460,10 @@ pub fn execute_native_device_change(
         if !add_lv_paths.is_empty() && !plan.profile_changed {
             // Same-profile add: run full rebalance without `soft` so existing chunks
             // actually redistribute onto the newly added device(s).
-            command("btrfs", &["balance", "start", "-d", "-m", "-s", "-f", area_mount])?;
+            command(
+                "btrfs",
+                &["balance", "start", "-d", "-m", "-s", "-f", area_mount],
+            )?;
         } else if !add_lv_paths.is_empty() {
             // Profile change + add: convert without `soft` so all chunks move and convert.
             let d = format!("-dconvert={}", plan.target_data_profile);
@@ -473,7 +484,13 @@ pub fn execute_native_device_change(
     // Verify EVERY DATA, METADATA, and SYSTEM chunk via dump-tree before committing.
     let tree = command(
         "btrfs",
-        &["inspect-internal", "dump-tree", "-t", "chunk", retained_dev_path],
+        &[
+            "inspect-internal",
+            "dump-tree",
+            "-t",
+            "chunk",
+            retained_dev_path,
+        ],
     )?;
     verify_chunk_profiles(
         &tree,
@@ -529,7 +546,9 @@ pub fn is_lv_referenced(
 /// Pure parser for ALL `DEV_ITEM` entries in `btrfs inspect-internal dump-tree -t chunk`.
 /// Captures EVERY device registered in the filesystem — including zero-stripe devices
 /// that have no `CHUNK_ITEM` stripes yet (Blocker B).
-pub fn parse_chunk_tree_dev_items(dump_tree: &str) -> Result<std::collections::BTreeMap<u64, String>> {
+pub fn parse_chunk_tree_dev_items(
+    dump_tree: &str,
+) -> Result<std::collections::BTreeMap<u64, String>> {
     let mut items = std::collections::BTreeMap::new();
     let mut cur_devid: Option<u64> = None;
     for line in dump_tree.lines() {
@@ -565,7 +584,10 @@ pub fn parse_chunk_tree_dev_items(dump_tree: &str) -> Result<std::collections::B
         cur_devid.is_none(),
         "incomplete trailing DEV_ITEM entry missing uuid in chunk tree",
     )?;
-    require(!items.is_empty(), "chunk tree contained no DEV_ITEM entries")?;
+    require(
+        !items.is_empty(),
+        "chunk tree contained no DEV_ITEM entries",
+    )?;
     Ok(items)
 }
 
@@ -609,7 +631,10 @@ pub fn verify_complete_btrfs_inventory(
         if first_lv.is_none() {
             first_lv = Some(lv.clone());
         }
-        want_paths.insert((d.devid, std::fs::canonicalize(&lv).map_err(super::unavailable)?));
+        want_paths.insert((
+            d.devid,
+            std::fs::canonicalize(&lv).map_err(super::unavailable)?,
+        ));
     }
     let dir = super::activation::path(pool, &area.fs_uuid);
     if mounted(&dir, &area.fs_uuid, 5)? {
@@ -653,7 +678,10 @@ pub fn verify_complete_btrfs_inventory(
                 .map_err(invalid)?;
             let absent = std::fs::read_to_string(entry.path().join("missing"))
                 .map_err(super::unavailable)?;
-            require(absent.trim() == "0", "missing device in mounted btrfs devinfo")?;
+            require(
+                absent.trim() == "0",
+                "missing device in mounted btrfs devinfo",
+            )?;
             sysfs_ids.insert(id);
         }
         let want_ids: BTreeSet<u64> = expected_bindings.values().map(|d| d.devid).collect();
@@ -666,7 +694,10 @@ pub fn verify_complete_btrfs_inventory(
     }
     // Cold or mounted: verify on-disk chunk tree DEV_ITEMs match exact (devid -> dev_uuid) set!
     let probe_lv = first_lv.ok_or_else(|| invalid("no leg LV for chunk tree inspection"))?;
-    let tree = command("btrfs", &["inspect-internal", "dump-tree", "-t", "chunk", &probe_lv])?;
+    let tree = command(
+        "btrfs",
+        &["inspect-internal", "dump-tree", "-t", "chunk", &probe_lv],
+    )?;
     let on_disk = parse_chunk_tree_dev_items(&tree)?;
     require(
         dev_inventory_matches(&on_disk, expected_bindings),
@@ -705,7 +736,8 @@ pub fn reclaim_detached_lv_verified(
         return Ok(());
     }
     let allowed = BTreeSet::from([entry.disk_guid.clone()]);
-    let recorded = std::collections::BTreeMap::from([(entry.disk_guid.clone(), entry.lv_uuid.clone())]);
+    let recorded =
+        std::collections::BTreeMap::from([(entry.disk_guid.clone(), entry.lv_uuid.clone())]);
     let removals = super::guard::validate_lv_removal_batch(
         pool,
         &layout.members,
@@ -751,16 +783,12 @@ mod tests {
             bytes: 536870912,
         };
         // 2-device old map MUST NOT match when zero-stripe devid 3 is attached (prevents false rollback/reclaim)!
-        let old_two = std::collections::BTreeMap::from([
-            ("m1".into(), mk(1, u1)),
-            ("m2".into(), mk(2, u2)),
-        ]);
+        let old_two =
+            std::collections::BTreeMap::from([("m1".into(), mk(1, u1)), ("m2".into(), mk(2, u2))]);
         assert!(!dev_inventory_matches(&items, &old_two));
         // Symmetric 2-device target map MUST NOT match while departing devid 1 is still attached!
-        let target_two = std::collections::BTreeMap::from([
-            ("m2".into(), mk(2, u2)),
-            ("m3".into(), mk(3, u3)),
-        ]);
+        let target_two =
+            std::collections::BTreeMap::from([("m2".into(), mk(2, u2)), ("m3".into(), mk(3, u3))]);
         assert!(!dev_inventory_matches(&items, &target_two));
         // Exact 3-device map matches!
         let all_three = std::collections::BTreeMap::from([
@@ -809,7 +837,10 @@ mod tests {
 
         ok_job.phase = CutoverPhase::Decided;
         assert_eq!(ok_job.write_owner(), WriteOwner::NewHome);
-        assert_eq!(ok_job.recovery_action(), RecoveryAction::PublishNewHomeForward);
+        assert_eq!(
+            ok_job.recovery_action(),
+            RecoveryAction::PublishNewHomeForward
+        );
     }
 
     #[test]
@@ -898,7 +929,8 @@ stripe 1 devid 2 offset 3145728
 
         // Blocker A & R6: per-pool lease allows owning thread to retire writers (`pool_busy_for_others == false`),
         // blocks OTHER threads (`pool_busy_for_others == true`), allows distinct pool, releases on drop.
-        let lease_a = super::super::acquire_pool_lease("pool-a", "smart-parity-set-create").unwrap();
+        let lease_a =
+            super::super::acquire_pool_lease("pool-a", "smart-parity-set-create").unwrap();
         assert!(super::super::pool_busy("pool-a"));
         assert!(!super::super::pool_busy_for_others("pool-a"));
         let other_sees_busy = std::thread::spawn(|| super::super::pool_busy_for_others("pool-a"))

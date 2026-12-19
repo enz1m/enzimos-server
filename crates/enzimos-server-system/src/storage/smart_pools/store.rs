@@ -241,7 +241,10 @@ static PREVIEW_LEDGER_CACHE: std::sync::OnceLock<
 > = std::sync::OnceLock::new();
 static PREVIEW_DISK_PERF_CACHE: std::sync::OnceLock<
     std::sync::RwLock<
-        std::collections::BTreeMap<String, std::collections::BTreeMap<String, super::preview::DiskPerf>>,
+        std::collections::BTreeMap<
+            String,
+            std::collections::BTreeMap<String, super::preview::DiskPerf>,
+        >,
     >,
 > = std::sync::OnceLock::new();
 static PREVIEW_FREE_EXTENTS_CACHE: std::sync::OnceLock<
@@ -275,8 +278,7 @@ pub(super) fn cache_free_extents(
     captured_at: i64,
     extents: std::collections::BTreeMap<String, u64>,
 ) {
-    let map =
-        PREVIEW_FREE_EXTENTS_CACHE.get_or_init(|| std::sync::RwLock::new(Default::default()));
+    let map = PREVIEW_FREE_EXTENTS_CACHE.get_or_init(|| std::sync::RwLock::new(Default::default()));
     if let Ok(mut guard) = map.write() {
         guard.insert(
             pool.to_owned(),
@@ -303,8 +305,7 @@ pub(super) fn get_cached_free_extents(
     expected_digest: &str,
     expected_generation: u64,
 ) -> std::collections::BTreeMap<String, u64> {
-    let map =
-        PREVIEW_FREE_EXTENTS_CACHE.get_or_init(|| std::sync::RwLock::new(Default::default()));
+    let map = PREVIEW_FREE_EXTENTS_CACHE.get_or_init(|| std::sync::RwLock::new(Default::default()));
     map.read()
         .ok()
         .and_then(|g| g.get(pool).cloned())
@@ -854,7 +855,10 @@ impl Store {
         }
         let pc_path = format!("pools/{pool}/parity-create-job");
         if self.journal.exists(&pc_path)? {
-            match self.journal.single::<Option<super::parity::ParityCreateJob>>(&pc_path) {
+            match self
+                .journal
+                .single::<Option<super::parity::ParityCreateJob>>(&pc_path)
+            {
                 Ok(Some(_)) => return Ok(true),
                 Ok(None) => {}
                 Err(_) => return Ok(true),
@@ -862,7 +866,10 @@ impl Store {
         }
         let dc_path = format!("pools/{pool}/device-change-job");
         if self.journal.exists(&dc_path)? {
-            match self.journal.single::<Option<super::live_change::DeviceChangeJob>>(&dc_path) {
+            match self
+                .journal
+                .single::<Option<super::live_change::DeviceChangeJob>>(&dc_path)
+            {
                 Ok(Some(_)) => return Ok(true),
                 Ok(None) => {}
                 Err(_) => return Ok(true),
@@ -870,7 +877,10 @@ impl Store {
         }
         let uc_path = format!("pools/{pool}/unsafe-create-job");
         if self.journal.exists(&uc_path)? {
-            match self.journal.single::<Option<super::live_change::UnsafeCreateJob>>(&uc_path) {
+            match self
+                .journal
+                .single::<Option<super::live_change::UnsafeCreateJob>>(&uc_path)
+            {
                 Ok(Some(_)) => return Ok(true),
                 Ok(None) => {}
                 Err(_) => return Ok(true),
@@ -878,7 +888,10 @@ impl Store {
         }
         let pa_path = format!("pools/{pool}/parity-attach-job");
         if self.journal.exists(&pa_path)? {
-            match self.journal.single::<Option<super::parity::ParityAttachJob>>(&pa_path) {
+            match self
+                .journal
+                .single::<Option<super::parity::ParityAttachJob>>(&pa_path)
+            {
                 Ok(Some(_)) => return Ok(true),
                 Ok(None) => {}
                 Err(_) => return Ok(true),

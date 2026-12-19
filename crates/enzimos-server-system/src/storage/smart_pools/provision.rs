@@ -95,7 +95,9 @@ impl Create {
             fs_uuid: guid()?,
             preset: self.preset,
             legs: legs.iter().map(|l| l.member.clone()).collect(),
-            policy: Some(super::policy::LayoutPolicy::from_stage_a_preset(self.preset)),
+            policy: Some(super::policy::LayoutPolicy::from_stage_a_preset(
+                self.preset,
+            )),
             exclusive_folder: None,
         };
         // LVM assigns the actual VG UUID. Keep its temporary value out of
