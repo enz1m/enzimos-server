@@ -138,6 +138,9 @@ pub fn open(
     );
     Ok(())
 }
+pub fn is_live(key: &str) -> bool {
+    LIVE.lock().is_ok_and(|live| live.contains_key(key))
+}
 pub fn touch(key: &str, grant: &str) -> Result<()> {
     let mut live = LIVE.lock().map_err(|_| deny())?;
     let lease = live

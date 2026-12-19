@@ -1,7 +1,7 @@
 use super::{
     control::{Job, Link, deny, field, parse, retire},
-    journal::{Ledger, Transfer, transaction},
-    native::{opaque, receive_args, snapshot_guid, zfs},
+    journal::{Binding, Ledger, Transfer, transaction},
+    native::{Destination, opaque, receive_args, snapshot_guid, zfs},
     pipes,
     stream::Expected,
 };
@@ -217,6 +217,50 @@ fn sender(l: &Link, k: &str, v: &Value, a: &str) -> Result<Value> {
     }
     Ok(Value::Null)
 }
+#[derive(Debug, PartialEq, Eq)]
+enum BeginPlan {
+    Revalidate,
+    Receive(Option<String>),
+}
+fn begin_plan(
+    has_candidate: bool,
+    validated: bool,
+    token: Option<String>,
+    snap_exists: bool,
+) -> BeginPlan {
+    if has_candidate && (validated || (token.is_none() && snap_exists)) {
+        BeginPlan::Revalidate
+    } else {
+        BeginPlan::Receive(token)
+    }
+}
+fn finish_received(
+    dest: &Destination,
+    b: &Binding,
+    key: &str,
+    tx: &Transfer,
+    snap: &str,
+) -> Result<Value> {
+    dest.verify(Some(b.raw))?;
+    if snapshot_guid(snap)? != tx.end {
+        return Err(deny());
+    }
+    let tag = format!("enzimos-{}", tx.id);
+    if !zfs(&["holds", "-H", snap])?
+        .lines()
+        .any(|s| s.split_whitespace().nth(1) == Some(tag.as_str()))
+    {
+        zfs(&["hold", &tag, snap])?;
+    }
+    transaction(|db| {
+        let challenge = db
+            .receivers
+            .get_mut(key)
+            .ok_or_else(deny)?
+            .validated(b, tx)?;
+        Ok(json!({"challenge":challenge}))
+    })
+}
 fn receive(l: &Link, v: &Value, a: &str) -> Result<Value> {
     let key = field(v, "target")?;
     let tx: Transfer = parse(&v["tx"])?;
@@ -259,28 +303,19 @@ fn receive(l: &Link, v: &Value, a: &str) -> Result<Value> {
                     return Err(deny());
                 }
             }
+            if pipes::is_live(&tx.id) {
+                return Err(deny());
+            }
             if let Some(c) = &r.candidate
                 && c.transfer != tx
             {
                 return Err(deny());
             }
-            if r.candidate.as_ref().is_some_and(|c| c.validated) {
-                if snapshot_guid(&snap)? != tx.end {
-                    return Err(deny());
-                }
-                dest.verify(Some(b.raw))?;
-                return transaction(|db| {
-                    let challenge = db
-                        .receivers
-                        .get_mut(key)
-                        .ok_or_else(deny)?
-                        .validated(b, &tx)?;
-                    Ok(json!({"challenge":challenge}))
-                });
-            }
+            let validated = r.candidate.as_ref().is_some_and(|c| c.validated);
             // A crash before spawning the first receive has an intent but
             // no child. Only an authoritative listing proves absence.
-            let token = if r.candidate.is_some()
+            let child_exists = r.candidate.is_some()
+                && !validated
                 && zfs(&[
                     "list",
                     "-H",
@@ -292,12 +327,23 @@ fn receive(l: &Link, v: &Value, a: &str) -> Result<Value> {
                     &dest.parent()?,
                 ])?
                 .lines()
-                .any(|d| d == path)
-            {
+                .any(|d| d == path);
+            let token = if child_exists {
                 let value = zfs(&["get", "-H", "-o", "value", "receive_resume_token", &path])?;
                 if value == "-" { None } else { Some(value) }
             } else {
                 None
+            };
+            let snap_exists = child_exists
+                && token.is_none()
+                && zfs(&[
+                    "list", "-H", "-d", "1", "-t", "snapshot", "-o", "name", &path,
+                ])?
+                .lines()
+                .any(|s| s == snap);
+            let token = match begin_plan(r.candidate.is_some(), validated, token, snap_exists) {
+                BeginPlan::Revalidate => return finish_received(&dest, b, key, &tx, &snap),
+                BeginPlan::Receive(token) => token,
             };
             let args = receive_args(&path, b.raw);
             let expected = Expected {
@@ -350,19 +396,7 @@ fn receive(l: &Link, v: &Value, a: &str) -> Result<Value> {
             if !data.is_empty() {
                 return Ok(Value::Null);
             }
-            dest.verify(Some(b.raw))?;
-            if snapshot_guid(&snap)? != tx.end {
-                return Err(deny());
-            }
-            zfs(&["hold", &format!("enzimos-{}", tx.id), &snap])?;
-            transaction(|db| {
-                let challenge = db
-                    .receivers
-                    .get_mut(key)
-                    .ok_or_else(deny)?
-                    .validated(b, &tx)?;
-                Ok(json!({"challenge":challenge}))
-            })
+            finish_received(&dest, b, key, &tx, &snap)
         }
         "publish" => {
             dest.verify(Some(b.raw))?;
@@ -584,4 +618,27 @@ fn withdraw(l: &Link, v: &Value) -> Result<Value> {
         pipes::cancel(None, Some(generation));
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn begin_revalidates_snapshot_received_before_crash() {
+        assert_eq!(begin_plan(true, false, None, true), BeginPlan::Revalidate);
+        assert_eq!(begin_plan(true, true, None, false), BeginPlan::Revalidate);
+        assert_eq!(
+            begin_plan(true, false, Some("1-tok".into()), false),
+            BeginPlan::Receive(Some("1-tok".into()))
+        );
+        assert_eq!(
+            begin_plan(true, false, None, false),
+            BeginPlan::Receive(None)
+        );
+        assert_eq!(
+            begin_plan(false, false, None, true),
+            BeginPlan::Receive(None)
+        );
+    }
 }
