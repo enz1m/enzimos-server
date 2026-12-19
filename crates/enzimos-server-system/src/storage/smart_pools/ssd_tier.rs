@@ -3767,35 +3767,150 @@ pub fn reclaim_cache_lvs_guarded(
     Ok(())
 }
 
-/// Enforce `ro` on an already-mounted filesystem; if `remount,ro` fails, immediately withdraw
-/// the writable mount via `umount` and verify unmounted (fail closed — never leave `rw` in place!).
-fn enforce_mount_readonly_or_withdraw(mount_dir: &str) -> Result<()> {
-    let opts = super::linux::command("findmnt", &["-rn", "-o", "OPTIONS", "--mountpoint", mount_dir])?;
-    if opts.trim().split(',').any(|o| o == "ro") {
+pub(super) const MOUNT_WITHDRAWAL_FAILED_PREFIX: &str = "MOUNT_WITHDRAWAL_FAILED:";
+
+pub(super) fn is_mount_withdrawal_error(err: &impl std::fmt::Display) -> bool {
+    err.to_string().contains(MOUNT_WITHDRAWAL_FAILED_PREFIX)
+}
+
+/// Verified outcome of enforcing read-only or withdrawing an existing writable mount.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MountWithdrawalOutcome {
+    /// Mount is verified read-only (`ro`).
+    ReadOnly,
+    /// Mount could not be remounted `ro`, was unmounted, AND absence was positively verified in `/proc/self/mountinfo`.
+    Withdrawn,
+    /// Mount could not be verified `ro` and could not be proven absent (busy writer, failed `umount`, or unreadable mount probe).
+    StillWritableOrUnknown(String),
+}
+
+/// Parse `/proc/self/mountinfo` and return true if `mount_dir` appears as a mount target (field 5).
+pub fn mountpoint_present_in_mountinfo(mountinfo: &str, mount_dir: &str) -> bool {
+    let target = mount_dir.trim_end_matches('/');
+    mountinfo.lines().any(|line| {
+        let mut fields = line.split(' ');
+        let Some(mp) = fields.nth(4) else {
+            return false;
+        };
+        let unescaped = mp
+            .replace("\\040", " ")
+            .replace("\\011", "\t")
+            .replace("\\012", "\n")
+            .replace("\\134", "\\");
+        unescaped.trim_end_matches('/') == target
+    })
+}
+
+/// Pure classifier for enforcing `ro` or proving mount withdrawal:
+/// - Never exits before attempting withdrawal on an initial `OPTIONS` probe error.
+/// - Never treats a post-`umount` probe error as mount absence (`mountinfo_after = None` -> `StillWritableOrUnknown`).
+pub fn classify_mount_withdrawal(
+    initial_options: Option<&str>,
+    remount_ro_ok: bool,
+    options_after_remount: Option<&str>,
+    umount_ok: bool,
+    mountinfo_after_umount: Option<&str>,
+    mount_dir: &str,
+) -> MountWithdrawalOutcome {
+    let has_ro = |opts: Option<&str>| {
+        opts.is_some_and(|o| o.trim().split(',').any(|k| k == "ro"))
+    };
+    if has_ro(initial_options) {
+        return MountWithdrawalOutcome::ReadOnly;
+    }
+    if remount_ro_ok && has_ro(options_after_remount) {
+        return MountWithdrawalOutcome::ReadOnly;
+    }
+    if !umount_ok {
+        return MountWithdrawalOutcome::StillWritableOrUnknown(format!(
+            "{MOUNT_WITHDRAWAL_FAILED_PREFIX} failed to remount {mount_dir} ro and umount failed (mount remains live/busy)"
+        ));
+    }
+    match mountinfo_after_umount {
+        Some(mi) if !mountpoint_present_in_mountinfo(mi, mount_dir) => {
+            MountWithdrawalOutcome::Withdrawn
+        }
+        Some(_) => MountWithdrawalOutcome::StillWritableOrUnknown(format!(
+            "{MOUNT_WITHDRAWAL_FAILED_PREFIX} {mount_dir} still present in /proc/self/mountinfo after umount"
+        )),
+        None => MountWithdrawalOutcome::StillWritableOrUnknown(format!(
+            "{MOUNT_WITHDRAWAL_FAILED_PREFIX} could not read /proc/self/mountinfo to verify withdrawal of {mount_dir}"
+        )),
+    }
+}
+
+/// Withdraw an existing mount at `mount_dir` if present, proving absence via `/proc/self/mountinfo`.
+/// Fails closed with `MOUNT_WITHDRAWAL_FAILED:` if `/proc/self/mountinfo` is unreadable or `umount` fails.
+pub(super) fn withdraw_mount_if_present(pool: &str, mount_dir: &str) -> Result<()> {
+    let mi = std::fs::read_to_string("/proc/self/mountinfo").map_err(|e| {
+        unavailable(format!(
+            "{MOUNT_WITHDRAWAL_FAILED_PREFIX} cannot read /proc/self/mountinfo for {mount_dir}: {e}"
+        ))
+    })?;
+    if !mountpoint_present_in_mountinfo(&mi, mount_dir) {
         return Ok(());
     }
-    let remount_ok = super::linux::command("mount", &["-o", "remount,ro", mount_dir]).is_ok()
-        && super::linux::command("findmnt", &["-rn", "-o", "OPTIONS", "--mountpoint", mount_dir])
-            .is_ok_and(|o| o.trim().split(',').any(|k| k == "ro"));
-    if remount_ok {
+    let _ = super::readiness::stop_pool(pool);
+    let umount_ok = super::linux::command("umount", &[mount_dir]).is_ok();
+    let mi_after = std::fs::read_to_string("/proc/self/mountinfo").ok();
+    match classify_mount_withdrawal(None, false, None, umount_ok, mi_after.as_deref(), mount_dir) {
+        MountWithdrawalOutcome::Withdrawn => Ok(()),
+        MountWithdrawalOutcome::StillWritableOrUnknown(msg) => Err(unavailable(msg)),
+        MountWithdrawalOutcome::ReadOnly => Ok(()),
+    }
+}
+
+/// Enforce `ro` on an already-mounted filesystem; if `remount,ro` fails (or `OPTIONS` probe fails),
+/// stop pool consumers, withdraw via `umount`, and positively prove absence in `/proc/self/mountinfo`.
+/// - Returns `Ok(())` ONLY when verified `ro`.
+/// - Returns `Err` (non-fatal fence) when proven `Withdrawn`.
+/// - Returns `Err(MOUNT_WITHDRAWAL_FAILED: ...)` when withdrawal failed or mount state is unknown!
+fn enforce_mount_readonly_or_withdraw(pool: &str, mount_dir: &str) -> Result<()> {
+    let initial_opts =
+        super::linux::command("findmnt", &["-rn", "-o", "OPTIONS", "--mountpoint", mount_dir]).ok();
+    if initial_opts
+        .as_deref()
+        .is_some_and(|o| o.trim().split(',').any(|k| k == "ro"))
+    {
         return Ok(());
     }
-    // Remount failed: withdraw rw mount completely and verify withdrawal!
-    super::linux::command("umount", &[mount_dir])?;
-    let still_mounted = super::linux::command("findmnt", &["-rn", "-o", "SOURCE", "--mountpoint", mount_dir])
-        .is_ok_and(|o| !o.trim().is_empty());
-    require(
-        !still_mounted,
-        &format!("failed to transition {mount_dir} to read-only AND failed to withdraw mount"),
-    )?;
-    Err(unavailable(format!(
-        "failed to remount {mount_dir} read-only; withdrew mount to preserve safety"
-    )))
+    let remount_ok = super::linux::command("mount", &["-o", "remount,ro", mount_dir]).is_ok();
+    let opts_after = if remount_ok {
+        super::linux::command("findmnt", &["-rn", "-o", "OPTIONS", "--mountpoint", mount_dir]).ok()
+    } else {
+        None
+    };
+    if remount_ok
+        && opts_after
+            .as_deref()
+            .is_some_and(|o| o.trim().split(',').any(|k| k == "ro"))
+    {
+        return Ok(());
+    }
+    // Remount failed or probe did not confirm ro: stop pool writers & withdraw mount completely!
+    let _ = super::readiness::stop_pool(pool);
+    let umount_ok = super::linux::command("umount", &[mount_dir]).is_ok();
+    let mi_after = std::fs::read_to_string("/proc/self/mountinfo").ok();
+    match classify_mount_withdrawal(
+        initial_opts.as_deref(),
+        remount_ok,
+        opts_after.as_deref(),
+        umount_ok,
+        mi_after.as_deref(),
+        mount_dir,
+    ) {
+        MountWithdrawalOutcome::ReadOnly => Ok(()),
+        MountWithdrawalOutcome::Withdrawn => Err(unavailable(format!(
+            "failed to remount {mount_dir} read-only; verified mount withdrawn"
+        ))),
+        MountWithdrawalOutcome::StillWritableOrUnknown(msg) => Err(unavailable(msg)),
+    }
 }
 
 /// Mount bare origin after durable CleanHandoff or Bypassed commit, enforcing `read_only`
-/// even when the bare origin is already mounted!
+/// even when the bare origin is already mounted, and verifying actual source + mount mode!
 pub fn mount_bare_origin(
+    pool: &str,
     origin_dev: &str,
     origin_sectors: u64,
     mount_dir: &str,
@@ -3804,7 +3919,7 @@ pub fn mount_bare_origin(
     verify_origin_healthy(origin_dev, origin_sectors)?;
     if verify_mount_source(mount_dir, origin_dev).unwrap_or(false) {
         if read_only {
-            enforce_mount_readonly_or_withdraw(mount_dir)?;
+            enforce_mount_readonly_or_withdraw(pool, mount_dir)?;
         }
         return Ok(());
     }
@@ -3819,6 +3934,9 @@ pub fn mount_bare_origin(
         verify_mount_source(mount_dir, origin_dev)?,
         &format!("bare origin mount verification failed for {mount_dir}"),
     )?;
+    if read_only {
+        enforce_mount_readonly_or_withdraw(pool, mount_dir)?;
+    }
     Ok(())
 }
 
@@ -3851,7 +3969,7 @@ pub(super) fn assemble_cache_home(
         CacheBootAction::FenceAndPreserve { reason } => Err(unavailable(reason)),
         CacheBootAction::RollForwardOrigin { .. } => {
             stop_cache_after_handoff(pool, ca, origin_dev)?;
-            mount_bare_origin(origin_dev, ca.origin_sectors, mount_dir, read_only)?;
+            mount_bare_origin(pool, origin_dev, ca.origin_sectors, mount_dir, read_only)?;
             Ok(CacheAssembleOutcome::RolledForwardOrigin)
         }
         CacheBootAction::EligibleForWriteThroughBypass => {
@@ -3877,10 +3995,10 @@ pub(super) fn assemble_cache_home(
                 let st_out = super::linux::command("dmsetup", &["status", &dm_name])?;
                 let st = parse_dm_cache_status(&st_out)?;
                 st.verify_active_mode(ca.mode)?;
-                // Finding 5: NEVER ignore a positive read_only decision when reusing an existing rw mount;
-                // verify withdrawal if remount fails!
+                // Finding 5 / Recheck 3: NEVER ignore a positive read_only decision when reusing an
+                // existing rw mount; stop writers and fail closed if withdrawal cannot be proven!
                 if read_only {
-                    enforce_mount_readonly_or_withdraw(mount_dir)?;
+                    enforce_mount_readonly_or_withdraw(pool, mount_dir)?;
                 }
                 return Ok(CacheAssembleOutcome::Attached {
                     degraded: verified_present < ca.cache_members.len(),
@@ -4736,5 +4854,58 @@ mod tests {
 
         // 6) Stale SSD A returning alone (even if someone retires B later!) -> STRICTLY FENCED!
         assert!(validate_cache_mirror_survivor(&ca, ssd_a, &ex_full_aa, Some(&new_auth), &retired_b).is_err());
+    }
+
+    #[test]
+    fn mount_withdrawal_classifier_fails_closed_on_busy_and_probe_errors() {
+        let mp = "/run/enzimos-server/pools/p1/ah1";
+        let mi_present =
+            "101 29 0:42 / /run/enzimos-server/pools/p1/ah1 rw,relatime - btrfs /dev/mapper/ezc rw\n";
+        let mi_absent = "101 29 0:42 / /run/enzimos-server/pools/p1/other rw,relatime - btrfs /dev/sda rw\n";
+
+        assert!(mountpoint_present_in_mountinfo(mi_present, mp));
+        assert!(!mountpoint_present_in_mountinfo(mi_absent, mp));
+
+        // 1) Initial OPTIONS already ro -> ReadOnly
+        assert_eq!(
+            classify_mount_withdrawal(Some("ro,nodev,nosuid"), false, None, false, None, mp),
+            MountWithdrawalOutcome::ReadOnly
+        );
+
+        // 2) Initial OPTIONS probe failed (None), remount_ro failed, umount busy -> StillWritableOrUnknown!
+        assert!(matches!(
+            classify_mount_withdrawal(None, false, None, false, Some(mi_present), mp),
+            MountWithdrawalOutcome::StillWritableOrUnknown(msg) if msg.contains(MOUNT_WITHDRAWAL_FAILED_PREFIX)
+        ));
+
+        // 3) rw mount, remount_ro busy, umount busy -> StillWritableOrUnknown!
+        assert!(matches!(
+            classify_mount_withdrawal(Some("rw,relatime"), false, None, false, Some(mi_present), mp),
+            MountWithdrawalOutcome::StillWritableOrUnknown(msg) if msg.contains(MOUNT_WITHDRAWAL_FAILED_PREFIX)
+        ));
+
+        // 4) umount returned ok, but /proc/self/mountinfo probe failed (None) -> NEVER treated as absent!
+        assert!(matches!(
+            classify_mount_withdrawal(Some("rw,relatime"), false, None, true, None, mp),
+            MountWithdrawalOutcome::StillWritableOrUnknown(msg) if msg.contains(MOUNT_WITHDRAWAL_FAILED_PREFIX)
+        ));
+
+        // 5) umount returned ok, but mountpoint is still in /proc/self/mountinfo -> StillWritableOrUnknown!
+        assert!(matches!(
+            classify_mount_withdrawal(Some("rw,relatime"), false, None, true, Some(mi_present), mp),
+            MountWithdrawalOutcome::StillWritableOrUnknown(msg) if msg.contains(MOUNT_WITHDRAWAL_FAILED_PREFIX)
+        ));
+
+        // 6) umount returned ok AND /proc/self/mountinfo positively proves absence -> Withdrawn!
+        assert_eq!(
+            classify_mount_withdrawal(Some("rw,relatime"), false, None, true, Some(mi_absent), mp),
+            MountWithdrawalOutcome::Withdrawn
+        );
+
+        // 7) Initial OPTIONS probe failed, remount_ro succeeded and confirmed ro -> ReadOnly!
+        assert_eq!(
+            classify_mount_withdrawal(None, true, Some("ro,relatime"), false, None, mp),
+            MountWithdrawalOutcome::ReadOnly
+        );
     }
 }

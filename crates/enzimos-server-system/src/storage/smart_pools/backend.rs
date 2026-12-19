@@ -2678,7 +2678,72 @@ impl Operation {
                     &ca.cache_lv_uuids,
                     &next,
                 )?;
-                // Step 6: Clear detach job & P-12 authority, release ledger charge, and mount verified bare origin!
+                // Step 6: Verify bare-origin mount/withdrawal FIRST, then clear detach job,
+                // P-12 authority, and ledger charge so any failed withdrawal keeps the job active!
+                // Recheck 3 Blocker 1: reuse activation's exact parity admission, unresolved-scrub
+                // marker (fail-closed on unreadable markers), and fresh geometry verification BEFORE
+                // mounting the bare origin on direct detach!
+                let bare_mount_ro: Option<bool> =
+                    if let Some(ps) = next.parity_sets.iter().find(|p| p.home_id == home_id) {
+                        if (ps.state == super::records::ParitySetState::Ready
+                            || ps.state == super::records::ParitySetState::Frozen)
+                            && s.check_parity_admitted(id, &home_id).is_ok()
+                        {
+                            let unresolved_scrub =
+                                super::activation::parity_unresolved_scrub(&s.journal, id, &home_id);
+                            match super::parity::assemble_parity_set_ex(
+                                id,
+                                ps,
+                                &next.members,
+                                unresolved_scrub,
+                                true,
+                            ) {
+                                Ok((_decision, effective_ro)) => Some(
+                                    next.writers_active.is_some()
+                                        || super::activation::degraded(&next)
+                                        || effective_ro,
+                                ),
+                                Err(e) => {
+                                    tracing::warn!(
+                                        pool = id,
+                                        home = %home_id,
+                                        %e,
+                                        "leaving detached parity origin offline: fresh geometry verification failed"
+                                    );
+                                    None
+                                }
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        let area_unwritable = next
+                            .areas
+                            .iter()
+                            .find(|a| a.fs_uuid.replace('-', "") == home_id || a.fs_uuid == home_id)
+                            .map(|area| {
+                                super::activation::probe(id, &next, area)
+                                    .map(|v| !v.status.writable)
+                                    .unwrap_or(true)
+                            })
+                            .unwrap_or(true);
+                        Some(
+                            next.writers_active.is_some()
+                                || super::activation::degraded(&next)
+                                || area_unwritable,
+                        )
+                    };
+                if let Some(bare_ro) = bare_mount_ro {
+                    super::ssd_tier::mount_bare_origin(
+                        id,
+                        &origin_dev,
+                        ca.origin_sectors,
+                        &mount_dir,
+                        bare_ro,
+                    )?;
+                } else {
+                    super::ssd_tier::withdraw_mount_if_present(id, &mount_dir)?;
+                }
                 let auth_path = super::ssd_tier::cache_authority_path(id, &home_id);
                 if s.journal.exists(&auth_path).unwrap_or(false) {
                     let _ = s
@@ -2690,27 +2755,6 @@ impl Operation {
                 if let Ok(mut l) = s.admission_ledger() {
                     l.cache_attachments.remove(&format!("{id}:{home_id}:cache"));
                     s.save_admission_ledger(&l)?;
-                }
-                // Check parity admission & unified degradation/RO policy before mounting bare origin!
-                let parity_origin = next.parity_sets.iter().find(|p| p.home_id == home_id);
-                let can_mount_bare = match parity_origin {
-                    Some(ps) => {
-                        (ps.state == super::records::ParitySetState::Ready
-                            || ps.state == super::records::ParitySetState::Frozen)
-                            && s.check_parity_admitted(id, &home_id).is_ok()
-                    }
-                    None => true,
-                };
-                if can_mount_bare {
-                    let bare_ro = next.writers_active.is_some()
-                        || super::activation::degraded(&next)
-                        || parity_origin.is_some_and(|p| p.state != super::records::ParitySetState::Ready);
-                    super::ssd_tier::mount_bare_origin(
-                        &origin_dev,
-                        ca.origin_sectors,
-                        &mount_dir,
-                        bare_ro,
-                    )?;
                 }
                 super::store::set_cached_pool_pending_job(id, s.has_active_job(id).unwrap_or(false));
                 return Ok(json!({

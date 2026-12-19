@@ -111,6 +111,26 @@ impl VerifiedArea {
     }
 }
 
+/// Fail-closed check for an unresolved parity scrub marker (`pools/{pool}/parity-scrub-{home_id}`).
+/// Any unreadable, malformed, or inaccessible marker is treated as unresolved (`true`) so parity
+/// homes stay read-only until a verified clean scrub completes.
+pub(super) fn parity_unresolved_scrub(
+    journal: &super::journal::Journal,
+    pool: &str,
+    home_id: &str,
+) -> bool {
+    let scrub_path = format!("pools/{pool}/parity-scrub-{home_id}");
+    match journal.exists(&scrub_path) {
+        Ok(false) => false,
+        Ok(true) => match journal.single::<Option<bool>>(&scrub_path) {
+            Ok(Some(true)) => true,
+            Ok(None) | Ok(Some(false)) => false,
+            Err(_) => true,
+        },
+        Err(_) => true,
+    }
+}
+
 pub(super) fn probe(pool: &str, layout: &Layout, a: &Area) -> Result<VerifiedArea> {
     let mut bindings = BTreeMap::new();
     let mut devices = BTreeMap::new();
@@ -925,16 +945,7 @@ impl Store {
                     continue;
                 }
                 // Blocker C: an unreadable scrub marker MUST be treated as unknown/fenced (true), never resolved!
-                let scrub_path = format!("pools/{pool}/parity-scrub-{}", set.home_id);
-                let unresolved_scrub = match self.journal.exists(&scrub_path) {
-                    Ok(false) => false,
-                    Ok(true) => match self.journal.single::<Option<bool>>(&scrub_path) {
-                        Ok(Some(true)) => true,
-                        Ok(None) | Ok(Some(false)) => false,
-                        Err(_) => true,
-                    },
-                    Err(_) => true,
-                };
+                let unresolved_scrub = parity_unresolved_scrub(&self.journal, pool, &set.home_id);
                 let has_cache = layout
                     .cache_attachments
                     .iter()
@@ -1306,36 +1317,46 @@ impl Store {
                         )
                         .is_ok()
                         {
-                            self.journal
-                                .replace(&cdjob_path, &None::<super::ssd_tier::CacheDetachJob>)?;
-                            if let Ok(mut l) = self.admission_ledger() {
-                                l.cache_attachments
-                                    .remove(&format!("{pool}:{}:cache", cdjob.home_id));
-                                let _ = self.save_admission_ledger(&l);
-                            }
+                            // Recheck 3 Blocker 2: verify mount/withdrawal BEFORE clearing cdjob!
+                            // If withdrawal of an existing rw mount fails, fail closed (keep cdjob & return Err).
                             if let Ok((origin_dev, _u, mount_dir)) =
                                 super::ssd_tier::resolve_cache_origin(
                                     pool,
                                     &cdjob.home_id,
                                     &active_layout,
                                 )
-                                && let Ok(sectors) = command("blockdev", &["--getsz", &origin_dev])
-                                    .and_then(|s| s.trim().parse::<u64>().map_err(invalid))
                             {
                                 if let Some(ro) = resolve_origin_mount_ro(self, &cdjob.home_id, &active_layout) {
-                                    let _ = super::ssd_tier::mount_bare_origin(
-                                        &origin_dev,
-                                        sectors,
-                                        &mount_dir,
-                                        ro,
-                                    );
+                                    if let Ok(sectors) = command("blockdev", &["--getsz", &origin_dev])
+                                        .and_then(|s| s.trim().parse::<u64>().map_err(invalid))
+                                        && let Err(me) = super::ssd_tier::mount_bare_origin(
+                                            pool,
+                                            &origin_dev,
+                                            sectors,
+                                            &mount_dir,
+                                            ro,
+                                        )
+                                    {
+                                        if super::ssd_tier::is_mount_withdrawal_error(&me) {
+                                            return Err(me);
+                                        }
+                                        tracing::warn!(pool, home = %cdjob.home_id, %me, "bare origin mount failed after detach recovery; verified withdrawn");
+                                    }
                                 } else {
+                                    super::ssd_tier::withdraw_mount_if_present(pool, &mount_dir)?;
                                     tracing::warn!(
                                         pool,
                                         home = %cdjob.home_id,
                                         "leaving detached origin offline: parity admission or geometry gate refused mount"
                                     );
                                 }
+                            }
+                            self.journal
+                                .replace(&cdjob_path, &None::<super::ssd_tier::CacheDetachJob>)?;
+                            if let Ok(mut l) = self.admission_ledger() {
+                                l.cache_attachments
+                                    .remove(&format!("{pool}:{}:cache", cdjob.home_id));
+                                let _ = self.save_admission_ledger(&l);
                             }
                         }
                     }
@@ -1390,6 +1411,28 @@ impl Store {
                                     )
                                     .is_ok()
                                     {
+                                        // Recheck 3 Blocker 2: verify mount/withdrawal BEFORE clearing cdjob!
+                                        if let Some(ro) = resolve_origin_mount_ro(self, &ca.home_id, &active_layout) {
+                                            if let Err(me) = super::ssd_tier::mount_bare_origin(
+                                                pool,
+                                                &origin_dev,
+                                                ca.origin_sectors,
+                                                &mount_dir,
+                                                ro,
+                                            ) {
+                                                if super::ssd_tier::is_mount_withdrawal_error(&me) {
+                                                    return Err(me);
+                                                }
+                                                tracing::warn!(pool, home = %ca.home_id, %me, "bare origin mount failed after HandedOff recovery; verified withdrawn");
+                                            }
+                                        } else {
+                                            super::ssd_tier::withdraw_mount_if_present(pool, &mount_dir)?;
+                                            tracing::warn!(
+                                                pool,
+                                                home = %ca.home_id,
+                                                "leaving detached origin offline after HandedOff recovery: parity admission or geometry gate refused mount"
+                                            );
+                                        }
                                         self.journal.replace(
                                             &cdjob_path,
                                             &None::<super::ssd_tier::CacheDetachJob>,
@@ -1398,20 +1441,6 @@ impl Store {
                                             l.cache_attachments
                                                 .remove(&format!("{pool}:{}:cache", ca.home_id));
                                             let _ = self.save_admission_ledger(&l);
-                                        }
-                                        if let Some(ro) = resolve_origin_mount_ro(self, &ca.home_id, &active_layout) {
-                                            let _ = super::ssd_tier::mount_bare_origin(
-                                                &origin_dev,
-                                                ca.origin_sectors,
-                                                &mount_dir,
-                                                ro,
-                                            );
-                                        } else {
-                                            tracing::warn!(
-                                                pool,
-                                                home = %ca.home_id,
-                                                "leaving detached origin offline after HandedOff recovery: parity admission or geometry gate refused mount"
-                                            );
                                         }
                                     }
                                 }
@@ -1513,6 +1542,28 @@ impl Store {
                                             )
                                             .is_ok()
                                             {
+                                                // Recheck 3 Blocker 2: verify mount/withdrawal BEFORE clearing cdjob!
+                                                if let Some(ro) = resolve_origin_mount_ro(self, &ca.home_id, &active_layout) {
+                                                    if let Err(me) = super::ssd_tier::mount_bare_origin(
+                                                        pool,
+                                                        &origin_dev,
+                                                        ca.origin_sectors,
+                                                        &mount_dir,
+                                                        ro,
+                                                    ) {
+                                                        if super::ssd_tier::is_mount_withdrawal_error(&me) {
+                                                            return Err(me);
+                                                        }
+                                                        tracing::warn!(pool, home = %ca.home_id, %me, "bare origin mount failed after suspended-barrier recovery; verified withdrawn");
+                                                    }
+                                                } else {
+                                                    super::ssd_tier::withdraw_mount_if_present(pool, &mount_dir)?;
+                                                    tracing::warn!(
+                                                        pool,
+                                                        home = %ca.home_id,
+                                                        "leaving detached origin offline after suspended-barrier recovery: parity admission or geometry gate refused mount"
+                                                    );
+                                                }
                                                 self.journal.replace(
                                                     &cdjob_path,
                                                     &None::<super::ssd_tier::CacheDetachJob>,
@@ -1523,20 +1574,6 @@ impl Store {
                                                         ca.home_id
                                                     ));
                                                     let _ = self.save_admission_ledger(&l);
-                                                }
-                                                if let Some(ro) = resolve_origin_mount_ro(self, &ca.home_id, &active_layout) {
-                                                    let _ = super::ssd_tier::mount_bare_origin(
-                                                        &origin_dev,
-                                                        ca.origin_sectors,
-                                                        &mount_dir,
-                                                        ro,
-                                                    );
-                                                } else {
-                                                    tracing::warn!(
-                                                        pool,
-                                                        home = %ca.home_id,
-                                                        "leaving detached origin offline after suspended-barrier recovery: parity admission or geometry gate refused mount"
-                                                    );
                                                 }
                                             }
                                         }
@@ -1612,7 +1649,12 @@ impl Store {
                     );
                     continue;
                 }
+                let resolved =
+                    super::ssd_tier::resolve_cache_origin(pool, &ca.home_id, &active_layout);
                 let Some(origin_ro) = resolve_origin_mount_ro(self, &ca.home_id, &active_layout) else {
+                    if let Ok((_, _, ref mount_dir)) = resolved {
+                        super::ssd_tier::withdraw_mount_if_present(pool, mount_dir)?;
+                    }
                     tracing::error!(
                         pool,
                         home = %ca.home_id,
@@ -1620,8 +1662,6 @@ impl Store {
                     );
                     continue;
                 };
-                let resolved =
-                    super::ssd_tier::resolve_cache_origin(pool, &ca.home_id, &active_layout);
                 match resolved.as_ref().map_err(|e| invalid(e.to_string())).and_then(
                     |(origin_dev, _origin_uuid, mount_dir)| {
                         super::ssd_tier::assemble_cache_home(
@@ -1683,11 +1723,15 @@ impl Store {
                                     active_layout = next;
                                     active_tip = Some(br);
                                     if let Err(me) = super::ssd_tier::mount_bare_origin(
+                                        pool,
                                         &origin_dev,
                                         ca.origin_sectors,
                                         &mount_dir,
                                         origin_ro,
                                     ) {
+                                        if super::ssd_tier::is_mount_withdrawal_error(&me) {
+                                            return Err(me);
+                                        }
                                         tracing::warn!(pool, home = %ca.home_id, %me, "failed to mount bare origin after durable WT bypass");
                                     } else {
                                         tracing::warn!(
@@ -1717,6 +1761,19 @@ impl Store {
                     }
                     Ok(_) => {}
                     Err(e) => {
+                        if super::ssd_tier::is_mount_withdrawal_error(&e) {
+                            let _ = super::readiness::stop_pool(pool);
+                            tracing::error!(
+                                pool,
+                                home = %ca.home_id,
+                                %e,
+                                "failed to withdraw writable Stage D cache mount; failing activation closed"
+                            );
+                            return Err(e);
+                        }
+                        if let Ok((_, _, ref mount_dir)) = resolved {
+                            super::ssd_tier::withdraw_mount_if_present(pool, mount_dir)?;
+                        }
                         tracing::warn!(
                             pool,
                             home = %ca.home_id,
@@ -2338,5 +2395,39 @@ mod tests {
             &layout,
             &job
         ));
+    }
+
+    #[test]
+    fn parity_unresolved_scrub_fails_closed_on_unresolved_and_corrupt_markers() {
+        let dir = std::env::temp_dir().join(format!(
+            "enzim-scrub-marker-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("pools/p1")).unwrap();
+        let journal = super::super::journal::Journal::fixture(&dir);
+        let pool = "p1";
+        let home = "h1";
+        let key = format!("pools/{pool}/parity-scrub-{home}");
+
+        // 1) Absent marker -> resolved (false)
+        assert!(!parity_unresolved_scrub(&journal, pool, home));
+
+        // 2) Explicitly true -> unresolved (true)
+        journal.replace(&key, &Some(true)).unwrap();
+        assert!(parity_unresolved_scrub(&journal, pool, home));
+
+        // 3) Explicitly false / None -> resolved (false)
+        journal.replace(&key, &Some(false)).unwrap();
+        assert!(!parity_unresolved_scrub(&journal, pool, home));
+        journal.replace(&key, &None::<bool>).unwrap();
+        assert!(!parity_unresolved_scrub(&journal, pool, home));
+
+        // 4) Malformed/corrupt marker -> MUST fail closed as unresolved (true)!
+        let marker_file = dir.join(&key);
+        std::fs::write(&marker_file, b"{not valid json").unwrap();
+        assert!(parity_unresolved_scrub(&journal, pool, home));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
