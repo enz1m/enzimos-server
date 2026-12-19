@@ -1167,6 +1167,8 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
         .map(str::to_owned);
     let lan_network = match (&app.network.macvlan, &lan_address) {
         (Some(mv), Some(addr)) => {
+            docker_storage(apps, pool)?;
+            runtime::ensure_docker()?;
             let (net, _ip) =
                 custom::ensure_catalogue_lan(&id, &mv.service, addr, &other_lan_ips, true)?;
             Some(net)
@@ -1330,6 +1332,8 @@ pub fn reinstall(apps: &Apps, backed: &Installed) -> Result<Value, Refusal> {
                     format!("{} does not allow a dedicated LAN address", app.name),
                 )
             })?;
+            docker_storage(apps, &backed.pool)?;
+            runtime::ensure_docker()?;
             let (net, ip) =
                 custom::ensure_catalogue_lan(&id, &mv.service, addr, &other_lan_ips, true)?;
             (Some(ip), Some(net))
