@@ -102,8 +102,8 @@ from the control. Preserve the observed close messages for comparison.
 
 Run geometry-run.py from the workstation with the M0 guest directory and
 the private artifact directory as arguments. Set SMART_GEOMETRY_SSH to the
-approved SSH command and use a temporary agent containing only the fixture
-key. The artifact directory contains the stripped service built with
+approved SSH command and use a temporary agent containing only a fresh
+Ed25519 identity. The guest receives its public key for ephemeral vsock SSH. The artifact directory contains the stripped service built with
 --release and no guest features. Its sibling wire directory holds the VFS
 package and discovery.tar. Stage stock.zst in the private /srv/smart-pools
 directory from the verified base.qcow2 using zstd. The host checks the

@@ -6,7 +6,9 @@ directory = Path(__file__).resolve().parent
 host = shlex.split(os.environ['SMART_GEOMETRY_SSH'])
 guest = Path(sys.argv[1]).resolve()
 artifacts = Path(sys.argv[2]).resolve()
-assert 'SSH_AUTH_SOCK' in os.environ
+pub = sp.check_output(['ssh-add','-L'],text=True).strip().splitlines()
+assert len(pub)==1 and re.fullmatch(r'ssh-ed25519 [0-9A-Za-z+/=]+ .*',pub[0])
+key = ' '.join(pub[0].split()[:2])
 with (directory/'geometry-host.py').open('rb') as program:
     sp.run(host+['cd /srv/smart-pools && test "$(pwd -P)" = /srv/smart-pools && umask 077 && cat >geometry-host.py'],stdin=program,check=True)
 command = """set -eu
@@ -17,8 +19,9 @@ flock -w 5400 8
 echo LOCKED
 trap 'unlink stock.zst' EXIT
 export SMART_GEOMETRY_LOCKED=1
-timeout --foreground --kill-after=45s 1800 python3 geometry-host.py 8>&-
+timeout --foreground --kill-after=45s 1800 python3 geometry-host.py "$PUBLIC" 8>&-
 """
+command = 'PUBLIC='+shlex.quote(key)+'\n'+command
 proc = sp.Popen(host+['-T',command],stdin=sp.PIPE,stdout=sp.PIPE,text=True)
 try:
     assert proc.stdout.readline().strip() == 'LOCKED', 'lock unavailable'
@@ -46,7 +49,7 @@ try:
     run = f'SPF_TOKEN={token} PRODUCTION=1 RETIRE=1 LOAD=600 bash /root/spf/m3wire.sh'
     result = sp.run(ssh+[run],timeout=1400)
     sp.run(ssh+['cd /root/spf; cat out/binary; tail -15 out/service.log; lsblk -bo NAME,SIZE,SERIAL'],check=True)
-    result.check_returncode()
+    assert result.returncode == 0, 'production workload failed'
 finally:
     if proc.poll() is None:
         try:

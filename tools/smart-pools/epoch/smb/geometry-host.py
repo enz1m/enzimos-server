@@ -41,6 +41,7 @@ try:
          '-drive','file=guest.raw,format=raw,if=none,id=os,cache=none',
          '-device','virtio-blk-pci,drive=os,bootindex=0',
          '-device',f'vhost-vsock-pci,guest-cid={cid}',
+         '-smbios','type=11,value=io.systemd.credential:ssh.ephemeral-authorized_keys-all='+sys.argv[1],
          '-device','virtio-scsi-pci,id=scsi0',
          '-fw_cfg',f'name=opt/spf/token,string={token}',
          '-fw_cfg','name=opt/spf/manifest,file=manifest.json']
