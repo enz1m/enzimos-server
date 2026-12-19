@@ -132,7 +132,13 @@ pub(super) fn admit(g: &Guard, r: &Record) -> Result<()> {
     Ok(())
 }
 fn fingerprint(v: &Value) -> String {
-    digest(&(&v["Image"], &v["Config"], &v["HostConfig"]))
+    let mut host = v["HostConfig"].clone();
+    // Docker on cgroup v2 reports false at create and null after first start.
+    // Only collapse those two defaults. An explicit OOM override is still drift.
+    if host.get("OomKillDisable") == Some(&Value::Bool(false)) {
+        host["OomKillDisable"] = Value::Null;
+    }
+    digest(&(&v["Image"], &v["Config"], &host))
 }
 fn check_container(r: &Record, key: &str, v: &Value) -> Result<()> {
     let service = &r.plan.stack.services[key];
@@ -471,6 +477,23 @@ pub(super) fn reconcile(r: &mut Record, db: &State) -> Result<()> {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn docker_start_preserves_approval_but_resource_changes_do_not() {
+        let mut v = serde_json::json!({"HostConfig":{"OomKillDisable":false,"Memory":134217728}});
+        let approved = super::fingerprint(&v);
+        v["HostConfig"]["OomKillDisable"] = serde_json::Value::Null;
+        assert_eq!(super::fingerprint(&v), approved);
+        v["HostConfig"]["OomKillDisable"] = true.into();
+        assert_ne!(super::fingerprint(&v), approved);
+        v["HostConfig"]["OomKillDisable"] = false.into();
+        v["HostConfig"]["Memory"] = 0.into();
+        assert_ne!(super::fingerprint(&v), approved);
+    }
+    #[test]
+    fn standard_services_survive_disable_and_rotation() {
+        assert!(super::grant(true, false, false, "4", 5));
+        assert!(super::grant(true, false, true, "4", 6));
+    }
     #[test]
     fn disable_cannot_cross_start_acknowledgement() {
         use std::{fs::File, sync::mpsc::channel};
