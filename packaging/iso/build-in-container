@@ -10,7 +10,7 @@
 set -euo pipefail
 
 # What the installer puts on the boot disk.
-target=(base linux-lts linux-firmware intel-ucode amd-ucode mkinitcpio networkmanager firewalld
+target=(base linux linux-firmware intel-ucode amd-ucode mkinitcpio networkmanager firewalld
         openssh smartmontools nvme-cli dosfstools btrfs-progs sudo enzimos-server enzimos-zfs enzimos-driver-zfs)
 
 stage_repo() {
@@ -70,10 +70,10 @@ stage_repo() {
     done
     # The ZFS module must be for the exact kernel the installation gets.
     local kernel wanted
-    kernel=$(ls "$repo" | sed -n 's/^linux-lts-\([0-9][^-]*-[0-9]*\)-x86_64.pkg.tar.zst$/\1/p')
-    wanted=$(tar -xOf "$repo"/enzimos-driver-zfs-*.pkg.tar.zst .PKGINFO | sed -n 's/^depend = linux-lts=//p')
-    if [[ $kernel != "$wanted" ]]; then
-        echo "the ZFS module is for linux-lts $wanted, but the medium has $kernel" >&2
+    kernel=$(ls "$repo" | sed -n 's/^linux-\([0-9][^-]*-[0-9]*\)-x86_64.pkg.tar.zst$/\1/p')
+    wanted=$(tar -xOf "$repo"/enzimos-driver-zfs-*.pkg.tar.zst .PKGINFO | sed -n 's/^depend = linux=//p')
+    if [[ -z $kernel || $kernel != "$wanted" ]]; then
+        echo "the ZFS module is for linux $wanted, but the medium has $kernel" >&2
         exit 1
     fi
     echo "repository ready: $(ls "$repo"/*.pkg.tar.zst | wc -l) packages, $(wc -l <"$repo/unsigned.txt") to sign"
@@ -119,9 +119,8 @@ CONF
         "$VERSION" "$fingerprint" "$([[ -e $repo/channel.json ]] && echo true || echo false)" \
         "$(printf '"%s",' "${target[@]}" | sed 's/,$//')" >"$media/media.json"
 
-    # The live system: the long-term kernel (the ZFS module's), the installer
-    # and the tools it reads disks with.
-    sed -i 's/^linux$/linux-lts/' "$profile/packages.x86_64"
+    # The live system: the mainline Arch kernel (matching the ZFS module),
+    # the installer and the tools it reads disks with.
     printf '%s\n' enzimos-server-installer enzimos-zfs enzimos-driver-zfs smartmontools lvm2 >>"$profile/packages.x86_64"
     printf '\n[enzimos-server-media]\nSigLevel = Required DatabaseRequired\nServer = file://%s\n' "$repo" >>"$profile/pacman.conf"
     # The live system's Arch packages come from the release's archive
@@ -134,7 +133,6 @@ CONF
         grep -q "Include = $work/archive" "$profile/pacman.conf" || { echo "the live system's mirrors were not pinned" >&2; exit 1; }
     fi
     grep -rl 'vmlinuz-linux' "$profile/efiboot" "$profile/syslinux" "$profile/grub" | xargs sed -i \
-        -e 's/vmlinuz-linux\b/vmlinuz-linux-lts/g' -e 's/initramfs-linux\.img/initramfs-linux-lts.img/g' \
         -e 's/\(archisosearchuuid=%ARCHISO_UUID%\)/\1 console=tty0 console=ttyS0,115200/'
     # The live system never assembles RAID arrays or activates LVM volumes on
     # the disks it leaves untouched (rules masked in /iso/airootfs).
@@ -165,8 +163,8 @@ ZLOGIN
     for ucode in "$boot/intel-ucode.img" "$boot/amd-ucode.img"; do
         [[ -e $ucode ]] && initrds+=(--initrd "$ucode")
     done
-    /usr/lib/systemd/ukify build --linux "$boot/x86_64/vmlinuz-linux-lts" "${initrds[@]}" \
-        --initrd "$boot/x86_64/initramfs-linux-lts.img" \
+    /usr/lib/systemd/ukify build --linux "$boot/x86_64/vmlinuz-linux" "${initrds[@]}" \
+        --initrd "$boot/x86_64/initramfs-linux.img" \
         --cmdline "archisobasedir=arch archisolabel=ENZIMOS_SRV console=tty0 console=ttyS0,115200 lockdown=integrity" \
         --os-release "@$work/build/x86_64/airootfs/etc/os-release" --output /out/uki.efi >/dev/null
     cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi /out/

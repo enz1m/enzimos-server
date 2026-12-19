@@ -11,7 +11,7 @@
 #   build all PACKAGE_DIR OUTPUT_DIR GNUPG_HOME KEY_ID SB_KEY SB_CERT SHIM_DIR
 #                                                    every step, for test keys
 # PACKAGE_DIR holds the server packages (from packaging/arch/build) and the
-# ZFS packages for the exact linux-lts they were built for, and the storage
+# ZFS packages for the exact Arch linux kernel they were built for, and the storage
 # tools (packaging/storage-tools/build). CHANNEL_DIR holds the release's
 # signed channel.json(.sig): the Arch packages come from the archive snapshot
 # it names, and installations take updates from it. SHIM_DIR holds the

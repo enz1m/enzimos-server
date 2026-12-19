@@ -1,12 +1,12 @@
 # Maintainer: enzim <hello@enzim.dev>
 # OpenZFS for enzimOS Server: the userland and the module for exactly one
-# linux-lts release. The module package depends on that exact kernel, so
-# pacman refuses a kernel update that arrives without a matching module.
+# mainline Arch linux release. The module package depends on that exact kernel,
+# so pacman refuses a kernel update that arrives without a matching module.
 # Built by packaging/zfs/build; see packaging/README.md.
 pkgbase=enzimos-zfs
 pkgname=(enzimos-zfs enzimos-driver-zfs)
 _zfsver=2.4.5
-# Set by packaging/zfs/build from the installed linux-lts-headers.
+# Set by packaging/zfs/build from the installed linux-headers.
 _kernver=0
 _kernpkgver=0
 pkgver=${_zfsver}
@@ -15,7 +15,7 @@ pkgdesc='OpenZFS file system for enzimOS Server'
 arch=(x86_64)
 url='https://openzfs.org'
 license=(CDDL-1.0)
-makedepends=(linux-lts-headers python libtirpc openssl zlib util-linux systemd)
+makedepends=(linux-headers python libtirpc openssl zlib util-linux systemd)
 options=(!lto !debug)
 source=("https://github.com/openzfs/zfs/releases/download/zfs-${_zfsver}/zfs-${_zfsver}.tar.gz"{,.asc})
 sha256sums=(SKIP SKIP)
@@ -64,8 +64,8 @@ package_enzimos-zfs() {
 }
 
 package_enzimos-driver-zfs() {
-    pkgdesc="OpenZFS kernel modules for linux-lts ${_kernpkgver}"
-    depends=("linux-lts=${_kernpkgver}")
+    pkgdesc="OpenZFS kernel modules for linux ${_kernpkgver}"
+    depends=("linux=${_kernpkgver}")
     provides=("zfs=${_zfsver}" "ZFS-MODULE=${_zfsver}")
     cd "$srcdir/kernel"
     make DESTDIR="$pkgdir" INSTALL_MOD_PATH="$pkgdir/usr" INSTALL_MOD_STRIP=1 install

@@ -57,8 +57,8 @@ const STAGED_IMAGE: &str = "/boot/EFI/enzimos-server-staged.efi";
 const TOP: &str = "/run/enzimos-server/btrfs";
 /// Where mkinitcpio finds the kernel. It is on the boot partition, outside
 /// any restore point, so images are built from the kernel of the tree itself.
-const BOOT_KERNEL: &str = "/boot/vmlinuz-linux-lts";
-const INITRAMFS: &str = "/var/lib/enzimos-server/boot/initramfs-linux-lts.img";
+const BOOT_KERNEL: &str = "/boot/vmlinuz-linux";
+const INITRAMFS: &str = "/var/lib/enzimos-server/boot/initramfs-linux.img";
 /// While this exists, the kernel image hook stages the new image outside the
 /// boot menu; `secure-boot trial` puts it in the menu with three tries.
 pub const TRIAL_FLAG: &str = "/run/enzimos-server/update-trial";
@@ -342,6 +342,85 @@ fn pacman_conf(dbpath: Option<&Path>, repository: &str, archive: &str) -> String
     )
 }
 
+const MODULE_SIG_MAGIC: &[u8] = b"~Module signature appended~\n";
+
+pub fn has_module_signature(module_bytes: &[u8]) -> bool {
+    module_bytes.ends_with(MODULE_SIG_MAGIC)
+}
+
+pub fn check_kernel_zfs_plan(planned: &[Change], zfs_info: Option<&str>) -> Result<(), Refusal> {
+    let Some(kernel) = planned.iter().find(|c| c.name == "linux") else {
+        return Ok(());
+    };
+    let zfs_planned = planned.iter().any(|c| c.name == "enzimos-driver-zfs");
+    let wanted = format!("linux={}", kernel.to);
+    let matches_depends = zfs_info.is_some_and(|info| {
+        info.lines()
+            .find(|l| l.starts_with("Depends On"))
+            .is_some_and(|line| line.split_whitespace().any(|tok| tok == wanted))
+    });
+    if !zfs_planned || !matches_depends {
+        return Err(refuse(
+            "kernel-zfs-held",
+            format!(
+                "Kernel update to linux {} held: matching signed ZFS module is not available",
+                kernel.to
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn verify_downloaded_zfs_modules(kernel_ver: &str, zfs_ver: &str) -> Result<(), Refusal> {
+    let pkg = format!("/var/cache/pacman/pkg/enzimos-driver-zfs-{zfs_ver}-x86_64.pkg.tar.zst");
+    let hold = |detail: &str| {
+        refuse(
+            "kernel-zfs-held",
+            format!("Kernel update to linux {kernel_ver} held: {detail}"),
+        )
+    };
+    let pkginfo = run("tar", &["-xOf", &pkg, ".PKGINFO"])
+        .map_err(|_| hold("matching ZFS module package is not in cache"))?;
+    let wanted = format!("depend = linux={kernel_ver}");
+    if !pkginfo.lines().any(|l| l.trim() == wanted) {
+        return Err(hold("ZFS module package targets a different kernel"));
+    }
+    let listing = run("tar", &["-tf", &pkg]).map_err(|_| hold("cannot inspect ZFS package"))?;
+    for module in ["zfs.ko.zst", "spl.ko.zst"] {
+        let entry = listing
+            .lines()
+            .find(|l| l.ends_with(&format!("/extra/{module}")))
+            .ok_or_else(|| hold("missing required ZFS kernel module"))?;
+        let compressed = Command::new("tar")
+            .args(["-xOf", &pkg, entry])
+            .output()
+            .map_err(|_| hold("cannot read ZFS kernel module"))?;
+        if !compressed.status.success() {
+            return Err(hold("cannot extract ZFS kernel module"));
+        }
+        let mut child = Command::new("zstd")
+            .args(["-dc"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|_| hold("cannot verify ZFS module signature"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            use std::io::Write;
+            stdin
+                .write_all(&compressed.stdout)
+                .map_err(|_| hold("cannot decompress ZFS module"))?;
+        }
+        let out = child
+            .wait_with_output()
+            .map_err(|_| hold("cannot verify ZFS module signature"))?;
+        if !out.status.success() || !has_module_signature(&out.stdout) {
+            return Err(hold("ZFS kernel module is not signed"));
+        }
+    }
+    Ok(())
+}
+
 /// The packages `channel` would change, worked out in a copy of the package
 /// database: the system's own is left alone.
 fn plan_changes(channel: &Channel, dir: &Path) -> Result<Vec<Change>, Refusal> {
@@ -383,7 +462,14 @@ fn plan_changes(channel: &Channel, dir: &Path) -> Result<Vec<Change>, Refusal> {
     )
     .map_err(|e| refuse("update-unresolvable", e.1))?;
     let local = run("pacman", &["-Q"])?;
-    Ok(changes(&planned, &local))
+    let diff = changes(&planned, &local);
+    let zfs_info = if diff.iter().any(|c| c.name == "linux") {
+        run("pacman", &["--config", &conf, "-Si", "enzimos-driver-zfs"]).ok()
+    } else {
+        None
+    };
+    check_kernel_zfs_plan(&diff, zfs_info.as_deref())?;
+    Ok(diff)
 }
 
 /// The last check, for the dashboard.
@@ -619,7 +705,7 @@ pub fn reason(journal: Option<&Journal>) -> Outcome {
     }
 }
 
-/// The kernel `linux-lts` installed in this tree, from `pacman -Qlq linux-lts`.
+/// The kernel `linux` installed in this tree, from `pacman -Qlq linux`.
 pub fn kernel_in(listing: &str) -> Option<String> {
     listing
         .lines()
@@ -632,8 +718,8 @@ pub fn kernel_in(listing: &str) -> Option<String> {
 /// the boot partition may belong to another tree: after a return to the
 /// restore point it is still the updated one.
 fn tree_kernel() -> Result<String, Refusal> {
-    let listing = run("pacman", &["-Qlq", "linux-lts"])?;
-    kernel_in(&listing).ok_or_else(|| refuse("boot-update-failed", "linux-lts has no kernel image"))
+    let listing = run("pacman", &["-Qlq", "linux"])?;
+    kernel_in(&listing).ok_or_else(|| refuse("boot-update-failed", "linux has no kernel image"))
 }
 
 fn build_image(restore: bool) -> Result<(), Refusal> {
@@ -969,6 +1055,32 @@ fn apply(
     if let Err(e) = run("pacman", &["-Syuw", "--noconfirm"]) {
         restore_includes();
         return Err(refuse("update-download-failed", e.1));
+    }
+    if let Ok(planned) = run(
+        "pacman",
+        &["-Sup", "--noconfirm", "--print-format", "%n %v"],
+    ) && let Ok(local) = run("pacman", &["-Q"])
+    {
+        let diff = changes(&planned, &local);
+        if let Some(kernel) = diff.iter().find(|c| c.name == "linux") {
+            let zfs_info = run("pacman", &["-Si", "enzimos-driver-zfs"]).ok();
+            let verify = check_kernel_zfs_plan(&diff, zfs_info.as_deref()).and_then(|()| {
+                let zfs_pkg = diff
+                    .iter()
+                    .find(|c| c.name == "enzimos-driver-zfs")
+                    .ok_or_else(|| {
+                        refuse(
+                            "kernel-zfs-held",
+                            "Kernel update held: matching ZFS module is not in transaction",
+                        )
+                    })?;
+                verify_downloaded_zfs_modules(&kernel.to, &zfs_pkg.to)
+            });
+            if let Err(e) = verify {
+                restore_includes();
+                return Err(e);
+            }
+        }
     }
     // Apps stop cleanly; the list survives in the restore point too.
     progress("apps-stop");
@@ -1384,8 +1496,8 @@ mod tests {
 
     #[test]
     fn package_changes() {
-        let planned = "linux-lts 6.18.68-2\nenzimos-driver-zfs 2.4.5-2\nnewdep 1.0-1\n";
-        let local = "linux-lts 6.18.68-1\nenzimos-driver-zfs 2.4.5-1\nbash 5.3-1\n";
+        let planned = "linux 7.3.9.arch1-1\nenzimos-driver-zfs 2.4.5-2\nnewdep 1.0-1\n";
+        let local = "linux 7.3.8.arch1-1\nenzimos-driver-zfs 2.4.5-1\nbash 5.3-1\n";
         assert_eq!(
             changes(planned, local),
             vec![
@@ -1395,9 +1507,9 @@ mod tests {
                     to: "2.4.5-2".into()
                 },
                 Change {
-                    name: "linux-lts".into(),
-                    from: Some("6.18.68-1".into()),
-                    to: "6.18.68-2".into()
+                    name: "linux".into(),
+                    from: Some("7.3.8.arch1-1".into()),
+                    to: "7.3.9.arch1-1".into()
                 },
                 Change {
                     name: "newdep".into(),
@@ -1407,6 +1519,47 @@ mod tests {
             ]
         );
         assert!(changes("bash 5.3-1\n", local).is_empty());
+    }
+
+    #[test]
+    fn kernel_update_is_held_without_matching_signed_zfs_module() {
+        let matching = vec![
+            Change {
+                name: "linux".into(),
+                from: Some("7.3.8.arch1-1".into()),
+                to: "7.3.9.arch1-1".into(),
+            },
+            Change {
+                name: "enzimos-driver-zfs".into(),
+                from: Some("2.4.5-1".into()),
+                to: "2.4.5-2".into(),
+            },
+        ];
+        let ok_info = "Name : enzimos-driver-zfs\nDepends On : linux=7.3.9.arch1-1\n";
+        let old_info = "Name : enzimos-driver-zfs\nDepends On : linux=7.3.8.arch1-1\n";
+        assert!(check_kernel_zfs_plan(&matching, Some(ok_info)).is_ok());
+        assert_eq!(
+            check_kernel_zfs_plan(&matching, Some(old_info))
+                .unwrap_err()
+                .0,
+            "kernel-zfs-held"
+        );
+        assert_eq!(
+            check_kernel_zfs_plan(&matching[..1], Some(ok_info))
+                .unwrap_err()
+                .0,
+            "kernel-zfs-held"
+        );
+        let non_kernel = vec![Change {
+            name: "bash".into(),
+            from: Some("5.3-1".into()),
+            to: "5.3-2".into(),
+        }];
+        assert!(check_kernel_zfs_plan(&non_kernel, None).is_ok());
+        assert!(has_module_signature(
+            b"\x7fELF...~Module signature appended~\n"
+        ));
+        assert!(!has_module_signature(b"\x7fELF...unsigned"));
     }
 
     #[test]
@@ -1457,10 +1610,10 @@ mod tests {
 
     #[test]
     fn the_kernel_of_the_tree() {
-        let listing = "/usr/lib/modules/\n/usr/lib/modules/6.18.68-1-lts/\n/usr/lib/modules/6.18.68-1-lts/modules.order\n/usr/lib/modules/6.18.68-1-lts/vmlinuz\n/usr/share/licenses/linux-lts/\n";
+        let listing = "/usr/lib/modules/\n/usr/lib/modules/7.3.9-arch1-1/\n/usr/lib/modules/7.3.9-arch1-1/modules.order\n/usr/lib/modules/7.3.9-arch1-1/vmlinuz\n/usr/share/licenses/linux/\n";
         assert_eq!(
             kernel_in(listing).as_deref(),
-            Some("/usr/lib/modules/6.18.68-1-lts/vmlinuz")
+            Some("/usr/lib/modules/7.3.9-arch1-1/vmlinuz")
         );
         assert_eq!(kernel_in("/usr/lib/modules/\n"), None);
     }

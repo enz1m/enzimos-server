@@ -107,7 +107,7 @@ An installed server follows an update channel: a channel file signed with the
 archive key names a release number, the server's package repository for that
 release, and the dated Arch archive snapshot its other packages come from.
 The kernel and the ZFS module for it always change in one transaction. A ZFS
-module built for a new `linux-lts` needs a higher `pkgrel` in
+module built for a new `linux` kernel needs a higher `pkgrel` in
 `packaging/zfs/PKGBUILD` than the one before, or servers keep the old module.
 
 ```sh

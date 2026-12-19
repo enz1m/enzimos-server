@@ -10,7 +10,7 @@
 | `update/` | The archive key as pacman and update-channel keyring; `make-channel` lays out a release for `iso/sign channel` |
 | `policy/` | Journal limits, service presets, mDNS left to avahi (systemd-resolved's turned off) and a masked LVM auto-activation rule (foreign volume groups stay inactive until imported read-only); `enzimos-server-firewall-zone.service` makes the server zone the firewall default once |
 | `etc/server.toml` | `/etc/enzimos-server/server.toml`, the administrator's settings (all commented defaults) |
-| `zfs/PKGBUILD` | `enzimos-zfs` (OpenZFS userland, `provides=zfs-utils`) and `enzimos-driver-zfs` (the module for one exact `linux-lts` release) |
+| `zfs/PKGBUILD` | `enzimos-zfs` (OpenZFS userland, `provides=zfs-utils`) and `enzimos-driver-zfs` (the module for one exact Arch `linux` release) |
 | `storage-tools/` | `enzimos-mergerfs` and `enzimos-snapraid`, for adopted Unraid arrays |
 
 ## mergerfs and SnapRAID
@@ -26,13 +26,13 @@ packaging/storage-tools/build . storage-tools-out/
 ## ZFS
 
 Arch does not ship ZFS, so the server builds OpenZFS itself, from the signed
-upstream release, against the current `linux-lts`:
+upstream release, against the current Arch `linux` kernel:
 
 ```sh
 packaging/zfs/build . zfs-out/
 ```
 
-`enzimos-driver-zfs` depends on the exact `linux-lts` it was built for, so
+`enzimos-driver-zfs` depends on the exact `linux` it was built for, so
 pacman refuses a kernel update until the matching module is published with
 it. `enzimos-zfs` depends on `ZFS-MODULE=<version>`, which every module build
 of the same OpenZFS release provides. The preset enables
@@ -88,7 +88,7 @@ packaging/iso/build assemble STAGE_DIR OUTPUT_DIR              # the UEFI-only I
 ```
 
 - `PACKAGE_DIR` holds the packages from `arch/build` and the ZFS packages
-  built for the current `linux-lts`. The repository step checks Arch's own
+  built for the current `linux`. The repository step checks Arch's own
   signatures and refuses a ZFS module built for another kernel.
 - `sign repo` signs the ZFS kernel modules with the Secure Boot key (a kernel
   in lockdown loads only signed modules), then the server packages and the
@@ -118,7 +118,7 @@ signed unified kernel image with `lockdown=integrity`.
   fingerprint and puts its certificate on the boot disk as
   `ENROLL_THIS_KEY.cer`, to enroll on the first start.
 - **Updates keep it signed.** mkinitcpio builds the initramfs for every
-  kernel (`/usr/share/enzimos-server/linux-lts.preset`; it stays on the
+  kernel (`/usr/share/enzimos-server/linux.preset`; it stays on the
   encrypted partition), and its post hook builds and signs the unified kernel
   image with `ukify`. A pacman hook signs systemd-boot again when systemd
   updates it.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds enzimos-zfs and enzimos-driver-zfs for the current linux-lts in a
+# Builds enzimos-zfs and enzimos-driver-zfs for the current Arch linux kernel in a
 # disposable Arch container: packaging/zfs/build SOURCE_DIR OUTPUT_DIR
 # The module package records the exact kernel release it was built for.
 set -euo pipefail
@@ -13,12 +13,17 @@ if [[ $(id -u) == 0 ]]; then chown 1000:1000 "$output"; fi
 cp "$source_dir/packaging/zfs/PKGBUILD" "$work/"
 chmod -R a+rwX "$work"
 docker run --rm --network host -v "$work:/build" -v "$output:/out" -w /build -u root "$image" bash -euo pipefail -c '
-pacman -Sy --noconfirm --needed linux-lts-headers python libtirpc openssl >/dev/null
-kernver=$(ls /usr/lib/modules | grep -- "-lts$" | head -1)
-kernpkgver=$(pacman -Q linux-lts-headers | cut -d" " -f2)
+pacman -Sy --noconfirm --needed linux-headers python libtirpc openssl >/dev/null
+kernver=$(pacman -Qlq linux-headers | sed -n "s|^/usr/lib/modules/\([^/]*\)/build/\$|\1|p" | head -1)
+[[ -n $kernver ]] || { echo "could not determine kernel release from linux-headers" >&2; exit 1; }
+kernpkgver=$(pacman -Q linux-headers | cut -d" " -f2)
 sed -i "s/^_kernver=.*/_kernver=$kernver/; s/^_kernpkgver=.*/_kernpkgver=$kernpkgver/" PKGBUILD
-echo "building for linux-lts $kernpkgver ($kernver)"
+echo "building for linux $kernpkgver ($kernver)"
 su builder -c "gpg --batch --keyserver hkps://keyserver.ubuntu.com --recv-keys C33DF142657ED1F7C328A2960AB9E991C6AF658B 4F3BA9AB6D1F8D683DC2DFB56AD860EED4598027 2>&1 | tail -2
 MAKEFLAGS=-j\$(nproc) makepkg --noconfirm --nodeps -f PKGDEST=/out 2>&1 | grep -E \"Validating|signature|ERROR|==> (Finished|Starting)\" "
+pkg=$(ls /out/enzimos-driver-zfs-*.pkg.tar.zst | head -1)
+files=$(tar -tf "$pkg")
+grep -qx "usr/lib/modules/$kernver/extra/zfs.ko.zst" <<<"$files" || { echo "missing zfs.ko.zst for $kernver" >&2; exit 1; }
+grep -qx "usr/lib/modules/$kernver/extra/spl.ko.zst" <<<"$files" || { echo "missing spl.ko.zst for $kernver" >&2; exit 1; }
 '
 ls -l "$output"/enzimos-*zfs*.pkg.tar.zst

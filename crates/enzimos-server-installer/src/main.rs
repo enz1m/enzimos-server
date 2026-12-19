@@ -466,14 +466,11 @@ fn make_bootable(plan: &Plan, system: &str) -> Result<(), String> {
     std::fs::create_dir_all(format!("{TARGET}/var/lib/enzimos-server/boot"))
         .map_err(|e| e.to_string())?;
     std::fs::copy(
-        format!("{TARGET}/usr/share/enzimos-server/linux-lts.preset"),
-        format!("{TARGET}/etc/mkinitcpio.d/linux-lts.preset"),
+        format!("{TARGET}/usr/share/enzimos-server/linux.preset"),
+        format!("{TARGET}/etc/mkinitcpio.d/linux.preset"),
     )
     .map_err(|e| format!("kernel preset: {e}"))?;
-    for stale in [
-        "initramfs-linux-lts.img",
-        "initramfs-linux-lts-fallback.img",
-    ] {
+    for stale in ["initramfs-linux.img", "initramfs-linux-fallback.img"] {
         let _ = std::fs::remove_file(format!("{TARGET}/boot/{stale}"));
     }
     run(
