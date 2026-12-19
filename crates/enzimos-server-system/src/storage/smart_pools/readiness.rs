@@ -292,23 +292,35 @@ pub fn withdraw(id: &str) -> Result<()> {
         )
     };
     reload()?;
-    match command(
-        "systemctl",
-        &["show", "--property=ActiveState", "--value", "smb.service"],
-    )?
-    .trim()
-    {
-        "active" => {
-            command("smbcontrol", &["smbd", "reload-config"])?;
-            super::failpoint("share-close")?;
-            command("smbcontrol", &["smbd", "close-share", &format!("sp-{id}")])?;
-            // An accepted control message is not proof of withdrawal.
-            // Leave .closing in place on timeout or incomplete evidence.
-            await_close(id)?;
+    let mut confirmed = false;
+    for _ in 0..50 {
+        match command(
+            "systemctl",
+            &["show", "--property=ActiveState", "--value", "smb.service"],
+        )?
+        .trim()
+        {
+            "active" => {
+                command("smbcontrol", &["smbd", "reload-config"])?;
+                super::failpoint("share-close")?;
+                command("smbcontrol", &["smbd", "close-share", &format!("sp-{id}")])?;
+                // An accepted control message is not proof of withdrawal.
+                // Leave .closing in place on timeout or incomplete evidence.
+                await_close(id)?;
+                confirmed = true;
+                break;
+            }
+            "inactive" => {
+                confirmed = true;
+                break;
+            }
+            "deactivating" => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            _ => return Err(invalid("Samba withdrawal unconfirmed")),
         }
-        "inactive" => {}
-        _ => return Err(invalid("Samba withdrawal unconfirmed")),
     }
+    require(confirmed, "Samba withdrawal unconfirmed")?;
     let _lock = runtime()?;
     if Path::new(&closing).try_exists().map_err(unavailable)? {
         require(
@@ -775,6 +787,7 @@ impl Store {
                 if super::activation::degraded(&layout) {
                     return Ok(());
                 }
+                let (revision, layout) = self.maybe_resume_writers(revision, layout, enabled)?;
                 for f in &layout.folders {
                     if f.retained_until.is_some() || f.grants.is_empty() {
                         continue;

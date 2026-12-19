@@ -36,6 +36,7 @@ pub struct Cohort {
     load: Mutex<super::budget::Load>,
     pub area: String,
     epoch: String,
+    grant_epoch: u64,
     gate: Mutex<Gate>,
     worker: Mutex<Option<Arc<super::channel::Worker>>>,
 }
@@ -75,6 +76,7 @@ impl Store {
             pools.version(&base.pool)
         };
         let revision = self.open_writer_epoch(base, area)?;
+        let grant_epoch = self.grant_epoch()?;
         let layout = self.verified_layout(&base.pool)?;
         super::super::jobs::verify_layout(&revision, &layout)?;
         let (epoch, home) = layout
@@ -91,6 +93,7 @@ impl Store {
             revision,
             area: area.into(),
             epoch: epoch.clone(),
+            grant_epoch,
             gate: Mutex::new(gate),
             worker: Mutex::default(),
         });
@@ -248,6 +251,158 @@ impl Cohort {
             .active
             .remove(pool);
         Ok(())
+    }
+
+    fn clean_shutdown(self: &Arc<Self>, mount: IntentMount) -> Result<()> {
+        let pool = &self.revision.pool;
+        let (folders, mut drained) = self
+            .gate
+            .lock()
+            .map_err(|_| unavailable("writer gate unavailable"))?
+            .begin_clean_close();
+        let folders = folders.ok_or_else(|| invalid("writer cohort already fenced"))?;
+        for _ in 0..50 {
+            if drained {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drained = self
+                .gate
+                .lock()
+                .map_err(|_| unavailable("writer gate unavailable"))?
+                .drained();
+        }
+        require(drained, "writer still executing")?;
+        require(
+            Self::lookup(pool).is_some_and(|c| Arc::ptr_eq(&c, self)),
+            "writer cohort changed",
+        )?;
+        // Release all in-memory locks before contacting Samba.
+        super::super::readiness::stop_pool(pool)?;
+        let mut store = Store::for_dispatch(mount)?;
+        let observed = offline_generation(pool)?;
+        store.check_loss(pool)?;
+        let head = self.head()?;
+        let layout = store.verified_layout(pool)?;
+        super::super::jobs::verify_layout(&head, &layout)?;
+        require(
+            layout
+                .writers_active
+                .as_ref()
+                .is_some_and(|(id, area)| id == &self.epoch && area == &self.area)
+                && !activation::degraded(&layout),
+            "writer epoch changed during shutdown",
+        )?;
+        super::super::readiness::detach_folders(&layout)?;
+        for a in &layout.areas {
+            let root = activation::path(pool, &a.fs_uuid);
+            require(
+                super::super::linux::mounted(&root, &a.fs_uuid, 5)?,
+                "area unmounted before clean close",
+            )?;
+            command("btrfs", &["filesystem", "sync", &root])?;
+            command("mount", &["-o", "remount,ro", &root])?;
+            require(
+                super::super::linux::mounted(&root, &a.fs_uuid, 5)?
+                    && activation::option(&root, "ro")?,
+                "clean close remount failed",
+            )?;
+            if a.fs_uuid == self.area {
+                let live = activation::probe(pool, &layout, a)?;
+                require(
+                    super::eligible(&layout, a)
+                        && live.status.writable
+                        && live.bindings == a.devices,
+                    "writer legs changed during clean close",
+                )?;
+                let mut generation = None;
+                for member in layout
+                    .members
+                    .iter()
+                    .filter(|m| a.legs.contains(&m.records_guid))
+                {
+                    super::super::linux::open_pv(member)?
+                        .sync_all()
+                        .map_err(unavailable)?;
+                    let lv = activation::lv_path(pool, member, &a.fs_uuid);
+                    let sb = command("btrfs", &["inspect-internal", "dump-super", &lv])?;
+                    let (devid, uuid) = activation::super_identity(&sb, &a.fs_uuid)?;
+                    require(
+                        a.devices
+                            .get(&member.records_guid)
+                            .is_some_and(|d| d.devid == devid && d.uuid == uuid),
+                        "shutdown device changed",
+                    )?;
+                    let g = super::growth::field(&sb, "generation")?;
+                    require(
+                        g > 0 && generation.replace(g).is_none_or(|old| old == g),
+                        "shutdown replicas disagree",
+                    )?;
+                    require(
+                        super::growth::field(&sb, "log_root")? == 0,
+                        "pending log during clean shutdown",
+                    )?;
+                }
+                command("btrfs", &["device", "stats", "-c", &root])?;
+            }
+        }
+        store.check_loss(pool)?;
+        require(
+            offline_generation(pool)? == observed,
+            "loss during clean writer shutdown",
+        )?;
+        let closed = store.persist_epoch(&head, &layout, None)?;
+        store.check_loss(pool)?;
+        require(
+            offline_generation(pool)? == observed,
+            "loss during clean writer shutdown",
+        )?;
+        let resume = if store.grant_epoch()? == self.grant_epoch && !folders.is_empty() {
+            super::WriterResume::Clean {
+                revision: Box::new(closed),
+                area: self.area.clone(),
+                folders,
+                grant_epoch: self.grant_epoch,
+            }
+        } else {
+            super::WriterResume::RenewalRequired {
+                reason: super::RenewalReason::AccessChanged,
+            }
+        };
+        store.record_writer_resume(pool, &resume)?;
+        for a in &layout.areas {
+            let root = activation::path(pool, &a.fs_uuid);
+            if super::super::linux::mounted(&root, &a.fs_uuid, 5)? {
+                command("umount", &[&root])?;
+            }
+        }
+        POOLS
+            .lock()
+            .map_err(|_| unavailable("writer registry unavailable"))?
+            .active
+            .remove(pool);
+        tracing::info!(%pool, "closed Smart writer epoch cleanly for shutdown");
+        Ok(())
+    }
+}
+
+pub fn shutdown(mount: IntentMount) {
+    let active: Vec<(String, Arc<Cohort>)> = {
+        let Ok(pools) = POOLS.lock() else { return };
+        pools
+            .active
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    };
+    for (pool, cohort) in active {
+        if let Err(e) = cohort.clean_shutdown(mount.clone()) {
+            tracing::warn!(
+                %pool,
+                %e,
+                "Smart writer clean shutdown incomplete; renewal will be required"
+            );
+        }
     }
 }
 

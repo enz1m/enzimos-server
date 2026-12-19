@@ -666,10 +666,17 @@ fn fence(j: &super::journal::Journal, pool: &str) -> Result<()> {
             .and_then(|id| j.replace(&mark, &(id, &lost)));
         if saved.is_err() {
             super::pause("failed-loss-record");
+        } else {
+            let _ = super::writers::record_renewal(
+                j,
+                pool,
+                super::writers::RenewalReason::MemberLoss,
+                true,
+            );
         }
         saved
     };
-    if let Err(e) = isolate_pool(pool) {
+    if let Err(e) = isolate_pool(pool, Some(j)) {
         result = Err(e);
     }
     result
@@ -678,7 +685,7 @@ fn fence(j: &super::journal::Journal, pool: &str) -> Result<()> {
 /// The loss incident and open writer epoch remain authoritative until
 /// owner recovery. Fence first. Never infer a stopped worker from a
 /// disappeared pathname or from an accepted Samba control message.
-pub(super) fn isolate_pool(pool: &str) -> Result<()> {
+pub(super) fn isolate_pool(pool: &str, journal: Option<&super::journal::Journal>) -> Result<()> {
     use super::{readiness, writers::cohort};
     cohort::fence(pool);
     if let Err(e) = readiness::protect_exports(pool, false) {
@@ -696,6 +703,14 @@ pub(super) fn isolate_pool(pool: &str) -> Result<()> {
     // A restart may have lost the pidfd. When per-tree closure cannot
     // be proved, fail closed even if Samba also serves Classic shares.
     let drained = if stopped.is_err() || worker.is_err() {
+        if let Some(j) = journal {
+            let _ = super::writers::record_renewal(
+                j,
+                pool,
+                super::writers::RenewalReason::Quarantine,
+                true,
+            );
+        }
         tracing::error!(pool, "quarantining pool, stopping Samba");
         command("systemctl", &["stop", "smb.service"]).and_then(|_| {
             require(

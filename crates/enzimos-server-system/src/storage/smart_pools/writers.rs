@@ -7,9 +7,76 @@ pub(super) mod extents;
 pub mod package;
 pub(super) mod priority;
 pub mod request;
-use super::{Area, Layout, Result, Revision, Store, activation, growth, invalid, require};
-use enzimos_server_protocol::{SmartOperation, SmartPreset};
-use std::collections::BTreeMap;
+use super::{Area, Folder, Layout, Result, Revision, Store, activation, growth, invalid, require};
+use enzimos_server_protocol::{SmartGrant, SmartOperation, SmartPreset};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum RenewalReason {
+    UncleanRestart,
+    MemberLoss,
+    Quarantine,
+    AccessChanged,
+    PoolChanged,
+}
+
+impl RenewalReason {
+    fn rank(self) -> u8 {
+        match self {
+            Self::Quarantine => 4,
+            Self::MemberLoss => 3,
+            Self::UncleanRestart => 2,
+            Self::AccessChanged => 1,
+            Self::PoolChanged => 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "state", rename_all = "camelCase", deny_unknown_fields)]
+pub enum WriterResume {
+    Clean {
+        revision: Box<Revision>,
+        area: String,
+        folders: BTreeSet<String>,
+        grant_epoch: u64,
+    },
+    RenewalRequired {
+        reason: RenewalReason,
+    },
+}
+
+fn resume_path(pool: &str) -> String {
+    format!("pools/{pool}/writer-resume")
+}
+
+pub(super) fn read_resume(
+    j: &super::journal::Journal,
+    pool: &str,
+) -> Result<Option<WriterResume>> {
+    let path = resume_path(pool);
+    if !j.exists(&path)? {
+        return Ok(None);
+    }
+    j.single(&path).map(Some)
+}
+
+pub(super) fn record_renewal(
+    j: &super::journal::Journal,
+    pool: &str,
+    reason: RenewalReason,
+    preserve_higher: bool,
+) -> Result<()> {
+    if preserve_higher
+        && let Ok(Some(WriterResume::RenewalRequired { reason: existing })) = read_resume(j, pool)
+        && existing.rank() >= reason.rank()
+    {
+        return Ok(());
+    }
+    j.replace(&resume_path(pool), &WriterResume::RenewalRequired { reason })
+}
 
 pub fn eligible(layout: &Layout, area: &Area) -> bool {
     area.preset == SmartPreset::Safe
@@ -142,7 +209,7 @@ fn automatic_growth_uses_the_last_step_and_preserves_safe_existing_capacity() {
 }
 
 impl Store {
-    fn persist_epoch(
+    pub(super) fn persist_epoch(
         &mut self,
         base: &Revision,
         layout: &Layout,
@@ -202,6 +269,9 @@ impl Store {
             live.status.writable && live.bindings == home.devices,
             "unverified writer legs",
         )?;
+        // Clear any prior clean-close marker before opening a live epoch so an
+        // unexpected crash always requires explicit renewal.
+        record_renewal(&self.journal, &base.pool, RenewalReason::UncleanRestart, false)?;
         self.persist_epoch(base, &layout, Some((super::nonce()?, area.to_owned())))
     }
 
@@ -396,7 +466,7 @@ impl Store {
     pub fn activate_at_start(&mut self, pool: &str) -> Result<()> {
         let result = self.recover_writers(pool);
         if result.is_err() {
-            activation::isolate_pool(pool)?;
+            activation::isolate_pool(pool, Some(&self.journal))?;
         }
         result
     }
@@ -420,6 +490,7 @@ impl Store {
         {
             super::readiness::detach_folders(&layout)?;
             self.verify_writer_epoch(&revision, observed)?;
+            record_renewal(&self.journal, pool, RenewalReason::UncleanRestart, true)?;
             for a in &layout.areas {
                 let root = activation::path(pool, &a.fs_uuid);
                 require(
@@ -433,4 +504,202 @@ impl Store {
         }
         Ok(())
     }
+
+    pub(super) fn record_writer_resume(&self, pool: &str, state: &WriterResume) -> Result<()> {
+        self.journal.replace(&resume_path(pool), state)
+    }
+
+    pub(super) fn writer_resume(&self, pool: &str) -> Result<Option<WriterResume>> {
+        read_resume(&self.journal, pool)
+    }
+
+    pub(super) fn renewal_reason(
+        &self,
+        pool: &str,
+        revision: &Revision,
+        layout: &Layout,
+        folder: &Folder,
+        published: Option<&(Vec<String>, Vec<String>)>,
+        issued_grants: &[&SmartGrant],
+    ) -> Option<RenewalReason> {
+        if folder.retained_until.is_some()
+            || !folder.grants.iter().any(|g| g.edit == Some(true))
+            || published.is_some_and(|(_, editors)| !editors.is_empty())
+        {
+            return None;
+        }
+        if self.loss_epoch(pool).ok().flatten().is_some() || activation::degraded(layout) {
+            return Some(RenewalReason::MemberLoss);
+        }
+        let all_editors_issued = folder.grants.iter().filter(|g| g.edit == Some(true)).all(|g| {
+            issued_grants.contains(&g)
+                && published.is_none_or(|(users, _)| users.contains(&g.name_at_grant))
+        });
+        match self.writer_resume(pool).ok().flatten() {
+            Some(WriterResume::RenewalRequired { reason }) => Some(reason),
+            Some(WriterResume::Clean {
+                revision: clean_rev,
+                area,
+                folders,
+                grant_epoch,
+            }) => {
+                if *clean_rev != *revision || area != folder.area || !folders.contains(&folder.id) {
+                    Some(RenewalReason::PoolChanged)
+                } else if self.grant_epoch().ok() != Some(grant_epoch) || !all_editors_issued {
+                    Some(RenewalReason::AccessChanged)
+                } else {
+                    None
+                }
+            }
+            None => {
+                if layout.writers_active.is_some() {
+                    Some(RenewalReason::UncleanRestart)
+                } else if !all_editors_issued {
+                    Some(RenewalReason::AccessChanged)
+                } else {
+                    Some(RenewalReason::UncleanRestart)
+                }
+            }
+        }
+    }
+
+    /// Automatically resume editing after a clean shutdown when the pool,
+    /// membership, grants, and health are all unchanged. Fail closed to
+    /// read-only and record the reason on any mismatch.
+    pub(super) fn maybe_resume_writers(
+        &mut self,
+        revision: Revision,
+        layout: Box<Layout>,
+        enabled: &BTreeMap<String, String>,
+    ) -> Result<(Revision, Box<Layout>)> {
+        let pool = revision.pool.clone();
+        if cohort::Cohort::lookup(&pool).is_some()
+            || !super::readiness::editing_available()
+            || layout.writers_active.is_some()
+        {
+            return Ok((revision, layout));
+        }
+        let Some(WriterResume::Clean {
+            revision: clean_rev,
+            area,
+            folders,
+            grant_epoch,
+        }) = self.writer_resume(&pool)?
+        else {
+            return Ok((revision, layout));
+        };
+        if self.loss_epoch(&pool)?.is_some() || activation::degraded(&layout) {
+            record_renewal(&self.journal, &pool, RenewalReason::MemberLoss, true)?;
+            return Ok((revision, layout));
+        }
+        if *clean_rev != revision {
+            record_renewal(&self.journal, &pool, RenewalReason::PoolChanged, false)?;
+            return Ok((revision, layout));
+        }
+        if self.grant_epoch()? != grant_epoch {
+            record_renewal(&self.journal, &pool, RenewalReason::AccessChanged, false)?;
+            return Ok((revision, layout));
+        }
+        let Some(home) = layout.areas.iter().find(|a| a.fs_uuid == area) else {
+            record_renewal(&self.journal, &pool, RenewalReason::PoolChanged, false)?;
+            return Ok((revision, layout));
+        };
+        if !eligible(&layout, home) || folders.is_empty() {
+            record_renewal(&self.journal, &pool, RenewalReason::PoolChanged, false)?;
+            return Ok((revision, layout));
+        }
+        let mut live_folders = Vec::new();
+        for fid in &folders {
+            let Some(f) = layout
+                .folders
+                .iter()
+                .find(|f| f.id == *fid && f.retained_until.is_none() && f.area == area)
+            else {
+                record_renewal(&self.journal, &pool, RenewalReason::PoolChanged, false)?;
+                return Ok((revision, layout));
+            };
+            let edit_grants: Vec<_> = f.grants.iter().filter(|g| g.edit == Some(true)).collect();
+            if edit_grants.is_empty() {
+                record_renewal(&self.journal, &pool, RenewalReason::AccessChanged, false)?;
+                return Ok((revision, layout));
+            }
+            for g in edit_grants {
+                let current = enabled
+                    .get(&g.account_uid)
+                    .map(|name| (g.account_uid.as_str(), name.as_str()));
+                if !self.permits(&f.id, g, current)? {
+                    record_renewal(&self.journal, &pool, RenewalReason::AccessChanged, false)?;
+                    return Ok((revision, layout));
+                }
+            }
+            live_folders.push(f.id.clone());
+        }
+        let target = budget::Load::default().target()?;
+        let budget::Preparation::Ready(head) = self.prepare_writers(
+            &revision,
+            &area,
+            budget::Charge {
+                data: 0,
+                metadata: 4 << 20,
+                allocate: false,
+            },
+            target,
+            &Default::default(),
+        )?
+        else {
+            record_renewal(&self.journal, &pool, RenewalReason::PoolChanged, false)?;
+            return Ok((revision, layout));
+        };
+        let cohort = match self.begin_writers(&head, &area) {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::warn!(%pool, %e, "automatic writer resume failed to open epoch");
+                record_renewal(&self.journal, &pool, RenewalReason::UncleanRestart, true)?;
+                return Ok((revision, layout));
+            }
+        };
+        let current_layout = match cohort.validate(self) {
+            Ok(l) => l,
+            Err(e) => {
+                tracing::warn!(%pool, %e, "automatic writer resume failed validation");
+                let _ = cohort.retire(self);
+                record_renewal(&self.journal, &pool, RenewalReason::UncleanRestart, true)?;
+                let super::Assembly::Ready { revision, layout } = self.reconcile(&pool)? else {
+                    return Err(e);
+                };
+                return Ok((revision, layout));
+            }
+        };
+        for fid in &live_folders {
+            let Some(f) = current_layout.folders.iter().find(|f| f.id == *fid) else {
+                let _ = cohort.retire(self);
+                record_renewal(&self.journal, &pool, RenewalReason::PoolChanged, false)?;
+                let super::Assembly::Ready { revision, layout } = self.reconcile(&pool)? else {
+                    return Err(invalid("folder missing during writer resume"));
+                };
+                return Ok((revision, layout));
+            };
+            if let Err(e) = cohort.prepare_folder(self, f) {
+                tracing::warn!(%pool, folder = %fid, %e, "automatic writer resume refused folder permissions");
+                let _ = cohort.retire(self);
+                record_renewal(&self.journal, &pool, RenewalReason::AccessChanged, false)?;
+                let super::Assembly::Ready { revision, layout } = self.reconcile(&pool)? else {
+                    return Err(e);
+                };
+                return Ok((revision, layout));
+            }
+        }
+        let resumed_head = cohort.head()?;
+        let resumed_layout = cohort.validate(self)?;
+        tracing::info!(%pool, folders = live_folders.len(), "resumed Smart SMB editing after clean restart");
+        Ok((resumed_head, resumed_layout))
+    }
+}
+
+#[test]
+fn renewal_reason_priority_preserves_quarantine_and_loss() {
+    assert!(RenewalReason::Quarantine.rank() > RenewalReason::MemberLoss.rank());
+    assert!(RenewalReason::MemberLoss.rank() > RenewalReason::UncleanRestart.rank());
+    assert!(RenewalReason::UncleanRestart.rank() > RenewalReason::AccessChanged.rank());
+    assert!(RenewalReason::AccessChanged.rank() > RenewalReason::PoolChanged.rank());
 }

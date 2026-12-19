@@ -1,6 +1,7 @@
 [Unit]
 Description=enzimOS Server system operations
 Documentation=https://github.com/enz1m/enzimos-server
+After=smb.service
 
 [Service]
 LimitCORE=0

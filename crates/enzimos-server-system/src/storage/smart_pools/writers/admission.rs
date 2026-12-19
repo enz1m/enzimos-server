@@ -150,6 +150,12 @@ impl Gate {
         }
     }
 
+    pub(super) fn begin_clean_close(&mut self) -> (Option<std::collections::BTreeSet<String>>, bool) {
+        let folders = self.epoch.is_some().then(|| self.verified_folders.clone());
+        self.fence();
+        (folders, self.drained())
+    }
+
     pub fn drained(&self) -> bool {
         self.count == 0
     }

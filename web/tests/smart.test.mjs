@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { sourceRefusal, review, same, status, protect, eligible, ready, resolved, writable } from "../src/lib/storage/smart.ts";
+import { sourceRefusal, review, same, status, protect, eligible, ready, resolved, writable, renewalMessage } from "../src/lib/storage/smart.ts";
 const members = ["a", "b", "c"].map((id) => ({
   records_guid: id,
   disk: { id, byId: "/dev/disk/by-id/" + id, serial: "duplicate", sizeBytes: 2 ** 40, model: "Disk" },
@@ -182,4 +182,12 @@ test("a spare cannot replace itself, and the last member and minimum copies cann
   assert.equal(sourceRefusal("remove", pool, "c"), "");
   assert.match(sourceRefusal("remove", pool, "a"), /protection/);
   assert.match(sourceRefusal("remove", { ...pool, inventory: { ...pool.inventory, members: [members[0]] } }, "a"), /last/);
+});
+
+test("renewal reasons explain why editing paused", () => {
+  assert.equal(renewalMessage(null), null);
+  assert.equal(renewalMessage(undefined), null);
+  for (const reason of ["uncleanRestart", "memberLoss", "quarantine", "accessChanged", "poolChanged"]) {
+    assert.match(renewalMessage(reason) ?? "", /Editing paused until renewed/);
+  }
 });

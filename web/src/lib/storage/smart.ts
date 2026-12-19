@@ -7,6 +7,23 @@ import type { Operation } from "../api/generated/Operation";
 export type Disk = { id: string; byId: string; model: string; serial: string; sizeBytes: number };
 export type Member = { disk: Disk; records_guid: string };
 export type Revision = { installation: string; pool: string; digest: string; txid: string; generation: number };
+export type RenewalReason = "uncleanRestart" | "memberLoss" | "quarantine" | "accessChanged" | "poolChanged";
+export const renewalMessage = (reason: RenewalReason | null | undefined): string | null => {
+  switch (reason) {
+    case "uncleanRestart":
+      return "Editing paused until renewed · server restarted while editing was active";
+    case "memberLoss":
+      return "Editing paused until renewed · pool experienced disk loss";
+    case "quarantine":
+      return "Editing paused until renewed · pool was quarantined after an isolation fault";
+    case "accessChanged":
+      return "Editing paused until renewed · account access or revocation changed";
+    case "poolChanged":
+      return "Editing paused until renewed · pool or disk membership changed";
+    default:
+      return null;
+  }
+};
 export type Folder = {
   name: string;
   id: string;
@@ -19,6 +36,7 @@ export type Folder = {
   publication: string[] | null;
   editors?: string[] | null;
   canEdit?: boolean;
+  renewalReason?: RenewalReason | null;
 };
 type Binding = { fs_uuid: string; legs: string[]; preset: SmartPreset };
 type Inventory = {

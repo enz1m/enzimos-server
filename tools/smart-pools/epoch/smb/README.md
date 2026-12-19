@@ -145,3 +145,8 @@ guest. Keep the host guard snapshots and the per-attempt service log.
 - M1-M3Close issues a real unaligned ftruncate at the final growth step.
   Verify the exact resulting size or an unchanged file on ENOSPC, then
   delete the file and save again.
+- M1-M3Restart stops the system service cleanly via SIGTERM, reboots the
+  guest, and verifies that SMB editing resumes automatically with
+  `renewalReason: null`. It then issues a hard QEMU `system_reset` with an
+  open writer epoch and verifies read-only recovery, `NT_STATUS_ACCESS_DENIED`
+  on write, `renewalReason: "uncleanRestart"`, and successful explicit renewal.

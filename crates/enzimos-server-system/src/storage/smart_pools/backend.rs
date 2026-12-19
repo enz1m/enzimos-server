@@ -848,10 +848,13 @@ fn inventory(
                     .areas
                     .iter()
                     .any(|a| a.fs_uuid == f.area && super::writers::eligible(layout, a));
+            let renewal_reason =
+                s.renewal_reason(id, revision, layout, f, published.as_ref(), &grants);
             json!({"id":f.id,"name":f.name,"area":f.area,"retainedUntil":f.retained_until,
                "retainedFrom":f.retained_from,"snapshots":f.snapshots.len(),"grants":grants,
                "recordedGrants":f.grants.len(),"publication":published.as_ref().map(|p| &p.0),
-               "editors":published.as_ref().map(|p| &p.1),"canEdit":can_edit})
+               "editors":published.as_ref().map(|p| &p.1),"canEdit":can_edit,
+               "renewalReason":renewal_reason})
         })
         .collect::<Vec<_>>();
     Ok(

@@ -430,7 +430,8 @@ async fn main() -> ExitCode {
             }
         });
     }
-    if let Some(mount) = smart_mount {
+    let smart_mount_shutdown = smart_mount.clone();
+    let maintenance_task = smart_mount.map(|mount| {
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(60)).await;
@@ -444,8 +445,8 @@ async fn main() -> ExitCode {
                     tracing::warn!(?result, "Smart maintenance deferred");
                 }
             }
-        });
-    }
+        })
+    });
     // Imports do not survive a reboot (they live under /run); bring the
     // Samba configuration in line with that, after the name is claimed.
     {
@@ -574,9 +575,24 @@ async fn main() -> ExitCode {
             .await;
         }
     });
-    let _ = tokio::signal::ctrl_c().await;
+    let mut sigterm =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("install SIGTERM handler");
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = sigterm.recv() => {}
+    }
     worker.abort();
     schedule.abort();
     ups_watch.abort();
+    if let Some(task) = maintenance_task {
+        task.abort();
+    }
+    if let Some(mount) = smart_mount_shutdown {
+        let _ = tokio::task::spawn_blocking(move || {
+            enzimos_server_system::storage::smart_pools::writers::cohort::shutdown(mount);
+        })
+        .await;
+    }
     ExitCode::SUCCESS
 }

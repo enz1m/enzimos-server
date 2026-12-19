@@ -269,6 +269,16 @@ if os.getenv("CUT"):
   print("WRITER ID",identity(),path.stat().st_ino)
  os.sync()
  print('DURABLE',digest)
+if os.getenv("RESTART"):
+ smb("ben","put payload witness")
+ path=src/'witness'
+ assert path.read_bytes()==data
+ digest=hashlib.sha256(data).hexdigest()
+ pathlib.Path('out/epoch').write_text(f'{src.parent}\n{path}\n{digest}\n')
+ with os.fdopen(os.open("reopen-private",os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600),"w") as private:
+  json.dump([p,f,accounts,uids,identity(),digest,path.stat().st_ino],private)
+ os.sync()
+ print('DURABLE',digest)
 if os.getenv('GROWCUT'):
  before=legs()
  assert len(before)==2 and before[0]==before[1]>=1<<30

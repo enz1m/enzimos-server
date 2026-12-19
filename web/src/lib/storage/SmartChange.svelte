@@ -20,6 +20,7 @@
     nameOf,
     presets,
     ready,
+    renewalMessage,
     review,
     same,
     writable,
@@ -589,6 +590,9 @@
         {#if kind === "share" && f?.canEdit}
           <fieldset>
             <legend>Allow editing</legend>
+            {#if !f?.editors?.length && f?.renewalReason}
+              <p>{renewalMessage(f.renewalReason)}</p>
+            {/if}
             <p>Everyone else with access can only read and copy files.</p>
             {#each users as name}
               <label class="choice"><input type="checkbox" value={name} bind:group={selectedEditors} />{name}</label>

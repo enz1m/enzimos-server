@@ -14,6 +14,7 @@
     labels,
     nameOf,
     ready,
+    renewalMessage,
     same,
     writable,
     type Draft,
@@ -318,6 +319,9 @@
             ? "Not shared"
             : "Sharing unknown"}
       </p>
+      {#if !folder.editors?.length && folder.renewalReason}
+        <p>{renewalMessage(folder.renewalReason)}</p>
+      {/if}
       {#if can}
         {#each folder.retainedUntil ? (folder.retainedFrom ? ["retained", "accept"] : ["restore", "purge"]) : ["snapshot", "share", "move", "owners", "delete"] as kind}
           {#if !["owners", "share"].includes(kind) || Array.isArray(folder.grants)}
