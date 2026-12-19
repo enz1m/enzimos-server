@@ -1295,6 +1295,10 @@ pub struct FastMirrorAuthority {
     pub fenced_peer_members: Vec<String>,
     /// Monotonic epoch recorded when degraded writable assembly is authorized.
     pub degraded_writer_epoch: u64,
+    #[serde(default)]
+    pub md_uuid: String,
+    #[serde(default)]
+    pub authoritative_members: Vec<String>,
 }
 
 pub fn fast_mirror_authority_path(pool: &str, home_id: &str) -> String {
@@ -1968,8 +1972,95 @@ fn detect_live_md_degraded_survivor(
     }
 }
 
-/// Detect live degradation on an already-running FastMirror md array and immediately
-/// persist `FastMirrorAuthority` for the single active `in_sync` surviving side (Blocker #1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AuthorityDurability {
+    Uncertain,
+    Durable(FastMirrorAuthority),
+}
+
+static FM_AUTHORITY_DURABLE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::BTreeMap<(String, String), AuthorityDurability>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::BTreeMap::new()));
+
+pub(super) fn clear_fast_mirror_authority_latch(pool: &str, home_id: &str) {
+    if let Ok(mut map) = FM_AUTHORITY_DURABLE.lock() {
+        map.remove(&(pool.to_owned(), home_id.to_owned()));
+    }
+}
+
+pub fn cas_fast_mirror_authority(
+    existing: Option<&FastMirrorAuthority>,
+    md_uuid: &str,
+    observed_side: &str,
+    expected_auth: &[String],
+    expected_fenced: &[String],
+) -> Result<FastMirrorAuthority> {
+    if let Some(ex) = existing {
+        let uuid_ok = ex.md_uuid.is_empty() || ex.md_uuid == md_uuid;
+        let auth_members_ok =
+            ex.authoritative_members.is_empty() || ex.authoritative_members == expected_auth;
+        require(
+            uuid_ok
+                && auth_members_ok
+                && ex.authoritative_side == observed_side
+                && ex.fenced_peer_members == expected_fenced,
+            &format!(
+                "FAST_MIRROR_AUTHORITY_CONFLICT: refusing to overwrite authoritative_side='{}' (md={}) with observed_side='{}' (md={})",
+                ex.authoritative_side, ex.md_uuid, observed_side, md_uuid
+            ),
+        )?;
+        let mut bound = ex.clone();
+        if bound.md_uuid.is_empty() {
+            bound.md_uuid = md_uuid.to_owned();
+        }
+        if bound.authoritative_members.is_empty() {
+            bound.authoritative_members = expected_auth.to_vec();
+        }
+        return Ok(bound);
+    }
+    Ok(FastMirrorAuthority {
+        authoritative_side: observed_side.to_owned(),
+        fenced_peer_members: expected_fenced.to_vec(),
+        degraded_writer_epoch: 1,
+        md_uuid: md_uuid.to_owned(),
+        authoritative_members: expected_auth.to_vec(),
+    })
+}
+
+// A visible rename can precede a failed directory sync. Retry the barrier until durability is known.
+pub(super) fn persist_fast_mirror_authority_durable(
+    pool: &str,
+    home_id: &str,
+    auth_path: &str,
+    existing: Option<&FastMirrorAuthority>,
+    next_auth: &FastMirrorAuthority,
+    journal: &super::journal::Journal,
+) -> Result<()> {
+    let key = (pool.to_owned(), home_id.to_owned());
+    let already_durable = FM_AUTHORITY_DURABLE
+        .lock()
+        .map_err(|_| unavailable("FastMirror authority latch unavailable"))?
+        .get(&key)
+        .is_some_and(|st| matches!(st, AuthorityDurability::Durable(d) if d == next_auth));
+    if existing == Some(next_auth) && already_durable {
+        return Ok(());
+    }
+    {
+        let mut map = FM_AUTHORITY_DURABLE
+            .lock()
+            .map_err(|_| unavailable("FastMirror authority latch unavailable"))?;
+        map.insert(key.clone(), AuthorityDurability::Uncertain);
+    }
+    journal.replace(auth_path, &Some(next_auth))?;
+    {
+        let mut map = FM_AUTHORITY_DURABLE
+            .lock()
+            .map_err(|_| unavailable("FastMirror authority latch unavailable"))?;
+        map.insert(key, AuthorityDurability::Durable(next_auth.clone()));
+    }
+    Ok(())
+}
+
 pub(super) fn record_live_fast_mirror_authority(
     pool: &str,
     fm: &FastMirrorRecord,
@@ -1981,10 +2072,19 @@ pub(super) fn record_live_fast_mirror_authority(
     let Some(surv_idx) = detect_live_md_degraded_survivor(&md_path, &ssd_map, &hdd_map)? else {
         return Ok(None);
     };
-    let (auth_side, fenced_peer): (&str, Vec<String>) = if surv_idx == 0 {
-        ("ssd", fm.hdd_side.iter().cloned().collect())
+    let (auth_side, auth_members, fenced_peer): (&str, Vec<String>, Vec<String>) = if surv_idx == 0
+    {
+        (
+            "ssd",
+            fm.ssd_side.iter().cloned().collect(),
+            fm.hdd_side.iter().cloned().collect(),
+        )
     } else {
-        ("hdd", fm.ssd_side.iter().cloned().collect())
+        (
+            "hdd",
+            fm.hdd_side.iter().cloned().collect(),
+            fm.ssd_side.iter().cloned().collect(),
+        )
     };
     let auth_path = fast_mirror_authority_path(pool, &fm.home_id);
     let existing: Option<FastMirrorAuthority> = if journal.exists(&auth_path)? {
@@ -1992,26 +2092,24 @@ pub(super) fn record_live_fast_mirror_authority(
     } else {
         None
     };
-    if let Some(ref ex) = existing
-        && ex.authoritative_side == auth_side
-        && ex.fenced_peer_members == fenced_peer
-    {
-        return Ok(existing);
-    }
-    let next_epoch = existing
-        .as_ref()
-        .map_or(1, |a| a.degraded_writer_epoch.saturating_add(1));
-    let new_auth = FastMirrorAuthority {
-        authoritative_side: auth_side.to_owned(),
-        fenced_peer_members: fenced_peer,
-        degraded_writer_epoch: next_epoch,
-    };
-    journal.replace(&auth_path, &Some(&new_auth))?;
-    Ok(Some(new_auth))
+    let next_auth = cas_fast_mirror_authority(
+        existing.as_ref(),
+        &fm.md_uuid,
+        auth_side,
+        &auth_members,
+        &fenced_peer,
+    )?;
+    persist_fast_mirror_authority_durable(
+        pool,
+        &fm.home_id,
+        &auth_path,
+        existing.as_ref(),
+        &next_auth,
+        journal,
+    )?;
+    Ok(Some(next_auth))
 }
 
-/// Detect live degradation on an already-running 2-SSD Stage D cache RAID1 array and immediately
-/// persist `CacheMirrorAuthority` for the single active `in_sync` surviving SSD (shared P-12 engine).
 pub(super) fn record_live_cache_mirror_authority(
     pool: &str,
     ca: &CacheAttachmentRecord,
@@ -2040,23 +2138,294 @@ pub(super) fn record_live_cache_mirror_authority(
     };
     if let Some(ref ex) = existing
         && ex.attachment_generation == ca.attachment_generation
-        && ex.authoritative_member == auth_guid
-        && ex.fenced_peer_member == fenced_guid
     {
+        require(
+            ex.authoritative_member == auth_guid && ex.fenced_peer_member == fenced_guid,
+            &format!(
+                "CACHE_MIRROR_AUTHORITY_CONFLICT: refusing to overwrite authoritative_member='{}' with '{}'",
+                ex.authoritative_member, auth_guid
+            ),
+        )?;
         return Ok(existing);
     }
-    let next_epoch = existing
-        .as_ref()
-        .filter(|a| a.attachment_generation == ca.attachment_generation)
-        .map_or(1, |a| a.degraded_writer_epoch.saturating_add(1));
     let new_auth = CacheMirrorAuthority {
         attachment_generation: ca.attachment_generation,
         authoritative_member: auth_guid,
         fenced_peer_member: fenced_guid,
-        degraded_writer_epoch: next_epoch,
+        degraded_writer_epoch: 1,
     };
     journal.replace(&auth_path, &Some(&new_auth))?;
     Ok(Some(new_auth))
+}
+
+pub(super) fn verify_dm_integrity_zero_mismatches(dm_name: &str) -> Result<()> {
+    let out = super::linux::command("dmsetup", &["status", dm_name])?;
+    let line = out
+        .lines()
+        .next()
+        .ok_or_else(|| unavailable(format!("empty dmsetup status for {dm_name}")))?;
+    // Format: `<start> <len> integrity <number_of_mismatches> ...`
+    let mut parts = line.split_whitespace();
+    let _start = parts.next();
+    let _len = parts.next();
+    let target = parts.next();
+    let mismatches = parts.next().and_then(|v| v.parse::<u64>().ok());
+    require(
+        target == Some("integrity") && mismatches == Some(0),
+        &format!("dm-integrity {dm_name} unhealthy or has mismatches: {line}"),
+    )
+}
+
+pub(super) fn validate_fast_mirror_for_smb(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    journal: &super::journal::Journal,
+) -> Result<String> {
+    let mount_dir = fast_mirror_mount_path(pool, &fm.home_id);
+    let md_path = fast_mirror_md_path(pool, &fm.home_id);
+    require(
+        super::linux::mounted(&mount_dir, &fm.fs_uuid, 5)?
+            && super::readiness::verify_mount_backing_device_in_set(&mount_dir, &[md_path.as_str()])?,
+        "FastMirror root mount or backing device mismatch",
+    )?;
+    let canon = std::fs::canonicalize(&md_path).map_err(unavailable)?;
+    let md_kname = canon
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| unavailable("invalid FastMirror md device"))?;
+    let degraded: u64 = std::fs::read_to_string(format!("/sys/block/{md_kname}/md/degraded"))
+        .map_err(unavailable)?
+        .trim()
+        .parse()
+        .map_err(invalid)?;
+    let sync_action = std::fs::read_to_string(format!("/sys/block/{md_kname}/md/sync_action"))
+        .map_err(unavailable)?
+        .trim()
+        .to_owned();
+    let ssd_int = fast_mirror_integrity_name(pool, &fm.home_id, "ssd");
+    let hdd_int = fast_mirror_integrity_name(pool, &fm.home_id, "hdd");
+    let fmrjob_path = format!("pools/{pool}/fast-mirror-replace-job");
+    let active_replace: Option<FastMirrorReplaceJob> = if journal.exists(&fmrjob_path)? {
+        journal.single(&fmrjob_path)?
+    } else {
+        None
+    };
+    if let Some(ref job) = active_replace
+        && job.home_id == fm.home_id
+    {
+        require(
+            job.phase == FastMirrorReplacePhase::Rebuilding,
+            "FastMirror replacement is not in Rebuilding phase; SMB writes blocked",
+        )?;
+    }
+    if degraded == 0 && sync_action == "idle" && active_replace.as_ref().is_none_or(|j| j.home_id != fm.home_id) {
+        let auth_path = fast_mirror_authority_path(pool, &fm.home_id);
+        let leftover: Option<FastMirrorAuthority> = if journal.exists(&auth_path)? {
+            journal.single(&auth_path)?
+        } else {
+            None
+        };
+        require(
+            leftover.is_none(),
+            "unexpected FastMirrorAuthority present on healthy mirror; refusing SMB write",
+        )?;
+        let uncertain = FM_AUTHORITY_DURABLE
+            .lock()
+            .map_err(|_| unavailable("FastMirror authority latch unavailable"))?
+            .get(&(pool.to_owned(), fm.home_id.clone()))
+            .is_some_and(|st| matches!(st, AuthorityDurability::Uncertain));
+        require(
+            !uncertain,
+            "uncertain FastMirrorAuthority durability latch active; refusing SMB write",
+        )?;
+        verify_dm_integrity_zero_mismatches(&ssd_int)?;
+        verify_dm_integrity_zero_mismatches(&hdd_int)?;
+    } else {
+        let auth = record_live_fast_mirror_authority(pool, fm, journal)?
+            .ok_or_else(|| unavailable("FastMirror degraded/rebuilding without provable single in_sync survivor"))?;
+        let surv_int = if auth.authoritative_side == "ssd" {
+            &ssd_int
+        } else {
+            &hdd_int
+        };
+        verify_dm_integrity_zero_mismatches(surv_int)?;
+    }
+    super::linux::command("btrfs", &["device", "stats", "-c", &mount_dir])?;
+    Ok(mount_dir)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn check_fast_mirror_cutover_evidence(
+    expected_md_uuid: &str,
+    observed_md_uuid: &str,
+    degraded: u64,
+    sync_action: &str,
+    active_devices: usize,
+    failed_devices: usize,
+    replacing_side: &str,
+    existing_auth: Option<&FastMirrorAuthority>,
+) -> Result<()> {
+    require(
+        observed_md_uuid == expected_md_uuid
+            && degraded == 0
+            && sync_action == "idle"
+            && active_devices == 2
+            && failed_devices == 0,
+        &format!(
+            "FAST_MIRROR_CUTOVER_ABORT: md state unhealthy at ReadyToCommit (uuid={observed_md_uuid}, degraded={degraded}, sync={sync_action}, active={active_devices}, failed={failed_devices})"
+        ),
+    )?;
+    if let Some(auth) = existing_auth {
+        let expected_surv = if replacing_side == "ssd" { "hdd" } else { "ssd" };
+        let uuid_ok = auth.md_uuid.is_empty() || auth.md_uuid == expected_md_uuid;
+        require(
+            uuid_ok && auth.authoritative_side == expected_surv,
+            "FAST_MIRROR_CUTOVER_ABORT: existing FastMirrorAuthority does not match this replacement",
+        )?;
+    }
+    Ok(())
+}
+
+// Verify under Store after draining writers because either leg may have failed during the unlocked wait.
+pub(super) fn verify_fast_mirror_cutover(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    job: &FastMirrorReplaceJob,
+    journal: &super::journal::Journal,
+) -> Result<Option<FastMirrorAuthority>> {
+    super::failpoint("fast-mirror-replace-before-cutover-verify")?;
+    let md_path = fast_mirror_md_path(pool, &fm.home_id);
+    let mount_dir = fast_mirror_mount_path(pool, &fm.home_id);
+    require(
+        super::linux::mounted(&mount_dir, &fm.fs_uuid, 5)?
+            && super::readiness::verify_mount_backing_device_in_set(
+                &mount_dir,
+                &[md_path.as_str()],
+            )?,
+        "FastMirror root mount or backing device mismatch at cutover",
+    )?;
+    let canon = std::fs::canonicalize(&md_path).map_err(unavailable)?;
+    let md_kname = canon
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| unavailable("invalid FastMirror md device at cutover"))?;
+    let degraded: u64 = std::fs::read_to_string(format!("/sys/block/{md_kname}/md/degraded"))
+        .map_err(unavailable)?
+        .trim()
+        .parse()
+        .map_err(invalid)?;
+    let sync_action = std::fs::read_to_string(format!("/sys/block/{md_kname}/md/sync_action"))
+        .map_err(unavailable)?
+        .trim()
+        .to_owned();
+    let detail = super::linux::command("mdadm", &["--detail", &md_path])?;
+    let mut observed_uuid = String::new();
+    let mut active_devices = 0usize;
+    let mut failed_devices = usize::MAX;
+    for line in detail.lines() {
+        let t = line.trim();
+        if let Some(v) = t.strip_prefix("UUID :") {
+            observed_uuid = v.trim().to_owned();
+        } else if let Some(v) = t.strip_prefix("Active Devices :") {
+            active_devices = v.trim().parse().unwrap_or(0);
+        } else if let Some(v) = t.strip_prefix("Failed Devices :") {
+            failed_devices = v.trim().parse().unwrap_or(usize::MAX);
+        }
+    }
+    let auth_path = fast_mirror_authority_path(pool, &fm.home_id);
+    let existing_auth: Option<FastMirrorAuthority> = if journal.exists(&auth_path)? {
+        journal.single(&auth_path)?
+    } else {
+        None
+    };
+    check_fast_mirror_cutover_evidence(
+        &fm.md_uuid,
+        &observed_uuid,
+        degraded,
+        &sync_action,
+        active_devices,
+        failed_devices,
+        &job.side,
+        existing_auth.as_ref(),
+    )?;
+    let ssd_int = fast_mirror_integrity_name(pool, &fm.home_id, "ssd");
+    let hdd_int = fast_mirror_integrity_name(pool, &fm.home_id, "hdd");
+    let ssd_map = format!("/dev/mapper/{ssd_int}");
+    let hdd_map = format!("/dev/mapper/{hdd_int}");
+    let ssd_real = std::fs::canonicalize(&ssd_map).map_err(unavailable)?;
+    let hdd_real = std::fs::canonicalize(&hdd_map).map_err(unavailable)?;
+    let mut saw_ssd = false;
+    let mut saw_hdd = false;
+    for line in detail.lines() {
+        if !line.contains("active sync") {
+            continue;
+        }
+        if let Some(dev) = line.split_whitespace().last()
+            && let Ok(real) = std::fs::canonicalize(dev)
+        {
+            if real == ssd_real {
+                saw_ssd = true;
+            }
+            if real == hdd_real {
+                saw_hdd = true;
+            }
+        }
+    }
+    require(
+        saw_ssd && saw_hdd,
+        "FAST_MIRROR_CUTOVER_ABORT: both exact dm-integrity members must be active sync",
+    )?;
+    verify_dm_integrity_zero_mismatches(&ssd_int)?;
+    verify_dm_integrity_zero_mismatches(&hdd_int)?;
+    super::linux::command("btrfs", &["device", "stats", "-c", &mount_dir])?;
+    Ok(existing_auth)
+}
+
+pub(super) fn validate_cache_for_smb(
+    pool: &str,
+    ca: &CacheAttachmentRecord,
+    origin_dev: &str,
+    mount_dir: &str,
+) -> Result<()> {
+    require(
+        matches!(ca.ownership, CacheOwnership::Attached { .. }),
+        "Stage D cache is not in Attached ownership state",
+    )?;
+    let dm_name = cache_dm_name(pool, &ca.home_id);
+    let dm_path = format!("/dev/mapper/{dm_name}");
+    verify_live_cache_table(pool, ca, origin_dev)?;
+    let st_out = super::linux::command("dmsetup", &["status", &dm_name])?;
+    let st = parse_dm_cache_status(&st_out)?;
+    st.verify_active_mode(ca.mode)?;
+    require(
+        super::readiness::verify_mount_backing_device_in_set(mount_dir, &[dm_path.as_str()])?,
+        "cached home root backing device does not match /dev/mapper/ezc-*",
+    )?;
+    if ca.cache_members.len() == 2 {
+        let md_path = cache_md_path(pool, &ca.home_id);
+        let canon = std::fs::canonicalize(&md_path).map_err(unavailable)?;
+        let md_kname = canon
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| unavailable("invalid cache mirror md device"))?;
+        let degraded: u64 = std::fs::read_to_string(format!("/sys/block/{md_kname}/md/degraded"))
+            .map_err(unavailable)?
+            .trim()
+            .parse()
+            .map_err(invalid)?;
+        let sync_action = std::fs::read_to_string(format!("/sys/block/{md_kname}/md/sync_action"))
+            .map_err(unavailable)?
+            .trim()
+            .to_owned();
+        require(
+            degraded == 0 && sync_action == "idle",
+            "2-SSD cache mirror is degraded or rebuilding; SMB writes fenced",
+        )?;
+        verify_dm_integrity_zero_mismatches(&cache_integrity_name(pool, &ca.home_id, 0))?;
+        verify_dm_integrity_zero_mismatches(&cache_integrity_name(pool, &ca.home_id, 1))?;
+    }
+    super::linux::command("btrfs", &["device", "stats", "-c", mount_dir])?;
+    Ok(())
 }
 
 /// Assemble and mount a committed Stage C FastMirror home during pool activation/boot.
@@ -2164,17 +2533,32 @@ pub(super) fn assemble_fast_mirror_home(
             let next_epoch = authority
                 .as_ref()
                 .map_or(1, |a| a.degraded_writer_epoch.saturating_add(1));
-            let fenced_peer: Vec<String> = if side == "ssd" {
-                fm.hdd_side.iter().cloned().collect()
+            let (auth_members, fenced_peer): (Vec<String>, Vec<String>) = if side == "ssd" {
+                (
+                    fm.ssd_side.iter().cloned().collect(),
+                    fm.hdd_side.iter().cloned().collect(),
+                )
             } else {
-                fm.ssd_side.iter().cloned().collect()
+                (
+                    fm.hdd_side.iter().cloned().collect(),
+                    fm.ssd_side.iter().cloned().collect(),
+                )
             };
             let new_auth = FastMirrorAuthority {
                 authoritative_side: side.clone(),
                 fenced_peer_members: fenced_peer,
                 degraded_writer_epoch: next_epoch,
+                md_uuid: fm.md_uuid.clone(),
+                authoritative_members: auth_members,
             };
-            journal.replace(&auth_path, &Some(&new_auth))?;
+            persist_fast_mirror_authority_durable(
+                pool,
+                &fm.home_id,
+                &auth_path,
+                authority.as_ref(),
+                &new_auth,
+                journal,
+            )?;
             if side == "ssd" {
                 (vec![(&ssd_backing, &ssd_int)], true)
             } else {
@@ -2641,11 +3025,15 @@ pub(super) fn replace_fast_mirror_side(
 
     // Test hook for deterministic mid-rebuild crash/restart E2E verification.
     super::failpoint("fast-mirror-replace-mid-rebuild")?;
-
-    wait_and_verify_fast_mirror_rebuild(pool, fm, job)?;
-    job.phase = FastMirrorReplacePhase::ReadyToCommit;
-    journal.replace(job_path, &Some(&*job))?;
     Ok(())
+}
+
+pub(super) fn finish_fast_mirror_replace_rebuild(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    job: &FastMirrorReplaceJob,
+) -> Result<()> {
+    wait_and_verify_fast_mirror_rebuild(pool, fm, job)
 }
 
 /// Returns true if the replacement dm-integrity mapping is currently joined to the parent RAID1.
@@ -3769,8 +4157,14 @@ pub fn reclaim_cache_lvs_guarded(
 
 pub(super) const MOUNT_WITHDRAWAL_FAILED_PREFIX: &str = "MOUNT_WITHDRAWAL_FAILED:";
 
-pub(super) fn is_mount_withdrawal_error(err: &impl std::fmt::Display) -> bool {
-    err.to_string().contains(MOUNT_WITHDRAWAL_FAILED_PREFIX)
+const WITHDRAWAL: &str = "smart-mount-withdrawal-failed";
+
+pub(super) fn withdrawal_error(err: impl std::fmt::Display) -> crate::operation::Refusal {
+    crate::operation::Refusal(WITHDRAWAL, err.to_string())
+}
+
+pub(super) fn is_mount_withdrawal_error(err: &crate::operation::Refusal) -> bool {
+    err.0 == WITHDRAWAL
 }
 
 /// Verified outcome of enforcing read-only or withdrawing an existing writable mount.
@@ -3843,7 +4237,7 @@ pub fn classify_mount_withdrawal(
 /// Fails closed with `MOUNT_WITHDRAWAL_FAILED:` if `/proc/self/mountinfo` is unreadable or `umount` fails.
 pub(super) fn withdraw_mount_if_present(pool: &str, mount_dir: &str) -> Result<()> {
     let mi = std::fs::read_to_string("/proc/self/mountinfo").map_err(|e| {
-        unavailable(format!(
+        withdrawal_error(format!(
             "{MOUNT_WITHDRAWAL_FAILED_PREFIX} cannot read /proc/self/mountinfo for {mount_dir}: {e}"
         ))
     })?;
@@ -3855,7 +4249,7 @@ pub(super) fn withdraw_mount_if_present(pool: &str, mount_dir: &str) -> Result<(
     let mi_after = std::fs::read_to_string("/proc/self/mountinfo").ok();
     match classify_mount_withdrawal(None, false, None, umount_ok, mi_after.as_deref(), mount_dir) {
         MountWithdrawalOutcome::Withdrawn => Ok(()),
-        MountWithdrawalOutcome::StillWritableOrUnknown(msg) => Err(unavailable(msg)),
+        MountWithdrawalOutcome::StillWritableOrUnknown(msg) => Err(withdrawal_error(msg)),
         MountWithdrawalOutcome::ReadOnly => Ok(()),
     }
 }
@@ -3903,7 +4297,7 @@ fn enforce_mount_readonly_or_withdraw(pool: &str, mount_dir: &str) -> Result<()>
         MountWithdrawalOutcome::Withdrawn => Err(unavailable(format!(
             "failed to remount {mount_dir} read-only; verified mount withdrawn"
         ))),
-        MountWithdrawalOutcome::StillWritableOrUnknown(msg) => Err(unavailable(msg)),
+        MountWithdrawalOutcome::StillWritableOrUnknown(msg) => Err(withdrawal_error(msg)),
     }
 }
 
@@ -4502,6 +4896,8 @@ mod tests {
             authoritative_side: "hdd".into(),
             fenced_peer_members: vec!["ssd-1".into()],
             degraded_writer_epoch: 1,
+            md_uuid: String::new(),
+            authoritative_members: vec![],
         };
         assert!(matches!(
             evaluate_p12_authority(Some(&s1), Some(&h1), uuid, Some(&auth), false, false),
@@ -4716,6 +5112,8 @@ mod tests {
             authoritative_side: "hdd".into(),
             fenced_peer_members: vec!["ssd-old".into()],
             degraded_writer_epoch: 1,
+            md_uuid: String::new(),
+            authoritative_members: vec![],
         };
         assert_eq!(
             validate_replace_resume_authority(&decoded, Some(&hdd_auth), "tx-base-1", 7).unwrap(),
@@ -4908,5 +5306,108 @@ mod tests {
             classify_mount_withdrawal(None, true, Some("ro,relatime"), false, None, mp),
             MountWithdrawalOutcome::ReadOnly
         );
+    }
+
+    #[test]
+    fn fast_mirror_cas_authority_never_overwrites_conflicting_side() {
+        let md = "11111111:22222222:33333333:44444444";
+        let ssd_g = vec!["00000000-0000-0000-0000-000000000001".to_owned()];
+        let hdd_g = vec!["00000000-0000-0000-0000-000000000002".to_owned()];
+        let auth_hdd = cas_fast_mirror_authority(None, md, "hdd", &hdd_g, &ssd_g).unwrap();
+        assert_eq!(auth_hdd.authoritative_side, "hdd");
+        assert_eq!(auth_hdd.authoritative_members, hdd_g);
+        assert_eq!(auth_hdd.fenced_peer_members, ssd_g);
+        assert_eq!(auth_hdd.md_uuid, md);
+        assert_eq!(auth_hdd.degraded_writer_epoch, 1);
+
+        assert_eq!(
+            cas_fast_mirror_authority(Some(&auth_hdd), md, "hdd", &hdd_g, &ssd_g).unwrap(),
+            auth_hdd
+        );
+
+        let conflict = cas_fast_mirror_authority(Some(&auth_hdd), md, "ssd", &ssd_g, &hdd_g);
+        assert!(conflict.is_err());
+        assert!(
+            conflict
+                .unwrap_err()
+                .to_string()
+                .contains("FAST_MIRROR_AUTHORITY_CONFLICT")
+        );
+        let wrong_md = cas_fast_mirror_authority(
+            Some(&auth_hdd),
+            "aaaaaaaa:bbbbbbbb:cccccccc:dddddddd",
+            "hdd",
+            &hdd_g,
+            &ssd_g,
+        );
+        assert!(wrong_md.is_err());
+    }
+
+    #[test]
+    fn fast_mirror_cutover_refuses_second_loss_and_preserves_authority() {
+        let md = "11111111:22222222:33333333:44444444";
+        let ssd_g = vec!["00000000-0000-0000-0000-000000000001".to_owned()];
+        let hdd_g = vec!["00000000-0000-0000-0000-000000000002".to_owned()];
+        let auth_hdd = cas_fast_mirror_authority(None, md, "hdd", &hdd_g, &ssd_g).unwrap();
+
+        assert!(
+            check_fast_mirror_cutover_evidence(md, md, 0, "idle", 2, 0, "ssd", Some(&auth_hdd))
+                .is_ok()
+        );
+        assert!(
+            check_fast_mirror_cutover_evidence(md, md, 1, "idle", 1, 1, "ssd", Some(&auth_hdd))
+                .is_err()
+        );
+        assert!(
+            check_fast_mirror_cutover_evidence(md, md, 0, "recover", 2, 0, "ssd", Some(&auth_hdd))
+                .is_err()
+        );
+        let wrong_auth = cas_fast_mirror_authority(None, md, "ssd", &ssd_g, &hdd_g).unwrap();
+        assert!(
+            check_fast_mirror_cutover_evidence(md, md, 0, "idle", 2, 0, "ssd", Some(&wrong_auth))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn fast_mirror_authority_durability_latch_forces_retry_until_parent_sync_succeeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = super::super::journal::Journal::fixture(dir.path());
+        let pool = "p_dur_test";
+        std::fs::create_dir_all(dir.path().join(format!("pools/{pool}"))).unwrap();
+        let home = "h_dur_test";
+        let md = "11111111:22222222:33333333:44444444";
+        let ssd_g = vec!["00000000-0000-0000-0000-000000000001".to_owned()];
+        let hdd_g = vec!["00000000-0000-0000-0000-000000000002".to_owned()];
+        let auth_path = fast_mirror_authority_path(pool, home);
+        let next = cas_fast_mirror_authority(None, md, "hdd", &hdd_g, &ssd_g).unwrap();
+        clear_fast_mirror_authority_latch(pool, home);
+
+        // The rename succeeded but the parent directory sync failed.
+        journal.replace(&auth_path, &Some(&next)).unwrap();
+        FM_AUTHORITY_DURABLE
+            .lock()
+            .unwrap()
+            .insert((pool.into(), home.into()), AuthorityDurability::Uncertain);
+
+        assert!(
+            persist_fast_mirror_authority_durable(
+                pool,
+                home,
+                &auth_path,
+                Some(&next),
+                &next,
+                &journal
+            )
+            .is_ok()
+        );
+        assert!(matches!(
+            FM_AUTHORITY_DURABLE
+                .lock()
+                .unwrap()
+                .get(&(pool.into(), home.into())),
+            Some(AuthorityDurability::Durable(d)) if d == &next
+        ));
+        clear_fast_mirror_authority_latch(pool, home);
     }
 }

@@ -111,25 +111,7 @@ impl VerifiedArea {
     }
 }
 
-/// Fail-closed check for an unresolved parity scrub marker (`pools/{pool}/parity-scrub-{home_id}`).
-/// Any unreadable, malformed, or inaccessible marker is treated as unresolved (`true`) so parity
-/// homes stay read-only until a verified clean scrub completes.
-pub(super) fn parity_unresolved_scrub(
-    journal: &super::journal::Journal,
-    pool: &str,
-    home_id: &str,
-) -> bool {
-    let scrub_path = format!("pools/{pool}/parity-scrub-{home_id}");
-    match journal.exists(&scrub_path) {
-        Ok(false) => false,
-        Ok(true) => match journal.single::<Option<bool>>(&scrub_path) {
-            Ok(Some(true)) => true,
-            Ok(None) | Ok(Some(false)) => false,
-            Err(_) => true,
-        },
-        Err(_) => true,
-    }
-}
+pub(super) use super::parity::session::unresolved as parity_unresolved_scrub;
 
 pub(super) fn probe(pool: &str, layout: &Layout, a: &Area) -> Result<VerifiedArea> {
     let mut bindings = BTreeMap::new();
@@ -392,7 +374,7 @@ impl Store {
                         {
                             // Row 9 / Blocker D: withdraw any surviving rw parity mounts BEFORE early return!
                             for set in &layout.parity_sets {
-                                super::parity::freeze_mount_readonly(pool, set)?;
+                                super::parity::session::fence(&self.journal, pool, set)?;
                             }
                             super::topology::mount_maps(&job, true)?;
                             return Ok(Vec::new());
@@ -830,7 +812,7 @@ impl Store {
             }
             let verified = probe(pool, &layout, a)?;
             let readonly = rescue
-                || layout.writers_active.is_some()
+                || layout.writer_epoch_for(&a.fs_uuid).is_some()
                 || pool_degraded
                 || interrupted_device_change_areas.contains(&a.fs_uuid)
                 || !verified.status.writable;
@@ -889,7 +871,11 @@ impl Store {
                 }
             } else {
                 require(!rescue, "rescue requires an unmounted area")?;
-                let allowed_refs = verified.paths.iter().map(String::as_str).collect::<Vec<_>>();
+                let allowed_refs = verified
+                    .paths
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>();
                 require(
                     super::readiness::verify_mount_backing_device_in_set(&dir, &allowed_refs)?,
                     "reused area backing device mismatch",
@@ -942,34 +928,25 @@ impl Store {
                 // Blocker D: consult central parity admission fence before opening ANY parity set!
                 // Never ignore a failed freeze/withdrawal!
                 if let Err(e) = self.check_parity_admitted(pool, &set.home_id) {
-                    super::parity::freeze_mount_readonly(pool, set)?;
+                    super::parity::session::fence(&self.journal, pool, set)?;
                     tracing::warn!(pool, home = %set.home_id, %e, "parity set blocked by admission fence");
                     continue;
                 }
-                // Blocker C: an unreadable scrub marker MUST be treated as unknown/fenced (true), never resolved!
-                let unresolved_scrub = parity_unresolved_scrub(&self.journal, pool, &set.home_id);
-                let has_cache = layout
+                let unclean = layout.writer_epoch_for(&set.fs_uuid).is_some()
+                    && super::writers::cohort::Cohort::lookup_home(pool, &set.fs_uuid).is_none();
+                let cached = layout
                     .cache_attachments
                     .iter()
                     .any(|c| c.home_id == set.home_id);
-                match super::parity::assemble_parity_set_ex(
+                if let Some(ro) = super::parity::session::activate(
+                    &self.journal,
                     pool,
                     set,
                     &layout.members,
-                    unresolved_scrub,
-                    has_cache,
-                ) {
-                    Ok((_decision, effective_ro)) => {
-                        parity_ro_homes.insert(set.home_id.clone(), effective_ro);
-                    }
-                    Err(e) => {
-                        // Blocker C: ensure any existing rw mount is withdrawn on assembly/verify failure.
-                        if let Err(we) = super::parity::freeze_mount_readonly(pool, set) {
-                            tracing::error!(pool, home = %set.home_id, %we, "failed to withdraw parity mount");
-                            return Err(we);
-                        }
-                        tracing::warn!(pool, home = %set.home_id, %e, "parity set kept offline");
-                    }
+                    unclean,
+                    cached,
+                )? {
+                    parity_ro_homes.insert(set.home_id.clone(), ro);
                 }
             }
             // M-C1a Blocker #2: reconcile ALREADY-COMMITTED FastMirrorReplaceJob BEFORE
@@ -1002,6 +979,7 @@ impl Store {
                     );
                     self.journal
                         .replace(&auth_path, &None::<super::ssd_tier::FastMirrorAuthority>)?;
+                    super::ssd_tier::clear_fast_mirror_authority_latch(pool, &fmrjob.home_id);
                     self.journal
                         .replace(&fmrjob_path, &None::<super::ssd_tier::FastMirrorReplaceJob>)?;
                 }
@@ -1093,6 +1071,18 @@ impl Store {
                                         base_gen = fmrjob.base_generation,
                                         "skipping resumed FastMirrorReplaceJob commit: pool tip diverged from job base decision"
                                     );
+                                } else if let Err(e) = super::ssd_tier::verify_fast_mirror_cutover(
+                                    pool,
+                                    &fm,
+                                    &fmrjob,
+                                    &self.journal,
+                                ) {
+                                    tracing::warn!(
+                                        pool,
+                                        home = %fmrjob.home_id,
+                                        error = %e,
+                                        "skipping resumed FastMirrorReplaceJob commit: cutover verification failed; preserving job and authority"
+                                    );
                                 } else {
                                     let mut next = layout.clone();
                                     if let Some(target_fm) = next
@@ -1134,6 +1124,10 @@ impl Store {
                                                 &auth_path,
                                                 &None::<super::ssd_tier::FastMirrorAuthority>,
                                             )?;
+                                            super::ssd_tier::clear_fast_mirror_authority_latch(
+                                                pool,
+                                                &fmrjob.home_id,
+                                            );
                                             self.journal.replace(
                                                 &fmrjob_path,
                                                 &None::<super::ssd_tier::FastMirrorReplaceJob>,
@@ -1216,49 +1210,45 @@ impl Store {
             //   (returns None -> leave home offline if admission or geometry failed!).
             // - Single-leg areas carry the exact same RO rules as ordinary Stage A areas (rescue, writers_active,
             //   pool degradation, interrupted device change, and verified writability).
-            let resolve_origin_mount_ro = |this: &Self, home_id: &str, cur: &Layout| -> Option<bool> {
-                if let Some(ps) = cur.parity_sets.iter().find(|p| p.home_id == home_id) {
-                    if ps.state != super::records::ParitySetState::Ready
-                        && ps.state != super::records::ParitySetState::Frozen
-                    {
-                        return None;
-                    }
-                    let &parity_ro = parity_ro_homes.get(home_id)?;
-                    if this.check_parity_admitted(pool, home_id).is_err() {
-                        return None;
-                    }
-                    Some(rescue || cur.writers_active.is_some() || parity_ro)
-                } else {
-                    let area = cur.areas.iter().find(|a| {
-                        a.fs_uuid.replace('-', "") == home_id || a.fs_uuid == home_id
-                    })?;
-                    // Never read raw btrfs trees from the bare origin LV while a cache is still
-                    // attached (dirty WriteBack metadata blocks live in the SSD cache, not on the
-                    // bare origin). Check membership presence when attached, and full btrfs probe
-                    // when mounting a detached bare origin.
-                    let is_attached = cur
-                        .cache_attachments
-                        .iter()
-                        .any(|c| c.home_id == home_id);
-                    let area_unwritable = if is_attached {
-                        !area
-                            .legs
-                            .iter()
-                            .all(|id| cur.members.iter().any(|m| &m.records_guid == id))
+            let resolve_origin_mount_ro =
+                |this: &Self, home_id: &str, cur: &Layout| -> Option<bool> {
+                    if let Some(ps) = cur.parity_sets.iter().find(|p| p.home_id == home_id) {
+                        if ps.state != super::records::ParitySetState::Ready
+                            && ps.state != super::records::ParitySetState::Frozen
+                        {
+                            return None;
+                        }
+                        let &parity_ro = parity_ro_homes.get(home_id)?;
+                        if this.check_parity_admitted(pool, home_id).is_err() {
+                            return None;
+                        }
+                        Some(rescue || cur.writers_active.is_some() || parity_ro)
                     } else {
-                        probe(pool, cur, area)
-                            .map(|v| !v.status.writable)
-                            .unwrap_or(true)
-                    };
-                    Some(
-                        rescue
-                            || cur.writers_active.is_some()
-                            || degraded(cur)
-                            || interrupted_device_change_areas.contains(&area.fs_uuid)
-                            || area_unwritable,
-                    )
-                }
-            };
+                        let area = cur.areas.iter().find(|a| {
+                            a.fs_uuid.replace('-', "") == home_id || a.fs_uuid == home_id
+                        })?;
+                        // Dirty writeback metadata may exist only on the cache.
+                        let is_attached =
+                            cur.cache_attachments.iter().any(|c| c.home_id == home_id);
+                        let area_unwritable = if is_attached {
+                            !area
+                                .legs
+                                .iter()
+                                .all(|id| cur.members.iter().any(|m| &m.records_guid == id))
+                        } else {
+                            probe(pool, cur, area)
+                                .map(|v| !v.status.writable)
+                                .unwrap_or(true)
+                        };
+                        Some(
+                            rescue
+                                || cur.writers_active.is_some()
+                                || degraded(cur)
+                                || interrupted_device_change_areas.contains(&area.fs_uuid)
+                                || area_unwritable,
+                        )
+                    }
+                };
 
             let cajob_path = format!("pools/{pool}/cache-attach-job");
             if self.journal.exists(&cajob_path)?
@@ -1330,15 +1320,27 @@ impl Store {
                                     &active_layout,
                                 )
                             {
-                                if let Some(ro) = resolve_origin_mount_ro(self, &cdjob.home_id, &active_layout) {
-                                    if let Ok(sectors) = command("blockdev", &["--getsz", &origin_dev])
-                                        .and_then(|s| s.trim().parse::<u64>().map_err(invalid))
-                                        && let Err(me) = super::ssd_tier::mount_bare_origin(
+                                if let Some(ro) =
+                                    resolve_origin_mount_ro(self, &cdjob.home_id, &active_layout)
+                                {
+                                    if let Ok(sectors) =
+                                        command("blockdev", &["--getsz", &origin_dev])
+                                            .and_then(|s| s.trim().parse::<u64>().map_err(invalid))
+                                        && let Err(me) = super::parity::session::mount_origin(
+                                            &self.journal,
                                             pool,
-                                            &origin_dev,
-                                            sectors,
-                                            &mount_dir,
+                                            &active_layout,
+                                            &cdjob.home_id,
                                             ro,
+                                            || {
+                                                super::ssd_tier::mount_bare_origin(
+                                                    pool,
+                                                    &origin_dev,
+                                                    sectors,
+                                                    &mount_dir,
+                                                    ro,
+                                                )
+                                            },
                                         )
                                     {
                                         if super::ssd_tier::is_mount_withdrawal_error(&me) {
@@ -1379,12 +1381,8 @@ impl Store {
                         {
                             let mut next = active_layout.clone();
                             next.cache_attachments.retain(|c| c.home_id != ca.home_id);
-                            let disks_res: Result<Vec<RecordDisk>> = next
-                                .members
-                                .iter()
-                                .cloned()
-                                .map(RecordDisk::open)
-                                .collect();
+                            let disks_res: Result<Vec<RecordDisk>> =
+                                next.members.iter().cloned().map(RecordDisk::open).collect();
                             if let Ok(disks) = disks_res {
                                 let d = super::records::digest(
                                     format!(
@@ -1416,13 +1414,26 @@ impl Store {
                                     .is_ok()
                                     {
                                         // Recheck 3 Blocker 2: verify mount/withdrawal BEFORE clearing cdjob!
-                                        if let Some(ro) = resolve_origin_mount_ro(self, &ca.home_id, &active_layout) {
-                                            if let Err(me) = super::ssd_tier::mount_bare_origin(
+                                        if let Some(ro) = resolve_origin_mount_ro(
+                                            self,
+                                            &ca.home_id,
+                                            &active_layout,
+                                        ) {
+                                            if let Err(me) = super::parity::session::mount_origin(
+                                                &self.journal,
                                                 pool,
-                                                &origin_dev,
-                                                ca.origin_sectors,
-                                                &mount_dir,
+                                                &active_layout,
+                                                &ca.home_id,
                                                 ro,
+                                                || {
+                                                    super::ssd_tier::mount_bare_origin(
+                                                        pool,
+                                                        &origin_dev,
+                                                        ca.origin_sectors,
+                                                        &mount_dir,
+                                                        ro,
+                                                    )
+                                                },
                                             ) {
                                                 if super::ssd_tier::is_mount_withdrawal_error(&me) {
                                                     return Err(me);
@@ -1430,7 +1441,9 @@ impl Store {
                                                 tracing::warn!(pool, home = %ca.home_id, %me, "bare origin mount failed after HandedOff recovery; verified withdrawn");
                                             }
                                         } else {
-                                            super::ssd_tier::withdraw_mount_if_present(pool, &mount_dir)?;
+                                            super::ssd_tier::withdraw_mount_if_present(
+                                                pool, &mount_dir,
+                                            )?;
                                             tracing::warn!(
                                                 pool,
                                                 home = %ca.home_id,
@@ -1470,8 +1483,11 @@ impl Store {
                                     &active_layout,
                                 )
                             && super::ssd_tier::verify_dm_zero_holders(&dm_name).is_ok()
-                            && super::ssd_tier::verify_origin_healthy(&origin_dev, ca.origin_sectors)
-                                .is_ok()
+                            && super::ssd_tier::verify_origin_healthy(
+                                &origin_dev,
+                                ca.origin_sectors,
+                            )
+                            .is_ok()
                         {
                             let mut h_layout = active_layout.clone();
                             let mut updated_ca = ca.clone();
@@ -1547,21 +1563,38 @@ impl Store {
                                             .is_ok()
                                             {
                                                 // Recheck 3 Blocker 2: verify mount/withdrawal BEFORE clearing cdjob!
-                                                if let Some(ro) = resolve_origin_mount_ro(self, &ca.home_id, &active_layout) {
-                                                    if let Err(me) = super::ssd_tier::mount_bare_origin(
-                                                        pool,
-                                                        &origin_dev,
-                                                        ca.origin_sectors,
-                                                        &mount_dir,
-                                                        ro,
-                                                    ) {
+                                                if let Some(ro) = resolve_origin_mount_ro(
+                                                    self,
+                                                    &ca.home_id,
+                                                    &active_layout,
+                                                ) {
+                                                    if let Err(me) =
+                                                        super::parity::session::mount_origin(
+                                                            &self.journal,
+                                                            pool,
+                                                            &active_layout,
+                                                            &ca.home_id,
+                                                            ro,
+                                                            || {
+                                                                super::ssd_tier::mount_bare_origin(
+                                                                    pool,
+                                                                    &origin_dev,
+                                                                    ca.origin_sectors,
+                                                                    &mount_dir,
+                                                                    ro,
+                                                                )
+                                                            },
+                                                        )
+                                                    {
                                                         if super::ssd_tier::is_mount_withdrawal_error(&me) {
                                                             return Err(me);
                                                         }
                                                         tracing::warn!(pool, home = %ca.home_id, %me, "bare origin mount failed after suspended-barrier recovery; verified withdrawn");
                                                     }
                                                 } else {
-                                                    super::ssd_tier::withdraw_mount_if_present(pool, &mount_dir)?;
+                                                    super::ssd_tier::withdraw_mount_if_present(
+                                                        pool, &mount_dir,
+                                                    )?;
                                                     tracing::warn!(
                                                         pool,
                                                         home = %ca.home_id,
@@ -1599,20 +1632,14 @@ impl Store {
 
             // Reconcile orphaned ledger cache_attachments entries (e.g. crash between ledger reservation and intent creation).
             if let Ok(mut l) = self.admission_ledger() {
-                let has_ca_job = self
-                    .journal
-                    .exists(&cajob_path)
-                    .unwrap_or(false)
+                let has_ca_job = self.journal.exists(&cajob_path).unwrap_or(false)
                     && self
                         .journal
                         .single::<Option<super::ssd_tier::CacheAttachJob>>(&cajob_path)
                         .ok()
                         .flatten()
                         .is_some();
-                let has_cd_job = self
-                    .journal
-                    .exists(&cdjob_path)
-                    .unwrap_or(false)
+                let has_cd_job = self.journal.exists(&cdjob_path).unwrap_or(false)
                     && self
                         .journal
                         .single::<Option<super::ssd_tier::CacheDetachJob>>(&cdjob_path)
@@ -1655,7 +1682,8 @@ impl Store {
                 }
                 let resolved =
                     super::ssd_tier::resolve_cache_origin(pool, &ca.home_id, &active_layout);
-                let Some(origin_ro) = resolve_origin_mount_ro(self, &ca.home_id, &active_layout) else {
+                let Some(origin_ro) = resolve_origin_mount_ro(self, &ca.home_id, &active_layout)
+                else {
                     if let Ok((_, _, ref mount_dir)) = resolved {
                         super::ssd_tier::withdraw_mount_if_present(pool, mount_dir)?;
                     }
@@ -1666,19 +1694,29 @@ impl Store {
                     );
                     continue;
                 };
-                match resolved.as_ref().map_err(|e| invalid(e.to_string())).and_then(
-                    |(origin_dev, _origin_uuid, mount_dir)| {
-                        super::ssd_tier::assemble_cache_home(
-                            pool,
-                            ca,
-                            origin_dev,
-                            mount_dir,
-                            &active_layout,
+                match resolved
+                    .as_ref()
+                    .map_err(|e| invalid(e.to_string()))
+                    .and_then(|(origin_dev, _origin_uuid, mount_dir)| {
+                        super::parity::session::mount_origin(
                             &self.journal,
+                            pool,
+                            &active_layout,
+                            &ca.home_id,
                             origin_ro,
+                            || {
+                                super::ssd_tier::assemble_cache_home(
+                                    pool,
+                                    ca,
+                                    origin_dev,
+                                    mount_dir,
+                                    &active_layout,
+                                    &self.journal,
+                                    origin_ro,
+                                )
+                            },
                         )
-                    },
-                ) {
+                    }) {
                     Ok(super::ssd_tier::CacheAssembleOutcome::Attached { degraded: true }) => {
                         tracing::warn!(
                             pool,
@@ -1700,12 +1738,8 @@ impl Store {
                                     origin_uuid: ca.origin_uuid.clone(),
                                 };
                             }
-                            let disks_res: Result<Vec<RecordDisk>> = next
-                                .members
-                                .iter()
-                                .cloned()
-                                .map(RecordDisk::open)
-                                .collect();
+                            let disks_res: Result<Vec<RecordDisk>> =
+                                next.members.iter().cloned().map(RecordDisk::open).collect();
                             let bd = super::records::digest(
                                 format!(
                                     "wt-bypass:{}:{}:{}",
@@ -1726,12 +1760,21 @@ impl Store {
                                 Ok(br) => {
                                     active_layout = next;
                                     active_tip = Some(br);
-                                    if let Err(me) = super::ssd_tier::mount_bare_origin(
+                                    if let Err(me) = super::parity::session::mount_origin(
+                                        &self.journal,
                                         pool,
-                                        &origin_dev,
-                                        ca.origin_sectors,
-                                        &mount_dir,
+                                        &active_layout,
+                                        &ca.home_id,
                                         origin_ro,
+                                        || {
+                                            super::ssd_tier::mount_bare_origin(
+                                                pool,
+                                                &origin_dev,
+                                                ca.origin_sectors,
+                                                &mount_dir,
+                                                origin_ro,
+                                            )
+                                        },
                                     ) {
                                         if super::ssd_tier::is_mount_withdrawal_error(&me) {
                                             return Err(me);
@@ -1766,7 +1809,6 @@ impl Store {
                     Ok(_) => {}
                     Err(e) => {
                         if super::ssd_tier::is_mount_withdrawal_error(&e) {
-                            let _ = super::readiness::stop_pool(pool);
                             tracing::error!(
                                 pool,
                                 home = %ca.home_id,
@@ -1812,7 +1854,12 @@ impl Store {
                         folder = %pajob.folder_id,
                         "cleaning up uncommitted interrupted parity folder attach job"
                     );
-                    super::parity::teardown_aborted_parity_attach(pool, &pajob, &layout)?;
+                    super::parity::teardown_aborted_parity_attach(
+                        &self.journal,
+                        pool,
+                        &pajob,
+                        &layout,
+                    )?;
                     self.journal
                         .replace(&pajob_path, &None::<super::parity::ParityAttachJob>)?;
                 }
@@ -1910,13 +1957,15 @@ fn outstanding(j: &super::journal::Journal, pool: &str) -> Result<Option<String>
     }
     let (id, members): (String, Vec<String>) = j.single(&path)?;
     require(
-        crate::operation::valid_id(&id)
-            && !members.is_empty()
-            && members.iter().all(|v| super::records::guid(v)),
+        crate::operation::valid_id(&id) && members.iter().all(|v| super::records::guid(v)),
         "invalid loss epoch",
     )?;
     let ack = format!("pools/{pool}/loss-ack");
     if j.exists(&ack)? && j.single::<String>(&ack)? == id {
+        return Ok(None);
+    }
+    if members.is_empty() {
+        // Legacy md-only incidents have no physical member to acknowledge.
         return Ok(None);
     }
     Ok(Some(id))
@@ -1952,30 +2001,20 @@ impl Store {
 }
 
 fn fence(j: &super::journal::Journal, pool: &str) -> Result<()> {
-    let dir = format!("/run/enzimos-server/pools/{pool}");
-    if !Path::new(&dir).try_exists().map_err(unavailable)? {
-        return Ok(());
-    }
-    let Some(head): Option<super::store::Decision> = j.single(&super::store::head(pool))? else {
-        return Ok(());
-    };
+    let (lost, home_result) = super::parity::session::observe_loss(j, pool, || {
+        let dir = format!("/run/enzimos-server/pools/{pool}");
+        if !Path::new(&dir).try_exists().map_err(unavailable)? {
+            return Ok(Vec::new());
+        }
+        let head: Option<super::store::Decision> = j.single(&super::store::head(pool))?;
+        Ok(head.map(|h| h.required).unwrap_or_default())
+    })?;
     let mark = format!("pools/{pool}/loss-epoch");
     let incident = outstanding(j, pool);
     let flagged = !matches!(incident, Ok(None));
-    let lost = head
-        .required
-        .iter()
-        .filter(|m| {
-            !Path::new(&m.disk.by_id).exists()
-                || !Path::new(&super::linux::pv(m)).exists()
-                || !Path::new(&format!("/dev/disk/by-partuuid/{}", m.records_guid)).exists()
-        })
-        .map(|m| &m.records_guid)
-        .collect::<Vec<_>>();
     if lost.is_empty() && !flagged {
         return Ok(());
     }
-    // Invalidate queued replies before attempting the fallible incident write.
     super::writers::cohort::fence(pool);
     let mut result = if flagged {
         incident.map(|_| ())
@@ -1999,7 +2038,8 @@ fn fence(j: &super::journal::Journal, pool: &str) -> Result<()> {
     if let Err(e) = isolate_pool(pool, Some(j)) {
         result = Err(e);
     }
-    result
+
+    home_result.and(result)
 }
 
 /// The loss incident and open writer epoch remain authoritative until
@@ -2114,8 +2154,9 @@ pub(super) fn protect_areas(pool: &str) -> Result<()> {
 }
 
 pub fn watch(mount: super::IntentMount) -> Result<()> {
-    let j = super::journal::Journal::pin(mount, false)?;
-    let mut result = Ok(());
+    let journal = super::journal::Journal::pin(mount, false);
+    let mut result = super::parity::session::watch(journal.as_ref().ok());
+    let j = journal?;
     for pool in j.pools()? {
         if let Err(e) = fence(&j, &pool) {
             tracing::warn!(%pool,%e,"loss isolation incomplete");
@@ -2404,10 +2445,8 @@ mod tests {
 
     #[test]
     fn parity_unresolved_scrub_fails_closed_on_unresolved_and_corrupt_markers() {
-        let dir = std::env::temp_dir().join(format!(
-            "enzim-scrub-marker-test-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("enzim-scrub-marker-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("pools/p1")).unwrap();
         let journal = super::super::journal::Journal::fixture(&dir);
@@ -2415,24 +2454,40 @@ mod tests {
         let home = "h1";
         let key = format!("pools/{pool}/parity-scrub-{home}");
 
-        // 1) Absent marker -> resolved (false)
-        assert!(!parity_unresolved_scrub(&journal, pool, home));
-
-        // 2) Explicitly true -> unresolved (true)
-        journal.replace(&key, &Some(true)).unwrap();
         assert!(parity_unresolved_scrub(&journal, pool, home));
-
-        // 3) Explicitly false / None -> resolved (false)
-        journal.replace(&key, &Some(false)).unwrap();
-        assert!(!parity_unresolved_scrub(&journal, pool, home));
-        journal.replace(&key, &None::<bool>).unwrap();
-        assert!(!parity_unresolved_scrub(&journal, pool, home));
-
-        // 4) Malformed/corrupt marker -> MUST fail closed as unresolved (true)!
+        for legacy in [Some(true), Some(false), None] {
+            journal.replace(&key, &legacy).unwrap();
+            assert!(parity_unresolved_scrub(&journal, pool, home));
+        }
         let marker_file = dir.join(&key);
         std::fs::write(&marker_file, b"{not valid json").unwrap();
         assert!(parity_unresolved_scrub(&journal, pool, home));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_empty_loss_epoch_does_not_brick_pool_while_real_member_loss_stays_gated() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = "p_empty_loss";
+        std::fs::create_dir_all(dir.path().join(format!("pools/{pool}"))).unwrap();
+        let journal = super::super::journal::Journal::fixture(dir.path());
+        let id = "0123456789abcdef0123456789abcdef".to_owned();
+        let path = format!("pools/{pool}/loss-epoch");
+
+        let empty: Vec<String> = Vec::new();
+        journal.replace(&path, &(&id, &empty)).unwrap();
+        assert_eq!(outstanding(&journal, pool).unwrap(), None);
+
+        let real_members = vec!["11111111-1111-1111-1111-111111111111".to_owned()];
+        journal.replace(&path, &(&id, &real_members)).unwrap();
+        assert_eq!(
+            outstanding(&journal, pool).unwrap().as_deref(),
+            Some(id.as_str())
+        );
+
+        let bad = vec!["not-a-guid".to_owned()];
+        journal.replace(&path, &(&id, &bad)).unwrap();
+        assert!(outstanding(&journal, pool).is_err());
     }
 }

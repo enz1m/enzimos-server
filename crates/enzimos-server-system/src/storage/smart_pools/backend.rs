@@ -340,6 +340,10 @@ impl Operation {
                             | "smart-folder-device-change"
                             | "smart-pool-schedule-set"
                             | "smart-pool-audit"
+                            | "smart-cache-attach"
+                            | "smart-cache-detach"
+                            | "smart-fast-mirror-replace"
+                            | "smart-parity-set-scrub"
                     ),
                 "maintenance deferred while editors are active",
             )?;
@@ -368,7 +372,9 @@ impl Operation {
                                 .as_array()
                                 .is_some_and(|targets| targets.contains(&params["target"]))
                     }
-                    "smart-fast-mirror-replace" | "smart-cache-detach" => true,
+                    "smart-fast-mirror-replace"
+                    | "smart-cache-detach"
+                    | "smart-parity-set-scrub" => true,
                     _ => false,
                 };
                 require(allowed, "repair the degraded pool before ordinary changes")?;
@@ -819,7 +825,10 @@ impl Operation {
                 )?;
             }
             require(
-                !layout.cache_attachments.iter().any(|c| c.home_id == home_id),
+                !layout
+                    .cache_attachments
+                    .iter()
+                    .any(|c| c.home_id == home_id),
                 "SSD cache is already attached to this home",
             )?;
             let mode: super::policy::CacheMode =
@@ -901,7 +910,10 @@ impl Operation {
                 .filter(|v| super::policy::valid_home_id(v))
                 .ok_or_else(|| invalid("invalid cache homeId"))?;
             require(
-                layout.cache_attachments.iter().any(|c| c.home_id == home_id),
+                layout
+                    .cache_attachments
+                    .iter()
+                    .any(|c| c.home_id == home_id),
                 "no SSD cache is attached to this home",
             )?;
             let _ = super::ssd_tier::resolve_cache_origin(id, home_id, &layout)?;
@@ -982,28 +994,7 @@ impl Operation {
             });
             let mut projected = layout.clone();
             if let Some(ps) = matching {
-                let scrub_path = format!("pools/{id}/parity-scrub-{}", ps.home_id);
-                let unresolved = s.journal.exists(&scrub_path)?
-                    && s.journal
-                        .single::<Option<bool>>(&scrub_path)
-                        .unwrap_or(Some(true))
-                        .unwrap_or(false);
-                require(
-                    !unresolved,
-                    "matching parity set has an unresolved integrity check; run integrity check first",
-                )?;
-                let dir = super::parity::mount_path(id, &ps.home_id);
-                require(
-                    super::linux::mounted_rw_timeout(
-                        &dir,
-                        &ps.fs_uuid,
-                        std::time::Duration::from_secs(3),
-                    )?,
-                    "matching parity set is not mounted writable",
-                )?;
-                // M-B3 Blocker 4: prove live md redundancy (degraded == 0, no failed/missing legs) before attach!
-                let md = super::parity::md_device_path(id, &ps.home_id);
-                super::parity::verify_running_md_geometry(id, &md, ps, ps.members.len(), true)?;
+                super::parity::session::writable(&s.journal, id, ps)?;
                 projected.folders.push(super::records::Folder {
                     id: "00000000000000000000000000000000".into(),
                     name: fname.to_owned(),
@@ -1135,25 +1126,7 @@ impl Operation {
                     ps.state == super::records::ParitySetState::Ready,
                     "cannot calibrate disks while a parity set is unhealthy, frozen, or initialising",
                 )?;
-                let scrub_path = format!("pools/{id}/parity-scrub-{}", ps.home_id);
-                let unresolved = s.journal.exists(&scrub_path)?
-                    && s.journal
-                        .single::<Option<bool>>(&scrub_path)
-                        .unwrap_or(Some(true))
-                        .unwrap_or(false);
-                require(
-                    !unresolved,
-                    "cannot calibrate disks while a parity set has an unresolved integrity check",
-                )?;
-                let dir = super::parity::mount_path(id, &ps.home_id);
-                require(
-                    super::linux::mounted_rw_timeout(
-                        &dir,
-                        &ps.fs_uuid,
-                        std::time::Duration::from_secs(3),
-                    )?,
-                    "cannot calibrate disks while a Ready parity set is offline or read-only",
-                )?;
+                super::parity::session::writable(&s.journal, id, ps)?;
             }
             for m in &layout.members {
                 let vg_name = super::provision::vg(id, m);
@@ -1760,6 +1733,7 @@ impl Operation {
                         policy,
                         member_bytes,
                         proved,
+                        &super::journal::Journal::pin(mount_clone.clone(), false)?,
                         &mut persist_stack,
                     )?;
                     super::failpoint("parity-create-before-commit")?;
@@ -2330,6 +2304,22 @@ impl Operation {
                         ),
                     )?;
                 }
+                let mut base = base;
+                let mut layout = layout;
+                if let Some(c) = super::writers::cohort::Cohort::lookup_home(id, &fm.fs_uuid) {
+                    require(c.close_admission()?, "FastMirror writer still executing")?;
+                    super::readiness::stop_area_folders(id, &fm.fs_uuid)?;
+                    c.retire(&mut s)?;
+                    let super::Assembly::Ready {
+                        revision,
+                        layout: next_l,
+                    } = s.reconcile(id)?
+                    else {
+                        return Err(invalid("FastMirror writer retirement incomplete"));
+                    };
+                    base = revision;
+                    layout = *next_l;
+                }
                 let journal_mib = s.admission_ledger()?.default_journal_mib;
                 let min_side_bytes = fm
                     .exported_sectors
@@ -2355,14 +2345,21 @@ impl Operation {
                 };
                 s.journal.replace(&fmrjob_path, &Some(&fmrjob))?;
                 pending_guard.arm(id);
-                if let Err(e) = super::ssd_tier::replace_fast_mirror_side(
+                let replace_start = super::ssd_tier::replace_fast_mirror_side(
                     id,
                     &fm,
                     &mut fmrjob,
                     &layout.members,
                     &s.journal,
                     &fmrjob_path,
-                ) {
+                );
+                drop(s);
+                drop(priority);
+                let replace_res = replace_start.and_then(|()| {
+                    super::ssd_tier::finish_fast_mirror_replace_rebuild(id, &fm, &fmrjob)
+                });
+                s = Store::for_dispatch(self.mount.clone())?;
+                if let Err(e) = replace_res {
                     if fmrjob.phase == super::ssd_tier::FastMirrorReplacePhase::Allocating
                         && !super::ssd_tier::replacement_joined_to_parent_md(id, &fmrjob)
                         && super::ssd_tier::teardown_aborted_fast_mirror_replace(
@@ -2380,6 +2377,36 @@ impl Operation {
                     );
                     return Err(e);
                 }
+                // Writers can reopen during the unlocked rebuild wait. Drain them and verify against the new tip.
+                if let Some(c) = super::writers::cohort::Cohort::lookup_home(id, &fm.fs_uuid) {
+                    require(
+                        c.close_admission()?,
+                        "FastMirror writer still executing at cutover",
+                    )?;
+                    super::readiness::stop_area_folders(id, &fm.fs_uuid)?;
+                    c.retire(&mut s)?;
+                }
+                let super::Assembly::Ready {
+                    revision: cut_base,
+                    layout: cut_layout,
+                } = s.reconcile(id)?
+                else {
+                    return Err(invalid("pool not ready for FastMirror replace cutover"));
+                };
+                base = cut_base;
+                layout = *cut_layout;
+                fmrjob.phase = super::ssd_tier::FastMirrorReplacePhase::ReadyToCommit;
+                fmrjob.base_txid = base.txid.clone();
+                fmrjob.base_generation = base.generation;
+                s.journal.replace(&fmrjob_path, &Some(&fmrjob))?;
+                let live_fm = layout
+                    .fast_mirrors
+                    .iter()
+                    .find(|f| f.home_id == home_id)
+                    .cloned()
+                    .ok_or_else(|| invalid("FastMirror disappeared before cutover"))?;
+                let verified_auth =
+                    super::ssd_tier::verify_fast_mirror_cutover(id, &live_fm, &fmrjob, &s.journal)?;
                 let mut next = layout.clone();
                 if let Some(target_fm) = next.fast_mirrors.iter_mut().find(|f| f.home_id == home_id)
                 {
@@ -2404,14 +2431,21 @@ impl Operation {
                     &next,
                     &disks,
                 )?;
+                if !super::writers::cohort::Cohort::lookup_all(id).is_empty() {
+                    super::readiness::advance_writers(&base, &r, &next)?;
+                    super::writers::cohort::Cohort::advance_pool_heads(id, &r);
+                }
                 fmrjob.decided = true;
                 // Test hook for Blocker #2 crash window: crash right after layout commit and
                 // before retiring FastMirrorAuthority / clearing FastMirrorReplaceJob!
                 super::failpoint("fast-mirror-replace-after-commit-before-auth-clear")?;
-                // Clear authority FIRST (propagating error), THEN clear the replace job SECOND!
+                // A retained job lets recovery retry an uncertain authority removal.
                 let auth_path = super::ssd_tier::fast_mirror_authority_path(id, &home_id);
-                s.journal
-                    .replace(&auth_path, &None::<super::ssd_tier::FastMirrorAuthority>)?;
+                if verified_auth.is_some() {
+                    s.journal
+                        .replace(&auth_path, &None::<super::ssd_tier::FastMirrorAuthority>)?;
+                }
+                super::ssd_tier::clear_fast_mirror_authority_latch(id, &home_id);
                 s.journal
                     .replace(&fmrjob_path, &None::<super::ssd_tier::FastMirrorReplaceJob>)?;
                 super::store::set_cached_pool_pending_job(
@@ -2436,6 +2470,31 @@ impl Operation {
                     .to_owned();
                 let (origin_dev, origin_uuid, mount_dir) =
                     super::ssd_tier::resolve_cache_origin(id, &home_id, &layout)?;
+                let mut base = base;
+                let mut layout = layout;
+                if let Some(c) = super::writers::cohort::Cohort::lookup_home(id, &origin_uuid) {
+                    require(
+                        c.close_admission()?,
+                        "origin writer still executing before cache attach",
+                    )?;
+                    super::readiness::stop_area_folders(id, &origin_uuid)?;
+                    super::readiness::detach_area_folders(&layout, &origin_uuid)?;
+                    c.retire(&mut s)?;
+                    let super::Assembly::Ready {
+                        revision,
+                        layout: next_l,
+                    } = s.reconcile(id)?
+                    else {
+                        return Err(invalid(
+                            "origin writer retirement incomplete before cache attach",
+                        ));
+                    };
+                    base = revision;
+                    layout = *next_l;
+                } else {
+                    super::readiness::stop_area_folders(id, &origin_uuid)?;
+                    super::readiness::detach_area_folders(&layout, &origin_uuid)?;
+                }
                 if let Some(ps) = layout.parity_sets.iter().find(|p| p.home_id == home_id) {
                     s.check_parity_admitted(id, &home_id)?;
                     require(
@@ -2513,11 +2572,7 @@ impl Operation {
                     cache_bytes,
                     block_size_bytes,
                     journal_mib,
-                    lv_tag: format!(
-                        "ezca-{}-g{}",
-                        &home_id[..home_id.len().min(12)],
-                        attach_gen
-                    ),
+                    lv_tag: format!("ezca-{}-g{}", &home_id[..home_id.len().min(12)], attach_gen),
                     base_txid: base.txid.clone(),
                     base_generation: base.generation,
                     attachment_generation: attach_gen,
@@ -2539,7 +2594,8 @@ impl Operation {
                     s.journal.replace(&cajob_path, &Some(&cajob))?;
                     super::failpoint("cache-attach-before-commit")?;
                     Ok(rec)
-                })();
+                })(
+                );
                 let rec = match attach_res {
                     Ok(r) => r,
                     Err(e) => {
@@ -2583,15 +2639,29 @@ impl Operation {
                     &next,
                     &disks,
                 )?;
+                if !super::writers::cohort::Cohort::lookup_all(id).is_empty() {
+                    super::readiness::advance_writers(&base, &r, &next)?;
+                    super::writers::cohort::Cohort::advance_pool_heads(id, &r);
+                }
                 cajob.decided = true;
                 s.journal.replace(&cajob_path, &Some(&cajob))?;
                 // Failpoint AFTER canonical Finish is durable and BEFORE mounting writable!
                 super::failpoint("cache-attach-after-commit-before-mount")?;
                 // ONLY mount writable AFTER canonical Finish is durable on all required members (Blocker #4)!
-                super::ssd_tier::mount_cache_home(id, &rec, &origin_dev, &mount_dir, false)?;
+                super::parity::session::mount_origin(
+                    &s.journal,
+                    id,
+                    &next,
+                    &home_id,
+                    false,
+                    || super::ssd_tier::mount_cache_home(id, &rec, &origin_dev, &mount_dir, false),
+                )?;
                 s.journal
                     .replace(&cajob_path, &None::<super::ssd_tier::CacheAttachJob>)?;
-                super::store::set_cached_pool_pending_job(id, s.has_active_job(id).unwrap_or(false));
+                super::store::set_cached_pool_pending_job(
+                    id,
+                    s.has_active_job(id).unwrap_or(false),
+                );
                 return Ok(json!({
                     "pool": id,
                     "homeId": home_id,
@@ -2614,8 +2684,33 @@ impl Operation {
                     .find(|c| c.home_id == home_id)
                     .cloned()
                     .ok_or_else(|| invalid("no SSD cache attached to this home"))?;
-                let (origin_dev, _origin_uuid, mount_dir) =
+                let (origin_dev, origin_uuid, mount_dir) =
                     super::ssd_tier::resolve_cache_origin(id, &home_id, &layout)?;
+                let mut base = base;
+                let mut layout = layout;
+                if let Some(c) = super::writers::cohort::Cohort::lookup_home(id, &origin_uuid) {
+                    require(
+                        c.close_admission()?,
+                        "cached writer still executing before cache detach",
+                    )?;
+                    super::readiness::stop_area_folders(id, &origin_uuid)?;
+                    super::readiness::detach_area_folders(&layout, &origin_uuid)?;
+                    c.retire(&mut s)?;
+                    let super::Assembly::Ready {
+                        revision,
+                        layout: next_l,
+                    } = s.reconcile(id)?
+                    else {
+                        return Err(invalid(
+                            "cached writer retirement incomplete before cache detach",
+                        ));
+                    };
+                    base = revision;
+                    layout = *next_l;
+                } else {
+                    super::readiness::stop_area_folders(id, &origin_uuid)?;
+                    super::readiness::detach_area_folders(&layout, &origin_uuid)?;
+                }
                 let cdjob_path = format!("pools/{id}/cache-detach-job");
                 let mut cdjob = super::ssd_tier::CacheDetachJob {
                     pool: id.to_owned(),
@@ -2699,6 +2794,10 @@ impl Operation {
                         &handoff_layout,
                         &disks,
                     )?;
+                    if !super::writers::cohort::Cohort::lookup_all(id).is_empty() {
+                        super::readiness::advance_writers(&base, &hr, &handoff_layout)?;
+                        super::writers::cohort::Cohort::advance_pool_heads(id, &hr);
+                    }
                     (updated_ca, hr)
                 };
                 cdjob.phase = super::ssd_tier::CacheDetachPhase::HandedOff;
@@ -2721,6 +2820,10 @@ impl Operation {
                     &next,
                     &disks,
                 )?;
+                if !super::writers::cohort::Cohort::lookup_all(id).is_empty() {
+                    super::readiness::advance_writers(&handoff_rev, &r, &next)?;
+                    super::writers::cohort::Cohort::advance_pool_heads(id, &r);
+                }
                 cdjob.phase = super::ssd_tier::CacheDetachPhase::Reclaiming;
                 s.journal.replace(&cdjob_path, &Some(&cdjob))?;
                 super::failpoint("cache-detach-mid-reclaim")?;
@@ -2745,30 +2848,15 @@ impl Operation {
                             || ps.state == super::records::ParitySetState::Frozen)
                             && s.check_parity_admitted(id, &home_id).is_ok()
                         {
-                            let unresolved_scrub =
-                                super::activation::parity_unresolved_scrub(&s.journal, id, &home_id);
-                            match super::parity::assemble_parity_set_ex(
+                            super::parity::session::activate(
+                                &s.journal,
                                 id,
                                 ps,
                                 &next.members,
-                                unresolved_scrub,
+                                next.writer_epoch_for(&ps.fs_uuid).is_some(),
                                 true,
-                            ) {
-                                Ok((_decision, effective_ro)) => Some(
-                                    next.writers_active.is_some()
-                                        || super::activation::degraded(&next)
-                                        || effective_ro,
-                                ),
-                                Err(e) => {
-                                    tracing::warn!(
-                                        pool = id,
-                                        home = %home_id,
-                                        %e,
-                                        "leaving detached parity origin offline: fresh geometry verification failed"
-                                    );
-                                    None
-                                }
-                            }
+                            )?
+                            .map(|ro| ro || super::activation::degraded(&next))
                         } else {
                             None
                         }
@@ -2790,12 +2878,21 @@ impl Operation {
                         )
                     };
                 if let Some(bare_ro) = bare_mount_ro {
-                    super::ssd_tier::mount_bare_origin(
+                    super::parity::session::mount_origin(
+                        &s.journal,
                         id,
-                        &origin_dev,
-                        ca.origin_sectors,
-                        &mount_dir,
+                        &next,
+                        &home_id,
                         bare_ro,
+                        || {
+                            super::ssd_tier::mount_bare_origin(
+                                id,
+                                &origin_dev,
+                                ca.origin_sectors,
+                                &mount_dir,
+                                bare_ro,
+                            )
+                        },
                     )?;
                 } else {
                     super::ssd_tier::withdraw_mount_if_present(id, &mount_dir)?;
@@ -2812,7 +2909,10 @@ impl Operation {
                     l.cache_attachments.remove(&format!("{id}:{home_id}:cache"));
                     s.save_admission_ledger(&l)?;
                 }
-                super::store::set_cached_pool_pending_job(id, s.has_active_job(id).unwrap_or(false));
+                super::store::set_cached_pool_pending_job(
+                    id,
+                    s.has_active_job(id).unwrap_or(false),
+                );
                 return Ok(json!({
                     "pool": id,
                     "homeId": home_id,
@@ -2855,23 +2955,7 @@ impl Operation {
                     // Path A: attach a new subvolume folder to an existing Ready parity set.
                     let folder_id = super::nonce()?;
                     let dir = super::parity::mount_path(id, &ps.home_id);
-                    require(
-                        super::linux::mounted_rw_timeout(
-                            &dir,
-                            &ps.fs_uuid,
-                            std::time::Duration::from_secs(5),
-                        )?,
-                        "matching parity set is not mounted writable",
-                    )?;
-                    // M-B3 Blocker 4: prove live md redundancy (degraded == 0, no failed/missing legs) before attach!
-                    let md = super::parity::md_device_path(id, &ps.home_id);
-                    super::parity::verify_running_md_geometry(
-                        id,
-                        &md,
-                        &ps,
-                        ps.members.len(),
-                        true,
-                    )?;
+                    super::parity::session::writable(&s.journal, id, &ps)?;
                     // M-B3 Blocker 1: persist durable ParityAttachJob BEFORE creating subvolume!
                     let pajob_path = format!("pools/{id}/parity-attach-job");
                     let mut pajob = super::parity::ParityAttachJob {
@@ -2903,8 +2987,10 @@ impl Operation {
                     let (subvolume_id, subvolume_uuid) = match subvol_res {
                         Ok(ident) => ident,
                         Err(e) => {
-                            if super::parity::teardown_aborted_parity_attach(id, &pajob, &layout)
-                                .is_ok()
+                            if super::parity::teardown_aborted_parity_attach(
+                                &s.journal, id, &pajob, &layout,
+                            )
+                            .is_ok()
                             {
                                 let _ = s
                                     .journal
@@ -2983,7 +3069,7 @@ impl Operation {
                                     }));
                                 }
                                 if super::parity::teardown_aborted_parity_attach(
-                                    id, &pajob, &decided,
+                                    &s.journal, id, &pajob, &decided,
                                 )
                                 .is_ok()
                                 {
@@ -3127,6 +3213,7 @@ impl Operation {
                             policy,
                             member_bytes,
                             proved,
+                            &super::journal::Journal::pin(mount_clone.clone(), false)?,
                             &mut persist_stack,
                         )?;
                         let dir = super::parity::mount_path(id, &home_id);
@@ -3239,17 +3326,31 @@ impl Operation {
                     .clone();
                 // Blocker D: check parity admission BEFORE starting scrub!
                 s.check_parity_admitted(id, &home_id)?;
-                let scrub_base = base.clone();
+                // Capture the post-retirement tip without disrupting sibling writers.
+                if let Some(c) = super::writers::cohort::Cohort::lookup_home(id, &set.fs_uuid) {
+                    require(c.close_admission()?, "parity writer still executing")?;
+                    super::readiness::stop_area_folders(id, &set.fs_uuid)?;
+                    c.retire(&mut s)?;
+                }
+                let scrub_base = s
+                    .history(id)?
+                    .tip()
+                    .cloned()
+                    .ok_or_else(|| invalid("missing pool tip before parity scrub"))?;
                 // R4/R5: persist unresolved scrub marker BEFORE starting so any crash/interruption
                 // retains the fence across restart until a verified clean scrub completes.
-                let scrub_path = format!("pools/{id}/parity-scrub-{home_id}");
-                s.journal.replace(&scrub_path, &Some(true))?;
+                let cache = layout
+                    .cache_attachments
+                    .iter()
+                    .find(|ca| ca.home_id == home_id);
+                let journal = super::journal::Journal::pin(self.mount.clone(), false)?;
+                let generation = super::parity::session::begin(&journal, id, &set)?;
                 let wait_dur = std::time::Duration::from_secs(5);
                 // Release Store lock before long md check + btrfs scrub while holding `_lease` (#11, R6).
                 drop(s);
                 drop(priority);
 
-                let md_res = super::parity::run_verified_md_check(id, &set);
+                let md_res = super::parity::session::check(id, &set, cache);
                 let mut damage_reason: Option<String> = None;
                 let mut incomplete_reason: Option<String> = None;
                 let mismatch_cnt: u64;
@@ -3279,20 +3380,15 @@ impl Operation {
                     }
                     Err(e) => {
                         // Blocker C & R5: never discard withdrawal errors; verify ro/unmounted before failing.
-                        super::parity::freeze_mount_readonly(id, &set)?;
+                        super::parity::session::fence(&journal, id, &set)?;
                         return Err(e);
                     }
                 }
                 if damage_reason.is_none() && incomplete_reason.is_none() {
+                    super::pause("parity-after-md-proof");
                     let dir = super::parity::mount_path(id, &home_id);
-                    let is_ro = super::activation::option(&dir, "ro").unwrap_or(false);
-                    let scrub_args: Vec<&str> = if is_ro {
-                        vec!["scrub", "start", "-B", "-r", &dir]
-                    } else {
-                        vec!["scrub", "start", "-B", &dir]
-                    };
-                    if let Err(e) = super::linux::mounted(&dir, &set.fs_uuid, 5)
-                        .and_then(|ok| require(ok, "parity mount identity lost before btrfs scrub"))
+                    let scrub_args = ["scrub", "start", "-B", "-r", &dir];
+                    if let Err(e) = super::parity::check_source(id, &set, cache)
                         .and_then(|()| super::linux::command("btrfs", &scrub_args).map(|_| ()))
                     {
                         damage_reason = Some(format!("btrfs scrub failed: {e}"));
@@ -3312,7 +3408,7 @@ impl Operation {
                 }
                 if let Some(reason) = damage_reason {
                     // R5: verify mount is RO/unmounted AND durably persist Frozen without suppressing errors.
-                    super::parity::freeze_mount_readonly(id, &set)?;
+                    super::parity::session::fence(&journal, id, &set)?;
                     let mut st = Store::open_wait(self.mount.clone(), wait_dur)?;
                     let cur_layout = st.verified_layout(id)?;
                     let cur_h = st.history(id)?;
@@ -3348,15 +3444,11 @@ impl Operation {
                 }
                 if let Some(reason) = incomplete_reason {
                     // R4/R5: retain unresolved scrub marker and withdraw writable mount.
-                    super::parity::freeze_mount_readonly(id, &set)?;
+                    super::parity::session::fence(&journal, id, &set)?;
                     return Err(invalid(format!(
                         "parity set scrub incomplete ({reason}); writable mount withdrawn"
                     )));
                 }
-                // Blocker C & D: keep `parity-scrub-{home_id}` through final revalidation of
-                // admission fence, exact revision, exact checked set, mount source/UUID, running
-                // md geometry/components, and rw mode — clear marker LAST!
-                // On ANY failure, NEVER discard withdrawal errors; escalate until ro or absent is verified.
                 let finalize_res: Result<()> = (|| {
                     let st = Store::open_wait(self.mount.clone(), wait_dur)?;
                     // Blocker D: re-check parity admission under Store BEFORE remounting rw!
@@ -3380,55 +3472,14 @@ impl Operation {
                         cur_set == &set,
                         "parity set definition changed during scrub; refusing rw return",
                     )?;
-                    let dir = super::parity::mount_path(id, &home_id);
-                    let md_dev = super::parity::md_device_path(id, &home_id);
-                    require(
-                        super::guard::verify_mount_for_teardown(
-                            &dir,
-                            Some(&cur_set.fs_uuid),
-                            Some(&md_dev),
-                        )?,
-                        "parity mount missing or source changed during scrub finalization",
-                    )?;
-                    super::parity::verify_running_md_geometry(
-                        id,
-                        &md_dev,
-                        cur_set,
-                        cur_set.members.len(),
-                        true,
-                    )?;
-                    if super::activation::option(&dir, "ro")? {
-                        super::linux::command("mount", &["-o", "remount,rw", &dir])?;
-                    }
-                    require(
-                        super::guard::verify_mount_for_teardown(
-                            &dir,
-                            Some(&cur_set.fs_uuid),
-                            Some(&md_dev),
-                        )? && super::activation::option(&dir, "rw")?,
-                        "failed to verify rw parity mount before clearing scrub marker",
-                    )?;
-                    // Clear unresolved scrub marker LAST, only after rw service is verified!
-                    st.journal.replace(&scrub_path, &None::<bool>)?;
-                    Ok(())
+                    st.check_loss(id)?;
+                    super::parity::session::finish(&st.journal, id, &set, generation, cache, || {
+                        super::parity::restore(id, &set)?;
+                        Ok(())
+                    })
                 })();
                 if let Err(e) = finalize_res {
-                    // Blocker C: NEVER discard withdrawal result; escalate and propagate on failure!
-                    let withdraw_res =
-                        super::parity::freeze_mount_readonly(id, &set).or_else(|_| {
-                            let dir = super::parity::mount_path(id, &home_id);
-                            let md_dev = super::parity::md_device_path(id, &home_id);
-                            super::guard::verified_unmount_opt(
-                                &dir,
-                                Some(&set.fs_uuid),
-                                Some(&md_dev),
-                            )
-                        });
-                    if let Err(we) = withdraw_res {
-                        return Err(super::unavailable(format!(
-                            "scrub finalization failed ({e}) AND write withdrawal failed ({we}); parity set remains fenced"
-                        )));
-                    }
+                    super::parity::session::fence(&journal, id, &set)?;
                     return Err(e);
                 }
                 return Ok(
@@ -3445,25 +3496,7 @@ impl Operation {
                         ps.state == super::records::ParitySetState::Ready,
                         "cannot calibrate disks while a parity set is unhealthy, frozen, or initialising",
                     )?;
-                    let scrub_path = format!("pools/{id}/parity-scrub-{}", ps.home_id);
-                    let unresolved = s.journal.exists(&scrub_path)?
-                        && s.journal
-                            .single::<Option<bool>>(&scrub_path)
-                            .unwrap_or(Some(true))
-                            .unwrap_or(false);
-                    require(
-                        !unresolved,
-                        "cannot calibrate disks while a parity set has an unresolved integrity check",
-                    )?;
-                    let dir = super::parity::mount_path(id, &ps.home_id);
-                    require(
-                        super::linux::mounted_rw_timeout(
-                            &dir,
-                            &ps.fs_uuid,
-                            std::time::Duration::from_secs(3),
-                        )?,
-                        "cannot calibrate disks while a Ready parity set is offline or read-only",
-                    )?;
+                    super::parity::session::writable(&s.journal, id, ps)?;
                 }
                 for m in &layout.members {
                     let vg_name = super::provision::vg(id, m);
@@ -3639,27 +3672,38 @@ impl Operation {
                 )?;
                 s.check_parity_admitted(id, &home_id)?;
                 let maint_base = base.clone();
-                let scrub_path = format!("pools/{id}/parity-scrub-{home_id}");
-                s.journal.replace(&scrub_path, &Some(true))?;
+                let cache = layout
+                    .cache_attachments
+                    .iter()
+                    .find(|ca| ca.home_id == home_id);
+                let journal = super::journal::Journal::pin(self.mount.clone(), false)?;
+                let generation = super::parity::session::begin(&journal, id, &set)?;
                 let wait_dur = std::time::Duration::from_secs(5);
                 let members_snap = layout.members.clone();
                 drop(s);
                 drop(priority);
 
-                let md_dev = super::parity::md_device_path(id, &home_id);
                 let dir = super::parity::mount_path(id, &home_id);
-                if super::linux::mounted(&dir, &set.fs_uuid, 5).unwrap_or(false) {
-                    // Never allow an existing writable mount to persist across maintenance checks!
-                    super::parity::freeze_mount_readonly(id, &set)?;
-                } else {
+                super::parity::session::inspect(&journal, id, &set, || {
+                    if super::linux::mounted(&dir, &set.fs_uuid, 5)? {
+                        return require(
+                            super::activation::option(&dir, "ro")?,
+                            "guided verification requires a read-only mount",
+                        );
+                    }
+                    require(
+                        cache.is_none(),
+                        "recover the cache stack before guided verification",
+                    )?;
                     let mut ro_set = set.clone();
                     ro_set.state = super::records::ParitySetState::Ready;
-                    super::parity::assemble_parity_set(id, &ro_set, &members_snap, true)?;
-                }
+                    super::parity::assemble_readonly(id, &ro_set, &members_snap)?;
+                    Ok(())
+                })?;
 
                 let mut damage_reason: Option<String> = None;
                 let mut incomplete_reason: Option<String> = None;
-                match super::parity::run_verified_md_check(id, &set) {
+                match super::parity::session::check(id, &set, cache) {
                     Ok(proof) => {
                         if proof.mismatch_cnt > 0 {
                             damage_reason = Some(format!(
@@ -3682,18 +3726,15 @@ impl Operation {
                         }
                     }
                     Err(e) => {
-                        super::parity::freeze_mount_readonly(id, &set)?;
+                        super::parity::session::fence(&journal, id, &set)?;
                         return Err(e);
                     }
                 }
                 if damage_reason.is_none() && incomplete_reason.is_none() {
-                    if let Err(e) = super::linux::mounted(&dir, &set.fs_uuid, 5)
-                        .and_then(|ok| require(ok, "parity mount identity lost before btrfs scrub"))
-                        .and_then(|()| {
-                            super::linux::command("btrfs", &["scrub", "start", "-B", "-r", &dir])
-                                .map(|_| ())
-                        })
-                    {
+                    if let Err(e) = super::parity::check_source(id, &set, cache).and_then(|()| {
+                        super::linux::command("btrfs", &["scrub", "start", "-B", "-r", &dir])
+                            .map(|_| ())
+                    }) {
                         damage_reason = Some(format!("btrfs scrub failed: {e}"));
                     } else {
                         match super::linux::command("btrfs", &["scrub", "status", &dir]) {
@@ -3710,20 +3751,20 @@ impl Operation {
                     }
                 }
                 if let Some(reason) = damage_reason {
-                    super::parity::freeze_mount_readonly(id, &set)?;
+                    super::parity::session::fence(&journal, id, &set)?;
                     return Err(invalid(format!(
                         "guided verification detected damage ({reason}); parity set remains frozen read-only"
                     )));
                 }
                 if let Some(reason) = incomplete_reason {
-                    super::parity::freeze_mount_readonly(id, &set)?;
+                    super::parity::session::fence(&journal, id, &set)?;
                     return Err(invalid(format!(
                         "guided verification incomplete ({reason}); parity set remains frozen read-only"
                     )));
                 }
 
                 // Finalize under Store with exact revision/set/admission/source/geometry checks BEFORE rw,
-                // and verified withdrawal on ANY failure (including marker clear after remount).
+                // and verified withdrawal on any failure.
                 let finalize_res: Result<u64> = (|| {
                     let mut st = Store::open_wait(self.mount.clone(), wait_dur)?;
                     st.check_parity_admitted(id, &home_id)?;
@@ -3746,69 +3787,36 @@ impl Operation {
                         cur_set == &set,
                         "parity set definition changed during guided maintenance; refusing rw return",
                     )?;
-                    require(
-                        super::guard::verify_mount_for_teardown(
-                            &dir,
-                            Some(&cur_set.fs_uuid),
-                            Some(&md_dev),
-                        )?,
-                        "parity mount missing or source changed before guided rw return",
-                    )?;
-                    super::parity::verify_running_md_geometry(
-                        id,
-                        &md_dev,
-                        cur_set,
-                        cur_set.members.len(),
-                        true,
-                    )?;
-                    let mut next = (*cur_layout).clone();
-                    if let Some(ps) = next.parity_sets.iter_mut().find(|ps| ps.home_id == home_id) {
-                        ps.state = super::records::ParitySetState::Ready;
-                    }
-                    let disks = next
-                        .members
-                        .iter()
-                        .cloned()
-                        .map(RecordDisk::open)
-                        .collect::<Result<Vec<_>>>()?;
-                    let r = st.commit(
-                        id,
-                        Some(&maint_base),
-                        enzimos_server_protocol::SmartOperation::SmartPoolScrub,
-                        &digest,
-                        &next,
-                        &disks,
-                    )?;
-                    if super::activation::option(&dir, "ro")? {
-                        super::linux::command("mount", &["-o", "remount,rw", &dir])?;
-                    }
-                    require(
-                        super::guard::verify_mount_for_teardown(
-                            &dir,
-                            Some(&cur_set.fs_uuid),
-                            Some(&md_dev),
-                        )? && super::activation::option(&dir, "rw")?,
-                        "failed to verify rw parity mount after guided rebuild",
-                    )?;
-                    st.journal.replace(&scrub_path, &None::<bool>)?;
-                    Ok(r.generation)
+                    st.check_loss(id)?;
+                    super::parity::session::finish(&journal, id, &set, generation, cache, || {
+                        super::parity::restore(id, &set)?;
+                        let mut next = (*cur_layout).clone();
+                        if let Some(ps) =
+                            next.parity_sets.iter_mut().find(|ps| ps.home_id == home_id)
+                        {
+                            ps.state = super::records::ParitySetState::Ready;
+                        }
+                        let disks = next
+                            .members
+                            .iter()
+                            .cloned()
+                            .map(RecordDisk::open)
+                            .collect::<Result<Vec<_>>>()?;
+                        let r = st.commit(
+                            id,
+                            Some(&maint_base),
+                            enzimos_server_protocol::SmartOperation::SmartPoolScrub,
+                            &digest,
+                            &next,
+                            &disks,
+                        )?;
+                        Ok(r.generation)
+                    })
                 })();
                 let generation = match finalize_res {
                     Ok(g) => g,
                     Err(e) => {
-                        let withdraw_res =
-                            super::parity::freeze_mount_readonly(id, &set).or_else(|_| {
-                                super::guard::verified_unmount_opt(
-                                    &dir,
-                                    Some(&set.fs_uuid),
-                                    Some(&md_dev),
-                                )
-                            });
-                        if let Err(we) = withdraw_res {
-                            return Err(super::unavailable(format!(
-                                "guided maintenance finalization failed ({e}) AND write withdrawal failed ({we}); parity set remains fenced"
-                            )));
-                        }
+                        super::parity::session::fence(&journal, id, &set)?;
                         return Err(e);
                     }
                 };
@@ -4113,6 +4121,10 @@ impl Operation {
                     &next,
                     &disks,
                 )?;
+                if !super::writers::cohort::Cohort::lookup_all(id).is_empty() {
+                    super::readiness::advance_writers(&base, &r, &next)?;
+                    super::writers::cohort::Cohort::advance_pool_heads(id, &r);
+                }
                 // R3 failpoint: crash AFTER durable records commit and BEFORE updating reclaim-ledger.
                 super::failpoint("device-change-after-commit")?;
                 djob.phase = super::live_change::DeviceChangePhase::Committed;
@@ -4382,27 +4394,43 @@ fn inventory(
             salvage: Salvage::Unknown,
         }));
     }
+    // Sample cache faults under the same lock as completion, before reporting
+    // whether the corresponding parity home can still accept writes.
+    let mut cache_statuses = Vec::new();
+    for ca in &layout.cache_attachments {
+        let mut sample = || {
+            let (_, _, mnt) = super::ssd_tier::resolve_cache_origin(id, &ca.home_id, layout)?;
+            let status = super::ssd_tier::probe_cache_status(id, ca, &mnt, &layout.members);
+            let healthy = !status.fenced && !status.degraded;
+            cache_statuses.push(status);
+            require(healthy, "cache health unavailable during inventory")
+        };
+        if let Some(ps) = layout
+            .parity_sets
+            .iter()
+            .find(|ps| ps.home_id == ca.home_id)
+        {
+            if let Err(e) = super::parity::session::inspect(&s.journal, id, ps, sample) {
+                tracing::warn!(pool=id,home=%ps.home_id,%e,"parity cache unavailable");
+            }
+        } else {
+            let _ = sample();
+        }
+    }
     let mut parity_statuses = Vec::new();
     let mut parity_frozen = false;
     let mut parity_offline = false;
     for ps in &layout.parity_sets {
         let dir = super::parity::mount_path(id, &ps.home_id);
-        let is_mounted = linux::mounted(&dir, &ps.fs_uuid, 5).unwrap_or(false);
-        let is_rw = is_mounted
-            && linux::command("findmnt", &["-rn", "-o", "OPTIONS", "--mountpoint", &dir])
-                .map(|o| o.trim().split(',').any(|x| x == "rw"))
-                .unwrap_or(false);
-        // Blocker C: a scrub marker read error MUST be treated as unknown/fenced (true), NEVER resolved!
-        let scrub_path = format!("pools/{id}/parity-scrub-{}", ps.home_id);
-        let unresolved_scrub = match s.journal.exists(&scrub_path) {
-            Ok(false) => false,
-            Ok(true) => match s.journal.single::<Option<bool>>(&scrub_path) {
-                Ok(Some(true)) => true,
-                Ok(None) | Ok(Some(false)) => false,
-                Err(_) => true,
-            },
-            Err(_) => true,
-        };
+        let (is_mounted, is_rw) = super::parity::session::inspect(&s.journal, id, ps, || {
+            let mounted = linux::mounted(&dir, &ps.fs_uuid, 5)?;
+            require(mounted, "parity mount missing during inventory")?;
+            let writable = super::activation::option(&dir, "rw")?;
+            Ok((mounted, writable))
+        })
+        .unwrap_or_default();
+        let unresolved_scrub =
+            super::activation::parity_unresolved_scrub(&s.journal, id, &ps.home_id);
         let next_action = match ps.state {
             super::records::ParitySetState::Frozen => {
                 parity_frozen = true;
@@ -4501,11 +4529,8 @@ fn inventory(
                 });
             let can_edit = health == SmartHealth::Ok
                 && super::readiness::editing_available()
-                && layout.writers_active.is_none()
-                && layout
-                    .areas
-                    .iter()
-                    .any(|a| a.fs_uuid == f.area && super::writers::eligible(layout, a));
+                && layout.writer_epoch_for(&f.area).is_none()
+                && super::writers::home_eligible(s, id, layout, &f.area);
             let renewal_reason =
                 s.renewal_reason(id, revision, layout, f, published.as_ref(), &grants);
             json!({"id":f.id,"name":f.name,"area":f.area,"retainedUntil":f.retained_until,
@@ -4515,13 +4540,11 @@ fn inventory(
                "renewalReason":renewal_reason})
         })
         .collect::<Vec<_>>();
+    // Inventory must never grant authority to a surviving side.
     let fm_statuses: Vec<super::ssd_tier::FastMirrorRuntimeStatus> = layout
         .fast_mirrors
         .iter()
-        .map(|fm| {
-            let _ = super::ssd_tier::record_live_fast_mirror_authority(id, fm, &s.journal);
-            super::ssd_tier::probe_fast_mirror_status(id, fm, &layout.members)
-        })
+        .map(|fm| super::ssd_tier::probe_fast_mirror_status(id, fm, &layout.members))
         .collect();
     let fm_health = if fm_statuses.iter().any(|s| !s.mounted) {
         "offline"
@@ -4530,16 +4553,9 @@ fn inventory(
     } else {
         "ok"
     };
-    let cache_statuses: Vec<super::ssd_tier::CacheRuntimeStatus> = layout
-        .cache_attachments
-        .iter()
-        .filter_map(|ca| {
-            let _ = super::ssd_tier::record_live_cache_mirror_authority(id, ca, &s.journal);
-            let (_dev, _u, mnt) = super::ssd_tier::resolve_cache_origin(id, &ca.home_id, layout).ok()?;
-            Some(super::ssd_tier::probe_cache_status(id, ca, &mnt, &layout.members))
-        })
-        .collect();
-    let cache_health = if cache_statuses.iter().any(|s| s.fenced) {
+    let cache_health = if cache_statuses.len() != layout.cache_attachments.len()
+        || cache_statuses.iter().any(|s| s.fenced)
+    {
         "fenced"
     } else if cache_statuses.iter().any(|s| s.bypassed) {
         "bypassed"

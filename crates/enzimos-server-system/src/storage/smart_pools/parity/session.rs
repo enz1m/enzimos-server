@@ -1,0 +1,788 @@
+use super::*;
+use crate::storage::smart_pools::journal::{IntentMount, Journal};
+use std::collections::BTreeMap;
+use std::sync::{Arc, LazyLock, Mutex};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Session {
+    fs_uuid: String,
+    md_uuid: String,
+    generation: u64,
+    verified: Option<u64>,
+    open: bool,
+    events: Vec<u64>,
+    clean: bool,
+}
+
+impl Session {
+    fn proves(&self, set: &ParitySet) -> bool {
+        self.fs_uuid == set.fs_uuid
+            && self.md_uuid == set.md_uuid
+            && self.clean
+            && self.events.len() == set.members.len()
+            && self.generation != 0
+            && self.verified == Some(self.generation)
+    }
+}
+
+#[derive(Default)]
+struct State {
+    set: Option<ParitySet>,
+    generation: u64,
+    admitted: Option<Session>,
+    checking: bool,
+    events: Vec<u64>,
+    monitoring: bool,
+    retry_incident: bool,
+    retry_withdrawal: bool,
+}
+
+type Homes = BTreeMap<(String, String), Arc<Mutex<State>>>;
+static HOMES: LazyLock<Mutex<Homes>> = LazyLock::new(Default::default);
+
+fn home(pool: &str, id: &str) -> Arc<Mutex<State>> {
+    HOMES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry((pool.into(), id.into()))
+        .or_default()
+        .clone()
+}
+
+fn path(pool: &str, id: &str) -> String {
+    format!("pools/{pool}/parity-scrub-{id}")
+}
+
+fn seal(pool: &str, id: &str) -> String {
+    format!("pools/{pool}/parity-closed-{id}")
+}
+
+fn read(j: &Journal, pool: &str, id: &str) -> Result<Session> {
+    j.single(&path(pool, id))
+}
+
+impl State {
+    fn admitted(&self, j: &Journal, pool: &str, set: &ParitySet) -> bool {
+        self.admitted.as_ref().is_some_and(|s| {
+            s.open && s.proves(set) && read(j, pool, &set.home_id).is_ok_and(|record| record == *s)
+        })
+    }
+
+    fn register(&mut self, j: &Journal, pool: &str, set: &ParitySet) {
+        self.set = Some(set.clone());
+        if let Ok(s) = read(j, pool, &set.home_id) {
+            self.generation = self.generation.max(s.generation);
+        }
+    }
+
+    fn write(
+        &mut self,
+        j: &Journal,
+        pool: &str,
+        set: &ParitySet,
+        verified: bool,
+        open: bool,
+    ) -> Result<()> {
+        self.admitted = None;
+        let record = Session {
+            fs_uuid: set.fs_uuid.clone(),
+            md_uuid: set.md_uuid.clone(),
+            generation: self.generation,
+            verified: verified.then_some(self.generation),
+            open,
+            events: self.events.clone(),
+            clean: verified,
+        };
+        j.replace(&path(pool, &set.home_id), &record)?;
+        if verified && !open {
+            j.replace(&seal(pool, &set.home_id), &record)?;
+        }
+        if verified && open {
+            self.monitoring = true;
+            self.admitted = Some(record);
+        }
+        Ok(())
+    }
+
+    fn invalidate(&mut self, j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
+        self.admitted = None;
+        self.monitoring = false;
+        let first = self.set.is_none();
+        self.register(j, pool, set);
+        self.generation = self
+            .generation
+            .checked_add(1)
+            .ok_or_else(|| invalid("parity generation exhausted"))?;
+        if first {
+            j.consume(&seal(pool, &set.home_id))?;
+        }
+        self.write(j, pool, set, false, true)
+    }
+
+    fn incident(&mut self, j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
+        super::super::writers::cohort::fence_home(pool, &set.fs_uuid);
+        let saved = self.invalidate(j, pool, set);
+        self.withdraw(pool, set, saved)
+    }
+
+    fn withdraw(&mut self, pool: &str, set: &ParitySet, saved: Result<()>) -> Result<()> {
+        let exports = super::super::readiness::withdraw_home(pool, &set.fs_uuid);
+        let result = exports
+            .and(freeze_mount_readonly(pool, set))
+            .map_err(super::super::ssd_tier::withdrawal_error);
+        self.retry_incident = saved.is_err();
+        self.retry_withdrawal = result.is_err();
+        withdraw(saved, result)
+    }
+
+    fn open(&mut self, j: &Journal, pool: &str, set: &ParitySet) -> Result<bool> {
+        if self.set.is_some() {
+            return Ok(self.admitted(j, pool, set));
+        }
+        // During daemon absence md is authoritative. A matching one-use seal
+        // and clean, full PPL headers with identical per-slot counters suffice
+        // at startup. They do not prove uninterrupted observation.
+        // Consume a separate one-use seal before observing the array. Even a failed
+        // open replacement then leaves the previous closed proof unusable.
+        let key = seal(pool, &set.home_id);
+        let closed = j.single::<Session>(&key).ok();
+        let consumed = j.consume(&key)?;
+        self.set = Some(set.clone());
+        let Ok(record) = read(j, pool, &set.home_id) else {
+            return Ok(false);
+        };
+        self.generation = record.generation;
+        if consumed && closed.as_ref() == Some(&record) && !record.open && record.proves(set) {
+            self.events.clone_from(&record.events);
+            self.write(j, pool, set, true, true)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+}
+
+fn withdraw(saved: Result<()>, withdrawal: Result<()>) -> Result<()> {
+    match (saved, withdrawal) {
+        (Err(a), Err(b)) => Err(super::super::ssd_tier::withdrawal_error(format!(
+            "parity incident persistence failed ({a}), withdrawal failed ({b})"
+        ))),
+        (a, b) => b.and(a),
+    }
+}
+
+pub(in super::super) fn unresolved(j: &Journal, pool: &str, id: &str) -> bool {
+    let h = home(pool, id);
+    let Ok(mut s) = h.lock() else { return true };
+    let Some(set) = s.set.clone() else {
+        return true;
+    };
+    if s.admitted(j, pool, &set) {
+        return false;
+    }
+    if s.admitted.is_some()
+        && let Err(e) = s.incident(j, pool, &set)
+    {
+        tracing::error!(%e,"failed to withdraw unreadable parity proof");
+    }
+    true
+}
+
+pub(in super::super) fn fence(j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
+    home(pool, &set.home_id)
+        .lock()
+        .map_err(unavailable)?
+        .incident(j, pool, set)
+}
+
+pub(in super::super) fn activate(
+    j: &Journal,
+    pool: &str,
+    set: &ParitySet,
+    members: &[Member],
+    unclean: bool,
+    cached: bool,
+) -> Result<Option<bool>> {
+    let h = home(pool, &set.home_id);
+    let mut s = h.lock().map_err(unavailable)?;
+    let live = s.admitted.is_some();
+    let result: Result<bool> = (|| {
+        let eligible = s.open(j, pool, set)? && !unclean && set.state == ParitySetState::Ready;
+        let ro = assemble_parity_set_ex(
+            pool,
+            set,
+            members,
+            eligible.then_some(s.events.as_slice()),
+            cached,
+            live,
+        )?;
+        if ro {
+            return Ok(true);
+        }
+        healthy(pool, set, false, false)?;
+        require(
+            events(pool, set)? == s.events,
+            "md events changed during activation",
+        )?;
+        Ok(false)
+    })();
+    if matches!(result, Ok(false)) {
+        return Ok(Some(false));
+    }
+    if live && result.as_ref().is_err_and(pending) {
+        return result.map(Some);
+    }
+    if let Err(e) = s.incident(j, pool, set) {
+        if s.retry_withdrawal {
+            return Err(e);
+        }
+        // Keep retrying persistence without isolating unrelated areas. This home
+        // has no admission and its exports and mount are confirmed withdrawn.
+        tracing::warn!(pool,home=%set.home_id,%e,"parity incident persistence pending");
+        return Ok(None);
+    }
+    if let Err(e) = result {
+        tracing::warn!(pool,home=%set.home_id,%e,"parity activation withheld");
+        return Ok(None);
+    }
+    Ok(Some(true))
+}
+
+pub(in super::super) fn inspect<T>(
+    j: &Journal,
+    pool: &str,
+    set: &ParitySet,
+    probe: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let h = home(pool, &set.home_id);
+    let mut s = h.lock().map_err(unavailable)?;
+    let result = probe();
+    if result.is_err() && s.monitoring {
+        s.incident(j, pool, set)?;
+    }
+    result
+}
+
+pub(in super::super) fn validate<T>(
+    j: &Journal,
+    pool: &str,
+    set: &ParitySet,
+    check: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let h = home(pool, &set.home_id);
+    let mut s = h.lock().map_err(unavailable)?;
+    let result = (|| {
+        require(
+            s.admitted(j, pool, set),
+            "parity home requires a verified scrub",
+        )?;
+        healthy(pool, set, false, false)?;
+        require(
+            events(pool, set)? == s.events,
+            "md events changed since parity check",
+        )?;
+        check()
+    })();
+    if result.as_ref().is_err_and(|e| !pending(e)) {
+        s.incident(j, pool, set)?;
+    }
+    result
+}
+
+pub(in super::super) fn mount_origin<T>(
+    j: &Journal,
+    pool: &str,
+    layout: &super::super::Layout,
+    id: &str,
+    ro: bool,
+    mount: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let Some(set) = layout.parity_sets.iter().find(|p| p.home_id == id) else {
+        return mount();
+    };
+    if ro {
+        let h = home(pool, &set.home_id);
+        let mut s = h.lock().map_err(unavailable)?;
+        let result = mount();
+        if result.is_err() {
+            s.incident(j, pool, set)?;
+        }
+        return result.map_err(super::super::ssd_tier::withdrawal_error);
+    }
+    validate(j, pool, set, mount).map_err(super::super::ssd_tier::withdrawal_error)
+}
+
+pub(in super::super) fn writable(j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
+    validate(j, pool, set, || {
+        super::super::failpoint("parity-foreground-probe")?;
+        require(
+            super::super::linux::mounted_rw_timeout(
+                &mount_path(pool, &set.home_id),
+                &set.fs_uuid,
+                Duration::from_secs(3),
+            )?,
+            "matching parity set is not mounted writable",
+        )
+    })
+}
+
+pub(in super::super) fn sync_readonly(j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
+    inspect(j, pool, set, || {
+        let root = mount_path(pool, &set.home_id);
+        require(
+            mounted(&root, &set.fs_uuid, 5)?,
+            "parity home unmounted before close",
+        )?;
+        if !super::super::activation::option(&root, "ro")? {
+            command("btrfs", &["filesystem", "sync", &root])?;
+            command("mount", &["-o", "remount,ro", &root])?;
+        }
+        require(
+            mounted(&root, &set.fs_uuid, 5)? && super::super::activation::option(&root, "ro")?,
+            "parity close remount failed",
+        )
+    })
+}
+
+pub(in super::super) fn reopen(j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
+    let dir = mount_path(pool, &set.home_id);
+    validate(j, pool, set, || {
+        require(mounted(&dir, &set.fs_uuid, 5)?, "missing parity root")?;
+        command("mount", &["-o", "remount,rw", &dir])?;
+        require(
+            super::super::activation::option(&dir, "rw")?,
+            "failed to restore parity writes",
+        )
+    })
+}
+
+pub(in super::super) fn begin(j: &Journal, pool: &str, set: &ParitySet) -> Result<u64> {
+    let h = home(pool, &set.home_id);
+    let mut s = h.lock().map_err(unavailable)?;
+    s.incident(j, pool, set)?;
+    s.monitoring = true;
+    Ok(s.generation)
+}
+
+pub(in super::super) fn check(
+    pool: &str,
+    set: &ParitySet,
+    cache: Option<&Cache>,
+) -> Result<ScrubProof> {
+    let h = home(pool, &set.home_id);
+    h.lock().map_err(unavailable)?.checking = true;
+    let result = run_verified_md_check(pool, set, cache);
+    let mut s = h.lock().map_err(unavailable)?;
+    s.checking = false;
+    if result
+        .as_ref()
+        .is_ok_and(|proof| verify_scrub_completion(proof).is_ok())
+    {
+        s.events = events(pool, set)?;
+    }
+    result
+}
+
+fn unchanged(s: &State, j: &Journal, pool: &str, set: &ParitySet, generation: u64) -> Result<()> {
+    let record = read(j, pool, &set.home_id)?;
+    require(
+        generation != u64::MAX
+            && s.generation == generation
+            && generation == record.generation
+            && record.fs_uuid == set.fs_uuid
+            && record.md_uuid == set.md_uuid
+            && record.open
+            && record.verified.is_none(),
+        "parity incident during scrub",
+    )
+}
+
+pub(in super::super) fn finish<T>(
+    j: &Journal,
+    pool: &str,
+    set: &ParitySet,
+    generation: u64,
+    cache: Option<&Cache>,
+    restore: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let h = home(pool, &set.home_id);
+    let mut s = h.lock().map_err(unavailable)?;
+    let result = (|| {
+        unchanged(&s, j, pool, set, generation)?;
+        check_source(pool, set, cache)?;
+        healthy(pool, set, false, false)?;
+        require(
+            s.events == events(pool, set)?,
+            "md events changed during filesystem scrub",
+        )?;
+        s.write(j, pool, set, true, true)?;
+        super::super::pause("parity-before-restore");
+        let value = restore()?;
+        super::super::pause("parity-after-restore");
+        check_source(pool, set, cache)?;
+        healthy(pool, set, false, false)?;
+        require(
+            events(pool, set)? == s.events,
+            "md events changed during restore",
+        )?;
+        Ok(value)
+    })();
+    if result.is_err() {
+        s.incident(j, pool, set)?;
+    }
+    result
+}
+
+pub(in super::super) fn fault_by_fs(j: &Journal, pool: &str, area: &str) -> Result<()> {
+    for ((p, _), h) in snapshot() {
+        if p != pool {
+            continue;
+        }
+        let mut s = h.lock().map_err(unavailable)?;
+        if let Some(set) = s.set.clone()
+            && set.fs_uuid == area
+            && s.monitoring
+        {
+            s.incident(j, pool, &set)?;
+        }
+    }
+    Ok(())
+}
+
+pub(in super::super) fn retire(pool: &str, id: &str) {
+    let h = home(pool, id);
+    let mut state = h.lock().unwrap_or_else(|e| e.into_inner());
+    *state = State::default();
+    HOMES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&(pool.into(), id.into()));
+}
+
+pub(in super::super) fn retire_pool(pool: &str) {
+    for (p, id) in snapshot().keys() {
+        if p == pool {
+            retire(pool, id);
+        }
+    }
+}
+
+pub(in super::super) fn observe_loss(
+    j: &Journal,
+    pool: &str,
+    required: impl FnOnce() -> Result<Vec<Member>>,
+) -> Result<(Vec<String>, Result<()>)> {
+    let homes: Vec<_> = snapshot()
+        .into_iter()
+        .filter(|((p, _), _)| p == pool)
+        .map(|(_, h)| h)
+        .collect();
+    let mut guards = homes
+        .iter()
+        .map(|h| h.lock().map_err(unavailable))
+        .collect::<Result<Vec<_>>>()?;
+    let members = match required().and_then(|members| {
+        require(
+            !members.is_empty() || !guards.iter().any(|s| s.monitoring),
+            "missing active parity member map",
+        )?;
+        Ok(members)
+    }) {
+        Ok(members) => members,
+        Err(e) => {
+            let mut result = Err(e);
+            for s in &mut guards {
+                if s.monitoring
+                    && let Some(set) = s.set.clone()
+                {
+                    result = s.incident(j, pool, &set).and(result);
+                }
+            }
+            return result;
+        }
+    };
+    let lost = members
+        .iter()
+        .filter(|m| {
+            !Path::new(&m.disk.by_id).exists()
+                || !Path::new(&super::super::linux::pv(m)).exists()
+                || !Path::new(&format!("/dev/disk/by-partuuid/{}", m.records_guid)).exists()
+        })
+        .map(|m| m.records_guid.clone())
+        .collect::<Vec<_>>();
+    let mut result = Ok(());
+    for s in &mut guards {
+        if let Some(set) = s.set.clone()
+            && s.monitoring
+            && set.members.iter().any(|m| lost.contains(&m.member_guid))
+        {
+            result = s.incident(j, pool, &set).and(result);
+        }
+    }
+    Ok((lost, result))
+}
+
+fn snapshot() -> Homes {
+    HOMES.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+pub(in super::super) fn watch(j: Option<&Journal>) -> Result<()> {
+    let mut result = Ok(());
+    for ((p, _), h) in snapshot() {
+        let pool = p.as_str();
+        let mut s = h.lock().map_err(unavailable)?;
+        let Some(set) = s.set.clone() else { continue };
+        if !s.monitoring && !s.retry_incident {
+            if s.retry_withdrawal {
+                result = s.withdraw(pool, &set, Ok(())).and(result);
+            }
+            continue;
+        }
+        let Some(j) = j else {
+            super::super::writers::cohort::fence_home(pool, &set.fs_uuid);
+            s.admitted = None;
+            s.monitoring = false;
+            s.generation = s.generation.saturating_add(1);
+            result = s
+                .withdraw(pool, &set, Err(unavailable("parity journal unavailable")))
+                .and(result);
+            continue;
+        };
+        if s.retry_incident {
+            let saved = s.write(j, pool, &set, false, true);
+            result = s.withdraw(pool, &set, saved).and(result);
+            continue;
+        }
+        let observed = healthy(pool, &set, false, s.checking).and_then(|()| {
+            if s.admitted.is_some() {
+                require(s.admitted(j, pool, &set), "parity proof unavailable")?;
+                match sample_events(pool, &set) {
+                    Err(e) if pending(&e) => (),
+                    sample => require(sample? == s.events, "parity events changed")?,
+                }
+                let dir = mount_path(pool, &set.home_id);
+                if mounted(&dir, &set.fs_uuid, 5)? {
+                    require(
+                        super::super::activation::option(&dir, "ro")?
+                            || super::super::activation::option(&dir, "rw")?,
+                        "unknown parity mount mode",
+                    )?;
+                } else {
+                    require(
+                        super::super::writers::cohort::Cohort::lookup_home(pool, &set.fs_uuid)
+                            .is_none(),
+                        "active parity writer mount disappeared",
+                    )?;
+                }
+            }
+            Ok(())
+        });
+        if let Err(e) = observed {
+            tracing::warn!(pool,home=%set.home_id,%e,"parity health check failed");
+            result = s.incident(j, pool, &set).and(result);
+        }
+    }
+    result
+}
+
+pub(in super::super) fn shutdown(mount: IntentMount) -> Result<()> {
+    let j = Journal::open(mount)?;
+    for ((pool, _), h) in snapshot() {
+        let mut s = h.lock().map_err(unavailable)?;
+        let Some(set) = s.set.clone() else { continue };
+        if !s.admitted(&j, &pool, &set) {
+            if s.admitted.is_some() {
+                s.incident(&j, &pool, &set)?;
+            }
+            continue;
+        }
+        let close = (|| {
+            super::super::readiness::withdraw_home(&pool, &set.fs_uuid)?;
+            freeze_mount_readonly(&pool, &set)?;
+            healthy(&pool, &set, false, false)?;
+            require(
+                events(&pool, &set)? == s.events,
+                "parity events changed before shutdown",
+            )?;
+            s.write(&j, &pool, &set, true, false)
+        })();
+        if let Err(e) = close {
+            s.incident(&j, &pool, &set)?;
+            return Err(e);
+        }
+        s.set = None;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::smart_pools::policy::{LayoutPolicy, PresetTemplate};
+
+    fn fixture() -> (tempfile::TempDir, Journal, ParitySet) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("pools/p")).unwrap();
+        let journal = Journal::fixture(dir.path());
+        let set = ParitySet {
+            home_id: "home".into(),
+            md_uuid: "md".into(),
+            fs_uuid: "fs".into(),
+            data_offset_sectors: 4096,
+            chunk_bytes: RAID5_CHUNK_BYTES,
+            member_bytes: 1 << 30,
+            state: ParitySetState::Ready,
+            policy: LayoutPolicy::from_template(PresetTemplate::Safe),
+            members: vec![],
+        };
+        (dir, journal, set)
+    }
+
+    #[test]
+    fn only_a_closed_matching_proof_survives_restart() {
+        let (_dir, j, set) = fixture();
+        let mut s = State::default();
+        assert!(!State::default().open(&j, "p", &set).unwrap());
+        for legacy in [None, Some(false), Some(true)] {
+            j.replace(&path("p", "home"), &legacy).unwrap();
+            assert!(!State::default().open(&j, "p", &set).unwrap());
+        }
+        s.invalidate(&j, "p", &set).unwrap();
+        s.write(&j, "p", &set, true, false).unwrap();
+        let mut other = set.clone();
+        other.fs_uuid = "different".into();
+        assert!(!State::default().open(&j, "p", &other).unwrap());
+        s.write(&j, "p", &set, true, false).unwrap();
+        let mut live = State::default();
+        assert!(live.open(&j, "p", &set).unwrap());
+        assert!(live.admitted(&j, "p", &set));
+        assert!(!State::default().open(&j, "p", &set).unwrap());
+    }
+
+    #[test]
+    fn failed_incident_write_preserves_the_open_session_across_restart() {
+        let (dir, j, set) = fixture();
+        let mut s = State::default();
+        s.invalidate(&j, "p", &set).unwrap();
+        s.write(&j, "p", &set, true, true).unwrap();
+        let parent = dir.path().join("pools/p");
+        let hidden = dir.path().join("hidden");
+        std::fs::rename(&parent, &hidden).unwrap();
+        assert!(s.incident(&j, "p", &set).is_err());
+        assert!(s.retry_incident);
+        std::fs::rename(&hidden, &parent).unwrap();
+        assert!(!s.admitted(&j, "p", &set));
+        assert!(!State::default().open(&j, "p", &set).unwrap());
+        s.incident(&j, "p", &set).unwrap();
+        assert!(!s.retry_incident);
+        assert!(read(&j, "p", "home").unwrap().verified.is_none());
+    }
+
+    #[test]
+    fn incident_after_md_proof_invalidates_completion_even_if_save_fails() {
+        let (dir, j, set) = fixture();
+        let mut s = State::default();
+        s.invalidate(&j, "p", &set).unwrap();
+        let generation = s.generation;
+        unchanged(&s, &j, "p", &set, generation).unwrap();
+        let parent = dir.path().join("pools/p");
+        let hidden = dir.path().join("hidden");
+        std::fs::rename(&parent, &hidden).unwrap();
+        assert!(s.invalidate(&j, "p", &set).is_err());
+        std::fs::rename(&hidden, &parent).unwrap();
+        assert!(unchanged(&s, &j, "p", &set, generation).is_err());
+        s.invalidate(&j, "p", &set).unwrap();
+        assert!(unchanged(&s, &j, "p", &set, generation).is_err());
+    }
+
+    #[test]
+    fn failed_open_cannot_replay_a_closed_record() {
+        let (_dir, j, set) = fixture();
+        let mut s = State::default();
+        s.invalidate(&j, "p", &set).unwrap();
+        s.write(&j, "p", &set, true, false).unwrap();
+        assert!(j.consume(&seal("p", "home")).unwrap());
+        assert!(!read(&j, "p", "home").unwrap().open);
+        assert!(!State::default().open(&j, "p", &set).unwrap());
+    }
+
+    #[test]
+    fn unreadable_proof_revokes_admission_even_after_the_file_returns() {
+        let (dir, j, mut set) = fixture();
+        set.home_id = "probe".into();
+        let h = home("p", "probe");
+        {
+            let mut s = h.lock().unwrap();
+            s.invalidate(&j, "p", &set).unwrap();
+            s.write(&j, "p", &set, true, true).unwrap();
+        }
+        let file = dir.path().join(path("p", "probe"));
+        let old = std::fs::read(&file).unwrap();
+        std::fs::write(&file, b"?").unwrap();
+        assert!(unresolved(&j, "p", "probe"));
+        std::fs::write(&file, old).unwrap();
+        assert!(unresolved(&j, "p", "probe"));
+        retire("p", "probe");
+    }
+
+    #[test]
+    fn physical_loss_invalidates_only_the_affected_check_before_pool_persistence() {
+        let (_dir, j, mut set) = fixture();
+        set.home_id = "physical".into();
+        let member = crate::storage::smart_pools::tests::member(67);
+        set.members.push(ParityMember {
+            member_guid: member.records_guid.clone(),
+            lv_uuid: String::new(),
+            dm_uuid: String::new(),
+            provided_data_sectors: 1,
+            sector_size: 512,
+            tag_size: 4,
+            journal_size: 1,
+            verified: true,
+        });
+        let mut other = set.clone();
+        other.home_id = "other".into();
+        other.members[0].member_guid = "other".into();
+        let g = begin(&j, "p", &set).unwrap();
+        let sibling = begin(&j, "p", &other).unwrap();
+        observe_loss(&j, "p", || Ok(vec![member]))
+            .unwrap()
+            .1
+            .unwrap();
+        assert!(unchanged(&home("p", "physical").lock().unwrap(), &j, "p", &set, g).is_err());
+        unchanged(
+            &home("p", "other").lock().unwrap(),
+            &j,
+            "p",
+            &other,
+            sibling,
+        )
+        .unwrap();
+        retire("p", "physical");
+        retire("p", "other");
+    }
+
+    #[test]
+    fn offline_home_is_invalidated_once_and_removed_on_retirement() {
+        let (dir, j, mut set) = fixture();
+        std::fs::create_dir(dir.path().join("pools/off")).unwrap();
+        set.home_id = "offline".into();
+        let initial = begin(&j, "off", &set).unwrap();
+        let probe = || observe_loss(&j, "off", || Err(invalid("unreadable member map")));
+        assert!(probe().is_err());
+        let generation = read(&j, "off", "offline").unwrap().generation;
+        assert!(generation > initial);
+        assert!(probe().is_err());
+        assert_eq!(read(&j, "off", "offline").unwrap().generation, generation);
+        retire("off", "offline");
+        assert!(!snapshot().contains_key(&("off".into(), "offline".into())));
+    }
+
+    #[test]
+    fn withdrawal_and_persistence_errors_are_both_fatal() {
+        assert!(withdraw(Ok(()), Err(invalid("remount"))).is_err());
+        assert!(withdraw(Err(invalid("journal")), Ok(())).is_err());
+        let error = withdraw(Err(invalid("journal")), Err(invalid("probe"))).unwrap_err();
+        assert!(error.to_string().contains("journal") && error.to_string().contains("probe"));
+    }
+}

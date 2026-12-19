@@ -80,7 +80,8 @@ pub struct ParityAttachJob {
 /// Guarded rollback for an uncommitted Path A parity folder attach job.
 /// Verifies that the target folder is NOT in `committed_layout`, verifies the exact parity
 /// mount `fs_uuid`, and verifies recorded subvolume identity before deleting `f{folder_id}`.
-pub fn teardown_aborted_parity_attach(
+pub(super) fn teardown_aborted_parity_attach(
+    j: &super::journal::Journal,
     pool: &str,
     job: &ParityAttachJob,
     committed_layout: &super::Layout,
@@ -92,27 +93,38 @@ pub fn teardown_aborted_parity_attach(
             .any(|f| f.id == job.folder_id),
         "refusing parity attach teardown: folder is already committed in decided layout",
     )?;
-    let dir = mount_path(pool, &job.home_id);
-    require(
-        super::linux::mounted_rw_timeout(&dir, &job.fs_uuid, std::time::Duration::from_secs(5))?,
-        "refusing parity attach teardown while parity set is not mounted writable",
-    )?;
-    let subvol_path = format!("{dir}/f{}", job.folder_id);
-    let Some((actual_id, actual_uuid)) = super::folders::identity(&subvol_path)? else {
-        return Ok(());
-    };
-    if let (Some(exp_id), Some(exp_uuid)) = (job.subvolume_id, job.subvolume_uuid.as_deref()) {
+    let set = committed_layout
+        .parity_sets
+        .iter()
+        .find(|p| p.home_id == job.home_id && p.fs_uuid == job.fs_uuid)
+        .ok_or_else(|| invalid("missing parity attach home"))?;
+    session::validate(j, pool, set, || {
+        let dir = mount_path(pool, &job.home_id);
         require(
-            actual_id == exp_id && actual_uuid == exp_uuid,
-            "refusing parity attach teardown: subvolume identity mismatch",
+            super::linux::mounted_rw_timeout(
+                &dir,
+                &job.fs_uuid,
+                std::time::Duration::from_secs(5),
+            )?,
+            "refusing parity attach teardown while parity set is not mounted writable",
         )?;
-    }
-    command(
-        "btrfs",
-        &["subvolume", "delete", "--commit-after", &subvol_path],
-    )?;
-    command("btrfs", &["filesystem", "sync", &dir])?;
-    Ok(())
+        let subvol_path = format!("{dir}/f{}", job.folder_id);
+        let Some((actual_id, actual_uuid)) = super::folders::identity(&subvol_path)? else {
+            return Ok(());
+        };
+        if let (Some(exp_id), Some(exp_uuid)) = (job.subvolume_id, job.subvolume_uuid.as_deref()) {
+            require(
+                actual_id == exp_id && actual_uuid == exp_uuid,
+                "refusing parity attach teardown: subvolume identity mismatch",
+            )?;
+        }
+        command(
+            "btrfs",
+            &["subvolume", "delete", "--commit-after", &subvol_path],
+        )?;
+        command("btrfs", &["filesystem", "sync", &dir])?;
+        Ok(())
+    })
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -603,12 +615,13 @@ pub fn provision_and_prove_member(
 /// members, verify ALL member headers and running md geometry, format with btrfs
 /// (d=single, m=dup), persist `md_uuid` and `fs_uuid` via `on_stack_created` BEFORE
 /// mounting `rw`, and then mount `rw` (Blocker B, Row 2).
-pub fn create_parity_set_on_linux(
+pub(super) fn create_parity_set_on_linux(
     pool: &str,
     home_id: &str,
     policy: super::policy::LayoutPolicy,
     member_bytes: u64,
     members: Vec<ParityMember>,
+    journal: &super::journal::Journal,
     on_stack_created: &mut impl FnMut(&str, &str) -> Result<()>,
 ) -> Result<ParitySet> {
     require(
@@ -683,9 +696,8 @@ pub fn create_parity_set_on_linux(
         members,
     };
 
-    // Row 2: verify full running md geometry + slot-to-mapper bindings BEFORE rw mount!
-    verify_running_md_geometry(pool, &md_dev, &set, set.members.len(), true)?;
-
+    let generation = session::begin(journal, pool, &set)?;
+    healthy(pool, &set, true, false)?;
     let dir = mount_path(pool, home_id);
     super::activation::private_dir(&dir)?;
     command(
@@ -694,12 +706,20 @@ pub fn create_parity_set_on_linux(
             "-t",
             "btrfs",
             "-o",
-            "rw,nodev,nosuid,noexec,subvolid=5",
+            "ro,nodev,nosuid,noexec,subvolid=5",
             &md_dev,
             &dir,
         ],
     )?;
-
+    verify_scrub_completion(&session::check(pool, &set, None)?)?;
+    command("btrfs", &["scrub", "start", "-B", "-r", &dir])?;
+    require(
+        super::linux::clean_scrub(&command("btrfs", &["scrub", "status", &dir])?),
+        "initial filesystem scrub failed",
+    )?;
+    session::finish(journal, pool, &set, generation, None, || {
+        restore(pool, &set)
+    })?;
     Ok(set)
 }
 
@@ -850,12 +870,13 @@ pub fn teardown_aborted_parity_set(
         remaining.is_empty(),
         "aborted parity LV still present in LVM metadata after guarded teardown",
     )?;
+    session::retire(pool, home_id);
     Ok(())
 }
 
 /// Verify the live running md array geometry, width, roles, slot-to-mapper bindings,
 /// chunk size, PPL, and sysfs degraded count after assembly and before writable mount (Row 2, C).
-pub fn verify_running_md_geometry(
+fn verify_running_md_geometry(
     pool: &str,
     md_dev: &str,
     set: &ParitySet,
@@ -938,86 +959,264 @@ pub fn verify_running_md_geometry(
     Ok(())
 }
 
-/// Assemble an existing ParitySet with strict per-slot examine verification,
-/// running md geometry verification, and writable-mount withdrawal (Blocker #2, R5).
-/// Never authorizes DirtyDegraded or Ambiguous sets.
-pub fn assemble_parity_set(
-    pool: &str,
-    set: &ParitySet,
-    present_members: &[Member],
-    unresolved_scrub: bool,
-) -> Result<ExamineDecision> {
-    let (decision, _) =
-        assemble_parity_set_ex(pool, set, present_members, unresolved_scrub, false)?;
-    Ok(decision)
+pub(super) mod session;
+
+fn check_sync(read: impl Fn(&str) -> Result<String>, checking: bool) -> Result<()> {
+    require(read("consistency_policy")? == "ppl", "missing PPL")?;
+    let action = read("sync_action")?;
+    require(
+        action == "idle" || (checking && action == "check"),
+        "unexpected parity sync action",
+    )?;
+    let mismatches = read("mismatch_cnt")?.parse::<u64>().map_err(invalid)?;
+    require(mismatches == 0, "parity mismatch count is nonzero")
 }
 
-/// Assemble an existing ParitySet, optionally skipping the bare `md` mount when Stage D
-/// SSD cache owns the filesystem mount (`skip_mount = true`, Blocker #5).
-/// Returns `(ExamineDecision, effective_read_only)`.
-pub fn assemble_parity_set_ex(
+fn check_running_events(
+    uuid: &str,
+    offset: u64,
+    width: usize,
+    examine: impl Fn(usize) -> Result<String>,
+) -> Result<Vec<u64>> {
+    let mut counts = Vec::with_capacity(width);
+    let mut pending = false;
+    for slot in 0..width {
+        let m = parse_member_examine(&examine(slot)?)?;
+        require(
+            m.array_uuid == uuid
+                && m.data_offset_sectors == offset
+                && m.raid_devices as usize == width
+                && m.device_role as usize == slot
+                && !m.array_degraded,
+            "unexpected running parity member",
+        )?;
+        pending |= m.state_dirty;
+        counts.push(m.events);
+    }
+    if pending {
+        return Err(pending_clean());
+    }
+    require(
+        counts.windows(2).all(|pair| pair[0] == pair[1]),
+        "running parity member event counts differ",
+    )?;
+    Ok(counts)
+}
+
+fn pending_clean() -> crate::operation::Refusal {
+    crate::operation::Refusal("smart-parity-active", "waiting for clean md headers".into())
+}
+
+pub(super) fn pending(e: &crate::operation::Refusal) -> bool {
+    e.0 == "smart-parity-active"
+}
+
+fn sample_events(pool: &str, set: &ParitySet) -> Result<Vec<u64>> {
+    let dev = std::fs::canonicalize(md_device_path(pool, &set.home_id)).map_err(unavailable)?;
+    let name = dev
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| invalid("invalid md name"))?;
+    let state = format!("/sys/block/{name}/md/array_state");
+    let settled = || match std::fs::read_to_string(&state).map_err(unavailable)?.trim() {
+        "clean" | "read-auto" | "readonly" => Ok(()),
+        "active" | "active-idle" | "write-pending" => Err(pending_clean()),
+        _ => Err(invalid("unexpected md state")),
+    };
+    settled()?;
+    let counts = clean_events(pool, set)?;
+    settled()?;
+    Ok(counts)
+}
+
+fn events(pool: &str, set: &ParitySet) -> Result<Vec<u64>> {
+    // The safe-mode delay spans ordinary writes. A pending sample cannot
+    // authorize a turn, but carries no evidence of an incident either.
+    let start = Instant::now();
+    loop {
+        match sample_events(pool, set) {
+            Err(e) if pending(&e) && start.elapsed() < Duration::from_secs(3) => {
+                std::thread::sleep(Duration::from_millis(20))
+            }
+            result => return result,
+        }
+    }
+}
+
+fn clean_events(pool: &str, set: &ParitySet) -> Result<Vec<u64>> {
+    check_running_events(
+        &set.md_uuid,
+        set.data_offset_sectors,
+        set.members.len(),
+        |slot| {
+            let mapper = dm_name(pool, &set.members[slot].member_guid, &set.home_id);
+            command("mdadm", &["--examine", &format!("/dev/mapper/{mapper}")])
+        },
+    )
+}
+
+fn healthy(pool: &str, set: &ParitySet, examine: bool, checking: bool) -> Result<()> {
+    let dev = md_device_path(pool, &set.home_id);
+    verify_running_md_geometry(pool, &dev, set, set.members.len(), true)?;
+    let real = std::fs::canonicalize(&dev).map_err(unavailable)?;
+    let name = real
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| invalid("invalid md name"))?;
+    let field = |key: &str| {
+        std::fs::read_to_string(format!("/sys/block/{name}/md/{key}"))
+            .map(|s| s.trim().to_owned())
+            .map_err(unavailable)
+    };
+    check_sync(field, checking)?;
+    for pm in &set.members {
+        super::ssd_tier::verify_dm_integrity_zero_mismatches(&dm_name(
+            pool,
+            &pm.member_guid,
+            &set.home_id,
+        ))?;
+    }
+    if examine {
+        events(pool, set)?;
+    }
+    Ok(())
+}
+
+pub(super) fn validate_parity_for_smb(
+    store: &super::Store,
+    pool: &str,
+    layout: &super::Layout,
+    ps: &ParitySet,
+) -> Result<String> {
+    session::validate(&store.journal, pool, ps, || {
+        require(
+            ps.state == ParitySetState::Ready,
+            "parity set is not Ready for SMB editing",
+        )?;
+        store.check_parity_admitted(pool, &ps.home_id)?;
+        let md_dev = md_device_path(pool, &ps.home_id);
+        let mount_dir = mount_path(pool, &ps.home_id);
+        match layout
+            .cache_attachments
+            .iter()
+            .find(|c| c.home_id == ps.home_id)
+        {
+            Some(ca)
+                if matches!(
+                    ca.ownership,
+                    super::ssd_tier::CacheOwnership::Attached { .. }
+                ) =>
+            {
+                require(
+                    super::linux::mounted(&mount_dir, &ps.fs_uuid, 5)?,
+                    "cached parity root unmounted",
+                )?;
+                super::ssd_tier::validate_cache_for_smb(pool, ca, &md_dev, &mount_dir)?;
+            }
+            Some(ca)
+                if matches!(
+                    ca.ownership,
+                    super::ssd_tier::CacheOwnership::Bypassed { .. }
+                ) =>
+            {
+                require(
+                    super::linux::mounted(&mount_dir, &ps.fs_uuid, 5)?
+                        && super::readiness::verify_mount_backing_device_in_set(
+                            &mount_dir,
+                            &[md_dev.as_str()],
+                        )?,
+                    "bypassed parity root mount or backing device mismatch",
+                )?;
+                command("btrfs", &["device", "stats", "-c", &mount_dir])?;
+            }
+            None => {
+                require(
+                    super::linux::mounted(&mount_dir, &ps.fs_uuid, 5)?
+                        && super::readiness::verify_mount_backing_device_in_set(
+                            &mount_dir,
+                            &[md_dev.as_str()],
+                        )?,
+                    "bare parity root mount or backing device mismatch",
+                )?;
+                command("btrfs", &["device", "stats", "-c", &mount_dir])?;
+            }
+            Some(_) => {
+                return Err(invalid(
+                    "parity cache attachment is in a transitional or broken state",
+                ));
+            }
+        }
+        Ok(mount_dir)
+    })
+}
+
+pub(super) fn assemble_readonly(pool: &str, set: &ParitySet, members: &[Member]) -> Result<()> {
+    assemble_parity_set_ex(pool, set, members, None, false, false).map(|_| ())
+}
+
+// The session guard is the only caller allowed to request writable assembly.
+fn assemble_parity_set_ex(
     pool: &str,
     set: &ParitySet,
     present_members: &[Member],
-    unresolved_scrub: bool,
+    proof: Option<&[u64]>,
     skip_mount: bool,
-) -> Result<(ExamineDecision, bool)> {
+    live: bool,
+) -> Result<bool> {
     let md_dev = md_device_path(pool, &set.home_id);
     let dir = mount_path(pool, &set.home_id);
     if set.state == ParitySetState::Initialising || set.state == ParitySetState::DirtyDegraded {
         // Withdraw any existing mount before refusing assembly (R5).
-        let _ = freeze_mount_readonly(pool, set);
+        freeze_mount_readonly(pool, set)?;
         return Err(invalid(
             "parity set requires recovery or controlled maintenance before assembly",
         ));
     }
-    let want_ro = set.state == ParitySetState::Frozen || unresolved_scrub;
-    if skip_mount && std::path::Path::new(&md_dev).try_exists().unwrap_or(false) {
-        verify_running_md_geometry(
-            pool,
-            &md_dev,
-            set,
-            if want_ro {
-                set.members.len().saturating_sub(1)
+    let want_ro = set.state == ParitySetState::Frozen || proof.is_none();
+    let mounted_root = !skip_mount && mounted(&dir, &set.fs_uuid, 5)?;
+    if mounted_root || Path::new(&md_dev).try_exists().map_err(unavailable)? {
+        let ro = if want_ro {
+            verify_running_md_geometry(
+                pool,
+                &md_dev,
+                set,
+                set.members.len().saturating_sub(1),
+                false,
+            )?;
+            true
+        } else {
+            healthy(pool, set, false, false)?;
+            let sample = if live {
+                events(pool, set)
             } else {
-                set.members.len()
-            },
-            !want_ro,
-        )?;
-        return Ok((ExamineDecision::CleanFullWidth, want_ro));
-    }
-    if !skip_mount && mounted(&dir, &set.fs_uuid, 5)? {
-        if want_ro {
-            // Withdraw any existing writable mount immediately and verify ro/unmounted (R5, Blocker C).
-            freeze_mount_readonly(pool, set)?;
-        }
-        if let Err(e) = verify_running_md_geometry(
-            pool,
-            &md_dev,
-            set,
-            if want_ro {
-                set.members.len().saturating_sub(1)
-            } else {
-                set.members.len()
-            },
-            !want_ro,
-        ) {
-            // Blocker C: withdraw existing rw mount before propagating geometry mismatch error!
-            freeze_mount_readonly(pool, set)?;
-            return Err(e);
-        }
-        let opts = command("findmnt", &["-rn", "-o", "OPTIONS", "--mountpoint", &dir])?;
-        let has_mode = opts
-            .trim()
-            .split(',')
-            .any(|o| o == if want_ro { "ro" } else { "rw" });
-        if !has_mode {
-            if want_ro {
-                freeze_mount_readonly(pool, set)?;
+                sample_events(pool, set)
+            };
+            match sample {
+                Err(e) if !live && pending(&e) => true,
+                sample => Some(sample?.as_slice()) != proof,
             }
-            return Err(invalid("parity set mount write policy mismatch"));
+        };
+        if ro {
+            freeze_mount_readonly(pool, set)?;
         }
-        return Ok((ExamineDecision::CleanFullWidth, want_ro));
+        if !skip_mount {
+            if !mounted_root {
+                require(
+                    command("blkid", &["-s", "UUID", "-o", "value", &md_dev])?.trim()
+                        == set.fs_uuid,
+                    "unexpected assembled parity filesystem",
+                )?;
+                mount_root(&md_dev, &dir, ro)?;
+            }
+            require(
+                super::guard::verify_mount_for_teardown(&dir, Some(&set.fs_uuid), Some(&md_dev))?,
+                "wrong parity mount source",
+            )?;
+            if !ro && !super::activation::option(&dir, "rw")? {
+                restore(pool, set)?;
+            }
+        }
+        return Ok(ro);
     }
 
     let mut dm_paths = Vec::new();
@@ -1105,6 +1304,29 @@ pub fn assemble_parity_set_ex(
         _ => {}
     }
 
+    // Compare the captured headers before assembly can update any superblock.
+    let mut effective_ro = want_ro || decision != ExamineDecision::CleanFullWidth;
+    if !effective_ro {
+        let captured = check_running_events(
+            &set.md_uuid,
+            set.data_offset_sectors,
+            set.members.len(),
+            |slot| {
+                per_member_out
+                    .get(slot)
+                    .cloned()
+                    .ok_or_else(|| invalid("missing parity slot"))
+            },
+        );
+        match captured {
+            Ok(counts) => effective_ro = Some(counts.as_slice()) != proof,
+            Err(e) => {
+                close_opened(&opened_names);
+                return Err(e);
+            }
+        }
+    }
+
     let mut asm_args: Vec<&str> = vec!["--assemble", "--run", &md_dev];
     for p in &dm_paths {
         asm_args.push(p);
@@ -1119,7 +1341,6 @@ pub fn assemble_parity_set_ex(
         .iter()
         .map(|pm| dm_name(pool, &pm.member_guid, &set.home_id))
         .collect();
-    let effective_ro = want_ro || decision != ExamineDecision::CleanFullWidth;
     if let Err(e) = verify_running_md_geometry(pool, &md_dev, set, dm_paths.len(), !effective_ro) {
         // Own just-assembled array (verified via guard against our set's components).
         let _ = super::guard::verified_md_stop(&md_dev, None, &allowed_dm_names);
@@ -1137,20 +1358,12 @@ pub fn assemble_parity_set_ex(
         return Err(invalid("assembled parity filesystem UUID mismatch"));
     }
 
+    if !effective_ro {
+        healthy(pool, set, false, false)?;
+        effective_ro = Some(events(pool, set)?.as_slice()) != proof;
+    }
     if !skip_mount {
-        super::activation::private_dir(&dir)?;
-        let mode = if effective_ro { "ro" } else { "rw" };
-        command(
-            "mount",
-            &[
-                "-t",
-                "btrfs",
-                "-o",
-                &format!("{mode},nodev,nosuid,noexec,subvolid=5"),
-                &md_dev,
-                &dir,
-            ],
-        )?;
+        mount_root(&md_dev, &dir, effective_ro)?;
         // Re-check running degraded state immediately after writable mount (Row 2):
         // if a member dropped between examine and mount, withdraw rw immediately and propagate any withdrawal failure!
         if !effective_ro
@@ -1164,7 +1377,28 @@ pub fn assemble_parity_set_ex(
             return Err(e);
         }
     }
-    Ok((decision, effective_ro))
+    Ok(effective_ro)
+}
+
+// A read-only recovery mount permits Btrfs tree-log replay. It grants no SMB access.
+fn mount_root(dev: &str, dir: &str, ro: bool) -> Result<()> {
+    super::activation::private_dir(dir)?;
+    let mode = if ro { "ro" } else { "rw" };
+    command(
+        "mount",
+        &[
+            "-t",
+            "btrfs",
+            "-o",
+            &format!("{mode},nodev,nosuid,noexec,subvolid=5"),
+            dev,
+            dir,
+        ],
+    )?;
+    require(
+        super::activation::option(dir, mode)?,
+        "unexpected parity mount mode",
+    )
 }
 
 /// Immediately remount a damaged parity set read-only and VERIFY the mount is
@@ -1172,7 +1406,6 @@ pub fn assemble_parity_set_ex(
 /// Returns Ok(()) ONLY once write withdrawal is verified (Blocker C, R5).
 pub fn freeze_mount_readonly(pool: &str, set: &ParitySet) -> Result<()> {
     let dir = mount_path(pool, &set.home_id);
-    let md_dev = md_device_path(pool, &set.home_id);
     if !mounted(&dir, &set.fs_uuid, 5)? {
         return Ok(());
     }
@@ -1183,8 +1416,8 @@ pub fn freeze_mount_readonly(pool: &str, set: &ParitySet) -> Result<()> {
     if is_ro {
         return Ok(());
     }
-    // Remount RO failed or did not take effect: identity-verified unmount via guard.rs!
-    super::guard::verified_unmount_opt(&dir, Some(&set.fs_uuid), Some(&md_dev))?;
+    // A cached home has the same filesystem UUID but a different block device.
+    super::guard::verified_unmount_opt(&dir, Some(&set.fs_uuid), None)?;
     require(
         !mounted(&dir, &set.fs_uuid, 5)?,
         "failed to withdraw writable parity mount",
@@ -1192,18 +1425,48 @@ pub fn freeze_mount_readonly(pool: &str, set: &ParitySet) -> Result<()> {
     Ok(())
 }
 
-/// Exact, ordered, gap-checked, progress-based kernel-agnostic md check observer (Blocker C, Major #9).
-/// Verifies exact recorded md UUID, geometry, component dm-integrity bindings, AND btrfs mount
-/// source + UUID BOTH before and after check (zero substring matches).
-pub fn run_verified_md_check(pool: &str, set: &ParitySet) -> Result<ScrubProof> {
-    let home_id = &set.home_id;
-    let dir = mount_path(pool, home_id);
-    let md_dev = md_device_path(pool, home_id);
-    // Blocker C: bind exact mount source (md_dev), btrfs fs_uuid, md UUID, and all components BEFORE check.
+type Cache = super::ssd_tier::CacheAttachmentRecord;
+
+pub(super) fn restore(pool: &str, set: &ParitySet) -> Result<()> {
+    let dir = mount_path(pool, &set.home_id);
     require(
-        super::guard::verify_mount_for_teardown(&dir, Some(&set.fs_uuid), Some(&md_dev))?,
-        "parity set btrfs filesystem is not mounted from expected md array before scrub",
+        super::activation::option(&dir, "ro")?,
+        "parity check requires read-only mount",
     )?;
+    command("mount", &["-o", "remount,rw", &dir])?;
+    require(
+        mounted(&dir, &set.fs_uuid, 5)? && super::activation::option(&dir, "rw")?,
+        "parity remount failed",
+    )
+}
+
+pub(super) fn check_source(pool: &str, set: &ParitySet, cache: Option<&Cache>) -> Result<()> {
+    let dir = mount_path(pool, &set.home_id);
+    let md = md_device_path(pool, &set.home_id);
+    require(mounted(&dir, &set.fs_uuid, 5)?, "parity filesystem missing")?;
+    if let Some(ca) = cache {
+        require(
+            ca.home_id == set.home_id && ca.origin_uuid == set.fs_uuid && ca.finish_durable,
+            "cache identity mismatch",
+        )?;
+        match ca.ownership {
+            super::ssd_tier::CacheOwnership::Attached { .. } => {
+                return super::ssd_tier::validate_cache_for_smb(pool, ca, &md, &dir);
+            }
+            super::ssd_tier::CacheOwnership::Bypassed { .. } => (),
+            _ => return Err(invalid("cache transition prevents verification")),
+        }
+    }
+    require(
+        super::readiness::verify_mount_backing_device_in_set(&dir, &[&md])?,
+        "wrong parity filesystem source",
+    )
+}
+
+fn run_verified_md_check(pool: &str, set: &ParitySet, cache: Option<&Cache>) -> Result<ScrubProof> {
+    let home_id = &set.home_id;
+    let md_dev = md_device_path(pool, home_id);
+    check_source(pool, set, cache)?;
     verify_running_md_geometry(pool, &md_dev, set, set.members.len(), false)?;
     let real = std::fs::canonicalize(&md_dev).map_err(unavailable)?;
     let kname = real
@@ -1369,11 +1632,7 @@ pub fn run_verified_md_check(pool: &str, set: &ParitySet) -> Result<ScrubProof> 
         .parse::<u64>()
         .map_err(invalid)?;
 
-    // Blocker C: re-verify exact mount source (md_dev), btrfs fs_uuid, md UUID, and components AFTER check.
-    require(
-        super::guard::verify_mount_for_teardown(&dir, Some(&set.fs_uuid), Some(&md_dev))?,
-        "parity set btrfs mount disappeared or changed source during scrub",
-    )?;
+    check_source(pool, set, cache)?;
     verify_running_md_geometry(pool, &md_dev, set, set.members.len(), false)?;
 
     Ok(ScrubProof {
@@ -1433,6 +1692,7 @@ pub fn withdraw_and_close_parity_set(pool: &str, set: &ParitySet) -> Result<()> 
         verify_parity_mappings_closed(pool, set),
         "parity mappings remain open after guarded withdrawal",
     )?;
+    session::retire(pool, &set.home_id);
     Ok(())
 }
 
@@ -1858,5 +2118,83 @@ Consistency Policy : ppl
             classify_per_member_examine(u, 4096, 3, &[&no_arr, &h1, &h2]),
             ExamineDecision::AmbiguousOffline
         );
+    }
+
+    #[test]
+    fn surviving_array_requires_matching_events_and_readable_headers() {
+        let member = |slot: usize| hdr("md", slot as u32, 42, "clean", "AAA");
+        check_running_events("md", 4096, 3, |slot| Ok(member(slot))).unwrap();
+        assert!(
+            check_running_events("md", 4096, 3, |slot| Ok(hdr(
+                "md",
+                slot as u32,
+                42 + slot as u64,
+                "clean",
+                "AAA"
+            )))
+            .is_err()
+        );
+        assert!(
+            check_running_events("md", 4096, 3, |slot| Ok(hdr(
+                "md",
+                slot as u32,
+                42,
+                "active",
+                "AAA"
+            )))
+            .is_err()
+        );
+        assert!(check_running_events("md", 4096, 3, |_| Err(invalid("missing mapper"))).is_err());
+    }
+
+    #[test]
+    fn active_transition_defers_admission_but_real_faults_and_clean_deltas_do_not_pass() {
+        let sample = |active, loss| {
+            check_running_events("md", 4096, 3, |slot| {
+                Ok(hdr(
+                    "md",
+                    slot as u32,
+                    if slot == 0 { 42 } else { 43 },
+                    if active && slot == 1 {
+                        "active"
+                    } else {
+                        "clean"
+                    },
+                    if loss && slot == 2 { "AA." } else { "AAA" },
+                ))
+            })
+        };
+        assert!(sample(true, false).as_ref().is_err_and(pending));
+        assert!(sample(true, true).as_ref().is_err_and(|e| !pending(e)));
+        assert!(sample(false, false).as_ref().is_err_and(|e| !pending(e)));
+    }
+
+    #[test]
+    fn unknown_sync_and_unreadable_counters_fence_writes() {
+        let probe = |action: &str, count: &str, checking: bool| {
+            check_sync(
+                |field| {
+                    Ok(match field {
+                        "consistency_policy" => "ppl",
+                        "sync_action" => action,
+                        _ => count,
+                    }
+                    .into())
+                },
+                checking,
+            )
+        };
+        assert!(probe("idle", "0", false).is_ok());
+        assert!(probe("check", "0", true).is_ok());
+        for (action, count) in [
+            ("", "0"),
+            ("recover", "0"),
+            ("idle", ""),
+            ("idle", "1"),
+            ("check", "0"),
+        ] {
+            assert!(probe(action, count, false).is_err());
+        }
+        assert!(check_sync(|_| Err(invalid("unreadable")), false).is_err());
     }
 }

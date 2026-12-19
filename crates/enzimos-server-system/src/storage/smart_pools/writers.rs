@@ -117,13 +117,30 @@ impl WriterHome {
     }
 }
 
-/// Exclude ANY area with an active or bypassed cache attachment record until Part (b).
-pub fn area_has_cache_attachment(layout: &Layout, area: &Area) -> bool {
-    let bare = area.fs_uuid.replace('-', "");
+pub(super) fn cache_attachment_for_home<'a>(
+    layout: &'a Layout,
+    fs_uuid: &str,
+) -> Option<&'a super::ssd_tier::CacheAttachmentRecord> {
+    if let Some(ps) = layout.parity_sets.iter().find(|p| p.fs_uuid == fs_uuid) {
+        return layout
+            .cache_attachments
+            .iter()
+            .find(|c| c.home_id == ps.home_id);
+    }
+    let bare = fs_uuid.replace('-', "");
     layout
         .cache_attachments
         .iter()
-        .any(|c| c.home_id == bare || c.home_id == area.fs_uuid)
+        .find(|c| c.home_id == bare || c.home_id == fs_uuid)
+}
+
+pub(super) fn home_has_attached_cache(layout: &Layout, fs_uuid: &str) -> bool {
+    cache_attachment_for_home(layout, fs_uuid).is_some_and(|c| {
+        matches!(
+            c.ownership,
+            super::ssd_tier::CacheOwnership::Attached { .. }
+        )
+    })
 }
 
 pub fn is_growable_area(area: &Area) -> bool {
@@ -139,12 +156,22 @@ pub fn is_unsafe_single_area(area: &Area) -> bool {
 }
 
 pub fn eligible(layout: &Layout, area: &Area) -> bool {
-    if area_has_cache_attachment(layout, area) {
-        return false;
-    }
+    let cache = cache_attachment_for_home(layout, &area.fs_uuid);
     let expected_legs = if is_unsafe_single_area(area) {
+        if let Some(ca) = cache
+            && !matches!(
+                ca.ownership,
+                super::ssd_tier::CacheOwnership::Attached { .. }
+                    | super::ssd_tier::CacheOwnership::Bypassed { .. }
+            )
+        {
+            return false;
+        }
         1
     } else {
+        if cache.is_some() {
+            return false;
+        }
         match area.preset {
             SmartPreset::Safe => 2,
             SmartPreset::SuperSafe => 3,
@@ -161,6 +188,99 @@ pub fn eligible(layout: &Layout, area: &Area) -> bool {
             area.devices.contains_key(id) && layout.members.iter().any(|m| m.records_guid == *id)
         })
         && !activation::degraded(layout)
+}
+
+pub fn home_eligible_static(layout: &Layout, fs_uuid: &str) -> bool {
+    match WriterHome::resolve(layout, fs_uuid) {
+        Some(WriterHome::Area { .. }) => layout
+            .areas
+            .iter()
+            .find(|a| a.fs_uuid == fs_uuid)
+            .is_some_and(|a| eligible(layout, a)),
+        Some(WriterHome::ParitySet { home_id, .. }) => layout
+            .parity_sets
+            .iter()
+            .find(|p| p.home_id == home_id)
+            .is_some_and(|ps| {
+                ps.state == super::records::ParitySetState::Ready
+                    && cache_attachment_for_home(layout, fs_uuid).is_none_or(|ca| {
+                        matches!(
+                            ca.ownership,
+                            super::ssd_tier::CacheOwnership::Attached { .. }
+                                | super::ssd_tier::CacheOwnership::Bypassed { .. }
+                        )
+                    })
+            }),
+        Some(WriterHome::FastMirror { home_id, .. }) => {
+            layout.fast_mirrors.iter().any(|f| f.home_id == home_id)
+        }
+        None => false,
+    }
+}
+
+pub(super) fn home_eligible(store: &Store, pool: &str, layout: &Layout, fs_uuid: &str) -> bool {
+    if !home_eligible_static(layout, fs_uuid) {
+        return false;
+    }
+    if let Some(WriterHome::ParitySet { home_id, .. }) = WriterHome::resolve(layout, fs_uuid) {
+        return store.check_parity_admitted(pool, &home_id).is_ok()
+            && !activation::parity_unresolved_scrub(&store.journal, pool, &home_id);
+    }
+    true
+}
+
+pub(super) fn home_mount_path(pool: &str, layout: &Layout, fs_uuid: &str) -> Result<String> {
+    match WriterHome::resolve(layout, fs_uuid) {
+        Some(WriterHome::Area { .. }) => Ok(activation::path(pool, fs_uuid)),
+        Some(WriterHome::ParitySet { home_id, .. }) => {
+            Ok(super::parity::mount_path(pool, &home_id))
+        }
+        Some(WriterHome::FastMirror { home_id, .. }) => {
+            Ok(super::ssd_tier::fast_mirror_mount_path(pool, &home_id))
+        }
+        None => Err(invalid("unknown writer home")),
+    }
+}
+
+// An attached cache is the only valid backing device, even when the origin UUID matches.
+pub(super) fn home_expected_backing_devs(
+    pool: &str,
+    layout: &Layout,
+    fs_uuid: &str,
+) -> Result<Vec<String>> {
+    if let Some(ca) = cache_attachment_for_home(layout, fs_uuid)
+        && matches!(
+            ca.ownership,
+            super::ssd_tier::CacheOwnership::Attached { .. }
+        )
+    {
+        return Ok(vec![format!(
+            "/dev/mapper/{}",
+            super::ssd_tier::cache_dm_name(pool, &ca.home_id)
+        )]);
+    }
+    match WriterHome::resolve(layout, fs_uuid) {
+        Some(WriterHome::Area { .. }) => {
+            let a = layout
+                .areas
+                .iter()
+                .find(|a| a.fs_uuid == fs_uuid)
+                .ok_or_else(|| invalid("missing writer area"))?;
+            Ok(layout
+                .members
+                .iter()
+                .filter(|m| a.legs.contains(&m.records_guid))
+                .map(|m| activation::lv_path(pool, m, &a.fs_uuid))
+                .collect())
+        }
+        Some(WriterHome::ParitySet { home_id, .. }) => {
+            Ok(vec![super::parity::md_device_path(pool, &home_id)])
+        }
+        Some(WriterHome::FastMirror { home_id, .. }) => {
+            Ok(vec![super::ssd_tier::fast_mirror_md_path(pool, &home_id)])
+        }
+        None => Err(invalid("unknown writer home")),
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -406,18 +526,55 @@ impl Store {
             layout.writer_epoch_for(area).is_none(),
             "writer reconciliation required",
         )?;
-        activation::writable(&base.pool, &layout)?;
-        let home = layout
-            .areas
-            .iter()
-            .find(|a| a.fs_uuid == area)
-            .ok_or_else(|| invalid("missing writer home"))?;
-        require(eligible(&layout, home), "unqualified writer layout")?;
-        let live = activation::probe(&base.pool, &layout, home)?;
-        require(
-            live.status.writable && live.bindings == home.devices,
-            "unverified writer legs",
-        )?;
+        match WriterHome::resolve(&layout, area) {
+            Some(WriterHome::ParitySet { home_id, .. }) => {
+                let ps = layout
+                    .parity_sets
+                    .iter()
+                    .find(|p| p.home_id == home_id)
+                    .ok_or_else(|| invalid("missing parity writer home"))?;
+                super::parity::validate_parity_for_smb(self, &base.pool, &layout, ps)?;
+            }
+            Some(WriterHome::FastMirror { home_id, .. }) => {
+                let fm = layout
+                    .fast_mirrors
+                    .iter()
+                    .find(|f| f.home_id == home_id)
+                    .ok_or_else(|| invalid("missing FastMirror writer home"))?;
+                super::ssd_tier::validate_fast_mirror_for_smb(&base.pool, fm, &self.journal)?;
+            }
+            Some(WriterHome::Area { .. }) => {
+                activation::writable(&base.pool, &layout)?;
+                let home = layout
+                    .areas
+                    .iter()
+                    .find(|a| a.fs_uuid == area)
+                    .ok_or_else(|| invalid("missing writer home"))?;
+                require(eligible(&layout, home), "unqualified writer layout")?;
+                if let Some(ca) = cache_attachment_for_home(&layout, area)
+                    && matches!(
+                        ca.ownership,
+                        super::ssd_tier::CacheOwnership::Attached { .. }
+                    )
+                {
+                    let m = layout
+                        .members
+                        .iter()
+                        .find(|m| home.legs.contains(&m.records_guid))
+                        .ok_or_else(|| invalid("missing cached area origin member"))?;
+                    let origin_lv = activation::lv_path(&base.pool, m, area);
+                    let root = activation::path(&base.pool, area);
+                    super::ssd_tier::validate_cache_for_smb(&base.pool, ca, &origin_lv, &root)?;
+                } else {
+                    let live = activation::probe(&base.pool, &layout, home)?;
+                    require(
+                        live.status.writable && live.bindings == home.devices,
+                        "unverified writer legs",
+                    )?;
+                }
+            }
+            None => return Err(invalid("missing writer home")),
+        }
         // Clear any prior clean-close marker before opening a live epoch so an
         // unexpected crash always requires explicit renewal.
         record_renewal(
@@ -446,30 +603,33 @@ impl Store {
         let layout = self.verified_layout(&base.pool)?;
         super::jobs::verify_layout(base, &layout)?;
         require(
-            layout.writer_epoch_for(area).is_some() && !activation::degraded(&layout),
-            "writer home not active or pool degraded",
+            layout.writer_epoch_for(area).is_some(),
+            "writer home not active",
         )?;
-        let a = layout
-            .areas
-            .iter()
-            .find(|a| a.fs_uuid == area)
-            .ok_or_else(|| invalid("missing writer home for closure"))?
-            .clone();
+        let home = WriterHome::resolve(&layout, area)
+            .ok_or_else(|| invalid("missing writer home for closure"))?;
+        if !matches!(home, WriterHome::FastMirror { .. }) {
+            require(!activation::degraded(&layout), "pool degraded")?;
+        }
         for folder in layout.folders.iter().filter(|f| f.area == area) {
             require(
                 super::linux::inactive(&folder.id)?,
                 "folder in retiring home still published",
             )?;
         }
-        let root = activation::path(&base.pool, area);
-        require(mounted(&root, area, 5)?, "retiring home unmounted")?;
-        command("btrfs", &["filesystem", "sync", &root])?;
-        command("mount", &["-o", "remount,ro", &root])?;
-        require(
-            mounted(&root, area, 5)? && activation::option(&root, "ro")?,
-            "retiring home remount ro failed",
-        )?;
-        self.verify_single_home_replicas(&base.pool, &layout, &a, None)?;
+        let root = home_mount_path(&base.pool, &layout, area)?;
+        if let Some(ps) = layout.parity_sets.iter().find(|ps| ps.fs_uuid == area) {
+            super::parity::session::sync_readonly(&self.journal, &base.pool, ps)?;
+        } else {
+            require(mounted(&root, area, 5)?, "retiring home unmounted")?;
+            command("btrfs", &["filesystem", "sync", &root])?;
+            command("mount", &["-o", "remount,ro", &root])?;
+            require(
+                mounted(&root, area, 5)? && activation::option(&root, "ro")?,
+                "retiring home remount ro failed",
+            )?;
+        }
+        self.verify_home_offline(&base.pool, &layout, area, None)?;
         require(
             cohort::pool_loss_version(&base.pool)? == observed,
             "loss during home writer verification",
@@ -482,8 +642,113 @@ impl Store {
             cohort::pool_loss_version(&base.pool)? == observed,
             "loss during home writer closure",
         )?;
-        command("mount", &["-o", "remount,rw", &root])?;
+        if let WriterHome::ParitySet { home_id, .. } = &home {
+            if !activation::parity_unresolved_scrub(&self.journal, &base.pool, home_id) {
+                let ps = layout
+                    .parity_sets
+                    .iter()
+                    .find(|p| p.home_id == *home_id)
+                    .ok_or_else(|| invalid("missing retiring parity home"))?;
+                super::parity::session::reopen(&self.journal, &base.pool, ps)?;
+            }
+        } else {
+            command("mount", &["-o", "remount,rw", &root])?;
+        }
         Ok(closed)
+    }
+
+    // Read cached filesystem metadata through the cache, including during offline verification.
+    pub(super) fn verify_home_offline(
+        &self,
+        pool: &str,
+        layout: &Layout,
+        fs_uuid: &str,
+        growing_for_this_area: Option<&super::jobs::Job>,
+    ) -> Result<()> {
+        use super::linux::{command, mounted};
+        let home = WriterHome::resolve(layout, fs_uuid)
+            .ok_or_else(|| invalid("unknown writer home for offline verification"))?;
+        match home {
+            WriterHome::Area { .. } if !home_has_attached_cache(layout, fs_uuid) => {
+                let a = layout
+                    .areas
+                    .iter()
+                    .find(|a| a.fs_uuid == fs_uuid)
+                    .ok_or_else(|| invalid("missing writer area"))?;
+                self.verify_single_home_replicas(pool, layout, a, growing_for_this_area)
+            }
+            WriterHome::Area { .. } => {
+                let a = layout
+                    .areas
+                    .iter()
+                    .find(|a| a.fs_uuid == fs_uuid)
+                    .ok_or_else(|| invalid("missing cached writer area"))?;
+                let ca = cache_attachment_for_home(layout, fs_uuid)
+                    .ok_or_else(|| invalid("missing cache attachment"))?;
+                let root = activation::path(pool, fs_uuid);
+                require(
+                    mounted(&root, fs_uuid, 5)? && activation::option(&root, "ro")?,
+                    "cached home offline verification requires read-only mount",
+                )?;
+                let m = layout
+                    .members
+                    .iter()
+                    .find(|m| a.legs.contains(&m.records_guid))
+                    .ok_or_else(|| invalid("missing cached area origin member"))?;
+                let origin_lv = activation::lv_path(pool, m, fs_uuid);
+                super::ssd_tier::validate_cache_for_smb(pool, ca, &origin_lv, &root)?;
+                command("btrfs", &["scrub", "start", "-B", "-r", &root])?;
+                require(
+                    super::linux::clean_scrub(&command("btrfs", &["scrub", "status", &root])?),
+                    "cached area writer verification incomplete",
+                )?;
+                self.check_loss(pool)?;
+                Ok(())
+            }
+            WriterHome::ParitySet { home_id, .. } => {
+                let ps = layout
+                    .parity_sets
+                    .iter()
+                    .find(|p| p.home_id == home_id)
+                    .ok_or_else(|| invalid("missing parity writer home"))?;
+                let root = super::parity::mount_path(pool, &home_id);
+                if activation::parity_unresolved_scrub(&self.journal, pool, &home_id) {
+                    return super::parity::session::fence(&self.journal, pool, ps);
+                }
+                super::parity::validate_parity_for_smb(self, pool, layout, ps)?;
+                super::parity::session::validate(&self.journal, pool, ps, || {
+                    require(
+                        mounted(&root, fs_uuid, 5)? && activation::option(&root, "ro")?,
+                        "parity offline verification requires read-only mount",
+                    )?;
+                    command("btrfs", &["scrub", "start", "-B", "-r", &root])?;
+                    require(
+                        super::linux::clean_scrub(&command("btrfs", &["scrub", "status", &root])?),
+                        "parity writer verification incomplete",
+                    )?;
+                    self.check_loss(pool)
+                })
+            }
+            WriterHome::FastMirror { home_id, .. } => {
+                let fm = layout
+                    .fast_mirrors
+                    .iter()
+                    .find(|f| f.home_id == home_id)
+                    .ok_or_else(|| invalid("missing FastMirror writer home"))?;
+                let root = super::ssd_tier::fast_mirror_mount_path(pool, &home_id);
+                require(
+                    mounted(&root, fs_uuid, 5)? && activation::option(&root, "ro")?,
+                    "FastMirror home offline verification requires read-only mount",
+                )?;
+                super::ssd_tier::validate_fast_mirror_for_smb(pool, fm, &self.journal)?;
+                command("btrfs", &["scrub", "start", "-B", "-r", &root])?;
+                require(
+                    super::linux::clean_scrub(&command("btrfs", &["scrub", "status", &root])?),
+                    "FastMirror writer verification incomplete",
+                )?;
+                Ok(())
+            }
+        }
     }
 
     /// Verify a single offline read-only writer home's replicas (backing device, probe,
@@ -630,21 +895,46 @@ impl Store {
         }
         let mut verified = BTreeSet::new();
         for a in &layout.areas {
+            if !durable.contains(&a.fs_uuid) {
+                continue;
+            }
             let root = activation::path(&base.pool, &a.fs_uuid);
             require(
                 mounted(&root, &a.fs_uuid, 5)? && activation::option(&root, "ro")?,
                 "verification requires offline read-only areas",
             )?;
-            if !durable.contains(&a.fs_uuid) {
-                continue;
-            }
             let job_for_area = if growing_area.as_deref() == Some(a.fs_uuid.as_str()) {
                 growing
             } else {
                 None
             };
-            self.verify_single_home_replicas(&base.pool, layout, a, job_for_area)?;
+            self.verify_home_offline(&base.pool, layout, &a.fs_uuid, job_for_area)?;
             verified.insert(a.fs_uuid.clone());
+        }
+        for ps in &layout.parity_sets {
+            if !durable.contains(&ps.fs_uuid) {
+                continue;
+            }
+            if activation::parity_unresolved_scrub(&self.journal, &base.pool, &ps.home_id) {
+                super::parity::session::fence(&self.journal, &base.pool, ps)?;
+                verified.insert(ps.fs_uuid.clone());
+                continue;
+            }
+            super::parity::session::sync_readonly(&self.journal, &base.pool, ps)?;
+            self.verify_home_offline(&base.pool, layout, &ps.fs_uuid, None)?;
+            verified.insert(ps.fs_uuid.clone());
+        }
+        for fm in &layout.fast_mirrors {
+            if !durable.contains(&fm.fs_uuid) {
+                continue;
+            }
+            let root = super::ssd_tier::fast_mirror_mount_path(&base.pool, &fm.home_id);
+            if mounted(&root, &fm.fs_uuid, 5)? && !activation::option(&root, "ro")? {
+                super::linux::command("btrfs", &["filesystem", "sync", &root])?;
+                super::linux::command("mount", &["-o", "remount,ro", &root])?;
+            }
+            self.verify_home_offline(&base.pool, layout, &fm.fs_uuid, None)?;
+            verified.insert(fm.fs_uuid.clone());
         }
         require_all_durable_homes_verified(&durable, &verified)?;
         require(
@@ -732,7 +1022,11 @@ impl Store {
             super::readiness::detach_folders(&layout)?;
             self.verify_writer_epoch(&revision, observed)?;
             record_renewal(&self.journal, pool, RenewalReason::UncleanRestart, true)?;
+            let durable = layout.active_writer_home_ids();
             for a in &layout.areas {
+                if !durable.contains(&a.fs_uuid) {
+                    continue;
+                }
                 let root = activation::path(pool, &a.fs_uuid);
                 require(
                     super::linux::mounted(&root, &a.fs_uuid, 5)?
@@ -740,6 +1034,24 @@ impl Store {
                     "recovery mount changed",
                 )?;
                 super::linux::command("umount", &[&root])?;
+            }
+            for ps in &layout.parity_sets {
+                if durable.contains(&ps.fs_uuid) {
+                    if activation::parity_unresolved_scrub(&self.journal, pool, &ps.home_id) {
+                        continue;
+                    }
+                    super::parity::session::reopen(&self.journal, pool, ps)?;
+                }
+            }
+            for fm in &layout.fast_mirrors {
+                if durable.contains(&fm.fs_uuid) {
+                    let root = super::ssd_tier::fast_mirror_mount_path(pool, &fm.home_id);
+                    if super::linux::mounted(&root, &fm.fs_uuid, 5)?
+                        && activation::option(&root, "ro")?
+                    {
+                        super::linux::command("mount", &["-o", "remount,rw", &root])?;
+                    }
+                }
             }
             self.activate(pool, false)?;
         }

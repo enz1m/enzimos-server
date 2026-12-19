@@ -971,6 +971,7 @@ impl Store {
         self.journal.append(&log(&expected.pool), &event())?;
         // R8: evict destroyed pool's cached preview snapshot immediately on tombstone.
         evict_cached_layout_snapshot(&expected.pool);
+        super::parity::session::retire_pool(&expected.pool);
         super::boundary("tombstone", expected.generation);
         Ok(())
     }

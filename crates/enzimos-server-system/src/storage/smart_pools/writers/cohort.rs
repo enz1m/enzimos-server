@@ -14,6 +14,7 @@ struct Registry {
     /// within the same Smart Pool can be edited concurrently without cross-blocking.
     active: BTreeMap<(String, String), Arc<Cohort>>,
     generation: BTreeMap<String, u64>,
+    home_generation: BTreeMap<(String, String), u64>,
 }
 impl Registry {
     fn version(&self, pool: &str) -> u64 {
@@ -34,10 +35,30 @@ impl Registry {
             && self.version(pool) == prior
             && !self.active.keys().any(|(p, _)| p == pool)
     }
-    fn unchanged_home(&self, pool: &str, area: &str, prior: u64) -> bool {
-        prior != u64::MAX
-            && self.version(pool) == prior
-            && !self.active.contains_key(&(pool.to_owned(), area.to_owned()))
+    fn home_version(&self, pool: &str, area: &str) -> (u64, u64) {
+        (
+            self.version(pool),
+            self.home_generation
+                .get(&(pool.into(), area.into()))
+                .copied()
+                .unwrap_or_default(),
+        )
+    }
+    fn invalidate_home(&mut self, pool: &str, area: &str) {
+        let key = (pool.to_owned(), area.to_owned());
+        let n = self.home_generation.entry(key.clone()).or_default();
+        *n = n.saturating_add(1);
+        if let Some(c) = self.active.get(&key) {
+            c.gate.lock().unwrap_or_else(|e| e.into_inner()).fence();
+        }
+    }
+    fn unchanged_home(&self, pool: &str, area: &str, prior: (u64, u64)) -> bool {
+        prior.0 != u64::MAX
+            && prior.1 != u64::MAX
+            && self.home_version(pool, area) == prior
+            && !self
+                .active
+                .contains_key(&(pool.to_owned(), area.to_owned()))
     }
 }
 static POOLS: LazyLock<Mutex<Registry>> = LazyLock::new(Default::default);
@@ -122,6 +143,13 @@ pub(crate) fn fence(pool: &str) {
         .invalidate(pool);
 }
 
+pub(crate) fn fence_home(pool: &str, area: &str) {
+    POOLS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .invalidate_home(pool, area);
+}
+
 /// Keep the in-memory loss observation effective across an offline scrub,
 /// even if both paths return and the incident journal could not be written.
 pub(super) fn offline_generation(pool: &str) -> Result<u64> {
@@ -159,7 +187,7 @@ impl Store {
                     .contains_key(&(base.pool.clone(), area.to_owned())),
                 "previous writer cohort remains for home",
             )?;
-            pools.version(&base.pool)
+            pools.home_version(&base.pool, area)
         };
         let revision = self.open_writer_epoch(base, area)?;
         let grant_epoch = self.grant_epoch()?;
@@ -275,7 +303,7 @@ impl Cohort {
             folder.area == self.area && layout.folders.contains(folder),
             "writer folder changed",
         )?;
-        super::super::audit::initial_acl(&self.revision.pool, folder)?;
+        super::super::audit::initial_acl(&self.revision.pool, &layout, folder)?;
         self.validate(store)?;
         self.gate
             .lock()
@@ -313,18 +341,56 @@ impl Cohort {
             l.writer_epoch_for(&self.area) == Some(self.epoch.as_str()),
             "stale writer capability",
         )?;
+        match super::WriterHome::resolve(&l, &self.area) {
+            Some(super::WriterHome::ParitySet { home_id, .. }) => {
+                let ps = l
+                    .parity_sets
+                    .iter()
+                    .find(|p| p.home_id == home_id)
+                    .ok_or_else(|| invalid("parity writer home offline"))?;
+                super::super::parity::validate_parity_for_smb(store, pool, &l, ps)?;
+                return Ok(l);
+            }
+            Some(super::WriterHome::FastMirror { home_id, .. }) => {
+                let fm = l
+                    .fast_mirrors
+                    .iter()
+                    .find(|f| f.home_id == home_id)
+                    .ok_or_else(|| invalid("FastMirror writer home offline"))?;
+                super::super::ssd_tier::validate_fast_mirror_for_smb(pool, fm, &store.journal)?;
+                return Ok(l);
+            }
+            Some(super::WriterHome::Area { .. }) => {}
+            None => return Err(invalid("writer home offline")),
+        }
         activation::writable(pool, &l)?;
         let a = l
             .areas
             .iter()
             .find(|a| a.fs_uuid == self.area)
             .ok_or_else(|| invalid("writer area offline"))?;
+        let root = activation::path(pool, &self.area);
+        if let Some(ca) = super::cache_attachment_for_home(&l, &self.area)
+            && matches!(
+                ca.ownership,
+                super::super::ssd_tier::CacheOwnership::Attached { .. }
+            )
+        {
+            require(super::eligible(&l, a), "ineligible cached writer area")?;
+            let m = l
+                .members
+                .iter()
+                .find(|m| a.legs.contains(&m.records_guid))
+                .ok_or_else(|| invalid("missing cached area origin member"))?;
+            let origin_lv = activation::lv_path(pool, m, &self.area);
+            super::super::ssd_tier::validate_cache_for_smb(pool, ca, &origin_lv, &root)?;
+            return Ok(l);
+        }
         let v = activation::probe(pool, &l, a)?;
         require(
             super::eligible(&l, a) && v.status.writable && v.bindings == a.devices,
             "writer device changed",
         )?;
-        let root = activation::path(pool, &self.area);
         let allowed_refs: Vec<&str> = v.paths.iter().map(String::as_str).collect();
         require(
             super::super::readiness::verify_mount_backing_device_in_set(&root, &allowed_refs)?,
@@ -338,23 +404,35 @@ impl Cohort {
     pub fn complete(&self, store: &Store, ticket: Ticket, release: impl FnOnce()) -> Result<()> {
         let pool = &self.revision.pool;
         let verified = (|| {
-            let root = activation::path(pool, &self.area);
+            let pre_layout = store.verified_layout(pool)?;
+            let root = super::home_mount_path(pool, &pre_layout, &self.area)?;
             command("btrfs", &["filesystem", "sync", &root])?;
             let layout = self.validate(store)?;
-            let a = layout
-                .areas
-                .iter()
-                .find(|a| a.fs_uuid == self.area)
-                .ok_or_else(|| invalid("missing completion area"))?;
-            growth_check(pool, &layout, a)?;
-            store.check_loss(pool)
+            match super::WriterHome::resolve(&layout, &self.area) {
+                Some(super::WriterHome::Area { .. }) => {
+                    if !super::home_has_attached_cache(&layout, &self.area) {
+                        let a = layout
+                            .areas
+                            .iter()
+                            .find(|a| a.fs_uuid == self.area)
+                            .ok_or_else(|| invalid("missing completion area"))?;
+                        growth_check(pool, &layout, a)?;
+                    }
+                    store.check_loss(pool)
+                }
+                Some(super::WriterHome::ParitySet { .. }) => store.check_loss(pool),
+                Some(super::WriterHome::FastMirror { .. }) => Ok(()),
+                None => Err(invalid("missing completion writer home")),
+            }
         })();
         let mut gate = self
             .gate
             .lock()
             .map_err(|_| unavailable("writer gate unavailable"))?;
         if let Err(e) = verified {
-            gate.fence();
+            if !super::super::parity::pending(&e) {
+                gate.fence();
+            }
             let _ = gate.finish(ticket, &self.epoch, || {});
             return Err(e);
         }
@@ -433,11 +511,7 @@ impl Cohort {
 
     /// Pool-wide clean shutdown verifying EVERY durable writer home before clearing ANY epoch
     /// (Blocker fix — never lets home A's shutdown clear unverified sibling B's durable epoch!).
-    fn clean_shutdown_pool(
-        pool: &str,
-        cohorts: &[Arc<Cohort>],
-        mount: IntentMount,
-    ) -> Result<()> {
+    fn clean_shutdown_pool(pool: &str, cohorts: &[Arc<Cohort>], mount: IntentMount) -> Result<()> {
         require(!cohorts.is_empty(), "empty shutdown cohort list")?;
         let mut closed_folders: Vec<(String, std::collections::BTreeSet<String>)> = Vec::new();
         for c in cohorts {
@@ -503,6 +577,22 @@ impl Cohort {
                 "clean close remount failed",
             )?;
             if durable.contains(&a.fs_uuid) {
+                if let Some(ca) = super::cache_attachment_for_home(&layout, &a.fs_uuid)
+                    && matches!(
+                        ca.ownership,
+                        super::super::ssd_tier::CacheOwnership::Attached { .. }
+                    )
+                {
+                    let m = layout
+                        .members
+                        .iter()
+                        .find(|m| a.legs.contains(&m.records_guid))
+                        .ok_or_else(|| invalid("missing cached area origin member"))?;
+                    let origin_lv = activation::lv_path(pool, m, &a.fs_uuid);
+                    super::super::ssd_tier::validate_cache_for_smb(pool, ca, &origin_lv, &root)?;
+                    verified.insert(a.fs_uuid.clone());
+                    continue;
+                }
                 let live = activation::probe(pool, &layout, a)?;
                 require(
                     super::eligible(&layout, a)
@@ -549,6 +639,33 @@ impl Cohort {
                 command("btrfs", &["device", "stats", "-c", &root])?;
                 verified.insert(a.fs_uuid.clone());
             }
+        }
+        for ps in &layout.parity_sets {
+            if !durable.contains(&ps.fs_uuid) {
+                continue;
+            }
+            super::super::parity::session::sync_readonly(&store.journal, pool, ps)?;
+            super::super::parity::validate_parity_for_smb(&store, pool, &layout, ps)?;
+            verified.insert(ps.fs_uuid.clone());
+        }
+        for fm in &layout.fast_mirrors {
+            if !durable.contains(&fm.fs_uuid) {
+                continue;
+            }
+            let root = super::super::ssd_tier::fast_mirror_mount_path(pool, &fm.home_id);
+            require(
+                super::super::linux::mounted(&root, &fm.fs_uuid, 5)?,
+                "FastMirror home unmounted before clean close",
+            )?;
+            command("btrfs", &["filesystem", "sync", &root])?;
+            command("mount", &["-o", "remount,ro", &root])?;
+            require(
+                super::super::linux::mounted(&root, &fm.fs_uuid, 5)?
+                    && activation::option(&root, "ro")?,
+                "FastMirror clean close remount failed",
+            )?;
+            super::super::ssd_tier::validate_fast_mirror_for_smb(pool, fm, &store.journal)?;
+            verified.insert(fm.fs_uuid.clone());
         }
         // CRITICAL BLOCKER FIX: require EVERY durable writer home verified BEFORE clearing ANY epoch!
         super::require_all_durable_homes_verified(&durable, &verified)?;
@@ -614,11 +731,24 @@ pub fn shutdown(mount: IntentMount) {
             );
         }
     }
+    if let Err(e) = super::super::parity::session::shutdown(mount) {
+        tracing::warn!(%e,"parity session close incomplete");
+    }
 }
 
 fn growth_check(pool: &str, l: &Layout, a: &super::Area) -> Result<()> {
     let (_, live) = super::growth::measure(pool, l, a)?;
     require(live.bindings == a.devices, "completion geometry changed")
+}
+
+#[test]
+fn home_fence_interrupts_pending_admission_without_invalidating_siblings() {
+    let mut registry = Registry::default();
+    let first = registry.home_version("pool", "first");
+    let sibling = registry.home_version("pool", "sibling");
+    registry.invalidate_home("pool", "first");
+    assert!(!registry.unchanged_home("pool", "first", first));
+    assert!(registry.unchanged_home("pool", "sibling", sibling));
 }
 
 #[test]
@@ -675,7 +805,8 @@ impl Cohort {
             {
                 preferred = preferred.saturating_add(super::growth::QUANTUM);
             }
-            let mut decision = budget::assess(pool, &layout, &self.area, charge, preferred, &held)?;
+            let mut decision =
+                budget::checked_assess(store, pool, &layout, &self.area, charge, preferred, &held)?;
             if let Capacity::Grow(delta) = decision {
                 // A scheduled turn has no permit yet. All earlier completions
                 // have completed their VFS callbacks. No waiting under Store.
@@ -714,7 +845,7 @@ impl Cohort {
                         .map_err(|_| unavailable("load accounting unavailable"))?
                         .elapsed(start.elapsed());
                     tracing::info!(%pool, delta, millis = start.elapsed().as_millis() as u64,"Smart writer growth");
-                    budget::assess(pool, &next, &self.area, charge, 0, &held)
+                    budget::checked_assess(store, pool, &next, &self.area, charge, 0, &held)
                 })();
                 if grown.is_err() || matches!(grown, Ok(Capacity::Grow(_))) {
                     fence(pool);
@@ -745,6 +876,7 @@ impl Cohort {
                 return channel.refuse(reason);
             }
         };
+        let mut returned = false;
         let outcome = (|| {
             let flight = {
                 let gate = self
@@ -760,11 +892,13 @@ impl Cohort {
                 channel.permit()?
             };
             let completion = flight.wait()?;
+            returned = true;
             self.worker
                 .lock()
                 .map_err(|_| unavailable("worker unavailable"))?
                 .take();
             super::super::pause("in-flight");
+            super::super::failpoint("post-permit-health")?;
             require(
                 self.authorize(store, &request)? == binding,
                 "share or account changed",
@@ -773,10 +907,24 @@ impl Cohort {
             self.complete(store, ticket, || receipt = Some(completion.complete()))?;
             receipt.ok_or_else(|| invalid("missing VFS decision"))?
         })();
-        if outcome.is_err() {
-            // Uncertain worker state. A missing completion cannot release
-            // an active charge. Require withdrawal and verification.
-            fence(&self.revision.pool);
+        if let Err(e) = &outcome {
+            let pool = &self.revision.pool;
+            let pending = returned && super::super::parity::pending(e);
+            if !pending {
+                fence_home(pool, &self.area);
+            }
+            if returned {
+                let mut gate = self
+                    .gate
+                    .lock()
+                    .map_err(|_| unavailable("writer gate unavailable"))?;
+                if !gate.drained() {
+                    let _ = gate.finish(ticket, &self.epoch, || {});
+                }
+            }
+            if !pending {
+                super::super::parity::session::fault_by_fs(&store.journal, pool, &self.area)?;
+            }
         }
         outcome
     }
@@ -804,9 +952,10 @@ impl Pending {
             let store = Store::for_dispatch(mount)?;
             let (id, folder) = readiness::bound_folder(&client.request().folder)?;
             require(&id == pool, "folder moved while queued")?;
+            let layout = store.verified_layout(pool)?;
             let cost = client
                 .request()
-                .displacement(|| super::super::audit::displacement(pool, &folder))?;
+                .displacement(|| super::super::audit::displacement(pool, &layout, &folder))?;
             Ok((store, cost))
         })();
         let (mut store, cost) = match prepared {

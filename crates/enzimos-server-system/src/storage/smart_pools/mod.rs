@@ -156,6 +156,15 @@ fn failpoint(_name: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(all(feature = "m0-guest", debug_assertions, not(test)))]
+fn failpoint_sticky(_name: &str) -> Result<()> {
+    if std::path::Path::new(&format!("/root/spf/fail-{_name}")).exists() {
+        boundary("injected", 0);
+        return Err(unavailable("injected persistent failure"));
+    }
+    Ok(())
+}
+
 fn invalid(detail: impl ToString) -> Refusal {
     Refusal("smart-record-invalid", detail.to_string())
 }

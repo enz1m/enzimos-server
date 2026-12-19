@@ -378,6 +378,25 @@ pub(super) fn stop_pool(pool: &str) -> Result<()> {
     result
 }
 
+// Cache transitions require all old exports of this home to be gone before switching devices.
+pub(super) fn detach_area_folders(layout: &Layout, area: &str) -> Result<()> {
+    for f in layout.folders.iter().filter(|f| f.area == area) {
+        let path = target(&layout.name, &f.name);
+        require(
+            !published(&f.id)? && super::linux::inactive(&f.id)?,
+            "folder still active",
+        )?;
+        if mounted(&path, &f.area, f.subvolume_id)? {
+            command("umount", &[&path])?;
+            require(
+                !mounted(&path, &f.area, f.subvolume_id)?,
+                "folder still mounted",
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// Never use a lazy unmount. An old consumer pinning a folder blocks
 /// verification even after Samba accepted a close-share request.
 pub(super) fn detach_folders(layout: &Layout) -> Result<()> {
@@ -501,7 +520,23 @@ impl Store {
                 users.insert(uid.clone(), grant.name_at_grant.clone());
             }
         }
-        let (source, allowed_devs, is_parity) = if let Some(a) =
+        let publish = || self.publish_home(revision, layout, f, users);
+        if let Some(ps) = layout.parity_sets.iter().find(|p| p.fs_uuid == f.area) {
+            super::parity::session::validate(&self.journal, &revision.pool, ps, publish)
+        } else {
+            publish()
+        }
+    }
+
+    fn publish_home(
+        &self,
+        revision: &Revision,
+        layout: &Layout,
+        f: &Folder,
+        users: BTreeMap<String, String>,
+    ) -> Result<()> {
+        let id = f.id.as_str();
+        let (source, allowed_devs) = if let Some(a) =
             layout.areas.iter().find(|a| a.fs_uuid == f.area)
         {
             let home = super::activation::path(&revision.pool, &f.area);
@@ -509,7 +544,10 @@ impl Store {
             let bare_id = a.fs_uuid.replace('-', "");
             if let Some(ca) = layout.cache_attachments.iter().find(|c| {
                 (c.home_id == bare_id || c.home_id == a.fs_uuid)
-                    && matches!(c.ownership, super::ssd_tier::CacheOwnership::Attached { .. })
+                    && matches!(
+                        c.ownership,
+                        super::ssd_tier::CacheOwnership::Attached { .. }
+                    )
             }) {
                 let dm = format!(
                     "/dev/mapper/{}",
@@ -519,7 +557,7 @@ impl Store {
                     verify_mount_backing_device_in_set(&home, &[dm.as_str()])?,
                     "cached area root backing device mismatch",
                 )?;
-                (dm.clone(), vec![dm], true)
+                (dm.clone(), vec![dm])
             } else {
                 let verified = super::activation::probe(&revision.pool, layout, a)?;
                 require(verified.status.readable, "unreadable folder")?;
@@ -528,14 +566,17 @@ impl Store {
                     verify_mount_backing_device_in_set(&home, &allowed_refs)?,
                     "area root backing device mismatch",
                 )?;
-                (verified.source, verified.paths, false)
+                (verified.source, verified.paths)
             }
         } else if let Some(ps) = layout.parity_sets.iter().find(|ps| ps.fs_uuid == f.area) {
             let home = super::parity::mount_path(&revision.pool, &ps.home_id);
             require(mounted(&home, &f.area, 5)?, "parity set unavailable")?;
             let dev = if let Some(ca) = layout.cache_attachments.iter().find(|c| {
                 c.home_id == ps.home_id
-                    && matches!(c.ownership, super::ssd_tier::CacheOwnership::Attached { .. })
+                    && matches!(
+                        c.ownership,
+                        super::ssd_tier::CacheOwnership::Attached { .. }
+                    )
             }) {
                 format!(
                     "/dev/mapper/{}",
@@ -548,12 +589,8 @@ impl Store {
                 verify_mount_backing_device_in_set(&home, &[dev.as_str()])?,
                 "parity root backing device mismatch",
             )?;
-            (dev.clone(), vec![dev], true)
-        } else if let Some(fm) = layout
-            .fast_mirrors
-            .iter()
-            .find(|fm| fm.fs_uuid == f.area)
-        {
+            (dev.clone(), vec![dev])
+        } else if let Some(fm) = layout.fast_mirrors.iter().find(|fm| fm.fs_uuid == f.area) {
             let home = super::ssd_tier::fast_mirror_mount_path(&revision.pool, &fm.home_id);
             require(mounted(&home, &f.area, 5)?, "fast mirror unavailable")?;
             let md = super::ssd_tier::fast_mirror_md_path(&revision.pool, &fm.home_id);
@@ -561,15 +598,18 @@ impl Store {
                 verify_mount_backing_device_in_set(&home, &[md.as_str()])?,
                 "fast mirror root backing device mismatch",
             )?;
-            (md.clone(), vec![md], true)
+            (md.clone(), vec![md])
         } else {
             return Err(invalid("missing home"));
         };
         let allowed_refs: Vec<&str> = allowed_devs.iter().map(String::as_str).collect();
-        let editors = if !is_parity
-            && editing_available()
+        let editors = if editing_available()
             && super::writers::cohort::Cohort::lookup_home(&revision.pool, &f.area).is_some_and(
-                |c| c.head().is_ok_and(|h| h == *revision) && c.area == f.area && c.permits_folder(id),
+                |c| {
+                    c.head().is_ok_and(|h| h == *revision)
+                        && c.area == f.area
+                        && c.permits_folder(id)
+                },
             ) {
             f.grants
                 .iter()
@@ -717,12 +757,11 @@ pub(super) fn verify_mount_backing_device_in_set(
     if allowed_devs.is_empty() {
         return Ok(false);
     }
-    let src_out = command("findmnt", &["-rn", "-o", "SOURCE", "--mountpoint", mount_dir])?;
-    let raw_src = src_out
-        .lines()
-        .next()
-        .map(str::trim)
-        .unwrap_or_default();
+    let src_out = command(
+        "findmnt",
+        &["-rn", "-o", "SOURCE", "--mountpoint", mount_dir],
+    )?;
+    let raw_src = src_out.lines().next().map(str::trim).unwrap_or_default();
     let actual_dev = raw_src.split('[').next().unwrap_or(raw_src).trim();
     if actual_dev.is_empty() {
         return Ok(false);
@@ -774,10 +813,7 @@ pub(super) fn validate(
                 && layout.writer_epoch_for(&folder.area).is_none()
                 && !names.is_empty()
                 && names.iter().all(|name| users.values().any(|n| n == name))
-                && layout
-                    .areas
-                    .iter()
-                    .any(|a| a.fs_uuid == folder.area && super::writers::eligible(layout, a)),
+                && super::writers::home_eligible_static(layout, &folder.area),
             "SMB editing unavailable",
         )?;
     }
@@ -966,19 +1002,12 @@ pub(super) fn writer_binding(
             && layout.writer_epoch_for(&f.area).is_some(),
         "stale writer binding",
     )?;
-    if let Some(area) = layout.areas.iter().find(|a| a.fs_uuid == f.area) {
-        let allowed = layout
-            .members
-            .iter()
-            .filter(|m| area.legs.contains(&m.records_guid))
-            .map(|m| super::activation::lv_path(&head.pool, m, &area.fs_uuid))
-            .collect::<Vec<_>>();
-        let allowed_refs = allowed.iter().map(String::as_str).collect::<Vec<_>>();
-        require(
-            verify_mount_backing_device_in_set(&target(&layout.name, &f.name), &allowed_refs)?,
-            "export backing device mismatch",
-        )?;
-    }
+    let allowed = super::writers::home_expected_backing_devs(&head.pool, layout, &f.area)?;
+    let allowed_refs = allowed.iter().map(String::as_str).collect::<Vec<_>>();
+    require(
+        verify_mount_backing_device_in_set(&target(&layout.name, &f.name), &allowed_refs)?,
+        "export backing device mismatch",
+    )?;
     let account = nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(request.uid))
         .map_err(unavailable)?
         .ok_or_else(|| invalid("missing Unix identity"))?;
@@ -1172,6 +1201,47 @@ impl Export {
             "folder isolation incomplete",
         )
     }
+}
+
+pub(super) fn withdraw_home(pool: &str, area: &str) -> Result<()> {
+    if !Path::new(ROOT).try_exists().map_err(unavailable)? {
+        return Ok(());
+    }
+    let ids = {
+        let _lock = runtime()?;
+        let mut ids = markers(".export")?;
+        ids.extend(tracked()?);
+        ids
+    };
+    let mut result = Ok(());
+    for id in ids {
+        let isolate = || {
+            let record: Export = super::records::decode(
+                &std::fs::read(format!("{ROOT}/{id}.export")).map_err(unavailable)?,
+            )?;
+            if record.pool != pool || record.area != area {
+                return Ok(());
+            }
+            let stop_result = stop(&id);
+            record.isolate(false)?;
+            stop_result?;
+            require(
+                !published(&id)? && super::linux::inactive(&id)?,
+                "parity export still active",
+            )?;
+            let path = target(&record.name, &record.folder);
+            if mounted(&path, area, record.sub)? {
+                command("umount", &[&path])?;
+                require(
+                    !mounted(&path, area, record.sub)?,
+                    "parity export still mounted",
+                )?;
+            }
+            Ok(())
+        };
+        result = isolate().and(result);
+    }
+    result
 }
 
 pub(super) fn protect_exports(pool: &str, detach: bool) -> Result<()> {

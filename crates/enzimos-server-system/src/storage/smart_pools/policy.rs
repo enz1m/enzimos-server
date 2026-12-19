@@ -231,16 +231,13 @@ impl LayoutPolicy {
     }
 
     /// True when this policy can host qualified VFS-admitted SMB editing.
-    /// Part (a): Safe (2-copy), Super safe (3-copy raid1c3), and bare Unsafe (1-disk).
-    /// Parity, FastMirror, and SSD-cached homes are enabled in Part (b).
     pub fn supports_smb_editing(&self, active_legs: usize) -> bool {
-        if self.cache.is_some() {
-            return false;
-        }
         match self.recipe {
-            Recipe::Copies { n: 2 } => active_legs == 2,
-            Recipe::Copies { n: 3 } => active_legs == 3,
+            Recipe::Copies { n: 2 } => self.cache.is_none() && active_legs == 2,
+            Recipe::Copies { n: 3 } => self.cache.is_none() && active_legs == 3,
             Recipe::Single => active_legs == 1,
+            Recipe::Parity { p: 1 } => active_legs >= 3,
+            Recipe::MirrorTail => self.cache.is_none() && active_legs >= 2,
             _ => false,
         }
     }
@@ -747,7 +744,19 @@ mod tests {
             media: MediaFilter::Any,
             cache: None,
         };
-        assert!(!parity.supports_smb_editing(3));
+        assert!(parity.supports_smb_editing(3));
+        assert!(!parity.supports_smb_editing(2));
+
+        let fast_mirror = LayoutPolicy {
+            recipe: Recipe::MirrorTail,
+            scope: DiskScope::Auto,
+            media: MediaFilter::Any,
+            cache: None,
+        };
+        assert!(fast_mirror.supports_smb_editing(2));
+
+        let striped = LayoutPolicy::from_template(PresetTemplate::Fast);
+        assert!(!striped.supports_smb_editing(2));
     }
 
     #[test]

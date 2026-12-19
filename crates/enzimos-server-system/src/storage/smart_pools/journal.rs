@@ -177,6 +177,19 @@ impl Journal {
         Ok(())
     }
 
+    pub(super) fn consume(&self, name: &str) -> Result<bool> {
+        self.check()?;
+        let path = self.path(name);
+        match std::fs::remove_file(&path) {
+            Ok(()) => {
+                sync_parent(&path)?;
+                Ok(true)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(unavailable(e)),
+        }
+    }
+
     fn path(&self, name: &str) -> PathBuf {
         let base = PathBuf::from(format!("/proc/self/fd/{}", self.root.as_raw_fd()));
         base.join(self.staging.as_deref().unwrap_or("")).join(name)
@@ -433,7 +446,35 @@ impl Journal {
                 .open(&tmp)?;
             f.write_all(&bytes)?;
             f.sync_all()?;
+            #[cfg(all(feature = "m0-guest", debug_assertions, not(test)))]
+            if name.contains("parity-scrub-")
+                && super::failpoint_sticky("parity-scrub-marker-persist").is_err()
+            {
+                return Err(std::io::Error::other(
+                    "injected parity scrub marker persist failure before rename",
+                ));
+            }
+            #[cfg(all(feature = "m0-guest", debug_assertions, not(test)))]
+            let proof = name.contains("parity-scrub-")
+                && serde_json::from_slice::<serde_json::Value>(&bytes[64..])
+                    .is_ok_and(|v| v["verified"].is_u64() && v["open"] == true);
+            #[cfg(all(feature = "m0-guest", debug_assertions, not(test)))]
+            if proof {
+                super::pause("parity-before-rename");
+            }
             std::fs::rename(&tmp, &path)?;
+            #[cfg(all(feature = "m0-guest", debug_assertions, not(test)))]
+            if proof {
+                super::pause("parity-before-parent-sync");
+            }
+            #[cfg(all(feature = "m0-guest", debug_assertions, not(test)))]
+            if name.contains("fast-mirror-authority-")
+                && super::failpoint_sticky("fm-authority-after-rename-before-parent-sync").is_err()
+            {
+                return Err(std::io::Error::other(
+                    "injected parent-dir sync failure after authority rename",
+                ));
+            }
             File::open(path.parent().unwrap())?.sync_all()
         };
         if let Err(e) = write() {

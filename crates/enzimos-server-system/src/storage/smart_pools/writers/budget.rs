@@ -84,8 +84,12 @@ pub fn assess_fixed_space(t: FixedSpaceTelemetry, charge: Charge) -> Result<Capa
     )?;
     // Metadata safety floor: global_reserve + max(8 MiB floor, charge.metadata + 8 MiB slack).
     let meta_floor = 8 * MIB;
-    let (_free_meta_usable, meta_deficit) =
-        metadata_budget(t.free_metadata, t.global_reserve, meta_floor, charge.metadata)?;
+    let (_free_meta_usable, meta_deficit) = metadata_budget(
+        t.free_metadata,
+        t.global_reserve,
+        meta_floor,
+        charge.metadata,
+    )?;
     let meta_unalloc_needed = if meta_deficit == 0 {
         0
     } else {
@@ -226,6 +230,23 @@ pub fn assess_fixed_home(
     Ok(result)
 }
 
+pub(super) fn checked_assess(
+    store: &super::Store,
+    pool: &str,
+    layout: &Layout,
+    area: &str,
+    charge: Charge,
+    preferred: u64,
+    held: &BTreeMap<String, u64>,
+) -> Result<Capacity> {
+    let probe = || assess(pool, layout, area, charge, preferred, held);
+    if let Some(ps) = layout.parity_sets.iter().find(|p| p.fs_uuid == area) {
+        super::super::parity::session::validate(&store.journal, pool, ps, probe)
+    } else {
+        probe()
+    }
+}
+
 pub fn assess(
     pool: &str,
     layout: &Layout,
@@ -234,6 +255,32 @@ pub fn assess(
     preferred: u64,
     held: &BTreeMap<String, u64>,
 ) -> Result<Capacity> {
+    require(
+        super::home_eligible_static(layout, area),
+        "ineligible writer layout",
+    )?;
+    match super::WriterHome::resolve(layout, area) {
+        Some(super::WriterHome::ParitySet { home_id, .. }) => {
+            let mount_dir = super::super::parity::mount_path(pool, &home_id);
+            require(
+                super::super::linux::mounted(&mount_dir, area, 5)?
+                    && activation::option(&mount_dir, "rw")?,
+                "parity writer home not writable",
+            )?;
+            return assess_fixed_home(pool, area, &mount_dir, charge);
+        }
+        Some(super::WriterHome::FastMirror { home_id, .. }) => {
+            let mount_dir = super::super::ssd_tier::fast_mirror_mount_path(pool, &home_id);
+            require(
+                super::super::linux::mounted(&mount_dir, area, 5)?
+                    && activation::option(&mount_dir, "rw")?,
+                "FastMirror writer home not writable",
+            )?;
+            return assess_fixed_home(pool, area, &mount_dir, charge);
+        }
+        Some(super::WriterHome::Area { .. }) => {}
+        None => return Err(invalid("unknown writer home")),
+    }
     let home = layout
         .areas
         .iter()
@@ -241,8 +288,13 @@ pub fn assess(
         .ok_or_else(|| invalid("unknown writer home"))?;
     require(eligible(layout, home), "ineligible writer layout")?;
     activation::writable(pool, layout)?;
-    if !super::is_growable_area(home) {
-        return assess_fixed_home(pool, &home.fs_uuid, &activation::path(pool, &home.fs_uuid), charge);
+    if !super::is_growable_area(home) || super::home_has_attached_cache(layout, &home.fs_uuid) {
+        return assess_fixed_home(
+            pool,
+            &home.fs_uuid,
+            &activation::path(pool, &home.fs_uuid),
+            charge,
+        );
     }
     let (space, live) = growth::measure(pool, layout, home)?;
     require(live.bindings == home.devices, "changed writer devices")?;
@@ -452,7 +504,7 @@ impl super::Store {
                     && super::cohort::Cohort::lookup_home(&current.pool, area).is_none(),
                 "admission must drain before growth",
             )?;
-            match assess(&current.pool, &layout, area, charge, goal, held)? {
+            match checked_assess(self, &current.pool, &layout, area, charge, goal, held)? {
                 Capacity::Ready => return Ok(Preparation::Ready(current)),
                 Capacity::Full => return Ok(Preparation::Full),
                 Capacity::Grow(delta) => {
@@ -713,14 +765,20 @@ fn fixed_home_budget_accounts_for_dup_without_double_counting_and_fails_closed()
         metadata: 2 * MIB,
         allocate: true,
     };
-    assert_eq!(assess_fixed_space(base, c_over_data).unwrap(), Capacity::Full);
+    assert_eq!(
+        assess_fixed_space(base, c_over_data).unwrap(),
+        Capacity::Full
+    );
 
     // Metadata pressure exhausting unallocated bytes -> Capacity::Full.
     let tight_meta = FixedSpaceTelemetry {
         unallocated_bytes: 80 * MIB,
         ..base
     };
-    assert_eq!(assess_fixed_space(tight_meta, c_fit).unwrap(), Capacity::Full);
+    assert_eq!(
+        assess_fixed_space(tight_meta, c_fit).unwrap(),
+        Capacity::Full
+    );
 
     // Unknown/invalid telemetry -> fails closed with Err!
     let bad = FixedSpaceTelemetry {

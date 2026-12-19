@@ -645,10 +645,12 @@ export function computeLocalPreview(input: {
           : null;
       const noCache = !policy.cache || policy.cache.members.length === 0;
       const supportsSmbEdit =
-        noCache &&
-        ((recipe.kind === "copies" && recipe.n === 2 && k === 2) ||
-          (recipe.kind === "copies" && recipe.n === 3 && k === 3) ||
-          (recipe.kind === "single" && k === 1));
+        (noCache &&
+          ((recipe.kind === "copies" && recipe.n === 2 && k === 2) ||
+            (recipe.kind === "copies" && recipe.n === 3 && k === 3) ||
+            (recipe.kind === "fastMirror" && k >= 2))) ||
+        (recipe.kind === "single" && k === 1) ||
+        (recipe.kind === "parity" && recipe.p === 1 && k >= 3);
       const smbEditingBecomesReadonly = currentFolder.smbEditingActive && !supportsSmbEdit;
       const removing = [...curSet].some((g) => !tgtSet.has(g));
       const beforeK = Math.max(1, currentFolder.participatingMembers.length);
