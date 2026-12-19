@@ -49,6 +49,8 @@ struct Plan {
     storage: storage::Storage,
     parent: Option<lan::Parent>,
     secret_versions: Secrets,
+    #[serde(default)]
+    confirmed_reuse: std::collections::BTreeSet<String>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Retained {
@@ -58,6 +60,8 @@ struct Retained {
 #[derive(Clone, Serialize, Deserialize)]
 struct Record {
     prior: Option<Retained>,
+    #[serde(default)]
+    prior_mounts: BTreeMap<String, std::collections::BTreeSet<String>>,
     #[serde(default)]
     cleanup_pending: bool,
     #[serde(default)]
@@ -123,6 +127,8 @@ struct Request {
     delete_data: bool,
     #[serde(default)]
     previous_definition: bool,
+    #[serde(default)]
+    confirm_reuse: std::collections::BTreeSet<String>,
 }
 
 fn visible(p: &Plan) -> Value {
@@ -218,6 +224,21 @@ fn review(req: Request, actor: &str, session: &str) -> Result<Value> {
     };
     check_ports(&id, &stack, &db)?;
     let (storage, _) = storage::resolve(&id, &stack)?;
+    let old_mounts = old
+        .map(|r| storage::owned_data_mounts(&r.plan.stack))
+        .unwrap_or_default();
+    let reuses = storage::retained_reuses(Path::new(&storage.root), &stack, &old_mounts)?;
+    let unconfirmed = reuses
+        .iter()
+        .filter(|f| !req.confirm_reuse.contains(*f))
+        .cloned()
+        .collect::<Vec<_>>();
+    if !unconfirmed.is_empty() {
+        return Err(format!(
+            "Existing retained data folder requires explicit reuse confirmation: {}",
+            unconfirmed.join(", ")
+        ));
+    }
     let parent = stack
         .lan
         .as_ref()
@@ -295,6 +316,7 @@ fn review(req: Request, actor: &str, session: &str) -> Result<Value> {
         storage,
         parent,
         secret_versions,
+        confirmed_reuse: reuses,
     };
     let ticket = nonce()?;
     let result = json!({"ticket":ticket,"revision":digest(&plan),"plan":visible(&plan),"previous":old.map(|r|visible(&r.plan))});
@@ -357,6 +379,22 @@ fn apply(req: Request, actor: &str, session: &str) -> Result<Value> {
         return Err("App state changed. Review again.".into());
     }
     check_ports(&plan.id, &plan.stack, &db)?;
+    let old_mounts = old
+        .map(|r| storage::owned_data_mounts(&r.plan.stack))
+        .unwrap_or_default();
+    let live_reuses =
+        storage::retained_reuses(Path::new(&plan.storage.root), &plan.stack, &old_mounts)?;
+    let missing_reuse = live_reuses
+        .iter()
+        .filter(|f| !plan.confirmed_reuse.contains(*f))
+        .cloned()
+        .collect::<Vec<_>>();
+    if !missing_reuse.is_empty() {
+        return Err(format!(
+            "Existing retained data folder requires explicit reuse confirmation: {}",
+            missing_reuse.join(", ")
+        ));
+    }
     let _pins = validate(plan, &db)?;
     let mut guard = lock()?;
     if plan.stack.full()
@@ -395,9 +433,13 @@ fn apply(req: Request, actor: &str, session: &str) -> Result<Value> {
     } else {
         None
     };
+    let prior_mounts = old
+        .map(|r| storage::owned_data_mounts(&r.plan.stack))
+        .unwrap_or_default();
     let record = Record {
         prepared: false,
         cleanup_pending: false,
+        prior_mounts,
         prior: old
             .filter(|r| r.plan.stack.full() == review.plan.stack.full())
             .map(|r| Retained {

@@ -405,7 +405,7 @@ pub(super) fn reconcile(r: &mut Record, db: &State) -> Result<()> {
         )?;
         r.status = "preparing".into();
         persist(&lock()?, r)?;
-        storage::prepare(&r.plan, &r.storage_id)?;
+        storage::prepare(&r.plan, &r.storage_id, &r.prior_mounts)?;
         r.prepared = true;
         r.status = "loading images".into();
         persist(&lock()?, r)?;

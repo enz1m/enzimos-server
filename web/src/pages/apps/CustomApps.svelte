@@ -28,6 +28,8 @@
   let accepted=$state(false);
   let deleteData=$state(false);
   let approvedRegistry=$state(false);
+  let pendingReuse=$state<string[]>([]);
+  let confirmedReuse=$state(false);
   let root=$derived(Object.values(draft.services).some(full));
   let registries=$derived([...new Set(Object.values(draft.services).map(s=>s.image.includes("/")?s.image.split("/")[0]:"").filter(v=>v.includes(".")&&!["ghcr.io","docker.io","lscr.io"].includes(v)))]);
   const send=<T,>(action:string,body={})=>api.automation<T>({action:"custom-"+action,...body});
@@ -46,7 +48,7 @@
     existing=item;
     draft=empty();draft.pool=inventory.pools[0]??"";
     if(item){draft.name=item.plan.stack.name;draft.pool=item.plan.stack.pool;draft.dataGib=item.plan.stack.dataGib;}
-    variableNames={};secrets={};notes=[];raw=code=challenge=error="";accepted=approvedRegistry=deleteData=false;review=undefined;mode=next;
+    variableNames={};secrets={};notes=[];raw=code=challenge=error="";accepted=approvedRegistry=deleteData=confirmedReuse=false;pendingReuse=[];review=undefined;mode=next;
   }
   function convert(){
     try{
@@ -62,8 +64,19 @@
     const target=item??existing;
     const base=target?{id:target.id,revision:target.revision}:{};
     existing=target;
-    review=await send<Review>("review",{...base,previous_definition:prior,...(item?{}:{stack:{...draft,registries:approvedRegistry?registries:[]},secrets})});
-    accepted=false;code=challenge="";mode="review";
+    try{
+      review=await send<Review>("review",{...base,previous_definition:prior,...(item?{}:{stack:{...draft,registries:approvedRegistry?registries:[]},secrets,confirm_reuse:confirmedReuse?pendingReuse:[]})});
+      pendingReuse=[];confirmedReuse=false;
+      accepted=false;code=challenge="";mode="review";
+    }catch(e){
+      const msg=e instanceof Error?e.message:"";
+      const prefix="Existing retained data folder requires explicit reuse confirmation: ";
+      if(msg.includes(prefix)){
+        pendingReuse=msg.slice(msg.indexOf(prefix)+prefix.length).split(",").map(s=>s.trim()).filter(Boolean);
+        confirmedReuse=false;
+      }
+      throw e;
+    }
   }
   async function submit(){
     if(!review)return;
@@ -213,6 +226,7 @@
       <label class="line"><input type="checkbox" bind:checked={draft.lan.exposed}/> Allow LAN access to all listening ports, including UDP.</label>
     {/if}
     {#if registries.length}<label class="line"><input type="checkbox" bind:checked={approvedRegistry}/> Also contact {registries.join(", ")} over HTTPS for this review.</label>{/if}
+    {#if pendingReuse.length}<label class="line"><input type="checkbox" bind:checked={confirmedReuse}/> Explicitly reuse existing retained data folder(s): {pendingReuse.join(", ")}.</label>{/if}
     {#if root&&!inventory.enabled}<p role="alert">This stack needs full access. Enroll at the server with Alt+F2.</p>{/if}
     <div class="line"><Badge tone={root?"warning":"neutral"}>{root?"Full access (root)":"Standard"}</Badge><Button variant="primary" disabled={busy||!draft.pool||!draft.name||root&&!inventory.enabled||!!registries.length&&!approvedRegistry} onclick={()=>run(()=>inspect())}>{busy?"Resolving images…":"Contact registries and review"}</Button></div>
   {/if}

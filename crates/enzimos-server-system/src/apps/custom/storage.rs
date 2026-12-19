@@ -189,19 +189,74 @@ pub(super) fn setup(plan: &Plan, existing: Option<&str>) -> Result<String> {
     Ok(current)
 }
 
-// Remember the identity before applying limits so a failed quota operation
-// can be retried without adopting another dataset by name.
-pub(super) fn prepare(plan: &Plan, id: &str) -> Result<()> {
-    let data = &plan.storage;
-    let (kind, uuid) = pool(&StateFiles::system(), &plan.stack.pool)?;
-    if data.pool_uuid != uuid
-        || storage_id(plan)? != id
-        || !storage::mounted_exactly(&StateFiles::system(), &data.dataset, &data.root)
-    {
-        return Err("App data changed before initialization".into());
+pub(super) fn owned_data_mounts(
+    stack: &Stack,
+) -> BTreeMap<String, std::collections::BTreeSet<String>> {
+    let mut out = BTreeMap::new();
+    for (key, s) in &stack.services {
+        let folders = s
+            .mounts
+            .iter()
+            .filter(|m| m.kind == Kind::Data)
+            .map(|m| m.source.clone())
+            .collect::<std::collections::BTreeSet<_>>();
+        if !folders.is_empty() {
+            out.insert(key.clone(), folders);
+        }
     }
-    quota(plan, kind, true)?;
-    let root = crate::safe_fs::open_dir(Path::new(&data.root)).map_err(|_| "Unsafe data path")?;
+    out
+}
+
+pub(super) fn retained_reuses(
+    root: &Path,
+    proposed: &Stack,
+    current_mounts: &BTreeMap<String, std::collections::BTreeSet<String>>,
+) -> Result<std::collections::BTreeSet<String>> {
+    let mut reuses = std::collections::BTreeSet::new();
+    if !root.try_exists().map_err(|_| "App data root unreadable")? {
+        return Ok(reuses);
+    }
+    for (key, s) in &proposed.services {
+        for m in &s.mounts {
+            if m.kind != Kind::Data {
+                continue;
+            }
+            let path = root.join(&m.source);
+            let exists = path
+                .try_exists()
+                .map_err(|_| "Cannot inspect existing app data folder")?;
+            if !exists {
+                continue;
+            }
+            let owned_by_same = current_mounts
+                .get(key)
+                .is_some_and(|folders| folders.contains(&m.source));
+            if !owned_by_same {
+                reuses.insert(m.source.clone());
+            }
+        }
+    }
+    Ok(reuses)
+}
+
+pub(super) fn prepare_folders(
+    root_path: &Path,
+    plan: &Plan,
+    current_mounts: &BTreeMap<String, std::collections::BTreeSet<String>>,
+) -> Result<()> {
+    let reuses = retained_reuses(root_path, &plan.stack, current_mounts)?;
+    let missing = reuses
+        .iter()
+        .filter(|f| !plan.confirmed_reuse.contains(*f))
+        .cloned()
+        .collect::<Vec<_>>();
+    if !missing.is_empty() {
+        return Err(format!(
+            "Existing retained data folder requires explicit reuse confirmation: {}",
+            missing.join(", ")
+        ));
+    }
+    let root = crate::safe_fs::open_dir(root_path).map_err(|_| "Unsafe data path")?;
     for (key, s) in &plan.stack.services {
         let uid = plan.users[key];
         for m in &s.mounts {
@@ -214,6 +269,25 @@ pub(super) fn prepare(plan: &Plan, id: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+// Remember the identity before applying limits so a failed quota operation
+// can be retried without adopting another dataset by name.
+pub(super) fn prepare(
+    plan: &Plan,
+    id: &str,
+    current_mounts: &BTreeMap<String, std::collections::BTreeSet<String>>,
+) -> Result<()> {
+    let data = &plan.storage;
+    let (kind, uuid) = pool(&StateFiles::system(), &plan.stack.pool)?;
+    if data.pool_uuid != uuid
+        || storage_id(plan)? != id
+        || !storage::mounted_exactly(&StateFiles::system(), &data.dataset, &data.root)
+    {
+        return Err("App data changed before initialization".into());
+    }
+    quota(plan, kind, true)?;
+    prepare_folders(Path::new(&data.root), plan, current_mounts)
 }
 
 fn check_no_nested_mounts(root: &Path, dataset: &str, mountinfo: &str) -> Result<()> {
@@ -428,5 +502,143 @@ mod tests {
         assert!(check_data_identity((50, 10), (50, 11)).is_ok());
         assert!(check_data_identity((50, 10), (51, 11)).is_err());
         assert!(check_data_identity((50, 10), (50, 10)).is_err());
+    }
+
+    #[test]
+    fn three_revision_retained_folder_requires_explicit_confirmation_before_chown() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let cur_uid = std::fs::metadata(root).unwrap().uid();
+
+        let make_stack = |svc: &str, mounts: Vec<enzimos_server_apps::custom::Mount>| -> Stack {
+            serde_json::from_value(serde_json::json!({
+                "version": 1,
+                "name": "Example",
+                "pool": "tank",
+                "dataGib": 1,
+                "services": {
+                    svc: {
+                        "image": "busybox:1.37",
+                        "mounts": mounts,
+                        "memoryMib": 128,
+                        "pids": 64,
+                        "cpus": 1,
+                        "scratchMib": 32
+                    }
+                }
+            }))
+            .unwrap()
+        };
+        let make_plan = |stack: Stack,
+                         uid: u32,
+                         svc: &str,
+                         confirmed: std::collections::BTreeSet<String>|
+         -> Plan {
+            Plan {
+                policy: 1,
+                id: "c123".into(),
+                previous: String::new(),
+                stack,
+                images: BTreeMap::new(),
+                users: BTreeMap::from([(svc.into(), uid)]),
+                storage: Storage {
+                    pool_uuid: "u".into(),
+                    dataset: "tank/app-c123".into(),
+                    root: root.to_string_lossy().into_owned(),
+                    paths: BTreeMap::new(),
+                    identities: BTreeMap::new(),
+                },
+                parent: None,
+                secret_versions: BTreeMap::new(),
+                confirmed_reuse: confirmed,
+            }
+        };
+
+        // Revision 1: web installs with managed folder `uploads` and writes a sentinel file.
+        let rev1_stack = make_stack(
+            "web",
+            vec![enzimos_server_apps::custom::Mount {
+                kind: Kind::Data,
+                source: "uploads".into(),
+                target: "/uploads".into(),
+                read_only: false,
+            }],
+        );
+        let rev1_plan = make_plan(
+            rev1_stack.clone(),
+            cur_uid,
+            "web",
+            std::collections::BTreeSet::new(),
+        );
+        let empty = BTreeMap::new();
+        assert!(
+            retained_reuses(root, &rev1_stack, &empty)
+                .unwrap()
+                .is_empty()
+        );
+        prepare_folders(root, &rev1_plan, &empty).unwrap();
+        let sentinel = root.join("uploads/sentinel.txt");
+        std::fs::write(&sentinel, b"web-retained-data").unwrap();
+        let dir_meta_before = std::fs::metadata(root.join("uploads")).unwrap();
+        let file_meta_before = std::fs::metadata(&sentinel).unwrap();
+
+        // Revision 2: intervening replacement drops the `uploads` mount.
+        let rev2_stack = make_stack("web", vec![]);
+        let rev2_plan = make_plan(
+            rev2_stack.clone(),
+            cur_uid,
+            "web",
+            std::collections::BTreeSet::new(),
+        );
+        let rev1_mounts = owned_data_mounts(&rev1_stack);
+        assert!(
+            retained_reuses(root, &rev2_stack, &rev1_mounts)
+                .unwrap()
+                .is_empty()
+        );
+        prepare_folders(root, &rev2_plan, &rev1_mounts).unwrap();
+
+        // Revision 3 (unconfirmed): worker tries to mount `uploads` without confirmation.
+        let rev3_stack = make_stack(
+            "worker",
+            vec![enzimos_server_apps::custom::Mount {
+                kind: Kind::Data,
+                source: "uploads".into(),
+                target: "/work".into(),
+                read_only: false,
+            }],
+        );
+        let rev2_mounts = owned_data_mounts(&rev2_stack);
+        let reuses = retained_reuses(root, &rev3_stack, &rev2_mounts).unwrap();
+        assert_eq!(reuses, std::collections::BTreeSet::from(["uploads".into()]));
+
+        let rev3_unconfirmed = make_plan(
+            rev3_stack.clone(),
+            cur_uid.saturating_add(1),
+            "worker",
+            std::collections::BTreeSet::new(),
+        );
+        let err = prepare_folders(root, &rev3_unconfirmed, &rev2_mounts).unwrap_err();
+        assert!(err.contains("uploads") && err.contains("confirmation"));
+        // Verify owner and sentinel contents are completely unchanged.
+        assert_eq!(
+            std::fs::metadata(root.join("uploads")).unwrap().uid(),
+            dir_meta_before.uid()
+        );
+        assert_eq!(
+            std::fs::metadata(&sentinel).unwrap().uid(),
+            file_meta_before.uid()
+        );
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"web-retained-data");
+
+        // Revision 3 (confirmed): explicit confirmation allows prepare_folders to proceed.
+        let rev3_confirmed = make_plan(
+            rev3_stack,
+            cur_uid,
+            "worker",
+            std::collections::BTreeSet::from(["uploads".into()]),
+        );
+        prepare_folders(root, &rev3_confirmed, &rev2_mounts).unwrap();
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"web-retained-data");
     }
 }
