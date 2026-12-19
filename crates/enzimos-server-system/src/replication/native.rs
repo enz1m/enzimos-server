@@ -336,35 +336,30 @@ impl Destination {
 }
 fn token_fields(decoded: &str, name: &str, tx: &Transfer, raw: bool) -> Result<()> {
     let mut fields = std::collections::BTreeMap::new();
-    for (key, value) in decoded
-        .lines()
-        .filter_map(|line| line.trim().split_once(" = "))
-    {
-        if !matches!(
-            key,
-            "object"
-                | "offset"
-                | "bytes"
-                | "toname"
-                | "toguid"
-                | "fromguid"
-                | "rawok"
-                | "compressok"
-                | "largeblockok"
-                | "embedok"
-                | "savedok"
-        ) || fields.insert(key, value).is_some()
-        {
+    // OpenZFS 2.4 zstream token uses dump_nvlist: decimal uint64s,
+    // single-quoted strings and bare presence flags. Reject extra records.
+    for line in decoded.lines().map(str::trim) {
+        let (key, value) = match line.split_once(": ") {
+            Some(("toname", value)) => (
+                "toname",
+                value
+                    .strip_prefix('\'')
+                    .and_then(|v| v.strip_suffix('\''))
+                    .ok_or_else(invalid)?,
+            ),
+            Some((k @ ("object" | "offset" | "bytes" | "toguid" | "fromguid"), v))
+                if v.bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                (k, v)
+            }
+            None if matches!(line, "rawok" | "compressok" | "largeblockok") => (line, ""),
+            _ => return Err(invalid()),
+        };
+        if fields.insert(key, value).is_some() {
             return Err(invalid());
         }
     }
-    let numeric = |key: &str| {
-        let value = fields.get(key).ok_or_else(invalid)?;
-        match value.strip_prefix("0x") {
-            Some(s) => u64::from_str_radix(s, 16).map_err(|_| invalid()),
-            None => number(value),
-        }
-    };
+    let numeric = |key: &str| number(fields.get(key).ok_or_else(invalid)?);
     if fields.get("toname").copied() != Some(name)
         || numeric("toguid")? != tx.end
         || (if fields.contains_key("fromguid") {
@@ -373,8 +368,6 @@ fn token_fields(decoded: &str, name: &str, tx: &Transfer, raw: bool) -> Result<(
             0
         }) != tx.base.unwrap_or_default()
         || fields.contains_key("rawok") != raw
-        || fields.contains_key("savedok")
-        || fields.contains_key("embedok")
         || numeric("object")? == 0
         || numeric("bytes")? == 0
         || numeric("offset")? > i64::MAX as u64
@@ -523,15 +516,28 @@ mod tests {
             created: 9,
         };
         let name = "tank/data@replica-a";
-        let decoded = "object = 0x1\noffset = 0x0\nbytes = 0x20000\ntoname = tank/data@replica-a\ntoguid = 0xf\nfromguid = 0xa\nrawok = true";
+        let decoded = "     fromguid: 10
+     toguid: 15
+     object: 1
+     offset: 0
+     bytes: 131072
+     toname: 'tank/data@replica-a'
+     rawok";
         assert!(token_fields(decoded, name, &t, true).is_ok());
+        let plain = decoded.strip_suffix("     rawok").unwrap();
+        assert!(token_fields(plain, name, &t, false).is_ok());
         assert!(token_fields(decoded, name, &t, false).is_err());
         assert!(token_fields(decoded, "other/data@replica-a", &t, true).is_err());
         for invalid in [
-            decoded.replace("0xf", "0x1"),
-            decoded.replace("0xa", "0x2"),
-            format!("{decoded}\ntoguid = 15"),
-            format!("{decoded}\nsavedok = true"),
+            decoded.replace(": 15", ": 16"),
+            decoded.replace(": 10", ": 11"),
+            decoded.replace("'", ""),
+            decoded.replace("bytes: 131072", "bytes: 0"),
+            format!("{decoded}\ntoguid: 15"),
+            format!("{decoded}\nrawok"),
+            format!("{decoded}\nsavedok"),
+            format!("{decoded}\nembedok"),
+            format!("{decoded}\nunknown: 1"),
         ] {
             assert!(token_fields(&invalid, name, &t, true).is_err());
         }
