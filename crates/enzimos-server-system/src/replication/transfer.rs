@@ -1,7 +1,7 @@
 use super::{
     control::{Job, Link, deny, field, parse, retire},
     journal::{Ledger, Transfer, transaction},
-    native::{SAFE, opaque, snapshot_guid, zfs},
+    native::{opaque, receive_args, snapshot_guid, zfs},
     pipes,
     stream::Expected,
 };
@@ -249,12 +249,12 @@ fn receive(l: &Link, v: &Value, a: &str) -> Result<Value> {
     let snap = format!("{path}@replica-{}", tx.id);
     match a {
         "begin" => {
-            dest.verify(false)?;
+            dest.verify(None)?;
             if r.history.len() >= 256 {
                 return Err(deny());
             }
             if let Some(base) = r.history.last() {
-                dest.verify(true)?;
+                dest.verify(Some(b.raw))?;
                 if snapshot_guid(&format!("{path}@replica-{}", base.id))? != base.end {
                     return Err(deny());
                 }
@@ -268,7 +268,7 @@ fn receive(l: &Link, v: &Value, a: &str) -> Result<Value> {
                 if snapshot_guid(&snap)? != tx.end {
                     return Err(deny());
                 }
-                dest.verify(true)?;
+                dest.verify(Some(b.raw))?;
                 return transaction(|db| {
                     let challenge = db
                         .receivers
@@ -299,11 +299,7 @@ fn receive(l: &Link, v: &Value, a: &str) -> Result<Value> {
             } else {
                 None
             };
-            let mut args = vec!["receive".to_string(), "-u".into(), "-s".into()];
-            for p in SAFE {
-                args.extend(["-o".into(), p.into()]);
-            }
-            args.push(path.clone());
+            let args = receive_args(&path, b.raw);
             let expected = Expected {
                 name: format!("{}@replica-{}", b.dataset, tx.id),
                 raw: b.raw,
@@ -354,7 +350,7 @@ fn receive(l: &Link, v: &Value, a: &str) -> Result<Value> {
             if !data.is_empty() {
                 return Ok(Value::Null);
             }
-            dest.verify(true)?;
+            dest.verify(Some(b.raw))?;
             if snapshot_guid(&snap)? != tx.end {
                 return Err(deny());
             }
@@ -369,7 +365,7 @@ fn receive(l: &Link, v: &Value, a: &str) -> Result<Value> {
             })
         }
         "publish" => {
-            dest.verify(true)?;
+            dest.verify(Some(b.raw))?;
             if snapshot_guid(&snap)? != tx.end {
                 return Err(deny());
             }
@@ -486,7 +482,7 @@ pub(super) fn history(a: &str, v: &Value) -> Result<Value> {
     let key = field(v, "id")?;
     let point = field(v, "point")?;
     let guid = field(v, "guid")?;
-    let (dest, tx) = transaction(|db| {
+    let (dest, tx, raw) = transaction(|db| {
         let dest = db.targets.get(key).ok_or_else(deny)?.clone();
         let receiver = db
             .receivers
@@ -509,11 +505,11 @@ pub(super) fn history(a: &str, v: &Value) -> Result<Value> {
             }
             receiver.pruning = Some(tx.clone());
         }
-        Ok((dest, tx))
+        Ok((dest, tx, receiver.binding.raw))
     })?;
     if a == "clone" {
         let clone = id()?;
-        dest.isolate_clone(&tx, &clone)?;
+        dest.isolate_clone(&tx, &clone, raw)?;
         return Ok(json!({"clone":format!("{}/restore-{clone}",dest.parent()?)}));
     }
     Ok(json!({"pending":true}))
@@ -538,7 +534,7 @@ fn cleanup() {
         };
         if let Some(tx) = r.discard {
             pipes::cancel(None, Some(&tx.generation));
-            if dest.discard(&tx, true).is_ok() {
+            if dest.discard(&tx, true, r.binding.raw).is_ok() {
                 let _ = transaction(|db| {
                     let live = db.receivers.get_mut(&key).ok_or_else(deny)?;
                     if live.discard.as_ref() == Some(&tx) {
@@ -549,7 +545,7 @@ fn cleanup() {
             }
         }
         if let Some(tx) = r.pruning
-            && dest.discard(&tx, false).is_ok()
+            && dest.discard(&tx, false, r.binding.raw).is_ok()
         {
             let _ = transaction(|db| {
                 let live = db.receivers.get_mut(&key).ok_or_else(deny)?;

@@ -299,10 +299,10 @@ impl Destination {
         args.push(&name);
         zfs(&args)?;
         dest.parent_guid = snapshot_guid(&name)?;
-        dest.verify(false)?;
+        dest.verify(None)?;
         Ok(dest)
     }
-    pub fn verify(&self, child: bool) -> Result<()> {
+    pub fn verify(&self, child_raw: Option<bool>) -> Result<()> {
         let (pool_guid, size, free) = pool_info(&self.pool)?;
         let parent = self.parent()?;
         if pool_guid != self.pool_guid
@@ -312,27 +312,51 @@ impl Destination {
         {
             return Err(invalid());
         }
-        let path = if child { self.child()? } else { parent };
+        let path = if child_raw.is_some() {
+            self.child()?
+        } else {
+            parent
+        };
         let flags = zfs(&[
             "get",
             "-Hp",
             "-o",
             "property,value",
-            "type,canmount,mountpoint,readonly,sharenfs,sharesmb,exec,devices,setuid,mounted",
+            "type,canmount,mountpoint,readonly,sharenfs,sharesmb,exec,devices,setuid,mounted,keylocation",
             &path,
         ])?;
-        let actual = flags
-            .lines()
-            .filter_map(|line| line.split_once('\t'))
-            .collect::<std::collections::BTreeMap<_, _>>();
-        for required in SAFE.into_iter().chain(["type=filesystem", "mounted=no"]) {
-            let (k, v) = required.split_once('=').ok_or_else(invalid)?;
-            if actual.get(k).copied() != Some(v) {
-                return Err(invalid());
-            }
-        }
-        Ok(())
+        check_properties(&flags, child_raw)
     }
+}
+fn check_properties(flags: &str, child_raw: Option<bool>) -> Result<()> {
+    let actual = flags
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    for required in SAFE.into_iter().chain(["type=filesystem", "mounted=no"]) {
+        let (k, v) = required.split_once('=').ok_or_else(invalid)?;
+        if actual.get(k).copied() != Some(v) {
+            return Err(invalid());
+        }
+    }
+    if let Some(raw) = child_raw {
+        let expected = if raw { "prompt" } else { "none" };
+        if actual.get("keylocation").copied() != Some(expected) {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+pub(super) fn receive_args(path: &str, raw: bool) -> Vec<String> {
+    let mut args = vec!["receive".to_string(), "-u".into(), "-s".into()];
+    for p in SAFE {
+        args.extend(["-o".into(), p.into()]);
+    }
+    if raw {
+        args.extend(["-o".into(), "keylocation=prompt".into()]);
+    }
+    args.push(path.into());
+    args
 }
 fn token_fields(decoded: &str, name: &str, tx: &Transfer, raw: bool) -> Result<()> {
     let mut fields = std::collections::BTreeMap::new();
@@ -412,8 +436,8 @@ pub(super) fn verify_resume(token: &str, name: &str, tx: &Transfer, raw: bool) -
 impl Destination {
     // All snapshots remain under a reserved, unmounted, receiver-owned
     // namespace. Only the exact transfer's snapshot may be removed.
-    pub fn discard(&self, tx: &Transfer, partial: bool) -> Result<()> {
-        self.verify(false)?;
+    pub fn discard(&self, tx: &Transfer, partial: bool, raw: bool) -> Result<()> {
+        self.verify(None)?;
         if !opaque(&tx.id) {
             return Err(invalid());
         }
@@ -434,9 +458,9 @@ impl Destination {
         }
         if partial && zfs(&["get", "-H", "-o", "value", "receive_resume_token", &path])? != "-" {
             zfs(&["receive", "-A", &path])?;
-            return self.discard(tx, false);
+            return self.discard(tx, false, raw);
         }
-        self.verify(true)?;
+        self.verify(Some(raw))?;
         let snap = format!("{path}@replica-{}", tx.id);
         let all = zfs(&[
             "list", "-H", "-d", "1", "-t", "snapshot", "-o", "name", &path,
@@ -462,11 +486,11 @@ impl Destination {
         zfs(&["destroy", &snap])?;
         Ok(())
     }
-    pub fn isolate_clone(&self, tx: &Transfer, clone: &str) -> Result<()> {
+    pub fn isolate_clone(&self, tx: &Transfer, clone: &str, raw: bool) -> Result<()> {
         if !opaque(clone) || !opaque(&tx.id) {
             return Err(invalid());
         }
-        self.verify(true)?;
+        self.verify(Some(raw))?;
         let snap = format!("{}@replica-{}", self.child()?, tx.id);
         if snapshot_guid(&snap)? != tx.end {
             return Err(invalid());
@@ -559,5 +583,27 @@ mod tests {
         }
         assert!(!opaque("../../etc"));
         assert!(!opaque(&"A".repeat(32)));
+    }
+    #[test]
+    fn raw_receives_pin_and_verify_keylocation() {
+        let raw_args = receive_args("tank/.enzimos-replica-a/history", true);
+        assert!(
+            raw_args
+                .windows(2)
+                .any(|w| w == ["-o", "keylocation=prompt"])
+        );
+        let plain_args = receive_args("tank/.enzimos-replica-a/history", false);
+        assert!(!plain_args.iter().any(|a| a.starts_with("keylocation=")));
+
+        let base = "type\tfilesystem\ncanmount\toff\nmountpoint\tnone\nreadonly\ton\nsharenfs\toff\nsharesmb\toff\nexec\toff\ndevices\toff\nsetuid\toff\nmounted\tno\n";
+        let prompt = format!("{base}keylocation\tprompt\n");
+        let none = format!("{base}keylocation\tnone\n");
+        let file = format!("{base}keylocation\tfile:///etc/key\n");
+        assert!(check_properties(&prompt, Some(true)).is_ok());
+        assert!(check_properties(&none, Some(true)).is_err());
+        assert!(check_properties(&file, Some(true)).is_err());
+        assert!(check_properties(&none, Some(false)).is_ok());
+        assert!(check_properties(&prompt, Some(false)).is_err());
+        assert!(check_properties(&none, None).is_ok());
     }
 }
