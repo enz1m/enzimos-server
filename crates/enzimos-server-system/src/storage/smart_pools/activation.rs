@@ -1402,6 +1402,8 @@ mod tests {
             folders: vec![],
             writers_active: None,
             parity_sets: vec![],
+            fast_mirrors: vec![],
+            cache_attachments: vec![],
         };
         let base_txid = "11111111111111111111111111111111".to_owned();
         let base_digest = "a".repeat(64);

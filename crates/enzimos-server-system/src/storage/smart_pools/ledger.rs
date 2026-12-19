@@ -29,6 +29,11 @@ pub const RAM_PER_8M_MAPPING_MIB: u64 = 13;
 pub const RAM_PER_4M_MAPPING_MIB: u64 = 9;
 /// Conservative per-dedicated-btrfs-home memory charge (MiB, incl. mount/cache/workers).
 pub const RAM_PER_DEDICATED_HOME_MIB: u64 = 4;
+/// Empirical transient peak RAM reserve for an active 256 KiB dm-cache attachment
+/// during foreground load + cleaner reload (Dell M-C0 C05: 118 MiB peak).
+pub const RAM_PER_ACTIVE_CACHE_PEAK_MIB: u64 = 120;
+/// Conservative md RAID1 bitmap + mirror overhead per FastMirror / 2-SSD cache mirror (MiB).
+pub const RAM_PER_RAID1_OVERHEAD_MIB: u64 = 4;
 
 const LEDGER_PATH: &str = "admission-ledger";
 
@@ -77,6 +82,31 @@ pub struct PoolCoverage {
     pub dedicated_homes: Vec<String>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CacheAttachmentCharge {
+    pub pool: String,
+    pub home_id: String,
+    /// Physical SSD width (1 for 1-SSD WT, 2 for 2-SSD mirrored WT or WB).
+    pub width: usize,
+    /// Width-derived dm-integrity mapping count: 0 for 1-SSD WT, 2 for 2-SSD WT/WB.
+    pub integrity_mappings: usize,
+    pub cache_blocks: u64,
+    pub journal_mib: u32,
+    pub origin_integrity_mappings: usize,
+    pub writeback: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FastMirrorCharge {
+    pub pool: String,
+    pub home_id: String,
+    /// Always 2 (1 per side: SSD side + HDD side).
+    pub integrity_mappings: usize,
+    pub journal_mib: u32,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AdmissionLedger {
@@ -84,6 +114,12 @@ pub struct AdmissionLedger {
     pub mappings: BTreeMap<String, MappingEntry>,
     /// Keyed by durable home_id.
     pub dedicated_homes: BTreeMap<String, DedicatedHomeEntry>,
+    /// M-C: active or pending dm-cache attachments keyed by "{pool}:{home_id}".
+    #[serde(default)]
+    pub cache_attachments: BTreeMap<String, CacheAttachmentCharge>,
+    /// M-C: active or pending FastMirror sets keyed by "{pool}:{home_id}".
+    #[serde(default)]
+    pub fast_mirrors: BTreeMap<String, FastMirrorCharge>,
     /// Decision-bound obligation coverage per pool (Blocker D).
     #[serde(default)]
     pub pool_coverage: BTreeMap<String, PoolCoverage>,
@@ -335,6 +371,14 @@ pub struct HostBudget {
     pub dedicated_homes_max: usize,
     pub estimated_ram_mib: u64,
     pub ram_budget_mib: u64,
+    #[serde(default)]
+    pub active_caches_used: usize,
+    #[serde(default = "default_active_caches_max")]
+    pub active_caches_max: usize,
+}
+
+fn default_active_caches_max() -> usize {
+    super::policy::MAX_ACTIVE_CACHES_PER_HOST
 }
 
 impl AdmissionLedger {
@@ -347,11 +391,29 @@ impl AdmissionLedger {
     }
 
     pub fn steady_mappings(&self) -> usize {
-        self.mappings
+        let base: usize = self
+            .mappings
             .values()
             .filter(|m| m.role != MappingRole::TemporaryRecovery)
             .map(|m| m.count)
-            .sum()
+            .sum();
+        let cache: usize = self
+            .cache_attachments
+            .values()
+            .map(|c| c.integrity_mappings)
+            .sum();
+        let fm: usize = self.fast_mirrors.values().map(|f| f.integrity_mappings).sum();
+        base + cache + fm
+    }
+
+    /// Dynamic worst-case recovery reserve (Revision 3 §5):
+    /// max(4, worst_case_single_home_stack_mappings), reaching 8 for a 6-wide parity origin + 2-SSD mirrored cache.
+    pub fn effective_recovery_reserve(&self) -> usize {
+        let mut worst = RECOVERY_MAPPING_RESERVE;
+        for c in self.cache_attachments.values() {
+            worst = worst.max(c.origin_integrity_mappings.min(6) + c.integrity_mappings);
+        }
+        worst.min(self.max_total_mappings())
     }
 
     pub fn preparing_mappings(&self) -> usize {
@@ -405,15 +467,41 @@ impl AdmissionLedger {
             RAM_PER_8M_MAPPING_MIB
         };
         base = base.saturating_add(extra_per * extra_slices as u64);
-        // Always include the reserved recovery overlay slots if not already active.
+        // Always include the dynamic reserved recovery overlay slots if not already active.
         let active_recovery = self.temporary_mappings();
-        let unallocated_recovery = RECOVERY_MAPPING_RESERVE.saturating_sub(active_recovery);
+        let unallocated_recovery = self
+            .effective_recovery_reserve()
+            .saturating_sub(active_recovery);
         let rec_per = if self.default_journal_mib <= 4 {
             RAM_PER_4M_MAPPING_MIB
         } else {
             RAM_PER_8M_MAPPING_MIB
         };
         base = base.saturating_add(rec_per * unallocated_recovery as u64);
+        // M-C: charge width-derived cache integrity mappings, RAID1 overhead, SMQ policy RAM,
+        // and empirical transient migration peak (120 MiB per active cache).
+        for c in self.cache_attachments.values() {
+            let per = if c.journal_mib <= 4 {
+                RAM_PER_4M_MAPPING_MIB
+            } else {
+                RAM_PER_8M_MAPPING_MIB
+            };
+            base = base.saturating_add(per * c.integrity_mappings as u64);
+            if c.width >= 2 {
+                base = base.saturating_add(RAM_PER_RAID1_OVERHEAD_MIB);
+            }
+            base = base.saturating_add(super::policy::CachePolicy::smq_ram_mib(c.cache_blocks));
+            base = base.saturating_add(RAM_PER_ACTIVE_CACHE_PEAK_MIB);
+        }
+        for f in self.fast_mirrors.values() {
+            let per = if f.journal_mib <= 4 {
+                RAM_PER_4M_MAPPING_MIB
+            } else {
+                RAM_PER_8M_MAPPING_MIB
+            };
+            base = base.saturating_add(per * f.integrity_mappings as u64);
+            base = base.saturating_add(RAM_PER_RAID1_OVERHEAD_MIB);
+        }
         let homes = self.dedicated_homes.len() + extra_homes;
         base = base.saturating_add(RAM_PER_DEDICATED_HOME_MIB * homes as u64);
         // Apply 15% variance margin (plan §19.3): ceil(base * 115 / 100).
@@ -422,21 +510,107 @@ impl AdmissionLedger {
 
     pub fn budget(&self) -> HostBudget {
         let max_total = self.max_total_mappings();
-        let sellable = max_total.saturating_sub(RECOVERY_MAPPING_RESERVE);
+        let reserve = self.effective_recovery_reserve();
+        let sellable = max_total.saturating_sub(reserve);
         let steady = self.steady_mappings();
         HostBudget {
             default_journal_mib: self.default_journal_mib,
             max_total_slices: max_total,
-            reserved_for_recovery: RECOVERY_MAPPING_RESERVE,
+            reserved_for_recovery: reserve,
             sellable_slices: sellable,
-            slices_in_use: self.open_mappings(),
+            slices_in_use: self.open_mappings()
+                + self
+                    .cache_attachments
+                    .values()
+                    .map(|c| c.integrity_mappings)
+                    .sum::<usize>()
+                + self
+                    .fast_mirrors
+                    .values()
+                    .map(|f| f.integrity_mappings)
+                    .sum::<usize>(),
             slices_preparing: self.preparing_mappings(),
             slices_available: sellable.saturating_sub(steady),
             dedicated_homes_used: self.dedicated_homes.len(),
             dedicated_homes_max: MAX_DEDICATED_HOMES,
             estimated_ram_mib: self.projected_ram_mib(0, self.default_journal_mib, 0),
             ram_budget_mib: HOST_RAM_BUDGET_MIB,
+            active_caches_used: self.cache_attachments.len(),
+            active_caches_max: super::policy::MAX_ACTIVE_CACHES_PER_HOST,
         }
+    }
+
+    /// Admit a Stage D dm-cache attachment under width-derived integrity mapping,
+    /// active-cache concurrency, block-count, dynamic recovery reserve, and 300 MiB RAM caps.
+    pub fn admit_cache(&mut self, key: String, charge: CacheAttachmentCharge) -> Result<()> {
+        require(
+            !self.accounting_incomplete,
+            "host storage accounting incomplete; refusing new SSD cache admission",
+        )?;
+        require(
+            !self.cache_attachments.contains_key(&key),
+            "duplicate SSD cache admission",
+        )?;
+        require(
+            self.cache_attachments.len() < super::policy::MAX_ACTIVE_CACHES_PER_HOST,
+            "host active SSD cache limit reached (at most 1 active cache per server)",
+        )?;
+        require(
+            charge.cache_blocks > 0
+                && charge.cache_blocks <= super::policy::MAX_CACHE_BLOCKS_PER_ATTACHMENT,
+            "SSD cache block count exceeds host ceiling",
+        )?;
+        let expected_int = if charge.width >= 2 { 2 } else { 0 };
+        require(
+            charge.integrity_mappings == expected_int,
+            "cache integrity mapping charge does not match physical SSD width",
+        )?;
+        let mut trial = self.clone();
+        trial.cache_attachments.insert(key.clone(), charge.clone());
+        let reserve = trial.effective_recovery_reserve();
+        let sellable = trial.max_total_mappings().saturating_sub(reserve);
+        require(
+            trial.steady_mappings() <= sellable,
+            "SSD cache integrity mappings exceed host mapping ceiling after recovery reserve",
+        )?;
+        let ram = trial.projected_ram_mib(0, charge.journal_mib, 0);
+        require(
+            ram <= HOST_RAM_BUDGET_MIB,
+            &format!("SSD cache projected peak RAM ({ram} MiB) exceeds host budget ({HOST_RAM_BUDGET_MIB} MiB)"),
+        )?;
+        self.cache_attachments.insert(key, charge);
+        Ok(())
+    }
+
+    /// Admit a Stage C FastMirror set (2 integrity mappings + 4 MiB RAID1 + 1 dedicated home).
+    pub fn admit_fast_mirror(&mut self, key: String, charge: FastMirrorCharge) -> Result<()> {
+        require(
+            !self.accounting_incomplete,
+            "host storage accounting incomplete; refusing new Fast mirror admission",
+        )?;
+        require(
+            !self.fast_mirrors.contains_key(&key),
+            "duplicate Fast mirror admission",
+        )?;
+        require(
+            charge.integrity_mappings == 2,
+            "Fast mirror must charge exactly 2 integrity mappings (1 per side)",
+        )?;
+        let mut trial = self.clone();
+        trial.fast_mirrors.insert(key.clone(), charge.clone());
+        let reserve = trial.effective_recovery_reserve();
+        let sellable = trial.max_total_mappings().saturating_sub(reserve);
+        require(
+            trial.steady_mappings() <= sellable,
+            "Fast mirror integrity mappings exceed host mapping ceiling after recovery reserve",
+        )?;
+        let ram = trial.projected_ram_mib(0, charge.journal_mib, 0);
+        require(
+            ram <= HOST_RAM_BUDGET_MIB,
+            &format!("Fast mirror projected peak RAM ({ram} MiB) exceeds host budget ({HOST_RAM_BUDGET_MIB} MiB)"),
+        )?;
+        self.fast_mirrors.insert(key, charge);
+        Ok(())
     }
 
     /// Admit steady-state or recovery parity slices (always preserving RECOVERY_MAPPING_RESERVE
@@ -1174,6 +1348,8 @@ mod tests {
             members: vec![],
             retired: vec![],
             areas: vec![],
+            fast_mirrors: vec![],
+            cache_attachments: vec![],
             folders: vec![],
             writers_active: None,
             parity_sets: vec![super::super::records::ParitySet {
@@ -1749,6 +1925,8 @@ mod tests {
             members: vec![m1.clone(), m2.clone(), m3.clone()],
             retired: vec![],
             areas: vec![],
+            fast_mirrors: vec![],
+            cache_attachments: vec![],
             parity_sets: vec![super::super::records::ParitySet {
                 home_id: "0123456789abcdef0123456789abcdef".into(),
                 md_uuid: "00000000:00000000:00000000:00000002".into(),

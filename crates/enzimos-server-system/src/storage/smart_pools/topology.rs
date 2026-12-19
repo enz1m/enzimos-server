@@ -854,6 +854,8 @@ mod parity_retirement_tests {
             members: vec![m1.clone(), m2.clone(), m3.clone(), m4.clone()],
             retired: vec![],
             areas: vec![],
+            fast_mirrors: vec![],
+            cache_attachments: vec![],
             parity_sets: vec![ParitySet {
                 home_id: "0123456789abcdef0123456789abcdef".into(),
                 md_uuid: "00000000:00000000:00000000:00000001".into(),

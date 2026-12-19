@@ -186,6 +186,10 @@ pub struct Layout {
     pub areas: Vec<Area>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parity_sets: Vec<ParitySet>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fast_mirrors: Vec<super::ssd_tier::FastMirrorRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cache_attachments: Vec<super::ssd_tier::CacheAttachmentRecord>,
     pub folders: Vec<Folder>,
 }
 

@@ -225,38 +225,109 @@ pub fn preview(
     let mut warnings = Vec::new();
 
     // Resolve participating disks (no silent subsetting for Exact scope).
-    let chosen: Vec<&DiskSnapshot> = match &policy.scope {
-        DiskScope::Auto => {
-            let mut eligible: Vec<&DiskSnapshot> = snapshot
-                .active_members
-                .iter()
-                .filter(|d| match policy.media {
-                    super::policy::MediaFilter::Any => true,
-                    super::policy::MediaFilter::HddOnly => d.media == MediaKind::Hdd,
-                    super::policy::MediaFilter::SsdOnly => d.media == MediaKind::Ssd,
-                })
-                .collect();
-            eligible.sort_by(|a, b| {
-                b.allocatable_bytes
-                    .cmp(&a.allocatable_bytes)
-                    .then_with(|| a.member_guid.cmp(&b.member_guid))
-            });
-            eligible.truncate(policy.max_legs());
-            eligible
-        }
-        DiskScope::Exact { members } => {
-            warnings.push(format!(
-                "Pinned to {} disk(s) — adding more disks to the pool later will not expand this folder.",
-                members.len()
-            ));
-            members
-                .iter()
-                .filter_map(|id| by_id.get(id.as_str()).copied())
-                .collect()
-        }
-    };
+    let (chosen, fm_ssd_ids, fm_hdd_ids): (Vec<&DiskSnapshot>, BTreeSet<String>, BTreeSet<String>) =
+        match (&policy.recipe, &policy.scope) {
+            (Recipe::FastMirror { .. }, DiskScope::Auto) => {
+                let mut ssds: Vec<&DiskSnapshot> = snapshot
+                    .active_members
+                    .iter()
+                    .filter(|d| d.media == MediaKind::Ssd)
+                    .collect();
+                let mut hdds: Vec<&DiskSnapshot> = snapshot
+                    .active_members
+                    .iter()
+                    .filter(|d| d.media == MediaKind::Hdd)
+                    .collect();
+                ssds.sort_by(|a, b| {
+                    b.allocatable_bytes
+                        .cmp(&a.allocatable_bytes)
+                        .then_with(|| a.member_guid.cmp(&b.member_guid))
+                });
+                hdds.sort_by(|a, b| {
+                    b.allocatable_bytes
+                        .cmp(&a.allocatable_bytes)
+                        .then_with(|| a.member_guid.cmp(&b.member_guid))
+                });
+                if ssds.is_empty() || hdds.is_empty() {
+                    refusals.push(PolicyRefusal {
+                        code: "super-fast-requires-mixed-media".into(),
+                        message: "Super fast (Fast mirror) requires at least 1 SSD and 1 HDD. On an all-SSD pool, choose Safe for 2 SSD copies or Fast for unprotected SSD striping.".into(),
+                    });
+                    (Vec::new(), BTreeSet::new(), BTreeSet::new())
+                } else {
+                    let s_ids: BTreeSet<String> = ssds.iter().map(|d| d.member_guid.clone()).collect();
+                    let h_ids: BTreeSet<String> = hdds.iter().map(|d| d.member_guid.clone()).collect();
+                    let mut all = ssds;
+                    all.extend(hdds);
+                    (all, s_ids, h_ids)
+                }
+            }
+            (Recipe::FastMirror { ssd_side, hdd_side }, DiskScope::Exact { members }) => {
+                warnings.push(format!(
+                    "Pinned to {} disk(s) — adding more disks to the pool later will not expand this folder.",
+                    members.len()
+                ));
+                for id in ssd_side {
+                    if let Some(d) = by_id.get(id.as_str())
+                        && d.media != MediaKind::Ssd
+                    {
+                        refusals.push(PolicyRefusal {
+                            code: "wrong-media-for-role".into(),
+                            message: format!("Disk {} is not an SSD and cannot be assigned to the Fast mirror SSD side", d.model),
+                        });
+                    }
+                }
+                for id in hdd_side {
+                    if let Some(d) = by_id.get(id.as_str())
+                        && d.media != MediaKind::Hdd
+                    {
+                        refusals.push(PolicyRefusal {
+                            code: "wrong-media-for-role".into(),
+                            message: format!("Disk {} is not an HDD and cannot be assigned to the Fast mirror HDD side", d.model),
+                        });
+                    }
+                }
+                let list: Vec<&DiskSnapshot> = members
+                    .iter()
+                    .filter_map(|id| by_id.get(id.as_str()).copied())
+                    .collect();
+                (list, ssd_side.clone(), hdd_side.clone())
+            }
+            (_, DiskScope::Auto) => {
+                let mut eligible: Vec<&DiskSnapshot> = snapshot
+                    .active_members
+                    .iter()
+                    .filter(|d| match policy.media {
+                        super::policy::MediaFilter::Any => true,
+                        super::policy::MediaFilter::HddOnly => d.media == MediaKind::Hdd,
+                        super::policy::MediaFilter::SsdOnly => d.media == MediaKind::Ssd,
+                    })
+                    .collect();
+                eligible.sort_by(|a, b| {
+                    b.allocatable_bytes
+                        .cmp(&a.allocatable_bytes)
+                        .then_with(|| a.member_guid.cmp(&b.member_guid))
+                });
+                eligible.truncate(policy.max_legs());
+                (eligible, BTreeSet::new(), BTreeSet::new())
+            }
+            (_, DiskScope::Exact { members }) => {
+                warnings.push(format!(
+                    "Pinned to {} disk(s) — adding more disks to the pool later will not expand this folder.",
+                    members.len()
+                ));
+                let list: Vec<&DiskSnapshot> = members
+                    .iter()
+                    .filter_map(|id| by_id.get(id.as_str()).copied())
+                    .collect();
+                (list, BTreeSet::new(), BTreeSet::new())
+            }
+        };
 
-    if chosen.len() < policy.min_legs() && !refusals.iter().any(|r| r.code == "insufficient-disks")
+    if chosen.len() < policy.min_legs()
+        && !refusals
+            .iter()
+            .any(|r| r.code == "insufficient-disks" || r.code == "super-fast-requires-mixed-media")
     {
         refusals.push(PolicyRefusal {
             code: "insufficient-disks".into(),
@@ -268,18 +339,67 @@ pub fn preview(
         });
     }
 
-    // Check host-wide slice cap for parity and dedicated-home cap for Exact scope.
+    // Check host-wide slice cap for parity, FastMirror, and width-derived SSD cache.
+    let mut extra_slices: usize = 0;
     if let Recipe::Parity { .. } = policy.recipe {
-        let need_slices = chosen.len();
-        if need_slices > host.slices_available {
+        extra_slices = extra_slices.saturating_add(chosen.len());
+    }
+    if matches!(policy.recipe, Recipe::FastMirror { .. }) {
+        extra_slices = extra_slices.saturating_add(2);
+    }
+    if let Some(cache) = &policy.cache {
+        let chosen_ids: BTreeSet<&str> = chosen.iter().map(|d| d.member_guid.as_str()).collect();
+        for id in &cache.members {
+            if chosen_ids.contains(id.as_str())
+                && !refusals.iter().any(|r| r.code == "overlapping-disk-roles")
+            {
+                refusals.push(PolicyRefusal {
+                    code: "overlapping-disk-roles".into(),
+                    message: "A disk cannot serve as both Data and Cache in the same folder".into(),
+                });
+            }
+            if let Some(d) = by_id.get(id.as_str())
+                && d.media != MediaKind::Ssd
+            {
+                refusals.push(PolicyRefusal {
+                    code: "wrong-media-for-role".into(),
+                    message: format!("Disk {} is not an SSD and cannot be assigned the Cache role", d.model),
+                });
+            }
+        }
+        if host.active_caches_used >= host.active_caches_max {
             refusals.push(PolicyRefusal {
-                code: "host-slice-cap".into(),
+                code: "active-cache-cap".into(),
                 message: format!(
-                    "This server supports up to {} protected parity slices ({} available, {} needed)",
-                    host.sellable_slices, host.slices_available, need_slices
+                    "This server supports at most {} active SSD cache attachment ({} already in use)",
+                    host.active_caches_max, host.active_caches_used
                 ),
             });
         }
+        extra_slices = extra_slices.saturating_add(cache.integrity_mappings());
+        let cache_ram_with_margin =
+            super::ledger::RAM_PER_ACTIVE_CACHE_PEAK_MIB.saturating_mul(115).div_ceil(100);
+        if host.estimated_ram_mib.saturating_add(cache_ram_with_margin) > host.ram_budget_mib {
+            refusals.push(PolicyRefusal {
+                code: "host-ram-budget-exceeded".into(),
+                message: format!(
+                    "Adding an SSD cache exceeds the {} MiB host storage memory budget (current {} MiB)",
+                    host.ram_budget_mib, host.estimated_ram_mib
+                ),
+            });
+        }
+        warnings.push(
+            "Cache acceleration depends on workload hotness (SMQ may bypass writes and destage competes with foreground I/O); cache size is not a guaranteed burst length.".into(),
+        );
+    }
+    if extra_slices > host.slices_available {
+        refusals.push(PolicyRefusal {
+            code: "host-slice-cap".into(),
+            message: format!(
+                "This server supports up to {} protected integrity slices ({} available, {} needed)",
+                host.sellable_slices, host.slices_available, extra_slices
+            ),
+        });
     }
     if matches!(policy.scope, DiskScope::Exact { .. })
         && host.dedicated_homes_used >= host.dedicated_homes_max
@@ -376,6 +496,21 @@ pub fn preview(
                 let share = DECIMAL_TB / data_disks;
                 (share, min_leg.saturating_mul(data_disks))
             }
+            Recipe::FastMirror { .. } => {
+                let journal_overhead = u64::from(host.default_journal_mib) << 20;
+                let ssd_cap: u64 = chosen
+                    .iter()
+                    .filter(|d| fm_ssd_ids.contains(&d.member_guid))
+                    .map(|d| d.allocatable_bytes.saturating_sub(journal_overhead.saturating_add(4 << 20)))
+                    .fold(0u64, u64::saturating_add);
+                let hdd_cap: u64 = chosen
+                    .iter()
+                    .filter(|d| fm_hdd_ids.contains(&d.member_guid))
+                    .map(|d| d.allocatable_bytes.saturating_sub(journal_overhead.saturating_add(4 << 20)))
+                    .fold(0u64, u64::saturating_add);
+                let usable = ssd_cap.min(hdd_cap).saturating_mul(96) / 100;
+                (DECIMAL_TB, usable)
+            }
             _ => (0, 0),
         }
     };
@@ -383,6 +518,16 @@ pub fn preview(
     let allocation_per_tb: Vec<DiskAllocation> = chosen
         .iter()
         .map(|d| {
+            let per_tb_disk = match policy.recipe {
+                Recipe::FastMirror { .. } => {
+                    if fm_ssd_ids.contains(&d.member_guid) {
+                        DECIMAL_TB / (fm_ssd_ids.len() as u64).max(1)
+                    } else {
+                        DECIMAL_TB / (fm_hdd_ids.len() as u64).max(1)
+                    }
+                }
+                _ => per_tb_each,
+            };
             let inc = if requested_bytes == 0 {
                 0
             } else {
@@ -391,16 +536,23 @@ pub fn preview(
                     Recipe::Copies { n } => requested_bytes
                         .saturating_mul(u64::from(n.max(1)))
                         .div_ceil(k.max(1)),
+                    Recipe::FastMirror { .. } => {
+                        if fm_ssd_ids.contains(&d.member_guid) {
+                            requested_bytes.div_ceil((fm_ssd_ids.len() as u64).max(1))
+                        } else {
+                            requested_bytes.div_ceil((fm_hdd_ids.len() as u64).max(1))
+                        }
+                    }
                     _ => requested_bytes.div_ceil(k.max(1)),
                 }
             };
             DiskAllocation {
                 member_guid: d.member_guid.clone(),
                 model: d.model.clone(),
-                modeled_bytes_per_tb: per_tb_each,
+                modeled_bytes_per_tb: per_tb_disk,
                 incremental_lv_bytes: inc,
                 allocatable_bytes: d.allocatable_bytes,
-                fits_one_tb: d.allocatable_bytes >= per_tb_each,
+                fits_one_tb: d.allocatable_bytes >= per_tb_disk,
             }
         })
         .collect();
@@ -508,7 +660,19 @@ pub fn preview(
             Recipe::Parity { p: 1 } => format!(
                 "1 disk failure tolerated per group (1 disk's worth of distributed parity across {k} disks)."
             ),
+            Recipe::FastMirror { .. } => {
+                "1 disk failure tolerated (the SSD side or the HDD side). If one SSD and one HDD fail at the same time, this folder is lost.".into()
+            }
             _ => "Unsupported layout.".into(),
+        };
+        let sum = match &policy.cache {
+            Some(c) if c.mode == super::policy::CacheMode::WriteThrough => format!(
+                "{sum} Write-through SSD cache: if a cache SSD fails, zero data is lost (reads fall back to disk speed)."
+            ),
+            Some(_) => format!(
+                "{sum} Mirrored Write-back SSD cache: survives 1 cache SSD failure (drains safely to disk); if both cache SSDs fail before destage, unsaved cached writes may be lost."
+            ),
+            None => sum,
         };
         (tol, sum)
     };
@@ -575,6 +739,16 @@ fn estimate_speeds(policy: &LayoutPolicy, chosen: &[&DiskSnapshot], now: i64) ->
                 min_read * data,
                 (min_write * data).min(200 * data),
             )
+        }
+        Recipe::FastMirror { .. } => {
+            let ssd_reads: Vec<u64> = chosen
+                .iter()
+                .filter(|d| d.media == MediaKind::Ssd)
+                .filter_map(|d| d.perf.as_ref().map(|p| p.seq_read_mb_s))
+                .collect();
+            let ssd_r = ssd_reads.iter().copied().min().unwrap_or(min_read) * (ssd_reads.len() as u64).max(1);
+            // Synchronous dual commit (no write-behind): writes are bounded by the slower side + integrity overhead.
+            (ssd_r, ssd_r, min_write.min(200))
         }
         _ => (0, 0, 0),
     };

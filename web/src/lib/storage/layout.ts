@@ -38,6 +38,8 @@ export type RecipeSpec =
 export interface CachePolicySpec {
   members: string[];
   mode: "writeThrough" | "writeBack";
+  sizeBytes?: number | null;
+  blockSizeBytes?: number | null;
 }
 
 export interface LayoutPolicySpec {
@@ -112,6 +114,8 @@ export interface HostBudgetSummary {
   dedicatedHomesMax: number;
   estimatedRamMib: number;
   ramBudgetMib: number;
+  activeCachesUsed?: number;
+  activeCachesMax?: number;
 }
 
 export interface LayoutPreviewResult {
@@ -405,21 +409,59 @@ export function computeLocalPreview(input: {
     const hdds = chosen.filter((d) => d.media === "hdd").length;
     if (ssds < 1 || hdds < 1) {
       refusals.push({
-        code: "insufficient-ssd",
-        message: "Super fast mirror needs at least 1 SSD and 1 HDD.",
+        code: "super-fast-requires-mixed-media",
+        message: "Super fast (Fast mirror) requires at least 1 SSD and 1 HDD. On an all-SSD pool, choose Safe for 2 SSD copies or Fast for unprotected SSD striping.",
+      });
+    } else if (budget && 2 > budget.slicesAvailable) {
+      refusals.push({
+        code: "mapping-cap",
+        message: `Fast mirror needs 2 protected slices, but only ${budget.slicesAvailable} of ${budget.sellableSlices} are available on this server.`,
       });
     }
-    refusals.push({
-      code: "recipe-withheld",
-      message: "Super fast (SSD mirror) is not yet enabled on this server release (Stage C).",
-    });
   }
 
   if (policy.cache && policy.cache.members.length > 0) {
-    refusals.push({
-      code: "cache-withheld",
-      message: "SSD read cache is not yet enabled on this server release (Stage D).",
-    });
+    const c = policy.cache;
+    if (recipe.kind !== "parity" && recipe.kind !== "single") {
+      refusals.push({
+        code: "cache-requires-single-origin",
+        message: "SSD cache applies only to Parity or single-disk folders. For 2-copy folders with an SSD, use Fast mirror (Super fast).",
+      });
+    }
+    if (c.mode === "writeBack") {
+      refusals.push({
+        code: "writeback-gated",
+        message: "Write-back SSD cache is disabled until bare-metal power-loss qualification passes. Choose Write-through instead.",
+      });
+      if (c.members.length < 2) {
+        refusals.push({
+          code: "writeback-requires-mirrored-ssd",
+          message: "Write-back cache requires 2 independent SSDs (mirrored) so a single SSD failure cannot lose unsaved writes.",
+        });
+      }
+    } else if (c.members.length > 2) {
+      refusals.push({
+        code: "too-many-cache-disks",
+        message: `Write-through SSD cache supports at most 2 SSDs (${c.members.length} selected).`,
+      });
+    }
+    const cacheIntSlices = c.members.length >= 2 ? 2 : 0;
+    const baseSlices = recipe.kind === "parity" ? k : 0;
+    if (budget && baseSlices + cacheIntSlices > budget.slicesAvailable) {
+      refusals.push({
+        code: "mapping-cap",
+        message: `Needs ${baseSlices + cacheIntSlices} protected slices, but only ${budget.slicesAvailable} of ${budget.sellableSlices} are available on this server.`,
+      });
+    }
+    if (budget && (budget.activeCachesUsed ?? 0) >= (budget.activeCachesMax ?? 1)) {
+      refusals.push({
+        code: "active-cache-cap",
+        message: `This server supports at most ${budget.activeCachesMax ?? 1} active SSD cache attachment.`,
+      });
+    }
+    warnings.push(
+      "Cache acceleration depends on workload hotness (SMQ may bypass writes and destage competes with foreground I/O); cache size is not a guaranteed burst length.",
+    );
   }
 
   if (policy.scope.mode === "exact") {

@@ -4213,6 +4213,8 @@ fn preview_enforces_parity_and_unsafe_requested_size_limits() {
         dedicated_homes_max: 8,
         estimated_ram_mib: 128,
         ram_budget_mib: 2048,
+        active_caches_used: 0,
+        active_caches_max: 1,
     };
     let parity = LayoutPolicy {
         recipe: Recipe::Parity { p: 1 },
@@ -4374,6 +4376,8 @@ fn pending_job_cache_guard_refreshes_on_cleanup_and_retains_when_job_remains() {
         areas: vec![],
         folders: vec![],
         parity_sets: vec![],
+        fast_mirrors: vec![],
+        cache_attachments: vec![],
         writers_active: None,
     };
     super::store::cache_layout_snapshot(pool_id, &rev, &layout, 100, false);

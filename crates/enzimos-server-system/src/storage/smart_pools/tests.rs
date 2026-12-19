@@ -61,6 +61,8 @@ fn setup() -> (TempDir, Store, String, Layout, Vec<RecordDisk>, Vec<File>) {
         retired: vec![],
         areas: vec![area],
         parity_sets: vec![],
+        fast_mirrors: vec![],
+        cache_attachments: vec![],
         folders: vec![],
     };
     (dir, store, pool, layout, disks, files)

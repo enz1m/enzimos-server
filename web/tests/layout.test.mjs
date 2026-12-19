@@ -177,8 +177,33 @@ test("Blocker 5: uneven disk sizes [1 TB, 9 TB] compute truthful mirrored and st
   assert.equal(ssRes.usableBytes, 1e12);
 });
 
-test("Blocker 5: wire format matches policy.rs and withheld Stage C/D recipes are refused", () => {
-  const custom = buildLayoutPolicy({
+test("M-C1: FastMirror (Super fast) works on mixed media only, WriteThrough on Parity/Single, WriteBack gated off", () => {
+  // 1. Super fast on mixed media (3 HDD + 1 SSD) is valid and survives 1 disk failure
+  const fastMirror = buildLayoutPolicy({
+    preset: "superFast",
+    useParity: false,
+    scopeMode: "auto",
+    selectedMembers: [],
+    diskRoles: {},
+    disks: DISKS,
+  });
+  assert.equal(fastMirror.recipe.kind, "fastMirror");
+  const fmRes = computeLocalPreview({ disks: DISKS, policy: fastMirror, budget: BUDGET });
+  assert.equal(fmRes.valid, true);
+  assert.equal(fmRes.failuresTolerated, 1);
+
+  // 2. Super fast on all-SSD pool is unavailable (never silently remapped)
+  const allSsd = [
+    { ...DISKS[3], memberGuid: "00000000-0000-4000-8000-000000000011" },
+    { ...DISKS[3], memberGuid: "00000000-0000-4000-8000-000000000012" },
+  ];
+  const fmAllSsd = computeLocalPreview({ disks: allSsd, policy: fastMirror, budget: BUDGET });
+  assert.equal(fmAllSsd.valid, false);
+  assert.equal(fmAllSsd.failuresTolerated, 0);
+  assert.ok(fmAllSsd.refusals.some((r) => r.code === "super-fast-requires-mixed-media"));
+
+  // 3. WriteThrough cache on 2-copy btrfs is refused (cache-requires-single-origin)
+  const cacheOnCopies = buildLayoutPolicy({
     preset: "custom",
     useParity: false,
     scopeMode: "exact",
@@ -191,26 +216,37 @@ test("Blocker 5: wire format matches policy.rs and withheld Stage C/D recipes ar
     },
     disks: DISKS,
   });
-  assert.deepEqual(custom.cache, { members: [DISKS[3].memberGuid], mode: "writeThrough" });
-  const cacheRes = computeLocalPreview({ disks: DISKS, policy: custom, budget: BUDGET });
-  assert.equal(cacheRes.valid, false);
-  assert.ok(cacheRes.refusals.some((r) => r.code === "cache-withheld"));
+  assert.deepEqual(cacheOnCopies.cache, { members: [DISKS[3].memberGuid], mode: "writeThrough" });
+  const cacheCopiesRes = computeLocalPreview({ disks: DISKS, policy: cacheOnCopies, budget: BUDGET });
+  assert.equal(cacheCopiesRes.valid, false);
+  assert.ok(cacheCopiesRes.refusals.some((r) => r.code === "cache-requires-single-origin"));
 
-  const fastMirror = buildLayoutPolicy({
-    preset: "superFast",
-    useParity: false,
-    scopeMode: "auto",
+  // 4. WriteThrough cache on 3-disk Parity is valid
+  const cacheOnParity = buildLayoutPolicy({
+    preset: "custom",
+    useParity: true,
+    scopeMode: "exact",
     selectedMembers: [],
-    diskRoles: {},
+    diskRoles: {
+      [DISKS[0].memberGuid]: "data",
+      [DISKS[1].memberGuid]: "data",
+      [DISKS[2].memberGuid]: "data",
+      [DISKS[3].memberGuid]: "cache",
+    },
     disks: DISKS,
   });
-  assert.equal(fastMirror.recipe.kind, "fastMirror");
-  assert.ok(Array.isArray(fastMirror.recipe.ssd_side));
-  assert.ok(Array.isArray(fastMirror.recipe.hdd_side));
-  const fmRes = computeLocalPreview({ disks: DISKS, policy: fastMirror, budget: BUDGET });
-  assert.equal(fmRes.valid, false);
-  assert.equal(fmRes.failuresTolerated, 0);
-  assert.ok(fmRes.refusals.some((r) => r.code === "recipe-withheld"));
+  const cacheParityRes = computeLocalPreview({ disks: DISKS, policy: cacheOnParity, budget: BUDGET });
+  assert.equal(cacheParityRes.valid, true);
+  assert.equal(cacheParityRes.failuresTolerated, 1);
+
+  // 5. WriteBack cache is gated off by default until bare-metal AC power-loss test passes
+  const wbPolicy = {
+    ...cacheOnParity,
+    cache: { members: [DISKS[3].memberGuid, "00000000-0000-4000-8000-000000000012"], mode: "writeBack" },
+  };
+  const wbRes = computeLocalPreview({ disks: DISKS, policy: wbPolicy, budget: BUDGET });
+  assert.equal(wbRes.valid, false);
+  assert.ok(wbRes.refusals.some((r) => r.code === "writeback-gated"));
 });
 
 test("Design #8: single-disk Unsafe in Auto mode uses 1 disk, not all disks", () => {

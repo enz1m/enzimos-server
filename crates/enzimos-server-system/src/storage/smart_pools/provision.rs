@@ -311,6 +311,8 @@ impl Store {
             retired: vec![],
             areas: vec![area],
             parity_sets: vec![],
+            fast_mirrors: vec![],
+            cache_attachments: vec![],
             folders: vec![],
         };
         layout.validate_geometry(self.installation())?;

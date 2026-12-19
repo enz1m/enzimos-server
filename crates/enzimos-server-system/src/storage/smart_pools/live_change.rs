@@ -915,6 +915,8 @@ stripe 1 devid 2 offset 3145728
                 exclusive_folder: None,
             }],
             parity_sets: vec![],
+            fast_mirrors: vec![],
+            cache_attachments: vec![],
             folders: vec![],
         };
         let entry = ReclaimEntry {

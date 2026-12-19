@@ -9,6 +9,9 @@
 use super::linux::{command, lvm, mounted, mutate_pv};
 use super::live_change::{DeviceChangeJob, ReclaimEntry, is_lv_referenced};
 use super::provision::vg;
+pub use super::ssd_tier::{
+    TeardownAuthorization, TeardownPath, authorize_cache_teardown, verify_zero_holders,
+};
 use super::{Layout, Member, Result, invalid, require, unavailable};
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::MetadataExt;

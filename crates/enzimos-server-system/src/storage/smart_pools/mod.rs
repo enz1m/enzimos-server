@@ -28,6 +28,7 @@ pub mod provision;
 pub mod readiness;
 mod records;
 mod snapshots;
+pub mod ssd_tier;
 mod store;
 mod topology;
 pub mod writers;

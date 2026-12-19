@@ -20,6 +20,29 @@ pub const RESERVED_RECOVERY_UNITS: usize = 16;
 /// Reserve 1 MiB inside the 8 MiB record body for recovery/retirement metadata.
 pub const MAX_PROJECTED_RECORD_BYTES: usize = super::records::MAX_BODY - (1 << 20);
 
+/// Default dm-cache block size (256 KiB = 512 sectors), locked by Dell M-C0 C05.
+pub const DEFAULT_CACHE_BLOCK_BYTES: u32 = 256 * 1024;
+/// Minimum/maximum qualified dm-cache block sizes (must be multiples of 32 KiB).
+pub const MIN_CACHE_BLOCK_BYTES: u32 = 64 * 1024;
+pub const MAX_CACHE_BLOCK_BYTES: u32 = 512 * 1024;
+/// Hard per-cache block-count ceiling (524,288 blocks = 128 GiB at 256 KiB blocks).
+pub const MAX_CACHE_BLOCKS_PER_ATTACHMENT: u64 = 524_288;
+/// Initial per-host concurrency cap on active dm-cache attachments alongside Stage A/B.
+pub const MAX_ACTIVE_CACHES_PER_HOST: usize = 1;
+/// WriteBack cache is disabled by default until bare-metal AC power-loss qualification passes.
+pub const WRITEBACK_CACHE_ENABLED_DEFAULT: bool = false;
+
+/// Returns whether WriteBack SSD caching is explicitly enabled on this host.
+/// Always false by default per coordinator decision until bare-metal AC power-loss tests pass.
+pub fn writeback_cache_enabled() -> bool {
+    if WRITEBACK_CACHE_ENABLED_DEFAULT {
+        return true;
+    }
+    std::env::var("ENZIMOS_SMART_WRITEBACK_QUALIFIED")
+        .map(|v| v == "1")
+        .unwrap_or(false)
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "camelCase")]
 pub enum PresetTemplate {
@@ -50,6 +73,45 @@ pub enum CacheMode {
 pub struct CachePolicy {
     pub members: BTreeSet<String>,
     pub mode: CacheMode,
+    /// Optional explicit cache data size in bytes (aligned down to block_size_bytes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+    /// Optional dm-cache block size in bytes (default 256 KiB = 512 sectors).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_size_bytes: Option<u32>,
+}
+
+impl CachePolicy {
+    pub fn effective_block_size_bytes(&self) -> u32 {
+        self.block_size_bytes.unwrap_or(DEFAULT_CACHE_BLOCK_BYTES)
+    }
+
+    /// Number of cache blocks for a given usable cache data size in bytes.
+    pub fn cache_blocks_for(&self, data_bytes: u64) -> u64 {
+        let bs = u64::from(self.effective_block_size_bytes().max(1));
+        data_bytes / bs
+    }
+
+    /// Required dm-cache metadata v2 device size in bytes:
+    /// align_4MiB(max(16 MiB, 4 MiB + 16 B * cache_blocks)).
+    pub fn metadata_bytes_for(cache_blocks: u64) -> u64 {
+        let raw = (4u64 << 20)
+            .saturating_add(cache_blocks.saturating_mul(16))
+            .max(16u64 << 20);
+        let align = 4u64 << 20;
+        raw.div_ceil(align).saturating_mul(align)
+    }
+
+    /// Width-derived dm-integrity mapping count (Revision 3 Blocker #2):
+    /// 0 for 1-SSD WriteThrough, 2 for 2-SSD mirrored WriteThrough or WriteBack.
+    pub fn integrity_mappings(&self) -> usize {
+        if self.members.len() >= 2 { 2 } else { 0 }
+    }
+
+    /// Estimated SMQ policy RAM in MiB (~25 bytes per cache block, rounded up).
+    pub fn smq_ram_mib(cache_blocks: u64) -> u64 {
+        cache_blocks.saturating_mul(25).div_ceil(1 << 20)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -120,9 +182,12 @@ impl LayoutPolicy {
                 cache: None,
             },
             PresetTemplate::SuperFast => Self {
-                recipe: Recipe::Stripe,
+                recipe: Recipe::FastMirror {
+                    ssd_side: BTreeSet::new(),
+                    hdd_side: BTreeSet::new(),
+                },
                 scope: DiskScope::Auto,
-                media: MediaFilter::SsdOnly,
+                media: MediaFilter::Any,
                 cache: None,
             },
         }
@@ -229,11 +294,109 @@ pub fn validate_policy(
         });
     };
 
-    if policy.cache.is_some() {
-        push(
-            "stage-d-unavailable",
-            "SSD cache is not yet available (Stage D)".into(),
-        );
+    if let Some(cache) = &policy.cache {
+        if !matches!(policy.recipe, Recipe::Parity { .. } | Recipe::Single) {
+            push(
+                "cache-requires-single-origin",
+                "SSD cache applies only to Parity or single-disk folders. For 2-copy folders with an SSD, use Fast mirror (Super fast).".into(),
+            );
+        }
+        match cache.mode {
+            CacheMode::WriteThrough => {
+                if cache.members.is_empty() {
+                    push(
+                        "insufficient-cache-disks",
+                        "Write-through SSD cache requires 1 or 2 SSDs".into(),
+                    );
+                } else if cache.members.len() > 2 {
+                    push(
+                        "too-many-cache-disks",
+                        format!(
+                            "Write-through SSD cache supports at most 2 SSDs ({} selected)",
+                            cache.members.len()
+                        ),
+                    );
+                }
+            }
+            CacheMode::WriteBack => {
+                if mode == ValidationMode::CreateOrModify && !writeback_cache_enabled() {
+                    push(
+                        "writeback-gated",
+                        "Write-back SSD cache is disabled until bare-metal power-loss qualification passes. Choose Write-through instead.".into(),
+                    );
+                }
+                if cache.members.len() < 2 {
+                    push(
+                        "writeback-requires-mirrored-ssd",
+                        "Write-back cache requires 2 independent SSDs (mirrored) so a single SSD failure cannot lose unsaved writes.".into(),
+                    );
+                } else if cache.members.len() > 2 {
+                    push(
+                        "too-many-cache-disks",
+                        format!(
+                            "Write-back SSD cache requires strictly 2 SSDs ({} selected)",
+                            cache.members.len()
+                        ),
+                    );
+                }
+            }
+        }
+        for id in &cache.members {
+            if !super::records::guid(id) {
+                push("invalid-member-id", format!("Invalid cache disk identity {id}"));
+                continue;
+            }
+            let known_active = active_members.contains(id);
+            let known_retired = retired_members.contains(id);
+            match mode {
+                ValidationMode::CreateOrModify => {
+                    if !known_active {
+                        let why = if known_retired {
+                            format!("Cache disk {id} is retired and cannot be selected")
+                        } else {
+                            format!("Cache disk {id} is not a current pool member")
+                        };
+                        push("invalid-member-selection", why);
+                    }
+                }
+                ValidationMode::LoadOrRecovery => {
+                    if !known_active && !known_retired {
+                        push(
+                            "unknown-member",
+                            format!("Cache disk {id} is unknown to this pool"),
+                        );
+                    }
+                }
+            }
+        }
+        if let DiskScope::Exact { members } = &policy.scope
+            && !cache.members.is_disjoint(members)
+        {
+            push(
+                "overlapping-disk-roles",
+                "A disk cannot serve as both Data and Cache in the same folder".into(),
+            );
+        }
+        if let Some(bs) = cache.block_size_bytes
+            && (!(MIN_CACHE_BLOCK_BYTES..=MAX_CACHE_BLOCK_BYTES).contains(&bs) || bs % (32 * 1024) != 0)
+        {
+            push(
+                "invalid-cache-block-size",
+                format!("Cache block size must be a 32 KiB multiple between 64 KiB and 512 KiB (got {bs} B)"),
+            );
+        }
+        if let Some(sz) = cache.size_bytes {
+            let bs = u64::from(cache.effective_block_size_bytes().max(1));
+            let blocks = sz / bs;
+            if blocks == 0 || blocks > MAX_CACHE_BLOCKS_PER_ATTACHMENT {
+                push(
+                    "invalid-cache-size",
+                    format!(
+                        "Cache size yields {blocks} blocks (allowed: 1..={MAX_CACHE_BLOCKS_PER_ATTACHMENT} blocks)"
+                    ),
+                );
+            }
+        }
     }
 
     match &policy.recipe {
@@ -255,11 +418,34 @@ pub fn validate_policy(
                 );
             }
         }
-        Recipe::FastMirror { .. } => {
-            push(
-                "stage-c-unavailable",
-                "Fast mirror (Ultrafast) is not yet available (Stage C)".into(),
-            );
+        Recipe::FastMirror { ssd_side, hdd_side } => {
+            if !ssd_side.is_disjoint(hdd_side) {
+                push(
+                    "overlapping-disk-roles",
+                    "Fast mirror SSD side and HDD side must use distinct disks".into(),
+                );
+            }
+            if let DiskScope::Exact { members } = &policy.scope {
+                if ssd_side.is_empty() {
+                    push(
+                        "insufficient-ssd-members",
+                        "Fast mirror requires at least 1 SSD on the SSD side".into(),
+                    );
+                }
+                if hdd_side.is_empty() {
+                    push(
+                        "insufficient-hdd-members",
+                        "Fast mirror requires at least 1 HDD on the HDD side".into(),
+                    );
+                }
+                let union: BTreeSet<String> = ssd_side.union(hdd_side).cloned().collect();
+                if &union != members {
+                    push(
+                        "fast-mirror-member-mismatch",
+                        "Fast mirror SSD side and HDD side must together match the exact selected disks".into(),
+                    );
+                }
+            }
         }
         Recipe::MirrorTail => {
             push(
@@ -349,6 +535,16 @@ pub fn validate_policy(
 pub fn physical_units(layout: &Layout) -> usize {
     let area_legs: usize = layout.areas.iter().map(|a| a.legs.len()).sum();
     let parity_slots: usize = layout.parity_sets.iter().map(|s| s.members.len()).sum();
+    let fm_legs: usize = layout
+        .fast_mirrors
+        .iter()
+        .map(|f| f.ssd_side.len() + f.hdd_side.len())
+        .sum();
+    let cache_legs: usize = layout
+        .cache_attachments
+        .iter()
+        .map(|c| c.cache_members.len())
+        .sum();
     let retained_folders = layout
         .folders
         .iter()
@@ -358,8 +554,12 @@ pub fn physical_units(layout: &Layout) -> usize {
         + layout.retired.len()
         + layout.areas.len()
         + layout.parity_sets.len()
+        + layout.fast_mirrors.len()
+        + layout.cache_attachments.len()
         + area_legs
         + parity_slots
+        + fm_legs
+        + cache_legs
         + retained_folders
 }
 
@@ -466,6 +666,21 @@ mod tests {
                 cache: Some(CachePolicy {
                     members: BTreeSet::from([g(4)]),
                     mode: CacheMode::WriteThrough,
+                    size_bytes: None,
+                    block_size_bytes: None,
+                }),
+            },
+            LayoutPolicy {
+                recipe: Recipe::Parity { p: 1 },
+                scope: DiskScope::Exact {
+                    members: BTreeSet::from([g(1), g(2), g(3)]),
+                },
+                media: MediaFilter::Any,
+                cache: Some(CachePolicy {
+                    members: BTreeSet::from([g(4)]),
+                    mode: CacheMode::WriteBack,
+                    size_bytes: None,
+                    block_size_bytes: None,
                 }),
             },
         ] {
@@ -520,6 +735,8 @@ mod tests {
             retired: vec![],
             areas: vec![],
             parity_sets: vec![],
+            fast_mirrors: vec![],
+            cache_attachments: vec![],
             folders: vec![],
         };
         // Fill with retained folders to hit exact 511, 512, 513 units
