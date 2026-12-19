@@ -4778,7 +4778,7 @@ mod tests {
 
         assert_eq!(cache_dm_name(&attach.pool, &attach.home_id), "ezc-abcdef01-01234567");
         assert_eq!(cache_lv_name(&attach.home_id), "ca0123456789ab");
-        const { assert!(!super::super::policy::WRITEBACK_CACHE_ENABLED_DEFAULT); }
+        const { assert!(super::super::policy::WRITEBACK_CACHE_ENABLED_DEFAULT); }
     }
 
     #[test]

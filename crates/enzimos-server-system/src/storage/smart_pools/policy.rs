@@ -29,10 +29,10 @@ pub const MAX_CACHE_BLOCK_BYTES: u32 = 512 * 1024;
 pub const MAX_CACHE_BLOCKS_PER_ATTACHMENT: u64 = 524_288;
 /// Initial per-host concurrency cap on active dm-cache attachments alongside Stage A/B.
 pub const MAX_ACTIVE_CACHES_PER_HOST: usize = 1;
-/// WriteBack SSD cache is disabled by default until re-review approves the fixed ownership
-/// transitions and targeted qualification. Gate code and `ENZIMOS_SMART_WRITEBACK_QUALIFIED`
-/// override are preserved for qualification and future opt-in.
-pub const WRITEBACK_CACHE_ENABLED_DEFAULT: bool = false;
+/// WriteBack SSD cache is enabled by default behind the 2-SSD mirrored requirement after
+/// passing M-C1b targeted QEMU qualification and review. Gate code and the
+/// `ENZIMOS_SMART_WRITEBACK_QUALIFIED=0` kill switch are preserved so it can be disabled again.
+pub const WRITEBACK_CACHE_ENABLED_DEFAULT: bool = true;
 
 /// Returns whether WriteBack SSD caching is enabled on this host.
 /// Set `ENZIMOS_SMART_WRITEBACK_QUALIFIED=0` (or flip `WRITEBACK_CACHE_ENABLED_DEFAULT`)

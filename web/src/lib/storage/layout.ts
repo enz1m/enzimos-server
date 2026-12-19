@@ -1,7 +1,7 @@
 // Pure layout policy model, presets, local fallback estimator, and plain-language recovery banners (M-B2).
 // Mirrors crates/enzimos-server-system/src/storage/smart_pools/{policy.rs, preview.rs}.
 
-export const WRITEBACK_CACHE_ENABLED_DEFAULT = false;
+export const WRITEBACK_CACHE_ENABLED_DEFAULT = true;
 
 export type PresetKey = "unsafe" | "safe" | "superSafe" | "fast" | "superFast" | "custom";
 export type MediaKind = "hdd" | "ssd" | "unknown";
