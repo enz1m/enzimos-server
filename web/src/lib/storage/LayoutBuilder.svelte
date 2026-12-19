@@ -11,6 +11,7 @@
     formatEta,
     formatMappingCap,
     formatParityShare,
+    formatSampleAge,
     policiesEqual,
     presetFromPolicy,
     roleDescription,
@@ -35,6 +36,9 @@
     currentFolder = null,
     initialPreset = "safe",
     initialUseParity = false,
+    prereqError,
+    submitting = false,
+    canCalibrate = true,
     onSubmit,
     onCancel,
     onCalibrate,
@@ -55,7 +59,10 @@
     } | null;
     initialPreset?: PresetKey;
     initialUseParity?: boolean;
-    onSubmit?: (policy: LayoutPolicySpec, folderName: string, preview: LayoutPreviewResult) => void;
+    prereqError?: (policy: LayoutPolicySpec, participatingMembers: string[]) => string | null;
+    submitting?: boolean;
+    canCalibrate?: boolean;
+    onSubmit?: (policy: LayoutPolicySpec, folderName: string, preview: LayoutPreviewResult) => Promise<void> | void;
     onCancel?: () => void;
     onCalibrate?: () => Promise<void> | void;
   } = $props();
@@ -161,13 +168,56 @@
   });
 
   const preview = $derived(previewState === "verified" && serverPreview ? serverPreview : localPreview);
+  const nameError = $derived.by(() => {
+    if (mode !== "create") return "";
+    const trimmed = folderName.trim();
+    if (!trimmed) return "";
+    if (!/^[a-z]/.test(trimmed)) return "Folder name must start with a lowercase letter (a–z).";
+    if (!/^[a-z][a-z0-9_-]{0,31}$/.test(trimmed)) {
+      return "Use only lowercase letters, numbers, hyphens, or underscores (up to 32 characters).";
+    }
+    return "";
+  });
+  const activePrereq = $derived(
+    prereqError && previewState === "verified" && serverPreview
+      ? prereqError(policy, serverPreview.participatingMembers)
+      : null,
+  );
   const canProceed = $derived(
     previewState === "verified" &&
       serverPreview != null &&
       serverPreview.valid &&
+      !activePrereq &&
       !isUnchanged &&
-      (mode !== "create" || /^[a-z][a-z0-9_-]{0,31}$/.test(folderName.trim())),
+      (mode !== "create" || (folderName.trim().length > 0 && !nameError)),
   );
+  const duringAccessText = $derived.by(() => {
+    const ch = preview.change;
+    if (!ch) return "";
+    if (ch.mode === "online") return "During the move, files stay available.";
+    if (ch.mode === "shortPause") return "During the move, saving pauses briefly.";
+    return "During the move, this folder is offline.";
+  });
+  const afterAccessText = $derived.by(() => {
+    const ch = preview.change;
+    if (!ch) return "";
+    if (ch.smbEditingBecomesReadonly) {
+      return "After the move, people can open and copy files over the network, but they won't be able to save changes. Keep a two-disk Safe layout to keep network editing available.";
+    }
+    return "After the move, people can open, copy, and save files over the network.";
+  });
+  const customDataCount = $derived(
+    preset === "custom" ? disks.filter((d) => (diskRoles[d.memberGuid] ?? "data") === "data").length : 0,
+  );
+  const riskAckLabel = $derived.by(() => {
+    if (preview.failuresTolerated === 0) {
+      return "I understand that one disk failure can lose this folder.";
+    }
+    if (preview.change?.smbEditingBecomesReadonly) {
+      return "I understand that anyone editing over the network will lose the ability to save.";
+    }
+    return "I understand that this change reduces disk failure protection for this folder.";
+  });
 
   // Join before and after allocations by memberGuid so removed disks are NEVER dropped (Design #6).
   interface CombinedBar {
@@ -265,18 +315,31 @@
   {#if step === "edit"}
     <div class="scroll-body">
       {#if mode === "create"}
-        <TextField
-          label="Folder name"
-          bind:value={folderName}
-          placeholder="media"
-          hint="Lowercase letters, numbers, hyphens, or underscores (1–32 characters)."
-        />
+        <div>
+          <TextField
+            label="Folder name"
+            bind:value={folderName}
+            placeholder="media"
+            hint="Start with a lowercase letter (a–z), then lowercase letters, numbers, hyphens, or underscores (1–32 characters)."
+          />
+          {#if nameError}
+            <p class="field-err" role="alert">{nameError}</p>
+          {/if}
+        </div>
       {/if}
 
       <fieldset class="group reset-fs">
         <legend class="label">Layout preset</legend>
         <div class="presets">
           {#each LAYOUT_PRESETS as item (item.key)}
+            {@const unavailNote =
+              item.key === "superFast"
+                ? "Unavailable on this server"
+                : item.key === "superSafe" && disks.length < 3
+                  ? "Needs 3 disks"
+                  : (item.key === "safe" || item.key === "fast") && disks.length < 2
+                    ? "Needs 2 disks"
+                    : null}
             <label class="preset-card" class:active={preset === item.key}>
               <input
                 class="sr-only"
@@ -291,6 +354,9 @@
                 {#if preset === item.key}<Icon name="check" size={14} />{/if}
               </span>
               <span class="preset-tag">{item.tagline}</span>
+              {#if unavailNote}
+                <span class="preset-unavail">{unavailNote}</span>
+              {/if}
             </label>
           {/each}
         </div>
@@ -304,7 +370,7 @@
               {#if hasFastMirrorRole}
                 Unavailable while an SSD is assigned to Fast mirror. Change SSD role to Data or Not used to enable distributed parity.
               {:else}
-                Spreads 1 disk's worth of parity across all chosen disks (needs at least 3 disks). Never uses a dedicated parity disk.
+                Spreads 1 disk's worth of parity across all chosen disks (needs at least 3 disks).
               {/if}
             </p>
           </div>
@@ -314,8 +380,9 @@
 
       {#if preset !== "custom"}
         <fieldset class="option-row reset-fs">
+          <legend class="sr-only">Disk selection</legend>
           <div class="opt-copy">
-            <legend class="opt-title">Disk selection</legend>
+            <div class="opt-title" aria-hidden="true">Disk selection</div>
             <p class="muted">
               {scopeMode === "auto"
                 ? "Auto uses any eligible disk in this pool as it grows."
@@ -356,8 +423,14 @@
           <div class="label">{preset === "custom" ? "Per-disk roles" : "Participating disks"}</div>
           {#if preset === "custom"}
             <p class="muted">
-              SSD roles: <strong>Cache</strong> speeds up reads without adding a protected copy; <strong>Fast mirror</strong> keeps a copy on SSD.
+              SSD roles: <strong>Cache</strong> speeds up reads without adding a protected copy; <strong>Fast mirror</strong> keeps a copy on SSD{useParity ? " (turn off distributed parity to select Fast mirror)" : ""}.
             </p>
+            {#if customDataCount === 1 && !hasFastMirrorRole}
+              <div class="alert warning" role="alert">
+                <Icon name="triangle-alert" size={15} />
+                <span>Only one data disk selected — protection is lost if this disk fails.</span>
+              </div>
+            {/if}
           {/if}
           <div class="disk-list">
             {#each disks as d (d.memberGuid)}
@@ -431,9 +504,11 @@
           </div>
         {/if}
 
-        <p class="summary">{preview.failureSummary}</p>
+        <p class="summary">
+          {preview.valid ? preview.failureSummary : (preview.refusals[0]?.message ?? "Adjust your selections to continue.")}
+        </p>
 
-        {#if policy.recipe.kind === "parity" && preview.participatingMembers.length >= 3}
+        {#if preview.valid && policy.recipe.kind === "parity" && preview.participatingMembers.length >= 3}
           <p class="parity-note">
             <Icon name="shield" size={14} />
             <span>{formatParityShare(policy.recipe.p, preview.participatingMembers.length)}</span>
@@ -446,6 +521,11 @@
             <strong>{preview.usableBytes != null ? bytes(preview.usableBytes) : "Unknown"}</strong>
             <span class="muted">
               {preview.capacityApproximate ? "Approximate — free space not yet checked" : "Free space checked"}
+              {#if preview.capacityApproximate && onCalibrate && canCalibrate}
+                · <button type="button" class="link-btn" disabled={calibrating} onclick={runCalibrate}>
+                  {calibrating ? "Refreshing…" : "Refresh free space"}
+                </button>
+              {/if}
             </span>
           </div>
           <div class="stat">
@@ -454,15 +534,19 @@
               <strong>
                 {preview.speedEstimate.singleStreamReadMbS} MB/s read · {preview.speedEstimate.sustainedWriteMbS} MB/s write
               </strong>
-              <span class="muted">Estimated from calibrated disk reads (writes inferred)</span>
+              <span class="muted">
+                Buffered read estimate (writes inferred; repeated reads can reflect page cache){formatSampleAge(preview.speedEstimate.sampleAgeSeconds) ? ` · ${formatSampleAge(preview.speedEstimate.sampleAgeSeconds)}` : ""}
+              </span>
             {:else}
               <strong>Unknown</strong>
               <span class="muted">
-                Run calibration to estimate speed
-                {#if onCalibrate}
-                  · <button type="button" class="link-btn" disabled={calibrating} onclick={runCalibrate}>
+                {#if onCalibrate && canCalibrate}
+                  Run calibration to estimate speed ·
+                  <button type="button" class="link-btn" disabled={calibrating} onclick={runCalibrate}>
                     {calibrating ? "Calibrating…" : "Calibrate disks"}
                   </button>
+                {:else}
+                  Disk calibration is unavailable while the pool has an active job or unhealthy parity set
                 {/if}
               </span>
             {/if}
@@ -519,7 +603,7 @@
           </div>
         </div>
 
-        {#if preview.change}
+        {#if preview.change && !isUnchanged}
           <div class="change-box">
             <div class="preview-head">
               <strong>Change plan</strong>
@@ -530,7 +614,7 @@
             <div class="change-grid">
               <div>
                 <span class="stat-label">Data to move</span>
-                <strong>{preview.change.bytesToMove != null ? bytes(preview.change.bytesToMove) : "Unknown"}</strong>
+                <strong>{preview.change.bytesToMove != null ? `${bytes(preview.change.bytesToMove)} (full-copy estimate)` : "Unknown"}</strong>
               </div>
               <div>
                 <span class="stat-label">Estimated time</span>
@@ -539,21 +623,22 @@
             </div>
             <p class="muted">{preview.change.protectionDuringChange}</p>
             <p class="muted">{preview.change.releaseNote}</p>
-            {#if preview.change.smbEditingBecomesReadonly}
-              <div class="alert warning">
-                <Icon name="triangle-alert" size={16} />
-                <span>
-                  {#if preview.change.mode === "shortPause"}
-                    Files stay available to read; saving over the network pauses briefly during cutover and resumes once complete.
-                  {:else}
-                    <strong>Network editing will stop.</strong> People can still open and copy files over the network, but they won't be able to save changes after this move. Keep a two-disk Safe layout to keep network editing available.
-                  {/if}
-                </span>
-              </div>
-            {/if}
+            <div class="alert" class:warning={preview.change.smbEditingBecomesReadonly || preview.change.mode !== "online"} class:info={!preview.change.smbEditingBecomesReadonly && preview.change.mode === "online"}>
+              <Icon name={preview.change.smbEditingBecomesReadonly || preview.change.mode !== "online" ? "triangle-alert" : "info"} size={16} />
+              <span>
+                <strong>{duringAccessText}</strong> {afterAccessText}
+              </span>
+            </div>
           </div>
         {:else if isUnchanged}
           <p class="muted">No changes selected yet. Pick a different preset or disk set to preview a layout change.</p>
+        {/if}
+
+        {#if activePrereq}
+          <div class="alert warning" role="alert">
+            <Icon name="triangle-alert" size={15} />
+            <span>{activePrereq}</span>
+          </div>
         {/if}
 
         {#if preview.refusals.length}
@@ -628,16 +713,14 @@
           {#if removed.length}
             <p class="muted"><strong>Disks removed:</strong> {removed.map((r) => r.label).join(", ")}</p>
           {/if}
-          {#if preview.change}
+          {#if preview.change && !isUnchanged}
             <p class="muted">
-              <strong>Data to move:</strong> {preview.change.bytesToMove != null ? bytes(preview.change.bytesToMove) : "Unknown"} · {formatEta(preview.change.estimatedSeconds)}
+              <strong>Data to move:</strong> {preview.change.bytesToMove != null ? `${bytes(preview.change.bytesToMove)} (full-copy estimate)` : "Unknown"} · {formatEta(preview.change.estimatedSeconds)}
             </p>
-            {#if preview.change.smbEditingBecomesReadonly}
-              <div class="alert warning">
-                <Icon name="triangle-alert" size={16} />
-                <span>People can still open and copy files over the network, but they won't be able to save changes after this move.</span>
-              </div>
-            {/if}
+            <div class="alert" class:warning={preview.change.smbEditingBecomesReadonly || preview.change.mode !== "online"} class:info={!preview.change.smbEditingBecomesReadonly && preview.change.mode === "online"}>
+              <Icon name={preview.change.smbEditingBecomesReadonly || preview.change.mode !== "online" ? "triangle-alert" : "info"} size={16} />
+              <span><strong>{duringAccessText}</strong> {afterAccessText}</span>
+            </div>
           {/if}
         {:else}
           <p class="muted">
@@ -648,21 +731,21 @@
         {#if losesProtectionOrEdit}
           <label class="ack-row">
             <input type="checkbox" bind:checked={ackRisk} />
-            <span>I understand the protection and network-editing impact of this layout.</span>
+            <span>{riskAckLabel}</span>
           </label>
         {/if}
       </div>
     </div>
 
     <div class="footer-actions">
-      <Button onclick={() => (step = "edit")}>Back</Button>
+      <Button disabled={submitting} onclick={() => (step = "edit")}>Back</Button>
       {#if onSubmit && serverPreview}
         <Button
           variant="primary"
-          disabled={losesProtectionOrEdit && !ackRisk}
+          disabled={!canProceed || submitting || (losesProtectionOrEdit && !ackRisk)}
           onclick={() => onSubmit(policy, folderName.trim(), serverPreview!)}
         >
-          {mode === "create" ? "Create folder" : "Apply layout"}
+          {submitting ? "Submitting…" : mode === "create" ? "Create folder" : "Apply layout"}
         </Button>
       {/if}
     </div>
@@ -750,6 +833,18 @@
   .preset-tag {
     font-size: var(--enz-text-footnote);
     color: var(--enz-text-muted);
+  }
+  .preset-unavail {
+    display: inline-block;
+    margin-top: 2px;
+    padding: 2px 7px;
+    border-radius: var(--enz-radius-full);
+    background: var(--enz-warning-soft);
+    color: var(--enz-text);
+    font-size: var(--enz-text-caption);
+    font-weight: var(--enz-weight-medium);
+    white-space: normal;
+    line-height: 1.3;
   }
   .preset-card.active {
     border-color: var(--enz-accent);
@@ -995,6 +1090,11 @@
     font: inherit;
     cursor: pointer;
     text-decoration: underline;
+  }
+  .field-err {
+    margin: 4px 0 0;
+    font-size: var(--enz-text-footnote);
+    color: var(--enz-danger);
   }
   .ack-row {
     display: flex;

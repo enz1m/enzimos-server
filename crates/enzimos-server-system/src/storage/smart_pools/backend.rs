@@ -510,16 +510,17 @@ impl Operation {
                     !unresolved,
                     "cannot calibrate disks while a parity set has an unresolved integrity check",
                 )?;
+                let dir = super::parity::mount_path(id, &ps.home_id);
+                require(
+                    super::linux::mounted(&dir, &ps.fs_uuid, 5)?
+                        && super::activation::option(&dir, "rw")?,
+                    "cannot calibrate disks while a Ready parity set is offline or read-only",
+                )?;
             }
-            for jp in [
-                format!("pools/{id}/parity-create-job"),
-                format!("pools/{id}/device-change-job"),
-            ] {
-                if s.journal.exists(&jp)? {
-                    let v: serde_json::Value = s.journal.single(&jp)?;
-                    require(v.is_null(), "cannot calibrate disks while an allocation job is active")?;
-                }
-            }
+            require(
+                !s.has_active_job(id)?,
+                "cannot calibrate disks while an allocation job is active",
+            )?;
         } else if self.kind == "smart-parity-set-maintenance" {
             // Row 14 / Blocker 1: guided maintenance for frozen parity sets.
             let home = params["homeId"]
@@ -651,7 +652,17 @@ impl Operation {
                 .unwrap_or_else(|| {
                     super::policy::LayoutPolicy::from_stage_a_area(area.preset, area.legs.len())
                 });
+            let target_recipe = if let Some(tc) = params.get("targetCopies") {
+                let n = tc
+                    .as_u64()
+                    .filter(|&v| v == 2 || v == 3)
+                    .ok_or_else(|| invalid("targetCopies must be 2 or 3"))?;
+                super::policy::Recipe::Copies { n: n as u8 }
+            } else {
+                current_policy.recipe.clone()
+            };
             let target_policy = super::policy::LayoutPolicy {
+                recipe: target_recipe,
                 scope: super::policy::DiskScope::Exact {
                     members: target_members.clone(),
                 },
@@ -1139,6 +1150,7 @@ impl Operation {
                 super::failpoint("parity-create-after-commit")?;
                 s.journal
                     .replace(&pjob_path, &None::<super::parity::ParityCreateJob>)?;
+                super::store::set_cached_pool_pending_job(id, false);
                 let mut ledger = s.admission_ledger()?;
                 if let Some(entry) = ledger.mappings.get_mut(&ledger_key) {
                     entry.role = super::ledger::MappingRole::Open;
@@ -1362,16 +1374,17 @@ impl Operation {
                         !unresolved,
                         "cannot calibrate disks while a parity set has an unresolved integrity check",
                     )?;
+                    let dir = super::parity::mount_path(id, &ps.home_id);
+                    require(
+                        super::linux::mounted(&dir, &ps.fs_uuid, 5)?
+                            && super::activation::option(&dir, "rw")?,
+                        "cannot calibrate disks while a Ready parity set is offline or read-only",
+                    )?;
                 }
-                for jp in [
-                    format!("pools/{id}/parity-create-job"),
-                    format!("pools/{id}/device-change-job"),
-                ] {
-                    if s.journal.exists(&jp)? {
-                        let v: serde_json::Value = s.journal.single(&jp)?;
-                        require(v.is_null(), "cannot calibrate disks while an allocation job is active")?;
-                    }
-                }
+                require(
+                    !s.has_active_job(id)?,
+                    "cannot calibrate disks while an allocation job is active",
+                )?;
                 let base_tip = base.clone();
                 let members_snap = layout.members.clone();
                 let wait_dur = std::time::Duration::from_secs(5);
@@ -1387,9 +1400,10 @@ impl Operation {
                     let perf = super::preview::calibrate_disk_perf(&m.disk.by_id, media, now)?;
                     speeds.insert(m.records_guid.clone(), perf);
                     let vg_name = super::provision::vg(id, m);
-                    let out = super::linux::lvm(
+                    let out = super::linux::lvm_timeout(
                         "vgs",
                         &["--noheadings", "-o", "vg_free_count", &vg_name],
+                        std::time::Duration::from_secs(5),
                     )?;
                     let cnt = out.trim().parse::<u64>().map_err(|e| {
                         super::unavailable(format!(
@@ -1758,7 +1772,17 @@ impl Operation {
                 let current_policy = area.policy.clone().unwrap_or_else(|| {
                     super::policy::LayoutPolicy::from_stage_a_area(area.preset, area.legs.len())
                 });
+                let target_recipe = if let Some(tc) = params.get("targetCopies") {
+                    let n = tc
+                        .as_u64()
+                        .filter(|&v| v == 2 || v == 3)
+                        .ok_or_else(|| invalid("targetCopies must be 2 or 3"))?;
+                    super::policy::Recipe::Copies { n: n as u8 }
+                } else {
+                    current_policy.recipe.clone()
+                };
                 let target_policy = super::policy::LayoutPolicy {
+                    recipe: target_recipe,
                     scope: super::policy::DiskScope::Exact {
                         members: target_members.clone(),
                     },
@@ -1948,6 +1972,13 @@ impl Operation {
                     .ok_or_else(|| invalid("lost area"))?;
                 let new_legs: Vec<String> = target_members.iter().cloned().collect();
                 next.areas[area_idx].legs = new_legs.clone();
+                if let super::policy::Recipe::Copies { n } = target_policy.recipe {
+                    next.areas[area_idx].preset = if n >= 3 {
+                        enzimos_server_protocol::SmartPreset::SuperSafe
+                    } else {
+                        enzimos_server_protocol::SmartPreset::Safe
+                    };
+                }
                 next.areas[area_idx].policy = Some(target_policy);
                 next.areas[area_idx].exclusive_folder = Some(exclusive_folder_id);
                 // Row 7: keep retained device bindings intact so activation::probe checks
@@ -2003,6 +2034,7 @@ impl Operation {
                 s.journal.replace(&reclaim_path, &reclaim)?;
                 s.journal
                     .replace(&djob_path, &None::<super::live_change::DeviceChangeJob>)?;
+                super::store::set_cached_pool_pending_job(id, false);
                 super::failpoint("device-change-before-reclaim")?;
                 // Drain ReclaimLedger using layout-checked, UUID-verified LV removal (R2, R3).
                 let mut remaining = Vec::new();

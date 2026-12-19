@@ -325,7 +325,13 @@ pub(super) fn set_cached_pool_pending_job(pool: &str, pending: bool) {
     }
 }
 
-pub(super) fn cache_layout_snapshot(pool: &str, revision: &Revision, layout: &Layout, captured_at: i64) {
+pub(super) fn cache_layout_snapshot(
+    pool: &str,
+    revision: &Revision,
+    layout: &Layout,
+    captured_at: i64,
+    has_pending_job: bool,
+) {
     // M-B2 Blocker 2: invalidate any cached free-extent witness whenever the layout revision advances.
     if let Some(m) = PREVIEW_FREE_EXTENTS_CACHE.get()
         && let Ok(mut g) = m.write()
@@ -336,14 +342,13 @@ pub(super) fn cache_layout_snapshot(pool: &str, revision: &Revision, layout: &La
     }
     let map = PREVIEW_LAYOUT_CACHE.get_or_init(|| std::sync::RwLock::new(Default::default()));
     if let Ok(mut guard) = map.write() {
-        let prev_pending = guard.get(pool).map(|s| s.has_pending_job).unwrap_or(false);
         guard.insert(
             pool.to_owned(),
             CachedLayoutSnapshot {
                 revision: revision.clone(),
                 layout: layout.clone(),
                 captured_at,
-                has_pending_job: prev_pending,
+                has_pending_job,
             },
         );
     }
@@ -836,8 +841,33 @@ impl Store {
             .journal
             .replace(&format!("pools/{pool}/layout-cache"), &snap);
         invalidate_free_extents(pool);
-        cache_layout_snapshot(pool, &revision, layout, now);
+        cache_layout_snapshot(pool, &revision, layout, now, false);
         Ok(revision)
+    }
+
+    /// Decode optional intent-journal jobs (parity-create-job, device-change-job, pending_job).
+    /// Fails closed (`Ok(true)`) on unreadable/corrupt job files; `None` (`null`) settles to `false` (M-B2 Blocker 2).
+    pub(super) fn has_active_job(&self, pool: &str) -> Result<bool> {
+        if self.pending_job(pool)?.is_some() {
+            return Ok(true);
+        }
+        let pc_path = format!("pools/{pool}/parity-create-job");
+        if self.journal.exists(&pc_path)? {
+            match self.journal.single::<Option<super::parity::ParityCreateJob>>(&pc_path) {
+                Ok(Some(_)) => return Ok(true),
+                Ok(None) => {}
+                Err(_) => return Ok(true),
+            }
+        }
+        let dc_path = format!("pools/{pool}/device-change-job");
+        if self.journal.exists(&dc_path)? {
+            match self.journal.single::<Option<super::live_change::DeviceChangeJob>>(&dc_path) {
+                Ok(Some(_)) => return Ok(true),
+                Ok(None) => {}
+                Err(_) => return Ok(true),
+            }
+        }
+        Ok(false)
     }
 
     /// Terminal decision only. No disk erasure is performed here.

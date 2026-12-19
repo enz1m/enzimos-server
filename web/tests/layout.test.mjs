@@ -158,6 +158,23 @@ test("Blocker 5: uneven disk sizes [1 TB, 9 TB] compute truthful mirrored and st
   });
   const fastRes = computeLocalPreview({ disks: uneven, policy: fast, budget: BUDGET });
   assert.equal(fastRes.usableBytes, 2e12);
+
+  // 3-copy water-filling: [1 TB, 9 TB, 9 TB] with n=3 yields 1 TB, not 5 TB.
+  const uneven3 = [
+    { ...DISKS[0], allocatableBytes: 1e12 },
+    { ...DISKS[1], allocatableBytes: 9e12 },
+    { ...DISKS[2], allocatableBytes: 9e12 },
+  ];
+  const superSafe = buildLayoutPolicy({
+    preset: "superSafe",
+    useParity: false,
+    scopeMode: "auto",
+    selectedMembers: [],
+    diskRoles: {},
+    disks: uneven3,
+  });
+  const ssRes = computeLocalPreview({ disks: uneven3, policy: superSafe, budget: BUDGET });
+  assert.equal(ssRes.usableBytes, 1e12);
 });
 
 test("Blocker 5: wire format matches policy.rs and withheld Stage C/D recipes are refused", () => {
@@ -188,8 +205,8 @@ test("Blocker 5: wire format matches policy.rs and withheld Stage C/D recipes ar
     disks: DISKS,
   });
   assert.equal(fastMirror.recipe.kind, "fastMirror");
-  assert.ok(Array.isArray(fastMirror.recipe.ssdSide));
-  assert.ok(Array.isArray(fastMirror.recipe.hddSide));
+  assert.ok(Array.isArray(fastMirror.recipe.ssd_side));
+  assert.ok(Array.isArray(fastMirror.recipe.hdd_side));
   const fmRes = computeLocalPreview({ disks: DISKS, policy: fastMirror, budget: BUDGET });
   assert.equal(fmRes.valid, false);
   assert.equal(fmRes.failuresTolerated, 0);

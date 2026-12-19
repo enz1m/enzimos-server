@@ -33,7 +33,7 @@ export type RecipeSpec =
   | { kind: "stripe" }
   | { kind: "copies"; n: number }
   | { kind: "parity"; p: number }
-  | { kind: "fastMirror"; ssdSide: string[]; hddSide: string[] };
+  | { kind: "fastMirror"; ssd_side: string[]; hdd_side: string[] };
 
 export interface CachePolicySpec {
   members: string[];
@@ -83,6 +83,8 @@ export interface SpeedEstimate {
   singleStreamReadMbS: number | null;
   concurrentReadMbS: number | null;
   sustainedWriteMbS: number | null;
+  sampleAgeSeconds?: number | null;
+  bufferedReadEstimate?: boolean;
 }
 
 export interface ChangePreview {
@@ -193,6 +195,17 @@ export function formatMappingCap(budget: HostBudgetSummary): string {
   return `Up to ${budget.sellableSlices} protected slices on this server (${budget.slicesInUse + budget.slicesPreparing} in use, ${budget.slicesAvailable} available; ${budget.reservedForRecovery} reserved for recovery).`;
 }
 
+export function formatSampleAge(seconds: number | null | undefined): string {
+  if (seconds == null) return "";
+  if (seconds < 60) return "measured just now";
+  const mins = Math.floor(seconds / 60);
+  if (mins < 60) return `measured ${mins} min ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `measured ${hrs} hr ago`;
+  const days = Math.floor(hrs / 24);
+  return `measured ${days} d ago`;
+}
+
 export function formatEta(seconds: number | null): string {
   if (seconds == null) return "Unknown until disks are calibrated";
   if (seconds < 60) return `~${Math.max(1, seconds)} sec`;
@@ -265,7 +278,7 @@ export function buildLayoutPolicy(opts: {
     // Fast mirror and distributed parity cannot be combined.
     const recipe: RecipeSpec =
       fastMirrorSsds.length > 0
-        ? { kind: "fastMirror", ssdSide: fastMirrorSsds, hddSide: dataMembers }
+        ? { kind: "fastMirror", ssd_side: fastMirrorSsds, hdd_side: dataMembers }
         : useParity
           ? { kind: "parity", p: 1 }
           : dataMembers.length <= 1
@@ -301,7 +314,7 @@ export function buildLayoutPolicy(opts: {
       const ssds = disks.filter((d) => d.media === "ssd").map((d) => d.memberGuid);
       const hdds = disks.filter((d) => d.media === "hdd").map((d) => d.memberGuid);
       return {
-        recipe: { kind: "fastMirror", ssdSide: ssds.slice(0, 1), hddSide: hdds.slice(0, 1) },
+        recipe: { kind: "fastMirror", ssd_side: ssds.slice(0, 1), hdd_side: hdds.slice(0, 1) },
         scope,
         media: "any",
         cache: null,
@@ -310,18 +323,21 @@ export function buildLayoutPolicy(opts: {
   }
 }
 
-/** Exact Btrfs mirrored capacity bound (handles uneven disk sizes truthfully). */
+/** Exact Btrfs water-filling mirrored capacity bound (handles [1, 9, 9] with n=3 -> 1 TB). */
 function mirroredUsableBytes(sizes: number[], copies: number): number {
   if (sizes.length < copies || copies <= 0) return 0;
-  const total = sizes.reduce((a, b) => a + b, 0);
-  const max = Math.max(...sizes);
-  if (copies === 2) {
-    return Math.min(Math.floor(total / 2), total - max);
+  const rem = [...sizes].sort((a, b) => b - a);
+  let n = copies;
+  while (rem.length >= n && n > 1) {
+    const total = rem.reduce((a, b) => a + b, 0);
+    if (rem[0] * n > total) {
+      rem.shift();
+      n -= 1;
+    } else {
+      return Math.floor(total / n);
+    }
   }
-  if (copies === 3) {
-    return Math.min(Math.floor(total / 3), Math.floor((total - max) / 2));
-  }
-  return Math.floor(Math.min(...sizes) * sizes.length / copies);
+  return rem.length >= n ? rem.reduce((a, b) => a + b, 0) : 0;
 }
 
 /** Pure client-side preview estimator (clearly labeled as estimate until server validates). */
@@ -593,16 +609,17 @@ export function computeLocalPreview(input: {
           fitsOneTb: d.allocatableBytes == null ? true : d.allocatableBytes >= beforePerTb,
         }));
       const duringFailures = Math.min(curFailures, failuresTolerated);
+      const plural = (n: number) => `${n} disk failure${n === 1 ? "" : "s"}`;
       change = {
         mode,
         bytesToMove,
         estimatedSeconds,
         protectionDuringChange:
           mode === "online"
-            ? `Current: ${curFailures} failure(s). During move: ${duringFailures} failure(s) while files rebalance. After verification: ${failuresTolerated} failure(s).`
+            ? `Current: ${plural(curFailures)}. During move: ${plural(duringFailures)} while files rebalance. After verification: ${plural(failuresTolerated)}.`
             : mode === "shortPause"
-              ? `Files stay available to read while copying; saving pauses briefly during cutover. Current: ${curFailures} → After: ${failuresTolerated} failure(s).`
-              : `Folder moves offline during transfer; original copy stays intact for 14 days.`,
+              ? `Current: ${plural(curFailures)}. After verification: ${plural(failuresTolerated)}.`
+              : `Original copy stays intact for 14 days while files transfer.`,
         smbEditingBecomesReadonly,
         retainedDays: mode === "online" ? 0 : 14,
         vgExtentsReleasedImmediately: mode === "online" && removing,
@@ -657,7 +674,7 @@ export function buildRecoveryBanners(opts: {
     banners.push({
       tone: "warning",
       title: "Parity folders paused for safety",
-      body: "Parity sets on this pool could not be admitted. Other unaffected folders remain available.",
+      body: "Parity folders on this pool are paused to protect your files. Other unaffected folders remain available.",
       detail: opts.parityQuarantinedReason,
       actionLabel: "Check recovery",
       actionKind: "inspect",
@@ -669,7 +686,7 @@ export function buildRecoveryBanners(opts: {
       banners.push({
         tone: "danger",
         title: "Parity set frozen read-only",
-        body: "You can open these files, but saving is paused while we check for damage. Start guided maintenance to inspect the disks.",
+        body: "You can open these files, but saving is paused. Start a disk check to inspect for damage.",
         affectedFolders: folders,
         actionLabel: "Guided maintenance",
         actionKind: "maintenance",

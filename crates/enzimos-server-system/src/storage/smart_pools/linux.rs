@@ -19,6 +19,68 @@ pub(super) fn lvm(program: &str, args: &[&str]) -> Result<String> {
     scoped.extend(args);
     command(program, &scoped)
 }
+/// Run a subprocess with a hard wall-clock deadline, killing and reaping it on timeout (M-B2 Blocker 6).
+pub(super) fn command_timeout(
+    program: &str,
+    args: &[&str],
+    timeout: std::time::Duration,
+) -> Result<String> {
+    #[cfg(test)]
+    if let Some(output) = fixture::invoke(program, args) {
+        return Ok(output);
+    }
+    let mut child = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| unavailable(format!("failed to spawn {program}: {e}")))?;
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_status)) => {
+                let out = child
+                    .wait_with_output()
+                    .map_err(|e| unavailable(format!("failed to collect {program} output: {e}")))?;
+                if out.status.success() {
+                    return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+                }
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                return Err(unavailable(format!(
+                    "{program} failed ({}): {}",
+                    out.status,
+                    stderr.trim()
+                )));
+            }
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(unavailable(format!(
+                        "{program} timed out after {} ms and was terminated",
+                        timeout.as_millis()
+                    )));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(unavailable(format!("failed waiting on {program}: {e}")));
+            }
+        }
+    }
+}
+pub(super) fn lvm_timeout(
+    program: &str,
+    args: &[&str],
+    timeout: std::time::Duration,
+) -> Result<String> {
+    let mut scoped = vec!["--devicesfile", DEVICES];
+    scoped.extend(args);
+    command_timeout(program, &scoped, timeout)
+}
 /// LVM tool exit alone does not force the component drive's volatile
 /// cache. Pin the verified PV and flush it before the job can record
 /// success or issue a dependent filesystem or membership change.

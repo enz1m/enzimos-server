@@ -12,8 +12,15 @@
     open: boolean;
     poolName: string;
     paritySet: ParitySetStatus | null;
-    onCaptureEvidence?: (homeId: string) => Promise<Record<string, unknown> | null>;
-    onRebuildAndVerify?: (homeId: string, confirm: string) => Promise<void>;
+    onCaptureEvidence?: (
+      homeId: string,
+      onProgress?: (msg: string) => void,
+    ) => Promise<Record<string, unknown> | null>;
+    onRebuildAndVerify?: (
+      homeId: string,
+      confirm: string,
+      onProgress?: (msg: string) => void,
+    ) => Promise<void>;
   } = $props();
 
   let busy = $state(false);
@@ -24,27 +31,19 @@
   let copied = $state(false);
   let reqSeq = 0;
 
-  // Reset state whenever dialog closes or target parity set changes (Design #4).
+  // Reset state (including busy) whenever dialog closes or target parity set changes (Design #4).
   $effect(() => {
     const target = paritySet?.homeId ?? "";
     const isOpen = open;
     void target;
-    if (!isOpen) {
-      reqSeq += 1;
-      evidence = null;
-      confirmText = "";
-      error = "";
-      statusMsg = "";
-      copied = false;
-      busy = false;
-    } else {
-      reqSeq += 1;
-      evidence = null;
-      confirmText = "";
-      error = "";
-      statusMsg = "";
-      copied = false;
-    }
+    void isOpen;
+    reqSeq += 1;
+    evidence = null;
+    confirmText = "";
+    error = "";
+    statusMsg = "";
+    copied = false;
+    busy = false;
   });
 
   async function copyId() {
@@ -68,17 +67,25 @@
     const seq = ++reqSeq;
     busy = true;
     error = "";
+    confirmText = "";
     statusMsg = "Checking disks without changing files…";
     try {
-      const res = await onCaptureEvidence(targetId);
+      const res = await onCaptureEvidence(targetId, (msg) => {
+        if (seq === reqSeq && paritySet?.homeId === targetId) statusMsg = msg;
+      });
       if (seq !== reqSeq || paritySet?.homeId !== targetId) return;
+      if (!res) {
+        evidence = null;
+        error = "Diagnostic check completed without returning an evidence bundle.";
+        statusMsg = "";
+        return;
+      }
       evidence = res;
-      statusMsg = res
-        ? "Diagnostic evidence captured. Review findings before continuing."
-        : "Diagnostic check returned no evidence bundle.";
+      statusMsg = "Diagnostic evidence captured. Review findings before continuing.";
     } catch (e) {
       if (seq !== reqSeq) return;
       evidence = null;
+      confirmText = "";
       error = e instanceof Error ? e.message : "Could not capture diagnostic evidence.";
       statusMsg = "";
     } finally {
@@ -96,15 +103,17 @@
     const seq = ++reqSeq;
     busy = true;
     error = "";
-    statusMsg = "Running full integrity verification on all members…";
+    statusMsg = "Still checking disks — running full integrity verification…";
     try {
-      await onRebuildAndVerify(targetId, confirmText.trim());
-      if (seq !== reqSeq) return;
+      await onRebuildAndVerify(targetId, confirmText.trim(), (msg) => {
+        if (seq === reqSeq && paritySet?.homeId === targetId) statusMsg = msg;
+      });
+      if (seq !== reqSeq || paritySet?.homeId !== targetId) return;
       statusMsg = "Verification passed. Writable access restored.";
       open = false;
     } catch (e) {
       if (seq !== reqSeq) return;
-      error = e instanceof Error ? e.message : "Guided verification failed; parity set remains frozen read-only.";
+      error = e instanceof Error ? e.message : "Guided verification did not complete; parity set remains read-only.";
       statusMsg = "";
     } finally {
       if (seq === reqSeq) busy = false;

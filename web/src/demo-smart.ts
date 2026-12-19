@@ -283,7 +283,7 @@ export function smartDemo(path: string, init?: RequestInit) {
     return Response.json({
       id: "7".repeat(32),
       operation: "smart-parity-set-maintenance",
-      state: "succeeded",
+      state: "completed",
       planSha256: "8".repeat(64),
       progress: "Complete",
       result: {

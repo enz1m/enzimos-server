@@ -107,49 +107,93 @@
       };
     }),
   );
+  let layoutSubmitting = $state(false);
+  const canCalibrate = $derived(
+    can &&
+      !i?.activeIntentJob &&
+      (i?.paritySetStatus ?? []).every((ps) => ps.state === "ready" && ps.writable && !ps.unresolvedScrub),
+  );
   async function runReviewedOp(
     operation: string,
     params: Record<string, unknown>,
+    onProgress?: (msg: string) => void,
   ): Promise<Record<string, unknown> | null> {
     const planned = await api.plan(operation, params);
     if (!planned?.id || !planned?.planSha256) {
       throw new Error("Server did not return a valid operation plan.");
     }
-    let op = await api.submit(planned.id, planned.planSha256);
-    const deadline = Date.now() + 120_000;
-    while (op && (op.state === "planned" || op.state === "running") && Date.now() < deadline) {
-      await new Promise((res) => setTimeout(res, 400));
-      op = await api.operation(planned.id);
+    const opId = planned.id;
+    onProgress?.(`Queued (operation ${opId.slice(0, 8)})…`);
+    let op = await api.submit(opId, planned.planSha256);
+    const deadline = Date.now() + 180_000;
+    while (
+      op &&
+      (op.state === "planned" || op.state === "queued" || op.state === "running") &&
+      Date.now() < deadline
+    ) {
+      onProgress?.(
+        op.state === "queued"
+          ? `Queued (operation ${opId.slice(0, 8)})…`
+          : `Still running (${op.progress || `operation ${opId.slice(0, 8)}`})…`,
+      );
+      await new Promise((res) => setTimeout(res, 450));
+      op = await api.operation(opId);
     }
     await refresh(true);
-    if (op?.state === "failed") {
-      throw new Error(op.error || `${operation} failed.`);
+    if (!op) {
+      throw new Error(`Operation ${opId.slice(0, 8)} status is unavailable; refresh before retrying.`);
     }
-    return (op?.result && typeof op.result === "object" ? (op.result as Record<string, unknown>) : null);
+    if (op.state === "queued" || op.state === "running" || op.state === "planned") {
+      throw new Error(
+        `Still running (operation ${opId.slice(0, 8)}). Wait for completion on the Pools page before retrying.`,
+      );
+    }
+    if (op.state !== "completed") {
+      throw new Error(op.error || `${operation} ended in state '${op.state}'.`);
+    }
+    return op.result && typeof op.result === "object" ? (op.result as Record<string, unknown>) : null;
   }
   async function calibratePoolDisks() {
-    message = "";
+    if (!canCalibrate) {
+      message = "Disk calibration is unavailable while the pool has an active job or unhealthy parity set.";
+      return;
+    }
+    message = "Calibrating pool disks…";
     try {
-      await runReviewedOp("smart-pool-calibrate-disks", { pool: pool.pool });
+      await runReviewedOp("smart-pool-calibrate-disks", { pool: pool.pool }, (msg) => (message = msg));
       message = "Disk calibration complete.";
     } catch (e) {
       message = e instanceof Error ? e.message : "Disk calibration failed.";
     }
   }
-  async function captureParityEvidence(homeId: string): Promise<Record<string, unknown> | null> {
-    return runReviewedOp("smart-parity-set-maintenance", {
-      pool: pool.pool,
-      homeId,
-      action: "evidence",
-    });
+  async function captureParityEvidence(
+    homeId: string,
+    onProgress?: (msg: string) => void,
+  ): Promise<Record<string, unknown> | null> {
+    const res = await runReviewedOp(
+      "smart-parity-set-maintenance",
+      { pool: pool.pool, homeId, action: "evidence" },
+      onProgress,
+    );
+    if (!res || res.homeId !== homeId) {
+      throw new Error("Server did not return a matching diagnostic evidence bundle.");
+    }
+    return res;
   }
-  async function rebuildAndVerifyParity(homeId: string, confirm: string): Promise<void> {
-    await runReviewedOp("smart-parity-set-maintenance", {
-      pool: pool.pool,
-      homeId,
-      action: "rebuild-and-verify",
-      confirm,
-    });
+  async function rebuildAndVerifyParity(
+    homeId: string,
+    confirm: string,
+    onProgress?: (msg: string) => void,
+  ): Promise<void> {
+    const res = await runReviewedOp(
+      "smart-parity-set-maintenance",
+      { pool: pool.pool, homeId, action: "rebuild-and-verify", confirm },
+      onProgress,
+    );
+    if (!res || res.state !== "ready" || res.writable !== true) {
+      throw new Error("Verification did not confirm writable return to service; parity set remains read-only.");
+    }
+    message = `Parity set ${homeId.slice(0, 8)} verified and returned to writable service.`;
   }
   async function handleBannerAction(b: { actionKind?: string; homeId?: string }) {
     if (b.actionKind === "maintenance" && b.homeId) {
@@ -161,7 +205,7 @@
       show("rescue");
     }
   }
-  function matchingAreaId(policy: LayoutPolicySpec): string | null {
+  function matchingAreaId(policy: LayoutPolicySpec, participatingMembers: string[]): string | null {
     if (!i) return null;
     const wantPreset =
       policy.recipe.kind === "copies"
@@ -172,16 +216,27 @@
           ? "fast"
           : null;
     if (!wantPreset) return null;
+    const wantSet = new Set(participatingMembers);
     for (const a of i.areas) {
       if (a.preset !== wantPreset) continue;
-      if (policy.scope.mode === "exact") {
-        const b = i.bindings.find((x) => x.fs_uuid === a.id);
-        const legs = new Set(b?.legs ?? []);
-        if (legs.size !== policy.scope.members.length || !policy.scope.members.every((m) => legs.has(m))) {
-          continue;
-        }
+      const b = i.bindings.find((x) => x.fs_uuid === a.id);
+      const legs = new Set(b?.legs ?? []);
+      if (wantSet.size > 0 && (legs.size !== wantSet.size || ![...wantSet].every((m) => legs.has(m)))) {
+        continue;
       }
       return a.id;
+    }
+    return null;
+  }
+  function createPrereqError(policy: LayoutPolicySpec, participatingMembers: string[]): string | null {
+    if (policy.recipe.kind === "parity") {
+      return "Distributed parity folders require creating a parity area first under Change pool.";
+    }
+    if (policy.recipe.kind === "single") {
+      return "Single-disk Unsafe folders require creating an Unsafe protection area first under Change pool.";
+    }
+    if (!matchingAreaId(policy, participatingMembers)) {
+      return "No existing protection area matches this exact layout and disk set yet. Set up that area under Change pool first.";
     }
     return null;
   }
@@ -190,56 +245,51 @@
     folderLabel: string,
     previewRes: LayoutPreviewResult,
   ) {
+    if (layoutSubmitting) return;
+    layoutSubmitting = true;
     message = "";
-    if (panel === "newFolder") {
-      if (policy.recipe.kind === "parity") {
-        try {
-          await runReviewedOp("smart-parity-set-create", {
-            pool: pool.pool,
-            members: previewRes.participatingMembers,
-            memberBytes: 64 * 1024 * 1024 * 1024,
-          });
-          open = false;
-        } catch (e) {
-          message = e instanceof Error ? e.message : "Could not create parity set.";
+    try {
+      if (panel === "newFolder") {
+        const prereq = createPrereqError(policy, previewRes.participatingMembers);
+        if (prereq) {
+          message = prereq;
+          return;
         }
+        const areaId = matchingAreaId(policy, previewRes.participatingMembers)!;
+        open = false;
+        await tick();
+        change({ kind: "folder", pool, folderName: folderLabel, area: areaId });
         return;
       }
-      const areaId = matchingAreaId(policy);
-      if (!areaId) {
-        message =
-          "No existing protection area matches this exact disk set and recipe yet. Create the protection area first under Change pool.";
-        return;
-      }
-      open = false;
-      await tick();
-      change({ kind: "folder", pool, folderName: folderLabel, area: areaId });
-      return;
-    }
-    if (folder) {
-      if (policy.recipe.kind === "copies" && previewRes.change?.mode === "online") {
-        try {
-          await runReviewedOp("smart-folder-device-change", {
-            pool: pool.pool,
-            folder: folder.id,
-            members: previewRes.participatingMembers,
-            targetCopies: policy.recipe.n,
-          });
+      if (folder) {
+        if (policy.recipe.kind === "copies" && previewRes.change?.mode === "online") {
+          await runReviewedOp(
+            "smart-folder-device-change",
+            {
+              pool: pool.pool,
+              folder: folder.id,
+              members: previewRes.participatingMembers,
+              targetCopies: policy.recipe.n,
+            },
+            (msg) => (message = msg),
+          );
           open = false;
-        } catch (e) {
-          message = e instanceof Error ? e.message : "Could not apply live layout change.";
+          return;
         }
-        return;
+        const targetArea = matchingAreaId(policy, previewRes.participatingMembers);
+        if (!targetArea || targetArea === folder.area) {
+          message =
+            "This layout transition requires a matching target area on the pool. Set up that area under Change pool first.";
+          return;
+        }
+        open = false;
+        await tick();
+        change({ kind: "move", pool, folder, area: targetArea });
       }
-      const targetArea = matchingAreaId(policy);
-      if (!targetArea || targetArea === folder.area) {
-        message =
-          "This layout transition requires a matching target area on the pool. Set up that area under Change pool first.";
-        return;
-      }
-      open = false;
-      await tick();
-      change({ kind: "move", pool, folder, area: targetArea });
+    } catch (e) {
+      message = e instanceof Error ? e.message : "Could not complete layout change.";
+    } finally {
+      layoutSubmitting = false;
     }
   }
   let request = 0;
@@ -520,6 +570,9 @@
         bind:folderName={newFolderName}
         disks={diskInfos}
         budget={hostBudget}
+        prereqError={createPrereqError}
+        submitting={layoutSubmitting}
+        {canCalibrate}
         onSubmit={submitLayout}
         onCancel={() => (open = false)}
         onCalibrate={calibratePoolDisks}
@@ -534,6 +587,8 @@
         folderName={folder.name}
         disks={diskInfos}
         budget={hostBudget}
+        submitting={layoutSubmitting}
+        {canCalibrate}
         currentFolder={{
           policy: {
             recipe:

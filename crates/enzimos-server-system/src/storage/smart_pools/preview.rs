@@ -106,6 +106,10 @@ pub struct SpeedEstimate {
     pub single_stream_read_mb_s: Option<u64>,
     pub concurrent_read_mb_s: Option<u64>,
     pub sustained_write_mb_s: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_age_seconds: Option<u64>,
+    #[serde(default)]
+    pub buffered_read_estimate: bool,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -403,32 +407,24 @@ pub fn preview(
     }
 
     // Calibrated speed estimates (unknown until all participating disks have cached DiskPerf)
-    let speed_estimate = estimate_speeds(policy, &chosen);
+    let speed_estimate = estimate_speeds(policy, &chosen, snapshot.captured_at);
 
-    // Survivability summary (plain words, including distributed parity group semantics)
-    let failures_tolerated = policy.healthy_survivability();
-    let failure_summary = match policy.recipe {
-        Recipe::Single | Recipe::Stripe => {
-            "0 disk failures tolerated — any participating disk failure loses data.".into()
-        }
-        Recipe::Copies { n: 2 } => {
-            "1 disk failure tolerated (2 copies across participating disks).".into()
-        }
-        Recipe::Copies { n: 3 } => {
-            "2 disk failures tolerated (3 copies across participating disks).".into()
-        }
-        Recipe::Parity { p: 1 } => format!(
-            "1 disk failure tolerated per group (1 disk's worth of distributed parity across {k} disks)."
-        ),
-        _ => "Unsupported layout.".into(),
-    };
-
-    // Optional change preview for an existing folder
+    // Optional change preview for an existing folder (None when unchanged!)
     let change = match op {
         PreviewOp::CreateFolder => None,
         PreviewOp::ChangeFolder { folder_id } => {
             match snapshot.folders.iter().find(|f| f.id == *folder_id) {
-                Some(f) => Some(preview_change(f, policy, &chosen, &snapshot.active_members, &speed_estimate)),
+                Some(f) => {
+                    let cur_set: std::collections::BTreeSet<&str> =
+                        f.participating_members.iter().map(String::as_str).collect();
+                    let tgt_set: std::collections::BTreeSet<&str> =
+                        chosen.iter().map(|d| d.member_guid.as_str()).collect();
+                    if f.policy.recipe == policy.recipe && cur_set == tgt_set {
+                        None
+                    } else {
+                        Some(preview_change(f, policy, &chosen, &snapshot.active_members, &speed_estimate))
+                    }
+                }
                 None => {
                     refusals.push(PolicyRefusal {
                         code: "unknown-folder".into(),
@@ -440,8 +436,35 @@ pub fn preview(
         }
     };
 
+    // Survivability summary: NEVER claim protection on a rejected/invalid plan (Design #2).
+    let valid = refusals.is_empty();
+    let (failures_tolerated, failure_summary) = if !valid {
+        (0, refusals[0].message.clone())
+    } else {
+        let tol = policy.healthy_survivability();
+        let sum = match policy.recipe {
+            Recipe::Single => {
+                "0 disk failures tolerated — if this disk fails, you lose this folder.".into()
+            }
+            Recipe::Stripe => {
+                "0 disk failures tolerated — any failed disk can lose the whole folder.".into()
+            }
+            Recipe::Copies { n: 2 } => {
+                "1 disk failure tolerated (2 copies across participating disks).".into()
+            }
+            Recipe::Copies { n: 3 } => {
+                "2 disk failures tolerated (3 copies across participating disks).".into()
+            }
+            Recipe::Parity { p: 1 } => format!(
+                "1 disk failure tolerated per group (1 disk's worth of distributed parity across {k} disks)."
+            ),
+            _ => "Unsupported layout.".into(),
+        };
+        (tol, sum)
+    };
+
     LayoutPreview {
-        valid: refusals.is_empty(),
+        valid,
         freshness_at: snapshot.captured_at,
         generation: snapshot.generation,
         refusals,
@@ -459,18 +482,30 @@ pub fn preview(
     }
 }
 
-fn estimate_speeds(policy: &LayoutPolicy, chosen: &[&DiskSnapshot]) -> SpeedEstimate {
-    let label = "Estimated max sequential speed — actual speed depends on file size and network"
+fn estimate_speeds(
+    policy: &LayoutPolicy,
+    chosen: &[&DiskSnapshot],
+    now: i64,
+) -> SpeedEstimate {
+    let label = "Buffered sequential read estimate (writes inferred; repeated reads can reflect page cache)"
         .to_owned();
     if chosen.is_empty() || !chosen.iter().all(|d| d.perf.is_some()) {
         return SpeedEstimate {
             calibrated: false,
-            label,
+            label: "Estimated speed unknown until disks are calibrated".into(),
             single_stream_read_mb_s: None,
             concurrent_read_mb_s: None,
             sustained_write_mb_s: None,
+            sample_age_seconds: None,
+            buffered_read_estimate: true,
         };
     }
+    let oldest_measured = chosen
+        .iter()
+        .filter_map(|d| d.perf.as_ref().map(|p| p.measured_at))
+        .min()
+        .unwrap_or(now);
+    let sample_age_seconds = Some(now.saturating_sub(oldest_measured).max(0) as u64);
     let min_read = chosen
         .iter()
         .filter_map(|d| d.perf.as_ref().map(|p| p.seq_read_mb_s))
@@ -503,6 +538,8 @@ fn estimate_speeds(policy: &LayoutPolicy, chosen: &[&DiskSnapshot]) -> SpeedEsti
         single_stream_read_mb_s: Some(single_r),
         concurrent_read_mb_s: Some(conc_r),
         sustained_write_mb_s: Some(write),
+        sample_age_seconds,
+        buffered_read_estimate: true,
     }
 }
 
@@ -907,5 +944,45 @@ mod tests {
         // Marking a pending job immediately invalidates cached extents.
         super::super::store::set_cached_pool_pending_job(pool, true);
         assert!(super::super::store::get_cached_free_extents(pool, "dig-1", 1).is_empty());
+
+        // Settling clears has_pending_job so witness is not stuck pending forever.
+        super::super::store::set_cached_pool_pending_job(pool, false);
+        super::super::store::cache_free_extents(pool, "dig-2", 2, 200, ext);
+        assert_eq!(
+            super::super::store::get_cached_free_extents(pool, "dig-2", 2).get("g1"),
+            Some(&1000)
+        );
+    }
+
+    #[test]
+    fn mb2_recheck_blocker6_command_timeout_kills_stalled_subprocess_and_invalid_preview_zeroes_tolerance() {
+        // Blocker 6: stalled subprocess is killed and reaped on timeout.
+        let err = super::super::linux::command_timeout(
+            "sleep",
+            &["5"],
+            std::time::Duration::from_millis(80),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("timed out"),
+            "expected timeout error, got: {err}"
+        );
+
+        // Design #2: invalid 2-disk 3-copy preview MUST report failures_tolerated == 0.
+        let mut s = snap();
+        s.folders.clear();
+        let host = super::super::ledger::AdmissionLedger::default().budget();
+        let invalid3 = LayoutPolicy {
+            recipe: Recipe::Copies { n: 3 },
+            scope: DiskScope::Exact {
+                members: BTreeSet::from([g(1), g(2)]),
+            },
+            media: MediaFilter::Any,
+            cache: None,
+        };
+        let res = preview(&s, &host, &PreviewOp::CreateFolder, &invalid3, 0);
+        assert!(!res.valid);
+        assert_eq!(res.failures_tolerated, 0);
+        assert!(!res.failure_summary.contains("2 disk failures tolerated"));
     }
 }
