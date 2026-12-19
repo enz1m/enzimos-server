@@ -156,9 +156,11 @@ pub(super) fn probe(pool: &str, layout: &Layout, a: &Area) -> Result<VerifiedAre
         require(
             !text.trim().is_empty()
                 && text.lines().all(|l| {
-                    l.split('|')
-                        .map(str::trim)
-                        .eq([m.vg_uuid.as_str(), "enz_lv", "linear"])
+                    let f: Vec<&str> = l.split('|').map(str::trim).collect();
+                    f.len() == 3
+                        && f[0] == m.vg_uuid.as_str()
+                        && f[1].split(',').any(|t| t == "enz_lv")
+                        && f[2] == "linear"
                 }),
             "unexpected LV binding",
         )?;
@@ -305,9 +307,10 @@ impl Store {
         require(!recovered || rescue, "overlay requires rescue mode")?;
         require(self.journal.rescue == rescue, "wrong journal access mode")?;
         if !rescue {
-            // R6: never activate or reconcile a pool while an unlocked M-B1 operation owns it.
+            // Blocker A & R6: block OTHER threads while allowing the pool lease holder itself
+            // to run writer retirement (`Cohort::retire -> activate_at_start`).
             require(
-                !super::pool_busy(pool),
+                !super::pool_busy_for_others(pool),
                 "pool is owned by an active storage operation",
             )?;
         }
@@ -451,7 +454,7 @@ impl Store {
                     );
                     super::parity::teardown_aborted_parity_set(
                         pool,
-                        &pjob.home_id,
+                        &pjob,
                         &layout.members,
                     )?;
                     self.journal
@@ -478,13 +481,20 @@ impl Store {
                     .journal
                     .single::<Option<super::live_change::DeviceChangeJob>>(&djob_path)?
             {
-                let decided_matches_target = layout.areas.iter().any(|a| {
-                    a.fs_uuid == djob.area_uuid && {
-                        let a_set: BTreeSet<&String> = a.legs.iter().collect();
-                        let t_set: BTreeSet<&String> = djob.target_members.iter().collect();
-                        a_set == t_set
-                    }
-                });
+                let current_txid = self.history(pool)?.tip().map(|r| r.txid.clone());
+                // Blocker B: bind roll-forward decision to base_txid, target_members, target_policy, AND exclusive_folder!
+                let decided_matches_target = current_txid.as_deref()
+                    != Some(djob.base_txid.as_str())
+                    && layout.areas.iter().any(|a| {
+                        a.fs_uuid == djob.area_uuid
+                            && a.policy.as_ref() == Some(&djob.target_policy)
+                            && a.exclusive_folder.as_deref() == Some(djob.folder_id.as_str())
+                            && {
+                                let a_set: BTreeSet<&String> = a.legs.iter().collect();
+                                let t_set: BTreeSet<&String> = djob.target_members.iter().collect();
+                                a_set == t_set
+                            }
+                    });
                 if decided_matches_target
                     || djob.phase == super::live_change::DeviceChangePhase::Committed
                 {
@@ -500,7 +510,14 @@ impl Store {
                 } else {
                     match djob.phase {
                         super::live_change::DeviceChangePhase::Prepared => {
-                            for lv in djob.added_lvs {
+                            // Blocker B: also discover any LV tagged `enz_dc_{job_id}` in case crash
+                            // occurred right after `lvcreate` and before rewriting `added_lvs`.
+                            let discovered = super::live_change::discover_tagged_lvs(
+                                pool,
+                                &djob.job_id,
+                                &layout.members,
+                            )?;
+                            for lv in djob.added_lvs.into_iter().chain(discovered) {
                                 if !reclaim.entries.iter().any(|e| e.lv_uuid == lv.lv_uuid) {
                                     reclaim.entries.push(lv);
                                 }
@@ -655,19 +672,26 @@ impl Store {
             statuses.push(status);
         }
         if rescue {
-            // R7: admit rescue temporary overlays against host-wide AdmissionLedger before opening.
+            // R7 & R9: admit rescue temporary overlays across all sets in this pool,
+            // and hold EVERY RescueGuard armed until ALL sets succeed so a later failure
+            // unwinds earlier sets in reverse order too.
             let mut ledger = self.admission_ledger()?;
+            let mut rescue_guards = Vec::new();
             for set in &layout.parity_sets {
                 if set.state == super::records::ParitySetState::Initialising {
                     continue;
                 }
-                super::parity::rescue_parity_set(
+                let (_dir, guard) = super::parity::rescue_parity_set(
                     pool,
                     set,
                     &layout.members,
                     recovered,
                     &mut ledger,
                 )?;
+                rescue_guards.push(guard);
+            }
+            for g in &mut rescue_guards {
+                g.disarm();
             }
         } else if !recovered {
             for set in &layout.parity_sets {
@@ -683,6 +707,11 @@ impl Store {
                     &layout.members,
                     unresolved_scrub,
                 ) {
+                    // Blocker C: ensure any existing rw mount is withdrawn on assembly/verify failure.
+                    if let Err(we) = super::parity::freeze_mount_readonly(pool, set) {
+                        tracing::error!(pool, home = %set.home_id, %we, "failed to withdraw parity mount");
+                        return Err(we);
+                    }
                     tracing::warn!(pool, home = %set.home_id, %e, "parity set kept offline");
                 }
             }
@@ -941,6 +970,21 @@ pub(super) fn protect_areas(pool: &str) -> Result<()> {
             && let Err(e) = protect(&path(pool, id), id)
         {
             result = Err(e);
+        } else if let Some(home_id) = name
+            .to_str()
+            .and_then(|v| v.strip_prefix('p'))
+            .filter(|id| super::policy::valid_home_id(id))
+        {
+            // Blocker C: fallback isolation also remounts/unmounts `p<home_id>` parity mounts!
+            let pdir = super::parity::mount_path(pool, home_id);
+            if option(&pdir, "rw").unwrap_or(false) {
+                let _ = command("mount", &["-o", "remount,ro", &pdir]);
+                if !option(&pdir, "ro").unwrap_or(false)
+                    && let Err(e) = command("umount", &[&pdir])
+                {
+                    result = Err(e);
+                }
+            }
         }
     }
     result

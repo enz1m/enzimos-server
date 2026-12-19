@@ -422,7 +422,9 @@ pub fn provision_and_prove_member(
 
     if !lv_exists {
         let size_arg = format!("{member_bytes}b");
-        lvm(
+        let job_tag = format!("enz_pc_{home_id}");
+        super::linux::mutate_pv(
+            member,
             "lvcreate",
             &[
                 "-y",
@@ -432,6 +434,8 @@ pub fn provision_and_prove_member(
                 "n",
                 "--addtag",
                 "enz_lv",
+                "--addtag",
+                &job_tag,
                 "-L",
                 &size_arg,
                 "-n",
@@ -610,38 +614,87 @@ pub fn create_parity_set_on_linux(
 }
 
 /// Tear down and verify complete cleanup of a half-built or aborted parity set
-/// (unmount, stop md, close dm-integrity, lvremove, verify absent in `lvs`).
+/// by full identity (md UUID check, `enz_pc_{home_id}` tag & recorded `lv_uuid` proof,
+/// PV barrier `mutate_pv`, and strict `lvs --select` absence check — never treating
+/// a failed `lvs` command as LV absence, R1).
 pub fn teardown_aborted_parity_set(
     pool: &str,
-    home_id: &str,
+    job: &ParityCreateJob,
     members: &[Member],
 ) -> Result<()> {
+    let home_id = &job.home_id;
     let dir = mount_path(pool, home_id);
     if Path::new(&dir).try_exists().map_err(unavailable)? {
         let _ = command("umount", &[&dir]);
     }
     let md_dev = md_device_path(pool, home_id);
     if Path::new(&md_dev).try_exists().map_err(unavailable)? {
+        let detail = command("mdadm", &["--detail", &md_dev])?;
+        if let Some(expected_uuid) = &job.md_uuid {
+            require(
+                detail.contains(expected_uuid),
+                "refusing to stop md device: UUID does not match aborted parity create job",
+            )?;
+        }
         command("mdadm", &["--stop", &md_dev])?;
     }
     for m in members {
+        if !job.members.iter().any(|g| g == &m.records_guid) {
+            continue;
+        }
         let name = dm_name(pool, &m.records_guid, home_id);
         let mapper = format!("/dev/mapper/{name}");
         if Path::new(&mapper).try_exists().map_err(unavailable)? {
             command("integritysetup", &["close", &name])?;
         }
-        let vg_name = vg(pool, m);
-        let lv_name = parity_lv_name(home_id);
-        let target = format!("{vg_name}/{lv_name}");
-        let exists = lvm("lvs", &["--noheadings", "-o", "lv_name", &target]).is_ok();
-        if exists {
-            lvm("lvremove", &["-qy", &target])?;
+    }
+    let tag_select = format!("lv_tags=enz_pc_{home_id}");
+    let listed = lvm(
+        "lvs",
+        &[
+            "--noheadings",
+            "--separator",
+            "|",
+            "-o",
+            "vg_name,lv_name,lv_uuid",
+            "--select",
+            &tag_select,
+        ],
+    )?;
+    let expected_lv_name = parity_lv_name(home_id);
+    for line in listed.lines() {
+        let fields: Vec<&str> = line.split('|').map(str::trim).collect();
+        if fields.len() != 3 || fields[0].is_empty() {
+            continue;
+        }
+        let (vg_name, lv_name, lv_uuid) = (fields[0], fields[1], fields[2]);
+        require(
+            lv_name == expected_lv_name,
+            "tagged parity LV name mismatch during teardown",
+        )?;
+        if let Some(pm) = job
+            .proved_members
+            .iter()
+            .find(|pm| members.iter().any(|m| m.records_guid == pm.member_guid && vg(pool, m) == vg_name))
+        {
             require(
-                lvm("lvs", &["--noheadings", "-o", "lv_name", &target]).is_err(),
-                "aborted parity LV still present in LVM",
+                pm.lv_uuid == lv_uuid,
+                "refusing to remove parity LV: lv_uuid mismatch against aborted job",
             )?;
         }
+        let target = format!("{vg_name}/{lv_name}");
+        if let Some(m) = members.iter().find(|m| vg(pool, m) == vg_name) {
+            super::linux::mutate_pv(m, "lvremove", &["-qy", &target])?;
+        } else {
+            lvm("lvremove", &["-qy", &target])?;
+        }
     }
+    // Strict absence check: `lvs --select` exits 0 with empty stdout when absent, Err on LVM failure.
+    let remaining = lvm("lvs", &["--noheadings", "-o", "lv_uuid", "--select", &tag_select])?;
+    require(
+        remaining.trim().is_empty(),
+        "aborted parity LV still present in LVM metadata after teardown",
+    )?;
     Ok(())
 }
 
@@ -729,10 +782,10 @@ pub fn assemble_parity_set(
     let want_ro = set.state == ParitySetState::Frozen || unresolved_scrub;
     if mounted(&dir, &set.fs_uuid, 5)? {
         if want_ro {
-            // Withdraw any existing writable mount immediately and verify ro/unmounted (R5).
+            // Withdraw any existing writable mount immediately and verify ro/unmounted (R5, Blocker C).
             freeze_mount_readonly(pool, set)?;
         }
-        verify_running_md_geometry(
+        if let Err(e) = verify_running_md_geometry(
             &md_dev,
             set,
             if want_ro {
@@ -741,13 +794,22 @@ pub fn assemble_parity_set(
                 set.members.len()
             },
             !want_ro,
-        )?;
+        ) {
+            // Blocker C: withdraw existing rw mount before propagating geometry mismatch error!
+            freeze_mount_readonly(pool, set)?;
+            return Err(e);
+        }
         let opts = command("findmnt", &["-rn", "-o", "OPTIONS", "--mountpoint", &dir])?;
         let has_mode = opts
             .trim()
             .split(',')
             .any(|o| o == if want_ro { "ro" } else { "rw" });
-        require(has_mode, "parity set mount write policy mismatch")?;
+        if !has_mode {
+            if want_ro {
+                freeze_mount_readonly(pool, set)?;
+            }
+            return Err(invalid("parity set mount write policy mismatch"));
+        }
         return Ok(ExamineDecision::CleanFullWidth);
     }
 
@@ -884,13 +946,14 @@ pub fn assemble_parity_set(
 }
 
 /// Immediately remount a damaged parity set read-only and VERIFY the mount is
-/// read-only (or unmounted if remount fails). Never returns Ok while rw (Blocker #6, R5).
+/// read-only (or unmounted if remount fails). Returns Ok(()) once write withdrawal
+/// is verified (either ro or unmounted) so callers proceed to durable Frozen commit (Blocker C, R5).
 pub fn freeze_mount_readonly(pool: &str, set: &ParitySet) -> Result<()> {
     let dir = mount_path(pool, &set.home_id);
     if !mounted(&dir, &set.fs_uuid, 5)? {
         return Ok(());
     }
-    let remount_res = command("mount", &["-o", "remount,ro", &dir]);
+    let _ = command("mount", &["-o", "remount,ro", &dir]);
     let is_ro = command("findmnt", &["-rn", "-o", "OPTIONS", "--mountpoint", &dir])
         .map(|o| o.trim().split(',').any(|x| x == "ro"))
         .unwrap_or(false);
@@ -903,14 +966,25 @@ pub fn freeze_mount_readonly(pool: &str, set: &ParitySet) -> Result<()> {
         !mounted(&dir, &set.fs_uuid, 5)?,
         "failed to withdraw writable parity mount",
     )?;
-    remount_res.map(|_| ())
+    Ok(())
 }
 
-/// Exact, ordered, gap-checked, progress-based kernel-agnostic md check observer (Major #9).
-/// Returns ScrubProof (even when mismatches or interruptions occurred) so the caller
-/// can immediately freeze the set whenever `proof.mismatch_cnt > 0`.
-pub fn run_verified_md_check(pool: &str, home_id: &str) -> Result<ScrubProof> {
+/// Exact, ordered, gap-checked, progress-based kernel-agnostic md check observer (Blocker C, Major #9).
+/// Verifies exact recorded md UUID and btrfs mount identity BOTH before and after check.
+pub fn run_verified_md_check(pool: &str, set: &ParitySet) -> Result<ScrubProof> {
+    let home_id = &set.home_id;
+    let dir = mount_path(pool, home_id);
     let md_dev = md_device_path(pool, home_id);
+    // Blocker C: bind exact md UUID and mounted btrfs fs_uuid BEFORE starting check.
+    require(
+        mounted(&dir, &set.fs_uuid, 5)?,
+        "parity set btrfs filesystem is not mounted with expected UUID before scrub",
+    )?;
+    let detail_before = command("mdadm", &["--detail", &md_dev])?;
+    require(
+        detail_before.contains(&set.md_uuid),
+        "running md array UUID mismatch before parity scrub",
+    )?;
     let real = std::fs::canonicalize(&md_dev).map_err(unavailable)?;
     let kname = real
         .file_name()
@@ -1074,6 +1148,17 @@ pub fn run_verified_md_check(pool: &str, home_id: &str) -> Result<ScrubProof> {
         .parse::<u64>()
         .map_err(invalid)?;
 
+    // Blocker C: re-verify exact md UUID and btrfs mount identity AFTER check finishes.
+    require(
+        mounted(&dir, &set.fs_uuid, 5)?,
+        "parity set btrfs mount disappeared or changed during scrub",
+    )?;
+    let detail_after = command("mdadm", &["--detail", &md_dev])?;
+    require(
+        detail_after.contains(&set.md_uuid),
+        "running md array UUID changed during parity scrub",
+    )?;
+
     Ok(ScrubProof {
         started_after_observer: started,
         done_after_start,
@@ -1089,7 +1174,7 @@ pub fn run_verified_md_check(pool: &str, home_id: &str) -> Result<ScrubProof> {
 }
 
 /// Scoped rescue teardown guard that unwinds all rescue resources in strict reverse order (R9).
-struct RescueGuard {
+pub(super) struct RescueGuard {
     mount_dir: Option<String>,
     md_dev: Option<String>,
     dm_snapshots_top: Vec<String>,
@@ -1113,7 +1198,7 @@ impl RescueGuard {
             armed: true,
         }
     }
-    fn disarm(&mut self) {
+    pub(super) fn disarm(&mut self) {
         self.armed = false;
     }
     fn unwind(&self) {
@@ -1152,13 +1237,13 @@ impl Drop for RescueGuard {
 /// B-08 stacked overlay rescue for a parity set (zero writes to originals).
 /// Scopes all dm/md/scratch names by pool, home_id, and session; accounts for
 /// temporary recovery slices in `AdmissionLedger`; unwinds in reverse order on error (R7, R9).
-pub fn rescue_parity_set(
+pub(super) fn rescue_parity_set(
     pool: &str,
     set: &ParitySet,
     present_members: &[Member],
     recovered: bool,
     ledger: &mut super::ledger::AdmissionLedger,
-) -> Result<String> {
+) -> Result<(String, RescueGuard)> {
     let j_mib = set
         .members
         .first()
@@ -1296,8 +1381,8 @@ pub fn rescue_parity_set(
     };
     command("mount", &["-t", "btrfs", "-o", opts, &md_dev, &dir])?;
     guard.mount_dir = Some(dir.clone());
-    guard.disarm();
-    Ok(dir)
+    // R9: return the still-armed RescueGuard so multi-set rescue unwinds earlier sets if a later set fails!
+    Ok((dir, guard))
 }
 
 pub fn stop_parity_set(pool: &str, set: &ParitySet) -> Result<()> {

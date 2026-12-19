@@ -211,9 +211,14 @@ async fn main() -> ExitCode {
             tracing::warn!(%e,"Smart SMB admission unavailable");
         }
         let result = smart_pools::Store::open(mount).and_then(|mut s| {
-            // R7: fail closed if boot admission ledger cannot account for every obligation.
-            s.reconstruct_ledger()?;
+            // Blocker D: reconstruct per pool so one corrupt/over-cap pool is quarantined
+            // individually without keeping unrelated healthy pools offline after clean reboot.
+            let recon = s.reconstruct_ledger()?;
             for pool in s.enrolled_pools()? {
+                if let Some(reason) = recon.quarantined_pools.get(&pool) {
+                    tracing::error!(%pool, %reason, "Smart pool quarantined by boot admission check");
+                    continue;
+                }
                 if let Err(e) = s
                     .rollback_enrollment(&pool)
                     .and_then(|_| s.activate_at_start(&pool))
@@ -221,7 +226,7 @@ async fn main() -> ExitCode {
                     tracing::warn!(%pool,%e,"Smart pool offline");
                 }
             }
-            s.reconstruct_ledger()?;
+            let _ = s.reconstruct_ledger();
             Ok(())
         });
         if let Err(e) = result {

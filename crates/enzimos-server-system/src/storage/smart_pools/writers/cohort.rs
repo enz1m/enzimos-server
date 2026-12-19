@@ -69,6 +69,25 @@ impl Store {
             !super::super::pool_busy(&base.pool),
             "pool is owned by an active storage operation",
         )?;
+        // Blocker A: enforce durable M-B1 fences at writer admission too.
+        let pjob_path = format!("pools/{}/parity-create-job", base.pool);
+        if self.journal.exists(&pjob_path)? {
+            let pjob: Option<super::super::parity::ParityCreateJob> =
+                self.journal.single(&pjob_path)?;
+            require(
+                pjob.is_none(),
+                "cannot open writers while a parity create job is unsettled",
+            )?;
+        }
+        let djob_path = format!("pools/{}/device-change-job", base.pool);
+        if self.journal.exists(&djob_path)? {
+            let djob: Option<super::super::live_change::DeviceChangeJob> =
+                self.journal.single(&djob_path)?;
+            require(
+                djob.is_none(),
+                "cannot open writers while a device change job is unsettled",
+            )?;
+        }
         let before = {
             let pools = POOLS
                 .lock()

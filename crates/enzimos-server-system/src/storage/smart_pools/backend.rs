@@ -475,12 +475,15 @@ impl Operation {
             let home = params["homeId"]
                 .as_str()
                 .ok_or_else(|| invalid("missing homeId"))?;
+            let ps = layout
+                .parity_sets
+                .iter()
+                .find(|ps| ps.home_id == home && ps.state == super::records::ParitySetState::Ready)
+                .ok_or_else(|| invalid("unknown or non-ready parity set"))?;
+            let dir = super::parity::mount_path(id, home);
             require(
-                layout
-                    .parity_sets
-                    .iter()
-                    .any(|ps| ps.home_id == home && ps.state == super::records::ParitySetState::Ready),
-                "unknown or non-ready parity set",
+                super::linux::mounted(&dir, &ps.fs_uuid, 5)?,
+                "parity set must be mounted with its recorded filesystem UUID before scrub",
             )?;
         } else if self.kind == "smart-folder-device-change" {
             let djob_path = format!("pools/{id}/device-change-job");
@@ -596,10 +599,23 @@ impl Operation {
                 &target_policy,
                 &target_members,
             )?;
-            // Row 13: enforce record budget on BOTH intermediate union-of-legs and final layout BEFORE mutating.
+            // Row 13: enforce record budget on BOTH intermediate union-of-legs (including projected
+            // Device bindings for added legs) and final layout BEFORE mutating.
             let union_legs: Vec<String> = current_members.union(&target_members).cloned().collect();
             let mut intermediate = layout.clone();
             if let Some(a) = intermediate.areas.iter_mut().find(|a| a.fs_uuid == area_id) {
+                let mut next_devid = a.devices.values().map(|d| d.devid).max().unwrap_or(0) + 1;
+                for g in &union_legs {
+                    a.devices.entry(g.clone()).or_insert_with(|| {
+                        let d = super::records::Device {
+                            devid: next_devid,
+                            uuid: "00000000-0000-0000-0000-000000000000".into(),
+                            bytes: 1 << 30,
+                        };
+                        next_devid += 1;
+                        d
+                    });
+                }
                 a.legs = union_legs;
                 a.policy = Some(target_policy.clone());
                 a.exclusive_folder = Some(live_folders[0].id.clone());
@@ -963,7 +979,7 @@ impl Operation {
                     Err(e) => {
                         let cleaned = super::parity::teardown_aborted_parity_set(
                             id,
-                            &job.home_id,
+                            &job,
                             &members_snapshot,
                         );
                         if cleaned.is_ok()
@@ -987,7 +1003,7 @@ impl Operation {
                 let live_h = s.history(id)?;
                 if live_h.tip() != Some(&base) {
                     // R6: only release charges if teardown actually succeeded.
-                    super::parity::teardown_aborted_parity_set(id, &job.home_id, &members_snapshot)?;
+                    super::parity::teardown_aborted_parity_set(id, &job, &members_snapshot)?;
                     s.journal
                         .replace(&pjob_path, &None::<super::parity::ParityCreateJob>)?;
                     let mut l = s.admission_ledger()?;
@@ -1045,7 +1061,7 @@ impl Operation {
                 drop(s);
                 drop(priority);
 
-                let md_res = super::parity::run_verified_md_check(id, &home_id);
+                let md_res = super::parity::run_verified_md_check(id, &set);
                 let mut damage_reason: Option<String> = None;
                 let mut incomplete_reason: Option<String> = None;
                 let mismatch_cnt: u64;
@@ -1073,20 +1089,34 @@ impl Operation {
                         }
                     }
                     Err(e) => {
-                        // R5: never suppress errors or classify via string matching; freeze RO and fail closed.
-                        let _ = super::parity::freeze_mount_readonly(id, &set);
+                        // Blocker C & R5: never discard withdrawal errors; verify ro/unmounted before failing.
+                        super::parity::freeze_mount_readonly(id, &set)?;
                         return Err(e);
                     }
                 }
                 if damage_reason.is_none() && incomplete_reason.is_none() {
                     let dir = super::parity::mount_path(id, &home_id);
-                    if let Err(e) = super::linux::command("btrfs", &["scrub", "start", "-B", &dir])
+                    let is_ro = super::activation::option(&dir, "ro").unwrap_or(false);
+                    let scrub_args: Vec<&str> = if is_ro {
+                        vec!["scrub", "start", "-B", "-r", &dir]
+                    } else {
+                        vec!["scrub", "start", "-B", &dir]
+                    };
+                    if let Err(e) = super::linux::mounted(&dir, &set.fs_uuid, 5)
+                        .and_then(|ok| require(ok, "parity mount identity lost before btrfs scrub"))
+                        .and_then(|()| super::linux::command("btrfs", &scrub_args).map(|_| ()))
                     {
                         damage_reason = Some(format!("btrfs scrub failed: {e}"));
                     } else {
-                        let status = super::linux::command("btrfs", &["scrub", "status", &dir])?;
-                        if !super::linux::clean_scrub(&status) {
-                            damage_reason = Some("parity set btrfs scrub found errors".into());
+                        match super::linux::command("btrfs", &["scrub", "status", &dir]) {
+                            Ok(status) => {
+                                if !super::linux::clean_scrub(&status) {
+                                    damage_reason = Some("parity set btrfs scrub found errors".into());
+                                }
+                            }
+                            Err(e) => {
+                                damage_reason = Some(format!("btrfs scrub status unreadable: {e}"));
+                            }
                         }
                     }
                 }
@@ -1133,9 +1163,28 @@ impl Operation {
                         "parity set scrub incomplete ({reason}); writable mount withdrawn"
                     )));
                 }
-                // Only after full verified clean md check + clean btrfs scrub, clear unresolved marker.
+                // Only after full verified clean md check + clean btrfs scrub, clear unresolved marker
+                // and explicitly return an ro-fenced Ready set to verified rw service (Blocker C).
                 let st = Store::open_wait(self.mount.clone(), wait_dur)?;
                 st.journal.replace(&scrub_path, &None::<bool>)?;
+                let dir = super::parity::mount_path(id, &home_id);
+                let md_dev = super::parity::md_device_path(id, &home_id);
+                if super::linux::mounted(&dir, &set.fs_uuid, 5)?
+                    && super::activation::option(&dir, "ro")?
+                    && set.state == super::records::ParitySetState::Ready
+                {
+                    super::parity::verify_running_md_geometry(
+                        &md_dev,
+                        &set,
+                        set.members.len(),
+                        true,
+                    )?;
+                    super::linux::command("mount", &["-o", "remount,rw", &dir])?;
+                    require(
+                        super::activation::option(&dir, "rw")?,
+                        "failed to restore verified rw mount after clean parity scrub",
+                    )?;
+                }
                 return Ok(json!({"pool": id, "homeId": set.home_id, "mismatchCnt": mismatch_cnt, "scrubClean": true}));
             }
             "smart-folder-device-change" => {
@@ -1267,7 +1316,11 @@ impl Operation {
                         lv_uuid,
                     });
                 }
+                let job_id = super::nonce()?;
+                let job_tag = super::live_change::lv_tag_for_job(&job_id);
                 let mut djob = super::live_change::DeviceChangeJob {
+                    job_id,
+                    base_txid: base.txid.clone(),
                     pool: id.to_owned(),
                     folder_id: exclusive_folder_id.clone(),
                     area_uuid: area_id.clone(),
@@ -1279,7 +1332,9 @@ impl Operation {
                 };
                 s.journal.replace(&djob_path, &Some(&djob))?;
 
-                // Provision LVs for added members and record durable lv_uuid incrementally.
+                // Provision LVs for added members through the PV barrier (`mutate_pv`) with
+                // durable job tag `enz_dc_{job_id}` so a crash before rewriting `added_lvs`
+                // never loses the allocation record (Blocker B).
                 let leg_bytes = area
                     .devices
                     .values()
@@ -1303,10 +1358,27 @@ impl Operation {
                         "unexpected preexisting LV on target disk; clean up before adding",
                     )?;
                     let sz = format!("{leg_bytes}b");
-                    super::linux::lvm(
+                    super::linux::mutate_pv(
+                        m,
                         "lvcreate",
-                        &["-y", "-W", "y", "-Z", "n", "--addtag", "enz_lv", "-L", &sz, "-n", &lv_name, &vg_name],
+                        &[
+                            "-y",
+                            "-W",
+                            "y",
+                            "-Z",
+                            "n",
+                            "--addtag",
+                            "enz_lv",
+                            "--addtag",
+                            &job_tag,
+                            "-L",
+                            &sz,
+                            "-n",
+                            &lv_name,
+                            &vg_name,
+                        ],
                     )?;
+                    super::failpoint("device-change-after-lvcreate")?;
                     let lv_uuid = super::live_change::lv_uuid_of(&vg_name, &lv_name)?;
                     djob.added_lvs.push(super::live_change::ReclaimEntry {
                         disk_guid: guid.clone(),
@@ -1660,6 +1732,13 @@ fn inventory(
             && linux::command("findmnt", &["-rn", "-o", "OPTIONS", "--mountpoint", &dir])
                 .map(|o| o.trim().split(',').any(|x| x == "rw"))
                 .unwrap_or(false);
+        let scrub_path = format!("pools/{id}/parity-scrub-{}", ps.home_id);
+        let unresolved_scrub = s.journal.exists(&scrub_path).unwrap_or(false)
+            && s.journal
+                .single::<Option<bool>>(&scrub_path)
+                .ok()
+                .flatten()
+                == Some(true);
         let next_action = match ps.state {
             super::records::ParitySetState::Frozen => {
                 parity_frozen = true;
@@ -1677,6 +1756,9 @@ fn inventory(
                 if !is_mounted {
                     parity_offline = true;
                     Some("inspect-offline-parity-set")
+                } else if unresolved_scrub {
+                    parity_frozen = true;
+                    Some("complete-parity-scrub")
                 } else if !is_rw {
                     parity_frozen = true;
                     Some("inspect-readonly-parity-set")
@@ -1689,7 +1771,7 @@ fn inventory(
             "homeId": ps.home_id,
             "state": ps.state,
             "mounted": is_mounted,
-            "writable": is_rw && ps.state == super::records::ParitySetState::Ready,
+            "writable": is_rw && !unresolved_scrub && ps.state == super::records::ParitySetState::Ready,
             "nextAction": next_action,
         }));
     }
@@ -2187,7 +2269,7 @@ impl Query for Status {
     }
 }
 
-struct LayoutPreviewQuery(IntentMount);
+struct LayoutPreviewQuery;
 impl Query for LayoutPreviewQuery {
     fn name(&self) -> &'static str {
         "smart-pool-layout-preview"
@@ -2221,21 +2303,14 @@ impl Query for LayoutPreviewQuery {
             super::preview::PreviewOp::CreateFolder
         };
         let requested_bytes = params["requestedBytes"].as_u64().unwrap_or(0);
-        // R8: strictly zero-probe path — serve from in-memory immutable snapshot + ledger cache
-        // (zero Store::review, zero findmnt, zero lsblk, zero disk reads), falling back to
-        // @storage-intents cache only on cold start before first commit/activation.
-        let (snap, host) = if let (Some(cached_snap), Some(cached_ledger)) = (
-            super::store::get_cached_layout_snapshot(pool_id),
-            super::store::get_cached_ledger(),
-        ) {
-            (cached_snap, cached_ledger.budget())
-        } else {
-            let s = Store::review(self.0.clone())?;
-            let snap = s.cached_head_layout(pool_id)?;
-            let ledger = s.admission_ledger()?;
-            super::store::cache_ledger(&ledger);
-            (snap, ledger.budget())
-        };
+        // R8: strictly zero-probe on BOTH warm and cold paths — NEVER invoke Store::review,
+        // findmnt, lsblk, or any disk probe. Serve solely from the validated in-memory snapshot cache.
+        let snap = super::store::get_cached_layout_snapshot(pool_id).ok_or_else(|| {
+            super::unavailable("layout preview snapshot not yet cached; activate pool first")
+        })?;
+        let host = super::store::get_cached_ledger()
+            .ok_or_else(|| super::unavailable("admission ledger not yet cached"))?
+            .budget();
         let rev = &snap.revision;
         let layout = &snap.layout;
         let captured_at = snap.captured_at;
@@ -2320,7 +2395,11 @@ impl Query for LayoutPreviewQuery {
             pool_id: pool_id.to_owned(),
             generation: rev.generation,
             captured_at,
-            healthy: !super::activation::degraded(layout),
+            healthy: !super::activation::degraded(layout)
+                && layout
+                    .parity_sets
+                    .iter()
+                    .all(|ps| ps.state == super::records::ParitySetState::Ready),
             active_members,
             retired_members,
             folders,
@@ -2379,7 +2458,7 @@ pub fn register(
     }
     let mut queries = queries
         .with(Status(mount.clone(), state.clone()))
-        .with(LayoutPreviewQuery(mount.clone()));
+        .with(LayoutPreviewQuery);
     for kind in [
         "smart-pool-space",
         "smart-pool-failure-preview",

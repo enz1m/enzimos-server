@@ -67,9 +67,21 @@ pub struct AdmissionLedger {
     pub mappings: BTreeMap<String, MappingEntry>,
     /// Keyed by durable home_id.
     pub dedicated_homes: BTreeMap<String, DedicatedHomeEntry>,
+    /// Pools whose obligations were accounted for in this ledger snapshot (Blocker D).
+    #[serde(default)]
+    pub known_pools: std::collections::BTreeSet<String>,
     /// Default journal size in MiB (8 by default; 4 qualified in B-07 for higher counts).
     #[serde(default = "default_journal_mib")]
     pub default_journal_mib: u32,
+}
+
+/// Result of per-pool boot admission reconstruction (Blocker D).
+/// Healthy pools are admitted into `ledger`; bad/over-cap/uncovered pools are
+/// quarantined individually without taking unrelated healthy pools offline.
+#[derive(Clone, Debug)]
+pub struct LedgerReconstruction {
+    pub ledger: AdmissionLedger,
+    pub quarantined_pools: BTreeMap<String, String>,
 }
 
 fn default_journal_mib() -> u32 {
@@ -263,6 +275,45 @@ impl AdmissionLedger {
     pub fn release_dedicated_home(&mut self, home_id: &str) -> bool {
         self.dedicated_homes.remove(home_id).is_some()
     }
+
+    /// Admit all parity sets and dedicated homes of a pool layout (e.g. on import, Blocker D).
+    pub fn admit_pool_layout(&mut self, pool: &str, layout: &super::Layout) -> Result<()> {
+        let mut trial = self.clone();
+        for set in &layout.parity_sets {
+            let role = match set.state {
+                super::records::ParitySetState::Initialising => MappingRole::Initialising,
+                _ => MappingRole::Open,
+            };
+            let j_mib = set
+                .members
+                .first()
+                .map(|m| (m.journal_size >> 20) as u32)
+                .unwrap_or(trial.default_journal_mib);
+            let key = format!("{pool}:{}:steady", set.home_id);
+            trial.admit_slices(
+                key,
+                MappingEntry {
+                    pool: pool.to_owned(),
+                    home_id: set.home_id.clone(),
+                    role,
+                    journal_mib: j_mib,
+                    count: set.members.len(),
+                },
+            )?;
+        }
+        for area in &layout.areas {
+            if let Some(fid) = &area.exclusive_folder {
+                trial.admit_dedicated_home(DedicatedHomeEntry {
+                    pool: pool.to_owned(),
+                    home_id: area.fs_uuid.clone(),
+                    folder_id: fid.clone(),
+                })?;
+            }
+        }
+        trial.known_pools.insert(pool.to_owned());
+        *self = trial;
+        Ok(())
+    }
 }
 
 impl Store {
@@ -290,128 +341,162 @@ impl Store {
         Ok(self.admission_ledger()?.budget())
     }
 
-    /// Reconstruct the host-wide admission ledger strictly from verified pool layouts,
-    /// in-flight parity create jobs, and prior ledger entries for offline/unsettled pools (R7).
-    /// Fails closed on corrupt ledger/job files, missing prior ledger with unsettled pools,
-    /// or over-cap reconstructed obligations.
-    pub fn reconstruct_ledger(&mut self) -> Result<AdmissionLedger> {
-        let had_prior = self.journal.exists(LEDGER_PATH)?;
-        let prev = if had_prior {
-            self.journal.single::<AdmissionLedger>(LEDGER_PATH)?
-        } else {
-            AdmissionLedger {
-                default_journal_mib: default_journal_mib(),
-                ..Default::default()
+    /// Reconstruct the host-wide admission ledger PER POOL on boot (Blocker D).
+    /// Healthy pools with verified layouts or covered prior obligations are admitted;
+    /// any single corrupt, over-cap, or uncovered offline pool is quarantined individually
+    /// so unrelated healthy pools remain available after a clean reboot.
+    pub fn reconstruct_ledger(&mut self) -> Result<LedgerReconstruction> {
+        let (had_prior, prev) = if self.journal.exists(LEDGER_PATH)? {
+            match self.journal.single::<AdmissionLedger>(LEDGER_PATH) {
+                Ok(l) => (true, l),
+                Err(e) => {
+                    tracing::warn!(%e, "prior admission ledger unreadable; rebuilding from verified pool records");
+                    (
+                        false,
+                        AdmissionLedger {
+                            default_journal_mib: default_journal_mib(),
+                            ..Default::default()
+                        },
+                    )
+                }
             }
+        } else {
+            (
+                false,
+                AdmissionLedger {
+                    default_journal_mib: default_journal_mib(),
+                    ..Default::default()
+                },
+            )
         };
         let prev_journal = prev.default_journal_mib;
         let mut ledger = AdmissionLedger {
             default_journal_mib: prev_journal,
             ..Default::default()
         };
+        let mut quarantined_pools = BTreeMap::new();
+
         for pool in self.enrolled_pools()? {
-            let h = self.history(&pool)?;
-            if h.destroyed && self.pending_job(&pool)?.is_none() {
-                continue;
-            }
-            // Account for any in-flight parity-create-job strictly (fail closed if corrupt).
-            let create_job_path = format!("pools/{pool}/parity-create-job");
-            let mut charged_homes = std::collections::BTreeSet::new();
-            if self.journal.exists(&create_job_path)?
-                && let Some(job) = self
-                    .journal
-                    .single::<Option<super::parity::ParityCreateJob>>(&create_job_path)?
-            {
-                let key = format!("{pool}:{}:steady", job.home_id);
-                require(
-                    job.journal_mib == 4 || job.journal_mib == 8,
-                    "corrupt parity-create-job journal size",
-                )?;
-                ledger.admit_slices(
-                    key,
-                    MappingEntry {
-                        pool: pool.clone(),
-                        home_id: job.home_id.clone(),
-                        role: MappingRole::Initialising,
-                        journal_mib: job.journal_mib,
-                        count: job.members.len(),
-                    },
-                )?;
-                charged_homes.insert(job.home_id);
-            }
-            match self.verified_layout(&pool) {
-                Ok(layout) => {
-                    for set in &layout.parity_sets {
-                        if charged_homes.contains(&set.home_id) {
-                            continue;
-                        }
-                        let role = match set.state {
-                            super::records::ParitySetState::Initialising => {
-                                MappingRole::Initialising
+            let mut trial = ledger.clone();
+            let pool_res: Result<()> = (|| {
+                let h = self.history(&pool)?;
+                if h.destroyed && self.pending_job(&pool)?.is_none() {
+                    return Ok(());
+                }
+                let create_job_path = format!("pools/{pool}/parity-create-job");
+                let mut charged_jobs: BTreeMap<String, usize> = BTreeMap::new();
+                if self.journal.exists(&create_job_path)?
+                    && let Some(job) = self
+                        .journal
+                        .single::<Option<super::parity::ParityCreateJob>>(&create_job_path)?
+                {
+                    let key = format!("{pool}:{}:steady", job.home_id);
+                    require(
+                        job.journal_mib == 4 || job.journal_mib == 8,
+                        "corrupt parity-create-job journal size",
+                    )?;
+                    trial.admit_slices(
+                        key,
+                        MappingEntry {
+                            pool: pool.clone(),
+                            home_id: job.home_id.clone(),
+                            role: MappingRole::Initialising,
+                            journal_mib: job.journal_mib,
+                            count: job.members.len(),
+                        },
+                    )?;
+                    charged_jobs.insert(job.home_id, job.members.len());
+                }
+                match self.verified_layout(&pool) {
+                    Ok(layout) => {
+                        for set in &layout.parity_sets {
+                            if charged_jobs.get(&set.home_id) == Some(&set.members.len()) {
+                                continue;
                             }
-                            _ => MappingRole::Open,
-                        };
-                        let j_mib = set
-                            .members
-                            .first()
-                            .map(|m| (m.journal_size >> 20) as u32)
-                            .unwrap_or(prev_journal);
-                        let key = format!("{pool}:{}:steady", set.home_id);
-                        ledger.admit_slices(
-                            key,
-                            MappingEntry {
-                                pool: pool.clone(),
-                                home_id: set.home_id.clone(),
-                                role,
-                                journal_mib: j_mib,
-                                count: set.members.len(),
-                            },
-                        )?;
-                    }
-                    for area in &layout.areas {
-                        if let Some(fid) = &area.exclusive_folder {
-                            ledger.admit_dedicated_home(DedicatedHomeEntry {
-                                pool: pool.clone(),
-                                home_id: area.fs_uuid.clone(),
-                                folder_id: fid.clone(),
-                            })?;
+                            let role = match set.state {
+                                super::records::ParitySetState::Initialising => {
+                                    MappingRole::Initialising
+                                }
+                                _ => MappingRole::Open,
+                            };
+                            let j_mib = set
+                                .members
+                                .first()
+                                .map(|m| (m.journal_size >> 20) as u32)
+                                .unwrap_or(prev_journal);
+                            let key = format!("{pool}:{}:steady", set.home_id);
+                            trial.admit_slices(
+                                key,
+                                MappingEntry {
+                                    pool: pool.clone(),
+                                    home_id: set.home_id.clone(),
+                                    role,
+                                    journal_mib: j_mib,
+                                    count: set.members.len(),
+                                },
+                            )?;
                         }
+                        for area in &layout.areas {
+                            if let Some(fid) = &area.exclusive_folder {
+                                trial.admit_dedicated_home(DedicatedHomeEntry {
+                                    pool: pool.clone(),
+                                    home_id: area.fs_uuid.clone(),
+                                    folder_id: fid.clone(),
+                                })?;
+                            }
+                        }
+                        trial.known_pools.insert(pool.clone());
+                    }
+                    Err(_) => {
+                        if h.head.is_none() {
+                            return Ok(());
+                        }
+                        // Offline/unsettled pool with a committed head: require explicit prior
+                        // coverage for THIS pool (an empty prior file does not suffice).
+                        require(
+                            had_prior && prev.known_pools.contains(&pool),
+                            &format!(
+                                "pool {pool} is offline/unsettled with no verified prior admission coverage"
+                            ),
+                        )?;
+                        for (k, v) in &prev.mappings {
+                            if v.pool == pool && !trial.mappings.contains_key(k) {
+                                trial.admit_slices(k.clone(), v.clone())?;
+                            }
+                        }
+                        for v in prev.dedicated_homes.values() {
+                            if v.pool == pool {
+                                trial.admit_dedicated_home(v.clone())?;
+                            }
+                        }
+                        trial.known_pools.insert(pool.clone());
                     }
                 }
-                Err(_) => {
-                    // Uncommitted initial setup with no head has zero parity sets.
-                    if h.head.is_none() {
-                        continue;
-                    }
-                    // Offline/unsettled pool with a committed head: require prior ledger so we
-                    // never guess zero obligations for an unreadable/offline pool (R7).
-                    require(
-                        had_prior,
-                        &format!(
-                            "cannot reconstruct admission ledger: pool {pool} is offline/unsettled and prior ledger is missing"
-                        ),
-                    )?;
-                    for (k, v) in &prev.mappings {
-                        if v.pool == pool && !ledger.mappings.contains_key(k) {
-                            ledger.admit_slices(k.clone(), v.clone())?;
-                        }
-                    }
-                    for v in prev.dedicated_homes.values() {
-                        if v.pool == pool {
-                            ledger.admit_dedicated_home(v.clone())?;
-                        }
-                    }
+                Ok(())
+            })();
+
+            match pool_res {
+                Ok(()) => ledger = trial,
+                Err(e) => {
+                    tracing::error!(%pool, %e, "quarantining pool during boot admission reconstruction");
+                    quarantined_pools.insert(pool, e.to_string());
                 }
             }
         }
-        // Preserve any active TemporaryRecovery overlay reservations through admission checks.
+        // Preserve any active TemporaryRecovery overlay reservations for non-quarantined pools.
         for (k, v) in &prev.mappings {
-            if v.role == MappingRole::TemporaryRecovery && !ledger.mappings.contains_key(k) {
-                ledger.admit_slices(k.clone(), v.clone())?;
+            if v.role == MappingRole::TemporaryRecovery
+                && !quarantined_pools.contains_key(&v.pool)
+                && !ledger.mappings.contains_key(k)
+            {
+                let _ = ledger.admit_slices(k.clone(), v.clone());
             }
         }
         self.save_admission_ledger(&ledger)?;
-        Ok(ledger)
+        Ok(LedgerReconstruction {
+            ledger,
+            quarantined_pools,
+        })
     }
 }
 
@@ -596,5 +681,83 @@ mod tests {
                 )
                 .is_err()
         );
+    }
+
+    #[test]
+    fn blocker_d_14_plus_3_import_is_refused_without_corrupting_existing_ledger() {
+        let mut ledger = AdmissionLedger {
+            default_journal_mib: 8,
+            ..Default::default()
+        };
+        // Seed 14 steady 8 MiB slices (2x 4-wide + 2x 3-wide = 14 <= 16 sellable).
+        for (i, cnt) in [(0, 4), (1, 4), (2, 3), (3, 3)] {
+            ledger
+                .admit_slices(
+                    format!("healthy:s{i}:steady"),
+                    MappingEntry {
+                        pool: "healthy".into(),
+                        home_id: format!("s{i}"),
+                        role: MappingRole::Open,
+                        journal_mib: 8,
+                        count: cnt,
+                    },
+                )
+                .unwrap();
+        }
+        ledger.known_pools.insert("healthy".into());
+        assert_eq!(ledger.steady_mappings(), 14);
+
+        // Attempt to import a 3-slice parity set (14 + 3 = 17 > 16 sellable) -> MUST be refused!
+        let m1 = super::super::tests::member(1);
+        let m2 = super::super::tests::member(2);
+        let m3 = super::super::tests::member(3);
+        let imported = super::super::Layout {
+            writers_active: None,
+            name: "imported".into(),
+            members: vec![m1.clone(), m2.clone(), m3.clone()],
+            retired: vec![],
+            areas: vec![],
+            parity_sets: vec![super::super::records::ParitySet {
+                home_id: "0123456789abcdef0123456789abcdef".into(),
+                md_uuid: "00000000:00000000:00000000:00000002".into(),
+                fs_uuid: "00000000-0000-0000-0000-000000000088".into(),
+                data_offset_sectors: 262_144,
+                chunk_bytes: 128 << 10,
+                member_bytes: 512 << 20,
+                state: super::super::records::ParitySetState::Ready,
+                policy: super::super::policy::LayoutPolicy {
+                    recipe: super::super::policy::Recipe::Parity { p: 1 },
+                    scope: super::super::policy::DiskScope::Exact {
+                        members: std::collections::BTreeSet::from([
+                            m1.records_guid.clone(),
+                            m2.records_guid.clone(),
+                            m3.records_guid.clone(),
+                        ]),
+                    },
+                    media: super::super::policy::MediaFilter::Any,
+                    cache: None,
+                },
+                members: [m1.records_guid, m2.records_guid, m3.records_guid]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(idx, g)| super::super::records::ParityMember {
+                        member_guid: g,
+                        lv_uuid: format!("lv-{idx}"),
+                        dm_uuid: format!("dm-{idx}"),
+                        provided_data_sectors: 1000,
+                        sector_size: 4096,
+                        tag_size: 4,
+                        journal_size: 8 << 20,
+                        verified: true,
+                    })
+                    .collect(),
+            }],
+            folders: vec![],
+        };
+        assert!(ledger.admit_pool_layout("imported", &imported).is_err());
+        // Existing healthy pool accounting must remain untouched.
+        assert_eq!(ledger.steady_mappings(), 14);
+        assert!(ledger.known_pools.contains("healthy"));
+        assert!(!ledger.known_pools.contains("imported"));
     }
 }

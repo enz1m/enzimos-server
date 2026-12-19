@@ -43,15 +43,17 @@ use std::sync::{Mutex, OnceLock};
 
 type Result<T> = std::result::Result<T, Refusal>;
 
-static POOL_OWNERS: OnceLock<Mutex<BTreeMap<String, String>>> = OnceLock::new();
+static POOL_OWNERS: OnceLock<Mutex<BTreeMap<String, (String, std::thread::ThreadId)>>> =
+    OnceLock::new();
 
-fn pool_owners() -> &'static Mutex<BTreeMap<String, String>> {
+fn pool_owners() -> &'static Mutex<BTreeMap<String, (String, std::thread::ThreadId)>> {
     POOL_OWNERS.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
-/// RAII per-pool ownership fence held across unlocked long-running M-B1 work (R6).
+/// RAII per-pool ownership fence held across unlocked long-running M-B1 work (R6, Blocker A).
 /// Prevents concurrent activation, writer admission, topology changes, or a second
-/// M-B1 job on the SAME pool while allowing other pools to dispatch freely.
+/// M-B1 job on the SAME pool while allowing the lease holder itself to complete writer
+/// retirement and allowing other pools to dispatch freely.
 pub(super) struct PoolLease {
     pool: String,
     owner: String,
@@ -60,7 +62,7 @@ pub(super) struct PoolLease {
 impl Drop for PoolLease {
     fn drop(&mut self) {
         if let Ok(mut map) = pool_owners().lock()
-            && map.get(&self.pool).is_some_and(|v| v == &self.owner)
+            && map.get(&self.pool).is_some_and(|(v, _)| v == &self.owner)
         {
             map.remove(&self.pool);
         }
@@ -71,12 +73,15 @@ pub(super) fn acquire_pool_lease(pool: &str, owner: &str) -> Result<PoolLease> {
     let mut map = pool_owners()
         .lock()
         .map_err(|_| unavailable("pool ownership lock poisoned"))?;
-    if let Some(existing) = map.get(pool) {
+    if let Some((existing, _)) = map.get(pool) {
         return Err(unavailable(format!(
             "pool {pool} is currently owned by active operation '{existing}'"
         )));
     }
-    map.insert(pool.to_owned(), owner.to_owned());
+    map.insert(
+        pool.to_owned(),
+        (owner.to_owned(), std::thread::current().id()),
+    );
     Ok(PoolLease {
         pool: pool.to_owned(),
         owner: owner.to_owned(),
@@ -87,6 +92,16 @@ pub(super) fn pool_busy(pool: &str) -> bool {
     pool_owners()
         .lock()
         .map(|map| map.contains_key(pool))
+        .unwrap_or(true)
+}
+
+/// True when another thread holds this pool's lease; false for the lease holder itself
+/// so writer retirement (`Cohort::retire -> activate_at_start`) succeeds under its own lease.
+pub(super) fn pool_busy_for_others(pool: &str) -> bool {
+    let me = std::thread::current().id();
+    pool_owners()
+        .lock()
+        .map(|map| map.get(pool).is_some_and(|(_, tid)| *tid != me))
         .unwrap_or(true)
 }
 

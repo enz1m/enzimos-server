@@ -247,6 +247,13 @@ pub(super) fn get_cached_layout_snapshot(pool: &str) -> Option<CachedLayoutSnaps
     map.read().ok().and_then(|g| g.get(pool).cloned())
 }
 
+pub(super) fn evict_cached_layout_snapshot(pool: &str) {
+    let map = PREVIEW_LAYOUT_CACHE.get_or_init(|| std::sync::RwLock::new(Default::default()));
+    if let Ok(mut guard) = map.write() {
+        guard.remove(pool);
+    }
+}
+
 pub(super) fn cache_ledger(ledger: &super::ledger::AdmissionLedger) {
     let cell = PREVIEW_LEDGER_CACHE.get_or_init(|| std::sync::RwLock::new(None));
     if let Ok(mut guard) = cell.write() {
@@ -714,23 +721,6 @@ impl Store {
         Ok(revision)
     }
 
-    /// Pure cached layout snapshot from `@storage-intents` — ZERO device probes,
-    /// ZERO `lsblk`, ZERO disk reads. Used as cold-start fallback for `smart-pool-layout-preview`.
-    pub(super) fn cached_head_layout(&self, pool: &str) -> Result<CachedLayoutSnapshot> {
-        let h = self.history(pool)?;
-        require(!h.destroyed, "pool destroyed")?;
-        let tip = h.tip().ok_or_else(|| invalid("pool has no head"))?;
-        let path = format!("pools/{pool}/layout-cache");
-        require(
-            self.journal.exists(&path)?,
-            "layout cache unavailable; activate pool first",
-        )?;
-        let snap: CachedLayoutSnapshot = self.journal.single(&path)?;
-        require(&snap.revision == tip, "cached layout snapshot is stale")?;
-        cache_layout_snapshot(pool, &snap.revision, &snap.layout, snap.captured_at);
-        Ok(snap)
-    }
-
     /// Terminal decision only. No disk erasure is performed here.
     pub fn tombstone(&mut self, expected: &Revision, plan_digest: &str) -> Result<()> {
         require(
@@ -753,6 +743,8 @@ impl Store {
         };
         h.apply(event())?;
         self.journal.append(&log(&expected.pool), &event())?;
+        // R8: evict destroyed pool's cached preview snapshot immediately on tombstone.
+        evict_cached_layout_snapshot(&expected.pool);
         super::boundary("tombstone", expected.generation);
         Ok(())
     }

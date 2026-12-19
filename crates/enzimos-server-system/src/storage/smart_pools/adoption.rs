@@ -107,6 +107,8 @@ pub(super) fn review(s: &Store, state: &StateFiles, p: &Value) -> Result<Value> 
         f.grants.clear();
     }
     layout.validate(s.installation())?;
+    // Blocker D: enforce host-wide admission caps (slices + dedicated homes + RAM) before import plan succeeds.
+    s.admission_ledger()?.admit_pool_layout("import-preview", &layout)?;
     for m in &layout.retired {
         require(
             !std::path::Path::new(&pv(m))
@@ -213,6 +215,10 @@ pub(super) fn perform(s: &mut Store, plan: &Value) -> Result<Value> {
         required: layout.members.clone(),
         retired: layout.retired.clone(),
     };
+    // Blocker D: admit and persist imported pool obligations BEFORE enrolling or committing.
+    let mut ledger = s.admission_ledger()?;
+    ledger.admit_pool_layout(&pool, &layout)?;
+    s.save_admission_ledger(&ledger)?;
     if !s.enrolled_pools()?.contains(&pool) {
         s.enroll_import(&origin, &layout.name)?;
     }

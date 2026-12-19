@@ -127,6 +127,8 @@ pub enum DeviceChangePhase {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeviceChangeJob {
+    pub job_id: String,
+    pub base_txid: String,
     pub pool: String,
     pub folder_id: String,
     pub area_uuid: String,
@@ -135,6 +137,54 @@ pub struct DeviceChangeJob {
     pub added_lvs: Vec<ReclaimEntry>,
     pub removed_lvs: Vec<ReclaimEntry>,
     pub phase: DeviceChangePhase,
+}
+
+/// Durable LVM tag applied to every LV allocated by a `DeviceChangeJob` (Blocker B).
+pub fn lv_tag_for_job(job_id: &str) -> String {
+    format!("enz_dc_{job_id}")
+}
+
+/// Strictly discover all LVs carrying `enz_dc_{job_id}` so a crash right after
+/// `lvcreate` and before rewriting `added_lvs` never loses the allocation record (Blocker B).
+pub fn discover_tagged_lvs(
+    pool: &str,
+    job_id: &str,
+    members: &[super::Member],
+) -> Result<Vec<ReclaimEntry>> {
+    let tag = lv_tag_for_job(job_id);
+    let select = format!("lv_tags={tag}");
+    let out = super::linux::lvm(
+        "lvs",
+        &[
+            "--noheadings",
+            "--separator",
+            "|",
+            "-o",
+            "vg_name,lv_name,lv_uuid",
+            "--select",
+            &select,
+        ],
+    )?;
+    let mut found = Vec::new();
+    for line in out.lines() {
+        let fields: Vec<&str> = line.split('|').map(str::trim).collect();
+        if fields.len() != 3 || fields[0].is_empty() {
+            continue;
+        }
+        let (vg_name, lv_name, lv_uuid) = (fields[0], fields[1], fields[2]);
+        let disk_guid = members
+            .iter()
+            .find(|m| super::provision::vg(pool, m) == vg_name)
+            .map(|m| m.records_guid.clone())
+            .ok_or_else(|| invalid(format!("tagged LV {vg_name}/{lv_name} has no matching pool member")))?;
+        found.push(ReclaimEntry {
+            disk_guid,
+            vg_name: vg_name.to_owned(),
+            lv_name: lv_name.to_owned(),
+            lv_uuid: lv_uuid.to_owned(),
+        });
+    }
+    Ok(found)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -379,7 +429,15 @@ pub fn reclaim_detached_lv_verified(
             entry.lv_uuid
         ),
     )?;
-    super::linux::lvm("lvremove", &["-qy", &target])?;
+    if let Some(m) = layout
+        .members
+        .iter()
+        .find(|m| m.records_guid == entry.disk_guid)
+    {
+        super::linux::mutate_pv(m, "lvremove", &["-qy", &target])?;
+    } else {
+        super::linux::lvm("lvremove", &["-qy", &target])?;
+    }
     let remaining = super::linux::lvm("lvs", &["--noheadings", "-o", "lv_uuid", "--select", &select])?;
     require(
         remaining.trim().is_empty(),
@@ -518,9 +576,15 @@ stripe 1 devid 2 offset 3145728
         assert!(is_lv_referenced(&layout, None, &entry));
         assert!(reclaim_detached_lv_verified(&layout, None, &entry).is_err());
 
-        // R6: per-pool lease blocks same pool, allows distinct pool, releases on drop.
+        // Blocker A & R6: per-pool lease allows owning thread to retire writers (`pool_busy_for_others == false`),
+        // blocks OTHER threads (`pool_busy_for_others == true`), allows distinct pool, releases on drop.
         let lease_a = super::super::acquire_pool_lease("pool-a", "smart-parity-set-create").unwrap();
         assert!(super::super::pool_busy("pool-a"));
+        assert!(!super::super::pool_busy_for_others("pool-a"));
+        let other_sees_busy = std::thread::spawn(|| super::super::pool_busy_for_others("pool-a"))
+            .join()
+            .unwrap();
+        assert!(other_sees_busy);
         assert!(!super::super::pool_busy("pool-b"));
         assert!(super::super::acquire_pool_lease("pool-a", "smart-folder-device-change").is_err());
         let lease_b = super::super::acquire_pool_lease("pool-b", "smart-parity-set-scrub").unwrap();
