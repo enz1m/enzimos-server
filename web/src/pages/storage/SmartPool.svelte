@@ -311,7 +311,9 @@
       {/if}
       <p>
         {folder.publication?.length
-          ? "Published read-only for " + folder.publication.join(", ")
+          ? folder.editors?.length
+            ? "Shared with " + folder.publication.join(", ") + " · Can edit · " + folder.editors.join(", ")
+            : "Published read-only for " + folder.publication.join(", ")
           : folder.publication
             ? "Not shared"
             : "Sharing unknown"}

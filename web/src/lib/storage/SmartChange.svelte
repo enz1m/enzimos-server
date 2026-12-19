@@ -97,6 +97,8 @@
       ) ?? [],
   );
   let users = $state(kind === "share" ? validGrants.map((g) => g.nameAtGrant) : []);
+  let selectedEditors = $state<string[]>([]);
+  const editors = $derived(f?.canEdit ? selectedEditors.filter((name) => users.includes(name)) : []);
   let kit = $state<{ revision: Revision; members: Member[] } | undefined>(
     p?.provision?.revision && p.provision.members ? { revision: p.provision.revision, members: p.provision.members } : undefined,
   );
@@ -278,7 +280,7 @@
       case "audit":
         return make("pool-" + kind, { pool });
       case "share":
-        return make("folder-share", { pool, folder, users });
+        return make("folder-share", { pool, folder, users, ...(editors.length ? { editors } : {}) });
       case "owners":
         return users.length === 1 && from && (f?.recordedGrants ?? f?.grants?.length) === 0
           ? make("pool-reassign-owners", { pool, folder, confirm, users, fromUid: Number(from) })
@@ -573,7 +575,7 @@
           {/if}
         {/if}
         <fieldset>
-          <legend>{kind === "share" ? "Accounts with read-only access" : "New owner"}</legend>
+          <legend>{kind === "share" ? "Accounts with access" : "New owner"}</legend>
           {#each accounts.filter((a) => a.sharePassword) as user}
             <label class="choice">
               {#if kind === "owners"}<input type="radio" name="owner" onchange={() => (users = [user.name])} />{:else}<input
@@ -584,6 +586,17 @@
             </label>
           {:else}<p>No accounts with a share password.</p>{/each}
         </fieldset>
+        {#if kind === "share" && f?.canEdit}
+          <fieldset>
+            <legend>Allow editing</legend>
+            <p>Everyone else with access can only read and copy files.</p>
+            {#each users as name}
+              <label class="choice"><input type="checkbox" value={name} bind:group={selectedEditors} />{name}</label>
+            {/each}
+          </fieldset>
+        {:else if kind === "share" && f?.editors?.length}
+          <p>Applying this change ends editing for the pool. Review sharing again to grant editing after verification.</p>
+        {/if}
       {/if}
       {#if fast || single}<label class="warning">
           <input type="checkbox" bind:checked={risk} />{single
@@ -663,7 +676,8 @@
         </p>{/if}
       {#if kind === "owners"}<p>Reassign files from UID {from} to UID {summary.toUid}. Sharing stays off.</p>{/if}
       {#if kind === "share" || kind === "owners"}<p>
-          {kind === "share" ? "Read-only access" : "New owner"} · {users.join(", ") || "Remove all access"}
+          {kind === "share" ? "Access" : "New owner"} · {users.join(", ") || "Remove all access"}
+          {#if kind === "share" && users.length}<br />Can edit · {editors.join(", ") || "Nobody"}{/if}
         </p>
         <p>
           Removed · {f?.grants

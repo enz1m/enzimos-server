@@ -6,22 +6,21 @@ smbd --version
 test "$(smbd --version)" = "Version 4.25.3"
 test -f /usr/lib/samba/libsmbd-base-private-samba.so
 test ! -d /work
-if [[ ${STOCK:-} == 1 ]]; then
- pacman -Qo /usr/lib/samba/libsmbd-base-private-samba.so
- ! cmp -s libsmbd-base-private-samba.so /usr/lib/samba/libsmbd-base-private-samba.so || exit 1
-else
- install -m755 -o root -g root libsmbd-base-private-samba.so /usr/lib/samba/libsmbd-base-private-samba.so
+lib=/usr/lib/samba/libsmbd-base-private-samba.so
+pacman -Qo "$lib"
+pacman -Q samba smbclient | grep -Fx 'samba 2:4.25.3-1'
+pacman -Q smbclient | grep -Fx 'smbclient 2:4.25.3-1'
+echo "6576e63b8b207251c8bb47a7c254dc24a69567f77ff9a6a9647760f6e1d61571  $lib" | sha256sum -c -
+if [[ ${STOCK:-} != 1 ]]; then
+ pacman -U --noconfirm ./enzimos-smart-vfs.pkg.tar.zst
+ pacman -Qo /usr/lib/samba/vfs/enzim_smart.so
 fi
 sha256sum /usr/lib/samba/libsmbd-base-private-samba.so
 smbd --version
 test -x /usr/bin/setfacl
 mkdir -m700 extras
 tar -C extras -xf discovery.tar
-for pkg in extras/*.zst; do bsdtar -C extras -xf "$pkg" usr; done
-install -m644 extras/usr/lib/systemd/system/wsdd.service /run/systemd/system/wsdd.service
-for f in extras/usr/bin/nft extras/usr/bin/wsdd extras/usr/lib/*.so.*; do
- test -e "/${f#extras/}" || install -m755 "$f" "/${f#extras/}"
-done
+pacman -U --needed --noconfirm extras/*.zst
 systemctl daemon-reload
 nft --version
 ip link set lo up
@@ -33,5 +32,5 @@ if [[ ${CLASSIC:-} == 1 ]]; then
  mkdir -m750 /srv/classic
  mount -o nodev,nosuid,noexec "$disk" /srv/classic
 fi
-if [[ ${STOCK:-} != 1 ]]; then touch smart-hook-verified; fi
+if [[ ${STOCK:-} != 1 ]]; then touch smart-vfs-verified; fi
 exec env DRIVER=m3wire.py bash /root/spf/m1.sh

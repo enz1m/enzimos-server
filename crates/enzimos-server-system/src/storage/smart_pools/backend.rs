@@ -502,7 +502,7 @@ impl Operation {
             "smart-folder-share" => {
                 let (folder, accounts) = super::readiness::validate(&layout, params)?;
                 // A policy change invalidates every binding on this revision.
-                // Store excludes the response handoff. Never wait here for a
+                // Store excludes the VFS release. Never wait here for a
                 // dispatched worker that may itself need Store.
                 let retiring = super::writers::cohort::Cohort::lookup(id);
                 if let Some(c) = &retiring {
@@ -811,16 +811,24 @@ fn inventory(
                 .iter()
                 .filter(|g| issued(&f.id, g))
                 .collect::<Vec<_>>();
-            let publication = super::readiness::publication(id, &layout.name, f)
+            let published = super::readiness::publication(id, &layout.name, f)
                 .ok()
-                .filter(|users| {
+                .filter(|(users, _)| {
                     users
                         .iter()
                         .all(|u| grants.iter().any(|g| &g.name_at_grant == u))
                 });
+            let can_edit = health == SmartHealth::Ok
+                && super::readiness::qualification_guest()
+                && layout.writers_active.is_none()
+                && layout
+                    .areas
+                    .iter()
+                    .any(|a| a.fs_uuid == f.area && super::writers::eligible(layout, a));
             json!({"id":f.id,"name":f.name,"area":f.area,"retainedUntil":f.retained_until,
                "retainedFrom":f.retained_from,"snapshots":f.snapshots.len(),"grants":grants,
-               "recordedGrants":f.grants.len(),"publication":publication})
+               "recordedGrants":f.grants.len(),"publication":published.as_ref().map(|p| &p.0),
+               "editors":published.as_ref().map(|p| &p.1),"canEdit":can_edit})
         })
         .collect::<Vec<_>>();
     Ok(

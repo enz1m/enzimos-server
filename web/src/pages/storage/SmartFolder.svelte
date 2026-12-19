@@ -7,7 +7,9 @@
   const checked = $derived(pool.audit?.folders?.[folder.id]?.uncheckedFiles);
   const sharing = $derived(
     folder.publication?.length
-      ? "Shared read-only · " + folder.publication.join(", ")
+      ? folder.editors?.length
+            ? "Shared with " + folder.publication.join(", ") + " · Can edit · " + folder.editors.join(", ")
+            : "Shared read-only · " + folder.publication.join(", ")
       : folder.publication
         ? "Not shared"
         : "Sharing unknown",

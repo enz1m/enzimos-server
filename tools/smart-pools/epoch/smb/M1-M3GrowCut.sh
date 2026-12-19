@@ -3,7 +3,7 @@ for cut in resize; do
  R=wg$cut
  vmup "$R" --cid 4307 --mem 4096 --cpus 4 --disk sys:768 --disk a:5120 --disk b:5120 --disk c:5120 --disk d:5120
  gsetup "$R" m1.sh m3wire.py m3wire.sh m3reopen.py m3reopen.sh m3epoch.sh dev.enzim.ServerSystem1.conf
- for f in discovery.tar enzimos-server-system libsmbd-base-private-samba.so; do gpush "$R" "$ROOT/m3/wire/$f"; done
+ for f in discovery.tar enzimos-server-system enzimos-smart-vfs.pkg.tar.zst; do gpush "$R" "$ROOT/m3/wire/$f"; done
  gsh "$R" 'cat /proc/sys/kernel/random/boot_id' >"$RES/$cut.boot"
  grun "$R" m3wire.sh REOPEN=1 GROWCUT=1 CUT="$cut" |tee "$RES/$cut.start" || { gsh "$R" 'journalctl -u spf-resize --no-pager|tail -10; tail -10 /root/spf/out/service.log'; exit 1; }
  grep -q '^DURABLE ' "$RES/$cut.start"

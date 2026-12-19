@@ -5,16 +5,15 @@ base as the parent fixture, with Samba 4.25.3 and the dev service built
 with m0-guest. Stage three files under the runner's m3/wire area.
 
 * enzimos-server-system from that build
-* libsmbd-base-private-samba.so from the matching Arch Samba source after
-  applying packaging/samba/apply.py, with its private dependencies resolved
-  from /usr/lib/samba
+* enzimos-smart-vfs.pkg.tar.zst built with packaging/samba/PKGBUILD
 * discovery.tar containing the signed image repository packages for wsdd,
-  nftables, libnftnl, libmnl and jansson as individual .pkg.tar.zst files
+  python-systemd, python-defusedxml, nftables, libnftnl, libmnl and jansson
 
-Place m3wire.py and m3wire.sh next to m3epoch.sh in guest, and the probe
-in dell/probes. Run TIMEOUT=950 bash run-probe.sh M1-M3WireEpoch.
-Never replace the host's Samba library. The probe installs it only after
-the guest checks pass. The minimal guest has no external network.
+Copy the m3 guest scripts alongside m3epoch.sh and the M1 scripts to
+dell/probes. Run TIMEOUT=5600 bash run-probe.sh M1-M3WireEpoch.
+The offline guest verifies the stock package versions and library digest,
+then installs the separate VFS package and discovery dependencies with pacman.
+Never replace a Samba file. The Stock control omits the VFS package.
 
 The service initializes the ACL and opens the writer epoch. Two real Samba
 accounts create, overwrite, rename and delete. The read-only account reads

@@ -1,4 +1,4 @@
-//! One authenticated smbd dispatch and response. No path, UID or operation
+//! One authenticated Samba VFS invocation. No path, UID or operation
 //! from another session is accepted on an already admitted connection.
 use super::super::{Result, require, unavailable};
 use super::request::Request;
@@ -89,25 +89,10 @@ pub enum Refusal {
     Denied,
 }
 pub struct Completion(UnixStream);
-pub struct Handoff(UnixStream);
 impl Completion {
-    /// The only socket operation allowed under the short loss interlock.
-    pub fn queue(mut self) -> Result<Handoff> {
-        self.0.write_all(b"Q").map_err(unavailable)?;
-        Ok(Handoff(self.0))
-    }
-}
-impl Handoff {
-    /// The caller still owns Store. Do not release it to revocation until
-    /// the authenticated worker confirms the response entered its queue.
-    pub fn confirm(mut self) -> Result<()> {
-        self.0.set_nonblocking(false).map_err(unavailable)?;
-        self.0
-            .set_read_timeout(Some(Duration::from_secs(3)))
-            .map_err(unavailable)?;
-        let mut ack = [0u8; 1];
-        self.0.read_exact(&mut ack).map_err(unavailable)?;
-        require(ack == *b"K", "missing Samba queue handoff")
+    /// Release only the VFS callback. Network delivery belongs to Samba.
+    pub fn complete(mut self) -> Result<()> {
+        self.0.write_all(b"V").map_err(unavailable)
     }
 }
 
@@ -117,8 +102,8 @@ mod tests {
     const FRAME: &[u8] =
         b"SP1 0123456789abcdef0123456789abcdef 11 20000 S-1-5-21-3-4-5-6 3 2 8388608\n";
     #[test]
-    fn completion_requires_a_separate_queue_receipt() {
-        for ack in [true, false] {
+    fn vfs_release_requires_completion() {
+        for done in [true, false] {
             let (mut client, server) = UnixStream::pair().unwrap();
             assert!(trusted(&server).is_err());
             let worker = std::thread::spawn(move || {
@@ -126,22 +111,14 @@ mod tests {
                 let mut b = [0; 1];
                 client.read_exact(&mut b).unwrap();
                 assert_eq!(&b, b"A");
-                client.write_all(b"DONE\n").unwrap();
-                client.read_exact(&mut b).unwrap();
-                assert_eq!(&b, b"Q");
-                if ack {
-                    client.write_all(b"K").unwrap();
+                if done {
+                    client.write_all(b"DONE\n").unwrap();
+                    client.read_exact(&mut b).unwrap();
+                    assert_eq!(&b, b"V");
                 }
             });
-            let receipt = Channel::frame(server)
-                .unwrap()
-                .permit()
-                .unwrap()
-                .wait()
-                .unwrap()
-                .queue()
-                .unwrap();
-            assert_eq!(receipt.confirm().is_ok(), ack);
+            let flight = Channel::frame(server).unwrap().permit().unwrap();
+            assert_eq!(flight.wait().and_then(Completion::complete).is_ok(), done);
             worker.join().unwrap();
         }
     }

@@ -134,3 +134,13 @@ licences; their logos and screenshots are listed in
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) to contribute and
 [SECURITY.md](SECURITY.md) to report a vulnerability.
+
+### Smart SMB saves
+
+Smart editing uses a separately packaged VFS filter for stock Samba.
+The share requests durable handles and synchronous writes. After a
+disconnect, reopen as the same authorized user and check the file before
+retrying. A save may survive even when its reply is lost. Samba may also
+deliver an earlier success after access is revoked. See [the security
+policy](SECURITY.md#smart-smb-write-acknowledgements) for the precise
+boundary and restart behavior.

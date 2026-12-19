@@ -17,6 +17,8 @@ export type Folder = {
   grants: SmartGrant[];
   recordedGrants?: number;
   publication: string[] | null;
+  editors?: string[] | null;
+  canEdit?: boolean;
 };
 type Binding = { fs_uuid: string; legs: string[]; preset: SmartPreset };
 type Inventory = {
@@ -546,7 +548,7 @@ export const labels: Record<string, string> = {
   import: "Import Smart pool",
   "discard-fast": "Discard Fast data",
   snapshot: "Take snapshot",
-  share: "Share read-only",
+  share: "Manage sharing",
   move: "Change protection",
   delete: "Delete folder",
   restore: "Restore folder",

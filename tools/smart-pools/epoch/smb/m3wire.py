@@ -52,7 +52,7 @@ if os.getenv('CLASSIC'):
  with state.open('x') as out:
   json.dump({'shares':[dict(name='classic',path=str(classic),source='classic',readOnly=False,access=[dict(user='alice',level='write')])]},out)
 if os.getenv('STOCK'):
- assert not pathlib.Path('smart-hook-verified').exists()
+ assert not pathlib.Path('smart-vfs-verified').exists()
  op('smart-folder-share',pool=p,folder=f,users=users,principals=uids)
  assert 'enzimos:folder' not in pathlib.Path('/run/enzimos-server-system/smart/smb-smart.conf').read_text()
  limited=classic/'limited'

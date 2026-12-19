@@ -1,5 +1,5 @@
 source /root/spf/m3epoch.sh
-install -m644 extras/usr/lib/systemd/system/wsdd.service /run/systemd/system/wsdd.service
+pacman -Qo /usr/lib/systemd/system/wsdd.service
 systemctl daemon-reload
 ip link set lo up
 systemctl mask --runtime systemd-networkd-wait-online.service

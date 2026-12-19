@@ -105,3 +105,23 @@ Docker and recipient services can read them. Keep credentials out of
 commands, image names, ordinary environment fields and logs. A prior
 definition can retain its previous secrets until superseded or removed.
 See [custom app operations](docs/custom-apps.md) for recovery boundaries.
+
+## Smart SMB write acknowledgements
+
+Stock Samba authenticates the session. The Smart VFS filter sends the
+session SID, Unix UID, tree session identifier and folder to the local
+broker. The broker checks the worker process and live grant, reserves
+space and holds admission through the filesystem sync and mirror checks.
+Revocation serializes with this release of the VFS operation. It cannot
+recall a result already released to Samba.
+
+Samba schedules the SMB reply after the callback returns. A crash or
+disconnect can lose a reply for an edit that is already durable. A queued
+success can reach the client after a fence or revocation. A failed or
+missing reply therefore leaves the outcome uncertain. Reopen with the
+same authorized identity and inspect the file before retrying an append,
+rename or other non-idempotent edit. No exactly-once replay, atomic
+compound request or original-handle continuity across restart is promised.
+Durable handles are requested when eligible. Samba still enforces access
+on reconnect. Physical loss of volatile drive caches requires separate
+qualification.

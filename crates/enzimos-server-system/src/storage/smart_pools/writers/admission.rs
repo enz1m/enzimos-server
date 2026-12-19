@@ -155,7 +155,7 @@ impl Gate {
     }
 
     /// Called only after the outcome, sync and fresh budget are known.
-    /// The closure must only perform a nonblocking reply handoff.
+    /// The closure must only perform a nonblocking VFS callback release.
     pub fn finish(
         &mut self,
         t: Ticket,

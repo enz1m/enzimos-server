@@ -4,6 +4,7 @@ pub mod budget;
 pub mod channel;
 pub mod cohort;
 pub(super) mod extents;
+pub mod package;
 pub(super) mod priority;
 pub mod request;
 use super::{Area, Layout, Result, Revision, Store, activation, growth, invalid, require};

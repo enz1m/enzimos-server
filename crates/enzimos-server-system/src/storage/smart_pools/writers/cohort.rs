@@ -177,9 +177,9 @@ impl Cohort {
         )?;
         Ok(l)
     }
-    /// Keep Store until the broker has observed the queue handoff. The
-    /// callback only transfers an already prepared response, without waiting.
-    pub fn complete(&self, store: &Store, ticket: Ticket, queue: impl FnOnce()) -> Result<()> {
+    /// Hold Store through durable verification and the nonblocking release
+    /// of the VFS callback. Samba alone controls subsequent reply delivery.
+    pub fn complete(&self, store: &Store, ticket: Ticket, release: impl FnOnce()) -> Result<()> {
         let pool = &self.revision.pool;
         let verified = (|| {
             let root = activation::path(pool, &self.area);
@@ -202,7 +202,7 @@ impl Cohort {
             let _ = gate.finish(ticket, &self.epoch, || {});
             return Err(e);
         }
-        gate.finish(ticket, &self.epoch, queue)
+        gate.finish(ticket, &self.epoch, release)
             .map_err(|_| invalid("writer completion fenced"))
     }
     /// Stop new admission before waiting for a worker or taking Store.
@@ -295,7 +295,7 @@ impl Cohort {
             let mut decision = budget::assess(pool, &layout, &self.area, charge, preferred, &held)?;
             if let Capacity::Grow(delta) = decision {
                 // A scheduled turn has no permit yet. All earlier completions
-                // have left Samba's queue handoff. No waiting under Store.
+                // have completed their VFS callbacks. No waiting under Store.
                 let current = self.head()?;
                 require(
                     self.gate
@@ -379,10 +379,8 @@ impl Cohort {
                 "share or account changed",
             )?;
             let mut receipt = None;
-            self.complete(store, ticket, || receipt = Some(completion.queue()))?;
-            receipt
-                .ok_or_else(|| invalid("missing queue decision"))??
-                .confirm()
+            self.complete(store, ticket, || receipt = Some(completion.complete()))?;
+            receipt.ok_or_else(|| invalid("missing VFS decision"))?
         })();
         if outcome.is_err() {
             // Uncertain worker state. A missing completion cannot release

@@ -126,7 +126,7 @@ impl Binding {
             String::new()
         } else {
             format!(
-                "\tenzimos:folder = {}\n\twrite list = {}\n\toplocks = no\n\tlevel2 oplocks = no\n\taio write size = 0\n\taio read size = 0\n\tuse sendfile = no\n\tstrict sync = yes\n\tsync always = yes\n\tinherit acls = yes\n\tmap archive = no\n\tcreate mask = 0660\n\tforce create mode = 0660\n\tdirectory mask = 0770\n\tforce directory mode = 0770\n\tstore dos attributes = no\n\tnt acl support = no\n\tdurable handles = no\n",
+                "\tenzimos:folder = {}\n\twrite list = {}\n\tvfs objects = enzim_smart\n\toplocks = yes\n\tkernel oplocks = no\n\tkernel share modes = no\n\tposix locking = no\n\tstrict allocate = no\n\tea support = no\n\taio write size = 0\n\taio read size = 0\n\tuse sendfile = no\n\tstrict sync = yes\n\tsync always = yes\n\tinherit acls = yes\n\tmap archive = no\n\tcreate mask = 0660\n\tforce create mode = 0660\n\tdirectory mask = 0770\n\tforce directory mode = 0770\n\tstore dos attributes = no\n\tnt acl support = no\n\tdurable handles = yes\n",
                 self.folder.id,
                 self.editors.join(" ")
             )
@@ -186,10 +186,10 @@ pub(super) fn publication(
     pool_id: &str,
     pool: &str,
     folder: &super::Folder,
-) -> Result<Vec<String>> {
+) -> Result<(Vec<String>, Vec<String>)> {
     let _lock = runtime()?;
     if !active()?.contains(&folder.id) {
-        return Ok(vec![]);
+        return Ok((vec![], vec![]));
     }
     let binding = read(&folder.id)?;
     require(
@@ -209,7 +209,7 @@ pub(super) fn publication(
                 .any(|l| l.trim() == format!("include = {INCLUDE}")),
         "sharing configuration changed",
     )?;
-    Ok(binding.users.into_values().collect())
+    Ok((binding.users.into_values().collect(), binding.editors))
 }
 
 pub fn check(id: &str) -> Result<()> {
@@ -771,7 +771,7 @@ pub(super) fn writer_binding(
 pub fn qualification_guest() -> bool {
     cfg!(all(feature = "m0-guest", debug_assertions, not(test)))
         && Path::new("/run/spf-manifest.json").is_file()
-        && Path::new("/root/spf/smart-hook-verified").is_file()
+        && Path::new("/root/spf/smart-vfs-verified").is_file()
 }
 
 pub(super) fn socket() -> Result<std::os::unix::net::UnixListener> {

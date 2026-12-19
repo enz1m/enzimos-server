@@ -1,4 +1,4 @@
-//! Bounded protocol for the pinned Samba hook. The request names only a
+//! Bounded protocol for the pinned Samba VFS module. The request names only a
 //! folder and an authenticated session. There is no client-supplied path.
 use super::super::{Result, invalid, linux::command, require};
 use crate::operation::valid_id;

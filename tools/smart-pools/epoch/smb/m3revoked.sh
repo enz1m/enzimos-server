@@ -12,7 +12,7 @@ sha256sum --check out/binary
 mapfile -t record <out/epoch
 root=${record[0]}
 test -z "$(find "$D" -name loss-epoch)"
-install -m644 extras/usr/lib/systemd/system/wsdd.service /run/systemd/system/wsdd.service
+pacman -Qo /usr/lib/systemd/system/wsdd.service
 systemctl mask --runtime systemd-networkd-wait-online.service
 systemctl daemon-reload
 ip link set lo up
