@@ -1,0 +1,24 @@
+id = "grafana"
+name = "Grafana"
+version = "11"
+summary = "Dashboards, metrics and visualisations for your server"
+description = "Query Prometheus and other data sources to build live dashboards and alerts for your home network."
+categories = ["monitoring"]
+license = "AGPL-3.0-only"
+homepage = "https://grafana.com"
+
+[web]
+service = "server"
+port = 3000
+
+[storage.data]
+kind = "data"
+access = "rw"
+label = "Dashboards and plugins"
+
+[services.server]
+image = "docker.io/grafana/grafana-oss:latest@sha256:5dad0df181cb644a14e13617b913b261a54f7d4fd4510721dba420929f35bea2"
+user = "{{uid}}:{{gid}}"
+environment = { TZ = "{{time_zone}}", GF_SECURITY_ADMIN_PASSWORD = "{{secret:admin}}", GF_SERVER_ROOT_URL = "{{web_url}}" }
+mounts = [{ storage = "data", path = "lib", target = "/var/lib/grafana" }]
+healthcheck = { test = ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"], start_period_seconds = 60 }

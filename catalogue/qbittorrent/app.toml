@@ -1,0 +1,38 @@
+id = "qbittorrent"
+name = "qBittorrent"
+version = "5.0"
+summary = "BitTorrent client with a fast web interface"
+description = "Downloads and seeds torrents directly into your server's downloads share, managed from any browser over HTTPS."
+categories = ["files", "media"]
+license = "GPL-2.0-or-later"
+homepage = "https://www.qbittorrent.org"
+
+[web]
+service = "server"
+port = 8080
+
+[storage.downloads]
+kind = "share"
+access = "rw"
+label = "Downloads folder"
+
+[storage.data]
+kind = "data"
+access = "rw"
+label = "Settings and torrent state"
+
+[network]
+lan_ports = [
+  { service = "server", port = 6881, protocol = "tcp", purpose = "BitTorrent peer traffic (TCP)" },
+  { service = "server", port = 6881, protocol = "udp", purpose = "BitTorrent peer and DHT traffic (UDP)" },
+]
+
+[services.server]
+image = "lscr.io/linuxserver/qbittorrent:latest@sha256:28815c59056685ecaa8a5daa56c632912093f834268f29763bb51c48600167fc"
+capabilities = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "KILL", "SETGID", "SETUID"]
+environment = { PUID = "{{uid}}", PGID = "{{gid}}", TZ = "{{time_zone}}", WEBUI_PORT = "8080" }
+mounts = [
+  { storage = "data", path = "config", target = "/config" },
+  { storage = "downloads", target = "/downloads" },
+]
+healthcheck = { test = ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/"], start_period_seconds = 60 }

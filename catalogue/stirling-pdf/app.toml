@@ -1,0 +1,28 @@
+id = "stirling-pdf"
+name = "Stirling-PDF"
+version = "0.44"
+summary = "Local PDF toolkit for merging, splitting, OCR and signing"
+description = "Process, convert, merge, split and redact PDF documents privately on your own server without uploading files to the cloud."
+categories = ["documents", "productivity"]
+license = "MIT"
+homepage = "https://www.stirlingpdf.com"
+
+[web]
+service = "server"
+port = 8080
+
+[storage.data]
+kind = "data"
+access = "rw"
+label = "Settings and logs"
+
+[services.server]
+image = "docker.io/stirlingtools/stirling-pdf:latest@sha256:0f41c2a866925e049394adcc1cd00347501038ee30cacddf4b3a74fb0aae9660"
+user = "{{uid}}:{{gid}}"
+environment = { TZ = "{{time_zone}}", DOCKER_ENABLE_SECURITY = "false" }
+mounts = [
+  { storage = "data", path = "configs", target = "/configs" },
+  { storage = "data", path = "logs", target = "/logs" },
+]
+memory_mb = 2048
+healthcheck = { test = ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/api/v1/info/status"], start_period_seconds = 120 }

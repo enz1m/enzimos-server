@@ -1,0 +1,38 @@
+id = "radarr"
+name = "Radarr"
+version = "5"
+summary = "Organise and track your movie collection"
+description = "Keeps your movie library organised with consistent naming and metadata, working alongside indexers and download clients."
+categories = ["media"]
+license = "GPL-3.0-only"
+homepage = "https://radarr.video"
+
+[web]
+service = "server"
+port = 7878
+
+[storage.downloads]
+kind = "share"
+access = "rw"
+label = "Downloads folder"
+
+[storage.media]
+kind = "share"
+access = "rw"
+label = "Movies library folder"
+
+[storage.data]
+kind = "data"
+access = "rw"
+label = "Database and settings"
+
+[services.server]
+image = "lscr.io/linuxserver/radarr:latest@sha256:07d984c203ea7f124d7382cf8155b3a84737f2d7877447259c9d20b69702d994"
+capabilities = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "KILL", "SETGID", "SETUID"]
+environment = { PUID = "{{uid}}", PGID = "{{gid}}", TZ = "{{time_zone}}" }
+mounts = [
+  { storage = "data", path = "config", target = "/config" },
+  { storage = "downloads", target = "/downloads" },
+  { storage = "media", target = "/movies" },
+]
+healthcheck = { test = ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:7878/ping"], start_period_seconds = 60 }

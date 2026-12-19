@@ -1,0 +1,24 @@
+id = "actual-budget"
+name = "Actual Budget"
+version = "25"
+summary = "Local-first envelope budgeting with multi-device sync"
+description = "Track household budgets and transactions privately on your own server with encrypted local sync."
+categories = ["productivity"]
+license = "MIT"
+homepage = "https://actualbudget.org"
+
+[web]
+service = "server"
+port = 5006
+
+[storage.data]
+kind = "data"
+access = "rw"
+label = "Budget files"
+
+[services.server]
+image = "docker.io/actualbudget/actual-server:latest@sha256:8d54b6672b0f006b24280899baa16feb84f68b4e79b14040aaaed4227ebe3316"
+user = "{{uid}}:{{gid}}"
+environment = { TZ = "{{time_zone}}" }
+mounts = [{ storage = "data", path = "data", target = "/data" }]
+healthcheck = { test = ["CMD", "node", "-e", "fetch('http://127.0.0.1:5006/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"], start_period_seconds = 30 }

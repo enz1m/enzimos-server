@@ -1,0 +1,32 @@
+id = "bazarr"
+name = "Bazarr"
+version = "1.5"
+summary = "Automatic subtitles for your TV and movie libraries"
+description = "Pairs with Sonarr and Radarr to download and synchronise subtitles in your preferred languages."
+categories = ["media"]
+license = "GPL-3.0-only"
+homepage = "https://www.bazarr.media"
+
+[web]
+service = "server"
+port = 6767
+
+[storage.media]
+kind = "share"
+access = "rw"
+label = "Media folder"
+
+[storage.data]
+kind = "data"
+access = "rw"
+label = "Subtitle settings and history"
+
+[services.server]
+image = "lscr.io/linuxserver/bazarr:latest@sha256:eadd15749fabef3d6a8e4c65488bf71ee4df82e16c8bc7a030abedb0078d3fdb"
+capabilities = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "KILL", "SETGID", "SETUID"]
+environment = { PUID = "{{uid}}", PGID = "{{gid}}", TZ = "{{time_zone}}" }
+mounts = [
+  { storage = "data", path = "config", target = "/config" },
+  { storage = "media", target = "/media" },
+]
+healthcheck = { test = ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:6767/"], start_period_seconds = 90 }

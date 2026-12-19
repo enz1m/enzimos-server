@@ -1,0 +1,24 @@
+id = "prowlarr"
+name = "Prowlarr"
+version = "1"
+summary = "Central indexer manager for Sonarr and Radarr"
+description = "Manages your indexers in one place and syncs them automatically to Sonarr, Radarr and other media apps."
+categories = ["media"]
+license = "GPL-3.0-only"
+homepage = "https://prowlarr.com"
+
+[web]
+service = "server"
+port = 9696
+
+[storage.data]
+kind = "data"
+access = "rw"
+label = "Indexer configuration"
+
+[services.server]
+image = "lscr.io/linuxserver/prowlarr:latest@sha256:1aa1afd6c10534389d0659d61108d9a5a983dff0e7e03e39c93b53a64c2df0e0"
+capabilities = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "KILL", "SETGID", "SETUID"]
+environment = { PUID = "{{uid}}", PGID = "{{gid}}", TZ = "{{time_zone}}" }
+mounts = [{ storage = "data", path = "config", target = "/config" }]
+healthcheck = { test = ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:9696/ping"], start_period_seconds = 60 }

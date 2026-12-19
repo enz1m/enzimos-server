@@ -34,3 +34,30 @@ the pinned image.
 | Tailscale | tailscale/tailscale `client/web/src/assets/icons/tailscale-icon.svg` | | BSD-3-Clause |
 | Uptime Kuma | louislam/uptime-kuma `public/icon.svg` | | MIT |
 | Vaultwarden | dani-garcia/vaultwarden `resources/vaultwarden-icon.svg` | | AGPL-3.0 |
+| Actual Budget | original geometric mark | | MIT |
+| AdGuard Home | original geometric mark | | GPL-3.0-only |
+| Bazarr | original geometric mark | | GPL-3.0-only |
+| Frigate | original geometric mark | | MIT |
+| Gitea | original geometric mark | | MIT |
+| Grafana | original geometric mark | | AGPL-3.0-only |
+| Homepage | original geometric mark | | GPL-3.0-only |
+| Jellyseerr | original geometric mark | | MIT |
+| Linkding | original geometric mark | | MIT |
+| Mealie | original geometric mark | | MIT |
+| Nextcloud | original geometric mark | | AGPL-3.0-only |
+| ntfy | original geometric mark | | Apache-2.0 |
+| Pi-hole | original geometric mark | | EUPL-1.2 |
+| Plex | original geometric mark | | Proprietary |
+| Prometheus | original geometric mark | | Apache-2.0 |
+| Prowlarr | original geometric mark | | GPL-3.0-only |
+| qBittorrent | original geometric mark | | GPL-2.0-or-later |
+| Radarr | original geometric mark | | GPL-3.0-only |
+| Sonarr | original geometric mark | | GPL-3.0-only |
+| Stirling-PDF | original geometric mark | | MIT |
+
+## Maintenance and updates
+
+- Every service image is pinned to an immutable `@sha256:` manifest digest (`policy::pinned_image`).
+- Run `tools/catalogue/check-updates.py` (read-only) to compare pinned digests against upstream OCI registries.
+- Routine catalogue refreshes happen monthly; security bumps for credential-holding or network-facing apps happen within 48 hours.
+- Every digest bump requires inspecting the OCI image config diff, verifying `cargo test -p enzimos-server-apps -p enzimos-server-system`, reviewing `permissions_diff(old, new)`, and smoke-testing the container healthcheck.

@@ -1,0 +1,47 @@
+id = "frigate"
+name = "Frigate"
+version = "0.15"
+summary = "Local NVR with real-time AI object detection for IP cameras"
+description = "Records RTSP cameras locally with optional GPU video acceleration and optional Google Coral USB/PCIe TPU detection."
+categories = ["home", "security"]
+license = "MIT"
+homepage = "https://frigate.video"
+
+[web]
+service = "server"
+port = 5000
+
+[storage.recordings]
+kind = "share"
+access = "rw"
+label = "Camera recordings"
+
+[storage.data]
+kind = "data"
+access = "rw"
+label = "Camera configuration and database"
+
+[devices]
+gpu = "optional"
+coral = "optional"
+
+[network]
+lan_ports = [
+  { service = "server", port = 8554, protocol = "tcp", purpose = "RTSP camera restreaming" },
+  { service = "server", port = 8555, protocol = "tcp", purpose = "WebRTC live view (TCP)" },
+  { service = "server", port = 8555, protocol = "udp", purpose = "WebRTC live view (UDP)" },
+]
+
+[services.server]
+image = "ghcr.io/blakeblackshear/frigate:stable@sha256:8fb6d291e58e6ace8bf597a88090b54a4227f01f52573f3c7aec421e3de9821b"
+capabilities = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "KILL", "SETGID", "SETUID"]
+environment = { TZ = "{{time_zone}}" }
+mounts = [
+  { storage = "data", path = "config", target = "/config" },
+  { storage = "recordings", target = "/media/frigate" },
+]
+tmpfs = ["/tmp/cache:size=100m"]
+gpu = true
+coral = true
+shm_mb = 256
+healthcheck = { test = ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:5000/api/version"], start_period_seconds = 120 }

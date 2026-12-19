@@ -1,0 +1,30 @@
+id = "gitea"
+name = "Gitea"
+version = "1.22"
+summary = "Lightweight self-hosted Git forge and issue tracker"
+description = "Host private Git repositories, pull requests and wikis on your own server in a rootless container."
+categories = ["development"]
+license = "MIT"
+homepage = "https://about.gitea.com"
+
+[web]
+service = "server"
+port = 3000
+
+[storage.data]
+kind = "data"
+access = "rw"
+label = "Git repositories and database"
+
+[network]
+lan_ports = [{ service = "server", port = 2222, protocol = "tcp", purpose = "Git over SSH" }]
+
+[services.server]
+image = "docker.io/gitea/gitea:1.22-rootless@sha256:4216d612992a25ed5fe6062679ca0be0b224f93c0b6fdba03e6c8f3d623cfb4e"
+user = "{{uid}}:{{gid}}"
+environment = { TZ = "{{time_zone}}", GITEA__server__ROOT_URL = "{{web_url}}", GITEA__security__INSTALL_LOCK = "true", GITEA__security__SECRET_KEY = "{{secret:key}}", GITEA__security__INTERNAL_TOKEN = "{{secret:internal}}" }
+mounts = [
+  { storage = "data", path = "data", target = "/var/lib/gitea" },
+  { storage = "data", path = "config", target = "/etc/gitea" },
+]
+healthcheck = { test = ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:3000/api/healthz"], start_period_seconds = 60 }

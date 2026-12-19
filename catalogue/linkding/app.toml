@@ -1,0 +1,24 @@
+id = "linkding"
+name = "Linkding"
+version = "1.39"
+summary = "Minimal, fast self-hosted bookmark manager"
+description = "Save, tag, search and archive web bookmarks privately with a clean web interface and browser extension support."
+categories = ["productivity"]
+license = "MIT"
+homepage = "https://linkding.link"
+
+[web]
+service = "server"
+port = 9090
+
+[storage.data]
+kind = "data"
+access = "rw"
+label = "Bookmarks database"
+
+[services.server]
+image = "docker.io/sissbruecker/linkding:latest@sha256:e35cb50e0581178f245125ffaa909c565416c94c9f22ace305a7d234a4345522"
+user = "{{uid}}:{{gid}}"
+environment = { TZ = "{{time_zone}}", LD_SUPERUSER_NAME = "admin", LD_SUPERUSER_PASSWORD = "{{secret:admin}}" }
+mounts = [{ storage = "data", path = "data", target = "/etc/linkding/data" }]
+healthcheck = { test = ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:9090/health"], start_period_seconds = 60 }

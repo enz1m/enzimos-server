@@ -14,14 +14,35 @@ fn the_installed_catalogue_loads_every_app_with_its_logo() {
     // The apps the store must offer: an empty or partly missing catalogue
     // fails here, not only a broken one.
     for id in [
+        "actual-budget",
+        "adguard-home",
         "audiobookshelf",
+        "bazarr",
+        "frigate",
+        "gitea",
+        "grafana",
         "home-assistant",
+        "homepage",
         "immich",
         "jellyfin",
+        "jellyseerr",
+        "linkding",
+        "mealie",
         "navidrome",
+        "nextcloud",
+        "ntfy",
         "open-webui",
         "paperless-ngx",
+        "pihole",
+        "plex",
+        "prometheus",
+        "prowlarr",
+        "qbittorrent",
+        "radarr",
+        "sonarr",
+        "stirling-pdf",
         "syncthing",
+        "tailscale",
         "uptime-kuma",
         "vaultwarden",
     ] {
@@ -30,6 +51,28 @@ fn the_installed_catalogue_loads_every_app_with_its_logo() {
             "{id} is missing from the catalogue"
         );
     }
+    let ha = catalogue
+        .apps
+        .iter()
+        .find(|a| a.id == "home-assistant")
+        .expect("home-assistant");
+    assert!(
+        !ha.permissions.host_network && ha.permissions.macvlan,
+        "Home Assistant must use macvlan, never host networking"
+    );
+    let frigate = catalogue
+        .apps
+        .iter()
+        .find(|a| a.id == "frigate")
+        .expect("frigate");
+    assert_eq!(
+        frigate.permissions.gpu,
+        enzimos_server_apps::schema::GpuUse::Optional
+    );
+    assert_eq!(
+        frigate.permissions.coral,
+        enzimos_server_apps::schema::GpuUse::Optional
+    );
     let folders = std::fs::read_dir(&dir)
         .expect("the catalogue folder")
         .map(|e| e.expect("a catalogue entry"))
