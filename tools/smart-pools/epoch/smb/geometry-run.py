@@ -29,7 +29,7 @@ try:
     assert re.fullmatch('[a-f0-9]{32}',token) and re.fullmatch('[a-f0-9-]{36}',uuid)
     proxy = shlex.join(host+['socat','STDIO',f'VSOCK-CONNECT:{cid}:22'])
     ssh = ['ssh','-q','-F','/dev/null','-o','BatchMode=yes','-o','ConnectTimeout=6',
-           '-o','StrictHostKeyChecking=accept-new','-o','UserKnownHostsFile='+str(artifacts/'known-'+uuid),
+           '-o','StrictHostKeyChecking=accept-new','-o','UserKnownHostsFile='+str(artifacts/('known-'+uuid)),
            '-o','ProxyCommand='+proxy,'root@spf-'+uuid]
     for _ in range(50):
         if sp.run(ssh+[f'test "$(cat /sys/class/dmi/id/product_uuid)" = {uuid}'],stderr=sp.DEVNULL).returncode == 0:
