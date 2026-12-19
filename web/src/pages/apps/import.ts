@@ -3,7 +3,7 @@ import { parseDocument, visit, isAlias, isMap, isSeq } from "yaml";
 export type Mount = {kind:"data"|"share"|"host"; source:string; target:string; readOnly:boolean};
 export type Port = {hostIp:string; published:number; target:number; protocol:"tcp"|"udp"};
 export type Service = {
-  image:string; command:string[]; environment:Record<string,string>; secrets:string[];
+  image:string; entrypoint?:string[]; command?:string[]; environment:Record<string,string>; secrets:string[];
   mounts:Mount[]; ports:Port[]; dependsOn:string[]; devices:string[];
   privileged:boolean; hostNetwork:boolean; hostPid:boolean; hostIpc:boolean; rootUser:boolean;
   memoryMib:number; pids:number; cpus:number; scratchMib:number;
@@ -11,7 +11,7 @@ export type Service = {
 export type Stack = {version:1; name:string; pool:string; dataGib:number; services:Record<string,Service>;
   lan?:{parent:string; address:string; service:string; reserved:boolean; exposed:boolean}; registries:string[]};
 export function service(image:string):Service{
-  return {image,command:[],environment:{},secrets:[],mounts:[],ports:[],devices:[],dependsOn:[],
+  return {image,environment:{},secrets:[],mounts:[],ports:[],devices:[],dependsOn:[],
     privileged:false,hostNetwork:false,hostPid:false,hostIpc:false,rootUser:false,
     memoryMib:512,pids:128,cpus:1,scratchMib:256};
 }
@@ -55,7 +55,8 @@ function docker(raw:string,notes:string[]):Fields{
     }
     throw Error(option+" is unsupported. Remove it and use the explicit service fields.");
   }
-  app.image=args.shift();app.command=args;
+  app.image=args.shift();
+  if(args.length)app.command=args;
   return {services:{[key]:app}};
 }
 function compose(raw:string):Fields{
@@ -141,7 +142,7 @@ export function parse(raw:string,name:string,pool:string,dataGib=10,previous?:St
       try{
         switch(field){
           case "image": break;
-          case "command":case "devices":case "depends_on":{
+          case "command":case "entrypoint":case "devices":case "depends_on":{
             if(!Array.isArray(v)||v.some(x=>typeof x!=="string"))throw Error("Use a list of strings.");
             s[field==="depends_on"?"dependsOn":field]=v;break;
           }

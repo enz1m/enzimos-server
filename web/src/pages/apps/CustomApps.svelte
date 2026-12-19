@@ -121,11 +121,13 @@
   {#each Object.entries(plan.stack.services) as [key,s]}
     {@const image=plan.images[key]}
     {@const old=review.previous?.images[key]}
+    {@const effEntrypoint=s.entrypoint??image.entrypoint}
+    {@const effCommand=s.command??(s.entrypoint!==undefined?[]:image.command)}
     <Section title={key}><div class="card">
       <strong>{s.image} · UID {plan.users[key]}</strong>
       {#if old}<span>Previous manifest</span><code>{old.manifest}</code>{/if}
       <span>Reviewed manifest</span><code>{image.manifest}</code>
-      <p>Starts {JSON.stringify([...image.entrypoint,...(s.command.length?s.command:image.command)])}</p>
+      <p>Starts {JSON.stringify([...effEntrypoint,...effCommand])}</p>
       <p>{s.memoryMib} MiB memory · {s.cpus} CPU · {s.pids} processes · {s.scratchMib} MiB scratch · 30 MiB logs</p>
       {#each s.mounts as m}<div>{m.kind} · {m.source} → {m.target} · {m.readOnly?"Read only":"Can write"}</div>{/each}
       {#each s.ports as p}<div>{p.hostIp}:{p.published} → {p.target}/{p.protocol}</div>{/each}
@@ -158,7 +160,9 @@
     {#each Object.entries(draft.services) as [key,s]}
       <Section title={key}><div class="card">
         <label>Image and tag<input bind:value={s.image} placeholder="busybox:1.37" oninput={()=>approvedRegistry=false}/></label>
-        <label>Command arguments, one per line<textarea rows="3" value={s.command.join("\n")} oninput={e=>s.command=e.currentTarget.value.split("\n").filter(Boolean)}></textarea></label>
+        <label>Command arguments, one per line<textarea rows="3" value={(s.command??[]).join("\n")} oninput={e=>{const lines=e.currentTarget.value.split("\n").filter(Boolean);s.command=lines.length?lines:undefined;}}></textarea></label>
+        {#if s.command!==undefined&&s.command.length===0}<label class="line"><input type="checkbox" checked onchange={e=>{if(!e.currentTarget.checked)s.command=undefined;}}/> Clear image default command (explicit empty list)</label>{/if}
+        {#if s.entrypoint!==undefined}<label>Entrypoint override, one per line<textarea rows="2" value={s.entrypoint.join("\n")} oninput={e=>{s.entrypoint=e.currentTarget.value.split("\n").filter(Boolean);}}></textarea></label><label class="line"><input type="checkbox" checked onchange={e=>{if(!e.currentTarget.checked)s.entrypoint=undefined;}}/> Override image entrypoint{s.entrypoint.length===0?" (explicit empty list)":""}</label>{/if}
         <div class="line">
           <label>Memory (MiB)<input type="number" min="64" bind:value={s.memoryMib}/></label>
           <label>CPUs<input type="number" min="1" bind:value={s.cpus}/></label>

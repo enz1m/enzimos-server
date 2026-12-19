@@ -217,15 +217,16 @@ fn check_container(r: &Record, key: &str, v: &Value) -> Result<()> {
         return Err("Published ports differ from review".into());
     }
     let image = &r.plan.images[key];
-    let args = if service.command.is_empty() {
-        &image.command
-    } else {
-        &service.command
+    let entrypoint = service.entrypoint.as_deref().unwrap_or(&image.entrypoint);
+    let args = match (&service.command, &service.entrypoint) {
+        (Some(cmd), _) => cmd.as_slice(),
+        (None, Some(_)) => &[],
+        (None, None) => &image.command,
     };
     let matches = |field: &Value, expected: &[String]| {
         (field.is_null() && expected.is_empty()) || field == &serde_json::json!(expected)
     };
-    if !matches(&cfg["Cmd"], args) || !matches(&cfg["Entrypoint"], &image.entrypoint) {
+    if !matches(&cfg["Cmd"], args) || !matches(&cfg["Entrypoint"], entrypoint) {
         return Err("Image command differs from review".into());
     }
     for (name, value) in service

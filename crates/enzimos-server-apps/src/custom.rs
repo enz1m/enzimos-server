@@ -32,8 +32,10 @@ pub struct Lan {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Service {
     pub image: String,
-    #[serde(default)]
-    pub command: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entrypoint: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<Vec<String>>,
     #[serde(default)]
     pub environment: BTreeMap<String, String>,
     #[serde(default)]
@@ -250,7 +252,8 @@ impl Stack {
             if !name(key)
                 || s.mounts.len() > 32
                 || s.ports.len() > 32
-                || s.command.len() > 128
+                || s.command.as_ref().is_some_and(|c| c.len() > 128)
+                || s.entrypoint.as_ref().is_some_and(|e| e.len() > 128)
                 || s.devices.len() > 16
                 || s.depends_on.len() > 7
                 || s.environment.len() + s.secrets.len() > 64
@@ -273,7 +276,8 @@ impl Stack {
             {
                 return Err(format!("Confirm access to {registry} before review"));
             }
-            if !s.command.iter().all(|arg| literal(arg))
+            if !s.command.iter().flatten().all(|arg| literal(arg))
+                || !s.entrypoint.iter().flatten().all(|arg| literal(arg))
                 || !s.environment.iter().all(|(k, v)| variable(k) && literal(v))
                 || s.secrets
                     .iter()
@@ -402,8 +406,11 @@ pub fn render(stack: &Stack, b: &Bound<'_>) -> Result<Value, String> {
             service["cap_drop"] = json!(["ALL"]);
             service["security_opt"] = json!(["no-new-privileges:true"]);
         }
-        if !s.command.is_empty() {
-            service["command"] = json!(s.command.iter().map(|a| dollar(a)).collect::<Vec<_>>());
+        if let Some(entrypoint) = &s.entrypoint {
+            service["entrypoint"] = json!(entrypoint.iter().map(|a| dollar(a)).collect::<Vec<_>>());
+        }
+        if let Some(command) = &s.command {
+            service["command"] = json!(command.iter().map(|a| dollar(a)).collect::<Vec<_>>());
         }
         if s.host_network {
             service["network_mode"] = json!("host");
@@ -528,6 +535,15 @@ mod tests {
         assert_eq!(web["environment"]["PASSWORD"], "$${EXAMPLE}");
         assert_eq!(web["pull_policy"], "never");
         assert_eq!(web["user"], "123456:123456");
+        assert!(web.get("command").is_none());
+        assert!(web.get("entrypoint").is_none());
+
+        let mut cleared = plan.clone();
+        cleared.services.get_mut("web").unwrap().command = Some(vec![]);
+        cleared.services.get_mut("web").unwrap().entrypoint = Some(vec![]);
+        let cleared_doc = render(&cleared, &b).unwrap();
+        assert_eq!(cleared_doc["services"]["web"]["command"], json!([]));
+        assert_eq!(cleared_doc["services"]["web"]["entrypoint"], json!([]));
         // Exercise the packaged parser when available, without a daemon.
         if let Some(compose) = std::env::var_os("ENZIMOS_TEST_COMPOSE") {
             use std::io::Write;

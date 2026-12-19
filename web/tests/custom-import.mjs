@@ -84,5 +84,17 @@ const colliding = convert(`services:
     volumes: ["./a/b:/one", "./a-b:/two"]`);
 assert.deepEqual(colliding.stack.services.app.mounts.map(m => m.source), ["", ""]);
 
+// Explicit empty command/entrypoint must remain empty, while bare docker run inherits image defaults.
+const bare = convert("docker run busybox:1.37");
+assert.equal(bare.stack.services.app.command, undefined);
+assert.equal(bare.stack.services.app.entrypoint, undefined);
+const cleared = convert(`services:
+  app:
+    image: busybox:1.37
+    entrypoint: []
+    command: []`);
+assert.deepEqual(cleared.stack.services.app.entrypoint, []);
+assert.deepEqual(cleared.stack.services.app.command, []);
+
 await import("./custom-apps-component.mjs");
 console.log("Custom import checks passed");
