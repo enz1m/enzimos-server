@@ -1,13 +1,5 @@
-/**
- * Pure LayoutSpec model, preset templates, recovery-state plain-language banners,
- * and side-effect-free preview mirror for Smart pools M-B2.
- *
- * Owner rules (SMART-POOLS-LAYOUT-MODEL.md rev 3):
- * - Presets are named templates over LayoutSpec: Unsafe / Safe / Super safe / Fast / Super fast / Custom.
- * - "Space saver" is NEVER a level name; distributed parity is an option inside Safe / Custom.
- * - Distributed parity only: parity is shown as "N disks' worth", never a dedicated parity disk.
- * - Custom per-disk roles: HDD = Data | Excluded; SSD = Data | Cache | Fast mirror | Excluded.
- */
+// Pure layout policy model, presets, local fallback estimator, and plain-language recovery banners (M-B2).
+// Mirrors crates/enzimos-server-system/src/storage/smart_pools/{policy.rs, preview.rs}.
 
 export type PresetKey = "unsafe" | "safe" | "superSafe" | "fast" | "superFast" | "custom";
 export type MediaKind = "hdd" | "ssd";
@@ -19,29 +11,40 @@ export interface PresetMeta {
   tagline: string;
 }
 
-export const LAYOUT_PRESETS: PresetMeta[] = [
-  { key: "unsafe", label: "Unsafe", tagline: "Single disk, maximum space, no failure protection" },
-  { key: "safe", label: "Safe", tagline: "Survives 1 disk failure (2 copies, or distributed parity)" },
-  { key: "superSafe", label: "Super safe", tagline: "Survives 2 disk failures (3 copies across disks)" },
-  { key: "fast", label: "Fast", tagline: "Striped across disks for speed, no failure protection" },
-  { key: "superFast", label: "Super fast", tagline: "SSD-accelerated mirror for top speed with protection" },
-  { key: "custom", label: "Custom", tagline: "Choose exact disks, distributed parity, and per-disk roles" },
-];
+/**
+ * Six owner-directed presets. "Space saver" is never a level name;
+ * distributed parity is an option inside Safe or Custom.
+ */
+export const LAYOUT_PRESETS: readonly PresetMeta[] = [
+  { key: "unsafe", label: "Unsafe", tagline: "One disk. If it fails, you lose this folder." },
+  { key: "safe", label: "Safe", tagline: "Survives 1 disk failure (2 copies, or distributed parity)." },
+  { key: "superSafe", label: "Super safe", tagline: "Survives 2 disk failures (3 copies across disks)." },
+  { key: "fast", label: "Fast", tagline: "Splits files across disks for speed. One failed disk can lose the whole folder." },
+  { key: "superFast", label: "Super fast", tagline: "Keeps an SSD copy for faster reads. Survives one disk failure." },
+  { key: "custom", label: "Custom", tagline: "Choose exact disks, distributed parity, and per-disk roles." },
+] as const;
+
+export type DiskScopeSpec =
+  | { mode: "auto" }
+  | { mode: "exact"; members: string[] };
 
 export type RecipeSpec =
   | { kind: "single" }
   | { kind: "stripe" }
   | { kind: "copies"; n: number }
   | { kind: "parity"; p: number }
-  | { kind: "fastMirror"; ssdSide: number; hddSide: number };
+  | { kind: "fastMirror"; ssdSide: string[]; hddSide: string[] };
 
-export type DiskScopeSpec = { mode: "auto" } | { mode: "exact"; members: string[] };
+export interface CachePolicySpec {
+  members: string[];
+  mode: "writeThrough" | "writeBack";
+}
 
 export interface LayoutPolicySpec {
   recipe: RecipeSpec;
   scope: DiskScopeSpec;
   media: "any" | "hddOnly" | "ssdOnly";
-  cache?: { members: string[]; mode: "readCache" } | null;
+  cache: CachePolicySpec | null;
 }
 
 export interface DiskInfo {
@@ -49,7 +52,7 @@ export interface DiskInfo {
   model: string;
   serial: string;
   sizeBytes: number;
-  allocatableBytes: number;
+  allocatableBytes: number | null;
   media: MediaKind;
   seqReadMbS?: number | null;
   seqWriteMbS?: number | null;
@@ -116,13 +119,13 @@ export interface LayoutPreviewResult {
   warnings: string[];
   participatingMembers: string[];
   allocationPerTb: DiskAllocation[];
-  usableBytes: number;
+  usableBytes: number | null;
   capacityApproximate: boolean;
   freeExtentWitness: FreeExtentWitness[];
   failuresTolerated: number;
   failureSummary: string;
   speedEstimate: SpeedEstimate;
-  hostBudget: HostBudgetSummary;
+  hostBudget: HostBudgetSummary | null;
   change: ChangePreview | null;
 }
 
@@ -133,12 +136,15 @@ export interface ParitySetStatus {
   writable: boolean;
   unresolvedScrub?: boolean;
   nextAction: string | null;
+  folders?: string[];
 }
 
 export interface RecoveryBanner {
   tone: "warning" | "danger" | "info";
   title: string;
   body: string;
+  detail?: string;
+  affectedFolders?: string[];
   actionLabel?: string;
   actionKind?: "scrub" | "maintenance" | "inspect";
   homeId?: string;
@@ -165,9 +171,22 @@ export function roleLabel(role: DiskRole): string {
   }
 }
 
+export function roleDescription(role: DiskRole): string {
+  switch (role) {
+    case "data":
+      return "Stores folder files";
+    case "cache":
+      return "Speeds up reads without adding a protected copy (Stage D)";
+    case "fastMirror":
+      return "Keeps a copy on SSD for faster reads (Stage C)";
+    case "excluded":
+      return "Not used by this folder";
+  }
+}
+
 export function formatParityShare(p: number, diskCount: number): string {
   const unit = p === 1 ? "1 disk's worth" : `${p} disks' worth`;
-  return `${unit} of distributed parity across ${diskCount} disks`;
+  return `${unit} of distributed parity spread across ${diskCount} disks`;
 }
 
 export function formatMappingCap(budget: HostBudgetSummary): string {
@@ -184,7 +203,46 @@ export function formatEta(seconds: number | null): string {
   return rem ? `~${hrs} hr ${rem} min` : `~${hrs} hr`;
 }
 
-/** Build a LayoutPolicySpec from a preset template and user options. */
+export function formatJobKind(kind: string): string {
+  switch (kind) {
+    case "smart-folder-device-change":
+      return "Moving folder files";
+    case "smart-parity-set-create":
+      return "Setting up distributed parity";
+    case "smart-parity-set-scrub":
+      return "Checking parity integrity";
+    case "smart-parity-set-maintenance":
+      return "Running guided parity maintenance";
+    case "smart-pool-calibrate-disks":
+      return "Calibrating pool disks";
+    case "smart-pool-grow":
+      return "Expanding folder space";
+    default:
+      return "Storage job in progress";
+  }
+}
+
+/** Infer initial UI state from an existing folder's policy. */
+export function presetFromPolicy(policy: LayoutPolicySpec): { preset: PresetKey; useParity: boolean } {
+  switch (policy.recipe.kind) {
+    case "single":
+      return { preset: "unsafe", useParity: false };
+    case "stripe":
+      return { preset: "fast", useParity: false };
+    case "copies":
+      return { preset: policy.recipe.n >= 3 ? "superSafe" : "safe", useParity: false };
+    case "parity":
+      return { preset: "safe", useParity: true };
+    case "fastMirror":
+      return { preset: "superFast", useParity: false };
+  }
+}
+
+export function policiesEqual(a: LayoutPolicySpec, b: LayoutPolicySpec): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/** Build a LayoutPolicySpec compatible with policy.rs JSON wire format. */
 export function buildLayoutPolicy(opts: {
   preset: PresetKey;
   useParity: boolean;
@@ -204,19 +262,21 @@ export function buildLayoutPolicy(opts: {
     const fastMirrorSsds = disks
       .filter((d) => d.media === "ssd" && diskRoles[d.memberGuid] === "fastMirror")
       .map((d) => d.memberGuid);
-    const recipe: RecipeSpec = fastMirrorSsds.length > 0
-      ? { kind: "fastMirror", ssdSide: fastMirrorSsds.length, hddSide: Math.max(1, dataMembers.length) }
-      : useParity
-        ? { kind: "parity", p: 1 }
-        : dataMembers.length <= 1
-          ? { kind: "single" }
-          : { kind: "copies", n: 2 };
+    // Fast mirror and distributed parity cannot be combined.
+    const recipe: RecipeSpec =
+      fastMirrorSsds.length > 0
+        ? { kind: "fastMirror", ssdSide: fastMirrorSsds, hddSide: dataMembers }
+        : useParity
+          ? { kind: "parity", p: 1 }
+          : dataMembers.length <= 1
+            ? { kind: "single" }
+            : { kind: "copies", n: 2 };
     const members = fastMirrorSsds.length > 0 ? [...fastMirrorSsds, ...dataMembers] : dataMembers;
     return {
       recipe,
       scope: { mode: "exact", members },
       media: "any",
-      cache: cacheMembers.length > 0 ? { members: cacheMembers, mode: "readCache" } : null,
+      cache: cacheMembers.length > 0 ? { members: cacheMembers, mode: "writeThrough" } : null,
     };
   }
 
@@ -237,16 +297,38 @@ export function buildLayoutPolicy(opts: {
       return { recipe: { kind: "copies", n: 3 }, scope, media: "any", cache: null };
     case "fast":
       return { recipe: { kind: "stripe" }, scope, media: "any", cache: null };
-    case "superFast":
-      return { recipe: { kind: "fastMirror", ssdSide: 1, hddSide: 1 }, scope, media: "any", cache: null };
+    case "superFast": {
+      const ssds = disks.filter((d) => d.media === "ssd").map((d) => d.memberGuid);
+      const hdds = disks.filter((d) => d.media === "hdd").map((d) => d.memberGuid);
+      return {
+        recipe: { kind: "fastMirror", ssdSide: ssds.slice(0, 1), hddSide: hdds.slice(0, 1) },
+        scope,
+        media: "any",
+        cache: null,
+      };
+    }
   }
 }
 
-/** Pure client-side preview mirror (matches preview.rs) for instant feedback & demo/test use. */
+/** Exact Btrfs mirrored capacity bound (handles uneven disk sizes truthfully). */
+function mirroredUsableBytes(sizes: number[], copies: number): number {
+  if (sizes.length < copies || copies <= 0) return 0;
+  const total = sizes.reduce((a, b) => a + b, 0);
+  const max = Math.max(...sizes);
+  if (copies === 2) {
+    return Math.min(Math.floor(total / 2), total - max);
+  }
+  if (copies === 3) {
+    return Math.min(Math.floor(total / 3), Math.floor((total - max) / 2));
+  }
+  return Math.floor(Math.min(...sizes) * sizes.length / copies);
+}
+
+/** Pure client-side preview estimator (clearly labeled as estimate until server validates). */
 export function computeLocalPreview(input: {
   disks: DiskInfo[];
   policy: LayoutPolicySpec;
-  budget: HostBudgetSummary;
+  budget: HostBudgetSummary | null;
   hasPendingAllocations?: boolean;
   currentFolder?: {
     policy: LayoutPolicySpec;
@@ -260,22 +342,29 @@ export function computeLocalPreview(input: {
   const refusals: { code: string; message: string }[] = [];
   const warnings: string[] = [];
 
+  // Single-disk Unsafe uses 1 disk even in Auto mode (Design #8).
   const chosen =
     policy.scope.mode === "exact"
       ? disks.filter((d) => policy.scope.mode === "exact" && policy.scope.members.includes(d.memberGuid))
-      : disks;
+      : policy.recipe.kind === "single"
+        ? disks.slice(0, 1)
+        : disks;
 
   const k = chosen.length;
   const recipe = policy.recipe;
 
   if (recipe.kind === "single" && k < 1) {
     refusals.push({ code: "insufficient-disks", message: "Choose at least 1 disk." });
+  } else if (recipe.kind === "single" && k > 1) {
+    refusals.push({ code: "single-disk-only", message: "Unsafe uses a single disk. Select 1 disk or choose Fast to stripe across multiple disks." });
   } else if (recipe.kind === "stripe" && k < 2) {
     refusals.push({ code: "insufficient-disks", message: "Fast (striped) needs at least 2 disks." });
   } else if (recipe.kind === "copies" && k < recipe.n) {
+    const need = recipe.n - k;
+    const survive = recipe.n - 1;
     refusals.push({
       code: "insufficient-disks",
-      message: `${recipe.n} copies need at least ${recipe.n} disks (currently ${k}).`,
+      message: `Choose ${need} more disk${need === 1 ? "" : "s"} to survive ${survive} disk failure${survive === 1 ? "" : "s"}.`,
     });
   } else if (recipe.kind === "parity") {
     if (k < 3) {
@@ -288,7 +377,7 @@ export function computeLocalPreview(input: {
         code: "parity-width-cap",
         message: "Distributed parity supports at most 6 disks per group.",
       });
-    } else if (k > budget.slicesAvailable) {
+    } else if (budget && k > budget.slicesAvailable) {
       refusals.push({
         code: "mapping-cap",
         message: `Needs ${k} protected slices, but only ${budget.slicesAvailable} of ${budget.sellableSlices} are available on this server.`,
@@ -296,36 +385,66 @@ export function computeLocalPreview(input: {
     }
   } else if (recipe.kind === "fastMirror") {
     const ssds = chosen.filter((d) => d.media === "ssd").length;
-    if (ssds < 1 || k < 2) {
+    const hdds = chosen.filter((d) => d.media === "hdd").length;
+    if (ssds < 1 || hdds < 1) {
       refusals.push({
         code: "insufficient-ssd",
-        message: "Super fast mirror needs at least 1 SSD and 1 companion disk.",
+        message: "Super fast mirror needs at least 1 SSD and 1 HDD.",
       });
     }
+    refusals.push({
+      code: "recipe-withheld",
+      message: "Super fast (SSD mirror) is not yet enabled on this server release (Stage C).",
+    });
+  }
+
+  if (policy.cache && policy.cache.members.length > 0) {
+    refusals.push({
+      code: "cache-withheld",
+      message: "SSD read cache is not yet enabled on this server release (Stage D).",
+    });
   }
 
   if (policy.scope.mode === "exact") {
     warnings.push("Explicit disk selection limits future growth to these disks.");
   }
+  if (recipe.kind === "single" && k === 1) {
+    warnings.push("Only one data disk selected — protection is lost if this disk fails.");
+  }
 
+  const allFreeKnown = k > 0 && chosen.every((d) => d.allocatableBytes != null);
   let perTbEach = 0;
-  let usableBytes = 0;
+  let usableBytes: number | null = null;
   if (k > 0) {
-    const totalAlloc = chosen.reduce((n, d) => n + d.allocatableBytes, 0);
-    const minAlloc = Math.min(...chosen.map((d) => d.allocatableBytes));
-    if (recipe.kind === "single" || recipe.kind === "stripe") {
+    if (recipe.kind === "single") {
+      perTbEach = DECIMAL_TB;
+      usableBytes = allFreeKnown ? chosen[0].allocatableBytes! : null;
+    } else if (recipe.kind === "stripe") {
       perTbEach = Math.round(DECIMAL_TB / k);
-      usableBytes = totalAlloc;
+      if (allFreeKnown) {
+        const minAlloc = Math.min(...chosen.map((d) => d.allocatableBytes!));
+        usableBytes = minAlloc * k;
+      }
     } else if (recipe.kind === "copies") {
       perTbEach = Math.round((DECIMAL_TB * recipe.n) / k);
-      usableBytes = Math.floor(totalAlloc / recipe.n);
+      if (allFreeKnown) {
+        usableBytes = mirroredUsableBytes(
+          chosen.map((d) => d.allocatableBytes!),
+          recipe.n,
+        );
+      }
     } else if (recipe.kind === "parity") {
       const dataDisks = Math.max(1, k - recipe.p);
       perTbEach = Math.round(DECIMAL_TB / dataDisks);
-      usableBytes = Math.floor(minAlloc * 0.96) * dataDisks;
+      if (allFreeKnown) {
+        const minAlloc = Math.min(...chosen.map((d) => d.allocatableBytes!));
+        usableBytes = Math.floor(minAlloc * 0.96) * dataDisks;
+      }
     } else if (recipe.kind === "fastMirror") {
       perTbEach = Math.round((DECIMAL_TB * 2) / k);
-      usableBytes = minAlloc;
+      if (allFreeKnown) {
+        usableBytes = Math.min(...chosen.map((d) => d.allocatableBytes!));
+      }
     }
   }
 
@@ -334,8 +453,8 @@ export function computeLocalPreview(input: {
     model: d.model,
     modeledBytesPerTb: perTbEach,
     incrementalLvBytes: 0,
-    allocatableBytes: d.allocatableBytes,
-    fitsOneTb: d.allocatableBytes >= perTbEach,
+    allocatableBytes: d.allocatableBytes ?? 0,
+    fitsOneTb: d.allocatableBytes == null ? true : d.allocatableBytes >= perTbEach,
   }));
 
   const freeExtentWitness: FreeExtentWitness[] = chosen.map((d) => ({
@@ -343,7 +462,7 @@ export function computeLocalPreview(input: {
     model: d.model,
     freeExtents: d.freeExtents ?? null,
     extentBytes: EXTENT_BYTES,
-    freeBytes: d.freeExtents != null ? d.freeExtents * EXTENT_BYTES : d.allocatableBytes,
+    freeBytes: d.freeExtents != null ? d.freeExtents * EXTENT_BYTES : (d.allocatableBytes ?? 0),
     verified: d.freeExtents != null && !hasPendingAllocations,
   }));
 
@@ -392,15 +511,18 @@ export function computeLocalPreview(input: {
     }
     speedEstimate = {
       calibrated: true,
-      label: "Estimated max sequential speed — actual speed depends on file size and network",
+      label: "Estimated from cached sequential read calibration — actual speed depends on file size and network",
       singleStreamReadMbS: singleR,
       concurrentReadMbS: concR,
       sustainedWriteMbS: write,
     };
   }
 
-  const failuresTolerated =
-    recipe.kind === "single" || recipe.kind === "stripe"
+  // Never promise impossible failure tolerance when the plan has refusals (Design #2 / Code Blocker 5).
+  const valid = refusals.length === 0;
+  const failuresTolerated = !valid
+    ? 0
+    : recipe.kind === "single" || recipe.kind === "stripe"
       ? 0
       : recipe.kind === "copies"
         ? Math.max(0, recipe.n - 1)
@@ -408,79 +530,95 @@ export function computeLocalPreview(input: {
           ? recipe.p
           : 1;
 
-  const failureSummary =
-    recipe.kind === "single" || recipe.kind === "stripe"
-      ? "0 disk failures tolerated — any participating disk failure loses data."
-      : recipe.kind === "copies"
-        ? `${failuresTolerated} disk failure${failuresTolerated === 1 ? "" : "s"} tolerated (${recipe.n} copies across ${k} disks).`
-        : recipe.kind === "parity"
-          ? `1 disk failure tolerated per group (${formatParityShare(recipe.p, k)}).`
-          : "1 disk failure tolerated (SSD mirror with HDD backing copy).";
+  const failureSummary = !valid
+    ? refusals[0].message
+    : recipe.kind === "single"
+      ? "0 disk failures tolerated — if this disk fails, you lose this folder."
+      : recipe.kind === "stripe"
+        ? "0 disk failures tolerated — any failed disk can lose the whole folder."
+        : recipe.kind === "copies"
+          ? `${failuresTolerated} disk failure${failuresTolerated === 1 ? "" : "s"} tolerated (${recipe.n} copies across ${k} disks).`
+          : recipe.kind === "parity"
+            ? `1 disk failure tolerated per group (${formatParityShare(recipe.p, k)}).`
+            : "1 disk failure tolerated (SSD mirror with HDD backing copy).";
 
   let change: ChangePreview | null = null;
   if (currentFolder) {
-    const crossStack =
-      (currentFolder.policy.recipe.kind === "parity") !== (recipe.kind === "parity") ||
-      recipe.kind === "parity";
-    const mode: ChangePreview["mode"] = crossStack
-      ? "offline"
-      : !currentFolder.sharedWithSiblings
-        ? "online"
-        : "shortPause";
-    const bytesToMove = currentFolder.usedBytes;
-    const estimatedSeconds =
-      bytesToMove != null && speedEstimate.sustainedWriteMbS
-        ? Math.ceil(bytesToMove / 1_000_000 / speedEstimate.sustainedWriteMbS)
-        : null;
-    const supportsSmbEdit = recipe.kind === "copies" && recipe.n === 2 && k === 2;
-    const smbEditingBecomesReadonly =
-      (currentFolder.smbEditingActive && !supportsSmbEdit) || mode === "offline";
     const curSet = new Set(currentFolder.participatingMembers);
     const tgtSet = new Set(chosen.map((d) => d.memberGuid));
-    const removing = [...curSet].some((g) => !tgtSet.has(g));
-    const beforeK = Math.max(1, currentFolder.participatingMembers.length);
-    const beforePerTb =
-      currentFolder.policy.recipe.kind === "copies"
-        ? Math.round((DECIMAL_TB * currentFolder.policy.recipe.n) / beforeK)
-        : currentFolder.policy.recipe.kind === "parity"
-          ? Math.round(DECIMAL_TB / Math.max(1, beforeK - currentFolder.policy.recipe.p))
-          : Math.round(DECIMAL_TB / beforeK);
-    const beforePerDiskBytes: DiskAllocation[] = currentFolder.participatingMembers
-      .map((g) => disks.find((d) => d.memberGuid === g))
-      .filter((d): d is DiskInfo => Boolean(d))
-      .map((d) => ({
-        memberGuid: d.memberGuid,
-        model: d.model,
-        modeledBytesPerTb: beforePerTb,
-        incrementalLvBytes: 0,
-        allocatableBytes: d.allocatableBytes,
-        fitsOneTb: d.allocatableBytes >= beforePerTb,
-      }));
-    change = {
-      mode,
-      bytesToMove,
-      estimatedSeconds,
-      protectionDuringChange:
-        mode === "online"
-          ? `Stays online; protection stays at ${failuresTolerated} failure(s) until conversion is verified complete.`
-          : mode === "shortPause"
-            ? "Live copy while old home serves reads/writes, followed by a brief fenced cutover."
-            : "Folder pauses offline during transfer; old copy stays intact for 14 days.",
-      smbEditingBecomesReadonly,
-      retainedDays: mode === "online" ? 0 : 14,
-      vgExtentsReleasedImmediately: mode === "online" && removing,
-      releaseNote:
-        mode === "online" && removing
-          ? "Removed disk's extents are freed immediately after membership commit."
-          : mode === "online"
-            ? "No disks are being removed; existing allocations stay in place."
-            : "Old copy is kept for 14 days before its space is returned to the pool.",
-      beforePerDiskBytes,
-    };
+    const sameMembers = curSet.size === tgtSet.size && [...curSet].every((g) => tgtSet.has(g));
+    const sameRecipe = JSON.stringify(currentFolder.policy.recipe) === JSON.stringify(recipe);
+    if (!sameMembers || !sameRecipe) {
+      const curFailures =
+        currentFolder.policy.recipe.kind === "copies"
+          ? Math.max(0, currentFolder.policy.recipe.n - 1)
+          : currentFolder.policy.recipe.kind === "parity"
+            ? currentFolder.policy.recipe.p
+            : currentFolder.policy.recipe.kind === "fastMirror"
+              ? 1
+              : 0;
+      const crossStack =
+        (currentFolder.policy.recipe.kind === "parity") !== (recipe.kind === "parity") ||
+        recipe.kind === "parity";
+      const mode: ChangePreview["mode"] = crossStack
+        ? "offline"
+        : !currentFolder.sharedWithSiblings
+          ? "online"
+          : "shortPause";
+      const bytesToMove = currentFolder.usedBytes;
+      const estimatedSeconds =
+        bytesToMove != null && speedEstimate.sustainedWriteMbS
+          ? Math.ceil(bytesToMove / 1_000_000 / speedEstimate.sustainedWriteMbS)
+          : null;
+      const supportsSmbEdit = recipe.kind === "copies" && recipe.n === 2 && k === 2;
+      const smbEditingBecomesReadonly =
+        (currentFolder.smbEditingActive && !supportsSmbEdit) || mode === "offline" || !supportsSmbEdit;
+      const removing = [...curSet].some((g) => !tgtSet.has(g));
+      const beforeK = Math.max(1, currentFolder.participatingMembers.length);
+      const beforePerTb =
+        currentFolder.policy.recipe.kind === "copies"
+          ? Math.round((DECIMAL_TB * currentFolder.policy.recipe.n) / beforeK)
+          : currentFolder.policy.recipe.kind === "parity"
+            ? Math.round(DECIMAL_TB / Math.max(1, beforeK - currentFolder.policy.recipe.p))
+            : Math.round(DECIMAL_TB / beforeK);
+      const beforePerDiskBytes: DiskAllocation[] = currentFolder.participatingMembers
+        .map((g) => disks.find((d) => d.memberGuid === g))
+        .filter((d): d is DiskInfo => Boolean(d))
+        .map((d) => ({
+          memberGuid: d.memberGuid,
+          model: d.model,
+          modeledBytesPerTb: beforePerTb,
+          incrementalLvBytes: 0,
+          allocatableBytes: d.allocatableBytes ?? 0,
+          fitsOneTb: d.allocatableBytes == null ? true : d.allocatableBytes >= beforePerTb,
+        }));
+      const duringFailures = Math.min(curFailures, failuresTolerated);
+      change = {
+        mode,
+        bytesToMove,
+        estimatedSeconds,
+        protectionDuringChange:
+          mode === "online"
+            ? `Current: ${curFailures} failure(s). During move: ${duringFailures} failure(s) while files rebalance. After verification: ${failuresTolerated} failure(s).`
+            : mode === "shortPause"
+              ? `Files stay available to read while copying; saving pauses briefly during cutover. Current: ${curFailures} → After: ${failuresTolerated} failure(s).`
+              : `Folder moves offline during transfer; original copy stays intact for 14 days.`,
+        smbEditingBecomesReadonly,
+        retainedDays: mode === "online" ? 0 : 14,
+        vgExtentsReleasedImmediately: mode === "online" && removing,
+        releaseNote:
+          mode === "online" && removing
+            ? "Space on removed disks is freed immediately once the move completes."
+            : mode === "online"
+              ? "No disks are being removed; existing allocations stay in place."
+              : "Old copy is kept for 14 days before its space is returned to the pool.",
+        beforePerDiskBytes,
+      };
+    }
   }
 
   return {
-    valid: refusals.length === 0,
+    valid,
     freshnessAt: Math.floor(Date.now() / 1000),
     generation: 1,
     refusals,
@@ -498,7 +636,7 @@ export function computeLocalPreview(input: {
   };
 }
 
-/** Plain-language recovery banners for parity & admission states (M-B2 §2 & Row 9 / 14). */
+/** Plain-language recovery banners leading with file access & next steps (Design #9 & Row 9 / 14). */
 export function buildRecoveryBanners(opts: {
   quarantinedReason?: string | null;
   parityQuarantinedReason?: string | null;
@@ -508,8 +646,9 @@ export function buildRecoveryBanners(opts: {
   if (opts.quarantinedReason) {
     banners.push({
       tone: "danger",
-      title: "Pool quarantined for safety",
-      body: `This pool was paused by the server's safety fence (${opts.quarantinedReason}). Other healthy pools stay online.`,
+      title: "Pool paused to protect your files",
+      body: "The server paused this pool to protect your files. Other healthy pools are available.",
+      detail: opts.quarantinedReason,
       actionLabel: "Check recovery",
       actionKind: "inspect",
     });
@@ -517,18 +656,21 @@ export function buildRecoveryBanners(opts: {
   if (opts.parityQuarantinedReason) {
     banners.push({
       tone: "warning",
-      title: "Parity sets paused — Safe folders remain available",
-      body: `Parity sets on this pool could not be admitted (${opts.parityQuarantinedReason}). Independent Safe folders continue working normally.`,
+      title: "Parity folders paused for safety",
+      body: "Parity sets on this pool could not be admitted. Other unaffected folders remain available.",
+      detail: opts.parityQuarantinedReason,
       actionLabel: "Check recovery",
       actionKind: "inspect",
     });
   }
   for (const ps of opts.paritySets ?? []) {
+    const folders = ps.folders ?? [];
     if (ps.state === "frozen") {
       banners.push({
         tone: "danger",
         title: "Parity set frozen read-only",
-        body: "An integrity check found damaged parity data and froze this set read-only to protect your files. Capture diagnostic evidence before starting guided recovery.",
+        body: "You can open these files, but saving is paused while we check for damage. Start guided maintenance to inspect the disks.",
+        affectedFolders: folders,
         actionLabel: "Guided maintenance",
         actionKind: "maintenance",
         homeId: ps.homeId,
@@ -537,7 +679,8 @@ export function buildRecoveryBanners(opts: {
       banners.push({
         tone: "danger",
         title: "Parity set offline pending recovery",
-        body: "This parity set experienced an unclean degraded shutdown and stays offline to avoid silent corruption. Run guided maintenance to capture evidence, rebuild, and verify before restoring write access.",
+        body: "Files in this parity set cannot be opened until recovery finishes. Capture diagnostic evidence and replace the failed disk or recreate offline.",
+        affectedFolders: folders,
         actionLabel: "Guided maintenance",
         actionKind: "maintenance",
         homeId: ps.homeId,
@@ -545,9 +688,10 @@ export function buildRecoveryBanners(opts: {
     } else if (ps.unresolvedScrub) {
       banners.push({
         tone: "warning",
-        title: "Full integrity check required",
-        body: "A previous integrity check did not finish cleanly, so writes are paused read-only. Run a fresh full check to restore write access.",
-        actionLabel: "Run full check",
+        title: "Full disk check required before saving resumes",
+        body: "You can open these files, but saving is paused because the previous check did not finish. Start a fresh full disk check to restore saving.",
+        affectedFolders: folders,
+        actionLabel: "Start disk check",
         actionKind: "scrub",
         homeId: ps.homeId,
       });
@@ -555,7 +699,8 @@ export function buildRecoveryBanners(opts: {
       banners.push({
         tone: "warning",
         title: "Parity set offline",
-        body: "This parity set is not currently mounted. Inspect connected disks or run guided maintenance.",
+        body: "Files in this parity set cannot be opened right now. Inspect connected disks or start guided maintenance.",
+        affectedFolders: folders,
         actionLabel: "Guided maintenance",
         actionKind: "maintenance",
         homeId: ps.homeId,

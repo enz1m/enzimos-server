@@ -486,10 +486,42 @@ impl Operation {
                 "parity set must be mounted with its recorded filesystem UUID before scrub",
             )?;
         } else if self.kind == "smart-pool-calibrate-disks" {
-            // Read-only bounded speed calibration + cached free-extent witness refresh (Row 12).
+            // Blocker 6: require active members, no unhealthy/frozen/degraded parity sets,
+            // no unresolved scrub markers, and no active allocation/device-change jobs.
             require(!layout.members.is_empty(), "pool has no active disks to calibrate")?;
+            require(
+                !super::pool_busy(id),
+                "pool is busy with another operation; retry calibration once idle",
+            )?;
+            for ps in &layout.parity_sets {
+                require(
+                    ps.state == super::records::ParitySetState::Ready,
+                    "cannot calibrate disks while a parity set is unhealthy, frozen, or initialising",
+                )?;
+                let scrub_path = format!("pools/{id}/parity-scrub-{}", ps.home_id);
+                let unresolved = s
+                    .journal
+                    .exists(&scrub_path)?
+                    && s.journal
+                        .single::<Option<bool>>(&scrub_path)
+                        .unwrap_or(Some(true))
+                        .unwrap_or(false);
+                require(
+                    !unresolved,
+                    "cannot calibrate disks while a parity set has an unresolved integrity check",
+                )?;
+            }
+            for jp in [
+                format!("pools/{id}/parity-create-job"),
+                format!("pools/{id}/device-change-job"),
+            ] {
+                if s.journal.exists(&jp)? {
+                    let v: serde_json::Value = s.journal.single(&jp)?;
+                    require(v.is_null(), "cannot calibrate disks while an allocation job is active")?;
+                }
+            }
         } else if self.kind == "smart-parity-set-maintenance" {
-            // Row 14: guided maintenance for dirty-degraded or frozen parity sets.
+            // Row 14 / Blocker 1: guided maintenance for frozen parity sets.
             let home = params["homeId"]
                 .as_str()
                 .ok_or_else(|| invalid("missing homeId"))?;
@@ -510,19 +542,33 @@ impl Operation {
                     params["confirm"].as_str() == Some(home),
                     "owner confirmation (confirm == homeId) required for guided rebuild",
                 )?;
+                match ps.state {
+                    super::records::ParitySetState::Frozen => {}
+                    super::records::ParitySetState::Ready => {
+                        return Err(invalid(
+                            "parity set is already Ready; use smart-parity-set-scrub for routine verification",
+                        ));
+                    }
+                    super::records::ParitySetState::DirtyDegraded => {
+                        return Err(invalid(
+                            "parity set is dirty-degraded and cannot be verified online by sync_action=check; replace the failed member or evacuate/recreate offline",
+                        ));
+                    }
+                    super::records::ParitySetState::Initialising => {
+                        return Err(invalid("parity set is still initialising"));
+                    }
+                }
                 let ev_path = format!("pools/{id}/parity-maintenance-evidence-{home}");
                 require(
                     s.journal.exists(&ev_path)?,
                     "capture diagnostic evidence first before guided rebuild",
                 )?;
+                let ev: serde_json::Value = s.journal.single(&ev_path)?;
                 require(
-                    matches!(
-                        ps.state,
-                        super::records::ParitySetState::Frozen
-                            | super::records::ParitySetState::DirtyDegraded
-                            | super::records::ParitySetState::Ready
-                    ),
-                    "parity set is not eligible for guided rebuild",
+                    ev["pool"].as_str() == Some(id)
+                        && ev["homeId"].as_str() == Some(home)
+                        && ev["revisionDigest"].as_str() == Some(head.revision.digest.as_str()),
+                    "diagnostic evidence is stale or belongs to a different revision; recapture evidence first",
                 )?;
             }
         } else if self.kind == "smart-folder-device-change" {
@@ -795,6 +841,8 @@ impl Operation {
                 s.begin_job(&base, &layout, op, &digest, steps)?;
             }
             "smart-pool-grow" => {
+                // Blocker 2: invalidate free-extent witness and mark pending job BEFORE spending extents.
+                super::store::set_cached_pool_pending_job(id, true);
                 let steps = serde_json::from_value(plan["steps"].clone()).map_err(invalid)?;
                 s.begin_job(
                     &base,
@@ -900,6 +948,8 @@ impl Operation {
             }
             "smart-parity-set-create" => {
                 let _lease = super::acquire_pool_lease(id, self.kind)?;
+                // Blocker 2: invalidate cached free-extent witness and mark pending job BEFORE spending.
+                super::store::set_cached_pool_pending_job(id, true);
                 // Blocker D: fence new-slice entry point against full AND parity quarantine!
                 s.check_pool_admitted(id)?;
                 require(
@@ -1293,37 +1343,95 @@ impl Operation {
                 return Ok(json!({"pool": id, "homeId": set.home_id, "mismatchCnt": mismatch_cnt, "scrubClean": true}));
             }
             "smart-pool-calibrate-disks" => {
-                // Row 12: bounded read-only sequential read calibration + VG free-extent witness refresh.
+                // Row 12 / Blocker 6: bounded read-only sequential read calibration + VG free-extent witness.
+                // Check member/parity health and busy state, release Store BEFORE any disk I/O,
+                // require full 16 MiB samples with timeout, and never silently skip errors.
+                let _lease = super::acquire_pool_lease(id, self.kind)?;
+                for ps in &layout.parity_sets {
+                    require(
+                        ps.state == super::records::ParitySetState::Ready,
+                        "cannot calibrate disks while a parity set is unhealthy, frozen, or initialising",
+                    )?;
+                    let scrub_path = format!("pools/{id}/parity-scrub-{}", ps.home_id);
+                    let unresolved = s.journal.exists(&scrub_path)?
+                        && s.journal
+                            .single::<Option<bool>>(&scrub_path)
+                            .unwrap_or(Some(true))
+                            .unwrap_or(false);
+                    require(
+                        !unresolved,
+                        "cannot calibrate disks while a parity set has an unresolved integrity check",
+                    )?;
+                }
+                for jp in [
+                    format!("pools/{id}/parity-create-job"),
+                    format!("pools/{id}/device-change-job"),
+                ] {
+                    if s.journal.exists(&jp)? {
+                        let v: serde_json::Value = s.journal.single(&jp)?;
+                        require(v.is_null(), "cannot calibrate disks while an allocation job is active")?;
+                    }
+                }
+                let base_tip = base.clone();
+                let members_snap = layout.members.clone();
+                let wait_dur = std::time::Duration::from_secs(5);
+                // Drop Store + priority BEFORE synchronous block reads so unrelated operations are never blocked.
+                drop(s);
+                drop(priority);
+
                 let now = crate::storage::now();
                 let mut speeds = std::collections::BTreeMap::new();
                 let mut extents = std::collections::BTreeMap::new();
-                for m in &layout.members {
-                    let media = super::preview::MediaKind::Hdd;
-                    if let Ok(perf) = super::preview::calibrate_disk_perf(&m.disk.by_id, media, now) {
-                        speeds.insert(m.records_guid.clone(), perf);
-                    }
+                for m in &members_snap {
+                    let media = super::preview::detect_media_kind(&m.disk.by_id);
+                    let perf = super::preview::calibrate_disk_perf(&m.disk.by_id, media, now)?;
+                    speeds.insert(m.records_guid.clone(), perf);
                     let vg_name = super::provision::vg(id, m);
-                    if let Ok(out) = super::linux::lvm(
+                    let out = super::linux::lvm(
                         "vgs",
                         &["--noheadings", "-o", "vg_free_count", &vg_name],
-                    ) && let Ok(cnt) = out.trim().parse::<u64>()
-                    {
-                        extents.insert(m.records_guid.clone(), cnt);
-                    }
+                    )?;
+                    let cnt = out.trim().parse::<u64>().map_err(|e| {
+                        super::unavailable(format!(
+                            "failed to parse free extents for VG {vg_name}: {e}"
+                        ))
+                    })?;
+                    extents.insert(m.records_guid.clone(), cnt);
                 }
-                s.journal.replace(&format!("pools/{id}/disk-speeds"), &speeds)?;
-                s.journal.replace(&format!("pools/{id}/free-extents"), &extents)?;
+
+                let st = Store::open_wait(self.mount.clone(), wait_dur)?;
+                require(
+                    st.history(id)?.tip() == Some(&base_tip),
+                    "pool layout changed during calibration; rerun calibration",
+                )?;
+                let cached_ext = super::store::CachedFreeExtents {
+                    revision_digest: base_tip.digest.clone(),
+                    generation: base_tip.generation,
+                    captured_at: now,
+                    extents: extents.clone(),
+                };
+                st.journal.replace(&format!("pools/{id}/disk-speeds"), &speeds)?;
+                st.journal.replace(&format!("pools/{id}/free-extents"), &cached_ext)?;
                 super::store::cache_disk_perf(id, speeds.clone());
-                super::store::cache_free_extents(id, extents.clone());
+                super::store::cache_free_extents(
+                    id,
+                    &base_tip.digest,
+                    base_tip.generation,
+                    now,
+                    extents.clone(),
+                );
                 return Ok(json!({
                     "pool": id,
                     "calibrated": speeds.len(),
+                    "measuredAt": now,
+                    "revisionDigest": base_tip.digest,
+                    "generation": base_tip.generation,
                     "diskSpeeds": speeds,
                     "freeExtents": extents,
                 }));
             }
             "smart-parity-set-maintenance" => {
-                // Row 14: guided maintenance flow for dirty-degraded or frozen parity sets.
+                // Row 14 / Blocker 1: guided maintenance flow for frozen parity sets.
                 let _lease = super::acquire_pool_lease(id, self.kind)?;
                 let home_id = params["homeId"]
                     .as_str()
@@ -1341,41 +1449,84 @@ impl Operation {
                 let ev_path = format!("pools/{id}/parity-maintenance-evidence-{home_id}");
                 if action == "evidence" {
                     let mut member_evidence = Vec::new();
+                    let mut complete = true;
                     for pm in &set.members {
                         let name = super::parity::dm_name(id, &pm.member_guid, &home_id);
                         let mapper = format!("/dev/mapper/{name}");
-                        let dm_status = super::linux::command("dmsetup", &["status", &name])
-                            .unwrap_or_else(|e| format!("unavailable: {e}"));
-                        let md_exam = super::linux::command("mdadm", &["--examine", &mapper])
-                            .unwrap_or_else(|e| format!("unavailable: {e}"));
+                        let (dm_ok, dm_status) = match super::linux::command("dmsetup", &["status", &name]) {
+                            Ok(s) => (true, s),
+                            Err(e) => {
+                                complete = false;
+                                (false, format!("unavailable: {e}"))
+                            }
+                        };
+                        let (md_ok, md_exam) = match super::linux::command("mdadm", &["--examine", &mapper]) {
+                            Ok(s) => (true, s),
+                            Err(e) => {
+                                complete = false;
+                                (false, format!("unavailable: {e}"))
+                            }
+                        };
                         member_evidence.push(json!({
                             "memberGuid": pm.member_guid,
                             "dmName": name,
+                            "dmStatusAvailable": dm_ok,
                             "dmStatus": dm_status.trim(),
+                            "mdExamineAvailable": md_ok,
                             "mdExamine": md_exam.trim(),
                         }));
                     }
                     let md_dev = super::parity::md_device_path(id, &home_id);
-                    let md_detail = super::linux::command("mdadm", &["--detail", &md_dev])
-                        .unwrap_or_else(|e| format!("unavailable: {e}"));
+                    let (detail_ok, md_detail) = match super::linux::command("mdadm", &["--detail", &md_dev]) {
+                        Ok(s) => (true, s),
+                        Err(e) => {
+                            complete = false;
+                            (false, format!("unavailable: {e}"))
+                        }
+                    };
                     let bundle = json!({
                         "pool": id,
                         "homeId": home_id,
+                        "revisionDigest": base.digest,
+                        "generation": base.generation,
                         "state": set.state,
                         "capturedAt": crate::storage::now(),
+                        "complete": complete,
+                        "mdDetailAvailable": detail_ok,
                         "mdDetail": md_detail.trim(),
                         "members": member_evidence,
                     });
                     s.journal.replace(&ev_path, &bundle)?;
                     return Ok(bundle);
                 }
-                // action == "rebuild-and-verify": require captured evidence, full verified scrub,
-                // and transition to Ready + rw ONLY when 0 mismatches & degraded == 0!
+                // action == "rebuild-and-verify": ONLY for Frozen sets with revision-bound evidence;
+                // reuse full scrub protections (exact revision/set, admission, source/geometry checks
+                // immediately before rw, verified withdrawal on every error, durable Frozen on damage).
+                require(
+                    set.state == super::records::ParitySetState::Frozen,
+                    match set.state {
+                        super::records::ParitySetState::Ready => {
+                            "parity set is already Ready; use smart-parity-set-scrub instead"
+                        }
+                        super::records::ParitySetState::DirtyDegraded => {
+                            "parity set is dirty-degraded and cannot be verified online by sync_action=check; replace the failed member or evacuate/recreate offline"
+                        }
+                        _ => "parity set is not Frozen",
+                    },
+                )?;
                 require(
                     s.journal.exists(&ev_path)?,
                     "capture diagnostic evidence first before guided rebuild",
                 )?;
+                let ev: serde_json::Value = s.journal.single(&ev_path)?;
+                require(
+                    ev["pool"].as_str() == Some(id)
+                        && ev["homeId"].as_str() == Some(home_id.as_str())
+                        && ev["revisionDigest"].as_str() == Some(base.digest.as_str()),
+                    "diagnostic evidence is stale or belongs to a different revision; recapture evidence first",
+                )?;
                 s.check_parity_admitted(id, &home_id)?;
+                let maint_base = base.clone();
                 let scrub_path = format!("pools/{id}/parity-scrub-{home_id}");
                 s.journal.replace(&scrub_path, &Some(true))?;
                 let wait_dur = std::time::Duration::from_secs(5);
@@ -1385,73 +1536,172 @@ impl Operation {
 
                 let md_dev = super::parity::md_device_path(id, &home_id);
                 let dir = super::parity::mount_path(id, &home_id);
-                if !super::linux::mounted(&dir, &set.fs_uuid, 5).unwrap_or(false) {
+                if super::linux::mounted(&dir, &set.fs_uuid, 5).unwrap_or(false) {
+                    // Never allow an existing writable mount to persist across maintenance checks!
+                    super::parity::freeze_mount_readonly(id, &set)?;
+                } else {
                     let mut ro_set = set.clone();
                     ro_set.state = super::records::ParitySetState::Ready;
                     super::parity::assemble_parity_set(id, &ro_set, &members_snap, true)?;
                 }
-                let proof = super::parity::run_verified_md_check(id, &set)?;
-                super::parity::verify_scrub_completion(&proof)?;
-                require(
-                    proof.mismatch_cnt == 0 && !proof.degraded_during_check,
-                    &format!(
-                        "guided rebuild verification failed (mismatches={}, degraded={})",
-                        proof.mismatch_cnt, proof.degraded_during_check
-                    ),
-                )?;
-                super::parity::verify_running_md_geometry(id, &md_dev, &set, set.members.len(), true)?;
-                super::linux::command("btrfs", &["scrub", "start", "-B", "-r", &dir])?;
-                let b_status = super::linux::command("btrfs", &["scrub", "status", &dir])?;
-                require(
-                    super::linux::clean_scrub(&b_status),
-                    "guided rebuild btrfs scrub reported errors",
-                )?;
 
-                let mut st = Store::open_wait(self.mount.clone(), wait_dur)?;
-                st.check_parity_admitted(id, &home_id)?;
-                let cur_layout = st.verified_layout(id)?;
-                let cur_tip = st
-                    .history(id)?
-                    .tip()
-                    .cloned()
-                    .ok_or_else(|| invalid("missing pool head during guided rebuild"))?;
-                let mut next = (*cur_layout).clone();
-                if let Some(ps) = next.parity_sets.iter_mut().find(|ps| ps.home_id == home_id) {
-                    ps.state = super::records::ParitySetState::Ready;
+                let mut damage_reason: Option<String> = None;
+                let mut incomplete_reason: Option<String> = None;
+                match super::parity::run_verified_md_check(id, &set) {
+                    Ok(proof) => {
+                        if proof.mismatch_cnt > 0 {
+                            damage_reason = Some(format!(
+                                "md parity check reported {} mismatched sectors (sync_action=check cannot rebuild persistent mismatches; evacuate or recreate offline)",
+                                proof.mismatch_cnt
+                            ));
+                        } else if proof.degraded_during_check {
+                            damage_reason = Some(
+                                "md array became degraded during guided verification".into(),
+                            );
+                        } else if let Err(e) = super::parity::verify_scrub_completion(&proof) {
+                            incomplete_reason = Some(format!(
+                                "{e} (started={}, done={}, interrupted={}, log_gap={}, idle={}, last_action={})",
+                                proof.started_after_observer,
+                                proof.done_after_start,
+                                proof.interrupted_line_seen,
+                                proof.log_gap_detected,
+                                proof.drained_idle,
+                                proof.last_sync_action
+                            ));
+                        }
+                    }
+                    Err(e) => {
+                        super::parity::freeze_mount_readonly(id, &set)?;
+                        return Err(e);
+                    }
                 }
-                let disks = next
-                    .members
-                    .iter()
-                    .cloned()
-                    .map(RecordDisk::open)
-                    .collect::<Result<Vec<_>>>()?;
-                let r = st.commit(
-                    id,
-                    Some(&cur_tip),
-                    enzimos_server_protocol::SmartOperation::SmartPoolScrub,
-                    &digest,
-                    &next,
-                    &disks,
-                )?;
-                if super::activation::option(&dir, "ro")? {
-                    super::linux::command("mount", &["-o", "remount,rw", &dir])?;
+                if damage_reason.is_none() && incomplete_reason.is_none() {
+                    if let Err(e) = super::linux::mounted(&dir, &set.fs_uuid, 5)
+                        .and_then(|ok| require(ok, "parity mount identity lost before btrfs scrub"))
+                        .and_then(|()| {
+                            super::linux::command("btrfs", &["scrub", "start", "-B", "-r", &dir])
+                                .map(|_| ())
+                        })
+                    {
+                        damage_reason = Some(format!("btrfs scrub failed: {e}"));
+                    } else {
+                        match super::linux::command("btrfs", &["scrub", "status", &dir]) {
+                            Ok(status) => {
+                                if !super::linux::clean_scrub(&status) {
+                                    damage_reason =
+                                        Some("guided rebuild btrfs scrub found errors".into());
+                                }
+                            }
+                            Err(e) => {
+                                damage_reason =
+                                    Some(format!("btrfs scrub status unreadable: {e}"));
+                            }
+                        }
+                    }
                 }
-                require(
-                    super::guard::verify_mount_for_teardown(&dir, Some(&set.fs_uuid), Some(&md_dev))?
-                        && super::activation::option(&dir, "rw")?,
-                    "failed to verify rw parity mount after guided rebuild",
-                )?;
-                st.journal.replace(&scrub_path, &None::<bool>)?;
+                if let Some(reason) = damage_reason {
+                    super::parity::freeze_mount_readonly(id, &set)?;
+                    return Err(invalid(format!(
+                        "guided verification detected damage ({reason}); parity set remains frozen read-only"
+                    )));
+                }
+                if let Some(reason) = incomplete_reason {
+                    super::parity::freeze_mount_readonly(id, &set)?;
+                    return Err(invalid(format!(
+                        "guided verification incomplete ({reason}); parity set remains frozen read-only"
+                    )));
+                }
+
+                // Finalize under Store with exact revision/set/admission/source/geometry checks BEFORE rw,
+                // and verified withdrawal on ANY failure (including marker clear after remount).
+                let finalize_res: Result<u64> = (|| {
+                    let mut st = Store::open_wait(self.mount.clone(), wait_dur)?;
+                    st.check_parity_admitted(id, &home_id)?;
+                    require(
+                        st.history(id)?.tip() == Some(&maint_base),
+                        "pool revision changed during guided maintenance; refusing rw return",
+                    )?;
+                    let cur_layout = st.verified_layout(id)?;
+                    let cur_set = cur_layout
+                        .parity_sets
+                        .iter()
+                        .find(|ps| ps.home_id == home_id && ps.state == super::records::ParitySetState::Frozen)
+                        .ok_or_else(|| invalid("parity set no longer Frozen during guided finalization"))?;
+                    require(
+                        cur_set == &set,
+                        "parity set definition changed during guided maintenance; refusing rw return",
+                    )?;
+                    require(
+                        super::guard::verify_mount_for_teardown(&dir, Some(&cur_set.fs_uuid), Some(&md_dev))?,
+                        "parity mount missing or source changed before guided rw return",
+                    )?;
+                    super::parity::verify_running_md_geometry(
+                        id,
+                        &md_dev,
+                        cur_set,
+                        cur_set.members.len(),
+                        true,
+                    )?;
+                    let mut next = (*cur_layout).clone();
+                    if let Some(ps) = next.parity_sets.iter_mut().find(|ps| ps.home_id == home_id) {
+                        ps.state = super::records::ParitySetState::Ready;
+                    }
+                    let disks = next
+                        .members
+                        .iter()
+                        .cloned()
+                        .map(RecordDisk::open)
+                        .collect::<Result<Vec<_>>>()?;
+                    let r = st.commit(
+                        id,
+                        Some(&maint_base),
+                        enzimos_server_protocol::SmartOperation::SmartPoolScrub,
+                        &digest,
+                        &next,
+                        &disks,
+                    )?;
+                    if super::activation::option(&dir, "ro")? {
+                        super::linux::command("mount", &["-o", "remount,rw", &dir])?;
+                    }
+                    require(
+                        super::guard::verify_mount_for_teardown(&dir, Some(&cur_set.fs_uuid), Some(&md_dev))?
+                            && super::activation::option(&dir, "rw")?,
+                        "failed to verify rw parity mount after guided rebuild",
+                    )?;
+                    st.journal.replace(&scrub_path, &None::<bool>)?;
+                    Ok(r.generation)
+                })();
+                let generation = match finalize_res {
+                    Ok(g) => g,
+                    Err(e) => {
+                        let withdraw_res =
+                            super::parity::freeze_mount_readonly(id, &set).or_else(|_| {
+                                super::guard::verified_unmount_opt(
+                                    &dir,
+                                    Some(&set.fs_uuid),
+                                    Some(&md_dev),
+                                )
+                            });
+                        if let Err(we) = withdraw_res {
+                            return Err(super::unavailable(format!(
+                                "guided maintenance finalization failed ({e}) AND write withdrawal failed ({we}); parity set remains fenced"
+                            )));
+                        }
+                        return Err(e);
+                    }
+                };
                 return Ok(json!({
                     "pool": id,
                     "homeId": home_id,
                     "state": "ready",
                     "writable": true,
-                    "generation": r.generation,
+                    "generation": generation,
                 }));
             }
             "smart-folder-device-change" => {
                 let _lease = super::acquire_pool_lease(id, self.kind)?;
+                // Blocker 2: invalidate cached free-extent witness and mark pending job BEFORE spending.
+                super::store::set_cached_pool_pending_job(id, true);
                 let area_id = if let Some(fid) = params["folder"].as_str() {
                     layout
                         .folders
@@ -2578,7 +2828,12 @@ impl Query for LayoutPreviewQuery {
         } else {
             super::preview::PreviewOp::CreateFolder
         };
-        let requested_bytes = params["requestedBytes"].as_u64().unwrap_or(0);
+        let requested_bytes = match params.get("requestedBytes") {
+            None | Some(serde_json::Value::Null) => 0,
+            Some(v) => v
+                .as_u64()
+                .ok_or_else(|| invalid("invalid requestedBytes: expected non-negative integer"))?,
+        };
         // R8: strictly zero-probe on BOTH warm and cold paths — NEVER invoke Store::review,
         // findmnt, lsblk, or any disk probe. Serve solely from the validated in-memory snapshot cache.
         let snap = super::store::get_cached_layout_snapshot(pool_id).ok_or_else(|| {
@@ -2591,7 +2846,8 @@ impl Query for LayoutPreviewQuery {
         let layout = &snap.layout;
         let captured_at = snap.captured_at;
         let cached_perf = super::store::get_cached_disk_perf(pool_id);
-        let cached_extents = super::store::get_cached_free_extents(pool_id);
+        let cached_extents =
+            super::store::get_cached_free_extents(pool_id, &rev.digest, rev.generation);
         let active_members = layout
             .members
             .iter()
@@ -2693,7 +2949,7 @@ impl Query for LayoutPreviewQuery {
             folders,
             physical_units_used: super::policy::physical_units(layout),
             physical_units_cap: super::policy::MAX_PHYSICAL_UNITS,
-            has_pending_allocations: super::pool_busy(pool_id),
+            has_pending_allocations: super::pool_busy(pool_id) || snap.has_pending_job,
         };
         let out = super::preview::preview(&snapshot, &host, &op, &policy, requested_bytes);
         serde_json::to_value(out).map_err(invalid)

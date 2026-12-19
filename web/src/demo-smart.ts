@@ -3,6 +3,7 @@
 import { storage } from "./demo-storage";
 import type { Member, Pool, Status } from "./lib/storage/smart";
 import type { StorageDisk } from "./lib/api/generated/StorageDisk";
+import { computeLocalPreview, type DiskInfo, type LayoutPolicySpec } from "./lib/storage/layout";
 const pool = "a".repeat(32);
 const revision = { pool, installation: "b".repeat(32), digest: "74ea".repeat(16), generation: 12, txid: "1".repeat(32) };
 const area = "ec51c347-4878-4417-8150-266a91819fe7";
@@ -180,6 +181,7 @@ function fixture(mode: string): Pool {
               writable: !isMb2Recovery,
               unresolvedScrub: isMb2Recovery,
               nextAction: isMb2Recovery ? "Capture evidence and run guided maintenance." : null,
+              folders: ["archives"],
             },
           ]
         : undefined,
@@ -242,92 +244,66 @@ export function smartDemo(path: string, init?: RequestInit) {
   if (path === "/api/v1/storage/smart-pools") return Response.json(status);
   if (path === "/api/v1/storage/smart-pools/layout-preview") {
     const body = JSON.parse(String(init?.body ?? "{}"));
-    const policy = body.policy ?? {};
-    const recipe = policy.recipe ?? {};
-    const members: string[] =
-      Array.isArray(policy.scope?.members) && policy.scope.members.length
-        ? policy.scope.members
-        : [slot(1), slot(2), slot(3)];
-    const kind = recipe.kind ?? "copies";
-    const copies = kind === "copies" ? Number(recipe.n ?? 2) : kind === "fastMirror" ? 2 : 1;
-    const isParity = kind === "parity";
-    const k = Math.max(1, members.length);
-    const tb = 1_000_000_000_000;
-    const perDisk = isParity ? Math.round(tb / Math.max(1, k - 1)) : Math.round((tb * copies) / k);
-    const beforeMembers: string[] = [slot(1), slot(2)];
-    const beforePerDisk = Math.round((tb * 2) / beforeMembers.length);
-    const memberInfo = (guid: string) => mb2All.find((m) => m.records_guid === guid) ?? member(1);
-    const alloc = (guids: string[], bytes: number) =>
-      guids.map((guid) => {
-        const m = memberInfo(guid);
-        return {
-          memberGuid: guid,
-          model: m.disk.model,
-          modeledBytesPerTb: bytes,
-          incrementalLvBytes: bytes,
-          allocatableBytes: m.disk.sizeBytes,
-          fitsOneTb: bytes <= m.disk.sizeBytes,
-        };
-      });
-    const refusals =
-      isParity && k < 3 ? [{ code: "insufficient-disks", message: "Parity needs at least 3 disks." }] : [];
+    const policy = body.policy as LayoutPolicySpec;
     const isChange = body.op?.op === "changeFolder";
-    return Response.json({
-      valid: refusals.length === 0,
-      freshnessAt: 1797668000,
-      generation: revision.generation,
-      refusals,
-      warnings: isParity
-        ? ["Distributed parity uses 1 disk's worth of space across all selected disks (never a dedicated parity disk)."]
-        : [],
-      participatingMembers: members,
-      allocationPerTb: alloc(members, perDisk),
-      usableBytes: isParity ? (k - 1) * 7.2e12 : Math.round((k * 7.2e12) / copies),
-      capacityApproximate: false,
-      freeExtentWitness: members.map((guid) => {
-        const m = memberInfo(guid);
-        return {
-          memberGuid: guid,
-          model: m.disk.model,
-          freeExtents: 1_716_613,
-          extentBytes: 4 * 1024 * 1024,
-          freeBytes: 7.2e12,
-          verified: true,
-        };
-      }),
-      failuresTolerated: isParity ? 1 : Math.max(0, copies - 1),
-      failureSummary: isParity
-        ? "Survives 1 disk failure across this parity group (1 disk's worth of distributed parity)."
-        : copies >= 3
-          ? "Survives any 2 disk failures."
-          : copies === 2
-            ? "Survives any 1 disk failure."
-            : "No redundancy — any disk failure loses data.",
-      speedEstimate: {
-        calibrated: true,
-        label: "Estimated from cached 16 MiB disk calibration",
-        singleStreamReadMbS: isParity ? 340 : 215,
-        concurrentReadMbS: isParity ? 510 : 390,
-        sustainedWriteMbS: isParity ? 185 : 210,
-      },
-      hostBudget: mb2HostBudget,
-      change: isChange
+    const demoDisks: DiskInfo[] = mb2All.map((m) => ({
+      memberGuid: m.records_guid,
+      model: m.disk.model,
+      serial: m.disk.serial,
+      sizeBytes: m.disk.sizeBytes,
+      allocatableBytes: m.disk.id.startsWith("nvme-") ? 1.8e12 : 7.2e12,
+      media: m.disk.id.startsWith("nvme-") ? "ssd" : "hdd",
+      seqReadMbS: m.disk.id.startsWith("nvme-") ? 1800 : 215,
+      seqWriteMbS: m.disk.id.startsWith("nvme-") ? 1200 : 185,
+      freeExtents: m.disk.id.startsWith("nvme-") ? 429_153 : 1_716_613,
+    }));
+    const res = computeLocalPreview({
+      disks: demoDisks,
+      policy,
+      budget: mb2HostBudget,
+      hasPendingAllocations: false,
+      currentFolder: isChange
         ? {
-            mode: isParity ? "offline" : "online",
-            bytesToMove: 480_000_000_000,
-            estimatedSeconds: isParity ? 2400 : 1280,
-            protectionDuringChange: isParity
-              ? "Offline conversion: original folder stays intact for 14 days."
-              : "Protected throughout: copies rebalance online while folder stays mounted.",
-            smbEditingBecomesReadonly: isParity || !(copies === 2 && k === 2),
-            retainedDays: isParity ? 14 : 0,
-            vgExtentsReleasedImmediately: !isParity,
-            releaseNote: isParity
-              ? "Old area extents are freed after the 14-day retention window."
-              : "Removed disk extents are released back to the pool immediately.",
-            beforePerDiskBytes: alloc(beforeMembers, beforePerDisk),
+            policy: {
+              recipe: { kind: "copies", n: 2 },
+              scope: { mode: "exact", members: [slot(1), slot(2)] },
+              media: "any",
+              cache: null,
+            },
+            participatingMembers: [slot(1), slot(2)],
+            sharedWithSiblings: false,
+            usedBytes: 480_000_000_000,
+            smbEditingActive: true,
           }
         : null,
+    });
+    return Response.json(res);
+  }
+  if (path.startsWith("/api/v1/operations/") && mode) {
+    return Response.json({
+      id: "7".repeat(32),
+      operation: "smart-parity-set-maintenance",
+      state: "succeeded",
+      planSha256: "8".repeat(64),
+      progress: "Complete",
+      result: {
+        pool,
+        homeId: "a6f6b0575c6fd1e46b5e5f474dcdeaef",
+        revisionDigest: revision.digest,
+        generation: revision.generation,
+        state: "frozen",
+        complete: true,
+        capturedAt: 1797668000,
+        mdDetailAvailable: true,
+        mdDetail: "md127 : active raid5 dm-1[0] dm-2[1] dm-3[2] (frozen read-only)",
+        members: [slot(1), slot(2), slot(3)].map((g) => ({
+          memberGuid: g,
+          dmStatusAvailable: true,
+          dmStatus: "0 134217728 integrity 0 0",
+          mdExamineAvailable: true,
+          mdExamine: "Array State : AAA",
+        })),
+      },
     });
   }
   if (path === "/api/v1/storage/smart-pools/space")

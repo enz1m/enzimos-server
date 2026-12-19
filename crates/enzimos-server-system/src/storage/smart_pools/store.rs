@@ -219,6 +219,18 @@ pub(super) struct CachedLayoutSnapshot {
     pub revision: Revision,
     pub layout: Layout,
     pub captured_at: i64,
+    #[serde(default)]
+    pub has_pending_job: bool,
+}
+
+/// Generation-bound cached VG free-extent witness (M-B2 Blocker 2).
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct CachedFreeExtents {
+    pub revision_digest: String,
+    pub generation: u64,
+    pub captured_at: i64,
+    pub extents: std::collections::BTreeMap<String, u64>,
 }
 
 static PREVIEW_LAYOUT_CACHE: std::sync::OnceLock<
@@ -233,7 +245,7 @@ static PREVIEW_DISK_PERF_CACHE: std::sync::OnceLock<
     >,
 > = std::sync::OnceLock::new();
 static PREVIEW_FREE_EXTENTS_CACHE: std::sync::OnceLock<
-    std::sync::RwLock<std::collections::BTreeMap<String, std::collections::BTreeMap<String, u64>>>,
+    std::sync::RwLock<std::collections::BTreeMap<String, CachedFreeExtents>>,
 > = std::sync::OnceLock::new();
 
 pub(super) fn cache_disk_perf(
@@ -258,33 +270,80 @@ pub(super) fn get_cached_disk_perf(
 
 pub(super) fn cache_free_extents(
     pool: &str,
+    revision_digest: &str,
+    generation: u64,
+    captured_at: i64,
     extents: std::collections::BTreeMap<String, u64>,
 ) {
     let map =
         PREVIEW_FREE_EXTENTS_CACHE.get_or_init(|| std::sync::RwLock::new(Default::default()));
     if let Ok(mut guard) = map.write() {
-        guard.insert(pool.to_owned(), extents);
+        guard.insert(
+            pool.to_owned(),
+            CachedFreeExtents {
+                revision_digest: revision_digest.to_owned(),
+                generation,
+                captured_at,
+                extents,
+            },
+        );
     }
 }
 
-pub(super) fn get_cached_free_extents(pool: &str) -> std::collections::BTreeMap<String, u64> {
+pub(super) fn invalidate_free_extents(pool: &str) {
+    if let Some(m) = PREVIEW_FREE_EXTENTS_CACHE.get()
+        && let Ok(mut guard) = m.write()
+    {
+        guard.remove(pool);
+    }
+}
+
+pub(super) fn get_cached_free_extents(
+    pool: &str,
+    expected_digest: &str,
+    expected_generation: u64,
+) -> std::collections::BTreeMap<String, u64> {
     let map =
         PREVIEW_FREE_EXTENTS_CACHE.get_or_init(|| std::sync::RwLock::new(Default::default()));
     map.read()
         .ok()
         .and_then(|g| g.get(pool).cloned())
+        .filter(|c| c.revision_digest == expected_digest && c.generation == expected_generation)
+        .map(|c| c.extents)
         .unwrap_or_default()
 }
 
+pub(super) fn set_cached_pool_pending_job(pool: &str, pending: bool) {
+    if pending {
+        invalidate_free_extents(pool);
+    }
+    let map = PREVIEW_LAYOUT_CACHE.get_or_init(|| std::sync::RwLock::new(Default::default()));
+    if let Ok(mut guard) = map.write()
+        && let Some(snap) = guard.get_mut(pool)
+    {
+        snap.has_pending_job = pending;
+    }
+}
+
 pub(super) fn cache_layout_snapshot(pool: &str, revision: &Revision, layout: &Layout, captured_at: i64) {
+    // M-B2 Blocker 2: invalidate any cached free-extent witness whenever the layout revision advances.
+    if let Some(m) = PREVIEW_FREE_EXTENTS_CACHE.get()
+        && let Ok(mut g) = m.write()
+        && let Some(cur) = g.get(pool)
+        && (cur.revision_digest != revision.digest || cur.generation != revision.generation)
+    {
+        g.remove(pool);
+    }
     let map = PREVIEW_LAYOUT_CACHE.get_or_init(|| std::sync::RwLock::new(Default::default()));
     if let Ok(mut guard) = map.write() {
+        let prev_pending = guard.get(pool).map(|s| s.has_pending_job).unwrap_or(false);
         guard.insert(
             pool.to_owned(),
             CachedLayoutSnapshot {
                 revision: revision.clone(),
                 layout: layout.clone(),
                 captured_at,
+                has_pending_job: prev_pending,
             },
         );
     }
@@ -771,10 +830,12 @@ impl Store {
             revision: revision.clone(),
             layout: layout.clone(),
             captured_at: now,
+            has_pending_job: false,
         };
         let _ = self
             .journal
             .replace(&format!("pools/{pool}/layout-cache"), &snap);
+        invalidate_free_extents(pool);
         cache_layout_snapshot(pool, &revision, layout, now);
         Ok(revision)
     }

@@ -11,7 +11,11 @@
     formatEta,
     formatMappingCap,
     formatParityShare,
+    policiesEqual,
+    presetFromPolicy,
+    roleDescription,
     roleLabel,
+    type DiskAllocation,
     type DiskInfo,
     type DiskRole,
     type HostBudgetSummary,
@@ -26,12 +30,13 @@
     folderId = "",
     folderName = $bindable(""),
     disks,
-    budget,
+    budget = null,
     hasPendingAllocations = false,
     currentFolder = null,
     initialPreset = "safe",
     initialUseParity = false,
     onSubmit,
+    onCancel,
     onCalibrate,
   }: {
     mode?: "create" | "change";
@@ -39,7 +44,7 @@
     folderId?: string;
     folderName?: string;
     disks: DiskInfo[];
-    budget: HostBudgetSummary;
+    budget?: HostBudgetSummary | null;
     hasPendingAllocations?: boolean;
     currentFolder?: {
       policy: LayoutPolicySpec;
@@ -50,29 +55,60 @@
     } | null;
     initialPreset?: PresetKey;
     initialUseParity?: boolean;
-    onSubmit?: (policy: LayoutPolicySpec, folderName: string) => void;
-    onCalibrate?: () => void;
+    onSubmit?: (policy: LayoutPolicySpec, folderName: string, preview: LayoutPreviewResult) => void;
+    onCancel?: () => void;
+    onCalibrate?: () => Promise<void> | void;
   } = $props();
 
-  let preset = $state<PresetKey>(untrack(() => initialPreset));
-  let useParity = $state(untrack(() => initialUseParity));
-  let scopeMode = $state<"auto" | "exact">(untrack(() => (currentFolder ? "exact" : "auto")));
+  const savedInit = untrack(() => (currentFolder ? presetFromPolicy(currentFolder.policy) : null));
+  let preset = $state<PresetKey>(untrack(() => savedInit?.preset ?? initialPreset));
+  let useParity = $state(untrack(() => savedInit?.useParity ?? initialUseParity));
+  let scopeMode = $state<"auto" | "exact">(
+    untrack(() => (currentFolder ? (currentFolder.policy.scope.mode === "exact" ? "exact" : "auto") : "auto")),
+  );
   let selectedMembers = $state<string[]>(
     untrack(() => (currentFolder ? [...currentFolder.participatingMembers] : disks.map((d) => d.memberGuid))),
   );
   let diskRoles = $state<Record<string, DiskRole>>(
-    untrack(() => Object.fromEntries(disks.map((d) => [d.memberGuid, "data" as DiskRole]))),
+    untrack(() => {
+      if (currentFolder) {
+        const set = new Set(currentFolder.participatingMembers);
+        return Object.fromEntries(
+          disks.map((d) => [d.memberGuid, (set.has(d.memberGuid) ? "data" : "excluded") as DiskRole]),
+        );
+      }
+      return Object.fromEntries(disks.map((d) => [d.memberGuid, "data" as DiskRole]));
+    }),
   );
+
+  let step = $state<"edit" | "confirm">("edit");
+  let ackRisk = $state(false);
+  let calibrating = $state(false);
+
+  const hasFastMirrorRole = $derived(
+    preset === "custom" && disks.some((d) => d.media === "ssd" && diskRoles[d.memberGuid] === "fastMirror"),
+  );
+
+  // Prevent combining Fast mirror + Distributed parity (Design #5).
+  $effect(() => {
+    if (hasFastMirrorRole && useParity) {
+      useParity = false;
+    }
+  });
 
   const policy = $derived(
     buildLayoutPolicy({
       preset,
-      useParity,
+      useParity: hasFastMirrorRole ? false : useParity,
       scopeMode,
       selectedMembers,
       diskRoles,
       disks,
     }),
+  );
+
+  const isUnchanged = $derived(
+    mode === "change" && currentFolder != null && policiesEqual(policy, currentFolder.policy),
   );
 
   const localPreview = $derived(
@@ -86,11 +122,17 @@
   );
 
   let serverPreview = $state<LayoutPreviewResult | null>(null);
+  let previewState = $state<"loading" | "verified" | "error">("loading");
+  let previewError = $state("");
   let previewSeq = 0;
 
+  // Bind server preview strictly to current policy; clear stale response immediately on change (Blocker 5 / Design #2).
   $effect(() => {
     const reqPolicy = policy;
     const seq = ++previewSeq;
+    serverPreview = null;
+    previewState = "loading";
+    previewError = "";
     const payload: Record<string, unknown> = {
       pool: poolId,
       policy: reqPolicy,
@@ -100,23 +142,96 @@
     void api
       .smartForecast("layout-preview", payload)
       .then((res) => {
-        if (seq === previewSeq && res && typeof res === "object" && "allocationPerTb" in res) {
+        if (seq !== previewSeq) return;
+        if (res && typeof res === "object" && "allocationPerTb" in res) {
           serverPreview = res as LayoutPreviewResult;
+          previewState = "verified";
+        } else {
+          serverPreview = null;
+          previewState = "error";
+          previewError = "Server returned an unexpected preview response.";
         }
       })
-      .catch(() => {
-        if (seq === previewSeq) serverPreview = null;
+      .catch((e) => {
+        if (seq !== previewSeq) return;
+        serverPreview = null;
+        previewState = "error";
+        previewError = e instanceof Error ? e.message : "Could not validate layout with server.";
       });
   });
 
-  const preview = $derived(serverPreview ?? localPreview);
+  const preview = $derived(previewState === "verified" && serverPreview ? serverPreview : localPreview);
+  const canProceed = $derived(
+    previewState === "verified" &&
+      serverPreview != null &&
+      serverPreview.valid &&
+      !isUnchanged &&
+      (mode !== "create" || /^[a-z][a-z0-9_-]{0,31}$/.test(folderName.trim())),
+  );
+
+  // Join before and after allocations by memberGuid so removed disks are NEVER dropped (Design #6).
+  interface CombinedBar {
+    memberGuid: string;
+    label: string;
+    beforeBytes: number;
+    afterBytes: number;
+    status: "added" | "removed" | "kept";
+    fitsOneTb: boolean;
+  }
+
+  const combinedBars = $derived.by<CombinedBar[]>(() => {
+    const beforeMap = new Map<string, DiskAllocation>(
+      (preview.change?.beforePerDiskBytes ?? []).map((b) => [b.memberGuid, b]),
+    );
+    const afterMap = new Map<string, DiskAllocation>(preview.allocationPerTb.map((a) => [a.memberGuid, a]));
+    const guids = new Set<string>([...beforeMap.keys(), ...afterMap.keys()]);
+    const rows: CombinedBar[] = [];
+    for (const guid of guids) {
+      const b = beforeMap.get(guid);
+      const a = afterMap.get(guid);
+      const d = disks.find((x) => x.memberGuid === guid);
+      const serial = d?.serial ? ` · ${d.serial}` : "";
+      const model = d?.model ?? a?.model ?? b?.model ?? guid.slice(0, 8);
+      rows.push({
+        memberGuid: guid,
+        label: `${model}${serial}`,
+        beforeBytes: b?.modeledBytesPerTb ?? 0,
+        afterBytes: a?.modeledBytesPerTb ?? 0,
+        status: !b && a ? "added" : b && !a ? "removed" : "kept",
+        fitsOneTb: a ? a.fitsOneTb : true,
+      });
+    }
+    return rows;
+  });
+
   const maxBar = $derived(
-    Math.max(
-      1,
-      ...preview.allocationPerTb.map((a) => a.modeledBytesPerTb),
-      ...(preview.change?.beforePerDiskBytes.map((a) => a.modeledBytesPerTb) ?? []),
+    Math.max(1, ...combinedBars.map((r) => Math.max(r.beforeBytes, r.afterBytes))),
+  );
+
+  const curFailures = $derived.by(() => {
+    if (!currentFolder) return 0;
+    const r = currentFolder.policy.recipe;
+    if (r.kind === "copies") return Math.max(0, r.n - 1);
+    if (r.kind === "parity") return r.p;
+    if (r.kind === "fastMirror") return 1;
+    return 0;
+  });
+
+  const losesProtectionOrEdit = $derived(
+    Boolean(
+      (mode === "change" && preview.failuresTolerated < curFailures) ||
+        preview.change?.smbEditingBecomesReadonly ||
+        (mode === "create" && preview.failuresTolerated === 0),
     ),
   );
+
+  const announcement = $derived.by(() => {
+    if (previewState === "loading") return "Checking layout with server…";
+    if (previewState === "error") return `Preview unavailable: ${previewError}`;
+    if (!preview.valid) return preview.refusals[0]?.message ?? "Layout needs adjustment.";
+    if (isUnchanged) return "Current layout selected; no changes pending.";
+    return `${preview.failuresTolerated} disk failure${preview.failuresTolerated === 1 ? "" : "s"} tolerated.`;
+  });
 
   function toggleMember(guid: string) {
     if (selectedMembers.includes(guid)) {
@@ -130,255 +245,465 @@
     diskRoles = { ...diskRoles, [guid]: role };
   }
 
+  async function runCalibrate() {
+    if (!onCalibrate || calibrating) return;
+    calibrating = true;
+    try {
+      await onCalibrate();
+    } finally {
+      calibrating = false;
+    }
+  }
+
   const modeBadge = (m: "online" | "shortPause" | "offline") =>
-    m === "online" ? "Online · no downtime" : m === "shortPause" ? "Brief cutover pause" : "Offline transfer";
+    m === "online" ? "Files stay available" : m === "shortPause" ? "Brief cutover pause" : "Offline transfer";
 </script>
 
 <div class="builder">
-  {#if mode === "create"}
-    <TextField label="Folder name" bind:value={folderName} placeholder="media" />
-  {/if}
+  <p class="sr-only" aria-live="polite">{announcement}</p>
 
-  <div class="group">
-    <div class="label">Layout preset</div>
-    <div class="presets" role="radiogroup" aria-label="Layout preset">
-      {#each LAYOUT_PRESETS as item (item.key)}
-        <button
-          type="button"
-          class="preset-card"
-          class:active={preset === item.key}
-          role="radio"
-          aria-checked={preset === item.key}
-          onclick={() => (preset = item.key)}
-        >
-          <strong>{item.label}</strong>
-          <span>{item.tagline}</span>
-        </button>
-      {/each}
-    </div>
-  </div>
+  {#if step === "edit"}
+    <div class="scroll-body">
+      {#if mode === "create"}
+        <TextField
+          label="Folder name"
+          bind:value={folderName}
+          placeholder="media"
+          hint="Lowercase letters, numbers, hyphens, or underscores (1–32 characters)."
+        />
+      {/if}
 
-  {#if preset === "safe" || preset === "custom"}
-    <div class="option-row">
-      <div>
-        <strong>Distributed parity</strong>
-        <p class="muted">
-          Spreads 1 disk's worth of parity across all chosen disks (needs at least 3 disks). Never uses a dedicated parity disk.
-        </p>
-      </div>
-      <Switch bind:checked={useParity} label="Enable distributed parity" />
-    </div>
-  {/if}
-
-  {#if preset !== "custom"}
-    <div class="option-row">
-      <div>
-        <strong>Disk selection</strong>
-        <p class="muted">
-          {scopeMode === "auto"
-            ? "Auto uses any eligible disk in this pool as it grows."
-            : "Explicit choice pins this folder to the disks you select below."}
-        </p>
-      </div>
-      <div class="seg-buttons">
-        <button type="button" class:selected={scopeMode === "auto"} onclick={() => (scopeMode = "auto")}>Auto</button>
-        <button type="button" class:selected={scopeMode === "exact"} onclick={() => (scopeMode = "exact")}>
-          Choose disks
-        </button>
-      </div>
-    </div>
-  {/if}
-
-  {#if preset === "custom" || scopeMode === "exact"}
-    <div class="group">
-      <div class="label">{preset === "custom" ? "Per-disk roles" : "Participating disks"}</div>
-      <div class="disk-list">
-        {#each disks as d (d.memberGuid)}
-          <div class="disk-row">
-            <div class="disk-meta">
-              <strong>{d.model}</strong>
-              <span class="muted">
-                {d.serial} · {d.media.toUpperCase()} · {bytes(d.allocatableBytes)} free
-              </span>
-            </div>
-            {#if preset === "custom"}
-              <div class="role-pills">
-                {#each availableRolesForMedia(d.media) as r (r)}
-                  <button
-                    type="button"
-                    class:selected={(diskRoles[d.memberGuid] ?? "data") === r}
-                    onclick={() => setRole(d.memberGuid, r)}
-                  >
-                    {roleLabel(r)}
-                  </button>
-                {/each}
-              </div>
-            {:else}
+      <fieldset class="group reset-fs">
+        <legend class="label">Layout preset</legend>
+        <div class="presets">
+          {#each LAYOUT_PRESETS as item (item.key)}
+            <label class="preset-card" class:active={preset === item.key}>
               <input
-                type="checkbox"
-                checked={selectedMembers.includes(d.memberGuid)}
-                onchange={() => toggleMember(d.memberGuid)}
-                aria-label={"Include " + d.model + " " + d.serial}
+                class="sr-only"
+                type="radio"
+                name="layout-preset"
+                value={item.key}
+                checked={preset === item.key}
+                onchange={() => (preset = item.key)}
               />
+              <span class="preset-head">
+                <strong>{item.label}</strong>
+                {#if preset === item.key}<Icon name="check" size={14} />{/if}
+              </span>
+              <span class="preset-tag">{item.tagline}</span>
+            </label>
+          {/each}
+        </div>
+      </fieldset>
+
+      {#if preset === "safe" || preset === "custom"}
+        <div class="option-row">
+          <div class="opt-copy">
+            <strong>Distributed parity</strong>
+            <p class="muted">
+              {#if hasFastMirrorRole}
+                Unavailable while an SSD is assigned to Fast mirror. Change SSD role to Data or Not used to enable distributed parity.
+              {:else}
+                Spreads 1 disk's worth of parity across all chosen disks (needs at least 3 disks). Never uses a dedicated parity disk.
+              {/if}
+            </p>
+          </div>
+          <Switch bind:checked={useParity} disabled={hasFastMirrorRole} label="Enable distributed parity" />
+        </div>
+      {/if}
+
+      {#if preset !== "custom"}
+        <fieldset class="option-row reset-fs">
+          <div class="opt-copy">
+            <legend class="opt-title">Disk selection</legend>
+            <p class="muted">
+              {scopeMode === "auto"
+                ? "Auto uses any eligible disk in this pool as it grows."
+                : "Explicit choice pins this folder to the disks you select below."}
+            </p>
+          </div>
+          <div class="seg-buttons">
+            <label class="pill" class:selected={scopeMode === "auto"}>
+              <input
+                class="sr-only"
+                type="radio"
+                name="disk-scope"
+                value="auto"
+                checked={scopeMode === "auto"}
+                onchange={() => (scopeMode = "auto")}
+              />
+              {#if scopeMode === "auto"}<Icon name="check" size={12} />{/if}
+              Auto
+            </label>
+            <label class="pill" class:selected={scopeMode === "exact"}>
+              <input
+                class="sr-only"
+                type="radio"
+                name="disk-scope"
+                value="exact"
+                checked={scopeMode === "exact"}
+                onchange={() => (scopeMode = "exact")}
+              />
+              {#if scopeMode === "exact"}<Icon name="check" size={12} />{/if}
+              Choose disks
+            </label>
+          </div>
+        </fieldset>
+      {/if}
+
+      {#if preset === "custom" || scopeMode === "exact"}
+        <div class="group">
+          <div class="label">{preset === "custom" ? "Per-disk roles" : "Participating disks"}</div>
+          {#if preset === "custom"}
+            <p class="muted">
+              SSD roles: <strong>Cache</strong> speeds up reads without adding a protected copy; <strong>Fast mirror</strong> keeps a copy on SSD.
+            </p>
+          {/if}
+          <div class="disk-list">
+            {#each disks as d (d.memberGuid)}
+              <div class="disk-row">
+                <div class="disk-meta">
+                  <strong>{d.model}</strong>
+                  <span class="muted">
+                    {d.serial} · {d.media.toUpperCase()} · {d.allocatableBytes != null ? `${bytes(d.allocatableBytes)} free` : "Free space unknown"}
+                  </span>
+                </div>
+                {#if preset === "custom"}
+                  <fieldset class="role-pills reset-fs" aria-label={`Role for ${d.model} ${d.serial}`}>
+                    {#each availableRolesForMedia(d.media) as r (r)}
+                      {@const roleDisabled = r === "fastMirror" && useParity}
+                      <label
+                        class="pill"
+                        class:selected={(diskRoles[d.memberGuid] ?? "data") === r}
+                        class:disabled={roleDisabled}
+                        title={roleDescription(r)}
+                      >
+                        <input
+                          class="sr-only"
+                          type="radio"
+                          name={"role-" + d.memberGuid}
+                          value={r}
+                          disabled={roleDisabled}
+                          checked={(diskRoles[d.memberGuid] ?? "data") === r}
+                          onchange={() => setRole(d.memberGuid, r)}
+                        />
+                        {#if (diskRoles[d.memberGuid] ?? "data") === r}<Icon name="check" size={12} />{/if}
+                        {roleLabel(r)}
+                      </label>
+                    {/each}
+                  </fieldset>
+                {:else}
+                  <input
+                    type="checkbox"
+                    checked={selectedMembers.includes(d.memberGuid)}
+                    onchange={() => toggleMember(d.memberGuid)}
+                    aria-label={"Include " + d.model + " " + d.serial}
+                  />
+                {/if}
+              </div>
+            {/each}
+          </div>
+        </div>
+      {/if}
+
+      <div class="preview-card">
+        <div class="preview-head">
+          <strong>Live layout preview</strong>
+          {#if previewState === "loading"}
+            <Badge tone="neutral">Checking…</Badge>
+          {:else if previewState === "error"}
+            <Badge tone="warning">Estimate only</Badge>
+          {:else if preview.valid}
+            <Badge tone="neutral">
+              {preview.failuresTolerated} failure{preview.failuresTolerated === 1 ? "" : "s"} tolerated
+            </Badge>
+          {:else}
+            <Badge tone="warning">Needs adjustment</Badge>
+          {/if}
+        </div>
+
+        {#if previewState === "error"}
+          <div class="alert warning">
+            <Icon name="triangle-alert" size={15} />
+            <span>
+              <strong>Server preview unavailable — estimate only.</strong> {previewError} Submission stays disabled until the server validates this layout.
+            </span>
+          </div>
+        {/if}
+
+        <p class="summary">{preview.failureSummary}</p>
+
+        {#if policy.recipe.kind === "parity" && preview.participatingMembers.length >= 3}
+          <p class="parity-note">
+            <Icon name="shield" size={14} />
+            <span>{formatParityShare(policy.recipe.p, preview.participatingMembers.length)}</span>
+          </p>
+        {/if}
+
+        <div class="stats">
+          <div class="stat">
+            <span class="stat-label">Usable space</span>
+            <strong>{preview.usableBytes != null ? bytes(preview.usableBytes) : "Unknown"}</strong>
+            <span class="muted">
+              {preview.capacityApproximate ? "Approximate — free space not yet checked" : "Free space checked"}
+            </span>
+          </div>
+          <div class="stat">
+            <span class="stat-label">Estimated max speed</span>
+            {#if preview.speedEstimate.calibrated}
+              <strong>
+                {preview.speedEstimate.singleStreamReadMbS} MB/s read · {preview.speedEstimate.sustainedWriteMbS} MB/s write
+              </strong>
+              <span class="muted">Estimated from calibrated disk reads (writes inferred)</span>
+            {:else}
+              <strong>Unknown</strong>
+              <span class="muted">
+                Run calibration to estimate speed
+                {#if onCalibrate}
+                  · <button type="button" class="link-btn" disabled={calibrating} onclick={runCalibrate}>
+                    {calibrating ? "Calibrating…" : "Calibrate disks"}
+                  </button>
+                {/if}
+              </span>
             {/if}
           </div>
-        {/each}
+        </div>
+
+        <div class="group">
+          <div class="label">
+            {preview.change
+              ? "Space used for every 1 TB you save (before → after)"
+              : "Space used for every 1 TB you save"}
+          </div>
+          <div class="bars">
+            {#each combinedBars as row (row.memberGuid)}
+              <div class="bar-row">
+                <div class="bar-top">
+                  <span class="bar-name">
+                    {row.label}
+                    {#if preview.change && row.status === "added"}
+                      <Badge tone="neutral">Added</Badge>
+                    {:else if preview.change && row.status === "removed"}
+                      <Badge tone="warning">Removed</Badge>
+                    {/if}
+                    {#if !row.fitsOneTb}
+                      <Badge tone="warning">Low space</Badge>
+                    {/if}
+                  </span>
+                  <span class="bar-val">
+                    {#if preview.change}
+                      Before {bytes(row.beforeBytes)} → After {bytes(row.afterBytes)}
+                    {:else}
+                      {bytes(row.afterBytes)}
+                    {/if}
+                  </span>
+                </div>
+                <div class="bar-tracks">
+                  {#if preview.change}
+                    <div class="bar-track-wrap">
+                      <span class="bar-legend">Before</span>
+                      <div class="bar-track">
+                        <div class="bar-fill before-fill" style:width={(row.beforeBytes / maxBar) * 100 + "%"}></div>
+                      </div>
+                    </div>
+                  {/if}
+                  <div class="bar-track-wrap">
+                    {#if preview.change}<span class="bar-legend">After</span>{/if}
+                    <div class="bar-track">
+                      <div class="bar-fill" style:width={(row.afterBytes / maxBar) * 100 + "%"}></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            {/each}
+          </div>
+        </div>
+
+        {#if preview.change}
+          <div class="change-box">
+            <div class="preview-head">
+              <strong>Change plan</strong>
+              <Badge tone={preview.change.mode === "online" ? "neutral" : "warning"}>
+                {modeBadge(preview.change.mode)}
+              </Badge>
+            </div>
+            <div class="change-grid">
+              <div>
+                <span class="stat-label">Data to move</span>
+                <strong>{preview.change.bytesToMove != null ? bytes(preview.change.bytesToMove) : "Unknown"}</strong>
+              </div>
+              <div>
+                <span class="stat-label">Estimated time</span>
+                <strong>{formatEta(preview.change.estimatedSeconds)}</strong>
+              </div>
+            </div>
+            <p class="muted">{preview.change.protectionDuringChange}</p>
+            <p class="muted">{preview.change.releaseNote}</p>
+            {#if preview.change.smbEditingBecomesReadonly}
+              <div class="alert warning">
+                <Icon name="triangle-alert" size={16} />
+                <span>
+                  {#if preview.change.mode === "shortPause"}
+                    Files stay available to read; saving over the network pauses briefly during cutover and resumes once complete.
+                  {:else}
+                    <strong>Network editing will stop.</strong> People can still open and copy files over the network, but they won't be able to save changes after this move. Keep a two-disk Safe layout to keep network editing available.
+                  {/if}
+                </span>
+              </div>
+            {/if}
+          </div>
+        {:else if isUnchanged}
+          <p class="muted">No changes selected yet. Pick a different preset or disk set to preview a layout change.</p>
+        {/if}
+
+        {#if preview.refusals.length}
+          <div class="alerts">
+            {#each preview.refusals as ref (ref.code)}
+              <div class="alert danger">
+                <Icon name="triangle-alert" size={15} />
+                <span>{ref.message}</span>
+              </div>
+            {/each}
+          </div>
+        {/if}
+        {#if preview.warnings.length}
+          <div class="alerts">
+            {#each preview.warnings as w}
+              <div class="alert info">
+                <Icon name="info" size={15} />
+                <span>{w}</span>
+              </div>
+            {/each}
+          </div>
+        {/if}
+
+        {#if preview.hostBudget}
+          <details class="tech-details" open={preview.refusals.some((r) => r.code === "mapping-cap")}>
+            <summary>Server slice limits</summary>
+            <p class="muted">{formatMappingCap(preview.hostBudget)}</p>
+          </details>
+        {/if}
       </div>
     </div>
-  {/if}
 
-  <div class="preview-card" aria-live="polite">
-    <div class="preview-head">
-      <strong>Live layout preview</strong>
-      {#if preview.valid}
-        <Badge tone="neutral">{preview.failuresTolerated} failure{preview.failuresTolerated === 1 ? "" : "s"} tolerated</Badge>
-      {:else}
-        <Badge tone="warning">Needs adjustment</Badge>
+    <div class="footer-actions">
+      {#if onCancel}
+        <Button onclick={onCancel}>Cancel</Button>
+      {/if}
+      {#if onSubmit}
+        <Button
+          variant="primary"
+          disabled={!canProceed}
+          onclick={() => {
+            ackRisk = false;
+            step = "confirm";
+          }}
+        >
+          {mode === "create" ? "Review folder" : "Review layout change"}
+        </Button>
       {/if}
     </div>
+  {:else}
+    <div class="scroll-body">
+      <div class="confirm-card">
+        <strong>{mode === "create" ? `Confirm new folder · ${folderName.trim()}` : `Confirm layout change · ${folderName}`}</strong>
+        <p class="muted">{preview.failureSummary}</p>
 
-    <p class="summary">{preview.failureSummary}</p>
-
-    {#if policy.recipe.kind === "parity" && preview.participatingMembers.length >= 3}
-      <p class="parity-note">
-        <Icon name="shield" size={14} />
-        <span>{formatParityShare(policy.recipe.p, preview.participatingMembers.length)}</span>
-      </p>
-    {/if}
-
-    <div class="stats">
-      <div class="stat">
-        <span class="stat-label">Usable space</span>
-        <strong>{bytes(preview.usableBytes)}</strong>
-        <span class="muted">{preview.capacityApproximate ? "Approximate (free-extent witness pending)" : "Verified via VG free extents"}</span>
-      </div>
-      <div class="stat">
-        <span class="stat-label">Estimated max speed</span>
-        {#if preview.speedEstimate.calibrated}
-          <strong>
-            {preview.speedEstimate.singleStreamReadMbS} MB/s read · {preview.speedEstimate.sustainedWriteMbS} MB/s write
-          </strong>
-          <span class="muted">Estimated from calibrated disk speeds</span>
-        {:else}
-          <strong>Unknown</strong>
-          <span class="muted">
-            Run calibration to estimate speed
-            {#if onCalibrate}
-              · <button type="button" class="link-btn" onclick={onCalibrate}>Calibrate disks</button>
-            {/if}
-          </span>
-        {/if}
-      </div>
-    </div>
-
-    <div class="group">
-      <div class="label">
-        {preview.change ? "Per-disk allocation per 1 TB (before → after)" : "Per-disk allocation per 1 TB of data"}
-      </div>
-      <div class="bars">
-        {#each preview.allocationPerTb as alloc (alloc.memberGuid)}
-          {@const before = preview.change?.beforePerDiskBytes.find((b) => b.memberGuid === alloc.memberGuid)}
-          <div class="bar-row">
-            <span class="bar-name">{alloc.model}</span>
-            <div class="bar-tracks">
-              {#if before}
-                <div class="bar-track before" title={"Before: " + bytes(before.modeledBytesPerTb)}>
-                  <div class="bar-fill muted-fill" style:width={(before.modeledBytesPerTb / maxBar) * 100 + "%"}></div>
-                </div>
-              {/if}
-              <div class="bar-track" title={"After: " + bytes(alloc.modeledBytesPerTb)}>
-                <div class="bar-fill" style:width={(alloc.modeledBytesPerTb / maxBar) * 100 + "%"}></div>
-              </div>
+        {#if mode === "change"}
+          <div class="change-grid">
+            <div>
+              <span class="stat-label">Protection before</span>
+              <strong>{curFailures} disk failure{curFailures === 1 ? "" : "s"}</strong>
             </div>
-            <span class="bar-val">
-              {#if before}{bytes(before.modeledBytesPerTb)} → {/if}{bytes(alloc.modeledBytesPerTb)}
-            </span>
+            <div>
+              <span class="stat-label">Protection after</span>
+              <strong>{preview.failuresTolerated} disk failure{preview.failuresTolerated === 1 ? "" : "s"}</strong>
+            </div>
           </div>
-        {/each}
+          {@const added = combinedBars.filter((b) => b.status === "added")}
+          {@const removed = combinedBars.filter((b) => b.status === "removed")}
+          {#if added.length}
+            <p class="muted"><strong>Disks added:</strong> {added.map((a) => a.label).join(", ")}</p>
+          {/if}
+          {#if removed.length}
+            <p class="muted"><strong>Disks removed:</strong> {removed.map((r) => r.label).join(", ")}</p>
+          {/if}
+          {#if preview.change}
+            <p class="muted">
+              <strong>Data to move:</strong> {preview.change.bytesToMove != null ? bytes(preview.change.bytesToMove) : "Unknown"} · {formatEta(preview.change.estimatedSeconds)}
+            </p>
+            {#if preview.change.smbEditingBecomesReadonly}
+              <div class="alert warning">
+                <Icon name="triangle-alert" size={16} />
+                <span>People can still open and copy files over the network, but they won't be able to save changes after this move.</span>
+              </div>
+            {/if}
+          {/if}
+        {:else}
+          <p class="muted">
+            <strong>Disks:</strong> {combinedBars.map((b) => b.label).join(", ")}
+          </p>
+        {/if}
+
+        {#if losesProtectionOrEdit}
+          <label class="ack-row">
+            <input type="checkbox" bind:checked={ackRisk} />
+            <span>I understand the protection and network-editing impact of this layout.</span>
+          </label>
+        {/if}
       </div>
     </div>
 
-    {#if preview.change}
-      <div class="change-box">
-        <div class="preview-head">
-          <strong>Change plan</strong>
-          <Badge tone={preview.change.mode === "online" ? "neutral" : "warning"}>
-            {modeBadge(preview.change.mode)}
-          </Badge>
-        </div>
-        <div class="change-grid">
-          <div>
-            <span class="stat-label">Data to move</span>
-            <strong>{preview.change.bytesToMove != null ? bytes(preview.change.bytesToMove) : "Unknown"}</strong>
-          </div>
-          <div>
-            <span class="stat-label">Estimated time</span>
-            <strong>{formatEta(preview.change.estimatedSeconds)}</strong>
-          </div>
-        </div>
-        <p class="muted">{preview.change.protectionDuringChange}</p>
-        <p class="muted">{preview.change.releaseNote}</p>
-        {#if preview.change.smbEditingBecomesReadonly}
-          <div class="alert warning">
-            <Icon name="triangle-alert" size={16} />
-            <span>
-              <strong>SMB editing will pause / become read-only.</strong>
-              {preview.change.mode === "offline"
-                ? " Editing pauses during offline transfer and this layout is read-only over SMB until qualified."
-                : " Moving outside the qualified two-disk Safe geometry makes SMB shares read-only."}
-            </span>
-          </div>
-        {/if}
-      </div>
-    {/if}
-
-    <p class="cap-note muted">{formatMappingCap(preview.hostBudget)}</p>
-
-    {#if preview.refusals.length}
-      <div class="alerts">
-        {#each preview.refusals as ref (ref.code)}
-          <div class="alert danger">
-            <Icon name="triangle-alert" size={15} />
-            <span>{ref.message}</span>
-          </div>
-        {/each}
-      </div>
-    {/if}
-    {#if preview.warnings.length}
-      <div class="alerts">
-        {#each preview.warnings as w}
-          <div class="alert info">
-            <Icon name="info" size={15} />
-            <span>{w}</span>
-          </div>
-        {/each}
-      </div>
-    {/if}
-  </div>
-
-  {#if onSubmit}
-    <div class="actions">
-      <Button
-        variant="primary"
-        disabled={!preview.valid || (mode === "create" && !folderName.trim())}
-        onclick={() => onSubmit(policy, folderName.trim())}
-      >
-        {mode === "create" ? "Create folder" : "Review layout change"}
-      </Button>
+    <div class="footer-actions">
+      <Button onclick={() => (step = "edit")}>Back</Button>
+      {#if onSubmit && serverPreview}
+        <Button
+          variant="primary"
+          disabled={losesProtectionOrEdit && !ackRisk}
+          onclick={() => onSubmit(policy, folderName.trim(), serverPreview!)}
+        >
+          {mode === "create" ? "Create folder" : "Apply layout"}
+        </Button>
+      {/if}
     </div>
   {/if}
 </div>
 
 <style>
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+  .reset-fs {
+    border: 0;
+    margin: 0;
+    padding: 0;
+    min-width: 0;
+  }
   .builder {
     display: flex;
     flex-direction: column;
-    gap: var(--enz-space-6);
+    gap: var(--enz-space-4);
+    max-height: 74vh;
+    min-width: 0;
+  }
+  .scroll-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-5);
+    overflow-y: auto;
+    padding-right: 2px;
+    min-width: 0;
   }
   .group {
     display: flex;
     flex-direction: column;
     gap: var(--enz-space-3);
+    min-width: 0;
   }
   .label,
   .stat-label {
@@ -397,19 +722,32 @@
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    gap: 2px;
-    padding: var(--enz-space-4) var(--enz-space-5);
+    gap: 3px;
+    padding: var(--enz-space-4) var(--enz-space-4);
     border-radius: var(--enz-shape-card);
-    border: 1px solid var(--enz-border);
+    border: 1.5px solid var(--enz-border);
     background: var(--enz-surface);
     color: var(--enz-text);
     text-align: left;
     cursor: pointer;
+    min-width: 0;
+  }
+  .preset-card:has(input:focus-visible),
+  .pill:has(input:focus-visible) {
+    outline: 2px solid var(--enz-accent);
+    outline-offset: 2px;
+  }
+  .preset-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    gap: 6px;
   }
   .preset-card strong {
     font-size: var(--enz-text-body);
   }
-  .preset-card span {
+  .preset-tag {
     font-size: var(--enz-text-footnote);
     color: var(--enz-text-muted);
   }
@@ -421,11 +759,20 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: var(--enz-space-6);
+    gap: var(--enz-space-4);
     padding: var(--enz-space-4) var(--enz-space-5);
     border-radius: var(--enz-shape-card);
     border: 1px solid var(--enz-border);
     background: var(--enz-surface-elevated);
+    flex-wrap: wrap;
+  }
+  .opt-copy {
+    flex: 1 1 220px;
+    min-width: 0;
+  }
+  .opt-title {
+    font-weight: var(--enz-weight-semibold);
+    font-size: var(--enz-text-body);
   }
   .seg-buttons,
   .role-pills {
@@ -433,21 +780,29 @@
     gap: var(--enz-space-2);
     flex-wrap: wrap;
   }
-  .seg-buttons button,
-  .role-pills button {
-    padding: 4px 10px;
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 5px 11px;
     border-radius: var(--enz-radius-full);
-    border: 1px solid var(--enz-border-strong);
+    border: 1.5px solid var(--enz-border-strong);
     background: var(--enz-surface);
     color: var(--enz-text);
     font-size: var(--enz-text-footnote);
     cursor: pointer;
+    user-select: none;
   }
-  .seg-buttons button.selected,
-  .role-pills button.selected {
+  /* High contrast (>= 7:1) in both light and dark themes (Design #12). */
+  .pill.selected {
     border-color: var(--enz-accent);
-    background: var(--enz-accent);
-    color: #fff;
+    background: var(--enz-accent-soft);
+    color: var(--enz-text);
+    font-weight: var(--enz-weight-semibold);
+  }
+  .pill.disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
   }
   .disk-list {
     display: flex;
@@ -459,30 +814,36 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--enz-space-4);
-    padding: var(--enz-space-3) var(--enz-space-5);
+    padding: var(--enz-space-3) var(--enz-space-4);
     border-radius: var(--enz-shape-row);
     border: 1px solid var(--enz-border);
     background: var(--enz-surface);
+    flex-wrap: wrap;
   }
   .disk-meta {
     display: flex;
     flex-direction: column;
     gap: 1px;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
-  .preview-card {
+  .preview-card,
+  .confirm-card {
     display: flex;
     flex-direction: column;
     gap: var(--enz-space-4);
-    padding: var(--enz-space-6);
+    padding: var(--enz-space-5);
     border-radius: var(--enz-shape-card);
     border: 1px solid var(--enz-border-strong);
     background: var(--enz-surface-elevated);
+    min-width: 0;
   }
   .preview-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: var(--enz-space-4);
+    gap: var(--enz-space-3);
+    flex-wrap: wrap;
   }
   .summary {
     margin: 0;
@@ -494,7 +855,7 @@
     gap: var(--enz-space-2);
     margin: 0;
     font-size: var(--enz-text-footnote);
-    color: var(--enz-accent);
+    color: var(--enz-text);
     font-weight: var(--enz-weight-medium);
   }
   .stats,
@@ -507,42 +868,73 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
+    min-width: 0;
   }
   .bars {
     display: flex;
     flex-direction: column;
-    gap: var(--enz-space-2);
+    gap: var(--enz-space-3);
   }
   .bar-row {
-    display: grid;
-    grid-template-columns: 140px 1fr auto;
-    align-items: center;
-    gap: var(--enz-space-4);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
     font-size: var(--enz-text-footnote);
+  }
+  .bar-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--enz-space-3);
+    flex-wrap: wrap;
+  }
+  .bar-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    overflow-wrap: anywhere;
   }
   .bar-tracks {
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 4px;
+  }
+  .bar-track-wrap {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    align-items: center;
+    gap: 8px;
+  }
+  .bar-legend {
+    font-size: var(--enz-text-caption);
+    color: var(--enz-text-muted);
+    min-width: 42px;
   }
   .bar-track {
     height: 8px;
     border-radius: var(--enz-radius-full);
     background: var(--enz-surface-alt);
     overflow: hidden;
+    grid-column: -1 / 1;
+  }
+  .bar-track-wrap:has(.bar-legend) .bar-track {
+    grid-column: 2;
   }
   .bar-fill {
     height: 100%;
     border-radius: var(--enz-radius-full);
     background: var(--enz-accent);
   }
-  .bar-fill.muted-fill {
-    background: var(--enz-text-subtle);
-    opacity: 0.55;
+  /* >= 3.5:1 contrast against track in both light and dark themes (Design #12). */
+  .bar-fill.before-fill {
+    background: var(--enz-text-muted);
+    opacity: 0.78;
   }
   .bar-val {
     font-family: var(--enz-font-mono);
     font-size: var(--enz-text-caption);
+    color: var(--enz-text-muted);
   }
   .change-box {
     display: flex;
@@ -565,14 +957,15 @@
     padding: var(--enz-space-3) var(--enz-space-4);
     border-radius: var(--enz-shape-row);
     font-size: var(--enz-text-footnote);
+    color: var(--enz-text);
   }
   .alert.danger {
     background: var(--enz-danger-soft);
-    color: var(--enz-danger);
+    border-left: 3px solid var(--enz-danger);
   }
   .alert.warning {
-    background: var(--enz-accent-soft);
-    color: var(--enz-text);
+    background: var(--enz-warning-soft);
+    border-left: 3px solid var(--enz-warning, var(--enz-accent));
   }
   .alert.info {
     background: var(--enz-surface-alt);
@@ -582,10 +975,17 @@
     margin: 0;
     font-size: var(--enz-text-footnote);
     color: var(--enz-text-muted);
+    overflow-wrap: anywhere;
   }
-  .cap-note {
+  .tech-details {
     border-top: 1px solid var(--enz-border);
     padding-top: var(--enz-space-3);
+    font-size: var(--enz-text-footnote);
+  }
+  .tech-details summary {
+    cursor: pointer;
+    color: var(--enz-text-muted);
+    font-weight: var(--enz-weight-medium);
   }
   .link-btn {
     border: none;
@@ -596,8 +996,37 @@
     cursor: pointer;
     text-decoration: underline;
   }
-  .actions {
+  .ack-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: var(--enz-text-footnote);
+    cursor: pointer;
+  }
+  .footer-actions {
     display: flex;
     justify-content: flex-end;
+    gap: var(--enz-space-3);
+    padding-top: var(--enz-space-3);
+    border-top: 1px solid var(--enz-border);
+    flex-wrap: wrap;
+  }
+  @media (max-width: 600px) {
+    .presets {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .stats,
+    .change-grid {
+      grid-template-columns: 1fr;
+    }
+    .disk-row {
+      flex-direction: column;
+      align-items: flex-start;
+    }
+  }
+  @media (max-width: 360px) {
+    .presets {
+      grid-template-columns: 1fr;
+    }
   }
 </style>

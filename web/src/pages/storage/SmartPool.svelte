@@ -3,6 +3,7 @@
   import { api } from "../../lib/api/client";
   import type { PresetCapacity } from "../../lib/api/generated/PresetCapacity";
   import type { SmartArea } from "../../lib/api/generated/SmartArea";
+  import type { StorageDisk } from "../../lib/api/generated/StorageDisk";
   import { Badge, Button, Dialog, Row, Section, Icon } from "../../lib/ui";
   import { bytes } from "../../lib/format";
   import { t } from "../../lib/i18n";
@@ -11,9 +12,11 @@
   import ParityMaintenanceDialog from "../../lib/storage/ParityMaintenanceDialog.svelte";
   import {
     buildRecoveryBanners,
+    formatJobKind,
     type DiskInfo,
     type HostBudgetSummary,
     type LayoutPolicySpec,
+    type LayoutPreviewResult,
     type ParitySetStatus,
   } from "../../lib/storage/layout";
   import {
@@ -32,10 +35,19 @@
   } from "../../lib/storage/smart";
   let {
     pool,
+    storageDisks = [],
+    hostBudget = null,
     enabled,
     change,
     refresh,
-  }: { pool: Pool; enabled: boolean; change: (d: Draft) => void; refresh: (check: boolean) => Promise<boolean> } = $props();
+  }: {
+    pool: Pool;
+    storageDisks?: StorageDisk[];
+    hostBudget?: HostBudgetSummary | null;
+    enabled: boolean;
+    change: (d: Draft) => void;
+    refresh: (check: boolean) => Promise<boolean>;
+  } = $props();
   const id = $props.id();
   const i = $derived(pool.inventory),
     name = $derived(nameOf(pool)),
@@ -79,31 +91,66 @@
     }),
   );
   const diskInfos = $derived<DiskInfo[]>(
-    (i?.members ?? []).map((m) => ({
-      memberGuid: m.records_guid,
-      model: m.disk.model,
-      serial: m.disk.serial,
-      sizeBytes: m.disk.sizeBytes,
-      allocatableBytes: Math.max(0, m.disk.sizeBytes - 256 * 1024 * 1024),
-      media: m.disk.model.toLowerCase().includes("ssd") || m.disk.model.toLowerCase().includes("nvme") ? "ssd" : "hdd",
-      seqReadMbS: null,
-      seqWriteMbS: null,
-      freeExtents: null,
-    })),
+    (i?.members ?? []).map((m) => {
+      const phys = storageDisks.find((d) => d.disk.id === m.disk.id || d.byId === m.disk.byId);
+      const media = phys ? (phys.disk.rotational === false ? "ssd" : "hdd") : "hdd";
+      return {
+        memberGuid: m.records_guid,
+        model: m.disk.model,
+        serial: m.disk.serial,
+        sizeBytes: m.disk.sizeBytes,
+        allocatableBytes: null,
+        media,
+        seqReadMbS: null,
+        seqWriteMbS: null,
+        freeExtents: null,
+      };
+    }),
   );
-  const defaultBudget: HostBudgetSummary = {
-    defaultJournalMib: 8,
-    maxTotalSlices: 20,
-    reservedForRecovery: 4,
-    sellableSlices: 16,
-    slicesInUse: 0,
-    slicesPreparing: 0,
-    slicesAvailable: 16,
-    dedicatedHomesUsed: 0,
-    dedicatedHomesMax: 16,
-    estimatedRamMib: 0,
-    ramBudgetMib: 300,
-  };
+  async function runReviewedOp(
+    operation: string,
+    params: Record<string, unknown>,
+  ): Promise<Record<string, unknown> | null> {
+    const planned = await api.plan(operation, params);
+    if (!planned?.id || !planned?.planSha256) {
+      throw new Error("Server did not return a valid operation plan.");
+    }
+    let op = await api.submit(planned.id, planned.planSha256);
+    const deadline = Date.now() + 120_000;
+    while (op && (op.state === "planned" || op.state === "running") && Date.now() < deadline) {
+      await new Promise((res) => setTimeout(res, 400));
+      op = await api.operation(planned.id);
+    }
+    await refresh(true);
+    if (op?.state === "failed") {
+      throw new Error(op.error || `${operation} failed.`);
+    }
+    return (op?.result && typeof op.result === "object" ? (op.result as Record<string, unknown>) : null);
+  }
+  async function calibratePoolDisks() {
+    message = "";
+    try {
+      await runReviewedOp("smart-pool-calibrate-disks", { pool: pool.pool });
+      message = "Disk calibration complete.";
+    } catch (e) {
+      message = e instanceof Error ? e.message : "Disk calibration failed.";
+    }
+  }
+  async function captureParityEvidence(homeId: string): Promise<Record<string, unknown> | null> {
+    return runReviewedOp("smart-parity-set-maintenance", {
+      pool: pool.pool,
+      homeId,
+      action: "evidence",
+    });
+  }
+  async function rebuildAndVerifyParity(homeId: string, confirm: string): Promise<void> {
+    await runReviewedOp("smart-parity-set-maintenance", {
+      pool: pool.pool,
+      homeId,
+      action: "rebuild-and-verify",
+      confirm,
+    });
+  }
   async function handleBannerAction(b: { actionKind?: string; homeId?: string }) {
     if (b.actionKind === "maintenance" && b.homeId) {
       maintSet = (i?.paritySetStatus ?? []).find((ps) => ps.homeId === b.homeId) ?? null;
@@ -114,13 +161,85 @@
       show("rescue");
     }
   }
-  async function submitLayout(policy: LayoutPolicySpec, folderLabel: string) {
-    open = false;
-    await tick();
+  function matchingAreaId(policy: LayoutPolicySpec): string | null {
+    if (!i) return null;
+    const wantPreset =
+      policy.recipe.kind === "copies"
+        ? policy.recipe.n >= 3
+          ? "superSafe"
+          : "safe"
+        : policy.recipe.kind === "stripe"
+          ? "fast"
+          : null;
+    if (!wantPreset) return null;
+    for (const a of i.areas) {
+      if (a.preset !== wantPreset) continue;
+      if (policy.scope.mode === "exact") {
+        const b = i.bindings.find((x) => x.fs_uuid === a.id);
+        const legs = new Set(b?.legs ?? []);
+        if (legs.size !== policy.scope.members.length || !policy.scope.members.every((m) => legs.has(m))) {
+          continue;
+        }
+      }
+      return a.id;
+    }
+    return null;
+  }
+  async function submitLayout(
+    policy: LayoutPolicySpec,
+    folderLabel: string,
+    previewRes: LayoutPreviewResult,
+  ) {
+    message = "";
     if (panel === "newFolder") {
-      change({ kind: "folder", pool, folderName: folderLabel });
-    } else if (folder) {
-      change({ kind: "move", pool, folder, area: policy.recipe.kind });
+      if (policy.recipe.kind === "parity") {
+        try {
+          await runReviewedOp("smart-parity-set-create", {
+            pool: pool.pool,
+            members: previewRes.participatingMembers,
+            memberBytes: 64 * 1024 * 1024 * 1024,
+          });
+          open = false;
+        } catch (e) {
+          message = e instanceof Error ? e.message : "Could not create parity set.";
+        }
+        return;
+      }
+      const areaId = matchingAreaId(policy);
+      if (!areaId) {
+        message =
+          "No existing protection area matches this exact disk set and recipe yet. Create the protection area first under Change pool.";
+        return;
+      }
+      open = false;
+      await tick();
+      change({ kind: "folder", pool, folderName: folderLabel, area: areaId });
+      return;
+    }
+    if (folder) {
+      if (policy.recipe.kind === "copies" && previewRes.change?.mode === "online") {
+        try {
+          await runReviewedOp("smart-folder-device-change", {
+            pool: pool.pool,
+            folder: folder.id,
+            members: previewRes.participatingMembers,
+            targetCopies: policy.recipe.n,
+          });
+          open = false;
+        } catch (e) {
+          message = e instanceof Error ? e.message : "Could not apply live layout change.";
+        }
+        return;
+      }
+      const targetArea = matchingAreaId(policy);
+      if (!targetArea || targetArea === folder.area) {
+        message =
+          "This layout transition requires a matching target area on the pool. Set up that area under Change pool first.";
+        return;
+      }
+      open = false;
+      await tick();
+      change({ kind: "move", pool, folder, area: targetArea });
     }
   }
   let request = 0;
@@ -266,7 +385,7 @@
       <div class="intent-progress" role="status">
         <Icon name="info" size={16} />
         <div>
-          <strong>Running storage job · {i.activeIntentJob.kind}</strong>
+          <strong>{formatJobKind(i.activeIntentJob.kind)}</strong>
           <span>{i.activeIntentJob.progress}</span>
         </div>
       </div>
@@ -277,6 +396,15 @@
         <div>
           <strong>{b.title}</strong>
           <span>{b.body}</span>
+          {#if b.affectedFolders?.length}
+            <div class="banner-meta">Affected folders: {b.affectedFolders.join(", ")}</div>
+          {/if}
+          {#if b.detail}
+            <details class="banner-detail">
+              <summary>Technical details</summary>
+              <span>{b.detail}</span>
+            </details>
+          {/if}
         </div>
         {#if b.actionLabel}
           <button class="recovery" onclick={() => handleBannerAction(b)}>
@@ -346,13 +474,17 @@
   </Section>
 </div>
 
-<Dialog bind:open wide title={(panel === "folder" ? folder?.name : titles[panel]) + " · " + name}>
+<Dialog
+  bind:open
+  wide
+  title={(panel === "folder" ? folder?.name : panel === "changeLayout" && folder ? `Change layout · ${folder.name}` : titles[panel]) + " · " + name}
+>
   <div class="stack">
     {#if i?.activeIntentJob}
       <div class="intent-progress" role="status">
         <Icon name="info" size={16} />
         <div>
-          <strong>Running storage job · {i.activeIntentJob.kind}</strong>
+          <strong>{formatJobKind(i.activeIntentJob.kind)}</strong>
           <span>{i.activeIntentJob.progress}</span>
         </div>
       </div>
@@ -363,6 +495,15 @@
         <div>
           <strong>{b.title}</strong>
           <span>{b.body}</span>
+          {#if b.affectedFolders?.length}
+            <div class="banner-meta">Affected folders: {b.affectedFolders.join(", ")}</div>
+          {/if}
+          {#if b.detail}
+            <details class="banner-detail">
+              <summary>Technical details</summary>
+              <span>{b.detail}</span>
+            </details>
+          {/if}
         </div>
         {#if b.actionLabel}
           <button class="recovery" onclick={() => handleBannerAction(b)}>
@@ -378,8 +519,10 @@
         poolId={pool.pool}
         bind:folderName={newFolderName}
         disks={diskInfos}
-        budget={defaultBudget}
+        budget={hostBudget}
         onSubmit={submitLayout}
+        onCancel={() => (open = false)}
+        onCalibrate={calibratePoolDisks}
       />
     {:else if panel === "changeLayout" && i && folder}
       {@const curArea = i.areas.find((a) => a.id === folder.area)}
@@ -390,7 +533,7 @@
         folderId={folder.id}
         folderName={folder.name}
         disks={diskInfos}
-        budget={defaultBudget}
+        budget={hostBudget}
         currentFolder={{
           policy: {
             recipe:
@@ -405,10 +548,12 @@
           },
           participatingMembers: curBinding?.legs ?? [],
           sharedWithSiblings: i.folders.filter((other) => other.area === folder.area && other.id !== folder.id).length > 0,
-          usedBytes: 250 * 1000 * 1000 * 1000,
+          usedBytes: null,
           smbEditingActive: Boolean(folder.editors?.length),
         }}
         onSubmit={submitLayout}
+        onCancel={() => (open = false)}
+        onCalibrate={calibratePoolDisks}
       />
     {:else if panel === "change" && can}
       {#each ["add", "area", "grow", "replace", "remove", "scrub", "schedule", "audit", "destroy"] as kind}
@@ -560,13 +705,19 @@
     {/if}
     {#if message}<p role="status">{message}</p>{/if}
   </div>
-  {#snippet actions()}<Button autofocus onclick={() => (open = false)}>Close</Button>{/snippet}
+  {#snippet actions()}
+    {#if panel !== "newFolder" && panel !== "changeLayout"}
+      <Button autofocus onclick={() => (open = false)}>Close</Button>
+    {/if}
+  {/snippet}
 </Dialog>
 
 <ParityMaintenanceDialog
   bind:open={maintOpen}
   poolName={name}
   paritySet={maintSet}
+  onCaptureEvidence={captureParityEvidence}
+  onRebuildAndVerify={rebuildAndVerifyParity}
 />
 
 <style>
@@ -582,10 +733,6 @@
   }
   .intent-progress strong {
     display: block;
-  }
-  .danger-banner {
-    background: var(--enz-danger-soft);
-    color: var(--enz-danger);
   }
   .smart,
   .stack,
@@ -633,7 +780,26 @@
     margin: 4px 0;
     border-radius: 10px;
     background: var(--enz-warning-soft);
+    color: var(--enz-text);
     line-height: 1.55;
+  }
+  .warning.danger-banner {
+    background: var(--enz-danger-soft);
+    border-left: 3px solid var(--enz-danger);
+    color: var(--enz-text);
+  }
+  .banner-meta {
+    margin-top: 4px;
+    font-size: var(--enz-text-footnote);
+    font-weight: 500;
+  }
+  .banner-detail {
+    margin-top: 4px;
+    font-size: var(--enz-text-footnote);
+  }
+  .banner-detail summary {
+    cursor: pointer;
+    color: var(--enz-text-muted);
   }
   .warning div {
     flex: 1 1 270px;

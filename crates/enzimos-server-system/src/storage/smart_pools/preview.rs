@@ -506,35 +506,91 @@ fn estimate_speeds(policy: &LayoutPolicy, chosen: &[&DiskSnapshot]) -> SpeedEsti
     }
 }
 
-/// Safe, bounded, read-only sequential read calibration for disk speed preview (Row 12).
-/// Reads up to 16 MiB sequentially from `dev_path` with zero writes to user data.
-pub fn calibrate_disk_perf(dev_path: &str, media: MediaKind, now: i64) -> super::Result<DiskPerf> {
-    use std::io::Read;
-    let mut f = std::fs::File::open(dev_path).map_err(super::unavailable)?;
-    let target_bytes: usize = 16 << 20;
-    let mut buf = vec![0u8; 1 << 20];
-    let mut read_total: usize = 0;
-    let start = std::time::Instant::now();
-    while read_total < target_bytes {
-        let n = f.read(&mut buf).map_err(super::unavailable)?;
-        if n == 0 {
-            break;
-        }
-        read_total += n;
-    }
-    let elapsed_ms = start.elapsed().as_millis().max(1) as u64;
-    let read_mb_s = ((read_total as u64) * 1000 / (elapsed_ms * 1_000_000)).max(1);
-    let write_mb_s = match media {
-        MediaKind::Hdd => (read_mb_s * 85 / 100).max(1),
-        MediaKind::Ssd => (read_mb_s * 75 / 100).max(1),
+/// Detect SSD vs HDD from Linux sysfs (`rotational == 0` -> SSD) without guessing from model strings.
+pub fn detect_media_kind(dev_path: &str) -> MediaKind {
+    let resolved = std::fs::canonicalize(dev_path).ok();
+    let Some(name) = resolved
+        .as_deref()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+    else {
+        return MediaKind::Hdd;
     };
-    Ok(DiskPerf {
-        seq_read_mb_s: read_mb_s,
-        seq_write_mb_s: write_mb_s,
-        media,
-        measured_at: now,
-        method: "sequential-read-16m".into(),
-    })
+    let base = if name.starts_with("nvme") {
+        name.split('p').next().unwrap_or(name)
+    } else {
+        name.trim_end_matches(|c: char| c.is_ascii_digit())
+    };
+    let rot_path = format!("/sys/block/{base}/queue/rotational");
+    match std::fs::read_to_string(&rot_path) {
+        Ok(s) if s.trim() == "0" => MediaKind::Ssd,
+        _ => MediaKind::Hdd,
+    }
+}
+
+/// Safe, bounded, read-only sequential read calibration for disk speed preview (Row 12 / Blocker 6).
+/// Reads a full 16 MiB sequentially from `dev_path` with zero writes, bounded by `timeout`.
+/// Rejects early EOF / short reads, I/O errors, and stalled devices explicitly.
+pub fn calibrate_disk_perf_with_timeout(
+    dev_path: &str,
+    media: MediaKind,
+    now: i64,
+    timeout: std::time::Duration,
+) -> super::Result<DiskPerf> {
+    use std::io::Read;
+    let path = dev_path.to_owned();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let res = (|| -> super::Result<DiskPerf> {
+            let mut f = std::fs::File::open(&path).map_err(|e| {
+                super::unavailable(format!("disk calibration failed to open {path}: {e}"))
+            })?;
+            let target_bytes: usize = 16 << 20;
+            let mut buf = vec![0u8; 1 << 20];
+            let mut read_total: usize = 0;
+            let start = std::time::Instant::now();
+            while read_total < target_bytes {
+                let n = f.read(&mut buf).map_err(|e| {
+                    super::unavailable(format!("disk calibration read error on {path}: {e}"))
+                })?;
+                if n == 0 {
+                    return Err(super::unavailable(format!(
+                        "disk calibration short read on {path}: got {read_total} bytes, required {target_bytes}"
+                    )));
+                }
+                read_total += n;
+            }
+            let elapsed_ms = start.elapsed().as_millis().max(1) as u64;
+            let read_mb_s = ((read_total as u64) * 1000 / (elapsed_ms * 1_000_000)).max(1);
+            let write_mb_s = match media {
+                MediaKind::Hdd => (read_mb_s * 85 / 100).max(1),
+                MediaKind::Ssd => (read_mb_s * 75 / 100).max(1),
+            };
+            Ok(DiskPerf {
+                seq_read_mb_s: read_mb_s,
+                seq_write_mb_s: write_mb_s,
+                media,
+                measured_at: now,
+                method: "buffered-seq-read-16m-inferred-write".into(),
+            })
+        })();
+        let _ = tx.send(res);
+    });
+    match rx.recv_timeout(timeout) {
+        Ok(res) => res,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(super::unavailable(format!(
+            "disk calibration timed out after {} ms on {dev_path}",
+            timeout.as_millis()
+        ))),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(super::unavailable(format!(
+            "disk calibration worker terminated unexpectedly on {dev_path}"
+        ))),
+    }
+}
+
+/// Safe, bounded, read-only sequential read calibration for disk speed preview (Row 12).
+pub fn calibrate_disk_perf(dev_path: &str, media: MediaKind, now: i64) -> super::Result<DiskPerf> {
+    calibrate_disk_perf_with_timeout(dev_path, media, now, std::time::Duration::from_secs(5))
 }
 
 fn preview_change(
@@ -767,5 +823,89 @@ mod tests {
         let over = preview(&s, &host, &PreviewOp::CreateFolder, &parity3, 10 * DECIMAL_TB);
         assert!(!over.valid);
         assert!(over.refusals.iter().any(|r| r.code == "insufficient-capacity"));
+    }
+
+    #[test]
+    fn mb2_blocker6_calibration_rejects_short_reads_missing_paths_and_timeouts() {
+        let dir = tempfile::tempdir().unwrap();
+        // 1. Short read (< 16 MiB) must fail explicitly, never succeed with partial bytes.
+        let short = dir.path().join("short.bin");
+        std::fs::write(&short, vec![0xABu8; 4096]).unwrap();
+        let err = calibrate_disk_perf_with_timeout(
+            short.to_str().unwrap(),
+            MediaKind::Hdd,
+            1_700_000_000,
+            std::time::Duration::from_secs(2),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("short read"),
+            "expected short read error, got: {err}"
+        );
+
+        // 2. Nonexistent / unreadable path must fail explicitly.
+        let missing = dir.path().join("does-not-exist.bin");
+        assert!(calibrate_disk_perf_with_timeout(
+            missing.to_str().unwrap(),
+            MediaKind::Hdd,
+            1_700_000_000,
+            std::time::Duration::from_secs(2),
+        )
+        .is_err());
+
+        // 3. Stalled device (FIFO with no writer, opened O_RDWR on another handle or blocking read)
+        // must time out cleanly instead of hanging.
+        let fifo = dir.path().join("stalled.fifo");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let err = calibrate_disk_perf_with_timeout(
+            fifo.to_str().unwrap(),
+            MediaKind::Hdd,
+            1_700_000_000,
+            std::time::Duration::from_millis(80),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("timed out"),
+            "expected timeout error, got: {err}"
+        );
+
+        // 4. Full 16 MiB read succeeds and distinguishes buffered read from inferred write.
+        let full = dir.path().join("full16m.bin");
+        std::fs::write(&full, vec![0x5Au8; 16 << 20]).unwrap();
+        let perf = calibrate_disk_perf_with_timeout(
+            full.to_str().unwrap(),
+            MediaKind::Ssd,
+            1_700_000_000,
+            std::time::Duration::from_secs(5),
+        )
+        .unwrap();
+        assert!(perf.seq_read_mb_s >= 1);
+        assert_eq!(perf.media, MediaKind::Ssd);
+        assert_eq!(perf.method, "buffered-seq-read-16m-inferred-write");
+    }
+
+    #[test]
+    fn mb2_blocker2_free_extent_witness_invalidates_on_revision_change_and_pending_job() {
+        let pool = "blocker2-witness-test-pool";
+        let mut ext = BTreeMap::new();
+        ext.insert("g1".into(), 1000u64);
+        super::super::store::cache_free_extents(pool, "dig-1", 1, 100, ext.clone());
+
+        // Matching (digest, generation) returns the cached witness.
+        assert_eq!(
+            super::super::store::get_cached_free_extents(pool, "dig-1", 1).get("g1"),
+            Some(&1000)
+        );
+        // Stale generation or digest returns empty — old free space is NEVER certified as current.
+        assert!(super::super::store::get_cached_free_extents(pool, "dig-2", 2).is_empty());
+        assert!(super::super::store::get_cached_free_extents(pool, "dig-1", 2).is_empty());
+
+        // Marking a pending job immediately invalidates cached extents.
+        super::super::store::set_cached_pool_pending_job(pool, true);
+        assert!(super::super::store::get_cached_free_extents(pool, "dig-1", 1).is_empty());
     }
 }

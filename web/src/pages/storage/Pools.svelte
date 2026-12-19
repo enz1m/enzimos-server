@@ -391,7 +391,7 @@
 {/if}
 {#if tab === "pools"}
   {#each items as item (item.pool)}
-    <SmartPool pool={item} {enabled} change={openSmart} {refresh}/>
+    <SmartPool pool={item} storageDisks={storage.disks} hostBudget={smart?.hostBudget ?? null} {enabled} change={openSmart} {refresh}/>
   {/each}
 {/if}
 {#if tab === "disks"}

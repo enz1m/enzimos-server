@@ -322,15 +322,26 @@ impl Store {
             match self.reconcile(pool)? {
                 Assembly::Ready { revision, layout } => {
                     let now = crate::storage::now();
+                    let has_pending_job = self.pending_job(pool).ok().flatten().is_some()
+                        || self
+                            .journal
+                            .exists(&format!("pools/{pool}/parity-create-job"))
+                            .unwrap_or(false)
+                        || self
+                            .journal
+                            .exists(&format!("pools/{pool}/device-change-job"))
+                            .unwrap_or(false);
                     let snap = super::store::CachedLayoutSnapshot {
                         revision: revision.clone(),
                         layout: (*layout).clone(),
                         captured_at: now,
+                        has_pending_job,
                     };
                     let _ = self
                         .journal
                         .replace(&format!("pools/{pool}/layout-cache"), &snap);
                     super::store::cache_layout_snapshot(pool, &revision, &layout, now);
+                    super::store::set_cached_pool_pending_job(pool, has_pending_job);
                     layout
                 }
                 Assembly::Fenced(id) => {
