@@ -706,6 +706,17 @@ impl Store {
                 });
                 continue;
             }
+            // M-C1b: if this single-leg area is wrapped by a Stage D CacheAttachmentRecord,
+            // NEVER mount the bare origin here — `assemble_cache_home` owns its mount/bypass/fence!
+            let area_home = a.fs_uuid.replace('-', "");
+            if !rescue
+                && layout
+                    .cache_attachments
+                    .iter()
+                    .any(|c| c.home_id == area_home || c.home_id == a.fs_uuid)
+            {
+                continue;
+            }
             let verified = probe(pool, &layout, a)?;
             let readonly = rescue
                 || layout.writers_active.is_some()
@@ -840,6 +851,15 @@ impl Store {
                         return Err(we);
                     }
                     tracing::warn!(pool, home = %set.home_id, %e, "parity set kept offline");
+                } else if layout
+                    .cache_attachments
+                    .iter()
+                    .any(|c| c.home_id == set.home_id)
+                {
+                    // M-C1b: unmount bare parity origin immediately so Stage D cache assembly
+                    // owns the mount/bypass/fence exclusively!
+                    let pmnt = super::parity::mount_path(pool, &set.home_id);
+                    let _ = command("umount", &[&pmnt]);
                 }
             }
             // M-C1a Blocker #2: reconcile ALREADY-COMMITTED FastMirrorReplaceJob BEFORE
@@ -1074,45 +1094,99 @@ impl Store {
                     }
                 }
             }
-            // M-C1: run reconcile_cache_on_boot for any persisted Stage D cache attachments.
+            // M-C1b: assemble committed Stage D SSD cache homes (with ledger charge check,
+            // WT bypass, WB degraded assembly, and WB both-missing fence) + reconcile cache jobs.
+            let cache_ledger = self.admission_ledger().ok();
             for ca in &layout.cache_attachments {
-                let present_ssds = ca
-                    .cache_members
-                    .iter()
-                    .filter(|g| {
-                        layout
-                            .members
-                            .iter()
-                            .find(|m| &m.records_guid == *g)
-                            .is_some_and(|m| Path::new(&m.disk.by_id).try_exists().unwrap_or(false))
-                    })
-                    .count();
-                let dm_name = format!(
-                    "ezc-{}-{}",
-                    &pool[..pool.len().min(8)],
-                    &ca.home_id[..ca.home_id.len().min(8)]
-                );
-                let live_target = Path::new(&format!("/dev/mapper/{dm_name}"))
-                    .try_exists()
-                    .unwrap_or(false);
-                match super::ssd_tier::reconcile_cache_on_boot(ca, present_ssds, live_target, false)
-                {
-                    super::ssd_tier::CacheBootAction::RollForwardOrigin {
-                        remove_surviving_suspended_target: true,
-                    } => {
-                        // NEVER call dmsetup resume before remove after CleanHandoff!
-                        tracing::info!(
+                let ckey = format!("{pool}:{}:cache", ca.home_id);
+                let charged = cache_ledger
+                    .as_ref()
+                    .is_some_and(|l| l.cache_attachments.contains_key(&ckey));
+                if !charged {
+                    tracing::error!(
+                        pool,
+                        home = %ca.home_id,
+                        "refusing to assemble Stage D cache home missing admission ledger charge"
+                    );
+                    continue;
+                }
+                match super::ssd_tier::resolve_cache_origin(pool, &ca.home_id, &layout).and_then(
+                    |(origin_dev, _origin_uuid, mount_dir)| {
+                        super::ssd_tier::assemble_cache_home(
+                            pool,
+                            ca,
+                            &origin_dev,
+                            &mount_dir,
+                            &layout.members,
+                        )
+                    },
+                ) {
+                    Ok(super::ssd_tier::CacheAssembleOutcome::Attached { degraded: true }) => {
+                        tracing::warn!(
                             pool,
                             home = %ca.home_id,
-                            dm = %dm_name,
-                            "removing surviving suspended dm-cache target directly without resume"
+                            "Stage D SSD cache assembled DEGRADED (1 of 2 SSDs); drain or replace missing SSD"
                         );
-                        let _ = command("dmsetup", &["remove", &dm_name]);
                     }
-                    super::ssd_tier::CacheBootAction::FenceAndPreserve { reason } => {
-                        tracing::warn!(pool, home = %ca.home_id, %reason, "fencing cache-dependent home");
+                    Ok(super::ssd_tier::CacheAssembleOutcome::Bypassed) => {
+                        tracing::warn!(
+                            pool,
+                            home = %ca.home_id,
+                            "Stage D WriteThrough cache bypassed to bare origin (cache SSD missing)"
+                        );
                     }
-                    _ => {}
+                    Ok(_) => {}
+                    Err(e) => {
+                        tracing::warn!(
+                            pool,
+                            home = %ca.home_id,
+                            %e,
+                            "Stage D cache home fenced offline on activation"
+                        );
+                    }
+                }
+            }
+            let cajob_path = format!("pools/{pool}/cache-attach-job");
+            if self.journal.exists(&cajob_path)?
+                && let Some(cajob) = self
+                    .journal
+                    .single::<Option<super::ssd_tier::CacheAttachJob>>(&cajob_path)?
+            {
+                let committed = layout
+                    .cache_attachments
+                    .iter()
+                    .any(|c| c.home_id == cajob.home_id);
+                if committed {
+                    self.journal
+                        .replace(&cajob_path, &None::<super::ssd_tier::CacheAttachJob>)?;
+                } else if let Ok((origin_dev, _u, mount_dir)) =
+                    super::ssd_tier::resolve_cache_origin(pool, &cajob.home_id, &layout)
+                    && super::ssd_tier::teardown_aborted_cache_attach(
+                        pool,
+                        &cajob,
+                        &origin_dev,
+                        &mount_dir,
+                        &layout,
+                    )
+                    .is_ok()
+                {
+                    self.journal
+                        .replace(&cajob_path, &None::<super::ssd_tier::CacheAttachJob>)?;
+                }
+            }
+            let cdjob_path = format!("pools/{pool}/cache-detach-job");
+            if self.journal.exists(&cdjob_path)?
+                && let Some(cdjob) = self
+                    .journal
+                    .single::<Option<super::ssd_tier::CacheDetachJob>>(&cdjob_path)?
+            {
+                let detached = !layout
+                    .cache_attachments
+                    .iter()
+                    .any(|c| c.home_id == cdjob.home_id);
+                if detached {
+                    self.journal
+                        .replace(&cdjob_path, &None::<super::ssd_tier::CacheDetachJob>)?;
                 }
             }
             // M-B3 Blocker 1: reconcile ParityAttachJob AFTER parity sets are assembled & mounted!

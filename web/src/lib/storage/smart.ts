@@ -56,8 +56,23 @@ export type FastMirrorStatus = {
   mounted: boolean;
   writable: boolean;
   degraded: boolean;
+  rebuilding?: boolean;
+  rebuildProgress?: string | null;
   failuresTolerated: number;
   missingSide?: string | null;
+  warning?: string | null;
+  nextAction?: string | null;
+};
+export type CacheRuntimeStatus = {
+  homeId: string;
+  mode: "writeThrough" | "writeBack";
+  ownership: string;
+  mounted: boolean;
+  writable: boolean;
+  degraded: boolean;
+  bypassed: boolean;
+  fenced: boolean;
+  nrDirty?: number | null;
   warning?: string | null;
   nextAction?: string | null;
 };
@@ -75,6 +90,8 @@ type Inventory = {
   paritySetStatus?: ParitySetStatus[];
   fastMirrorHealth?: string;
   fastMirrorStatus?: FastMirrorStatus[];
+  cacheHealth?: string;
+  cacheStatus?: CacheRuntimeStatus[];
   quarantinedReason?: string | null;
   parityQuarantinedReason?: string | null;
   activeIntentJob?: { kind: string; progress: string } | null;

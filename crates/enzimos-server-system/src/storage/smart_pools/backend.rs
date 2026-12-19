@@ -368,7 +368,7 @@ impl Operation {
                                 .as_array()
                                 .is_some_and(|targets| targets.contains(&params["target"]))
                     }
-                    "smart-fast-mirror-replace" => true,
+                    "smart-fast-mirror-replace" | "smart-cache-detach" => true,
                     _ => false,
                 };
                 require(allowed, "repair the degraded pool before ordinary changes")?;
@@ -377,7 +377,7 @@ impl Operation {
                     self.kind == "smart-pool-destroy",
                     "release the empty pool first",
                 )?;
-            } else {
+            } else if self.kind != "smart-cache-detach" {
                 super::activation::writable(id, &layout)?;
                 require(
                     inventory(s, id, &layout, &revision)?["health"] == "ok",
@@ -781,6 +781,104 @@ impl Operation {
                 )?;
             }
             super::ssd_tier::verify_degraded_fast_mirror_for_replace(id, fm, side)?;
+        } else if self.kind == "smart-cache-attach" {
+            s.check_pool_admitted(id)?;
+            require(
+                !super::pool_busy(id) && !s.has_active_job(id)?,
+                "pool is busy with another operation; retry once idle",
+            )?;
+            let home_id = params["homeId"]
+                .as_str()
+                .filter(|v| super::policy::valid_home_id(v))
+                .ok_or_else(|| invalid("invalid cache origin homeId"))?;
+            let _ = super::ssd_tier::resolve_cache_origin(id, home_id, &layout)?;
+            require(
+                !layout.cache_attachments.iter().any(|c| c.home_id == home_id),
+                "SSD cache is already attached to this home",
+            )?;
+            let mode: super::policy::CacheMode =
+                serde_json::from_value(params["mode"].clone()).map_err(invalid)?;
+            if mode == super::policy::CacheMode::WriteBack {
+                require(
+                    super::policy::writeback_cache_enabled(),
+                    "Write-back SSD cache is gated off until qualification passes",
+                )?;
+            }
+            let raw_ssds: Vec<String> =
+                serde_json::from_value(params["cacheMembers"].clone()).map_err(invalid)?;
+            let ssds = super::policy::validate_raw_members(&raw_ssds)?;
+            require(
+                !ssds.is_empty() && ssds.len() <= 2,
+                "SSD cache requires 1 or 2 SSDs",
+            )?;
+            if mode == super::policy::CacheMode::WriteBack {
+                require(
+                    ssds.len() == 2,
+                    "Write-back SSD cache strictly requires 2 mirrored SSDs",
+                )?;
+            }
+            for g in &ssds {
+                let m = layout
+                    .members
+                    .iter()
+                    .find(|m| &m.records_guid == g)
+                    .ok_or_else(|| invalid("unknown cache SSD member"))?;
+                require(
+                    detect_member_media(m) == super::preview::MediaKind::Ssd,
+                    &format!(
+                        "Disk {} is not an SSD and cannot be used for SSD cache",
+                        m.disk.model
+                    ),
+                )?;
+            }
+            let cache_bytes = params["cacheBytes"]
+                .as_u64()
+                .unwrap_or(256 * 1024 * 1024)
+                .max(64 * 1024 * 1024);
+            let block_bytes = params["blockSizeBytes"]
+                .as_u64()
+                .map(|v| v as u32)
+                .unwrap_or(super::policy::DEFAULT_CACHE_BLOCK_BYTES);
+            let mut ledger = s.admission_ledger()?;
+            let j_mib = ledger.default_journal_mib;
+            let origin_int = layout
+                .parity_sets
+                .iter()
+                .find(|ps| ps.home_id == home_id)
+                .map(|ps| ps.members.len())
+                .unwrap_or(0);
+            let blocks = cache_bytes
+                .checked_div(u64::from(block_bytes.max(65536)))
+                .unwrap_or(1)
+                .max(1);
+            ledger.admit_cache(
+                format!("{id}:{home_id}:cache"),
+                super::ledger::CacheAttachmentCharge {
+                    pool: id.to_owned(),
+                    home_id: home_id.to_owned(),
+                    width: ssds.len(),
+                    integrity_mappings: if ssds.len() >= 2 { 2 } else { 0 },
+                    cache_blocks: blocks,
+                    journal_mib: j_mib,
+                    origin_integrity_mappings: origin_int,
+                    writeback: mode == super::policy::CacheMode::WriteBack,
+                },
+            )?;
+        } else if self.kind == "smart-cache-detach" {
+            s.check_pool_admitted(id)?;
+            require(
+                !super::pool_busy(id) && !s.has_active_job(id)?,
+                "pool is busy with another operation; retry once idle",
+            )?;
+            let home_id = params["homeId"]
+                .as_str()
+                .filter(|v| super::policy::valid_home_id(v))
+                .ok_or_else(|| invalid("invalid cache homeId"))?;
+            require(
+                layout.cache_attachments.iter().any(|c| c.home_id == home_id),
+                "no SSD cache is attached to this home",
+            )?;
+            let _ = super::ssd_tier::resolve_cache_origin(id, home_id, &layout)?;
         } else if self.kind == "smart-parity-folder-create" {
             s.check_pool_admitted(id)?;
             require(
@@ -2255,6 +2353,234 @@ impl Operation {
                     "homeId": home_id,
                     "side": side,
                     "replacementMembers": rep,
+                    "generation": r.generation,
+                }));
+            }
+            "smart-cache-attach" => {
+                let _lease = super::acquire_pool_lease(id, self.kind)?;
+                s.check_pool_admitted(id)?;
+                let home_id = params["homeId"]
+                    .as_str()
+                    .filter(|v| super::policy::valid_home_id(v))
+                    .ok_or_else(|| invalid("invalid cache origin homeId"))?
+                    .to_owned();
+                let (origin_dev, origin_uuid, mount_dir) =
+                    super::ssd_tier::resolve_cache_origin(id, &home_id, &layout)?;
+                let mode: super::policy::CacheMode =
+                    serde_json::from_value(params["mode"].clone()).map_err(invalid)?;
+                if mode == super::policy::CacheMode::WriteBack {
+                    require(
+                        super::policy::writeback_cache_enabled(),
+                        "Write-back SSD cache is gated off until qualification passes",
+                    )?;
+                }
+                let raw_ssds: Vec<String> =
+                    serde_json::from_value(params["cacheMembers"].clone()).map_err(invalid)?;
+                let ssds = super::policy::validate_raw_members(&raw_ssds)?;
+                for g in &ssds {
+                    let m = layout
+                        .members
+                        .iter()
+                        .find(|m| &m.records_guid == g)
+                        .ok_or_else(|| invalid("unknown cache SSD member"))?;
+                    require(
+                        detect_member_media(m) == super::preview::MediaKind::Ssd,
+                        &format!(
+                            "Disk {} is not an SSD and cannot be used for SSD cache",
+                            m.disk.model
+                        ),
+                    )?;
+                }
+                let cache_bytes = params["cacheBytes"]
+                    .as_u64()
+                    .unwrap_or(256 * 1024 * 1024)
+                    .max(64 * 1024 * 1024);
+                let block_size_bytes = params["blockSizeBytes"]
+                    .as_u64()
+                    .map(|v| v as u32)
+                    .unwrap_or(super::policy::DEFAULT_CACHE_BLOCK_BYTES);
+                let mut ledger = s.admission_ledger()?;
+                let journal_mib = ledger.default_journal_mib;
+                let ckey = format!("{id}:{home_id}:cache");
+                let origin_int = layout
+                    .parity_sets
+                    .iter()
+                    .find(|ps| ps.home_id == home_id)
+                    .map(|ps| ps.members.len())
+                    .unwrap_or(0);
+                let blocks = cache_bytes
+                    .checked_div(u64::from(block_size_bytes.max(65536)))
+                    .unwrap_or(1)
+                    .max(1);
+                ledger.admit_cache(
+                    ckey.clone(),
+                    super::ledger::CacheAttachmentCharge {
+                        pool: id.to_owned(),
+                        home_id: home_id.clone(),
+                        width: ssds.len(),
+                        integrity_mappings: if ssds.len() >= 2 { 2 } else { 0 },
+                        cache_blocks: blocks,
+                        journal_mib,
+                        origin_integrity_mappings: origin_int,
+                        writeback: mode == super::policy::CacheMode::WriteBack,
+                    },
+                )?;
+                s.save_admission_ledger(&ledger)?;
+                let cajob_path = format!("pools/{id}/cache-attach-job");
+                let mut cajob = super::ssd_tier::CacheAttachJob {
+                    pool: id.to_owned(),
+                    home_id: home_id.clone(),
+                    mode,
+                    cache_members: ssds.iter().cloned().collect(),
+                    cache_bytes,
+                    block_size_bytes,
+                    journal_mib,
+                    lv_tag: format!("ezca-{}", &home_id[..home_id.len().min(12)]),
+                    base_txid: base.txid.clone(),
+                    base_generation: base.generation,
+                    decided: false,
+                };
+                s.journal.replace(&cajob_path, &Some(&cajob))?;
+                pending_guard.arm(id);
+                let attach_res: Result<super::ssd_tier::CacheAttachmentRecord> = (|| {
+                    let rec = super::ssd_tier::provision_and_attach_cache(
+                        id,
+                        &cajob,
+                        &origin_dev,
+                        &origin_uuid,
+                        &mount_dir,
+                        &layout.members,
+                    )?;
+                    super::failpoint("cache-attach-before-commit")?;
+                    Ok(rec)
+                })();
+                let rec = match attach_res {
+                    Ok(r) => r,
+                    Err(e) => {
+                        if super::ssd_tier::teardown_aborted_cache_attach(
+                            id,
+                            &cajob,
+                            &origin_dev,
+                            &mount_dir,
+                            &layout,
+                        )
+                        .is_ok()
+                        {
+                            let _ = s
+                                .journal
+                                .replace(&cajob_path, &None::<super::ssd_tier::CacheAttachJob>);
+                            if let Ok(mut l) = s.admission_ledger() {
+                                l.cache_attachments.remove(&ckey);
+                                let _ = s.save_admission_ledger(&l);
+                            }
+                        }
+                        super::store::set_cached_pool_pending_job(
+                            id,
+                            s.has_active_job(id).unwrap_or(true),
+                        );
+                        return Err(e);
+                    }
+                };
+                let mut next = layout.clone();
+                next.cache_attachments.push(rec);
+                let disks = next
+                    .members
+                    .iter()
+                    .cloned()
+                    .map(RecordDisk::open)
+                    .collect::<Result<Vec<_>>>()?;
+                let r = s.commit(
+                    id,
+                    Some(&base),
+                    enzimos_server_protocol::SmartOperation::SmartPoolGrow,
+                    &digest,
+                    &next,
+                    &disks,
+                )?;
+                cajob.decided = true;
+                s.journal
+                    .replace(&cajob_path, &None::<super::ssd_tier::CacheAttachJob>)?;
+                super::store::set_cached_pool_pending_job(id, s.has_active_job(id).unwrap_or(false));
+                return Ok(json!({
+                    "pool": id,
+                    "homeId": home_id,
+                    "mode": mode,
+                    "generation": r.generation,
+                }));
+            }
+            "smart-cache-detach" => {
+                let _lease = super::acquire_pool_lease(id, self.kind)?;
+                s.check_pool_admitted(id)?;
+                let home_id = params["homeId"]
+                    .as_str()
+                    .filter(|v| super::policy::valid_home_id(v))
+                    .ok_or_else(|| invalid("invalid cache homeId"))?
+                    .to_owned();
+                let ca = layout
+                    .cache_attachments
+                    .iter()
+                    .find(|c| c.home_id == home_id)
+                    .cloned()
+                    .ok_or_else(|| invalid("no SSD cache attached to this home"))?;
+                let (origin_dev, _origin_uuid, mount_dir) =
+                    super::ssd_tier::resolve_cache_origin(id, &home_id, &layout)?;
+                let cdjob_path = format!("pools/{id}/cache-detach-job");
+                let mut cdjob = super::ssd_tier::CacheDetachJob {
+                    pool: id.to_owned(),
+                    home_id: home_id.clone(),
+                    attachment_generation: ca.attachment_generation,
+                    base_txid: base.txid.clone(),
+                    base_generation: base.generation,
+                    phase: super::ssd_tier::CacheDetachPhase::Draining,
+                    decided: false,
+                };
+                s.journal.replace(&cdjob_path, &Some(&cdjob))?;
+                pending_guard.arm(id);
+                if let Err(e) = super::ssd_tier::drain_and_detach_cache(
+                    id,
+                    &ca,
+                    &origin_dev,
+                    &mount_dir,
+                    &layout.members,
+                    &layout,
+                ) {
+                    let _ = s
+                        .journal
+                        .replace(&cdjob_path, &None::<super::ssd_tier::CacheDetachJob>);
+                    super::store::set_cached_pool_pending_job(
+                        id,
+                        s.has_active_job(id).unwrap_or(false),
+                    );
+                    return Err(e);
+                }
+                let mut next = layout.clone();
+                next.cache_attachments.retain(|c| c.home_id != home_id);
+                let disks = next
+                    .members
+                    .iter()
+                    .cloned()
+                    .map(RecordDisk::open)
+                    .collect::<Result<Vec<_>>>()?;
+                let r = s.commit(
+                    id,
+                    Some(&base),
+                    enzimos_server_protocol::SmartOperation::SmartPoolGrow,
+                    &digest,
+                    &next,
+                    &disks,
+                )?;
+                cdjob.decided = true;
+                s.journal
+                    .replace(&cdjob_path, &None::<super::ssd_tier::CacheDetachJob>)?;
+                if let Ok(mut l) = s.admission_ledger() {
+                    l.cache_attachments.remove(&format!("{id}:{home_id}:cache"));
+                    s.save_admission_ledger(&l)?;
+                }
+                super::store::set_cached_pool_pending_job(id, s.has_active_job(id).unwrap_or(false));
+                return Ok(json!({
+                    "pool": id,
+                    "homeId": home_id,
+                    "detached": true,
                     "generation": r.generation,
                 }));
             }
@@ -3962,8 +4288,25 @@ fn inventory(
     } else {
         "ok"
     };
+    let cache_statuses: Vec<super::ssd_tier::CacheRuntimeStatus> = layout
+        .cache_attachments
+        .iter()
+        .filter_map(|ca| {
+            let (_dev, _u, mnt) = super::ssd_tier::resolve_cache_origin(id, &ca.home_id, layout).ok()?;
+            Some(super::ssd_tier::probe_cache_status(id, ca, &mnt, &layout.members))
+        })
+        .collect();
+    let cache_health = if cache_statuses.iter().any(|s| s.fenced) {
+        "fenced"
+    } else if cache_statuses.iter().any(|s| s.bypassed) {
+        "bypassed"
+    } else if cache_statuses.iter().any(|s| s.degraded) {
+        "degraded"
+    } else {
+        "ok"
+    };
     Ok(
-        json!({"name":layout.name,"members":layout.members,"retired":layout.retired,"bindings":layout.areas,"paritySets":layout.parity_sets,"fastMirrors":layout.fast_mirrors,"fastMirrorStatus":fm_statuses,"fastMirrorHealth":fm_health,"cacheAttachments":layout.cache_attachments,"paritySetStatus":parity_statuses,"parityHealth":parity_health,"health":health,"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
+        json!({"name":layout.name,"members":layout.members,"retired":layout.retired,"bindings":layout.areas,"paritySets":layout.parity_sets,"fastMirrors":layout.fast_mirrors,"fastMirrorStatus":fm_statuses,"fastMirrorHealth":fm_health,"cacheAttachments":layout.cache_attachments,"cacheStatus":cache_statuses,"cacheHealth":cache_health,"paritySetStatus":parity_statuses,"parityHealth":parity_health,"health":health,"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
     )
 }
 
@@ -4597,6 +4940,8 @@ pub fn register(
         "smart-parity-folder-create",
         "smart-fast-mirror-folder-create",
         "smart-fast-mirror-replace",
+        "smart-cache-attach",
+        "smart-cache-detach",
         "smart-folder-snapshot",
         "smart-folder-delete",
         "smart-folder-restore-deleted",

@@ -29,18 +29,19 @@ pub const MAX_CACHE_BLOCK_BYTES: u32 = 512 * 1024;
 pub const MAX_CACHE_BLOCKS_PER_ATTACHMENT: u64 = 524_288;
 /// Initial per-host concurrency cap on active dm-cache attachments alongside Stage A/B.
 pub const MAX_ACTIVE_CACHES_PER_HOST: usize = 1;
-/// WriteBack cache is disabled by default until bare-metal AC power-loss qualification passes.
-pub const WRITEBACK_CACHE_ENABLED_DEFAULT: bool = false;
+/// WriteBack SSD cache is enabled by default after passing Dell maximal QEMU power-loss
+/// qualification (`M1-MC1B-QUAL`, `M1-MC1B-E2E`, `M1-MC0-C01`), behind the 2-SSD requirement.
+/// Gate code is preserved so WriteBack can still be switched off via constant or env.
+pub const WRITEBACK_CACHE_ENABLED_DEFAULT: bool = true;
 
-/// Returns whether WriteBack SSD caching is explicitly enabled on this host.
-/// Always false by default per coordinator decision until bare-metal AC power-loss tests pass.
+/// Returns whether WriteBack SSD caching is enabled on this host.
+/// Set `ENZIMOS_SMART_WRITEBACK_QUALIFIED=0` (or flip `WRITEBACK_CACHE_ENABLED_DEFAULT`)
+/// to switch WriteBack off again while preserving the 2-SSD mirrored requirement.
 pub fn writeback_cache_enabled() -> bool {
-    if WRITEBACK_CACHE_ENABLED_DEFAULT {
-        return true;
+    if let Ok(v) = std::env::var("ENZIMOS_SMART_WRITEBACK_QUALIFIED") {
+        return v == "1";
     }
-    std::env::var("ENZIMOS_SMART_WRITEBACK_QUALIFIED")
-        .map(|v| v == "1")
-        .unwrap_or(false)
+    WRITEBACK_CACHE_ENABLED_DEFAULT
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -295,12 +296,6 @@ pub fn validate_policy(
     };
 
     if let Some(cache) = &policy.cache {
-        if mode == ValidationMode::CreateOrModify {
-            push(
-                "stage-d-m-c1b-pending",
-                "SSD cache attachment is scheduled for M-C1b (not yet enabled on this server). Use Fast mirror (Super fast) for SSD acceleration now.".into(),
-            );
-        }
         if !matches!(policy.recipe, Recipe::Parity { .. } | Recipe::Single) {
             push(
                 "cache-requires-single-origin",

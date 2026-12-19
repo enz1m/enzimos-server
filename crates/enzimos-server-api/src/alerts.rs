@@ -1438,6 +1438,7 @@ fn summarize_smart_pools(status: &Value) -> Option<String> {
     let mut fm_degraded = 0usize;
     let mut fm_rebuilding = 0usize;
     let mut fm_replace_needed = 0usize;
+    let mut cache_unhealthy_count = 0usize;
     let attention = pools
         .iter()
         .filter(|p| {
@@ -1461,11 +1462,24 @@ fn summarize_smart_pools(status: &Value) -> Option<String> {
                     }
                 }
             }
+            let mut cache_unhealthy = false;
+            if let Some(caches) = p["inventory"]["cacheStatus"].as_array() {
+                for c in caches {
+                    if c["degraded"].as_bool() == Some(true)
+                        || c["bypassed"].as_bool() == Some(true)
+                        || c["fenced"].as_bool() == Some(true)
+                    {
+                        cache_unhealthy = true;
+                        cache_unhealthy_count += 1;
+                    }
+                }
+            }
             p["repair"].is_object()
                 || p["inventory"]["degraded"].as_bool() == Some(true)
                 || p["inventory"]["quarantined"].as_bool() == Some(true)
                 || p["inventory"]["frozen"].as_bool() == Some(true)
                 || fm_unhealthy
+                || cache_unhealthy
         })
         .count();
     let mut summary = format!(
@@ -1474,6 +1488,11 @@ fn summarize_smart_pools(status: &Value) -> Option<String> {
     if fm_degraded > 0 || fm_rebuilding > 0 || fm_replace_needed > 0 {
         summary.push_str(&format!(
             " (Fast mirrors: {fm_degraded} degraded, {fm_rebuilding} rebuilding, {fm_replace_needed} replace-needed)"
+        ));
+    }
+    if cache_unhealthy_count > 0 {
+        summary.push_str(&format!(
+            " (SSD caches needing attention: {cache_unhealthy_count})"
         ));
     }
     Some(summary)

@@ -521,6 +521,17 @@
       poolNotice = e instanceof Error ? e.message : String(e);
     }
   }
+  async function detachSsdCache(ca: { homeId: string }) {
+    try {
+      await runReviewedOp("smart-cache-detach", {
+        pool: pool.pool,
+        homeId: ca.homeId,
+      });
+      poolNotice = "Drained and detached SSD cache cleanly.";
+    } catch (e) {
+      poolNotice = e instanceof Error ? e.message : String(e);
+    }
+  }
   const revision = $derived(pool.revision?.txid);
   $effect(() => {
     revision;
@@ -622,6 +633,22 @@
         {#if fm.nextAction === "replace-side" && (fm.missingSide === "ssd" || fm.missingSide === "hdd")}
           <button class="recovery" disabled={layoutSubmitting} onclick={() => replaceFastMirrorSide(fm)}>
             Replace {fm.missingSide.toUpperCase()} side
+          </button>
+        {/if}
+      </div>
+    {/each}
+    {#each (i?.cacheStatus ?? []).filter((c) => c.degraded || c.bypassed || c.fenced) as ca (ca.homeId)}
+      <div class="warning">
+        <Icon name="triangle-alert" size={18} />
+        <div>
+          <strong>
+            SSD cache {ca.fenced ? "fenced offline" : ca.bypassed ? "bypassed (write-through)" : "degraded"}.
+          </strong>
+          {#if ca.warning}<div>{ca.warning}</div>{/if}
+        </div>
+        {#if !ca.fenced}
+          <button class="recovery" disabled={layoutSubmitting} onclick={() => detachSsdCache(ca)}>
+            Detach SSD cache
           </button>
         {/if}
       </div>
@@ -735,6 +762,22 @@
         {#if fm.nextAction === "replace-side" && (fm.missingSide === "ssd" || fm.missingSide === "hdd")}
           <button class="recovery" disabled={layoutSubmitting} onclick={() => replaceFastMirrorSide(fm)}>
             Replace {fm.missingSide.toUpperCase()} side
+          </button>
+        {/if}
+      </div>
+    {/each}
+    {#each (i?.cacheStatus ?? []).filter((c) => c.degraded || c.bypassed || c.fenced) as ca (ca.homeId)}
+      <div class="warning">
+        <Icon name="triangle-alert" size={18} />
+        <div>
+          <strong>
+            SSD cache {ca.fenced ? "fenced offline" : ca.bypassed ? "bypassed (write-through)" : "degraded"}.
+          </strong>
+          {#if ca.warning}<div>{ca.warning}</div>{/if}
+        </div>
+        {#if !ca.fenced}
+          <button class="recovery" disabled={layoutSubmitting} onclick={() => detachSsdCache(ca)}>
+            Detach SSD cache
           </button>
         {/if}
       </div>

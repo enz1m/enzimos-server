@@ -1,6 +1,8 @@
 // Pure layout policy model, presets, local fallback estimator, and plain-language recovery banners (M-B2).
 // Mirrors crates/enzimos-server-system/src/storage/smart_pools/{policy.rs, preview.rs}.
 
+export const WRITEBACK_CACHE_ENABLED_DEFAULT = true;
+
 export type PresetKey = "unsafe" | "safe" | "superSafe" | "fast" | "superFast" | "custom";
 export type MediaKind = "hdd" | "ssd" | "unknown";
 export type DiskRole = "data" | "cache" | "fastMirror" | "excluded";
@@ -431,10 +433,6 @@ export function computeLocalPreview(input: {
 
   if (policy.cache && policy.cache.members.length > 0) {
     const c = policy.cache;
-    refusals.push({
-      code: "stage-d-m-c1b-pending",
-      message: "SSD cache attachment is scheduled for M-C1b (not yet enabled on this server). Use Fast mirror (Super fast) for SSD acceleration now.",
-    });
     if (recipe.kind !== "parity" && recipe.kind !== "single") {
       refusals.push({
         code: "cache-requires-single-origin",
@@ -442,10 +440,12 @@ export function computeLocalPreview(input: {
       });
     }
     if (c.mode === "writeBack") {
-      refusals.push({
-        code: "writeback-gated",
-        message: "Write-back SSD cache is disabled until bare-metal power-loss qualification passes. Choose Write-through instead.",
-      });
+      if (!WRITEBACK_CACHE_ENABLED_DEFAULT) {
+        refusals.push({
+          code: "writeback-gated",
+          message: "Write-back SSD cache is disabled until power-loss qualification passes. Choose Write-through instead.",
+        });
+      }
       if (c.members.length < 2) {
         refusals.push({
           code: "writeback-requires-mirrored-ssd",

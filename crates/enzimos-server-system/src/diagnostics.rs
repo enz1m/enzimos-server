@@ -600,6 +600,26 @@ pub fn smart_pools_summary(status: Option<&Value>) -> String {
                     fms.len()
                 ));
             }
+            if let Some(caches) = inv.get("cacheStatus").and_then(Value::as_array)
+                && !caches.is_empty()
+            {
+                let c_deg = caches
+                    .iter()
+                    .filter(|c| c["degraded"].as_bool() == Some(true))
+                    .count();
+                let c_byp = caches
+                    .iter()
+                    .filter(|c| c["bypassed"].as_bool() == Some(true))
+                    .count();
+                let c_fen = caches
+                    .iter()
+                    .filter(|c| c["fenced"].as_bool() == Some(true))
+                    .count();
+                line.push_str(&format!(
+                    "\tssd_caches={}\tssd_cache_degraded={c_deg}\tssd_cache_bypassed={c_byp}\tssd_cache_fenced={c_fen}",
+                    caches.len()
+                ));
+            }
         }
         if let Some(next) = p["nextAction"].as_str() {
             line.push_str(&format!("\tnext_action={next}"));

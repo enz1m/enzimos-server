@@ -216,6 +216,26 @@ function fixture(mode: string): Pool {
             },
           ]
         : undefined,
+      cacheHealth: isMb2Recovery ? "degraded" : isMb2 ? "ok" : undefined,
+      cacheStatus: isMb2
+        ? [
+            {
+              homeId: "a6f6b0575c6fd1e46b5e5f474dcdeaef",
+              mode: "writeBack" as const,
+              ownership: "attached",
+              mounted: true,
+              writable: true,
+              degraded: isMb2Recovery,
+              bypassed: false,
+              fenced: false,
+              nrDirty: isMb2Recovery ? 128 : 0,
+              warning: isMb2Recovery
+                ? "Mirrored SSD cache is running degraded (1 of 2 SSDs present). Drain and detach or replace the missing cache SSD."
+                : null,
+              nextAction: isMb2Recovery ? "drain-or-replace" : null,
+            },
+          ]
+        : undefined,
       activeIntentJob: isMb2Recovery
         ? {
             kind: "smart-folder-device-change",

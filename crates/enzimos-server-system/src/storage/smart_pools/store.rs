@@ -922,6 +922,28 @@ impl Store {
                 Err(_) => return Ok(true),
             }
         }
+        let ca_path = format!("pools/{pool}/cache-attach-job");
+        if self.journal.exists(&ca_path)? {
+            match self
+                .journal
+                .single::<Option<super::ssd_tier::CacheAttachJob>>(&ca_path)
+            {
+                Ok(Some(_)) => return Ok(true),
+                Ok(None) => {}
+                Err(_) => return Ok(true),
+            }
+        }
+        let cd_path = format!("pools/{pool}/cache-detach-job");
+        if self.journal.exists(&cd_path)? {
+            match self
+                .journal
+                .single::<Option<super::ssd_tier::CacheDetachJob>>(&cd_path)
+            {
+                Ok(Some(_)) => return Ok(true),
+                Ok(None) => {}
+                Err(_) => return Ok(true),
+            }
+        }
         Ok(false)
     }
 
