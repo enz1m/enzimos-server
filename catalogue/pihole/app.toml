@@ -29,6 +29,6 @@ reason = "Optional dedicated LAN address on enzimos-lan so Pi-hole can serve DNS
 [services.server]
 image = "docker.io/pihole/pihole:latest@sha256:66c798d79a95c2691f280329c3611dba1746117c61c9f331907ca35a06a52778"
 capabilities = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "KILL", "NET_BIND_SERVICE", "SETGID", "SETUID"]
-environment = { TZ = "{{time_zone}}", FTLCONF_webserver_api_password = "{{secret:admin}}", FTLCONF_dns_port = "5354", FTLCONF_dns_listeningMode = "all", PIHOLE_UID = "{{uid}}", PIHOLE_GID = "{{gid}}" }
+environment = { TZ = "{{time_zone}}", DNSMASQ_USER = "root", FTLCONF_webserver_api_password = "{{secret:admin}}", FTLCONF_dns_port = "5354", FTLCONF_dns_listeningMode = "all", PIHOLE_UID = "{{uid}}", PIHOLE_GID = "{{gid}}" }
 mounts = [{ storage = "data", path = "etc-pihole", target = "/etc/pihole" }]
 healthcheck = { test = ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:80/api/info/login"], start_period_seconds = 90 }

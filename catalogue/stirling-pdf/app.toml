@@ -18,8 +18,8 @@ label = "Settings and logs"
 
 [services.server]
 image = "docker.io/stirlingtools/stirling-pdf:latest@sha256:0f41c2a866925e049394adcc1cd00347501038ee30cacddf4b3a74fb0aae9660"
-user = "{{uid}}:{{gid}}"
-environment = { TZ = "{{time_zone}}", DOCKER_ENABLE_SECURITY = "false" }
+capabilities = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"]
+environment = { TZ = "{{time_zone}}", PUID = "{{uid}}", PGID = "{{gid}}", DOCKER_ENABLE_SECURITY = "false" }
 mounts = [
   { storage = "data", path = "configs", target = "/configs" },
   { storage = "data", path = "logs", target = "/logs" },
