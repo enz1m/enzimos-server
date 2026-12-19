@@ -842,9 +842,28 @@ impl Store {
                     tracing::warn!(pool, home = %set.home_id, %e, "parity set kept offline");
                 }
             }
-            // M-C1a: assemble committed FastMirror sets (healthy OR degraded) and reconcile pending jobs.
+            // M-C1a: assemble committed FastMirror sets (healthy OR degraded) with strict P-12
+            // authority & ledger-charge verification, and reconcile/resume pending replace jobs.
+            let active_ledger = self.admission_ledger().ok();
             for fm in &layout.fast_mirrors {
-                match super::ssd_tier::assemble_fast_mirror_home(pool, fm, &layout.members) {
+                let fm_key = format!("{pool}:{}:fast-mirror", fm.home_id);
+                let charged = active_ledger
+                    .as_ref()
+                    .is_some_and(|l| l.fast_mirrors.contains_key(&fm_key));
+                if !charged {
+                    tracing::error!(
+                        pool,
+                        home = %fm.home_id,
+                        "refusing to assemble FastMirror home missing admission ledger charge"
+                    );
+                    continue;
+                }
+                match super::ssd_tier::assemble_fast_mirror_home(
+                    pool,
+                    fm,
+                    &layout.members,
+                    &self.journal,
+                ) {
                     Ok(true) => {
                         tracing::warn!(
                             pool,
@@ -864,14 +883,18 @@ impl Store {
                     .journal
                     .single::<Option<super::ssd_tier::FastMirrorReplaceJob>>(&fmrjob_path)?
             {
+                let rep_set: std::collections::BTreeSet<String> =
+                    fmrjob.replacement_members.iter().cloned().collect();
                 let committed = layout.fast_mirrors.iter().any(|f| {
                     f.home_id == fmrjob.home_id
                         && if fmrjob.side == "ssd" {
-                            fmrjob.replacement_members.iter().all(|g| f.ssd_side.contains(g))
+                            f.ssd_side == rep_set
                         } else {
-                            fmrjob.replacement_members.iter().all(|g| f.hdd_side.contains(g))
+                            f.hdd_side == rep_set
                         }
                 });
+                let auth_path =
+                    super::ssd_tier::fast_mirror_authority_path(pool, &fmrjob.home_id);
                 if committed {
                     tracing::info!(
                         pool,
@@ -881,12 +904,97 @@ impl Store {
                     );
                     self.journal
                         .replace(&fmrjob_path, &None::<super::ssd_tier::FastMirrorReplaceJob>)?;
+                    let _ = self
+                        .journal
+                        .replace(&auth_path, &None::<super::ssd_tier::FastMirrorAuthority>);
+                } else if fmrjob.phase != super::ssd_tier::FastMirrorReplacePhase::Allocating
+                    || super::ssd_tier::replacement_joined_to_parent_md(pool, &fmrjob)
+                {
+                    tracing::info!(
+                        pool,
+                        home = %fmrjob.home_id,
+                        side = %fmrjob.side,
+                        phase = ?fmrjob.phase,
+                        "resuming interrupted FastMirrorReplaceJob after crash/restart"
+                    );
+                    if let Some(fm) = layout
+                        .fast_mirrors
+                        .iter()
+                        .find(|f| f.home_id == fmrjob.home_id)
+                        .cloned()
+                    {
+                        match super::ssd_tier::resume_fast_mirror_replace_job(
+                            pool,
+                            &fm,
+                            &fmrjob,
+                            &layout.members,
+                        ) {
+                            Ok(()) => {
+                                let mut next = layout.clone();
+                                if let Some(target_fm) = next
+                                    .fast_mirrors
+                                    .iter_mut()
+                                    .find(|f| f.home_id == fmrjob.home_id)
+                                {
+                                    if fmrjob.side == "ssd" {
+                                        target_fm.ssd_side = rep_set.clone();
+                                    } else {
+                                        target_fm.hdd_side = rep_set.clone();
+                                    }
+                                    target_fm.degraded_writer_epoch = false;
+                                }
+                                let disks_res: Result<Vec<RecordDisk>> = next
+                                    .members
+                                    .iter()
+                                    .cloned()
+                                    .map(RecordDisk::open)
+                                    .collect();
+                                if let Ok(disks) = disks_res {
+                                    let resume_digest = super::records::digest(
+                                        format!("resume-fm-replace:{}:{}:{}", pool, fmrjob.home_id, fmrjob.side).as_bytes(),
+                                    );
+                                    let tip = self.history(pool).ok().and_then(|h| h.tip().cloned());
+                                    if let Ok(_r) = self.commit_layout(
+                                        pool,
+                                        tip.as_ref(),
+                                        enzimos_server_protocol::SmartOperation::SmartPoolDiskReplace,
+                                        &resume_digest,
+                                        &next,
+                                        &disks,
+                                    ) {
+                                        self.journal.replace(
+                                            &fmrjob_path,
+                                            &None::<super::ssd_tier::FastMirrorReplaceJob>,
+                                        )?;
+                                        let _ = self.journal.replace(
+                                            &auth_path,
+                                            &None::<super::ssd_tier::FastMirrorAuthority>,
+                                        );
+                                        tracing::info!(
+                                            pool,
+                                            home = %fmrjob.home_id,
+                                            side = %fmrjob.side,
+                                            "resumed FastMirrorReplaceJob verified and committed"
+                                        );
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                tracing::warn!(
+                                    pool,
+                                    home = %fmrjob.home_id,
+                                    %e,
+                                    "resumed FastMirrorReplaceJob did not complete yet; keeping job active"
+                                );
+                            }
+                        }
+                    }
                 } else {
                     tracing::warn!(
                         pool,
                         home = %fmrjob.home_id,
                         side = %fmrjob.side,
-                        "cleaning up uncommitted FastMirrorReplaceJob after crash"
+                        "cleaning up uncommitted Allocating-phase FastMirrorReplaceJob after crash"
                     );
                     if super::ssd_tier::teardown_aborted_fast_mirror_replace(
                         pool,

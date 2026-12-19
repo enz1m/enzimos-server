@@ -844,10 +844,9 @@ impl Store {
             .replace(&format!("pools/{pool}/layout-cache"), &snap);
         invalidate_free_extents(pool);
         cache_layout_snapshot(pool, &revision, layout, now, false);
-        if let Ok(mut ledger) = self.admission_ledger() {
-            ledger.record_pool_coverage(pool, &revision.txid, revision.generation, layout);
-            let _ = self.save_admission_ledger(&ledger);
-        }
+        let mut ledger = self.admission_ledger()?;
+        ledger.record_pool_coverage(pool, &revision.txid, revision.generation, layout);
+        self.save_admission_ledger(&ledger)?;
         Ok(revision)
     }
 

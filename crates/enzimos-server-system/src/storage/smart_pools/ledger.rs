@@ -80,6 +80,10 @@ pub struct PoolCoverage {
     pub generation: u64,
     pub parity: Vec<ParityObligation>,
     pub dedicated_homes: Vec<String>,
+    #[serde(default)]
+    pub fast_mirrors: Vec<String>,
+    #[serde(default)]
+    pub cache_attachments: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -822,6 +826,16 @@ impl AdmissionLedger {
                 },
             )?;
         }
+        let fm_obs: Vec<String> = layout
+            .fast_mirrors
+            .iter()
+            .map(|fm| fm.home_id.clone())
+            .collect();
+        let cache_obs: Vec<String> = layout
+            .cache_attachments
+            .iter()
+            .map(|ca| ca.home_id.clone())
+            .collect();
         trial.pool_coverage.insert(
             pool.to_owned(),
             PoolCoverage {
@@ -829,10 +843,64 @@ impl AdmissionLedger {
                 generation,
                 parity: parity_obs,
                 dedicated_homes: home_obs,
+                fast_mirrors: fm_obs,
+                cache_attachments: cache_obs,
             },
         );
         trial.quarantined_pools.remove(pool);
         trial.parity_quarantined_pools.remove(pool);
+        *self = trial;
+        Ok(())
+    }
+
+    /// Blocker 4 (M-C1a): restore all admitted charges for an offline/degraded pool from the
+    /// prior ledger and verify every home listed in `cov` is accounted for.
+    pub(crate) fn restore_covered_pool_charges(
+        &mut self,
+        pool: &str,
+        prev: &AdmissionLedger,
+        cov: &PoolCoverage,
+    ) -> Result<()> {
+        let mut trial = self.clone();
+        for (k, v) in &prev.mappings {
+            if v.pool == pool && !is_rescue_session_key(k) && !trial.mappings.contains_key(k) {
+                trial.admit_slices(k.clone(), v.clone())?;
+            }
+        }
+        for (fk, fv) in &prev.fast_mirrors {
+            if fv.pool == pool && !trial.fast_mirrors.contains_key(fk) {
+                trial.admit_fast_mirror(fk.clone(), fv.clone())?;
+            }
+        }
+        for (ck, cv) in &prev.cache_attachments {
+            if cv.pool == pool && !trial.cache_attachments.contains_key(ck) {
+                trial.admit_cache(ck.clone(), cv.clone())?;
+            }
+        }
+        for v in prev.dedicated_homes.values() {
+            if v.pool == pool && !trial.dedicated_homes.contains_key(&v.home_id) {
+                trial.admit_dedicated_home(v.clone())?;
+            }
+        }
+        for fm_home in &cov.fast_mirrors {
+            let fm_key = format!("{pool}:{fm_home}:fast-mirror");
+            require(
+                trial.fast_mirrors.contains_key(&fm_key)
+                    && trial.dedicated_homes.contains_key(fm_home),
+                &format!(
+                    "inconsistent pool coverage: FastMirror {fm_home} missing admission charge"
+                ),
+            )?;
+        }
+        for dh in &cov.dedicated_homes {
+            require(
+                trial.dedicated_homes.contains_key(dh),
+                &format!(
+                    "inconsistent pool coverage: dedicated home {dh} missing admission charge"
+                ),
+            )?;
+        }
+        trial.pool_coverage.insert(pool.to_owned(), cov.clone());
         *self = trial;
         Ok(())
     }
@@ -869,9 +937,16 @@ impl AdmissionLedger {
                 home_obs.push(area.fs_uuid.clone());
             }
         }
+        let mut fm_obs = Vec::new();
         for fm in &layout.fast_mirrors {
             home_obs.push(fm.home_id.clone());
+            fm_obs.push(fm.home_id.clone());
         }
+        let cache_obs: Vec<String> = layout
+            .cache_attachments
+            .iter()
+            .map(|ca| ca.home_id.clone())
+            .collect();
         self.pool_coverage.insert(
             pool.to_owned(),
             PoolCoverage {
@@ -879,6 +954,8 @@ impl AdmissionLedger {
                 generation,
                 parity: parity_obs,
                 dedicated_homes: home_obs,
+                fast_mirrors: fm_obs,
+                cache_attachments: cache_obs,
             },
         );
     }
@@ -1256,13 +1333,26 @@ impl Store {
 
                     match parity_res {
                         Ok(parity_obs) => {
+                            let mut full_homes = home_obs.clone();
+                            let mut fm_obs = Vec::new();
+                            for fm in &layout.fast_mirrors {
+                                full_homes.push(fm.home_id.clone());
+                                fm_obs.push(fm.home_id.clone());
+                            }
+                            let cache_obs: Vec<String> = layout
+                                .cache_attachments
+                                .iter()
+                                .map(|ca| ca.home_id.clone())
+                                .collect();
                             parity_trial.pool_coverage.insert(
                                 pool.clone(),
                                 PoolCoverage {
                                     decision_txid: tip.txid,
                                     generation: tip.generation,
                                     parity: parity_obs,
-                                    dedicated_homes: home_obs,
+                                    dedicated_homes: full_homes,
+                                    fast_mirrors: fm_obs,
+                                    cache_attachments: cache_obs,
                                 },
                             );
                             ledger = parity_trial;
@@ -1295,6 +1385,8 @@ impl Store {
                                     generation: tip.generation,
                                     parity: Vec::new(),
                                     dedicated_homes: home_obs,
+                                    fast_mirrors: Vec::new(),
+                                    cache_attachments: Vec::new(),
                                 },
                             );
                             ledger = stage_a_trial;
@@ -1329,6 +1421,22 @@ impl Store {
                                     .or_insert_with(|| hv.clone());
                             }
                         }
+                        for (fk, fv) in &prev.fast_mirrors {
+                            if fv.pool == pool {
+                                ledger
+                                    .fast_mirrors
+                                    .entry(fk.clone())
+                                    .or_insert_with(|| fv.clone());
+                            }
+                        }
+                        for (ck, cv) in &prev.cache_attachments {
+                            if cv.pool == pool {
+                                ledger
+                                    .cache_attachments
+                                    .entry(ck.clone())
+                                    .or_insert_with(|| cv.clone());
+                            }
+                        }
                         if !had_prior && pool_has_live_parity_mappings(&pool) && copied == 0 {
                             ledger.accounting_incomplete = true;
                         }
@@ -1354,28 +1462,11 @@ impl Store {
                         quarantined_pools.insert(pool, reason);
                         continue;
                     }
-                    let mut trial = ledger.clone();
-                    let restore_res: Result<()> = (|| {
-                        for (k, v) in &prev.mappings {
-                            if v.pool == pool
-                                && !is_rescue_session_key(k)
-                                && !trial.mappings.contains_key(k)
-                            {
-                                trial.admit_slices(k.clone(), v.clone())?;
-                            }
-                        }
-                        for v in prev.dedicated_homes.values() {
-                            if v.pool == pool {
-                                trial.admit_dedicated_home(v.clone())?;
-                            }
-                        }
-                        if let Some(c) = cov {
-                            trial.pool_coverage.insert(pool.clone(), c.clone());
-                        }
-                        Ok(())
-                    })();
-                    match restore_res {
-                        Ok(()) => ledger = trial,
+                    let Some(c) = cov else {
+                        unreachable!("covered requires Some(cov)");
+                    };
+                    match ledger.restore_covered_pool_charges(&pool, &prev, c) {
+                        Ok(()) => {}
                         Err(e) => {
                             let iso_ok =
                                 super::activation::isolate_pool(&pool, Some(&self.journal)).is_ok();
@@ -2059,6 +2150,8 @@ mod tests {
                 generation: 1,
                 parity: vec![],
                 dedicated_homes: vec![],
+                fast_mirrors: vec![],
+                cache_attachments: vec![],
             },
         );
         assert_eq!(ledger.steady_mappings(), 14);
@@ -2121,5 +2214,50 @@ mod tests {
         assert_eq!(ledger.steady_mappings(), 14);
         assert!(ledger.pool_coverage.contains_key("healthy"));
         assert!(!ledger.pool_coverage.contains_key("imported"));
+    }
+
+    #[test]
+    fn degraded_restart_preserves_fast_mirror_charges_and_rejects_inconsistent_coverage() {
+        let mut prev = AdmissionLedger::default();
+        let home = "0123456789abcdef0123456789abcdef".to_owned();
+        let key = format!("p1:{home}:fast-mirror");
+        prev.admit_fast_mirror(
+            key.clone(),
+            FastMirrorCharge {
+                pool: "p1".into(),
+                home_id: home.clone(),
+                integrity_mappings: 2,
+                journal_mib: 8,
+            },
+        )
+        .unwrap();
+        let cov = PoolCoverage {
+            decision_txid: "tx-fm-1".into(),
+            generation: 2,
+            parity: vec![],
+            dedicated_homes: vec![home.clone()],
+            fast_mirrors: vec![home.clone()],
+            cache_attachments: vec![],
+        };
+        prev.pool_coverage.insert("p1".into(), cov.clone());
+
+        // Degraded restart restores both FastMirror mappings (2) and dedicated home (1).
+        let mut rebooted = AdmissionLedger::default();
+        rebooted
+            .restore_covered_pool_charges("p1", &prev, &cov)
+            .unwrap();
+        assert_eq!(rebooted.steady_mappings(), 2);
+        assert_eq!(rebooted.dedicated_homes.len(), 1);
+        assert!(rebooted.fast_mirrors.contains_key(&key));
+
+        // Inconsistent coverage (FastMirror listed in cov but missing from prev.fast_mirrors) -> refused!
+        let mut bad_prev = prev.clone();
+        bad_prev.fast_mirrors.remove(&key);
+        let mut rebooted_bad = AdmissionLedger::default();
+        assert!(
+            rebooted_bad
+                .restore_covered_pool_charges("p1", &bad_prev, &cov)
+                .is_err()
+        );
     }
 }

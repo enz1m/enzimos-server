@@ -780,6 +780,7 @@ impl Operation {
                     &format!("Replacement disk {} has wrong media type for Fast mirror {side} side", m.disk.model),
                 )?;
             }
+            super::ssd_tier::verify_degraded_fast_mirror_for_replace(id, fm, side)?;
         } else if self.kind == "smart-parity-folder-create" {
             s.check_pool_admitted(id)?;
             require(
@@ -2181,14 +2182,26 @@ impl Operation {
                     side_bytes,
                     journal_mib,
                     lv_tag: format!("ezfmr-{}", &home_id[..home_id.len().min(12)]),
+                    base_txid: base.txid.clone(),
+                    base_generation: base.generation,
+                    phase: super::ssd_tier::FastMirrorReplacePhase::Allocating,
                     decided: false,
                 };
                 s.journal.replace(&fmrjob_path, &Some(&fmrjob))?;
                 pending_guard.arm(id);
-                if let Err(e) =
-                    super::ssd_tier::replace_fast_mirror_side(id, &fm, &fmrjob, &layout.members)
-                {
-                    if super::ssd_tier::teardown_aborted_fast_mirror_replace(id, &fmrjob, &layout)
+                if let Err(e) = super::ssd_tier::replace_fast_mirror_side(
+                    id,
+                    &fm,
+                    &mut fmrjob,
+                    &layout.members,
+                    &s.journal,
+                    &fmrjob_path,
+                ) {
+                    if fmrjob.phase == super::ssd_tier::FastMirrorReplacePhase::Allocating
+                        && !super::ssd_tier::replacement_joined_to_parent_md(id, &fmrjob)
+                        && super::ssd_tier::teardown_aborted_fast_mirror_replace(
+                            id, &fmrjob, &layout,
+                        )
                         .is_ok()
                     {
                         let _ = s.journal.replace(
@@ -2229,6 +2242,10 @@ impl Operation {
                 fmrjob.decided = true;
                 s.journal
                     .replace(&fmrjob_path, &None::<super::ssd_tier::FastMirrorReplaceJob>)?;
+                let auth_path = super::ssd_tier::fast_mirror_authority_path(id, &home_id);
+                let _ = s
+                    .journal
+                    .replace(&auth_path, &None::<super::ssd_tier::FastMirrorAuthority>);
                 super::store::set_cached_pool_pending_job(id, s.has_active_job(id).unwrap_or(false));
                 return Ok(json!({
                     "pool": id,
