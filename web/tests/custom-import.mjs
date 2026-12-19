@@ -84,6 +84,56 @@ const colliding = convert(`services:
     volumes: ["./a/b:/one", "./a-b:/two"]`);
 assert.deepEqual(colliding.stack.services.app.mounts.map(m => m.source), ["", ""]);
 
+// Reordering on replacement with unambiguous simple names keeps each folder at its destination.
+const reorderedReplace = parse(`services:
+  app:
+    image: busybox:1.37
+    volumes: ["./data:/data", "./config:/config"]`, "Example", "tank", 10, first.stack);
+assert.deepEqual(
+  reorderedReplace.stack.services.app.mounts.map(m => [m.source, m.target]).sort(),
+  [["config", "/config"], ["data", "/data"]]
+);
+
+// Cross-service replacement: moving ./uploads from web to worker must require explicit confirmation naming web.
+const webUploads = convert(`services:
+  web:
+    image: busybox:1.37
+    volumes: ["./uploads:/uploads"]`);
+const workerUploads = parse(`services:
+  worker:
+    image: busybox:1.37
+    volumes: ["./uploads:/work"]`, "Example", "tank", 10, webUploads.stack);
+assert.equal(workerUploads.stack.services.worker.mounts[0].source, "");
+assert.ok(workerUploads.notes.some(n => n.includes("uploads") && n.includes("web") && n.includes("/uploads")));
+
+// Cross-revision ambiguous slug: ./a/b -> ./a-b (and ./a-b -> ./a/b) must require explicit confirmation naming previous owner.
+const slashPrior = convert(`services:
+  app:
+    image: busybox:1.37
+    volumes: ["./a/b:/data"]`);
+assert.equal(slashPrior.stack.services.app.mounts[0].source, "a-b");
+const dashReplace = parse(`services:
+  app:
+    image: busybox:1.37
+    volumes: ["./a-b:/data"]`, "Example", "tank", 10, slashPrior.stack);
+assert.equal(dashReplace.stack.services.app.mounts[0].source, "");
+assert.ok(dashReplace.notes.some(n => n.includes("a-b") && n.includes("app") && n.includes("/data")));
+
+const slashReplace = parse(`services:
+  app:
+    image: busybox:1.37
+    volumes: ["./a/b:/data"]`, "Example", "tank", 10, dashReplace.stack.services.app.mounts[0].source ? dashReplace.stack : {
+  ...slashPrior.stack,
+  services: {
+    app: {
+      ...slashPrior.stack.services.app,
+      mounts: [{ kind: "data", source: "a-b", target: "/data", readOnly: false }],
+    },
+  },
+});
+assert.equal(slashReplace.stack.services.app.mounts[0].source, "");
+assert.ok(slashReplace.notes.some(n => n.includes("a-b") && n.includes("app") && n.includes("/data")));
+
 // Explicit empty command/entrypoint must remain empty, while bare docker run inherits image defaults.
 const bare = convert("docker run busybox:1.37");
 assert.equal(bare.stack.services.app.command, undefined);

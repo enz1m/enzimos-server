@@ -109,6 +109,14 @@ export function parse(raw:string,name:string,pool:string,dataGib=10,previous?:St
     else for(const [k,v] of Object.entries(data.volumes))if(v!==null&&(!map(v)||Object.keys(v).length))errors.push(k+" needs a managed folder without external options.");
   }
   if(!map(data.services))throw Error("Define services with an image.");
+  const priorOwners=new Map<string,{service:string;target:string}>();
+  if(previous){
+    for(const [svc,body] of Object.entries(previous.services)){
+      for(const m of body.mounts){
+        if(m.kind==="data"&&m.source)priorOwners.set(m.source,{service:svc,target:m.target});
+      }
+    }
+  }
   const relCounts=new Map<string,number>();
   const slugSources=new Map<string,Set<string>>();
   const namedSources=new Set<string>();
@@ -193,14 +201,24 @@ export function parse(raw:string,name:string,pool:string,dataGib=10,previous?:St
               const slug=folderSlug(rel);
               const collides=!slug||(slugSources.get(slug)?.size??0)>1||namedSources.has(slug);
               const priorTarget=prior.find(m=>m.target===target);
-              const priorSlug=slug?prior.find(m=>m.kind==="data"&&m.source===slug):undefined;
+              const owner=slug?priorOwners.get(slug):undefined;
+              const ambiguousSlug=rel!==slug||slug.includes("-");
               let folder=slug;
               if(collides){
                 folder="";
                 notes.push(key+" · "+source+" needs an explicit managed folder name. No local files are read.");
-              }else if(previous&&(priorTarget||priorSlug)&&!(priorTarget&&priorTarget.kind==="data"&&priorTarget.source===slug)){
+              }else if(owner&&owner.service!==key){
                 folder="";
-                notes.push(key+" · "+source+" → "+target+" differs from prior mapping. Enter the managed folder name explicitly.");
+                notes.push(key+" · "+source+" would reuse managed folder "+slug+" previously owned by "+owner.service+" ("+owner.target+"). Enter the folder name explicitly to confirm reuse or choose a new name.");
+              }else if(owner&&owner.target!==target){
+                folder="";
+                notes.push(key+" · "+source+" → "+target+" conflicts with managed folder "+slug+" previously owned by "+owner.service+" ("+owner.target+"). Enter the folder name explicitly.");
+              }else if(owner&&ambiguousSlug){
+                folder="";
+                notes.push(key+" · "+source+" maps to "+slug+", which is ambiguous with existing managed folder "+slug+" previously owned by "+owner.service+" ("+owner.target+"). Enter the folder name explicitly to confirm reuse or choose a new name.");
+              }else if(previous&&priorTarget&&!(priorTarget.kind==="data"&&priorTarget.source===slug)){
+                folder="";
+                notes.push(key+" · "+source+" → "+target+" differs from prior mapping ("+priorTarget.kind+" · "+priorTarget.source+"). Enter the managed folder name explicitly.");
               }else{
                 notes.push(key+" · "+source+" maps to managed folder "+folder+". No local files are read.");
               }
