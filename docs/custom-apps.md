@@ -30,7 +30,10 @@ change the last argument to /www for a persistent document root.
   send data to its peers, the host, LAN and internet as routing permits.
 - Docker Hub, ghcr.io and lscr.io are the default registries. Other public
   registries require separate confirmation. Private login, arbitrary token
-  services and redirects to unrelated hosts are unsupported.
+  services and redirects to unrelated hosts on registry API or token requests
+  are unsupported. For the default registries, content-addressed blob downloads
+  may follow credential-free public HTTPS redirects to a public CDN host, and
+  every downloaded blob is verified against its pinned SHA-256 digest.
 - To use macvlan, configure and confirm the managed LAN bridge, reserve an
   IPv4 address outside DHCP and choose a single frontend. Remove host port
   mappings. Every listener on the LAN address may be reachable. Switches

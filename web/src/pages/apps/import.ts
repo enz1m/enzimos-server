@@ -146,7 +146,16 @@ export function parse(raw:string,name:string,pool:string,dataGib=10,previous?:St
             if(!Array.isArray(v)||v.some(x=>typeof x!=="string"))throw Error("Use a list of strings.");
             s[field==="depends_on"?"dependsOn":field]=v;break;
           }
-          case "restart":expect(typeof v==="string"&&["no","always","unless-stopped","on-failure"].includes(v),"Select a supported restart policy.");notes.push(key+" will use supervisor-managed starts. Docker restart is disabled.");break;
+          case "restart":{
+            expect(typeof v==="string"&&["no","always","unless-stopped","on-failure"].includes(v),"Select a supported restart policy.");
+            const detail=v==="no"
+              ?'Unlike "no", the supervisor relaunches the service after a reboot or clean exit until you stop it.'
+              :v==="on-failure"
+                ?'Unlike "on-failure", the supervisor relaunches the service after a clean exit as well as after a reboot until you stop it.'
+                :"The supervisor relaunches the service after a reboot or exit until you stop it.";
+            notes.push(key+" · restart: "+v+" becomes supervisor-managed (Docker restart is disabled). "+detail);
+            break;
+          }
           case "user":expect(["root","0","0:0",0].includes(v as string),"Use the allocated non-root user or explicitly request root.");s.rootUser=true;break;
           case "privileged":expect(typeof v==="boolean","Use true or false.");s.privileged=v===true;break;
           case "network_mode":case "pid":case "ipc":expect(v==="host","Use the private project network and namespaces, or request host access.");s[field==="pid"?"hostPid":field==="ipc"?"hostIpc":"hostNetwork"]=true;break;
