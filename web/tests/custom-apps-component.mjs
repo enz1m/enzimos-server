@@ -35,6 +35,60 @@ try {
   });
 
   const win = new Window({ url: "https://localhost/" });
+  const reviewRequests = [];
+  const sampleApp = {
+    id: "c123",
+    revision: "rev-2",
+    desired: true,
+    previousDefinition: true,
+    status: "running",
+    plan: {
+      id: "c123",
+      full: false,
+      users: { web: 10001 },
+      secret_versions: {},
+      images: {
+        web: {
+          registry: "docker.io",
+          repository: "library/busybox",
+          reference: "1.37",
+          config: "sha256:aaa",
+          manifest: "sha256:bbb",
+          index: "sha256:ccc",
+          entrypoint: [],
+          command: ["sh"],
+          health: false,
+        },
+      },
+      stack: {
+        version: 1,
+        name: "RetainedApp",
+        pool: "tank",
+        dataGib: 10,
+        registries: [],
+        services: {
+          web: {
+            image: "busybox:1.37",
+            environment: {},
+            secrets: [],
+            mounts: [],
+            ports: [],
+            devices: [],
+            dependsOn: [],
+            privileged: false,
+            hostNetwork: false,
+            hostPid: false,
+            hostIpc: false,
+            rootUser: false,
+            memoryMib: 128,
+            pids: 64,
+            cpus: 1,
+            scratchMib: 32,
+          },
+        },
+      },
+    },
+  };
   const globals = {
     window: win,
     document: win.document,
@@ -56,24 +110,65 @@ try {
     MutationObserver: win.MutationObserver,
     requestAnimationFrame: (cb) => setTimeout(cb, 0),
     cancelAnimationFrame: (id) => clearTimeout(id),
-    fetch: async () => ({
-      ok: true,
-      status: 200,
-      headers: { get: () => "application/json" },
-      json: async () => ({
-        apps: [],
+    fetch: async (_url, init) => {
+      const body = init?.body ? JSON.parse(init.body) : {};
+      if (body.action === "custom-review") {
+        reviewRequests.push(body);
+        if (body.previous_definition && !body.confirm_reuse?.includes("uploads")) {
+          const err = {
+            message:
+              "Existing retained data folder requires explicit reuse confirmation: uploads",
+          };
+          return {
+            ok: false,
+            status: 400,
+            headers: { get: () => "application/json" },
+            json: async () => err,
+            text: async () => JSON.stringify(err),
+          };
+        }
+        const ok = {
+          ticket: "t-rollback",
+          revision: "rev-3",
+          plan: {
+            ...sampleApp.plan,
+            stack: {
+              ...sampleApp.plan.stack,
+              services: {
+                web: {
+                  ...sampleApp.plan.stack.services.web,
+                  secrets: ["API_KEY"],
+                  mounts: [
+                    { kind: "data", source: "uploads", target: "/uploads", readOnly: false },
+                  ],
+                },
+              },
+            },
+          },
+          previous: sampleApp.plan,
+        };
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => "application/json" },
+          json: async () => ok,
+          text: async () => JSON.stringify(ok),
+        };
+      }
+      const list = {
+        apps: [sampleApp],
         pools: ["tank"],
         shares: ["media"],
         enabled: true,
-      }),
-      text: async () =>
-        JSON.stringify({
-          apps: [],
-          pools: ["tank"],
-          shares: ["media"],
-          enabled: true,
-        }),
-    }),
+      };
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => "application/json" },
+        json: async () => list,
+        text: async () => JSON.stringify(list),
+      };
+    },
   };
   for (const [k, v] of Object.entries(globals)) {
     Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true });
@@ -174,6 +269,39 @@ try {
   assert.ok(
     !target.textContent.includes("Also contact quay.io"),
     "Changing back to default registry must clear derived registry list"
+  );
+
+  // Return to list mode and test rollback confirmation for a retained folder.
+  button("Cancel").click();
+  flushSync();
+  button("Review previous definition").click();
+  await new Promise((r) => setTimeout(r, 20));
+  flushSync();
+  assert.equal(reviewRequests.length, 1);
+  assert.equal(reviewRequests[0].previous_definition, true);
+  assert.equal("stack" in reviewRequests[0], false);
+  assert.equal("secrets" in reviewRequests[0], false);
+  assert.ok(
+    target.textContent.includes("Explicitly reuse existing retained data folder(s) for rollback: uploads"),
+    "Rollback refusal must offer retained-folder confirmation on the app card"
+  );
+  const rbCheckbox = inputByLabel("Explicitly reuse existing retained data folder(s) for rollback");
+  rbCheckbox.checked = true;
+  rbCheckbox.dispatchEvent(new win.Event("change", { bubbles: true }));
+  flushSync();
+  button("Confirm rollback review").click();
+  await new Promise((r) => setTimeout(r, 20));
+  flushSync();
+  assert.equal(reviewRequests.length, 2);
+  assert.equal(reviewRequests[1].id, "c123");
+  assert.equal(reviewRequests[1].revision, "rev-2");
+  assert.equal(reviewRequests[1].previous_definition, true);
+  assert.deepEqual(reviewRequests[1].confirm_reuse, ["uploads"]);
+  assert.equal("stack" in reviewRequests[1], false);
+  assert.equal("secrets" in reviewRequests[1], false);
+  assert.ok(
+    target.textContent.includes("Review RetainedApp") && target.textContent.includes("API_KEY"),
+    "Confirmed rollback must enter review mode with retained secret and mount"
   );
 
   unmount(app);

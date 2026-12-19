@@ -30,6 +30,8 @@
   let approvedRegistry=$state(false);
   let pendingReuse=$state<string[]>([]);
   let confirmedReuse=$state(false);
+  let rollbackReuse=$state<{id:string;revision:string;folders:string[]}|null>(null);
+  let rollbackConfirmed=$state(false);
   let root=$derived(Object.values(draft.services).some(full));
   let registries=$derived([...new Set(Object.values(draft.services).map(s=>s.image.includes("/")?s.image.split("/")[0]:"").filter(v=>v.includes(".")&&!["ghcr.io","docker.io","lscr.io"].includes(v)))]);
   const send=<T,>(action:string,body={})=>api.automation<T>({action:"custom-"+action,...body});
@@ -48,7 +50,7 @@
     existing=item;
     draft=empty();draft.pool=inventory.pools[0]??"";
     if(item){draft.name=item.plan.stack.name;draft.pool=item.plan.stack.pool;draft.dataGib=item.plan.stack.dataGib;}
-    variableNames={};secrets={};notes=[];raw=code=challenge=error="";accepted=approvedRegistry=deleteData=confirmedReuse=false;pendingReuse=[];review=undefined;mode=next;
+    variableNames={};secrets={};notes=[];raw=code=challenge=error="";accepted=approvedRegistry=deleteData=confirmedReuse=rollbackConfirmed=false;pendingReuse=[];rollbackReuse=null;review=undefined;mode=next;
   }
   function convert(){
     try{
@@ -64,16 +66,26 @@
     const target=item??existing;
     const base=target?{id:target.id,revision:target.revision}:{};
     existing=target;
+    const rollbackMatches=prior&&!!item&&rollbackReuse?.id===item.id&&rollbackReuse?.revision===item.revision&&rollbackConfirmed;
+    const body=item
+      ?{...base,previous_definition:prior,...(rollbackMatches?{confirm_reuse:rollbackReuse!.folders}:{})}
+      :{...base,previous_definition:prior,stack:{...draft,registries:approvedRegistry?registries:[]},secrets,confirm_reuse:confirmedReuse?pendingReuse:[]};
     try{
-      review=await send<Review>("review",{...base,previous_definition:prior,...(item?{}:{stack:{...draft,registries:approvedRegistry?registries:[]},secrets,confirm_reuse:confirmedReuse?pendingReuse:[]})});
-      pendingReuse=[];confirmedReuse=false;
+      review=await send<Review>("review",body);
+      pendingReuse=[];confirmedReuse=false;rollbackReuse=null;rollbackConfirmed=false;
       accepted=false;code=challenge="";mode="review";
     }catch(e){
       const msg=e instanceof Error?e.message:"";
       const prefix="Existing retained data folder requires explicit reuse confirmation: ";
       if(msg.includes(prefix)){
-        pendingReuse=msg.slice(msg.indexOf(prefix)+prefix.length).split(",").map(s=>s.trim()).filter(Boolean);
-        confirmedReuse=false;
+        const folders=msg.slice(msg.indexOf(prefix)+prefix.length).split(",").map(s=>s.trim()).filter(Boolean);
+        if(prior&&item){
+          rollbackReuse={id:item.id,revision:item.revision,folders};
+          rollbackConfirmed=false;
+        }else{
+          pendingReuse=folders;
+          confirmedReuse=false;
+        }
       }
       throw e;
     }
@@ -113,6 +125,12 @@
           {#if item.desired}<Button disabled={busy} onclick={()=>run(()=>change("stop",item))}>Stop</Button>{/if}
           <Button disabled={busy} onclick={()=>{existing=item;deleteData=false;mode="remove";}}>Remove</Button>
         </div>
+        {#if rollbackReuse&&rollbackReuse.id===item.id&&rollbackReuse.revision===item.revision}
+          <div class="line">
+            <label class="line"><input type="checkbox" bind:checked={rollbackConfirmed}/> Explicitly reuse existing retained data folder(s) for rollback: {rollbackReuse.folders.join(", ")}.</label>
+            <Button variant="primary" disabled={busy||!rollbackConfirmed} onclick={()=>run(()=>inspect(item,true))}>Confirm rollback review</Button>
+          </div>
+        {/if}
       </div>
     </Section>
   {:else}
