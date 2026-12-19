@@ -85,7 +85,7 @@ stage_repo() {
     for mod in spl.ko.zst zfs.ko.zst; do
         local entry="usr/lib/modules/$krel/extra/$mod"
         grep -Fxq "$entry" <<<"$zfiles" || { echo "missing $entry in $zpkg" >&2; exit 1; }
-        tar -xOf "$zpkg" "$entry" | zstd -dc | grep -aqF "vermagic=$krel " || { echo "$entry vermagic != $krel" >&2; exit 1; }
+        tar -xOf "$zpkg" "$entry" | zstd -dc | grep -aF "vermagic=$krel " >/dev/null || { echo "$entry vermagic != $krel" >&2; exit 1; }
     done
     echo "repository ready: $(ls "$repo"/*.pkg.tar.zst | wc -l) packages, $(wc -l <"$repo/unsigned.txt") to sign"
 }
