@@ -50,7 +50,7 @@
   }
   function convert(){
     try{
-      const converted=parse(raw,draft.name,draft.pool);
+      const converted=parse(raw,draft.name,draft.pool,existing?.plan.stack);
       draft=converted.stack;notes=converted.notes;
       secrets=Object.fromEntries(Object.keys(draft.services).map(k=>[k,{}]));
       raw=error="";mode="form";

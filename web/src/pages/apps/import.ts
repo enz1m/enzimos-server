@@ -82,7 +82,21 @@ function port(v:unknown):Port{
   if(!/^\d+$/.test(String(published))||!/^\d+$/.test(String(target))||typeof host_ip!=="string"||(protocol!=="tcp"&&protocol!=="udp"))throw Error("Use one numeric port per TCP or UDP mapping.");
   return {published:Number(published),target:Number(target),protocol,hostIp:host_ip};
 }
-export function parse(raw:string,name:string,pool:string){
+function normalizeRelative(source:string){
+  const parts=source.split("/").filter(p=>p&&p!==".");
+  if(parts.some(p=>p===".."))throw Error("Use an explicit folder name without parent traversal.");
+  return parts.join("/");
+}
+function folderSlug(rel:string){
+  const slug=rel.toLowerCase().replace(/[^a-z0-9_-]+/g,"-").replace(/^-+|-+$/g,"").slice(0,48);
+  return /^[a-z0-9][a-z0-9_-]{0,47}$/.test(slug)?slug:"";
+}
+function volumeSource(item:unknown):string|null{
+  if(typeof item==="string")return item.split(":")[0]??null;
+  if(map(item)&&typeof item.source==="string")return item.source;
+  return null;
+}
+export function parse(raw:string,name:string,pool:string,previous?:Stack){
   if(new TextEncoder().encode(raw).length>131072)throw Error("Limit imports to 128 KiB.");
   const notes:string[]=[],errors:string[]=[];
   const data=/^docker\s+run\s/.test(raw.trim())?docker(raw.trim(),notes):compose(raw);
@@ -94,6 +108,29 @@ export function parse(raw:string,name:string,pool:string){
     else for(const [k,v] of Object.entries(data.volumes))if(v!==null&&(!map(v)||Object.keys(v).length))errors.push(k+" needs a managed folder without external options.");
   }
   if(!map(data.services))throw Error("Define services with an image.");
+  const relCounts=new Map<string,number>();
+  const slugSources=new Map<string,Set<string>>();
+  const namedSources=new Set<string>();
+  for(const body of Object.values(data.services)){
+    if(!map(body)||!Array.isArray(body.volumes))continue;
+    for(const item of body.volumes){
+      const src=volumeSource(item);
+      if(!src||src.startsWith("/"))continue;
+      if(src.includes("/")||src==="."){
+        try{
+          const rel=normalizeRelative(src);
+          relCounts.set(rel,(relCounts.get(rel)??0)+1);
+          const slug=folderSlug(rel);
+          if(slug){
+            if(!slugSources.has(slug))slugSources.set(slug,new Set());
+            slugSources.get(slug)!.add(rel);
+          }
+        }catch{ /* reported per-service below */ }
+      }else{
+        namedSources.add(src);
+      }
+    }
+  }
   for(const [key,body] of Object.entries(data.services)){
     if(!map(body)||typeof body.image!=="string"){errors.push(key+" needs an image.");continue;}
     if(!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(key)||["constructor","prototype"].includes(key)){errors.push("Use simple lowercase service names.");continue;}
@@ -115,6 +152,8 @@ export function parse(raw:string,name:string,pool:string){
           case "ports":if(!Array.isArray(v))throw Error("Use a port list.");s.ports=v.map(port);break;
           case "volumes":{
             if(!Array.isArray(v))throw Error("Use a list of explicit mounts.");
+            const prior=previous?.services[key]?.mounts??[];
+            let showedPrior=false;
             for(let item of v){
               if(typeof item==="string"){
                 const [source,target,access,...tail]=item.split(":");
@@ -126,10 +165,36 @@ export function parse(raw:string,name:string,pool:string){
               if(typeof source!=="string"||typeof target!=="string"||typeof read_only!=="boolean"||!(type===undefined||type==="bind"||type==="volume"))throw Error("Choose an explicit bind or managed volume.");
               if(type==="volume"&&source.startsWith("/"))throw Error("Use a named folder.");
               const host=source.startsWith("/");
-              const relative=source.includes("/")&&!host;
-              const folder=relative?key+"-"+(s.mounts.length+1):source;
-              if(relative)notes.push(key+" · "+source+" becomes managed folder "+folder+". No local files are read.");
-              s.mounts.push({kind:host?"host":"data",source:folder,target,readOnly:read_only});
+              const relative=(source.includes("/")||source===".")&&!host;
+              if(!relative){
+                s.mounts.push({kind:host?"host":"data",source,target,readOnly:read_only});
+                continue;
+              }
+              if(prior.length&&!showedPrior){
+                showedPrior=true;
+                notes.push("Prior "+key+" mappings: "+prior.map(m=>m.kind+" · "+m.source+" → "+m.target).join(", ")+".");
+              }
+              const rel=normalizeRelative(source);
+              if((relCounts.get(rel)??0)>1){
+                notes.push(key+" · "+source+" is shared across multiple mounts. Select a Share explicitly so data is not split.");
+                s.mounts.push({kind:"share",source:"",target,readOnly:read_only});
+                continue;
+              }
+              const slug=folderSlug(rel);
+              const collides=!slug||(slugSources.get(slug)?.size??0)>1||namedSources.has(slug);
+              const priorTarget=prior.find(m=>m.target===target);
+              const priorSlug=slug?prior.find(m=>m.kind==="data"&&m.source===slug):undefined;
+              let folder=slug;
+              if(collides){
+                folder="";
+                notes.push(key+" · "+source+" needs an explicit managed folder name. No local files are read.");
+              }else if(previous&&(priorTarget||priorSlug)&&!(priorTarget&&priorTarget.kind==="data"&&priorTarget.source===slug)){
+                folder="";
+                notes.push(key+" · "+source+" → "+target+" differs from prior mapping. Enter the managed folder name explicitly.");
+              }else{
+                notes.push(key+" · "+source+" maps to managed folder "+folder+". No local files are read.");
+              }
+              s.mounts.push({kind:"data",source:folder,target,readOnly:read_only});
             } break;
           }
           case "environment":{

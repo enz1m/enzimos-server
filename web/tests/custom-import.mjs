@@ -23,5 +23,65 @@ for(const raw of [
   "services: {app: {image: a, ports: [{target: 80, mode: host}]}}",
 ]) assert.throws(()=>convert(raw));
 assert.equal(Object.getPrototypeOf(run.stack.services), Object.prototype);
+
+// Relative folder conversion: shared sources must become explicit share selections, never split.
+const shared = convert(`services:
+  web:
+    image: busybox:1.37
+    volumes: ["./uploads:/uploads"]
+  worker:
+    image: busybox:1.37
+    volumes: ["./uploads/:/work"]`);
+assert.equal(shared.stack.services.web.mounts[0].kind, "share");
+assert.equal(shared.stack.services.web.mounts[0].source, "");
+assert.equal(shared.stack.services.worker.mounts[0].kind, "share");
+assert.equal(shared.stack.services.worker.mounts[0].source, "");
+assert.ok(shared.notes.some(n => n.includes("Share")));
+
+// Relative folder conversion: reordering must never swap destinations.
+const first = convert(`services:
+  app:
+    image: busybox:1.37
+    volumes: ["./config:/config", "./data:/data"]`);
+const reordered = convert(`services:
+  app:
+    image: busybox:1.37
+    volumes: ["./data:/data", "./config:/config"]`);
+assert.deepEqual(
+  first.stack.services.app.mounts.map(m => [m.source, m.target]).sort(),
+  [["config", "/config"], ["data", "/data"]]
+);
+assert.deepEqual(
+  reordered.stack.services.app.mounts.map(m => [m.source, m.target]).sort(),
+  [["config", "/config"], ["data", "/data"]]
+);
+
+// Replacement against prior positional mappings must show prior mappings and require explicit mapping.
+const priorStack = {
+  ...first.stack,
+  services: {
+    app: {
+      ...first.stack.services.app,
+      mounts: [
+        { kind: "data", source: "app-1", target: "/config", readOnly: false },
+        { kind: "data", source: "app-2", target: "/data", readOnly: false },
+      ],
+    },
+  },
+};
+const replaced = parse(`services:
+  app:
+    image: busybox:1.37
+    volumes: ["./data:/data", "./config:/config"]`, "Example", "tank", priorStack);
+assert.deepEqual(replaced.stack.services.app.mounts.map(m => m.source), ["", ""]);
+assert.ok(replaced.notes.some(n => n.includes("app-1 → /config") && n.includes("app-2 → /data")));
+
+// Distinct relative sources with colliding slugs require explicit names.
+const colliding = convert(`services:
+  app:
+    image: busybox:1.37
+    volumes: ["./a/b:/one", "./a-b:/two"]`);
+assert.deepEqual(colliding.stack.services.app.mounts.map(m => m.source), ["", ""]);
+
 await import("./custom-apps-component.mjs");
 console.log("Custom import checks passed");
