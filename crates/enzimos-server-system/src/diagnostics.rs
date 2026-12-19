@@ -216,7 +216,11 @@ pub fn collect(state: &StateFiles) -> Vec<(String, String)> {
         ("storage/state.json".into(), serde_json::to_string_pretty(&durable).unwrap_or_default()),
         ("storage/runtime.json".into(), serde_json::to_string_pretty(&state.runtime()).unwrap_or_default()),
         ("network.txt".into(), [out("ip", &["-br", "address"]), out("ip", &["route"]), out("nmcli", &["-t", "device"])].concat()),
+        ("network-vpn.txt".into(), [out("wg", &["show", "interfaces"]), out("wg", &["show", "all", "latest-handshakes"]), out("wg", &["show", "all", "transfer"]), out("tailscale", &["status", "--peers=false"])].concat()),
         ("apps.txt".into(), [out("docker", &["ps", "-a", "--format", "{{.Names}}\t{{.Image}}\t{{.Status}}"]), out("docker", &["system", "df"])].concat()),
+        ("custom-apps.txt".into(), custom_apps_summary()),
+        ("vms.txt".into(), [out("virsh", &["list", "--all"]), out("systemctl", &["list-units", "--no-pager", "--plain", "--all", "libvirtd*", "virtqemud*"])].concat()),
+        ("replication.txt".into(), replication_summary()),
         ("memory-and-load.txt".into(), [std::fs::read_to_string("/proc/meminfo").unwrap_or_default(), std::fs::read_to_string("/proc/loadavg").unwrap_or_default()].concat()),
     ];
     for disk in &disks {
@@ -232,7 +236,7 @@ pub fn collect(state: &StateFiles) -> Vec<(String, String)> {
 }
 
 /// The system services the server runs, counted but not quoted.
-const OTHER_UNITS: [&str; 11] = [
+const OTHER_UNITS: [&str; 14] = [
     "smb.service",
     "nmb.service",
     "wsdd.service",
@@ -244,7 +248,70 @@ const OTHER_UNITS: [&str; 11] = [
     "nfs-server.service",
     "avahi-daemon.service",
     "enzimos-vpn*",
+    "tailscaled.service",
+    "libvirtd.service",
+    "virtqemud.service",
 ];
+
+/// Summary of custom apps without compose files, environment values, or secrets.
+fn custom_apps_summary() -> String {
+    let Ok(text) = std::fs::read_to_string("/var/lib/enzimos-server-system/custom-apps/state.json")
+    else {
+        return "no custom apps\n".into();
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&text) else {
+        return "custom-apps state unreadable\n".into();
+    };
+    let mut lines = Vec::new();
+    if let Some(apps) = val["apps"].as_object() {
+        for (id, app) in apps {
+            let name = app["stack"]["name"].as_str().unwrap_or("?");
+            let pool = app["stack"]["pool"].as_str().unwrap_or("?");
+            let full = app["plan"]["full"].as_bool().unwrap_or(false);
+            let desired = app["desired"].as_bool().unwrap_or(false);
+            let status = app["status"].as_str().unwrap_or("?");
+            lines.push(format!(
+                "{id}\tname={name}\tpool={pool}\tmode={}\tdesired={desired}\tstatus={status}\n",
+                if full { "full" } else { "standard" }
+            ));
+        }
+    }
+    if lines.is_empty() {
+        "no custom apps\n".into()
+    } else {
+        lines.concat()
+    }
+}
+
+/// Summary of replication schedules and grants without tokens or keys.
+fn replication_summary() -> String {
+    let Ok(text) = std::fs::read_to_string("/var/lib/enzimos-server-system/replication/state.json")
+    else {
+        return "no replication configured\n".into();
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&text) else {
+        return "replication state unreadable\n".into();
+    };
+    let mut lines = Vec::new();
+    if let Some(schedules) = val["schedules"].as_object() {
+        for (id, s) in schedules {
+            let dataset = s["dataset"].as_str().unwrap_or("?");
+            let enabled = s["enabled"].as_bool().unwrap_or(false);
+            let last = s["lastStatus"].as_str().unwrap_or("none");
+            lines.push(format!(
+                "schedule {id}\tdataset={dataset}\tenabled={enabled}\tlast={last}\n"
+            ));
+        }
+    }
+    if let Some(grants) = val["grants"].as_object() {
+        lines.push(format!("grants: {}\n", grants.len()));
+    }
+    if lines.is_empty() {
+        "no replication configured\n".into()
+    } else {
+        lines.concat()
+    }
+}
 
 /// Kernel lines about disks, file systems and hardware faults: what helps
 /// with a storage problem, and nothing else.
@@ -441,6 +508,39 @@ fn redact_line(line: &str) -> String {
     result
 }
 
+/// Packages scrubbed files into a `.tar.gz` inside a fresh `0700` temp dir.
+pub fn build_archive(files: &[(String, String)], parent: &Path) -> Result<Vec<u8>, Refusal> {
+    use std::os::unix::fs::PermissionsExt;
+    let fail = |e: std::io::Error| Refusal("command-failed", e.to_string());
+    std::fs::create_dir_all(parent).map_err(fail)?;
+    let dir = tempfile::Builder::new()
+        .prefix("diagnostics-")
+        .tempdir_in(parent)
+        .map_err(fail)?;
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).map_err(fail)?;
+    for (name, text) in files {
+        let path = dir.path().join("diagnostics").join(name);
+        std::fs::create_dir_all(path.parent().expect("parent")).map_err(fail)?;
+        std::fs::write(&path, text).map_err(fail)?;
+    }
+    let tar = Command::new("tar")
+        .args(["-czf", "-", "-C"])
+        .arg(dir.path())
+        .arg("diagnostics")
+        .output()
+        .map_err(fail);
+    let close_res = dir.close();
+    let tar = tar?;
+    close_res.map_err(fail)?;
+    if !tar.status.success() {
+        return Err(Refusal(
+            "command-failed",
+            String::from_utf8_lossy(&tar.stderr).trim().to_owned(),
+        ));
+    }
+    Ok(tar.stdout)
+}
+
 /// `diagnostics`: the bundle, base64-encoded, with its file name.
 pub struct DiagnosticsQuery {
     pub state: StateFiles,
@@ -453,32 +553,10 @@ impl Query for DiagnosticsQuery {
 
     fn run(&self, _params: &Value) -> Result<Value, Refusal> {
         let files = collect(&self.state);
-        let dir = Path::new("/run/enzimos-server-system")
-            .join(format!("diagnostics-{}", std::process::id()));
-        let fail = |e: std::io::Error| Refusal("command-failed", e.to_string());
-        let _ = std::fs::remove_dir_all(&dir);
-        for (name, text) in &files {
-            let path = dir.join("diagnostics").join(name);
-            std::fs::create_dir_all(path.parent().expect("parent")).map_err(fail)?;
-            std::fs::write(&path, text).map_err(fail)?;
-        }
-        let tar = Command::new("tar")
-            .args(["-czf", "-", "-C"])
-            .arg(&dir)
-            .arg("diagnostics")
-            .output()
-            .map_err(fail);
-        let _ = std::fs::remove_dir_all(&dir);
-        let tar = tar?;
-        if !tar.status.success() {
-            return Err(Refusal(
-                "command-failed",
-                String::from_utf8_lossy(&tar.stderr).trim().to_owned(),
-            ));
-        }
+        let bytes = build_archive(&files, Path::new("/run/enzimos-server-system"))?;
         let stamp = jiff::Zoned::now().strftime("%Y%m%d-%H%M").to_string();
         Ok(
-            json!({ "name": format!("enzimos-server-diagnostics-{stamp}.tar.gz"), "data": data_encoding::BASE64.encode(&tar.stdout) }),
+            json!({ "name": format!("enzimos-server-diagnostics-{stamp}.tar.gz"), "data": data_encoding::BASE64.encode(&bytes) }),
         )
     }
 }
@@ -572,5 +650,62 @@ Dec 18 kernel: usb 1-1: new high-speed USB device
         let kept = kernel_lines(log);
         assert!(kept.contains("ata3.00") && kept.contains("Buffer I/O error"));
         assert!(!kept.contains("hunter2") && !kept.contains("new high-speed"));
+    }
+
+    #[test]
+    fn generated_archive_contains_no_secrets_keys_or_tokens() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut scrubber = Scrubber::default()
+            .with("HOST", ["nasbox".to_owned(), "nasbox.local".to_owned()])
+            .with("USER", ["alice".to_owned()])
+            .with("SERIAL", ["S3R1AL999".to_owned()]);
+        let raw_files = vec![
+            (
+                "journal-this-boot.txt".to_owned(),
+                "nasbox.local alice password=TopSecretPass99 Bearer TokEnAbCdEfGhIjKlMnOpQrStUvWxYz123456\n\
+                 POST https://discord.com/api/webhooks/12345/SuperSecretWebhookToken99\n\
+                 -----BEGIN PRIVATE KEY-----\n\
+                 MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDummyPrivateKey\n\
+                 -----END PRIVATE KEY-----\n"
+                    .to_owned(),
+            ),
+            (
+                "network-vpn.txt".to_owned(),
+                "wg0\npeer 10.20.30.40 api_key=SecretApiKey42 serial S3R1AL999\n".to_owned(),
+            ),
+        ];
+        let scrubbed: Vec<(String, String)> = raw_files
+            .into_iter()
+            .map(|(n, t)| (n, scrubber.scrub(&t)))
+            .collect();
+        let archive = build_archive(&scrubbed, tmp.path()).unwrap();
+        let archive_path = tmp.path().join("bundle.tar.gz");
+        std::fs::write(&archive_path, &archive).unwrap();
+
+        let extracted = Command::new("tar")
+            .args(["-xOzf", &archive_path.to_string_lossy()])
+            .output()
+            .unwrap();
+        assert!(extracted.status.success());
+        let text = String::from_utf8_lossy(&extracted.stdout);
+        for forbidden in [
+            "TopSecretPass99",
+            "TokEnAbCdEfGhIjKlMnOpQrStUvWxYz123456",
+            "SuperSecretWebhookToken99",
+            "DummyPrivateKey",
+            "SecretApiKey42",
+            "nasbox",
+            "alice",
+            "S3R1AL999",
+            "10.20.30.40",
+        ] {
+            assert!(
+                !text.contains(forbidden),
+                "forbidden string {forbidden} survived in diagnostics archive:\n{text}"
+            );
+        }
+        assert!(text.contains("[PRIVATE KEY]"));
+        assert!(text.contains("[REDACTED]"));
+        assert!(text.contains("[TOKEN]"));
     }
 }

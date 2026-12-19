@@ -95,7 +95,7 @@
   const askPower = (action: "restart" | "shutdown") => ((power = action), (powerOpen = true));
 
   // Logs.
-  const sources = ["problems", "server", "storage", "shares", "apps", "updates"];
+  const sources = ["problems", "server", "storage", "shares", "network", "apps", "vms", "updates"];
   let source = $state("problems");
   let since = $state("boot");
   let search = $state("");

@@ -1,5 +1,8 @@
 //! Server-wide settings for administrators.
 
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
@@ -123,7 +126,13 @@ async fn set_ups(
     Ok(Json(result?))
 }
 
+const DIAGNOSTICS_COOLDOWN: Duration = Duration::from_secs(15);
+static DIAGNOSTICS_LOCK: LazyLock<tokio::sync::Semaphore> =
+    LazyLock::new(|| tokio::sync::Semaphore::new(1));
+static DIAGNOSTICS_LAST: LazyLock<Mutex<Option<Instant>>> = LazyLock::new(|| Mutex::new(None));
+
 /// `GET /api/v1/settings/diagnostics`: the anonymised support bundle.
+/// Rate-limited to one concurrent build and at most once per 15 seconds.
 async fn diagnostics(
     State(state): State<AppState>,
     Admin(admin): Admin,
@@ -131,6 +140,24 @@ async fn diagnostics(
 ) -> Result<axum::response::Response> {
     use axum::http::{HeaderValue, header};
     use axum::response::IntoResponse;
+    let Ok(_permit) = DIAGNOSTICS_LOCK.try_acquire() else {
+        return Err(Error::too_many(5));
+    };
+    {
+        let mut last = DIAGNOSTICS_LAST.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        if let Some(prev) = *last {
+            let elapsed = now.saturating_duration_since(prev);
+            if elapsed < DIAGNOSTICS_COOLDOWN {
+                let wait = DIAGNOSTICS_COOLDOWN
+                    .saturating_sub(elapsed)
+                    .as_secs()
+                    .max(1);
+                return Err(Error::too_many(wait));
+            }
+        }
+        *last = Some(now);
+    }
     let answer = state.system.query("diagnostics").await?;
     let data = data_encoding::BASE64
         .decode(answer["data"].as_str().unwrap_or_default().as_bytes())

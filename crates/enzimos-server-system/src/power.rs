@@ -88,6 +88,12 @@ fn journal_args(source: &str) -> Option<Vec<&'static str>> {
             "smartd.service",
         ],
         "apps" => &["docker.service", "enzimos-server-ai.service"],
+        "vms" => &["libvirtd.service", "virtqemud.service"],
+        "network" => &[
+            "NetworkManager.service",
+            "wsdd.service",
+            "tailscaled.service",
+        ],
         "updates" => &[
             "enzimos-server-update-recover.service",
             "enzimos-server-update-restart.service",
@@ -161,7 +167,8 @@ impl Query for LogsQuery {
         let out = command
             .output()
             .map_err(|e| Refusal("command-failed", e.to_string()))?;
-        Ok(json!({ "logs": String::from_utf8_lossy(&out.stdout) }))
+        let clean = crate::diagnostics::redact_secrets(&String::from_utf8_lossy(&out.stdout));
+        Ok(json!({ "logs": clean }))
     }
 }
 
