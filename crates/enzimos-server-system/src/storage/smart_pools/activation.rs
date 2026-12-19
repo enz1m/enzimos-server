@@ -1196,6 +1196,55 @@ impl Store {
             let mut active_layout = layout.clone();
             let mut active_tip = self.history(pool).ok().and_then(|h| h.tip().cloned());
 
+            // Single unified origin access/RO policy for ALL Stage D cache & detach-recovery mount paths:
+            // - Parity origins MUST pass explicit admission, Ready/Frozen state, AND parity geometry verification
+            //   (returns None -> leave home offline if admission or geometry failed!).
+            // - Single-leg areas carry the exact same RO rules as ordinary Stage A areas (rescue, writers_active,
+            //   pool degradation, interrupted device change, and verified writability).
+            let resolve_origin_mount_ro = |this: &Self, home_id: &str, cur: &Layout| -> Option<bool> {
+                if let Some(ps) = cur.parity_sets.iter().find(|p| p.home_id == home_id) {
+                    if ps.state != super::records::ParitySetState::Ready
+                        && ps.state != super::records::ParitySetState::Frozen
+                    {
+                        return None;
+                    }
+                    let &parity_ro = parity_ro_homes.get(home_id)?;
+                    if this.check_parity_admitted(pool, home_id).is_err() {
+                        return None;
+                    }
+                    Some(rescue || cur.writers_active.is_some() || parity_ro)
+                } else {
+                    let area = cur.areas.iter().find(|a| {
+                        a.fs_uuid.replace('-', "") == home_id || a.fs_uuid == home_id
+                    })?;
+                    // Never read raw btrfs trees from the bare origin LV while a cache is still
+                    // attached (dirty WriteBack metadata blocks live in the SSD cache, not on the
+                    // bare origin). Check membership presence when attached, and full btrfs probe
+                    // when mounting a detached bare origin.
+                    let is_attached = cur
+                        .cache_attachments
+                        .iter()
+                        .any(|c| c.home_id == home_id);
+                    let area_unwritable = if is_attached {
+                        !area
+                            .legs
+                            .iter()
+                            .all(|id| cur.members.iter().any(|m| &m.records_guid == id))
+                    } else {
+                        probe(pool, cur, area)
+                            .map(|v| !v.status.writable)
+                            .unwrap_or(true)
+                    };
+                    Some(
+                        rescue
+                            || cur.writers_active.is_some()
+                            || degraded(cur)
+                            || interrupted_device_change_areas.contains(&area.fs_uuid)
+                            || area_unwritable,
+                    )
+                }
+            };
+
             let cajob_path = format!("pools/{pool}/cache-attach-job");
             if self.journal.exists(&cajob_path)?
                 && let Some(cajob) = self
@@ -1273,17 +1322,20 @@ impl Store {
                                 && let Ok(sectors) = command("blockdev", &["--getsz", &origin_dev])
                                     .and_then(|s| s.trim().parse::<u64>().map_err(invalid))
                             {
-                                let ro = rescue
-                                    || parity_ro_homes
-                                        .get(&cdjob.home_id)
-                                        .copied()
-                                        .unwrap_or(false);
-                                let _ = super::ssd_tier::mount_bare_origin(
-                                    &origin_dev,
-                                    sectors,
-                                    &mount_dir,
-                                    ro,
-                                );
+                                if let Some(ro) = resolve_origin_mount_ro(self, &cdjob.home_id, &active_layout) {
+                                    let _ = super::ssd_tier::mount_bare_origin(
+                                        &origin_dev,
+                                        sectors,
+                                        &mount_dir,
+                                        ro,
+                                    );
+                                } else {
+                                    tracing::warn!(
+                                        pool,
+                                        home = %cdjob.home_id,
+                                        "leaving detached origin offline: parity admission or geometry gate refused mount"
+                                    );
+                                }
                             }
                         }
                     }
@@ -1347,17 +1399,20 @@ impl Store {
                                                 .remove(&format!("{pool}:{}:cache", ca.home_id));
                                             let _ = self.save_admission_ledger(&l);
                                         }
-                                        let ro = rescue
-                                            || parity_ro_homes
-                                                .get(&ca.home_id)
-                                                .copied()
-                                                .unwrap_or(false);
-                                        let _ = super::ssd_tier::mount_bare_origin(
-                                            &origin_dev,
-                                            ca.origin_sectors,
-                                            &mount_dir,
-                                            ro,
-                                        );
+                                        if let Some(ro) = resolve_origin_mount_ro(self, &ca.home_id, &active_layout) {
+                                            let _ = super::ssd_tier::mount_bare_origin(
+                                                &origin_dev,
+                                                ca.origin_sectors,
+                                                &mount_dir,
+                                                ro,
+                                            );
+                                        } else {
+                                            tracing::warn!(
+                                                pool,
+                                                home = %ca.home_id,
+                                                "leaving detached origin offline after HandedOff recovery: parity admission or geometry gate refused mount"
+                                            );
+                                        }
                                     }
                                 }
                             }
@@ -1469,17 +1524,20 @@ impl Store {
                                                     ));
                                                     let _ = self.save_admission_ledger(&l);
                                                 }
-                                                let ro = rescue
-                                                    || parity_ro_homes
-                                                        .get(&ca.home_id)
-                                                        .copied()
-                                                        .unwrap_or(false);
-                                                let _ = super::ssd_tier::mount_bare_origin(
-                                                    &origin_dev,
-                                                    ca.origin_sectors,
-                                                    &mount_dir,
-                                                    ro,
-                                                );
+                                                if let Some(ro) = resolve_origin_mount_ro(self, &ca.home_id, &active_layout) {
+                                                    let _ = super::ssd_tier::mount_bare_origin(
+                                                        &origin_dev,
+                                                        ca.origin_sectors,
+                                                        &mount_dir,
+                                                        ro,
+                                                    );
+                                                } else {
+                                                    tracing::warn!(
+                                                        pool,
+                                                        home = %ca.home_id,
+                                                        "leaving detached origin offline after suspended-barrier recovery: parity admission or geometry gate refused mount"
+                                                    );
+                                                }
                                             }
                                         }
                                     }
@@ -1554,30 +1612,13 @@ impl Store {
                     );
                     continue;
                 }
-                // Finding 5: carry single-area read-only restrictions into Stage D cache activation,
-                // and for Parity origins, REQUIRE explicit successful parity admission + assembly
-                // (never default a missing/refused parity entry to writable!).
-                let is_parity_origin = active_layout
-                    .parity_sets
-                    .iter()
-                    .any(|p| p.home_id == ca.home_id);
-                let origin_ro = if is_parity_origin {
-                    let Some(&parity_ro) = parity_ro_homes.get(&ca.home_id) else {
-                        tracing::error!(
-                            pool,
-                            home = %ca.home_id,
-                            "refusing to assemble Stage D cache over parity set that failed admission or geometry verification"
-                        );
-                        continue;
-                    };
-                    rescue || active_layout.writers_active.is_some() || parity_ro
-                } else {
-                    let area_ro = active_layout
-                        .areas
-                        .iter()
-                        .find(|a| a.fs_uuid.replace('-', "") == ca.home_id || a.fs_uuid == ca.home_id)
-                        .is_some_and(|a| interrupted_device_change_areas.contains(&a.fs_uuid));
-                    rescue || active_layout.writers_active.is_some() || area_ro
+                let Some(origin_ro) = resolve_origin_mount_ro(self, &ca.home_id, &active_layout) else {
+                    tracing::error!(
+                        pool,
+                        home = %ca.home_id,
+                        "refusing to assemble Stage D cache over origin that failed admission or geometry verification"
+                    );
+                    continue;
                 };
                 let resolved =
                     super::ssd_tier::resolve_cache_origin(pool, &ca.home_id, &active_layout);

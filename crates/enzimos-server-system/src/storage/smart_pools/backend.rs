@@ -2691,18 +2691,27 @@ impl Operation {
                     l.cache_attachments.remove(&format!("{id}:{home_id}:cache"));
                     s.save_admission_ledger(&l)?;
                 }
-                let bare_ro = layout.writers_active.is_some()
-                    || layout
-                        .parity_sets
-                        .iter()
-                        .find(|p| p.home_id == home_id)
-                        .is_some_and(|p| p.state != super::records::ParitySetState::Ready);
-                super::ssd_tier::mount_bare_origin(
-                    &origin_dev,
-                    ca.origin_sectors,
-                    &mount_dir,
-                    bare_ro,
-                )?;
+                // Check parity admission & unified degradation/RO policy before mounting bare origin!
+                let parity_origin = next.parity_sets.iter().find(|p| p.home_id == home_id);
+                let can_mount_bare = match parity_origin {
+                    Some(ps) => {
+                        (ps.state == super::records::ParitySetState::Ready
+                            || ps.state == super::records::ParitySetState::Frozen)
+                            && s.check_parity_admitted(id, &home_id).is_ok()
+                    }
+                    None => true,
+                };
+                if can_mount_bare {
+                    let bare_ro = next.writers_active.is_some()
+                        || super::activation::degraded(&next)
+                        || parity_origin.is_some_and(|p| p.state != super::records::ParitySetState::Ready);
+                    super::ssd_tier::mount_bare_origin(
+                        &origin_dev,
+                        ca.origin_sectors,
+                        &mount_dir,
+                        bare_ro,
+                    )?;
+                }
                 super::store::set_cached_pool_pending_job(id, s.has_active_job(id).unwrap_or(false));
                 return Ok(json!({
                     "pool": id,
@@ -4419,6 +4428,7 @@ fn inventory(
         .cache_attachments
         .iter()
         .filter_map(|ca| {
+            let _ = super::ssd_tier::record_live_cache_mirror_authority(id, ca, &s.journal);
             let (_dev, _u, mnt) = super::ssd_tier::resolve_cache_origin(id, &ca.home_id, layout).ok()?;
             Some(super::ssd_tier::probe_cache_status(id, ca, &mnt, &layout.members))
         })

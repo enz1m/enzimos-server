@@ -204,19 +204,58 @@ pub fn cache_authority_path(pool: &str, home_id: &str) -> String {
     format!("pools/{pool}/cache-authority-{home_id}")
 }
 
-/// Pure P-12 validator for assembling a 2-SSD mirrored Stage D cache with only 1 surviving leg.
-/// Returns `Ok(Some(new_auth))` when the sole survivor is explicitly adjudicated and requires
-/// durable authority persistence BEFORE mounting degraded RW, `Ok(None)` when already authorized,
-/// or `Err` (FENCE) when the lone returning leg is stale/fenced or un-adjudicated!
+/// Returns true ONLY if `mdadm --examine` proves this disk is an active member of its own slot
+/// (`Active device 0` or `Active device 1`) AND the peer slot is explicitly marked failed/missing (`.`).
+///
+/// Rejects full active state (`AA` / `rr`) as Ambiguous and rejects failed/faulty/spare roles
+/// (`faulty`, `spare`, or own slot marked `.` in `Array State`).
+fn is_sole_active_degraded_survivor(examine: &MdExamineInfo) -> bool {
+    let Some(role_str) = examine.device_role.strip_prefix("Active device ") else {
+        return false;
+    };
+    let Ok(role) = role_str.trim().parse::<usize>() else {
+        return false;
+    };
+    if role >= 2 {
+        return false;
+    }
+    let bytes = examine.array_state.as_bytes();
+    if bytes.len() != 2 {
+        return false;
+    }
+    let self_ch = bytes[role].to_ascii_lowercase();
+    let peer_ch = bytes[1 - role].to_ascii_lowercase();
+    matches!(self_ch, b'a' | b'r') && peer_ch == b'.'
+}
+
+/// Pure P-12 authority validator for a 2-SSD mirrored Stage D cache when only 1 SSD is present.
+/// - If durable `CacheMirrorAuthority` exists for `ca.attachment_generation`, ONLY the recorded
+///   `authoritative_member` may assemble; the `fenced_peer_member` is strictly REFUSED.
+/// - If NO durable authority exists, an unrecorded singleton is ONLY accepted if its own superblock
+///   proves it is the sole active degraded survivor (`Active device <role>` with its own slot `A`/`R`
+///   and the peer slot `.`) AND its peer was adjudicated retired. Any disk claiming full array state
+///   (`AA`/`rr`) OR marked faulty/inactive in its own slot is ALWAYS Ambiguous/Stale and REFUSED.
 pub fn validate_cache_mirror_survivor(
     ca: &CacheAttachmentRecord,
     surviving_guid: &str,
+    examine: &MdExamineInfo,
     existing_authority: Option<&CacheMirrorAuthority>,
     retired_members: &BTreeSet<String>,
 ) -> Result<Option<CacheMirrorAuthority>> {
     require(
         ca.cache_members.len() == 2 && ca.cache_members.contains(surviving_guid),
         "validate_cache_mirror_survivor requires a 2-SSD cache and a member survivor",
+    )?;
+    let expected_uuid = ca
+        .cache_array_uuid
+        .as_deref()
+        .ok_or_else(|| unavailable("missing cache_array_uuid for 2-SSD mirrored cache"))?;
+    require(
+        examine.array_uuid == expected_uuid,
+        &format!(
+            "P-12 fence: cache mirror leg {surviving_guid} Array UUID mismatch (got {}, expected {expected_uuid})",
+            examine.array_uuid
+        ),
     )?;
     let peer_guid = ca
         .cache_members
@@ -235,8 +274,16 @@ pub fn validate_cache_mirror_survivor(
         )?;
         return Ok(None);
     }
-    // No authority yet for this generation: require explicit owner adjudication (peer in retired)
-    // before promoting the sole survivor to authoritative degraded writer!
+    // Unrecorded singleton MUST prove in its own superblock that it is the sole active degraded
+    // survivor (own slot active A/R, peer slot `.`). Full active (`AA`/`rr`) or failed/faulty self
+    // (`.A` for slot 0, `faulty`, `spare`) is ALWAYS Ambiguous/Stale and REFUSED!
+    require(
+        is_sole_active_degraded_survivor(examine),
+        &format!(
+            "P-12 Ambiguous/Stale fence: unrecorded cache SSD singleton {surviving_guid} (role='{}', array_state='{}') is not a sole active degraded survivor; refusing to promote",
+            examine.device_role, examine.array_state
+        ),
+    )?;
     require(
         retired_members.contains(peer_guid),
         &format!(
@@ -1874,15 +1921,15 @@ fn examine_side_readonly(backing: &str, tmp_name: &str) -> Result<MdExamineInfo>
     res
 }
 
-/// Detect live degradation on an already-running FastMirror md array and immediately
-/// persist `FastMirrorAuthority` for the single active `in_sync` surviving side (Blocker #1).
-pub(super) fn record_live_fast_mirror_authority(
-    pool: &str,
-    fm: &FastMirrorRecord,
-    journal: &super::journal::Journal,
-) -> Result<Option<FastMirrorAuthority>> {
-    let md_path = fast_mirror_md_path(pool, &fm.home_id);
-    let Ok(real_md) = std::fs::canonicalize(&md_path) else {
+/// Shared live-degradation detector for 2-leg RAID1 mirrors (used by both Stage C FastMirror
+/// and Stage D 2-SSD Cache RAID1). Returns `Some(0)` if `leg0_map` is the sole active `in_sync`
+/// survivor on a degraded md array, `Some(1)` if `leg1_map` is the sole survivor, or `None`.
+fn detect_live_md_degraded_survivor(
+    md_path: &str,
+    leg0_map: &str,
+    leg1_map: &str,
+) -> Result<Option<usize>> {
+    let Ok(real_md) = std::fs::canonicalize(md_path) else {
         return Ok(None);
     };
     let Some(md_kname) = real_md.file_name().and_then(|s| s.to_str()) else {
@@ -1906,21 +1953,38 @@ pub(super) fn record_live_fast_mirror_authority(
         return Ok(None);
     }
     let surv_k = &active[0].kname;
+    let k0 = std::fs::canonicalize(leg0_map)
+        .ok()
+        .and_then(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()));
+    let k1 = std::fs::canonicalize(leg1_map)
+        .ok()
+        .and_then(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()));
+    if k0.as_deref() == Some(surv_k.as_str()) {
+        Ok(Some(0))
+    } else if k1.as_deref() == Some(surv_k.as_str()) {
+        Ok(Some(1))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Detect live degradation on an already-running FastMirror md array and immediately
+/// persist `FastMirrorAuthority` for the single active `in_sync` surviving side (Blocker #1).
+pub(super) fn record_live_fast_mirror_authority(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    journal: &super::journal::Journal,
+) -> Result<Option<FastMirrorAuthority>> {
+    let md_path = fast_mirror_md_path(pool, &fm.home_id);
     let ssd_map = format!("/dev/mapper/{}", fast_mirror_integrity_name(pool, &fm.home_id, "ssd"));
     let hdd_map = format!("/dev/mapper/{}", fast_mirror_integrity_name(pool, &fm.home_id, "hdd"));
-    let ssd_k = std::fs::canonicalize(&ssd_map)
-        .ok()
-        .and_then(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()));
-    let hdd_k = std::fs::canonicalize(&hdd_map)
-        .ok()
-        .and_then(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()));
-    let (auth_side, fenced_peer): (&str, Vec<String>) = if ssd_k.as_deref() == Some(surv_k.as_str())
-    {
-        ("ssd", fm.hdd_side.iter().cloned().collect())
-    } else if hdd_k.as_deref() == Some(surv_k.as_str()) {
-        ("hdd", fm.ssd_side.iter().cloned().collect())
-    } else {
+    let Some(surv_idx) = detect_live_md_degraded_survivor(&md_path, &ssd_map, &hdd_map)? else {
         return Ok(None);
+    };
+    let (auth_side, fenced_peer): (&str, Vec<String>) = if surv_idx == 0 {
+        ("ssd", fm.hdd_side.iter().cloned().collect())
+    } else {
+        ("hdd", fm.ssd_side.iter().cloned().collect())
     };
     let auth_path = fast_mirror_authority_path(pool, &fm.home_id);
     let existing: Option<FastMirrorAuthority> = if journal.exists(&auth_path)? {
@@ -1940,6 +2004,55 @@ pub(super) fn record_live_fast_mirror_authority(
     let new_auth = FastMirrorAuthority {
         authoritative_side: auth_side.to_owned(),
         fenced_peer_members: fenced_peer,
+        degraded_writer_epoch: next_epoch,
+    };
+    journal.replace(&auth_path, &Some(&new_auth))?;
+    Ok(Some(new_auth))
+}
+
+/// Detect live degradation on an already-running 2-SSD Stage D cache RAID1 array and immediately
+/// persist `CacheMirrorAuthority` for the single active `in_sync` surviving SSD (shared P-12 engine).
+pub(super) fn record_live_cache_mirror_authority(
+    pool: &str,
+    ca: &CacheAttachmentRecord,
+    journal: &super::journal::Journal,
+) -> Result<Option<CacheMirrorAuthority>> {
+    if ca.cache_members.len() != 2 {
+        return Ok(None);
+    }
+    let members_vec: Vec<&String> = ca.cache_members.iter().collect();
+    let md_path = cache_md_path(pool, &ca.home_id);
+    let leg0_map = format!("/dev/mapper/{}", cache_integrity_name(pool, &ca.home_id, 0));
+    let leg1_map = format!("/dev/mapper/{}", cache_integrity_name(pool, &ca.home_id, 1));
+    let Some(surv_idx) = detect_live_md_degraded_survivor(&md_path, &leg0_map, &leg1_map)? else {
+        return Ok(None);
+    };
+    let (auth_guid, fenced_guid) = if surv_idx == 0 {
+        (members_vec[0].clone(), members_vec[1].clone())
+    } else {
+        (members_vec[1].clone(), members_vec[0].clone())
+    };
+    let auth_path = cache_authority_path(pool, &ca.home_id);
+    let existing: Option<CacheMirrorAuthority> = if journal.exists(&auth_path)? {
+        journal.single(&auth_path)?
+    } else {
+        None
+    };
+    if let Some(ref ex) = existing
+        && ex.attachment_generation == ca.attachment_generation
+        && ex.authoritative_member == auth_guid
+        && ex.fenced_peer_member == fenced_guid
+    {
+        return Ok(existing);
+    }
+    let next_epoch = existing
+        .as_ref()
+        .filter(|a| a.attachment_generation == ca.attachment_generation)
+        .map_or(1, |a| a.degraded_writer_epoch.saturating_add(1));
+    let new_auth = CacheMirrorAuthority {
+        attachment_generation: ca.attachment_generation,
+        authoritative_member: auth_guid,
+        fenced_peer_member: fenced_guid,
         degraded_writer_epoch: next_epoch,
     };
     journal.replace(&auth_path, &Some(&new_auth))?;
@@ -3287,9 +3400,25 @@ fn reconstruct_cache_offline(
         !present_lvs.is_empty(),
         "no verified cache SSD LVs present for cache reconstruction",
     )?;
+    // Record live degradation immediately if the 2-SSD md array is already running degraded!
+    if ca.cache_members.len() == 2 {
+        let _ = record_live_cache_mirror_authority(pool, ca, journal);
+    }
     // P-12 authority gate for 2-SSD mirrored cache with 1 surviving leg:
-    // ALWAYS enforced (even if a live target already exists!) and persisted BEFORE degraded mount!
+    // ALWAYS enforced (even if a live target already exists!) using shared parse_md_examine +
+    // validate_cache_mirror_survivor, and persisted BEFORE degraded mount!
     if ca.cache_members.len() == 2 && present_lvs.len() == 1 {
+        let (idx, ref surv_guid, ref surv_lv) = present_lvs[0];
+        let iname = cache_integrity_name(pool, &ca.home_id, idx);
+        let map = format!("/dev/mapper/{iname}");
+        if !Path::new(&map).try_exists().unwrap_or(false) {
+            super::linux::command(
+                "integritysetup",
+                &["open", "--buffer-sectors", "128", surv_lv, &iname],
+            )?;
+        }
+        let ex_out = super::linux::command("mdadm", &["--examine", &map])?;
+        let ex_info = parse_md_examine(&ex_out)?;
         let auth_path = cache_authority_path(pool, &ca.home_id);
         let existing_auth = if journal.exists(&auth_path)? {
             journal.single::<Option<CacheMirrorAuthority>>(&auth_path)?
@@ -3298,7 +3427,8 @@ fn reconstruct_cache_offline(
         };
         if let Some(new_auth) = validate_cache_mirror_survivor(
             ca,
-            &present_lvs[0].1,
+            surv_guid,
+            &ex_info,
             existing_auth.as_ref(),
             &retired_set,
         )? {
@@ -3637,7 +3767,34 @@ pub fn reclaim_cache_lvs_guarded(
     Ok(())
 }
 
-/// Mount bare origin after durable CleanHandoff or Bypassed commit.
+/// Enforce `ro` on an already-mounted filesystem; if `remount,ro` fails, immediately withdraw
+/// the writable mount via `umount` and verify unmounted (fail closed — never leave `rw` in place!).
+fn enforce_mount_readonly_or_withdraw(mount_dir: &str) -> Result<()> {
+    let opts = super::linux::command("findmnt", &["-rn", "-o", "OPTIONS", "--mountpoint", mount_dir])?;
+    if opts.trim().split(',').any(|o| o == "ro") {
+        return Ok(());
+    }
+    let remount_ok = super::linux::command("mount", &["-o", "remount,ro", mount_dir]).is_ok()
+        && super::linux::command("findmnt", &["-rn", "-o", "OPTIONS", "--mountpoint", mount_dir])
+            .is_ok_and(|o| o.trim().split(',').any(|k| k == "ro"));
+    if remount_ok {
+        return Ok(());
+    }
+    // Remount failed: withdraw rw mount completely and verify withdrawal!
+    super::linux::command("umount", &[mount_dir])?;
+    let still_mounted = super::linux::command("findmnt", &["-rn", "-o", "SOURCE", "--mountpoint", mount_dir])
+        .is_ok_and(|o| !o.trim().is_empty());
+    require(
+        !still_mounted,
+        &format!("failed to transition {mount_dir} to read-only AND failed to withdraw mount"),
+    )?;
+    Err(unavailable(format!(
+        "failed to remount {mount_dir} read-only; withdrew mount to preserve safety"
+    )))
+}
+
+/// Mount bare origin after durable CleanHandoff or Bypassed commit, enforcing `read_only`
+/// even when the bare origin is already mounted!
 pub fn mount_bare_origin(
     origin_dev: &str,
     origin_sectors: u64,
@@ -3646,6 +3803,9 @@ pub fn mount_bare_origin(
 ) -> Result<()> {
     verify_origin_healthy(origin_dev, origin_sectors)?;
     if verify_mount_source(mount_dir, origin_dev).unwrap_or(false) {
+        if read_only {
+            enforce_mount_readonly_or_withdraw(mount_dir)?;
+        }
         return Ok(());
     }
     std::fs::create_dir_all(mount_dir).map_err(unavailable)?;
@@ -3717,24 +3877,10 @@ pub(super) fn assemble_cache_home(
                 let st_out = super::linux::command("dmsetup", &["status", &dm_name])?;
                 let st = parse_dm_cache_status(&st_out)?;
                 st.verify_active_mode(ca.mode)?;
-                // Finding 5: NEVER ignore a positive read_only decision when reusing an existing rw mount!
+                // Finding 5: NEVER ignore a positive read_only decision when reusing an existing rw mount;
+                // verify withdrawal if remount fails!
                 if read_only {
-                    let opts = super::linux::command(
-                        "findmnt",
-                        &["-rn", "-o", "OPTIONS", "--mountpoint", mount_dir],
-                    )?;
-                    let is_ro = opts.trim().split(',').any(|o| o == "ro");
-                    if !is_ro {
-                        super::linux::command("mount", &["-o", "remount,ro", mount_dir])?;
-                        let after = super::linux::command(
-                            "findmnt",
-                            &["-rn", "-o", "OPTIONS", "--mountpoint", mount_dir],
-                        )?;
-                        require(
-                            after.trim().split(',').any(|o| o == "ro"),
-                            &format!("failed to transition live cache mount {mount_dir} to read-only"),
-                        )?;
-                    }
+                    enforce_mount_readonly_or_withdraw(mount_dir)?;
                 }
                 return Ok(CacheAssembleOutcome::Attached {
                     degraded: verified_present < ca.cache_members.len(),
@@ -4529,27 +4675,66 @@ mod tests {
         );
         let ssd_a = "00000000-0000-0000-0000-00000000000a";
         let ssd_b = "00000000-0000-0000-0000-00000000000b";
+        let array_uuid = "00000000-0000-0000-0000-00000000000c";
+        let ex_full_aa = MdExamineInfo {
+            array_uuid: array_uuid.into(),
+            events: 10,
+            state: "clean".into(),
+            array_state: "AA".into(),
+            device_role: "Active device 0".into(),
+        };
+        let ex_degraded_dot_a = MdExamineInfo {
+            array_uuid: array_uuid.into(),
+            events: 15,
+            state: "clean".into(),
+            array_state: ".A".into(),
+            device_role: "Active device 1".into(),
+        };
         let empty_retired = BTreeSet::new();
-
-        // 1) Neither peer retired and no prior authority -> FENCE!
-        assert!(validate_cache_mirror_survivor(&ca, ssd_b, None, &empty_retired).is_err());
-
-        // 2) SSD A adjudicated retired -> SSD B promoted to authoritative degraded writer!
         let retired_a = BTreeSet::from([ssd_a.to_owned()]);
-        let new_auth = validate_cache_mirror_survivor(&ca, ssd_b, None, &retired_a)
+        let retired_b = BTreeSet::from([ssd_b.to_owned()]);
+
+        // 1) Unrecorded singleton with full AA + peer NOT retired -> FENCE!
+        assert!(validate_cache_mirror_survivor(&ca, ssd_a, &ex_full_aa, None, &empty_retired).is_err());
+
+        // 2) CRITICAL FIRST-DECISION CASE: stale SSD A with full AA EVEN AFTER owner retires SSD B -> STRICTLY FENCED AS AMBIGUOUS!
+        assert!(validate_cache_mirror_survivor(&ca, ssd_a, &ex_full_aa, None, &retired_b).is_err());
+
+        // 2b) CRITICAL FAILED-SELF CASE: SSD A failed in md (slot 0 is `.` in `.A` or role is `faulty`/`spare`) -> STRICTLY FENCED!
+        let ex_failed_self_slot0 = MdExamineInfo {
+            array_uuid: array_uuid.into(),
+            events: 12,
+            state: "clean".into(),
+            array_state: ".A".into(),
+            device_role: "Active device 0".into(),
+        };
+        let ex_faulty_role = MdExamineInfo {
+            array_uuid: array_uuid.into(),
+            events: 12,
+            state: "clean".into(),
+            array_state: ".A".into(),
+            device_role: "faulty".into(),
+        };
+        assert!(validate_cache_mirror_survivor(&ca, ssd_a, &ex_failed_self_slot0, None, &retired_b).is_err());
+        assert!(validate_cache_mirror_survivor(&ca, ssd_a, &ex_faulty_role, None, &retired_b).is_err());
+
+        // 3) Degraded survivor SSD B (.A) with peer NOT yet retired -> FENCE until adjudication!
+        assert!(validate_cache_mirror_survivor(&ca, ssd_b, &ex_degraded_dot_a, None, &empty_retired).is_err());
+
+        // 4) Degraded survivor SSD B (.A) after SSD A adjudicated retired -> promoted to authoritative degraded writer!
+        let new_auth = validate_cache_mirror_survivor(&ca, ssd_b, &ex_degraded_dot_a, None, &retired_a)
             .unwrap()
             .expect("must return new authority to persist before degraded writes");
         assert_eq!(new_auth.authoritative_member, ssd_b);
         assert_eq!(new_auth.fenced_peer_member, ssd_a);
 
-        // 3) Authoritative SSD B returning on restart -> ALLOWED (Ok(None))!
+        // 5) Authoritative SSD B returning on restart -> ALLOWED (Ok(None))!
         assert_eq!(
-            validate_cache_mirror_survivor(&ca, ssd_b, Some(&new_auth), &retired_a).unwrap(),
+            validate_cache_mirror_survivor(&ca, ssd_b, &ex_degraded_dot_a, Some(&new_auth), &retired_a).unwrap(),
             None
         );
 
-        // 4) Stale SSD A returning alone (even if someone retired B later!) -> STRICTLY FENCED!
-        let retired_b = BTreeSet::from([ssd_b.to_owned()]);
-        assert!(validate_cache_mirror_survivor(&ca, ssd_a, Some(&new_auth), &retired_b).is_err());
+        // 6) Stale SSD A returning alone (even if someone retires B later!) -> STRICTLY FENCED!
+        assert!(validate_cache_mirror_survivor(&ca, ssd_a, &ex_full_aa, Some(&new_auth), &retired_b).is_err());
     }
 }
