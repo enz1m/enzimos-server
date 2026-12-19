@@ -110,13 +110,19 @@ try {
     flushSync();
   };
 
-  // Import the example via the UI.
+  // Import the example via the UI with a custom data quota.
   button("Paste from README").click();
   flushSync();
+  setVal(inputByLabel("Data limit (GiB)"), "42");
   button("Use example").click();
   flushSync();
   button("Check and convert").click();
   flushSync();
+  assert.equal(
+    inputByLabel("Data limit (GiB)").value,
+    "42",
+    "Conversion must preserve the chosen data quota"
+  );
 
   // Add a folder and verify the new row renders reactively.
   assert.equal(

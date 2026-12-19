@@ -72,7 +72,8 @@ const priorStack = {
 const replaced = parse(`services:
   app:
     image: busybox:1.37
-    volumes: ["./data:/data", "./config:/config"]`, "Example", "tank", priorStack);
+    volumes: ["./data:/data", "./config:/config"]`, "Example", "tank", 42, priorStack);
+assert.equal(replaced.stack.dataGib, 42);
 assert.deepEqual(replaced.stack.services.app.mounts.map(m => m.source), ["", ""]);
 assert.ok(replaced.notes.some(n => n.includes("app-1 → /config") && n.includes("app-2 → /data")));
 

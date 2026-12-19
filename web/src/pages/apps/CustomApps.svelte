@@ -45,12 +45,12 @@
   function edit(next:"form"|"import"|"list",item?:RecordView){
     existing=item;
     draft=empty();draft.pool=inventory.pools[0]??"";
-    if(item){draft.name=item.plan.stack.name;draft.pool=item.plan.stack.pool;}
+    if(item){draft.name=item.plan.stack.name;draft.pool=item.plan.stack.pool;draft.dataGib=item.plan.stack.dataGib;}
     variableNames={};secrets={};notes=[];raw=code=challenge=error="";accepted=approvedRegistry=deleteData=false;review=undefined;mode=next;
   }
   function convert(){
     try{
-      const converted=parse(raw,draft.name,draft.pool,existing?.plan.stack);
+      const converted=parse(raw,draft.name,draft.pool,draft.dataGib,existing?.plan.stack);
       draft=converted.stack;notes=converted.notes;
       secrets=Object.fromEntries(Object.keys(draft.services).map(k=>[k,{}]));
       raw=error="";mode="form";
