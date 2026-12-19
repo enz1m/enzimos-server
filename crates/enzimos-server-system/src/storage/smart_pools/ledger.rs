@@ -96,6 +96,10 @@ pub struct AdmissionLedger {
     /// Default journal size in MiB (8 by default; 4 qualified in B-07 for higher counts).
     #[serde(default = "default_journal_mib")]
     pub default_journal_mib: u32,
+    /// Blocker D: set when prior accounting was unavailable or a quarantined pool holds
+    /// unaccounted live mappings. Blocks new parity capacity spending while Safe stays up.
+    #[serde(default)]
+    pub accounting_incomplete: bool,
 }
 
 /// Host-visible rescue ledger directory (shared across separate CLI rescue invocations, Blocker D).
@@ -148,49 +152,107 @@ fn with_host_rescue_lock<T>(
     Ok(out)
 }
 
-/// Check host-wide rescue budget against BOTH `base_ledger` AND the host-visible
-/// persisted rescue ledger (shared across CLI processes) BEFORE creating resources (Blocker D).
-pub(super) fn check_shared_rescue_budget(
-    base_ledger: &AdmissionLedger,
-    key: &str,
-    entry: &MappingEntry,
-) -> Result<()> {
-    check_shared_rescue_budget_in(RESCUE_LEDGER_DIR, base_ledger, key, entry)
+/// Check whether ANY live kernel dm-integrity or md device exists for a rescue session
+/// whose ledger key is `{pool}:{home_id}:rescue:{sess}` (prefix `ezr-{p8}-{h8}-{sess}`).
+fn rescue_session_has_live_resources(key: &str, dm_dir: &str, md_dir: &str) -> bool {
+    let parts: Vec<&str> = key.split(':').collect();
+    if parts.len() != 4 || parts[2] != "rescue" {
+        return true; // Fail closed on unrecognized key format.
+    }
+    let p8 = &parts[0][..parts[0].len().min(8)];
+    let h8 = &parts[1][..parts[1].len().min(8)];
+    let sess = parts[3];
+    let prefix = format!("ezr-{p8}-{h8}-{sess}");
+    if let Ok(entries) = std::fs::read_dir(dm_dir) {
+        for e in entries.flatten() {
+            if let Some(name) = e.file_name().to_str()
+                && name.starts_with(&prefix)
+            {
+                return true;
+            }
+        }
+    }
+    if std::path::Path::new(&format!("{md_dir}/{prefix}"))
+        .try_exists()
+        .unwrap_or(true)
+    {
+        return true;
+    }
+    false
 }
 
-pub(crate) fn check_shared_rescue_budget_in(
-    dir: &str,
-    base_ledger: &AdmissionLedger,
-    key: &str,
-    entry: &MappingEntry,
-) -> Result<()> {
-    with_host_rescue_lock(dir, |active| {
-        let mut combined = base_ledger.clone();
-        for (k, v) in active.iter() {
-            combined.mappings.entry(k.clone()).or_insert_with(|| v.clone());
+/// Check whether ANY live kernel parity dm-integrity or md device exists for `pool`
+/// (`ezp-{p8}-*` under `/dev/mapper` or `/dev/md`). Fails closed (`true`) if `/dev/mapper`
+/// cannot be read (Blocker D).
+pub(crate) fn pool_has_live_parity_mappings_in(pool: &str, dm_dir: &str, md_dir: &str) -> bool {
+    let p8 = &pool[..pool.len().min(8)];
+    let prefix = format!("ezp-{p8}-");
+    let Ok(entries) = std::fs::read_dir(dm_dir) else {
+        return true;
+    };
+    for e in entries.flatten() {
+        if let Some(name) = e.file_name().to_str()
+            && name.starts_with(&prefix)
+        {
+            return true;
         }
-        combined.admit_slices(key.to_owned(), entry.clone())?;
-        Ok(((), false))
+    }
+    if let Ok(entries) = std::fs::read_dir(md_dir) {
+        for e in entries.flatten() {
+            if let Some(name) = e.file_name().to_str()
+                && name.starts_with(&prefix)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub(crate) fn pool_has_live_parity_mappings(pool: &str) -> bool {
+    pool_has_live_parity_mappings_in(pool, "/dev/mapper", "/dev/md")
+}
+
+/// Reconcile abandoned rescue sessions in the host-visible rescue ledger against live
+/// dm/md resources: prunes sessions with NO live kernel devices and retains sessions
+/// whose kernel mappings survived an abrupt CLI kill (Blocker D).
+pub(super) fn reconcile_host_rescue_ledger() -> Result<BTreeMap<String, MappingEntry>> {
+    reconcile_host_rescue_ledger_in(RESCUE_LEDGER_DIR, "/dev/mapper", "/dev/md")
+}
+
+pub(crate) fn reconcile_host_rescue_ledger_in(
+    dir: &str,
+    dm_dir: &str,
+    md_dir: &str,
+) -> Result<BTreeMap<String, MappingEntry>> {
+    with_host_rescue_lock(dir, |active| {
+        let before = active.len();
+        active.retain(|k, _| rescue_session_has_live_resources(k, dm_dir, md_dir));
+        let dirty = active.len() != before;
+        Ok((active.clone(), dirty))
     })
 }
 
-/// Persist a rescue reservation into the host-visible rescue ledger ONLY after
-/// rescue setup succeeds (Blocker D).
-pub(super) fn record_shared_rescue_slices(
+/// Atomically reconcile abandoned sessions and RESERVE a rescue session under the host
+/// lock BEFORE the first allocation (Blocker D).
+pub(super) fn reserve_shared_rescue_slices(
     base_ledger: &AdmissionLedger,
     key: String,
     entry: MappingEntry,
 ) -> Result<()> {
-    record_shared_rescue_slices_in(RESCUE_LEDGER_DIR, base_ledger, key, entry)
+    reserve_shared_rescue_slices_in(RESCUE_LEDGER_DIR, "/dev/mapper", "/dev/md", base_ledger, key, entry)
 }
 
-pub(crate) fn record_shared_rescue_slices_in(
+pub(crate) fn reserve_shared_rescue_slices_in(
     dir: &str,
+    dm_dir: &str,
+    md_dir: &str,
     base_ledger: &AdmissionLedger,
     key: String,
     entry: MappingEntry,
 ) -> Result<()> {
     with_host_rescue_lock(dir, |active| {
+        active.retain(|k, _| rescue_session_has_live_resources(k, dm_dir, md_dir));
         let mut combined = base_ledger.clone();
         for (k, v) in active.iter() {
             combined.mappings.entry(k.clone()).or_insert_with(|| v.clone());
@@ -358,6 +420,10 @@ impl AdmissionLedger {
                 "host recovery mapping ceiling reached",
             )?;
         } else {
+            require(
+                !self.accounting_incomplete,
+                "host storage accounting incomplete; refusing new parity allocation until surviving mappings are reconciled",
+            )?;
             let sellable = self
                 .max_total_mappings()
                 .saturating_sub(RECOVERY_MAPPING_RESERVE);
@@ -368,6 +434,10 @@ impl AdmissionLedger {
                     "this server supports up to {sellable} protected parity slices ({} already in use or preparing)",
                     self.steady_mappings()
                 ),
+            )?;
+            require(
+                next_steady + self.temporary_mappings() <= self.max_total_mappings(),
+                "host mapping ceiling reached with active rescue sessions",
             )?;
         }
         let mut trial = self.clone();
@@ -575,20 +645,36 @@ impl Store {
         let mut quarantined_pools = BTreeMap::new();
         let mut parity_quarantined_pools = BTreeMap::new();
 
+        // Blocker D helper: retain prior charges for `pool` whenever isolation failed OR ANY
+        // live parity dm-integrity/md mapping still exists for `pool`. If prior accounting is
+        // unavailable/empty despite live mappings, mark `accounting_incomplete = true` to block
+        // new parity capacity spending while keeping independent Safe service available.
+        let retain_charges_if_live = |pool: &str,
+                                      iso_ok: bool,
+                                      ledger: &mut AdmissionLedger| {
+            let live = pool_has_live_parity_mappings(pool);
+            if !iso_ok || live {
+                let mut copied = 0usize;
+                for (k, v) in &prev.mappings {
+                    if v.pool == pool {
+                        ledger.mappings.entry(k.clone()).or_insert_with(|| v.clone());
+                        copied += 1;
+                    }
+                }
+                if !had_prior || (live && copied == 0) {
+                    ledger.accounting_incomplete = true;
+                }
+            }
+        };
+
         for pool in self.enrolled_pools()? {
             let h = match self.history(&pool) {
                 Ok(h) => h,
                 Err(e) => {
                     let reason = e.to_string();
                     tracing::error!(%pool, %reason, "quarantining pool with unreadable history");
-                    if super::activation::isolate_pool(&pool, Some(&self.journal)).is_err() {
-                        // Withdrawal unverified: retain prior charges conservatively!
-                        for (k, v) in &prev.mappings {
-                            if v.pool == pool {
-                                ledger.mappings.entry(k.clone()).or_insert_with(|| v.clone());
-                            }
-                        }
-                    }
+                    let iso_ok = super::activation::isolate_pool(&pool, Some(&self.journal)).is_ok();
+                    retain_charges_if_live(&pool, iso_ok, &mut ledger);
                     quarantined_pools.insert(pool, reason);
                     continue;
                 }
@@ -607,13 +693,9 @@ impl Store {
                     Err(e) => {
                         let reason = format!("corrupt parity-create-job: {e}");
                         tracing::error!(%pool, %reason, "quarantining pool");
-                        if super::activation::isolate_pool(&pool, Some(&self.journal)).is_err() {
-                            for (k, v) in &prev.mappings {
-                                if v.pool == pool {
-                                    ledger.mappings.entry(k.clone()).or_insert_with(|| v.clone());
-                                }
-                            }
-                        }
+                        let iso_ok =
+                            super::activation::isolate_pool(&pool, Some(&self.journal)).is_ok();
+                        retain_charges_if_live(&pool, iso_ok, &mut ledger);
                         quarantined_pools.insert(pool, reason);
                         continue;
                     }
@@ -796,8 +878,19 @@ impl Store {
                         continue;
                     }
                     // Avoid over-quarantine: a pool with an ordinary Stage A pending job is allowed
-                    // to run Stage A rollback/reconciliation unless its parity obligations exceed cap.
+                    // to run Stage A rollback/reconciliation, BUT MUST retain its prior parity charges
+                    // while pending so new capacity cannot double-spend its mappings (Blocker D)!
                     if self.pending_job(&pool)?.is_some() {
+                        let mut copied = 0usize;
+                        for (k, v) in &prev.mappings {
+                            if v.pool == pool {
+                                ledger.mappings.entry(k.clone()).or_insert_with(|| v.clone());
+                                copied += 1;
+                            }
+                        }
+                        if !had_prior && pool_has_live_parity_mappings(&pool) && copied == 0 {
+                            ledger.accounting_incomplete = true;
+                        }
                         continue;
                     }
                     // Offline/unsettled pool with committed head: require decision-bound prior coverage
@@ -814,13 +907,9 @@ impl Store {
                             head.revision.txid
                         );
                         tracing::error!(%pool, %reason, "quarantining uncovered offline pool");
-                        if super::activation::isolate_pool(&pool, Some(&self.journal)).is_err() {
-                            for (k, v) in &prev.mappings {
-                                if v.pool == pool {
-                                    ledger.mappings.entry(k.clone()).or_insert_with(|| v.clone());
-                                }
-                            }
-                        }
+                        let iso_ok =
+                            super::activation::isolate_pool(&pool, Some(&self.journal)).is_ok();
+                        retain_charges_if_live(&pool, iso_ok, &mut ledger);
                         quarantined_pools.insert(pool, reason);
                         continue;
                     }
@@ -844,17 +933,20 @@ impl Store {
                     match restore_res {
                         Ok(()) => ledger = trial,
                         Err(e) => {
-                            if super::activation::isolate_pool(&pool, Some(&self.journal)).is_err() {
-                                for (k, v) in &prev.mappings {
-                                    if v.pool == pool {
-                                        ledger.mappings.entry(k.clone()).or_insert_with(|| v.clone());
-                                    }
-                                }
-                            }
+                            let iso_ok =
+                                super::activation::isolate_pool(&pool, Some(&self.journal)).is_ok();
+                            retain_charges_if_live(&pool, iso_ok, &mut ledger);
                             quarantined_pools.insert(pool, e.to_string());
                         }
                     }
                 }
+            }
+        }
+        // Blocker D: reconcile abandoned rescue sessions against live dm/md resources at
+        // startup and fold all surviving rescue obligations into steady admission accounting!
+        if let Ok(live_rescue) = reconcile_host_rescue_ledger() {
+            for (k, v) in live_rescue {
+                ledger.mappings.entry(k).or_insert(v);
             }
         }
         // Propagate errors restoring TemporaryRecovery reservations (never suppress with `let _ =`).
@@ -882,14 +974,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn host_visible_rescue_ledger_persists_across_calls_and_enforces_shared_cap() {
-        let dir = format!(
-            "/tmp/enz-rescue-ledger-test-{}",
-            std::process::id()
-        );
-        let _ = std::fs::remove_dir_all(&dir);
+    fn rescue_cli_killed_mid_open_retains_charge_until_live_resources_disappear_and_counts_in_steady() {
+        let base_dir = format!("/tmp/enz-rescue-ledger-test-{}", std::process::id());
+        let dm_dir = format!("{base_dir}/mapper");
+        let md_dir = format!("{base_dir}/md");
+        let _ = std::fs::remove_dir_all(&base_dir);
+        std::fs::create_dir_all(&dm_dir).unwrap();
+        std::fs::create_dir_all(&md_dir).unwrap();
+
         let mut base = AdmissionLedger::default();
-        // Fill 15 slices in base ledger (leaves room for one 3-slice rescue, refuses a second 3-slice rescue).
+        // 15 steady reservations (leaving 5 total slices under the 20-slice 8 MiB ceiling).
         base.admit_slices(
             "p1:h1:steady".into(),
             MappingEntry {
@@ -901,30 +995,116 @@ mod tests {
             },
         )
         .unwrap();
+
+        // Rescue 1 reserves BEFORE allocation; CLI is killed mid-open leaving live /dev/mapper/ezr-...
+        let key1 = "poolaaaa:homebbbb:rescue:sess1111".to_owned();
         let entry1 = MappingEntry {
-            pool: "p2".into(),
-            home_id: "h2".into(),
+            pool: "poolaaaa".into(),
+            home_id: "homebbbb".into(),
             role: MappingRole::TemporaryRecovery,
             journal_mib: 8,
             count: 3,
         };
-        check_shared_rescue_budget_in(&dir, &base, "p2:h2:rescue:s1", &entry1).unwrap();
-        record_shared_rescue_slices_in(&dir, &base, "p2:h2:rescue:s1".into(), entry1).unwrap();
+        reserve_shared_rescue_slices_in(&base_dir, &dm_dir, &md_dir, &base, key1.clone(), entry1)
+            .unwrap();
+        let live_dm = format!("{dm_dir}/ezr-poolaaaa-homebbbb-sess1111-ir-0");
+        std::fs::write(&live_dm, b"").unwrap();
 
-        // Second independent invocation sees the persisted rescue charge and refuses over-cap!
+        // Reconcile sees the surviving dm mapping -> retains the 3-slice charge!
+        let live = reconcile_host_rescue_ledger_in(&base_dir, &dm_dir, &md_dir).unwrap();
+        assert!(live.contains_key(&key1));
+
+        // Second 3-slice rescue MUST be refused (15 + 3 + 3 = 21 > 20)!
         let entry2 = MappingEntry {
-            pool: "p3".into(),
-            home_id: "h3".into(),
+            pool: "poolcccc".into(),
+            home_id: "homedddd".into(),
             role: MappingRole::TemporaryRecovery,
             journal_mib: 8,
             count: 3,
         };
-        assert!(check_shared_rescue_budget_in(&dir, &base, "p3:h3:rescue:s2", &entry2).is_err());
+        assert!(
+            reserve_shared_rescue_slices_in(
+                &base_dir,
+                &dm_dir,
+                &md_dir,
+                &base,
+                "poolcccc:homedddd:rescue:sess2222".into(),
+                entry2.clone()
+            )
+            .is_err()
+        );
 
-        // Verified cleanup releases the reservation and restores headroom.
-        release_shared_rescue_slices_in(&dir, "p2:h2:rescue:s1").unwrap();
-        check_shared_rescue_budget_in(&dir, &base, "p3:h3:rescue:s2", &entry2).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
+        // Steady admission MUST also count the surviving rescue obligation (15 + 3 + 3 = 21 > 20)!
+        let mut steady_check = base.clone();
+        for (k, v) in &live {
+            steady_check.mappings.insert(k.clone(), v.clone());
+        }
+        assert!(
+            steady_check
+                .admit_slices(
+                    "poolxxxx:homexxxx:steady".into(),
+                    MappingEntry {
+                        pool: "poolxxxx".into(),
+                        home_id: "homexxxx".into(),
+                        role: MappingRole::Initialising,
+                        journal_mib: 8,
+                        count: 3,
+                    }
+                )
+                .is_err()
+        );
+
+        // Once surviving kernel mapping disappears, reconcile prunes abandoned session and restores headroom.
+        std::fs::remove_file(&live_dm).unwrap();
+        let after = reconcile_host_rescue_ledger_in(&base_dir, &dm_dir, &md_dir).unwrap();
+        assert!(after.is_empty());
+        reserve_shared_rescue_slices_in(
+            &base_dir,
+            &dm_dir,
+            &md_dir,
+            &base,
+            "poolcccc:homedddd:rescue:sess2222".into(),
+            entry2,
+        )
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn quarantined_pool_live_mappings_and_incomplete_accounting_block_new_parity_spending() {
+        let base_dir = format!("/tmp/enz-quar-live-test-{}", std::process::id());
+        let dm_dir = format!("{base_dir}/mapper");
+        let md_dir = format!("{base_dir}/md");
+        let _ = std::fs::remove_dir_all(&base_dir);
+        std::fs::create_dir_all(&dm_dir).unwrap();
+        std::fs::create_dir_all(&md_dir).unwrap();
+
+        let pool = "deadbeef000000000000000000000001";
+        assert!(!pool_has_live_parity_mappings_in(pool, &dm_dir, &md_dir));
+        let live_dm = format!("{dm_dir}/ezp-deadbeef-11111111-22222222");
+        std::fs::write(&live_dm, b"").unwrap();
+        assert!(pool_has_live_parity_mappings_in(pool, &dm_dir, &md_dir));
+
+        let mut ledger = AdmissionLedger {
+            accounting_incomplete: true,
+            ..Default::default()
+        };
+        // Incomplete accounting blocks new steady parity spending while Safe remains unaffected.
+        assert!(
+            ledger
+                .admit_slices(
+                    "p2:h2:steady".into(),
+                    MappingEntry {
+                        pool: "p2".into(),
+                        home_id: "h2".into(),
+                        role: MappingRole::Initialising,
+                        journal_mib: 8,
+                        count: 3,
+                    }
+                )
+                .is_err()
+        );
+        let _ = std::fs::remove_dir_all(&base_dir);
     }
 
     #[test]

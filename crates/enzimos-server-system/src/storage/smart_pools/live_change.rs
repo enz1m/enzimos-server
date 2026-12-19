@@ -337,6 +337,7 @@ pub fn execute_native_device_change(
     for lv in add_lv_paths {
         command("btrfs", &["device", "add", "-f", lv, area_mount])?;
     }
+    super::failpoint("device-change-after-add")?;
     if plan.rebalance_required {
         if !add_lv_paths.is_empty() && !plan.profile_changed {
             // Same-profile add: run full rebalance without `soft` so existing chunks
@@ -415,9 +416,152 @@ pub fn is_lv_referenced(
     false
 }
 
+/// Pure parser for ALL `DEV_ITEM` entries in `btrfs inspect-internal dump-tree -t chunk`.
+/// Captures EVERY device registered in the filesystem — including zero-stripe devices
+/// that have no `CHUNK_ITEM` stripes yet (Blocker B).
+pub fn parse_chunk_tree_dev_items(dump_tree: &str) -> Result<std::collections::BTreeMap<u64, String>> {
+    let mut items = std::collections::BTreeMap::new();
+    let mut cur_devid: Option<u64> = None;
+    for line in dump_tree.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("item ") {
+            cur_devid = None;
+            if let Some(rest) = trimmed.split(" DEV_ITEM ").nth(1)
+                && let Some(id_str) = rest.split(')').next()
+            {
+                let id = id_str.trim().parse::<u64>().map_err(invalid)?;
+                cur_devid = Some(id);
+            }
+            continue;
+        }
+        if let Some(id) = cur_devid
+            && let Some(uuid_rest) = trimmed
+                .strip_prefix("uuid ")
+                .or_else(|| trimmed.strip_prefix("dev uuid "))
+        {
+            let uuid = uuid_rest.split_whitespace().next().unwrap_or("").to_owned();
+            require(super::records::guid(&uuid), "malformed DEV_ITEM uuid")?;
+            require(
+                items.insert(id, uuid).is_none(),
+                "duplicate DEV_ITEM in chunk tree",
+            )?;
+            cur_devid = None;
+        }
+    }
+    require(!items.is_empty(), "chunk tree contained no DEV_ITEM entries")?;
+    Ok(items)
+}
+
+/// Pure comparator checking that the complete filesystem device inventory (`actual_dev_items`,
+/// including zero-stripe devices) matches the exact expected `(devid -> dev_uuid)` map.
+pub fn dev_inventory_matches(
+    actual_dev_items: &std::collections::BTreeMap<u64, String>,
+    expected_devices: &std::collections::BTreeMap<String, super::records::Device>,
+) -> bool {
+    let expected: std::collections::BTreeMap<u64, String> = expected_devices
+        .values()
+        .map(|d| (d.devid, d.uuid.clone()))
+        .collect();
+    expected.len() == expected_devices.len() && actual_dev_items == &expected
+}
+
+/// Verify the COMPLETE Btrfs device inventory (exact devids AND dev UUIDs, including
+/// zero-stripe devices!) against BOTH:
+/// 1. On-disk `DEV_ITEM`s from `btrfs inspect-internal dump-tree -t chunk` (cold or mounted), AND
+/// 2. Live kernel inventory (`btrfs filesystem show --raw` + `/sys/fs/btrfs/<fs_uuid>/devinfo/*`)
+///    whenever the area is mounted (Blocker B).
+pub fn verify_complete_btrfs_inventory(
+    pool: &str,
+    layout: &super::Layout,
+    area: &super::Area,
+    expected_bindings: &std::collections::BTreeMap<String, super::records::Device>,
+) -> Result<()> {
+    use super::linux::{command, mounted};
+    let mut want_paths = BTreeSet::new();
+    let mut first_lv = None;
+    for guid in &area.legs {
+        let m = layout
+            .members
+            .iter()
+            .find(|m| &m.records_guid == guid)
+            .ok_or_else(|| invalid("missing member for btrfs inventory check"))?;
+        let d = expected_bindings
+            .get(guid)
+            .ok_or_else(|| invalid("missing device binding for btrfs inventory check"))?;
+        let lv = super::activation::lv_path(pool, m, &area.fs_uuid);
+        if first_lv.is_none() {
+            first_lv = Some(lv.clone());
+        }
+        want_paths.insert((d.devid, std::fs::canonicalize(&lv).map_err(super::unavailable)?));
+    }
+    let dir = super::activation::path(pool, &area.fs_uuid);
+    if mounted(&dir, &area.fs_uuid, 5)? {
+        // Mounted: check live kernel inventory (same exact mechanism as topology.rs:299-343).
+        let text = command("btrfs", &["filesystem", "show", "--raw", &dir])?;
+        let mut got = BTreeSet::new();
+        for line in text.lines() {
+            let cols: Vec<&str> = line.split_whitespace().collect();
+            if cols.first() == Some(&"devid") {
+                let devid = cols
+                    .get(1)
+                    .ok_or_else(|| invalid("missing devid"))?
+                    .parse::<u64>()
+                    .map_err(invalid)?;
+                require(
+                    cols.len() == 8 && cols[6] == "path",
+                    "incomplete btrfs kernel membership",
+                )?;
+                require(
+                    got.insert((
+                        devid,
+                        std::fs::canonicalize(cols[7]).map_err(super::unavailable)?,
+                    )),
+                    "duplicate btrfs kernel membership",
+                )?;
+            }
+        }
+        require(
+            got == want_paths,
+            "mounted btrfs device list does not match expected membership (possible attached zero-stripe or departing device)",
+        )?;
+        let mut sysfs_ids = BTreeSet::new();
+        for entry in std::fs::read_dir(format!("/sys/fs/btrfs/{}/devinfo", area.fs_uuid))
+            .map_err(super::unavailable)?
+        {
+            let entry = entry.map_err(super::unavailable)?;
+            let id = entry
+                .file_name()
+                .to_string_lossy()
+                .parse::<u64>()
+                .map_err(invalid)?;
+            let absent = std::fs::read_to_string(entry.path().join("missing"))
+                .map_err(super::unavailable)?;
+            require(absent.trim() == "0", "missing device in mounted btrfs devinfo")?;
+            sysfs_ids.insert(id);
+        }
+        let want_ids: BTreeSet<u64> = expected_bindings.values().map(|d| d.devid).collect();
+        require(
+            sysfs_ids == want_ids,
+            "mounted btrfs sysfs devinfo IDs do not match expected membership",
+        )?;
+        // Sync before reading on-disk chunk tree so newly added DEV_ITEMs are visible on disk.
+        let _ = command("btrfs", &["filesystem", "sync", &dir]);
+    }
+    // Cold or mounted: verify on-disk chunk tree DEV_ITEMs match exact (devid -> dev_uuid) set!
+    let probe_lv = first_lv.ok_or_else(|| invalid("no leg LV for chunk tree inspection"))?;
+    let tree = command("btrfs", &["inspect-internal", "dump-tree", "-t", "chunk", &probe_lv])?;
+    let on_disk = parse_chunk_tree_dev_items(&tree)?;
+    require(
+        dev_inventory_matches(&on_disk, expected_bindings),
+        "on-disk btrfs DEV_ITEM inventory does not match expected membership (attached zero-stripe or departing device present)",
+    )?;
+    Ok(())
+}
+
 /// Reclaim a detached LV strictly through `guard.rs` + `linux::mutate_pv` (Blocker B, R2, R3):
 /// validates pool/member VG identity, exact LV name, unique UUID match, non-reference in
-/// committed layout & active job, and verified post-removal absence (ZERO direct lvremove fallback).
+/// committed layout & active job, non-attachment in live/on-disk Btrfs DEV_ITEM inventory
+/// (including zero-stripe devices!), and verified post-removal absence.
 pub fn reclaim_detached_lv_verified(
     pool: &str,
     layout: &super::Layout,
@@ -431,6 +575,13 @@ pub fn reclaim_detached_lv_verified(
             entry.vg_name, entry.lv_name
         ),
     )?;
+    // Blocker B: if this LV corresponds to an area in `layout`, verify it is NOT still
+    // attached to that Btrfs filesystem (even as a zero-stripe device!) before reclaiming!
+    if let Some(area_uuid) = entry.lv_name.strip_prefix('a')
+        && let Some(area) = layout.areas.iter().find(|a| a.fs_uuid == area_uuid)
+    {
+        verify_complete_btrfs_inventory(pool, layout, area, &area.devices)?;
+    }
     let select = format!("lv_uuid={}", entry.lv_uuid);
     let discovered = super::guard::query_lvs_select(&select)?;
     if discovered.is_empty() {
@@ -456,6 +607,52 @@ pub fn reclaim_detached_lv_verified(
 mod tests {
     use super::*;
     use crate::storage::smart_pools::policy::PresetTemplate;
+
+    #[test]
+    fn chunk_tree_dev_items_detect_attached_zero_stripe_and_departing_devices() {
+        let u1 = "00000000-0000-0000-0000-000000000001";
+        let u2 = "00000000-0000-0000-0000-000000000002";
+        let u3 = "00000000-0000-0000-0000-000000000003";
+        let dump = format!(
+            "\
+\titem 0 key (DEV_ITEMS DEV_ITEM 1) itemoff 16185 itemsize 98
+\t\tdevid 1 total_bytes 536870912 bytes_used 67108864
+\t\tuuid {u1}
+\titem 1 key (DEV_ITEMS DEV_ITEM 2) itemoff 16087 itemsize 98
+\t\tdevid 2 total_bytes 536870912 bytes_used 67108864
+\t\tuuid {u2}
+\titem 2 key (DEV_ITEMS DEV_ITEM 3) itemoff 15989 itemsize 98
+\t\tdevid 3 total_bytes 536870912 bytes_used 0
+\t\tuuid {u3}
+"
+        );
+        let items = parse_chunk_tree_dev_items(&dump).unwrap();
+        assert_eq!(items.len(), 3);
+        let mk = |devid, uuid: &str| crate::storage::smart_pools::records::Device {
+            devid,
+            uuid: uuid.into(),
+            bytes: 536870912,
+        };
+        // 2-device old map MUST NOT match when zero-stripe devid 3 is attached (prevents false rollback/reclaim)!
+        let old_two = std::collections::BTreeMap::from([
+            ("m1".into(), mk(1, u1)),
+            ("m2".into(), mk(2, u2)),
+        ]);
+        assert!(!dev_inventory_matches(&items, &old_two));
+        // Symmetric 2-device target map MUST NOT match while departing devid 1 is still attached!
+        let target_two = std::collections::BTreeMap::from([
+            ("m2".into(), mk(2, u2)),
+            ("m3".into(), mk(3, u3)),
+        ]);
+        assert!(!dev_inventory_matches(&items, &target_two));
+        // Exact 3-device map matches!
+        let all_three = std::collections::BTreeMap::from([
+            ("m1".into(), mk(1, u1)),
+            ("m2".into(), mk(2, u2)),
+            ("m3".into(), mk(3, u3)),
+        ]);
+        assert!(dev_inventory_matches(&items, &all_three));
+    }
 
     #[test]
     fn cutover_has_strictly_one_write_owner_and_bounded_catchup() {

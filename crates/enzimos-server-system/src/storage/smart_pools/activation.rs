@@ -609,16 +609,24 @@ impl Store {
             if interrupted_device_change_areas.contains(&a.fs_uuid)
                 && probe(pool, &layout, a).is_err()
             {
-                // Blocker B: if an interrupted mid-mutation area cannot pass old-leg probe
-                // (e.g. removed leg lost its superblock), keep it fenced read-only without
-                // aborting pool activation!
-                if mounted(&dir, &a.fs_uuid, 5).unwrap_or(false) {
+                // Blocker B: if an interrupted mid-mutation area cannot pass old-leg probe,
+                // withdraw any writable mount to verified ro (or unmounted) and PROPAGATE failure!
+                if mounted(&dir, &a.fs_uuid, 5)? {
                     let _ = command("mount", &["-o", "remount,ro", &dir]);
+                    if !option(&dir, "ro").unwrap_or(false) {
+                        super::guard::verified_unmount(&dir, &a.fs_uuid)?;
+                    }
+                    if mounted(&dir, &a.fs_uuid, 5)? {
+                        require(
+                            option(&dir, "ro")?,
+                            "failed to verify read-only withdrawal on interrupted device-change area",
+                        )?;
+                    }
                 }
                 statuses.push(SmartArea {
                     id: a.fs_uuid.clone(),
                     preset: a.preset,
-                    readable: mounted(&dir, &a.fs_uuid, 5).unwrap_or(false),
+                    readable: mounted(&dir, &a.fs_uuid, 5)?,
                     writable: false,
                     redundancy: 0,
                     salvage: enzimos_server_protocol::Salvage::Unknown,
@@ -1134,6 +1142,13 @@ impl Store {
         if added_uuids_ok
             && let Ok(verified_target) = probe(pool, &next, &target_probe_area)
             && verified_target.status.writable
+            && super::live_change::verify_complete_btrfs_inventory(
+                pool,
+                &next,
+                &target_probe_area,
+                &verified_target.bindings,
+            )
+            .is_ok()
         {
             next.areas[area_idx].devices = verified_target.bindings;
             super::policy::check_record_budget(&next, true)?;
@@ -1173,11 +1188,20 @@ impl Store {
             return Ok(true);
         }
 
-        // 2. Otherwise check whether the live btrfs filesystem STILL matches the complete OLD map!
+        // 2. Otherwise check whether the live btrfs filesystem STILL matches the complete OLD map
+        //    (including exact DEV_ITEM + kernel devinfo inventory so an attached zero-stripe added
+        //    device NEVER triggers a false rollback or reclaim, Blocker B)!
         let old_area = &layout.areas[area_idx];
         if let Ok(verified_old) = probe(pool, layout, old_area)
             && verified_old.status.writable
             && verified_old.devices.len() == old_area.legs.len()
+            && super::live_change::verify_complete_btrfs_inventory(
+                pool,
+                layout,
+                old_area,
+                &verified_old.bindings,
+            )
+            .is_ok()
         {
             let discovered = super::live_change::discover_tagged_lvs(pool, djob, layout)?;
             for lv in djob.added_lvs.iter().cloned().chain(discovered) {

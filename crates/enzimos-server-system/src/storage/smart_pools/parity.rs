@@ -1379,7 +1379,7 @@ impl RescueGuard {
             dm_snapshots_base: Vec::new(),
             loop_devs: Vec::new(),
             scratch_files: Vec::new(),
-            reserved: false,
+            reserved: true,
             armed: true,
         }
     }
@@ -1469,8 +1469,10 @@ pub(super) fn rescue_parity_set(
         journal_mib: j_mib,
         count: set.members.len(),
     };
-    // Blocker D: check host-visible rescue budget FIRST without leaking a reservation if setup fails!
-    super::ledger::check_shared_rescue_budget(ledger, &ledger_key, &mapping_entry)?;
+    // Blocker D: reconcile abandoned rescue sessions and RESERVE under the host lock
+    // BEFORE the first allocation! RescueGuard immediately owns the reservation.
+    super::ledger::reserve_shared_rescue_slices(ledger, ledger_key.clone(), mapping_entry)?;
+    let mut guard = RescueGuard::new(ledger_key, set.fs_uuid.clone());
 
     let p8 = &pool[..pool.len().min(8)];
     let h8 = &set.home_id[..set.home_id.len().min(8)];
@@ -1480,7 +1482,6 @@ pub(super) fn rescue_parity_set(
     super::activation::private_dir(&scratch_dir)?;
 
     let md_dev = format!("/dev/md/ezr-{p8}-{h8}-{sess}");
-    let mut guard = RescueGuard::new(ledger_key.clone(), set.fs_uuid.clone());
     let mut md_members = Vec::new();
 
     for (idx, pm) in set.members.iter().enumerate() {
@@ -1593,9 +1594,6 @@ pub(super) fn rescue_parity_set(
     };
     command("mount", &["-t", "btrfs", "-o", opts, &md_dev, &dir])?;
     guard.mount_dir = Some(dir.clone());
-    // Blocker D: persist host-visible rescue reservation ONLY after setup succeeds!
-    super::ledger::record_shared_rescue_slices(ledger, ledger_key, mapping_entry)?;
-    guard.reserved = true;
     // R9: return the still-armed RescueGuard so multi-set rescue unwinds earlier sets if a later set fails!
     Ok((dir, guard))
 }

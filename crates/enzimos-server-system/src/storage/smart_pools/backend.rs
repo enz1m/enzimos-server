@@ -902,19 +902,25 @@ impl Operation {
                     md_uuid: None,
                     fs_uuid: None,
                 };
-                // Admit slices in host-wide ledger and persist durable intent job under Store lock.
+                // Admit slices in host-wide ledger (reconciling live host rescue sessions first
+                // so surviving rescue mappings count against steady admission, Blocker D)
+                // and persist durable intent job under Store lock.
                 let mut ledger = s.admission_ledger()?;
+                let live_rescue = super::ledger::reconcile_host_rescue_ledger()?;
+                let mut combined = ledger.clone();
+                for (rk, rv) in &live_rescue {
+                    combined.mappings.entry(rk.clone()).or_insert_with(|| rv.clone());
+                }
                 let ledger_key = format!("{id}:{home_id}:steady");
-                ledger.admit_slices(
-                    ledger_key.clone(),
-                    super::ledger::MappingEntry {
-                        pool: id.to_owned(),
-                        home_id: home_id.clone(),
-                        role: super::ledger::MappingRole::Initialising,
-                        journal_mib,
-                        count: selected.len(),
-                    },
-                )?;
+                let new_entry = super::ledger::MappingEntry {
+                    pool: id.to_owned(),
+                    home_id: home_id.clone(),
+                    role: super::ledger::MappingRole::Initialising,
+                    journal_mib,
+                    count: selected.len(),
+                };
+                combined.admit_slices(ledger_key.clone(), new_entry.clone())?;
+                ledger.admit_slices(ledger_key.clone(), new_entry)?;
                 s.save_admission_ledger(&ledger)?;
                 s.journal.replace(&pjob_path, &Some(&job))?;
 
