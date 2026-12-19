@@ -381,10 +381,7 @@ pub fn preview(
                 0
             } else {
                 match policy.recipe {
-                    Recipe::Parity { p } => {
-                        let data_disks = k.saturating_sub(u64::from(p.max(1))).max(1);
-                        requested_bytes.div_ceil(data_disks)
-                    }
+                    Recipe::Parity { .. } => requested_bytes,
                     Recipe::Copies { n } => {
                         requested_bytes.saturating_mul(u64::from(n.max(1))).div_ceil(k.max(1))
                     }

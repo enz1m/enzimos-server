@@ -958,15 +958,24 @@ impl Store {
                     if h.head.is_none() {
                         continue;
                     }
-                    // Avoid over-quarantine: a pool with an ordinary Stage A pending job is allowed
-                    // to run Stage A rollback/reconciliation, BUT MUST retain its prior parity charges
-                    // while pending so new capacity cannot double-spend its mappings (Blocker D)!
-                    if self.pending_job(&pool)?.is_some() {
+                    // Avoid over-quarantine: a pool with an active Stage A or M-B1/M-B3 durable intent job
+                    // (including an unfinished Decide->Done commit) is allowed to reach activation record
+                    // reconciliation and job roll-forward/rollback, BUT MUST retain its prior parity and
+                    // dedicated-home charges while pending so new capacity cannot double-spend (Blocker D / M-B3 #1)!
+                    if self.has_active_job(&pool)? {
                         let mut copied = 0usize;
                         for (k, v) in &prev.mappings {
                             if v.pool == pool && !is_rescue_session_key(k) {
                                 ledger.mappings.entry(k.clone()).or_insert_with(|| v.clone());
                                 copied += 1;
+                            }
+                        }
+                        for (hk, hv) in &prev.dedicated_homes {
+                            if hv.pool == pool {
+                                ledger
+                                    .dedicated_homes
+                                    .entry(hk.clone())
+                                    .or_insert_with(|| hv.clone());
                             }
                         }
                         if !had_prior && pool_has_live_parity_mappings(&pool) && copied == 0 {

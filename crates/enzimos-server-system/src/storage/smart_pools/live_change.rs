@@ -111,12 +111,17 @@ pub fn teardown_aborted_unsafe_create(
         &recorded_uuids,
     )?;
     if !discovered.is_empty() {
+        let required_tag = if job.lv_uuid.is_some() {
+            "enz_lv"
+        } else {
+            job.job_tag.as_str()
+        };
         let removals = super::guard::validate_lv_removal_batch(
             pool,
             &committed_layout.members,
             &allowed,
             &job.lv_name,
-            Some("enz_lv"),
+            Some(required_tag),
             &recorded_uuids,
             &discovered,
             Some(committed_layout),

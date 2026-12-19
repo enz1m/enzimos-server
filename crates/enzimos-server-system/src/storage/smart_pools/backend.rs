@@ -1351,6 +1351,7 @@ impl Operation {
                 ledger.admit_slices(ledger_key.clone(), new_entry)?;
                 s.save_admission_ledger(&ledger)?;
                 s.journal.replace(&pjob_path, &Some(&job))?;
+                super::store::set_cached_pool_pending_job(id, true);
 
                 // Release Store lock before long wipe / zero-proof / mdadm / mkfs work
                 // while holding per-pool RAII lease `_lease` (R6, #11).
@@ -1484,7 +1485,6 @@ impl Operation {
             }
             "smart-unsafe-folder-create" => {
                 let _lease = super::acquire_pool_lease(id, self.kind)?;
-                super::store::set_cached_pool_pending_job(id, true);
                 s.check_pool_admitted(id)?;
                 let fname = params["name"]
                     .as_str()
@@ -1548,6 +1548,7 @@ impl Operation {
                 )?;
                 s.save_admission_ledger(&ledger)?;
                 s.journal.replace(&ujob_path, &Some(&ujob))?;
+                super::store::set_cached_pool_pending_job(id, true);
 
                 let layout_snapshot = layout.clone();
                 let mount_clone = self.mount.clone();
@@ -1734,7 +1735,6 @@ impl Operation {
             }
             "smart-parity-folder-create" => {
                 let _lease = super::acquire_pool_lease(id, self.kind)?;
-                super::store::set_cached_pool_pending_job(id, true);
                 s.check_pool_admitted(id)?;
                 require(
                     !s.admission_ledger()?
@@ -1792,6 +1792,7 @@ impl Operation {
                         phase: super::parity::ParityAttachPhase::Creating,
                     };
                     s.journal.replace(&pajob_path, &Some(&pajob))?;
+                    super::store::set_cached_pool_pending_job(id, true);
                     let subvol_path = format!("{dir}/f{folder_id}");
                     let subvol_res: Result<(u64, String)> = (|| {
                         super::linux::command("btrfs", &["subvolume", "create", &subvol_path])?;
@@ -1802,6 +1803,7 @@ impl Operation {
                         pajob.subvolume_uuid = Some(ident.1.clone());
                         pajob.phase = super::parity::ParityAttachPhase::Committing;
                         s.journal.replace(&pajob_path, &Some(&pajob))?;
+                    super::store::set_cached_pool_pending_job(id, true);
                         super::failpoint("parity-folder-before-commit")?;
                         Ok(ident)
                     })();
@@ -1967,6 +1969,7 @@ impl Operation {
                 ledger.admit_slices(ledger_key.clone(), new_entry)?;
                 s.save_admission_ledger(&ledger)?;
                 s.journal.replace(&pjob_path, &Some(&job))?;
+                super::store::set_cached_pool_pending_job(id, true);
 
                 let members_snapshot = layout.members.clone();
                 let mount_clone = self.mount.clone();
@@ -3881,17 +3884,24 @@ impl Query for LayoutPreviewQuery {
                             .map(move |pm| ps.member_bytes.saturating_add(pm.journal_size))
                     })
                     .sum();
-                let reserve: u64 = 256 << 20;
                 let allocated = area_used.saturating_add(parity_used);
                 let free_extents = cached_extents.get(&m.records_guid).copied();
-                let allocatable = free_extents
-                    .map(|e| e.saturating_mul(4 << 20))
-                    .unwrap_or_else(|| {
-                        m.disk
-                            .size_bytes
-                            .saturating_sub(reserve)
-                            .saturating_sub(allocated)
-                    });
+                let effective_free_extents = free_extents.unwrap_or_else(|| {
+                    m.disk
+                        .size_bytes
+                        .saturating_sub(80 << 20)
+                        .saturating_sub(allocated)
+                        / super::placement::EXTENT
+                });
+                let space = super::placement::Space {
+                    free_extents: effective_free_extents,
+                    ..super::provision::blank_space(m)
+                };
+                let allocatable_extents = super::placement::available(&space).unwrap_or(0);
+                let allocatable = allocatable_extents.saturating_mul(super::placement::EXTENT);
+                let recovery_reserve = effective_free_extents
+                    .saturating_sub(allocatable_extents)
+                    .saturating_mul(super::placement::EXTENT);
                 let perf = cached_perf.get(&m.records_guid).cloned();
                 let media = perf
                     .as_ref()
@@ -3903,7 +3913,7 @@ impl Query for LayoutPreviewQuery {
                     serial: m.disk.serial.clone(),
                     size_bytes: m.disk.size_bytes,
                     allocatable_bytes: allocatable,
-                    reserved_bytes: reserve.saturating_add(allocated),
+                    reserved_bytes: recovery_reserve.saturating_add(allocated),
                     media,
                     perf,
                     free_extents,
@@ -4130,4 +4140,42 @@ fn preview_enforces_parity_and_unsafe_requested_size_limits() {
     };
     let ok_unsafe = preview(&snap, &host, &PreviewOp::CreateFolder, &unsafe_pol, 1500u64 << 30);
     assert!(ok_unsafe.valid, "{:?}", ok_unsafe.refusals);
+
+    // M-B3 Recheck Blocker 3: recovery reserve boundary (500 GiB disk with 20 GiB raw free -> 12 GiB after 8 GiB reserve).
+    let disk_500g = super::placement::Space {
+        member: "00000000-0000-4000-8000-000000000001".into(),
+        disk_bytes: 500u64 << 30,
+        free_extents: (20u64 << 30) / super::placement::EXTENT,
+        reserved_extents: 0,
+    };
+    let avail_bytes = super::placement::available(&disk_500g)
+        .unwrap()
+        .saturating_mul(super::placement::EXTENT);
+    assert_eq!(avail_bytes, 12u64 << 30);
+    let mut reserve_snap = snap.clone();
+    for d in &mut reserve_snap.active_members {
+        d.size_bytes = 500u64 << 30;
+        d.allocatable_bytes = avail_bytes;
+        d.free_extents = Some(disk_500g.free_extents);
+    }
+    // Just below & at true limit (12 GiB): valid
+    assert!(preview(&reserve_snap, &host, &PreviewOp::CreateFolder, &unsafe_pol, 12u64 << 30).valid);
+    assert!(preview(&reserve_snap, &host, &PreviewOp::CreateFolder, &parity, 12u64 << 30).valid);
+    // Above true limit (12 GiB + 4 MiB, or 16 GiB): refused on both recipes!
+    let over_unsafe = preview(
+        &reserve_snap,
+        &host,
+        &PreviewOp::CreateFolder,
+        &unsafe_pol,
+        (12u64 << 30) + super::placement::EXTENT,
+    );
+    assert!(!over_unsafe.valid && over_unsafe.refusals.iter().any(|r| r.code == "insufficient-space"));
+    let over_parity = preview(
+        &reserve_snap,
+        &host,
+        &PreviewOp::CreateFolder,
+        &parity,
+        16u64 << 30,
+    );
+    assert!(!over_parity.valid && over_parity.refusals.iter().any(|r| r.code == "insufficient-space"));
 }

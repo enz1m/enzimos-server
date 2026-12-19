@@ -473,6 +473,10 @@ impl Store {
                         self.save_admission_ledger(&ledger)?;
                     }
                 }
+                super::store::set_cached_pool_pending_job(
+                    pool,
+                    self.has_active_job(pool).unwrap_or(true),
+                );
             }
             // M-B3 Blocker 2: reconcile UnsafeCreateJob against decided layout!
             // Committed -> roll forward & keep dedicated-home admission; uncommitted -> guarded teardown via guard.rs.
@@ -504,13 +508,13 @@ impl Store {
                         );
                     }
                     let mut ledger = self.admission_ledger()?;
-                    let _ = ledger.admit_dedicated_home_with_live_rescue(
+                    ledger.admit_dedicated_home_with_live_rescue(
                         super::ledger::DedicatedHomeEntry {
                             pool: pool.to_owned(),
                             home_id: ujob.fs_uuid.clone(),
                             folder_id: ujob.folder_id.clone(),
                         },
-                    );
+                    )?;
                     self.save_admission_ledger(&ledger)?;
                     self.journal
                         .replace(&ujob_path, &None::<super::live_change::UnsafeCreateJob>)?;
@@ -522,13 +526,17 @@ impl Store {
                         "cleaning up uncommitted interrupted Unsafe folder create job via guard.rs"
                     );
                     super::live_change::teardown_aborted_unsafe_create(pool, &ujob, &layout)?;
-                    self.journal
-                        .replace(&ujob_path, &None::<super::live_change::UnsafeCreateJob>)?;
                     let mut ledger = self.admission_ledger()?;
                     if ledger.release_dedicated_home(&ujob.fs_uuid) {
                         self.save_admission_ledger(&ledger)?;
                     }
+                    self.journal
+                        .replace(&ujob_path, &None::<super::live_change::UnsafeCreateJob>)?;
                 }
+                super::store::set_cached_pool_pending_job(
+                    pool,
+                    self.has_active_job(pool).unwrap_or(true),
+                );
             }
             // R2 & R3: read reclaim-ledger strictly (fail closed if unreadable) and reconcile DeviceChangeJob.
             let djob_path = format!("pools/{pool}/device-change-job");
@@ -861,6 +869,10 @@ impl Store {
                     self.journal
                         .replace(&pajob_path, &None::<super::parity::ParityAttachJob>)?;
                 }
+                super::store::set_cached_pool_pending_job(
+                    pool,
+                    self.has_active_job(pool).unwrap_or(true),
+                );
             }
         }
         Ok(statuses)

@@ -816,6 +816,7 @@ impl Store {
             .append(&log(pool), &Event::Decide(revision.txid.clone()))?;
         #[cfg(test)]
         require(self.stop != Some("decide"), "simulated crash")?;
+        super::failpoint("commit-after-decide")?;
         super::boundary("decided", revision.generation);
         self.journal.replace(&head(pool), &Some(&intent.decision))?;
         #[cfg(test)]

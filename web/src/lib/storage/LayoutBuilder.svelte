@@ -10,7 +10,6 @@
     computeLocalPreview,
     formatEta,
     formatMappingCap,
-    formatParityShare,
     formatSampleAge,
     policiesEqual,
     presetFromPolicy,
@@ -578,13 +577,6 @@
           {preview.valid ? preview.failureSummary : (preview.refusals[0]?.message ?? "Adjust your selections to continue.")}
         </p>
 
-        {#if preview.valid && policy.recipe.kind === "parity" && preview.participatingMembers.length >= 3}
-          <p class="parity-note">
-            <Icon name="shield" size={14} />
-            <span>{formatParityShare(policy.recipe.p, preview.participatingMembers.length)}</span>
-          </p>
-        {/if}
-
         <div class="stats">
           <div class="stat">
             <span class="stat-label">Layout capacity</span>
@@ -1032,15 +1024,6 @@
   .summary {
     margin: 0;
     font-size: var(--enz-text-body);
-  }
-  .parity-note {
-    display: flex;
-    align-items: center;
-    gap: var(--enz-space-2);
-    margin: 0;
-    font-size: var(--enz-text-footnote);
-    color: var(--enz-text);
-    font-weight: var(--enz-weight-medium);
   }
   .stats,
   .change-grid {
