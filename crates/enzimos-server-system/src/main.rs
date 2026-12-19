@@ -211,9 +211,12 @@ async fn main() -> ExitCode {
             tracing::warn!(%e,"Smart SMB admission unavailable");
         }
         let result = smart_pools::Store::open(mount).and_then(|mut s| {
-            // Blocker D: reconstruct per pool so one corrupt/over-cap pool is quarantined
-            // individually without keeping unrelated healthy pools offline after clean reboot.
+            // Blocker D: reconstruct per pool (isolating surviving mounts/workers of quarantined pools
+            // while keeping unrelated healthy pools & independent Stage A Safe homes available).
             let recon = s.reconstruct_ledger()?;
+            for (pool, reason) in &recon.parity_quarantined_pools {
+                tracing::warn!(%pool, %reason, "Smart pool parity sets quarantined; Stage A homes remain eligible");
+            }
             for pool in s.enrolled_pools()? {
                 if let Some(reason) = recon.quarantined_pools.get(&pool) {
                     tracing::error!(%pool, %reason, "Smart pool quarantined by boot admission check");

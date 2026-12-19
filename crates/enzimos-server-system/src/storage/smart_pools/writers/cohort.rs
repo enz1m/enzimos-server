@@ -69,6 +69,8 @@ impl Store {
             !super::super::pool_busy(&base.pool),
             "pool is owned by an active storage operation",
         )?;
+        // Blocker D: consult the central per-pool admission fence at writer admission.
+        self.check_pool_admitted(&base.pool)?;
         // Blocker A: enforce durable M-B1 fences at writer admission too.
         let pjob_path = format!("pools/{}/parity-create-job", base.pool);
         if self.journal.exists(&pjob_path)? {
@@ -249,14 +251,18 @@ impl Cohort {
         gate.finish(ticket, &self.epoch, release)
             .map_err(|_| invalid("writer completion fenced"))
     }
-    /// Stop new admission before waiting for a worker or taking Store.
+    /// Atomically fence new admission ONLY when no writes are currently executing (Blocker A).
+    /// When a write is in flight, returns `Ok(false)` WITHOUT stranding the gate fenced.
     pub fn close_admission(&self) -> Result<bool> {
         let mut gate = self
             .gate
             .lock()
             .map_err(|_| unavailable("writer gate unavailable"))?;
+        if !gate.drained() {
+            return Ok(false);
+        }
         gate.fence();
-        Ok(gate.drained())
+        Ok(true)
     }
     pub fn retire(self: &Arc<Self>, store: &mut Store) -> Result<()> {
         require(self.close_admission()?, "writer still executing")?;
@@ -745,4 +751,70 @@ pub fn start(mount: IntentMount) -> Result<()> {
     WORKERS
         .set([dispatcher, listener])
         .map_err(|_| invalid("duplicate writer service"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn close_admission_refuses_in_flight_write_without_stranding_gate() {
+        let epoch = "0123456789abcdef0123456789abcdef".to_owned();
+        let folder = "fedcba9876543210fedcba9876543210".to_owned();
+        let mut gate = Gate::default();
+        gate.open(&epoch).unwrap();
+        gate.verified(&epoch, &folder).unwrap();
+        let rev = Revision {
+            pool: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            installation: "cccccccccccccccccccccccccccccccc".into(),
+            generation: 1,
+            writer_epoch: 1,
+            grant_epoch: 1,
+            txid: "dddddddddddddddddddddddddddddddd".into(),
+            parent: None,
+            digest: "0".repeat(64),
+            min_reader: 4,
+            min_writer: 4,
+        };
+        let cohort = Cohort {
+            head: Mutex::new(rev.clone()),
+            load: Mutex::default(),
+            revision: rev,
+            area: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+            epoch: epoch.clone(),
+            grant_epoch: 1,
+            gate: Mutex::new(gate),
+            worker: Mutex::default(),
+        };
+        let folder_id = u128::from_str_radix(&folder, 16).unwrap();
+        // Enqueue and dispatch a real in-flight write.
+        let _t1 = cohort.gate.lock().unwrap().enqueue(folder_id, 1, 4096).unwrap();
+        let inflight = cohort.dispatch().expect("dispatched in-flight ticket");
+
+        // Blocker A: close_admission must refuse while write is executing AND leave gate usable.
+        assert!(!cohort.close_admission().unwrap());
+        let t2 = cohort
+            .gate
+            .lock()
+            .unwrap()
+            .enqueue(folder_id, 2, 1024)
+            .expect("gate must remain open after busy close_admission refusal");
+
+        // Finish both writes; now close_admission must succeed and fence new requests.
+        {
+            let mut g = cohort.gate.lock().unwrap();
+            g.finish(inflight, &epoch, || {}).unwrap();
+        }
+        let d2 = cohort.dispatch().expect("dispatch second ticket");
+        assert_eq!(d2, t2);
+        {
+            let mut g = cohort.gate.lock().unwrap();
+            g.finish(d2, &epoch, || {}).unwrap();
+        }
+        assert!(cohort.close_admission().unwrap());
+        assert_eq!(
+            cohort.gate.lock().unwrap().enqueue(folder_id, 3, 512),
+            Err(Refused::Closed)
+        );
+    }
 }

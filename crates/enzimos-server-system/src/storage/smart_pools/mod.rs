@@ -10,6 +10,7 @@ mod conversion;
 mod discard;
 mod folders;
 mod growth;
+pub mod guard;
 pub mod health;
 pub mod jobs;
 mod journal;

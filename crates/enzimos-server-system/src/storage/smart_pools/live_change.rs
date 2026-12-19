@@ -144,47 +144,44 @@ pub fn lv_tag_for_job(job_id: &str) -> String {
     format!("enz_dc_{job_id}")
 }
 
-/// Strictly discover all LVs carrying `enz_dc_{job_id}` so a crash right after
-/// `lvcreate` and before rewriting `added_lvs` never loses the allocation record (Blocker B).
+/// Strictly discover and validate all LVs carrying `enz_dc_{job_id}` through
+/// `guard.rs` so a crash right after `lvcreate` never loses the allocation record
+/// AND never accepts a foreign VG, non-job member, wrong LV name, or conflicting UUID (Blocker B).
 pub fn discover_tagged_lvs(
     pool: &str,
-    job_id: &str,
-    members: &[super::Member],
+    job: &DeviceChangeJob,
+    layout: &super::Layout,
 ) -> Result<Vec<ReclaimEntry>> {
-    let tag = lv_tag_for_job(job_id);
+    let tag = lv_tag_for_job(&job.job_id);
     let select = format!("lv_tags={tag}");
-    let out = super::linux::lvm(
-        "lvs",
-        &[
-            "--noheadings",
-            "--separator",
-            "|",
-            "-o",
-            "vg_name,lv_name,lv_uuid",
-            "--select",
-            &select,
-        ],
+    let discovered = super::guard::query_lvs_select(&select)?;
+    let expected_lv_name = format!("a{}", job.area_uuid);
+    let allowed: BTreeSet<String> = job.target_members.iter().cloned().collect();
+    let recorded: std::collections::BTreeMap<String, String> = job
+        .added_lvs
+        .iter()
+        .map(|e| (e.disk_guid.clone(), e.lv_uuid.clone()))
+        .collect();
+    let validated = super::guard::validate_lv_removal_batch(
+        pool,
+        &layout.members,
+        &allowed,
+        &expected_lv_name,
+        Some(&tag),
+        &recorded,
+        &discovered,
+        Some(layout),
+        None,
     )?;
-    let mut found = Vec::new();
-    for line in out.lines() {
-        let fields: Vec<&str> = line.split('|').map(str::trim).collect();
-        if fields.len() != 3 || fields[0].is_empty() {
-            continue;
-        }
-        let (vg_name, lv_name, lv_uuid) = (fields[0], fields[1], fields[2]);
-        let disk_guid = members
-            .iter()
-            .find(|m| super::provision::vg(pool, m) == vg_name)
-            .map(|m| m.records_guid.clone())
-            .ok_or_else(|| invalid(format!("tagged LV {vg_name}/{lv_name} has no matching pool member")))?;
-        found.push(ReclaimEntry {
-            disk_guid,
-            vg_name: vg_name.to_owned(),
-            lv_name: lv_name.to_owned(),
-            lv_uuid: lv_uuid.to_owned(),
-        });
-    }
-    Ok(found)
+    Ok(validated
+        .into_iter()
+        .map(|v| ReclaimEntry {
+            disk_guid: v.disk_guid,
+            vg_name: v.vg_name,
+            lv_name: v.lv_name,
+            lv_uuid: v.lv_uuid,
+        })
+        .collect())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -397,11 +394,11 @@ pub fn is_lv_referenced(
     false
 }
 
-/// Reclaim a detached LV ONLY when:
-/// 1. It is NOT referenced by any committed area, parity set, or active device-change job (R2),
-/// 2. Its live LVM UUID matches `entry.lv_uuid`, AND
-/// 3. Post-removal `lvs --select lv_uuid=...` succeeds and returns empty (never treating LVM errors as absent, R3).
+/// Reclaim a detached LV strictly through `guard.rs` + `linux::mutate_pv` (Blocker B, R2, R3):
+/// validates pool/member VG identity, exact LV name, unique UUID match, non-reference in
+/// committed layout & active job, and verified post-removal absence (ZERO direct lvremove fallback).
 pub fn reclaim_detached_lv_verified(
+    pool: &str,
     layout: &super::Layout,
     active_job: Option<&DeviceChangeJob>,
     entry: &ReclaimEntry,
@@ -413,37 +410,25 @@ pub fn reclaim_detached_lv_verified(
             entry.vg_name, entry.lv_name
         ),
     )?;
-    let target = format!("{}/{}", entry.vg_name, entry.lv_name);
     let select = format!("lv_uuid={}", entry.lv_uuid);
-    // Query by lv_uuid via --select: exits 0 with empty stdout if absent, Err only on LVM failure.
-    let by_uuid = super::linux::lvm("lvs", &["--noheadings", "-o", "vg_name,lv_name,lv_uuid", "--select", &select])?;
-    if by_uuid.trim().is_empty() {
+    let discovered = super::guard::query_lvs_select(&select)?;
+    if discovered.is_empty() {
         return Ok(());
     }
-    let existing = super::linux::lvm("lvs", &["--noheadings", "-o", "lv_uuid", &target])?;
-    let actual = existing.trim();
-    require(
-        actual == entry.lv_uuid,
-        &format!(
-            "refusing to reclaim {target}: lv_uuid mismatch (expected {}, found {actual})",
-            entry.lv_uuid
-        ),
+    let allowed = BTreeSet::from([entry.disk_guid.clone()]);
+    let recorded = std::collections::BTreeMap::from([(entry.disk_guid.clone(), entry.lv_uuid.clone())]);
+    let removals = super::guard::validate_lv_removal_batch(
+        pool,
+        &layout.members,
+        &allowed,
+        &entry.lv_name,
+        Some("enz_lv"),
+        &recorded,
+        &discovered,
+        Some(layout),
+        active_job,
     )?;
-    if let Some(m) = layout
-        .members
-        .iter()
-        .find(|m| m.records_guid == entry.disk_guid)
-    {
-        super::linux::mutate_pv(m, "lvremove", &["-qy", &target])?;
-    } else {
-        super::linux::lvm("lvremove", &["-qy", &target])?;
-    }
-    let remaining = super::linux::lvm("lvs", &["--noheadings", "-o", "lv_uuid", "--select", &select])?;
-    require(
-        remaining.trim().is_empty(),
-        &format!("LV {} still present in LVM metadata after reclaim", entry.lv_uuid),
-    )?;
-    Ok(())
+    super::guard::execute_validated_lv_removals(&layout.members, &removals)
 }
 
 #[cfg(test)]
@@ -574,7 +559,7 @@ stripe 1 devid 2 offset 3145728
         };
         // R2: leg is referenced in committed layout -> MUST refuse reclaim!
         assert!(is_lv_referenced(&layout, None, &entry));
-        assert!(reclaim_detached_lv_verified(&layout, None, &entry).is_err());
+        assert!(reclaim_detached_lv_verified("p", &layout, None, &entry).is_err());
 
         // Blocker A & R6: per-pool lease allows owning thread to retire writers (`pool_busy_for_others == false`),
         // blocks OTHER threads (`pool_busy_for_others == true`), allows distinct pool, releases on drop.

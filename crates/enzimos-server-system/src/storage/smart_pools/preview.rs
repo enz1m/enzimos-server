@@ -74,6 +74,8 @@ pub struct PoolSnapshot {
     pub folders: Vec<FolderSnapshot>,
     pub physical_units_used: usize,
     pub physical_units_cap: usize,
+    #[serde(default)]
+    pub has_pending_allocations: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -136,6 +138,7 @@ pub struct LayoutPreview {
     pub participating_members: Vec<String>,
     pub allocation_per_tb: Vec<DiskAllocation>,
     pub usable_bytes: u64,
+    pub capacity_approximate: bool,
     pub failures_tolerated: u8,
     pub failure_summary: String,
     pub speed_estimate: SpeedEstimate,
@@ -337,6 +340,20 @@ pub fn preview(
         })
         .collect();
 
+    let capacity_approximate = true;
+    if snapshot.has_pending_allocations {
+        warnings.push(
+            "An allocation is currently in flight on this pool; free capacity is approximate until it finishes."
+                .into(),
+        );
+        if requested_bytes > 0 {
+            refusals.push(PolicyRefusal {
+                code: "pending-allocation".into(),
+                message: "Cannot confirm exact capacity fit while another allocation is in flight on this pool".into(),
+            });
+        }
+    }
+
     if requested_bytes > 0
         && (requested_bytes > usable_bytes
             || allocation_per_tb
@@ -399,6 +416,7 @@ pub fn preview(
         participating_members: chosen.iter().map(|d| d.member_guid.clone()).collect(),
         allocation_per_tb,
         usable_bytes,
+        capacity_approximate,
         failures_tolerated,
         failure_summary,
         speed_estimate,
@@ -581,6 +599,7 @@ mod tests {
             }],
             physical_units_used: 12,
             physical_units_cap: 512,
+            has_pending_allocations: false,
         }
     }
 

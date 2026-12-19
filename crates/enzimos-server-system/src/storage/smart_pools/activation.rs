@@ -313,6 +313,8 @@ impl Store {
                 !super::pool_busy_for_others(pool),
                 "pool is owned by an active storage operation",
             )?;
+            // Blocker D: consult the central per-pool admission fence at EVERY activation!
+            self.check_pool_admitted(pool)?;
         }
         let layout = if rescue {
             self.verified_layout(pool)?
@@ -495,9 +497,8 @@ impl Store {
                                 a_set == t_set
                             }
                     });
-                if decided_matches_target
-                    || djob.phase == super::live_change::DeviceChangePhase::Committed
-                {
+                // Blocker B: NEVER accept Committed alone as proof of decision; require exact target match!
+                if decided_matches_target {
                     // R3 roll-forward: target membership is durably decided -> queue removed LVs & clear job.
                     for lv in djob.removed_lvs {
                         if !reclaim.entries.iter().any(|e| e.lv_uuid == lv.lv_uuid) {
@@ -510,12 +511,11 @@ impl Store {
                 } else {
                     match djob.phase {
                         super::live_change::DeviceChangePhase::Prepared => {
-                            // Blocker B: also discover any LV tagged `enz_dc_{job_id}` in case crash
-                            // occurred right after `lvcreate` and before rewriting `added_lvs`.
+                            // Blocker B: discover and validate all tagged LVs through `guard.rs`!
                             let discovered = super::live_change::discover_tagged_lvs(
                                 pool,
-                                &djob.job_id,
-                                &layout.members,
+                                &djob,
+                                &layout,
                             )?;
                             for lv in djob.added_lvs.into_iter().chain(discovered) {
                                 if !reclaim.entries.iter().any(|e| e.lv_uuid == lv.lv_uuid) {
@@ -528,16 +528,16 @@ impl Store {
                                 &None::<super::live_change::DeviceChangeJob>,
                             )?;
                         }
-                        super::live_change::DeviceChangePhase::Mutating => {
+                        super::live_change::DeviceChangePhase::Mutating
+                        | super::live_change::DeviceChangePhase::Committed => {
                             tracing::warn!(
                                 pool,
                                 area = %djob.area_uuid,
-                                "interrupted native device change detected; keeping area read-only"
+                                "interrupted or unverified native device change detected; keeping area read-only"
                             );
                             interrupted_device_change_areas.insert(djob.area_uuid.clone());
                             active_djob = Some(djob);
                         }
-                        super::live_change::DeviceChangePhase::Committed => unreachable!(),
                     }
                 }
             }
@@ -545,6 +545,7 @@ impl Store {
                 let mut remaining = Vec::new();
                 for entry in reclaim.entries {
                     if let Err(e) = super::live_change::reclaim_detached_lv_verified(
+                        pool,
                         &layout,
                         active_djob.as_ref(),
                         &entry,
@@ -698,9 +699,23 @@ impl Store {
                 if set.state == super::records::ParitySetState::Initialising {
                     continue;
                 }
+                // Blocker D: consult central parity admission fence before opening ANY parity set!
+                if let Err(e) = self.check_parity_admitted(pool, &set.home_id) {
+                    let _ = super::parity::freeze_mount_readonly(pool, set);
+                    tracing::warn!(pool, home = %set.home_id, %e, "parity set blocked by admission fence");
+                    continue;
+                }
+                // Blocker C: an unreadable scrub marker MUST be treated as unknown/fenced (true), never resolved!
                 let scrub_path = format!("pools/{pool}/parity-scrub-{}", set.home_id);
-                let unresolved_scrub = self.journal.exists(&scrub_path)?
-                    && self.journal.single::<Option<bool>>(&scrub_path)? == Some(true);
+                let unresolved_scrub = match self.journal.exists(&scrub_path) {
+                    Ok(false) => false,
+                    Ok(true) => match self.journal.single::<Option<bool>>(&scrub_path) {
+                        Ok(Some(true)) => true,
+                        Ok(None) | Ok(Some(false)) => false,
+                        Err(_) => true,
+                    },
+                    Err(_) => true,
+                };
                 if let Err(e) = super::parity::assemble_parity_set(
                     pool,
                     set,
@@ -975,9 +990,13 @@ pub(super) fn protect_areas(pool: &str) -> Result<()> {
             .and_then(|v| v.strip_prefix('p'))
             .filter(|id| super::policy::valid_home_id(id))
         {
-            // Blocker C: fallback isolation also remounts/unmounts `p<home_id>` parity mounts!
+            // Blocker C: fallback isolation treats unreadable mount options as potentially rw!
             let pdir = super::parity::mount_path(pool, home_id);
-            if option(&pdir, "rw").unwrap_or(false) {
+            let is_ro = option(&pdir, "ro").unwrap_or(false);
+            let is_mounted_any = command("findmnt", &["-rn", "-o", "TARGET", "--mountpoint", &pdir])
+                .map(|o| !o.trim().is_empty())
+                .unwrap_or(true);
+            if is_mounted_any && !is_ro {
                 let _ = command("mount", &["-o", "remount,ro", &pdir]);
                 if !option(&pdir, "ro").unwrap_or(false)
                     && let Err(e) = command("umount", &[&pdir])

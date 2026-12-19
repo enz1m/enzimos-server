@@ -62,26 +62,79 @@ pub struct DedicatedHomeEntry {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ParityObligation {
+    pub home_id: String,
+    pub journal_mib: u32,
+    pub members: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PoolCoverage {
+    pub decision_txid: String,
+    pub generation: u64,
+    pub parity: Vec<ParityObligation>,
+    pub dedicated_homes: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AdmissionLedger {
     /// Keyed by unique reservation ID (e.g. "{pool}:{home_id}:{role}").
     pub mappings: BTreeMap<String, MappingEntry>,
     /// Keyed by durable home_id.
     pub dedicated_homes: BTreeMap<String, DedicatedHomeEntry>,
-    /// Pools whose obligations were accounted for in this ledger snapshot (Blocker D).
+    /// Decision-bound obligation coverage per pool (Blocker D).
     #[serde(default)]
-    pub known_pools: std::collections::BTreeSet<String>,
+    pub pool_coverage: BTreeMap<String, PoolCoverage>,
+    /// Pools quarantined from ALL activation/writers (corrupt job or uncovered offline head).
+    #[serde(default)]
+    pub quarantined_pools: BTreeMap<String, String>,
+    /// Pools whose parity sets alone exceeded host cap (Stage A Safe homes remain available!).
+    #[serde(default)]
+    pub parity_quarantined_pools: BTreeMap<String, String>,
     /// Default journal size in MiB (8 by default; 4 qualified in B-07 for higher counts).
     #[serde(default = "default_journal_mib")]
     pub default_journal_mib: u32,
 }
 
+/// Shared in-process temporary rescue reservations so concurrent rescue sessions
+/// cannot double-spend the same host headroom (Blocker D, R9).
+static ACTIVE_RESCUE_MAPPINGS: std::sync::OnceLock<std::sync::Mutex<BTreeMap<String, MappingEntry>>> =
+    std::sync::OnceLock::new();
+
+pub(super) fn admit_shared_rescue_slices(
+    base_ledger: &AdmissionLedger,
+    key: String,
+    entry: MappingEntry,
+) -> Result<()> {
+    let map = ACTIVE_RESCUE_MAPPINGS.get_or_init(|| std::sync::Mutex::new(BTreeMap::new()));
+    let mut active = map
+        .lock()
+        .map_err(|_| super::unavailable("rescue admission lock poisoned"))?;
+    let mut combined = base_ledger.clone();
+    for (k, v) in active.iter() {
+        combined.mappings.entry(k.clone()).or_insert_with(|| v.clone());
+    }
+    combined.admit_slices(key.clone(), entry.clone())?;
+    active.insert(key, entry);
+    Ok(())
+}
+
+pub(super) fn release_shared_rescue_slices(key: &str) {
+    if let Some(map) = ACTIVE_RESCUE_MAPPINGS.get()
+        && let Ok(mut active) = map.lock()
+    {
+        active.remove(key);
+    }
+}
+
 /// Result of per-pool boot admission reconstruction (Blocker D).
-/// Healthy pools are admitted into `ledger`; bad/over-cap/uncovered pools are
-/// quarantined individually without taking unrelated healthy pools offline.
 #[derive(Clone, Debug)]
 pub struct LedgerReconstruction {
     pub ledger: AdmissionLedger,
     pub quarantined_pools: BTreeMap<String, String>,
+    pub parity_quarantined_pools: BTreeMap<String, String>,
 }
 
 fn default_journal_mib() -> u32 {
@@ -277,8 +330,16 @@ impl AdmissionLedger {
     }
 
     /// Admit all parity sets and dedicated homes of a pool layout (e.g. on import, Blocker D).
-    pub fn admit_pool_layout(&mut self, pool: &str, layout: &super::Layout) -> Result<()> {
+    pub fn admit_pool_layout(
+        &mut self,
+        pool: &str,
+        decision_txid: &str,
+        generation: u64,
+        layout: &super::Layout,
+    ) -> Result<()> {
         let mut trial = self.clone();
+        let mut parity_obs = Vec::new();
+        let mut home_obs = Vec::new();
         for set in &layout.parity_sets {
             let role = match set.state {
                 super::records::ParitySetState::Initialising => MappingRole::Initialising,
@@ -300,6 +361,14 @@ impl AdmissionLedger {
                     count: set.members.len(),
                 },
             )?;
+            let mut members: Vec<String> =
+                set.members.iter().map(|m| m.member_guid.clone()).collect();
+            members.sort();
+            parity_obs.push(ParityObligation {
+                home_id: set.home_id.clone(),
+                journal_mib: j_mib,
+                members,
+            });
         }
         for area in &layout.areas {
             if let Some(fid) = &area.exclusive_folder {
@@ -308,9 +377,20 @@ impl AdmissionLedger {
                     home_id: area.fs_uuid.clone(),
                     folder_id: fid.clone(),
                 })?;
+                home_obs.push(area.fs_uuid.clone());
             }
         }
-        trial.known_pools.insert(pool.to_owned());
+        trial.pool_coverage.insert(
+            pool.to_owned(),
+            PoolCoverage {
+                decision_txid: decision_txid.to_owned(),
+                generation,
+                parity: parity_obs,
+                dedicated_homes: home_obs,
+            },
+        );
+        trial.quarantined_pools.remove(pool);
+        trial.parity_quarantined_pools.remove(pool);
         *self = trial;
         Ok(())
     }
@@ -341,10 +421,44 @@ impl Store {
         Ok(self.admission_ledger()?.budget())
     }
 
-    /// Reconstruct the host-wide admission ledger PER POOL on boot (Blocker D).
-    /// Healthy pools with verified layouts or covered prior obligations are admitted;
-    /// any single corrupt, over-cap, or uncovered offline pool is quarantined individually
-    /// so unrelated healthy pools remain available after a clean reboot.
+    /// Continuing per-pool admission fence consulted at EVERY open, activation,
+    /// writer admission, and rescue (Blocker D).
+    pub fn check_pool_admitted(&self, pool: &str) -> Result<()> {
+        let ledger = self.admission_ledger()?;
+        if let Some(reason) = ledger.quarantined_pools.get(pool) {
+            return Err(super::invalid(format!(
+                "pool {pool} is quarantined by admission fence: {reason}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Continuing parity-set admission fence consulted before assembling/opening
+    /// ANY parity set (Blocker D).
+    pub fn check_parity_admitted(&self, pool: &str, home_id: &str) -> Result<()> {
+        self.check_pool_admitted(pool)?;
+        let ledger = self.admission_ledger()?;
+        if let Some(reason) = ledger.parity_quarantined_pools.get(pool) {
+            return Err(super::invalid(format!(
+                "parity sets on pool {pool} are quarantined by admission fence: {reason}"
+            )));
+        }
+        let key = format!("{pool}:{home_id}:steady");
+        require(
+            ledger.mappings.contains_key(&key),
+            &format!("parity set {home_id} on pool {pool} is not admitted in host ledger"),
+        )?;
+        Ok(())
+    }
+
+    /// Reconstruct the host-wide admission ledger PER POOL on boot/restart (Blocker D).
+    /// - Healthy pools with verified layouts or decision-bound prior coverage are admitted.
+    /// - Healthy pools with an ordinary Stage A pending job are NOT over-quarantined so
+    ///   Stage A rollback/reconciliation can settle them.
+    /// - Parity-only cap overflow quarantines ONLY parity sets for that pool, keeping
+    ///   independent Stage A Safe homes available.
+    /// - Quarantined pools immediately withdraw surviving mounts & workers; prior charges
+    ///   are retained until withdrawal is verified!
     pub fn reconstruct_ledger(&mut self) -> Result<LedgerReconstruction> {
         let (had_prior, prev) = if self.journal.exists(LEDGER_PATH)? {
             match self.journal.single::<AdmissionLedger>(LEDGER_PATH) {
@@ -375,42 +489,140 @@ impl Store {
             ..Default::default()
         };
         let mut quarantined_pools = BTreeMap::new();
+        let mut parity_quarantined_pools = BTreeMap::new();
 
         for pool in self.enrolled_pools()? {
-            let mut trial = ledger.clone();
-            let pool_res: Result<()> = (|| {
-                let h = self.history(&pool)?;
-                if h.destroyed && self.pending_job(&pool)?.is_none() {
-                    return Ok(());
+            let h = match self.history(&pool) {
+                Ok(h) => h,
+                Err(e) => {
+                    let reason = e.to_string();
+                    tracing::error!(%pool, %reason, "quarantining pool with unreadable history");
+                    if super::activation::isolate_pool(&pool, Some(&self.journal)).is_err() {
+                        // Withdrawal unverified: retain prior charges conservatively!
+                        for (k, v) in &prev.mappings {
+                            if v.pool == pool {
+                                ledger.mappings.entry(k.clone()).or_insert_with(|| v.clone());
+                            }
+                        }
+                    }
+                    quarantined_pools.insert(pool, reason);
+                    continue;
                 }
-                let create_job_path = format!("pools/{pool}/parity-create-job");
-                let mut charged_jobs: BTreeMap<String, usize> = BTreeMap::new();
-                if self.journal.exists(&create_job_path)?
-                    && let Some(job) = self
-                        .journal
-                        .single::<Option<super::parity::ParityCreateJob>>(&create_job_path)?
+            };
+            if h.destroyed && self.pending_job(&pool)?.is_none() {
+                continue;
+            }
+            // Check parity-create-job strictly FIRST (corrupt job quarantines this pool).
+            let create_job_path = format!("pools/{pool}/parity-create-job");
+            let active_pjob = if self.journal.exists(&create_job_path)? {
+                match self
+                    .journal
+                    .single::<Option<super::parity::ParityCreateJob>>(&create_job_path)
                 {
-                    let key = format!("{pool}:{}:steady", job.home_id);
-                    require(
-                        job.journal_mib == 4 || job.journal_mib == 8,
-                        "corrupt parity-create-job journal size",
-                    )?;
-                    trial.admit_slices(
-                        key,
-                        MappingEntry {
-                            pool: pool.clone(),
-                            home_id: job.home_id.clone(),
-                            role: MappingRole::Initialising,
-                            journal_mib: job.journal_mib,
-                            count: job.members.len(),
-                        },
-                    )?;
-                    charged_jobs.insert(job.home_id, job.members.len());
+                    Ok(j) => j,
+                    Err(e) => {
+                        let reason = format!("corrupt parity-create-job: {e}");
+                        tracing::error!(%pool, %reason, "quarantining pool");
+                        if super::activation::isolate_pool(&pool, Some(&self.journal)).is_err() {
+                            for (k, v) in &prev.mappings {
+                                if v.pool == pool {
+                                    ledger.mappings.entry(k.clone()).or_insert_with(|| v.clone());
+                                }
+                            }
+                        }
+                        quarantined_pools.insert(pool, reason);
+                        continue;
+                    }
                 }
-                match self.verified_layout(&pool) {
-                    Ok(layout) => {
+            } else {
+                None
+            };
+
+            match self.verified_layout(&pool) {
+                Ok(layout) => {
+                    let tip = h.tip().cloned().unwrap_or_else(|| super::Revision {
+                        pool: pool.clone(),
+                        installation: self.installation().to_owned(),
+                        generation: 0,
+                        writer_epoch: 0,
+                        grant_epoch: 0,
+                        txid: String::new(),
+                        parent: None,
+                        digest: String::new(),
+                        min_reader: 4,
+                        min_writer: 4,
+                    });
+                    // First admit Stage A dedicated homes independently.
+                    let mut stage_a_trial = ledger.clone();
+                    let mut home_obs = Vec::new();
+                    let mut stage_a_ok = true;
+                    for area in &layout.areas {
+                        if let Some(fid) = &area.exclusive_folder {
+                            if let Err(e) = stage_a_trial.admit_dedicated_home(DedicatedHomeEntry {
+                                pool: pool.clone(),
+                                home_id: area.fs_uuid.clone(),
+                                folder_id: fid.clone(),
+                            }) {
+                                stage_a_ok = false;
+                                let reason = e.to_string();
+                                let _ = super::activation::isolate_pool(&pool, Some(&self.journal));
+                                quarantined_pools.insert(pool.clone(), reason);
+                                break;
+                            }
+                            home_obs.push(area.fs_uuid.clone());
+                        }
+                    }
+                    if !stage_a_ok {
+                        continue;
+                    }
+                    // Now admit parity obligations (active parity-create-job + layout.parity_sets)
+                    // on a trial clone; if parity alone exceeds cap, quarantine ONLY parity sets!
+                    let mut parity_trial = stage_a_trial.clone();
+                    let parity_res: Result<Vec<ParityObligation>> = (|| {
+                        let mut charged_job: Option<ParityObligation> = None;
+                        let mut obs = Vec::new();
+                        if let Some(job) = &active_pjob {
+                            require(
+                                job.journal_mib == 4 || job.journal_mib == 8,
+                                "corrupt parity-create-job journal size",
+                            )?;
+                            let mut members = job.members.clone();
+                            members.sort();
+                            let key = format!("{pool}:{}:steady", job.home_id);
+                            parity_trial.admit_slices(
+                                key,
+                                MappingEntry {
+                                    pool: pool.clone(),
+                                    home_id: job.home_id.clone(),
+                                    role: MappingRole::Initialising,
+                                    journal_mib: job.journal_mib,
+                                    count: members.len(),
+                                },
+                            )?;
+                            let ob = ParityObligation {
+                                home_id: job.home_id.clone(),
+                                journal_mib: job.journal_mib,
+                                members,
+                            };
+                            obs.push(ob.clone());
+                            charged_job = Some(ob);
+                        }
                         for set in &layout.parity_sets {
-                            if charged_jobs.get(&set.home_id) == Some(&set.members.len()) {
+                            let j_mib = set
+                                .members
+                                .first()
+                                .map(|m| (m.journal_size >> 20) as u32)
+                                .unwrap_or(prev_journal);
+                            let mut members: Vec<String> =
+                                set.members.iter().map(|m| m.member_guid.clone()).collect();
+                            members.sort();
+                            let ob = ParityObligation {
+                                home_id: set.home_id.clone(),
+                                journal_mib: j_mib,
+                                members,
+                            };
+                            // Deduplicate ONLY when home_id, journal_mib, AND member identities all match!
+                            if charged_job.as_ref() == Some(&ob) {
                                 continue;
                             }
                             let role = match set.state {
@@ -419,13 +631,8 @@ impl Store {
                                 }
                                 _ => MappingRole::Open,
                             };
-                            let j_mib = set
-                                .members
-                                .first()
-                                .map(|m| (m.journal_size >> 20) as u32)
-                                .unwrap_or(prev_journal);
                             let key = format!("{pool}:{}:steady", set.home_id);
-                            trial.admit_slices(
+                            parity_trial.admit_slices(
                                 key,
                                 MappingEntry {
                                     pool: pool.clone(),
@@ -435,30 +642,91 @@ impl Store {
                                     count: set.members.len(),
                                 },
                             )?;
+                            obs.push(ob);
                         }
-                        for area in &layout.areas {
-                            if let Some(fid) = &area.exclusive_folder {
-                                trial.admit_dedicated_home(DedicatedHomeEntry {
-                                    pool: pool.clone(),
-                                    home_id: area.fs_uuid.clone(),
-                                    folder_id: fid.clone(),
-                                })?;
+                        Ok(obs)
+                    })();
+
+                    match parity_res {
+                        Ok(parity_obs) => {
+                            parity_trial.pool_coverage.insert(
+                                pool.clone(),
+                                PoolCoverage {
+                                    decision_txid: tip.txid,
+                                    generation: tip.generation,
+                                    parity: parity_obs,
+                                    dedicated_homes: home_obs,
+                                },
+                            );
+                            ledger = parity_trial;
+                        }
+                        Err(e) => {
+                            // Parity-only cap overflow: withdraw parity mounts, keep Stage A Safe homes available!
+                            let mut all_withdrawn = true;
+                            for set in &layout.parity_sets {
+                                if super::parity::freeze_mount_readonly(&pool, set).is_err() {
+                                    all_withdrawn = false;
+                                }
+                            }
+                            if !all_withdrawn {
+                                for (k, v) in &prev.mappings {
+                                    if v.pool == pool {
+                                        stage_a_trial
+                                            .mappings
+                                            .entry(k.clone())
+                                            .or_insert_with(|| v.clone());
+                                    }
+                                }
+                            }
+                            stage_a_trial.pool_coverage.insert(
+                                pool.clone(),
+                                PoolCoverage {
+                                    decision_txid: tip.txid,
+                                    generation: tip.generation,
+                                    parity: Vec::new(),
+                                    dedicated_homes: home_obs,
+                                },
+                            );
+                            ledger = stage_a_trial;
+                            parity_quarantined_pools.insert(pool, e.to_string());
+                        }
+                    }
+                }
+                Err(_) => {
+                    if h.head.is_none() {
+                        continue;
+                    }
+                    // Avoid over-quarantine: a pool with an ordinary Stage A pending job is allowed
+                    // to run Stage A rollback/reconciliation unless its parity obligations exceed cap.
+                    if self.pending_job(&pool)?.is_some() {
+                        continue;
+                    }
+                    // Offline/unsettled pool with committed head: require decision-bound prior coverage
+                    // matching exact `head.revision.txid` and `generation`!
+                    let head = h.head.as_ref().unwrap();
+                    let cov = had_prior.then(|| prev.pool_coverage.get(&pool)).flatten();
+                    let covered = cov.is_some_and(|c| {
+                        c.decision_txid == head.revision.txid
+                            && c.generation == head.revision.generation
+                    });
+                    if !covered {
+                        let reason = format!(
+                            "pool {pool} is offline/unsettled with no decision-bound prior coverage for txid {}",
+                            head.revision.txid
+                        );
+                        tracing::error!(%pool, %reason, "quarantining uncovered offline pool");
+                        if super::activation::isolate_pool(&pool, Some(&self.journal)).is_err() {
+                            for (k, v) in &prev.mappings {
+                                if v.pool == pool {
+                                    ledger.mappings.entry(k.clone()).or_insert_with(|| v.clone());
+                                }
                             }
                         }
-                        trial.known_pools.insert(pool.clone());
+                        quarantined_pools.insert(pool, reason);
+                        continue;
                     }
-                    Err(_) => {
-                        if h.head.is_none() {
-                            return Ok(());
-                        }
-                        // Offline/unsettled pool with a committed head: require explicit prior
-                        // coverage for THIS pool (an empty prior file does not suffice).
-                        require(
-                            had_prior && prev.known_pools.contains(&pool),
-                            &format!(
-                                "pool {pool} is offline/unsettled with no verified prior admission coverage"
-                            ),
-                        )?;
+                    let mut trial = ledger.clone();
+                    let restore_res: Result<()> = (|| {
                         for (k, v) in &prev.mappings {
                             if v.pool == pool && !trial.mappings.contains_key(k) {
                                 trial.admit_slices(k.clone(), v.clone())?;
@@ -469,33 +737,43 @@ impl Store {
                                 trial.admit_dedicated_home(v.clone())?;
                             }
                         }
-                        trial.known_pools.insert(pool.clone());
+                        if let Some(c) = cov {
+                            trial.pool_coverage.insert(pool.clone(), c.clone());
+                        }
+                        Ok(())
+                    })();
+                    match restore_res {
+                        Ok(()) => ledger = trial,
+                        Err(e) => {
+                            if super::activation::isolate_pool(&pool, Some(&self.journal)).is_err() {
+                                for (k, v) in &prev.mappings {
+                                    if v.pool == pool {
+                                        ledger.mappings.entry(k.clone()).or_insert_with(|| v.clone());
+                                    }
+                                }
+                            }
+                            quarantined_pools.insert(pool, e.to_string());
+                        }
                     }
-                }
-                Ok(())
-            })();
-
-            match pool_res {
-                Ok(()) => ledger = trial,
-                Err(e) => {
-                    tracing::error!(%pool, %e, "quarantining pool during boot admission reconstruction");
-                    quarantined_pools.insert(pool, e.to_string());
                 }
             }
         }
-        // Preserve any active TemporaryRecovery overlay reservations for non-quarantined pools.
+        // Propagate errors restoring TemporaryRecovery reservations (never suppress with `let _ =`).
         for (k, v) in &prev.mappings {
             if v.role == MappingRole::TemporaryRecovery
                 && !quarantined_pools.contains_key(&v.pool)
                 && !ledger.mappings.contains_key(k)
             {
-                let _ = ledger.admit_slices(k.clone(), v.clone());
+                ledger.admit_slices(k.clone(), v.clone())?;
             }
         }
+        ledger.quarantined_pools = quarantined_pools.clone();
+        ledger.parity_quarantined_pools = parity_quarantined_pools.clone();
         self.save_admission_ledger(&ledger)?;
         Ok(LedgerReconstruction {
             ledger,
             quarantined_pools,
+            parity_quarantined_pools,
         })
     }
 }
@@ -704,7 +982,15 @@ mod tests {
                 )
                 .unwrap();
         }
-        ledger.known_pools.insert("healthy".into());
+        ledger.pool_coverage.insert(
+            "healthy".into(),
+            PoolCoverage {
+                decision_txid: "tx-healthy".into(),
+                generation: 1,
+                parity: vec![],
+                dedicated_homes: vec![],
+            },
+        );
         assert_eq!(ledger.steady_mappings(), 14);
 
         // Attempt to import a 3-slice parity set (14 + 3 = 17 > 16 sellable) -> MUST be refused!
@@ -754,10 +1040,14 @@ mod tests {
             }],
             folders: vec![],
         };
-        assert!(ledger.admit_pool_layout("imported", &imported).is_err());
+        assert!(
+            ledger
+                .admit_pool_layout("imported", "tx-imp", 1, &imported)
+                .is_err()
+        );
         // Existing healthy pool accounting must remain untouched.
         assert_eq!(ledger.steady_mappings(), 14);
-        assert!(ledger.known_pools.contains("healthy"));
-        assert!(!ledger.known_pools.contains("imported"));
+        assert!(ledger.pool_coverage.contains_key("healthy"));
+        assert!(!ledger.pool_coverage.contains_key("imported"));
     }
 }

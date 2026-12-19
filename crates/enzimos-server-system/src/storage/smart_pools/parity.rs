@@ -614,86 +614,67 @@ pub fn create_parity_set_on_linux(
 }
 
 /// Tear down and verify complete cleanup of a half-built or aborted parity set
-/// by full identity (md UUID check, `enz_pc_{home_id}` tag & recorded `lv_uuid` proof,
-/// PV barrier `mutate_pv`, and strict `lvs --select` absence check — never treating
-/// a failed `lvs` command as LV absence, R1).
+/// strictly through the central destructive-action guard (`guard.rs`, Blocker B, R1).
+/// Validates ALL discovered LVs (exact LV name, job membership, pool VG, recorded UUID)
+/// BEFORE acting, verifies mount/md/dm ownership, and uses `linux::mutate_pv` only
+/// (zero direct `lvremove` fallbacks).
 pub fn teardown_aborted_parity_set(
     pool: &str,
     job: &ParityCreateJob,
     members: &[Member],
 ) -> Result<()> {
     let home_id = &job.home_id;
-    let dir = mount_path(pool, home_id);
-    if Path::new(&dir).try_exists().map_err(unavailable)? {
-        let _ = command("umount", &[&dir]);
-    }
-    let md_dev = md_device_path(pool, home_id);
-    if Path::new(&md_dev).try_exists().map_err(unavailable)? {
-        let detail = command("mdadm", &["--detail", &md_dev])?;
-        if let Some(expected_uuid) = &job.md_uuid {
-            require(
-                detail.contains(expected_uuid),
-                "refusing to stop md device: UUID does not match aborted parity create job",
-            )?;
-        }
-        command("mdadm", &["--stop", &md_dev])?;
-    }
-    for m in members {
-        if !job.members.iter().any(|g| g == &m.records_guid) {
-            continue;
-        }
-        let name = dm_name(pool, &m.records_guid, home_id);
-        let mapper = format!("/dev/mapper/{name}");
-        if Path::new(&mapper).try_exists().map_err(unavailable)? {
-            command("integritysetup", &["close", &name])?;
-        }
-    }
-    let tag_select = format!("lv_tags=enz_pc_{home_id}");
-    let listed = lvm(
-        "lvs",
-        &[
-            "--noheadings",
-            "--separator",
-            "|",
-            "-o",
-            "vg_name,lv_name,lv_uuid",
-            "--select",
-            &tag_select,
-        ],
-    )?;
+    let allowed_job_members: BTreeSet<String> = job.members.iter().cloned().collect();
     let expected_lv_name = parity_lv_name(home_id);
-    for line in listed.lines() {
-        let fields: Vec<&str> = line.split('|').map(str::trim).collect();
-        if fields.len() != 3 || fields[0].is_empty() {
-            continue;
-        }
-        let (vg_name, lv_name, lv_uuid) = (fields[0], fields[1], fields[2]);
-        require(
-            lv_name == expected_lv_name,
-            "tagged parity LV name mismatch during teardown",
-        )?;
-        if let Some(pm) = job
-            .proved_members
-            .iter()
-            .find(|pm| members.iter().any(|m| m.records_guid == pm.member_guid && vg(pool, m) == vg_name))
-        {
-            require(
-                pm.lv_uuid == lv_uuid,
-                "refusing to remove parity LV: lv_uuid mismatch against aborted job",
-            )?;
-        }
-        let target = format!("{vg_name}/{lv_name}");
-        if let Some(m) = members.iter().find(|m| vg(pool, m) == vg_name) {
-            super::linux::mutate_pv(m, "lvremove", &["-qy", &target])?;
-        } else {
-            lvm("lvremove", &["-qy", &target])?;
-        }
+    let mut recorded_uuids = std::collections::BTreeMap::new();
+    let mut expected_dm_uuids = std::collections::BTreeMap::new();
+    for pm in &job.proved_members {
+        recorded_uuids.insert(pm.member_guid.clone(), pm.lv_uuid.clone());
+        expected_dm_uuids.insert(pm.member_guid.clone(), pm.dm_uuid.clone());
     }
-    // Strict absence check: `lvs --select` exits 0 with empty stdout when absent, Err on LVM failure.
-    let remaining = lvm("lvs", &["--noheadings", "-o", "lv_uuid", "--select", &tag_select])?;
+    let allowed_dm_names: BTreeSet<String> = allowed_job_members
+        .iter()
+        .map(|g| dm_name(pool, g, home_id))
+        .collect();
+
+    // 1. Query and validate the ENTIRE LV batch BEFORE any destructive action!
+    let job_tag = format!("enz_pc_{home_id}");
+    let tag_select = format!("lv_tags={job_tag}");
+    let discovered = super::guard::query_lvs_select(&tag_select)?;
+    let removals = super::guard::validate_lv_removal_batch(
+        pool,
+        members,
+        &allowed_job_members,
+        &expected_lv_name,
+        Some(&job_tag),
+        &recorded_uuids,
+        &discovered,
+        None,
+        None,
+    )?;
+
+    // 2. Identity-verified unmount (only if fs_uuid was recorded).
+    if let Some(fs_uuid) = &job.fs_uuid {
+        let dir = mount_path(pool, home_id);
+        super::guard::verified_unmount(&dir, fs_uuid)?;
+    }
+
+    // 3. Identity-verified mdadm --stop (exact UUID or verified component map).
+    let md_dev = md_device_path(pool, home_id);
+    super::guard::verified_md_stop(&md_dev, job.md_uuid.as_deref(), &allowed_dm_names)?;
+
+    // 4. Identity-verified dm-integrity close for job members only.
+    for guid in &allowed_job_members {
+        let name = dm_name(pool, guid, home_id);
+        super::guard::verified_dm_close(&name, expected_dm_uuids.get(guid).map(String::as_str))?;
+    }
+
+    // 5. Execute validated LV removals strictly via `linux::mutate_pv` + verify absence.
+    super::guard::execute_validated_lv_removals(members, &removals)?;
+    let remaining = super::guard::query_lvs_select(&tag_select)?;
     require(
-        remaining.trim().is_empty(),
-        "aborted parity LV still present in LVM metadata after teardown",
+        remaining.is_empty(),
+        "aborted parity LV still present in LVM metadata after guarded teardown",
     )?;
     Ok(())
 }
@@ -1175,6 +1156,7 @@ pub fn run_verified_md_check(pool: &str, set: &ParitySet) -> Result<ScrubProof> 
 
 /// Scoped rescue teardown guard that unwinds all rescue resources in strict reverse order (R9).
 pub(super) struct RescueGuard {
+    ledger_key: Option<String>,
     mount_dir: Option<String>,
     md_dev: Option<String>,
     dm_snapshots_top: Vec<String>,
@@ -1186,8 +1168,9 @@ pub(super) struct RescueGuard {
 }
 
 impl RescueGuard {
-    fn new() -> Self {
+    fn new(ledger_key: String) -> Self {
         Self {
+            ledger_key: Some(ledger_key),
             mount_dir: None,
             md_dev: None,
             dm_snapshots_top: Vec::new(),
@@ -1223,6 +1206,9 @@ impl RescueGuard {
         for f in self.scratch_files.iter().rev() {
             let _ = std::fs::remove_file(f);
         }
+        if let Some(key) = &self.ledger_key {
+            super::ledger::release_shared_rescue_slices(key);
+        }
     }
 }
 
@@ -1251,8 +1237,11 @@ pub(super) fn rescue_parity_set(
         .unwrap_or(8);
     let sess = &super::nonce()?[..8];
     let ledger_key = format!("{pool}:{}:rescue:{sess}", set.home_id);
-    ledger.admit_slices(
-        ledger_key,
+    // Blocker D: charge the shared host-wide rescue admission mutex so concurrent rescue
+    // sessions cannot double-spend the same recovery headroom!
+    super::ledger::admit_shared_rescue_slices(
+        ledger,
+        ledger_key.clone(),
         super::ledger::MappingEntry {
             pool: pool.to_owned(),
             home_id: set.home_id.clone(),
@@ -1270,7 +1259,7 @@ pub(super) fn rescue_parity_set(
     super::activation::private_dir(&scratch_dir)?;
 
     let md_dev = format!("/dev/md/ezr-{p8}-{h8}-{sess}");
-    let mut guard = RescueGuard::new();
+    let mut guard = RescueGuard::new(ledger_key);
     let mut md_members = Vec::new();
 
     for (idx, pm) in set.members.iter().enumerate() {

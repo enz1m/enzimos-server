@@ -599,21 +599,16 @@ impl Operation {
                 &target_policy,
                 &target_members,
             )?;
-            // Row 13: enforce record budget on BOTH intermediate union-of-legs (including projected
-            // Device bindings for added legs) and final layout BEFORE mutating.
+            // Row 13: enforce record budget on BOTH intermediate union-of-legs (using worst-case
+            // u64::MAX decimal devid/bytes so JSON size is a strict upper bound) and final layout.
             let union_legs: Vec<String> = current_members.union(&target_members).cloned().collect();
             let mut intermediate = layout.clone();
             if let Some(a) = intermediate.areas.iter_mut().find(|a| a.fs_uuid == area_id) {
-                let mut next_devid = a.devices.values().map(|d| d.devid).max().unwrap_or(0) + 1;
                 for g in &union_legs {
-                    a.devices.entry(g.clone()).or_insert_with(|| {
-                        let d = super::records::Device {
-                            devid: next_devid,
-                            uuid: "00000000-0000-0000-0000-000000000000".into(),
-                            bytes: 1 << 30,
-                        };
-                        next_devid += 1;
-                        d
+                    a.devices.entry(g.clone()).or_insert_with(|| super::records::Device {
+                        devid: u64::MAX,
+                        uuid: "00000000-0000-0000-0000-000000000000".into(),
+                        bytes: u64::MAX,
                     });
                 }
                 a.legs = union_legs;
@@ -1163,27 +1158,44 @@ impl Operation {
                         "parity set scrub incomplete ({reason}); writable mount withdrawn"
                     )));
                 }
-                // Only after full verified clean md check + clean btrfs scrub, clear unresolved marker
-                // and explicitly return an ro-fenced Ready set to verified rw service (Blocker C).
-                let st = Store::open_wait(self.mount.clone(), wait_dur)?;
-                st.journal.replace(&scrub_path, &None::<bool>)?;
-                let dir = super::parity::mount_path(id, &home_id);
-                let md_dev = super::parity::md_device_path(id, &home_id);
-                if super::linux::mounted(&dir, &set.fs_uuid, 5)?
-                    && super::activation::option(&dir, "ro")?
-                    && set.state == super::records::ParitySetState::Ready
-                {
+                // Blocker C: keep `parity-scrub-{home_id}` through final revalidation of current
+                // decision, running md geometry, mount identity, and rw mode — clear marker LAST!
+                // On ANY failure (including marker clearance), withdraw to verified ro/absent and return Err.
+                let finalize_res: Result<()> = (|| {
+                    let st = Store::open_wait(self.mount.clone(), wait_dur)?;
+                    let cur_layout = st.verified_layout(id)?;
+                    let cur_set = cur_layout
+                        .parity_sets
+                        .iter()
+                        .find(|ps| ps.home_id == home_id && ps.state == super::records::ParitySetState::Ready)
+                        .ok_or_else(|| invalid("parity set no longer Ready during scrub finalization"))?;
+                    let dir = super::parity::mount_path(id, &home_id);
+                    let md_dev = super::parity::md_device_path(id, &home_id);
+                    require(
+                        super::linux::mounted(&dir, &cur_set.fs_uuid, 5)?,
+                        "parity mount missing or replaced during scrub finalization",
+                    )?;
                     super::parity::verify_running_md_geometry(
                         &md_dev,
-                        &set,
-                        set.members.len(),
+                        cur_set,
+                        cur_set.members.len(),
                         true,
                     )?;
-                    super::linux::command("mount", &["-o", "remount,rw", &dir])?;
+                    if super::activation::option(&dir, "ro")? {
+                        super::linux::command("mount", &["-o", "remount,rw", &dir])?;
+                    }
                     require(
-                        super::activation::option(&dir, "rw")?,
-                        "failed to restore verified rw mount after clean parity scrub",
+                        super::linux::mounted(&dir, &cur_set.fs_uuid, 5)?
+                            && super::activation::option(&dir, "rw")?,
+                        "failed to verify rw parity mount before clearing scrub marker",
                     )?;
+                    // Clear unresolved scrub marker LAST, only after rw service is verified!
+                    st.journal.replace(&scrub_path, &None::<bool>)?;
+                    Ok(())
+                })();
+                if let Err(e) = finalize_res {
+                    let _ = super::parity::freeze_mount_readonly(id, &set);
+                    return Err(e);
                 }
                 return Ok(json!({"pool": id, "homeId": set.home_id, "mismatchCnt": mismatch_cnt, "scrubClean": true}));
             }
@@ -1486,9 +1498,9 @@ impl Operation {
                 // Drain ReclaimLedger using layout-checked, UUID-verified LV removal (R2, R3).
                 let mut remaining = Vec::new();
                 for entry in reclaim.entries {
-                    if let Err(e) =
-                        super::live_change::reclaim_detached_lv_verified(&next, None, &entry)
-                    {
+                    if let Err(e) = super::live_change::reclaim_detached_lv_verified(
+                        id, &next, None, &entry,
+                    ) {
                         tracing::warn!(
                             pool = id,
                             lv = %format!("{}/{}", entry.vg_name, entry.lv_name),
@@ -1732,13 +1744,17 @@ fn inventory(
             && linux::command("findmnt", &["-rn", "-o", "OPTIONS", "--mountpoint", &dir])
                 .map(|o| o.trim().split(',').any(|x| x == "rw"))
                 .unwrap_or(false);
+        // Blocker C: a scrub marker read error MUST be treated as unknown/fenced (true), NEVER resolved!
         let scrub_path = format!("pools/{id}/parity-scrub-{}", ps.home_id);
-        let unresolved_scrub = s.journal.exists(&scrub_path).unwrap_or(false)
-            && s.journal
-                .single::<Option<bool>>(&scrub_path)
-                .ok()
-                .flatten()
-                == Some(true);
+        let unresolved_scrub = match s.journal.exists(&scrub_path) {
+            Ok(false) => false,
+            Ok(true) => match s.journal.single::<Option<bool>>(&scrub_path) {
+                Ok(Some(true)) => true,
+                Ok(None) | Ok(Some(false)) => false,
+                Err(_) => true,
+            },
+            Err(_) => true,
+        };
         let next_action = match ps.state {
             super::records::ParitySetState::Frozen => {
                 parity_frozen = true;
@@ -2405,6 +2421,7 @@ impl Query for LayoutPreviewQuery {
             folders,
             physical_units_used: super::policy::physical_units(layout),
             physical_units_cap: super::policy::MAX_PHYSICAL_UNITS,
+            has_pending_allocations: super::pool_busy(pool_id),
         };
         let out = super::preview::preview(&snapshot, &host, &op, &policy, requested_bytes);
         serde_json::to_value(out).map_err(invalid)
