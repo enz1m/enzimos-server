@@ -197,6 +197,25 @@ function fixture(mode: string): Pool {
             },
           ]
         : undefined,
+      fastMirrorHealth: isMb2Recovery ? "degraded" : isMb2 ? "ready" : undefined,
+      fastMirrorStatus: isMb2
+        ? [
+            {
+              homeId: "b7e7c1686d7fe2f57c6f60585edefbf0",
+              fsUuid: "88888888-4878-4417-8150-266a91819fe7",
+              mdUuid: "55555555:66666666:77777777:88888888",
+              mounted: true,
+              writable: true,
+              degraded: isMb2Recovery,
+              failuresTolerated: isMb2Recovery ? 0 : 1,
+              missingSide: isMb2Recovery ? "ssd" : null,
+              warning: isMb2Recovery
+                ? "FastMirror is running degraded with 0 failures tolerated (missing ssd side). Replace the missing side to restore protection."
+                : null,
+              nextAction: isMb2Recovery ? "replace-side" : null,
+            },
+          ]
+        : undefined,
       activeIntentJob: isMb2Recovery
         ? {
             kind: "smart-folder-device-change",

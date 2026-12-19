@@ -368,6 +368,7 @@ impl Operation {
                                 .as_array()
                                 .is_some_and(|targets| targets.contains(&params["target"]))
                     }
+                    "smart-fast-mirror-replace" => true,
                     _ => false,
                 };
                 require(allowed, "repair the degraded pool before ordinary changes")?;
@@ -700,6 +701,29 @@ impl Operation {
                     && side_bytes.is_multiple_of(super::placement::EXTENT),
                 "FastMirror sideBytes must be an extent-aligned size between 256 MiB and 1,024 GiB",
             )?;
+            // Finding #4: enforce SSD/HDD media types server-side in Plan.
+            for g in &ssd_side {
+                let m = layout
+                    .members
+                    .iter()
+                    .find(|m| &m.records_guid == g)
+                    .ok_or_else(|| invalid("unknown SSD member"))?;
+                require(
+                    detect_member_media(m) == super::preview::MediaKind::Ssd,
+                    &format!("Disk {} is not an SSD and cannot be assigned to the Fast mirror SSD side", m.disk.model),
+                )?;
+            }
+            for g in &hdd_side {
+                let m = layout
+                    .members
+                    .iter()
+                    .find(|m| &m.records_guid == g)
+                    .ok_or_else(|| invalid("unknown HDD member"))?;
+                require(
+                    detect_member_media(m) == super::preview::MediaKind::Hdd,
+                    &format!("Disk {} is not an HDD and cannot be assigned to the Fast mirror HDD side", m.disk.model),
+                )?;
+            }
             let mut trial = s.admission_ledger()?;
             let j_mib = trial.default_journal_mib;
             trial.admit_fast_mirror(
@@ -711,6 +735,51 @@ impl Operation {
                     journal_mib: j_mib,
                 },
             )?;
+            super::policy::check_record_budget(&layout, true)?;
+        } else if self.kind == "smart-fast-mirror-replace" {
+            s.check_pool_admitted(id)?;
+            require(
+                !super::pool_busy(id) && !s.has_active_job(id)?,
+                "pool is busy with another operation; retry once idle",
+            )?;
+            let home_id = params["homeId"]
+                .as_str()
+                .filter(|v| super::policy::valid_home_id(v))
+                .ok_or_else(|| invalid("invalid FastMirror homeId"))?;
+            let side = params["side"]
+                .as_str()
+                .filter(|v| *v == "ssd" || *v == "hdd")
+                .ok_or_else(|| invalid("side must be 'ssd' or 'hdd'"))?;
+            let fm = layout
+                .fast_mirrors
+                .iter()
+                .find(|f| f.home_id == home_id)
+                .ok_or_else(|| invalid("unknown FastMirror home"))?;
+            let raw_rep: Vec<String> =
+                serde_json::from_value(params["replacementMembers"].clone()).map_err(invalid)?;
+            let rep = super::policy::validate_raw_members(&raw_rep)?;
+            require(!rep.is_empty(), "select at least 1 replacement disk")?;
+            let surviving = if side == "ssd" { &fm.hdd_side } else { &fm.ssd_side };
+            require(
+                rep.is_disjoint(surviving),
+                "replacement disk cannot overlap the surviving Fast mirror side",
+            )?;
+            let want_media = if side == "ssd" {
+                super::preview::MediaKind::Ssd
+            } else {
+                super::preview::MediaKind::Hdd
+            };
+            for g in &rep {
+                let m = layout
+                    .members
+                    .iter()
+                    .find(|m| &m.records_guid == g)
+                    .ok_or_else(|| invalid("unknown replacement member"))?;
+                require(
+                    detect_member_media(m) == want_media,
+                    &format!("Replacement disk {} has wrong media type for Fast mirror {side} side", m.disk.model),
+                )?;
+            }
         } else if self.kind == "smart-parity-folder-create" {
             s.check_pool_admitted(id)?;
             require(
@@ -1883,6 +1952,29 @@ impl Operation {
                         && side_bytes.is_multiple_of(super::placement::EXTENT),
                     "FastMirror sideBytes must be an extent-aligned size between 256 MiB and 1,024 GiB",
                 )?;
+                // Finding #4: enforce SSD/HDD media types server-side in Submit.
+                for g in &ssd_side {
+                    let m = layout
+                        .members
+                        .iter()
+                        .find(|m| &m.records_guid == g)
+                        .ok_or_else(|| invalid("unknown SSD member"))?;
+                    require(
+                        detect_member_media(m) == super::preview::MediaKind::Ssd,
+                        &format!("Disk {} is not an SSD and cannot be assigned to the Fast mirror SSD side", m.disk.model),
+                    )?;
+                }
+                for g in &hdd_side {
+                    let m = layout
+                        .members
+                        .iter()
+                        .find(|m| &m.records_guid == g)
+                        .ok_or_else(|| invalid("unknown HDD member"))?;
+                    require(
+                        detect_member_media(m) == super::preview::MediaKind::Hdd,
+                        &format!("Disk {} is not an HDD and cannot be assigned to the Fast mirror HDD side", m.disk.model),
+                    )?;
+                }
                 let home_id = super::nonce()?;
                 let folder_id = super::nonce()?;
                 let mut ledger = s.admission_ledger()?;
@@ -2033,6 +2125,116 @@ impl Operation {
                     "folder": folder_id,
                     "name": fname,
                     "preset": "superFast",
+                    "generation": r.generation,
+                }));
+            }
+            "smart-fast-mirror-replace" => {
+                let _lease = super::acquire_pool_lease(id, self.kind)?;
+                s.check_pool_admitted(id)?;
+                let home_id = params["homeId"]
+                    .as_str()
+                    .filter(|v| super::policy::valid_home_id(v))
+                    .ok_or_else(|| invalid("invalid FastMirror homeId"))?
+                    .to_owned();
+                let side = params["side"]
+                    .as_str()
+                    .filter(|v| *v == "ssd" || *v == "hdd")
+                    .ok_or_else(|| invalid("side must be 'ssd' or 'hdd'"))?
+                    .to_owned();
+                let fm = layout
+                    .fast_mirrors
+                    .iter()
+                    .find(|f| f.home_id == home_id)
+                    .cloned()
+                    .ok_or_else(|| invalid("unknown FastMirror home"))?;
+                let raw_rep: Vec<String> =
+                    serde_json::from_value(params["replacementMembers"].clone()).map_err(invalid)?;
+                let rep = super::policy::validate_raw_members(&raw_rep)?;
+                let want_media = if side == "ssd" {
+                    super::preview::MediaKind::Ssd
+                } else {
+                    super::preview::MediaKind::Hdd
+                };
+                for g in &rep {
+                    let m = layout
+                        .members
+                        .iter()
+                        .find(|m| &m.records_guid == g)
+                        .ok_or_else(|| invalid("unknown replacement member"))?;
+                    require(
+                        detect_member_media(m) == want_media,
+                        &format!("Replacement disk {} has wrong media type for Fast mirror {side} side", m.disk.model),
+                    )?;
+                }
+                let journal_mib = s.admission_ledger()?.default_journal_mib;
+                let min_side_bytes = fm
+                    .exported_sectors
+                    .saturating_mul(512)
+                    .saturating_add((u64::from(journal_mib) << 20).saturating_add(32 << 20));
+                let side_bytes = params["sideBytes"].as_u64().unwrap_or(min_side_bytes).max(min_side_bytes);
+                let fmrjob_path = format!("pools/{id}/fast-mirror-replace-job");
+                let mut fmrjob = super::ssd_tier::FastMirrorReplaceJob {
+                    pool: id.to_owned(),
+                    home_id: home_id.clone(),
+                    side: side.clone(),
+                    replacement_members: rep.iter().cloned().collect(),
+                    side_bytes,
+                    journal_mib,
+                    lv_tag: format!("ezfmr-{}", &home_id[..home_id.len().min(12)]),
+                    decided: false,
+                };
+                s.journal.replace(&fmrjob_path, &Some(&fmrjob))?;
+                pending_guard.arm(id);
+                if let Err(e) =
+                    super::ssd_tier::replace_fast_mirror_side(id, &fm, &fmrjob, &layout.members)
+                {
+                    if super::ssd_tier::teardown_aborted_fast_mirror_replace(id, &fmrjob, &layout)
+                        .is_ok()
+                    {
+                        let _ = s.journal.replace(
+                            &fmrjob_path,
+                            &None::<super::ssd_tier::FastMirrorReplaceJob>,
+                        );
+                    }
+                    super::store::set_cached_pool_pending_job(
+                        id,
+                        s.has_active_job(id).unwrap_or(true),
+                    );
+                    return Err(e);
+                }
+                let mut next = layout.clone();
+                if let Some(target_fm) = next.fast_mirrors.iter_mut().find(|f| f.home_id == home_id)
+                {
+                    if side == "ssd" {
+                        target_fm.ssd_side = rep.clone();
+                    } else {
+                        target_fm.hdd_side = rep.clone();
+                    }
+                    target_fm.degraded_writer_epoch = false;
+                }
+                let disks = next
+                    .members
+                    .iter()
+                    .cloned()
+                    .map(RecordDisk::open)
+                    .collect::<Result<Vec<_>>>()?;
+                let r = s.commit(
+                    id,
+                    Some(&base),
+                    enzimos_server_protocol::SmartOperation::SmartPoolDiskReplace,
+                    &digest,
+                    &next,
+                    &disks,
+                )?;
+                fmrjob.decided = true;
+                s.journal
+                    .replace(&fmrjob_path, &None::<super::ssd_tier::FastMirrorReplaceJob>)?;
+                super::store::set_cached_pool_pending_job(id, s.has_active_job(id).unwrap_or(false));
+                return Ok(json!({
+                    "pool": id,
+                    "homeId": home_id,
+                    "side": side,
+                    "replacementMembers": rep,
                     "generation": r.generation,
                 }));
             }
@@ -3725,8 +3927,20 @@ fn inventory(
                "renewalReason":renewal_reason})
         })
         .collect::<Vec<_>>();
+    let fm_statuses: Vec<super::ssd_tier::FastMirrorRuntimeStatus> = layout
+        .fast_mirrors
+        .iter()
+        .map(|fm| super::ssd_tier::probe_fast_mirror_status(id, fm, &layout.members))
+        .collect();
+    let fm_health = if fm_statuses.iter().any(|s| !s.mounted) {
+        "offline"
+    } else if fm_statuses.iter().any(|s| s.degraded) {
+        "degraded"
+    } else {
+        "ok"
+    };
     Ok(
-        json!({"name":layout.name,"members":layout.members,"retired":layout.retired,"bindings":layout.areas,"paritySets":layout.parity_sets,"fastMirrors":layout.fast_mirrors,"cacheAttachments":layout.cache_attachments,"paritySetStatus":parity_statuses,"parityHealth":parity_health,"health":health,"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
+        json!({"name":layout.name,"members":layout.members,"retired":layout.retired,"bindings":layout.areas,"paritySets":layout.parity_sets,"fastMirrors":layout.fast_mirrors,"fastMirrorStatus":fm_statuses,"fastMirrorHealth":fm_health,"cacheAttachments":layout.cache_attachments,"paritySetStatus":parity_statuses,"parityHealth":parity_health,"health":health,"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
     )
 }
 
@@ -4331,6 +4545,16 @@ impl Query for LayoutPreviewQuery {
     }
 }
 
+fn detect_member_media(m: &super::Member) -> super::preview::MediaKind {
+    std::fs::canonicalize(&m.disk.by_id)
+        .ok()
+        .and_then(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()))
+        .and_then(|k| std::fs::read_to_string(format!("/sys/block/{k}/queue/rotational")).ok())
+        .filter(|r| r.trim() == "0")
+        .map(|_| super::preview::MediaKind::Ssd)
+        .unwrap_or(super::preview::MediaKind::Hdd)
+}
+
 pub fn register(
     mut registry: Registry,
     queries: Queries,
@@ -4349,6 +4573,7 @@ pub fn register(
         "smart-unsafe-folder-create",
         "smart-parity-folder-create",
         "smart-fast-mirror-folder-create",
+        "smart-fast-mirror-replace",
         "smart-folder-snapshot",
         "smart-folder-delete",
         "smart-folder-restore-deleted",

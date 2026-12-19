@@ -845,6 +845,8 @@ pub fn provision_fast_mirror_home(
                 "-Z",
                 "y",
                 "--addtag",
+                "enz_lv",
+                "--addtag",
                 &job.lv_tag,
                 "-n",
                 &lv_name,
@@ -873,6 +875,8 @@ pub fn provision_fast_mirror_home(
                 "y",
                 "-Z",
                 "y",
+                "--addtag",
+                "enz_lv",
                 "--addtag",
                 &job.lv_tag,
                 "-n",
@@ -1027,12 +1031,131 @@ pub fn provision_fast_mirror_home(
     })
 }
 
+/// Runtime health & degradation status for a FastMirror home surfaced in `inventory()`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FastMirrorRuntimeStatus {
+    pub home_id: String,
+    pub fs_uuid: String,
+    pub md_uuid: String,
+    pub mounted: bool,
+    pub writable: bool,
+    pub degraded: bool,
+    pub failures_tolerated: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_side: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_action: Option<String>,
+}
+
+/// Probe the live runtime health of a FastMirror home (mount, md degraded state, missing side).
+pub fn probe_fast_mirror_status(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    members: &[super::Member],
+) -> FastMirrorRuntimeStatus {
+    let mount_dir = fast_mirror_mount_path(pool, &fm.home_id);
+    let mounted_rw = super::linux::mounted_rw_timeout(
+        &mount_dir,
+        &fm.fs_uuid,
+        std::time::Duration::from_secs(2),
+    )
+    .unwrap_or(false);
+    let mounted_any = mounted_rw || super::linux::mounted(&mount_dir, &fm.fs_uuid, 2).unwrap_or(false);
+    let lv_name = fast_mirror_lv_name(&fm.home_id);
+    let side_present = |guids: &BTreeSet<String>| {
+        guids.iter().all(|g| {
+            members.iter().find(|m| &m.records_guid == g).is_some_and(|m| {
+                Path::new(&format!("/dev/{}/{lv_name}", super::provision::vg(pool, m)))
+                    .try_exists()
+                    .unwrap_or(false)
+            })
+        })
+    };
+    let ssd_ok = side_present(&fm.ssd_side);
+    let hdd_ok = side_present(&fm.hdd_side);
+    let md_path = fast_mirror_md_path(pool, &fm.home_id);
+    let md_degraded = std::fs::canonicalize(&md_path)
+        .ok()
+        .and_then(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()))
+        .and_then(|k| std::fs::read_to_string(format!("/sys/block/{k}/md/degraded")).ok())
+        .map(|s| s.trim() != "0")
+        .unwrap_or(!ssd_ok || !hdd_ok);
+    let degraded = md_degraded || !ssd_ok || !hdd_ok;
+    let missing_side = if !ssd_ok && hdd_ok {
+        Some("ssd".into())
+    } else if ssd_ok && !hdd_ok {
+        Some("hdd".into())
+    } else if !ssd_ok && !hdd_ok {
+        Some("both".into())
+    } else if md_degraded {
+        Some("unknown".into())
+    } else {
+        None
+    };
+    let failures_tolerated = if mounted_any && !degraded { 1 } else { 0 };
+    let (warning, next_action) = if !mounted_any {
+        (
+            Some("Fast mirror is offline (0 failures tolerated). Reconnect a surviving disk or inspect before mounting.".into()),
+            Some("inspect".into()),
+        )
+    } else if degraded {
+        let side_label = match missing_side.as_deref() {
+            Some("ssd") => "SSD",
+            Some("hdd") => "HDD",
+            _ => "missing",
+        };
+        (
+            Some(format!(
+                "Fast mirror is degraded (0 failures tolerated): the {side_label} side is missing. Files remain readable and writable, but losing the remaining side will lose this folder. Replace the {side_label} side."
+            )),
+            Some("replace-side".into()),
+        )
+    } else {
+        (None, None)
+    };
+    FastMirrorRuntimeStatus {
+        home_id: fm.home_id.clone(),
+        fs_uuid: fm.fs_uuid.clone(),
+        md_uuid: fm.md_uuid.clone(),
+        mounted: mounted_any,
+        writable: mounted_rw,
+        degraded,
+        failures_tolerated,
+        missing_side,
+        warning,
+        next_action,
+    }
+}
+
+/// Durable intent job persisted to `pools/{pool}/fast-mirror-replace-job` BEFORE allocating
+/// replacement LVs for a degraded FastMirror side.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FastMirrorReplaceJob {
+    pub pool: String,
+    pub home_id: String,
+    /// "ssd" or "hdd"
+    pub side: String,
+    pub replacement_members: Vec<String>,
+    pub side_bytes: u64,
+    pub journal_mib: u32,
+    pub lv_tag: String,
+    #[serde(default)]
+    pub decided: bool,
+}
+
 /// Assemble and mount a committed Stage C FastMirror home during pool activation/boot.
+/// Supports both full-width (healthy) AND single-side (degraded, readable & writable)
+/// assembly so a single SSD or HDD failure preserves folder availability across restarts.
+/// Returns `Ok(true)` if assembled degraded, `Ok(false)` if healthy.
 pub fn assemble_fast_mirror_home(
     pool: &str,
     fm: &FastMirrorRecord,
     members: &[super::Member],
-) -> Result<()> {
+) -> Result<bool> {
     let mount_dir = fast_mirror_mount_path(pool, &fm.home_id);
     if super::linux::mounted_rw_timeout(
         &mount_dir,
@@ -1041,10 +1164,11 @@ pub fn assemble_fast_mirror_home(
     )
     .unwrap_or(false)
     {
-        return Ok(());
+        let st = probe_fast_mirror_status(pool, fm, members);
+        return Ok(st.degraded);
     }
     let lv_name = fast_mirror_lv_name(&fm.home_id);
-    let side_dev = |side_guids: &BTreeSet<String>, side_tag: &str| -> Result<String> {
+    let try_side = |side_guids: &BTreeSet<String>, side_tag: &str| -> Option<String> {
         let mut lvs = Vec::new();
         for g in side_guids {
             if let Some(m) = members.iter().find(|m| &m.records_guid == g) {
@@ -1054,51 +1178,55 @@ pub fn assemble_fast_mirror_home(
                 }
             }
         }
-        require(
-            lvs.len() == side_guids.len(),
-            &format!("FastMirror {side_tag} side incomplete; keeping offline for P-12 inspection"),
-        )?;
+        if lvs.len() != side_guids.len() || lvs.is_empty() {
+            return None;
+        }
         if lvs.len() == 1 {
-            Ok(lvs.remove(0))
+            Some(lvs.remove(0))
         } else {
             let r0 = fast_mirror_side_md_path(pool, &fm.home_id, side_tag);
             if !Path::new(&r0).try_exists().unwrap_or(false) {
                 let mut args = vec!["--assemble".into(), "--run".into(), r0.clone()];
                 args.extend(lvs);
                 let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-                super::linux::command("mdadm", &refs)?;
+                super::linux::command("mdadm", &refs).ok()?;
             }
-            Ok(r0)
+            Some(r0)
         }
     };
-    let ssd_backing = side_dev(&fm.ssd_side, "s")?;
-    let hdd_backing = side_dev(&fm.hdd_side, "h")?;
+    let ssd_backing = try_side(&fm.ssd_side, "s");
+    let hdd_backing = try_side(&fm.hdd_side, "h");
+    require(
+        ssd_backing.is_some() || hdd_backing.is_some(),
+        "both FastMirror sides are missing; keeping offline",
+    )?;
+    let mut assembled_maps = Vec::new();
     let ssd_int = fast_mirror_integrity_name(pool, &fm.home_id, "ssd");
     let hdd_int = fast_mirror_integrity_name(pool, &fm.home_id, "hdd");
-    for (backing, name) in [(&ssd_backing, &ssd_int), (&hdd_backing, &hdd_int)] {
-        let map = format!("/dev/mapper/{name}");
-        if !Path::new(&map).try_exists().unwrap_or(false) {
-            super::linux::command(
-                "integritysetup",
-                &["open", "--buffer-sectors", "128", backing, name],
-            )?;
+    for (backing_opt, name) in [(&ssd_backing, &ssd_int), (&hdd_backing, &hdd_int)] {
+        if let Some(backing) = backing_opt {
+            let map = format!("/dev/mapper/{name}");
+            if !Path::new(&map).try_exists().unwrap_or(false) {
+                super::linux::command(
+                    "integritysetup",
+                    &["open", "--buffer-sectors", "128", backing, name],
+                )?;
+            }
+            assembled_maps.push(map);
         }
     }
-    let ssd_map = format!("/dev/mapper/{ssd_int}");
-    let hdd_map = format!("/dev/mapper/{hdd_int}");
+    let degraded = assembled_maps.len() < 2;
     let md_path = fast_mirror_md_path(pool, &fm.home_id);
     if !Path::new(&md_path).try_exists().unwrap_or(false) {
-        super::linux::command(
-            "mdadm",
-            &[
-                "--assemble",
-                "--run",
-                &format!("--uuid={}", fm.md_uuid),
-                &md_path,
-                &ssd_map,
-                &hdd_map,
-            ],
-        )?;
+        let mut args = vec![
+            "--assemble".into(),
+            "--run".into(),
+            format!("--uuid={}", fm.md_uuid),
+            md_path.clone(),
+        ];
+        args.extend(assembled_maps.iter().cloned());
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        super::linux::command("mdadm", &refs)?;
     }
     let real_md = std::fs::canonicalize(&md_path).map_err(unavailable)?;
     let md_kname = real_md
@@ -1116,6 +1244,228 @@ pub fn assemble_fast_mirror_home(
         "mount",
         &["-t", "btrfs", "-o", "nodev,nosuid,noexec", &md_path, &mount_dir],
     )?;
+    Ok(degraded)
+}
+
+/// Replace a missing/failed SSD or HDD side of a degraded FastMirror home:
+/// 1. Allocate `enz_lv` + job-tagged LV(s) on `replacement_members` via `mutate_pv`.
+/// 2. Optional `md` RAID0 if multi-disk; `integritysetup format` + flush + `open` + O_DIRECT zero-proof.
+/// 3. Add as a NEW member via `build_fast_mirror_replace_args` (NEVER `--assume-clean`,
+///    with `--write-mostly` when replacing the HDD side).
+/// 4. Wait for full `md` rebuild (`degraded == 0` && `sync_action == "idle"`), verify
+///    `write_behind == 0`, and `btrfs filesystem sync`.
+pub fn replace_fast_mirror_side(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    job: &FastMirrorReplaceJob,
+    members: &[super::Member],
+) -> Result<()> {
+    require(
+        job.side == "ssd" || job.side == "hdd",
+        "FastMirror replacement side must be 'ssd' or 'hdd'",
+    )?;
+    require(
+        !job.replacement_members.is_empty(),
+        "FastMirror replacement requires at least 1 replacement disk",
+    )?;
+    let md_path = fast_mirror_md_path(pool, &fm.home_id);
+    require(
+        Path::new(&md_path).try_exists().unwrap_or(false),
+        "FastMirror md array must be assembled degraded before side replacement",
+    )?;
+    let lv_name = fast_mirror_lv_name(&fm.home_id);
+    let align = super::placement::EXTENT;
+    let leg_bytes = job
+        .side_bytes
+        .div_ceil(job.replacement_members.len() as u64)
+        .div_ceil(align)
+        * align;
+    let mut new_lvs = Vec::with_capacity(job.replacement_members.len());
+    for g in &job.replacement_members {
+        let m = members
+            .iter()
+            .find(|m| &m.records_guid == g)
+            .ok_or_else(|| invalid(format!("unknown FastMirror replacement member {g}")))?;
+        let vg_name = super::provision::vg(pool, m);
+        let size_arg = format!("{leg_bytes}B");
+        super::linux::mutate_pv(
+            m,
+            "lvcreate",
+            &[
+                "-y",
+                "-W",
+                "y",
+                "-Z",
+                "y",
+                "--addtag",
+                "enz_lv",
+                "--addtag",
+                &job.lv_tag,
+                "-n",
+                &lv_name,
+                "-L",
+                &size_arg,
+                &vg_name,
+            ],
+        )?;
+        new_lvs.push(format!("/dev/{vg_name}/{lv_name}"));
+    }
+
+    let side_tag = if job.side == "ssd" { "s" } else { "h" };
+    let backing = if new_lvs.len() == 1 {
+        new_lvs[0].clone()
+    } else {
+        let r0 = fast_mirror_side_md_path(pool, &fm.home_id, side_tag);
+        let _ = super::linux::command("mdadm", &["--stop", &r0]);
+        let n_str = new_lvs.len().to_string();
+        let mut args = vec![
+            "--create".into(),
+            r0.clone(),
+            "--run".into(),
+            "--metadata=1.2".into(),
+            "--level=0".into(),
+            format!("--raid-devices={n_str}"),
+            "--chunk=128".into(),
+        ];
+        args.extend(new_lvs.iter().cloned());
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        super::linux::command("mdadm", &refs)?;
+        r0
+    };
+
+    let int_name = fast_mirror_integrity_name(pool, &fm.home_id, &job.side);
+    let _ = super::linux::command("integritysetup", &["close", &int_name]);
+    let j_bytes = (u64::from(job.journal_mib) << 20).to_string();
+    super::linux::command(
+        "integritysetup",
+        &[
+            "format",
+            "--batch-mode",
+            "--integrity",
+            "crc32c",
+            "--sector-size",
+            "4096",
+            "--journal-size",
+            &j_bytes,
+            &backing,
+        ],
+    )?;
+    super::linux::command("blockdev", &["--flushbufs", &backing])?;
+    super::linux::command(
+        "integritysetup",
+        &["open", "--buffer-sectors", "128", &backing, &int_name],
+    )?;
+    let map = format!("/dev/mapper/{int_name}");
+    let _sectors = verify_zero_readback_o_direct(&map)?;
+
+    // Add as NEW member (NEVER --assume-clean!) and wait for full rebuild
+    let add_args = build_fast_mirror_replace_args(&md_path, &map, job.side == "hdd", true)?;
+    let add_refs: Vec<&str> = add_args.iter().map(String::as_str).collect();
+    super::linux::command("mdadm", &add_refs)?;
+
+    let real_md = std::fs::canonicalize(&md_path).map_err(unavailable)?;
+    let md_kname = real_md
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| unavailable("unreadable FastMirror md device name"))?;
+    let mut rebuilt = false;
+    for _ in 0..600 {
+        let deg = std::fs::read_to_string(format!("/sys/block/{md_kname}/md/degraded"))
+            .unwrap_or_default();
+        let sa = std::fs::read_to_string(format!("/sys/block/{md_kname}/md/sync_action"))
+            .unwrap_or_default();
+        if deg.trim() == "0" && sa.trim() == "idle" {
+            rebuilt = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    require(rebuilt, "FastMirror side replacement rebuild did not complete cleanly")?;
+    let wb = std::fs::read_to_string(format!("/sys/block/{md_kname}/md/bitmap/backlog"))
+        .map_err(unavailable)?;
+    require(
+        wb.trim() == "0",
+        &format!("FastMirror write_behind backlog must be 0 after rebuild (got '{}')", wb.trim()),
+    )?;
+    let mount_dir = fast_mirror_mount_path(pool, &fm.home_id);
+    if super::linux::mounted(&mount_dir, &fm.fs_uuid, 2).unwrap_or(false) {
+        super::linux::command("btrfs", &["filesystem", "sync", &mount_dir])?;
+    }
+    Ok(())
+}
+
+/// Guard-backed teardown of an aborted (pre-Decide) FastMirrorReplaceJob.
+pub fn teardown_aborted_fast_mirror_replace(
+    pool: &str,
+    job: &FastMirrorReplaceJob,
+    committed_layout: &super::Layout,
+) -> Result<()> {
+    require(
+        !job.decided,
+        "refusing to tear down an already-decided FastMirrorReplaceJob",
+    )?;
+    let int_name = fast_mirror_integrity_name(pool, &job.home_id, &job.side);
+    let _ = super::linux::command("integritysetup", &["close", &int_name]);
+    let side_tag = if job.side == "ssd" { "s" } else { "h" };
+    let r0 = fast_mirror_side_md_path(pool, &job.home_id, side_tag);
+    let _ = super::linux::command("mdadm", &["--stop", &r0]);
+    let lv_name = fast_mirror_lv_name(&job.home_id);
+    let allowed: BTreeSet<String> = job.replacement_members.iter().cloned().collect();
+    let mut discovered = Vec::new();
+    for m in &committed_layout.members {
+        if !allowed.contains(&m.records_guid) {
+            continue;
+        }
+        let vg_name = super::provision::vg(pool, m);
+        if let Ok(out) = super::linux::command(
+            "lvs",
+            &[
+                "--noheadings",
+                "--separator",
+                "|",
+                "-o",
+                "vg_name,lv_name,lv_uuid,lv_tags",
+                &format!("{vg_name}/{lv_name}"),
+            ],
+        ) {
+            for line in out.lines() {
+                let parts: Vec<&str> = line.trim().split('|').collect();
+                if parts.len() >= 4 {
+                    discovered.push(super::guard::DiscoveredLv {
+                        vg_name: parts[0].trim().to_owned(),
+                        lv_name: parts[1].trim().to_owned(),
+                        lv_uuid: parts[2].trim().to_owned(),
+                        lv_tags: parts[3]
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                            .collect(),
+                    });
+                }
+            }
+        }
+    }
+    let plan = super::guard::validate_lv_removal_batch(
+        pool,
+        &committed_layout.members,
+        &allowed,
+        &lv_name,
+        Some(&job.lv_tag),
+        &std::collections::BTreeMap::new(),
+        &discovered,
+        Some(committed_layout),
+        None,
+    )?;
+    for item in plan {
+        let m = committed_layout
+            .members
+            .iter()
+            .find(|m| m.records_guid == item.disk_guid)
+            .ok_or_else(|| invalid("missing member for guarded FastMirror replacement LV removal"))?;
+        let target = format!("{}/{}", item.vg_name, item.lv_name);
+        super::linux::mutate_pv(m, "lvremove", &["-y", &target])?;
+    }
     Ok(())
 }
 

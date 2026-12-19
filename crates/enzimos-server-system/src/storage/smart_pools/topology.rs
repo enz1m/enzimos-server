@@ -63,6 +63,18 @@ pub(super) fn plan(l: &Layout, p: &Value, kind: &str) -> Result<(SmartOperation,
             .any(|ps| ps.members.iter().any(|pm| pm.member_guid == source)),
         "disk participates in a parity set; replace or evacuate the parity set first",
     )?;
+    require(
+        !l.fast_mirrors
+            .iter()
+            .any(|fm| fm.ssd_side.contains(source) || fm.hdd_side.contains(source)),
+        "disk participates in a Fast mirror; replace the Fast mirror side first",
+    )?;
+    require(
+        !l.cache_attachments
+            .iter()
+            .any(|ca| ca.cache_members.contains(source)),
+        "disk participates in an SSD cache attachment; detach or replace the cache first",
+    )?;
     if target.is_none() {
         require(
             !l.areas.iter().any(|a| {
@@ -712,6 +724,12 @@ pub(super) fn member_in_use(l: &Layout, guid: &str) -> bool {
         .parity_sets
         .iter()
         .any(|ps| ps.members.iter().any(|pm| pm.member_guid == guid))
+        || l.fast_mirrors
+            .iter()
+            .any(|fm| fm.ssd_side.contains(guid) || fm.hdd_side.contains(guid))
+        || l.cache_attachments
+            .iter()
+            .any(|ca| ca.cache_members.contains(guid))
 }
 
 fn relocation_complete(

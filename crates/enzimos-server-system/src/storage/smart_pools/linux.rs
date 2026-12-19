@@ -323,11 +323,15 @@ pub(super) fn member<'a>(j: &'a Job, id: &str) -> Result<&'a Member> {
         .ok_or_else(|| invalid("member not enrolled"))
 }
 pub(super) fn area_path(j: &Job, id: &str) -> Result<String> {
-    require(
-        j.layout.areas.iter().any(|a| a.fs_uuid == id),
-        "unknown area",
-    )?;
-    Ok(format!("/run/enzimos-server/pools/{}/a{id}", j.pool))
+    if j.layout.areas.iter().any(|a| a.fs_uuid == id) {
+        Ok(format!("/run/enzimos-server/pools/{}/a{id}", j.pool))
+    } else if let Some(ps) = j.layout.parity_sets.iter().find(|ps| ps.fs_uuid == id) {
+        Ok(super::parity::mount_path(&j.pool, &ps.home_id))
+    } else if let Some(fm) = j.layout.fast_mirrors.iter().find(|fm| fm.fs_uuid == id) {
+        Ok(super::ssd_tier::fast_mirror_mount_path(&j.pool, &fm.home_id))
+    } else {
+        Err(invalid("unknown area"))
+    }
 }
 fn folder_path(j: &Job, id: &str) -> Result<(String, String, u64)> {
     let f = j
@@ -423,6 +427,16 @@ fn check_lvs(j: &Job, m: &Member) -> Result<()> {
     for ps in &j.layout.parity_sets {
         if ps.members.iter().any(|pm| pm.member_guid == m.records_guid) {
             expected.insert(super::parity::parity_lv_name(&ps.home_id));
+        }
+    }
+    for fm in &j.layout.fast_mirrors {
+        if fm.ssd_side.contains(&m.records_guid) || fm.hdd_side.contains(&m.records_guid) {
+            expected.insert(super::ssd_tier::fast_mirror_lv_name(&fm.home_id));
+        }
+    }
+    for ca in &j.layout.cache_attachments {
+        if ca.cache_members.contains(&m.records_guid) {
+            expected.insert(super::ssd_tier::cache_lv_name(&ca.home_id));
         }
     }
     let mut actual = BTreeSet::new();

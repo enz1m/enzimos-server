@@ -29,7 +29,7 @@ pub(super) fn plan(pool: &str, l: &Layout, p: &Value) -> Result<Value> {
         "source changed",
     )?;
     let (digest, live) = manifest(&src)?;
-    let bound = super::snapshots::bound(pool, f, live)?;
+    let bound = super::snapshots::bound(pool, l, f, live)?;
     require(
         super::growth::transfer_budget(pool, l, a)? >= bound,
         "grow the target before conversion",

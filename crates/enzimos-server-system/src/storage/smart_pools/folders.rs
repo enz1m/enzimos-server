@@ -133,6 +133,8 @@ pub(super) fn location(j: &Job, area: &str, id: &str, deleted: bool) -> Result<S
         super::activation::path(&j.pool, area)
     } else if let Some(ps) = j.layout.parity_sets.iter().find(|ps| ps.fs_uuid == area) {
         super::parity::mount_path(&j.pool, &ps.home_id)
+    } else if let Some(fm) = j.layout.fast_mirrors.iter().find(|fm| fm.fs_uuid == area) {
+        super::ssd_tier::fast_mirror_mount_path(&j.pool, &fm.home_id)
     } else {
         return Err(invalid("bad folder binding"));
     };

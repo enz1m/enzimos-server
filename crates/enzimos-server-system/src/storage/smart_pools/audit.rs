@@ -71,6 +71,8 @@ fn root_in_layout(pool: &str, layout: Option<&super::Layout>, f: &super::Folder)
         layout.and_then(|l| l.parity_sets.iter().find(|ps| ps.fs_uuid == f.area))
     {
         super::parity::mount_path(pool, &ps.home_id)
+    } else if let Some(fm) = layout.and_then(|l| l.fast_mirrors.iter().find(|fm| fm.fs_uuid == f.area)) {
+        super::ssd_tier::fast_mirror_mount_path(pool, &fm.home_id)
     } else {
         super::activation::path(pool, &f.area)
     };

@@ -844,6 +844,10 @@ impl Store {
             .replace(&format!("pools/{pool}/layout-cache"), &snap);
         invalidate_free_extents(pool);
         cache_layout_snapshot(pool, &revision, layout, now, false);
+        if let Ok(mut ledger) = self.admission_ledger() {
+            ledger.record_pool_coverage(pool, &revision.txid, revision.generation, layout);
+            let _ = self.save_admission_ledger(&ledger);
+        }
         Ok(revision)
     }
 
@@ -902,6 +906,17 @@ impl Store {
             match self
                 .journal
                 .single::<Option<super::ssd_tier::FastMirrorCreateJob>>(&fm_path)
+            {
+                Ok(Some(_)) => return Ok(true),
+                Ok(None) => {}
+                Err(_) => return Ok(true),
+            }
+        }
+        let fmr_path = format!("pools/{pool}/fast-mirror-replace-job");
+        if self.journal.exists(&fmr_path)? {
+            match self
+                .journal
+                .single::<Option<super::ssd_tier::FastMirrorReplaceJob>>(&fmr_path)
             {
                 Ok(Some(_)) => return Ok(true),
                 Ok(None) => {}

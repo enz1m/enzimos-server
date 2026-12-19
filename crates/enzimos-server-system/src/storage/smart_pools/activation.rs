@@ -842,11 +842,64 @@ impl Store {
                     tracing::warn!(pool, home = %set.home_id, %e, "parity set kept offline");
                 }
             }
-            // M-C1a: assemble committed FastMirror sets and reconcile any pending FastMirrorCreateJob.
+            // M-C1a: assemble committed FastMirror sets (healthy OR degraded) and reconcile pending jobs.
             for fm in &layout.fast_mirrors {
-                if let Err(e) = super::ssd_tier::assemble_fast_mirror_home(pool, fm, &layout.members)
-                {
-                    tracing::warn!(pool, home = %fm.home_id, %e, "FastMirror kept offline on activation");
+                match super::ssd_tier::assemble_fast_mirror_home(pool, fm, &layout.members) {
+                    Ok(true) => {
+                        tracing::warn!(
+                            pool,
+                            home = %fm.home_id,
+                            "FastMirror assembled DEGRADED (0 failures tolerated); replace missing side"
+                        );
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        tracing::warn!(pool, home = %fm.home_id, %e, "FastMirror kept offline on activation");
+                    }
+                }
+            }
+            let fmrjob_path = format!("pools/{pool}/fast-mirror-replace-job");
+            if self.journal.exists(&fmrjob_path)?
+                && let Some(fmrjob) = self
+                    .journal
+                    .single::<Option<super::ssd_tier::FastMirrorReplaceJob>>(&fmrjob_path)?
+            {
+                let committed = layout.fast_mirrors.iter().any(|f| {
+                    f.home_id == fmrjob.home_id
+                        && if fmrjob.side == "ssd" {
+                            fmrjob.replacement_members.iter().all(|g| f.ssd_side.contains(g))
+                        } else {
+                            fmrjob.replacement_members.iter().all(|g| f.hdd_side.contains(g))
+                        }
+                });
+                if committed {
+                    tracing::info!(
+                        pool,
+                        home = %fmrjob.home_id,
+                        side = %fmrjob.side,
+                        "rolling forward committed FastMirrorReplaceJob after crash before job clear"
+                    );
+                    self.journal
+                        .replace(&fmrjob_path, &None::<super::ssd_tier::FastMirrorReplaceJob>)?;
+                } else {
+                    tracing::warn!(
+                        pool,
+                        home = %fmrjob.home_id,
+                        side = %fmrjob.side,
+                        "cleaning up uncommitted FastMirrorReplaceJob after crash"
+                    );
+                    if super::ssd_tier::teardown_aborted_fast_mirror_replace(
+                        pool,
+                        &fmrjob,
+                        &layout,
+                    )
+                    .is_ok()
+                    {
+                        self.journal.replace(
+                            &fmrjob_path,
+                            &None::<super::ssd_tier::FastMirrorReplaceJob>,
+                        )?;
+                    }
                 }
             }
             let fmjob_path = format!("pools/{pool}/fast-mirror-create-job");

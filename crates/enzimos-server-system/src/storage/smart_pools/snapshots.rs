@@ -5,10 +5,22 @@ use super::jobs::{Job, Observation, Step};
 use super::linux::{command, mounted};
 use super::manifest::manifest;
 use super::records::{Snapshot, digest};
-use super::{Folder, Result, activation, folders, invalid, require};
+use super::{Folder, Layout, Result, activation, folders, invalid, require};
 
-fn path(pool: &str, area: &str, id: &str) -> Result<String> {
-    let root = activation::path(pool, area);
+fn home_root(pool: &str, layout: &Layout, area: &str) -> Result<String> {
+    if layout.areas.iter().any(|a| a.fs_uuid == area) {
+        Ok(activation::path(pool, area))
+    } else if let Some(ps) = layout.parity_sets.iter().find(|ps| ps.fs_uuid == area) {
+        Ok(super::parity::mount_path(pool, &ps.home_id))
+    } else if let Some(fm) = layout.fast_mirrors.iter().find(|fm| fm.fs_uuid == area) {
+        Ok(super::ssd_tier::fast_mirror_mount_path(pool, &fm.home_id))
+    } else {
+        Err(invalid("bad snapshot home binding"))
+    }
+}
+
+fn path(pool: &str, layout: &Layout, area: &str, id: &str) -> Result<String> {
+    let root = home_root(pool, layout, area)?;
     require(
         crate::operation::valid_id(id) && mounted(&root, area, 5)?,
         "snapshot home not mounted",
@@ -39,7 +51,7 @@ fn source<'a>(j: &'a Job, s: &Step) -> Result<(&'a Folder, String, String)> {
         .ok_or_else(|| invalid("missing snapshot source"))?;
     let src = folders::location(j, area, folder, false)?;
     require(folders::check(&src, f)?, "folder missing")?;
-    Ok((f, src, path(&j.pool, area, target)?))
+    Ok((f, src, path(&j.pool, &j.layout, area, target)?))
 }
 pub(super) fn observe(j: &Job, s: &Step) -> Result<Observation> {
     let (f, _, dst) = source(j, s)?;
@@ -80,8 +92,8 @@ pub(super) fn binding(j: &Job, s: &Step) -> Result<Snapshot> {
         bound,
     })
 }
-fn checked(pool: &str, f: &Folder, s: &Snapshot) -> Result<Option<String>> {
-    let p = path(pool, &f.area, &s.id)?;
+fn checked(pool: &str, layout: &Layout, f: &Folder, s: &Snapshot) -> Result<Option<String>> {
+    let p = path(pool, layout, &f.area, &s.id)?;
     let Some((id, uuid)) = folders::identity(&p)? else {
         return Ok(None);
     };
@@ -94,15 +106,15 @@ fn checked(pool: &str, f: &Folder, s: &Snapshot) -> Result<Option<String>> {
 }
 pub(super) fn purge(j: &Job, f: &Folder) -> Result<()> {
     for s in &f.snapshots {
-        if let Some(p) = checked(&j.pool, f, s)? {
+        if let Some(p) = checked(&j.pool, &j.layout, f, s)? {
             remove(&p)?
         }
     }
     Ok(())
 }
-pub(super) fn bound(pool: &str, f: &Folder, mut bytes: u64) -> Result<u64> {
+pub(super) fn bound(pool: &str, layout: &Layout, f: &Folder, mut bytes: u64) -> Result<u64> {
     for s in &f.snapshots {
-        let p = checked(pool, f, s)?.ok_or_else(|| invalid("historical copy missing"))?;
+        let p = checked(pool, layout, f, s)?.ok_or_else(|| invalid("historical copy missing"))?;
         let (hash, size) = manifest(&p)?;
         require(hash == s.manifest, "historical manifest changed")?;
         bytes = bytes
@@ -135,11 +147,11 @@ pub(super) enum Mode {
 pub(super) fn history(j: &Job, f: &Folder, target: &str, mode: Mode) -> Result<Vec<Snapshot>> {
     let mut result = Vec::new();
     for s in &f.snapshots {
-        let src = checked(&j.pool, f, s)?.ok_or_else(|| invalid("snapshot missing"))?;
+        let src = checked(&j.pool, &j.layout, f, s)?.ok_or_else(|| invalid("snapshot missing"))?;
         let id = digest(format!("{}{}", j.id, s.id).as_bytes())[..32].to_owned();
-        let temp = path(&j.pool, &f.area, &id)?;
-        let dest = path(&j.pool, target, &id)?;
-        let root = activation::path(&j.pool, target);
+        let temp = path(&j.pool, &j.layout, &f.area, &id)?;
+        let dest = path(&j.pool, &j.layout, target, &id)?;
+        let root = home_root(&j.pool, &j.layout, target)?;
         if matches!(mode, Mode::Send)
             && folders::identity(&temp)?.is_none()
             && folders::identity(&dest)?.is_none()

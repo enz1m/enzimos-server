@@ -501,6 +501,26 @@
       if (seq === request) message = "The current pool could not be verified. Check recovery at the console.";
     }
   }
+  async function replaceFastMirrorSide(fm: { homeId: string; missingSide?: string | null }) {
+    if (!fm.missingSide || (fm.missingSide !== "ssd" && fm.missingSide !== "hdd")) return;
+    const wantMedia = fm.missingSide;
+    const candidate = diskInfos.find((d) => d.media === wantMedia);
+    if (!candidate) {
+      poolNotice = `No replacement ${wantMedia.toUpperCase()} disk is available in ${name}.`;
+      return;
+    }
+    try {
+      await runReviewedOp("smart-fast-mirror-replace", {
+        pool: pool.pool,
+        homeId: fm.homeId,
+        side: fm.missingSide,
+        replacementMembers: [candidate.memberGuid],
+      });
+      poolNotice = `Rebuilt Fast mirror ${fm.missingSide.toUpperCase()} side on ${candidate.model}.`;
+    } catch (e) {
+      poolNotice = e instanceof Error ? e.message : String(e);
+    }
+  }
   const revision = $derived(pool.revision?.txid);
   $effect(() => {
     revision;
@@ -588,6 +608,20 @@
         {#if b.actionLabel}
           <button class="recovery" onclick={() => handleBannerAction(b)}>
             {b.actionLabel}
+          </button>
+        {/if}
+      </div>
+    {/each}
+    {#each (i?.fastMirrorStatus ?? []).filter((fm) => fm.degraded || !fm.mounted) as fm (fm.homeId)}
+      <div class="warning">
+        <Icon name="triangle-alert" size={18} />
+        <div>
+          <strong>Fast mirror {fm.mounted ? "degraded" : "offline"} · 0 failures tolerated.</strong>
+          {#if fm.warning}<div>{fm.warning}</div>{/if}
+        </div>
+        {#if fm.nextAction === "replace-side" && (fm.missingSide === "ssd" || fm.missingSide === "hdd")}
+          <button class="recovery" disabled={layoutSubmitting} onclick={() => replaceFastMirrorSide(fm)}>
+            Replace {fm.missingSide.toUpperCase()} side
           </button>
         {/if}
       </div>
@@ -687,6 +721,20 @@
         {#if b.actionLabel}
           <button class="recovery" onclick={() => handleBannerAction(b)}>
             {b.actionLabel}
+          </button>
+        {/if}
+      </div>
+    {/each}
+    {#each (i?.fastMirrorStatus ?? []).filter((fm) => fm.degraded || !fm.mounted) as fm (fm.homeId)}
+      <div class="warning">
+        <Icon name="triangle-alert" size={18} />
+        <div>
+          <strong>Fast mirror {fm.mounted ? "degraded" : "offline"} · 0 failures tolerated.</strong>
+          {#if fm.warning}<div>{fm.warning}</div>{/if}
+        </div>
+        {#if fm.nextAction === "replace-side" && (fm.missingSide === "ssd" || fm.missingSide === "hdd")}
+          <button class="recovery" disabled={layoutSubmitting} onclick={() => replaceFastMirrorSide(fm)}>
+            Replace {fm.missingSide.toUpperCase()} side
           </button>
         {/if}
       </div>

@@ -491,6 +491,15 @@ impl Store {
             require(mounted(&home, &f.area, 5)?, "parity set unavailable")?;
             let md = super::parity::md_device_path(&revision.pool, &ps.home_id);
             (md, true)
+        } else if let Some(fm) = layout
+            .fast_mirrors
+            .iter()
+            .find(|fm| fm.fs_uuid == f.area)
+        {
+            let home = super::ssd_tier::fast_mirror_mount_path(&revision.pool, &fm.home_id);
+            require(mounted(&home, &f.area, 5)?, "fast mirror unavailable")?;
+            let md = super::ssd_tier::fast_mirror_md_path(&revision.pool, &fm.home_id);
+            (md, true)
         } else {
             return Err(invalid("missing home"));
         };

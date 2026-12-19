@@ -49,6 +49,18 @@ export type ParitySetRecord = {
   state: string;
   members: { member_guid: string }[];
 };
+export type FastMirrorStatus = {
+  homeId: string;
+  fsUuid: string;
+  mdUuid: string;
+  mounted: boolean;
+  writable: boolean;
+  degraded: boolean;
+  failuresTolerated: number;
+  missingSide?: string | null;
+  warning?: string | null;
+  nextAction?: string | null;
+};
 type Inventory = {
   name: string;
   health: string;
@@ -61,6 +73,8 @@ type Inventory = {
   paritySets?: ParitySetRecord[];
   parityHealth?: string;
   paritySetStatus?: ParitySetStatus[];
+  fastMirrorHealth?: string;
+  fastMirrorStatus?: FastMirrorStatus[];
   quarantinedReason?: string | null;
   parityQuarantinedReason?: string | null;
   activeIntentJob?: { kind: string; progress: string } | null;

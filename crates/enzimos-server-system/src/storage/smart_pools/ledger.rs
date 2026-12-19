@@ -837,6 +837,52 @@ impl AdmissionLedger {
         Ok(())
     }
 
+    /// Record decision-bound `pool_coverage` for a pool whose layout has already been
+    /// admitted and just committed a new `txid`/`generation` (e.g. snapshot/delete/restore/
+    /// FastMirror create or replace), so a subsequent degraded boot recognizes the tip.
+    pub fn record_pool_coverage(
+        &mut self,
+        pool: &str,
+        decision_txid: &str,
+        generation: u64,
+        layout: &super::Layout,
+    ) {
+        let mut parity_obs = Vec::new();
+        let mut home_obs = Vec::new();
+        for set in &layout.parity_sets {
+            let j_mib = set
+                .members
+                .first()
+                .map(|m| (m.journal_size >> 20) as u32)
+                .unwrap_or(self.default_journal_mib);
+            let mut members: Vec<String> =
+                set.members.iter().map(|m| m.member_guid.clone()).collect();
+            members.sort();
+            parity_obs.push(ParityObligation {
+                home_id: set.home_id.clone(),
+                journal_mib: j_mib,
+                members,
+            });
+        }
+        for area in &layout.areas {
+            if area.exclusive_folder.is_some() {
+                home_obs.push(area.fs_uuid.clone());
+            }
+        }
+        for fm in &layout.fast_mirrors {
+            home_obs.push(fm.home_id.clone());
+        }
+        self.pool_coverage.insert(
+            pool.to_owned(),
+            PoolCoverage {
+                decision_txid: decision_txid.to_owned(),
+                generation,
+                parity: parity_obs,
+                dedicated_homes: home_obs,
+            },
+        );
+    }
+
     /// Blocker D: check import admission against a transient combined ledger
     /// (persistent ledger + reconciled live `/run` rescue entries), propagating
     /// reconciliation errors, and mutate `self` with ONLY the durable entries.
