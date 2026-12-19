@@ -819,7 +819,7 @@ fn inventory(
                         .all(|u| grants.iter().any(|g| &g.name_at_grant == u))
                 });
             let can_edit = health == SmartHealth::Ok
-                && super::readiness::qualification_guest()
+                && super::readiness::editing_available()
                 && layout.writers_active.is_none()
                 && layout
                     .areas

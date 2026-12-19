@@ -40,7 +40,12 @@ of the same OpenZFS release provides. The preset enables
 imports only the pools this server created (they are in its cache file),
 never a pool from another system that happens to be connected.
 
-Build the packages in an Arch container:
+Build the [Smart VFS package](samba/README.md) against the channel’s
+pinned stock Samba headers. Include its package archive in the same output
+directory before test-install or ISO assembly. The server system package
+requires that module. The Samba packages must come unchanged from Arch.
+
+Build the other packages in an Arch container:
 
 ```sh
 packaging/arch/build . out/

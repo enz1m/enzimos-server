@@ -205,7 +205,7 @@ async fn main() -> ExitCode {
     if let Some(mount) = smart_mount.clone() {
         use enzimos_server_system::storage::smart_pools;
         enzimos_server_system::storage::inventory::protect_smart(mount.clone());
-        if smart_pools::readiness::qualification_guest()
+        if smart_pools::readiness::writer_build()
             && let Err(e) = smart_pools::writers::cohort::start(mount.clone())
         {
             tracing::warn!(%e,"Smart SMB admission unavailable");

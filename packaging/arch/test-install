@@ -15,6 +15,9 @@ check() { printf "%-58s" "$1"; shift; if "$@" >/tmp/out 2>&1; then echo ok; else
 for p in /pkgs/*.pkg.tar.zst; do namcap "$p" | grep -E " E: " && { echo "namcap error in $p"; exit 1; } || true; done
 echo "namcap: no errors"
 check "install packages" pacman -U --noconfirm /pkgs/*.pkg.tar.zst /zfs/*.pkg.tar.zst
+check "Smart VFS package owns the module" bash -c "pacman -Qqo /usr/lib/samba/vfs/enzim_smart.so | grep -Fx enzimos-smart-vfs"
+check "Smart VFS stock Samba ABI" bash -c "echo \"6576e63b8b207251c8bb47a7c254dc24a69567f77ff9a6a9647760f6e1d61571  /usr/lib/samba/libsmbd-base-private-samba.so\" | sha256sum -c -"
+check "Smart VFS resolves against stock exports" bash -c "ldd -r /usr/lib/samba/vfs/enzim_smart.so >/tmp/vfs-ldd 2>&1 && ! grep -E \"not found|undefined symbol\" /tmp/vfs-ldd"
 check "Smart pool partitioning and volume tools" bash -c "for tool in sgdisk lvmdevices pvcreate vgcreate lvcreate mkfs.btrfs dmsetup; do command -v \$tool || exit 1; done; sgdisk --version"
 check "sysusers" systemd-sysusers
 check "tmpfiles" systemd-tmpfiles --create /usr/lib/tmpfiles.d/enzimos-server.conf

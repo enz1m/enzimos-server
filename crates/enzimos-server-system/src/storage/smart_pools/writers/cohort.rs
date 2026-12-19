@@ -458,13 +458,21 @@ impl Queue {
     }
 }
 
+static WORKERS: std::sync::OnceLock<[std::thread::JoinHandle<()>; 2]> = std::sync::OnceLock::new();
+
+pub(in super::super) fn listening() -> bool {
+    WORKERS
+        .get()
+        .is_some_and(|workers| workers.iter().all(|w| !w.is_finished()))
+}
+
 pub fn start(mount: IntentMount) -> Result<()> {
-    require(readiness::qualification_guest(), "unqualified writer build")?;
+    require(readiness::writer_build(), "unqualified writer build")?;
     let socket = readiness::socket()?;
     let queue = Arc::new(Mutex::new(Queue::default()));
     let dispatch = queue.clone();
     let (wake, ready) = std::sync::mpsc::sync_channel::<()>(1);
-    std::thread::Builder::new()
+    let dispatcher = std::thread::Builder::new()
         .name("smart-dispatch".into())
         .spawn(move || {
             while ready.recv().is_ok() {
@@ -484,7 +492,7 @@ pub fn start(mount: IntentMount) -> Result<()> {
             }
         })
         .map_err(unavailable)?;
-    std::thread::Builder::new()
+    let listener = std::thread::Builder::new()
         .name("smart-smb".into())
         .spawn(move || {
             for connection in socket.incoming() {
@@ -528,5 +536,7 @@ pub fn start(mount: IntentMount) -> Result<()> {
             }
         })
         .map_err(unavailable)?;
-    Ok(())
+    WORKERS
+        .set([dispatcher, listener])
+        .map_err(|_| invalid("duplicate writer service"))
 }

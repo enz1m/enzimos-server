@@ -84,7 +84,7 @@ impl Binding {
                 && self.mount_id != 0
                 && !self.users.is_empty()
                 && (self.editors.is_empty()
-                    || (qualification_guest()
+                    || (writer_build()
                         && self.editors.iter().all(|name| {
                             self.users.values().any(|n| n == name)
                                 && f.grants
@@ -440,7 +440,7 @@ impl Store {
         require(mounted(&home, &f.area, 5)?, "area unavailable")?;
         let verified = super::activation::probe(&revision.pool, layout, a)?;
         require(verified.status.readable, "unreadable folder")?;
-        let editors = if qualification_guest()
+        let editors = if editing_available()
             && super::writers::cohort::Cohort::lookup(&revision.pool).is_some_and(|c| {
                 c.head().is_ok_and(|h| h == *revision) && c.area == f.area && c.permits_folder(id)
             }) {
@@ -574,7 +574,7 @@ pub(super) fn validate(
     if let Some(value) = p.get("editors") {
         let names: Vec<String> = serde_json::from_value(value.clone()).map_err(invalid)?;
         require(
-            qualification_guest()
+            editing_available()
                 && layout.writers_active.is_none()
                 && !names.is_empty()
                 && names.iter().all(|name| users.values().any(|n| n == name))
@@ -614,7 +614,7 @@ impl Store {
         stop(folder)?;
         let mut editors = BTreeSet::new();
         if let Some(names) = params["editors"].as_array() {
-            require(qualification_guest(), "editing unavailable")?;
+            require(editing_available(), "editing unavailable")?;
             for (uid, name) in users {
                 if names.iter().any(|n| n == name) {
                     editors.insert(uid.clone());
@@ -667,6 +667,24 @@ fn runtime_share_is_bound_to_the_recorded_uid_and_folder() {
     b.validate(&id).unwrap();
     assert!(b.render().contains("valid users = anna\n"));
     assert!(b.render().contains("read only = yes"));
+    assert!(!b.render().contains("vfs objects"));
+    b.editors.push("anna".into());
+    assert!(b.validate(&id).is_err());
+    let conf = b.render();
+    for directive in [
+        "vfs objects = enzim_smart",
+        "write list = anna",
+        "durable handles = yes",
+        "strict sync = yes",
+        "sync always = yes",
+        "kernel oplocks = no",
+        "kernel share modes = no",
+        "posix locking = no",
+        "aio write size = 0",
+    ] {
+        assert!(conf.lines().any(|l| l.trim() == directive), "{directive}");
+    }
+    b.editors.clear();
     b.users = BTreeMap::from([(super::nonce().unwrap(), "anna".into())]);
     assert!(b.validate(&id).is_err());
     b.users = BTreeMap::from([(uid, "anna".into())]);
@@ -767,7 +785,16 @@ pub(super) fn writer_binding(
     Ok((uid.clone(), b.mount_id))
 }
 
-/// The release stays read-only until the pinned build is qualified.
+pub fn writer_build() -> bool {
+    (!cfg!(feature = "m0-guest") || qualification_guest()) && super::writers::package::available()
+}
+
+/// A successful package check alone does not mean the broker started.
+pub(super) fn editing_available() -> bool {
+    super::writers::cohort::listening() && writer_build()
+}
+
+/// Only disposable guests may inject faults or collect admission samples.
 pub fn qualification_guest() -> bool {
     cfg!(all(feature = "m0-guest", debug_assertions, not(test)))
         && Path::new("/run/spf-manifest.json").is_file()
