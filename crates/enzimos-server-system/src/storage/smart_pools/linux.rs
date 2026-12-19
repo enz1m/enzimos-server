@@ -19,8 +19,56 @@ pub(super) fn lvm(program: &str, args: &[&str]) -> Result<String> {
     scoped.extend(args);
     command(program, &scoped)
 }
-/// Run a subprocess with a hard wall-clock deadline, killing and reaping it on timeout (M-B2 Blocker 6).
-pub(super) fn command_timeout(
+/// Process-wide tracker of disks/keys whose previous calibration/probe worker is still stuck in
+/// kernel I/O (e.g. D-state). Refuses new probes on that key until the detached reaper exits.
+static STUCK_PROBES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    std::sync::OnceLock::new();
+
+pub(super) fn stuck_probes() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    STUCK_PROBES.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+}
+
+pub(super) fn is_probe_stuck(key: &str) -> bool {
+    stuck_probes().lock().map(|g| g.contains(key)).unwrap_or(false)
+}
+
+pub(super) fn mark_probe_stuck(key: &str) {
+    if let Ok(mut g) = stuck_probes().lock() {
+        g.insert(key.to_owned());
+    }
+}
+
+pub(super) fn clear_probe_stuck(key: &str) {
+    if let Ok(mut g) = stuck_probes().lock() {
+        g.remove(key);
+    }
+}
+
+fn drain_bounded<R: std::io::Read + Send + 'static>(mut reader: R, limit: usize) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let take = n.min(limit.saturating_sub(out.len()));
+                    if take > 0 {
+                        out.extend_from_slice(&buf[..take]);
+                    }
+                }
+            }
+        }
+        out
+    })
+}
+
+/// Run a subprocess on a detached worker thread with a hard caller deadline (M-B2 Code #2).
+/// Drains bounded stdout/stderr concurrently, sends SIGKILL on deadline WITHOUT blocking the
+/// caller on `child.wait()` (safe against D-state I/O), and marks `key` as calibration-unavailable
+/// until the detached reaper finishes waiting on the child.
+pub(super) fn command_timeout_detached(
+    key: &str,
     program: &str,
     args: &[&str],
     timeout: std::time::Duration,
@@ -29,6 +77,11 @@ pub(super) fn command_timeout(
     if let Some(output) = fixture::invoke(program, args) {
         return Ok(output);
     }
+    if is_probe_stuck(key) {
+        return Err(unavailable(format!(
+            "calibration unavailable for {key}: a previous probe is still stuck in kernel I/O"
+        )));
+    }
     let mut child = std::process::Command::new(program)
         .args(args)
         .stdin(std::process::Stdio::null())
@@ -36,50 +89,84 @@ pub(super) fn command_timeout(
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| unavailable(format!("failed to spawn {program}: {e}")))?;
-    let deadline = std::time::Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_status)) => {
-                let out = child
-                    .wait_with_output()
-                    .map_err(|e| unavailable(format!("failed to collect {program} output: {e}")))?;
-                if out.status.success() {
-                    return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
-                }
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                return Err(unavailable(format!(
-                    "{program} failed ({}): {}",
-                    out.status,
-                    stderr.trim()
-                )));
-            }
-            Ok(None) => {
-                if std::time::Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(unavailable(format!(
-                        "{program} timed out after {} ms and was terminated",
-                        timeout.as_millis()
-                    )));
-                }
-                std::thread::sleep(std::time::Duration::from_millis(25));
-            }
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(unavailable(format!("failed waiting on {program}: {e}")));
-            }
+    let pid = child.id();
+    let stdout_h = child.stdout.take().map(|r| drain_bounded(r, 64 * 1024));
+    let stderr_h = child.stderr.take().map(|r| drain_bounded(r, 64 * 1024));
+
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let key_owned = key.to_owned();
+    let prog_owned = program.to_owned();
+    std::thread::spawn(move || {
+        let status_res = child.wait();
+        let stdout = stdout_h.and_then(|h| h.join().ok()).unwrap_or_default();
+        let stderr = stderr_h.and_then(|h| h.join().ok()).unwrap_or_default();
+        clear_probe_stuck(&key_owned);
+        let res = match status_res {
+            Ok(status) if status.success() => Ok(String::from_utf8_lossy(&stdout).into_owned()),
+            Ok(status) => Err(unavailable(format!(
+                "{prog_owned} failed ({status}): {}",
+                String::from_utf8_lossy(&stderr).trim()
+            ))),
+            Err(e) => Err(unavailable(format!("failed waiting on {prog_owned}: {e}"))),
+        };
+        let _ = tx.send(res);
+    });
+
+    match rx.recv_timeout(timeout) {
+        Ok(res) => res,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            // Mark stuck BEFORE signaling so new requests on this disk are refused until the
+            // detached reaper exits `child.wait()`. Send SIGKILL without blocking on wait()!
+            mark_probe_stuck(key);
+            let _ = std::process::Command::new("kill")
+                .args(["-9", &pid.to_string()])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+            Err(unavailable(format!(
+                "calibration unavailable: {program} timed out after {} ms and was detached",
+                timeout.as_millis()
+            )))
         }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(unavailable(format!(
+            "{program} detached worker terminated unexpectedly"
+        ))),
     }
 }
+
 pub(super) fn lvm_timeout(
+    key: &str,
     program: &str,
     args: &[&str],
     timeout: std::time::Duration,
 ) -> Result<String> {
     let mut scoped = vec!["--devicesfile", DEVICES];
     scoped.extend(args);
-    command_timeout(program, &scoped, timeout)
+    command_timeout_detached(key, program, &scoped, timeout)
+}
+
+/// Bounded `findmnt` check for live parity mount health during calibration (M-B2 Code #2).
+pub(super) fn mounted_rw_timeout(
+    dir: &str,
+    uuid: &str,
+    timeout: std::time::Duration,
+) -> Result<bool> {
+    let key = format!("findmnt:{dir}");
+    let out = match command_timeout_detached(
+        &key,
+        "findmnt",
+        &["-rn", "-o", "UUID,OPTIONS", "--target", dir],
+        timeout,
+    ) {
+        Ok(s) => s,
+        Err(_) => return Ok(false),
+    };
+    let line = out.lines().next().unwrap_or("").trim();
+    let mut parts = line.split_whitespace();
+    let found_uuid = parts.next().unwrap_or("");
+    let opts = parts.next().unwrap_or("");
+    Ok(found_uuid == uuid && opts.split(',').any(|o| o == "rw"))
 }
 /// LVM tool exit alone does not force the component drive's volatile
 /// cache. Pin the verified PV and flush it before the job can record

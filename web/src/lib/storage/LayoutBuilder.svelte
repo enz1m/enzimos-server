@@ -198,13 +198,23 @@
     if (ch.mode === "shortPause") return "During the move, saving pauses briefly.";
     return "During the move, this folder is offline.";
   });
+  const targetSupportsSmbEdit = $derived.by(() => {
+    const ch = preview.change;
+    if (ch && typeof ch.smbEditingSupported === "boolean") return ch.smbEditingSupported;
+    return (
+      policy.recipe.kind === "copies" &&
+      policy.recipe.n === 2 &&
+      preview.participatingMembers.length === 2 &&
+      (!policy.cache || policy.cache.members.length === 0)
+    );
+  });
   const afterAccessText = $derived.by(() => {
     const ch = preview.change;
     if (!ch) return "";
-    if (ch.smbEditingBecomesReadonly) {
+    if (!targetSupportsSmbEdit) {
       return "After the move, people can open and copy files over the network, but they won't be able to save changes. Keep a two-disk Safe layout to keep network editing available.";
     }
-    return "After the move, people can open, copy, and save files over the network.";
+    return "After the move, people can open, copy, and save files over the network if given edit permission.";
   });
   const customDataCount = $derived(
     preset === "custom" ? disks.filter((d) => (diskRoles[d.memberGuid] ?? "data") === "data").length : 0,
@@ -335,11 +345,13 @@
             {@const unavailNote =
               item.key === "superFast"
                 ? "Unavailable on this server"
-                : item.key === "superSafe" && disks.length < 3
-                  ? "Needs 3 disks"
-                  : (item.key === "safe" || item.key === "fast") && disks.length < 2
-                    ? "Needs 2 disks"
-                    : null}
+                : item.key === "unsafe" && mode === "create"
+                  ? "Unavailable for new folders"
+                  : item.key === "superSafe" && disks.length < 3
+                    ? "Needs 3 disks"
+                    : (item.key === "safe" || item.key === "fast") && disks.length < 2
+                      ? "Needs 2 disks"
+                      : null}
             <label class="preset-card" class:active={preset === item.key}>
               <input
                 class="sr-only"
@@ -438,7 +450,7 @@
                 <div class="disk-meta">
                   <strong>{d.model}</strong>
                   <span class="muted">
-                    {d.serial} · {d.media.toUpperCase()} · {d.allocatableBytes != null ? `${bytes(d.allocatableBytes)} free` : "Free space unknown"}
+                    {d.serial} · {d.media === "unknown" ? "Media unknown" : d.media.toUpperCase()} · {d.allocatableBytes != null ? `${bytes(d.allocatableBytes)} free` : "Free space unknown"}
                   </span>
                 </div>
                 {#if preset === "custom"}
@@ -623,8 +635,8 @@
             </div>
             <p class="muted">{preview.change.protectionDuringChange}</p>
             <p class="muted">{preview.change.releaseNote}</p>
-            <div class="alert" class:warning={preview.change.smbEditingBecomesReadonly || preview.change.mode !== "online"} class:info={!preview.change.smbEditingBecomesReadonly && preview.change.mode === "online"}>
-              <Icon name={preview.change.smbEditingBecomesReadonly || preview.change.mode !== "online" ? "triangle-alert" : "info"} size={16} />
+            <div class="alert" class:warning={!targetSupportsSmbEdit || preview.change.mode !== "online"} class:info={targetSupportsSmbEdit && preview.change.mode === "online"}>
+              <Icon name={!targetSupportsSmbEdit || preview.change.mode !== "online" ? "triangle-alert" : "info"} size={16} />
               <span>
                 <strong>{duringAccessText}</strong> {afterAccessText}
               </span>
@@ -717,8 +729,8 @@
             <p class="muted">
               <strong>Data to move:</strong> {preview.change.bytesToMove != null ? `${bytes(preview.change.bytesToMove)} (full-copy estimate)` : "Unknown"} · {formatEta(preview.change.estimatedSeconds)}
             </p>
-            <div class="alert" class:warning={preview.change.smbEditingBecomesReadonly || preview.change.mode !== "online"} class:info={!preview.change.smbEditingBecomesReadonly && preview.change.mode === "online"}>
-              <Icon name={preview.change.smbEditingBecomesReadonly || preview.change.mode !== "online" ? "triangle-alert" : "info"} size={16} />
+            <div class="alert" class:warning={!targetSupportsSmbEdit || preview.change.mode !== "online"} class:info={targetSupportsSmbEdit && preview.change.mode === "online"}>
+              <Icon name={!targetSupportsSmbEdit || preview.change.mode !== "online" ? "triangle-alert" : "info"} size={16} />
               <span><strong>{duringAccessText}</strong> {afterAccessText}</span>
             </div>
           {/if}

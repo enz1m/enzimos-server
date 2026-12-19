@@ -205,6 +205,33 @@ pub fn discover_tagged_lvs(
         .collect())
 }
 
+/// Map a target `LayoutPolicy` to its corresponding Stage A `SmartPreset` so normal commit
+/// and crash recovery always probe and commit the exact same target preset (M-B2 Code #1).
+pub fn preset_for_policy(
+    policy: &LayoutPolicy,
+    fallback: enzimos_server_protocol::SmartPreset,
+) -> enzimos_server_protocol::SmartPreset {
+    match policy.recipe {
+        Recipe::Copies { n: 3 } => enzimos_server_protocol::SmartPreset::SuperSafe,
+        Recipe::Copies { n: 2 } => enzimos_server_protocol::SmartPreset::Safe,
+        Recipe::Stripe | Recipe::Single => enzimos_server_protocol::SmartPreset::Fast,
+        _ => fallback,
+    }
+}
+
+/// Apply target legs, preset, policy, and exclusive folder ownership together.
+pub fn apply_target_area_policy(
+    area: &mut super::records::Area,
+    target_members: Vec<String>,
+    target_policy: LayoutPolicy,
+    exclusive_folder: String,
+) {
+    area.legs = target_members;
+    area.preset = preset_for_policy(&target_policy, area.preset);
+    area.policy = Some(target_policy);
+    area.exclusive_folder = Some(exclusive_folder);
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeDevicePlan {
     pub home_id: String,

@@ -502,6 +502,7 @@ impl Store {
                     self.journal.replace(&reclaim_path, &reclaim)?;
                     self.journal
                         .replace(&djob_path, &None::<super::live_change::DeviceChangeJob>)?;
+                    super::store::set_cached_pool_pending_job(pool, self.has_active_job(pool).unwrap_or(true));
                 } else {
                     match djob.phase {
                         super::live_change::DeviceChangePhase::Prepared => {
@@ -521,6 +522,7 @@ impl Store {
                                 &djob_path,
                                 &None::<super::live_change::DeviceChangeJob>,
                             )?;
+                            super::store::set_cached_pool_pending_job(pool, self.has_active_job(pool).unwrap_or(true));
                         }
                         super::live_change::DeviceChangePhase::Mutating
                         | super::live_change::DeviceChangePhase::Committed => {
@@ -1128,12 +1130,17 @@ impl Store {
             return Ok(false);
         };
 
-        // 1. Check whether the live btrfs filesystem ALREADY matches the complete TARGET map!
+        // 1. Check whether the live btrfs filesystem ALREADY matches the complete TARGET map
+        //    (using the shared preset + policy updater so RAID1<->RAID1C3 conversions probe with
+        //    the exact target preset, M-B2 Code #1)!
         let target_set: BTreeSet<String> = djob.target_members.iter().cloned().collect();
         let mut next = (**layout).clone();
-        next.areas[area_idx].legs = djob.target_members.clone();
-        next.areas[area_idx].policy = Some(djob.target_policy.clone());
-        next.areas[area_idx].exclusive_folder = Some(djob.folder_id.clone());
+        super::live_change::apply_target_area_policy(
+            &mut next.areas[area_idx],
+            djob.target_members.clone(),
+            djob.target_policy.clone(),
+            djob.folder_id.clone(),
+        );
         let mut target_probe_area = next.areas[area_idx].clone();
         target_probe_area.devices.retain(|g, _| target_set.contains(g));
 
@@ -1186,6 +1193,7 @@ impl Store {
             self.journal.replace(reclaim_path, reclaim)?;
             self.journal
                 .replace(djob_path, &None::<super::live_change::DeviceChangeJob>)?;
+            super::store::set_cached_pool_pending_job(pool, self.has_active_job(pool).unwrap_or(true));
             **layout = next;
             return Ok(true);
         }
@@ -1214,6 +1222,7 @@ impl Store {
             self.journal.replace(reclaim_path, reclaim)?;
             self.journal
                 .replace(djob_path, &None::<super::live_change::DeviceChangeJob>)?;
+            super::store::set_cached_pool_pending_job(pool, self.has_active_job(pool).unwrap_or(true));
             return Ok(true);
         }
 

@@ -138,6 +138,8 @@ pub struct ChangePreview {
     pub bytes_to_move: Option<u64>,
     pub estimated_seconds: Option<u64>,
     pub protection_during_change: String,
+    #[serde(default)]
+    pub smb_editing_supported: bool,
     pub smb_editing_becomes_readonly: bool,
     pub retained_days: u32,
     pub vg_extents_released_immediately: bool,
@@ -406,8 +408,8 @@ pub fn preview(
         });
     }
 
-    // Calibrated speed estimates (unknown until all participating disks have cached DiskPerf)
-    let speed_estimate = estimate_speeds(policy, &chosen, snapshot.captured_at);
+    // Calibrated speed estimates using preview time for sample age (unknown until all disks have cached DiskPerf)
+    let speed_estimate = estimate_speeds(policy, &chosen, crate::storage::now());
 
     // Optional change preview for an existing folder (None when unchanged!)
     let change = match op {
@@ -575,6 +577,11 @@ pub fn calibrate_disk_perf_with_timeout(
     timeout: std::time::Duration,
 ) -> super::Result<DiskPerf> {
     use std::io::Read;
+    if super::linux::is_probe_stuck(dev_path) {
+        return Err(super::unavailable(format!(
+            "calibration unavailable on {dev_path}: a previous probe is still stuck in kernel I/O"
+        )));
+    }
     let path = dev_path.to_owned();
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     std::thread::spawn(move || {
@@ -611,14 +618,18 @@ pub fn calibrate_disk_perf_with_timeout(
                 method: "buffered-seq-read-16m-inferred-write".into(),
             })
         })();
+        super::linux::clear_probe_stuck(&path);
         let _ = tx.send(res);
     });
     match rx.recv_timeout(timeout) {
         Ok(res) => res,
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(super::unavailable(format!(
-            "disk calibration timed out after {} ms on {dev_path}",
-            timeout.as_millis()
-        ))),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            super::linux::mark_probe_stuck(dev_path);
+            Err(super::unavailable(format!(
+                "calibration unavailable: disk read timed out after {} ms on {dev_path}",
+                timeout.as_millis()
+            )))
+        }
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(super::unavailable(format!(
             "disk calibration worker terminated unexpectedly on {dev_path}"
         ))),
@@ -655,8 +666,8 @@ fn preview_change(
         Some((b / 1_000_000).div_ceil(rate))
     });
 
-    let smb_editing_becomes_readonly =
-        folder.smb_editing_active && !target.supports_smb_editing(chosen.len());
+    let smb_editing_supported = target.supports_smb_editing(chosen.len());
+    let smb_editing_becomes_readonly = folder.smb_editing_active && !smb_editing_supported;
 
     let current_set: BTreeSet<&str> = folder
         .participating_members
@@ -669,32 +680,46 @@ fn preview_change(
     let (vg_extents_released_immediately, release_note) = match mode {
         ChangeMode::Online if removing_disks => (
             true,
-            "Detached leg LV is removed after membership commit, returning extents to that disk's VG.".into(),
+            "Space on removed disks is freed immediately once the move completes.".into(),
         ),
         ChangeMode::Online => (
             false,
-            "No disks are being removed; existing leg LVs remain allocated.".into(),
+            "No disks are being removed; existing allocations stay in place.".into(),
         ),
         ChangeMode::ShortPause | ChangeMode::Offline => (
             false,
             if folder.shared_with_siblings {
-                "Old copy is retained 14 days and sibling folders share the old LV; extents on removed disks are not freed immediately.".into()
+                "Old copy is kept for 14 days and other folders share the old space; removed disks are not freed immediately.".into()
             } else {
-                "Old copy is retained 14 days before its extents are returned to the pool.".into()
+                "Old copy is kept for 14 days before its space is returned to the pool.".into()
             },
         ),
     };
 
+    let plural = |n: u8| {
+        if n == 1 {
+            "1 disk failure".to_owned()
+        } else {
+            format!("{n} disk failures")
+        }
+    };
+    let cur_tol = folder.policy.healthy_survivability();
+    let tgt_tol = target.healthy_survivability();
+    let during_tol = cur_tol.min(tgt_tol);
     let protection_during_change = match mode {
         ChangeMode::Online => format!(
-            "Stays online; protection remains at {} failure(s) until conversion is verified complete.",
-            folder.policy.healthy_survivability().min(target.healthy_survivability())
+            "Current: {}. During move: {} while files rebalance. After verification: {}.",
+            plural(cur_tol),
+            plural(during_tol),
+            plural(tgt_tol)
         ),
-        ChangeMode::ShortPause => {
-            "Live copy while old home serves reads/writes, followed by a brief fenced cutover.".into()
-        }
+        ChangeMode::ShortPause => format!(
+            "Current: {}. After verification: {}.",
+            plural(cur_tol),
+            plural(tgt_tol)
+        ),
         ChangeMode::Offline => {
-            "Folder is fenced offline during transfer; old copy stays intact for 14 days.".into()
+            "Original copy stays intact for 14 days while files transfer.".into()
         }
     };
 
@@ -728,6 +753,7 @@ fn preview_change(
         bytes_to_move,
         estimated_seconds,
         protection_during_change,
+        smb_editing_supported,
         smb_editing_becomes_readonly,
         retained_days: if mode == ChangeMode::Online { 0 } else { 14 },
         vg_extents_released_immediately,
@@ -956,16 +982,56 @@ mod tests {
 
     #[test]
     fn mb2_recheck_blocker6_command_timeout_kills_stalled_subprocess_and_invalid_preview_zeroes_tolerance() {
-        // Blocker 6: stalled subprocess is killed and reaped on timeout.
-        let err = super::super::linux::command_timeout(
+        // Blocker 6 / Code #2: stalled subprocess is detached after deadline, marks key stuck,
+        // and immediately refuses a second probe on that key while stuck without blocking.
+        let err = super::super::linux::command_timeout_detached(
+            "test-stuck-disk-key",
             "sleep",
             &["5"],
-            std::time::Duration::from_millis(80),
+            std::time::Duration::from_millis(60),
         )
         .unwrap_err();
         assert!(
-            err.to_string().contains("timed out"),
-            "expected timeout error, got: {err}"
+            err.to_string().contains("calibration unavailable"),
+            "expected calibration unavailable error, got: {err}"
+        );
+        // Simulate a still-stuck key (e.g. D-state I/O where SIGKILL is pending) and confirm refusal.
+        super::super::linux::mark_probe_stuck("test-dstate-disk-key");
+        let err2 = super::super::linux::command_timeout_detached(
+            "test-dstate-disk-key",
+            "true",
+            &[],
+            std::time::Duration::from_secs(1),
+        )
+        .unwrap_err();
+        assert!(err2.to_string().contains("calibration unavailable"));
+        super::super::linux::clear_probe_stuck("test-dstate-disk-key");
+
+        // Code #1: preset_for_policy maps Copies(3) -> SuperSafe and Copies(2) -> Safe so
+        // normal commit and Mutating recovery always agree on the target preset.
+        assert_eq!(
+            super::super::live_change::preset_for_policy(
+                &LayoutPolicy {
+                    recipe: Recipe::Copies { n: 3 },
+                    scope: DiskScope::Auto,
+                    media: MediaFilter::Any,
+                    cache: None,
+                },
+                enzimos_server_protocol::SmartPreset::Safe,
+            ),
+            enzimos_server_protocol::SmartPreset::SuperSafe
+        );
+        assert_eq!(
+            super::super::live_change::preset_for_policy(
+                &LayoutPolicy {
+                    recipe: Recipe::Copies { n: 2 },
+                    scope: DiskScope::Auto,
+                    media: MediaFilter::Any,
+                    cache: None,
+                },
+                enzimos_server_protocol::SmartPreset::SuperSafe,
+            ),
+            enzimos_server_protocol::SmartPreset::Safe
         );
 
         // Design #2: invalid 2-disk 3-copy preview MUST report failures_tolerated == 0.

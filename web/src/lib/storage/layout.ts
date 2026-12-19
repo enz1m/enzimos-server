@@ -2,7 +2,7 @@
 // Mirrors crates/enzimos-server-system/src/storage/smart_pools/{policy.rs, preview.rs}.
 
 export type PresetKey = "unsafe" | "safe" | "superSafe" | "fast" | "superFast" | "custom";
-export type MediaKind = "hdd" | "ssd";
+export type MediaKind = "hdd" | "ssd" | "unknown";
 export type DiskRole = "data" | "cache" | "fastMirror" | "excluded";
 
 export interface PresetMeta {
@@ -92,6 +92,7 @@ export interface ChangePreview {
   bytesToMove: number | null;
   estimatedSeconds: number | null;
   protectionDuringChange: string;
+  smbEditingSupported?: boolean;
   smbEditingBecomesReadonly: boolean;
   retainedDays: number;
   vgExtentsReleasedImmediately: boolean;
@@ -586,9 +587,9 @@ export function computeLocalPreview(input: {
         bytesToMove != null && speedEstimate.sustainedWriteMbS
           ? Math.ceil(bytesToMove / 1_000_000 / speedEstimate.sustainedWriteMbS)
           : null;
-      const supportsSmbEdit = recipe.kind === "copies" && recipe.n === 2 && k === 2;
-      const smbEditingBecomesReadonly =
-        (currentFolder.smbEditingActive && !supportsSmbEdit) || mode === "offline" || !supportsSmbEdit;
+      const supportsSmbEdit =
+        recipe.kind === "copies" && recipe.n === 2 && k === 2 && (!policy.cache || policy.cache.members.length === 0);
+      const smbEditingBecomesReadonly = currentFolder.smbEditingActive && !supportsSmbEdit;
       const removing = [...curSet].some((g) => !tgtSet.has(g));
       const beforeK = Math.max(1, currentFolder.participatingMembers.length);
       const beforePerTb =
@@ -620,6 +621,7 @@ export function computeLocalPreview(input: {
             : mode === "shortPause"
               ? `Current: ${plural(curFailures)}. After verification: ${plural(failuresTolerated)}.`
               : `Original copy stays intact for 14 days while files transfer.`,
+        smbEditingSupported: supportsSmbEdit,
         smbEditingBecomesReadonly,
         retainedDays: mode === "online" ? 0 : 14,
         vgExtentsReleasedImmediately: mode === "online" && removing,

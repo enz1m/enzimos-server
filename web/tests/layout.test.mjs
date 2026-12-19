@@ -292,10 +292,26 @@ test("change layout preview reports before/after bytes, ETA, online/offline mode
   const res = computeLocalPreview({ disks: DISKS, policy: target, budget: BUDGET, currentFolder: current });
   assert.ok(res.change);
   assert.equal(res.change.mode, "online");
+  assert.equal(res.change.smbEditingSupported, false);
   assert.equal(res.change.smbEditingBecomesReadonly, true);
   assert.equal(res.change.beforePerDiskBytes.length, 2);
   assert.equal(res.allocationPerTb.length, 3);
   assert.ok(res.change.estimatedSeconds && res.change.estimatedSeconds > 0);
+
+  // Design #2: moving to Super safe with NO existing editors still reports smbEditingSupported === false!
+  const noEditors = { ...current, smbEditingActive: false };
+  const targetSuperSafe = buildLayoutPolicy({
+    preset: "superSafe",
+    useParity: false,
+    scopeMode: "exact",
+    selectedMembers: [DISKS[0].memberGuid, DISKS[1].memberGuid, DISKS[2].memberGuid],
+    diskRoles: {},
+    disks: DISKS,
+  });
+  const ssNoEd = computeLocalPreview({ disks: DISKS, policy: targetSuperSafe, budget: BUDGET, currentFolder: noEditors });
+  assert.ok(ssNoEd.change);
+  assert.equal(ssNoEd.change.smbEditingSupported, false);
+  assert.equal(ssNoEd.change.smbEditingBecomesReadonly, false);
 });
 
 test("recovery banners lead with file access, include affected folders, and map internal job kinds", () => {

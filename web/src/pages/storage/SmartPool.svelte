@@ -93,7 +93,7 @@
   const diskInfos = $derived<DiskInfo[]>(
     (i?.members ?? []).map((m) => {
       const phys = storageDisks.find((d) => d.disk.id === m.disk.id || d.byId === m.disk.byId);
-      const media = phys ? (phys.disk.rotational === false ? "ssd" : "hdd") : "hdd";
+      const media = phys ? (phys.disk.rotational === false ? "ssd" : "hdd") : "unknown";
       return {
         memberGuid: m.records_guid,
         model: m.disk.model,
@@ -107,6 +107,7 @@
       };
     }),
   );
+  let poolNotice = $state("");
   let layoutSubmitting = $state(false);
   const canCalibrate = $derived(
     can &&
@@ -145,11 +146,11 @@
     }
     if (op.state === "queued" || op.state === "running" || op.state === "planned") {
       throw new Error(
-        `Still running (operation ${opId.slice(0, 8)}). Wait for completion on the Pools page before retrying.`,
+        `Still running (operation ${opId}). Wait for completion on the Pools page before retrying.`,
       );
     }
     if (op.state !== "completed") {
-      throw new Error(op.error || `${operation} ended in state '${op.state}'.`);
+      throw new Error(op.error || `${operation} ended in state '${op.state}' (operation ${opId}).`);
     }
     return op.result && typeof op.result === "object" ? (op.result as Record<string, unknown>) : null;
   }
@@ -160,8 +161,12 @@
     }
     message = "Calibrating pool disks…";
     try {
-      await runReviewedOp("smart-pool-calibrate-disks", { pool: pool.pool }, (msg) => (message = msg));
-      message = "Disk calibration complete.";
+      const res = await runReviewedOp("smart-pool-calibrate-disks", { pool: pool.pool }, (msg) => (message = msg));
+      if (!res || res.pool !== pool.pool || typeof res.calibrated !== "number") {
+        throw new Error("Disk calibration did not return a valid result.");
+      }
+      message = `Disk calibration complete (${res.calibrated} disks measured).`;
+      poolNotice = message;
     } catch (e) {
       message = e instanceof Error ? e.message : "Disk calibration failed.";
     }
@@ -175,7 +180,7 @@
       { pool: pool.pool, homeId, action: "evidence" },
       onProgress,
     );
-    if (!res || res.homeId !== homeId) {
+    if (!res || res.pool !== pool.pool || res.homeId !== homeId) {
       throw new Error("Server did not return a matching diagnostic evidence bundle.");
     }
     return res;
@@ -190,10 +195,11 @@
       { pool: pool.pool, homeId, action: "rebuild-and-verify", confirm },
       onProgress,
     );
-    if (!res || res.state !== "ready" || res.writable !== true) {
+    if (!res || res.pool !== pool.pool || res.homeId !== homeId || res.state !== "ready" || res.writable !== true) {
       throw new Error("Verification did not confirm writable return to service; parity set remains read-only.");
     }
-    message = `Parity set ${homeId.slice(0, 8)} verified and returned to writable service.`;
+    poolNotice = `Parity set ${homeId.slice(0, 8)} verified and returned to writable service — saving is available again.`;
+    message = poolNotice;
   }
   async function handleBannerAction(b: { actionKind?: string; homeId?: string }) {
     if (b.actionKind === "maintenance" && b.homeId) {
@@ -230,13 +236,13 @@
   }
   function createPrereqError(policy: LayoutPolicySpec, participatingMembers: string[]): string | null {
     if (policy.recipe.kind === "parity") {
-      return "Distributed parity folders require creating a parity area first under Change pool.";
+      return "Distributed parity is not yet available for new folder creation on this server.";
     }
     if (policy.recipe.kind === "single") {
-      return "Single-disk Unsafe folders require creating an Unsafe protection area first under Change pool.";
+      return "Single-disk Unsafe is not yet available for new folder creation on this server.";
     }
     if (!matchingAreaId(policy, participatingMembers)) {
-      return "No existing protection area matches this exact layout and disk set yet. Set up that area under Change pool first.";
+      return "No existing protection area matches this exact layout and disk set yet. Set up Safe, Super safe, or Fast under Change pool first.";
     }
     return null;
   }
@@ -263,7 +269,7 @@
       }
       if (folder) {
         if (policy.recipe.kind === "copies" && previewRes.change?.mode === "online") {
-          await runReviewedOp(
+          const res = await runReviewedOp(
             "smart-folder-device-change",
             {
               pool: pool.pool,
@@ -273,6 +279,10 @@
             },
             (msg) => (message = msg),
           );
+          if (!res || typeof res.area !== "string" || !Array.isArray(res.legs)) {
+            throw new Error("Layout change did not return a confirmed area and disk list.");
+          }
+          poolNotice = `Updated layout for ${folder.name} across ${res.legs.length} disks.`;
           open = false;
           return;
         }
@@ -431,6 +441,14 @@
     {:else}<Badge tone="warning">{i?.areas.some((a) => a.readable) ? "Read-only" : "Access paused"}</Badge>{/if}
   </header>
   <Section>
+    {#if poolNotice}
+      <div class="intent-progress" role="status">
+        <Icon name="check" size={16} />
+        <div>
+          <strong>{poolNotice}</strong>
+        </div>
+      </div>
+    {/if}
     {#if i?.activeIntentJob}
       <div class="intent-progress" role="status">
         <Icon name="info" size={16} />

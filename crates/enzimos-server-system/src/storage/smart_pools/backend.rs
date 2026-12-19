@@ -512,9 +512,16 @@ impl Operation {
                 )?;
                 let dir = super::parity::mount_path(id, &ps.home_id);
                 require(
-                    super::linux::mounted(&dir, &ps.fs_uuid, 5)?
-                        && super::activation::option(&dir, "rw")?,
+                    super::linux::mounted_rw_timeout(&dir, &ps.fs_uuid, std::time::Duration::from_secs(3))?,
                     "cannot calibrate disks while a Ready parity set is offline or read-only",
+                )?;
+            }
+            for m in &layout.members {
+                let vg_name = super::provision::vg(id, m);
+                require(
+                    !super::linux::is_probe_stuck(&m.disk.by_id)
+                        && !super::linux::is_probe_stuck(&vg_name),
+                    "calibration unavailable: a previous probe on a pool disk is still stuck in kernel I/O",
                 )?;
             }
             require(
@@ -1376,9 +1383,16 @@ impl Operation {
                     )?;
                     let dir = super::parity::mount_path(id, &ps.home_id);
                     require(
-                        super::linux::mounted(&dir, &ps.fs_uuid, 5)?
-                            && super::activation::option(&dir, "rw")?,
+                        super::linux::mounted_rw_timeout(&dir, &ps.fs_uuid, std::time::Duration::from_secs(3))?,
                         "cannot calibrate disks while a Ready parity set is offline or read-only",
+                    )?;
+                }
+                for m in &layout.members {
+                    let vg_name = super::provision::vg(id, m);
+                    require(
+                        !super::linux::is_probe_stuck(&m.disk.by_id)
+                            && !super::linux::is_probe_stuck(&vg_name),
+                        "calibration unavailable: a previous probe on a pool disk is still stuck in kernel I/O",
                     )?;
                 }
                 require(
@@ -1401,6 +1415,7 @@ impl Operation {
                     speeds.insert(m.records_guid.clone(), perf);
                     let vg_name = super::provision::vg(id, m);
                     let out = super::linux::lvm_timeout(
+                        &vg_name,
                         "vgs",
                         &["--noheadings", "-o", "vg_free_count", &vg_name],
                         std::time::Duration::from_secs(5),
@@ -1714,8 +1729,6 @@ impl Operation {
             }
             "smart-folder-device-change" => {
                 let _lease = super::acquire_pool_lease(id, self.kind)?;
-                // Blocker 2: invalidate cached free-extent witness and mark pending job BEFORE spending.
-                super::store::set_cached_pool_pending_job(id, true);
                 let area_id = if let Some(fid) = params["folder"].as_str() {
                     layout
                         .folders
@@ -1873,6 +1886,8 @@ impl Operation {
                     phase: super::live_change::DeviceChangePhase::Prepared,
                     decision_txid: None,
                 };
+                // Mark pending job & invalidate cached free extents right as the durable job is written.
+                super::store::set_cached_pool_pending_job(id, true);
                 s.journal.replace(&djob_path, &Some(&djob))?;
 
                 // Provision LVs for added members through the PV barrier (`mutate_pv`) with
@@ -1929,7 +1944,9 @@ impl Operation {
                         lv_name,
                         lv_uuid,
                     });
-                    s.journal.replace(&djob_path, &Some(&djob))?;
+                    // Mark pending job & invalidate cached free extents right as the durable job is written.
+                super::store::set_cached_pool_pending_job(id, true);
+                s.journal.replace(&djob_path, &Some(&djob))?;
                     add_lvs.push(lv_path);
                 }
                 let retained_guid = target_members
@@ -1944,6 +1961,8 @@ impl Operation {
                 let retained_dev_path = super::activation::lv_path(id, retained_m, &area_id);
 
                 djob.phase = super::live_change::DeviceChangePhase::Mutating;
+                // Mark pending job & invalidate cached free extents right as the durable job is written.
+                super::store::set_cached_pool_pending_job(id, true);
                 s.journal.replace(&djob_path, &Some(&djob))?;
 
                 // Drop Store lock during long btrfs add/balance/remove while holding `_lease` (#11, R6).
@@ -1971,16 +1990,12 @@ impl Operation {
                     .position(|a| a.fs_uuid == area_id)
                     .ok_or_else(|| invalid("lost area"))?;
                 let new_legs: Vec<String> = target_members.iter().cloned().collect();
-                next.areas[area_idx].legs = new_legs.clone();
-                if let super::policy::Recipe::Copies { n } = target_policy.recipe {
-                    next.areas[area_idx].preset = if n >= 3 {
-                        enzimos_server_protocol::SmartPreset::SuperSafe
-                    } else {
-                        enzimos_server_protocol::SmartPreset::Safe
-                    };
-                }
-                next.areas[area_idx].policy = Some(target_policy);
-                next.areas[area_idx].exclusive_folder = Some(exclusive_folder_id);
+                super::live_change::apply_target_area_policy(
+                    &mut next.areas[area_idx],
+                    new_legs.clone(),
+                    target_policy,
+                    exclusive_folder_id,
+                );
                 // Row 7: keep retained device bindings intact so activation::probe checks
                 // expected.devid, expected.uuid, and bytes >= expected.bytes!
                 let mut probe_area = next.areas[area_idx].clone();
@@ -2018,6 +2033,8 @@ impl Operation {
                 super::failpoint("device-change-after-commit")?;
                 djob.phase = super::live_change::DeviceChangePhase::Committed;
                 djob.decision_txid = Some(r.txid.clone());
+                // Mark pending job & invalidate cached free extents right as the durable job is written.
+                super::store::set_cached_pool_pending_job(id, true);
                 s.journal.replace(&djob_path, &Some(&djob))?;
                 // Record removed LVs in durable ReclaimLedger BEFORE clearing DeviceChangeJob.
                 let mut reclaim = if s.journal.exists(&reclaim_path)? {
