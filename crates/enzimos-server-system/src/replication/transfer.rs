@@ -413,6 +413,31 @@ fn receive(l: &Link, v: &Value, a: &str) -> Result<Value> {
         _ => Err(deny()),
     }
 }
+fn apply_fence(j: &mut Job, confirmed: &Value, when: i64) -> Result<()> {
+    if confirmed["fenced"] != true || confirmed["target"] != json!(j.target) {
+        return Err(deny());
+    }
+    let last: Option<Transfer> = parse(&confirmed["last"])?;
+    let committed = last.as_ref().is_some_and(|t| {
+        j.sending.as_deref() == Some(t.id.as_str())
+            && t.generation == j.generation
+            && j.final_decision.is_some()
+    });
+    j.fence_pending = false;
+    j.sending = None;
+    j.final_decision = None;
+    if committed {
+        j.last_success = Some(when);
+    }
+    if j.status == "Cancellation pending" {
+        j.status = if committed {
+            "Committed before stop".into()
+        } else {
+            "Stopped".into()
+        };
+    }
+    Ok(())
+}
 pub fn dispatch(scope: &str, l: &Link, a: &str, v: &Value) -> Result<Value> {
     match (scope, a) {
         ("peer", "withdraw") => withdraw(l, v),
@@ -426,13 +451,7 @@ pub fn dispatch(scope: &str, l: &Link, a: &str, v: &Value) -> Result<Value> {
                 .get_mut(field(v, "id")?)
                 .filter(|j| j.link == *l && !j.enabled && j.fence_pending)
                 .ok_or_else(deny)?;
-            if v["confirmed"]["fenced"] != true || v["confirmed"]["target"] != json!(j.target) {
-                return Err(deny());
-            }
-            j.fence_pending = false;
-            if j.status == "Cancellation pending" {
-                j.status = "Stopped".into();
-            }
+            apply_fence(j, &v["confirmed"], now())?;
             Ok(Value::Null)
         }),
         ("worker", "due") => due(l),
@@ -640,5 +659,78 @@ mod tests {
             begin_plan(false, false, None, true),
             BeginPlan::Receive(None)
         );
+    }
+
+    fn fence_job(permitted: bool) -> (Job, Transfer) {
+        let generation = "a".repeat(32);
+        let tx = Transfer {
+            id: "b".repeat(32),
+            generation: generation.clone(),
+            base: None,
+            end: 99,
+            created: 500,
+        };
+        let target = "c".repeat(32);
+        let job = Job {
+            link: Link {
+                peer: "backup".into(),
+                device: "d".repeat(32),
+                certificate: "1".repeat(64),
+                client_certificate: "2".repeat(64),
+                local_ca: "3".repeat(64),
+                remote_ca: "4".repeat(64),
+            },
+            source: super::super::native::Source {
+                dataset: "tank/docs".into(),
+                pool_guid: 1,
+                dataset_guid: 2,
+                raw: false,
+                quota: 1024,
+            },
+            limits: super::super::budget::Limits::default(),
+            cron: "0 * * * *".into(),
+            zone: "UTC".into(),
+            generation,
+            target: Some(target),
+            enabled: false,
+            fence_pending: true,
+            pending: false,
+            intent: None,
+            sending: Some(tx.id.clone()),
+            final_decision: permitted.then(|| "e".repeat(32)),
+            parent_guid: Some("8".into()),
+            next_run: 0,
+            missed: None,
+            last_occurrence: None,
+            last_success: None,
+            status: "Cancellation pending".into(),
+            pins: vec![],
+            retiring: vec![tx.clone()],
+        };
+        (job, tx)
+    }
+
+    #[test]
+    fn fenced_reports_prior_commit_when_confirmed_last_matches_permit() {
+        let (mut j, tx) = fence_job(true);
+        let confirmed = json!({"target": j.target, "fenced": true, "last": tx});
+        apply_fence(&mut j, &confirmed, 700).unwrap();
+        assert!(!j.fence_pending);
+        assert!(j.sending.is_none());
+        assert!(j.final_decision.is_none());
+        assert_eq!(j.last_success, Some(700));
+        assert_eq!(j.status, "Committed before stop");
+
+        let (mut unpermitted, tx) = fence_job(false);
+        let confirmed = json!({"target": unpermitted.target, "fenced": true, "last": tx});
+        apply_fence(&mut unpermitted, &confirmed, 700).unwrap();
+        assert_eq!(unpermitted.last_success, None);
+        assert_eq!(unpermitted.status, "Stopped");
+
+        let (mut none, _) = fence_job(true);
+        let confirmed = json!({"target": none.target, "fenced": true, "last": null});
+        apply_fence(&mut none, &confirmed, 700).unwrap();
+        assert_eq!(none.last_success, None);
+        assert_eq!(none.status, "Stopped");
     }
 }
