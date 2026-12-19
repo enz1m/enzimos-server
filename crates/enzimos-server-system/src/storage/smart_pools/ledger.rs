@@ -560,6 +560,14 @@ impl AdmissionLedger {
                 && charge.cache_blocks <= super::policy::MAX_CACHE_BLOCKS_PER_ATTACHMENT,
             "SSD cache block count exceeds host ceiling",
         )?;
+        require(
+            (1..=2).contains(&charge.width),
+            "SSD cache width must be 1 or 2 disks",
+        )?;
+        require(
+            charge.journal_mib == 4 || charge.journal_mib == 8,
+            "unsupported integrity journal size for SSD cache (only 4 MiB and 8 MiB are qualified)",
+        )?;
         let expected_int = if charge.width >= 2 { 2 } else { 0 };
         require(
             charge.integrity_mappings == expected_int,
@@ -570,7 +578,9 @@ impl AdmissionLedger {
         let reserve = trial.effective_recovery_reserve();
         let sellable = trial.max_total_mappings().saturating_sub(reserve);
         require(
-            trial.steady_mappings() <= sellable,
+            trial.steady_mappings() <= sellable
+                && trial.steady_mappings() + trial.temporary_mappings()
+                    <= trial.max_total_mappings(),
             "SSD cache integrity mappings exceed host mapping ceiling after recovery reserve",
         )?;
         let ram = trial.projected_ram_mib(0, charge.journal_mib, 0);
@@ -593,15 +603,26 @@ impl AdmissionLedger {
             "duplicate Fast mirror admission",
         )?;
         require(
+            charge.journal_mib == 4 || charge.journal_mib == 8,
+            "unsupported integrity journal size for Fast mirror (only 4 MiB and 8 MiB are qualified)",
+        )?;
+        require(
             charge.integrity_mappings == 2,
             "Fast mirror must charge exactly 2 integrity mappings (1 per side)",
         )?;
         let mut trial = self.clone();
+        trial.admit_dedicated_home(DedicatedHomeEntry {
+            pool: charge.pool.clone(),
+            home_id: charge.home_id.clone(),
+            folder_id: charge.home_id.clone(),
+        })?;
         trial.fast_mirrors.insert(key.clone(), charge.clone());
         let reserve = trial.effective_recovery_reserve();
         let sellable = trial.max_total_mappings().saturating_sub(reserve);
         require(
-            trial.steady_mappings() <= sellable,
+            trial.steady_mappings() <= sellable
+                && trial.steady_mappings() + trial.temporary_mappings()
+                    <= trial.max_total_mappings(),
             "Fast mirror integrity mappings exceed host mapping ceiling after recovery reserve",
         )?;
         let ram = trial.projected_ram_mib(0, charge.journal_mib, 0);
@@ -609,7 +630,7 @@ impl AdmissionLedger {
             ram <= HOST_RAM_BUDGET_MIB,
             &format!("Fast mirror projected peak RAM ({ram} MiB) exceeds host budget ({HOST_RAM_BUDGET_MIB} MiB)"),
         )?;
-        self.fast_mirrors.insert(key, charge);
+        *self = trial;
         Ok(())
     }
 
@@ -638,7 +659,7 @@ impl AdmissionLedger {
             )?;
             let sellable = self
                 .max_total_mappings()
-                .saturating_sub(RECOVERY_MAPPING_RESERVE);
+                .saturating_sub(self.effective_recovery_reserve());
             let next_steady = self.steady_mappings() + entry.count;
             require(
                 next_steady <= sellable,
@@ -759,6 +780,47 @@ impl AdmissionLedger {
                 })?;
                 home_obs.push(area.fs_uuid.clone());
             }
+        }
+        for fm in &layout.fast_mirrors {
+            let key = format!("{pool}:{}:fast-mirror", fm.home_id);
+            trial.admit_fast_mirror(
+                key,
+                FastMirrorCharge {
+                    pool: pool.to_owned(),
+                    home_id: fm.home_id.clone(),
+                    integrity_mappings: 2,
+                    journal_mib: trial.default_journal_mib,
+                },
+            )?;
+            home_obs.push(fm.home_id.clone());
+        }
+        for ca in &layout.cache_attachments {
+            let key = format!("{pool}:{}:cache", ca.home_id);
+            let width = ca.cache_members.len();
+            let blocks = ca
+                .data_sectors
+                .checked_div(u64::from(ca.block_size_sectors.max(1)))
+                .unwrap_or(1)
+                .max(1);
+            let origin_int = layout
+                .parity_sets
+                .iter()
+                .find(|ps| ps.home_id == ca.home_id)
+                .map(|ps| ps.members.len())
+                .unwrap_or(0);
+            trial.admit_cache(
+                key,
+                CacheAttachmentCharge {
+                    pool: pool.to_owned(),
+                    home_id: ca.home_id.clone(),
+                    width,
+                    integrity_mappings: if width >= 2 { 2 } else { 0 },
+                    cache_blocks: blocks,
+                    journal_mib: trial.default_journal_mib,
+                    origin_integrity_mappings: origin_int,
+                    writeback: ca.mode == super::policy::CacheMode::WriteBack,
+                },
+            )?;
         }
         trial.pool_coverage.insert(
             pool.to_owned(),
@@ -1102,6 +1164,46 @@ impl Store {
                                 },
                             )?;
                             obs.push(ob);
+                        }
+                        for fm in &layout.fast_mirrors {
+                            let key = format!("{pool}:{}:fast-mirror", fm.home_id);
+                            parity_trial.admit_fast_mirror(
+                                key,
+                                FastMirrorCharge {
+                                    pool: pool.clone(),
+                                    home_id: fm.home_id.clone(),
+                                    integrity_mappings: 2,
+                                    journal_mib: prev_journal,
+                                },
+                            )?;
+                        }
+                        for ca in &layout.cache_attachments {
+                            let key = format!("{pool}:{}:cache", ca.home_id);
+                            let width = ca.cache_members.len();
+                            let blocks = ca
+                                .data_sectors
+                                .checked_div(u64::from(ca.block_size_sectors.max(1)))
+                                .unwrap_or(1)
+                                .max(1);
+                            let origin_int = layout
+                                .parity_sets
+                                .iter()
+                                .find(|ps| ps.home_id == ca.home_id)
+                                .map(|ps| ps.members.len())
+                                .unwrap_or(0);
+                            parity_trial.admit_cache(
+                                key,
+                                CacheAttachmentCharge {
+                                    pool: pool.clone(),
+                                    home_id: ca.home_id.clone(),
+                                    width,
+                                    integrity_mappings: if width >= 2 { 2 } else { 0 },
+                                    cache_blocks: blocks,
+                                    journal_mib: prev_journal,
+                                    origin_integrity_mappings: origin_int,
+                                    writeback: ca.mode == super::policy::CacheMode::WriteBack,
+                                },
+                            )?;
                         }
                         Ok(obs)
                     })();

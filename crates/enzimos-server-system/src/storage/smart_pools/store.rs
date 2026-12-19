@@ -897,6 +897,17 @@ impl Store {
                 Err(_) => return Ok(true),
             }
         }
+        let fm_path = format!("pools/{pool}/fast-mirror-create-job");
+        if self.journal.exists(&fm_path)? {
+            match self
+                .journal
+                .single::<Option<super::ssd_tier::FastMirrorCreateJob>>(&fm_path)
+            {
+                Ok(Some(_)) => return Ok(true),
+                Ok(None) => {}
+                Err(_) => return Ok(true),
+            }
+        }
         Ok(false)
     }
 

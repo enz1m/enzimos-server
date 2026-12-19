@@ -341,6 +341,29 @@
           open = false;
           return;
         }
+        if (policy.recipe.kind === "fastMirror") {
+          const byId = new Map(diskInfos.map((d) => [d.memberGuid, d]));
+          const ssdSide = previewRes.participatingMembers.filter((g) => byId.get(g)?.media === "ssd");
+          const hddSide = previewRes.participatingMembers.filter((g) => byId.get(g)?.media === "hdd");
+          const res = await runReviewedOp(
+            "smart-fast-mirror-folder-create",
+            {
+              pool: pool.pool,
+              name: folderLabel,
+              ssdSide,
+              hddSide,
+              ...(initialSizeBytes ? { sideBytes: initialSizeBytes } : {}),
+            },
+            (msg) => (message = msg),
+          );
+          if (!res || !res.folder || res.name !== folderLabel || !res.area) {
+            poolNotice = "";
+            throw new Error("Server did not confirm the new Fast mirror folder.");
+          }
+          poolNotice = `Created Super fast (Fast mirror) folder ${folderLabel} across ${ssdSide.length} SSD(s) and ${hddSide.length} HDD(s).`;
+          open = false;
+          return;
+        }
         const areaId = matchingAreaId(policy, previewRes.participatingMembers)!;
         open = false;
         await tick();

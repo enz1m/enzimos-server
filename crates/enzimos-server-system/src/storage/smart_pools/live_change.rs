@@ -533,6 +533,20 @@ pub fn is_lv_referenced(
             return true;
         }
     }
+    for fm in &layout.fast_mirrors {
+        if super::ssd_tier::fast_mirror_lv_name(&fm.home_id) == entry.lv_name
+            && (fm.ssd_side.contains(&entry.disk_guid) || fm.hdd_side.contains(&entry.disk_guid))
+        {
+            return true;
+        }
+    }
+    for ca in &layout.cache_attachments {
+        if super::ssd_tier::cache_lv_name(&ca.home_id) == entry.lv_name
+            && ca.cache_members.contains(&entry.disk_guid)
+        {
+            return true;
+        }
+    }
     if let Some(job) = active_job
         && format!("a{}", job.area_uuid) == entry.lv_name
         && (job.target_members.iter().any(|g| g == &entry.disk_guid)

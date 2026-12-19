@@ -401,7 +401,8 @@ pub fn preview(
             ),
         });
     }
-    if matches!(policy.scope, DiskScope::Exact { .. })
+    if (matches!(policy.scope, DiskScope::Exact { .. })
+        || matches!(policy.recipe, Recipe::FastMirror { .. }))
         && host.dedicated_homes_used >= host.dedicated_homes_max
     {
         refusals.push(PolicyRefusal {
@@ -867,9 +868,16 @@ fn preview_change(
     all_members: &[DiskSnapshot],
     speed: &SpeedEstimate,
 ) -> ChangePreview {
-    let cross_stack = matches!(folder.policy.recipe, Recipe::Parity { .. })
-        != matches!(target.recipe, Recipe::Parity { .. })
-        || matches!(target.recipe, Recipe::Parity { .. });
+    let cross_stack = matches!(
+        folder.policy.recipe,
+        Recipe::Parity { .. } | Recipe::FastMirror { .. }
+    ) != matches!(
+        target.recipe,
+        Recipe::Parity { .. } | Recipe::FastMirror { .. }
+    ) || matches!(
+        target.recipe,
+        Recipe::Parity { .. } | Recipe::FastMirror { .. }
+    );
 
     let mode = if cross_stack {
         ChangeMode::Offline

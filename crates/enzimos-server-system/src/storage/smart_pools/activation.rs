@@ -842,6 +842,82 @@ impl Store {
                     tracing::warn!(pool, home = %set.home_id, %e, "parity set kept offline");
                 }
             }
+            // M-C1a: assemble committed FastMirror sets and reconcile any pending FastMirrorCreateJob.
+            for fm in &layout.fast_mirrors {
+                if let Err(e) = super::ssd_tier::assemble_fast_mirror_home(pool, fm, &layout.members)
+                {
+                    tracing::warn!(pool, home = %fm.home_id, %e, "FastMirror kept offline on activation");
+                }
+            }
+            let fmjob_path = format!("pools/{pool}/fast-mirror-create-job");
+            if self.journal.exists(&fmjob_path)?
+                && let Some(fmjob) = self
+                    .journal
+                    .single::<Option<super::ssd_tier::FastMirrorCreateJob>>(&fmjob_path)?
+            {
+                let committed = layout.fast_mirrors.iter().any(|f| f.home_id == fmjob.home_id);
+                if committed {
+                    tracing::info!(
+                        pool,
+                        home = %fmjob.home_id,
+                        "rolling forward committed FastMirrorCreateJob after crash before job clear"
+                    );
+                    self.journal
+                        .replace(&fmjob_path, &None::<super::ssd_tier::FastMirrorCreateJob>)?;
+                } else {
+                    tracing::warn!(
+                        pool,
+                        home = %fmjob.home_id,
+                        "cleaning up uncommitted FastMirrorCreateJob via guard.rs"
+                    );
+                    if super::ssd_tier::teardown_aborted_fast_mirror(pool, &fmjob, &layout).is_ok()
+                    {
+                        self.journal
+                            .replace(&fmjob_path, &None::<super::ssd_tier::FastMirrorCreateJob>)?;
+                    }
+                }
+            }
+            // M-C1: run reconcile_cache_on_boot for any persisted Stage D cache attachments.
+            for ca in &layout.cache_attachments {
+                let present_ssds = ca
+                    .cache_members
+                    .iter()
+                    .filter(|g| {
+                        layout
+                            .members
+                            .iter()
+                            .find(|m| &m.records_guid == *g)
+                            .is_some_and(|m| Path::new(&m.disk.by_id).try_exists().unwrap_or(false))
+                    })
+                    .count();
+                let dm_name = format!(
+                    "ezc-{}-{}",
+                    &pool[..pool.len().min(8)],
+                    &ca.home_id[..ca.home_id.len().min(8)]
+                );
+                let live_target = Path::new(&format!("/dev/mapper/{dm_name}"))
+                    .try_exists()
+                    .unwrap_or(false);
+                match super::ssd_tier::reconcile_cache_on_boot(ca, present_ssds, live_target, false)
+                {
+                    super::ssd_tier::CacheBootAction::RollForwardOrigin {
+                        remove_surviving_suspended_target: true,
+                    } => {
+                        // NEVER call dmsetup resume before remove after CleanHandoff!
+                        tracing::info!(
+                            pool,
+                            home = %ca.home_id,
+                            dm = %dm_name,
+                            "removing surviving suspended dm-cache target directly without resume"
+                        );
+                        let _ = command("dmsetup", &["remove", &dm_name]);
+                    }
+                    super::ssd_tier::CacheBootAction::FenceAndPreserve { reason } => {
+                        tracing::warn!(pool, home = %ca.home_id, %reason, "fencing cache-dependent home");
+                    }
+                    _ => {}
+                }
+            }
             // M-B3 Blocker 1: reconcile ParityAttachJob AFTER parity sets are assembled & mounted!
             // Committed -> roll forward (NEVER delete committed folder); uncommitted -> guarded subvolume delete.
             let pajob_path = format!("pools/{pool}/parity-attach-job");

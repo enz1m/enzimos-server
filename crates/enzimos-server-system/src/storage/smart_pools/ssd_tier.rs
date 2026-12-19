@@ -69,6 +69,76 @@ pub struct CacheAttachmentRecord {
     pub finish_durable: bool,
 }
 
+/// Deterministic LV name for a FastMirror set leg on each SSD/HDD member VG.
+pub fn fast_mirror_lv_name(home_id: &str) -> String {
+    let short = &home_id[..home_id.len().min(12)];
+    format!("fm{short}")
+}
+
+/// Deterministic LV name for a Stage D dm-cache leg on each cache SSD VG.
+pub fn cache_lv_name(home_id: &str) -> String {
+    let short = &home_id[..home_id.len().min(12)];
+    format!("ca{short}")
+}
+
+/// Deterministic private mount path for a FastMirror set home.
+pub fn fast_mirror_mount_path(pool: &str, home_id: &str) -> String {
+    format!("/run/enzimos-server/pools/{pool}/fm-{home_id}")
+}
+
+/// Deterministic md device path for a FastMirror RAID1 array.
+pub fn fast_mirror_md_path(pool: &str, home_id: &str) -> String {
+    let p8 = &pool[..pool.len().min(8)];
+    let h8 = &home_id[..home_id.len().min(8)];
+    format!("/dev/md/ezfm-{p8}-{h8}")
+}
+
+/// Deterministic dm-integrity mapper name for a FastMirror side ("ssd" or "hdd").
+pub fn fast_mirror_integrity_name(pool: &str, home_id: &str, side: &str) -> String {
+    let p8 = &pool[..pool.len().min(8)];
+    let h8 = &home_id[..home_id.len().min(8)];
+    format!("ezfm-{p8}-{h8}-{side}")
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum FastMirrorCreatePhase {
+    Allocating,
+    Formatting,
+    Verifying,
+    Assembling,
+    Committing,
+}
+
+/// Durable intent job persisted to `pools/{pool}/fast-mirror-create-job` BEFORE any LV
+/// allocation so crash recovery cleans up unused job objects before Decide or rolls forward after Decide.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FastMirrorCreateJob {
+    pub pool: String,
+    pub home_id: String,
+    pub folder_id: String,
+    pub folder_name: String,
+    pub ssd_side: Vec<String>,
+    pub hdd_side: Vec<String>,
+    pub side_bytes: u64,
+    pub journal_mib: u32,
+    pub lv_tag: String,
+    pub phase: FastMirrorCreatePhase,
+    #[serde(default)]
+    pub md_uuid: Option<String>,
+    #[serde(default)]
+    pub fs_uuid: Option<String>,
+    #[serde(default)]
+    pub exported_sectors: Option<u64>,
+    #[serde(default)]
+    pub subvolume_id: Option<u64>,
+    #[serde(default)]
+    pub subvolume_uuid: Option<String>,
+    #[serde(default)]
+    pub decided: bool,
+}
+
 /// Durable identity binding for a Stage C FastMirror set (Revision 3 §2).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -178,37 +248,40 @@ pub fn parse_dm_cache_status(line: &str) -> Result<DmCacheStatus> {
     let nr_dirty = parse_u64(next(&mut i), "nr_dirty")?;
 
     let nr_features = parse_u64(next(&mut i), "nr_features")? as usize;
-    if i + nr_features > tokens.len() {
-        return Err(invalid("truncated dm-cache status inside feature args"));
-    }
-    let features: Vec<String> = tokens[i..i + nr_features]
+    let feat_end = i
+        .checked_add(nr_features)
+        .filter(|&end| end <= tokens.len())
+        .ok_or_else(|| invalid("truncated dm-cache status inside feature args"))?;
+    let features: Vec<String> = tokens[i..feat_end]
         .iter()
         .map(|s| (*s).to_owned())
         .collect();
-    i += nr_features;
+    i = feat_end;
 
     let nr_core = parse_u64(next(&mut i), "nr_core_args")? as usize;
-    if i + nr_core > tokens.len() {
-        return Err(invalid("truncated dm-cache status inside core args"));
-    }
-    let core_args: Vec<String> = tokens[i..i + nr_core]
+    let core_end = i
+        .checked_add(nr_core)
+        .filter(|&end| end <= tokens.len())
+        .ok_or_else(|| invalid("truncated dm-cache status inside core args"))?;
+    let core_args: Vec<String> = tokens[i..core_end]
         .iter()
         .map(|s| (*s).to_owned())
         .collect();
-    i += nr_core;
+    i = core_end;
 
     let policy = next(&mut i)
         .ok_or_else(|| invalid("truncated dm-cache status at policy name"))?
         .to_owned();
     let nr_pol = parse_u64(next(&mut i), "nr_policy_args")? as usize;
-    if i + nr_pol > tokens.len() {
-        return Err(invalid("truncated dm-cache status inside policy args"));
-    }
-    let policy_args: Vec<String> = tokens[i..i + nr_pol]
+    let pol_end = i
+        .checked_add(nr_pol)
+        .filter(|&end| end <= tokens.len())
+        .ok_or_else(|| invalid("truncated dm-cache status inside policy args"))?;
+    let policy_args: Vec<String> = tokens[i..pol_end]
         .iter()
         .map(|s| (*s).to_owned())
         .collect();
-    i += nr_pol;
+    i = pol_end;
 
     let mode = next(&mut i)
         .ok_or_else(|| invalid("truncated dm-cache status at mode"))?
@@ -376,6 +449,13 @@ pub fn authorize_cache_teardown(
             exclusive_unmounted,
             zero_holders,
         } => {
+            require(
+                matches!(
+                    record.ownership,
+                    CacheOwnership::Attached { .. } | CacheOwnership::Draining { .. }
+                ),
+                "Path A preserving stop applies only to Attached or Draining cache ownership",
+            )?;
             require(*exclusive_unmounted, "Path A preserving stop requires exclusive clean unmount")?;
             require(*zero_holders, "Path A preserving stop requires zero upper holders")?;
             Ok(TeardownAuthorization {
@@ -424,14 +504,18 @@ pub fn authorize_cache_teardown(
             generation_invalidated,
             origin_verified,
         } => {
-            let wt_only = matches!(
-                record.ownership,
+            let wt_only = match &record.ownership {
                 CacheOwnership::Attached {
+                    attachment_generation,
                     mode: CacheMode::WriteThrough,
                     exclusively_writethrough: true,
+                } => *attachment_generation == record.attachment_generation,
+                CacheOwnership::Bypassed {
+                    attachment_generation,
                     ..
-                } | CacheOwnership::Bypassed { .. }
-            );
+                } => *attachment_generation == record.attachment_generation,
+                _ => false,
+            };
             require(
                 wt_only && record.mode == CacheMode::WriteThrough,
                 "Path C WriteThrough bypass requires durable proof of exclusively writethrough history",
@@ -459,6 +543,10 @@ pub fn authorize_cache_teardown(
             new_member_zero_proven,
             member_not_in_live_array,
         } => {
+            require(
+                matches!(record.ownership, CacheOwnership::Attached { .. }),
+                "Path D replacement applies only while cache ownership is Attached",
+            )?;
             require(
                 *degraded_owner_journaled,
                 "Path D replacement requires degraded owner journaled before mutation",
@@ -521,7 +609,12 @@ pub fn reconcile_cache_on_boot(
             mode: CacheMode::WriteThrough,
             exclusively_writethrough: true,
             ..
-        } => {
+        } if record.mode == CacheMode::WriteThrough => {
+            if !record.finish_durable {
+                return CacheBootAction::FenceAndPreserve {
+                    reason: "cache attachment Finish not durable on all required members".into(),
+                };
+            }
             if cache_ssds_present == 0 {
                 CacheBootAction::EligibleForWriteThroughBypass
             } else {
@@ -545,6 +638,7 @@ pub fn reconcile_cache_on_boot(
 }
 
 /// Build the exact `dmsetup create` / `dmsetup reload` table line for a Stage D dm-cache target.
+#[allow(clippy::too_many_arguments)]
 pub fn build_dm_cache_table(
     origin_sectors: u64,
     meta_dev: &str,
@@ -553,12 +647,22 @@ pub fn build_dm_cache_table(
     block_size_bytes: u32,
     mode: CacheMode,
     policy: &str,
+    recovery_reconstruct: bool,
 ) -> Result<String> {
-    if mode == CacheMode::WriteBack && !writeback_cache_enabled() && policy != "cleaner" {
+    require(origin_sectors > 0, "dm-cache origin_sectors must be non-zero")?;
+    if mode == CacheMode::WriteBack
+        && !writeback_cache_enabled()
+        && policy != "cleaner"
+        && !recovery_reconstruct
+    {
         return Err(invalid(
             "WriteBack dm-cache creation is gated off until bare-metal AC power-loss qualification passes",
         ));
     }
+    require(
+        block_size_bytes.is_multiple_of(512),
+        "dm-cache block size must be a multiple of 512 bytes",
+    )?;
     let bs_sectors = block_size_bytes / 512;
     require(
         (128..=1024).contains(&bs_sectors) && bs_sectors.is_multiple_of(64),
@@ -644,6 +748,464 @@ pub fn verify_zero_holders(dm_sys_name: &str) -> Result<()> {
 /// Default block size helper re-exported for callers.
 pub fn default_cache_block_size_bytes(policy: &CachePolicy) -> u32 {
     policy.block_size_bytes.unwrap_or(DEFAULT_CACHE_BLOCK_BYTES)
+}
+
+/// Read back the entire opened dm-integrity device via O_DIRECT in 4 MiB aligned chunks
+/// and verify every byte is zero (never trusting `integritysetup format` exit code alone).
+fn verify_zero_readback_o_direct(dev: &str) -> Result<u64> {
+    use std::fs::OpenOptions;
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let sectors: u64 = super::linux::command("blockdev", &["--getsz", dev])?
+        .trim()
+        .parse()
+        .map_err(|_| invalid(format!("unreadable sector count on {dev}")))?;
+    require(sectors > 0, &format!("zero-sized integrity device {dev}"))?;
+    let total_bytes = sectors.saturating_mul(512);
+    let mut f = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECT)
+        .open(dev)
+        .map_err(unavailable)?;
+    // 4 KiB-aligned 1 MiB buffer via Vec<u64> over-allocation or page-aligned slice.
+    let chunk_len = 1024 * 1024usize;
+    let mut backing = vec![0u8; chunk_len + 4096];
+    let align_off = {
+        let ptr = backing.as_ptr() as usize;
+        (4096 - (ptr % 4096)) % 4096
+    };
+    let buf = &mut backing[align_off..align_off + chunk_len];
+    let mut pos: u64 = 0;
+    while pos < total_bytes {
+        let want = ((total_bytes - pos) as usize).min(chunk_len);
+        let n = f.read(&mut buf[..want]).map_err(unavailable)?;
+        require(n > 0, &format!("unexpected EOF during O_DIRECT zero-proof on {dev}"))?;
+        require(
+            buf[..n].iter().all(|&b| b == 0),
+            &format!("non-zero byte detected during O_DIRECT zero-proof on {dev} at offset {pos}"),
+        )?;
+        pos = pos.saturating_add(n as u64);
+    }
+    Ok(sectors)
+}
+
+fn fast_mirror_side_md_path(pool: &str, home_id: &str, side: &str) -> String {
+    let p8 = &pool[..pool.len().min(8)];
+    let h8 = &home_id[..home_id.len().min(8)];
+    format!("/dev/md/ezfm-{p8}-{h8}-{side}0")
+}
+
+/// Output of `provision_fast_mirror_home` needed to commit canonical `FastMirrorRecord` + `Folder`.
+pub struct ProvisionedFastMirror {
+    pub record: FastMirrorRecord,
+    pub subvolume_id: u64,
+    pub subvolume_uuid: String,
+    pub mount_dir: String,
+}
+
+/// Provision a Stage C FastMirror home on real Linux devices:
+/// 1. Allocate job-tagged linear LVs on each SSD and HDD member via `linux::mutate_pv`.
+/// 2. Optionally stripe multi-disk sides via `md` RAID0 (preserving one-VG-per-disk).
+/// 3. Format & open journaled `dm-integrity` on both sides, flush, and O_DIRECT zero-prove.
+/// 4. Verify equal exported sector ranges, create `md` RAID1 (`--bitmap=internal`,
+///    `--write-mostly` on HDD side, `write_behind == 0`).
+/// 5. `mkfs.btrfs -d single -m dup`, mount privately, create folder subvolume, and sync.
+pub fn provision_fast_mirror_home(
+    pool: &str,
+    job: &FastMirrorCreateJob,
+    members: &[super::Member],
+) -> Result<ProvisionedFastMirror> {
+    require(
+        !job.ssd_side.is_empty() && !job.hdd_side.is_empty(),
+        "FastMirror requires non-empty SSD and HDD sides",
+    )?;
+    let lv_name = fast_mirror_lv_name(&job.home_id);
+    let ssd_leg_bytes = job.side_bytes.div_ceil(job.ssd_side.len() as u64);
+    let hdd_leg_bytes = job.side_bytes.div_ceil(job.hdd_side.len() as u64);
+    let align = super::placement::EXTENT;
+    let ssd_leg_bytes = ssd_leg_bytes.div_ceil(align) * align;
+    let hdd_leg_bytes = hdd_leg_bytes.div_ceil(align) * align;
+
+    let mut ssd_lvs = Vec::with_capacity(job.ssd_side.len());
+    for g in &job.ssd_side {
+        let m = members
+            .iter()
+            .find(|m| &m.records_guid == g)
+            .ok_or_else(|| invalid(format!("unknown FastMirror SSD member {g}")))?;
+        let vg_name = super::provision::vg(pool, m);
+        let size_arg = format!("{ssd_leg_bytes}B");
+        super::linux::mutate_pv(
+            m,
+            "lvcreate",
+            &[
+                "-y",
+                "-W",
+                "y",
+                "-Z",
+                "y",
+                "--addtag",
+                &job.lv_tag,
+                "-n",
+                &lv_name,
+                "-L",
+                &size_arg,
+                &vg_name,
+            ],
+        )?;
+        ssd_lvs.push(format!("/dev/{vg_name}/{lv_name}"));
+    }
+
+    let mut hdd_lvs = Vec::with_capacity(job.hdd_side.len());
+    for g in &job.hdd_side {
+        let m = members
+            .iter()
+            .find(|m| &m.records_guid == g)
+            .ok_or_else(|| invalid(format!("unknown FastMirror HDD member {g}")))?;
+        let vg_name = super::provision::vg(pool, m);
+        let size_arg = format!("{hdd_leg_bytes}B");
+        super::linux::mutate_pv(
+            m,
+            "lvcreate",
+            &[
+                "-y",
+                "-W",
+                "y",
+                "-Z",
+                "y",
+                "--addtag",
+                &job.lv_tag,
+                "-n",
+                &lv_name,
+                "-L",
+                &size_arg,
+                &vg_name,
+            ],
+        )?;
+        hdd_lvs.push(format!("/dev/{vg_name}/{lv_name}"));
+    }
+
+    // Build backing block device per side (single LV or md RAID0 over >=2 LVs)
+    let ssd_backing = if ssd_lvs.len() == 1 {
+        ssd_lvs[0].clone()
+    } else {
+        let r0 = fast_mirror_side_md_path(pool, &job.home_id, "s");
+        let n_str = ssd_lvs.len().to_string();
+        let mut args = vec![
+            "--create".into(),
+            r0.clone(),
+            "--run".into(),
+            "--metadata=1.2".into(),
+            "--level=0".into(),
+            format!("--raid-devices={n_str}"),
+            "--chunk=128".into(),
+        ];
+        args.extend(ssd_lvs.iter().cloned());
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        super::linux::command("mdadm", &refs)?;
+        r0
+    };
+    let hdd_backing = if hdd_lvs.len() == 1 {
+        hdd_lvs[0].clone()
+    } else {
+        let r0 = fast_mirror_side_md_path(pool, &job.home_id, "h");
+        let n_str = hdd_lvs.len().to_string();
+        let mut args = vec![
+            "--create".into(),
+            r0.clone(),
+            "--run".into(),
+            "--metadata=1.2".into(),
+            "--level=0".into(),
+            format!("--raid-devices={n_str}"),
+            "--chunk=128".into(),
+        ];
+        args.extend(hdd_lvs.iter().cloned());
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        super::linux::command("mdadm", &refs)?;
+        r0
+    };
+
+    // Format & open journaled dm-integrity on both sides + O_DIRECT full zero-proof
+    let j_bytes = (u64::from(job.journal_mib) << 20).to_string();
+    let ssd_int = fast_mirror_integrity_name(pool, &job.home_id, "ssd");
+    let hdd_int = fast_mirror_integrity_name(pool, &job.home_id, "hdd");
+    for (backing, name) in [(&ssd_backing, &ssd_int), (&hdd_backing, &hdd_int)] {
+        super::linux::command(
+            "integritysetup",
+            &[
+                "format",
+                "--batch-mode",
+                "--integrity",
+                "crc32c",
+                "--sector-size",
+                "4096",
+                "--journal-size",
+                &j_bytes,
+                backing,
+            ],
+        )?;
+        super::linux::command("blockdev", &["--flushbufs", backing])?;
+        super::linux::command(
+            "integritysetup",
+            &["open", "--buffer-sectors", "128", backing, name],
+        )?;
+    }
+
+    let ssd_map = format!("/dev/mapper/{ssd_int}");
+    let hdd_map = format!("/dev/mapper/{hdd_int}");
+    let ssd_sectors = verify_zero_readback_o_direct(&ssd_map)?;
+    let hdd_sectors = verify_zero_readback_o_direct(&hdd_map)?;
+
+    // Create md RAID1 with --write-mostly on HDD side, --bitmap=internal, write_behind=0
+    let md_path = fast_mirror_md_path(pool, &job.home_id);
+    let md_args = build_fast_mirror_create_args(
+        &md_path,
+        &ssd_map,
+        &hdd_map,
+        ssd_sectors,
+        hdd_sectors,
+        true,
+    )?;
+    let md_refs: Vec<&str> = md_args.iter().map(String::as_str).collect();
+    super::linux::command("mdadm", &md_refs)?;
+
+    // Verify runtime write_behind == 0 and capture md UUID
+    let real_md = std::fs::canonicalize(&md_path).map_err(unavailable)?;
+    let md_kname = real_md
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| unavailable("unreadable FastMirror md device name"))?;
+    let wb = std::fs::read_to_string(format!("/sys/block/{md_kname}/md/bitmap/backlog"))
+        .map_err(unavailable)?;
+    require(
+        wb.trim() == "0",
+        &format!("FastMirror write_behind backlog must be 0 (got '{}')", wb.trim()),
+    )?;
+    let detail = super::linux::command("mdadm", &["--detail", "--export", &md_path])?;
+    let md_uuid = detail
+        .lines()
+        .find_map(|l| l.strip_prefix("MD_UUID="))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| unavailable("missing MD_UUID on FastMirror array"))?
+        .to_owned();
+
+    // Create btrfs (-d single -m dup), mount privately, create folder subvolume
+    super::linux::command("mkfs.btrfs", &["-q", "-d", "single", "-m", "dup", &md_path])?;
+    let fs_uuid = super::linux::command("blkid", &["-s", "UUID", "-o", "value", &md_path])?
+        .trim()
+        .to_owned();
+    require(
+        super::records::guid(&fs_uuid),
+        &format!("invalid FastMirror btrfs UUID '{fs_uuid}'"),
+    )?;
+    let mount_dir = fast_mirror_mount_path(pool, &job.home_id);
+    std::fs::create_dir_all(&mount_dir).map_err(unavailable)?;
+    super::linux::command(
+        "mount",
+        &["-t", "btrfs", "-o", "nodev,nosuid,noexec", &md_path, &mount_dir],
+    )?;
+    let subvol_path = format!("{mount_dir}/f{}", job.folder_id);
+    super::linux::command("btrfs", &["subvolume", "create", &subvol_path])?;
+    super::linux::command("btrfs", &["filesystem", "sync", &mount_dir])?;
+    let (subvolume_id, subvolume_uuid) = super::folders::identity(&subvol_path)?
+        .ok_or_else(|| invalid("unreadable FastMirror folder subvolume"))?;
+
+    Ok(ProvisionedFastMirror {
+        record: FastMirrorRecord {
+            home_id: job.home_id.clone(),
+            ssd_side: job.ssd_side.iter().cloned().collect(),
+            hdd_side: job.hdd_side.iter().cloned().collect(),
+            md_uuid,
+            fs_uuid,
+            exported_sectors: ssd_sectors,
+            degraded_writer_epoch: false,
+        },
+        subvolume_id,
+        subvolume_uuid,
+        mount_dir,
+    })
+}
+
+/// Assemble and mount a committed Stage C FastMirror home during pool activation/boot.
+pub fn assemble_fast_mirror_home(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    members: &[super::Member],
+) -> Result<()> {
+    let mount_dir = fast_mirror_mount_path(pool, &fm.home_id);
+    if super::linux::mounted_rw_timeout(
+        &mount_dir,
+        &fm.fs_uuid,
+        std::time::Duration::from_secs(3),
+    )
+    .unwrap_or(false)
+    {
+        return Ok(());
+    }
+    let lv_name = fast_mirror_lv_name(&fm.home_id);
+    let side_dev = |side_guids: &BTreeSet<String>, side_tag: &str| -> Result<String> {
+        let mut lvs = Vec::new();
+        for g in side_guids {
+            if let Some(m) = members.iter().find(|m| &m.records_guid == g) {
+                let path = format!("/dev/{}/{lv_name}", super::provision::vg(pool, m));
+                if Path::new(&path).try_exists().unwrap_or(false) {
+                    lvs.push(path);
+                }
+            }
+        }
+        require(
+            lvs.len() == side_guids.len(),
+            &format!("FastMirror {side_tag} side incomplete; keeping offline for P-12 inspection"),
+        )?;
+        if lvs.len() == 1 {
+            Ok(lvs.remove(0))
+        } else {
+            let r0 = fast_mirror_side_md_path(pool, &fm.home_id, side_tag);
+            if !Path::new(&r0).try_exists().unwrap_or(false) {
+                let mut args = vec!["--assemble".into(), "--run".into(), r0.clone()];
+                args.extend(lvs);
+                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                super::linux::command("mdadm", &refs)?;
+            }
+            Ok(r0)
+        }
+    };
+    let ssd_backing = side_dev(&fm.ssd_side, "s")?;
+    let hdd_backing = side_dev(&fm.hdd_side, "h")?;
+    let ssd_int = fast_mirror_integrity_name(pool, &fm.home_id, "ssd");
+    let hdd_int = fast_mirror_integrity_name(pool, &fm.home_id, "hdd");
+    for (backing, name) in [(&ssd_backing, &ssd_int), (&hdd_backing, &hdd_int)] {
+        let map = format!("/dev/mapper/{name}");
+        if !Path::new(&map).try_exists().unwrap_or(false) {
+            super::linux::command(
+                "integritysetup",
+                &["open", "--buffer-sectors", "128", backing, name],
+            )?;
+        }
+    }
+    let ssd_map = format!("/dev/mapper/{ssd_int}");
+    let hdd_map = format!("/dev/mapper/{hdd_int}");
+    let md_path = fast_mirror_md_path(pool, &fm.home_id);
+    if !Path::new(&md_path).try_exists().unwrap_or(false) {
+        super::linux::command(
+            "mdadm",
+            &[
+                "--assemble",
+                "--run",
+                &format!("--uuid={}", fm.md_uuid),
+                &md_path,
+                &ssd_map,
+                &hdd_map,
+            ],
+        )?;
+    }
+    let real_md = std::fs::canonicalize(&md_path).map_err(unavailable)?;
+    let md_kname = real_md
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| unavailable("unreadable FastMirror md device name"))?;
+    let wb = std::fs::read_to_string(format!("/sys/block/{md_kname}/md/bitmap/backlog"))
+        .map_err(unavailable)?;
+    require(
+        wb.trim() == "0",
+        &format!("FastMirror write_behind backlog must be 0 on boot (got '{}')", wb.trim()),
+    )?;
+    std::fs::create_dir_all(&mount_dir).map_err(unavailable)?;
+    super::linux::command(
+        "mount",
+        &["-t", "btrfs", "-o", "nodev,nosuid,noexec", &md_path, &mount_dir],
+    )?;
+    Ok(())
+}
+
+/// Guard-backed teardown of an aborted (pre-Decide) FastMirrorCreateJob:
+/// unmounts, stops md RAID1, closes integrity mappings, stops side RAID0s, and removes
+/// ONLY job-tagged LVs validated through `guard::validate_lv_removal_batch` + `mutate_pv`.
+pub fn teardown_aborted_fast_mirror(
+    pool: &str,
+    job: &FastMirrorCreateJob,
+    committed_layout: &super::Layout,
+) -> Result<()> {
+    require(
+        !job.decided,
+        "refusing to tear down an already-decided FastMirrorCreateJob",
+    )?;
+    let mount_dir = fast_mirror_mount_path(pool, &job.home_id);
+    let _ = super::linux::command("umount", &[&mount_dir]);
+    let md_path = fast_mirror_md_path(pool, &job.home_id);
+    let _ = super::linux::command("mdadm", &["--stop", &md_path]);
+    for side in ["ssd", "hdd"] {
+        let name = fast_mirror_integrity_name(pool, &job.home_id, side);
+        let _ = super::linux::command("integritysetup", &["close", &name]);
+    }
+    for side_tag in ["s", "h"] {
+        let r0 = fast_mirror_side_md_path(pool, &job.home_id, side_tag);
+        let _ = super::linux::command("mdadm", &["--stop", &r0]);
+    }
+    let lv_name = fast_mirror_lv_name(&job.home_id);
+    let allowed: BTreeSet<String> = job
+        .ssd_side
+        .iter()
+        .chain(job.hdd_side.iter())
+        .cloned()
+        .collect();
+    let mut discovered = Vec::new();
+    for m in &committed_layout.members {
+        if !allowed.contains(&m.records_guid) {
+            continue;
+        }
+        let vg_name = super::provision::vg(pool, m);
+        if let Ok(out) = super::linux::command(
+            "lvs",
+            &[
+                "--noheadings",
+                "--separator",
+                "|",
+                "-o",
+                "vg_name,lv_name,lv_uuid,lv_tags",
+                &format!("{vg_name}/{lv_name}"),
+            ],
+        ) {
+            for line in out.lines() {
+                let parts: Vec<&str> = line.trim().split('|').collect();
+                if parts.len() >= 4 {
+                    discovered.push(super::guard::DiscoveredLv {
+                        vg_name: parts[0].trim().to_owned(),
+                        lv_name: parts[1].trim().to_owned(),
+                        lv_uuid: parts[2].trim().to_owned(),
+                        lv_tags: parts[3]
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                            .collect(),
+                    });
+                }
+            }
+        }
+    }
+    let plan = super::guard::validate_lv_removal_batch(
+        pool,
+        &committed_layout.members,
+        &allowed,
+        &lv_name,
+        Some(&job.lv_tag),
+        &std::collections::BTreeMap::new(),
+        &discovered,
+        Some(committed_layout),
+        None,
+    )?;
+    for item in plan {
+        let m = committed_layout
+            .members
+            .iter()
+            .find(|m| m.records_guid == item.disk_guid)
+            .ok_or_else(|| invalid("missing member for guarded FastMirror LV removal"))?;
+        let target = format!("{}/{}", item.vg_name, item.lv_name);
+        super::linux::mutate_pv(m, "lvremove", &["-y", &target])?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

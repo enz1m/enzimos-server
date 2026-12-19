@@ -640,6 +640,77 @@ impl Operation {
                 grants: Vec::new(),
             });
             super::policy::check_record_budget(&projected, true)?;
+        } else if self.kind == "smart-fast-mirror-folder-create" {
+            s.check_pool_admitted(id)?;
+            require(
+                !super::pool_busy(id) && !s.has_active_job(id)?,
+                "pool is busy with another operation; retry once idle",
+            )?;
+            let fname = params["name"]
+                .as_str()
+                .filter(|v| crate::storage::valid_name(v))
+                .ok_or_else(|| invalid("invalid folder name"))?;
+            require(layout.folders.len() < 1024, "folder limit reached")?;
+            require(
+                !layout
+                    .folders
+                    .iter()
+                    .any(|f| f.name == fname && f.retained_until.is_none()),
+                "folder name is taken",
+            )?;
+            let raw_ssd: Vec<String> =
+                serde_json::from_value(params["ssdSide"].clone()).map_err(invalid)?;
+            let raw_hdd: Vec<String> =
+                serde_json::from_value(params["hddSide"].clone()).map_err(invalid)?;
+            let ssd_side = super::policy::validate_raw_members(&raw_ssd)?;
+            let hdd_side = super::policy::validate_raw_members(&raw_hdd)?;
+            let mut all_members = ssd_side.clone();
+            all_members.extend(hdd_side.iter().cloned());
+            let policy = super::policy::LayoutPolicy {
+                recipe: super::policy::Recipe::FastMirror {
+                    ssd_side: ssd_side.clone(),
+                    hdd_side: hdd_side.clone(),
+                },
+                scope: super::policy::DiskScope::Exact {
+                    members: all_members,
+                },
+                media: super::policy::MediaFilter::Any,
+                cache: None,
+            };
+            let active: BTreeSet<String> =
+                layout.members.iter().map(|m| m.records_guid.clone()).collect();
+            let retired: BTreeSet<String> =
+                layout.retired.iter().map(|m| m.records_guid.clone()).collect();
+            if let Err(refusals) = super::policy::validate_policy(
+                &policy,
+                &active,
+                &retired,
+                super::policy::ValidationMode::CreateOrModify,
+            ) {
+                return Err(invalid(
+                    refusals
+                        .first()
+                        .map(|r| r.message.as_str())
+                        .unwrap_or("invalid FastMirror policy"),
+                ));
+            }
+            let side_bytes = params["sideBytes"].as_u64().unwrap_or(512 << 20);
+            require(
+                ((256 << 20)..=super::preview::MAX_PARITY_MEMBER_BYTES).contains(&side_bytes)
+                    && side_bytes.is_multiple_of(super::placement::EXTENT),
+                "FastMirror sideBytes must be an extent-aligned size between 256 MiB and 1,024 GiB",
+            )?;
+            let mut trial = s.admission_ledger()?;
+            let j_mib = trial.default_journal_mib;
+            trial.admit_fast_mirror(
+                format!("{id}:plan-fm:fast-mirror"),
+                super::ledger::FastMirrorCharge {
+                    pool: id.to_owned(),
+                    home_id: "plan-fm".into(),
+                    integrity_mappings: 2,
+                    journal_mib: j_mib,
+                },
+            )?;
         } else if self.kind == "smart-parity-folder-create" {
             s.check_pool_admitted(id)?;
             require(
@@ -1789,6 +1860,179 @@ impl Operation {
                     "area": fs_uuid,
                     "member": member_guid,
                     "preset": "unsafe",
+                    "generation": r.generation,
+                }));
+            }
+            "smart-fast-mirror-folder-create" => {
+                let _lease = super::acquire_pool_lease(id, self.kind)?;
+                s.check_pool_admitted(id)?;
+                let fname = params["name"]
+                    .as_str()
+                    .filter(|v| crate::storage::valid_name(v))
+                    .ok_or_else(|| invalid("invalid folder name"))?
+                    .to_owned();
+                let raw_ssd: Vec<String> =
+                    serde_json::from_value(params["ssdSide"].clone()).map_err(invalid)?;
+                let raw_hdd: Vec<String> =
+                    serde_json::from_value(params["hddSide"].clone()).map_err(invalid)?;
+                let ssd_side = super::policy::validate_raw_members(&raw_ssd)?;
+                let hdd_side = super::policy::validate_raw_members(&raw_hdd)?;
+                let side_bytes = params["sideBytes"].as_u64().unwrap_or(512 << 20);
+                require(
+                    ((256 << 20)..=super::preview::MAX_PARITY_MEMBER_BYTES).contains(&side_bytes)
+                        && side_bytes.is_multiple_of(super::placement::EXTENT),
+                    "FastMirror sideBytes must be an extent-aligned size between 256 MiB and 1,024 GiB",
+                )?;
+                let home_id = super::nonce()?;
+                let folder_id = super::nonce()?;
+                let mut ledger = s.admission_ledger()?;
+                let journal_mib = ledger.default_journal_mib;
+                let charge_key = format!("{id}:{home_id}:fast-mirror");
+                ledger.admit_fast_mirror(
+                    charge_key.clone(),
+                    super::ledger::FastMirrorCharge {
+                        pool: id.to_owned(),
+                        home_id: home_id.clone(),
+                        integrity_mappings: 2,
+                        journal_mib,
+                    },
+                )?;
+                s.save_admission_ledger(&ledger)?;
+
+                let fmjob_path = format!("pools/{id}/fast-mirror-create-job");
+                let mut fmjob = super::ssd_tier::FastMirrorCreateJob {
+                    pool: id.to_owned(),
+                    home_id: home_id.clone(),
+                    folder_id: folder_id.clone(),
+                    folder_name: fname.clone(),
+                    ssd_side: ssd_side.iter().cloned().collect(),
+                    hdd_side: hdd_side.iter().cloned().collect(),
+                    side_bytes,
+                    journal_mib,
+                    lv_tag: format!("ezfm-{}", &home_id[..home_id.len().min(12)]),
+                    phase: super::ssd_tier::FastMirrorCreatePhase::Allocating,
+                    md_uuid: None,
+                    fs_uuid: None,
+                    exported_sectors: None,
+                    subvolume_id: None,
+                    subvolume_uuid: None,
+                    decided: false,
+                };
+                s.journal.replace(&fmjob_path, &Some(&fmjob))?;
+                pending_guard.arm(id);
+
+                let prov_res: Result<super::ssd_tier::ProvisionedFastMirror> = (|| {
+                    let p = super::ssd_tier::provision_fast_mirror_home(
+                        id,
+                        &fmjob,
+                        &layout.members,
+                    )?;
+                    fmjob.md_uuid = Some(p.record.md_uuid.clone());
+                    fmjob.fs_uuid = Some(p.record.fs_uuid.clone());
+                    fmjob.exported_sectors = Some(p.record.exported_sectors);
+                    fmjob.subvolume_id = Some(p.subvolume_id);
+                    fmjob.subvolume_uuid = Some(p.subvolume_uuid.clone());
+                    fmjob.phase = super::ssd_tier::FastMirrorCreatePhase::Committing;
+                    s.journal.replace(&fmjob_path, &Some(&fmjob))?;
+                    super::failpoint("fast-mirror-before-commit")?;
+                    Ok(p)
+                })();
+                let prov = match prov_res {
+                    Ok(p) => p,
+                    Err(e) => {
+                        if super::ssd_tier::teardown_aborted_fast_mirror(id, &fmjob, &layout)
+                            .is_ok()
+                        {
+                            let _ = s
+                                .journal
+                                .replace(&fmjob_path, &None::<super::ssd_tier::FastMirrorCreateJob>);
+                            if let Ok(mut l) = s.admission_ledger() {
+                                l.fast_mirrors.remove(&charge_key);
+                                l.dedicated_homes.remove(&home_id);
+                                let _ = s.save_admission_ledger(&l);
+                            }
+                        }
+                        super::store::set_cached_pool_pending_job(
+                            id,
+                            s.has_active_job(id).unwrap_or(true),
+                        );
+                        return Err(e);
+                    }
+                };
+
+                let mut next = layout.clone();
+                let fs_uuid = prov.record.fs_uuid.clone();
+                next.fast_mirrors.push(prov.record);
+                next.folders.push(super::Folder {
+                    snapshots: vec![],
+                    retained_from: None,
+                    id: folder_id.clone(),
+                    name: fname.clone(),
+                    area: fs_uuid.clone(),
+                    subvolume_id: prov.subvolume_id,
+                    subvolume_uuid: prov.subvolume_uuid,
+                    grants: vec![],
+                    retained_until: None,
+                });
+                super::policy::check_record_budget(&next, true)?;
+                let disks = next
+                    .members
+                    .iter()
+                    .cloned()
+                    .map(RecordDisk::open)
+                    .collect::<Result<Vec<_>>>()?;
+                let r = match s.commit(
+                    id,
+                    Some(&base),
+                    enzimos_server_protocol::SmartOperation::SmartFolderCreate,
+                    &digest,
+                    &next,
+                    &disks,
+                ) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        if let Ok(decided) = s.verified_layout(id) {
+                            if decided.fast_mirrors.iter().any(|f| f.home_id == home_id) {
+                                let _ = s.journal.replace(
+                                    &fmjob_path,
+                                    &None::<super::ssd_tier::FastMirrorCreateJob>,
+                                );
+                            } else if super::ssd_tier::teardown_aborted_fast_mirror(
+                                id,
+                                &fmjob,
+                                &decided,
+                            )
+                            .is_ok()
+                            {
+                                let _ = s.journal.replace(
+                                    &fmjob_path,
+                                    &None::<super::ssd_tier::FastMirrorCreateJob>,
+                                );
+                                if let Ok(mut l) = s.admission_ledger() {
+                                    l.fast_mirrors.remove(&charge_key);
+                                    l.dedicated_homes.remove(&home_id);
+                                    let _ = s.save_admission_ledger(&l);
+                                }
+                            }
+                        }
+                        super::store::set_cached_pool_pending_job(
+                            id,
+                            s.has_active_job(id).unwrap_or(true),
+                        );
+                        return Err(e);
+                    }
+                };
+                fmjob.decided = true;
+                s.journal
+                    .replace(&fmjob_path, &None::<super::ssd_tier::FastMirrorCreateJob>)?;
+                super::store::set_cached_pool_pending_job(id, s.has_active_job(id).unwrap_or(false));
+                return Ok(json!({
+                    "pool": id,
+                    "homeId": home_id,
+                    "area": fs_uuid,
+                    "folder": folder_id,
+                    "name": fname,
+                    "preset": "superFast",
                     "generation": r.generation,
                 }));
             }
@@ -3482,7 +3726,7 @@ fn inventory(
         })
         .collect::<Vec<_>>();
     Ok(
-        json!({"name":layout.name,"members":layout.members,"retired":layout.retired,"bindings":layout.areas,"paritySets":layout.parity_sets,"paritySetStatus":parity_statuses,"parityHealth":parity_health,"health":health,"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
+        json!({"name":layout.name,"members":layout.members,"retired":layout.retired,"bindings":layout.areas,"paritySets":layout.parity_sets,"fastMirrors":layout.fast_mirrors,"cacheAttachments":layout.cache_attachments,"paritySetStatus":parity_statuses,"parityHealth":parity_health,"health":health,"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
     )
 }
 
@@ -4001,10 +4245,15 @@ impl Query for LayoutPreviewQuery {
                     .saturating_sub(allocatable_extents)
                     .saturating_mul(super::placement::EXTENT);
                 let perf = cached_perf.get(&m.records_guid).cloned();
-                let media = perf
-                    .as_ref()
-                    .map(|p| p.media)
-                    .unwrap_or(super::preview::MediaKind::Hdd);
+                let media = perf.as_ref().map(|p| p.media).unwrap_or_else(|| {
+                    std::fs::canonicalize(&m.disk.by_id)
+                        .ok()
+                        .and_then(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()))
+                        .and_then(|k| std::fs::read_to_string(format!("/sys/block/{k}/queue/rotational")).ok())
+                        .filter(|r| r.trim() == "0")
+                        .map(|_| super::preview::MediaKind::Ssd)
+                        .unwrap_or(super::preview::MediaKind::Hdd)
+                });
                 super::preview::DiskSnapshot {
                     member_guid: m.records_guid.clone(),
                     model: m.disk.model.clone(),
@@ -4099,6 +4348,7 @@ pub fn register(
         "smart-folder-create",
         "smart-unsafe-folder-create",
         "smart-parity-folder-create",
+        "smart-fast-mirror-folder-create",
         "smart-folder-snapshot",
         "smart-folder-delete",
         "smart-folder-restore-deleted",

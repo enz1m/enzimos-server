@@ -391,8 +391,9 @@
         <div class="presets">
           {#each LAYOUT_PRESETS as item (item.key)}
             {@const unavailNote =
-              item.key === "superFast"
-                ? "Unavailable on this server"
+              item.key === "superFast" &&
+              !(disks.some((d) => d.media === "ssd") && disks.some((d) => d.media === "hdd"))
+                ? "Needs 1 SSD and 1 HDD"
                 : item.key === "superSafe" && disks.length < 3
                   ? "Needs 3 disks"
                   : (item.key === "safe" || item.key === "fast") && disks.length < 2

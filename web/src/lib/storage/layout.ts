@@ -316,10 +316,19 @@ export function buildLayoutPolicy(opts: {
     case "fast":
       return { recipe: { kind: "stripe" }, scope, media: "any", cache: null };
     case "superFast": {
-      const ssds = disks.filter((d) => d.media === "ssd").map((d) => d.memberGuid);
-      const hdds = disks.filter((d) => d.media === "hdd").map((d) => d.memberGuid);
+      if (scopeMode === "exact") {
+        const byId = new Map(disks.map((d) => [d.memberGuid, d]));
+        const ssds = selectedMembers.filter((g) => byId.get(g)?.media === "ssd");
+        const hdds = selectedMembers.filter((g) => byId.get(g)?.media === "hdd");
+        return {
+          recipe: { kind: "fastMirror", ssd_side: ssds, hdd_side: hdds },
+          scope,
+          media: "any",
+          cache: null,
+        };
+      }
       return {
-        recipe: { kind: "fastMirror", ssd_side: ssds.slice(0, 1), hdd_side: hdds.slice(0, 1) },
+        recipe: { kind: "fastMirror", ssd_side: [], hdd_side: [] },
         scope,
         media: "any",
         cache: null,
@@ -422,6 +431,10 @@ export function computeLocalPreview(input: {
 
   if (policy.cache && policy.cache.members.length > 0) {
     const c = policy.cache;
+    refusals.push({
+      code: "stage-d-m-c1b-pending",
+      message: "SSD cache attachment is scheduled for M-C1b (not yet enabled on this server). Use Fast mirror (Super fast) for SSD acceleration now.",
+    });
     if (recipe.kind !== "parity" && recipe.kind !== "single") {
       refusals.push({
         code: "cache-requires-single-origin",

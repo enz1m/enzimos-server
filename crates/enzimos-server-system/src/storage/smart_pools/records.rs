@@ -381,6 +381,40 @@ impl Layout {
                 )?;
             }
         }
+        let mut fm_homes = BTreeSet::new();
+        for fm in &self.fast_mirrors {
+            require(
+                super::policy::valid_home_id(&fm.home_id)
+                    && fm_homes.insert(&fm.home_id)
+                    && !fm.md_uuid.is_empty()
+                    && parity_mds.insert(&fm.md_uuid)
+                    && guid(&fm.fs_uuid)
+                    && areas.insert(&fm.fs_uuid)
+                    && fm.exported_sectors > 0
+                    && !fm.ssd_side.is_empty()
+                    && !fm.hdd_side.is_empty()
+                    && fm.ssd_side.is_disjoint(&fm.hdd_side)
+                    && fm.ssd_side.iter().chain(fm.hdd_side.iter()).all(|g| {
+                        guid(g) && (active_set.contains(g) || retired_set.contains(g))
+                    }),
+                "invalid FastMirror geometry",
+            )?;
+        }
+        let mut cache_homes = BTreeSet::new();
+        for ca in &self.cache_attachments {
+            require(
+                super::policy::valid_home_id(&ca.home_id)
+                    && cache_homes.insert(&ca.home_id)
+                    && !ca.origin_uuid.is_empty()
+                    && ca.origin_sectors > 0
+                    && ca.metadata_version == 2
+                    && (1..=2).contains(&ca.cache_members.len())
+                    && ca.cache_members.iter().all(|g| {
+                        guid(g) && (active_set.contains(g) || retired_set.contains(g))
+                    }),
+                "invalid SSD cache attachment geometry",
+            )?;
+        }
         super::policy::check_record_budget(self, false)?;
         let mut names = BTreeSet::new();
         let mut folders = BTreeSet::new();

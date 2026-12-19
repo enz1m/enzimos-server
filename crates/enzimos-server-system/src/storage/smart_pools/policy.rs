@@ -295,6 +295,12 @@ pub fn validate_policy(
     };
 
     if let Some(cache) = &policy.cache {
+        if mode == ValidationMode::CreateOrModify {
+            push(
+                "stage-d-m-c1b-pending",
+                "SSD cache attachment is scheduled for M-C1b (not yet enabled on this server). Use Fast mirror (Super fast) for SSD acceleration now.".into(),
+            );
+        }
         if !matches!(policy.recipe, Recipe::Parity { .. } | Recipe::Single) {
             push(
                 "cache-requires-single-origin",

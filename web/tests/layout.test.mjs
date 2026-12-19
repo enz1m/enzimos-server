@@ -221,7 +221,7 @@ test("M-C1: FastMirror (Super fast) works on mixed media only, WriteThrough on P
   assert.equal(cacheCopiesRes.valid, false);
   assert.ok(cacheCopiesRes.refusals.some((r) => r.code === "cache-requires-single-origin"));
 
-  // 4. WriteThrough cache on 3-disk Parity is valid
+  // 4. Stage D Cache is explicitly gated until M-C1b so it can never silently drop policy.cache
   const cacheOnParity = buildLayoutPolicy({
     preset: "custom",
     useParity: true,
@@ -236,8 +236,8 @@ test("M-C1: FastMirror (Super fast) works on mixed media only, WriteThrough on P
     disks: DISKS,
   });
   const cacheParityRes = computeLocalPreview({ disks: DISKS, policy: cacheOnParity, budget: BUDGET });
-  assert.equal(cacheParityRes.valid, true);
-  assert.equal(cacheParityRes.failuresTolerated, 1);
+  assert.equal(cacheParityRes.valid, false);
+  assert.ok(cacheParityRes.refusals.some((r) => r.code === "stage-d-m-c1b-pending"));
 
   // 5. WriteBack cache is gated off by default until bare-metal AC power-loss test passes
   const wbPolicy = {
