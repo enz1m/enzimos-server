@@ -566,6 +566,48 @@ impl AdmissionLedger {
         *self = trial;
         Ok(())
     }
+
+    /// Blocker D: check import admission against a transient combined ledger
+    /// (persistent ledger + reconciled live `/run` rescue entries), propagating
+    /// reconciliation errors, and mutate `self` with ONLY the durable entries.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn admit_pool_layout_with_live_rescue_in(
+        &mut self,
+        dir: &str,
+        dm_dir: &str,
+        md_dir: &str,
+        pool: &str,
+        decision_txid: &str,
+        generation: u64,
+        layout: &super::Layout,
+    ) -> Result<()> {
+        let live_rescue = reconcile_host_rescue_ledger_in(dir, dm_dir, md_dir)?;
+        let mut combined = self.clone();
+        strip_rescue_sessions(&mut combined);
+        for (k, v) in live_rescue {
+            combined.mappings.entry(k).or_insert(v);
+        }
+        combined.admit_pool_layout(pool, decision_txid, generation, layout)?;
+        self.admit_pool_layout(pool, decision_txid, generation, layout)
+    }
+
+    pub fn admit_pool_layout_with_live_rescue(
+        &mut self,
+        pool: &str,
+        decision_txid: &str,
+        generation: u64,
+        layout: &super::Layout,
+    ) -> Result<()> {
+        self.admit_pool_layout_with_live_rescue_in(
+            RESCUE_LEDGER_DIR,
+            "/dev/mapper",
+            "/dev/md",
+            pool,
+            decision_txid,
+            generation,
+            layout,
+        )
+    }
 }
 
 impl Store {
@@ -637,7 +679,7 @@ impl Store {
     /// - Quarantined pools immediately withdraw surviving mounts & workers; prior charges
     ///   are retained until withdrawal is verified!
     pub fn reconstruct_ledger(&mut self) -> Result<LedgerReconstruction> {
-        let (had_prior, prev) = if self.journal.exists(LEDGER_PATH)? {
+        let (had_prior, mut prev) = if self.journal.exists(LEDGER_PATH)? {
             match self.journal.single::<AdmissionLedger>(LEDGER_PATH) {
                 Ok(l) => (true, l),
                 Err(e) => {
@@ -660,6 +702,8 @@ impl Store {
                 },
             )
         };
+        // Clean raw prior state of volatile rescue-session keys ONCE before any trial!
+        strip_rescue_sessions(&mut prev);
         let prev_journal = prev.default_journal_mib;
         let mut ledger = AdmissionLedger {
             default_journal_mib: prev_journal,
@@ -1008,6 +1052,127 @@ pub(crate) fn restore_non_session_temporary_obligations(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn import_admit_pool_layout_refuses_over_cap_with_six_live_rescue_charges_across_restart_and_accepts_after_cleanup() {
+        let base_dir = format!("/tmp/enz-import-rescue-test-{}", std::process::id());
+        let dm_dir = format!("{base_dir}/mapper");
+        let md_dir = format!("{base_dir}/md");
+        let _ = std::fs::remove_dir_all(&base_dir);
+        std::fs::create_dir_all(&dm_dir).unwrap();
+        std::fs::create_dir_all(&md_dir).unwrap();
+
+        // 12 steady 8 MiB slices on normal installation.
+        let mut ledger = AdmissionLedger::default();
+        ledger
+            .admit_slices(
+                "p1:h1:steady".into(),
+                MappingEntry {
+                    pool: "p1".into(),
+                    home_id: "h1".into(),
+                    role: MappingRole::Open,
+                    journal_mib: 8,
+                    count: 12,
+                },
+            )
+            .unwrap();
+
+        // Two 3-wide live rescue sessions (6 live ezr mappings) under /run.
+        let rk1 = "rescpool:reschm11:rescue:sessaaaa".to_owned();
+        let rk2 = "rescpool:reschm22:rescue:sessbbbb".to_owned();
+        for (rk, hm, sess) in [
+            (&rk1, "reschm11", "sessaaaa"),
+            (&rk2, "reschm22", "sessbbbb"),
+        ] {
+            reserve_shared_rescue_slices_in(
+                &base_dir,
+                &dm_dir,
+                &md_dir,
+                &ledger,
+                rk.clone(),
+                MappingEntry {
+                    pool: "rescpool".into(),
+                    home_id: hm.into(),
+                    role: MappingRole::TemporaryRecovery,
+                    journal_mib: 8,
+                    count: 3,
+                },
+            )
+            .unwrap();
+            std::fs::write(format!("{dm_dir}/ezr-rescpool-{hm}-{sess}-ir-0"), b"").unwrap();
+        }
+
+        // Foreign pool layout with one 4-wide parity set (12 + 6 + 4 = 22 > 20).
+        let mk_pm = |n: u8| super::super::records::ParityMember {
+            member_guid: format!("00000000-0000-0000-0000-00000000000{n}"),
+            lv_uuid: format!("lv-{n}"),
+            dm_uuid: format!("CRYPT-INTEGRITY-{n}"),
+            provided_data_sectors: 1024,
+            sector_size: 4096,
+            tag_size: 4,
+            journal_size: 8 << 20,
+            verified: true,
+        };
+        let foreign = super::super::Layout {
+            name: "foreign".into(),
+            members: vec![],
+            retired: vec![],
+            areas: vec![],
+            folders: vec![],
+            writers_active: None,
+            parity_sets: vec![super::super::records::ParitySet {
+                home_id: "f0000000000000000000000000000001".into(),
+                md_uuid: "11111111:22222222:33333333:44444444".into(),
+                fs_uuid: "00000000-0000-0000-0000-0000000000ff".into(),
+                data_offset_sectors: 2048,
+                chunk_bytes: 65536,
+                member_bytes: 1 << 30,
+                state: super::super::records::ParitySetState::Ready,
+                policy: super::super::policy::LayoutPolicy {
+                    recipe: super::super::policy::Recipe::Parity { p: 1 },
+                    scope: super::super::policy::DiskScope::Auto,
+                    media: super::super::policy::MediaFilter::Any,
+                    cache: None,
+                },
+                members: vec![mk_pm(1), mk_pm(2), mk_pm(3), mk_pm(4)],
+            }],
+        };
+
+        // 1. Refused BEFORE enrollment while 6 live rescue charges exist (12 + 6 + 4 = 22 > 20)!
+        assert!(
+            ledger
+                .admit_pool_layout_with_live_rescue_in(
+                    &base_dir, &dm_dir, &md_dir, "foreign1", "tx1", 1, &foreign
+                )
+                .is_err()
+        );
+        assert!(!ledger.mappings.contains_key("foreign1:f0000000000000000000000000000001:steady"));
+
+        // 2. Simulate service restart (persistent ledger stripped, /run reconciled) -> STILL refused!
+        strip_rescue_sessions(&mut ledger);
+        let live = reconcile_host_rescue_ledger_in(&base_dir, &dm_dir, &md_dir).unwrap();
+        assert_eq!(live.len(), 2);
+        assert!(
+            ledger
+                .admit_pool_layout_with_live_rescue_in(
+                    &base_dir, &dm_dir, &md_dir, "foreign1", "tx1", 1, &foreign
+                )
+                .is_err()
+        );
+
+        // 3. Clean up live rescue mappings -> reconcile prunes both -> import now ACCEPTED (12 + 4 = 16 <= 20),
+        //    and ONLY durable steady entries are persisted (zero rescue keys in `ledger.mappings`)!
+        std::fs::remove_file(format!("{dm_dir}/ezr-rescpool-reschm11-sessaaaa-ir-0")).unwrap();
+        std::fs::remove_file(format!("{dm_dir}/ezr-rescpool-reschm22-sessbbbb-ir-0")).unwrap();
+        ledger
+            .admit_pool_layout_with_live_rescue_in(
+                &base_dir, &dm_dir, &md_dir, "foreign1", "tx1", 1, &foreign,
+            )
+            .unwrap();
+        assert!(ledger.mappings.contains_key("foreign1:f0000000000000000000000000000001:steady"));
+        assert!(!ledger.mappings.keys().any(|k| is_rescue_session_key(k)));
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
 
     #[test]
     fn rescue_session_charges_never_leak_into_persistent_ledger_across_reconstruct_and_reboot() {
