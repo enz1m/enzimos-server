@@ -1,0 +1,420 @@
+import type {
+  AppAccess,
+  DashboardCertificate,
+  NetInterface,
+  NetworkOverview,
+  RemoteApp,
+  VpnOverview,
+} from "../api/client";
+import type { SystemStats } from "../api/generated/SystemStats";
+
+export type AppExposureMode = "home" | "tailscale" | "public";
+export type BackendAppExposure = "home" | "tailnet" | "public";
+
+export const DEFAULT_TAILSCALE_CONTROL_URL = "https://login.tailscale.com";
+
+export type TrafficSample = {
+  at: number;
+  "Receive B/s"?: number;
+  "Transmit B/s"?: number;
+  [key: string]: number | undefined;
+};
+
+export type WifiAdapterStatus = {
+  device: string;
+  enabled: boolean | null;
+  ssid: string | null;
+};
+
+export type WifiNetwork = {
+  ssid: string;
+  signal: number;
+  security: string;
+  connected: boolean;
+};
+
+export type HardwareNetworkStatus = {
+  wifi: string[];
+  wifiAdapters?: WifiAdapterStatus[];
+  wired: { name: string; enabled: boolean }[];
+};
+
+/** Effective 3-way exposure level for an installed web app. */
+export function appExposure(app: RemoteApp): AppExposureMode {
+  if (app.public) return "public";
+  if (app.tailnet) return "tailscale";
+  return "home";
+}
+
+/** Maps UI mode to the atomic `/api/v1/settings/app-access` exposure value. */
+export function exposureTarget(mode: AppExposureMode): BackendAppExposure {
+  return mode === "tailscale" ? "tailnet" : mode;
+}
+
+/**
+ * Computes which grants differ between the app's current flags and the
+ * requested 3-way mode. Returns an empty array only when both flags already
+ * match the requested exclusive mode.
+ */
+export function appExposureChanges(
+  app: RemoteApp,
+  target: AppExposureMode,
+): { action: "public" | "tailnet"; enabled: boolean }[] {
+  const changes: { action: "public" | "tailnet"; enabled: boolean }[] = [];
+  if (target === "home") {
+    if (app.public) changes.push({ action: "public", enabled: false });
+    if (app.tailnet) changes.push({ action: "tailnet", enabled: false });
+  } else if (target === "tailscale") {
+    if (!app.tailnet) changes.push({ action: "tailnet", enabled: true });
+    if (app.public) changes.push({ action: "public", enabled: false });
+  } else {
+    if (!app.public) changes.push({ action: "public", enabled: true });
+    if (app.tailnet) changes.push({ action: "tailnet", enabled: false });
+  }
+  return changes;
+}
+
+/** Primary reachable URL for an app under its current exposure mode. */
+export function appAccessUrl(
+  app: RemoteApp,
+  domain: string | null | undefined,
+  tailscaleIp: string | null | undefined,
+): string | null {
+  if (!app.running) return null;
+  if (app.public && domain) return `https://${app.id}.${domain}`;
+  if (app.tailnet && tailscaleIp) return `http://${tailscaleIp}:${app.port}`;
+  return null;
+}
+
+/** Returns true when a custom Headscale control server origin is configured. */
+export function isCustomControlUrl(url: string | null | undefined): boolean {
+  if (!url) return false;
+  return url.trim().replace(/\/+$/, "").toLowerCase() !== DEFAULT_TAILSCALE_CONTROL_URL;
+}
+
+/** Short host[:port] label for a configured control server URL. */
+export function controlServerHost(url: string | null | undefined): string {
+  if (!url) return "login.tailscale.com";
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
+
+/**
+ * Validates and normalizes an HTTPS origin (`https://host[:port]`) for a
+ * custom Headscale control server. Rejects credentials, paths, query strings,
+ * fragments, and non-HTTPS schemes.
+ */
+export function validateControlUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:") return null;
+  if (!parsed.hostname) return null;
+  if (parsed.username || parsed.password) return null;
+  if (parsed.pathname && parsed.pathname !== "/") return null;
+  if (parsed.search || parsed.hash) return null;
+  return parsed.origin;
+}
+
+/** Formats backend refusal errors with clear, actionable guidance. */
+export function describeNetworkRefusal(error: unknown, fallback: (e: unknown) => string): string {
+  const err = error as { code?: unknown; status?: unknown; message?: unknown } | null | undefined;
+  if (err && typeof err.code === "string") {
+    if (err.code === "certificate-required") {
+      return "Public HTTPS requires an active, unexpired wildcard certificate matching your domain. Set up or renew your certificate first.";
+    }
+    if (err.code === "logout-failed") {
+      return "Could not log out of the current control server. Your existing connection was kept — try disconnecting again.";
+    }
+  }
+  return fallback(error);
+}
+
+/** Whole days until certificate expiration, or null when unknown. */
+export function certDaysRemaining(
+  expires: number | null | undefined,
+  nowSec: number = Math.floor(Date.now() / 1000),
+): number | null {
+  if (!expires) return null;
+  return Math.max(0, Math.round((expires - nowSec) / 86400));
+}
+
+export type CertSummary = {
+  tone: "success" | "warning" | "error" | "neutral";
+  badge: string;
+  domain: string;
+  detail: string;
+  active: boolean;
+};
+
+const METHOD_LABELS: Record<string, string> = {
+  cloudflare: "Cloudflare DNS",
+  rfc2136: "RFC 2136 DNS",
+  http: "HTTP-01",
+};
+
+/** Compact summary for the Certificate & DDNS card and verdict tile. */
+export function certStatusSummary(
+  cert: DashboardCertificate | null | undefined,
+  nowSec: number = Math.floor(Date.now() / 1000),
+): CertSummary {
+  if (!cert) {
+    return {
+      tone: "neutral",
+      badge: "Private CA",
+      domain: "Not configured",
+      detail: "Set up Let’s Encrypt for public HTTPS",
+      active: false,
+    };
+  }
+  const days = certDaysRemaining(cert.expires, nowSec);
+  const methodLabel = (cert.method && METHOD_LABELS[cert.method]) || cert.method || "ACME";
+  const displayDomain = cert.wildcard && cert.domain ? `*.${cert.domain}` : cert.active ?? cert.domain ?? "Private CA";
+  const pending =
+    cert.busy ||
+    Boolean(cert.domain && !cert.failed && (cert.active !== cert.domain || (cert.wildcard && !cert.wildcardActive)));
+
+  if (cert.failed && cert.domain) {
+    return {
+      tone: "error",
+      badge: "Retry",
+      domain: displayDomain,
+      detail: `${methodLabel} · Verification failed`,
+      active: false,
+    };
+  }
+  if (pending && cert.domain) {
+    return {
+      tone: "warning",
+      badge: "Verifying",
+      domain: displayDomain,
+      detail: `${methodLabel} · Requesting certificate`,
+      active: false,
+    };
+  }
+  if (cert.active) {
+    const parts = [methodLabel, "Auto-renew"];
+    if (cert.ddns) parts.push(cert.dns.failed ? "DDNS retrying" : "DDNS active");
+    return {
+      tone: days !== null && days <= 14 ? "warning" : "success",
+      badge: days !== null ? `${days}d` : "Trusted",
+      domain: displayDomain,
+      detail: parts.join(" · "),
+      active: true,
+    };
+  }
+  return {
+    tone: "neutral",
+    badge: "Private CA",
+    domain: "Private certificate",
+    detail: "Set up a domain for trusted HTTPS",
+    active: false,
+  };
+}
+
+/** First non-link-local IPv4 address of an interface, stripped of CIDR suffix if requested. */
+export function primaryIpv4(iface: NetInterface | null | undefined, withCidr = false): string {
+  if (!iface) return "";
+  const v4 = iface.addresses.find((a) => !a.includes(":")) ?? "";
+  return withCidr ? v4 : v4.split("/")[0] ?? "";
+}
+
+export function primaryInterface(interfaces: NetInterface[]): NetInterface | null {
+  const visible = interfaces.filter((i) => i.kind !== "wireguard");
+  return (
+    visible.find((i) => i.primary) ??
+    visible.find((i) => i.state.startsWith("connected") && !i.portOf) ??
+    visible.find((i) => !i.portOf && i.profile) ??
+    visible[0] ??
+    null
+  );
+}
+
+export function editableInterfaces(interfaces: NetInterface[]): NetInterface[] {
+  return interfaces.filter((i) => i.kind !== "wireguard" && !i.portOf && i.profile);
+}
+
+export function formatSpeed(speedMbps: number | null | undefined): string {
+  if (!speedMbps) return "";
+  return speedMbps >= 1000 ? `${speedMbps / 1000} GbE` : `${speedMbps} Mb/s`;
+}
+
+export type Verdict = {
+  tone: "success" | "warning" | "error";
+  title: string;
+  compactTitle: string;
+  homeHost: string;
+  homeDetail: string;
+  remoteKind: "tailscale" | "wireguard";
+  remoteLabel: string;
+  remoteAddress: string;
+  remoteDetail: string;
+  remoteActive: boolean;
+  publicDomain: string;
+  publicDetail: string;
+  publicActive: boolean;
+};
+
+export function reachabilityVerdict(
+  net: NetworkOverview | null,
+  access: AppAccess | null | undefined,
+  cert: DashboardCertificate | null | undefined,
+  vpn: VpnOverview | null | undefined,
+  nowSec: number = Math.floor(Date.now() / 1000),
+): Verdict {
+  const host = net?.hostname ? `${net.hostname}.local` : "server.local";
+  const main = net ? primaryInterface(net.interfaces) : null;
+  const ip = primaryIpv4(main, false);
+  const speed = formatSpeed(main?.speedMbps);
+  const connectedLocal = Boolean(main && main.state.startsWith("connected"));
+  const homeDetail = [ip, speed].filter(Boolean).join(" · ") || (connectedLocal ? "Connected" : "No active link");
+
+  const tailscaleConnected = access?.status === "Running";
+  const tailscaleEnabled = Boolean(access?.enabled);
+  const customControl = isCustomControlUrl(access?.controlUrl);
+  const vpnRunning = Boolean(vpn?.enabled && vpn?.running);
+
+  let remoteKind: "tailscale" | "wireguard" = "tailscale";
+  let remoteLabel = customControl ? "Headscale" : "Tailscale";
+  let remoteAddress = "Off";
+  let remoteDetail = "Not connected";
+  let remoteActive = false;
+
+  if (tailscaleConnected) {
+    remoteKind = "tailscale";
+    remoteAddress = access?.ip ?? "Connected";
+    const parts: string[] = [];
+    if (typeof access?.peerCount === "number") {
+      parts.push(`${access.peerCount} ${access.peerCount === 1 ? "device" : "devices"}`);
+    } else {
+      parts.push("Connected");
+    }
+    if (vpnRunning && vpn) {
+      parts.push(`WireGuard ${vpn.peers.length} ${vpn.peers.length === 1 ? "peer" : "peers"}`);
+    }
+    remoteDetail = parts.join(" · ");
+    remoteActive = true;
+  } else if (vpnRunning && vpn) {
+    // Check running WireGuard before falling back to a waiting Tailscale login.
+    remoteKind = "wireguard";
+    remoteLabel = "WireGuard";
+    remoteAddress = `${vpn.endpoint}:${vpn.port}`;
+    remoteDetail = `${vpn.peers.length} ${vpn.peers.length === 1 ? "peer" : "peers"}`;
+    remoteActive = true;
+  } else if (tailscaleEnabled) {
+    remoteKind = "tailscale";
+    remoteAddress = access?.login ? "Sign in required" : "Connecting…";
+    remoteDetail = access?.login ? "Finish sign-in below" : "Waiting for tailnet";
+  }
+
+  const certInfo = certStatusSummary(cert, nowSec);
+  const publicAppsCount = (access?.apps ?? []).filter((a) => a.public && a.running).length;
+  const publicDomain = cert?.active ?? cert?.domain ?? "Off";
+  const publicActive = certInfo.active;
+  let publicDetail = certInfo.detail;
+  if (certInfo.active) {
+    const days = certDaysRemaining(cert?.expires, nowSec);
+    const parts = [days !== null ? `Renews in ${days}d` : "Valid"];
+    if (publicAppsCount > 0) parts.push(`${publicAppsCount} ${publicAppsCount === 1 ? "app" : "apps"}`);
+    publicDetail = parts.join(" · ");
+  }
+
+  // Only confirmed remote tunnels (Tailscale/Headscale or WireGuard) prove
+  // outside reachability; a DNS-issued HTTPS certificate alone cannot verify
+  // inbound router port forwarding.
+  const tone = !connectedLocal ? "error" : remoteActive ? "success" : "warning";
+  const title = !connectedLocal
+    ? "Server network is offline"
+    : remoteActive
+      ? "Your server is reachable from anywhere"
+      : publicActive
+        ? "Reachable at home · HTTPS certificate ready"
+        : "Your server is reachable at home";
+  const compactTitle = !connectedLocal
+    ? "Network offline"
+    : remoteActive
+      ? "Reachable from anywhere"
+      : publicActive
+        ? "At home · HTTPS ready"
+        : "Reachable at home";
+
+  return {
+    tone,
+    title,
+    compactTitle,
+    homeHost: host,
+    homeDetail,
+    remoteKind,
+    remoteLabel,
+    remoteAddress,
+    remoteDetail,
+    remoteActive,
+    publicDomain,
+    publicDetail,
+    publicActive,
+  };
+}
+
+export type TrafficSeries = {
+  rx: number[];
+  tx: number[];
+  currentRx: number;
+  currentTx: number;
+  maxBytes: number;
+  hasHistory: boolean;
+};
+
+/** Extracts 24h RX/TX series from `/api/v1/history?window=24h` + live SSE stats. */
+export function trafficSeries(samples: TrafficSample[], liveStats: SystemStats | null | undefined): TrafficSeries {
+  const rx: number[] = [];
+  const tx: number[] = [];
+  for (const s of samples) {
+    if (typeof s["Receive B/s"] === "number" || typeof s["Transmit B/s"] === "number") {
+      rx.push(Math.max(0, s["Receive B/s"] ?? 0));
+      tx.push(Math.max(0, s["Transmit B/s"] ?? 0));
+    }
+  }
+  const liveRx = liveStats?.network?.reduce((sum, n) => sum + n.receiveBytesPerSecond, 0);
+  const liveTx = liveStats?.network?.reduce((sum, n) => sum + n.transmitBytesPerSecond, 0);
+  const currentRx = liveRx ?? rx.at(-1) ?? 0;
+  const currentTx = liveTx ?? tx.at(-1) ?? 0;
+  const maxBytes = Math.max(1024, ...rx, ...tx, currentRx, currentTx);
+  return {
+    rx,
+    tx,
+    currentRx,
+    currentTx,
+    maxBytes,
+    hasHistory: rx.length >= 2,
+  };
+}
+
+/** Converts a numeric series into SVG polyline and closed area path strings. */
+export function buildTrafficPath(
+  values: number[],
+  max: number,
+  width: number,
+  height: number,
+): { line: string; area: string } {
+  if (values.length < 2 || max <= 0) return { line: "", area: "" };
+  const padTop = 6;
+  const padBottom = 2;
+  const usableHeight = Math.max(1, height - padTop - padBottom);
+  const stepX = width / (values.length - 1);
+  const coords = values.map((v, idx) => {
+    const x = +(idx * stepX).toFixed(1);
+    const y = +(height - padBottom - Math.min(1, Math.max(0, v / max)) * usableHeight).toFixed(1);
+    return `${x},${y}`;
+  });
+  const line = `M ${coords.join(" L ")}`;
+  const area = `${line} L ${width},${height} L 0,${height} Z`;
+  return { line, area };
+}

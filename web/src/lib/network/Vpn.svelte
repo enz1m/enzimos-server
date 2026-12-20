@@ -8,40 +8,62 @@
   import { bytes, relativeTime } from "../format";
   import { t } from "../i18n";
   import ChangeDialog from "../storage/ChangeDialog.svelte";
-  import { Badge, Button, Dialog, Icon, Row, Section, Switch, TextField } from "../ui";
+  import { Badge, Button, Dialog, Icon, Switch, TextField } from "../ui";
 
   let {
     load = api.vpn,
     addPeer = api.addVpnPeer,
     server = "",
     preview,
+    settingsOpen = $bindable(preview?.settings ?? false),
+    onloaded,
   }: {
     load?: () => Promise<VpnOverview>;
     addPeer?: typeof api.addVpnPeer;
     server?: string;
     /** Opens a dialog at once (demo). */
     preview?: { settings?: boolean; added?: VpnPeerAdded };
+    settingsOpen?: boolean;
+    onloaded?: (vpn: VpnOverview) => void;
   } = $props();
 
   let vpn = $state<VpnOverview | null>(null);
   let error = $state("");
-  const refresh = () => load().then((v) => (vpn = v)).catch((e) => (error = describe(e)));
-  onMount(refresh);
+  let peersOpen = $state(false);
+  const refresh = () =>
+    load()
+      .then((v) => {
+        vpn = v;
+        error = "";
+        onloaded?.(v);
+      })
+      .catch((e) => (error = describe(e)));
+  onMount(() => {
+    void refresh();
+  });
 
   // Settings, reviewed like other changes.
-  // svelte-ignore state_referenced_locally
-  let settingsOpen = $state(preview?.settings ?? false);
   let enabled = $state(true);
   let endpoint = $state("");
   let port = $state("51820");
   let lanAccess = $state(false);
-  function editSettings() {
+  let wasSettingsOpen = false;
+  function hydrateSettings() {
     enabled = true;
     endpoint = vpn?.endpoint ?? "";
     port = String(vpn?.port ?? 51820);
     lanAccess = vpn?.lanAccess ?? false;
+  }
+  function editSettings() {
+    hydrateSettings();
     settingsOpen = true;
   }
+  $effect(() => {
+    if (settingsOpen && !wasSettingsOpen && vpn) {
+      hydrateSettings();
+    }
+    wasSettingsOpen = settingsOpen;
+  });
   $effect(() => {
     if (preview?.settings && vpn && !endpoint) {
       endpoint = vpn.endpoint;
@@ -94,39 +116,85 @@
   }
 </script>
 
-<Section title={t("vpn-title")} description={t("vpn-description")}>
-  {#snippet actions()}{#if vpn?.enabled}<Button icon="plus" onclick={startAdd}>{t("vpn-add")}</Button>{/if}{/snippet}
+<div class="vpn-block">
   {#if error}
-    <Row icon="triangle-alert" title={t("vpn-unavailable")} subtitle={error} />
+    <div class="vpn-row">
+      <div class="vpn-left">
+        <Icon name="triangle-alert" size={16} />
+        <div>
+          <div class="vpn-title">{t("vpn-unavailable")}</div>
+          <div class="vpn-sub">{error}</div>
+        </div>
+      </div>
+    </div>
   {:else if vpn && !vpn.enabled}
-    <Row icon="shield" title={t("vpn-off")} subtitle={t("vpn-off-hint")}>
-      {#snippet trailing()}<Button onclick={editSettings}>{t("vpn-set-up")}</Button>{/snippet}
-    </Row>
+    <div class="vpn-row">
+      <div class="vpn-left">
+        <Icon name="shield" size={16} />
+        <div>
+          <div class="vpn-title">WireGuard VPN</div>
+          <div class="vpn-sub">Off</div>
+        </div>
+      </div>
+      <div class="vpn-actions">
+        <Button onclick={editSettings}>{t("vpn-set-up")}</Button>
+      </div>
+    </div>
   {:else if vpn}
-    <Row
-      icon="shield-check"
-      title={t("vpn-on", { endpoint: `${vpn.endpoint}:${vpn.port}` })}
-      subtitle={vpn.lanAccess ? t("vpn-reach-lan", { networks: vpn.lanSubnets.join(", ") || "–" }) : t("vpn-reach-server")}
-    >
-      {#snippet trailing()}
-        {#if !vpn!.running}<Badge tone="error">{t("vpn-not-running")}</Badge>{/if}
+    <div class="vpn-row">
+      <div class="vpn-left">
+        <Icon name="shield-check" size={16} />
+        <div>
+          <div class="vpn-title">
+            <span>WireGuard VPN</span>
+            {#if !vpn.running}
+              <Badge tone="error">{t("vpn-not-running")}</Badge>
+            {:else}
+              <Badge tone="success">Active</Badge>
+            {/if}
+          </div>
+          <div class="vpn-sub">
+            <span class="mono">{vpn.endpoint}:{vpn.port}</span>
+            · {vpn.peers.length} {vpn.peers.length === 1 ? "device" : "devices"}
+          </div>
+        </div>
+      </div>
+      <div class="vpn-actions">
+        <Button variant="ghost" onclick={() => (peersOpen = !peersOpen)}>
+          {peersOpen ? "Hide devices" : `Devices (${vpn.peers.length})`}
+        </Button>
+        <Button icon="plus" onclick={startAdd}>{t("vpn-add")}</Button>
         <Button onclick={editSettings}>{t("vpn-change")}</Button>
-      {/snippet}
-    </Row>
-    <Row icon="info" title={t("vpn-router")} subtitle={t("vpn-router-hint", { port: String(vpn.port) })} />
-    {#if vpn.peers.length}<p class="subhead">{t("vpn-peers")}</p>{/if}
-    {#each vpn.peers as peer (peer.id)}
-      <Row icon={peer.device ? "laptop" : "smartphone"} title={peer.name} subtitle={peerLine(peer)}>
-        {#snippet trailing()}
-          {#if peer.device}<Badge>{t("vpn-peer-paired")}</Badge>{/if}
-          <Button onclick={() => ((removing = peer), (removeOpen = true))}>{t("vpn-peer-remove-button")}</Button>
-        {/snippet}
-      </Row>
-    {:else}
-      <Row icon="smartphone" title={t("vpn-no-peers")} subtitle={t("vpn-no-peers-hint")} />
-    {/each}
+      </div>
+    </div>
+
+    {#if peersOpen}
+      <div class="peers-panel">
+        <div class="router-hint">
+          <Icon name="info" size={14} />
+          <span>{t("vpn-router-hint", { port: String(vpn.port) })}</span>
+        </div>
+        {#each vpn.peers as peer (peer.id)}
+          <div class="peer-row">
+            <div class="vpn-left">
+              <Icon name={peer.device ? "laptop" : "smartphone"} size={15} />
+              <div>
+                <div class="peer-name">
+                  <span>{peer.name}</span>
+                  {#if peer.device}<Badge>{t("vpn-peer-paired")}</Badge>{/if}
+                </div>
+                <div class="vpn-sub">{peerLine(peer)}</div>
+              </div>
+            </div>
+            <Button onclick={() => ((removing = peer), (removeOpen = true))}>{t("vpn-peer-remove-button")}</Button>
+          </div>
+        {:else}
+          <div class="peer-empty">{t("vpn-no-peers")}</div>
+        {/each}
+      </div>
+    {/if}
   {/if}
-</Section>
+</div>
 
 <ChangeDialog
   bind:open={settingsOpen}
@@ -187,7 +255,72 @@
 </Dialog>
 
 <style>
-  .subhead { margin: var(--enz-space-4) 0 var(--enz-space-1); padding: 0 var(--enz-space-5); font-size: var(--enz-text-footnote); font-weight: var(--enz-weight-medium); color: var(--enz-text-muted); }
+  .vpn-block {
+    display: flex;
+    flex-direction: column;
+  }
+  .vpn-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--enz-space-5);
+    padding: var(--enz-space-6) var(--enz-space-8);
+    flex-wrap: wrap;
+  }
+  .vpn-left {
+    display: flex;
+    align-items: center;
+    gap: var(--enz-space-5);
+    min-width: 0;
+  }
+  .vpn-left :global(.icon) { color: var(--enz-text-muted); flex: none; }
+  .vpn-title, .peer-name {
+    display: flex;
+    align-items: center;
+    gap: var(--enz-space-3);
+    font-size: var(--enz-text-body);
+    font-weight: var(--enz-weight-semibold);
+    color: var(--enz-text);
+  }
+  .vpn-sub {
+    font-size: var(--enz-text-footnote);
+    color: var(--enz-text-muted);
+    margin-top: 2px;
+  }
+  .mono { font-family: var(--enz-font-mono); font-size: var(--enz-text-monospace); }
+  .vpn-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--enz-space-3);
+    flex-wrap: wrap;
+  }
+  .peers-panel {
+    border-top: 1px solid var(--enz-border);
+    background: var(--enz-surface-elevated);
+    padding: var(--enz-space-5) var(--enz-space-8);
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-4);
+  }
+  .router-hint {
+    display: flex;
+    align-items: center;
+    gap: var(--enz-space-3);
+    font-size: var(--enz-text-label);
+    color: var(--enz-text-muted);
+  }
+  .peer-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--enz-space-4);
+    padding-top: var(--enz-space-4);
+    border-top: 1px solid var(--enz-border);
+  }
+  .peer-empty {
+    font-size: var(--enz-text-footnote);
+    color: var(--enz-text-muted);
+  }
   .line { display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-6); }
   .line span { display: flex; flex-direction: column; gap: var(--enz-space-1); }
   .line small, .hint { margin: 0; color: var(--enz-text-muted); font-size: var(--enz-text-label); }
@@ -200,4 +333,9 @@
   .note { display: flex; gap: var(--enz-space-3); align-items: flex-start; color: var(--enz-text); }
   .note :global(.icon) { flex: none; margin-top: 2px; color: var(--enz-tone-warning-fg); }
   .error { margin: 0; color: var(--enz-error); }
+  @media (max-width: 720px) {
+    .vpn-row { padding: var(--enz-space-6) var(--enz-space-7); }
+    .peers-panel { padding: var(--enz-space-5) var(--enz-space-7); }
+    .added { grid-template-columns: 1fr; }
+  }
 </style>

@@ -83,12 +83,16 @@ export async function request<T>(method: string, path: string, body?: unknown): 
   }
 }
 
+export type TailscalePeer = {
+  name: string; os: string | null; online: boolean; lastSeen: string | null;
+};
 export type RemoteApp = {
   id: string; name: string; running: boolean; port: number; public: boolean; tailnet: boolean;
 };
 export type AppAccess = {
   enabled: boolean; status: string | null; login: string | null; qr: string | null;
-  ip: string | null; domain: string | null; apps: RemoteApp[];
+  ip: string | null; domain: string | null; controlUrl?: string;
+  peerCount?: number; peers?: TailscalePeer[]; apps: RemoteApp[];
 };
 export type DashboardCertificate = {
   wildcard: boolean; wildcardActive: boolean; ddns: boolean;
@@ -152,8 +156,15 @@ export const api = {
   ssh: <T>(action: string, params: object = {}) => request<T>("POST", "/settings/ssh", { ...params, action }),
   sensors: () => request<Sensor[]>("GET", "/sensors"),
   appAccess: () => request<AppAccess>("GET", "/settings/app-access"),
-  changeAccess: (action: string, enabled: boolean, app?: string) =>
-    request<void>("POST", "/settings/app-access", { action, enabled, app }),
+  changeAccess: (action: string, enabled: boolean, app?: string, controlUrl?: string) =>
+    request<void>("POST", "/settings/app-access", {
+      action,
+      enabled,
+      app,
+      ...(controlUrl !== undefined ? { controlUrl } : {}),
+    }),
+  setAppExposure: (app: string, exposure: "home" | "tailnet" | "public") =>
+    request<void>("POST", "/settings/app-access", { action: "exposure", app, exposure }),
   certificate: () => request<DashboardCertificate>("GET", "/settings/certificate"),
   setCertificate: (config: {
     domain: string; email: string; method: string; secret: string;

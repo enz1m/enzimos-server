@@ -32,7 +32,17 @@
   import Devices from "./pages/Devices.svelte";
   import Settings from "./pages/Settings.svelte";
   import Network from "./pages/Network.svelte";
-  import { network as demoNetwork, networkPending, vpn as demoVpn, vpnAdded, vpnOff } from "./demo-network";
+  import {
+    network as demoNetwork,
+    networkAppAccess as demoNetworkAppAccess,
+    networkCertificate as demoNetworkCertificate,
+    networkHardware as demoNetworkHardware,
+    networkPending,
+    networkTrafficHistory as demoNetworkTrafficHistory,
+    vpn as demoVpn,
+    vpnAdded,
+    vpnOff,
+  } from "./demo-network";
   import { restoreReport, restoreSummary } from "./demo-power";
   import PairingCode from "./lib/devices/PairingCode.svelte";
   import { demoSource } from "./demo-vms";
@@ -348,7 +358,7 @@
 {:else if screen === "code"}
   <Login server="tower" pendingToken="demo" onsignedin={() => {}} />
 {:else}
-  <AppShell flush={page === "shares" || (page === "users" && !member) || page === "pools" || page === "apps" || page === "vms" || page.startsWith("vm:")} wide={page === "overview" || page === "notifications"}>
+  <AppShell flush={page === "shares" || (page === "users" && !member) || page === "pools" || page === "apps" || page === "vms" || page.startsWith("vm:") || page === "network"} wide={page === "overview" || page === "notifications"}>
     {#snippet sidebar()}
       <Sidebar title="tower" groups={navigation(!member)} bind:selected={page} />
     {/snippet}
@@ -374,7 +384,16 @@
     {:else if page === "network"}
       <Network
         server="tower"
+        {stats}
         load={async () => (initial === "network-pending" ? networkPending : demoNetwork)}
+        loadAppAccess={async () => demoNetworkAppAccess}
+        changeAccess={async () => {}}
+        setAppExposure={async () => {}}
+        loadCertificate={async () => demoNetworkCertificate}
+        saveCertificate={async () => {}}
+        loadHardware={async () => demoNetworkHardware}
+        changeHardware={async () => ({})}
+        loadTraffic={async () => demoNetworkTrafficHistory}
         preview={initial === "network-address" ? "address" : initial === "network-bond" ? "bond" : initial === "network-rename" ? "rename" : initial === "network-renamed" ? "renamed" : initial === "network-share" ? "share" : undefined}
         vpn={{
           load: async () => (initial === "network-vpn-off" ? vpnOff : demoVpn),

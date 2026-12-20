@@ -1,121 +1,433 @@
 <script lang="ts">
-  import { t } from "../i18n";
-  import { onMount } from "svelte";
-  import { api, type AppAccess, type RemoteApp } from "../api/client";
+  // Per-app 3-way exposure control (Home only / Tailscale / Public HTTPS)
+  // (Home only / Tailscale / Public HTTPS) wired to /api/v1/settings/app-access.
+  import { ApiFailure, api, iconUrl, type AppAccess, type RemoteApp } from "../api/client";
   import { describe } from "../errors";
-  import { Button, Dialog, Row, Section } from "../ui";
+  import { t } from "../i18n";
+  import { Badge, Button, Dialog, Icon, showToast } from "../ui";
+  import {
+    appAccessUrl,
+    appExposure,
+    appExposureChanges,
+    describeNetworkRefusal,
+    exposureTarget,
+    type AppExposureMode,
+  } from "./network";
 
-  let { onnavigate }: { onnavigate?: (page: string) => void } = $props();
-  let current = $state<AppAccess>();
-  let error = $state("");
+  let {
+    current = null,
+    error = "",
+    setExposure = api.setAppExposure,
+    onchanged,
+    onconfigurecert,
+    onmanagetailscale,
+  }: {
+    current: AppAccess | null;
+    error?: string;
+    setExposure?: typeof api.setAppExposure;
+    onchanged?: () => void | Promise<void>;
+    onconfigurecert?: () => void;
+    onmanagetailscale?: () => void;
+  } = $props();
+
   let open = $state(false);
   let busy = $state(false);
-  let action = $state<"tailscale" | "public" | "tailnet">("tailscale");
-  let app = $state<RemoteApp>();
-  let enabled = $state(false);
-  let connected = $derived(current?.status === "Running");
-  let title = $derived(action === "tailscale" ? (enabled ? t("ui-app-access-connect-tailscale") : t("ui-app-access-disconnect-tailscale")) :
-    (enabled ? t("ui-custom-apps-share")+" " : t("ui-app-access-stop-sharing")+" ") + app?.name + (action === "public" ? " · HTTPS" : " · Tailscale"));
+  let dialogError = $state("");
+  let certRequiredError = $state(false);
+  let targetApp = $state<RemoteApp | null>(null);
+  let targetMode = $state<AppExposureMode>("home");
+  let failedIcons = $state<Record<string, boolean>>({});
 
-  async function refresh() {
-    try {
-      current = await api.appAccess();
-      error = "";
-    } catch (e) { error = describe(e); }
-  }
-  onMount(() => {
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout>;
-    async function poll() {
-      if (!busy && !open) await refresh();
-      if (!stopped) timer = setTimeout(poll, current?.enabled && !connected ? 3000 : 15000);
-    }
-    void poll();
-    return () => { stopped = true; clearTimeout(timer); };
+  const connected = $derived(current?.status === "Running");
+
+  const dialogTitle = $derived.by(() => {
+    if (!targetApp) return "";
+    if (targetMode === "home") return `Keep ${targetApp.name} on home network only?`;
+    if (targetMode === "tailscale") return `Share ${targetApp.name} on Tailscale?`;
+    return `Publish ${targetApp.name} over Public HTTPS?`;
   });
-  function confirm(kind: typeof action, next: boolean, item?: RemoteApp) {
-    action = kind;
-    app = item;
-    enabled = next;
-    error = "";
+
+  function requestMode(item: RemoteApp, mode: AppExposureMode) {
+    if (appExposureChanges(item, mode).length === 0) return;
+    if (mode === "public" && !current?.domain) {
+      onconfigurecert?.();
+      return;
+    }
+    if (mode === "tailscale" && !connected) {
+      onmanagetailscale?.();
+      return;
+    }
+    targetApp = item;
+    targetMode = mode;
+    dialogError = "";
+    certRequiredError = false;
     open = true;
   }
-  async function save() {
+
+  async function applyMode() {
+    if (!targetApp) return;
     busy = true;
+    dialogError = "";
+    certRequiredError = false;
     try {
-      await api.changeAccess(action, enabled, app?.id);
+      await setExposure(targetApp.id, exposureTarget(targetMode));
       open = false;
-      await refresh();
-    } catch (e) { error = describe(e); }
-    finally { busy = false; }
+      showToast("success", `${targetApp.name} updated`);
+      await onchanged?.();
+    } catch (e) {
+      certRequiredError = e instanceof ApiFailure && e.code === "certificate-required";
+      dialogError = describeNetworkRefusal(e, describe);
+    } finally {
+      busy = false;
+    }
   }
 </script>
 
-<Section title="Tailscale" description={t("ui-app-access-connect-this-server-to-your-tailnet")}>
-  {#if current}
-    <Row icon="key-round" title={connected ? t("ui-app-access-connected") : current.enabled ? t("ui-app-access-connecting-to-tailscale") : t("ui-app-access-tailscale-is-off")}
-      subtitle={current.enabled ? current.ip ?? (current.login ? t("ui-app-access-finish-signing-in-below") : t("ui-app-access-waiting-for-the-tailscale-node")) : t("ui-app-access-use-the-built-in-client-without")}>
-      {#snippet trailing()}
-        {#if !connected && !current?.login}<Button onclick={() => confirm("tailscale", true)}>{current?.enabled ? t("ui-app-access-retry-login") : t("ui-certificate-set-up")}</Button>{/if}
-        {#if current?.enabled}<Button onclick={() => confirm("tailscale", false)}>{t("ui-app-access-disconnect")}</Button>{/if}
-      {/snippet}
-    </Row>
-    {#if current.login}
-      <div class="login">
-        {#if current.qr}<img src={"data:image/svg+xml;utf8," + encodeURIComponent(current.qr)} alt={t("ui-app-access-scan-to-sign-in-to-tailscale")} width="148" height="148" />{/if}
-        <div>{t("ui-app-access-scan-the-code-or-open-this")}
-          <a href={current.login} target="_blank" rel="noreferrer">{current.login}</a>
-        </div>
+<section class="feed-card" aria-label="App access">
+  <div class="card-head">
+    <h2 class="card-title"><Icon name="globe" size={16} /> Who can open your apps?</h2>
+    <div class="head-actions">
+      {#if current && !current.domain && onconfigurecert}
+        <Button variant="ghost" onclick={onconfigurecert}>Set up HTTPS</Button>
+      {/if}
+    </div>
+  </div>
+
+  {#if current?.login}
+    <div class="login-banner">
+      {#if current.qr}
+        <img
+          src={"data:image/svg+xml;utf8," + encodeURIComponent(current.qr)}
+          alt={t("ui-app-access-scan-to-sign-in-to-tailscale")}
+          width="112"
+          height="112"
+        />
+      {/if}
+      <div class="login-copy">
+        <strong>Finish signing in to Tailscale</strong>
+        <p>{t("ui-app-access-scan-the-code-or-open-this")}</p>
+        <a href={current.login} target="_blank" rel="noreferrer">{current.login}</a>
       </div>
-    {/if}
+    </div>
   {/if}
-  {#if !open && error}<p role="alert">{error}</p>{/if}
-</Section>
-{#if current}
-  <Section title={t("ui-app-access-app-access")} description={t("ui-app-access-public-https-uses-the-dashboard-listener")}>
-    {#if !current.domain}
-      <Row title={t("ui-app-access-enable-a-wildcard-certificate-for-public")} subtitle={t("ui-app-access-choose-a-dns-provider-under-dashboard")}>
-        {#snippet trailing()}<Button onclick={() => onnavigate?.("settings")}>{t("ui-app-access-settings")}</Button>{/snippet}
-      </Row>
-    {/if}
-    {#each current.apps as item (item.id)}
-      <Row icon="globe" title={item.name} subtitle={!item.running ? t("ui-app-access-app-stopped") : item.public && current.domain ? "https://" + item.id + "." + current.domain : t("ui-app-access-public-https-off")}
-        detail={item.tailnet && current.ip && item.running ? "http://" + current.ip + ":" + item.port : undefined}>
-        {#snippet trailing()}
-          <div class="controls">
-            <Button disabled={!item.public && (!item.running || !current?.domain)} onclick={() => confirm("public", !item.public, item)}>{item.public ? t("ui-app-access-stop-https") : t("ui-app-access-share-https")}</Button>
-            <Button disabled={!item.tailnet && (!item.running || !connected)} onclick={() => confirm("tailnet", !item.tailnet, item)}>{item.tailnet ? t("ui-app-access-stop-tailscale") : t("ui-app-access-share-on-tailscale")}</Button>
-          </div>
-        {/snippet}
-      </Row>
-    {:else}
-      <Row title={t("ui-app-access-no-web-apps-installed")} />
-    {/each}
-  </Section>
-{/if}
-<Dialog bind:open {title} dismissible={!busy}>
-  {#if action === "tailscale"}
-    <p>{enabled ? t("ui-app-access-start-the-native-client-and-sign") : t("ui-app-access-stop-this-node-and-remove-all")}</p>
-  {:else if !enabled}
-    <p>{t("ui-app-access-stop-new-connections-to-this-app")}</p>
-  {:else if action === "public"}
-    <p>{t("ui-app-access-anyone-who-can-reach-the-dashboard")} {app?.id}.{current?.domain} {t("ui-app-access-to")} {current?.domain} {t("ui-app-access-with-a-cname-access-starts-when")}</p>
+
+  {#if error}
+    <div class="state-row error" role="alert">{error}</div>
+  {:else if !current}
+    <div class="state-row">Loading apps…</div>
+  {:else if current.apps.length === 0}
+    <div class="state-row">{t("ui-app-access-no-web-apps-installed")}</div>
   {:else}
-    <p>{t("ui-app-access-tailnet-peers-allowed-by-your-access")} {app?.port}{t("ui-app-access-the-app-handles-its-own-sign")}</p>
+    <div class="app-list">
+      {#each current.apps as item (item.id)}
+        {@const mode = appExposure(item)}
+        {@const url = appAccessUrl(item, current.domain, current.ip)}
+        {@const canTailscale = item.running && (connected || Boolean(onmanagetailscale))}
+        {@const canPublic = item.running && (Boolean(current.domain) || Boolean(onconfigurecert))}
+        <div class="app-row">
+          <div class="app-info">
+            <div class="app-icon" aria-hidden="true">
+              {#if !failedIcons[item.id]}
+                <img
+                  src={iconUrl(item.id)}
+                  alt=""
+                  width="28"
+                  height="28"
+                  onerror={() => (failedIcons = { ...failedIcons, [item.id]: true })}
+                />
+              {:else}
+                <Icon name="globe" size={16} />
+              {/if}
+            </div>
+            <div class="app-meta">
+              <div class="app-name">
+                <span>{item.name}</span>
+                {#if !item.running}<Badge tone="neutral">Stopped</Badge>{/if}
+                {#if item.public && item.tailnet}<Badge tone="neutral">+ Tailscale</Badge>{/if}
+              </div>
+              <div class="app-sub">
+                {#if url}
+                  <a href={url} target="_blank" rel="noreferrer" class="mono">{url}</a>
+                {:else if !item.running}
+                  {t("ui-app-access-app-stopped")}
+                {:else}
+                  Only on your home network
+                {/if}
+              </div>
+            </div>
+          </div>
+
+          <div class="mode-group" role="radiogroup" aria-label={`Access for ${item.name}`}>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={mode === "home"}
+              class:active={mode === "home"}
+              onclick={() => requestMode(item, "home")}
+            >
+              Home only
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={mode === "tailscale"}
+              class:active={mode === "tailscale"}
+              disabled={!canTailscale && mode !== "tailscale"}
+              onclick={() => requestMode(item, "tailscale")}
+            >
+              Tailscale
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={mode === "public"}
+              class:active={mode === "public"}
+              disabled={!canPublic && mode !== "public"}
+              onclick={() => requestMode(item, "public")}
+            >
+              Public HTTPS
+            </button>
+          </div>
+        </div>
+      {/each}
+    </div>
   {/if}
-  {#if error}<p role="alert">{error}</p>{/if}
+</section>
+
+<Dialog bind:open title={dialogTitle} dismissible={!busy}>
+  <div class="dialog-body">
+    {#if targetMode === "home"}
+      <p>{t("ui-app-access-stop-new-connections-to-this-app")}</p>
+    {:else if targetMode === "public"}
+      <p>
+        {t("ui-app-access-anyone-who-can-reach-the-dashboard")}
+        <span class="mono">{targetApp?.id}.{current?.domain}</span>
+        {t("ui-app-access-to")}
+        <span class="mono">{current?.domain}</span>
+        {t("ui-app-access-with-a-cname-access-starts-when")}
+      </p>
+    {:else}
+      <p>
+        {t("ui-app-access-tailnet-peers-allowed-by-your-access")}
+        {targetApp?.port}{t("ui-app-access-the-app-handles-its-own-sign")}
+      </p>
+    {/if}
+    {#if dialogError}<p class="error" role="alert">{dialogError}</p>{/if}
+  </div>
   {#snippet actions()}
-    <Button disabled={busy} onclick={() => open = false}>{t("ui-certificate-cancel")}</Button>
-    <Button variant={enabled ? "primary" : "destructive"} disabled={busy} onclick={save}>{enabled ? t("ui-app-access-enable") : t("ui-automation-stop")}</Button>
+    <Button disabled={busy} onclick={() => (open = false)}>{t("ui-certificate-cancel")}</Button>
+    {#if certRequiredError && onconfigurecert}
+      <Button
+        variant="primary"
+        disabled={busy}
+        onclick={() => {
+          open = false;
+          onconfigurecert?.();
+        }}
+      >
+        Configure certificate
+      </Button>
+    {:else}
+      <Button variant={targetMode === "home" ? "destructive" : "primary"} disabled={busy} onclick={applyMode}>
+        {targetMode === "home" ? "Set to Home only" : targetMode === "tailscale" ? "Share on Tailscale" : "Publish HTTPS"}
+      </Button>
+    {/if}
   {/snippet}
 </Dialog>
+
 <style>
-  .login, .controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--enz-space-4); }
-  .login { padding: var(--enz-space-6); }
-  .login div { flex: 1 1 210px; min-width: 0; }
-  a { display: block; overflow-wrap: anywhere; }
-  .controls { justify-content: flex-end; }
-  p { overflow-wrap: anywhere; }
-  [role="alert"] { color: var(--enz-error); }
-  @media(max-width: 620px) { .controls { flex-direction: column; align-items: end; } }
+  .feed-card {
+    background: var(--enz-surface);
+    border: 1px solid var(--enz-border);
+    border-radius: var(--enz-shape-card);
+    overflow: hidden;
+  }
+  .card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--enz-space-4);
+    padding: var(--enz-space-7) var(--enz-space-8);
+    border-bottom: 1px solid var(--enz-border);
+  }
+  .card-title {
+    margin: 0;
+    font-size: var(--enz-text-section);
+    font-weight: var(--enz-weight-semibold);
+    color: var(--enz-text);
+    display: inline-flex;
+    align-items: center;
+    gap: var(--enz-space-3);
+  }
+  .head-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--enz-space-3);
+  }
+  .login-banner {
+    display: flex;
+    align-items: center;
+    gap: var(--enz-space-6);
+    padding: var(--enz-space-6) var(--enz-space-8);
+    border-bottom: 1px solid var(--enz-border);
+    background: var(--enz-surface-elevated);
+    flex-wrap: wrap;
+  }
+  .login-banner img {
+    border-radius: var(--enz-radius-md);
+    background: #fff;
+    padding: 4px;
+    flex: none;
+  }
+  .login-copy {
+    flex: 1 1 200px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-2);
+    font-size: var(--enz-text-footnote);
+  }
+  .login-copy p { margin: 0; color: var(--enz-text-muted); }
+  .login-copy a { color: var(--enz-accent); overflow-wrap: anywhere; }
+  .state-row {
+    padding: var(--enz-space-8);
+    color: var(--enz-text-muted);
+    font-size: var(--enz-text-body);
+  }
+  .state-row.error, .error { color: var(--enz-error); }
+  .app-list {
+    display: flex;
+    flex-direction: column;
+  }
+  .app-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--enz-space-6);
+    padding: var(--enz-space-6) var(--enz-space-8);
+    min-height: 58px;
+    box-sizing: border-box;
+    border-top: 1px solid var(--enz-border);
+  }
+  .app-row:first-child { border-top: 0; }
+  .app-info {
+    display: flex;
+    align-items: center;
+    gap: var(--enz-space-5);
+    min-width: 0;
+    flex: 1;
+  }
+  .app-icon {
+    width: 30px;
+    height: 30px;
+    border-radius: var(--enz-radius-md);
+    background: var(--enz-surface-alt);
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    flex: none;
+    color: var(--enz-text-muted);
+  }
+  .app-icon img {
+    width: 28px;
+    height: 28px;
+    object-fit: contain;
+    display: block;
+  }
+  .app-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .app-name {
+    display: flex;
+    align-items: center;
+    gap: var(--enz-space-3);
+    font-size: var(--enz-text-body);
+    font-weight: var(--enz-weight-semibold);
+    color: var(--enz-text);
+  }
+  .app-sub {
+    font-size: var(--enz-text-footnote);
+    color: var(--enz-text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .app-sub a {
+    color: var(--enz-text-muted);
+    text-decoration: none;
+  }
+  .app-sub a:hover {
+    color: var(--enz-accent);
+    text-decoration: underline;
+  }
+  .mono { font-family: var(--enz-font-mono); font-size: var(--enz-text-monospace); }
+  .mode-group {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    border-radius: var(--enz-shape-button-group);
+    background: var(--enz-surface-alt);
+    border: 1px solid var(--enz-border);
+    flex: none;
+  }
+  .mode-group button {
+    border: 0;
+    background: transparent;
+    color: var(--enz-text-muted);
+    font: inherit;
+    font-size: var(--enz-text-footnote);
+    font-weight: var(--enz-weight-medium);
+    height: 26px;
+    padding: 0 var(--enz-space-5);
+    border-radius: var(--enz-shape-button);
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background var(--enz-motion-fast) ease, color var(--enz-motion-fast) ease;
+  }
+  .mode-group button:hover:not(:disabled):not(.active) {
+    color: var(--enz-text);
+  }
+  .mode-group button.active {
+    background: var(--enz-surface);
+    color: var(--enz-text);
+    font-weight: var(--enz-weight-semibold);
+    box-shadow: var(--enz-elevation-1);
+  }
+  .mode-group button:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  .dialog-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-4);
+  }
+  .dialog-body p {
+    margin: 0;
+    color: var(--enz-text-muted);
+    overflow-wrap: anywhere;
+  }
+  @media (max-width: 720px) {
+    .card-head { padding: var(--enz-space-6) var(--enz-space-7); }
+    .app-row {
+      flex-direction: column;
+      align-items: stretch;
+      gap: var(--enz-space-4);
+      padding: var(--enz-space-6) var(--enz-space-7);
+    }
+    .mode-group {
+      width: 100%;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    .mode-group button {
+      padding: 0 var(--enz-space-2);
+      text-align: center;
+      font-size: var(--enz-text-label);
+      height: 28px;
+    }
+  }
 </style>

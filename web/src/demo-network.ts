@@ -1,10 +1,18 @@
-// The network page's demo: two wired connections, a VLAN, and the VPN with
-// a phone, a laptop and a paired computer.
-import type { NetInterface, NetworkOverview, VpnOverview, VpnPeerAdded } from "./lib/api/client";
+// The network page's demo: wired + Wi-Fi interfaces, VLAN, app exposure,
+// ACME certificate + DDNS, 24h traffic history, and WireGuard VPN.
+import type {
+  AppAccess,
+  DashboardCertificate,
+  NetInterface,
+  NetworkOverview,
+  VpnOverview,
+  VpnPeerAdded,
+} from "./lib/api/client";
+import type { HardwareNetworkStatus, TrafficSample } from "./lib/network/network";
 
 const now = Math.floor(Date.now() / 1000);
-const profile = (uuid: string, id: string, method: string, address: string[] = [], gateway = "") => ({
-  uuid, id, kind: "802-3-ethernet", master: "", ipv4Method: method, ipv4Addresses: address, ipv4Gateway: gateway, ipv4Dns: [],
+const profile = (uuid: string, id: string, method: string, address: string[] = [], gateway = "", dns: string[] = []) => ({
+  uuid, id, kind: "802-3-ethernet", master: "", ipv4Method: method, ipv4Addresses: address, ipv4Gateway: gateway, ipv4Dns: dns,
   ipv6Method: "auto", ipv6Addresses: [], ipv6Gateway: "", mac: "",
 });
 const iface = (over: Partial<NetInterface>): NetInterface => ({
@@ -16,16 +24,94 @@ const iface = (over: Partial<NetInterface>): NetInterface => ({
 export const network: NetworkOverview = {
   hostname: "tower",
   interfaces: [
-    iface({ name: "enp1s0", primary: true, addresses: ["192.168.1.20/24", "fd00::5054:ff:fe12:3456/64", "fe80::5054:ff:fe12:3456/64"], gateway4: "192.168.1.1", dns: ["192.168.1.1"], profile: profile("u1", "Wired connection 1", "auto") }),
-    iface({ name: "enp2s0", mac: "52:54:00:12:34:57", speedMbps: 2500, addresses: [], state: "disconnected", carrier: false, profile: profile("u2", "Wired connection 2", "auto") }),
-    iface({ name: "enp3s0", mac: "52:54:00:12:34:58", addresses: [], state: "connected", profile: profile("u3", "Wired connection 3", "auto") }),
-    iface({ name: "enp1s0.20", kind: "vlan", managed: true, speedMbps: null, vlan: { id: 20, parent: "enp1s0" }, addresses: ["192.168.20.2/24"], profile: { ...profile("u4", "enzimOS Server enp1s0.20", "manual", ["192.168.20.2/24"]), kind: "vlan" } }),
+    iface({
+      name: "eno1",
+      primary: true,
+      addresses: ["192.168.1.20/24", "fd00::5054:ff:fe12:3456/64", "fe80::5054:ff:fe12:3456/64"],
+      gateway4: "192.168.1.1",
+      dns: ["1.1.1.1", "9.9.9.9"],
+      profile: profile("u1", "Wired connection 1", "auto", [], "", ["1.1.1.1", "9.9.9.9"]),
+    }),
+    iface({
+      name: "wlp2s0",
+      kind: "wifi",
+      mac: "52:54:00:12:34:57",
+      speedMbps: null,
+      addresses: [],
+      state: "disconnected",
+      carrier: false,
+      profile: null,
+    }),
+    iface({
+      name: "eno1.20",
+      kind: "vlan",
+      managed: true,
+      speedMbps: null,
+      vlan: { id: 20, parent: "eno1" },
+      addresses: ["192.168.20.2/24"],
+      profile: { ...profile("u4", "enzimOS Server eno1.20", "manual", ["192.168.20.2/24"], "192.168.20.1"), kind: "vlan" },
+    }),
   ],
   bridges: [],
   pending: null,
 };
 
-export const networkPending: NetworkOverview = { ...network, pending: { id:"example", remaining:94, what: "address settings of enp1s0", revertAt: now + 94 } };
+export const networkPending: NetworkOverview = {
+  ...network,
+  pending: { id: "example", remaining: 94, what: "address settings of eno1", revertAt: now + 94 },
+};
+
+export const networkAppAccess: AppAccess = {
+  enabled: true,
+  status: "Running",
+  login: null,
+  qr: null,
+  ip: "100.92.14.8",
+  domain: "home.example.com",
+  controlUrl: "https://login.tailscale.com",
+  peerCount: 4,
+  peers: [
+    { name: "anna-laptop", os: "linux", online: true, lastSeen: new Date((now - 45) * 1000).toISOString() },
+    { name: "anna-phone", os: "ios", online: true, lastSeen: new Date((now - 120) * 1000).toISOString() },
+    { name: "living-room-tv", os: "android", online: true, lastSeen: new Date((now - 600) * 1000).toISOString() },
+    { name: "ben-tablet", os: "ios", online: false, lastSeen: new Date((now - 18 * 3600) * 1000).toISOString() },
+  ],
+  apps: [
+    { id: "immich", name: "Immich", running: true, port: 2283, public: true, tailnet: false },
+    { id: "jellyfin", name: "Jellyfin", running: true, port: 8096, public: true, tailnet: false },
+    { id: "vaultwarden", name: "Vaultwarden", running: true, port: 8222, public: false, tailnet: true },
+    { id: "syncthing", name: "Syncthing", running: true, port: 8384, public: false, tailnet: false },
+  ],
+};
+
+export const networkCertificate: DashboardCertificate = {
+  wildcard: true,
+  wildcardActive: true,
+  ddns: true,
+  dns: { checked: now - 180, address: "203.0.113.42", failed: false },
+  domain: "home.example.com",
+  active: "home.example.com",
+  expires: now + 40 * 86400,
+  http: false,
+  method: "cloudflare",
+  failed: false,
+  busy: false,
+  nextRetry: 0,
+};
+
+export const networkHardware: HardwareNetworkStatus = {
+  wifi: ["wlp2s0"],
+  wifiAdapters: [{ device: "wlp2s0", enabled: false, ssid: null }],
+  wired: [{ name: "eno1", enabled: true }],
+};
+
+export const networkTrafficHistory: TrafficSample[] = [
+  14, 18, 16, 24, 38, 42, 39, 46, 54, 49, 44, 51, 47, 56, 48, 45, 52, 46, 43,
+].map((mb, idx, arr) => ({
+  at: now - (arr.length - 1 - idx) * 3600,
+  "Receive B/s": mb * 1_000_000,
+  "Transmit B/s": Math.round(mb * 0.42 * 1_000_000),
+}));
 
 export const vpn: VpnOverview = {
   enabled: true, port: 51820, endpoint: "home.example.net", lanAccess: true, subnet: "10.77.0.0/24", serverAddress: "10.77.0.1",
