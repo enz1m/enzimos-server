@@ -338,6 +338,12 @@ async fn main() -> ExitCode {
         .with(apps::AppRemove(apps.clone()))
         .with(apps::AppControl(apps.clone()))
         .with(apps::AppsWebPorts(apps.clone()))
+        .with(snapshots::DatasetChange {
+            state: storage.clone(),
+        })
+        .with(shares::SmbOptions {
+            state: storage.clone(),
+        })
         .with(snapshots::SnapshotCreate {
             state: storage.clone(),
         })
@@ -414,6 +420,7 @@ async fn main() -> ExitCode {
                 .with(smart::SettingsQuery {
                     state: storage.clone(),
                 })
+                .with(apps::containers::Usage::new(apps.clone()))
                 .with(apps::LogsQuery(apps.clone()))
                 .with(apps::AiTokensQuery(apps.clone()))
                 .with(queries::Snapshots {
@@ -642,6 +649,7 @@ async fn main() -> ExitCode {
             let _ = tokio::task::spawn_blocking(move || {
                 apps::backup::tick(&apps::Apps::system(storage.clone()), unix_now());
                 snapshots::tick(&storage, unix_now());
+                shares::expire_recycle(&storage, unix_now());
                 health::tick(&storage, unix_now());
                 smart::tick(&storage, unix_now());
                 enzimos_server_system::storage::layout::reconcile_members(&storage);

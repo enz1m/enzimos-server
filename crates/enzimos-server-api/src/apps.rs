@@ -21,6 +21,7 @@ pub fn routes() -> Router<AppState> {
         .route("/apps/backup", axum::routing::post(backup))
         .route("/apps/{id}/details", get(details))
         .route("/apps/running", get(running))
+        .route("/apps/usage", get(usage))
         .route("/apps/{id}/icon", get(icon))
         .route("/apps/{id}/screenshots/{index}", get(screenshot))
         .route("/apps/{id}/logs", get(logs))
@@ -185,4 +186,8 @@ async fn screenshot(
         HeaderValue::from_static("private, max-age=3600"),
     );
     Ok(response)
+}
+
+async fn usage(State(state): State<AppState>, _admin: Admin) -> Result<Json<Value>> {
+    Ok(Json(query(&state, "app-usage", json!({})).await?))
 }

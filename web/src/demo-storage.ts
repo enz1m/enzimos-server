@@ -20,6 +20,7 @@ function disk(name: string, model: string, serial: string, size: number, transpo
 }
 
 export const storage: StorageOverview = {
+  multichannel: false,
   disks: [
     disk("nvme0n1", "Samsung SSD 980 PRO 1TB", "S5GXNF0R123456", 1_000_204_886_016, "nvme", { kind: "system" }),
     disk("sda", "WDC WD120EFBX", "5QG4ABCD", 12 * TB, "sata", { kind: "pool", pool: "tank" }),
@@ -77,8 +78,8 @@ export const storage: StorageOverview = {
     },
   ],
   shares: [
-    { name: "media", path: "/srv/pools/tank/media", source: "tank/media", readOnly: false, access: [{ user: "anna", level: "write" }, { user: "ben", level: "read" }], nfs: { clients: ["192.168.1.0/24"], readOnly: false }, previousVersions: true, timeMachine: null, guest: "read" },
-    { name: "photos", path: "/srv/pools/tank/photos", source: "tank/photos", readOnly: false, access: [{ user: "anna", level: "write" }, { user: "ben", level: "write" }], nfs: null, previousVersions: true, timeMachine: { maxBytes: 1000000000000 }, guest: null },
+    { name: "media", path: "/srv/pools/tank/media", source: "tank/media", readOnly: false, access: [{ user: "anna", level: "write" }, { user: "ben", level: "read" }], nfs: { clients: ["192.168.1.0/24"], readOnly: false }, recycleDays: 0, previousVersions: true, timeMachine: null, guest: "read" },
+    { name: "photos", path: "/srv/pools/tank/photos", source: "tank/photos", readOnly: false, access: [{ user: "anna", level: "write" }, { user: "ben", level: "write" }], nfs: null, recycleDays: 0, previousVersions: true, timeMachine: { maxBytes: 1000000000000 }, guest: null },
   ],
 };
 

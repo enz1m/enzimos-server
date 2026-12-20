@@ -1,0 +1,105 @@
+<script lang="ts">
+  import { t } from "../i18n";
+  import { Button, SelectField, TextField } from "../ui";
+  import ChangeDialog from "./ChangeDialog.svelte";
+
+  let {
+    dataset,
+    snapshot,
+    zfs,
+    onchanged,
+  }: {
+    dataset: string;
+    snapshot?: string;
+    zfs: boolean;
+    onchanged: () => void;
+  } = $props();
+  let open = $state(false);
+  let action = $state("");
+  let typed = $state("");
+  let quota = $state("");
+  let compression = $state("");
+  let recordsize = $state("");
+  const object = $derived(snapshot ? dataset + "@" + snapshot : dataset);
+  const destructive = $derived(["delete", "snapshot-delete", "rollback"].includes(action));
+  function start(next: string) {
+    action = next;
+    typed = quota = compression = recordsize = "";
+    open = true;
+  }
+  function request() {
+    if (destructive && typed !== object) return null;
+    if (action === "clone" && !/^[a-z][a-z0-9_-]{0,31}$/.test(typed)) return null;
+    if (action === "properties" && ((!quota && !compression && !recordsize) || (quota && !/^\d+$/.test(quota))))
+      return null;
+    return {
+      operation: "dataset-change",
+      params: {
+        dataset,
+        snapshot,
+        action,
+        ...(destructive
+          ? { confirm: typed }
+          : action === "clone"
+            ? { name: typed }
+            : {
+                ...(quota !== "" ? { quotaGiB: Number(quota) } : {}),
+                ...(compression ? { compression } : {}),
+                ...(recordsize ? { recordsize } : {}),
+              }),
+      },
+    };
+  }
+  const options = (values: string[]) => [
+    { value: "", label: t("ops-keep") },
+    ...values.map((value) => ({ value, label: value })),
+  ];
+</script>
+
+<div class="tools">
+  {#each snapshot ? ["clone", "rollback", "snapshot-delete"] : zfs ? ["properties", "delete"] : ["delete"] as item}
+    <Button variant="ghost" onclick={() => start(item)}>{t("ops-" + item)}</Button>
+  {/each}
+</div>
+{#if action}
+  <ChangeDialog
+    bind:open
+    guard={object}
+    title={t("ops-" + action) + " · " + object}
+    confirm={t("ops-" + action)}
+    done={t("ops-done")}
+    {destructive}
+    {request}
+    ondone={onchanged}
+  >
+    {#snippet form()}
+      {#if destructive}
+        <p>{t("ops-warn-" + action)}</p>
+        <TextField label={t("ops-type", { name: object })} bind:value={typed} />
+      {:else if action === "clone"}
+        <TextField label={t("dataset-name")} bind:value={typed} />
+      {:else}
+        <TextField label={t("ops-quota")} bind:value={quota} hint={t("ops-quota-help")} />
+        <SelectField
+          label={t("ops-compression")}
+          bind:value={compression}
+          options={options(["off", "lz4", "zstd", "gzip"])}
+        />
+        <SelectField
+          label={t("ops-recordsize")}
+          bind:value={recordsize}
+          options={options(["4K", "8K", "16K", "32K", "64K", "128K", "256K", "512K", "1M"])}
+        />
+      {/if}
+    {/snippet}
+  </ChangeDialog>
+{/if}
+
+<style>
+  .tools {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--enz-space-1);
+  }
+</style>

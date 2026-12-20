@@ -33,6 +33,27 @@ pub(crate) fn ensure_no_raw_send(pool: &str) -> Result<(), crate::operation::Ref
     Ok(())
 }
 
+pub(crate) fn check_dataset_change(dataset: &str) -> Result<(), crate::operation::Refusal> {
+    if journal::transaction(|db| {
+        Ok(db.jobs.values().any(|j| {
+            j.source.dataset == dataset
+                && (j.enabled || j.intent.is_some() || !j.pins.is_empty() || !j.retiring.is_empty())
+        }))
+    })
+    .map_err(|_| {
+        crate::operation::Refusal(
+            "replication-unavailable",
+            "Cannot verify replication jobs".into(),
+        )
+    })? {
+        return Err(crate::operation::Refusal(
+            "pool-in-use",
+            "Retire replication for this dataset and wait for cleanup first".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Keep the lease deadline independent of slow ZFS maintenance.
 pub fn expire_leases() {
     pipes::cancel(None, None);

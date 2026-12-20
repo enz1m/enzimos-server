@@ -26,6 +26,8 @@
   let session = $state<Session | null>(null);
   let server = $state("");
   let page = $state("overview");
+  let fileTarget = $state<{share:string;snapshot:import("./lib/api/client").FileSnapshot}>();
+  $effect(()=>{if(page!=="files") fileTarget=undefined});
   let poolTab = $state("pools");
   // Links between pages; "disks" is the pools page's disks.
   function go(next: string) {
@@ -140,7 +142,7 @@
 {:else if view.kind === "unreachable"}
   <p class="center">{t("error-unreachable")}</p>
 {:else if view.kind === "app" && session}
-  <AppShell flush={page === "shares" || (page === "users" && admin)}>
+  <AppShell route={page} flush={page === "shares" || (page === "users" && admin)}>
     {#snippet sidebar()}<Sidebar title={server || t("app-name")} {groups} bind:selected={page} />{/snippet}
     {#snippet trailing()}
       <span class="account">{session?.account.name}</span>
@@ -157,12 +159,12 @@
     {:else if page === "servers" && admin}
       <Servers {server} version={devicesVersion} />
     {:else if page === "files"}
-      <Files />
+      <Files initialShare={fileTarget?.share} initialSnapshot={fileTarget?.snapshot} />
     {:else if page === "users" && !admin}
       <Users account={session.account} admin={false} onchanged={refreshSession} />
       <Access admin={false} />
     {:else if admin}
-      <Workspace {page} account={session.account} {server} onnavigate={go} onaccount={refreshSession} bind:poolTab />
+      <Workspace browse={(share,snapshot)=>{fileTarget={share,snapshot};go("files")}} {page} account={session.account} {server} onnavigate={go} onaccount={refreshSession} bind:poolTab />
     {/if}
   </AppShell>
 {/if}

@@ -686,6 +686,7 @@ fn adopt(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Valu
             nfs: None,
             time_machine: None,
             previous_versions: None,
+            recycle_days: 0,
             guest: None,
         });
     }

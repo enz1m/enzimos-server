@@ -143,3 +143,14 @@ test("draftFromShare, isShareDirty, and buildShareRequest validate edits cleanly
   draft.nfsClients = "0.0.0.0/0";
   assert.equal(buildShareRequest(draft, share), null);
 });
+
+test("recycle retention can be changed and explicitly disabled", () => {
+  const share = {...STORAGE.shares[0], recycleDays:30};
+  const draft = draftFromShare(share, ACCOUNTS, "");
+  assert.equal(draft.recycleDays,"30");
+  draft.recycleDays="366";
+  assert.equal(buildShareRequest(draft,share),null);
+  draft.recycleDays="0";
+  assert.ok(isShareDirty(share,draft,ACCOUNTS));
+  assert.equal(buildShareRequest(draft,share).params.recycleDays,0);
+});

@@ -269,6 +269,7 @@ fn check_share(s: &ShareConfig, users: &[String]) -> Result<ShareConfig, Refusal
         nfs: shares::parse_nfs(&json!({ "nfs": s.nfs }))?,
         time_machine: shares::parse_time_machine(&json!({ "timeMachine": s.time_machine }))?,
         previous_versions: s.previous_versions,
+        recycle_days: s.recycle_days,
         guest: shares::parse_guest(&json!({ "guest": s.guest }))?,
     })
 }
@@ -1521,6 +1522,7 @@ mod tests {
                     nfs: None,
                     time_machine: None,
                     previous_versions: None,
+                    recycle_days: 0,
                     guest: Some(enzimos_server_protocol::ShareLevel::Write),
                 });
                 Ok(())
@@ -1635,6 +1637,7 @@ mod tests {
             nfs: None,
             time_machine: None,
             previous_versions: None,
+            recycle_days: 0,
             guest: None,
         }
     }

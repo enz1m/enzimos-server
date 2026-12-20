@@ -155,7 +155,7 @@ try {
           text: async () => JSON.stringify(ok),
         };
       }
-      const list = {
+      const list = String(_url).endsWith("/apps/usage") ? [] : {
         apps: [sampleApp],
         pools: ["tank"],
         shares: ["media"],

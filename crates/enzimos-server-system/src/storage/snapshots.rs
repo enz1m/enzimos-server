@@ -8,9 +8,11 @@
 //! hours still gets exactly one daily snapshot, and a repeated hour in autumn
 //! counts as its own hour.
 
+mod lifecycle;
 use enzimos_server_protocol::{PoolKind, Snapshot, SnapshotPolicy};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan};
+pub use lifecycle::DatasetChange;
 use serde_json::{Value, json};
 
 use super::state::{Durable, StateFiles};

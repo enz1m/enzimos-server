@@ -76,6 +76,7 @@
       .join(" · ")}
   >
     {#snippet trailing()}
+      {#if d.disk.temperatureCelsius != null}<span>{d.disk.temperatureCelsius} °C</span>{/if}
       {#if burn && !burn.finished}<Badge tone="accent">{t("burn-in-badge-running", { percent: burn.percent })}</Badge>{:else if burn?.result === "failed"}<Badge tone="error">{t("burn-in-badge-failed")}</Badge>{:else if burn?.result === "passed"}<Badge tone="success">{t("burn-in-badge-passed")}</Badge>{:else if burn?.result === "incomplete"}<Badge tone="warning">{t("burn-in-badge-incomplete")}</Badge>{/if}
       {#if showRole && !testing(d)}<Badge>{role.label}</Badge>{/if}
       {#if d.disk.asleep && !(burn && !burn.finished)}<Badge>{t("disk-asleep")}</Badge>{/if}
@@ -86,6 +87,7 @@
 
 <Mounts disks={foreign.filter((d) => !testing(d))} {onchanged} />
 
+{#if !storage.disks.length}<Section><Row icon="hard-drive" title={t("disks-empty")}/></Section>{/if}
 {#if unused.length}
   <Section title={t("disks-unused-title")} description={t("disks-unused-description")}>
     {#each unused as d (d.disk.name)}{@render disk(d, false)}{/each}

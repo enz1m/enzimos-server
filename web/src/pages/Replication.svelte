@@ -3,7 +3,7 @@
   import {onMount} from "svelte";
   import {api} from "../lib/api/client";
   import type {Peer} from "../lib/api/generated/Peer";
-  import {Button,Section,Badge} from "../lib/ui";
+  import {Button,Section,Badge,Dialog,SelectField} from "../lib/ui";
   let {peers}:{peers:Peer[]}=$props();
   type Ref={id:string;peer:string};
   type Job=Ref&{source:{dataset:string;raw:boolean};enabled:boolean;status:string;cron:string;zone:string;lastSuccess:number|null;nextRun:number;missed:number|null;pinned:number;retiring:number;fencePending:boolean};
@@ -25,23 +25,33 @@
   let choice=$state("");
   let selected=$derived(offers.find(o=>o.generation===choice));
   let busy=$state(false);
+  let zfs=$state<Awaited<ReturnType<typeof api.storage>>["pools"]>([]);
+  let asking=$state(false);
+  let pending=$state<{a:string;r:Ref;p?:Point}>();
+  const options=(xs:string[])=>[{label:t("ops-choose"),value:""},...xs.map(value=>({value,label:value}))];
+  const sources=$derived(zfs.flatMap(p=>p.datasets.map(d=>d.name)));
+  async function choices(){
+    try{zfs=(await api.storage()).pools.filter(p=>p.kind==="zfs"&&!p.lockReason)}
+    catch{zfs=[];error=t("ops-storage-unavailable")}
+  }
   let error=$state("");
   let message=$state("");
   let agreed=$state(false);
-  const title=(key:string)=>peers.find(p=>p.id===key)?.name??"Unlinked server";
+  const title=(key:string)=>peers.find(p=>p.id===key)?.name??t("ui-replication-unlinked-server");
   const date=(n:number)=>new Date(n*1000).toLocaleString();
   async function refresh(){data=await send<Inventory>({action:"list"});}
   onMount(()=>{
-    void refresh().catch(()=>error="Replication status is unavailable.");
-    const interval=setInterval(()=>{if(!busy&&mode==="list")void refresh().catch(()=>error="Replication status is unavailable.");},10000);
+    void refresh().catch(()=>error=t("ui-replication-replication-status-is-unavailable"));
+    const interval=setInterval(()=>{if(!busy&&mode==="list")void refresh().catch(()=>error=t("ui-replication-replication-status-is-unavailable"));},10000);
     return ()=>clearInterval(interval);
   });
   async function run(fn:()=>Promise<void>){
     if(busy)return;
     busy=true;error=message="";
-    try{await fn();}catch(e){error=e instanceof Error?e.message:"Replication request failed.";}finally{busy=false;}
+    try{await fn();}catch(e){error=e instanceof Error?e.message:t("ui-replication-replication-request-failed");}finally{busy=false;}
   }
   function edit(next:typeof mode){
+    if(next!=="list")void choices();
     agreed=false;pin=choice=dataset=pool=error=message="";
     peer=peers[0]?.id??"";offers=[];mode=next;
   }
@@ -52,74 +62,84 @@
     else return;
     edit("list");await refresh();
   }
-  async function action(a:string,r:Ref,p?:Point){
-    if(a==="prune"&&!confirm("Permanently remove recovery point "+p?.guid+" on this server?"))return;
-    if(a==="retire"&&!confirm("Stop replication and release the temporary source snapshots? A new target will be required."))return;
+  async function action(a:string,r:Ref,p?:Point,approved=false){
+    if(!approved && ["prune","retire","revoke"].includes(a)){pending={a,r,p};asking=true;return}
     const out=await send<{clone?:string}|null>({action:a,id:r.id,peer:r.peer,point:p?.id,guid:p?.guid,confirmed:a==="prune"});
-    if(out?.clone)message="Created isolated, unmounted clone "+out.clone+". Review its keys, accounts and ACLs locally before exporting any data.";
+    if(out?.clone)message=t("ui-replication-created-isolated-unmounted-clone-name-review-its",{name:out.clone});
     await refresh();
   }
 </script>
 
-<Section title="ZFS replication">
+<Section title={t("ui-replication-zfs-replication")}>
  <div class="panel">
   {#if error}<p role="alert">{error}</p>{/if}
   {#if message}<p role="status">{message}</p>{/if}
   {#if mode==="list"}
-    <p>Send snapshots of one dedicated ZFS filesystem to a linked server. The receiving owner chooses which recovery points to keep.</p>
+    <p>{t("ui-replication-send-snapshots-of-one-dedicated-zfs")}</p>
     <p>{t("workload-replication")}</p>
-    <div class="line"><Button disabled={!peers.length||busy} onclick={()=>edit("source")}>Schedule a send</Button><Button disabled={!peers.length||busy} onclick={()=>edit("accept")}>Receive snapshots</Button></div>
+    <div class="line"><Button disabled={!peers.length||busy} onclick={()=>edit("source")}>{t("ui-replication-schedule-a-send")}</Button><Button disabled={!peers.length||busy} onclick={()=>edit("accept")}>{t("ui-replication-receive-snapshots")}</Button></div>
     {#each data.jobs as j (j.id)}
       <article>
         <h3>{j.source.dataset} → {title(j.peer)}</h3>
-        <Badge>{j.source.raw?"Encrypted raw send":"TLS transfer"}</Badge>
-        <p>{j.status}{j.fencePending?" · Awaiting receiver confirmation":""}</p>
-        <p>{j.cron} · {j.zone} · {j.pinned} held · {j.retiring} pending cleanup</p>
-        {#if j.enabled}<p>Next run · {date(j.nextRun)}</p>{/if}
-        {#if j.missed}<p>Skipped scheduled run · {date(j.missed)}. Missed runs are not replayed.</p>{/if}
-        <p>Last success · {j.lastSuccess?date(j.lastSuccess):"Never"}{j.lastSuccess?" · "+Math.max(0,Math.floor((Date.now()/1000-j.lastSuccess)/60))+" min ago":""}</p>
-        {#if j.enabled}<div class="line"><Button disabled={busy} onclick={()=>run(()=>action("run",j))}>Run now</Button><Button disabled={busy} onclick={()=>run(()=>action("retire",j))}>Retire job</Button></div>{/if}
+        <Badge>{j.source.raw?t("ui-replication-encrypted-raw-send"):t("ui-replication-tls-transfer")}</Badge>
+        <p>{j.status}{j.fencePending?" "+t("ui-replication-awaiting-receiver-confirmation"):""}</p>
+        <p>{j.cron} · {j.zone} · {j.pinned} {t("ui-replication-held")} {j.retiring} {t("ui-replication-pending-cleanup")}</p>
+        {#if j.enabled}<p>{t("ui-replication-next-run")} {date(j.nextRun)}</p>{/if}
+        {#if j.missed}<p>{t("ui-replication-skipped-scheduled-run")} {date(j.missed)}{t("ui-replication-missed-runs-are-not-replayed")}</p>{/if}
+        <p>{t("ui-replication-last-success")} {j.lastSuccess?date(j.lastSuccess):t("ui-replication-never")}{j.lastSuccess?" · "+Math.max(0,Math.floor((Date.now()/1000-j.lastSuccess)/60))+" "+t("ui-replication-min-ago"):""}</p>
+        {#if j.enabled}<div class="line"><Button disabled={busy} onclick={()=>run(()=>action("run",j))}>{t("ui-replication-run-now")}</Button><Button disabled={busy} onclick={()=>run(()=>action("retire",j))}>{t("ui-replication-retire-job")}</Button></div>{/if}
       </article>
     {/each}
     {#each data.targets as r (r.id)}
       <article>
         <h3>{title(r.peer)} · {r.dataset} → {r.pool}</h3>
-        <p>{r.raw?"Source encryption preserved":"TLS transfer"} · {r.quota/2**30} GiB limit · {r.points.length} verified</p>
-        <p>{r.cleanup?"Cleanup pending":r.partial?"Uncommitted transfer":r.enabled?"Receiving enabled":"Revoked"}</p>
-        {#if r.expires}<p>Uncommitted transfer expires {date(r.expires)}</p>{/if}
-        {#if r.enabled}<Button disabled={busy} onclick={()=>run(()=>action("revoke",r))}>Revoke access</Button>{/if}
-        <details><summary>Recovery points</summary>
+        <p>{r.raw?t("ui-replication-source-encryption-preserved"):t("ui-replication-tls-transfer")} · {r.quota/2**30} {t("ui-replication-gib-limit")} {r.points.length} {t("ui-replication-verified")}</p>
+        <p>{r.cleanup?t("ui-replication-cleanup-pending"):r.partial?t("ui-replication-uncommitted-transfer"):r.enabled?t("ui-replication-receiving-enabled"):t("ui-replication-revoked")}</p>
+        {#if r.expires}<p>{t("ui-replication-uncommitted-transfer-expires")} {date(r.expires)}</p>{/if}
+        {#if r.enabled}<Button disabled={busy} onclick={()=>run(()=>action("revoke",r))}>{t("ui-replication-revoke-access")}</Button>{/if}
+        <details><summary>{t("ui-replication-recovery-points")}</summary>
           {#each r.points as p,i (p.id)}
             <div class="line"><span>{date(p.created)} · {p.guid}</span>
-            <Button disabled={busy} onclick={()=>run(()=>action("clone",r,p))}>Create isolated clone</Button>
-            {#if i+2<r.points.length}<Button disabled={busy||r.partial} onclick={()=>run(()=>action("prune",r,p))}>Prune</Button>{/if}</div>
+            <Button disabled={busy} onclick={()=>run(()=>action("clone",r,p))}>{t("ui-replication-create-isolated-clone")}</Button>
+            {#if i+2<r.points.length}<Button disabled={busy||r.partial} onclick={()=>run(()=>action("prune",r,p))}>{t("ui-replication-prune")}</Button>{/if}</div>
           {/each}
-          <p>Keep at least two verified points. Clones and holds can prevent pruning.</p>
+          <p>{t("ui-replication-keep-at-least-two-verified-points")}</p>
         </details>
       </article>
     {/each}
   {:else}
-    <label>Linked server<select bind:value={peer} onchange={()=>{pin=choice="";offers=[];agreed=false;}}>{#each peers as p}<option value={p.id}>{p.name}</option>{/each}</select></label>
+    <label>{t("ui-replication-linked-server")}<select bind:value={peer} onchange={()=>{pin=choice="";offers=[];agreed=false;}}>{#each peers as p}<option value={p.id}>{p.name}</option>{/each}</select></label>
     {#if mode==="source"}
-      <label>Dedicated filesystem<input bind:value={dataset} placeholder="tank/photos"/></label>
-      <div class="line"><label>Five-field cron<input bind:value={cron}/></label><label>Time zone<input bind:value={zone}/></label></div>
-      <p>Choose a managed leaf filesystem with a finite ZFS quota. Set the quota when creating a dataset in Storage. All contents travel over mutual TLS. Encrypted datasets use raw sends. Keep your own recovery key.</p>
-      <p>The destination owner must accept this offer. At most two temporary snapshots are held for seven days, subject to a 10 GiB snapshot budget, 85% pool fullness and at least 10 GiB free. A safety stop may require a new full send.</p>
+      <SelectField label={t("ops-source")} bind:value={dataset} options={options(sources)} hint={sources.length?"":t("ops-no-zfs")} />
+      <div class="line"><label>{t("ui-replication-five-field-cron")}<input bind:value={cron}/></label><label>{t("ui-automation-time-zone")}<input bind:value={zone}/></label></div>
+      <p>{t("ui-replication-choose-a-managed-leaf-filesystem-with")}</p>
+      <p>{t("ui-replication-the-destination-owner-must-accept-this")}</p>
     {:else}
-      <Button disabled={busy} onclick={()=>run(async()=>{offers=await send<Offer[]>({action:"offers",peer});choice=offers[0]?.generation??"";if(!choice)message="No pending offers.";})}>Load offers</Button>
+      <Button disabled={busy} onclick={()=>run(async()=>{offers=await send<Offer[]>({action:"offers",peer});choice=offers[0]?.generation??"";if(!choice)message="No pending offers.";})}>{t("ui-replication-load-offers")}</Button>
       {#if selected}
-        <label>Source<select bind:value={choice}>{#each offers as o}<option value={o.generation}>{o.dataset} · {o.datasetGuid}</option>{/each}</select></label>
-        <p>{selected.raw?"Encrypted raw stream. Recovery needs the independent source key.":"TLS protects transfer. The receiving pool determines encryption at rest."}</p>
-        <div class="line"><label>Destination ZFS pool<input bind:value={pool}/></label><label>Quota including snapshots (GiB)<input type="number" min="1" bind:value={quotaGiB}/></label></div>
-        <p>Incoming data stays unmounted and unshared. Deleting source files changes future snapshots. Previously verified points remain until you prune them here.</p>
+        <label>{t("ui-custom-apps-source")}<select bind:value={choice}>{#each offers as o}<option value={o.generation}>{o.dataset} · {o.datasetGuid}</option>{/each}</select></label>
+        <p>{selected.raw?t("ui-replication-encrypted-raw-stream-recovery-needs-the"):t("ui-replication-tls-protects-transfer-the-receiving-pool")}</p>
+        <div class="line"><SelectField label={t("ops-target")} bind:value={pool} options={options(zfs.map(p=>p.name))} hint={zfs.length?"":t("ops-no-zfs")} /><label>{t("ui-replication-quota-including-snapshots-gib")}<input type="number" min="1" bind:value={quotaGiB}/></label></div>
+        <p>{t("ui-replication-incoming-data-stays-unmounted-and-unshared")}</p>
       {/if}
     {/if}
-    <label>Remote console SHA-256 fingerprint<input autocomplete="off" bind:value={pin}/></label>
-    <label class="line"><input type="checkbox" bind:checked={agreed}/> I checked the fingerprint at {title(peer)} and approve this data transfer.</label>
-    <div class="line"><Button disabled={busy} onclick={()=>edit("list")}>Cancel</Button><Button variant="primary" disabled={busy||!agreed||!pin||!peer||(mode==="accept"?!selected||!pool:!dataset)} onclick={()=>run(save)}>{mode==="source"?"Offer replication":"Approve receive"}</Button></div>
+    <label>{t("ui-replication-remote-console-sha-256-fingerprint")}<input autocomplete="off" bind:value={pin}/></label>
+    <label class="line"><input type="checkbox" bind:checked={agreed}/> {t("ui-replication-i-checked-the-fingerprint-at")} {title(peer)} {t("ui-replication-and-approve-this-data-transfer")}</label>
+    <div class="line"><Button disabled={busy} onclick={()=>edit("list")}>{t("ui-certificate-cancel")}</Button><Button variant="primary" disabled={busy||!agreed||!pin||!peer||(mode==="accept"?!selected||!pool:!dataset)} onclick={()=>run(save)}>{mode==="source"?t("ui-replication-offer-replication"):t("ui-replication-approve-receive")}</Button></div>
   {/if}
  </div>
 </Section>
+<Dialog bind:open={asking} title={t("ops-review")}>
+  {#if pending}<p>{t("ops-"+pending.a,{point:pending.p?.guid??""})}</p>{/if}
+  {#snippet actions()}
+    <Button autofocus onclick={()=>asking=false}>{t("cancel")}</Button>
+    <Button variant="destructive" disabled={busy} onclick={()=>{
+      const choice=pending;
+      asking=false;
+      if(choice)void run(()=>action(choice.a,choice.r,choice.p,true));
+    }}>{t("ops-confirm")}</Button>
+  {/snippet}
+</Dialog>
 <style>
  .panel{padding:var(--enz-space-4);display:grid;gap:var(--enz-space-3)}
  .line{display:flex;align-items:center;gap:var(--enz-space-3);flex-wrap:wrap}

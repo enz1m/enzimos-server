@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "../i18n";
   import { onMount } from "svelte";
   import { api, type DashboardCertificate } from "../api/client";
   import { describe } from "../errors";
@@ -21,8 +22,8 @@
   let accepted = $state(false);
   const methods = $derived([
     { value: "cloudflare", label: "Cloudflare DNS" },
-    { value: "rfc2136", label: "Dynamic DNS (RFC 2136)" },
-    ...(status?.http ? [{ value: "http", label: "HTTP on port 80" }] : []),
+    { value: "rfc2136", label: t("ui-certificate-dynamic-dns-rfc-2136") },
+    ...(status?.http ? [{ value: "http", label: t("ui-certificate-http-on-port-80") }] : []),
   ]);
   const pending = $derived(status?.busy || (status?.domain && !status.failed && (status.active !== status.domain || (status.wildcard && !status.wildcardActive))));
   const ready = $derived(accepted && domain.trim() && email.trim() && (method === "http" || secret.trim()) &&
@@ -76,68 +77,68 @@
 </script>
 
 {#if status}
-  <Section title="Dashboard certificate" description="Use a domain you own for trusted HTTPS. Your private address and paired devices keep working.">
-    <Row icon="shield" title={status.active ?? "Private certificate"}
-      subtitle={status.active && status.expires ? "Let’s Encrypt · Renews automatically · Expires " + new Date(status.expires * 1000).toLocaleDateString() : "Trust the server’s private CA on each browser or set up a public certificate."}>
+  <Section title={t("ui-certificate-dashboard-certificate")} description={t("ui-certificate-use-a-domain-you-own-for")}>
+    <Row icon="shield" title={status.active ?? t("ui-certificate-private-certificate")}
+      subtitle={status.active && status.expires ? t("ui-certificate-let-s-encrypt-renews-automatically-expires")+" " + new Date(status.expires * 1000).toLocaleDateString() : t("ui-certificate-trust-the-server-s-private-ca")}>
       {#snippet trailing()}
-        {#if status!.active}<Badge tone="success">Trusted</Badge>{/if}
-        <Button disabled={status!.busy} onclick={() => configure(false)}>{status!.domain ? "Change" : "Set up"}</Button>
+        {#if status!.active}<Badge tone="success">{t("ui-certificate-trusted")}</Badge>{/if}
+        <Button disabled={status!.busy} onclick={() => configure(false)}>{status!.domain ? t("ui-certificate-change") : t("ui-certificate-set-up")}</Button>
       {/snippet}
     </Row>
     {#if status.domain}
-      <Row icon="globe" title={pending ? "Verifying " + status.domain : status.failed ? "Could not verify " + status.domain : "Domain verification"}
-        subtitle={status.failed ? "Check DNS or port 80. Next retry " + new Date(status.nextRetry * 1000).toLocaleString() : methods.find(m => m.value === status?.method)?.label}>
-        {#snippet trailing()}<Button disabled={status!.busy} onclick={() => configure(true)}>Use private CA</Button>{/snippet}
+      <Row icon="globe" title={pending ? t("ui-certificate-verifying")+" " + status.domain : status.failed ? t("ui-certificate-could-not-verify")+" " + status.domain : t("ui-certificate-domain-verification")}
+        subtitle={status.failed ? t("ui-certificate-check-dns-or-port-80-next")+" " + new Date(status.nextRetry * 1000).toLocaleString() : methods.find(m => m.value === status?.method)?.label}>
+        {#snippet trailing()}<Button disabled={status!.busy} onclick={() => configure(true)}>{t("ui-certificate-use-private-ca")}</Button>{/snippet}
       </Row>
       {#if status.wildcard}
-        <Row icon="globe" title={"*." + status.domain} subtitle={status.wildcardActive ? "Wildcard ready. Publish individual apps in Network." : "Waiting for wildcard verification."} />
+        <Row icon="globe" title={"*." + status.domain} subtitle={status.wildcardActive ? t("ui-certificate-wildcard-ready-publish-individual-apps-in") : t("ui-certificate-waiting-for-wildcard-verification")} />
       {/if}
       {#if status.ddns}
-        <Row icon="network" title="Dynamic DNS" subtitle={status.dns.failed ? "Update failed. Retrying automatically." : status.dns.address ?? "Checking external IPv4 address…"}
-          detail={status.dns.checked ? "Last checked " + new Date(status.dns.checked * 1000).toLocaleString() : undefined} />
+        <Row icon="network" title={t("ui-certificate-dynamic-dns")} subtitle={status.dns.failed ? t("ui-certificate-update-failed-retrying-automatically") : status.dns.address ?? t("ui-certificate-checking-external-ipv4-address")}
+          detail={status.dns.checked ? t("ui-certificate-last-checked")+" " + new Date(status.dns.checked * 1000).toLocaleString() : undefined} />
       {/if}
     {/if}
   </Section>
 {/if}
 
-<Dialog bind:open title={disable ? "Use the private CA?" : "Trusted HTTPS"} dismissible={!saving}>
+<Dialog bind:open title={disable ? t("ui-certificate-use-the-private-ca") : t("ui-certificate-trusted-https")} dismissible={!saving}>
   <div class="form">
     {#if disable}
-      <p>Stop renewal and dynamic DNS, withdraw public apps and remove the saved DNS credentials. Open the dashboard at its local address before switching. Browsers may warn at the public address.</p>
+      <p>{t("ui-certificate-stop-renewal-and-dynamic-dns-withdraw")}</p>
     {:else}
-      <p>Let’s Encrypt publishes the domain in public certificate logs. This setting does not open ports or change firewall rules.</p>
+      <p>{t("ui-certificate-let-s-encrypt-publishes-the-domain")}</p>
       {#if status?.domain && status.method !== "http"}
-        <label><input type="checkbox" bind:checked={reuse} onchange={() => { domain = status?.domain ?? ""; method = status?.method ?? "cloudflare"; secret = ""; }} /> Use saved DNS credentials for {status.domain}</label>
+        <label><input type="checkbox" bind:checked={reuse} onchange={() => { domain = status?.domain ?? ""; method = status?.method ?? "cloudflare"; secret = ""; }} /> {t("ui-certificate-use-saved-dns-credentials-for")} {status.domain}</label>
       {/if}
       {#if !reuse}
-      <TextField label="Dashboard domain" placeholder="home.example.com" bind:value={domain} />
-      <TextField label="Account email" type="email" placeholder="owner@example.com" bind:value={email} />
-      <div class="method">Verify ownership<Select label="Verification method" options={methods} bind:value={method} onchange={() => secret = ""} /></div>
+      <TextField label={t("ui-certificate-dashboard-domain")} placeholder={t("ui-certificate-home-example-com")} bind:value={domain} />
+      <TextField label={t("ui-certificate-account-email")} type="email" placeholder={t("ui-certificate-owner-example-com")} bind:value={email} />
+      <div class="method">{t("ui-certificate-verify-ownership")}<Select label={t("ui-certificate-verification-method")} options={methods} bind:value={method} onchange={() => secret = ""} /></div>
       {#if method === "cloudflare"}
-        <TextField label="Cloudflare API token" type="password" autocomplete="new-password" bind:value={secret}
-          hint="Allow Zone Read and DNS Edit for this zone only. Credentials are encrypted on this server." />
+        <TextField label={t("ui-certificate-cloudflare-api-token")} type="password" autocomplete="new-password" bind:value={secret}
+          hint={t("ui-certificate-allow-zone-read-and-dns-edit")} />
       {:else if method === "rfc2136"}
-        <TextField label="DNS update server" placeholder="ns.example.com:53" bind:value={nameserver} />
-        <TextField label="TSIG key name" placeholder="acme.example.com." bind:value={keyName} />
-        <TextField label="TSIG secret" type="password" autocomplete="new-password" bind:value={secret}
-          hint="Allow the challenge TXT record and, for dynamic DNS only, the dashboard A record. Use HMAC-SHA256." />
+        <TextField label={t("ui-certificate-dns-update-server")} placeholder={t("ui-certificate-ns-example-com-53")} bind:value={nameserver} />
+        <TextField label={t("ui-certificate-tsig-key-name")} placeholder={t("ui-certificate-acme-example-com")} bind:value={keyName} />
+        <TextField label={t("ui-certificate-tsig-secret")} type="password" autocomplete="new-password" bind:value={secret}
+          hint={t("ui-certificate-allow-the-challenge-txt-record-and")} />
       {:else}
-        <p>Public DNS must point to this server. Port 80 must already reach the HTTP redirect listener.</p>
+        <p>{t("ui-certificate-public-dns-must-point-to-this")}</p>
       {/if}
       {/if}
       {#if method !== "http"}
-        <label><input type="checkbox" bind:checked={wildcard} /> Include a wildcard for app subdomains</label>
-        <label><input type="checkbox" bind:checked={ddns} /> Update this domain’s IPv4 address automatically</label>
-        {#if ddns}<p>Checks ipify every five minutes and replaces the dashboard A record. Use a dedicated hostname with a single A record. Stopping updates leaves the last record in place.</p>{/if}
+        <label><input type="checkbox" bind:checked={wildcard} /> {t("ui-certificate-include-a-wildcard-for-app-subdomains")}</label>
+        <label><input type="checkbox" bind:checked={ddns} /> {t("ui-certificate-update-this-domain-s-ipv4-address")}</label>
+        {#if ddns}<p>{t("ui-certificate-checks-ipify-every-five-minutes-and")}</p>{/if}
       {/if}
-      {#if !reuse}<label><input type="checkbox" bind:checked={accepted} /> I accept the <a href="https://letsencrypt.org/repository/" target="_blank" rel="noreferrer">Let’s Encrypt subscriber agreement</a>.</label>{/if}
+      {#if !reuse}<label><input type="checkbox" bind:checked={accepted} /> {t("ui-certificate-i-accept-the")} <a href="https://letsencrypt.org/repository/" target="_blank" rel="noreferrer">{t("ui-certificate-let-s-encrypt-subscriber-agreement")}</a>.</label>{/if}
     {/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
   </div>
   {#snippet actions()}
-    <Button disabled={saving} onclick={() => open = false}>Cancel</Button>
+    <Button disabled={saving} onclick={() => open = false}>{t("ui-certificate-cancel")}</Button>
     <Button variant={disable ? "destructive" : "primary"} disabled={saving || (!disable && !reuse && !ready)} onclick={save}>
-      {disable ? "Use private CA" : reuse ? "Save DNS options" : "Request certificate"}
+      {disable ? t("ui-certificate-use-private-ca") : reuse ? t("ui-certificate-save-dns-options") : t("ui-certificate-request-certificate")}
     </Button>
   {/snippet}
 </Dialog>

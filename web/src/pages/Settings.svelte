@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { Segmented } from "../lib/ui";
+  let category = $state("general");
   import { onMount, untrack } from "svelte";
   import { api } from "../lib/api/client";
   import type { AiStatus } from "../lib/api/generated/AiStatus";
@@ -144,6 +146,12 @@
 
 <PageHeader title={t("settings-title")} description={t("settings-description")} />
 
+<div class="categories">
+  <Segmented label={t("settings-title")} bind:value={category} options={[
+    {value:"general",label:t("ops-general")},{value:"access",label:t("ops-access")},{value:"services",label:t("nav-apps")},{value:"maintenance",label:t("settings-maintenance")}
+  ]} />
+</div>
+{#if category==="general"}
 <Section>
   {#if error}
     <Row icon="triangle-alert" title={t("settings-unavailable")} subtitle={error} />
@@ -156,9 +164,7 @@
   {/if}
 </Section>
 
-<Access admin />
 
-<Certificate />
 
 {#if showUpdates}<Updates {...updates} />{/if}
 
@@ -168,10 +174,16 @@
 
 <DiskChecks {...diskChecks} />
 
+{:else if category==="access"}
+<Access admin />
+<Certificate />
+<SshAccess />
+<AutomationAccess />
 {#if settings?.bootSecurity}
   <BootSecurity boot={settings.bootSecurity} onchanged={() => load().then((s) => (settings = s)).catch(() => {})} />
 {/if}
 
+{:else if category==="services"}
 {#if plain !== null}
   <Section title={t("settings-apps-title")}>
     <Row icon="globe" title={t("settings-plain-ports")} subtitle={t("settings-plain-ports-hint", { server: server || "server" })}>
@@ -196,8 +208,7 @@
   </Section>
 {/if}
 
-<SshAccess />
-<AutomationAccess />
+{:else}
 <CloudBackup />
 <Section title={t("settings-maintenance")} description={t("settings-maintenance-description")}>
   <Row icon="scroll-text" title={t("settings-logs")} subtitle={t("settings-logs-hint")}>
@@ -218,6 +229,7 @@
   </Row>
 </Section>
 
+{/if}
 <ChangeDialog
   bind:open={powerOpen}
   title={t(`settings-${power}-title`, { server: server || "server" })}
@@ -251,6 +263,7 @@
 />
 
 <style>
+ .categories { overflow:auto; flex:none; }
   .log-tools { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--enz-space-6); margin-bottom: var(--enz-space-5); }
   .log-tools .search { flex: 1; min-width: 220px; }
   .logs { margin: 0; max-height: 65vh; overflow: auto; padding: var(--enz-space-5); border-radius: var(--enz-shape-row); background: var(--enz-surface-alt); color: var(--enz-text); font-family: var(--enz-font-mono); font-size: var(--enz-text-footnote); white-space: pre-wrap; word-break: break-all; }

@@ -15,6 +15,7 @@ export type ShareDraft = {
   levels: Record<string, string>;
   anyone: string;
   previousVersions: boolean;
+  recycleDays: string;
   tmOn: boolean;
   tmLimit: string;
   nfsOn: boolean;
@@ -160,6 +161,7 @@ export function draftFromShare(share: Share | null, accounts: Account[], default
     ),
     anyone: share?.guest ?? "none",
     previousVersions: share?.previousVersions ?? true,
+    recycleDays: String(share?.recycleDays ?? 0),
     tmOn: !!share?.timeMachine,
     tmLimit: share?.timeMachine?.maxBytes ? String(Math.round(Number(share.timeMachine.maxBytes) / 1e9)) : "",
     nfsOn: !!share?.nfs,
@@ -171,6 +173,7 @@ export function draftFromShare(share: Share | null, accounts: Account[], default
 export function isShareDirty(share: Share, draft: ShareDraft, accounts: Account[]): boolean {
   const base = draftFromShare(share, accounts, share.source);
   if (draft.anyone !== base.anyone) return true;
+  if (draft.recycleDays !== base.recycleDays) return true;
   if (draft.previousVersions !== base.previousVersions) return true;
   if (draft.tmOn !== base.tmOn) return true;
   if (draft.tmOn && draft.tmLimit.trim() !== base.tmLimit.trim()) return true;
@@ -198,6 +201,7 @@ export function buildShareRequest(
     return { operation: "share-set", params: { name: draft.name, access, guest } };
   }
   const clients = parseNfsClients(draft.nfsClients);
+  if (!/^\d{1,3}$/.test(draft.recycleDays ?? "0") || Number(draft.recycleDays)>365) return null;
   if (draft.nfsOn && !nfsClientsValid(clients)) return null;
   if (draft.tmOn && (!timeMachineLimitValid(draft.tmLimit) || !Object.values(draft.levels).includes("write"))) {
     return null;
@@ -216,6 +220,7 @@ export function buildShareRequest(
           nfs,
           timeMachine,
           previousVersions: draft.previousVersions,
+          ...(Number(draft.recycleDays) || editing?.recycleDays ? {recycleDays:Number(draft.recycleDays)} : {}),
           guest,
         },
       }

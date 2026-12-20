@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "../i18n";
   import { onMount } from "svelte";
   import { api, type AppAccess, type RemoteApp } from "../api/client";
   import { describe } from "../errors";
@@ -13,8 +14,8 @@
   let app = $state<RemoteApp>();
   let enabled = $state(false);
   let connected = $derived(current?.status === "Running");
-  let title = $derived(action === "tailscale" ? (enabled ? "Connect Tailscale" : "Disconnect Tailscale") :
-    (enabled ? "Share " : "Stop sharing ") + app?.name + (action === "public" ? " over HTTPS" : " on Tailscale"));
+  let title = $derived(action === "tailscale" ? (enabled ? t("ui-app-access-connect-tailscale") : t("ui-app-access-disconnect-tailscale")) :
+    (enabled ? t("ui-custom-apps-share")+" " : t("ui-app-access-stop-sharing")+" ") + app?.name + (action === "public" ? " · HTTPS" : " · Tailscale"));
 
   async function refresh() {
     try {
@@ -50,19 +51,19 @@
   }
 </script>
 
-<Section title="Tailscale" description="Connect this server to your tailnet. Each app stays private until you choose to share it.">
+<Section title="Tailscale" description={t("ui-app-access-connect-this-server-to-your-tailnet")}>
   {#if current}
-    <Row icon="key-round" title={connected ? "Connected" : current.enabled ? "Connecting to Tailscale" : "Tailscale is off"}
-      subtitle={current.enabled ? current.ip ?? (current.login ? "Finish signing in below." : "Waiting for the Tailscale node…") : "Use the built-in client without changing host DNS or firewall rules."}>
+    <Row icon="key-round" title={connected ? t("ui-app-access-connected") : current.enabled ? t("ui-app-access-connecting-to-tailscale") : t("ui-app-access-tailscale-is-off")}
+      subtitle={current.enabled ? current.ip ?? (current.login ? t("ui-app-access-finish-signing-in-below") : t("ui-app-access-waiting-for-the-tailscale-node")) : t("ui-app-access-use-the-built-in-client-without")}>
       {#snippet trailing()}
-        {#if !connected && !current?.login}<Button onclick={() => confirm("tailscale", true)}>{current?.enabled ? "Retry login" : "Set up"}</Button>{/if}
-        {#if current?.enabled}<Button onclick={() => confirm("tailscale", false)}>Disconnect</Button>{/if}
+        {#if !connected && !current?.login}<Button onclick={() => confirm("tailscale", true)}>{current?.enabled ? t("ui-app-access-retry-login") : t("ui-certificate-set-up")}</Button>{/if}
+        {#if current?.enabled}<Button onclick={() => confirm("tailscale", false)}>{t("ui-app-access-disconnect")}</Button>{/if}
       {/snippet}
     </Row>
     {#if current.login}
       <div class="login">
-        {#if current.qr}<img src={"data:image/svg+xml;utf8," + encodeURIComponent(current.qr)} alt="Scan to sign in to Tailscale" width="148" height="148" />{/if}
-        <div>Scan the code or open this private sign-in link.
+        {#if current.qr}<img src={"data:image/svg+xml;utf8," + encodeURIComponent(current.qr)} alt={t("ui-app-access-scan-to-sign-in-to-tailscale")} width="148" height="148" />{/if}
+        <div>{t("ui-app-access-scan-the-code-or-open-this")}
           <a href={current.login} target="_blank" rel="noreferrer">{current.login}</a>
         </div>
       </div>
@@ -71,41 +72,41 @@
   {#if !open && error}<p role="alert">{error}</p>{/if}
 </Section>
 {#if current}
-  <Section title="App access" description="Public HTTPS uses the dashboard listener. Tailscale Serve uses the app’s port inside the encrypted tailnet.">
+  <Section title={t("ui-app-access-app-access")} description={t("ui-app-access-public-https-uses-the-dashboard-listener")}>
     {#if !current.domain}
-      <Row title="Enable a wildcard certificate for public HTTPS" subtitle="Choose a DNS provider under Dashboard certificate.">
-        {#snippet trailing()}<Button onclick={() => onnavigate?.("settings")}>Settings</Button>{/snippet}
+      <Row title={t("ui-app-access-enable-a-wildcard-certificate-for-public")} subtitle={t("ui-app-access-choose-a-dns-provider-under-dashboard")}>
+        {#snippet trailing()}<Button onclick={() => onnavigate?.("settings")}>{t("ui-app-access-settings")}</Button>{/snippet}
       </Row>
     {/if}
     {#each current.apps as item (item.id)}
-      <Row icon="globe" title={item.name} subtitle={!item.running ? "App stopped" : item.public && current.domain ? "https://" + item.id + "." + current.domain : "Public HTTPS off"}
+      <Row icon="globe" title={item.name} subtitle={!item.running ? t("ui-app-access-app-stopped") : item.public && current.domain ? "https://" + item.id + "." + current.domain : t("ui-app-access-public-https-off")}
         detail={item.tailnet && current.ip && item.running ? "http://" + current.ip + ":" + item.port : undefined}>
         {#snippet trailing()}
           <div class="controls">
-            <Button disabled={!item.public && (!item.running || !current?.domain)} onclick={() => confirm("public", !item.public, item)}>{item.public ? "Stop HTTPS" : "Share HTTPS"}</Button>
-            <Button disabled={!item.tailnet && (!item.running || !connected)} onclick={() => confirm("tailnet", !item.tailnet, item)}>{item.tailnet ? "Stop Tailscale" : "Share on Tailscale"}</Button>
+            <Button disabled={!item.public && (!item.running || !current?.domain)} onclick={() => confirm("public", !item.public, item)}>{item.public ? t("ui-app-access-stop-https") : t("ui-app-access-share-https")}</Button>
+            <Button disabled={!item.tailnet && (!item.running || !connected)} onclick={() => confirm("tailnet", !item.tailnet, item)}>{item.tailnet ? t("ui-app-access-stop-tailscale") : t("ui-app-access-share-on-tailscale")}</Button>
           </div>
         {/snippet}
       </Row>
     {:else}
-      <Row title="No web apps installed" />
+      <Row title={t("ui-app-access-no-web-apps-installed")} />
     {/each}
   </Section>
 {/if}
 <Dialog bind:open {title} dismissible={!busy}>
   {#if action === "tailscale"}
-    <p>{enabled ? "Start the native client and sign in with Tailscale. No app is shared automatically." : "Stop this node and remove all of its app shares. Public HTTPS is unchanged."}</p>
+    <p>{enabled ? t("ui-app-access-start-the-native-client-and-sign") : t("ui-app-access-stop-this-node-and-remove-all")}</p>
   {:else if !enabled}
-    <p>Stop new connections to this app through the selected address.</p>
+    <p>{t("ui-app-access-stop-new-connections-to-this-app")}</p>
   {:else if action === "public"}
-    <p>Anyone who can reach the dashboard listener can reach this app. Enable the app’s own authentication first. Point {app?.id}.{current?.domain} to {current?.domain} with a CNAME. Access starts when the wildcard certificate is ready.</p>
+    <p>{t("ui-app-access-anyone-who-can-reach-the-dashboard")} {app?.id}.{current?.domain} {t("ui-app-access-to")} {current?.domain} {t("ui-app-access-with-a-cname-access-starts-when")}</p>
   {:else}
-    <p>Tailnet peers allowed by your access rules can reach this app on port {app?.port}. The app handles its own sign-in.</p>
+    <p>{t("ui-app-access-tailnet-peers-allowed-by-your-access")} {app?.port}{t("ui-app-access-the-app-handles-its-own-sign")}</p>
   {/if}
   {#if error}<p role="alert">{error}</p>{/if}
   {#snippet actions()}
-    <Button disabled={busy} onclick={() => open = false}>Cancel</Button>
-    <Button variant={enabled ? "primary" : "destructive"} disabled={busy} onclick={save}>{enabled ? "Enable" : "Stop"}</Button>
+    <Button disabled={busy} onclick={() => open = false}>{t("ui-certificate-cancel")}</Button>
+    <Button variant={enabled ? "primary" : "destructive"} disabled={busy} onclick={save}>{enabled ? t("ui-app-access-enable") : t("ui-automation-stop")}</Button>
   {/snippet}
 </Dialog>
 <style>

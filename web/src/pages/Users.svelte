@@ -185,18 +185,18 @@
           </Button>
         </div>
 
-        <SearchField bind:value={query} placeholder="Filter users…" />
+        <SearchField bind:value={query} placeholder={t("ui-users-filter-users")} />
 
-        <div class="filters" role="group" aria-label="Filter users">
+        <div class="filters" role="group" aria-label={t("ui-users-filter-users-2")}>
           <button type="button" class="pill" class:active={filter === "all"} aria-pressed={filter === "all"} onclick={() => (filter = "all")}>
-            All · {ordered.length}
+            {t("ui-shares-all")} {ordered.length}
           </button>
           <button type="button" class="pill" class:active={filter === "admins"} aria-pressed={filter === "admins"} onclick={() => (filter = "admins")}>
             {t("role-admin")} · {adminCount}
           </button>
           {#if setupCount > 0}
             <button type="button" class="pill warn" class:active={filter === "needsSetup"} aria-pressed={filter === "needsSetup"} onclick={() => (filter = "needsSetup")}>
-              Needs setup · {setupCount}
+              {t("ui-users-needs-setup")} {setupCount}
             </button>
           {/if}
         </div>
@@ -204,7 +204,7 @@
 
       <div class="items" role="listbox" aria-label={t("users-title")}>
         {#if visibleAccounts.length === 0}
-          <div class="no-matches">No users match your filter.</div>
+          <div class="no-matches">{t("ui-users-no-users-match-your-filter")}</div>
         {:else}
           {#each visibleAccounts as user, i (user.name)}
             {@const isSel = selected.name === user.name}
@@ -232,7 +232,7 @@
 
               <span class="item-meta">
                 <span class="item-count">{grants.length} {grants.length === 1 ? "share" : "shares"}</span>
-                <span class="sec-icons" aria-label={`${user.totpEnabled ? "Two-step sign-in on" : "Two-step sign-in off"}, ${user.sharePassword ? "share password set" : "no share password"}`}>
+                <span class="sec-icons" aria-label={`${user.totpEnabled ? t("ui-users-two-step-sign-in-on") : t("ui-users-two-step-sign-in-off")}, ${user.sharePassword ? t("ui-users-share-password-set") : t("ui-users-no-share-password")}`}>
                   <span class="sec-ic" class:ok={user.totpEnabled}>
                     <Icon name="shield-check" size={13} />
                   </span>
@@ -292,7 +292,7 @@
         </div>
       {:else}
         <div class="card">
-          <h3>Security &amp; credentials</h3>
+          <h3>{t("ui-users-security-credentials")}</h3>
           <div class="rows">
             <Row icon="lock" title={t("user-sign-in-password")} subtitle={t("user-sign-in-password-hint")}>
               {#snippet trailing()}
@@ -302,11 +302,11 @@
             <Row
               icon="shield-check"
               title={t("account-totp")}
-              subtitle={selected.totpEnabled ? t("account-totp-short") : "Off"}
+              subtitle={selected.totpEnabled ? t("account-totp-short") : t("ui-smart-pool-off")}
             >
               {#snippet trailing()}
                 <Badge tone={selected.totpEnabled ? "success" : "neutral"}>
-                  {selected.totpEnabled ? "On" : "Off"}
+                  {selected.totpEnabled ? t("ui-users-on") : t("ui-smart-pool-off")}
                 </Badge>
               {/snippet}
             </Row>
@@ -319,7 +319,7 @@
         <div class="card">
           <div class="card-head">
             <h3>{t("shares-title")}</h3>
-            <span class="card-hint">Folder access for {selected.name}</span>
+            <span class="card-hint">{t("ui-users-folder-access-for")} {selected.name}</span>
           </div>
           <div class="share-list">
             {#each shares as share (share.name)}

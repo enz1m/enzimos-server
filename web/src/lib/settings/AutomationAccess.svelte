@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "../i18n";
   import { onMount } from "svelte";
   import { api } from "../api/client";
   import { Button, Row, Section } from "../ui";
@@ -8,16 +9,16 @@
     try {
       error = "";
       enabled = (await api.automation<{enabled: boolean}>({action})).enabled;
-    } catch { error = "Could not verify full access. Check the local console."; }
+    } catch { error = t("ui-automation-access-could-not-verify-full-access-check-the"); }
   }
   onMount(() => { void load("list"); });
 </script>
-<Section title="Automation" description="Root scripts and terminals can erase disks, read secrets and permanently change the server.">
-  <Row icon="calendar-clock" title={enabled === undefined ? "Full access" : enabled ? "Full access is on" : "Full access is off"}
-    subtitle={error || (enabled ? "Turning off disarms all full-access schedules and closes root terminals. It cannot undo changes." : "Press Alt+F2 on this server to enroll a root authenticator. Anyone at the keyboard can replace it.")}>
+<Section title={t("ui-automation-access-automation")} description={t("ui-automation-access-root-scripts-and-terminals-can-erase")}>
+  <Row icon="calendar-clock" title={enabled === undefined ? t("ui-automation-access-full-access") : enabled ? t("ui-automation-access-full-access-is-on") : t("ui-automation-access-full-access-is-off")}
+    subtitle={error || (enabled ? t("ui-automation-access-turning-off-disarms-all-full-access") : t("ui-automation-access-press-alt-f2-on-this-server"))}>
     {#snippet trailing()}
-    {#if enabled}<Button variant="destructive" onclick={() => load("disable")}>Turn off</Button>{/if}
-    <Button onclick={() => load("list")}>Refresh</Button>
+    {#if enabled}<Button variant="destructive" onclick={() => load("disable")}>{t("ui-automation-access-turn-off")}</Button>{/if}
+    <Button onclick={() => load("list")}>{t("ui-automation-access-refresh")}</Button>
     {/snippet}
   </Row>
 </Section>

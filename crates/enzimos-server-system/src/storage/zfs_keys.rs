@@ -215,6 +215,7 @@ pub fn unlock(state: &StateFiles, dataset: &str, secret: &str) -> Result<Value, 
                 nfs: None,
                 time_machine: None,
                 previous_versions: None,
+                recycle_days: 0,
                 guest: None,
             });
         }

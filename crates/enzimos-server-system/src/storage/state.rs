@@ -105,6 +105,8 @@ pub struct ShareConfig {
     pub time_machine: Option<enzimos_server_protocol::TimeMachine>,
     #[serde(default)]
     pub previous_versions: Option<bool>,
+    #[serde(default)]
+    pub recycle_days: u16,
     /// What anyone on the network may do without a password; none for no
     /// guest access.
     #[serde(default)]
@@ -115,6 +117,7 @@ pub struct ShareConfig {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Durable {
+    pub multichannel: bool,
     pub pools: Vec<ManagedPool>,
     pub shares: Vec<ShareConfig>,
     /// Snapshot policy per dataset (`pool/name`).
@@ -279,6 +282,17 @@ impl StateFiles {
     /// for changes that must know every pool and array that owns a disk.
     pub fn durable_checked(&self) -> Result<Durable, Refusal> {
         read_checked(&self.durable)
+    }
+
+    pub(super) fn require_unlocked(&self, dataset: &str) -> Result<(), Refusal> {
+        let pool = dataset.split('/').next().unwrap_or_default();
+        if read_checked::<Runtime>(&self.runtime)?
+            .locked_pools
+            .contains_key(pool)
+        {
+            return Err(Refusal("pool-locked", format!("Unlock {pool} first")));
+        }
+        Ok(())
     }
 
     pub fn runtime(&self) -> Runtime {

@@ -11,9 +11,9 @@
   );
   const layoutLabel = $derived(
     paritySet
-      ? "Distributed parity"
+      ? t("ui-smart-pool-distributed-parity")
       : level?.preset === "fast" && binding?.legs.length === 1
-        ? "Unsafe"
+        ? t("ui-smart-pool-unsafe")
         : t("smart-" + level?.preset),
   );
   const isReadable = $derived(
@@ -24,13 +24,13 @@
   const sharing = $derived(
     folder.publication?.length
       ? folder.editors?.length
-            ? "Shared with " + folder.publication.join(", ") + " · Can edit · " + folder.editors.join(", ")
+            ? t("ui-smart-pool-shared-with")+" " + folder.publication.join(", ") + " "+t("ui-smart-pool-can-edit")+" " + folder.editors.join(", ")
             : renewal
-              ? "Shared read-only · " + folder.publication.join(", ") + " · " + renewal
-              : "Shared read-only · " + folder.publication.join(", ")
+              ? t("ui-smart-folder-shared-read-only")+" " + folder.publication.join(", ") + " · " + renewal
+              : t("ui-smart-folder-shared-read-only")+" " + folder.publication.join(", ")
       : folder.publication
-        ? "Not shared"
-        : "Sharing unknown",
+        ? t("ui-smart-pool-not-shared")
+        : t("ui-smart-pool-sharing-unknown"),
   );
 </script>
 
@@ -39,11 +39,11 @@
   title={folder.name + " · " + pool.inventory?.name}
   onclick={select}
   subtitle={folder.retainedUntil
-    ? (folder.retainedFrom ? "Old copy" : "Deleted") +
-      " · Kept until " +
+    ? (folder.retainedFrom ? t("ui-smart-folder-old-copy") : t("ui-smart-folder-deleted")) +
+      " "+t("ui-smart-folder-kept-until")+" " +
       new Date(folder.retainedUntil * 1000).toLocaleDateString()
-    : [layoutLabel, sharing, folder.snapshots + " snapshots"].join(" · ")}
-  detail={checked == null ? "File coverage not checked" : checked + " files outside protection checks"}
+    : [layoutLabel, sharing, folder.snapshots + " "+t("ui-smart-folder-snapshots")].join(" · ")}
+  detail={checked == null ? t("ui-smart-pool-file-coverage-not-checked") : checked + " "+t("ui-smart-pool-files-outside-protection-checks")}
 >
-  {#snippet trailing()}{#if !isReadable}<Badge tone="warning">Unavailable</Badge>{/if}{/snippet}
+  {#snippet trailing()}{#if !isReadable}<Badge tone="warning">{t("ui-smart-pool-unavailable")}</Badge>{/if}{/snippet}
 </Row>

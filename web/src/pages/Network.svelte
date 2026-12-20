@@ -238,7 +238,7 @@
       {#if vlanParents.length}<Button icon="plus" onclick={startVlan}>{t("net-vlan-add")}</Button>{/if}
     {/snippet}
     {#each shown as i (i.name)}
-      <Row icon={i.kind === "wifi" ? "network" : "network"} title={`${i.name} · ${kindLabel(i)}`} subtitle={subtitle(i)} detail={i.addresses.filter((a) => a.includes(":") && !a.startsWith("fe80")).join(", ") || undefined}>
+      <Row icon={i.kind === "wifi" ? "wifi" : "network"} title={`${i.name} · ${kindLabel(i)}`} subtitle={subtitle(i)} detail={i.addresses.filter((a) => a.includes(":") && !a.startsWith("fe80")).join(", ") || undefined}>
         {#snippet trailing()}
           {#if i.primary}<Badge tone="accent">{t("net-primary")}</Badge>{/if}
           {#if i.managed && !i.portOf && i.name !== "enzimos-lan" && !shown.some(child => child.vlan?.parent === i.name)}<Button onclick={() => ((removing = i), (removeOpen = true))}>{t("net-remove")}</Button>{/if}

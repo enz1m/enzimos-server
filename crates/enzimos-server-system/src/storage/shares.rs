@@ -32,6 +32,151 @@ const SMB_CONF: &str = "/etc/samba/smb.conf";
 /// Runtime-only share stanzas under tmpfs `/run`: always empty after reboot so
 /// stale exports for locked encrypted pools can never be served before unlock.
 pub const RUNTIME_SHARES_CONF: &str = "/run/enzimos-server/smb-shares.conf";
+fn days(p: &Value, default: u16) -> Result<u16, Refusal> {
+    match p.get("recycleDays") {
+        None => Ok(default),
+        Some(v) => v
+            .as_u64()
+            .filter(|n| *n <= 365)
+            .map(|n| n as u16)
+            .ok_or_else(|| {
+                Refusal(
+                    "request-invalid",
+                    "Choose zero to disable recycling or 1 to 365 days".into(),
+                )
+            }),
+    }
+}
+
+pub struct SmbOptions {
+    pub state: StateFiles,
+}
+impl Provider for SmbOptions {
+    fn name(&self) -> &'static str {
+        "smb-options"
+    }
+    fn plan(&self, p: &Value) -> Result<Value, Refusal> {
+        let value = p["multichannel"]
+            .as_bool()
+            .ok_or_else(|| Refusal("request-invalid", "Choose Multichannel on or off".into()))?;
+        Ok(json!({"multichannel":value}))
+    }
+    fn run(&self, p: Value, _: ProgressFn) -> RunFuture {
+        let state = self.state.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                state.update_durable(|d| {
+                    d.multichannel = p["multichannel"] == true;
+                    Ok(())
+                })?;
+                apply(&state)?;
+                Ok(p)
+            })
+            .await
+            .map_err(|e| Refusal("internal", e.to_string()))?
+        })
+    }
+}
+
+// Do not adopt a pre-existing directory of the same name. The sticky
+// group directory lets Samba create private user repositories under it.
+fn recycle_root(
+    base: &std::fs::File,
+    create: Option<u32>,
+) -> std::io::Result<std::os::fd::OwnedFd> {
+    use nix::fcntl::{OFlag, openat};
+    use nix::sys::stat::{Mode, fstat, mkdirat};
+    let made = if create.is_some() {
+        match mkdirat(base, ".recycle", Mode::S_IRWXU) {
+            Ok(()) => true,
+            Err(nix::errno::Errno::EEXIST) => false,
+            Err(e) => return Err(e.into()),
+        }
+    } else {
+        false
+    };
+    let flags = OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+    let dir = openat(base, ".recycle", flags | OFlag::O_DIRECTORY, Mode::empty())?;
+    if fstat(&dir)?.st_uid != 0 {
+        return Err(std::io::Error::other(
+            "Move the existing .recycle directory first",
+        ));
+    }
+    let marker = ".enzimos-managed";
+    if made && let Some(gid) = create {
+        openat(
+            &dir,
+            marker,
+            flags | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_WRONLY,
+            Mode::S_IRUSR,
+        )?;
+        crate::safe_fs::own(&dir, 0, gid, 0o3770)?;
+    }
+    let file = openat(&dir, marker, flags | OFlag::O_NONBLOCK, Mode::empty())?;
+    let st = fstat(&file)?;
+    if st.st_uid != 0 || st.st_mode & nix::libc::S_IFMT != nix::libc::S_IFREG {
+        return Err(std::io::Error::other("Invalid recycle repository"));
+    }
+    Ok(dir)
+}
+
+// Anchor the walk to an opened directory. Never follow a replacement link or
+// age a file by its original modification time. A rename changes ctime.
+pub fn expire_recycle(state: &StateFiles, now: i64) {
+    use std::os::fd::AsRawFd;
+    use std::sync::atomic::{AtomicI64, Ordering};
+    static LAST: AtomicI64 = AtomicI64::new(0);
+    if now.saturating_sub(LAST.load(Ordering::Relaxed)) < 3600 {
+        return;
+    }
+    LAST.store(now, Ordering::Relaxed);
+    let Ok(shares) = eligible_shares(state) else {
+        return;
+    };
+    for s in shares
+        .into_iter()
+        .filter(|s| !s.read_only && (1..=365).contains(&s.recycle_days))
+    {
+        let Ok(dir) = crate::safe_fs::open_dir(Path::new(&s.path))
+            .and_then(|fd| recycle_root(&fd.into(), None))
+        else {
+            continue;
+        };
+        let age = format!("+{}", u32::from(s.recycle_days) * 1440);
+        let status = Command::new("find")
+            .current_dir(format!("/proc/self/fd/{}", dir.as_raw_fd()))
+            .args([
+                "-P",
+                ".",
+                "-xdev",
+                "-mindepth",
+                "1",
+                "-ignore_readdir_race",
+                "!",
+                "-name",
+                ".enzimos-managed",
+                "-cmin",
+                &age,
+                "(",
+                "-type",
+                "f",
+                "-o",
+                "-type",
+                "l",
+                "-o",
+                "-type",
+                "d",
+                "-empty",
+                ")",
+                "-delete",
+            ])
+            .stderr(Stdio::null())
+            .status();
+        if !status.is_ok_and(|s| s.success()) {
+            tracing::warn!(share=%s.name,"Recycle cleanup incomplete")
+        }
+    }
+}
 
 /// Account names, as the API accepts them.
 pub fn valid_user(name: &str) -> bool {
@@ -51,6 +196,9 @@ pub(crate) fn valid_share_name(name: &str) -> bool {
 
 /// The whole `smb.conf` for these shares.
 pub fn render(shares: &[ShareConfig]) -> String {
+    configured(shares, false)
+}
+fn configured(shares: &[ShareConfig], multichannel: bool) -> String {
     let mut out = String::from(
         "# Written by enzimOS Server; changes here are replaced.\n\
          [global]\n\
@@ -73,6 +221,11 @@ pub fn render(shares: &[ShareConfig]) -> String {
          \tmulticast dns register = no\n\
          \tlog level = 1\n",
     );
+    out.push_str(if multichannel {
+        "\tserver multi channel support = yes\n"
+    } else {
+        "\tserver multi channel support = no\n"
+    });
     if shares.iter().any(|s| s.guest.is_some()) {
         out.push_str(&format!(
             "\tmap to guest = Bad User\n\tguest account = {GUEST}\n"
@@ -144,14 +297,27 @@ pub fn render(shares: &[ShareConfig]) -> String {
             // system's owners, so reads go through root.
             out.push_str("\tforce user = root\n");
         } else {
-            if super::shadow::enabled(share) {
+            let shadow = super::shadow::enabled(share);
+            let recycle = share.recycle_days > 0 && !share.read_only;
+            if shadow || recycle {
                 let apple = if shares.iter().any(|s| s.time_machine.is_some()) {
                     "catia fruit streams_xattr "
                 } else {
                     ""
                 };
-                out.push_str(&format!("\tvfs objects = {apple}shadow_copy2\n\tshadow:snapdir = {}/{}\n\tshadow:mountpoint = {}\n\tshadow:format = @GMT-%Y.%m.%d-%H.%M.%S\n\tshadow:localtime = no\n\tshadow:fixinodes = yes\n",
+                let modules = match (shadow, recycle) {
+                    (true, true) => "shadow_copy2 recycle",
+                    (true, false) => "shadow_copy2",
+                    _ => "recycle",
+                };
+                out.push_str(&format!("\tvfs objects = {apple}{modules}\n"));
+                if recycle {
+                    out.push_str("\trecycle:repository = .recycle/%U\n\trecycle:keeptree = yes\n\trecycle:versions = yes\n\trecycle:touch = yes\n\trecycle:directory_mode = 0700\n\trecycle:subdir_mode = 0700\n\trecycle:exclude_dir = .recycle\n");
+                }
+                if shadow {
+                    out.push_str(&format!("\tshadow:snapdir = {}/{}\n\tshadow:mountpoint = {}\n\tshadow:format = @GMT-%Y.%m.%d-%H.%M.%S\n\tshadow:localtime = no\n\tshadow:fixinodes = yes\n",
                     super::shadow::ROOT, share.source, share.path));
+                }
             }
             let writers = users(Some(ShareLevel::Write));
             if !writers.is_empty() {
@@ -271,7 +437,7 @@ pub fn sync_runtime_exports_at_boot(state: &StateFiles) -> Result<(), Refusal> {
         .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
     super::nfs::write_runtime_exports(&shares)?;
     shares.retain(smb_enabled);
-    let full = render(&shares);
+    let full = configured(&shares, state.durable_checked()?.multichannel);
     let share_stanzas = match full.find("\n[") {
         Some(idx) => &full[idx + 1..],
         None => "",
@@ -308,7 +474,7 @@ pub(super) fn apply_config(state: &StateFiles) -> Result<bool, Refusal> {
         .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
     let nfs_shares = shares.clone();
     shares.retain(smb_enabled);
-    let full = render(&shares);
+    let full = configured(&shares, state.durable_checked()?.multichannel);
     let (global_part, share_stanzas) = match full.find("\n[") {
         Some(idx) => (&full[..=idx], &full[idx + 1..]),
         None => (full.as_str(), ""),
@@ -572,6 +738,8 @@ impl Provider for ShareSet {
             .flat_map(|i| &i.shares)
             .find(|s| s.name == name)
         {
+            crate::apps::Apps::system(self.state.clone())
+                .check_bindings(Some((name, Some(&imported.path))), None)?;
             if access.iter().any(|a| a.level == ShareLevel::Write)
                 || guest == Some(ShareLevel::Write)
             {
@@ -597,6 +765,9 @@ impl Provider for ShareSet {
         let (pool, _) = dataset
             .split_once('/')
             .ok_or_else(|| Refusal("request-invalid", "dataset is pool/name".into()))?;
+        self.state.require_unlocked(dataset)?;
+        crate::apps::Apps::system(self.state.clone())
+            .check_bindings(Some((name, Some(&format!("{POOL_ROOT}/{dataset}")))), None)?;
         let managed = durable
             .pools
             .iter()
@@ -633,6 +804,7 @@ impl Provider for ShareSet {
             "access": access,
             "nfs": nfs,
             "timeMachine": time_machine,
+            "recycleDays":days(params,durable.shares.iter().find(|s|s.name==name).map_or(0,|s|s.recycle_days))?,
             "previousVersions": match params.get("previousVersions") {
                 Some(Value::Bool(value)) => *value,
                 None => durable.shares.iter().find(|s| s.name == name).and_then(|s| s.previous_versions).unwrap_or(true),
@@ -650,6 +822,7 @@ impl Provider for ShareSet {
                 let name = param_str(&plan, "name")?.to_owned();
                 let _guard = crate::apps::custom::storage_guard()?;
                 crate::apps::custom::check_storage(None, Some(&name))?;
+                crate::apps::Apps::system(state.clone()).check_bindings(Some((&name,Some(param_str(&plan,"path")?))),None)?;
                 let access = parse_access(&plan)?;
                 let nfs = parse_nfs(&plan)?;
                 let time_machine = parse_time_machine(&plan)?;
@@ -677,6 +850,7 @@ impl Provider for ShareSet {
                     })?;
                 } else {
                     let source = param_str(&plan, "source")?.to_owned();
+                    state.require_unlocked(&source)?;
                     let path = format!("{POOL_ROOT}/{source}");
                     if !valid_dataset(&source) || plan["path"] != path.as_str() {
                         return Err(Refusal("plan-invalid", source));
@@ -688,6 +862,9 @@ impl Provider for ShareSet {
                         .ok_or_else(|| {
                             Refusal("share-config-failed", "Missing share group".into())
                         })?;
+                    if days(&plan,0)?>0{
+                        recycle_root(&fd,Some(group.gid.as_raw())).map_err(|e|Refusal("share-config-failed",format!("Cannot prepare .recycle. Move any existing unmanaged folder first. {e}")))?;
+                    }
                     nix::unistd::fchown(&fd, None, Some(group.gid))
                         .and_then(|_| {
                             nix::sys::stat::fchmod(
@@ -707,6 +884,7 @@ impl Provider for ShareSet {
                             nfs: nfs.clone(),
                             time_machine: time_machine.clone(),
                             previous_versions: plan["previousVersions"].as_bool(),
+                            recycle_days: days(&plan, 0)?,
                             guest,
                         });
                         s.shares.sort_by(|a, b| a.name.cmp(&b.name));
@@ -796,6 +974,8 @@ impl Provider for ShareRemove {
             .into_iter()
             .find(|s| s.name == name)
             .ok_or_else(|| Refusal("not-found", format!("no share named {name}")))?;
+        self.state.require_unlocked(&share.source)?;
+        crate::apps::Apps::system(self.state.clone()).check_bindings(Some((name, None)), None)?;
         Ok(
             json!({ "name": name, "source": share.source, "keeps": "The files stay in the dataset." }),
         )
@@ -808,7 +988,21 @@ impl Provider for ShareRemove {
                 let name = param_str(&plan, "name")?.to_owned();
                 let _guard = crate::apps::custom::storage_guard()?;
                 crate::apps::custom::check_storage(None, Some(&name))?;
+                crate::apps::Apps::system(state.clone())
+                    .check_bindings(Some((&name, None)), None)?;
                 state.update_durable(|s| {
+                    let source = param_str(&plan, "source")?;
+                    state.require_unlocked(source)?;
+                    if !s
+                        .shares
+                        .iter()
+                        .any(|x| x.name == name && x.source == source)
+                    {
+                        return Err(Refusal(
+                            "plan-invalid",
+                            "Share changed. Review it again".into(),
+                        ));
+                    }
                     s.shares.retain(|x| x.name != name);
                     Ok(())
                 })?;
@@ -836,6 +1030,7 @@ pub fn list(state: &StateFiles) -> Vec<Share> {
             nfs: c.nfs,
             time_machine: c.time_machine,
             previous_versions: c.previous_versions.unwrap_or(true),
+            recycle_days: c.recycle_days,
             guest: c.guest,
         })
         .collect()
@@ -876,6 +1071,7 @@ mod tests {
             nfs: None,
             time_machine: None,
             previous_versions: None,
+            recycle_days: 0,
             guest: None,
             access: access
                 .iter()
@@ -887,6 +1083,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn recycle_never_adopts_an_existing_directory_or_link() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = std::fs::File::open(temp.path()).unwrap();
+        let existing = temp.path().join(".recycle");
+        std::fs::create_dir(&existing).unwrap();
+        std::fs::write(existing.join("keep"), "existing file").unwrap();
+        assert!(recycle_root(&base, Some(0)).is_err());
+        assert!(recycle_root(&base, None).is_err());
+        std::fs::rename(&existing, temp.path().join("outside")).unwrap();
+        std::os::unix::fs::symlink("outside", existing).unwrap();
+        assert!(recycle_root(&base, Some(0)).is_err());
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("outside/keep")).unwrap(),
+            "existing file"
+        );
+    }
+    #[test]
+    fn recycle_composes_with_shadow_and_is_bounded() {
+        let mut s = share("docs", false, &[]);
+        s.recycle_days = 10;
+        let cfg = configured(&[s], true);
+        assert!(cfg.contains("server multi channel support = yes"));
+        assert!(cfg.contains("shadow_copy2 recycle"));
+        assert!(days(&json!({"recycleDays":366}), 0).is_err());
+        assert_eq!(days(&json!({}), 14).unwrap(), 14);
+    }
     #[test]
     fn previous_versions_are_optional_and_keep_apple_extensions() {
         let mut s = share("docs", false, &[("reader", ShareLevel::Read)]);

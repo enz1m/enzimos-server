@@ -18,7 +18,12 @@
   aria-label={label}
   aria-hidden={label ? undefined : "true"}
 >
-  {@html icons[name] ?? ""}
+  {#if name === "wifi"}
+    <path d="M2 8a16 16 0 0 1 20 0M5 12a11 11 0 0 1 14 0M8.5 16a5.5 5.5 0 0 1 7 0" />
+    <circle cx="12" cy="20" r="1" />
+  {:else}
+    {@html icons[name] ?? ""}
+  {/if}
 </svg>
 
 <style>

@@ -383,6 +383,8 @@ pub struct Share {
     pub guest: Option<ShareLevel>,
     #[serde(default = "previous_versions_default")]
     pub previous_versions: bool,
+    #[serde(default)]
+    pub recycle_days: u16,
 }
 
 fn previous_versions_default() -> bool {
@@ -450,6 +452,8 @@ pub struct StorageOverview {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backups: Option<String>,
+    #[serde(default)]
+    pub multichannel: bool,
 }
 
 /// Where a privileged operation is in its lifecycle.

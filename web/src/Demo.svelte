@@ -170,7 +170,7 @@
               nfs: null,
               timeMachine: { maxBytes: null },
               guest: null,
-              previousVersions: false,
+              recycleDays: 0, previousVersions: false,
             },
             {
               name: "documents",
@@ -181,7 +181,7 @@
               nfs: null,
               timeMachine: null,
               guest: null,
-              previousVersions: true,
+              recycleDays: 0, previousVersions: true,
             },
             {
               name: "old-archive",
@@ -195,7 +195,7 @@
               nfs: null,
               timeMachine: null,
               guest: null,
-              previousVersions: false,
+              recycleDays: 0, previousVersions: false,
             },
           ],
         }

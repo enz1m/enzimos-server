@@ -59,15 +59,27 @@
   type Dependents = { replicas?: string[]; shares: string[]; apps: { id: string; name: string }[]; backups: string | null; datasets: string[]; snapshots: number };
   const dependents = $derived(plan.dependents as Dependents | undefined);
   const removedDisks = $derived((plan.removedDisks as PlanDisk[] | undefined) ?? []);
+  const coral=$derived(plan.coral as {from:boolean;to:boolean}|undefined);
+  const lan=$derived(plan.lanAddress as {from:string|null;to:string|null}|undefined);
   const configureLines = $derived([
+    ...(coral && coral.from!==coral.to ? [t("apps-coral")+" · "+t(coral.to?"ops-on":"ops-off")] : []),
+    ...(lan && lan.from!==lan.to ? [t("apps-macvlan-address")+" · "+(lan.from??"–")+" → "+(lan.to??"–")] : []),
     ...shareChanges.map((c) => t("plan-app-share-change", { label: c.label, from: c.from ?? "–", to: c.to ?? "–" })),
     ...(gpu && gpu.from !== gpu.to ? [t(gpu.to ? "plan-app-gpu-on" : "plan-app-gpu-off")] : []),
   ]);
 </script>
 
 <div class="review">
-  {#if typeof plan.mirror === "string"}
-    <p>{plan.mirror || "Locally configured source"} · Signing key unchanged</p>
+  {#if plan.identity && plan.action}
+    <p>{t("ops-"+String(plan.action))} · {String(plan.dataset)}{plan.snapshot?"@"+plan.snapshot:""}{plan.target?" → "+plan.target:""}</p>
+    {#if "affectedBytes" in plan}
+      <p>{t("files-size")} · {typeof plan.affectedBytes === "number" ? bytes(plan.affectedBytes) : t("boot-unavailable")}</p>
+    {/if}
+    {#if Array.isArray(plan.properties)}<p>{plan.properties.join(" · ")}</p>{/if}
+  {:else if typeof plan.multichannel==="boolean"}
+    <p>{t("ui-shares-smb-multichannel")} {t(plan.multichannel?"boot-on":"boot-off")}</p>
+  {:else if typeof plan.mirror === "string"}
+    <p>{plan.mirror || t("ui-plan-review-locally-configured-source")} {t("ui-plan-review-signing-key-unchanged")}</p>
   {:else if typeof plan.revertSeconds === "number"}
     {@const v4 = plan.ipv4 as { method?: string; address?: string; gateway?: string; dns?: string[] } | undefined}
     {@const v6 = plan.ipv6 as { method?: string; address?: string; gateway?: string; dns?: string[] } | undefined}
@@ -89,8 +101,8 @@
       {#if plan.change === "address" || plan.change === "vlan"}
         <dt>IPv4</dt><dd>{v4?.method === "manual" ? t("plan-net-fixed", { address: v4.address ?? "", gateway: v4.gateway || "–" }) : t("net-auto")}</dd>
         <dt>IPv6</dt><dd>{v6?.method === "manual" ? t("plan-net-fixed", { address: v6.address ?? "", gateway: v6.gateway || "–" }) : t(v6?.method === "off" ? "net-off" : "net-auto")}</dd>
-        {#if v4?.dns?.length}<dt>IPv4 DNS</dt><dd>{v4.dns.join(", ")}</dd>{/if}
-        {#if v6?.dns?.length}<dt>IPv6 DNS</dt><dd>{v6.dns.join(", ")}</dd>{/if}
+        {#if v4?.dns?.length}<dt>{t("ui-plan-review-ipv4-dns")}</dt><dd>{v4.dns.join(", ")}</dd>{/if}
+        {#if v6?.dns?.length}<dt>{t("ui-plan-review-ipv6-dns")}</dt><dd>{v6.dns.join(", ")}</dd>{/if}
       {/if}
     </dl>
     {#if plan.cutsOff === true}<p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-net-cuts-off")}</span></p>{/if}
@@ -144,8 +156,8 @@
         {#if dependents.backups}<li>{t("plan-removes-backups", { dataset: dependents.backups })}</li>{/if}
         {#if dependents.datasets.length}<li>{t("plan-removes-datasets", { datasets: dependents.datasets.join(", ") })}</li>{/if}
         {#if dependents.replicas?.length}
-          <li><strong>All {dependents.replicas.length} replication datasets, recovery points and clones below will be permanently deleted.</strong>
-            <details><summary>Review names and GUIDs</summary>{#each dependents.replicas as identity}<div><code>{identity}</code></div>{/each}</details>
+          <li><strong>{t("ui-plan-review-all")} {dependents.replicas.length} {t("ui-plan-review-replication-datasets-recovery-points-and-clones")}</strong>
+            <details><summary>{t("ui-plan-review-review-names-and-guids")}</summary>{#each dependents.replicas as identity}<div><code>{identity}</code></div>{/each}</details>
           </li>
         {/if}
         {#if dependents.snapshots}<li>{t("plan-removes-snapshots", { count: dependents.snapshots })}</li>{/if}
@@ -181,6 +193,7 @@
       {/each}
     </ul>
   {/if}
+  {#if typeof plan.recycleDays==="number"}<p>{t("ops-recycle")} · {plan.recycleDays || t("ops-off")}</p>{/if}
   {#if plan.guest === "read" || plan.guest === "write"}
     <p class="note warning"><Icon name="globe" size={16} /><span>{t(`plan-guest-${plan.guest}`)}</span></p>
   {/if}
@@ -253,7 +266,7 @@
   {/if}
   {#if typeof plan.path === "string" && !isApp}
     <dl><dt>{t("plan-path")}</dt><dd>{plan.path}</dd></dl>
-    {#if typeof plan.quotaGiB === "number"}<dl><dt>Dataset quota including snapshots</dt><dd>{plan.quotaGiB} GiB</dd></dl>{/if}
+    {#if typeof plan.quotaGiB === "number"}<dl><dt>{t("ui-plan-review-dataset-quota-including-snapshots")}</dt><dd>{plan.quotaGiB} GiB</dd></dl>{/if}
   {/if}
   {#if layout}<p class="hint">{t(`layout-${layout}-hint`)}</p>{/if}
   {#if old}

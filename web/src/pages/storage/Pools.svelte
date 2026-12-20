@@ -1,4 +1,5 @@
 <script lang="ts">
+  import DatasetActions from "../../lib/storage/DatasetActions.svelte";
   import SmartPool from "./SmartPool.svelte";
   import SmartChange from "../../lib/storage/SmartChange.svelte";
   import type {Account} from "../../lib/api/generated/Account";
@@ -72,7 +73,7 @@
     ...raw,
     disks: protect(raw.disks, smart).map(d =>
       d.role.kind === "empty" && (!burns || burns.includes(d.disk.id))
-        ? { ...d, role: { kind: "inUse" as const, reason: burns ? "Burn-in in progress" : "Checking burn-in status" } }
+        ? { ...d, role: { kind: "inUse" as const, reason: burns ? t("ui-pools-burn-in-in-progress") : t("ui-pools-checking-burn-in-status") } }
         : d),
   });
   const stamp = $derived(JSON.stringify(storage.disks.map(stable).sort((a, b) => String(a[0]).localeCompare(String(b[0])))));
@@ -104,7 +105,7 @@
     if (pool && enabled) openSmart({ kind: "area", pool, folderName: name });
   }
   function remember(id: string, preset: string | null) {
-    if (localStorage.getItem(pendingKey)) throw Error("Pending change");
+    if (localStorage.getItem(pendingKey)) throw Error(t("ui-pools-pending-change"));
     localStorage.setItem(pendingKey, id);
     expired = false;
     // Keep only form coordinates. A new review never inherits consent or a plan.
@@ -132,11 +133,11 @@
       if (fresh) latest = fresh;
       smart = data;
       unavailable = false;
-      if (data.activity) live = "Storage change in progress.";
+      if (data.activity) live = t("ui-pools-storage-change-in-progress");
       if (!data.activity) {
         live = items
           .map(
-            (p) => (p.inventory?.name ?? p.pool) + " · " + (writable(p) ? "Writable" : "Changes blocked. " + p.recovery.reason),
+            (p) => (p.inventory?.name ?? p.pool) + " · " + (writable(p) ? t("ui-smart-pool-writable") : t("ui-pools-changes-blocked")+" " + p.recovery.reason),
           )
           .join(". ");
         if (pending) {
@@ -150,11 +151,11 @@
                 sessionStorage.removeItem(formKey);
               }
             } catch { /* The original ID still resolves independently. */ }
-            terminal = expired ? "This plan expired. Nothing was changed." :
+            terminal = expired ? t("ui-pools-this-plan-expired-nothing-was-changed") :
               op.state === "completed"
-                ? "Change completed."
+                ? t("ui-pools-change-completed")
                 : op.state === "uncertain"
-                  ? "The service was interrupted. Check recovery before making another change."
+                  ? t("ui-pools-the-service-was-interrupted-check-recovery-before")
                   : describeOperationError(op.error, op.result);
             if (localStorage.getItem(pendingKey) === id) localStorage.removeItem(pendingKey);
             pending = localStorage.getItem(pendingKey) ?? "";
@@ -473,14 +474,14 @@
 </PageHeader>
 
 <div class="sr" role="status" aria-live="polite" aria-atomic="true">{live}</div>
-{#if unavailable}<Section><Row icon="triangle-alert" title="Smart pools couldn’t be checked" subtitle="Check the storage service and disk identities at the console.">{#snippet trailing()}<Button onclick={()=>refresh(true)}>Retry</Button>{/snippet}</Row></Section>{/if}
+{#if unavailable}<Section><Row icon="triangle-alert" title={t("ui-pools-smart-pools-couldn-t-be-checked")} subtitle={t("ui-pools-check-the-storage-service-and-disk")}>{#snippet trailing()}<Button onclick={()=>refresh(true)}>{t("ui-pools-retry")}</Button>{/snippet}</Row></Section>{/if}
 {#if pending||smart?.activity}
-  <Section><Row icon="clock" title={smart?.activity?"Change in progress":"Checking whether the change started"} subtitle={smart?.activity?.progress || "Waiting for a verified result. Do not repeat this change. If it persists, check the operation at the server console. ID · "+pending} /></Section>
-{:else if terminal}<Section><Row icon="info" title={terminal}>{#snippet trailing()}{#if expired}<Button disabled={!enabled} onclick={again}>Review again</Button>{/if}{/snippet}</Row></Section>{/if}
+  <Section><Row icon="clock" title={smart?.activity?t("ui-pools-change-in-progress"):t("ui-pools-checking-whether-the-change-started")} subtitle={smart?.activity?.progress || t("ui-pools-waiting-for-a-verified-result-do")+" "+pending} /></Section>
+{:else if terminal}<Section><Row icon="info" title={terminal}>{#snippet trailing()}{#if expired}<Button disabled={!enabled} onclick={again}>{t("ui-pools-review-again")}</Button>{/if}{/snippet}</Row></Section>{/if}
 <Dialog bind:open={choosing} title={t("pools-new")}>
-  <Row title="Smart pool" subtitle="Choose protection for each folder" icon="layers" onclick={()=>{choosing=false;openSmart({kind:"create"})}}/>
-  <Row title="Classic pool" subtitle="Use one layout for the whole pool" icon="database" onclick={()=>{choosing=false;startPool()}}/>
-  <Row title="Import Smart pool" subtitle="Verify an existing recovery kit" icon="folder" onclick={()=>{choosing=false;openSmart({kind:"import"})}}/>
+  <Row title={t("ui-smart-pool-smart-pool")} subtitle={t("ui-pools-choose-protection-for-each-folder")} icon="layers" onclick={()=>{choosing=false;openSmart({kind:"create"})}}/>
+  <Row title={t("ui-pools-classic-pool")} subtitle={t("ui-pools-use-one-layout-for-the-whole")} icon="database" onclick={()=>{choosing=false;startPool()}}/>
+  <Row title={t("ui-pools-import-smart-pool")} subtitle={t("ui-pools-verify-an-existing-recovery-kit")} icon="folder" onclick={()=>{choosing=false;openSmart({kind:"import"})}}/>
   {#snippet actions()}<Button autofocus onclick={()=>choosing=false}>{t("cancel")}</Button>{/snippet}
 </Dialog>
 {#if draft}
@@ -590,7 +591,11 @@
     {#if pool.datasets.length}<p class="group">{t("pool-datasets")}</p>{/if}
     {#each pool.datasets as dataset (dataset.name)}
       <Row icon="folder" title={dataset.name.split("/").slice(1).join("/")} subtitle={dataset.path}>
-        {#snippet trailing()}{dataset.usedBytes ? bytes(dataset.usedBytes) : ""}{/snippet}
+        {#snippet trailing()}{dataset.usedBytes ? bytes(dataset.usedBytes) : ""}
+          {#if pool.kind !== "array" && !isLocked(pool) && dataset.name.split("/").length === 2}
+            <DatasetActions dataset={dataset.name} zfs={pool.kind==="zfs"} {onchanged}/>
+          {/if}
+        {/snippet}
       </Row>
     {/each}
     {#if !isLocked(pool)}
@@ -644,6 +649,7 @@
       </div>
       <fieldset>
         <legend>{t("pool-disks", { count: minimum[layout] })}</legend>
+        {#if !empty.length}<p>{t("ops-no-disks")}</p>{/if}
         {#each empty as d (d.disk.id)}
           <label class="disk">
             <input type="checkbox" checked={chosen.includes(d.disk.id)} onchange={() => toggle(d.disk.id)} />
@@ -668,7 +674,7 @@
     <div class="form">
       <TextField label={t("dataset-name")} bind:value={datasetName} hint={t("dataset-hint")} error={datasetName && !NAME.test(datasetName) ? t("name-invalid") : undefined} />
       {#if datasetPool?.kind === "zfs"}
-        <TextField label="Dataset quota in GiB (optional)" bind:value={quota} hint="Includes snapshots. Replication requires a finite quota and free space for snapshots." error={quota && (!/^[1-9]\d*$/.test(quota) || Number(quota)>1048576) ? "Enter a whole number from 1 to 1048576." : undefined} />
+        <TextField label={t("ui-pools-dataset-quota-in-gib-optional")} bind:value={quota} hint={t("ui-pools-includes-snapshots-replication-requires-a-finite")} error={quota && (!/^[1-9]\d*$/.test(quota) || Number(quota)>1048576) ? "Enter a whole number from 1 to 1048576." : undefined} />
       {/if}
     </div>
   {/snippet}
@@ -745,6 +751,7 @@
       <p class="intro">{t(replacePool?.kind === "array" ? "pool-replace-intro-array" : "pool-replace-intro", { old: memberTitle(replaceOld) })}</p>
       <fieldset>
         <legend>{t("pool-replace-with")}</legend>
+        {#if !empty.length}<p>{t("ops-no-disks")}</p>{/if}
         {#each empty as d (d.disk.id)}
           <label class="disk">
             <input type="radio" name="replace-new" value={d.disk.id} bind:group={replaceNew} />

@@ -758,6 +758,14 @@ pub(super) fn backup_items() -> Result<Vec<String>> {
         .collect())
 }
 
+pub(super) fn service_names() -> Result<std::collections::BTreeMap<String, Vec<String>>> {
+    Ok(State::read()?
+        .apps
+        .into_iter()
+        .map(|(id, r)| (id, r.plan.stack.services.into_keys().collect()))
+        .collect())
+}
+
 pub(super) fn backup_pools() -> Result<std::collections::BTreeMap<String, String>> {
     Ok(State::read()?
         .apps

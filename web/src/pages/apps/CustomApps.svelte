@@ -1,4 +1,6 @@
 <script lang="ts">
+  import ContainerTools from "./ContainerTools.svelte";
+  import { t } from "../../lib/i18n";
   import { homeLabel, type Home } from "../../lib/storage/WorkloadHomes.svelte";
   import { onMount } from "svelte";
   import { api } from "../../lib/api/client";
@@ -49,14 +51,14 @@
       mode = "form";
       onconsume?.();
     }
-    void refresh().catch(()=>error="Custom apps are unavailable.");
+    void refresh().catch(()=>error=t("ui-custom-apps-custom-apps-are-unavailable"));
     const interval=setInterval(()=>{if(mode==="list"&&!busy)void refresh().catch(()=>{});},5000);
     return ()=>clearInterval(interval);
   });
   async function run(fn:()=>Promise<void>){
     if(busy)return;
     busy=true;error="";
-    try{await fn();}catch(e){error=e instanceof Error?e.message:"The app change failed.";}finally{busy=false;}
+    try{await fn();}catch(e){error=e instanceof Error?e.message:t("ui-custom-apps-the-app-change-failed");}finally{busy=false;}
   }
   function edit(next:"form"|"import"|"list",item?:RecordView){
     existing=item;
@@ -118,147 +120,149 @@
 
 {#if error}<p role="alert">{error}</p>{/if}
 {#if mode==="list"}
-  <div class="bar"><div><h2>Custom apps</h2><p>Install an image or bring a Compose stack. You choose the publisher and permissions.</p></div>
-    <Button onclick={()=>edit("import")}>Paste from README</Button>
-    <Button variant="primary" onclick={()=>edit("form")}>Add container</Button>
+  <div class="bar"><div><h2>{t("ui-custom-apps-custom-apps")}</h2><p>{t("ui-custom-apps-install-an-image-or-bring-a")}</p></div>
+    <Button onclick={()=>edit("import")}>{t("ui-custom-apps-paste-from-readme")}</Button>
+    <Button variant="primary" onclick={()=>edit("form")}>{t("ui-custom-apps-add-container")}</Button>
   </div>
   {#each inventory.apps as item (item.id)}
     <Section title={item.plan.stack.name}>
       <div class="card">
-        <div class="line"><Badge>Custom · supplied by you</Badge><Badge tone={item.plan.full?"warning":"neutral"}>{item.plan.full?"Full access (root)":"Standard"}</Badge><span>{item.status}</span></div>
+        <div class="line"><Badge>{t("ui-custom-apps-custom-supplied-by-you")}</Badge><Badge tone={item.plan.full?"warning":"neutral"}>{item.plan.full?t("ui-automation-full-access-root"):t("ui-custom-apps-standard")}</Badge><span>{item.status}</span></div>
+        <ContainerTools id={item.id} stack={item.plan.stack}/>
         {#each Object.entries(item.plan.images) as [key,image]}
           <details><summary>{key} · {image.registry}/{image.repository}</summary><code>{image.manifest}</code></details>
         {/each}
-        <p>{item.plan.stack.pool} · {item.plan.stack.dataGib} GiB data limit{item.snapshot?" · "+item.snapshot:""}</p>
+        <p>{item.plan.stack.pool} · {item.plan.stack.dataGib} {t("ui-custom-apps-gib-data-limit")}{item.snapshot?" · "+item.snapshot:""}</p>
         <div class="line">
-          <Button disabled={busy} onclick={()=>run(()=>inspect(item))}>{item.desired?"Review update":"Review and start"}</Button>
-          {#if item.previousDefinition}<Button disabled={busy} onclick={()=>run(()=>inspect(item,true))}>Review previous definition</Button>{/if}
-          <Button disabled={busy} onclick={()=>edit("import",item)}>Replace definition</Button>
-          {#if item.desired}<Button disabled={busy} onclick={()=>run(()=>change("stop",item))}>Stop</Button>{/if}
-          <Button disabled={busy} onclick={()=>{existing=item;deleteData=false;mode="remove";}}>Remove</Button>
+          <Button disabled={busy} onclick={()=>run(()=>inspect(item))}>{item.desired?t("ui-custom-apps-review-update"):t("ui-custom-apps-review-and-start")}</Button>
+          {#if item.previousDefinition}<Button disabled={busy} onclick={()=>run(()=>inspect(item,true))}>{t("ui-custom-apps-review-previous-definition")}</Button>{/if}
+          <Button disabled={busy} onclick={()=>edit("import",item)}>{t("ui-custom-apps-replace-definition")}</Button>
+          {#if item.desired}<Button disabled={busy} onclick={()=>run(()=>change("stop",item))}>{t("ui-automation-stop")}</Button>{/if}
+          <Button disabled={busy} onclick={()=>{existing=item;deleteData=false;mode="remove";}}>{t("ui-custom-apps-remove")}</Button>
         </div>
         {#if rollbackReuse&&rollbackReuse.id===item.id&&rollbackReuse.revision===item.revision}
           <div class="line">
-            <label class="line"><input type="checkbox" bind:checked={rollbackConfirmed}/> Explicitly reuse existing retained data folder(s) for rollback: {rollbackReuse.folders.join(", ")}.</label>
-            <Button variant="primary" disabled={busy||!rollbackConfirmed} onclick={()=>run(()=>inspect(item,true))}>Confirm rollback review</Button>
+            <label class="line"><input type="checkbox" bind:checked={rollbackConfirmed}/> {t("ui-custom-apps-explicitly-reuse-existing-retained-data-folder")} {rollbackReuse.folders.join(", ")}.</label>
+            <Button variant="primary" disabled={busy||!rollbackConfirmed} onclick={()=>run(()=>inspect(item,true))}>{t("ui-custom-apps-confirm-rollback-review")}</Button>
           </div>
         {/if}
       </div>
     </Section>
   {:else}
-    <Section><div class="card"><strong>No custom apps yet</strong><p>Start with a single image, or paste a docker run command or Compose file. Imports stay in your browser until you request a review.</p></div></Section>
+    <Section><div class="card"><strong>{t("ui-custom-apps-no-custom-apps-yet")}</strong><p>{t("ui-custom-apps-start-with-a-single-image-or")}</p></div></Section>
   {/each}
 {:else if mode==="remove"&&existing}
   {@const target=existing}
-  <Section title={"Remove "+target.plan.stack.name+"?"}><div class="card">
-    <p>Stop and remove the containers and their stored secrets. Shared folders are kept.</p>
-    {#if !target.plan.full}<label class="line"><input type="checkbox" bind:checked={deleteData}/> Permanently delete the active app dataset. Separate snapshots remain. ZFS blocks deletion while snapshots exist.</label>{:else}<p>Full-access data stays on the pool for local inspection.</p>{/if}
-    <div class="line"><Button onclick={()=>edit("list")}>Cancel</Button><Button disabled={busy} onclick={()=>run(()=>change("remove",target))}>Remove app</Button></div>
+  <Section title={t("ui-custom-apps-remove")+" "+target.plan.stack.name+"?"}><div class="card">
+    <p>{t("ui-custom-apps-stop-and-remove-the-containers-and")}</p>
+    {#if !target.plan.full}<label class="line"><input type="checkbox" bind:checked={deleteData}/> {t("ui-custom-apps-permanently-delete-the-active-app-dataset")}</label>{:else}<p>{t("ui-custom-apps-full-access-data-stays-on-the")}</p>{/if}
+    <div class="line"><Button onclick={()=>edit("list")}>{t("ui-certificate-cancel")}</Button><Button disabled={busy} onclick={()=>run(()=>change("remove",target))}>{t("ui-custom-apps-remove-app")}</Button></div>
   </div></Section>
 {:else if mode==="review"&&review}
   {@const plan=review.plan}
-  <div class="bar"><h2>Review {plan.stack.name}</h2><Badge tone={plan.full?"warning":"neutral"}>{plan.full?"Full access (root)":"Standard"}</Badge></div>
-  {#if reverting}<p role="alert">This restores the prior image digests, service settings and secrets. Active app data stays in place. Check compatibility before continuing.</p>{/if}
-  {#if plan.full}<p role="alert">This stack can control the server permanently. Your code approves this exact revision for supervised restarts until stopped or revoked. Disabling access stops managed root containers. It cannot undo their changes.</p>{/if}
-  <p>Public images · linux/amd64 · publisher unverified. These digests pin the reviewed bytes. Services can contact their project peers, the host, your LAN and the internet where routing allows.</p>
+  <div class="bar"><h2>{t("ui-custom-apps-review")} {plan.stack.name}</h2><Badge tone={plan.full?"warning":"neutral"}>{plan.full?t("ui-automation-full-access-root"):t("ui-custom-apps-standard")}</Badge></div>
+  {#if reverting}<p role="alert">{t("ui-custom-apps-this-restores-the-prior-image-digests")}</p>{/if}
+  {#if plan.full}<p role="alert">{t("ui-custom-apps-this-stack-can-control-the-server")}</p>{/if}
+  <p>{t("ui-custom-apps-public-images-linux-amd64-publisher-unverified")}</p>
   {#each Object.entries(plan.stack.services) as [key,s]}
     {@const image=plan.images[key]}
     {@const old=review.previous?.images[key]}
     {@const effEntrypoint=s.entrypoint??image.entrypoint}
     {@const effCommand=s.command??(s.entrypoint!==undefined?[]:image.command)}
     <Section title={key}><div class="card">
-      <strong>{s.image} · UID {plan.users[key]}</strong>
-      {#if old}<span>Previous manifest</span><code>{old.manifest}</code>{/if}
-      <span>Reviewed manifest</span><code>{image.manifest}</code>
-      <p>Starts {JSON.stringify([...effEntrypoint,...effCommand])}</p>
-      <p>{s.memoryMib} MiB memory · {s.cpus} CPU · {s.pids} processes · {s.scratchMib} MiB scratch · 30 MiB logs</p>
-      {#each s.mounts as m}<div>{m.kind} · {m.source} → {m.target} · {m.readOnly?"Read only":"Can write"}</div>{/each}
+      <strong>{s.image} {t("ui-custom-apps-uid")} {plan.users[key]}</strong>
+      {#if old}<span>{t("ui-custom-apps-previous-manifest")}</span><code>{old.manifest}</code>{/if}
+      <span>{t("ui-custom-apps-reviewed-manifest")}</span><code>{image.manifest}</code>
+      <p>{t("ui-custom-apps-starts")} {JSON.stringify([...effEntrypoint,...effCommand])}</p>
+      <p>{s.memoryMib} {t("ui-custom-apps-mib-memory")} {s.cpus} {t("ui-custom-apps-cpu")} {s.pids} {t("ui-custom-apps-processes")} {s.scratchMib} {t("ui-custom-apps-mib-scratch-30-mib-logs")}</p>
+      {#each s.mounts as m}<div>{m.kind} · {m.source} → {m.target} · {m.readOnly?t("ui-custom-apps-read-only"):t("ui-custom-apps-can-write")}</div>{/each}
       {#each s.ports as p}<div>{p.hostIp}:{p.published} → {p.target}/{p.protocol}</div>{/each}
-      {#if s.secrets.length}<p>Receives {s.secrets.join(", ")}. The container can read and log these values.</p>{/if}
-      {#if full(s)}<strong>Full access · {[s.privileged&&"privileged",s.rootUser&&"root user",s.hostNetwork&&"host network",s.hostPid&&"host PID",s.hostIpc&&"host IPC",s.mounts.some(m=>m.kind==="host")&&"host path",...s.devices].filter(Boolean).join(" · ")}</strong>{/if}
+      {#if s.secrets.length}<p>{t("ui-custom-apps-receives")} {s.secrets.join(", ")}{t("ui-custom-apps-the-container-can-read-and-log")}</p>{/if}
+      {#if full(s)}<strong>{t("ui-custom-apps-full-access")} {[s.privileged&&"privileged",s.rootUser&&t("ui-custom-apps-root-user"),s.hostNetwork&&t("ui-custom-apps-host-network"),s.hostPid&&t("ui-custom-apps-host-pid"),s.hostIpc&&t("ui-custom-apps-host-ipc"),s.mounts.some(m=>m.kind==="host")&&t("ui-custom-apps-host-path"),...s.devices].filter(Boolean).join(" · ")}</strong>{/if}
     </div></Section>
   {/each}
-  {#if plan.stack.lan}<p role="alert">All listeners on {plan.stack.lan.address} may be reachable from the LAN, including UDP. The host cannot directly reach that macvlan address through its parent.</p>{/if}
-  <p>{plan.stack.dataGib} GiB on {plan.stack.pool}. A pre-update snapshot covers managed app data only. Share writes and host changes are outside rollback.</p>
-  {#if review.previous}<details><summary>Previous revision</summary><pre>{JSON.stringify(review.previous,null,2)}</pre></details>{/if}
-  <details><summary>Reviewed plan without secret values</summary><pre>{JSON.stringify(plan,null,2)}</pre></details>
-  <label class="line"><input type="checkbox" bind:checked={accepted}/> I approve these permissions and network exposure.</label>
-  {#if challenge}<label>Root authenticator code<input type="password" inputmode="numeric" autocomplete="one-time-code" maxlength="6" bind:value={code}/></label>{/if}
+  {#if plan.stack.lan}<p role="alert">{t("ui-custom-apps-all-listeners-on")} {plan.stack.lan.address} {t("ui-custom-apps-may-be-reachable-from-the-lan")}</p>{/if}
+  <p>{plan.stack.dataGib} {t("ui-custom-apps-gib-on")} {plan.stack.pool}{t("ui-custom-apps-a-pre-update-snapshot-covers-managed")}</p>
+  {#if review.previous}<details><summary>{t("ui-custom-apps-previous-revision")}</summary><pre>{JSON.stringify(review.previous,null,2)}</pre></details>{/if}
+  <details><summary>{t("ui-custom-apps-reviewed-plan-without-secret-values")}</summary><pre>{JSON.stringify(plan,null,2)}</pre></details>
+  <label class="line"><input type="checkbox" bind:checked={accepted}/> {t("ui-custom-apps-i-approve-these-permissions-and-network")}</label>
+  {#if challenge}<label>{t("ui-custom-apps-root-authenticator-code")}<input type="password" inputmode="numeric" autocomplete="one-time-code" maxlength="6" bind:value={code}/></label>{/if}
   <div class="line">
-    <Button disabled={busy} onclick={()=>{if(updating)edit("list");else mode="form";}}>Back</Button>
-    <Button variant="primary" disabled={!accepted||busy||!!challenge&&code.length!==6} onclick={()=>run(submit)}>{plan.full&&!challenge?"Request code":"Apply reviewed revision"}</Button>
+    <Button disabled={busy} onclick={()=>{if(updating)edit("list");else mode="form";}}>{t("ui-custom-apps-back")}</Button>
+    <Button variant="primary" disabled={!accepted||busy||!!challenge&&code.length!==6} onclick={()=>run(submit)}>{plan.full&&!challenge?t("ui-custom-apps-request-code"):t("ui-custom-apps-apply-reviewed-revision")}</Button>
   </div>
 {:else}
-  <div class="bar"><h2>{mode==="import"?"Import from a README":"Custom container"}</h2><Button onclick={()=>edit("list")}>Cancel</Button></div>
-  <div class="line"><label>App name<input bind:value={draft.name} maxlength="80"/></label>
-    <label>Pool<select disabled={!!existing} bind:value={draft.pool}>{#each inventory.pools as p}<option value={p}>{homeLabel(homes,p)}</option>{/each}</select></label>
-    <label>Data limit (GiB)<input type="number" min="1" max="4096" bind:value={draft.dataGib}/></label>
+  <div class="bar"><h2>{mode==="import"?t("ui-custom-apps-import-from-a-readme"):t("ui-custom-apps-custom-container")}</h2><Button onclick={()=>edit("list")}>{t("ui-certificate-cancel")}</Button></div>
+  <div class="line"><label>{t("ui-custom-apps-app-name")}<input bind:value={draft.name} maxlength="80"/></label>
+    {#if !inventory.pools.length}<p>{t("apps-need-pool")} · {t("apps-need-pool-hint")}</p>{:else}
+    <label>{t("ui-custom-apps-pool")}<select disabled={!!existing} bind:value={draft.pool}>{#each inventory.pools as p}<option value={p}>{homeLabel(homes,p)}</option>{/each}</select></label>{/if}
+    <label>{t("ui-custom-apps-data-limit-gib")}<input type="number" min="1" max="4096" bind:value={draft.dataGib}/></label>
   </div>
   {#if mode==="import"}
-    <label>docker run or Compose<textarea spellcheck="false" rows="12" bind:value={raw} placeholder={example}></textarea></label>
-    <p>Paste a definition without passwords. No commands run and no referenced files are opened.</p>
-    <div class="line"><Button onclick={()=>raw=example}>Use example</Button><Button variant="primary" disabled={!raw} onclick={convert}>Check and convert</Button></div>
+    <label>{t("ui-custom-apps-docker-run-or-compose")}<textarea spellcheck="false" rows="12" bind:value={raw} placeholder={example}></textarea></label>
+    <p>{t("ui-custom-apps-paste-a-definition-without-passwords-no")}</p>
+    <div class="line"><Button onclick={()=>raw=example}>{t("ui-custom-apps-use-example")}</Button><Button variant="primary" disabled={!raw} onclick={convert}>{t("ui-custom-apps-check-and-convert")}</Button></div>
   {:else}
     {#each notes as note}<p>{note}</p>{/each}
     {#each Object.entries(draft.services) as [key,s]}
       <Section title={key}><div class="card">
-        <label>Image and tag<input bind:value={s.image} placeholder="busybox:1.37" oninput={()=>approvedRegistry=false}/></label>
-        <label>Command arguments, one per line<textarea rows="3" value={(s.command??[]).join("\n")} oninput={e=>{const lines=e.currentTarget.value.split("\n").filter(Boolean);s.command=lines.length?lines:undefined;}}></textarea></label>
-        {#if s.command!==undefined&&s.command.length===0}<label class="line"><input type="checkbox" checked onchange={e=>{if(!e.currentTarget.checked)s.command=undefined;}}/> Clear image default command (explicit empty list)</label>{/if}
-        {#if s.entrypoint!==undefined}<label>Entrypoint override, one per line<textarea rows="2" value={s.entrypoint.join("\n")} oninput={e=>{s.entrypoint=e.currentTarget.value.split("\n").filter(Boolean);}}></textarea></label><label class="line"><input type="checkbox" checked onchange={e=>{if(!e.currentTarget.checked)s.entrypoint=undefined;}}/> Override image entrypoint{s.entrypoint.length===0?" (explicit empty list)":""}</label>{/if}
+        <label>{t("ui-custom-apps-image-and-tag")}<input bind:value={s.image} placeholder={t("ui-custom-apps-busybox-1-37")} oninput={()=>approvedRegistry=false}/></label>
+        <label>{t("ui-custom-apps-command-arguments-one-per-line")}<textarea rows="3" value={(s.command??[]).join("\n")} oninput={e=>{const lines=e.currentTarget.value.split("\n").filter(Boolean);s.command=lines.length?lines:undefined;}}></textarea></label>
+        {#if s.command!==undefined&&s.command.length===0}<label class="line"><input type="checkbox" checked onchange={e=>{if(!e.currentTarget.checked)s.command=undefined;}}/> {t("ui-custom-apps-clear-image-default-command-explicit-empty")}</label>{/if}
+        {#if s.entrypoint!==undefined}<label>{t("ui-custom-apps-entrypoint-override-one-per-line")}<textarea rows="2" value={s.entrypoint.join("\n")} oninput={e=>{s.entrypoint=e.currentTarget.value.split("\n").filter(Boolean);}}></textarea></label><label class="line"><input type="checkbox" checked onchange={e=>{if(!e.currentTarget.checked)s.entrypoint=undefined;}}/> {t("ui-custom-apps-override-image-entrypoint")}{s.entrypoint.length===0?" "+t("ui-custom-apps-explicit-empty-list"):""}</label>{/if}
         <div class="line">
-          <label>Memory (MiB)<input type="number" min="64" bind:value={s.memoryMib}/></label>
-          <label>CPUs<input type="number" min="1" bind:value={s.cpus}/></label>
-          <label>Processes<input type="number" min="16" bind:value={s.pids}/></label>
-          <label>Scratch (MiB)<input type="number" min="16" bind:value={s.scratchMib}/></label>
+          <label>{t("ui-custom-apps-memory-mib")}<input type="number" min="64" bind:value={s.memoryMib}/></label>
+          <label>{t("ui-custom-apps-cpus")}<input type="number" min="1" bind:value={s.cpus}/></label>
+          <label>{t("ui-custom-apps-processes-2")}<input type="number" min="16" bind:value={s.pids}/></label>
+          <label>{t("ui-custom-apps-scratch-mib")}<input type="number" min="16" bind:value={s.scratchMib}/></label>
         </div>
-        <p>The container image is read-only. Temporary writes go to bounded /tmp within the memory limit.</p>
+        <p>{t("ui-custom-apps-the-container-image-is-read-only")}</p>
         {#each s.ports as p,i}
-          <div class="line"><label>Host address<input bind:value={p.hostIp}/></label><label>Host port<input type="number" bind:value={p.published}/></label><label>Container port<input type="number" bind:value={p.target}/></label><select aria-label="Protocol" bind:value={p.protocol}><option>tcp</option><option>udp</option></select><Button onclick={()=>s.ports.splice(i,1)}>Remove port</Button></div>
+          <div class="line"><label>{t("ui-custom-apps-host-address")}<input bind:value={p.hostIp}/></label><label>{t("ui-custom-apps-host-port")}<input type="number" bind:value={p.published}/></label><label>{t("ui-custom-apps-container-port")}<input type="number" bind:value={p.target}/></label><select aria-label={t("ui-custom-apps-protocol")} bind:value={p.protocol}><option>tcp</option><option>udp</option></select><Button onclick={()=>s.ports.splice(i,1)}>{t("ui-custom-apps-remove-port")}</Button></div>
         {/each}
-        <div class="line"><Button onclick={()=>s.ports.push({hostIp:"0.0.0.0",published:8080,target:8080,protocol:"tcp"})}>Publish a port</Button>
-        <Button onclick={()=>s.mounts.push({kind:"data",source:key+"-"+(s.mounts.length+1),target:"/data",readOnly:false})}>Add folder</Button></div>
+        <div class="line"><Button onclick={()=>s.ports.push({hostIp:"0.0.0.0",published:8080,target:8080,protocol:"tcp"})}>{t("ui-custom-apps-publish-a-port")}</Button>
+        <Button onclick={()=>s.mounts.push({kind:"data",source:key+"-"+(s.mounts.length+1),target:"/data",readOnly:false})}>{t("ui-custom-apps-add-folder")}</Button></div>
         {#each s.mounts as m,i}
           <div class="line">
-            <label>Access<select bind:value={m.kind} onchange={()=>{m.source="";m.readOnly=true;}}><option value="data">App data</option><option value="share">Share</option><option value="host">Host · root</option></select></label>
-            {#if m.kind==="share"}<label>Share<select bind:value={m.source}><option value="">Select</option>{#each inventory.shares as share}<option>{share}</option>{/each}</select></label>{:else}<label>Source<input bind:value={m.source}/></label>{/if}
-            <label>Destination<input bind:value={m.target}/></label><label class="line"><input type="checkbox" bind:checked={m.readOnly}/> Read only</label><Button onclick={()=>s.mounts.splice(i,1)}>Remove folder</Button>
+            <label>{t("ui-custom-apps-access")}<select bind:value={m.kind} onchange={()=>{m.source="";m.readOnly=true;}}><option value="data">{t("ui-custom-apps-app-data")}</option><option value="share">{t("ui-custom-apps-share")}</option><option value="host">{t("ui-custom-apps-host-root")}</option></select></label>
+            {#if m.kind==="share"}<label>{t("ui-custom-apps-share")}<select bind:value={m.source}><option value="">{t("ui-custom-apps-select")}</option>{#each inventory.shares as share}<option>{share}</option>{/each}</select></label>{:else}<label>{t("ui-custom-apps-source")}<input bind:value={m.source}/></label>{/if}
+            <label>{t("ui-custom-apps-destination")}<input bind:value={m.target}/></label><label class="line"><input type="checkbox" bind:checked={m.readOnly}/> {t("ui-custom-apps-read-only")}</label><Button onclick={()=>s.mounts.splice(i,1)}>{t("ui-custom-apps-remove-folder")}</Button>
           </div>
         {/each}
-        <div class="line"><label>Environment variable name<input bind:value={variableNames[key]}/></label>
+        <div class="line"><label>{t("ui-custom-apps-environment-variable-name")}<input bind:value={variableNames[key]}/></label>
           <Button onclick={()=>{
             const name=variableNames[key]??"";
-            if(!/^[A-Za-z_][A-Za-z_0-9]*$/.test(name)||name in s.environment||s.secrets.includes(name)){error="Use a unique variable name.";return;}
+            if(!/^[A-Za-z_][A-Za-z_0-9]*$/.test(name)||name in s.environment||s.secrets.includes(name)){error=t("ui-custom-apps-use-a-unique-variable-name");return;}
             error="";variableNames[key]="";
             if(/password|token|key|secret|credential/i.test(name)){s.secrets.push(name);secrets[key]??={};}
             else s.environment[name]="";
-          }}>Add variable</Button>
+          }}>{t("ui-custom-apps-add-variable")}</Button>
         </div>
         {#each Object.entries(s.environment) as [k,v]}
-          <div class="line"><label>{k}<input value={v} oninput={e=>s.environment[k]=e.currentTarget.value}/></label><Button onclick={()=>{delete s.environment[k];s.secrets.push(k);secrets[key]??={};}}>Make secret</Button></div>
+          <div class="line"><label>{k}<input value={v} oninput={e=>s.environment[k]=e.currentTarget.value}/></label><Button onclick={()=>{delete s.environment[k];s.secrets.push(k);secrets[key]??={};}}>{t("ui-custom-apps-make-secret")}</Button></div>
         {/each}
-        {#each s.secrets as k}<label>Secret · {k}<input type="password" autocomplete="new-password" bind:value={secrets[key][k]} /></label>{/each}
-        <details><summary>Full access (root)</summary>
-          <label>Device paths, one per line<textarea rows="2" value={s.devices.join("\n")} oninput={e=>s.devices=e.currentTarget.value.split("\n").filter(Boolean)}></textarea></label>
-          <label class="line"><input type="checkbox" bind:checked={s.rootUser}/> Run as root</label>
-          <label class="line"><input type="checkbox" bind:checked={s.privileged}/> Privileged container</label>
-          <label class="line"><input type="checkbox" bind:checked={s.hostNetwork}/> Host network</label>
-          <label class="line"><input type="checkbox" bind:checked={s.hostPid}/> Host processes</label>
-          <label class="line"><input type="checkbox" bind:checked={s.hostIpc}/> Host IPC</label>
+        {#each s.secrets as k}<label>{t("ui-custom-apps-secret")} {k}<input type="password" autocomplete="new-password" bind:value={secrets[key][k]} /></label>{/each}
+        <details><summary>{t("ui-automation-full-access-root")}</summary>
+          <label>{t("ui-custom-apps-device-paths-one-per-line")}<textarea rows="2" value={s.devices.join("\n")} oninput={e=>s.devices=e.currentTarget.value.split("\n").filter(Boolean)}></textarea></label>
+          <label class="line"><input type="checkbox" bind:checked={s.rootUser}/> {t("ui-custom-apps-run-as-root")}</label>
+          <label class="line"><input type="checkbox" bind:checked={s.privileged}/> {t("ui-custom-apps-privileged-container")}</label>
+          <label class="line"><input type="checkbox" bind:checked={s.hostNetwork}/> {t("ui-custom-apps-host-network-2")}</label>
+          <label class="line"><input type="checkbox" bind:checked={s.hostPid}/> {t("ui-custom-apps-host-processes")}</label>
+          <label class="line"><input type="checkbox" bind:checked={s.hostIpc}/> {t("ui-custom-apps-host-ipc-2")}</label>
         </details>
       </div></Section>
     {/each}
-    <label class="line"><input type="checkbox" checked={!!draft.lan} onchange={e=>draft.lan=e.currentTarget.checked?{parent:"enzimos-lan",service:Object.keys(draft.services)[0],address:"",reserved:false,exposed:false}:undefined}/> Give one service its own LAN address</label>
+    <label class="line"><input type="checkbox" checked={!!draft.lan} onchange={e=>draft.lan=e.currentTarget.checked?{parent:"enzimos-lan",service:Object.keys(draft.services)[0],address:"",reserved:false,exposed:false}:undefined}/> {t("ui-custom-apps-give-one-service-its-own-lan")}</label>
     {#if draft.lan}
-      <p>Parent · enzimos-lan. Remove published ports first. Your switch must allow multiple MAC addresses. No host shim is added. Direct host access on this parent is unavailable.</p>
-      <div class="line"><label>Service<select bind:value={draft.lan.service}>{#each Object.keys(draft.services) as k}<option>{k}</option>{/each}</select></label><label>LAN IPv4<input bind:value={draft.lan.address}/></label></div>
-      <label class="line"><input type="checkbox" bind:checked={draft.lan.reserved}/> I reserved this address outside DHCP. Offline devices may not respond to checks.</label>
-      <label class="line"><input type="checkbox" bind:checked={draft.lan.exposed}/> Allow LAN access to all listening ports, including UDP.</label>
+      <p>{t("ui-custom-apps-parent-enzimos-lan-remove-published-ports")}</p>
+      <div class="line"><label>{t("ui-custom-apps-service")}<select bind:value={draft.lan.service}>{#each Object.keys(draft.services) as k}<option>{k}</option>{/each}</select></label><label>{t("ui-custom-apps-lan-ipv4")}<input bind:value={draft.lan.address}/></label></div>
+      <label class="line"><input type="checkbox" bind:checked={draft.lan.reserved}/> {t("ui-custom-apps-i-reserved-this-address-outside-dhcp")}</label>
+      <label class="line"><input type="checkbox" bind:checked={draft.lan.exposed}/> {t("ui-custom-apps-allow-lan-access-to-all-listening")}</label>
     {/if}
-    {#if registries.length}<label class="line"><input type="checkbox" bind:checked={approvedRegistry}/> Also contact {registries.join(", ")} over HTTPS for this review.</label>{/if}
-    {#if pendingReuse.length}<label class="line"><input type="checkbox" bind:checked={confirmedReuse}/> Explicitly reuse existing retained data folder(s): {pendingReuse.join(", ")}.</label>{/if}
-    {#if root&&!inventory.enabled}<p role="alert">This stack needs full access. Enroll at the server with Alt+F2.</p>{/if}
-    <div class="line"><Badge tone={root?"warning":"neutral"}>{root?"Full access (root)":"Standard"}</Badge><Button variant="primary" disabled={busy||!draft.pool||!draft.name||root&&!inventory.enabled||!!registries.length&&!approvedRegistry} onclick={()=>run(()=>inspect())}>{busy?"Resolving images…":"Contact registries and review"}</Button></div>
+    {#if registries.length}<label class="line"><input type="checkbox" bind:checked={approvedRegistry}/> {t("ui-custom-apps-also-contact")} {registries.join(", ")} {t("ui-custom-apps-over-https-for-this-review")}</label>{/if}
+    {#if pendingReuse.length}<label class="line"><input type="checkbox" bind:checked={confirmedReuse}/> {t("ui-custom-apps-explicitly-reuse-existing-retained-data-folder-2")} {pendingReuse.join(", ")}.</label>{/if}
+    {#if root&&!inventory.enabled}<p role="alert">{t("ui-custom-apps-this-stack-needs-full-access-enroll")}</p>{/if}
+    <div class="line"><Badge tone={root?"warning":"neutral"}>{root?t("ui-automation-full-access-root"):t("ui-custom-apps-standard")}</Badge><Button variant="primary" disabled={busy||!draft.pool||!draft.name||root&&!inventory.enabled||!!registries.length&&!approvedRegistry} onclick={()=>run(()=>inspect())}>{busy?t("ui-custom-apps-resolving-images"):t("ui-custom-apps-contact-registries-and-review")}</Button></div>
   {/if}
 {/if}
 <style>

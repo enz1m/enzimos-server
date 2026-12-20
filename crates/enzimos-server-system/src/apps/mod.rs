@@ -10,6 +10,7 @@
 pub mod backup;
 pub(crate) mod boundary;
 pub mod catalogue;
+pub mod containers;
 pub mod custom;
 pub mod runtime;
 
@@ -111,6 +112,51 @@ impl Apps {
         }
         out.sort_by(|a, b| a.0.name.cmp(&b.0.name));
         out
+    }
+
+    // A stopped app can be restarted with its saved bind mounts. Read the
+    // installation records independently of template availability and Docker.
+    pub(crate) fn check_bindings(
+        &self,
+        share: Option<(&str, Option<&str>)>,
+        dataset: Option<&Path>,
+    ) -> Result<(), Refusal> {
+        let fail = |e: std::io::Error| Refusal("state-unreadable", e.to_string());
+        let entries = match std::fs::read_dir(self.state.join("installed")) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(fail(e)),
+        };
+        for entry in entries {
+            let path = entry.map_err(fail)?.path().join("install.json");
+            let bytes = std::fs::read(path).map_err(fail)?;
+            let app: Installed = serde_json::from_slice(&bytes)
+                .map_err(|e| Refusal("state-unreadable", e.to_string()))?;
+            let changes_share = share.is_some_and(|(name, new_path)| {
+                app.shares.iter().any(|(key, bound)| {
+                    bound == name
+                        && (new_path.is_none()
+                            || app.storage.get(key).map(String::as_str) != new_path)
+                })
+            });
+            if changes_share
+                || dataset.is_some_and(|root| {
+                    app.storage
+                        .values()
+                        .chain([&app.data_path])
+                        .any(|path| Path::new(path).starts_with(root))
+                })
+            {
+                return Err(Refusal(
+                    "app-storage",
+                    format!(
+                        "Reconfigure or remove {} before changing its storage",
+                        app.name
+                    ),
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn read(&self, id: &str) -> Option<(Installed, App)> {
@@ -675,14 +721,14 @@ impl Query for LogsQuery {
 
     fn run(&self, params: &Value) -> Result<Value, Refusal> {
         let id = param_str(params, "id")?;
-        if self.0.read(id).is_none() {
-            return Err(Refusal("not-found", format!("{id} is not installed")));
-        }
         let lines = params["lines"]
             .as_u64()
             .unwrap_or(200)
             .clamp(1, 2000)
             .to_string();
+        if self.0.read(id).is_none() {
+            return containers::logs(&self.0, id, &lines);
+        }
         let out = runtime::compose(
             id,
             &self.0.compose_file(id),
@@ -1718,7 +1764,7 @@ fn update(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Ref
     }
 }
 
-/// `app-configure`: `{id, storage: {key: share}, gpu}`. Changes which
+/// `app-configure`: storage, GPU, Coral and dedicated LAN address. Changes which
 /// shares an installed app uses and whether it uses the GPU, then restarts
 /// it; its own data stays where it is.
 pub struct AppConfigure(pub Apps);
@@ -1743,6 +1789,57 @@ fn configured(
     Ok((installed, app, placement, gpu))
 }
 
+fn device_choices(
+    apps: &Apps,
+    installed: &Installed,
+    app: &App,
+    p: &Value,
+    create: bool,
+) -> Result<(bool, Option<String>, Option<String>), Refusal> {
+    let requested = match p.get("coral") {
+        None => installed.coral,
+        Some(Value::Bool(value)) => *value,
+        _ => {
+            return Err(Refusal(
+                "request-invalid",
+                "Choose whether to use Coral".into(),
+            ));
+        }
+    };
+    let coral = match app.devices.coral {
+        GpuUse::None => false,
+        GpuUse::Required => true,
+        GpuUse::Optional => requested,
+    };
+    if coral && detect_coral_devices().is_empty() {
+        return Err(Refusal("no-coral", "Connect the Coral device first".into()));
+    }
+    let addr = match p.get("lanAddress") {
+        None => installed.lan_address.clone(),
+        Some(Value::String(v)) if v.trim().is_empty() => None,
+        Some(Value::String(v)) => Some(v.trim().to_owned()),
+        _ => return Err(Refusal("request-invalid", "Expected a LAN address".into())),
+    };
+    if addr == installed.lan_address {
+        return Ok((coral, addr, installed.lan_network.clone()));
+    }
+    let Some(address) = addr else {
+        return Ok((coral, None, None));
+    };
+    let mv = app
+        .network
+        .macvlan
+        .as_ref()
+        .ok_or_else(|| Refusal("request-invalid", "Dedicated address unsupported".into()))?;
+    let (network, ip) = custom::ensure_catalogue_lan(
+        &installed.id,
+        &mv.service,
+        &address,
+        &other_catalogue_lan_ips(apps, &installed.id),
+        create,
+    )?;
+    Ok((coral, Some(ip), Some(network)))
+}
 impl Provider for AppConfigure {
     fn name(&self) -> &'static str {
         "app-configure"
@@ -1751,7 +1848,12 @@ impl Provider for AppConfigure {
     fn plan(&self, params: &Value) -> Result<Value, Refusal> {
         let id = param_str(params, "id")?;
         let (installed, app, placement, gpu) = configured(&self.0, id, params)?;
-        if placement.shares == installed.shares && gpu == installed.gpu {
+        let (coral, lan, network) = device_choices(&self.0, &installed, &app, params, false)?;
+        if placement.shares == installed.shares
+            && gpu == installed.gpu
+            && coral == installed.coral
+            && lan == installed.lan_address
+        {
             return Err(Refusal("unchanged", "nothing to change".into()));
         }
         let changes: Vec<Value> = app
@@ -1772,6 +1874,9 @@ impl Provider for AppConfigure {
             "storage": changes,
             "choices": placement.shares,
             "gpu": { "from": installed.gpu, "to": gpu },
+            "coral":{"from":installed.coral,"to":coral},
+            "lanAddress":{"from":installed.lan_address,"to":lan},
+            "lanNetwork":network,
             "dataset": installed.dataset,
             "stepIds": ["app-configure", "app-start", "app-health"],
         }))
@@ -1789,13 +1894,21 @@ impl Provider for AppConfigure {
 
 fn configure(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Refusal> {
     let id = param_str(plan, "id")?.to_owned();
-    let params = json!({ "storage": plan["choices"], "gpu": plan["gpu"]["to"] });
+    let params = json!({ "storage": plan["choices"], "gpu": plan["gpu"]["to"],"coral":plan["coral"]["to"],"lanAddress":plan["lanAddress"]["to"].as_str().unwrap_or_default() });
     let (installed, app, placement, gpu) = configured(apps, &id, &params)?;
     if gpu != (plan["gpu"]["to"] == true) {
         return Err(Refusal(
             "plan-stale",
             "the GPU changed since the review".into(),
         ));
+    }
+    let (coral, lan, network) = device_choices(apps, &installed, &app, &params, true)?;
+    if json!(installed.coral) != plan["coral"]["from"]
+        || json!(network) != plan["lanNetwork"]
+        || json!(installed.lan_address) != plan["lanAddress"]["from"]
+        || json!(coral) != plan["coral"]["to"]
+    {
+        return Err(Refusal("plan-stale", "Hardware or network changed".into()));
     }
     progress("app-configure");
     let dir = apps.dir(&id);
@@ -1811,6 +1924,9 @@ fn configure(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, 
     next.storage = placement.storage;
     next.shares = placement.shares;
     next.gpu = gpu;
+    next.coral = coral;
+    next.lan_address = lan;
+    next.lan_network = network;
     let file = apps.compose_file(&id);
     let services: Vec<String> = app.services.keys().cloned().collect();
     let attempt = (|| {
@@ -2154,6 +2270,53 @@ mod tests {
     }
 
     #[test]
+    fn catalogue_bindings_survive_missing_export_and_template() {
+        let dir = tempfile::tempdir().unwrap();
+        let apps = Apps {
+            state: dir.path().to_owned(),
+            storage: StateFiles::new(dir.path().join("durable"), dir.path().join("runtime")),
+        };
+        let record = apps.dir("photos").join("install.json");
+        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+        std::fs::write(
+            &record,
+            json!({
+                "id":"photos","name":"Photos","version":"1","sha256":"abc","pool":"fast",
+                "dataset":"fast/app-photos","dataPath":"/data/fast/app-photos",
+                "storage":{"library":"/data/tank/docs/images"},"shares":{"library":"pictures"},
+                "gpu":false,"secrets":{}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        for change in [None, Some("/data/tank/other")] {
+            assert_eq!(
+                apps.check_bindings(Some(("pictures", change)), None)
+                    .unwrap_err()
+                    .0,
+                "app-storage"
+            );
+        }
+        apps.check_bindings(Some(("pictures", Some("/data/tank/docs/images"))), None)
+            .unwrap();
+        assert_eq!(
+            apps.check_bindings(None, Some(Path::new("/data/tank/docs")))
+                .unwrap_err()
+                .0,
+            "app-storage"
+        );
+        apps.check_bindings(None, Some(Path::new("/data/tank/doc")))
+            .unwrap();
+        std::fs::write(record, b"broken").unwrap();
+        assert_eq!(
+            apps.check_bindings(None, Some(Path::new("/data/tank/docs")))
+                .unwrap_err()
+                .0,
+            "state-unreadable"
+        );
+    }
+
+    #[test]
     fn app_share_binds_to_fast_mirror_folder() {
         let dir = tempfile::tempdir().unwrap();
         let storage = StateFiles::new(
@@ -2185,6 +2348,7 @@ mod tests {
                     nfs: None,
                     time_machine: None,
                     previous_versions: None,
+                    recycle_days: 0,
                     guest: None,
                 });
                 Ok(())

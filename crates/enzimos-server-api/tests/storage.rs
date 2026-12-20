@@ -241,7 +241,22 @@ async fn operations_are_for_administrators_and_carry_the_actor() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (status, reply) = send(&state, "GET", "/storage/smart-pools", None, &anna).await;
     assert_eq!((status, reply), (StatusCode::OK, json!({"pools":[]})));
+    for path in ["/apps/usage", "/apps/custom-id/logs"] {
+        assert_eq!(
+            send(&state, "GET", path, None, &ben).await.0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    let console = json!({"action":"terminal-open","mode":"root","container":"a".repeat(64)});
+    assert_eq!(
+        send(&state, "POST", "/automation", Some(console), &ben)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
     for operation in [
+        "dataset-change",
+        "smb-options",
         "smart-folder-create",
         "smart-folder-delete",
         "smart-folder-restore-deleted",

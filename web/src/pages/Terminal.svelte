@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "../lib/i18n";
   import { onMount } from "svelte";
   import { api } from "../lib/api/client";
   import { Button, Badge } from "../lib/ui";
@@ -18,7 +19,7 @@
     }
     function failed() {
       if (ended) return;
-      error = "Terminal closed or disconnected.";
+      error = t("ui-terminal-terminal-closed-or-disconnected");
       end();
     }
     async function setup() {
@@ -63,8 +64,8 @@
     return end;
   });
 </script>
-<div class="bar"><strong>Terminal</strong><Badge tone={root ? "warning" : "neutral"}>{root ? "Full access (root)" : "Sandbox"}</Badge>
-  <Button onclick={close}>Close terminal</Button></div>
+<div class="bar"><strong>{t("ui-automation-terminal")}</strong><Badge tone={root ? "warning" : "neutral"}>{root ? t("ui-automation-full-access-root") : t("ui-automation-sandbox")}</Badge>
+  <Button onclick={close}>{t("ui-terminal-close-terminal")}</Button></div>
 {#if error}<p role="alert">{error}</p>{/if}
 <div class="terminal" bind:this={host}></div>
 <style>

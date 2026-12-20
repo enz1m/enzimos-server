@@ -1,8 +1,9 @@
 <script lang="ts">
+  import DatasetActions from "../../lib/storage/DatasetActions.svelte";
   import { api } from "../../lib/api/client";
   import type { Snapshot } from "../../lib/api/generated/Snapshot";
   import type { StorageOverview } from "../../lib/api/generated/StorageOverview";
-  import { relativeTime } from "../../lib/format";
+
   import { t } from "../../lib/i18n";
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
   import SmartHistory from "../../lib/storage/SmartHistory.svelte";
@@ -12,22 +13,26 @@
   let {
     storage,
     onchanged,
-    loadSnapshots = api.snapshots,
-  }: { storage: StorageOverview; onchanged: () => void; loadSnapshots?: (dataset: string) => Promise<Snapshot[]> } = $props();
+    loadSnapshots = api.snapshots, browse,
+  }: { storage: StorageOverview; onchanged: () => void; browse?: (share:string,snapshot:Snapshot)=>void; loadSnapshots?: (dataset: string) => Promise<Snapshot[]> } = $props();
 
-  const datasets = $derived(storage.pools.flatMap((p) => p.datasets));
+  const datasets = $derived(storage.pools.filter(p=>p.kind!=="array").flatMap((p) => p.datasets));
   let selected = $state("");
   $effect(() => {
     if (!datasets.some((d) => d.name === selected)) selected = datasets[0]?.name ?? "";
   });
   const dataset = $derived(datasets.find((d) => d.name === selected));
+  const share = $derived(storage.shares.find(s=>s.source===selected));
   let snapshots = $state<Snapshot[]>([]);
   let loadError = $state(false);
   async function load(name: string) {
     loadError = false;
     try {
-      snapshots = name ? await loadSnapshots(name) : [];
+      snapshots = [];
+      const rows = name ? await loadSnapshots(name) : [];
+      if (name === selected) snapshots = rows;
     } catch {
+      if (name !== selected) return;
       loadError = true;
     }
   }
@@ -86,7 +91,8 @@
         subtitle={new Date(snapshot.createdAt * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}
       >
         {#snippet trailing()}
-          <span class="when">{relativeTime(snapshot.createdAt)}</span>
+          {#if share && browse}<Button onclick={()=>share && browse?.(share.name,snapshot)}>{t("ops-browse")}</Button>{/if}
+          <DatasetActions dataset={selected} snapshot={snapshot.name} zfs={false} onchanged={()=>{onchanged();void load(selected)}}/>
           {#if !snapshot.automatic}<Badge tone="accent">{t("snapshot-manual")}</Badge>{/if}
         {/snippet}
       </Row>
@@ -130,7 +136,7 @@
 </ChangeDialog>
 
 <style>
-  .when { font-size: var(--enz-text-label); white-space: nowrap; }
+
   .footer { display: flex; justify-content: flex-end; padding: var(--enz-space-2) var(--enz-space-5) 0 0; }
   .form { display: flex; flex-direction: column; gap: var(--enz-space-6); }
   .hint { margin: 0; }

@@ -37,6 +37,7 @@ impl Query for Storage {
         }
         super::health::annotate(&mut listed, &durable, &disks, super::now());
         let overview = StorageOverview {
+            multichannel: durable.multichannel,
             imports: import::candidates(&disks, &durable, &runtime, &scan),
             pools: listed,
             shares: shares::list(&self.state),

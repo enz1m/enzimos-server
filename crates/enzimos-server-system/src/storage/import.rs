@@ -684,6 +684,7 @@ fn import(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Val
                 nfs: None,
                 time_machine: None,
                 previous_versions: None,
+                recycle_days: 0,
                 guest: None,
             });
         }

@@ -11,4 +11,4 @@ export type StorageOverview = { disks: Array<StorageDisk>, pools: Array<Pool>, i
 /**
  * The dataset holding paired devices' backups, once set up.
  */
-backups?: string, };
+backups?: string, multichannel: boolean, };

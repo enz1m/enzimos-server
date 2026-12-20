@@ -110,6 +110,8 @@ export type Provider = {
   links: { subject: string; account: string }[];
 };
 
+export type AppSample = { app:string; service:string; container:string; cpuPercent:number|null; memoryBytes:number|null };
+
 export const api = {
   keys: () => request<ApiKey[]>("GET", "/keys"),
   createKey: (label: string, scope: string, days: number) =>
@@ -151,6 +153,7 @@ export const api = {
   smart: (disk: string) => request<SmartDetails>("GET", `/storage/disks/${encodeURIComponent(disk)}/smart`),
   smartSettings: () => request<SmartSettings>("GET", "/storage/smart-settings"),
   burnIns: () => request<BurnIn[]>("GET", "/storage/burn-ins"),
+  appUsage: () => request<AppSample[]>("GET", "/apps/usage"),
   runningApps: () => request<RunningApp[]>("GET", "/apps/running"),
   /** How the apps from a restored settings backup are coming back; null when none was restored. */
   restoreStatus: () => request<{ phase: string; apps: Record<string, string> } | null>("GET", "/settings/restore-status"),

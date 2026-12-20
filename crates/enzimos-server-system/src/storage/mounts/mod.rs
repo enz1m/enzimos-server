@@ -310,6 +310,7 @@ pub(super) fn exports(state: &StateFiles, shares: &mut Vec<ShareConfig>) -> Resu
             access,
             guest: None,
             previous_versions: Some(false),
+            recycle_days: 0,
             time_machine: None,
             nfs: (!p.nfs.is_empty()).then(|| NfsExport {
                 clients: vec![p.nfs],

@@ -72,13 +72,13 @@
   const folder = $derived(i?.folders.find((f) => f.id === selected));
   const level = $derived(i?.areas.find((a) => a.id === selected));
   const titles: Record<string, string> = {
-    folder: "Folder",
-    newFolder: "New folder",
-    changeLayout: "Change layout",
-    space: "Space and protection",
-    change: "Change pool",
-    rescue: "Check recovery",
-    disks: "Pool disks",
+    folder: t("ui-smart-pool-folder"),
+    newFolder: t("ui-smart-pool-new-folder"),
+    changeLayout: t("ui-smart-pool-change-layout"),
+    space: t("ui-smart-pool-space-and-protection"),
+    change: t("ui-smart-pool-change-pool"),
+    rescue: t("ui-smart-pool-check-recovery"),
+    disks: t("ui-smart-pool-pool-disks"),
   };
   let newFolderName = $state("");
   let maintOpen = $state(false);
@@ -121,10 +121,10 @@
   ): Promise<Record<string, unknown> | null> {
     const planned = await api.plan(operation, params);
     if (!planned?.id || !planned?.planSha256) {
-      throw new Error("Server did not return a valid operation plan.");
+      throw new Error(t("ui-smart-pool-server-did-not-return-a-valid-operation"));
     }
     const opId = planned.id;
-    onProgress?.(`Queued (operation ${opId.slice(0, 8)})…`);
+    onProgress?.(t("ui-smart-pool-queued-operation-arg1", {arg1: String(opId.slice(0, 8))}));
     let op = await api.submit(opId, planned.planSha256);
     const deadline = Date.now() + 180_000;
     while (
@@ -134,19 +134,19 @@
     ) {
       onProgress?.(
         op.state === "queued"
-          ? `Queued (operation ${opId.slice(0, 8)})…`
-          : `Still running (${op.progress || `operation ${opId.slice(0, 8)}`})…`,
+          ? t("ui-smart-pool-queued-operation-arg1", {arg1: String(opId.slice(0, 8))})
+          : t("ui-smart-pool-still-running-arg1", {arg1: String(op.progress || opId.slice(0, 8))}),
       );
       await new Promise((res) => setTimeout(res, 450));
       op = await api.operation(opId);
     }
     await refresh(true);
     if (!op) {
-      throw new Error(`Operation ${opId.slice(0, 8)} status is unavailable; refresh before retrying.`);
+      throw new Error(t("ui-smart-pool-operation-arg1-status-is-unavailable-refresh-before", {arg1: String(opId.slice(0, 8))}));
     }
     if (op.state === "queued" || op.state === "running" || op.state === "planned") {
       throw new Error(
-        `Still running (operation ${opId}). Wait for completion on the Pools page before retrying.`,
+        t("ui-smart-pool-still-running-operation-arg1-wait-for-completion", {arg1: String(opId)}),
       );
     }
     if (op.state !== "completed") {
@@ -160,19 +160,19 @@
   }
   async function calibratePoolDisks() {
     if (!canCalibrate) {
-      message = "Disk calibration is unavailable while the pool has an active job or unhealthy parity set.";
+      message = t("ui-smart-pool-disk-calibration-is-unavailable-while-the-pool");
       return;
     }
-    message = "Calibrating pool disks…";
+    message = t("ui-smart-pool-calibrating-pool-disks");
     try {
       const res = await runReviewedOp("smart-pool-calibrate-disks", { pool: pool.pool }, (msg) => (message = msg));
       if (!res || res.pool !== pool.pool || typeof res.calibrated !== "number") {
-        throw new Error("Disk calibration did not return a valid result.");
+        throw new Error(t("ui-smart-pool-disk-calibration-did-not-return-a-valid"));
       }
-      message = `Disk calibration complete (${res.calibrated} disks measured).`;
+      message = t("ui-smart-pool-disk-calibration-complete-arg1-disks-measured", {arg1: String(res.calibrated)});
       poolNotice = message;
     } catch (e) {
-      message = e instanceof Error ? e.message : "Disk calibration failed.";
+      message = e instanceof Error ? e.message : t("ui-smart-pool-disk-calibration-failed");
     }
   }
   async function captureParityEvidence(
@@ -185,7 +185,7 @@
       onProgress,
     );
     if (!res || res.pool !== pool.pool || res.homeId !== homeId) {
-      throw new Error("Server did not return a matching diagnostic evidence bundle.");
+      throw new Error(t("ui-smart-pool-server-did-not-return-a-matching-diagnostic"));
     }
     return res;
   }
@@ -200,9 +200,9 @@
       onProgress,
     );
     if (!res || res.pool !== pool.pool || res.homeId !== homeId || res.state !== "ready" || res.writable !== true) {
-      throw new Error("Verification did not confirm writable return to service; parity set remains read-only.");
+      throw new Error(t("ui-smart-pool-verification-did-not-confirm-writable-return-to"));
     }
-    poolNotice = `Parity set ${homeId.slice(0, 8)} verified and returned to writable service — local server writes are available again (SMB remains read-only).`;
+    poolNotice = t("ui-smart-pool-parity-set-arg1-verified-and-returned-to", {arg1: String(homeId.slice(0, 8))});
     message = poolNotice;
   }
   async function handleBannerAction(b: { actionKind?: string; homeId?: string }) {
@@ -259,7 +259,7 @@
     }
     if (policy.recipe.kind === "parity") {
       if (i?.parityQuarantinedReason) {
-        return "Distributed parity sets on this pool are quarantined. Resolve the recovery banner first.";
+        return t("ui-smart-pool-distributed-parity-sets-on-this-pool-are");
       }
       const wantSet = new Set(participatingMembers);
       const blockedExisting = i?.paritySets?.find((ps) => {
@@ -269,12 +269,12 @@
         return ps.state !== "ready" || Boolean(st && (!st.writable || st.unresolvedScrub));
       });
       if (blockedExisting) {
-        return "An existing parity set on these exact disks is not writable right now. Resolve its recovery banner before adding a folder.";
+        return t("ui-smart-pool-an-existing-parity-set-on-these-exact");
       }
       return null;
     }
     if (!matchingAreaId(policy, participatingMembers)) {
-      return "No existing protection area matches this exact layout and disk set yet. Set up Safe, Super safe, or Fast under Change pool first.";
+      return t("ui-smart-pool-no-existing-protection-area-matches-this-exact");
     }
     return null;
   }
@@ -296,13 +296,13 @@
         }
         const wantCache = policy.cache && policy.cache.members.length > 0 ? policy.cache : null;
         if (wantCache && policy.recipe.kind !== "single" && policy.recipe.kind !== "parity") {
-          message = "SSD cache is only supported on single-disk (Unsafe) or distributed parity folders.";
+          message = t("ui-smart-pool-ssd-cache-is-only-supported-on-single");
           return;
         }
         if (policy.recipe.kind === "single") {
           const member = previewRes.participatingMembers[0];
           if (!member || !initialSizeBytes) {
-            message = "Select one disk and an initial size to create an Unsafe folder.";
+            message = t("ui-smart-pool-select-one-disk-and-an-initial-size");
             return;
           }
           const res = await runReviewedOp(
@@ -318,7 +318,7 @@
           );
           if (!res || !res.folder || res.name !== folderLabel || !res.area) {
             poolNotice = "";
-            throw new Error("Server did not confirm the new Unsafe folder.");
+            throw new Error(t("ui-smart-pool-server-did-not-confirm-the-new-unsafe"));
           }
           if (wantCache) {
             const homeId = String(res.area).replace(/-/g, "");
@@ -335,18 +335,18 @@
                 (msg) => (message = msg),
               );
               if (!cres || cres.homeId !== homeId) {
-                throw new Error("Server did not confirm SSD cache attachment.");
+                throw new Error(t("ui-smart-pool-server-did-not-confirm-ssd-cache-attachment"));
               }
-              poolNotice = `Created Unsafe folder ${folderLabel} with ${wantCache.mode === "writeBack" ? "Write-back" : "Write-through"} SSD cache.`;
+              poolNotice = t("ui-smart-pool-created-unsafe-folder-arg1-with-arg2-ssd", {arg1: String(folderLabel), arg2: String(wantCache.mode === "writeBack" ? t("ui-smart-pool-write-back") : t("ui-smart-pool-write-through"))});
             } catch (e) {
               const err = e instanceof Error ? e.message : String(e);
-              poolNotice = `Created Unsafe folder ${folderLabel}, but SSD cache attach did not confirm (${err}). Refresh pool status to check whether the cache attached and whether the folder is online.`;
+              poolNotice = t("ui-smart-pool-created-unsafe-folder-arg1-but-ssd-cache", {arg1: String(folderLabel), arg2: String(err)});
               message = poolNotice;
               open = false;
               return;
             }
           } else {
-            poolNotice = `Created Unsafe folder ${folderLabel} on 1 disk.`;
+            poolNotice = t("ui-smart-pool-created-unsafe-folder-arg1-on-1-disk", {arg1: String(folderLabel)});
           }
           open = false;
           return;
@@ -354,7 +354,7 @@
         if (policy.recipe.kind === "parity") {
           const existing = matchingReadyParitySet(previewRes.participatingMembers);
           if (!existing && !initialSizeBytes) {
-            message = "Enter an initial per-disk size to create a new distributed parity set.";
+            message = t("ui-smart-pool-enter-an-initial-per-disk-size-to");
             return;
           }
           const res = await runReviewedOp(
@@ -369,7 +369,7 @@
           );
           if (!res || !res.folder || res.name !== folderLabel || !res.area) {
             poolNotice = "";
-            throw new Error("Server did not confirm the new distributed parity folder.");
+            throw new Error(t("ui-smart-pool-server-did-not-confirm-the-new-distributed"));
           }
           if (wantCache) {
             const homeId = String(res.homeId ?? res.area).replace(/-/g, "");
@@ -386,20 +386,20 @@
                 (msg) => (message = msg),
               );
               if (!cres || cres.homeId !== homeId) {
-                throw new Error("Server did not confirm SSD cache attachment.");
+                throw new Error(t("ui-smart-pool-server-did-not-confirm-ssd-cache-attachment"));
               }
-              poolNotice = `Created distributed parity folder ${folderLabel} with ${wantCache.mode === "writeBack" ? "Write-back" : "Write-through"} SSD cache.`;
+              poolNotice = t("ui-smart-pool-created-distributed-parity-folder-arg1-with-arg2", {arg1: String(folderLabel), arg2: String(wantCache.mode === "writeBack" ? t("ui-smart-pool-write-back") : t("ui-smart-pool-write-through"))});
             } catch (e) {
               const err = e instanceof Error ? e.message : String(e);
-              poolNotice = `Created distributed parity folder ${folderLabel}, but SSD cache attach did not confirm (${err}). Refresh pool status to check whether the cache attached and whether the folder is online.`;
+              poolNotice = t("ui-smart-pool-created-distributed-parity-folder-arg1-but-ssd", {arg1: String(folderLabel), arg2: String(err)});
               message = poolNotice;
               open = false;
               return;
             }
           } else {
             poolNotice = res.createdNewSet
-              ? `Created distributed parity folder ${folderLabel} across ${previewRes.participatingMembers.length} disks.`
-              : `Created folder ${folderLabel} on the existing distributed parity set.`;
+              ? t("ui-smart-pool-created-distributed-parity-folder-arg1-across-arg2", {arg1: String(folderLabel), arg2: String(previewRes.participatingMembers.length)})
+              : t("ui-smart-pool-created-folder-arg1-on-the-existing-distributed", {arg1: String(folderLabel)});
           }
           open = false;
           return;
@@ -421,9 +421,9 @@
           );
           if (!res || !res.folder || res.name !== folderLabel || !res.area) {
             poolNotice = "";
-            throw new Error("Server did not confirm the new Fast mirror folder.");
+            throw new Error(t("ui-smart-pool-server-did-not-confirm-the-new-fast"));
           }
-          poolNotice = `Created Super fast (Fast mirror) folder ${folderLabel} across ${ssdSide.length} SSD(s) and ${hddSide.length} HDD(s).`;
+          poolNotice = t("ui-smart-pool-created-super-fast-fast-mirror-folder-arg1", {arg1: String(folderLabel), arg2: String(ssdSide.length), arg3: String(hddSide.length)});
           open = false;
           return;
         }
@@ -454,16 +454,16 @@
             !res.legs.every((g) => typeof g === "string" && wantLegs.has(g))
           ) {
             poolNotice = "";
-            throw new Error("Layout change did not confirm the requested area and disk set.");
+            throw new Error(t("ui-smart-pool-layout-change-did-not-confirm-the-requested"));
           }
-          poolNotice = `Updated layout for ${folder.name} across ${res.legs.length} disks.`;
+          poolNotice = t("ui-smart-pool-updated-layout-for-arg1-across-arg2-disks", {arg1: String(folder.name), arg2: String(res.legs.length)});
           open = false;
           return;
         }
         const targetArea = matchingAreaId(policy, previewRes.participatingMembers);
         if (!targetArea || targetArea === folder.area) {
           message =
-            "This layout transition requires a matching target area on the pool. Set up that area under Change pool first.";
+            t("ui-smart-pool-this-layout-transition-requires-a-matching-target");
           return;
         }
         open = false;
@@ -471,32 +471,32 @@
         change({ kind: "move", pool, folder, area: targetArea });
       }
     } catch (e) {
-      message = e instanceof Error ? e.message : "Could not complete layout change.";
+      message = e instanceof Error ? e.message : t("ui-smart-pool-could-not-complete-layout-change");
     } finally {
       layoutSubmitting = false;
     }
   }
   let request = 0;
   const hints: Record<string, string> = {
-    add: "Enroll a spare disk without increasing usable space.",
-    grow: "Increase space on an existing protection level.",
-    replace: "Move data from a member to an enrolled spare.",
+    add: t("ui-smart-pool-enroll-a-spare-disk-without-increasing-usable"),
+    grow: t("ui-smart-pool-increase-space-on-an-existing-protection-level"),
+    replace: t("ui-smart-pool-move-data-from-a-member-to-an"),
   };
   function reason(kind: string) {
-    if (!i) return "Inventory unavailable.";
-    if (kind === "add" && i.members.length >= 32) return "This pool already has 32 disks.";
-    if (["replace", "remove"].includes(kind) && i.members.length === 1) return "This is the last disk.";
+    if (!i) return t("ui-smart-pool-inventory-unavailable");
+    if (kind === "add" && i.members.length >= 32) return t("ui-smart-pool-this-pool-already-has-32-disks");
+    if (["replace", "remove"].includes(kind) && i.members.length === 1) return t("ui-smart-pool-this-is-the-last-disk");
     const used = (guid: string) => i!.bindings.some((a) => a.legs.includes(guid));
     if (kind === "remove" && i.members.every((m) => !m.disk.serial || sourceRefusal(kind, pool, m.records_guid)))
-      return "No disk can be removed while maintaining protection.";
-    if (kind === "replace" && !i.members.some((m) => !used(m.records_guid))) return "Add a spare disk first.";
+      return t("ui-smart-pool-no-disk-can-be-removed-while-maintaining");
+    if (kind === "replace" && !i.members.some((m) => !used(m.records_guid))) return t("ui-smart-pool-add-a-spare-disk-first");
     if (
       ["replace", "remove"].includes(kind) &&
       !i.members.some((m) => m.disk.serial && (kind === "remove" || used(m.records_guid)))
     )
-      return "A source disk with a serial number is required.";
-    if (kind === "snapshot" && (folder?.snapshots ?? 0) >= 256) return "The limit is 256 snapshots.";
-    if (kind === "move" && i.areas.length < 2) return "Set up another protection level first.";
+      return t("ui-smart-pool-a-source-disk-with-a-serial-number");
+    if (kind === "snapshot" && (folder?.snapshots ?? 0) >= 256) return t("ui-smart-pool-the-limit-is-256-snapshots");
+    if (kind === "move" && i.areas.length < 2) return t("ui-smart-pool-set-up-another-protection-level-first");
     return "";
   }
   function invalidatePreview() {
@@ -530,7 +530,7 @@
     const seq = ++request,
       selection = [...lost],
       rev = pool.revision;
-    message = "Checking…";
+    message = t("ui-smart-pool-checking");
     try {
       const data = (await api.smartForecast(kind, {
         pool: pool.pool,
@@ -561,7 +561,7 @@
       }
       message = "";
     } catch {
-      if (seq === request) message = "The current pool could not be verified. Check recovery at the console.";
+      if (seq === request) message = t("ui-smart-pool-the-current-pool-could-not-be-verified");
     }
   }
   async function replaceFastMirrorSide(fm: { homeId: string; missingSide?: string | null }) {
@@ -569,7 +569,7 @@
     const wantMedia = fm.missingSide;
     const candidate = diskInfos.find((d) => d.media === wantMedia);
     if (!candidate) {
-      poolNotice = `No replacement ${wantMedia.toUpperCase()} disk is available in ${name}.`;
+      poolNotice = t("ui-smart-pool-no-replacement-arg1-disk-is-available-in", {arg1: String(wantMedia.toUpperCase()), arg2: String(name)});
       return;
     }
     try {
@@ -579,7 +579,7 @@
         side: fm.missingSide,
         replacementMembers: [candidate.memberGuid],
       });
-      poolNotice = `Rebuilt Fast mirror ${fm.missingSide.toUpperCase()} side on ${candidate.model}.`;
+      poolNotice = t("ui-smart-pool-rebuilt-fast-mirror-arg1-side-on-arg2", {arg1: String(fm.missingSide.toUpperCase()), arg2: String(candidate.model)});
     } catch (e) {
       poolNotice = e instanceof Error ? e.message : String(e);
     }
@@ -595,7 +595,7 @@
         : runReviewedOp("smart-pool-job-control", { pool: pool.pool, action: abort ? "abort-cache-replace" : "resume-cache-replace" });
       await job;
       spares = {};
-      poolNotice = abort ? "Replacement cancelled. The original cache was retained." : "Cache maintenance completed. The old SSD is still a pool member.";
+      poolNotice = abort ? t("ui-smart-pool-replacement-cancelled-the-original-cache-was-retained") : t("ui-smart-pool-cache-maintenance-completed-the-old-ssd-is");
     } catch (e) {
       poolNotice = e instanceof Error ? e.message : String(e);
     } finally {
@@ -608,7 +608,7 @@
         pool: pool.pool,
         homeId: ca.homeId,
       });
-      poolNotice = "Drained and detached SSD cache cleanly.";
+      poolNotice = t("ui-smart-pool-drained-and-detached-ssd-cache-cleanly");
     } catch (e) {
       poolNotice = e instanceof Error ? e.message : String(e);
     }
@@ -631,17 +631,17 @@
   });
   const tolerance = (a: SmartArea) =>
     a.preset === "fast"
-      ? "No protection"
+      ? t("ui-smart-pool-no-protection")
       : !i?.scrubVerified || a.salvage === "unknown"
-        ? "Protection hasn’t been checked"
+        ? t("ui-smart-pool-protection-hasn-t-been-checked")
         : a.redundancy + " more disk failure" + (a.redundancy === 1 ? "" : "s") + " tolerated";
   const estimate = (a: SmartArea) => {
     const entry = capacity.find((x) => x.capacity.preset === a.preset);
     return can && entry?.writableEstimateKnown
       ? bytes(entry.capacity.aggregateFreeBytes)
       : blocked
-        ? "Writes blocked"
-        : "Unknown";
+        ? t("ui-smart-pool-writes-blocked")
+        : t("ui-smart-pool-unknown");
   };
 </script>
 
@@ -650,24 +650,24 @@
   {#if attachment}
     {@const owners = folders.filter((f) => f.area === attachment.originUuid).map((f) => f.name)}
     <details class="cache-controls">
-      <summary>Replace cache SSD · {owners.join(", ") || homeId}</summary>
-      <p>Access pauses while the cache is copied and verified. Keep both disks connected. The old disk stays in the pool.</p>
+      <summary>{t("ui-smart-pool-replace-cache-ssd")} {owners.join(", ") || homeId}</summary>
+      <p>{t("ui-smart-pool-access-pauses-while-the-cache-is")}</p>
       {#each attachment.cacheMembers as member (member)}
         {@const current = diskInfos.find((d) => d.memberGuid === member)}
         {@const candidates = diskInfos.filter((d) => d.media === "ssd" && !cacheDisks.has(d.memberGuid)
           && !i?.bindings.some((b) => b.fs_uuid === attachment.originUuid && b.legs.includes(d.memberGuid)))}
         <div class="cache-swap">
           <label>
-            Replace {current?.model} · {current?.serial || member}
+            {t("ui-smart-pool-replace")} {current?.model} · {current?.serial || member}
             <select bind:value={spares[member]} disabled={!can || layoutSubmitting}>
-              <option value="">{candidates.length ? "Choose an SSD" : "Add another SSD to the pool first"}</option>
+              <option value="">{candidates.length ? t("ui-smart-pool-choose-an-ssd") : t("ui-smart-pool-add-another-ssd-to-the-pool")}</option>
               {#each candidates as d (d.memberGuid)}
                 <option value={d.memberGuid}>{d.model} · {d.serial || d.memberGuid}</option>
               {/each}
             </select>
           </label>
           <button class="recovery" disabled={!can || layoutSubmitting || !candidates.some((d) => d.memberGuid === spares[member])}
-            onclick={() => replaceCache(homeId, member)}>Replace SSD</button>
+            onclick={() => replaceCache(homeId, member)}>{t("ui-smart-pool-replace-ssd")}</button>
         </div>
       {/each}
     </details>
@@ -679,18 +679,18 @@
     <div>
       <h2 data-smart-pool={pool.pool} tabindex="-1" bind:this={heading}>{name}</h2>
       <span>
-        Smart pool{#if i}
-          · {i.members.length} connected{#if missing.length}
-            · {missing.length} missing{/if}{/if}
+        {t("ui-smart-pool-smart-pool")}{#if i}
+          · {i.members.length} {t("ui-smart-pool-connected")}{#if missing.length}
+            · {missing.length} {t("ui-smart-pool-missing")}{/if}{/if}
       </span>
     </div>
     {#if !blocked}
       <div class="buttons">
         <Button disabled={!can} onclick={() => show("newFolder")} icon="plus">
-          New folder<span class="sr"> in {name}</span>
-        </Button><Button disabled={!can} onclick={() => show("change")}>Change pool<span class="sr"> {name}</span></Button>
+          {t("ui-smart-pool-new-folder")}<span class="sr"> {t("ui-smart-pool-in")} {name}</span>
+        </Button><Button disabled={!can} onclick={() => show("change")}>{t("ui-smart-pool-change-pool")}<span class="sr"> {name}</span></Button>
       </div>
-    {:else}<Badge tone="warning">{i?.areas.some((a) => a.readable) ? "Read-only" : "Access paused"}</Badge>{/if}
+    {:else}<Badge tone="warning">{i?.areas.some((a) => a.readable) ? t("ui-smart-pool-read-only") : t("ui-smart-pool-access-paused")}</Badge>{/if}
   </header>
   <Section>
     {#if poolNotice}
@@ -717,11 +717,11 @@
           <strong>{b.title}</strong>
           <span>{b.body}</span>
           {#if b.affectedFolders?.length}
-            <div class="banner-meta">Affected folders: {b.affectedFolders.join(", ")}</div>
+            <div class="banner-meta">{t("ui-smart-pool-affected-folders")} {b.affectedFolders.join(", ")}</div>
           {/if}
           {#if b.detail}
             <details class="banner-detail">
-              <summary>Technical details</summary>
+              <summary>{t("ui-smart-pool-technical-details")}</summary>
               <span>{b.detail}</span>
             </details>
           {/if}
@@ -737,12 +737,12 @@
       <div class="warning">
         <Icon name="triangle-alert" size={18} />
         <div>
-          <strong>Fast mirror {fm.mounted ? "degraded" : "offline"} · 0 failures tolerated.</strong>
+          <strong>{t("ui-smart-pool-fast-mirror")} {fm.mounted ? "degraded" : "offline"} {t("ui-smart-pool-0-failures-tolerated")}</strong>
           {#if fm.warning}<div>{fm.warning}</div>{/if}
         </div>
         {#if fm.nextAction === "replace-side" && (fm.missingSide === "ssd" || fm.missingSide === "hdd")}
           <button class="recovery" disabled={layoutSubmitting} onclick={() => replaceFastMirrorSide(fm)}>
-            Replace {fm.missingSide.toUpperCase()} side
+            {t("ui-smart-pool-replace")} {fm.missingSide.toUpperCase()} {t("ui-smart-pool-side")}
           </button>
         {/if}
       </div>
@@ -753,13 +753,13 @@
           <Icon name="triangle-alert" size={18} />
           <div>
             <strong>
-              SSD cache {ca.fenced ? "fenced offline" : ca.bypassed ? "bypassed (write-through)" : "degraded"}.
+              {t("ui-smart-pool-ssd-cache")} {ca.fenced ? t("ui-smart-pool-fenced-offline") : ca.bypassed ? t("ui-smart-pool-bypassed-write-through") : "degraded"}.
             </strong>
             {#if ca.warning}<div>{ca.warning}</div>{/if}
           </div>
           {#if !ca.fenced}
             <button class="recovery" disabled={layoutSubmitting} onclick={() => detachSsdCache(ca)}>
-              Detach SSD cache
+              {t("ui-smart-pool-detach-ssd-cache")}
             </button>
           {/if}
         </div>
@@ -768,13 +768,13 @@
           <Icon name="zap" size={18} />
           <div>
             <strong>
-              SSD cache active ({ca.mode === "writeBack" ? "Write-back" : "Write-through"}).
+              {t("ui-smart-pool-ssd-cache-active")}{ca.mode === "writeBack" ? t("ui-smart-pool-write-back") : t("ui-smart-pool-write-through")}).
             </strong>
             {@render cacheControls(ca.homeId)}
-            <div>Mounted and healthy{ca.nrDirty != null ? ` · ${ca.nrDirty} dirty blocks` : ""}.</div>
+            <div>{t("ui-smart-pool-mounted-and-healthy")}{ca.nrDirty != null ? ` · ${ca.nrDirty} dirty blocks` : ""}.</div>
           </div>
           <button class="recovery" disabled={layoutSubmitting} onclick={() => detachSsdCache(ca)}>
-            Detach SSD cache
+            {t("ui-smart-pool-detach-ssd-cache")}
           </button>
         </div>
       {/if}
@@ -783,19 +783,18 @@
       <div class="warning">
         <Icon name="triangle-alert" size={18} />
         <div id={id + "-warning"}>
-          <strong>Changes are blocked for {name}.</strong>
-          {#if (action === "add" || action === "replace") && missing.length === 1 && i?.areas.some((a) => a.preset === "superSafe")}Still
-            read-only. One more disk needs replacing.{/if}
+          <strong>{t("ui-smart-pool-changes-are-blocked-for")} {name}.</strong>
+          {#if (action === "add" || action === "replace") && missing.length === 1 && i?.areas.some((a) => a.preset === "superSafe")}{t("ui-smart-pool-still-read-only-one-more-disk")}{/if}
           {r.reason}
           {r.prerequisite}
-          {#if readable.length}<div>Can open locally · {readable.join(", ")}</div>{/if}
-          {#if pool.decision && !ready(pool)}<div>Reconnect missing disks and check the pool at the console.</div>{/if}
+          {#if readable.length}<div>{t("ui-smart-pool-can-open-locally")} {readable.join(", ")}</div>{/if}
+          {#if pool.decision && !ready(pool)}<div>{t("ui-smart-pool-reconnect-missing-disks-and-check-the")}</div>{/if}
         </div>
         <button class="recovery" aria-describedby={id + "-warning"} disabled={!enabled || layoutSubmitting} onclick={() => action === "resume-cache-replace" ? replaceCache() : begin(action)}>
-          {action === "resume-cache-replace" ? "Resume cache replacement" : action === "adjudicate" ? "Review surviving disks" : actionLabel(action, pool)}<span class="sr"> for {name}</span>
+          {action === "resume-cache-replace" ? t("ui-smart-pool-resume-cache-replacement") : action === "adjudicate" ? t("ui-smart-pool-review-surviving-disks") : actionLabel(action, pool)}<span class="sr"> {t("ui-smart-pool-for")} {name}</span>
         </button>
         {#if action === "resume-cache-replace" && pool.canAbortCacheReplacement}
-          <button class="recovery" disabled={!enabled || layoutSubmitting} onclick={() => replaceCache(undefined, undefined, true)}>Cancel replacement and restore original cache</button>
+          <button class="recovery" disabled={!enabled || layoutSubmitting} onclick={() => replaceCache(undefined, undefined, true)}>{t("ui-smart-pool-cancel-replacement-and-restore-original-cache")}</button>
         {/if}
       </div>
     {/if}
@@ -803,9 +802,9 @@
       <Row
         icon={a.preset === "fast" ? "zap" : "shield"}
         title={t("smart-" + a.preset) + " · " + name}
-        subtitle={(a.readable ? "Readable" : "Unavailable") +
+        subtitle={(a.readable ? t("ui-smart-pool-readable") : t("ui-smart-pool-unavailable")) +
           " · " +
-          (blocked ? "Writes blocked" : can ? "Writable" : "Changes paused") +
+          (blocked ? t("ui-smart-pool-writes-blocked") : can ? t("ui-smart-pool-writable") : t("ui-smart-pool-changes-paused")) +
           " · " +
           tolerance(a)}
         onclick={() => {
@@ -821,7 +820,7 @@
     {/each}
     {#each folders as f (f.id)}<SmartFolder {pool} folder={f} select={() => show("folder", f.id)} />{/each}
     {#if i?.folders.some((f) => f.retainedUntil)}
-      <h3>Recently deleted and old copies</h3>
+      <h3>{t("ui-smart-pool-recently-deleted-and-old-copies")}</h3>
       {#each i.folders.filter((f) => f.retainedUntil) as f (f.id)}<SmartFolder
           {pool}
           folder={f}
@@ -830,14 +829,14 @@
     {/if}
     {#if i}<Row
         icon="hard-drive"
-        title={"Disks in " + name}
+        title={t("ui-smart-pool-disks-in")+" " + name}
         subtitle={[...i.members, ...missing].map((m) => m.disk.model + " · " + m.disk.serial).join("  /  ")}
         onclick={() => show("disks")}
       />{/if}
     {#if action !== "inspect"}<Row
         icon="info"
-        title={"Check recovery for " + name}
-        subtitle="Inspect disk loss, export a kit or find rescue instructions"
+        title={t("ui-smart-pool-check-recovery-for")+" " + name}
+        subtitle={t("ui-smart-pool-inspect-disk-loss-export-a-kit")}
         onclick={() => show("rescue")}
       />{/if}
   </Section>
@@ -846,7 +845,7 @@
 <Dialog
   bind:open
   wide
-  title={(panel === "folder" ? folder?.name : panel === "changeLayout" && folder ? `Change layout · ${folder.name}` : titles[panel]) + " · " + name}
+  title={(panel === "folder" ? folder?.name : panel === "changeLayout" && folder ? t("ui-smart-pool-change-layout-arg1", {arg1: String(folder.name)}) : titles[panel]) + " · " + name}
 >
   <div class="stack">
     {#if i?.activeIntentJob}
@@ -865,11 +864,11 @@
           <strong>{b.title}</strong>
           <span>{b.body}</span>
           {#if b.affectedFolders?.length}
-            <div class="banner-meta">Affected folders: {b.affectedFolders.join(", ")}</div>
+            <div class="banner-meta">{t("ui-smart-pool-affected-folders")} {b.affectedFolders.join(", ")}</div>
           {/if}
           {#if b.detail}
             <details class="banner-detail">
-              <summary>Technical details</summary>
+              <summary>{t("ui-smart-pool-technical-details")}</summary>
               <span>{b.detail}</span>
             </details>
           {/if}
@@ -885,12 +884,12 @@
       <div class="warning">
         <Icon name="triangle-alert" size={18} />
         <div>
-          <strong>Fast mirror {fm.mounted ? "degraded" : "offline"} · 0 failures tolerated.</strong>
+          <strong>{t("ui-smart-pool-fast-mirror")} {fm.mounted ? "degraded" : "offline"} {t("ui-smart-pool-0-failures-tolerated")}</strong>
           {#if fm.warning}<div>{fm.warning}</div>{/if}
         </div>
         {#if fm.nextAction === "replace-side" && (fm.missingSide === "ssd" || fm.missingSide === "hdd")}
           <button class="recovery" disabled={layoutSubmitting} onclick={() => replaceFastMirrorSide(fm)}>
-            Replace {fm.missingSide.toUpperCase()} side
+            {t("ui-smart-pool-replace")} {fm.missingSide.toUpperCase()} {t("ui-smart-pool-side")}
           </button>
         {/if}
       </div>
@@ -901,13 +900,13 @@
           <Icon name="triangle-alert" size={18} />
           <div>
             <strong>
-              SSD cache {ca.fenced ? "fenced offline" : ca.bypassed ? "bypassed (write-through)" : "degraded"}.
+              {t("ui-smart-pool-ssd-cache")} {ca.fenced ? t("ui-smart-pool-fenced-offline") : ca.bypassed ? t("ui-smart-pool-bypassed-write-through") : "degraded"}.
             </strong>
             {#if ca.warning}<div>{ca.warning}</div>{/if}
           </div>
           {#if !ca.fenced}
             <button class="recovery" disabled={layoutSubmitting} onclick={() => detachSsdCache(ca)}>
-              Detach SSD cache
+              {t("ui-smart-pool-detach-ssd-cache")}
             </button>
           {/if}
         </div>
@@ -916,18 +915,18 @@
           <Icon name="zap" size={18} />
           <div>
             <strong>
-              SSD cache active ({ca.mode === "writeBack" ? "Write-back" : "Write-through"}).
+              {t("ui-smart-pool-ssd-cache-active")}{ca.mode === "writeBack" ? t("ui-smart-pool-write-back") : t("ui-smart-pool-write-through")}).
             </strong>
             {@render cacheControls(ca.homeId)}
-            <div>Mounted and healthy{ca.nrDirty != null ? ` · ${ca.nrDirty} dirty blocks` : ""}.</div>
+            <div>{t("ui-smart-pool-mounted-and-healthy")}{ca.nrDirty != null ? ` · ${ca.nrDirty} dirty blocks` : ""}.</div>
           </div>
           <button class="recovery" disabled={layoutSubmitting} onclick={() => detachSsdCache(ca)}>
-            Detach SSD cache
+            {t("ui-smart-pool-detach-ssd-cache")}
           </button>
         </div>
       {/if}
     {/each}
-    {#if blocked}<p class="notice">Changes are blocked for {name}. {r.reason}</p>{/if}
+    {#if blocked}<p class="notice">{t("ui-smart-pool-changes-are-blocked-for")} {name}. {r.reason}</p>{/if}
     {#if panel === "newFolder" && i}
       <LayoutBuilder
         mode="create"
@@ -991,31 +990,31 @@
         {/if}
       {/each}
       <p>
-        Checks · {pool.schedule?.days ? "Every " + pool.schedule.days + " days" : "Off"} · Last completed {pool.schedule
+        {t("ui-smart-pool-checks")} {pool.schedule?.days ? t("ui-smart-pool-every")+" " + pool.schedule.days + " "+t("ui-smart-pool-days") : t("ui-smart-pool-off")} {t("ui-smart-pool-last-completed")} {pool.schedule
           ?.lastCompleted
           ? new Date(pool.schedule.lastCompleted * 1000).toLocaleString()
-          : "Unknown"}
+          : t("ui-smart-pool-unknown")}
         {#if pool.schedule?.failedAt}
-          · Failed {new Date(pool.schedule.failedAt * 1000).toLocaleString()}{/if}
+          {t("ui-smart-pool-failed")} {new Date(pool.schedule.failedAt * 1000).toLocaleString()}{/if}
         {#if pool.schedule?.next}
-          · Next due {new Date(pool.schedule.next * 1000).toLocaleString()}{/if}
+          {t("ui-smart-pool-next-due")} {new Date(pool.schedule.next * 1000).toLocaleString()}{/if}
       </p>
     {:else if panel === "space" && level}
       <strong>{t("smart-" + level.preset)}</strong>
       <p>{t("smart-" + level.preset + "-help")}</p>
-      <p>Estimated available · {estimate(level)}</p>
+      <p>{t("ui-smart-pool-estimated-available")} {estimate(level)}</p>
       {#each capacity.filter((x) => x.capacity.preset === level?.preset) as entry}
-        <p>Physical disks · {bytes(i?.members.reduce((n, m) => n + m.disk.sizeBytes, 0) ?? 0)}</p>
+        <p>{t("ui-smart-pool-physical-disks")} {bytes(i?.members.reduce((n, m) => n + m.disk.sizeBytes, 0) ?? 0)}</p>
         <p>
-          Before reserves · {bytes(entry.capacity.rawBytes)}<br />Additional allocation · {bytes(
+          {t("ui-smart-pool-before-reserves")} {bytes(entry.capacity.rawBytes)}<br />{t("ui-smart-pool-additional-allocation")} {bytes(
             entry.capacity.allocatableBytes,
-          )}<br />Recovery reserve · {bytes(entry.capacity.reservedBytes)}
+          )}<br />{t("ui-smart-pool-recovery-reserve")} {bytes(entry.capacity.reservedBytes)}
         </p>
         {#each entry.witness ?? [] as leg}
           {@const disk = i?.members.find((m) => m.records_guid === leg.member)?.disk}
-          {#if disk}<p>{disk.serial} · {disk.id} · {bytes(leg.extents * 4194304)} available for allocation</p>{/if}
+          {#if disk}<p>{disk.serial} · {disk.id} · {bytes(leg.extents * 4194304)} {t("ui-smart-pool-available-for-allocation")}</p>{/if}
         {/each}
-        <p>Levels share the same disks. Their estimates cannot be added together.</p>
+        <p>{t("ui-smart-pool-levels-share-the-same-disks-their")}</p>
       {/each}
       {#if can}<Row title={labels.grow} onclick={() => begin("grow")} />{/if}
     {:else if panel === "folder" && folder}
@@ -1025,32 +1024,32 @@
       {@const parityStatus = paritySet ? i?.paritySetStatus?.find((s) => s.homeId === paritySet.home_id) : undefined}
       {@const mirror = i?.fastMirrorStatus?.find(m => m.fsUuid === folder?.area)}
       {@const folderLayoutLabel = mirror ? "FastMirror" : paritySet
-        ? "Distributed parity"
+        ? t("ui-smart-pool-distributed-parity")
         : area?.preset === "fast" && binding?.legs.length === 1
-          ? "Unsafe"
+          ? t("ui-smart-pool-unsafe")
           : t("smart-" + area?.preset)}
       {@const folderReadable = mirror ? mirror.mounted : paritySet
         ? Boolean(parityStatus ? parityStatus.mounted : paritySet.state === "ready")
         : Boolean(area?.readable)}
-      <p>{folderLayoutLabel} · {folder.snapshots} snapshots · {folderReadable ? "Readable" : "Unavailable"}</p>
+      <p>{folderLayoutLabel} · {folder.snapshots} {t("ui-smart-pool-snapshots")} {folderReadable ? t("ui-smart-pool-readable") : t("ui-smart-pool-unavailable")}</p>
       <p>
         {pool.audit?.folders?.[folder.id]
-          ? pool.audit.folders[folder.id].uncheckedFiles + " files outside protection checks"
-          : "File coverage not checked"}
+          ? pool.audit.folders[folder.id].uncheckedFiles + " "+t("ui-smart-pool-files-outside-protection-checks")
+          : t("ui-smart-pool-file-coverage-not-checked")}
       </p>
       {#if paritySet}
-        <p>Distributed parity folders are read-only over SMB. People can open and copy files, but cannot save changes over the network.</p>
+        <p>{t("ui-smart-pool-distributed-parity-folders-are-read-only")}</p>
       {:else if area?.preset === "superSafe" || area?.preset === "fast"}
-        <p>{folderLayoutLabel} folders are read-only over SMB. People can open and copy files, but cannot save changes over the network.</p>
+        <p>{folderLayoutLabel} {t("ui-smart-pool-folders-are-read-only-over-smb")}</p>
       {/if}
       <p>
         {folder.publication?.length
           ? folder.editors?.length
-            ? "Shared with " + folder.publication.join(", ") + " · Can edit · " + folder.editors.join(", ")
-            : "Published read-only for " + folder.publication.join(", ")
+            ? t("ui-smart-pool-shared-with")+" " + folder.publication.join(", ") + " "+t("ui-smart-pool-can-edit")+" " + folder.editors.join(", ")
+            : t("ui-smart-pool-published-read-only-for")+" " + folder.publication.join(", ")
           : folder.publication
-            ? "Not shared"
-            : "Sharing unknown"}
+            ? t("ui-smart-pool-not-shared")
+            : t("ui-smart-pool-sharing-unknown")}
       </p>
       {#if !folder.editors?.length && folder.renewalReason}
         <p>{renewalMessage(folder.renewalReason)}</p>
@@ -1058,8 +1057,8 @@
       {#if can}
         {#if !folder.retainedUntil}
           <Row
-            title="Change layout"
-            subtitle="Add or remove disks, or switch preset with a live before/after preview"
+            title={t("ui-smart-pool-change-layout")}
+            subtitle={t("ui-smart-pool-add-or-remove-disks-or-switch")}
             icon="sliders-horizontal"
             onclick={() => show("changeLayout", folder.id)}
           />
@@ -1082,18 +1081,18 @@
           subtitle={m.disk.serial + " · " + m.disk.id}
           detail={i.retired.includes(m)
             ? missing.includes(m)
-              ? "Missing"
-              : "Retired · data may remain"
+              ? t("ui-smart-pool-missing-2")
+              : t("ui-smart-pool-retired-data-may-remain")
             : i.bindings
                 .filter((a) => a.legs.includes(m.records_guid))
                 .map((a) => t("smart-" + a.preset))
-                .join(", ") || "Unused in " + name}
+                .join(", ") || t("ui-smart-pool-unused-in")+" " + name}
         />
       {/each}
     {:else if panel === "rescue"}
-      <p>Pool ID · {pool.pool}</p>
+      <p>{t("ui-smart-pool-pool-id")} {pool.pool}</p>
       {#if !pool.decision && !i}<p>
-          No verified history is available here. Do not initialize these disks. Check the original members at the console.
+          {t("ui-smart-pool-no-verified-history-is-available-here")}
         </p>{/if}
       {#if pool.decision}
         {#each pool.decision.expected as d}<Row
@@ -1102,31 +1101,29 @@
           />{/each}
         <p>
           {pool.decision.review
-            ? "Take the pool offline and deactivate excluded disks at the console."
-            : "No verified history is available. Do not initialize these disks."}
+            ? t("ui-smart-pool-take-the-pool-offline-and-deactivate")
+            : t("ui-smart-pool-no-verified-history-is-available-do")}
         </p>
       {/if}
-      <strong>Read-only rescue at the server console</strong>
+      <strong>{t("ui-smart-pool-read-only-rescue-at-the-server")}</strong>
       <p>
-        Take the pool offline. Use the pool ID and verified storage mount with the console rescue tool. The “Before recovery” view
-        skips log replay and can omit recent changes. Recovered view needs every disk and temporary overlay space. Copy files to
-        separate storage. Never replay on the originals.
+        {t("ui-smart-pool-take-the-pool-offline-use-the")}
       </p>
       {#if i}
-        <Button onclick={() => inspect("recovery-kit")}>Download recovery kit</Button>
-        <p>Keep this sensitive file elsewhere. It describes the pool and contains no file data.</p>
+        <Button onclick={() => inspect("recovery-kit")}>{t("ui-smart-pool-download-recovery-kit")}</Button>
+        <p>{t("ui-smart-pool-keep-this-sensitive-file-elsewhere-it")}</p>
         <fieldset>
-          <legend>Simulate losing disks</legend>
+          <legend>{t("ui-smart-pool-simulate-losing-disks")}</legend>
           {#each i.members as m}<label>
               <input type="checkbox" value={m.records_guid} bind:group={lost} onchange={invalidatePreview} />{m.disk.model} · {m
                 .disk.serial} · {m.disk.id}
             </label>{/each}
         </fieldset>
-        <Button disabled={!lost.length} onclick={() => inspect("failure-preview")}>Simulate disk loss</Button>
+        <Button disabled={!lost.length} onclick={() => inspect("failure-preview")}>{t("ui-smart-pool-simulate-disk-loss")}</Button>
         {#each forecast as item}<p>
-            Simulation · {t("smart-" + item.profileAfterLoss.preset)} · {item.profileAfterLoss.readable
-              ? "Readable"
-              : "Unavailable"} · {i.folders
+            {t("ui-smart-pool-simulation")} {t("smart-" + item.profileAfterLoss.preset)} · {item.profileAfterLoss.readable
+              ? t("ui-smart-pool-readable")
+              : t("ui-smart-pool-unavailable")} · {i.folders
               .filter((f) => item.folders.includes(f.id))
               .map((f) => f.name)
               .join(", ")}
@@ -1138,14 +1135,14 @@
           void refresh(true);
         }}
       >
-        Check again
+        {t("ui-smart-pool-check-again")}
       </Button>
     {/if}
     {#if message}<p role="status">{message}</p>{/if}
   </div>
   {#snippet actions()}
     {#if panel !== "newFolder" && panel !== "changeLayout"}
-      <Button autofocus onclick={() => (open = false)}>Close</Button>
+      <Button autofocus onclick={() => (open = false)}>{t("ui-smart-pool-close")}</Button>
     {/if}
   {/snippet}
 </Dialog>

@@ -82,6 +82,7 @@ pub(super) fn handle(
     actor: &str,
     session: &str,
     r: super::Request,
+    subject: &str,
 ) -> io::Result<Value> {
     let mut live = LIVE.lock().unwrap();
     if r.action == "logout" {
@@ -122,12 +123,22 @@ pub(super) fn handle(
             &key,
             if epoch.is_some() { "root" } else { "sandbox" },
         )?;
+        let gate =
+            "read -r -t 10 gate && [[ $gate == ready ]] && exec /usr/bin/setsid --wait --ctty";
+        if let Some(id) = &r.container {
+            guard.audit(actor, "container-shell", subject, &key)?;
+            unit.cmd.args([
+                "-c",
+                &format!(r#"{gate} /usr/bin/docker exec -it "$1" /bin/sh"#),
+                "console",
+                id,
+            ]);
+        } else {
+            unit.cmd
+                .args(["-c", &format!("{gate} /usr/bin/bash --noprofile --norc -i")]);
+        }
         let process = unit
             .cmd
-            .args([
-                "-c",
-                "read -r -t 10 gate && [[ $gate == ready ]] && exec /usr/bin/setsid --wait --ctty /usr/bin/bash --noprofile --norc -i",
-            ])
             .stdin(slave.try_clone()?)
             .stdout(slave.try_clone()?)
             .stderr(slave)

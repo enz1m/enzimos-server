@@ -28,7 +28,7 @@
     server,
     loadStorage = api.storage,
     loadAccounts = api.accounts,
-    loadSnapshots = api.snapshots,
+    loadSnapshots = api.snapshots, browse,
     loadSettings = api.settings,
     loadApps = api.apps,
     loadAppDetails = api.appDetails,
@@ -50,6 +50,7 @@
     server: string;
     loadStorage?: () => Promise<StorageOverview>;
     loadAccounts?: () => Promise<Account[]>;
+    browse?: (share:string,snapshot:Snapshot)=>void;
     loadSnapshots?: (dataset: string) => Promise<Snapshot[]>;
     loadSettings?: () => Promise<ServerSettings>;
     loadApps?: (refresh?: boolean) => Promise<AppsOverview>;
@@ -127,7 +128,7 @@
 {:else if page === "import"}
   <Import {storage} account={me} onchanged={refresh} />
 {:else if page === "snapshots"}
-  <Snapshots {storage} onchanged={refresh} {loadSnapshots} />
+  <Snapshots {browse} {storage} onchanged={refresh} {loadSnapshots} />
 {/if}
 
 <style>

@@ -207,6 +207,7 @@ mod tests {
             nfs,
             time_machine: None,
             previous_versions: None,
+            recycle_days: 0,
             guest: None,
         }
     }

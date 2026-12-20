@@ -6,6 +6,7 @@
   import type { StorageOverview } from "../../lib/api/generated/StorageOverview";
   import { bytes } from "../../lib/format";
   import { t } from "../../lib/i18n";
+  let smbOpen = $state(false);
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
   import {
     SHARE_NAME,
@@ -95,6 +96,7 @@
     levels: {},
     anyone: "none",
     previousVersions: true,
+    recycleDays: "0",
     tmOn: false,
     tmLimit: "",
     nfsOn: false,
@@ -137,6 +139,7 @@
     levels: {},
     anyone: "none",
     previousVersions: true,
+    recycleDays: "0",
     tmOn: false,
     tmLimit: "",
     nfsOn: false,
@@ -218,11 +221,12 @@
       </Button>
     </div>
 
+    <Button variant="ghost" onclick={()=>smbOpen=true}>{t("ui-shares-smb-multichannel")} {t(storage.multichannel?"boot-on":"boot-off")}</Button>
     {#if smart && openPools}
       <Section>
         <Row
-          title="Smart folder sharing"
-          subtitle="Open Pools and choose a folder to manage read-only access."
+          title={t("ui-shares-smart-folder-sharing")}
+          subtitle={t("ops-smart-access")}
           icon="folder"
           onclick={openPools}
         />
@@ -238,12 +242,12 @@
           {t("shares-new")}
         </Button>
         {#if openPools}
-          <Button size="lg" onclick={openPools}>Open Pools</Button>
+          <Button size="lg" onclick={openPools}>{t("ui-shares-open-pools")}</Button>
         {/if}
       </div>
       {#if unshared.length > 0}
         <div class="ready-list">
-          <span>Ready to share:</span>
+          <span>{t("ui-shares-ready-to-share")}</span>
           {#each unshared.slice(0, 4) as ds (ds)}
             <span class="ready-pill"><Icon name="database" size={12} /> {ds}</span>
           {/each}
@@ -262,11 +266,12 @@
           </Button>
         </div>
 
-        <SearchField bind:value={query} placeholder="Filter shares…" />
+        <Button variant="ghost" onclick={()=>smbOpen=true}>{t("ui-shares-smb-multichannel")} {t(storage.multichannel?"boot-on":"boot-off")}</Button>
+        <SearchField bind:value={query} placeholder={t("ui-shares-filter-shares")} />
 
-        <div class="filters" role="group" aria-label="Filter shares by type">
+        <div class="filters" role="group" aria-label={t("ui-shares-filter-shares-by-type")}>
           <button type="button" class="pill" class:active={filter === "all"} aria-pressed={filter === "all"} onclick={() => (filter = "all")}>
-            All · {storage.shares.length}
+            {t("ui-shares-all")} {storage.shares.length}
           </button>
           {#if nfsCount > 0}
             <button type="button" class="pill" class:active={filter === "nfs"} aria-pressed={filter === "nfs"} onclick={() => (filter = "nfs")}>
@@ -280,7 +285,7 @@
           {/if}
           {#if attentionCount > 0}
             <button type="button" class="pill warn" class:active={filter === "attention"} aria-pressed={filter === "attention"} onclick={() => (filter = "attention")}>
-              Attention · {attentionCount}
+              {t("ui-shares-attention")} {attentionCount}
             </button>
           {/if}
         </div>
@@ -288,7 +293,7 @@
         {#if smart && openPools}
           <button type="button" class="smart-link" onclick={openPools}>
             <Icon name="folder" size={15} />
-            <span>Smart folder sharing in Pools</span>
+            <span>{t("ui-shares-smart-folder-sharing-in-pools")}</span>
             <Icon name="chevron-right" size={14} />
           </button>
         {/if}
@@ -296,7 +301,7 @@
 
       <div class="items" role="listbox" aria-label={t("shares-title")}>
         {#if visibleShares.length === 0}
-          <div class="no-matches">No shares match your filter.</div>
+          <div class="no-matches">{t("ui-shares-no-shares-match-your-filter")}</div>
         {:else}
           {#each visibleShares as share, i (share.name)}
             {@const isSel = selected?.name === share.name}
@@ -340,7 +345,7 @@
                   <span
                     class="avatar-stack"
                     role="img"
-                    aria-label={share.guest ? `Anyone (${share.guest}), ${stack.label}` : stack.label}
+                    aria-label={share.guest ? t("ui-shares-anyone-arg1-arg2", {arg1: String(share.guest), arg2: String(stack.label)}) : stack.label}
                   >
                     {#each stack.visible as entry (entry.name)}
                       <span class="stack-item">
@@ -371,17 +376,17 @@
             <div class="insp-title-row">
               <h2>{selected.name}</h2>
               {#if selectedPool?.locked}
-                <Badge tone="warning">Locked</Badge>
+                <Badge tone="warning">{t("ui-shares-locked")}</Badge>
               {:else if selected.readOnly}
                 <Badge>{t("share-read-only")}</Badge>
               {:else}
-                <Badge tone="success">Online</Badge>
+                <Badge tone="success">{t("ui-shares-online")}</Badge>
               {/if}
               {#if selected.guest}
                 <Badge tone="warning">{t("share-anyone-badge")}</Badge>
               {/if}
               {#if selectedPool?.encrypted && !selectedPool.locked}
-                <Badge>Encrypted</Badge>
+                <Badge>{t("ui-shares-encrypted")}</Badge>
               {/if}
             </div>
             <p class="insp-meta">
@@ -412,18 +417,18 @@
           <div class="callout warning" role="status">
             <Icon name="lock" size={16} />
             <div class="callout-body">
-              <strong>Pool {selectedPool.name} is locked.</strong>
-              <span>This share stays offline until the encrypted pool is unlocked.</span>
+              <strong>{t("ui-custom-apps-pool")} {selectedPool.name} {t("ui-shares-is-locked")}</strong>
+              <span>{t("ui-shares-this-share-stays-offline-until-the")}</span>
             </div>
             {#if openPools}
-              <Button onclick={openPools}>Open Pools</Button>
+              <Button onclick={openPools}>{t("ui-shares-open-pools")}</Button>
             {/if}
           </div>
         {/if}
 
         <div class="card connect-card">
           <div class="connect-top">
-            <span class="card-kicker">SMB address</span>
+            <span class="card-kicker">{t("ui-shares-smb-address")}</span>
             <Button variant="ghost" icon={copied ? "check" : "copy"} onclick={() => copySmbAddress(selected.name)}>
               {copied ? t("share-password-copied") : t("share-password-copy")}
             </Button>
@@ -462,7 +467,7 @@
                 <span class="globe-avatar" aria-hidden="true"><Icon name="globe" size={15} /></span>
                 <div class="person-text">
                   <strong>{t("share-anyone")}</strong>
-                  <small>Open without a password over SMB</small>
+                  <small>{t("ui-shares-open-without-a-password-over-smb")}</small>
                 </div>
               </div>
               <Segmented
@@ -489,6 +494,7 @@
                 <Switch label={t("share-previous-versions")} bind:checked={draft.previousVersions} />
               </div>
               <p class="muted">{t("share-previous-help")}</p>
+              <TextField label={t("ops-recycle")} bind:value={draft.recycleDays} hint={t("ops-recycle-help")} />
             </div>
 
             <div class="card toggle-card">
@@ -540,13 +546,13 @@
         <div class="sticky-bar" class:dirty aria-live="polite">
           <span class="sticky-text">
             {#if dirty}
-              Unsaved changes for <strong>{selected.name}</strong>
+              {t("ui-shares-unsaved-changes-for")} <strong>{selected.name}</strong>
             {:else}
-              All changes saved for <strong>{selected.name}</strong>
+              {t("ui-shares-all-changes-saved-for")} <strong>{selected.name}</strong>
             {/if}
           </span>
           <div class="sticky-actions">
-            <Button disabled={!dirty} onclick={() => syncDraft(selected)}>Reset</Button>
+            <Button disabled={!dirty} onclick={() => syncDraft(selected)}>{t("ui-shares-reset")}</Button>
             <Button variant="primary" disabled={!dirty || !draftRequest} onclick={() => (saveOpen = true)}>
               {t("share-save")}
             </Button>
@@ -628,6 +634,7 @@
           <span>{t("share-previous-versions")}</span>
           <Switch label={t("share-previous-versions")} bind:checked={createDraft.previousVersions} />
         </div>
+        <TextField label={t("ops-recycle")} bind:value={createDraft.recycleDays} hint={t("ops-recycle-help")} />
         <div class="line">
           <span>{t("share-nfs")}</span>
           <Switch label={t("share-nfs")} bind:checked={createDraft.nfsOn} />
@@ -664,6 +671,7 @@
   }}
 />
 
+<ChangeDialog bind:open={smbOpen} title="SMB Multichannel" confirm={t(storage.multichannel?"ops-off":"ops-on")} done={t("ops-done")} request={()=>({operation:"smb-options",params:{multichannel:!storage.multichannel}})} ondone={onchanged} />
 <style>
   /* ── Empty state ───────────────────────────────────────────────────── */
   .empty-wrap {

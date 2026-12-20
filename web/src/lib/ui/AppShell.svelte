@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "../i18n";
   import type { Snippet } from "svelte";
   import IconButton from "./IconButton.svelte";
 
@@ -6,26 +7,27 @@
   // and a full-width scroller around a capped content column. Below 960 px
   // the sidebar narrows; below 720 px it becomes a drawer behind a button.
   let {
-    sidebar,
+    sidebar, route,
     leading,
     center,
     trailing,
     flush = false,
     children,
-  }: { sidebar: Snippet; leading?: Snippet; center?: Snippet; trailing?: Snippet; flush?: boolean; children: Snippet } = $props();
+  }: { sidebar: Snippet; route?: string; leading?: Snippet; center?: Snippet; trailing?: Snippet; flush?: boolean; children: Snippet } = $props();
   let drawerOpen = $state(false);
+  $effect(()=>{void route; drawerOpen=false});
 </script>
 
 <div class="shell" class:drawer-open={drawerOpen}>
   <div class="sidebar">{@render sidebar()}</div>
-  <button type="button" class="scrim" aria-label="Close navigation" tabindex="-1" onclick={() => (drawerOpen = false)}></button>
+  <button type="button" class="scrim" aria-label={t("ops-close-nav")} tabindex="-1" onclick={() => (drawerOpen = false)}></button>
   <div class="main">
-    <div class="toolbar">
+    <div class="toolbar" class:compact={!center}>
       <div class="start">
-        <span class="menu"><IconButton icon="menu" label="Navigation" onclick={() => (drawerOpen = !drawerOpen)} /></span>
+        <span class="menu"><IconButton icon="menu" label={t("ops-nav")} onclick={() => (drawerOpen = !drawerOpen)} /></span>
         {#if leading}{@render leading()}{/if}
       </div>
-      <div class="center">{#if center}{@render center()}{/if}</div>
+      {#if center}<div class="center">{@render center()}</div>{/if}
       <div class="end">{#if trailing}{@render trailing()}{/if}</div>
     </div>
     <div class="scroller" class:flush>
@@ -47,6 +49,7 @@
     height: var(--enz-toolbar-height);
     padding: 0 var(--enz-space-8);
   }
+  .toolbar.compact { grid-template-columns: minmax(0,1fr) auto; }
   .start, .end { display: flex; align-items: center; gap: var(--enz-space-2); }
   .end { justify-content: flex-end; }
   .center { display: flex; justify-content: center; }

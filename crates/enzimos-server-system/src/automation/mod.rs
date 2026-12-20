@@ -25,6 +25,7 @@ fn now() -> i64 {
 struct Request {
     action: String,
     mode: Option<Mode>,
+    container: Option<String>,
     #[serde(default)]
     input: String,
     #[serde(default)]
@@ -86,15 +87,24 @@ pub fn request(actor: &str, session: &str, raw: &str) -> io::Result<Value> {
     if req.action == "logout" {
         grants::cancel(session)
     }
+    let subject = if let Some(id) = &req.container {
+        if req.action != "terminal-open" || req.mode != Some(Mode::Root) {
+            return Err(io::Error::other(
+                "Container consoles require interactive approval",
+            ));
+        }
+        crate::apps::containers::shell_subject(id)?
+    } else {
+        "interactive".into()
+    };
     if req.action == "terminal-open"
         && req.mode == Some(Mode::Root)
-        && let Some(challenge) =
-            grants::check(&mut guard, &req, actor, session, "interactive".into())?
+        && let Some(challenge) = grants::check(&mut guard, &req, actor, session, subject.clone())?
     {
         return Ok(json!({"challenge":challenge}));
     }
     if req.action.starts_with("terminal-") || req.action == "logout" {
-        return terminal::handle(&mut guard, actor, session, req);
+        return terminal::handle(&mut guard, actor, session, req, &subject);
     }
     if req.action == "disable" {
         guard.disable()?;

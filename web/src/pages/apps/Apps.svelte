@@ -1,4 +1,6 @@
 <script lang="ts">
+  import ContainerTools from "./ContainerTools.svelte";
+  import { usage, totals } from "./usage";
   import WorkloadHomes, {type Home} from "../../lib/storage/WorkloadHomes.svelte";
   let homes = $state<Home[]>([]);
   import Backups from "./Backups.svelte";
@@ -189,6 +191,8 @@
   let configureOpen = $state(false);
   let configureDetails = $state<AppDetails | null>(null);
   let configureShares = $state<Record<string, string>>({});
+  let configureCoral=$state(false);
+  let configureLan=$state("");
   let configureGpu = $state(false);
   async function startConfigure() {
     if (!managed) return;
@@ -197,6 +201,8 @@
     configureDetails = null;
     configureShares = Object.fromEntries(app.storage);
     configureGpu = app.gpu;
+    configureCoral=app.coral??false;
+    configureLan=app.lanAddress??"";
     configureOpen = true;
     try {
       configureDetails = await loadDetails(app.id);
@@ -208,7 +214,7 @@
   const configureStorage = $derived(configureDetails?.permissions.storage.filter((s) => s.kind === "share") ?? []);
   function configureRequest() {
     if (!managed || !configureDetails || configureStorage.some((s) => !configureShares[s.key])) return null;
-    return { operation: "app-configure", params: { id: managed.id, storage: configureShares, gpu: configureGpu } };
+    return { operation: "app-configure", params: { id: managed.id, storage: configureShares, gpu: configureGpu, coral:configureCoral, lanAddress:configureLan.trim() } };
   }
   // A screenshot shown large.
   let viewing = $state<number | null>(null);
@@ -243,7 +249,7 @@
       options={[
         { value: "store", label: t("apps-store") },
         { value: "backups", label: t("app-backups") },
-        { value: "custom", label: "Custom" },
+        { value: "custom", label: t("ops-custom") },
         { value: "installed", label: t("apps-installed", { count: apps.installed.length }) },
       ]}
     />
@@ -327,7 +333,7 @@
       <Row icon="package" title={t("apps-none-installed")} subtitle={t("apps-none-installed-hint")} />
     {/if}
     {#each apps.installed as app (app.id)}
-      <Row title={app.name} subtitle={app.version} onclick={() => manage(app)}>
+      <Row title={app.name} subtitle={[app.version,totals($usage,app.id)].filter(Boolean).join(" · ")} onclick={() => manage(app)}>
         {#snippet leading()}<AppTile id={app.id} name={app.name} hasIcon={app.hasIcon} size={32} />{/snippet}
         {#snippet trailing()}
           {#if app.update}<Badge tone="accent">{t("apps-badge-update")}</Badge>{/if}
@@ -440,6 +446,7 @@
 <Dialog bind:open={manageOpen} title={managed?.name ?? ""}>
   {#if managed}
     <div class="manage">
+      <ContainerTools id={managed.id}/>
       <p class="meta">{t("apps-manage-meta", { version: managed.version, dataset: managed.dataset })}</p>
       {#if managed.update}
         <Row icon="download" title={t("apps-update-to", { version: managed.update })} subtitle={t("apps-update-snapshot")}>
@@ -558,7 +565,13 @@
             <Switch label={t("apps-gpu")} bind:checked={configureGpu} disabled={!configureDetails.gpuAvailable} />
           </div>
         {/if}
-        {#if configureStorage.length === 0 && configureDetails.permissions.gpu !== "optional"}
+        {#if configureDetails.permissions.coral === "optional"}
+          <div class="line"><span>{t("apps-coral")}</span><Switch label={t("apps-coral")} bind:checked={configureCoral} disabled={!configureDetails.coralAvailable && !configureCoral} /></div>
+        {/if}
+        {#if configureDetails.permissions.macvlan}
+          <TextField label={t("apps-macvlan-address")} bind:value={configureLan} hint={t("apps-macvlan-hint")} />
+        {/if}
+        {#if configureStorage.length === 0 && configureDetails.permissions.gpu !== "optional" && configureDetails.permissions.coral !== "optional" && !configureDetails.permissions.macvlan}
           <p class="meta">{t("apps-settings-none")}</p>
         {/if}
       {/if}
