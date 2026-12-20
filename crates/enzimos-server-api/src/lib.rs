@@ -15,6 +15,7 @@ pub mod error;
 pub mod files;
 mod history;
 mod inbox;
+mod md_events;
 pub mod network;
 pub mod peers;
 mod random;

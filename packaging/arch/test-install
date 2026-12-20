@@ -42,6 +42,7 @@ check "ZFS imports only cached pools at boot" bash -c "grep -qx \"disable zfs-im
 check "the ZFS module matches the installed kernel" bash -c "k=\$(pacman -Qlq linux | sed -n \"s|^/usr/lib/modules/\\([^/]*\\)/vmlinuz\$|\\1|p\" | head -1); test -n \"\$k\" && test -e \"/usr/lib/modules/\$k/extra/zfs.ko.zst\" && test -e \"/usr/lib/modules/\$k/extra/spl.ko.zst\""
 check "account has no login shell" bash -c "getent passwd enzimos-server | grep -q nologin"
 check "console share is 2750 enzimos-server:enzimos-console" bash -c "[ \"\$(stat -c %a:%U:%G /run/enzimos-server-console)\" = 2750:enzimos-server:enzimos-console ]"
+check "mdmonitor sends events to the server" bash -c "grep -Fx \"PROGRAM /usr/lib/enzimos-server/md-event\" /etc/mdadm.conf.d/enzimos-server-md.conf && test -x /usr/lib/enzimos-server/md-event"
 check "Wait for any connected interface" grep -Fx "ExecStart=/usr/bin/nm-online -q" /usr/lib/systemd/system/NetworkManager-wait-online.service.d/10-enzimos-online.conf
 check "units verify" systemd-analyze verify /usr/lib/systemd/system/enzimos-server-api.service /usr/lib/systemd/system/enzimos-server-system.service /usr/lib/systemd/system/enzimos-server-console.service /usr/lib/systemd/system/enzimos-server-full-access.service /usr/lib/systemd/system/enzimos-fullaccess.slice
 check "tty2 reserved for local enrollment" test "$(systemctl is-enabled getty@tty2.service)" = masked -a -x /usr/bin/enzimos-server

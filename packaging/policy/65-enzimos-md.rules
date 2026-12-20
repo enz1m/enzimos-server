@@ -1,0 +1,2 @@
+# mdmonitor has no event for adding a replacement hot spare.
+SUBSYSTEM=="block", ACTION=="add|change", ENV{DEVTYPE}=="disk", KERNEL=="md[0-9]*", ENV{MD_UUID}=="?*", ATTR{md/degraded}=="0", RUN+="/usr/lib/enzimos-server/md-event SpareAvailable $devnode"

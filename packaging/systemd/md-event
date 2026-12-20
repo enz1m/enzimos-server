@@ -1,0 +1,21 @@
+#!/usr/bin/bash
+# mdmonitor may start before the API. Publish each event atomically in boot order.
+set -euo pipefail
+case $1 in
+    Fail|FailSpare|DegradedArray|SparesMissing|RebuildStarted|RebuildFinished|SpareActive|NewArray|SpareAvailable) ;;
+    *) exit 0 ;;
+esac
+dev=$(readlink -f -- "$2")
+md=/sys/class/block/${dev##*/}/md
+uuid=${MD_UUID:-$(mdadm --detail --export "$dev" | sed -n "s/^MD_UUID=//p")}
+[[ -n $uuid ]]
+read -r degraded <"$md/degraded"
+if [[ $1 == SpareAvailable ]]; then
+    grep -qx spare "$md"/dev-*/state || exit 0
+fi
+tmp=$(mktemp /run/enzimos-md.XXXXXXXX)
+trap 'rm -f -- "$tmp"' EXIT
+printf '%s\n' "$1" "$uuid" "$2" "$degraded" "${3:-}" >"$tmp"
+chgrp enzimos-server "$tmp"
+chmod 0640 "$tmp"
+mv -T "$tmp" "/run/enzimos-server-md/$(date +%s%N)-${tmp##*.}"
