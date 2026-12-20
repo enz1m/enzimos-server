@@ -496,6 +496,17 @@ async fn update(
                     .connect(&policy.dir(svc), policy.control.as_deref())
                     .await?;
             } else {
+                if policy.enabled
+                    && !matches!(
+                        tokio::time::timeout(Duration::from_secs(4),cli(&dir).arg("logout").status()).await,
+                        Ok(Ok(exit)) if exit.success()
+                    )
+                {
+                    return Err(Error::bad_request(
+                        "logout-failed",
+                        "Could not sign out of the current tailnet. Retry before changing servers.",
+                    ));
+                }
                 policy.tailnet.clear();
             }
             policy.enabled = enabled;
@@ -506,10 +517,6 @@ async fn update(
                 return Err(e);
             }
             if !enabled {
-                runtime.serving.clear();
-                let _ =
-                    tokio::time::timeout(Duration::from_secs(4), cli(&dir).arg("logout").status())
-                        .await;
                 runtime.stop().await;
             }
             enabled
@@ -689,6 +696,28 @@ mod tests {
             })
             .await
             .unwrap();
+        let mut policy = Policy {
+            enabled: true,
+            ..Default::default()
+        };
+        policy.save(&svc).unwrap();
+        let logout = Request::post("/api/v1/settings/app-access")
+            .header("Cookie", format!("{COOKIE}=owner"))
+            .header("X-CSRF-Token", "csrf")
+            .header("Content-Type", "application/json")
+            .body(Body::from(r#"{"action":"tailscale","enabled":false}"#))
+            .unwrap();
+        assert_eq!(
+            crate::router(state.clone())
+                .oneshot(logout)
+                .await
+                .unwrap()
+                .status(),
+            400
+        );
+        assert!(Policy::load(&svc).unwrap().enabled);
+        policy.enabled = false;
+        policy.save(&svc).unwrap();
         let change = |name: &str, csrf: &str, app: &str, enabled: bool| {
             let req = Request::post("/api/v1/settings/app-access")
                 .header("Cookie", format!("{COOKIE}={name}"))
