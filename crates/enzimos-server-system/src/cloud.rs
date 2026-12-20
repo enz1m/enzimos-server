@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
 use std::{
+    collections::HashMap,
     fs::File,
     io::{BufRead, BufReader, Read, Write},
     os::fd::{AsRawFd, OwnedFd},
@@ -301,7 +302,8 @@ fn repository(p: &Plan, dir: &Path) -> Result<Command> {
 
 enum Output<'a> {
     File(&'a mut File),
-    Folder(&'a OwnedFd, u32, u32),
+    Inventory(&'a Path, &'a mut Inventory),
+    Folder(&'a OwnedFd, u32, u32, Inventory),
 }
 
 fn execute(
@@ -319,8 +321,10 @@ fn execute(
         let reader = scope.spawn(move || {
             let mut input = BufReader::new(out);
             let mut data = Vec::new();
-            if let Some(Output::Folder(root, uid, gid)) = output {
-                unpack_folder(job, &mut input, root, uid, gid)?;
+            if let Some(Output::Inventory(root, expected)) = output {
+                read_inventory(job, input, root, expected)?;
+            } else if let Some(Output::Folder(root, uid, gid, expected)) = output {
+                unpack_folder(job, &mut input, root, uid, gid, expected)?;
                 std::io::copy(&mut input, &mut std::io::sink()).map_err(|_| FAILED)?;
             } else if let Some(Output::File(target)) = output {
                 let mut buf = vec![0; 128 * 1024];
@@ -388,8 +392,9 @@ fn execute(
             }
             std::thread::sleep(Duration::from_millis(100));
         };
-        let data = reader.join().map_err(|_| FAILED)??;
+        let result = reader.join();
         job.check()?;
+        let data = result.map_err(|_| FAILED)??;
         if !status.success() {
             return Err(if status.code() == Some(12) {
                 "Repository password rejected."
@@ -433,7 +438,65 @@ fn listing(job: &Job, p: &Plan, dir: &Path, snapshot: &str, path: &str) -> Resul
 const FOLDER_DEST: &str = "Choose a new folder name in a writable classic share.";
 const UNSUPPORTED: &str = "Only regular files and folders can be recovered together. Choose a folder without links or special files.";
 
-fn unpack_folder(job: &Job, input: impl Read, root: &OwnedFd, uid: u32, gid: u32) -> Result<()> {
+const INCOMPLETE: &str = "The restored folder does not match the snapshot. No copy was saved. Verify the backup and try again.";
+
+#[derive(Debug, PartialEq)]
+enum Item {
+    Directory,
+    File(u64),
+}
+type Inventory = HashMap<PathBuf, Item>;
+
+// A successful restic dump can omit entries, including entire subtrees.
+fn read_inventory(
+    job: &Job,
+    input: impl BufRead,
+    root: &Path,
+    expected: &mut Inventory,
+) -> Result<()> {
+    let mut found_root = false;
+    let mut total = 0u64;
+    for line in input.lines() {
+        job.check()?;
+        let node: Value =
+            serde_json::from_str(&line.map_err(|_| INCOMPLETE)?).map_err(|_| INCOMPLETE)?;
+        if node["message_type"] == "snapshot" {
+            continue;
+        }
+        let path = Path::new(node["path"].as_str().ok_or(INCOMPLETE)?);
+        if path == root && node["type"] == "dir" {
+            found_root = true;
+            continue;
+        }
+        let relative = path.strip_prefix(root).map_err(|_| INCOMPLETE)?;
+        let item = match node["type"].as_str() {
+            Some("dir") => Item::Directory,
+            Some("file") => {
+                let size = node["size"].as_u64().ok_or(INCOMPLETE)?;
+                total = total.checked_add(size).ok_or(INCOMPLETE)?;
+                Item::File(size)
+            }
+            _ => return Err(UNSUPPORTED),
+        };
+        if expected.insert(relative.to_owned(), item).is_some() {
+            return Err(INCOMPLETE);
+        }
+    }
+    if !found_root {
+        return Err(INCOMPLETE);
+    }
+    job.total.store(total, Relaxed);
+    Ok(())
+}
+
+fn unpack_folder(
+    job: &Job,
+    input: impl Read,
+    root: &OwnedFd,
+    uid: u32,
+    gid: u32,
+    mut expected: Inventory,
+) -> Result<()> {
     let mut archive = tar::Archive::new(input);
     let mut buffer = vec![0; 128 * 1024];
     for entry in archive.entries().map_err(|_| FAILED)? {
@@ -444,10 +507,20 @@ fn unpack_folder(job: &Job, input: impl Read, root: &OwnedFd, uid: u32, gid: u32
         let parent =
             safe_fs::ensure_dirs(root, path.parent().ok_or(INVALID)?, 0o700).map_err(|_| DEST)?;
         let kind = entry.header().entry_type();
+        let item = if kind.is_dir() {
+            Item::Directory
+        } else if kind.is_file() {
+            Item::File(entry.size())
+        } else {
+            return Err(UNSUPPORTED);
+        };
+        if expected.remove(&path) != Some(item) {
+            return Err(INCOMPLETE);
+        }
         if kind.is_dir() {
             let folder = safe_fs::ensure_dirs(&parent, Path::new(name), 0o700).map_err(|_| DEST)?;
             safe_fs::own(&folder, uid, gid, 0o770).map_err(|_| DEST)?;
-        } else if kind.is_file() {
+        } else {
             let fd = fs::openat(
                 &parent,
                 name,
@@ -468,14 +541,21 @@ fn unpack_folder(job: &Job, input: impl Read, root: &OwnedFd, uid: u32, gid: u32
                 job.bytes.fetch_add(n as u64, Relaxed);
             }
             safe_fs::own(&out.into(), uid, gid, 0o660).map_err(|_| DEST)?;
-        } else {
-            return Err(UNSUPPORTED);
         }
+    }
+    if !expected.is_empty() {
+        return Err(INCOMPLETE);
     }
     Ok(())
 }
 
-fn restore_folder(job: &Job, cmd: Command, root: &Path, name: &str) -> Result<Value> {
+fn restore_folder(
+    job: &Job,
+    cmd: Command,
+    root: &Path,
+    name: &str,
+    expected: Inventory,
+) -> Result<Value> {
     if name.trim().is_empty() || name.contains('/') || !directory(&format!("/{name}")) {
         return Err(FOLDER_DEST);
     }
@@ -518,7 +598,12 @@ fn restore_folder(job: &Job, cmd: Command, root: &Path, name: &str) -> Result<Va
             job,
             cmd,
             "restore",
-            Some(Output::Folder(&staged, owner.st_uid, owner.st_gid)),
+            Some(Output::Folder(
+                &staged,
+                owner.st_uid,
+                owner.st_gid,
+                expected,
+            )),
         )?;
         safe_fs::own(&staged, owner.st_uid, owner.st_gid, 0o770).map_err(|_| DEST)?;
         job.check()?;
@@ -554,9 +639,18 @@ fn restore(job: &Job, r: &Request, dir: &Path, sources: &[Source]) -> Result<Val
                     && s.smart.is_none()
             })
             .ok_or(FOLDER_DEST)?;
+        let mut inventory = Inventory::new();
+        let mut list = repository(&r.plan, dir)?;
+        list.args(["--json", "ls", "--recursive", &r.snapshot, &r.path]);
+        execute(
+            job,
+            list,
+            "Checking snapshot",
+            Some(Output::Inventory(path, &mut inventory)),
+        )?;
         let mut cmd = repository(&r.plan, dir)?;
         cmd.args(["dump", &format!("{}:{}", r.snapshot, r.path), "/"]);
-        return restore_folder(job, cmd, &source.path, &r.name);
+        return restore_folder(job, cmd, &source.path, &r.name, inventory);
     }
     let size = item["size"].as_u64().unwrap_or(0);
     job.total.store(size, Relaxed);
@@ -792,7 +886,19 @@ mod tests {
         tar.append_dir_all("album", &album).unwrap();
         tar.finish().unwrap();
         let job = Job::default();
-        let recover = |name| restore_folder(&job, archive_command(&archive), tmp.path(), name);
+        let recover = |name| {
+            restore_folder(
+                &job,
+                archive_command(&archive),
+                tmp.path(),
+                name,
+                Inventory::from([
+                    ("album".into(), Item::Directory),
+                    ("album/empty".into(), Item::Directory),
+                    ("album/photo".into(), Item::File(5)),
+                ]),
+            )
+        };
         recover("copy").unwrap();
         assert_eq!(job.bytes.load(Relaxed), 5);
         let copy = tmp.path().join("copy/album");
@@ -807,6 +913,100 @@ mod tests {
     }
 
     #[test]
+    fn successful_dump_must_match_every_snapshot_entry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("backup.tar");
+        let mut tar = tar::Builder::new(File::create(&archive).unwrap());
+        let mut header = tar::Header::new_gnu();
+        header.set_size(5);
+        tar.append_data(&mut header, "photo", &b"image"[..])
+            .unwrap();
+        tar.finish().unwrap();
+        let job = Job::default();
+        let restore = |extra: &str| {
+            let listing = format!(
+                r#"{{"message_type":"snapshot"}}
+{{"type":"dir","path":"/album"}}
+{{"type":"file","path":"/album/photo","size":5}}
+{extra}"#
+            );
+            let mut inventory = Inventory::new();
+            read_inventory(
+                &job,
+                listing.as_bytes(),
+                Path::new("/album"),
+                &mut inventory,
+            )?;
+            restore_folder(
+                &job,
+                archive_command(&archive),
+                tmp.path(),
+                "copy",
+                inventory,
+            )
+        };
+        for missing in [
+            r#"{"type":"dir","path":"/album/empty"}"#,
+            r#"{"type":"file","path":"/album/zero","size":0}"#,
+        ] {
+            assert_eq!(restore(missing), Err(INCOMPLETE));
+            assert!(!tmp.path().join("copy").exists());
+        }
+        assert_eq!(
+            restore(r#"{"type":"fifo","path":"/album/pipe"}"#),
+            Err(UNSUPPORTED)
+        );
+        let wrong_size = Inventory::from([("photo".into(), Item::File(4))]);
+        assert_eq!(
+            restore_folder(
+                &job,
+                archive_command(&archive),
+                tmp.path(),
+                "copy",
+                wrong_size
+            ),
+            Err(INCOMPLETE)
+        );
+        assert!(!tmp.path().join("copy").exists());
+    }
+
+    #[test]
+    fn cancellation_takes_precedence_over_a_truncated_tar_stream() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("backup.tar");
+        let mut tar = tar::Builder::new(File::create(&archive).unwrap());
+        let mut header = tar::Header::new_gnu();
+        header.set_size(5);
+        tar.append_data(&mut header, "photo", &b"image"[..])
+            .unwrap();
+        tar.finish().unwrap();
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", r#"head -c 513 "$1"; exec sleep 5"#, "dump"])
+            .arg(&archive)
+            .stdout(Stdio::piped())
+            .process_group(0);
+        let job = Job::default();
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                restore_folder(
+                    &job,
+                    cmd,
+                    tmp.path(),
+                    "copy",
+                    Inventory::from([("photo".into(), Item::File(5))]),
+                )
+            });
+            while job.bytes.load(Relaxed) == 0 && !worker.is_finished() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(job.bytes.load(Relaxed), 1);
+            job.cancel.store(true, Relaxed);
+            assert_eq!(worker.join().unwrap(), Err("Cancelled"));
+        });
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
+
+    #[test]
     fn rejected_or_incomplete_trees_leave_no_visible_copy() {
         let tmp = tempfile::tempdir().unwrap();
         let archive = tmp.path().join("backup.tar");
@@ -817,7 +1017,15 @@ mod tests {
         tar.append_link(&mut header, "link", "../outside").unwrap();
         tar.finish().unwrap();
         let job = Job::default();
-        let recover = || restore_folder(&job, archive_command(&archive), tmp.path(), "copy");
+        let recover = || {
+            restore_folder(
+                &job,
+                archive_command(&archive),
+                tmp.path(),
+                "copy",
+                Inventory::new(),
+            )
+        };
         assert_eq!(recover(), Err(UNSUPPORTED));
         std::fs::write(&archive, b"truncated").unwrap();
         assert_eq!(recover(), Err(FAILED));

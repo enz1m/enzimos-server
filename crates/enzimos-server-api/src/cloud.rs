@@ -505,6 +505,28 @@ mod tests {
         );
     }
     #[tokio::test]
+    async fn cancelled_restore_finishes_without_a_failure_alert() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(&dir);
+        let state = AppState::for_tests(None).0;
+        let mut record = Record::default();
+        svc.finish(
+            &state,
+            &mut record,
+            json!({"action":"restore","done":true,"error":"Cancelled"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(svc.load(&state.sealer).unwrap().job["error"], "Cancelled");
+        let notices = state
+            .store
+            .run(|db| crate::store::notifications(db, 100))
+            .await
+            .unwrap();
+        assert!(!notices.iter().any(|n| n.title == "Off-site backup"));
+    }
+
+    #[tokio::test]
     async fn retry_only_an_interrupted_uncancelled_backup() {
         let dir = tempfile::tempdir().unwrap();
         let svc = service(&dir);
