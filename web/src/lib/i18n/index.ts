@@ -3,60 +3,54 @@
 // automatically, with English fallback for every missing key.
 import { FluentBundle, FluentResource, type FluentVariable } from "@fluent/bundle";
 
-const rawCatalogs = import.meta.glob<string>("./*.ftl", {
+import english from "./en.ftl?raw";
+import { localeChain } from "./locales";
+
+const loaders = new Map<string, () => Promise<string>>();
+const catalogs = import.meta.glob<string>(["./*.ftl", "!./en.ftl"], {
   query: "?raw",
   import: "default",
-  eager: true,
 });
+for (const [path, load] of Object.entries(catalogs)) {
+  loaders.set(path.slice(2, -4).toLowerCase(), load);
+}
 
-const bundles = new Map<string, FluentBundle>();
-for (const [path, source] of Object.entries(rawCatalogs)) {
-  const match = /^\.\/([^/]+)\.ftl$/.exec(path);
-  if (!match) continue;
-  const tag = match[1];
-  const bundle = new FluentBundle(tag === "en" ? "en-US" : tag, {
-    useIsolating: false,
-  });
+function parse(tag: string, source: string): FluentBundle {
+  const bundle = new FluentBundle(tag === "en" ? "en-US" : tag, { useIsolating: false });
   const errors = bundle.addResource(new FluentResource(source));
   if (errors.length) console.error(`translation errors (${tag})`, errors);
-  bundles.set(tag.toLowerCase(), bundle);
+  return bundle;
 }
 
-const sourceBundle = bundles.get("en");
-const usEnglishBundle = bundles.get("en-us");
-
-function resolveChain(preferred: readonly string[]): FluentBundle[] {
-  const chain: FluentBundle[] = [];
-  const seen = new Set<FluentBundle>();
-  const push = (b: FluentBundle | undefined) => {
-    if (b && !seen.has(b)) {
-      seen.add(b);
-      chain.push(b);
+// Keep English in the entry bundle so a missing translation chunk can
+// never prevent login. Fetch only the requested translations, in parallel.
+const sourceBundle = parse("en", english);
+async function resolveChain(preferred: readonly string[]): Promise<FluentBundle[]> {
+  const chain = await Promise.all(localeChain(preferred).map(async (tag) => {
+    if (tag === "en") return sourceBundle;
+    const load = loaders.get(tag);
+    if (!load) return;
+    try {
+      return parse(tag, await load());
+    } catch (error) {
+      console.warn("Unavailable translation", tag, error);
     }
-  };
-  for (const tag of preferred) {
-    const lower = tag.toLowerCase();
-    push(bundles.get(lower));
-    const base = lower.split("-")[0];
-    if (base) push(bundles.get(base));
-  }
-  push(usEnglishBundle);
-  push(sourceBundle);
-  return chain;
+  }));
+  return chain.filter((bundle): bundle is FluentBundle => !!bundle);
 }
 
-let activeChain: FluentBundle[] = resolveChain(
+let activeChain = await resolveChain(
   typeof navigator !== "undefined" ? navigator.languages ?? [navigator.language] : ["en"],
 );
 
 /** Lists all discovered locale tags. */
 export function availableLocales(): string[] {
-  return [...bundles.keys()].sort();
+  return ["en", ...loaders.keys()].sort();
 }
 
 /** Switches the active locale preference chain, always falling back to English. */
-export function setLocale(preferred: string | readonly string[]): void {
-  activeChain = resolveChain(typeof preferred === "string" ? [preferred] : preferred);
+export async function setLocale(preferred: string | readonly string[]): Promise<void> {
+  activeChain = await resolveChain(typeof preferred === "string" ? [preferred] : preferred);
 }
 
 /** The translated message `id`, with `args` filled in and English fallback. Missing ids show the id. */

@@ -44,6 +44,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use enzimos_server_protocol::{API_PREFIX, Health, TlsInfo};
+use tower::Layer;
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::set_header::SetResponseHeaderLayer;
 
@@ -460,7 +461,12 @@ pub fn router(state: AppState) -> Router {
     if let Some(dir) = ui_dir {
         // Client-side routes resolve to index.html; real assets are served as files.
         let index = ServeFile::new(dir.join("index.html"));
-        app = app.fallback_service(ServeDir::new(&dir).fallback(index));
+        let files = ServeDir::new(&dir).precompressed_gzip().fallback(index);
+        let vary = SetResponseHeaderLayer::appending(
+            header::VARY,
+            HeaderValue::from_static("Accept-Encoding"),
+        );
+        app = app.fallback_service(vary.layer(files));
     }
     app.layer(SetResponseHeaderLayer::overriding(
         header::X_CONTENT_TYPE_OPTIONS,
@@ -560,6 +566,33 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
         let error: ApiError = serde_json::from_slice(&body).unwrap();
         assert_eq!(error.code, "not-found");
+    }
+
+    #[tokio::test]
+    async fn static_assets_negotiate_only_installed_encodings() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("app.js"), b"plain").unwrap();
+        std::fs::write(dir.path().join("app.js.gz"), b"compressed").unwrap();
+        let app = router(AppState::for_tests(Some(dir.path().into())).0);
+        for (accept, gzip) in [("gzip", true), ("identity", false), ("gzip;q=0", false)] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::get("/app.js")
+                        .header(header::ACCEPT_ENCODING, accept)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.headers()[header::VARY], "Accept-Encoding");
+            assert_eq!(
+                response.headers().contains_key(header::CONTENT_ENCODING),
+                gzip
+            );
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(body, if gzip { "compressed" } else { "plain" });
+        }
     }
 
     #[tokio::test]

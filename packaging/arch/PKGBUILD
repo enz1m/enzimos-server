@@ -50,6 +50,9 @@ package_enzimos-server-api() {
     cp -r --no-preserve=ownership web/dist "$pkgdir/usr/share/enzimos-server/web"
     # The component gallery and the demo are design-review pages, not part of the product.
     rm -f "$pkgdir/usr/share/enzimos-server/web/kit.html" "$pkgdir/usr/share/enzimos-server/web/demo.html"
+    # Keep the originals for clients that do not negotiate compression.
+    find "$pkgdir/usr/share/enzimos-server/web/assets" -type f \
+        \( -name '*.js' -o -name '*.css' -o -name '*.svg' \) -exec gzip -9kn -- {} +
     find "$pkgdir/usr/share/enzimos-server/web" -type d -exec chmod 755 {} + -o -type f -exec chmod 644 {} +
     install -Dm644 packaging/systemd/enzimos-server-api.service -t "$pkgdir/usr/lib/systemd/system"
     install -Dm644 packaging/systemd/enzimos-server-ai{.service,-proxy.socket,-proxy.service} -t "$pkgdir/usr/lib/systemd/system"
