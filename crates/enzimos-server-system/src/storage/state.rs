@@ -257,6 +257,10 @@ impl StateFiles {
         )
     }
 
+    pub(super) fn mounts_dir(&self) -> PathBuf {
+        self.durable.with_file_name("mounts")
+    }
+
     pub fn durable(&self) -> Durable {
         read(&self.durable)
     }

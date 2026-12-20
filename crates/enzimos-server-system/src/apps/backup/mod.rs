@@ -125,22 +125,28 @@ fn key(apps: &Apps, provided: &str) -> Result<[u8; 32]> {
 }
 fn datasets(apps: &Apps) -> Result<Vec<String>> {
     let state = apps.storage.durable_checked().map_err(reason)?;
-    Ok(state
-        .pools
-        .iter()
-        .filter(|p| p.kind != PoolKind::Array)
-        .flat_map(|p| &p.datasets)
-        .filter(|s| {
-            storage::shares::valid_dataset(s)
-                && !boundary::reserved(s)
-                && state.backups.as_ref() != Some(s)
-        })
-        .cloned()
-        .collect())
+    let mut names = storage::mounts::destinations(&apps.storage);
+    names.extend(
+        state
+            .pools
+            .iter()
+            .filter(|p| p.kind != PoolKind::Array)
+            .flat_map(|p| &p.datasets)
+            .filter(|s| {
+                storage::shares::valid_dataset(s)
+                    && !boundary::reserved(s)
+                    && state.backups.as_ref() != Some(s)
+            })
+            .cloned(),
+    );
+    Ok(names)
 }
 struct Target(File);
 impl Target {
     fn open(apps: &Apps, name: &str) -> Result<Self> {
+        if let Some(dir) = storage::mounts::destination(&apps.storage, name)? {
+            return Ok(Self(dir));
+        }
         if !datasets(apps)?.iter().any(|d| d == name) {
             return Err("Choose a managed backup dataset".into());
         }

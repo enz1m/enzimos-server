@@ -1,8 +1,7 @@
 //! Storage: disk inventory, pools, read-only imports, shares and snapshots.
 //!
-//! Rule zero: a disk this server did not create is never written. Only disks
-//! the inventory classifies as empty can join a new pool, and imports mount
-//! read-only with journal and log replay disabled.
+//! Pool creation accepts only empty disks. Imports stay read-only. Writing
+//! a foreign filesystem requires an explicit unassigned-device mount.
 
 pub mod array;
 pub mod backups;
@@ -14,6 +13,7 @@ pub mod import;
 pub mod inventory;
 pub mod layout;
 pub mod lvm;
+pub mod mounts;
 pub mod nfs;
 pub mod pool_crypto;
 pub mod pools;

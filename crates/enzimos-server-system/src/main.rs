@@ -594,6 +594,17 @@ async fn main() -> ExitCode {
             enzimos_server_system::storage::encryption::PENDING_SECRETS.sweep_expired();
         }
     });
+    let mounts = storage.clone();
+    tokio::spawn(async move {
+        loop {
+            let state = mounts.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                enzimos_server_system::storage::mounts::reconnect(&state)
+            })
+            .await;
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        }
+    });
     let schedule = tokio::spawn(async move {
         let mut interval = tokio::time::interval(SNAPSHOT_INTERVAL);
         loop {

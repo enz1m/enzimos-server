@@ -1,0 +1,740 @@
+//! Separate from managed pools. Keep secrets out of the replayable plan log.
+mod local;
+mod state;
+use super::{
+    nfs, shares,
+    state::{ShareConfig, StateFiles},
+    try_run,
+};
+use enzimos_server_protocol::{NfsExport, ShareAccess, ShareLevel};
+use nix::mount::{MsFlags, mount, umount};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use state::{load, save};
+use std::fs::{self, File};
+use std::net::{Ipv4Addr, TcpStream};
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::time::Duration;
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+const ROOT: &str = "/srv/enzimos-mounts";
+const PREFIX: &str = "mount:";
+#[derive(Default, Serialize, Deserialize, Clone)]
+#[serde(default, deny_unknown_fields)]
+struct Profile {
+    name: String,
+    kind: String,
+    disk: String,
+    server: String,
+    share: String,
+    username: String,
+    password: String,
+    write: bool,
+    smb: String,
+    nfs: String,
+    device: String,
+    sequence: String,
+    identity: String,
+    generation: String,
+    by_id: String,
+    volume: String,
+    uuid: String,
+    part_uuid: String,
+    failures: u8,
+    retry_at: u64,
+    needs_credentials: bool,
+    published: bool,
+    filesystem: String,
+    boot: String,
+    mount_id: String,
+    error: String,
+    withdrawn: bool,
+}
+fn boot() -> String {
+    fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default()
+}
+fn mount_id(info: &str, path: &str) -> Option<String> {
+    info.lines().rev().find_map(|line| {
+        let mut parts = line.split_whitespace();
+        let id = parts.next()?;
+        (parts.nth(3)? == path).then(|| id.to_owned())
+    })
+}
+fn gid() -> Result<u32> {
+    Ok(nix::unistd::Group::from_name(shares::GROUP)?
+        .ok_or("Share group unavailable")?
+        .gid
+        .as_raw())
+}
+fn mount_fs(source: &str, p: &Profile, driver: &str, options: &str) -> Result<()> {
+    let mut flags = MsFlags::MS_NODEV | MsFlags::MS_NOEXEC | MsFlags::MS_NOSUID;
+    if !p.write {
+        flags |= MsFlags::MS_RDONLY;
+    }
+    mount(
+        Some(source),
+        p.path().as_str(),
+        Some(driver),
+        flags,
+        Some(options),
+    )
+    .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> {
+        if driver == "cifs" {
+            e.into()
+        } else {
+            format!("Cannot mount {driver} ({e}). Check access and filesystem support.").into()
+        }
+    })?;
+    Ok(())
+}
+fn simple(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && !matches!(s, "." | "..")
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-$@".contains(&b))
+}
+impl Profile {
+    fn path(&self) -> String {
+        format!("{ROOT}/{}", self.name)
+    }
+    fn local(&self) -> bool {
+        self.kind == "local"
+    }
+    fn shared(&self) -> bool {
+        !self.smb.is_empty() || !self.nfs.is_empty()
+    }
+    fn validate(&self) -> Result<()> {
+        if !shares::valid_share_name(&self.name) {
+            return Err("Use a unique lowercase mount name of up to 32 characters".into());
+        }
+        if !self.smb.is_empty() && (self.smb == shares::GUEST || !shares::valid_user(&self.smb)) {
+            return Err("Enter a server account".into());
+        }
+        if !self.nfs.is_empty() && (!self.local() || !nfs::valid_client(&self.nfs)) {
+            return Err("NFS export requires a local disk and a client address or subnet".into());
+        }
+        if self.local() {
+            if self.disk.is_empty() {
+                return Err("Choose a disk".into());
+            }
+            return Ok(());
+        }
+        let ip = self
+            .server
+            .parse::<Ipv4Addr>()
+            .map_err(|_| "Enter the server IPv4 address")?;
+        if ip.is_unspecified()
+            || ip.is_loopback()
+            || ip.is_multicast()
+            || ip.is_broadcast()
+            || ip.is_link_local()
+        {
+            return Err("Choose a remote server address".into());
+        }
+        match self.kind.as_str() {
+            "smb" => {
+                if !simple(&self.share)
+                    || !simple(&self.username)
+                    || self.password.is_empty()
+                    || self.password.len() > 256
+                    || self.password.contains(',')
+                    || self.password.chars().any(char::is_control)
+                {
+                    return Err("Enter the SMB share, username and password. Commas and control characters are unsupported.".into());
+                }
+            }
+            "nfs"
+                if self.share.len() <= 512
+                    && self
+                        .share
+                        .strip_prefix('/')
+                        .is_some_and(|s| s.split('/').all(simple)) => {}
+            _ => return Err("Enter an absolute NFS export path".into()),
+        }
+        Ok(())
+    }
+    fn current(&self) -> Result<Option<String>> {
+        Ok(mount_id(
+            &fs::read_to_string("/proc/self/mountinfo")?,
+            &self.path(),
+        ))
+    }
+    fn owns(&self) -> bool {
+        !self.boot.is_empty()
+            && self.boot == boot()
+            && self.current().ok().flatten().as_ref() == Some(&self.mount_id)
+    }
+    fn connected(&self) -> bool {
+        if self.local() {
+            return local::present(self);
+        }
+        let port = if self.kind == "smb" { 445 } else { 2049 };
+        self.server.parse::<Ipv4Addr>().is_ok_and(|ip| {
+            TcpStream::connect_timeout(&(ip, port).into(), Duration::from_millis(450)).is_ok()
+        })
+    }
+    fn failed(&mut self, error: &(dyn std::error::Error + Send + Sync + 'static), at: u64) {
+        use nix::errno::Errno;
+        self.failures = self.failures.saturating_add(1);
+        if self.kind == "smb"
+            && matches!(
+                error.downcast_ref::<Errno>().copied(),
+                Some(
+                    Errno::EACCES
+                        | Errno::EPERM
+                        | Errno::EKEYEXPIRED
+                        | Errno::EKEYREVOKED
+                        | Errno::EKEYREJECTED
+                        | Errno::ENOKEY
+                )
+            )
+        {
+            self.needs_credentials = true;
+            self.password.clear();
+            self.error =
+                "SMB access denied. Disconnect and add the share again with new credentials."
+                    .into();
+            self.retry_at = 0;
+        } else {
+            self.retry_at = at.saturating_add(30 << (self.failures - 1).min(5));
+            self.error = if error.is::<Errno>() {
+                format!("SMB mount failed ({error}). Check server settings.")
+            } else {
+                error.to_string()
+            };
+        }
+    }
+    fn retry_due(&self, at: u64) -> bool {
+        !self.withdrawn && !self.needs_credentials && at >= self.retry_at
+    }
+    fn view(&self) -> Value {
+        let mounted = self.owns();
+        let online = mounted && self.connected();
+        json!({"name":self.name,"kind":self.kind,"disk":self.disk,"server":self.server,"share":self.share,
+         "write":self.write,"filesystem":self.filesystem,"smb":self.smb,"nfs":self.nfs,"path":self.path(),
+         "generation":self.generation,"needsCredentials":self.needs_credentials,"retryAt":self.retry_at,"mounted":mounted,"online":online,"error":self.error})
+    }
+    fn attach(&mut self, state: &StateFiles) -> Result<()> {
+        self.validate()?;
+        if self.current()?.is_some() {
+            return Err("Mount path already in use".into());
+        }
+        let path = self.path();
+        fs::create_dir_all(ROOT)?;
+        match fs::create_dir(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+            x => x?,
+        }
+        if fs::canonicalize(&path)? != Path::new(&path) || fs::read_dir(&path)?.next().is_some() {
+            return Err("Unsafe or nonempty mount path".into());
+        }
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000))?;
+        self.boot = boot();
+        if self.boot.is_empty() {
+            return Err("Boot identity unavailable".into());
+        }
+        if self.local() {
+            local::attach(state, self)?;
+        } else if !self.connected() {
+            return Err("Remote service unreachable. Retrying automatically.".into());
+        } else if self.kind == "smb" {
+            // Pass credentials directly to the kernel, never via argv, a
+            // shell, a helper environment or a diagnostic command.
+            let unc = format!("//{}/{}", self.server, self.share);
+            let options = format!(
+                "unc={},ip={},vers=3.1.1,seal,nosharesock,uid=0,gid={},file_mode=0660,dir_mode=0770,username={},password={}",
+                unc.replace('/', "\\"),
+                self.server,
+                gid()?,
+                self.username,
+                self.password
+            );
+            mount_fs(&unc, self, "cifs", &options)?;
+        } else {
+            let source = format!("{}:{}", self.server, self.share);
+            let mode = if self.write { "rw" } else { "ro" };
+            let opts = format!("{mode},nosuid,noexec,nodev,vers=4,proto=tcp,retry=0");
+            try_run(
+                "timeout",
+                &[
+                    "--foreground",
+                    "-k",
+                    "3",
+                    "18",
+                    "mount",
+                    "-t",
+                    "nfs",
+                    &source,
+                    &path,
+                    "-o",
+                    &opts,
+                ],
+            )
+            .ok_or("NFS mount failed. Check the export path and client permission.")?;
+        }
+        self.mount_id = self.current()?.ok_or("Mount did not appear")?;
+        self.error.clear();
+        self.failures = 0;
+        self.retry_at = 0;
+        Ok(())
+    }
+}
+
+pub(super) fn exports(state: &StateFiles, shares: &mut Vec<ShareConfig>) -> Result<()> {
+    for p in load(state)? {
+        if p.withdrawn || !p.shared() || !p.owns() || (p.local() && !local::present(&p)) {
+            continue;
+        }
+        if shares.iter().any(|s| s.name.eq_ignore_ascii_case(&p.name)) {
+            return Err("Mount name conflicts with a share".into());
+        }
+        let access = if p.smb.is_empty() || shares::is_ours(&p.smb) != Some(true) {
+            vec![]
+        } else {
+            vec![ShareAccess {
+                user: p.smb.clone(),
+                level: if p.write {
+                    ShareLevel::Write
+                } else {
+                    ShareLevel::Read
+                },
+            }]
+        };
+        shares.push(ShareConfig {
+            name: p.name.clone(),
+            source: format!("{PREFIX}{}", p.name),
+            path: p.path(),
+            read_only: !p.write,
+            access,
+            guest: None,
+            previous_versions: Some(false),
+            time_machine: None,
+            nfs: (!p.nfs.is_empty()).then(|| NfsExport {
+                clients: vec![p.nfs],
+                read_only: !p.write,
+            }),
+        });
+    }
+    Ok(())
+}
+pub(super) fn remove_user(state: &StateFiles, name: &str) -> Result<()> {
+    let mut list = load(state)?;
+    if list.iter().any(|p| p.smb == name) {
+        for p in &mut list {
+            if p.smb == name {
+                p.smb.clear();
+            }
+        }
+        save(state, &list)?;
+    }
+    Ok(())
+}
+pub(super) fn reserved(state: &StateFiles, name: &str) -> bool {
+    load(state).is_ok_and(|list| list.iter().any(|p| p.name == name))
+}
+pub(crate) fn destinations(state: &StateFiles) -> Vec<String> {
+    load(state)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| p.write && !p.shared() && p.owns() && !p.withdrawn)
+        .map(|p| format!("{PREFIX}{}", p.name))
+        .collect()
+}
+pub(crate) fn destination(state: &StateFiles, name: &str) -> Result<Option<File>> {
+    let Some(name) = name.strip_prefix(PREFIX) else {
+        return Ok(None);
+    };
+    let p = load(state)?
+        .into_iter()
+        .find(|p| p.name == name && p.write && !p.shared() && !p.withdrawn)
+        .ok_or("Select a writable, unshared mount")?;
+    if !p.owns() || !p.connected() {
+        return Err("Backup mount unavailable".into());
+    }
+    let file = File::from(crate::safe_fs::open_dir(Path::new(&p.path()))?);
+    use std::os::fd::AsRawFd;
+    let fd = fs::read_to_string(format!("/proc/self/fdinfo/{}", file.as_raw_fd()))?;
+    if !fd.lines().any(|line| {
+        line.strip_prefix("mnt_id:")
+            .is_some_and(|s| s.trim() == p.mount_id)
+    }) {
+        return Err("Backup mount changed".into());
+    }
+    Ok(Some(file))
+}
+
+fn update_exports(state: &StateFiles) -> Result<()> {
+    shares::apply(state).map_err(|e| e.1.into())
+}
+
+// Do not release the mount path until the old export and its handles are gone.
+fn verify_withdrawal(p: &Profile, run: impl Fn(&str, &[&str]) -> Option<String>) -> Result<()> {
+    let failure =
+        "Cannot confirm SMB withdrawal. The mount is reserved. Check Samba and retry eject.";
+    let status = run(
+        "systemctl",
+        &["show", "--property=ActiveState", "--value", "smb.service"],
+    )
+    .ok_or(failure)?;
+    match status.trim() {
+        "inactive" => return Ok(()),
+        "active" => (),
+        _ => return Err(failure.into()),
+    }
+    run("smbcontrol", &["smbd", "reload-config"]).ok_or(failure)?;
+    run("smbcontrol", &["smbd", "close-share", &p.name]).ok_or(failure)?;
+    for _ in 0..30 {
+        let report = run("smbstatus", &["--json", "--numeric"]).ok_or(failure)?;
+        if super::smart_pools::readiness::drained(&report, &p.name, &p.path())
+            .map_err(|_| failure)?
+        {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err(failure.into())
+}
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+fn change(state: &StateFiles, raw: &str) -> Result<Value> {
+    let mut req: Value = serde_json::from_str(raw).map_err(|_| "Invalid mount request")?;
+    let action = req["action"].as_str().unwrap_or_default().to_owned();
+    let mut list = load(state)?;
+    if action == "list" {
+        return Ok(
+            json!({"identities":local::identities()?,"mounts":list.iter().map(Profile::view).collect::<Vec<_>>()}),
+        );
+    }
+    let name = req["name"].as_str().unwrap_or_default().to_owned();
+    if action == "eject" {
+        let i = list
+            .iter()
+            .position(|p| p.name == name)
+            .ok_or("Unknown mount")?;
+        let p = list[i].clone();
+        if req["generation"].as_str() != Some(&p.generation) {
+            return Err("The mount has changed. Refresh and retry.".into());
+        }
+        if p.current()?.is_some() && !p.owns() {
+            return Err("Mount identity changed. Nothing was unmounted.".into());
+        }
+        if p.shared() || p.published {
+            list[i].withdrawn = true;
+            save(state, &list)?;
+            update_exports(state)?;
+            if p.published || !p.smb.is_empty() {
+                if fs::read_to_string(shares::RUNTIME_SHARES_CONF)?
+                    .lines()
+                    .any(|line| line.trim().eq_ignore_ascii_case(&format!("[{}]", p.name)))
+                {
+                    return Err("SMB share is still configured".into());
+                }
+                verify_withdrawal(&p, try_run)?;
+            }
+        }
+        let release = || -> Result<()> {
+            if p.owns() {
+                if p.write && p.connected() {
+                    rustix::fs::syncfs(File::open(p.path())?)?;
+                }
+                // A disconnected disk can leave a dead mount. Only detach
+                // the recorded mount, never act on the replacement device.
+                if !p.owns() {
+                    return Err("Mount changed during eject".into());
+                }
+                umount(p.path().as_str())
+                    .map_err(|_| "Still in use. Close open files and try again.")?;
+            }
+            Ok(())
+        };
+        if let Err(e) = release() {
+            list[i].withdrawn = false;
+            save(state, &list)?;
+            if p.shared() {
+                update_exports(state)?
+            }
+            return Err(e);
+        }
+        list.remove(i);
+        save(state, &list)?;
+        let _ = fs::remove_dir(p.path());
+        return Ok(json!({}));
+    }
+    if action != "mount" || list.len() >= 16 {
+        return Err("Choose a mount operation. Up to 16 mounts are supported.".into());
+    }
+    req.as_object_mut()
+        .ok_or("Invalid request")?
+        .remove("action");
+    let mut p: Profile = serde_json::from_value(req).map_err(|_| "Invalid mount request")?;
+    p.mount_id.clear();
+    let mut random = [0; 16];
+    getrandom::fill(&mut random).map_err(|_| "Random source unavailable")?;
+    p.generation = data_encoding::HEXLOWER.encode(&random);
+    p.published = !p.smb.is_empty();
+    p.failures = 0;
+    p.retry_at = 0;
+    p.needs_credentials = false;
+    p.boot.clear();
+    p.error.clear();
+    p.withdrawn = false;
+    p.device.clear();
+    p.sequence.clear();
+    p.filesystem.clear();
+    p.validate()?;
+    if !p.smb.is_empty() && shares::is_ours(&p.smb) != Some(true) {
+        return Err("Select an existing server account with file access".into());
+    }
+    if list.iter().any(|other| other.name == name)
+        || state
+            .durable_checked()
+            .map_err(|e| e.1)?
+            .shares
+            .iter()
+            .chain(state.runtime().imports.iter().flat_map(|i| &i.shares))
+            .any(|s| s.name.eq_ignore_ascii_case(&name))
+    {
+        return Err("That name is already in use".into());
+    }
+    if let Err(e) = p.attach(state) {
+        if p.local() {
+            return Err(e);
+        }
+        p.failed(e.as_ref(), now());
+    }
+    list.push(p.clone());
+    if let Err(e) = save(state, &list) {
+        if p.owns() {
+            let _ = umount(p.path().as_str());
+        }
+        return Err(e);
+    }
+    if p.shared() && p.owns() && update_exports(state).is_err() {
+        let last = list.last_mut().unwrap();
+        last.error = "Mounted, but sharing failed. Eject and check sharing settings.".into();
+        last.withdrawn = true;
+        save(state, &list)?;
+        let _ = update_exports(state);
+    }
+    Ok(list.last().unwrap().view())
+}
+
+pub(crate) fn request(state: &StateFiles, raw: &str) -> Result<Value> {
+    if serde_json::from_str::<Value>(raw).is_ok_and(|v| v["action"] == "list") {
+        return change(state, raw);
+    }
+    let _guard = crate::apps::backup::CHANGE
+        .try_lock()
+        .map_err(|_| "Wait for the current storage or backup operation")?;
+    change(state, raw)
+}
+
+pub fn reconnect(state: &StateFiles) {
+    let Ok(_guard) = crate::apps::backup::CHANGE.try_lock() else {
+        return;
+    };
+    let Ok(mut list) = load(state) else { return };
+    let before = list.len();
+    let boot = boot();
+    list.retain(|p| !p.local() || p.boot == boot);
+    let mut changed = list.len() != before;
+    let mut refresh = false;
+    for p in &mut list {
+        if !p.retry_due(now()) {
+            continue;
+        }
+        if p.local() {
+            if !local::present(p) || !p.owns() {
+                p.withdrawn = true;
+                p.error = "Device disconnected. Eject the old mount before reconnecting.".into();
+                refresh |= p.shared();
+                changed = true;
+            }
+            continue;
+        }
+        if p.current().ok() != Some(None) {
+            continue;
+        }
+        changed = true;
+        if let Err(e) = p.attach(state) {
+            p.failed(e.as_ref(), now());
+        } else {
+            refresh |= p.shared();
+        }
+    }
+    if changed && save(state, &list).is_ok() && refresh && update_exports(state).is_err() {
+        for p in list
+            .iter_mut()
+            .filter(|p| p.shared() && p.owns() && !p.withdrawn)
+        {
+            p.error = "Could not refresh sharing. Check export settings.".into();
+        }
+        let _ = save(state, &list);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn remote() -> Profile {
+        Profile {
+            name: "vault".into(),
+            kind: "smb".into(),
+            server: "192.168.10.1".into(),
+            share: "docs".into(),
+            username: "user".into(),
+            password: "confidential-value".into(),
+            ..Profile::default()
+        }
+    }
+
+    #[test]
+    fn denied_login_pauses_and_network_errors_back_off() {
+        let mut p = remote();
+        let err = std::io::Error::other("unreachable");
+        p.failed(&err, 100);
+        assert!(!p.retry_due(129));
+        assert!(p.retry_due(130));
+        p.failed(&err, 130);
+        assert!(!p.retry_due(189));
+        assert!(p.retry_due(190));
+        p.failed(&nix::errno::Errno::EACCES, 190);
+        assert!(p.password.is_empty());
+        let saved: Profile = serde_json::from_value(serde_json::to_value(p).unwrap()).unwrap();
+        assert!(!saved.retry_due(u64::MAX));
+        assert_eq!(saved.view()["needsCredentials"], true);
+    }
+    #[test]
+    fn withdrawal_requires_controls_and_complete_status_or_stopped_service() {
+        for failed in ["reload-config", "close-share", "smbstatus", "none"] {
+            let result = verify_withdrawal(&remote(), |cmd, args| match cmd {
+                "systemctl" => Some("active".into()),
+                "smbcontrol" if args[1] != failed => Some(String::new()),
+                "smbstatus" if failed != "smbstatus" => {
+                    Some(r#"{"tcons":{},"open_files":{}}"#.into())
+                }
+                _ => None,
+            });
+            assert_eq!(result.is_ok(), failed == "none");
+        }
+        assert!(verify_withdrawal(&remote(), |_, _| Some("inactive".into())).is_ok());
+        assert!(verify_withdrawal(&remote(), |_, _| None).is_err());
+    }
+    #[test]
+    fn credentials_are_private_and_authenticated() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateFiles::new(dir.path().join("storage"), dir.path().join("runtime"));
+        let p = remote();
+        save(&state, std::slice::from_ref(&p)).unwrap();
+        let path = state.mounts_dir().join("profiles");
+        let mut data = fs::read(&path).unwrap();
+        assert!(
+            !data
+                .windows(p.password.len())
+                .any(|s| s == p.password.as_bytes())
+        );
+        assert_eq!(load(&state).unwrap()[0].password, p.password);
+        assert!(!p.view().to_string().contains(&p.password));
+        assert!(p.view().get("username").is_none());
+        assert_eq!(
+            fs::metadata(state.mounts_dir().join("key"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o077,
+            0
+        );
+        data[25] ^= 1;
+        fs::write(path, data).unwrap();
+        assert!(load(&state).is_err());
+    }
+    #[test]
+    fn requests_cannot_supply_options_or_escape_the_mount_root() {
+        assert!(remote().validate().is_ok());
+        for name in ["..", "global", "homes", "printers", "a/b", "x\n[y]"] {
+            assert!(
+                Profile {
+                    name: name.into(),
+                    ..remote()
+                }
+                .validate()
+                .is_err()
+            );
+        }
+        for share in ["share,guest", "a/b", "..", "\\host"] {
+            assert!(
+                Profile {
+                    share: share.into(),
+                    ..remote()
+                }
+                .validate()
+                .is_err()
+            );
+        }
+        assert!(
+            Profile {
+                password: "hi,uid=0".into(),
+                ..remote()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            Profile {
+                nfs: "192.168.10.1".into(),
+                ..remote()
+            }
+            .validate()
+            .is_err()
+        );
+        for path in ["/data/../home", "/data,exec", "relative", "/home//files"] {
+            assert!(
+                Profile {
+                    kind: "nfs".into(),
+                    share: path.into(),
+                    ..remote()
+                }
+                .validate()
+                .is_err()
+            );
+        }
+    }
+    #[test]
+    fn missing_mount_has_no_exports_or_backup_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateFiles::new(dir.path().join("storage"), dir.path().join("runtime"));
+        save(
+            &state,
+            &[Profile {
+                write: true,
+                ..remote()
+            }],
+        )
+        .unwrap();
+        assert!(destinations(&state).is_empty());
+        assert!(destination(&state, "mount:vault").is_err());
+        save(
+            &state,
+            &[Profile {
+                smb: "anna".into(),
+                ..remote()
+            }],
+        )
+        .unwrap();
+        let mut shares = vec![];
+        exports(&state, &mut shares).unwrap();
+        assert!(shares.is_empty());
+        let info = "8 1 1:2 / /srv/enzimos-mounts/vault2 rw - ext4 /dev/sdb rw";
+        assert!(mount_id(info, &remote().path()).is_none());
+        assert_eq!(
+            mount_id(&info.replace("vault2", "vault"), &remote().path()).as_deref(),
+            Some("8")
+        );
+    }
+}

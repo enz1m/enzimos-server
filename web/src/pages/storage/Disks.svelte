@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Mounts from "./Mounts.svelte";
   import {stable,eligible,same} from "../../lib/storage/smart";
   import { onMount } from "svelte";
   import { api, type BurnIn, type SmartDetails } from "../../lib/api/client";
@@ -82,6 +83,8 @@
     {/snippet}
   </Row>
 {/snippet}
+
+<Mounts disks={foreign.filter((d) => !testing(d))} {onchanged} />
 
 {#if unused.length}
   <Section title={t("disks-unused-title")} description={t("disks-unused-description")}>

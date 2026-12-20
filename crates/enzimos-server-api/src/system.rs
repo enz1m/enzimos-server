@@ -16,6 +16,7 @@ pub type QueryFuture<'a> = Pin<Box<dyn Future<Output = Result<Value>> + Send + '
 /// One request to the root service.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Call {
+    Mounts(MountRequest),
     AppBackup(Value),
     Replication {
         scope: String,
@@ -364,6 +365,7 @@ impl SystemClient for BusSystem {
                 .await
                 .map_err(|e| Error::internal(format_args!("system service: {e}")))?;
             let answer = match call {
+                Call::Mounts(request) => proxy.mounts(&request.0.to_string()).await,
                 Call::AppBackup(request) => proxy.app_backup(&request.to_string()).await,
                 Call::Replication {
                     scope,
@@ -519,6 +521,7 @@ impl FixedSystem {
 impl SystemClient for FixedSystem {
     fn call(&self, call: Call) -> QueryFuture<'_> {
         let key = match &call {
+            Call::Mounts(_) => "mounts".into(),
             Call::AppBackup(_) => "app-backup".into(),
             Call::Replication { .. } => "replication".into(),
             Call::Automation { .. } => "automation".into(),
@@ -580,5 +583,13 @@ impl SystemClient for FixedSystem {
                 None => Err(Error::internal(format_args!("no fixture for {key}"))),
             }
         })
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub struct MountRequest(pub Value);
+impl std::fmt::Debug for MountRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[private mount request]")
     }
 }

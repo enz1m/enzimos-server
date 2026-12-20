@@ -1191,7 +1191,7 @@ async fn accounts_already_written_turn_restore_and_discard_away() {
 }
 
 #[tokio::test]
-async fn backup_control_and_key_export_require_admin_and_csrf() {
+async fn backup_and_mount_controls_require_admin_and_csrf() {
     let (state, system) = fixture();
     let anna = admin(&state).await;
     let path = "/apps/backup";
@@ -1228,6 +1228,31 @@ async fn backup_control_and_key_export_require_admin_and_csrf() {
     )
     .await;
     let bob = auth_of(&reply);
+    let mounts = "/storage/mounts";
+    let profile = Some(json!({"action":"mount","password":"private-test-string"}));
+    assert_eq!(
+        send(&state, "POST", mounts, profile.clone(), &Auth::default())
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    for auth in [&bob, &no_token] {
+        for action in ["list", "mount", "eject"] {
+            assert_eq!(
+                send(&state, "POST", mounts, Some(json!({"action":action})), auth)
+                    .await
+                    .0,
+                StatusCode::FORBIDDEN
+            );
+        }
+    }
+    assert!(!system.calls().iter().any(|c| matches!(c, Call::Mounts(_))));
+    system.set("mounts", json!({}));
+    assert_eq!(
+        send(&state, "POST", mounts, profile, &anna).await.0,
+        StatusCode::OK
+    );
+    assert!(!format!("{:?}", system.calls()).contains("private-test-string"));
     for action in ["list", "key", "definition", "restore", "cancel", "schedule"] {
         assert_eq!(
             send(&state, "POST", path, Some(json!({"action":action})), &bob)

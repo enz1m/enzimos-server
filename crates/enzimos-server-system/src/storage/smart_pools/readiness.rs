@@ -351,7 +351,7 @@ pub fn check(id: &str) -> Result<()> {
     read(id)?.verify(id)
 }
 
-fn drained(report: &str, service: &str, path: &str) -> Result<bool> {
+pub(crate) fn drained(report: &str, service: &str, path: &str) -> Result<bool> {
     let v: serde_json::Value = serde_json::from_str(report).map_err(invalid)?;
     let rows = |section: &str| {
         v[section]

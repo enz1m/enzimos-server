@@ -139,7 +139,7 @@ pub fn render(shares: &[ShareConfig]) -> String {
             "\tread only = yes\n\tbrowseable = yes\n\tguest ok = {}\n",
             if guest.is_some() { "yes" } else { "no" }
         ));
-        if share.read_only {
+        if share.read_only && !share.source.starts_with("mount:") {
             // Imported storage is mounted read-only; files keep the other
             // system's owners, so reads go through root.
             out.push_str("\tforce user = root\n");
@@ -258,18 +258,19 @@ pub fn eligible_shares(state: &StateFiles) -> Result<Vec<ShareConfig>, Refusal> 
 
 /// Refreshes runtime SMB and NFS exports for verified unlocked pools only.
 pub fn sync_runtime_exports(state: &StateFiles) -> Result<(), Refusal> {
-    let eligible = eligible_shares(state)?;
-    apply(state)?;
-    super::nfs::apply(&eligible)?;
-    Ok(())
+    apply(state)
 }
 
 /// Writes the tmpfs runtime SMB share include and NFS exports during early boot
 /// (`enzimos-server-pool-unlock.service`, ordered `Before=smb.service nfsv4-server.service`).
 /// Deliberately does NOT call `systemctl` so it never deadlocks boot ordering.
 pub fn sync_runtime_exports_at_boot(state: &StateFiles) -> Result<(), Refusal> {
-    let shares = eligible_shares(state)?;
+    let mut shares = eligible_shares(state)?;
     super::shadow::refresh(state, &shares)?;
+    super::mounts::exports(state, &mut shares)
+        .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
+    super::nfs::write_runtime_exports(&shares)?;
+    shares.retain(smb_enabled);
     let full = render(&shares);
     let share_stanzas = match full.find("\n[") {
         Some(idx) => &full[idx + 1..],
@@ -281,7 +282,6 @@ pub fn sync_runtime_exports_at_boot(state: &StateFiles) -> Result<(), Refusal> {
         .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
     std::fs::rename(&tmp_rt, RUNTIME_SHARES_CONF)
         .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
-    super::nfs::write_runtime_exports(&shares)?;
     Ok(())
 }
 
@@ -291,8 +291,12 @@ pub fn apply(state: &StateFiles) -> Result<(), Refusal> {
     apply_config(state).map(drop)
 }
 
+fn smb_enabled(s: &ShareConfig) -> bool {
+    !s.source.starts_with("mount:") || !s.access.is_empty()
+}
+
 pub(super) fn apply_config(state: &StateFiles) -> Result<bool, Refusal> {
-    let shares = eligible_shares(state)?;
+    let mut shares = eligible_shares(state)?;
     for share in &shares {
         if !share.read_only {
             crate::apps::boundary::check_share(state, Path::new(&share.path))?;
@@ -300,6 +304,10 @@ pub(super) fn apply_config(state: &StateFiles) -> Result<bool, Refusal> {
     }
     // Render share stanzas into tmpfs so reboot always starts with zero stale exports.
     super::shadow::refresh(state, &shares)?;
+    super::mounts::exports(state, &mut shares)
+        .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
+    let nfs_shares = shares.clone();
+    shares.retain(smb_enabled);
     let full = render(&shares);
     let (global_part, share_stanzas) = match full.find("\n[") {
         Some(idx) => (&full[..=idx], &full[idx + 1..]),
@@ -387,12 +395,12 @@ pub(super) fn apply_config(state: &StateFiles) -> Result<bool, Refusal> {
             let _ = std::fs::remove_file(AVAHI_SMB);
         }
     }
-    super::nfs::apply(&shares)?;
+    super::nfs::apply(&nfs_shares)?;
     Ok(smart)
 }
 
 /// Whether `name` is a share login this server created.
-fn is_ours(name: &str) -> Option<bool> {
+pub(super) fn is_ours(name: &str) -> Option<bool> {
     let entry = try_run("getent", &["passwd", name])?;
     Some(entry.split(':').nth(4) == Some(COMMENT))
 }
@@ -493,6 +501,8 @@ pub fn remove_user(state: &StateFiles, name: &str) -> Result<(), Refusal> {
         }
         Ok(())
     })?;
+    super::mounts::remove_user(state, name)
+        .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
     apply(state)?;
     if is_ours(name) == Some(true) {
         let _ = try_run("smbpasswd", &["-x", name]);
@@ -539,6 +549,9 @@ impl Provider for ShareSet {
 
     fn plan(&self, params: &Value) -> Result<Value, Refusal> {
         let name = param_str(params, "name")?;
+        if super::mounts::reserved(&self.state, name) {
+            return Err(Refusal("name-taken", "Mount name already used".into()));
+        }
         crate::apps::custom::check_storage(None, Some(name))?;
         if !valid_share_name(name) {
             return Err(Refusal(
@@ -772,6 +785,9 @@ impl Provider for ShareRemove {
 
     fn plan(&self, params: &Value) -> Result<Value, Refusal> {
         let name = param_str(params, "name")?;
+        if super::mounts::reserved(&self.state, name) {
+            return Err(Refusal("name-taken", "Mount name already used".into()));
+        }
         crate::apps::custom::check_storage(None, Some(name))?;
         let share = self
             .state
@@ -828,6 +844,20 @@ pub fn list(state: &StateFiles) -> Vec<Share> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_mounts_never_force_root_or_enable_smb_without_a_login() {
+        let mut disk = share("travel", true, &[("anna", ShareLevel::Read)]);
+        disk.source = "mount:travel".into();
+        disk.previous_versions = Some(false);
+        assert!(smb_enabled(&disk));
+        let config = render(std::slice::from_ref(&disk));
+        assert!(config.contains("valid users = anna"));
+        assert!(!config.contains("force user = root"));
+        assert!(!config.contains("write list"));
+        disk.access.clear();
+        assert!(!smb_enabled(&disk));
+    }
 
     #[test]
     fn reserved_sections_never_render() {

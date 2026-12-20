@@ -155,6 +155,7 @@ pub const OPERATIONS: &[&str] = &[
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/storage", get(overview))
+        .route("/storage/mounts", post(mounts))
         .route("/storage/smart-pools", get(smart_pools))
         .route("/storage/smart-pools/{kind}", post(forecast))
         .route("/storage/snapshots", get(snapshots))
@@ -846,4 +847,16 @@ async fn power_settings(
     _admin: Admin,
 ) -> Result<Json<serde_json::Value>> {
     Ok(Json(state.system.query("power-settings").await?))
+}
+
+async fn mounts(
+    State(state): State<AppState>,
+    _admin: Admin,
+    Json(request): Json<serde_json::Value>,
+) -> Result<Response> {
+    let reply = state
+        .system
+        .call(Call::Mounts(crate::system::MountRequest(request)))
+        .await?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(reply)).into_response())
 }
