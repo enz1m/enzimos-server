@@ -244,7 +244,8 @@ pub(crate) fn test_battery() -> Result<(), Refusal> {
         .ok_or_else(|| Refusal("ups-off", "Configure a UPS first".into()))?;
     let vars = read_status(&target)
         .ok_or_else(|| Refusal("ups-unreachable", "Cannot reach the UPS".into()))?;
-    if summary(&vars)["state"] != "mains" {
+    let status = summary(&vars);
+    if status["state"] != "mains" || status["testing"] == true {
         return Err(Refusal(
             "ups-not-ready",
             "The UPS must be idle and on mains power".into(),
@@ -324,17 +325,15 @@ pub fn summary(vars: &BTreeMap<String, String>) -> Value {
         } else {
             "battery"
         }
-    } else if flags.contains(&"TEST")
-        || vars
-            .get("ups.test.result")
-            .is_some_and(|v| v.to_ascii_lowercase().contains("in progress"))
-    {
-        "testing"
     } else if flags.contains(&"OL") {
         "mains"
     } else {
         "unknown"
     };
+    let testing = flags.contains(&"TEST")
+        || vars
+            .get("ups.test.result")
+            .is_some_and(|v| v.to_ascii_lowercase().contains("in progress"));
     let number = |k: &str| vars.get(k).and_then(|v| v.parse::<f64>().ok());
     let model = [
         vars.get("device.mfr").or(vars.get("ups.mfr")),
@@ -347,6 +346,7 @@ pub fn summary(vars: &BTreeMap<String, String>) -> Value {
     .join(" ");
     json!({
         "state": state,
+        "testing": testing,
         "status": status,
         "charge": number("battery.charge"),
         "runtimeSeconds": number("battery.runtime"),
@@ -1535,9 +1535,24 @@ mod tests {
                 "Test in progress".to_string(),
             ),
         ]);
-        assert_eq!(summary(&vars)["state"], "testing");
+        let s = Settings::default();
         vars.insert("ups.status".into(), "OB LB".into());
-        assert_eq!(summary(&vars)["state"], "low");
+        let low = summary(&vars);
+        assert_eq!(low["state"], "low");
+        assert_eq!(low["testing"], true);
+        let pending = decide(&s, &low, None, None, 10).0.unwrap();
+        vars.insert("ups.status".into(), "OL".into());
+        for source in ["ups.test.result", "ups.status"] {
+            if source == "ups.status" {
+                vars.remove("ups.test.result");
+                vars.insert("ups.status".into(), "OL TEST".into());
+            }
+            let restored = summary(&vars);
+            assert_eq!(restored["state"], "mains");
+            assert_eq!(restored["testing"], true);
+            let (start, cancel, due) = decide(&s, &restored, None, Some(&pending), pending.at);
+            assert!(start.is_none() && cancel && !due);
+        }
     }
     #[test]
     fn a_low_battery_at_the_end_of_the_grace_powers_off_at_once() {
