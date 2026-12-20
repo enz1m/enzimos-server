@@ -231,6 +231,127 @@ export function incompleteImport(): StorageOverview {
   };
 }
 
+/** Realistic multi-pool server with an active rebuild (64%) and a free unassigned SSD. */
+export function rebuilding(): StorageOverview {
+  const sda = disk("sda", "Seagate IronWolf 8TB", "WKD49A21", 8 * TB, "sata", { kind: "pool", pool: "home" });
+  sda.disk.temperatureCelsius = 36;
+  sda.disk.powerOnHours = 12400;
+  (sda.disk as { slot?: number | null }).slot = 1;
+  const sdb = disk("sdb", "Seagate IronWolf 8TB", "WKD49A22", 8 * TB, "sata", { kind: "pool", pool: "home" });
+  sdb.disk.temperatureCelsius = 37;
+  sdb.disk.powerOnHours = 12400;
+  (sdb.disk as { slot?: number | null }).slot = 2;
+  const sdc = disk("sdc", "Seagate IronWolf 8TB", "WKD49A2P", 8 * TB, "sata", { kind: "pool", pool: "home" });
+  sdc.disk.temperatureCelsius = 44;
+  sdc.disk.powerOnHours = 12;
+  (sdc.disk as { slot?: number | null }).slot = 3;
+  const sdd = disk("sdd", "Seagate IronWolf 8TB", "WKD49A24", 8 * TB, "sata", { kind: "pool", pool: "home" });
+  sdd.disk.temperatureCelsius = 38;
+  sdd.disk.powerOnHours = 12400;
+  (sdd.disk as { slot?: number | null }).slot = 4;
+  const sde = disk("sde", "Seagate IronWolf 8TB", "WKD49A25", 8 * TB, "sata", { kind: "pool", pool: "home" });
+  sde.disk.temperatureCelsius = 29;
+  sde.disk.asleep = true;
+  sde.disk.powerOnHours = 12400;
+  (sde.disk as { slot?: number | null }).slot = 5;
+  const nvme0 = disk("nvme0n1", "Samsung SSD 990 PRO 2TB", "S64GNX01", 2 * TB, "nvme", { kind: "pool", pool: "home" });
+  nvme0.disk.temperatureCelsius = 42;
+  nvme0.disk.powerOnHours = 4320;
+  const sdf = disk("sdf", "WD Red Plus 4TB", "WCC7K101", 4 * TB, "sata", { kind: "pool", pool: "archive" });
+  sdf.disk.temperatureCelsius = 33;
+  sdf.disk.powerOnHours = 18600;
+  (sdf.disk as { slot?: number | null }).slot = 6;
+  const sdg = disk("sdg", "WD Red Plus 4TB", "WCC7K102", 4 * TB, "sata", { kind: "pool", pool: "archive" });
+  sdg.disk.temperatureCelsius = 34;
+  sdg.disk.powerOnHours = 18600;
+  (sdg.disk as { slot?: number | null }).slot = 7;
+  const sdh = disk("sdh", "Samsung 870 EVO 2TB", "S6PNNM0T88", 2 * TB, "sata", { kind: "empty" });
+  sdh.disk.rotational = false;
+  sdh.disk.temperatureCelsius = 31;
+  sdh.disk.powerOnHours = 24;
+  (sdh.disk as { slot?: number | null }).slot = 8;
+  const sys = disk("nvme1n1", "Samsung SSD 980 PRO 1TB", "S5GXNF0R123456", 1 * TB, "nvme", { kind: "system" });
+  sys.disk.temperatureCelsius = 40;
+  sys.disk.powerOnHours = 9100;
+
+  return {
+    ...storage,
+    disks: [sys, nvme0, sda, sdb, sdc, sdd, sde, sdf, sdg, sdh],
+    pools: [
+      {
+        name: "home",
+        kind: "zfs",
+        layout: "raidz1",
+        health: "degraded",
+        activity: "resilver in progress, 64% done, 1h 18m to go at 148 MB/s",
+        encrypted: true,
+        tpmAutoUnlock: true,
+        locked: false,
+        parity: null,
+        checks: [
+          {
+            kind: "scrub",
+            schedule: "monthly",
+            running: false,
+            lastStarted: now - 4 * 86400,
+            lastFinished: now - 4 * 86400 + 7200,
+            lastResult: "ok",
+            detail: "",
+            nextDue: now + 26 * 86400,
+          },
+        ],
+        replaceable: [],
+        sizeBytes: 32 * TB,
+        usedBytes: 21_400_000_000_000,
+        path: "/srv/pools/home",
+        disks: [nvme0.disk.id, sda.disk.id, sdb.disk.id, sdc.disk.id, sdd.disk.id, sde.disk.id],
+        vdevs: [
+          { role: "data", kind: "raidz1", name: "raidz1-0", disks: [sda.byId, sdb.byId, sdc.byId, sdd.byId, sde.byId] },
+          { role: "cache", kind: "disk", name: nvme0.byId, disks: [nvme0.byId] },
+        ],
+        datasets: [
+          { name: "home/media", path: "/srv/pools/home/media", usedBytes: 12_800_000_000_000, snapshotPolicy: { hourly: 0, daily: 7, weekly: 4, monthly: 6 } },
+          { name: "home/photos", path: "/srv/pools/home/photos", usedBytes: 4_900_000_000_000, snapshotPolicy: { hourly: 24, daily: 30, weekly: 8, monthly: 12 } },
+          { name: "home/app-data", path: "/srv/pools/home/app-data", usedBytes: 610_000_000_000, snapshotPolicy: { hourly: 12, daily: 14, weekly: 4, monthly: 6 } },
+          { name: "home/backups", path: "/srv/pools/home/backups", usedBytes: 3_090_000_000_000, snapshotPolicy: { hourly: 0, daily: 7, weekly: 4, monthly: 6 } },
+        ],
+      },
+      {
+        name: "archive",
+        kind: "zfs",
+        layout: "mirror",
+        health: "online",
+        encrypted: true,
+        tpmAutoUnlock: false,
+        locked: false,
+        parity: null,
+        checks: [
+          {
+            kind: "scrub",
+            schedule: "monthly",
+            running: false,
+            lastStarted: now - 11 * 86400,
+            lastFinished: now - 11 * 86400 + 3600,
+            lastResult: "ok",
+            detail: "",
+            nextDue: now + 19 * 86400,
+          },
+        ],
+        replaceable: [],
+        sizeBytes: 4 * TB,
+        usedBytes: 1_800_000_000_000,
+        path: "/srv/pools/archive",
+        disks: [sdf.disk.id, sdg.disk.id],
+        vdevs: [{ role: "data", kind: "mirror", name: "mirror-0", disks: [sdf.byId, sdg.byId] }],
+        datasets: [
+          { name: "archive/documents", path: "/srv/pools/archive/documents", usedBytes: 1_100_000_000_000, snapshotPolicy: { hourly: 0, daily: 7, weekly: 4, monthly: 12 } },
+          { name: "archive/cold", path: "/srv/pools/archive/cold", usedBytes: 700_000_000_000, snapshotPolicy: { hourly: 0, daily: 0, weekly: 4, monthly: 12 } },
+        ],
+      },
+    ],
+  };
+}
+
 /** Pools with trouble: tank lost a disk, tower is locked after a restart and its last parity update failed. */
 export function troubled(): StorageOverview {
   const base = adopted("snapraid");

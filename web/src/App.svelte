@@ -147,7 +147,7 @@
 {:else if view.kind === "loading"}
   <p class="center" role="status">{t("loading")}</p>
 {:else if view.kind === "app" && session}
-  <AppShell route={page} flush={page === "shares" || (page === "users" && admin)} wide={page === "overview" || page === "notifications"}>
+  <AppShell route={page} flush={page === "shares" || (page === "users" && admin) || page === "pools"} wide={page === "overview" || page === "notifications"}>
     {#snippet sidebar()}<Sidebar title={server || t("app-name")} {groups} bind:selected={page} />{/snippet}
     {#snippet trailing()}
       <NotificationBell onnavigate={go} refreshSignal={notifRefresh} onchanged={() => notifRefresh++} />

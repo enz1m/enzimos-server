@@ -138,12 +138,22 @@ export interface LayoutPreviewResult {
   change: ChangePreview | null;
 }
 
+export interface RebuildSample {
+  timestamp: number;
+  bytesPerSecond: number;
+}
+
 export interface ParitySetStatus {
   homeId: string;
   state: "initialising" | "ready" | "dirtyDegraded" | "frozen";
   mounted: boolean;
   writable: boolean;
   unresolvedScrub?: boolean;
+  rebuilding?: boolean;
+  rebuildProgress?: string | null;
+  rebuildBytesPerSecond?: number | null;
+  rebuildEtaSeconds?: number | null;
+  rebuildHistory?: RebuildSample[];
   nextAction: string | null;
   folders?: string[];
 }

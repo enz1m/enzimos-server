@@ -40,7 +40,7 @@ export type Folder = {
   canEdit?: boolean;
   renewalReason?: RenewalReason | null;
 };
-import type { HostBudgetSummary, ParitySetStatus } from "./layout";
+import type { HostBudgetSummary, ParitySetStatus, RebuildSample } from "./layout";
 
 type Binding = { fs_uuid: string; legs: string[]; preset: SmartPreset };
 export type ParitySetRecord = {
@@ -60,6 +60,9 @@ export type FastMirrorStatus = {
   degraded: boolean;
   rebuilding?: boolean;
   rebuildProgress?: string | null;
+  rebuildBytesPerSecond?: number | null;
+  rebuildEtaSeconds?: number | null;
+  rebuildHistory?: RebuildSample[];
   failuresTolerated: number;
   missingSide?: string | null;
   warning?: string | null;
@@ -86,6 +89,7 @@ type Inventory = {
   bindings: Binding[];
   areas: SmartArea[];
   folders: Folder[];
+  usedBytes?: number | null;
   scrubVerified: boolean;
   fastMirrors?: { fsUuid: string; homeId: string }[];
   writersActive?: boolean;

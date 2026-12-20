@@ -23,7 +23,7 @@
   import { navigation } from "./lib/storage/navigation";
   import PlanReview from "./lib/storage/PlanReview.svelte";
   import { Button, Dialog } from "./lib/ui";
-  import { storage as plainStorage, accounts, snapshots, poolPlan, importPlan, adoptPlan, parityPlan, adopted, incompleteImport, troubled, lockedEncrypted, replacePlan, arrayReplacePlan, realImports, cachePlan, destroyPlan, erasePlan } from "./demo-storage";
+  import { storage as plainStorage, accounts, snapshots, poolPlan, importPlan, adoptPlan, parityPlan, adopted, incompleteImport, troubled, lockedEncrypted, rebuilding, replacePlan, arrayReplacePlan, realImports, cachePlan, destroyPlan, erasePlan } from "./demo-storage";
   import { apps as demoApps, immichDetails, installPlan } from "./demo-apps";
   import { devices as demoDevices, linkPairing as demoLinkPairing, pairing as demoPairing } from "./demo-devices";
   import { rollbackPlan, unsupported, upToDate, updatePlan, updates as demoUpdates } from "./demo-updates";
@@ -156,8 +156,13 @@
   if (diskScreens.includes(initial)) page = "pools";
   const diskPreview = initial === "disk-details" ? "wwn-5QG4ABCD" : initial === "disk-burn-in" ? "wwn-ZGY9T1U2" : initial === "disk-erase" ? "wwn-ZGY9X5Y6" : undefined;
   if (initial.startsWith("files")) page = "files";
-  // "pool-chooser", "pool-cache", "pool-special", "pool-delete": the pools page with that change open.
-  const poolPreview = initial.startsWith("pool-") && !["pool-review"].includes(initial) ? initial.slice(5) : undefined;
+  // "pool-chooser", "pool-cache", "pool-special", "pool-delete", "pools-rebuild-popup": the pools page with that dialog open.
+  const poolPreview =
+    initial === "pools-rebuild-popup"
+      ? "rebuild-popup"
+      : initial.startsWith("pool-") && !["pool-review"].includes(initial)
+        ? initial.slice(5)
+        : undefined;
   if (poolPreview) page = "pools";
   if (member) page = "users";
   if (initial === "devices-setup") page = "devices";
@@ -179,10 +184,14 @@
   if (review) page = review.page;
   // Pools after adopting the Unraid array: "pools-array" without parity, "pools-snapraid" with it.
   // Trouble: "pools-troubled" (a lost disk, a locked array, a failed parity update), "import-incomplete" (a missing, encrypted array).
-  if (initial === "pools-array" || initial === "pools-snapraid" || initial === "pools-troubled" || initial === "pools-locked") page = "pools";
+  if (initial === "pools-array" || initial === "pools-snapraid" || initial === "pools-troubled" || initial === "pools-locked" || initial === "pools-rebuilding" || initial === "pools-rebuild-popup") page = "pools";
   if (initial === "import-incomplete" || initial === "import-real") page = "import";
   const storage =
-    initial === "pools-locked"
+    new URLSearchParams(location.search).has("smart")
+      ? fixtureStorage()
+      : initial === "pools-rebuilding" || initial === "pools-rebuild-popup"
+      ? rebuilding()
+      : initial === "pools-locked"
       ? lockedEncrypted()
       : initial === "pools-snapraid"
       ? adopted("snapraid")
@@ -194,7 +203,7 @@
             ? incompleteImport()
             : initial === "import-real"
               ? realImports()
-              : new URLSearchParams(location.search).has("smart") ? fixtureStorage() : plainStorage;
+              : plainStorage;
   if (initial === "apps-store" || initial === "app-details" || initial === "app-manage" || initial === "apps-restored" || initial === "apps-restore-failed") page = "apps";
   if (initial === "user-dialog" || initial === "users-many") page = "users";
   if (initial === "nfs-share" || initial === "tm-share" || initial === "shares-many") page = "shares";
@@ -308,7 +317,7 @@
 {:else if screen === "code"}
   <Login server="tower" pendingToken="demo" onsignedin={() => {}} />
 {:else}
-  <AppShell flush={page === "shares" || (page === "users" && !member)} wide={page === "overview" || page === "notifications"}>
+  <AppShell flush={page === "shares" || (page === "users" && !member) || page === "pools"} wide={page === "overview" || page === "notifications"}>
     {#snippet sidebar()}
       <Sidebar title="tower" groups={navigation(!member)} bind:selected={page} />
     {/snippet}

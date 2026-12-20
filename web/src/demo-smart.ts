@@ -31,7 +31,7 @@ const sample = (d: StorageDisk, n: number) => ({
 });
 export function fixtureStorage() {
   const mode = new URLSearchParams(location.search).get("smart");
-  const isMb2 = mode === "mb2" || mode === "mb2-recovery";
+  const isMb2 = mode === "mb2" || mode === "mb2-recovery" || mode === "mb2-rebuild";
   const physical = isMb2 ? mb2All : mode === "mixed" ? all.slice(0, 2) : mode === "repair" ? [all[0], member(4)] : all;
   const disks = physical.map(({ disk: d }, n): StorageDisk => {
     const isSsd = d.id.startsWith("nvme-");
@@ -46,8 +46,11 @@ export function fixtureStorage() {
         name: isSsd ? "nvme1n1" : "sdk" + n,
         health: "good",
         healthNotes: [],
+        temperatureCelsius: isSsd ? 41 : 35 + n,
+        powerOnHours: isSsd ? 4120 : 12400,
         asleep: false,
-      },
+        ...(isSsd ? {} : { slot: n + 1 }),
+      } as StorageDisk["disk"],
     };
   });
   return {
@@ -154,8 +157,9 @@ function fixture(mode: string): Pool {
       },
     };
   const preset = repair ? "superSafe" : "safe";
-  const isMb2 = mode === "mb2" || mode === "mb2-recovery";
+  const isMb2 = mode === "mb2" || mode === "mb2-recovery" || mode === "mb2-rebuild";
   const isMb2Recovery = mode === "mb2-recovery";
+  const isMb2Rebuild = mode === "mb2-rebuild";
   const folder = { area, retainedFrom: null, retainedUntil: null, grants: [], publication: [], snapshots: 4 };
   return {
     ...base,
@@ -168,6 +172,7 @@ function fixture(mode: string): Pool {
     inventory: {
       name: "photos",
       health: mixed ? "partlyLost" : repair ? "degraded" : "ok",
+      usedBytes: isMb2 ? 14_200_000_000_000 : 8_600_000_000_000,
       members: isMb2 ? mb2All : repair ? [all[0], member(4)] : mixed ? all.slice(0, 2) : all,
       retired: repair ? all.slice(1) : mixed ? all.slice(2) : [],
       scrubVerified: !repair && !isMb2Recovery,
@@ -188,10 +193,20 @@ function fixture(mode: string): Pool {
         ? [
             {
               homeId: "a6f6b0575c6fd1e46b5e5f474dcdeaef",
-              state: isMb2Recovery ? "frozen" : "ready",
+              state: isMb2Recovery ? "frozen" : isMb2Rebuild ? "dirtyDegraded" : "ready",
               mounted: true,
               writable: !isMb2Recovery,
               unresolvedScrub: isMb2Recovery,
+              rebuilding: isMb2Rebuild,
+              rebuildProgress: isMb2Rebuild ? "640000 / 1000000" : null,
+              rebuildBytesPerSecond: isMb2Rebuild ? 148_000_000 : null,
+              rebuildEtaSeconds: isMb2Rebuild ? 4680 : null,
+              rebuildHistory: isMb2Rebuild
+                ? [112, 118, 124, 121, 132, 139, 136, 145, 142, 151, 146, 148].map((mb, idx) => ({
+                    timestamp: 1795000000 + idx * 10,
+                    bytesPerSecond: mb * 1_000_000,
+                  }))
+                : [],
               nextAction: isMb2Recovery ? "Capture evidence and run guided maintenance." : null,
               folders: ["archives"],
             },

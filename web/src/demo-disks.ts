@@ -55,6 +55,9 @@ export function answerDemoCalls() {
     const url = typeof input === "string" ? input : input instanceof URL ? input.pathname : input.url;
     const path = url.split("?")[0];
     if (path.startsWith("/api/v1/storage/smart-pools") || path.startsWith("/api/v1/operations")) return smartDemo(path,init);
+    if (path === "/api/v1/storage/mounts") {
+      return new Response(JSON.stringify({ mounts: [], disks: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
     const hit = answers.find(([pattern]) => pattern.test(path));
     if (hit && (!init?.method || init.method === "GET")) {
       return new Response(JSON.stringify(hit[1]), { status: 200, headers: { "Content-Type": "application/json" } });

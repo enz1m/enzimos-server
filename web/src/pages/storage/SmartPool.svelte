@@ -4,12 +4,14 @@
   import type { PresetCapacity } from "../../lib/api/generated/PresetCapacity";
   import type { SmartArea } from "../../lib/api/generated/SmartArea";
   import type { StorageDisk } from "../../lib/api/generated/StorageDisk";
-  import { Badge, Button, Dialog, Row, Section, Icon } from "../../lib/ui";
+  import { Badge, Button, Dialog, Meter, Row, Icon, Sparkline } from "../../lib/ui";
   import { bytes } from "../../lib/format";
   import { t } from "../../lib/i18n";
   import SmartFolder from "./SmartFolder.svelte";
   import LayoutBuilder from "../../lib/storage/LayoutBuilder.svelte";
   import ParityMaintenanceDialog from "../../lib/storage/ParityMaintenanceDialog.svelte";
+  import { formatDiskSlot, formatPowerOnHours, smartRebuildInfo } from "../../lib/storage/pools";
+  import { transportName } from "../../lib/storage/roles";
   import {
     buildRecoveryBanners,
     formatJobKind,
@@ -41,6 +43,8 @@
     enabled,
     change,
     refresh,
+    onInspectDisk,
+    previewRebuildPopup = false,
   }: {
     pool: Pool;
     storageDisks?: StorageDisk[];
@@ -48,7 +52,24 @@
     enabled: boolean;
     change: (d: Draft) => void;
     refresh: (check: boolean) => Promise<boolean>;
+    onInspectDisk?: (diskId: string) => void;
+    previewRebuildPopup?: boolean;
   } = $props();
+  let activeTab = $state<"overview" | "disks" | "folders" | "details">("overview");
+  let selectedMemberGuid = $state<string>("");
+  let rebuildOpen = $state(false);
+  $effect(() => {
+    if (previewRebuildPopup) rebuildOpen = true;
+  });
+  const rebuildInfo = $derived(smartRebuildInfo(pool));
+  const totalRawBytes = $derived((pool.inventory?.members ?? []).reduce((sum, m) => sum + m.disk.sizeBytes, 0));
+  const selectedMember = $derived(
+    (pool.inventory?.members ?? []).find((m) => m.records_guid === selectedMemberGuid) ??
+      pool.inventory?.members[0] ??
+      null,
+  );
+  const memberStorageDisk = (diskId: string, byId: string) =>
+    storageDisks.find((d) => d.disk.id === diskId || d.byId === byId) ?? null;
   const id = $props.id();
   const i = $derived(pool.inventory),
     name = $derived(nameOf(pool)),
@@ -160,20 +181,23 @@
     return op.result && typeof op.result === "object" ? (op.result as Record<string, unknown>) : null;
   }
   async function calibratePoolDisks() {
+    const report = (status: string) => {
+      poolNotice = status;
+      if (open) message = status;
+    };
     if (!canCalibrate) {
-      message = t("ui-smart-pool-disk-calibration-is-unavailable-while-the-pool");
+      report(t("ui-smart-pool-disk-calibration-is-unavailable-while-the-pool"));
       return;
     }
-    message = t("ui-smart-pool-calibrating-pool-disks");
+    report(t("ui-smart-pool-calibrating-pool-disks"));
     try {
-      const res = await runReviewedOp("smart-pool-calibrate-disks", { pool: pool.pool }, (msg) => (message = msg));
+      const res = await runReviewedOp("smart-pool-calibrate-disks", { pool: pool.pool }, report);
       if (!res || res.pool !== pool.pool || typeof res.calibrated !== "number") {
         throw new Error(t("ui-smart-pool-disk-calibration-did-not-return-a-valid"));
       }
-      message = t("ui-smart-pool-disk-calibration-complete-arg1-disks-measured", {arg1: String(res.calibrated)});
-      poolNotice = message;
+      report(t("ui-smart-pool-disk-calibration-complete-arg1-disks-measured", {arg1: String(res.calibrated)}));
     } catch (e) {
-      message = e instanceof Error ? e.message : t("ui-smart-pool-disk-calibration-failed");
+      report(e instanceof Error ? e.message : t("ui-smart-pool-disk-calibration-failed"));
     }
   }
   async function captureParityEvidence(
@@ -676,172 +700,430 @@
 {/snippet}
 
 <div class="smart" bind:this={region}>
-  <header>
-    <div>
+  <div class="insp-head">
+    <div class="insp-title-row">
       <h2 data-smart-pool={pool.pool} tabindex="-1" bind:this={heading}>{name}</h2>
-      <span>
-        {t("ui-smart-pool-smart-pool")}{#if i}
-          · {i.members.length} {t("ui-smart-pool-connected")}{#if missing.length}
-            · {missing.length} {t("ui-smart-pool-missing")}{/if}{/if}
-      </span>
+      {#if rebuildInfo}
+        <button
+          type="button"
+          class="status-pill-btn {rebuildInfo.tone}"
+          onclick={() => (rebuildOpen = true)}
+          title="View progress details"
+        >
+          <span class="pill-dot"></span>
+          <span>
+            {blocked ? "Degraded · " : ""}{rebuildInfo.kind === "rebuild" ? "Rebuilding" : "Working"}{rebuildInfo.percent != null ? ` ${rebuildInfo.percent}%` : "…"}
+          </span>
+          <Icon name="chevron-right" size={12} />
+        </button>
+      {:else if blocked}
+        <Badge tone="warning">{i?.areas.some((a) => a.readable) ? t("ui-smart-pool-read-only") : t("ui-smart-pool-access-paused")}</Badge>
+      {:else}
+        <Badge tone="success">Healthy</Badge>
+      {/if}
     </div>
     {#if !blocked}
-      <div class="buttons">
-        <Button disabled={!can} onclick={() => show("newFolder")} icon="plus">
-          {t("ui-smart-pool-new-folder")}<span class="sr"> {t("ui-smart-pool-in")} {name}</span>
-        </Button><Button disabled={!can} onclick={() => show("change")}>{t("ui-smart-pool-change-pool")}<span class="sr"> {name}</span></Button>
-      </div>
-    {:else}<Badge tone="warning">{i?.areas.some((a) => a.readable) ? t("ui-smart-pool-read-only") : t("ui-smart-pool-access-paused")}</Badge>{/if}
-  </header>
-  <Section>
-    {#if poolNotice}
-      <div class="intent-progress" role="status">
-        <Icon name="check" size={16} />
-        <div>
-          <strong>{poolNotice}</strong>
-        </div>
+      <div class="insp-actions">
+        <Button size="md" icon="refresh-cw" disabled={!can} onclick={() => begin("scrub")}>Scrub</Button>
+        <Button variant="primary" size="md" icon="plus" disabled={!can || !!reason("add")} onclick={() => begin("add")}>Add disk</Button>
+        <Button variant="ghost" size="md" icon="sliders-horizontal" disabled={!can} onclick={() => show("change")}>{t("ui-smart-pool-change-pool")}</Button>
       </div>
     {/if}
-    {#if i?.activeIntentJob}
-      <div class="intent-progress" role="status">
-        <Icon name="info" size={16} />
-        <div>
-          <strong>{formatJobKind(i.activeIntentJob.kind)}</strong>
-          <span>{i.activeIntentJob.progress}</span>
-        </div>
-      </div>
-    {/if}
+  </div>
+
+  <div class="tabs" role="tablist" aria-label={name}>
+    <button type="button" role="tab" aria-selected={activeTab === "overview"} class:active={activeTab === "overview"} onclick={() => (activeTab = "overview")}>
+      Overview
+    </button>
+    <button type="button" role="tab" aria-selected={activeTab === "disks"} class:active={activeTab === "disks"} onclick={() => (activeTab = "disks")}>
+      Disks &amp; SMART {#if i}<span class="tab-count">{i.members.length + missing.length}</span>{/if}
+    </button>
+    <button type="button" role="tab" aria-selected={activeTab === "folders"} class:active={activeTab === "folders"} onclick={() => (activeTab = "folders")}>
+      Folders <span class="tab-count">{folders.length}</span>
+    </button>
+    <button type="button" role="tab" aria-selected={activeTab === "details"} class:active={activeTab === "details"} onclick={() => (activeTab = "details")}>
+      Details &amp; Checks
+    </button>
+  </div>
+
+  {#if poolNotice}
+    <div class="callout info" role="status">
+      <Icon name="check" size={16} />
+      <span>{poolNotice}</span>
+    </div>
+  {/if}
+
+  {#if activeTab === "overview"}
     {#each recoveryBanners as b}
-      <div class="warning" class:danger-banner={b.tone === "danger"}>
-        <Icon name="triangle-alert" size={18} />
-        <div>
+      <div class="callout" class:danger={b.tone === "danger"} class:warning={b.tone !== "danger"}>
+        <Icon name="triangle-alert" size={16} />
+        <div class="callout-body">
           <strong>{b.title}</strong>
           <span>{b.body}</span>
           {#if b.affectedFolders?.length}
-            <div class="banner-meta">{t("ui-smart-pool-affected-folders")} {b.affectedFolders.join(", ")}</div>
-          {/if}
-          {#if b.detail}
-            <details class="banner-detail">
-              <summary>{t("ui-smart-pool-technical-details")}</summary>
-              <span>{b.detail}</span>
-            </details>
+            <span class="banner-meta">{t("ui-smart-pool-affected-folders")} {b.affectedFolders.join(", ")}</span>
           {/if}
         </div>
         {#if b.actionLabel}
-          <button class="recovery" onclick={() => handleBannerAction(b)}>
-            {b.actionLabel}
-          </button>
+          <Button size="md" onclick={() => handleBannerAction(b)}>{b.actionLabel}</Button>
         {/if}
       </div>
     {/each}
-    {#each (i?.fastMirrorStatus ?? []).filter((fm) => fm.degraded || !fm.mounted) as fm (fm.homeId)}
-      <div class="warning">
-        <Icon name="triangle-alert" size={18} />
-        <div>
+    {#each (i?.fastMirrorStatus ?? []).filter((fm) => (fm.degraded || !fm.mounted) && !fm.rebuilding) as fm (fm.homeId)}
+      <div class="callout warning">
+        <Icon name="triangle-alert" size={16} />
+        <div class="callout-body">
           <strong>{t("ui-smart-pool-fast-mirror")} {fm.mounted ? "degraded" : "offline"} {t("ui-smart-pool-0-failures-tolerated")}</strong>
-          {#if fm.warning}<div>{fm.warning}</div>{/if}
+          {#if fm.warning}<span>{fm.warning}</span>{/if}
         </div>
         {#if fm.nextAction === "replace-side" && (fm.missingSide === "ssd" || fm.missingSide === "hdd")}
-          <button class="recovery" disabled={layoutSubmitting} onclick={() => replaceFastMirrorSide(fm)}>
+          <Button size="md" disabled={layoutSubmitting} onclick={() => replaceFastMirrorSide(fm)}>
             {t("ui-smart-pool-replace")} {fm.missingSide.toUpperCase()} {t("ui-smart-pool-side")}
-          </button>
+          </Button>
         {/if}
       </div>
     {/each}
-    {#each i?.cacheStatus ?? [] as ca (ca.homeId)}
-      {#if ca.degraded || ca.bypassed || ca.fenced}
-        <div class="warning">
-          <Icon name="triangle-alert" size={18} />
-          <div>
-            <strong>
-              {t("ui-smart-pool-ssd-cache")} {ca.fenced ? t("ui-smart-pool-fenced-offline") : ca.bypassed ? t("ui-smart-pool-bypassed-write-through") : "degraded"}.
-            </strong>
-            {#if ca.warning}<div>{ca.warning}</div>{/if}
-          </div>
-          {#if !ca.fenced}
-            <button class="recovery" disabled={layoutSubmitting} onclick={() => detachSsdCache(ca)}>
-              {t("ui-smart-pool-detach-ssd-cache")}
-            </button>
-          {/if}
+    {#each (i?.cacheStatus ?? []).filter((ca) => ca.degraded || ca.bypassed || ca.fenced) as ca (ca.homeId)}
+      <div class="callout warning">
+        <Icon name="triangle-alert" size={16} />
+        <div class="callout-body">
+          <strong>{t("ui-smart-pool-ssd-cache")} {ca.fenced ? t("ui-smart-pool-fenced-offline") : ca.bypassed ? t("ui-smart-pool-bypassed-write-through") : "degraded"}.</strong>
+          {#if ca.warning}<span>{ca.warning}</span>{/if}
         </div>
-      {:else}
-        <div class="info">
-          <Icon name="zap" size={18} />
-          <div>
-            <strong>
-              {t("ui-smart-pool-ssd-cache-active")}{ca.mode === "writeBack" ? t("ui-smart-pool-write-back") : t("ui-smart-pool-write-through")}).
-            </strong>
-            {@render cacheControls(ca.homeId)}
-            <div>{t("ui-smart-pool-mounted-and-healthy")}{ca.nrDirty != null ? ` · ${ca.nrDirty} dirty blocks` : ""}.</div>
-          </div>
-          <button class="recovery" disabled={layoutSubmitting} onclick={() => detachSsdCache(ca)}>
-            {t("ui-smart-pool-detach-ssd-cache")}
-          </button>
-        </div>
-      {/if}
+        {#if !ca.fenced}
+          <Button size="md" disabled={layoutSubmitting} onclick={() => detachSsdCache(ca)}>{t("ui-smart-pool-detach-ssd-cache")}</Button>
+        {/if}
+      </div>
     {/each}
     {#if blocked}
-      <div class="warning">
-        <Icon name="triangle-alert" size={18} />
-        <div id={id + "-warning"}>
+      <div class="callout warning">
+        <Icon name="triangle-alert" size={16} />
+        <div class="callout-body" id={id + "-warning"}>
           <strong>{t("ui-smart-pool-changes-are-blocked-for")} {name}.</strong>
-          {#if (action === "add" || action === "replace") && missing.length === 1 && i?.areas.some((a) => a.preset === "superSafe")}{t("ui-smart-pool-still-read-only-one-more-disk")}{/if}
-          {r.reason}
-          {r.prerequisite}
-          {#if readable.length}<div>{t("ui-smart-pool-can-open-locally")} {readable.join(", ")}</div>{/if}
-          {#if pool.decision && !ready(pool)}<div>{t("ui-smart-pool-reconnect-missing-disks-and-check-the")}</div>{/if}
+          <span>
+            {#if (action === "add" || action === "replace") && missing.length === 1 && i?.areas.some((a) => a.preset === "superSafe")}{t("ui-smart-pool-still-read-only-one-more-disk")} {/if}
+            {r.reason} {r.prerequisite}
+          </span>
+          {#if readable.length}<span class="banner-meta">{t("ui-smart-pool-can-open-locally")} {readable.join(", ")}</span>{/if}
+          {#if pool.decision && !ready(pool)}<span class="banner-meta">{t("ui-smart-pool-reconnect-missing-disks-and-check-the")}</span>{/if}
         </div>
-        <button class="recovery" aria-describedby={id + "-warning"} disabled={!enabled || layoutSubmitting} onclick={() => action === "resume-cache-replace" ? replaceCache() : begin(action)}>
-          {action === "resume-cache-replace" ? t("ui-smart-pool-resume-cache-replacement") : action === "adjudicate" ? t("ui-smart-pool-review-surviving-disks") : actionLabel(action, pool)}<span class="sr"> {t("ui-smart-pool-for")} {name}</span>
-        </button>
-        {#if action === "resume-cache-replace" && pool.canAbortCacheReplacement}
-          <button class="recovery" disabled={!enabled || layoutSubmitting} onclick={() => replaceCache(undefined, undefined, true)}>{t("ui-smart-pool-cancel-replacement-and-restore-original-cache")}</button>
+        <div class="callout-actions">
+          <Button size="md" variant="primary" disabled={!enabled || layoutSubmitting} onclick={() => action === "resume-cache-replace" ? replaceCache() : begin(action)}>
+            {action === "resume-cache-replace" ? t("ui-smart-pool-resume-cache-replacement") : action === "adjudicate" ? t("ui-smart-pool-review-surviving-disks") : actionLabel(action, pool)}
+          </Button>
+          {#if action === "resume-cache-replace" && pool.canAbortCacheReplacement}
+            <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => replaceCache(undefined, undefined, true)}>{t("ui-smart-pool-cancel-replacement-and-restore-original-cache")}</Button>
+          {/if}
+        </div>
+      </div>
+    {/if}
+
+    {#if i}
+      <div class="card">
+        <div class="card-head-row">
+          <span class="card-kicker">STORAGE CAPACITY &amp; PROTECTION</span>
+          <div class="kicker-badges">
+            {#if (i.cacheStatus ?? []).some((c) => !c.degraded && !c.bypassed && !c.fenced)}
+              <Badge tone="accent">SSD cache active</Badge>
+            {/if}
+            {#if i.usedBytes != null && totalRawBytes > 0}
+              <span class="kicker-meta">{Math.min(100, Math.round((i.usedBytes / totalRawBytes) * 100))}% of raw</span>
+            {:else}
+              <span class="kicker-meta">{i.members.length} disks</span>
+            {/if}
+          </div>
+        </div>
+        {#if i.usedBytes != null}
+          <div class="cap-headline">
+            <strong>{bytes(i.usedBytes)}</strong>
+            <span>used of {bytes(totalRawBytes)} raw ({i.members.length} {i.members.length === 1 ? "disk" : "disks"})</span>
+          </div>
+          <Meter label={name} value={i.usedBytes} max={Math.max(totalRawBytes, 1)} />
+        {:else}
+          <div class="cap-headline">
+            <strong>{bytes(totalRawBytes)}</strong>
+            <span>raw across {i.members.length} {i.members.length === 1 ? "disk" : "disks"}</span>
+          </div>
+        {/if}
+        {#if i.areas.length}
+          <div class="tier-list">
+            {#each i.areas as a (a.id)}
+              {@const count = folders.filter((f) => f.area === a.id).length}
+              <button
+                type="button"
+                class="tier-row"
+                onclick={() => {
+                  show("space", a.id);
+                  void inspect("space");
+                }}
+              >
+                <span class="tier-icon"><Icon name={a.preset === "fast" ? "zap" : "shield"} size={15} /></span>
+                <span class="tier-body">
+                  <strong>{t("smart-" + a.preset)}</strong>
+                  <small>{tolerance(a)}</small>
+                </span>
+                <Badge tone={a.preset === "fast" || blocked ? "warning" : "neutral"}>{count} {count === 1 ? "folder" : "folders"}</Badge>
+              </button>
+            {/each}
+          </div>
+        {/if}
+      </div>
+
+      {#if i.members.length}
+        <div class="card">
+          <div class="card-head-row">
+            <span class="card-kicker">MEMBER DISKS ({i.members.length})</span>
+            <span class="kicker-meta">Select a drive for SMART</span>
+          </div>
+          <div class="disk-strip">
+            {#each i.members as m (m.records_guid)}
+              {@const phys = memberStorageDisk(m.disk.id, m.disk.byId)}
+              {@const isSel = selectedMember?.records_guid === m.records_guid}
+              {@const isSsd = phys ? phys.disk.rotational === false : false}
+              {@const bay = formatDiskSlot(phys?.disk)}
+              {@const tone = phys?.disk.health === "failing" ? "err" : phys?.disk.health === "attention" ? "warn" : "ok"}
+              <button type="button" class="disk-tile" class:selected={isSel} onclick={() => (selectedMemberGuid = m.records_guid)}>
+                <div class="tile-top">
+                  <span class="tile-name">{phys?.disk.name ?? m.disk.serial.slice(0, 8)}</span>
+                  {#if phys?.disk.asleep}
+                    <Icon name="moon" size={12} />
+                  {:else}
+                    <span class="dot {tone}"></span>
+                  {/if}
+                </div>
+                <span class="tile-role">{[bay, isSsd ? "SSD" : "HDD", cacheDisks.has(m.records_guid) ? "Cache" : ""].filter(Boolean).join(" · ")}</span>
+                <span class="tile-meta">{bytes(m.disk.sizeBytes)}{phys?.disk.temperatureCelsius != null ? ` · ${phys.disk.temperatureCelsius} °C` : ""}</span>
+              </button>
+            {/each}
+          </div>
+
+          {#if selectedMember}
+            {@const phys = memberStorageDisk(selectedMember.disk.id, selectedMember.disk.byId)}
+            {@const bay = formatDiskSlot(phys?.disk)}
+            <div class="inline-smart">
+              <div class="inline-smart-id">
+                <strong>{phys?.disk.name ? `${phys.disk.name} · ` : ""}{selectedMember.disk.model}</strong>
+                <span class="muted mono">{[selectedMember.disk.serial, bay, bytes(selectedMember.disk.sizeBytes)].filter(Boolean).join(" · ")}</span>
+              </div>
+              <div class="inline-smart-metrics">
+                <div>
+                  <span class="metric-label">Temperature</span>
+                  <strong>{phys?.disk.temperatureCelsius != null ? `${phys.disk.temperatureCelsius} °C` : "—"}</strong>
+                </div>
+                <div>
+                  <span class="metric-label">SMART Health</span>
+                  <strong class:ok-text={phys?.disk.health === "good"} class:warn-text={phys?.disk.health === "attention"} class:err-text={phys?.disk.health === "failing"}>
+                    {phys ? t(`health-${phys.disk.health}`) : "—"}
+                  </strong>
+                </div>
+                <div>
+                  <span class="metric-label">Power-on</span>
+                  <strong>{formatPowerOnHours(phys?.disk.powerOnHours)}</strong>
+                </div>
+              </div>
+              <div class="inline-smart-actions">
+                {#if phys && onInspectDisk}
+                  <Button size="md" onclick={() => onInspectDisk(phys.disk.id)}>SMART</Button>
+                {/if}
+                {#if can && !reason("replace")}
+                  <Button size="md" onclick={() => begin("replace")}>Replace…</Button>
+                {/if}
+              </div>
+            </div>
+          {/if}
+        </div>
+      {/if}
+
+      <div class="card">
+        <div class="card-head-row">
+          <span class="card-kicker">FOLDERS ({folders.length})</span>
+          <div class="btn-group">
+            {#if folders.length > 4}
+              <Button variant="ghost" size="md" onclick={() => (activeTab = "folders")}>View all</Button>
+            {/if}
+            {#if !blocked}
+              <Button variant="ghost" size="md" icon="plus" disabled={!can} onclick={() => show("newFolder")}>{t("ui-smart-pool-new-folder")}</Button>
+            {/if}
+          </div>
+        </div>
+        {#if folders.length === 0}
+          <p class="muted">No folders in this Smart Pool yet.</p>
+        {:else}
+          <div class="rows-flush">
+            {#each folders.slice(0, 4) as f (f.id)}
+              <SmartFolder {pool} folder={f} select={() => show("folder", f.id)} />
+            {/each}
+          </div>
         {/if}
       </div>
     {/if}
-    {#each i?.areas ?? [] as a (a.id)}
-      <Row
-        icon={a.preset === "fast" ? "zap" : "shield"}
-        title={t("smart-" + a.preset) + " · " + name}
-        subtitle={(a.readable ? t("ui-smart-pool-readable") : t("ui-smart-pool-unavailable")) +
-          " · " +
-          (blocked ? t("ui-smart-pool-writes-blocked") : can ? t("ui-smart-pool-writable") : t("ui-smart-pool-changes-paused")) +
-          " · " +
-          tolerance(a)}
-        onclick={() => {
-          show("space", a.id);
-          void inspect("space");
-        }}
-      >
-        {#snippet trailing()}<Badge tone={a.preset === "fast" || blocked ? "warning" : "neutral"}>
-            {folders.filter((f) => f.area === a.id).length}
-            {folders.filter((f) => f.area === a.id).length === 1 ? "folder" : "folders"}
-          </Badge>{/snippet}
-      </Row>
-    {/each}
-    {#each folders as f (f.id)}<SmartFolder {pool} folder={f} select={() => show("folder", f.id)} />{/each}
-    {#if i?.folders.some((f) => f.retainedUntil)}
-      <h3>{t("ui-smart-pool-recently-deleted-and-old-copies")}</h3>
-      {#each i.folders.filter((f) => f.retainedUntil) as f (f.id)}<SmartFolder
-          {pool}
-          folder={f}
-          select={() => show("folder", f.id)}
-        />{/each}
+  {:else if activeTab === "disks" && i}
+    <div class="card">
+      <div class="card-head-row">
+        <h3>Member disks</h3>
+        <div class="btn-group">
+          {#if canCalibrate}
+            <Button size="md" onclick={calibratePoolDisks}>Calibrate</Button>
+          {/if}
+          {#if !blocked}
+            <Button variant="primary" size="md" icon="plus" disabled={!can || !!reason("add")} onclick={() => begin("add")}>Add disk</Button>
+          {/if}
+        </div>
+      </div>
+      <div class="rows-flush">
+        {#each [...i.members, ...i.retired] as m (m.records_guid)}
+          {@const phys = memberStorageDisk(m.disk.id, m.disk.byId)}
+          {@const roleText = i.retired.includes(m)
+            ? missing.includes(m)
+              ? t("ui-smart-pool-missing-2")
+              : t("ui-smart-pool-retired-data-may-remain")
+            : i.bindings
+                .filter((a) => a.legs.includes(m.records_guid))
+                .map((a) => t("smart-" + a.preset))
+                .join(", ") || t("ui-smart-pool-unused-in") + " " + name}
+          <Row
+            icon="hard-drive"
+            title={`${phys?.disk.name ? `${phys.disk.name} · ` : ""}${m.disk.model}`}
+            subtitle={`${bytes(m.disk.sizeBytes)}${phys ? ` · ${transportName(phys.disk.transport)}` : ""} · ${m.disk.serial} · ${roleText}`}
+            onclick={phys && onInspectDisk ? () => onInspectDisk(phys.disk.id) : undefined}
+          >
+            {#snippet trailing()}
+              {#if phys?.disk.temperatureCelsius != null}<span class="muted">{phys.disk.temperatureCelsius} °C</span>{/if}
+              {#if i.retired.includes(m)}
+                <Badge tone="warning">{missing.includes(m) ? "Missing" : "Retired"}</Badge>
+              {:else if phys}
+                <Badge tone={phys.disk.health === "good" ? "success" : phys.disk.health === "attention" ? "warning" : phys.disk.health === "failing" ? "error" : "neutral"}>{t(`health-${phys.disk.health}`)}</Badge>
+              {/if}
+            {/snippet}
+          </Row>
+        {/each}
+      </div>
+    </div>
+  {:else if activeTab === "folders" && i}
+    <div class="card">
+      <div class="card-head-row">
+        <h3>Folders</h3>
+        {#if !blocked}
+          <Button variant="primary" size="md" icon="plus" disabled={!can} onclick={() => show("newFolder")}>{t("ui-smart-pool-new-folder")}</Button>
+        {/if}
+      </div>
+      {#if folders.length === 0}
+        <p class="muted">No folders in this Smart Pool yet.</p>
+      {:else}
+        <div class="rows-flush">
+          {#each folders as f (f.id)}<SmartFolder {pool} folder={f} select={() => show("folder", f.id)} />{/each}
+        </div>
+      {/if}
+      {#if i.folders.some((f) => f.retainedUntil)}
+        <h4 class="sub-head">{t("ui-smart-pool-recently-deleted-and-old-copies")}</h4>
+        <div class="rows-flush">
+          {#each i.folders.filter((f) => f.retainedUntil) as f (f.id)}<SmartFolder {pool} folder={f} select={() => show("folder", f.id)} />{/each}
+        </div>
+      {/if}
+    </div>
+  {:else if activeTab === "details"}
+    <div class="card">
+      <h3>Technical details</h3>
+      <div class="kv-grid">
+        <div class="kv"><span>Type</span><strong>Smart Pool</strong></div>
+        <div class="kv"><span>Pool ID</span><strong class="mono">{pool.pool.slice(0, 12)}…</strong></div>
+        {#if i}
+          <div class="kv"><span>Connected disks</span><strong>{i.members.length}{missing.length ? ` (${missing.length} missing)` : ""}</strong></div>
+          <div class="kv"><span>Protection levels</span><strong>{i.areas.map((a) => t("smart-" + a.preset)).join(", ") || "None"}</strong></div>
+          <div class="kv"><span>Scrub verified</span><strong>{i.scrubVerified ? "Yes" : "Pending"}</strong></div>
+        {/if}
+      </div>
+    </div>
+
+    {#if i?.cacheStatus?.length}
+      <div class="card">
+        <h3>SSD Cache</h3>
+        {#each i.cacheStatus as ca (ca.homeId)}
+          <div class="cache-item">
+            <div class="cache-item-top">
+              <strong>{t("ui-smart-pool-ssd-cache-active")}{ca.mode === "writeBack" ? t("ui-smart-pool-write-back") : t("ui-smart-pool-write-through")})</strong>
+              {#if !ca.fenced}
+                <Button size="md" disabled={layoutSubmitting} onclick={() => detachSsdCache(ca)}>{t("ui-smart-pool-detach-ssd-cache")}</Button>
+              {/if}
+            </div>
+            <p class="muted">{ca.warning || `${t("ui-smart-pool-mounted-and-healthy")}${ca.nrDirty != null ? ` · ${ca.nrDirty} dirty blocks` : ""}.`}</p>
+            {@render cacheControls(ca.homeId)}
+          </div>
+        {/each}
+      </div>
     {/if}
-    {#if i}<Row
-        icon="hard-drive"
-        title={t("ui-smart-pool-disks-in")+" " + name}
-        subtitle={[...i.members, ...missing].map((m) => m.disk.model + " · " + m.disk.serial).join("  /  ")}
-        onclick={() => show("disks")}
-      />{/if}
-    {#if action !== "inspect"}<Row
-        icon="info"
-        title={t("ui-smart-pool-check-recovery-for")+" " + name}
-        subtitle={t("ui-smart-pool-inspect-disk-loss-export-a-kit")}
-        onclick={() => show("rescue")}
-      />{/if}
-  </Section>
+
+    <div class="card">
+      <div class="card-head-row">
+        <h3>Checks &amp; Recovery</h3>
+        {#if can}
+          <div class="btn-group">
+            <Button size="md" onclick={() => begin("scrub")}>Run scrub</Button>
+            <Button size="md" onclick={() => begin("schedule")}>Schedule…</Button>
+          </div>
+        {/if}
+      </div>
+      <p class="muted">
+        {t("ui-smart-pool-checks")} {pool.schedule?.days ? `${t("ui-smart-pool-every")} ${pool.schedule.days} ${t("ui-smart-pool-days")}` : t("ui-smart-pool-off")}
+        · {t("ui-smart-pool-last-completed")} {pool.schedule?.lastCompleted ? new Date(pool.schedule.lastCompleted * 1000).toLocaleString() : t("ui-smart-pool-unknown")}
+        {#if pool.schedule?.next} · {t("ui-smart-pool-next-due")} {new Date(pool.schedule.next * 1000).toLocaleString()}{/if}
+      </p>
+      <div class="rows-flush">
+        {#if action !== "inspect"}
+          <Row
+            icon="shield"
+            title={t("ui-smart-pool-check-recovery-for") + " " + name}
+            subtitle={t("ui-smart-pool-inspect-disk-loss-export-a-kit")}
+            onclick={() => show("rescue")}
+          />
+        {/if}
+        {#if can}
+          <Row
+            icon="sliders-horizontal"
+            title={t("ui-smart-pool-change-pool")}
+            subtitle="Add, grow, replace, remove disks, or destroy pool"
+            onclick={() => show("change")}
+          />
+        {/if}
+      </div>
+    </div>
+  {/if}
 </div>
+
+{#if rebuildInfo}
+  <Dialog bind:open={rebuildOpen} title={rebuildInfo.title}>
+    <div class="rebuild-dialog">
+      <p class="muted">{rebuildInfo.reassurance}</p>
+      {#if rebuildInfo.percent != null}
+        <div class="rebuild-meter">
+          <div class="rebuild-meter-head">
+            <strong>{rebuildInfo.percent}% complete</strong>
+            {#if rebuildInfo.eta || rebuildInfo.speed}
+              <span class="muted">{[rebuildInfo.eta ? `${rebuildInfo.eta} remaining` : "", rebuildInfo.speed ?? ""].filter(Boolean).join(" · ")}</span>
+            {/if}
+          </div>
+          <Meter label={rebuildInfo.title} value={rebuildInfo.percent} max={100} />
+        </div>
+      {/if}
+      {#if rebuildInfo.history && rebuildInfo.history.length > 1}
+        <div class="rebuild-spark-box">
+          <div class="rebuild-meter-head">
+            <span class="metric-label">Rebuild throughput</span>
+            {#if rebuildInfo.speed}<strong>{rebuildInfo.speed}</strong>{/if}
+          </div>
+          <Sparkline values={rebuildInfo.history} max={Math.max(...rebuildInfo.history, 1)} label="Rebuild throughput" />
+        </div>
+      {/if}
+      <div class="rebuild-detail-box">
+        <span class="metric-label">Status</span>
+        <p>{rebuildInfo.detail}</p>
+      </div>
+    </div>
+    {#snippet actions()}
+      <Button autofocus onclick={() => (rebuildOpen = false)}>{t("close")}</Button>
+    {/snippet}
+  </Dialog>
+{/if}
 
 <Dialog
   bind:open
@@ -1147,97 +1429,305 @@
 />
 
 <style>
-  .cache-controls { margin-block: 0.5rem; }
-  .cache-controls summary { cursor: pointer; }
-  .cache-swap { display: flex; flex-wrap: wrap; align-items: end; gap: 0.75rem; margin-block: 0.75rem; }
-  .cache-swap label { display: grid; min-width: 0; gap: 0.4rem; }
-  .cache-swap select { max-width: 100%; padding: 0.45rem; }
-  .intent-progress {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 12px 14px;
-    border-radius: 10px;
-    background: var(--enz-accent-soft);
-    color: var(--enz-text);
-    font-size: var(--enz-text-footnote);
-  }
-  .intent-progress strong {
-    display: block;
-  }
-  .smart,
-  .stack,
-  fieldset {
+  .smart {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: var(--enz-space-7);
     min-width: 0;
-    overflow-wrap: anywhere;
   }
-  header,
-  .buttons,
-  .warning {
+  .insp-head {
     display: flex;
     align-items: center;
-    gap: 8px;
+    justify-content: space-between;
+    gap: var(--enz-space-5);
     flex-wrap: wrap;
   }
-  header {
-    justify-content: space-between;
+  .insp-title-row {
+    display: flex;
+    align-items: center;
+    gap: var(--enz-space-3);
+    flex-wrap: wrap;
+    min-width: 0;
   }
-  h2,
-  h3,
-  p {
+  .insp-title-row h2 {
     margin: 0;
+    font-size: var(--enz-text-large-title);
+    font-weight: var(--enz-weight-extrabold);
+    letter-spacing: -0.02em;
   }
-  h2 {
-    font-size: var(--enz-text-title);
-    font-weight: 600;
+  .insp-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--enz-space-3);
+    flex-wrap: wrap;
   }
-  h3 {
-    font-size: 14px;
-    padding: 12px;
-  }
-  header span,
-  .stack p {
-    color: var(--enz-text-muted);
-  }
-  .stack p {
-    line-height: 1.55;
-  }
-  .warning,
-  .notice {
-    padding: 14px;
-    margin: 4px 0;
-    border-radius: 10px;
-    background: var(--enz-warning-soft);
-    color: var(--enz-text);
-    line-height: 1.55;
-  }
-  .warning.danger-banner {
-    background: var(--enz-danger-soft);
-    border-left: 3px solid var(--enz-danger);
-    color: var(--enz-text);
-  }
-  .banner-meta {
-    margin-top: 4px;
-    font-size: var(--enz-text-footnote);
-    font-weight: 500;
-  }
-  .banner-detail {
-    margin-top: 4px;
-    font-size: var(--enz-text-footnote);
-  }
-  .banner-detail summary {
+
+  .status-pill-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 24px;
+    padding: 0 10px;
+    border-radius: var(--enz-radius-full);
+    border: 1px solid transparent;
+    font: inherit;
+    font-size: var(--enz-text-label);
+    font-weight: var(--enz-weight-semibold);
     cursor: pointer;
+    white-space: nowrap;
+    transition: filter var(--enz-motion-fast) ease, border-color var(--enz-motion-fast) ease;
+  }
+  .status-pill-btn.warning {
+    background: var(--enz-warning-soft);
+    color: var(--enz-tone-warning-fg);
+    border-color: color-mix(in srgb, var(--enz-warning) 30%, transparent);
+  }
+  .status-pill-btn.accent {
+    background: var(--enz-accent-soft);
+    color: var(--enz-accent-ink-on-soft);
+    border-color: color-mix(in srgb, var(--enz-accent) 28%, transparent);
+  }
+  .status-pill-btn:hover { filter: brightness(0.96); }
+  .pill-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: var(--enz-radius-full);
+    background: currentColor;
+    flex: none;
+  }
+
+  .tabs {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: var(--enz-space-7);
+    border-bottom: 1px solid var(--enz-border);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tabs button {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 2px 10px;
+    border: 0;
+    background: transparent;
+    color: var(--enz-text-muted);
+    font: inherit;
+    font-size: var(--enz-text-body);
+    font-weight: var(--enz-weight-medium);
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .tabs button:hover { color: var(--enz-text); }
+  .tabs button.active {
+    color: var(--enz-accent);
+    font-weight: var(--enz-weight-semibold);
+  }
+  .tabs button.active::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -1px;
+    height: 2px;
+    background: var(--enz-accent);
+    border-radius: 2px 2px 0 0;
+  }
+  .tab-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: var(--enz-radius-full);
+    background: var(--enz-surface-alt);
+    color: var(--enz-text-muted);
+    font-size: 11px;
+    font-weight: var(--enz-weight-semibold);
+  }
+
+  .card {
+    background: var(--enz-surface);
+    border: 1px solid var(--enz-border);
+    border-radius: 14px;
+    padding: var(--enz-space-7) var(--enz-space-8);
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-5);
+  }
+  .card h3 { margin: 0; font-size: 14px; font-weight: var(--enz-weight-bold); }
+  .card-head-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--enz-space-4);
+    flex-wrap: wrap;
+  }
+  .card-kicker {
+    font-size: 11px;
+    font-weight: var(--enz-weight-bold);
+    letter-spacing: 0.04em;
     color: var(--enz-text-muted);
   }
-  .warning div {
-    flex: 1 1 270px;
+  .kicker-badges { display: flex; align-items: center; gap: var(--enz-space-3); }
+  .kicker-meta { font-size: var(--enz-text-label); color: var(--enz-text-muted); }
+  .btn-group { display: flex; align-items: center; gap: var(--enz-space-3); flex-wrap: wrap; }
+  .sub-head { margin: var(--enz-space-4) 0 0; font-size: var(--enz-text-label); color: var(--enz-text-muted); font-weight: var(--enz-weight-semibold); }
+
+  .cap-headline { display: flex; align-items: baseline; gap: var(--enz-space-3); flex-wrap: wrap; }
+  .cap-headline strong { font-size: 24px; font-weight: var(--enz-weight-extrabold); letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+  .cap-headline span { font-size: var(--enz-text-footnote); color: var(--enz-text-muted); }
+
+  .tier-list { display: flex; flex-direction: column; gap: var(--enz-space-3); }
+  .tier-row {
+    display: flex;
+    align-items: center;
+    gap: var(--enz-space-4);
+    width: 100%;
+    padding: var(--enz-space-4) var(--enz-space-5);
+    border: 1px solid var(--enz-border);
+    border-radius: var(--enz-radius-lg);
+    background: var(--enz-background);
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
   }
-  .warning strong {
-    display: block;
+  .tier-row:hover { background: var(--enz-surface-hover); }
+  .tier-icon { color: var(--enz-text-muted); display: grid; place-items: center; flex: none; }
+  .tier-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  .tier-body strong { font-size: var(--enz-text-body); font-weight: var(--enz-weight-semibold); }
+  .tier-body small { font-size: var(--enz-text-label); color: var(--enz-text-muted); }
+
+  .disk-strip {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(122px, 1fr));
+    gap: var(--enz-space-3);
   }
+  .disk-tile {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 9px 11px;
+    border: 1px solid var(--enz-border);
+    border-radius: 10px;
+    background: var(--enz-background);
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+    min-width: 0;
+  }
+  .disk-tile:hover { background: var(--enz-surface-hover); }
+  .disk-tile.selected {
+    background: var(--enz-sidebar-selected-bg);
+    border-color: color-mix(in srgb, var(--enz-accent) 45%, transparent);
+  }
+  .tile-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .tile-name { font-size: 13px; font-weight: var(--enz-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tile-role { font-size: 11.5px; color: var(--enz-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tile-meta { font-size: 11.5px; color: var(--enz-text-muted); font-variant-numeric: tabular-nums; }
+
+  .dot { width: 7px; height: 7px; border-radius: var(--enz-radius-full); flex: none; }
+  .dot.ok { background: var(--enz-success); }
+  .dot.warn { background: var(--enz-warning); }
+  .dot.err { background: var(--enz-danger); }
+
+  .inline-smart {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--enz-space-6);
+    flex-wrap: wrap;
+    padding: var(--enz-space-5) var(--enz-space-6);
+    border-radius: 10px;
+    background: var(--enz-background);
+    border: 1px solid color-mix(in srgb, var(--enz-border) 75%, transparent);
+  }
+  .inline-smart-id { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 180px; }
+  .inline-smart-id strong { font-size: var(--enz-text-body); font-weight: var(--enz-weight-semibold); }
+  .inline-smart-metrics { display: flex; align-items: center; gap: var(--enz-space-7); flex-wrap: wrap; }
+  .inline-smart-metrics > div { display: flex; flex-direction: column; gap: 2px; }
+  .inline-smart-metrics strong { font-size: var(--enz-text-body); font-weight: var(--enz-weight-semibold); font-variant-numeric: tabular-nums; }
+  .metric-label { font-size: 11px; color: var(--enz-text-muted); }
+  .inline-smart-actions { display: flex; align-items: center; gap: var(--enz-space-3); }
+  .ok-text { color: var(--enz-tone-success-fg); }
+  .warn-text { color: var(--enz-tone-warning-fg); }
+  .err-text { color: var(--enz-tone-error-fg); }
+
+  .rows-flush { display: flex; flex-direction: column; }
+  .rows-flush :global(.row) { padding-inline: 0; }
+
+  .kv-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--enz-space-4); }
+  .kv {
+    display: flex; flex-direction: column; gap: 3px;
+    padding: var(--enz-space-4) var(--enz-space-5);
+    border-radius: var(--enz-radius-lg);
+    background: var(--enz-background);
+    border: 1px solid color-mix(in srgb, var(--enz-border) 70%, transparent);
+    min-width: 0;
+  }
+  .kv span { font-size: var(--enz-text-label); color: var(--enz-text-muted); }
+  .kv strong { font-size: var(--enz-text-body); font-weight: var(--enz-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mono { font-family: var(--enz-font-mono); font-size: 12px; }
+  .muted { margin: 0; font-size: var(--enz-text-footnote); color: var(--enz-text-muted); line-height: 1.45; }
+
+  .callout {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--enz-space-4);
+    padding: var(--enz-space-5) var(--enz-space-6);
+    border-radius: var(--enz-radius-lg);
+    font-size: var(--enz-text-footnote);
+    line-height: 1.45;
+  }
+  .callout.info { background: var(--enz-accent-soft); color: var(--enz-accent-ink-on-soft); }
+  .callout.warning { background: var(--enz-warning-soft); color: var(--enz-tone-warning-fg); }
+  .callout.danger { background: var(--enz-danger-soft); color: var(--enz-tone-error-fg); }
+  .callout-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .callout-actions { display: flex; gap: var(--enz-space-3); flex-wrap: wrap; align-self: center; }
+
+  .cache-item { display: flex; flex-direction: column; gap: var(--enz-space-3); padding-top: var(--enz-space-4); border-top: 1px solid var(--enz-border); }
+  .cache-item:first-of-type { padding-top: 0; border-top: 0; }
+  .cache-item-top { display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-4); flex-wrap: wrap; }
+  .cache-controls { margin-block: 0.25rem; }
+  .cache-controls summary { cursor: pointer; font-size: var(--enz-text-label); color: var(--enz-text-muted); }
+  .cache-swap { display: flex; flex-wrap: wrap; align-items: end; gap: 0.75rem; margin-block: 0.5rem; }
+  .cache-swap label { display: grid; min-width: 0; gap: 0.35rem; font-size: var(--enz-text-label); }
+  .cache-swap select { max-width: 100%; padding: 0.4rem; }
+
+  .rebuild-dialog { display: flex; flex-direction: column; gap: var(--enz-space-5); color: var(--enz-text); }
+  .rebuild-meter { display: flex; flex-direction: column; gap: var(--enz-space-3); }
+  .rebuild-meter-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--enz-space-4); flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+  .rebuild-detail-box, .rebuild-spark-box {
+    padding: var(--enz-space-4) var(--enz-space-5);
+    border-radius: var(--enz-radius-lg);
+    background: var(--enz-background);
+    border: 1px solid var(--enz-border);
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .rebuild-detail-box p { margin: 0; font-size: var(--enz-text-footnote); line-height: 1.45; }
+
+  .intent-progress {
+    display: flex; align-items: center; gap: 10px;
+    padding: 12px 14px; border-radius: 10px;
+    background: var(--enz-accent-soft); color: var(--enz-text);
+    font-size: var(--enz-text-footnote);
+  }
+  .intent-progress strong { display: block; }
+  .stack, fieldset { display: flex; flex-direction: column; gap: 12px; min-width: 0; overflow-wrap: anywhere; }
+  .stack p { margin: 0; color: var(--enz-text-muted); line-height: 1.55; }
+  .stack .warning, .stack .notice { padding: 14px; margin: 4px 0; border-radius: 10px; background: var(--enz-warning-soft); color: var(--enz-text); line-height: 1.55; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .stack .warning.danger-banner { background: var(--enz-danger-soft); border-left: 3px solid var(--enz-danger); }
+  .banner-meta { font-size: var(--enz-text-footnote); font-weight: 500; }
+  .banner-detail { margin-top: 4px; font-size: var(--enz-text-footnote); }
+  .banner-detail summary { cursor: pointer; color: var(--enz-text-muted); }
+  .stack .warning div { flex: 1 1 240px; }
+  .stack .warning strong { display: block; }
   .recovery {
     background: var(--enz-surface);
     border: 1px solid var(--enz-border-strong);
@@ -1248,21 +1738,12 @@
     border-radius: 24px;
     cursor: pointer;
   }
-  .sr {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
-  fieldset {
-    border: 1px solid var(--enz-border);
-    border-radius: 10px;
-    padding: 12px;
-  }
-  label {
-    display: flex;
-    gap: 8px;
-    align-items: center;
+  fieldset { border: 1px solid var(--enz-border); border-radius: 10px; padding: 12px; }
+  label { display: flex; gap: 8px; align-items: center; }
+
+  @media (max-width: 640px) {
+    .kv-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .card { padding: var(--enz-space-6); }
+    .disk-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
 </style>
