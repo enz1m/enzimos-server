@@ -18,6 +18,7 @@ mod random;
 mod replication;
 pub mod restic;
 pub mod seal;
+mod sensors;
 pub mod serve;
 pub mod settings;
 pub mod stats;

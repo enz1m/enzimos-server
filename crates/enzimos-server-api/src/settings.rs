@@ -17,6 +17,8 @@ use crate::system::Call;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/settings", get(read))
+        .route("/settings/ssh", post(ssh))
+        .route("/sensors", get(crate::sensors::read))
         .route("/settings/time-zone", put(set_time_zone))
         .route("/settings/tpm", post(bind_tpm))
         .route("/settings/logs", get(logs))
@@ -275,4 +277,53 @@ async fn bind_tpm(
     .await;
     result?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub(crate) static SSH_ACCESS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn ssh(
+    State(state): State<AppState>,
+    Admin(admin): Admin,
+    Client(client): Client,
+    Json(mut input): Json<serde_json::Value>,
+) -> Result<impl axum::response::IntoResponse> {
+    let _guard = SSH_ACCESS.lock().await;
+    let users = state.store.run(|db| crate::store::accounts(db)).await?;
+    let action = match input["action"].as_str() {
+        Some("list") => None,
+        Some("add") => {
+            let row = users
+                .iter()
+                .find(|r| !r.disabled && input["user"] == r.name)
+                .ok_or_else(|| Error::bad_request("request-invalid", "Choose a server account"))?;
+            input["uid"] = row.uid128.clone().into();
+            Some("ssh-key-add")
+        }
+        Some("remove") => Some("ssh-key-remove"),
+        Some("configure") => Some("ssh-configure"),
+        _ => return Err(Error::bad_request("request-invalid", "Unknown SSH action")),
+    };
+    let result = state.system.call(Call::Ssh(input)).await;
+    if let Some(action) = action {
+        audit(
+            &state,
+            Some(admin.account.name),
+            action,
+            client,
+            if result.is_ok() { "ok" } else { "failed" },
+        )
+        .await;
+    }
+    let mut reply = result?;
+    reply["users"] = serde_json::json!(
+        users
+            .into_iter()
+            .filter(|r| !r.disabled)
+            .map(|r| r.name)
+            .collect::<Vec<_>>()
+    );
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(reply),
+    ))
 }

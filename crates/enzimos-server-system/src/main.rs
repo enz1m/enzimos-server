@@ -459,6 +459,13 @@ async fn main() -> ExitCode {
         }
     };
     tracing::info!("serving {BUS_NAME}");
+    if state_dir == std::path::Path::new("/var/lib/enzimos-server-system") {
+        tokio::task::spawn_blocking(|| {
+            if let Err(e) = enzimos_server_system::ssh::reconcile() {
+                tracing::warn!("SSH unavailable: {e}");
+            }
+        });
+    }
     if let Some(watch) = smart_mount.clone() {
         tokio::spawn(async move {
             loop {

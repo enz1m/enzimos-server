@@ -343,6 +343,7 @@ async fn remove(
     // Fence every paired identity in the privileged writer first. A
     // concurrent join with an already authenticated certificate cannot
     // restore a peer after this point.
+    let _access = crate::settings::SSH_ACCESS.lock().await;
     let lookup = name.clone();
     let (owner, uid, devices) = state
         .store

@@ -328,6 +328,20 @@ impl Service {
         Ok(Self::public(&record))
     }
 
+    async fn ssh(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        request: String,
+    ) -> Result<String, Error> {
+        self.check_caller(&header, connection).await?;
+        tokio::task::spawn_blocking(move || crate::ssh::request(&request))
+            .await
+            .map_err(|_| Error::Refused("internal: SSH unavailable".into()))?
+            .map(|v| v.to_string())
+            .map_err(|e| Error::Refused(format!("request-invalid: {e}")))
+    }
+
     async fn mounts(
         &self,
         #[zbus(header)] header: zbus::message::Header<'_>,
@@ -759,6 +773,11 @@ impl Service {
         uid: String,
     ) -> Result<(), Error> {
         self.check_caller(&header, connection).await?;
+        let account = uid.clone();
+        tokio::task::spawn_blocking(move || crate::ssh::forget(&account))
+            .await
+            .map_err(|_| Error::Refused("internal: SSH unavailable".into()))?
+            .map_err(|e| Error::Refused(format!("request-invalid: {e}")))?;
         let Some(mount) = self.smart_mount.clone() else {
             return Ok(());
         };
@@ -865,6 +884,7 @@ pub trait ServerSystem {
     fn submit(&self, request_id: &str, plan_sha256: &str) -> zbus::Result<String>;
     fn status(&self, request_id: &str) -> zbus::Result<String>;
     fn cancel(&self, request_id: &str) -> zbus::Result<String>;
+    fn ssh(&self, request: &str) -> zbus::Result<String>;
     fn mounts(&self, request: &str) -> zbus::Result<String>;
     fn app_backup(&self, request: &str) -> zbus::Result<String>;
     fn replication(&self, scope: &str, identity: &str, request: &str) -> zbus::Result<String>;

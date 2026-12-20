@@ -25,6 +25,7 @@ pub mod replication;
 pub(crate) mod safe_fs;
 pub mod service;
 pub mod settings;
+pub mod ssh;
 pub mod storage;
 pub mod timezone;
 pub mod totp;

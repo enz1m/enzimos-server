@@ -653,6 +653,7 @@ pub fn spawn_background(state: AppState) {
     crate::replication::spawn(state.clone());
     crate::alerts::spawn_summary(state.clone());
     spawn_ups_watch(state.clone());
+    crate::sensors::spawn(state.clone());
     // A finished burn-in is told within a minute.
     let burn_in_state = state.clone();
     tokio::spawn(async move {

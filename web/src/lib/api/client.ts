@@ -82,6 +82,8 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 }
 
 export const api = {
+  ssh: <T>(action: string, params: object = {}) => request<T>("POST", "/settings/ssh", { ...params, action }),
+  sensors: () => request<Sensor[]>("GET", "/sensors"),
   mounts: <T>(action: string, params: object = {}) => request<T>("POST", "/storage/mounts", { ...params, action }),
   appBackup: <T>(action: string, params: object = {}) => request<T>("POST", "/apps/backup", { ...params, action }),
   automation: <T>(body: unknown) => request<T>("POST", "/automation", body),
@@ -410,3 +412,9 @@ export function uploadImage(path: string, file: File, onprogress: (sent: number,
     xhr.send(file);
   });
 }
+
+export type Sensor = {
+  id: string; chip: string; label: string; kind: "cpu" | "board" | "fan" | "power";
+  value: number; unit: string; warning: number | null; critical: number | null;
+  level: "ok" | "warning" | "critical";
+};

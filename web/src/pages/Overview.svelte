@@ -12,6 +12,7 @@
   import ChangeDialog from "../lib/storage/ChangeDialog.svelte";
   import { Badge, Button, IconButton, Meter, PageHeader, Row, Section, Sparkline, Stat } from "../lib/ui";
   import Workloads from "../lib/vms/Workloads.svelte";
+  import Sensors from "../lib/settings/Sensors.svelte";
 
   let {
     stats,
@@ -52,7 +53,14 @@
       loadStorage().then((s) => (storage = s)).catch(() => {});
     }
   }
-  onMount(loadAll);
+  onMount(() => {
+    loadAll();
+    if (!admin) return;
+    const timer = setInterval(() => {
+      loadDisks().then(rows => { disks = rows; disksFailed = false; }).catch(() => { disks = null; disksFailed = true; });
+    }, 15 * 60 * 1000);
+    return () => clearInterval(timer);
+  });
 
   const memoryUsed = $derived(stats ? stats.memoryTotalBytes - stats.memoryAvailableBytes : 0);
   const network = $derived(
@@ -122,6 +130,8 @@
     </Stat>
   {/if}
 </div>
+
+{#if admin}<Sensors {disks} />{/if}
 
 {#if apps && apps.length}
   <Section title={t("overview-apps")}>

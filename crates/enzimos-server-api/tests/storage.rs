@@ -1191,7 +1191,7 @@ async fn accounts_already_written_turn_restore_and_discard_away() {
 }
 
 #[tokio::test]
-async fn backup_and_mount_controls_require_admin_and_csrf() {
+async fn private_controls_require_admin_and_csrf() {
     let (state, system) = fixture();
     let anna = admin(&state).await;
     let path = "/apps/backup";
@@ -1228,6 +1228,39 @@ async fn backup_and_mount_controls_require_admin_and_csrf() {
     )
     .await;
     let bob = auth_of(&reply);
+    let ssh = "/settings/ssh";
+    for action in ["list", "configure", "add", "remove"] {
+        let body = Some(json!({"action":action}));
+        assert_eq!(
+            send(&state, "POST", ssh, body.clone(), &Auth::default())
+                .await
+                .0,
+            StatusCode::UNAUTHORIZED
+        );
+        for auth in [&bob, &no_token] {
+            assert_eq!(
+                send(&state, "POST", ssh, body.clone(), auth).await.0,
+                StatusCode::FORBIDDEN
+            );
+        }
+    }
+    assert_eq!(
+        send(&state, "GET", "/sensors", None, &bob).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert!(!system.calls().iter().any(|c| matches!(c, Call::Ssh(_))));
+    system.set("ssh", json!({"keys":[]}));
+    let grant = Some(json!({"action":"add","user":"bob","uid":"forged","key":"public"}));
+    assert_eq!(
+        send(&state, "POST", ssh, grant, &anna).await.0,
+        StatusCode::OK
+    );
+    assert!(
+        system
+            .calls()
+            .iter()
+            .any(|c| matches!(c,Call::Ssh(v) if v["uid"].as_str().is_some_and(|id| id.len()==32)))
+    );
     let mounts = "/storage/mounts";
     let profile = Some(json!({"action":"mount","password":"private-test-string"}));
     assert_eq!(
