@@ -91,7 +91,7 @@ impl Journal {
 
     pub(super) fn open_mode(mount: IntentMount, rescue: bool) -> Result<Self> {
         let journal = Self::pin(mount, rescue)?;
-        journal.root.try_lock().map_err(unavailable)?;
+        lock_journal(&journal.root, std::time::Duration::ZERO)?;
         Ok(journal)
     }
 
@@ -100,7 +100,7 @@ impl Journal {
     /// abort an in-progress client upload. Recheck the mount after waiting.
     pub(super) fn for_dispatch(mount: IntentMount) -> Result<Self> {
         let journal = Self::pin(mount, false)?;
-        lock_dispatch(&journal.root, std::time::Duration::from_secs(2))?;
+        lock_journal(&journal.root, std::time::Duration::from_secs(2))?;
         journal.check()?;
         Ok(journal)
     }
@@ -660,7 +660,7 @@ fn rejects_a_fallback_directory_or_a_different_mount() {
     ));
 }
 
-fn lock_dispatch(root: &File, budget: std::time::Duration) -> Result<()> {
+fn lock_journal(root: &File, budget: std::time::Duration) -> Result<()> {
     use std::{
         fs::TryLockError,
         time::{Duration, Instant},
@@ -674,6 +674,9 @@ fn lock_dispatch(root: &File, budget: std::time::Duration) -> Result<()> {
                     Duration::from_millis(10).min(budget.saturating_sub(start.elapsed())),
                 );
             }
+            Err(TryLockError::WouldBlock) => {
+                return Err(unavailable("Smart storage is busy. Try again shortly."));
+            }
             Err(error) => return Err(unavailable(error)),
         }
     }
@@ -686,12 +689,14 @@ fn dispatcher_only_retries_transient_contention_within_budget() {
     let owner = File::open(dir.path()).unwrap();
     let pending = File::open(dir.path()).unwrap();
     owner.try_lock().unwrap();
-    assert!(lock_dispatch(&pending, Duration::ZERO).is_err());
+    let busy = lock_journal(&pending, Duration::ZERO).unwrap_err();
+    assert_eq!(busy.0, "storage-state-unavailable");
+    assert_eq!(busy.1, "Smart storage is busy. Try again shortly.");
     let release = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(20));
         drop(owner);
     });
-    lock_dispatch(&pending, Duration::from_secs(1)).unwrap();
+    lock_journal(&pending, Duration::from_secs(1)).unwrap();
     release.join().unwrap();
     assert!(File::open(dir.path()).unwrap().try_lock().is_err());
 }
