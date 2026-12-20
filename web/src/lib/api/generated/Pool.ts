@@ -39,18 +39,20 @@ vdevs: Array<PoolVdev>,
  */
 activity?: string, 
 /**
- * Whether this pool was created with encryption at rest.
+ * At-rest encryption enabled at creation (ZFS native or Btrfs LUKS2).
  */
 encrypted?: boolean, 
 /**
- * Whether TPM2 automatic unlock is enabled for this encrypted pool.
+ * Whether TPM2 automatic boot unlock is configured for this pool.
  */
 tpmAutoUnlock?: boolean, 
 /**
- * Whether this encrypted pool is currently locked.
+ * True while an encrypted pool is locked and fenced from consumers.
  */
 locked?: boolean, 
 /**
- * Machine-readable reason when `locked` is true.
+ * Machine-readable reason why the pool is locked (`manual-unlock-required`,
+ * `tpm-refused`, `missing-member`, `envelope-missing`, `envelope-corrupt`,
+ * `mount-failed`).
  */
 lockReason?: string, };
