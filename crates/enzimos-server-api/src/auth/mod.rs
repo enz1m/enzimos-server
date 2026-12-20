@@ -1,6 +1,26 @@
 //! Sign-in, sessions, second factor and first-run setup.
 
+pub(crate) mod keys;
 pub mod limiter;
+pub(crate) mod oidc;
+
+pub(crate) const ACCESS_SCHEMA: &str = "
+CREATE TABLE api_keys (
+ id TEXT PRIMARY KEY, digest BLOB NOT NULL UNIQUE,
+ owner INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+ label TEXT NOT NULL, scope TEXT NOT NULL CHECK(scope IN ('read','admin')),
+ expires INTEGER NOT NULL, last_used INTEGER, window INTEGER NOT NULL DEFAULT 0,
+ uses INTEGER NOT NULL DEFAULT 0
+);
+ALTER TABLE sessions ADD COLUMN oidc_role TEXT CHECK(oidc_role IN ('member','admin'));
+CREATE TABLE oidc_config (id INTEGER PRIMARY KEY CHECK(id=1), sealed BLOB NOT NULL);
+CREATE TABLE oidc_links (
+ issuer TEXT NOT NULL, subject TEXT NOT NULL,
+ owner INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+ automatic INTEGER NOT NULL,
+ PRIMARY KEY(issuer,subject)
+);
+";
 pub mod password;
 pub use enzimos_server_system::totp;
 
@@ -38,6 +58,8 @@ const ISSUER: &str = "enzimOS Server";
 
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .merge(keys::routes())
+        .merge(oidc::routes())
         .route("/setup", post(setup))
         .route("/session", get(session))
         .route("/auth/login", post(login))
@@ -117,6 +139,9 @@ impl FromRequestParts<AppState> for SignedIn {
     type Rejection = Error;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self> {
+        if parts.headers.contains_key(header::AUTHORIZATION) {
+            return keys::authenticate(parts, state).await;
+        }
         let token = session_token(&parts.headers).ok_or_else(Error::unauthorized)?;
         let token_hash = sha256(token.as_bytes());
         let now = state.now();
@@ -150,6 +175,20 @@ impl FromRequestParts<AppState> for SignedIn {
                 .await;
         }
         let row = row.0.ok_or_else(Error::unauthorized)?;
+        // An IdP grant must not replace the local recovery path or mint
+        // long-lived credentials independent of provider policy.
+        if row.federated {
+            let path = parts.uri.path();
+            if path.starts_with("/settings/oidc")
+                || path.starts_with("/keys")
+                || (!matches!(parts.method, Method::GET | Method::HEAD)
+                    && (path.starts_with("/accounts")
+                        || path.starts_with("/auth/totp")
+                        || path == "/auth/password"))
+            {
+                return Err(Error::forbidden("Sign in locally to manage credentials"));
+            }
+        }
         if !matches!(parts.method, Method::GET | Method::HEAD) {
             check_same_origin(&parts.headers)?;
             let sent = parts

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import { api } from "../lib/api/client";
   import type { Session } from "../lib/api/generated/Session";
   import { describe } from "../lib/errors";
@@ -16,7 +17,12 @@
   let code = $state("");
   // svelte-ignore state_referenced_locally
   let pending = $state(pendingToken);
-  let error = $state("");
+  let error = $state(new URLSearchParams(location.search).get("sso") === "failed"
+    ? "Single sign-on failed. Try again or use your local account." : "");
+  let sso = $state(false);
+  onMount(() => {
+    void api.signInOptions().then(v => sso = v.enabled).catch(() => {});
+  });
   let busy = $state(false);
 
   async function run(step: () => Promise<void>) {
@@ -53,6 +59,10 @@
 {#if !pending}
   <AuthCard title={t("login-title", { server })}>
     <form onsubmit={signIn}>
+      {#if sso}
+        <Button size="lg" icon="shield" onclick={() => location.assign("/api/v1/auth/oidc/start")}>Continue with single sign-on</Button>
+        <div class="local">Or use a local account</div>
+      {/if}
       <TextField label={t("login-name")} bind:value={name} autocomplete="username" />
       <TextField label={t("login-password")} type="password" bind:value={password} autocomplete="current-password" />
       {#if error}<p class="error" role="alert">{error}</p>{/if}
@@ -74,6 +84,7 @@
 
 <style>
   form { display: flex; flex-direction: column; gap: var(--enz-space-7); }
+  .local { text-align: center; color: var(--enz-text-muted); font-size: var(--enz-text-footnote); }
   .error { margin: 0; color: var(--enz-error); }
   .actions { display: flex; justify-content: flex-end; gap: var(--enz-space-4); margin-top: var(--enz-space-2); }
 </style>

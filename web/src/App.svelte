@@ -6,6 +6,7 @@
   import type { SystemStats } from "./lib/api/generated/SystemStats";
   import { t } from "./lib/i18n";
   import { AppShell, IconButton, Sidebar, Toasts, showToast, type SidebarGroup } from "./lib/ui";
+  import Access from "./lib/settings/Access.svelte";
   import Login from "./pages/Login.svelte";
   import Overview from "./pages/Overview.svelte";
   import Setup from "./pages/Setup.svelte";
@@ -159,6 +160,7 @@
       <Files />
     {:else if page === "users" && !admin}
       <Users account={session.account} admin={false} onchanged={refreshSession} />
+      <Access admin={false} />
     {:else if admin}
       <Workspace {page} account={session.account} {server} onnavigate={go} onaccount={refreshSession} bind:poolTab />
     {/if}

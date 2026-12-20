@@ -566,3 +566,330 @@ async fn the_setup_code_reaches_only_the_console_and_goes_away_after_setup() {
         .unwrap();
     assert!(!shared.exists());
 }
+
+#[tokio::test]
+async fn access_key_scope_use_expiry_revoke_and_limits() {
+    let s = Server::new();
+    let a = s.set_up().await;
+    let create = |scope: &str| json!({"label":"monitor","scope":scope,"days":1});
+    let issued = s.post("/keys", create("read"), &a).await;
+    assert_eq!(issued.status, 200);
+    let secret = issued.json["token"].as_str().unwrap();
+    let bearer = format!("Bearer {secret}");
+    let h = [("authorization", bearer.as_str())];
+    let none = Auth::default();
+    assert_eq!(
+        s.send("GET", "/notifications", None, &none, &h)
+            .await
+            .status,
+        200
+    );
+    assert_eq!(
+        s.send(
+            "POST",
+            "/notifications/read",
+            Some(json!({"upTo":1})),
+            &a,
+            &h
+        )
+        .await
+        .status,
+        403
+    );
+    assert_eq!(s.send("GET", "/session", None, &a, &h).await.status, 403);
+    let list = s.get("/keys", &a).await.json;
+    assert_eq!(list[0]["lastUsed"], s.now());
+    assert!(!list.to_string().contains(secret));
+    let admin = s.post("/keys", create("admin"), &a).await;
+    let token = format!("Bearer {}", admin.json["token"].as_str().unwrap());
+    let ah = [("authorization", token.as_str())];
+    assert_eq!(
+        s.send(
+            "POST",
+            "/notifications/read",
+            Some(json!({"upTo":1})),
+            &none,
+            &ah
+        )
+        .await
+        .status,
+        204
+    );
+    assert_eq!(
+        s.send("POST", "/keys", Some(create("admin")), &none, &ah)
+            .await
+            .status,
+        403
+    );
+    let path = format!("/keys/{}", issued.json["id"].as_str().unwrap());
+    assert_eq!(s.send("DELETE", &path, None, &a, &[]).await.status, 204);
+    assert_eq!(
+        s.send("GET", "/notifications", None, &a, &h).await.status,
+        401
+    );
+    for _ in 0..118 {
+        assert_eq!(
+            s.send("GET", "/notifications", None, &none, &ah)
+                .await
+                .status,
+            200
+        );
+    }
+    assert_eq!(
+        s.send("GET", "/notifications", None, &none, &ah)
+            .await
+            .status,
+        429
+    );
+    s.advance(61);
+    assert_eq!(
+        s.send("GET", "/notifications", None, &none, &ah)
+            .await
+            .status,
+        200
+    );
+    s.advance(86400);
+    assert_eq!(
+        s.send("GET", "/notifications", None, &none, &ah)
+            .await
+            .status,
+        401
+    );
+    let audit = s
+        .state
+        .store
+        .run(|db| store::audit_actions(db))
+        .await
+        .unwrap();
+    assert!(audit.iter().any(|(a, _)| a.starts_with("api-key-revoke")));
+    assert!(!format!("{audit:?}").contains(secret));
+    println!("ACCESS_KEY_OK");
+}
+
+#[tokio::test]
+async fn access_key_cannot_outgrow_or_cross_accounts() {
+    let s = Server::new();
+    let admin = s.set_up().await;
+    let hash = s.state.hasher.hash(PASSWORD.into()).await.unwrap();
+    s.state
+        .store
+        .run(move |db| {
+            store::insert_account(db, "ben", enzimos_server_protocol::Role::Member, &hash, 0)
+        })
+        .await
+        .unwrap();
+    let member = signed_in(&s.login("ben", PASSWORD).await);
+    let body = |scope: &str| json!({"label":"test","scope":scope,"days":30});
+    assert_eq!(s.post("/keys", body("admin"), &member).await.status, 403);
+    let key = s.post("/keys", body("read"), &member).await.json;
+    assert_eq!(s.get("/keys", &admin).await.json, json!([]));
+    let path = format!("/keys/{}", key["id"].as_str().unwrap());
+    assert_eq!(s.send("DELETE", &path, None, &admin, &[]).await.status, 404);
+    let token = format!("Bearer {}", key["token"].as_str().unwrap());
+    assert_eq!(
+        s.send(
+            "GET",
+            "/settings",
+            None,
+            &Auth::default(),
+            &[("authorization", &token)]
+        )
+        .await
+        .status,
+        403
+    );
+}
+
+fn provider(auto: bool) -> Value {
+    json!({"issuer":"https://id.example.test:9444","origin":"https://tower.local","clientId":"dashboard","secret":"guest-only","scopes":"openid profile groups","claim":"groups","adminValue":"ops","memberValue":"team","autoCreate":auto,"links":[{"subject":"user-a","account":"anna"}]})
+}
+#[tokio::test]
+async fn oidc_configuration_is_private_and_opt_in() {
+    let s = Server::new();
+    let a = s.set_up().await;
+    assert_eq!(
+        s.get("/auth/oidc", &Auth::default()).await.json["enabled"],
+        false
+    );
+    assert_eq!(s.get("/settings/oidc", &Auth::default()).await.status, 401);
+    let mut invalid = provider(false);
+    invalid["issuer"] = json!("http://example.test");
+    assert_eq!(
+        s.send("PUT", "/settings/oidc", Some(invalid), &a, &[])
+            .await
+            .status,
+        400
+    );
+    assert_eq!(
+        s.send("PUT", "/settings/oidc", Some(provider(false)), &a, &[])
+            .await
+            .status,
+        204
+    );
+    assert!(
+        !s.get("/settings/oidc", &a)
+            .await
+            .json
+            .to_string()
+            .contains("guest-only")
+    );
+    assert_eq!(
+        s.get("/auth/oidc", &Auth::default()).await.json["enabled"],
+        true
+    );
+    let bytes: Vec<u8> = s
+        .state
+        .store
+        .run(|db| Ok(db.query_row("SELECT sealed FROM oidc_config", [], |r| r.get(0))?))
+        .await
+        .unwrap();
+    assert!(!bytes.windows(10).any(|w| w == b"guest-only"));
+    assert_eq!(
+        s.send("PUT", "/settings/oidc", Some(Value::Null), &a, &[])
+            .await
+            .status,
+        204
+    );
+    assert_eq!(s.login("anna", PASSWORD).await.status, 200);
+}
+
+fn provider_get(url: &str) -> Option<String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .max_redirects(0)
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                .build(),
+        )
+        .build()
+        .into();
+    agent
+        .get(url)
+        .call()
+        .ok()?
+        .headers()
+        .get("location")?
+        .to_str()
+        .ok()
+        .map(str::to_owned)
+}
+
+#[tokio::test]
+#[ignore = "requires isolated KVM identity provider"]
+async fn oidc_guest() {
+    let s = Server::new();
+    let admin = s.set_up().await;
+    let none = Auth::default();
+    assert_eq!(
+        s.send("PUT", "/settings/oidc", Some(provider(false)), &admin, &[])
+            .await
+            .status,
+        204
+    );
+    let mut previous_admin = String::new();
+    for mode in [
+        "nonce",
+        "iss",
+        "aud",
+        "signature",
+        "expiry",
+        "unknown",
+        "unmapped",
+        "ok",
+        "member",
+        "auto",
+    ] {
+        if mode == "auto" {
+            assert_eq!(
+                s.send("PUT", "/settings/oidc", Some(provider(true)), &admin, &[])
+                    .await
+                    .status,
+                204
+            );
+        }
+        let start = s.get("/auth/oidc/start", &none).await;
+        assert_eq!(start.status, 303, "start {}", start.json);
+        let location = start.headers["location"].to_str().unwrap();
+        assert!(location.contains("code_challenge_method=S256"));
+        let cookie = start.headers["set-cookie"]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        let test = if mode == "auto" { "unknown" } else { mode };
+        let redirect = provider_get(&format!("{location}&test={test}")).expect("authorization");
+        let path = redirect.strip_prefix("https://tower.local/api/v1").unwrap();
+        let h = [("cookie", cookie)];
+        let wrong = path.replace("state=", "state=changed");
+        assert_eq!(
+            s.send("GET", &wrong, None, &none, &h).await.headers["location"],
+            "/?sso=failed"
+        );
+        assert_eq!(s.get(path, &none).await.headers["location"], "/?sso=failed");
+        let callback = s.send("GET", path, None, &none, &h).await;
+        assert_eq!(
+            s.send("GET", path, None, &none, &h).await.headers["location"],
+            "/?sso=failed"
+        );
+        if !matches!(mode, "ok" | "member" | "auto") {
+            assert_eq!(callback.headers["location"], "/?sso=failed", "{mode}");
+            continue;
+        }
+        assert_eq!(callback.headers["location"], "/", "{mode}");
+        let session = callback
+            .headers
+            .get_all("set-cookie")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .find(|s| s.starts_with(COOKIE))
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        let auth = [("cookie", session)];
+        if mode == "ok" {
+            previous_admin = session.to_owned();
+        } else if mode == "member" {
+            let old = [("cookie", previous_admin.as_str())];
+            assert_eq!(
+                s.send("GET", "/session", None, &none, &old).await.status,
+                401
+            );
+            assert_eq!(s.get("/keys", &admin).await.status, 200);
+        }
+        assert_eq!(s.send("GET", "/keys", None, &none, &auth).await.status, 403);
+        let view = s.send("GET", "/session", None, &none, &auth).await.json;
+        assert_eq!(
+            view["account"]["role"],
+            if mode == "member" { "member" } else { "admin" }
+        );
+        assert_eq!(view["account"]["name"] == "anna", mode != "auto");
+        assert_eq!(
+            s.send("GET", "/settings/oidc", None, &none, &auth)
+                .await
+                .status,
+            403
+        );
+        if mode == "auto" {
+            assert_eq!(
+                s.send("PUT", "/settings/oidc", Some(provider(false)), &admin, &[])
+                    .await
+                    .status,
+                204
+            );
+            assert_eq!(
+                s.send("GET", "/session", None, &none, &auth).await.status,
+                401
+            );
+        }
+        println!("OIDC_OK {mode}");
+    }
+    let _ = provider_get("https://id.example.test:9444/stop");
+    assert_eq!(
+        s.get("/auth/oidc/start", &none).await.headers["location"],
+        "/?sso=failed"
+    );
+    assert_eq!(s.login("anna", PASSWORD).await.status, 200);
+    println!("LOCAL_FALLBACK_OK");
+}

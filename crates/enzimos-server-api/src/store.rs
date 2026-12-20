@@ -11,7 +11,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::{Error, Result};
 
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 
 const SCHEMA: &str = "
 CREATE TABLE accounts (
@@ -139,6 +139,7 @@ pub struct AccountRow {
 /// A session row joined with its account.
 #[derive(Debug, Clone)]
 pub struct SessionRow {
+    pub federated: bool,
     pub account: AccountRow,
     pub csrf_token: String,
     pub created_at: i64,
@@ -219,7 +220,7 @@ impl Store {
         let upgrade_3 = format!(
             "{SCHEMA_3} INSERT INTO settings (key, value) VALUES ('{CLEAR_SHARE_LOGINS}', '1');"
         );
-        let steps: [(i64, &str); 7] = [
+        let steps: [(i64, &str); 8] = [
             (1, SCHEMA),
             (2, SCHEMA_2),
             (3, &upgrade_3),
@@ -230,6 +231,7 @@ impl Store {
                 7,
                 "CREATE TRIGGER immutable_uid BEFORE UPDATE OF uid128 ON accounts BEGIN SELECT RAISE(ABORT, 'immutable account identity'); END;",
             ),
+            (8, crate::auth::ACCESS_SCHEMA),
         ];
         for (to, sql) in steps {
             if version < to {
@@ -683,18 +685,35 @@ pub fn insert_session(
 pub fn session(conn: &Connection, token_hash: &[u8; 32]) -> Result<Option<SessionRow>> {
     let row = conn
         .query_row(
-            "SELECT s.csrf_token, s.created_at, s.last_seen, s.account_id FROM sessions s WHERE s.token_hash = ?1",
+            "SELECT s.csrf_token, s.created_at, s.last_seen, s.account_id, s.oidc_role
+             FROM sessions s WHERE s.token_hash = ?1",
             [&token_hash[..]],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)),
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                ))
+            },
         )
         .optional()?;
-    let Some((csrf_token, created_at, last_seen, account_id)) = row else {
+    let Some((csrf_token, created_at, last_seen, account_id, oidc_role)) = row else {
         return Ok(None);
     };
-    let Some(account) = account_by_id(conn, account_id)? else {
+    let Some(mut account) = account_by_id(conn, account_id)? else {
         return Ok(None);
     };
+    if let Some(role) = &oidc_role {
+        account.role = if role == "admin" {
+            Role::Admin
+        } else {
+            Role::Member
+        };
+    }
     Ok(Some(SessionRow {
+        federated: oidc_role.is_some(),
         account,
         csrf_token,
         created_at,

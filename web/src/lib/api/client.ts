@@ -92,7 +92,23 @@ export type DashboardCertificate = {
   nextRetry: number;
 };
 
+export type ApiKey = {
+  id: string; label: string; scope: "read" | "admin"; expires: number; lastUsed: number | null;
+};
+export type Provider = {
+  issuer: string; origin: string; clientId: string; secret: string; scopes: string;
+  claim: string; adminValue: string; memberValue: string; autoCreate: boolean;
+  links: { subject: string; account: string }[];
+};
+
 export const api = {
+  keys: () => request<ApiKey[]>("GET", "/keys"),
+  createKey: (label: string, scope: string, days: number) =>
+    request<{ token: string }>("POST", "/keys", { label, scope, days }),
+  revokeKey: (id: string) => request<void>("DELETE", "/keys/" + encodeURIComponent(id)),
+  oidc: () => request<Provider | null>("GET", "/settings/oidc"),
+  saveOidc: (config: Provider | null) => request<void>("PUT", "/settings/oidc", config),
+  signInOptions: () => request<{ enabled: boolean }>("GET", "/auth/oidc"),
   ssh: <T>(action: string, params: object = {}) => request<T>("POST", "/settings/ssh", { ...params, action }),
   sensors: () => request<Sensor[]>("GET", "/sensors"),
   certificate: () => request<DashboardCertificate>("GET", "/settings/certificate"),

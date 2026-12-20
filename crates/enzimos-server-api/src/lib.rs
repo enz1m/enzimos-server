@@ -103,6 +103,8 @@ type Pending = HashMap<String, (i64, i64, u32)>;
 /// State shared by every request.
 #[derive(Clone)]
 pub struct AppState {
+    pub(crate) oidc_flows: Arc<Mutex<auth::oidc::Flows>>,
+    pub(crate) access_limits: Arc<auth::keys::Limits>,
     pub store: Store,
     pub hasher: Hasher,
     pub limiter: Arc<Limiter>,
@@ -174,6 +176,8 @@ impl AppState {
             store,
             hasher,
             limiter: Arc::default(),
+            access_limits: Arc::default(),
+            oidc_flows: Arc::default(),
             pending: Arc::default(),
             setup_token: Arc::new(Mutex::new(None)),
             restoring: Arc::default(),
@@ -208,6 +212,8 @@ impl AppState {
             store: Store::in_memory().expect("in-memory database"),
             hasher: Hasher::for_tests(),
             limiter: Arc::default(),
+            access_limits: Arc::default(),
+            oidc_flows: Arc::default(),
             pending: Arc::default(),
             setup_token: Arc::new(Mutex::new(Some("test-setup-code".into()))),
             restoring: Arc::default(),
