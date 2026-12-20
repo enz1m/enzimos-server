@@ -131,7 +131,16 @@ fn convert(file: &File, format: &str, path: &str, out: &str, capacity: u64) -> R
             .env_clear()
             .args([
                 "--die-with-parent",
-                "--unshare-all",
+                // The root service must bind the pinned input through a
+                // private library directory and open host zvol devices.
+                // A new user namespace loses those host permissions before
+                // bwrap sets up the mounts. Isolate the other namespaces
+                // explicitly and drop every capability before qemu-img.
+                "--unshare-pid",
+                "--unshare-ipc",
+                "--unshare-net",
+                "--unshare-uts",
+                "--unshare-cgroup-try",
                 "--new-session",
                 "--cap-drop",
                 "ALL",
@@ -249,6 +258,12 @@ mod tests {
     #[ignore = "requires isolated VM with bubblewrap and qemu-img"]
     fn guest_disk_conversion() {
         let tmp = tempfile::tempdir().unwrap();
+        // A service-owned library is inaccessible to namespaced root.
+        // Keep the outer temporary directory private to this test.
+        let library = tempfile::tempdir_in(tmp.path()).unwrap();
+        if nix::unistd::Uid::effective().is_root() {
+            std::os::unix::fs::chown(library.path(), Some(65534), Some(65534)).unwrap();
+        }
         std::fs::write(tmp.path().join("source"), vec![77; 1048576]).unwrap();
         let q = |a: &[&str]| {
             assert!(
@@ -262,7 +277,9 @@ mod tests {
         };
         for format in ["raw", "vmdk", "vhdx", "qcow2"] {
             q(&["convert", "-f", "raw", "-O", format, "source", format]);
-            let file = File::open(tmp.path().join(format)).unwrap();
+            let image = library.path().join(format);
+            std::fs::rename(tmp.path().join(format), &image).unwrap();
+            let file = File::open(image).unwrap();
             q(&["create", "-f", "qcow2", "dest", "2M"]);
             let dest = tmp.path().join("dest");
             assert!(convert(&file, format, dest.to_str().unwrap(), "qcow2", 512).is_err());
