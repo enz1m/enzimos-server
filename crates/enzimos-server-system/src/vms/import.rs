@@ -200,6 +200,11 @@ fn convert(file: &File, format: &str, path: &str, out: &str, capacity: u64) -> R
                 "--ro-bind",
                 "/usr/lib",
                 "/usr/lib",
+                // The service umask makes bwrap-created parents private.
+                // Let the converter traverse this sandbox-only directory.
+                "--chmod",
+                "0755",
+                "/usr",
                 "--symlink",
                 "usr/lib",
                 "/lib",
