@@ -113,6 +113,8 @@ fn open_serial(name: &str, uuid: &str) -> Result<OwnedFd, Error> {
     if device()? != before {
         return Err(failed("serial port changed"));
     }
+    // The advisory lock follows the open file description across the D-Bus handoff.
+    tty.try_lock().map_err(|_| failed("serial port busy"))?;
     let mut mode = termios::tcgetattr(&tty).map_err(failed)?;
     termios::cfmakeraw(&mut mode);
     termios::tcsetattr(&tty, SetArg::TCSANOW, &mode).map_err(failed)?;
@@ -207,9 +209,15 @@ impl Console {
         #[zbus(connection)] connection: &zbus::Connection,
         name: String,
     ) -> Result<Vec<u8>, Error> {
+        static CAPTURES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
         self.authorize(header, connection).await?;
+        let slot = tokio::time::timeout(std::time::Duration::from_secs(4), CAPTURES.acquire())
+            .await
+            .map_err(|_| failed("capture busy"))?
+            .map_err(failed)?;
         let vms = self.vms.clone();
         tokio::task::spawn_blocking(move || {
+            let _slot = slot;
             let (config, _) = vms.find(&name).map_err(|r| Error::Refused(r.to_string()))?;
             cached_capture(&name, &config.uuid)
         })
@@ -231,43 +239,50 @@ pub trait ServerVms {
 }
 
 fn cached_capture(name: &str, uuid: &str) -> Result<Vec<u8>, Error> {
+    shared_capture(format!("{name}:{uuid}"), || capture(name))
+}
+
+fn shared_capture(
+    key: String,
+    take: impl FnOnce() -> Result<Vec<u8>, Error>,
+) -> Result<Vec<u8>, Error> {
     use std::{
         collections::HashMap,
-        sync::{LazyLock, Mutex},
+        sync::{LazyLock, Mutex, OnceLock},
         time::{Duration, Instant},
     };
     struct Entry {
         at: Instant,
-        png: Option<Vec<u8>>,
+        png: OnceLock<Option<Vec<u8>>>,
     }
-    static CACHE: LazyLock<Mutex<HashMap<String, Entry>>> = LazyLock::new(Mutex::default);
-    static CAPTURES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    static CACHE: LazyLock<Mutex<HashMap<String, Arc<Entry>>>> = LazyLock::new(Mutex::default);
     let mut cache = CACHE.lock().expect("screenshot cache");
-    cache.retain(|_, entry| entry.at.elapsed() < Duration::from_secs(4));
-    let key = format!("{name}:{uuid}");
-    if let Some(entry) = cache.get(&key) {
-        return entry
-            .png
-            .clone()
-            .ok_or_else(|| failed("screen unavailable"));
-    }
-    if cache.len() >= 64 {
-        return Err(failed("too many captures"));
-    }
-    let _slot = CAPTURES.try_acquire().map_err(|_| failed("capture busy"))?;
-    cache.insert(
-        key.clone(),
-        Entry {
+    cache.retain(|_, entry| {
+        entry.png.get().is_none() || entry.at.elapsed() < Duration::from_secs(4)
+    });
+    let entry = if let Some(entry) = cache.get(&key) {
+        entry.clone()
+    } else {
+        if cache.len() >= 64 {
+            return Err(failed("too many captures"));
+        }
+        let entry = Arc::new(Entry {
             at: Instant::now(),
-            png: None,
-        },
-    );
+            png: OnceLock::new(),
+        });
+        cache.insert(key, entry.clone());
+        entry
+    };
     drop(cache);
-    let png = capture(name)?;
-    if let Some(entry) = CACHE.lock().expect("screenshot cache").get_mut(&key) {
-        entry.png = Some(png.clone());
-    }
-    Ok(png)
+    entry
+        .png
+        .get_or_init(|| {
+            take()
+                .inspect_err(|e| tracing::debug!(%e,"capture failed"))
+                .ok()
+        })
+        .clone()
+        .ok_or_else(|| failed("screen unavailable"))
 }
 
 #[cfg(test)]
@@ -285,6 +300,21 @@ mod tests {
         ] {
             assert!(serial_device(&bad, "abc").is_none());
         }
+    }
+
+    #[test]
+    fn concurrent_previews_share_one_capture() {
+        let (started, wait) = std::sync::mpsc::channel();
+        let first = std::thread::spawn(move || {
+            shared_capture("shared".into(), || {
+                started.send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(30));
+                Ok(vec![1, 2, 3])
+            })
+        });
+        wait.recv().unwrap();
+        let second = shared_capture("shared".into(), || panic!("duplicate capture")).unwrap();
+        assert_eq!(first.join().unwrap().unwrap(), second);
     }
 
     #[test]
