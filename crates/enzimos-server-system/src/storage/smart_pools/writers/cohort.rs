@@ -744,10 +744,11 @@ impl Cohort {
     }
 }
 
-pub fn shutdown(mount: IntentMount) {
+pub fn shutdown(mount: IntentMount) -> Vec<String> {
+    let mut clean = Vec::new();
     let mut by_pool: BTreeMap<String, Vec<Arc<Cohort>>> = BTreeMap::new();
     {
-        let Ok(pools) = POOLS.lock() else { return };
+        let Ok(pools) = POOLS.lock() else { return clean };
         for ((pool, _area), cohort) in &pools.active {
             by_pool
                 .entry(pool.clone())
@@ -762,11 +763,14 @@ pub fn shutdown(mount: IntentMount) {
                 %e,
                 "Smart writer clean shutdown incomplete; all durable epochs preserved for offline verification"
             );
+        } else {
+            clean.push(pool);
         }
     }
     if let Err(e) = super::super::parity::session::shutdown(mount) {
         tracing::warn!(%e,"parity session close incomplete");
     }
+    clean
 }
 
 fn growth_check(pool: &str, l: &Layout, a: &super::Area) -> Result<()> {

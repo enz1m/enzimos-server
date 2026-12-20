@@ -13,6 +13,7 @@ pub mod catalogue;
 pub mod containers;
 pub mod custom;
 pub mod runtime;
+mod resume;
 
 use std::collections::BTreeMap;
 use std::io::Read;

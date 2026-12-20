@@ -31,6 +31,7 @@ check "Smart withdrawal runs before classic Docker stops" grep -Fx After=docker.
 echo "{\"data-root\":\"/srv/pools/smart-0123456789abcdef01234567/docker\"}" >/etc/docker/daemon.json
 "$g" /tmp/smart
 check "Smart Docker shutdown avoids circular wait" test ! -e "/tmp/smart/$order"
+check "Docker waits for its Smart mount" grep -Fx ConditionPathIsMountPoint=/srv/pools/smart-0123456789abcdef01234567 /tmp/smart/docker.service.d/50-enzimos-home.conf
 unlink /etc/docker/daemon.json
 check "sysusers" systemd-sysusers
 check "tmpfiles" systemd-tmpfiles --create /usr/lib/tmpfiles.d/enzimos-server.conf

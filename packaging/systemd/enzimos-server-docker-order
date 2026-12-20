@@ -7,7 +7,13 @@ config=/etc/docker/daemon.json
 [[ -f $config ]] || exit 0
 root=$(jq -er '."data-root" | strings' "$config") || exit 0
 [[ $root =~ ^/srv/pools/[^/]+/docker$ ]] || exit 0
-[[ $root =~ ^/srv/pools/smart-[0-9a-f]{24}/docker$ ]] && exit 0
+if [[ $root =~ ^/srv/pools/smart-[0-9a-f]{24}/docker$ ]]; then
+    # The empty alias is not a Docker data root. Start the engine only once
+    # the writer has published the private bind mount.
+    mkdir -p "$1/docker.service.d"
+    printf '[Unit]\nConditionPathIsMountPoint=%s\n' "${root%/docker}" >"$1/docker.service.d/50-enzimos-home.conf"
+    exit 0
+fi
 dir=$1/enzimos-server-system.service.d
 mkdir -p "$dir"
 printf '[Unit]\nAfter=docker.service\n' >"$dir/50-enzimos-docker-order.conf"

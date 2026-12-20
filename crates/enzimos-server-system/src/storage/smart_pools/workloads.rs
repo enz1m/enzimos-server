@@ -228,6 +228,14 @@ fn active() -> Vec<Home> {
         .collect()
 }
 
+pub(crate) fn admitted() -> BTreeMap<String, String> {
+    active()
+        .into_iter()
+        .filter(|h| h.verified())
+        .map(|h| (h.name, h.pool))
+        .collect()
+}
+
 const RESERVE: writers::budget::Charge = writers::budget::Charge {
     data: 64 << 20,
     metadata: 16 << 20,

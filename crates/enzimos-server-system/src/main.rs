@@ -556,7 +556,8 @@ async fn main() -> ExitCode {
         let apps = apps.clone();
         tokio::task::spawn_blocking(move || {
             apps::guard_host_ports(&apps);
-            update::finish_start(|id| apps.start(id));
+            apps.resume_smart();
+            update::finish_start(|id| apps.start_checked(id));
         });
     }
     if state_dir == std::path::Path::new("/var/lib/enzimos-server-system") {
@@ -689,7 +690,7 @@ async fn main() -> ExitCode {
     }
     if let Some(mount) = smart_mount_shutdown {
         let _ = tokio::task::spawn_blocking(move || {
-            enzimos_server_system::storage::smart_pools::writers::cohort::shutdown(mount);
+            apps.shutdown_smart(mount);
         })
         .await;
     }
