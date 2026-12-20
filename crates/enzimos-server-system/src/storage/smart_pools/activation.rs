@@ -1194,13 +1194,15 @@ impl Store {
                     }
                 }
             }
+            let mut active_layout = layout.clone();
+            let mut active_tip = self.history(pool).ok().and_then(|h| h.tip().cloned());
             let fmjob_path = format!("pools/{pool}/fast-mirror-create-job");
             if self.journal.exists(&fmjob_path)?
-                && let Some(fmjob) = self
+                && let Some(mut fmjob) = self
                     .journal
                     .single::<Option<super::ssd_tier::FastMirrorCreateJob>>(&fmjob_path)?
             {
-                let committed = layout
+                let committed = active_layout
                     .fast_mirrors
                     .iter()
                     .any(|f| f.home_id == fmjob.home_id);
@@ -1213,22 +1215,93 @@ impl Store {
                     self.journal
                         .replace(&fmjob_path, &None::<super::ssd_tier::FastMirrorCreateJob>)?;
                 } else {
-                    tracing::warn!(
-                        pool,
-                        home = %fmjob.home_id,
-                        "cleaning up uncommitted FastMirrorCreateJob via guard.rs"
-                    );
-                    if super::ssd_tier::teardown_aborted_fast_mirror(pool, &fmjob, &layout).is_ok()
-                    {
-                        self.journal
-                            .replace(&fmjob_path, &None::<super::ssd_tier::FastMirrorCreateJob>)?;
+                    let all_present = fmjob
+                        .ssd_side
+                        .iter()
+                        .chain(fmjob.hdd_side.iter())
+                        .all(|g| active_layout.members.iter().any(|m| &m.records_guid == g));
+                    if all_present {
+                        tracing::info!(
+                            pool,
+                            home = %fmjob.home_id,
+                            phase = ?fmjob.phase,
+                            "resuming in-progress FastMirrorCreateJob at boot"
+                        );
+                        match super::ssd_tier::provision_fast_mirror_home(
+                            pool,
+                            &mut fmjob,
+                            &active_layout.members,
+                            |j| self.journal.replace(&fmjob_path, &Some(j)),
+                        ) {
+                            Ok(prov) => {
+                                let mut next = active_layout.clone();
+                                let fs_uuid = prov.record.fs_uuid.clone();
+                                next.fast_mirrors.push(prov.record);
+                                next.folders.push(super::Folder {
+                                    previous_versions: None,
+                                    snapshots: vec![],
+                                    retained_from: None,
+                                    id: fmjob.folder_id.clone(),
+                                    name: fmjob.folder_name.clone(),
+                                    area: fs_uuid,
+                                    subvolume_id: prov.subvolume_id,
+                                    subvolume_uuid: prov.subvolume_uuid,
+                                    grants: vec![],
+                                    retained_until: None,
+                                });
+                                let disks_res: Result<Vec<super::media::RecordDisk>> = next
+                                    .members
+                                    .iter()
+                                    .cloned()
+                                    .map(super::media::RecordDisk::open)
+                                    .collect();
+                                if let Ok(disks) = disks_res {
+                                    let resume_digest = super::records::digest(
+                                        format!("resume-fm-create:{}:{}", pool, fmjob.home_id)
+                                            .as_bytes(),
+                                    );
+                                    if let Ok(r) = self.commit_layout(
+                                        pool,
+                                        active_tip.as_ref(),
+                                        enzimos_server_protocol::SmartOperation::SmartFolderCreate,
+                                        &resume_digest,
+                                        &next,
+                                        &disks,
+                                    ) {
+                                        active_layout = next;
+                                        active_tip = Some(r);
+                                        self.journal.replace(
+                                            &fmjob_path,
+                                            &None::<super::ssd_tier::FastMirrorCreateJob>,
+                                        )?;
+                                        tracing::info!(
+                                            pool,
+                                            home = %fmjob.home_id,
+                                            "resumed and committed FastMirrorCreateJob at boot"
+                                        );
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                tracing::warn!(
+                                    pool,
+                                    home = %fmjob.home_id,
+                                    error = %e,
+                                    "failed to resume FastMirrorCreateJob at boot; preserving job for retry"
+                                );
+                            }
+                        }
+                    } else {
+                        tracing::warn!(
+                            pool,
+                            home = %fmjob.home_id,
+                            "deferring FastMirrorCreateJob resume until all member disks are present"
+                        );
                     }
                 }
             }
             // M-C1b (Blockers #2, #3, #4, #5, #6): reconcile cache jobs & orphaned ledger charges
             // BEFORE ordinary Stage D cache assembly so interrupted attach/detach never strands a pool!
-            let mut active_layout = layout.clone();
-            let mut active_tip = self.history(pool).ok().and_then(|h| h.tip().cloned());
 
             // Single unified origin access/RO policy for ALL Stage D cache & detach-recovery mount paths:
             // - Parity origins MUST pass explicit admission, Ready/Frozen state, AND parity geometry verification

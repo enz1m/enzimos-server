@@ -444,7 +444,7 @@
               name: folderLabel,
               ssdSide,
               hddSide,
-              ...(initialSizeBytes ? { sideBytes: initialSizeBytes } : {}),
+              ...(!automaticParity && initialSizeBytes ? { sideBytes: initialSizeBytes } : {}),
             },
             (msg) => (message = msg),
           );

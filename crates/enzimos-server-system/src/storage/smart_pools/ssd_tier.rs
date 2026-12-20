@@ -364,6 +364,10 @@ pub struct FastMirrorCreateJob {
     #[serde(default)]
     pub subvolume_uuid: Option<String>,
     #[serde(default)]
+    pub ssd_progress: Option<super::parity::ZeroProofProgress>,
+    #[serde(default)]
+    pub hdd_progress: Option<super::parity::ZeroProofProgress>,
+    #[serde(default)]
     pub decided: bool,
 }
 
@@ -1045,6 +1049,40 @@ fn fast_mirror_side_md_path(pool: &str, home_id: &str, side: &str) -> String {
     format!("/dev/md/ezfm-{p8}-{h8}-{side}0")
 }
 
+fn fast_mirror_fs_label(home_id: &str) -> String {
+    format!("ezfm-{}", &home_id[..home_id.len().min(12)])
+}
+
+/// Pure probe classifier for FastMirror boot-resume after a crash between `mkfs.btrfs`
+/// and persisting `job.fs_uuid`. Adopts an existing Btrfs filesystem ONLY if its label
+/// matches this job and its UUID is valid; refuses foreign/corrupt filesystems fail-closed.
+fn classify_fast_mirror_fs_probe(
+    fs_type: Option<&str>,
+    fs_uuid: Option<&str>,
+    expected_label: &str,
+    actual_label: Option<&str>,
+) -> Result<Option<String>> {
+    match fs_type.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Ok(None),
+        Some("btrfs") => {
+            let uuid = fs_uuid
+                .map(str::trim)
+                .filter(|s| super::records::guid(s))
+                .ok_or_else(|| {
+                    invalid("FastMirror btrfs probe found invalid UUID; manual recovery required")
+                })?;
+            require(
+                actual_label.map(str::trim) == Some(expected_label),
+                "existing btrfs filesystem on FastMirror md device does not match this job; manual recovery required",
+            )?;
+            Ok(Some(uuid.to_owned()))
+        }
+        Some(other) => Err(invalid(format!(
+            "unexpected filesystem '{other}' on FastMirror md device; manual recovery required"
+        ))),
+    }
+}
+
 /// Output of `provision_fast_mirror_home` needed to commit canonical `FastMirrorRecord` + `Folder`.
 pub struct ProvisionedFastMirror {
     pub record: FastMirrorRecord,
@@ -1053,37 +1091,51 @@ pub struct ProvisionedFastMirror {
     pub mount_dir: String,
 }
 
-/// Provision a Stage C FastMirror home on real Linux devices:
-/// 1. Allocate job-tagged linear LVs on each SSD and HDD member via `linux::mutate_pv`.
-/// 2. Optionally stripe multi-disk sides via `md` RAID0 (preserving one-VG-per-disk).
-/// 3. Format & open journaled `dm-integrity` on both sides, flush, and O_DIRECT zero-prove.
-/// 4. Verify equal exported sector ranges, create `md` RAID1 (`--bitmap=internal`,
-///    `--write-mostly` on HDD side, `write_behind == 0`).
-/// 5. `mkfs.btrfs -d single -m dup`, mount privately, create folder subvolume, and sync.
+/// Provision or resume a Stage C FastMirror home on real Linux devices:
+/// 1. Allocate (or reuse on resume) job-tagged linear LVs on each SSD and HDD member via `linux::mutate_pv`.
+/// 2. Optionally stripe multi-disk sides via `md` RAID0 (`--data-offset=4096K`, preserving one-VG-per-disk),
+///    guaranteeing equal backing sector counts across symmetric and asymmetric side counts.
+/// 3. Format & open journaled `dm-integrity` on both sides, flush, and run resumable 1 GiB-chunk
+///    O_DIRECT zero-proof persisting progress to `@storage-intents`.
+/// 4. Verify equal exported sector ranges, persist `exported_sectors`, create (or assemble on resume)
+///    `md` RAID1 (`--bitmap=internal`, `--write-mostly` on HDD side, `write_behind == 0`).
+/// 5. `mkfs.btrfs -d single -m dup -O block-group-tree,squota`, mount privately, create folder subvolume, and sync.
 pub fn provision_fast_mirror_home(
     pool: &str,
-    job: &FastMirrorCreateJob,
+    job: &mut FastMirrorCreateJob,
     members: &[super::Member],
+    mut on_job: impl FnMut(&FastMirrorCreateJob) -> Result<()>,
 ) -> Result<ProvisionedFastMirror> {
     require(
         !job.ssd_side.is_empty() && !job.hdd_side.is_empty(),
         "FastMirror requires non-empty SSD and HDD sides",
     )?;
     let lv_name = fast_mirror_lv_name(&job.home_id);
-    let ssd_leg_bytes = job.side_bytes.div_ceil(job.ssd_side.len() as u64);
-    let hdd_leg_bytes = job.side_bytes.div_ceil(job.hdd_side.len() as u64);
-    let align = super::placement::EXTENT;
-    let ssd_leg_bytes = ssd_leg_bytes.div_ceil(align) * align;
-    let hdd_leg_bytes = hdd_leg_bytes.div_ceil(align) * align;
+    let (_aligned_side, ssd_leg_bytes, hdd_leg_bytes) = super::preview::fast_mirror_leg_bytes(
+        job.side_bytes,
+        job.ssd_side.len(),
+        job.hdd_side.len(),
+    )
+    .ok_or_else(|| {
+        invalid("FastMirror sideBytes must be an extent-aligned size within supported bounds")
+    })?;
 
-    let mut ssd_lvs = Vec::with_capacity(job.ssd_side.len());
-    for g in &job.ssd_side {
+    let ensure_lv = |g: &str, leg_bytes: u64, side_label: &str| -> Result<String> {
         let m = members
             .iter()
-            .find(|m| &m.records_guid == g)
-            .ok_or_else(|| invalid(format!("unknown FastMirror SSD member {g}")))?;
+            .find(|m| m.records_guid == g)
+            .ok_or_else(|| invalid(format!("unknown FastMirror {side_label} member {g}")))?;
         let vg_name = super::provision::vg(pool, m);
-        let size_arg = format!("{ssd_leg_bytes}B");
+        let lv_path = format!("/dev/{vg_name}/{lv_name}");
+        if Path::new(&lv_path).try_exists().map_err(unavailable)? {
+            let tags = super::linux::lvm("lvs", &["--noheadings", "-o", "lv_tags", &lv_path])?;
+            require(
+                tags.split(',').any(|t| t.trim() == job.lv_tag),
+                &format!("refusing to reuse unexplained pre-existing FastMirror LV '{lv_path}'"),
+            )?;
+            return Ok(lv_path);
+        }
+        let size_arg = format!("{leg_bytes}B");
         super::linux::mutate_pv(
             m,
             "lvcreate",
@@ -1104,46 +1156,37 @@ pub fn provision_fast_mirror_home(
                 &vg_name,
             ],
         )?;
-        ssd_lvs.push(format!("/dev/{vg_name}/{lv_name}"));
+        Ok(lv_path)
+    };
+
+    let mut ssd_lvs = Vec::with_capacity(job.ssd_side.len());
+    for g in &job.ssd_side {
+        ssd_lvs.push(ensure_lv(g, ssd_leg_bytes, "SSD")?);
     }
 
     let mut hdd_lvs = Vec::with_capacity(job.hdd_side.len());
     for g in &job.hdd_side {
-        let m = members
-            .iter()
-            .find(|m| &m.records_guid == g)
-            .ok_or_else(|| invalid(format!("unknown FastMirror HDD member {g}")))?;
-        let vg_name = super::provision::vg(pool, m);
-        let size_arg = format!("{hdd_leg_bytes}B");
-        super::linux::mutate_pv(
-            m,
-            "lvcreate",
-            &[
-                "-y",
-                "-W",
-                "y",
-                "-Z",
-                "y",
-                "--addtag",
-                "enz_lv",
-                "--addtag",
-                &job.lv_tag,
-                "-n",
-                &lv_name,
-                "-L",
-                &size_arg,
-                &vg_name,
-            ],
-        )?;
-        hdd_lvs.push(format!("/dev/{vg_name}/{lv_name}"));
+        hdd_lvs.push(ensure_lv(g, hdd_leg_bytes, "HDD")?);
     }
 
-    // Build backing block device per side (single LV or md RAID0 over >=2 LVs)
-    let ssd_backing = if ssd_lvs.len() == 1 {
-        ssd_lvs[0].clone()
-    } else {
-        let r0 = fast_mirror_side_md_path(pool, &job.home_id, "s");
-        let n_str = ssd_lvs.len().to_string();
+    let ensure_side_backing = |lvs: &[String], side_tag: &str| -> Result<String> {
+        if lvs.len() == 1 {
+            return Ok(lvs[0].clone());
+        }
+        let r0 = fast_mirror_side_md_path(pool, &job.home_id, side_tag);
+        if Path::new(&r0).try_exists().map_err(unavailable)? {
+            return Ok(r0);
+        }
+        // On resume after reboot, try assembling the existing RAID0 from the job's LVs first.
+        let mut assemble_args: Vec<String> = vec!["--assemble".into(), r0.clone()];
+        assemble_args.extend(lvs.iter().cloned());
+        let assemble_refs: Vec<&str> = assemble_args.iter().map(String::as_str).collect();
+        if super::linux::command("mdadm", &assemble_refs).is_ok()
+            && Path::new(&r0).try_exists().map_err(unavailable)?
+        {
+            return Ok(r0);
+        }
+        let n_str = lvs.len().to_string();
         let mut args = vec![
             "--create".into(),
             r0.clone(),
@@ -1152,75 +1195,203 @@ pub fn provision_fast_mirror_home(
             "--level=0".into(),
             format!("--raid-devices={n_str}"),
             "--chunk=128".into(),
+            "--data-offset=4096K".into(),
         ];
-        args.extend(ssd_lvs.iter().cloned());
+        args.extend(lvs.iter().cloned());
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         super::linux::command("mdadm", &refs)?;
-        r0
-    };
-    let hdd_backing = if hdd_lvs.len() == 1 {
-        hdd_lvs[0].clone()
-    } else {
-        let r0 = fast_mirror_side_md_path(pool, &job.home_id, "h");
-        let n_str = hdd_lvs.len().to_string();
-        let mut args = vec![
-            "--create".into(),
-            r0.clone(),
-            "--run".into(),
-            "--metadata=1.2".into(),
-            "--level=0".into(),
-            format!("--raid-devices={n_str}"),
-            "--chunk=128".into(),
-        ];
-        args.extend(hdd_lvs.iter().cloned());
-        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        super::linux::command("mdadm", &refs)?;
-        r0
+        Ok(r0)
     };
 
-    // Format & open journaled dm-integrity on both sides + O_DIRECT full zero-proof
+    let ssd_backing = ensure_side_backing(&ssd_lvs, "s")?;
+    let hdd_backing = ensure_side_backing(&hdd_lvs, "h")?;
+
+    let ssd_backing_sectors: u64 = super::linux::command("blockdev", &["--getsz", &ssd_backing])?
+        .trim()
+        .parse()
+        .map_err(|_| invalid("unreadable SSD backing sector count"))?;
+    let hdd_backing_sectors: u64 = super::linux::command("blockdev", &["--getsz", &hdd_backing])?
+        .trim()
+        .parse()
+        .map_err(|_| invalid("unreadable HDD backing sector count"))?;
+    require(
+        ssd_backing_sectors > 0 && ssd_backing_sectors == hdd_backing_sectors,
+        &format!(
+            "FastMirror backing devices must have equal sector counts (ssd={ssd_backing_sectors}, hdd={hdd_backing_sectors})"
+        ),
+    )?;
+
+    if job.phase == FastMirrorCreatePhase::Allocating {
+        job.phase = FastMirrorCreatePhase::Formatting;
+        on_job(job)?;
+    }
+
+    // Format (if not already formatted & persisted) and open journaled dm-integrity on both sides.
     let j_bytes = (u64::from(job.journal_mib) << 20).to_string();
     let ssd_int = fast_mirror_integrity_name(pool, &job.home_id, "ssd");
     let hdd_int = fast_mirror_integrity_name(pool, &job.home_id, "hdd");
-    for (backing, name) in [(&ssd_backing, &ssd_int), (&hdd_backing, &hdd_int)] {
-        super::linux::command(
-            "integritysetup",
-            &[
-                "format",
-                "--batch-mode",
-                "--integrity",
-                "crc32c",
-                "--sector-size",
-                "4096",
-                "--journal-size",
-                &j_bytes,
-                backing,
-            ],
-        )?;
-        super::linux::command("blockdev", &["--flushbufs", backing])?;
-        super::linux::command(
-            "integritysetup",
-            &["open", "--buffer-sectors", "128", backing, name],
-        )?;
-    }
-
     let ssd_map = format!("/dev/mapper/{ssd_int}");
     let hdd_map = format!("/dev/mapper/{hdd_int}");
-    let ssd_sectors = verify_zero_readback_o_direct(&ssd_map)?;
-    let hdd_sectors = verify_zero_readback_o_direct(&hdd_map)?;
 
-    // Create md RAID1 with --write-mostly on HDD side, --bitmap=internal, write_behind=0
-    let md_path = fast_mirror_md_path(pool, &job.home_id);
-    let md_args = build_fast_mirror_create_args(
-        &md_path,
-        &ssd_map,
-        &hdd_map,
-        ssd_sectors,
-        hdd_sectors,
-        true,
+    let format_or_open = |backing: &str,
+                          name: &str,
+                          map_path: &str,
+                          existing: &mut Option<super::parity::ZeroProofProgress>|
+     -> Result<bool> {
+        let already_formatted = existing.as_ref().is_some_and(|p| p.size_bytes > 0);
+        if !already_formatted {
+            if Path::new(map_path).try_exists().map_err(unavailable)? {
+                super::linux::command("integritysetup", &["close", name])?;
+            }
+            super::linux::command(
+                "integritysetup",
+                &[
+                    "format",
+                    "--batch-mode",
+                    "--integrity",
+                    "crc32c",
+                    "--sector-size",
+                    "4096",
+                    "--journal-size",
+                    &j_bytes,
+                    backing,
+                ],
+            )?;
+            super::linux::command("blockdev", &["--flushbufs", backing])?;
+        }
+        if !Path::new(map_path).try_exists().map_err(unavailable)? {
+            super::linux::command(
+                "integritysetup",
+                &["open", "--buffer-sectors", "128", backing, name],
+            )?;
+        }
+        if !already_formatted {
+            let size_bytes: u64 = super::linux::command("blockdev", &["--getsize64", map_path])?
+                .trim()
+                .parse()
+                .map_err(|_| invalid(format!("unreadable integrity size on {map_path}")))?;
+            *existing = Some(super::parity::ZeroProofProgress {
+                lv_uuid: backing.to_owned(),
+                dm_uuid: name.to_owned(),
+                size_bytes,
+                next_offset: 0,
+                verified: false,
+            });
+            return Ok(true);
+        }
+        Ok(false)
+    };
+
+    if format_or_open(&ssd_backing, &ssd_int, &ssd_map, &mut job.ssd_progress)? {
+        on_job(job)?;
+    }
+    if format_or_open(&hdd_backing, &hdd_int, &hdd_map, &mut job.hdd_progress)? {
+        on_job(job)?;
+    }
+
+    if job.phase == FastMirrorCreatePhase::Formatting {
+        job.phase = FastMirrorCreatePhase::Verifying;
+        on_job(job)?;
+    }
+
+    // Resumable 1 GiB-chunk O_DIRECT zero-proof on both sides.
+    let mut ssd_prog = job
+        .ssd_progress
+        .clone()
+        .unwrap_or(super::parity::ZeroProofProgress {
+            lv_uuid: ssd_backing.clone(),
+            dm_uuid: ssd_int.clone(),
+            size_bytes: 0,
+            next_offset: 0,
+            verified: false,
+        });
+    if !ssd_prog.verified {
+        super::parity::verify_zero_odirect_ranged(
+            &ssd_map,
+            &mut ssd_prog,
+            super::parity::ZERO_PROOF_RANGE_BYTES,
+            |p| {
+                job.ssd_progress = Some(p.clone());
+                on_job(job)
+            },
+        )?;
+        job.ssd_progress = Some(ssd_prog.clone());
+        on_job(job)?;
+    }
+
+    let mut hdd_prog = job
+        .hdd_progress
+        .clone()
+        .unwrap_or(super::parity::ZeroProofProgress {
+            lv_uuid: hdd_backing.clone(),
+            dm_uuid: hdd_int.clone(),
+            size_bytes: 0,
+            next_offset: 0,
+            verified: false,
+        });
+    if !hdd_prog.verified {
+        super::parity::verify_zero_odirect_ranged(
+            &hdd_map,
+            &mut hdd_prog,
+            super::parity::ZERO_PROOF_RANGE_BYTES,
+            |p| {
+                job.hdd_progress = Some(p.clone());
+                on_job(job)
+            },
+        )?;
+        job.hdd_progress = Some(hdd_prog.clone());
+        on_job(job)?;
+    }
+
+    let ssd_sectors: u64 = super::linux::command("blockdev", &["--getsz", &ssd_map])?
+        .trim()
+        .parse()
+        .map_err(|_| invalid("unreadable SSD integrity sector count"))?;
+    let hdd_sectors: u64 = super::linux::command("blockdev", &["--getsz", &hdd_map])?
+        .trim()
+        .parse()
+        .map_err(|_| invalid("unreadable HDD integrity sector count"))?;
+    require(
+        ssd_sectors > 0 && ssd_sectors == hdd_sectors,
+        &format!(
+            "FastMirror sides must have equal exported data ranges (ssd={ssd_sectors}, hdd={hdd_sectors})"
+        ),
     )?;
-    let md_refs: Vec<&str> = md_args.iter().map(String::as_str).collect();
-    super::linux::command("mdadm", &md_refs)?;
+    if job.exported_sectors != Some(ssd_sectors) || job.phase == FastMirrorCreatePhase::Verifying {
+        job.exported_sectors = Some(ssd_sectors);
+        job.phase = FastMirrorCreatePhase::Assembling;
+        on_job(job)?;
+    }
+
+    // Create (or assemble on resume) md RAID1 with --write-mostly on HDD side, --bitmap=internal, write_behind=0.
+    let md_path = fast_mirror_md_path(pool, &job.home_id);
+    if !Path::new(&md_path).try_exists().map_err(unavailable)? {
+        let mut assembled = false;
+        if let Some(ref want_uuid) = job.md_uuid {
+            let uuid_arg = format!("--uuid={want_uuid}");
+            if super::linux::command(
+                "mdadm",
+                &["--assemble", &md_path, &uuid_arg, &ssd_map, &hdd_map],
+            )
+            .is_ok()
+                && Path::new(&md_path).try_exists().map_err(unavailable)?
+            {
+                assembled = true;
+            }
+        }
+        if !assembled {
+            let md_args = build_fast_mirror_create_args(
+                &md_path,
+                &ssd_map,
+                &hdd_map,
+                ssd_sectors,
+                hdd_sectors,
+                true,
+            )?;
+            let md_refs: Vec<&str> = md_args.iter().map(String::as_str).collect();
+            super::linux::command("mdadm", &md_refs)?;
+        }
+    }
 
     // Verify runtime write_behind == 0 and capture md UUID
     let real_md = std::fs::canonicalize(&md_path).map_err(unavailable)?;
@@ -1245,34 +1416,86 @@ pub fn provision_fast_mirror_home(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| unavailable("missing MD_UUID on FastMirror array"))?
         .to_owned();
+    if job.md_uuid.as_deref() != Some(md_uuid.as_str()) {
+        job.md_uuid = Some(md_uuid.clone());
+        on_job(job)?;
+    }
 
-    // Create btrfs (-d single -m dup), mount privately, create folder subvolume
-    super::linux::command("mkfs.btrfs", &["-q", "-d", "single", "-m", "dup", &md_path])?;
-    let fs_uuid = super::linux::command("blkid", &["-s", "UUID", "-o", "value", &md_path])?
-        .trim()
-        .to_owned();
-    require(
-        super::records::guid(&fs_uuid),
-        &format!("invalid FastMirror btrfs UUID '{fs_uuid}'"),
-    )?;
+    // Create btrfs (-d single -m dup, block-group-tree, squota) if not already formatted on resume.
+    // Probe blkid first so a power cut between mkfs.btrfs and persisting job.fs_uuid adopts our filesystem cleanly.
+    let fs_label = fast_mirror_fs_label(&job.home_id);
+    let fs_uuid = if let Some(ref existing_fs) = job.fs_uuid {
+        existing_fs.clone()
+    } else {
+        let probed_type =
+            super::linux::command("blkid", &["-s", "TYPE", "-o", "value", &md_path]).ok();
+        let probed_uuid =
+            super::linux::command("blkid", &["-s", "UUID", "-o", "value", &md_path]).ok();
+        let probed_label =
+            super::linux::command("blkid", &["-s", "LABEL", "-o", "value", &md_path]).ok();
+        let adopted = classify_fast_mirror_fs_probe(
+            probed_type.as_deref(),
+            probed_uuid.as_deref(),
+            &fs_label,
+            probed_label.as_deref(),
+        )?;
+        let uuid = if let Some(uuid) = adopted {
+            uuid
+        } else {
+            super::linux::command(
+                "mkfs.btrfs",
+                &[
+                    "-q",
+                    "-L",
+                    &fs_label,
+                    "-O",
+                    "block-group-tree,squota",
+                    "-d",
+                    "single",
+                    "-m",
+                    "dup",
+                    &md_path,
+                ],
+            )?;
+            let uuid = super::linux::command("blkid", &["-s", "UUID", "-o", "value", &md_path])?
+                .trim()
+                .to_owned();
+            require(
+                super::records::guid(&uuid),
+                &format!("invalid FastMirror btrfs UUID '{uuid}'"),
+            )?;
+            uuid
+        };
+        job.fs_uuid = Some(uuid.clone());
+        on_job(job)?;
+        uuid
+    };
     let mount_dir = fast_mirror_mount_path(pool, &job.home_id);
     std::fs::create_dir_all(&mount_dir).map_err(unavailable)?;
-    super::linux::command(
-        "mount",
-        &[
-            "-t",
-            "btrfs",
-            "-o",
-            "nodev,nosuid,noexec",
-            &md_path,
-            &mount_dir,
-        ],
-    )?;
+    if !super::linux::mounted(&mount_dir, &fs_uuid, 5)? {
+        super::linux::command(
+            "mount",
+            &[
+                "-t",
+                "btrfs",
+                "-o",
+                "nodev,nosuid,noexec",
+                &md_path,
+                &mount_dir,
+            ],
+        )?;
+    }
     let subvol_path = format!("{mount_dir}/f{}", job.folder_id);
-    super::linux::command("btrfs", &["subvolume", "create", &subvol_path])?;
-    super::linux::command("btrfs", &["filesystem", "sync", &mount_dir])?;
+    if !Path::new(&subvol_path).try_exists().map_err(unavailable)? {
+        super::linux::command("btrfs", &["subvolume", "create", &subvol_path])?;
+        super::linux::command("btrfs", &["filesystem", "sync", &mount_dir])?;
+    }
     let (subvolume_id, subvolume_uuid) = super::folders::identity(&subvol_path)?
         .ok_or_else(|| invalid("unreadable FastMirror folder subvolume"))?;
+    job.subvolume_id = Some(subvolume_id);
+    job.subvolume_uuid = Some(subvolume_uuid.clone());
+    job.phase = FastMirrorCreatePhase::Committing;
+    on_job(job)?;
 
     Ok(ProvisionedFastMirror {
         record: FastMirrorRecord {
@@ -5632,5 +5855,68 @@ mod tests {
             Some(AuthorityDurability::Durable(d)) if d == &next
         ));
         clear_fast_mirror_authority_latch(pool, home);
+    }
+
+    #[test]
+    fn fast_mirror_create_job_persists_zero_proof_progress_and_exported_sectors() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = super::super::journal::Journal::fixture(dir.path());
+        std::fs::create_dir_all(dir.path().join("pools/p1")).unwrap();
+        let job = FastMirrorCreateJob {
+            pool: "p1".into(),
+            home_id: "h1".into(),
+            folder_id: "f1".into(),
+            folder_name: "FastData".into(),
+            ssd_side: vec!["ssd-1".into(), "ssd-2".into()],
+            hdd_side: vec!["hdd-1".into()],
+            side_bytes: 2u64 << 40,
+            journal_mib: 8,
+            lv_tag: "ezfm-h1".into(),
+            phase: FastMirrorCreatePhase::Verifying,
+            md_uuid: None,
+            fs_uuid: None,
+            exported_sectors: Some(4_294_967_296),
+            subvolume_id: None,
+            subvolume_uuid: None,
+            ssd_progress: Some(super::super::parity::ZeroProofProgress {
+                lv_uuid: "/dev/md/ezfm-p1-h1-s0".into(),
+                dm_uuid: "ezfm-p1-h1-ssd".into(),
+                size_bytes: 2u64 << 40,
+                next_offset: 512u64 << 30,
+                verified: false,
+            }),
+            hdd_progress: None,
+            decided: false,
+        };
+        journal
+            .replace("pools/p1/fast-mirror-create-job", &Some(&job))
+            .unwrap();
+        let loaded: Option<FastMirrorCreateJob> =
+            journal.single("pools/p1/fast-mirror-create-job").unwrap();
+        assert_eq!(loaded.as_ref(), Some(&job));
+        assert_eq!(loaded.unwrap().exported_sectors, Some(4_294_967_296));
+    }
+
+    #[test]
+    fn fast_mirror_fs_probe_adopts_matching_btrfs_and_refuses_foreign() {
+        let lbl = fast_mirror_fs_label("abcdef0123456789");
+        let valid_uuid = "11111111-2222-3333-4444-555555555555";
+        assert_eq!(
+            classify_fast_mirror_fs_probe(None, None, &lbl, None).unwrap(),
+            None
+        );
+        assert_eq!(
+            classify_fast_mirror_fs_probe(Some("btrfs"), Some(valid_uuid), &lbl, Some(&lbl))
+                .unwrap(),
+            Some(valid_uuid.to_owned())
+        );
+        assert!(
+            classify_fast_mirror_fs_probe(Some("btrfs"), Some(valid_uuid), &lbl, Some("other"))
+                .is_err()
+        );
+        assert!(
+            classify_fast_mirror_fs_probe(Some("ext4"), Some(valid_uuid), &lbl, Some(&lbl))
+                .is_err()
+        );
     }
 }

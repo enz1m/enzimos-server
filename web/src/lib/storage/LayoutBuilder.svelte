@@ -125,7 +125,9 @@
     }),
   );
 
-  const automatic = $derived(mode === "create" && policy.recipe.kind === "parity" && useAvailable);
+  const automatic = $derived(
+    mode === "create" && (policy.recipe.kind === "parity" || policy.recipe.kind === "fastMirror") && useAvailable,
+  );
   const isUnchanged = $derived(
     mode === "change" && currentFolder != null && policiesEqual(policy, currentFolder.policy),
   );
@@ -200,7 +202,11 @@
     if (mode !== "create") return false;
     const members = preview.participatingMembers;
     if (needsNewAllocation) return needsNewAllocation(policy, members);
-    return policy.recipe.kind === "single" || policy.recipe.kind === "parity";
+    return (
+      policy.recipe.kind === "single" ||
+      policy.recipe.kind === "parity" ||
+      policy.recipe.kind === "fastMirror"
+    );
   });
   const parsedSizeGib = $derived.by(() => {
     if (automatic) return (preview.automaticMemberBytes ?? 0) / 2 ** 30;
@@ -212,7 +218,7 @@
   const initialSizeBytes = $derived(
     showInitialSize && parsedSizeGib != null ? parsedSizeGib * 1024 * 1024 * 1024 : null,
   );
-  const maxSizeGib = 16384;
+  const maxSizeGib = $derived(policy.recipe.kind === "fastMirror" ? 65536 : 16384);
   const sizeError = $derived.by(() => {
     if (!showInitialSize) return "";
     if (automatic && !parsedSizeGib) return "At least 1 GiB must be free on each disk after reserves.";
@@ -222,7 +228,16 @@
     if (parsedSizeGib > maxSizeGib) {
       return policy.recipe.kind === "parity"
         ? "Initial size per disk cannot exceed 16,384 GiB for distributed parity."
-        : "Initial folder size cannot exceed 16,384 GiB.";
+        : policy.recipe.kind === "fastMirror"
+          ? "Fast mirror size cannot exceed 65,536 GiB."
+          : "Initial folder size cannot exceed 16,384 GiB.";
+    }
+    if (policy.recipe.kind === "fastMirror") {
+      const maxAuto = preview.automaticMemberBytes ?? 0;
+      if (!automatic && maxAuto > 0 && initialSizeBytes != null && initialSizeBytes > maxAuto) {
+        return `Selected size (${parsedSizeGib} GiB) exceeds full Fast mirror capacity (${bytes(maxAuto)}).`;
+      }
+      return "";
     }
     const members = preview.participatingMembers;
     const allocs = members
@@ -560,13 +575,19 @@
           <p>This folder will share the existing parity set and its remaining space.</p>
         {/if}
       {/if}
+      {#if mode === "create" && policy.recipe.kind === "fastMirror"}
+        <Switch bind:checked={useAvailable} label="Use full SSD capacity" />
+        {#if automatic && preview.automaticMemberBytes}
+          <p>Fast mirror · {bytes(preview.automaticMemberBytes)} — full capacity of your selected SSDs after reserves.</p>
+        {/if}
+      {/if}
       {#if mode === "create" && policy.scope.mode === "auto" && policy.recipe.kind === "copies"}
         <p>Uses an existing matching area or creates one on the selected disks. The area grows as you write.</p>
       {/if}
       {#if showInitialSize && !automatic}
         <div class="group">
           <TextField
-            label={policy.recipe.kind === "parity" ? "Initial size per disk (GiB)" : "Initial folder size (GiB)"}
+            label={policy.recipe.kind === "parity" ? "Initial size per disk (GiB)" : policy.recipe.kind === "fastMirror" ? "Fast mirror size (GiB)" : "Initial folder size (GiB)"}
             inputmode="numeric"
             bind:value={initialSizeGib}
             placeholder="16"
@@ -574,7 +595,9 @@
               ? preview.valid && preview.participatingMembers.length >= 3 && parsedSizeGib != null && parsedSizeGib >= 1
                 ? `${parsedSizeGib} GiB per disk · ${parsedSizeGib * (preview.participatingMembers.length - 1)} GiB before filesystem and integrity overhead (${preview.participatingMembers.length} disks, 1 disk's worth of distributed parity; max 16,384 GiB per disk).`
                 : "Allocates this size on each chosen disk (1–16,384 GiB per disk; needs at least 3 disks)."
-              : "Allocates a dedicated single-disk area of this size on the chosen disk (1–16,384 GiB)."}
+              : policy.recipe.kind === "fastMirror"
+                ? "Allocates this size on both the SSD and HDD sides (1–65,536 GiB)."
+                : "Allocates a dedicated single-disk area of this size on the chosen disk (1–16,384 GiB)."}
             error={sizeError || undefined}
           />
         </div>

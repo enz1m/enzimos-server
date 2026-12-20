@@ -1404,6 +1404,29 @@ impl Store {
                                 },
                             )?;
                         }
+                        let fmjob_path = format!("pools/{pool}/fast-mirror-create-job");
+                        if self.journal.exists(&fmjob_path)?
+                            && let Some(fmjob) = self.journal.single::<Option<
+                                super::ssd_tier::FastMirrorCreateJob,
+                            >>(
+                                &fmjob_path
+                            )?
+                            && !layout
+                                .fast_mirrors
+                                .iter()
+                                .any(|f| f.home_id == fmjob.home_id)
+                        {
+                            let key = format!("{pool}:{}:fast-mirror", fmjob.home_id);
+                            parity_trial.admit_fast_mirror(
+                                key,
+                                FastMirrorCharge {
+                                    pool: pool.clone(),
+                                    home_id: fmjob.home_id.clone(),
+                                    integrity_mappings: 2,
+                                    journal_mib: fmjob.journal_mib,
+                                },
+                            )?;
+                        }
                         for ca in &layout.cache_attachments {
                             let key = format!("{pool}:{}:cache", ca.home_id);
                             let width = ca.cache_members.len();

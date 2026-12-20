@@ -14,7 +14,98 @@ use std::collections::{BTreeMap, BTreeSet};
 pub use super::parity_capacity::MAX_PARITY_MEMBER_BYTES;
 
 pub const DECIMAL_TB: u64 = 1_000_000_000_000;
-pub const MAX_FAST_MIRROR_SIDE_BYTES: u64 = 1 << 40;
+/// Sanity ceiling per FastMirror side (64 TiB); actual size is bounded by real disk extents.
+pub const MAX_FAST_MIRROR_SIDE_BYTES: u64 = 64 << 40;
+/// Data offset reserved on each leg of a multi-disk `md` RAID0 FastMirror side (4 MiB = 1 LVM extent).
+pub const FAST_MIRROR_RAID0_DATA_OFFSET_BYTES: u64 = 4 << 20;
+
+fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        let t = a % b;
+        a = b;
+        b = t;
+    }
+    a.max(1)
+}
+
+fn lcm_u64(a: u64, b: u64) -> u64 {
+    if a == 0 || b == 0 {
+        return 1;
+    }
+    (a / gcd_u64(a, b)).saturating_mul(b)
+}
+
+/// Maximum total data bytes a FastMirror side can export from its member disks' allocatable bytes.
+///
+/// Multi-disk sides use equal-leg `md` RAID0 with a 4 MiB data offset per leg, so unequal disks
+/// are bounded by the smallest member on that side.
+pub fn fast_mirror_side_max_bytes(allocatable: &[u64]) -> u64 {
+    let n = allocatable.len() as u64;
+    if n == 0 {
+        return 0;
+    }
+    let align = super::placement::EXTENT;
+    let min_disk = allocatable.iter().copied().min().unwrap_or(0);
+    if n == 1 {
+        (min_disk / align) * align
+    } else {
+        let per_leg_data =
+            (min_disk.saturating_sub(FAST_MIRROR_RAID0_DATA_OFFSET_BYTES) / align) * align;
+        per_leg_data.saturating_mul(n)
+    }
+}
+
+/// Compute the automatic full-capacity `side_bytes` for a FastMirror home from the allocatable
+/// bytes on each SSD and HDD member, aligned so both sides divide into exact LVM extents.
+pub fn fast_mirror_auto_side_bytes(ssd_alloc: &[u64], hdd_alloc: &[u64]) -> u64 {
+    let ssd_n = ssd_alloc.len() as u64;
+    let hdd_n = hdd_alloc.len() as u64;
+    if ssd_n == 0 || hdd_n == 0 {
+        return 0;
+    }
+    let raw = fast_mirror_side_max_bytes(ssd_alloc)
+        .min(fast_mirror_side_max_bytes(hdd_alloc))
+        .min(MAX_FAST_MIRROR_SIDE_BYTES);
+    let unit = lcm_u64(ssd_n, hdd_n).saturating_mul(super::placement::EXTENT);
+    let aligned = (raw / unit) * unit;
+    if aligned >= (1 << 30) && (1u64 << 30).is_multiple_of(unit) {
+        (aligned / (1 << 30)) * (1 << 30)
+    } else {
+        aligned
+    }
+}
+
+/// Compute exact aligned `(side_bytes, ssd_lv_bytes, hdd_lv_bytes)` so that both sides export
+/// identical sector counts even when one side is a raw LV and the other is an `md` RAID0.
+pub fn fast_mirror_leg_bytes(
+    side_bytes: u64,
+    ssd_count: usize,
+    hdd_count: usize,
+) -> Option<(u64, u64, u64)> {
+    let ssd_n = ssd_count as u64;
+    let hdd_n = hdd_count as u64;
+    if ssd_n == 0 || hdd_n == 0 {
+        return None;
+    }
+    let unit = lcm_u64(ssd_n, hdd_n).saturating_mul(super::placement::EXTENT);
+    let aligned_side = (side_bytes / unit) * unit;
+    if !((256 << 20)..=MAX_FAST_MIRROR_SIDE_BYTES).contains(&aligned_side) {
+        return None;
+    }
+    let ssd_leg_data = aligned_side / ssd_n;
+    let hdd_leg_data = aligned_side / hdd_n;
+    let ssd_lv = if ssd_n > 1 {
+        ssd_leg_data.saturating_add(FAST_MIRROR_RAID0_DATA_OFFSET_BYTES)
+    } else {
+        ssd_leg_data
+    };
+    let hdd_lv = if hdd_n > 1 {
+        hdd_leg_data.saturating_add(FAST_MIRROR_RAID0_DATA_OFFSET_BYTES)
+    } else {
+        hdd_leg_data
+    };
+    Some((aligned_side, ssd_lv, hdd_lv))
+}
 
 /// Maximum initial size for an Unsafe single-disk folder (16 TiB = 16,384 GiB).
 pub const MAX_UNSAFE_BYTES: u64 = 16u64 << 40;
@@ -481,9 +572,26 @@ pub fn preview(
 
     // Per-1-TB (decimal 10^12 B) modeled allocation & usable capacity
     let k = chosen.len() as u64;
-    let automatic_member_bytes = matches!(policy.recipe, Recipe::Parity { .. }).then(|| {
-        super::parity_capacity::equal_member_bytes(chosen.iter().map(|d| d.allocatable_bytes))
-    });
+    let automatic_member_bytes = match policy.recipe {
+        Recipe::Parity { .. } => Some(super::parity_capacity::equal_member_bytes(
+            chosen.iter().map(|d| d.allocatable_bytes),
+        )),
+        Recipe::FastMirror { .. } => {
+            let ssd_alloc: Vec<u64> = chosen
+                .iter()
+                .filter(|d| fm_ssd_ids.contains(&d.member_guid))
+                .map(|d| d.allocatable_bytes)
+                .collect();
+            let hdd_alloc: Vec<u64> = chosen
+                .iter()
+                .filter(|d| fm_hdd_ids.contains(&d.member_guid))
+                .map(|d| d.allocatable_bytes)
+                .collect();
+            let auto = fast_mirror_auto_side_bytes(&ssd_alloc, &hdd_alloc);
+            (auto >= (256 << 20)).then_some(auto)
+        }
+        _ => None,
+    };
     let (per_tb_each, usable_bytes) = if chosen.is_empty() {
         (0, 0)
     } else {
@@ -528,23 +636,27 @@ pub fn preview(
             }
             Recipe::FastMirror { .. } => {
                 let journal_overhead = u64::from(host.default_journal_mib) << 20;
-                let ssd_cap: u64 = chosen
+                let ssd_alloc: Vec<u64> = chosen
                     .iter()
                     .filter(|d| fm_ssd_ids.contains(&d.member_guid))
-                    .map(|d| {
-                        d.allocatable_bytes
-                            .saturating_sub(journal_overhead.saturating_add(4 << 20))
-                    })
-                    .fold(0u64, u64::saturating_add);
-                let hdd_cap: u64 = chosen
+                    .map(|d| d.allocatable_bytes)
+                    .collect();
+                let hdd_alloc: Vec<u64> = chosen
                     .iter()
                     .filter(|d| fm_hdd_ids.contains(&d.member_guid))
-                    .map(|d| {
-                        d.allocatable_bytes
-                            .saturating_sub(journal_overhead.saturating_add(4 << 20))
-                    })
-                    .fold(0u64, u64::saturating_add);
-                let usable = ssd_cap.min(hdd_cap).saturating_mul(96) / 100;
+                    .map(|d| d.allocatable_bytes)
+                    .collect();
+                let max_side = fast_mirror_side_max_bytes(&ssd_alloc)
+                    .min(fast_mirror_side_max_bytes(&hdd_alloc))
+                    .min(MAX_FAST_MIRROR_SIDE_BYTES);
+                let effective_side = if requested_bytes == 0 {
+                    automatic_member_bytes.unwrap_or(max_side)
+                } else {
+                    requested_bytes.min(max_side)
+                };
+                let after_j =
+                    effective_side.saturating_sub(journal_overhead.saturating_add(4 << 20));
+                let usable = after_j.saturating_mul(96) / 100;
                 (DECIMAL_TB, usable)
             }
             _ => (0, 0),
@@ -1422,5 +1534,37 @@ mod tests {
         assert!(!res.valid);
         assert_eq!(res.failures_tolerated, 0);
         assert!(!res.failure_summary.contains("2 disk failures tolerated"));
+    }
+
+    #[test]
+    fn fast_mirror_uncap_and_unequal_multi_ssd_asymmetric_sizing() {
+        // Unequal SSDs (1 TiB + 2 TiB) must be bounded by min_allocatable * len, never sum.
+        let one_tib = 1u64 << 40;
+        let two_tib = 2u64 << 40;
+        let four_tib = 4u64 << 40;
+        let ssd_max = fast_mirror_side_max_bytes(&[one_tib, two_tib]);
+        let expected_ssd_max = (one_tib - FAST_MIRROR_RAID0_DATA_OFFSET_BYTES) * 2;
+        assert_eq!(ssd_max, expected_ssd_max);
+        assert!(ssd_max > one_tib, "must exceed old 1 TiB cap");
+
+        // Auto side bytes for 2 unequal SSDs (1 TiB + 2 TiB) paired with 3 HDDs (4 TiB each).
+        let auto =
+            fast_mirror_auto_side_bytes(&[one_tib, two_tib], &[four_tib, four_tib, four_tib]);
+        assert!(auto > one_tib, "auto side bytes must exceed 1 TiB");
+        assert!(auto <= expected_ssd_max);
+        let (aligned, ssd_lv, hdd_lv) = fast_mirror_leg_bytes(auto, 2, 3).unwrap();
+        assert_eq!(aligned, auto);
+        assert_eq!((ssd_lv - FAST_MIRROR_RAID0_DATA_OFFSET_BYTES) * 2, aligned);
+        assert_eq!((hdd_lv - FAST_MIRROR_RAID0_DATA_OFFSET_BYTES) * 3, aligned);
+
+        // Asymmetric (1 SSD, 2 HDD) must export identical backing size on both sides.
+        let asym_auto = fast_mirror_auto_side_bytes(&[two_tib], &[two_tib, two_tib]);
+        assert_eq!(asym_auto, two_tib);
+        let (aligned_a, ssd_lv_a, hdd_lv_a) = fast_mirror_leg_bytes(asym_auto, 1, 2).unwrap();
+        assert_eq!(ssd_lv_a, aligned_a);
+        assert_eq!(
+            (hdd_lv_a - FAST_MIRROR_RAID0_DATA_OFFSET_BYTES) * 2,
+            aligned_a
+        );
     }
 }

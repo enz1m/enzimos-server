@@ -754,13 +754,7 @@ impl Operation {
                         .unwrap_or("invalid FastMirror policy"),
                 ));
             }
-            let side_bytes = params["sideBytes"].as_u64().unwrap_or(512 << 20);
-            require(
-                ((256 << 20)..=super::preview::MAX_FAST_MIRROR_SIDE_BYTES).contains(&side_bytes)
-                    && side_bytes.is_multiple_of(super::placement::EXTENT),
-                "FastMirror sideBytes must be an extent-aligned size between 256 MiB and 1,024 GiB",
-            )?;
-            // Finding #4: enforce SSD/HDD media types server-side in Plan.
+            let mut ssd_avail = Vec::with_capacity(ssd_side.len());
             for g in &ssd_side {
                 let m = layout
                     .members
@@ -774,7 +768,14 @@ impl Operation {
                         m.disk.model
                     ),
                 )?;
+                let (_, free) = super::provision::report(id, m)?;
+                let space = super::placement::Space {
+                    free_extents: free,
+                    ..super::provision::blank_space(m)
+                };
+                ssd_avail.push(super::placement::available(&space)? * super::placement::EXTENT);
             }
+            let mut hdd_avail = Vec::with_capacity(hdd_side.len());
             for g in &hdd_side {
                 let m = layout
                     .members
@@ -788,7 +789,38 @@ impl Operation {
                         m.disk.model
                     ),
                 )?;
+                let (_, free) = super::provision::report(id, m)?;
+                let space = super::placement::Space {
+                    free_extents: free,
+                    ..super::provision::blank_space(m)
+                };
+                hdd_avail.push(super::placement::available(&space)? * super::placement::EXTENT);
             }
+            let req_side = params["sideBytes"].as_u64().unwrap_or(0);
+            let side_bytes = if req_side == 0 {
+                super::preview::fast_mirror_auto_side_bytes(&ssd_avail, &hdd_avail)
+            } else {
+                req_side
+            };
+            require(
+                ((256 << 20)..=super::preview::MAX_FAST_MIRROR_SIDE_BYTES).contains(&side_bytes)
+                    && side_bytes.is_multiple_of(super::placement::EXTENT),
+                "FastMirror sideBytes must be an extent-aligned size between 256 MiB and 64 TiB",
+            )?;
+            let (_aligned, ssd_lv_bytes, hdd_lv_bytes) = super::preview::fast_mirror_leg_bytes(
+                side_bytes,
+                ssd_side.len(),
+                hdd_side.len(),
+            )
+            .ok_or_else(|| invalid("invalid FastMirror side size for selected disk counts"))?;
+            require(
+                ssd_avail.iter().all(|&a| a >= ssd_lv_bytes),
+                "not enough free space on one of the selected SSDs (after recovery reserve)",
+            )?;
+            require(
+                hdd_avail.iter().all(|&a| a >= hdd_lv_bytes),
+                "not enough free space on one of the selected HDDs (after recovery reserve)",
+            )?;
             let mut trial = s.admission_ledger()?;
             let j_mib = trial.default_journal_mib;
             trial.admit_fast_mirror(
@@ -2222,14 +2254,7 @@ impl Operation {
                     serde_json::from_value(params["hddSide"].clone()).map_err(invalid)?;
                 let ssd_side = super::policy::validate_raw_members(&raw_ssd)?;
                 let hdd_side = super::policy::validate_raw_members(&raw_hdd)?;
-                let side_bytes = params["sideBytes"].as_u64().unwrap_or(512 << 20);
-                require(
-                    ((256 << 20)..=super::preview::MAX_FAST_MIRROR_SIDE_BYTES)
-                        .contains(&side_bytes)
-                        && side_bytes.is_multiple_of(super::placement::EXTENT),
-                    "FastMirror sideBytes must be an extent-aligned size between 256 MiB and 1,024 GiB",
-                )?;
-                // Finding #4: enforce SSD/HDD media types server-side in Submit.
+                let mut ssd_avail = Vec::with_capacity(ssd_side.len());
                 for g in &ssd_side {
                     let m = layout
                         .members
@@ -2243,7 +2268,14 @@ impl Operation {
                             m.disk.model
                         ),
                     )?;
+                    let (_, free) = super::provision::report(id, m)?;
+                    let space = super::placement::Space {
+                        free_extents: free,
+                        ..super::provision::blank_space(m)
+                    };
+                    ssd_avail.push(super::placement::available(&space)? * super::placement::EXTENT);
                 }
+                let mut hdd_avail = Vec::with_capacity(hdd_side.len());
                 for g in &hdd_side {
                     let m = layout
                         .members
@@ -2257,7 +2289,39 @@ impl Operation {
                             m.disk.model
                         ),
                     )?;
+                    let (_, free) = super::provision::report(id, m)?;
+                    let space = super::placement::Space {
+                        free_extents: free,
+                        ..super::provision::blank_space(m)
+                    };
+                    hdd_avail.push(super::placement::available(&space)? * super::placement::EXTENT);
                 }
+                let req_side = params["sideBytes"].as_u64().unwrap_or(0);
+                let side_bytes = if req_side == 0 {
+                    super::preview::fast_mirror_auto_side_bytes(&ssd_avail, &hdd_avail)
+                } else {
+                    req_side
+                };
+                require(
+                    ((256 << 20)..=super::preview::MAX_FAST_MIRROR_SIDE_BYTES)
+                        .contains(&side_bytes)
+                        && side_bytes.is_multiple_of(super::placement::EXTENT),
+                    "FastMirror sideBytes must be an extent-aligned size between 256 MiB and 64 TiB",
+                )?;
+                let (_aligned, ssd_lv_bytes, hdd_lv_bytes) = super::preview::fast_mirror_leg_bytes(
+                    side_bytes,
+                    ssd_side.len(),
+                    hdd_side.len(),
+                )
+                .ok_or_else(|| invalid("invalid FastMirror side size for selected disk counts"))?;
+                require(
+                    ssd_avail.iter().all(|&a| a >= ssd_lv_bytes),
+                    "not enough free space on one of the selected SSDs (after recovery reserve)",
+                )?;
+                require(
+                    hdd_avail.iter().all(|&a| a >= hdd_lv_bytes),
+                    "not enough free space on one of the selected HDDs (after recovery reserve)",
+                )?;
                 let home_id = super::nonce()?;
                 let folder_id = super::nonce()?;
                 let mut ledger = s.admission_ledger()?;
@@ -2291,21 +2355,20 @@ impl Operation {
                     exported_sectors: None,
                     subvolume_id: None,
                     subvolume_uuid: None,
+                    ssd_progress: None,
+                    hdd_progress: None,
                     decided: false,
                 };
                 s.journal.replace(&fmjob_path, &Some(&fmjob))?;
                 pending_guard.arm(id);
 
                 let prov_res: Result<super::ssd_tier::ProvisionedFastMirror> = (|| {
-                    let p =
-                        super::ssd_tier::provision_fast_mirror_home(id, &fmjob, &layout.members)?;
-                    fmjob.md_uuid = Some(p.record.md_uuid.clone());
-                    fmjob.fs_uuid = Some(p.record.fs_uuid.clone());
-                    fmjob.exported_sectors = Some(p.record.exported_sectors);
-                    fmjob.subvolume_id = Some(p.subvolume_id);
-                    fmjob.subvolume_uuid = Some(p.subvolume_uuid.clone());
-                    fmjob.phase = super::ssd_tier::FastMirrorCreatePhase::Committing;
-                    s.journal.replace(&fmjob_path, &Some(&fmjob))?;
+                    let p = super::ssd_tier::provision_fast_mirror_home(
+                        id,
+                        &mut fmjob,
+                        &layout.members,
+                        |j| s.journal.replace(&fmjob_path, &Some(j)),
+                    )?;
                     super::failpoint("fast-mirror-before-commit")?;
                     Ok(p)
                 })();
