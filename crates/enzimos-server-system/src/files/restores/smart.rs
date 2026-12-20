@@ -1,9 +1,16 @@
-//! Keep the payload anonymous across writer turns. Only the final turn builds
-//! the private directory tree and renames it into the live share.
+//! Build one selected item, including any missing parents, in a private
+//! sibling directory. The only visible change is a no-replace rename.
 use super::*;
 use crate::storage::smart_pools::writers::admission::MAX_PAYLOAD;
 use std::fs::File;
 use std::io::{Read, Write};
+mod cleanup;
+use cleanup::Record;
+pub use cleanup::recover_staged_restores;
+
+// Leave room for both metadata and sync operations in the writer's command budget.
+const BATCH: usize = 8;
+const DIR: i32 = libc::O_DIRECTORY | libc::O_RDONLY;
 
 pub(super) fn restore(
     live: &Place,
@@ -11,8 +18,10 @@ pub(super) fn restore(
     folder: &Folder,
     account: &str,
     job: &Job,
+    state: &StateFiles,
 ) -> Result<Value, Refusal> {
     restore_paths(job, |path| {
+        job.check()?;
         let target = smart_file::Target {
             folder,
             uid: &job.uid,
@@ -21,326 +30,337 @@ pub(super) fn restore(
             relative: path,
             cancelled: job.cancelled.clone(),
         };
-        let mut item = Item::new(path)?;
-        target.editor(
+        let mut item = as_caller(account, from, || Item::new(path, &live.root, &from.root))?;
+        let mut record = Record::new(&target, &item);
+        let journal = state.restore_journal().join(&item.temp);
+        record.save(&journal)?;
+        let result = target.editor(
             |root, ()| {
-                job.check()?;
                 if smart_file::identity(&root)? != smart_file::identity(&live.root)? {
-                    return Err(refuse("request-invalid", "Share changed"));
+                    return Err(changed());
                 }
-                item.step(&root, &from.root, job)
+                item.step(&root, job)
             },
             |turn| loop {
                 job.check()?;
-                if let Some(name) = turn(())? {
-                    return Ok(name);
+                match turn(())? {
+                    Progress::Created(ino) => {
+                        record.inode = Some(ino);
+                        record.save(&journal)?;
+                    }
+                    Progress::More => (),
+                    Progress::Published(path) => return Ok(path),
                 }
             },
-        )
+        );
+        // A cancelled job needs a separate admission for rollback. Never
+        // discard the journal if the pool is fenced or no longer available.
+        item.stack.clear();
+        if result.is_err()
+            && let Err(e) = record.clean(&target, Some(&item.parent))
+        {
+            tracing::warn!(reason=%e.1,"Smart restore cleanup deferred");
+        } else {
+            let _ = std::fs::remove_file(journal);
+        }
+        result
     })
 }
 
+fn changed() -> Refusal {
+    refuse("request-invalid", "Destination folder changed")
+}
+
+enum Progress {
+    Created(u64),
+    More,
+    Published(String),
+}
+
 struct Item {
-    parent: String,
+    path: String,
+    ancestor: String,
+    parent: OwnedFd,
+    temp: String,
+    stage: Option<OwnedFd>,
+    missing: Vec<(String, u32)>,
+    source: OwnedFd,
     name: String,
-    staged: Option<(OwnedFd, Node)>,
+    stack: Vec<Work>,
     ready: bool,
 }
 
 impl Item {
-    fn new(path: &str) -> Result<Self, Refusal> {
-        let (parent, name) = parent_and_name(path)?;
+    fn new(path: &str, live: &OwnedFd, snapshot: &OwnedFd) -> Result<Self, Refusal> {
+        let (prefix, name) = parent_and_name(path)?;
+        let mut parent = open_beneath(live, "", DIR, 0)?;
+        let mut source = open_beneath(snapshot, "", DIR, 0)?;
+        let mut existing = Vec::new();
+        let mut missing = Vec::new();
+        for part in components(&prefix)? {
+            source = open_beneath(&source, part, DIR, 0)?;
+            if missing.is_empty() {
+                match open_beneath(&parent, part, DIR, 0) {
+                    Ok(dir) => {
+                        parent = dir;
+                        existing.push(part);
+                        continue;
+                    }
+                    Err(Refusal("not-found", _)) => (),
+                    Err(e) => return Err(e),
+                }
+            }
+            missing.push((part.to_owned(), fstat(&source)?.st_mode));
+        }
+        if missing.len() > 128 {
+            return Err(refuse("request-invalid", "folder nesting too deep"));
+        }
+        let mut nonce = [0; 16];
+        getrandom(&mut nonce)?;
         Ok(Self {
+            path: path.to_owned(),
+            ancestor: existing.join("/"),
             parent,
+            temp: format!("{STAGE}{}", data_encoding::HEXLOWER.encode(&nonce)),
+            stage: None,
+            missing,
+            source,
             name,
-            staged: None,
+            stack: Vec::new(),
             ready: false,
         })
     }
 
-    fn step(
-        &mut self,
-        live: &OwnedFd,
-        snapshot: &OwnedFd,
-        job: &Job,
-    ) -> Result<Option<String>, Refusal> {
+    fn step(&mut self, live: &OwnedFd, job: &Job) -> Result<Progress, Refusal> {
         job.check()?;
-        if self.staged.is_none() {
-            let from = open_beneath(
-                snapshot,
-                &self.parent,
-                libc::O_DIRECTORY | libc::O_RDONLY,
-                0,
-            )?;
-            let dir = ensure_dirs(live, snapshot, &self.parent)?;
-            let mut count = 0;
-            let tree = Node::prepare(&from, &self.name, &dir, Some(&dir), job, &mut count)?
-                .ok_or_else(|| {
-                    refuse("request-invalid", "only files and folders can be restored")
-                })?;
-            self.staged = Some((dir, tree));
+        let parent = open_beneath(live, &self.ancestor, DIR, 0)?;
+        if smart_file::identity(&parent)? != smart_file::identity(&self.parent)? {
+            return Err(changed());
         }
-        let (original, tree) = self.staged.as_mut().unwrap();
-        let dir = open_beneath(live, &self.parent, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
-        if smart_file::identity(original)? != smart_file::identity(&dir)? {
-            return Err(refuse("request-invalid", "Destination folder changed"));
+        let Some(stage) = &self.stage else {
+            mkdir_mode(&parent, &self.temp, 0o700)?;
+            let dir = open_beneath(&parent, &self.temp, DIR, 0)?;
+            let info = cleanup::private(&dir)?;
+            nix::unistd::fsync(&parent).map_err(errno)?;
+            self.stage = Some(dir);
+            return Ok(Progress::Created(info.st_ino));
+        };
+        let current = open_beneath(&parent, &self.temp, DIR, 0)?;
+        if smart_file::identity(stage)? != smart_file::identity(&current)? {
+            return Err(changed());
         }
-        if !self.ready {
-            let mut budget = MAX_PAYLOAD;
-            self.ready = tree.fill(&dir, job, &mut budget)?;
-            // The final link and rename get their own admission and metadata budget.
-            return Ok(None);
+        cleanup::private(stage)?;
+        if self.ready {
+            let (top, restored) = if let Some((top, _)) = self.missing.first() {
+                (top.clone(), self.path.clone())
+            } else {
+                readable(&parent, &self.name)?;
+                let free = free_name(&parent, &self.name)?;
+                let path = if self.ancestor.is_empty() {
+                    free.clone()
+                } else {
+                    format!("{}/{free}", self.ancestor)
+                };
+                (free, path)
+            };
+            nix::unistd::fsync(stage).map_err(errno)?;
+            job.check()?;
+            rename(stage, "item", &parent, &top)?;
+            unlink_at(&parent, &self.temp, true)?;
+            nix::unistd::fsync(&parent).map_err(errno)?;
+            return Ok(Progress::Published(restored));
         }
-        // Recheck the live name even when a sibling appeared during the copy.
-        readable(&dir, &self.name)?;
-        let free = free_name(&dir, &self.name)?;
-        publish(&dir, &free, |stage| {
-            tree.link(stage, "item", job)?;
-            job.check()
-        })?;
-        Ok(Some(if self.parent.is_empty() {
-            free
-        } else {
-            format!("{}/{free}", self.parent)
-        }))
+        if self.stack.is_empty() {
+            self.stack.push(Work::Begin {
+                out: stage.try_clone().map_err(io)?,
+                index: 0,
+            });
+        }
+        let mut bytes = MAX_PAYLOAD;
+        for _ in 0..BATCH {
+            job.check()?;
+            let Some(work) = self.stack.pop() else {
+                break;
+            };
+            match work {
+                Work::Begin { out, index } => {
+                    let dest = if index == 0 {
+                        "item"
+                    } else if index == self.missing.len() {
+                        &self.name
+                    } else {
+                        &self.missing[index].0
+                    };
+                    if let Some((_, mode)) = self.missing.get(index) {
+                        let child = create_dir(&out, dest, *mode)?;
+                        self.stack
+                            .push(Work::Seal(child.try_clone().map_err(io)?, *mode));
+                        self.stack.push(Work::Begin {
+                            out: child,
+                            index: index + 1,
+                        });
+                    } else {
+                        let existing = self.missing.is_empty().then_some(&parent);
+                        self.stack.push(
+                            start(&self.source, &self.name, &out, dest, existing, job)?
+                                .ok_or_else(|| {
+                                    refuse(
+                                        "request-invalid",
+                                        "only files and folders can be restored",
+                                    )
+                                })?,
+                        );
+                    }
+                }
+                Work::Visit {
+                    source,
+                    mut entries,
+                    out,
+                    existing,
+                    mode,
+                } => {
+                    let Some(entry) = entries.next() else {
+                        self.stack.push(Work::Seal(out, mode));
+                        continue;
+                    };
+                    let entry = entry.map_err(|e| io(e.into()))?;
+                    let name = entry
+                        .file_name()
+                        .to_str()
+                        .map_err(|_| refuse("request-invalid", "invalid file name"))?;
+                    let child = if matches!(name, "." | "..")
+                        || hidden(true, name)
+                        || name.starts_with(UPLOAD_PREFIX)
+                        || name.starts_with(STAGE)
+                    {
+                        None
+                    } else {
+                        start(&source, name, &out, name, existing.as_ref(), job)?
+                    };
+                    self.stack.push(Work::Visit {
+                        source,
+                        entries,
+                        out,
+                        existing,
+                        mode,
+                    });
+                    if let Some(child) = child {
+                        if self.stack.len() > 128 {
+                            return Err(refuse("request-invalid", "folder nesting too deep"));
+                        }
+                        self.stack.push(child);
+                    }
+                }
+                Work::Seal(dir, mode) => {
+                    let mask = fstat(&dir)?.st_mode & mode & 0o770;
+                    nix::sys::stat::fchmod(&dir, Mode::from_bits_truncate(mask)).map_err(errno)?;
+                    nix::unistd::fsync(&dir).map_err(errno)?;
+                }
+                Work::Copy {
+                    mut source,
+                    mut output,
+                    mut left,
+                } => {
+                    let mut buf = vec![0; left.min(1024 * 1024) as usize];
+                    while left > 0 && bytes > 0 {
+                        job.check()?;
+                        let n = buf.len().min(bytes).min(left as usize);
+                        source.read_exact(&mut buf[..n]).map_err(io)?;
+                        job.chunk(stage, n as u64)?;
+                        output.write_all(&buf[..n]).map_err(io)?;
+                        bytes -= n;
+                        left -= n as u64;
+                    }
+                    output.sync_all().map_err(io)?;
+                    if left == 0 {
+                        job.copied();
+                    } else {
+                        self.stack.push(Work::Copy {
+                            source,
+                            output,
+                            left,
+                        });
+                    }
+                    if bytes == 0 {
+                        break;
+                    }
+                }
+            }
+        }
+        self.ready = self.stack.is_empty();
+        Ok(Progress::More)
     }
 }
 
-enum Node {
-    Folder(u32, Vec<(String, Node)>),
-    File {
+enum Work {
+    Begin {
+        out: OwnedFd,
+        index: usize,
+    },
+    Visit {
+        source: OwnedFd,
+        entries: rustix::fs::Dir,
+        out: OwnedFd,
+        existing: Option<OwnedFd>,
+        mode: u32,
+    },
+    Seal(OwnedFd, u32),
+    Copy {
         source: File,
         output: File,
         left: u64,
     },
 }
 
-impl Node {
-    fn prepare(
-        from: &OwnedFd,
-        name: &str,
-        dir: &OwnedFd,
-        existing: Option<&OwnedFd>,
-        job: &Job,
-        count: &mut usize,
-    ) -> Result<Option<Self>, Refusal> {
-        job.check()?;
-        *count += 1;
-        if *count > 16 {
-            return Err(refuse(
-                "request-invalid",
-                "Smart folder restores allow 16 entries per tree. Select smaller groups or use SMB Previous Versions.",
-            ));
-        }
-        let st = stat_at(from, name)?;
-        let current = existing.map(|fd| readable(fd, name)).transpose()?.flatten();
-        if is_file(&st) {
-            let size = st.st_size as u64;
-            job.admit(dir, size)?;
-            let source = open_beneath(from, name, libc::O_RDONLY | libc::O_NOFOLLOW, 0)?;
-            return Ok(Some(Self::File {
-                source: source.into(),
-                output: smart_file::anonymous(dir, st.st_mode)?,
-                left: size,
-            }));
-        }
-        if !is_dir(&st) {
-            return Ok(None);
-        }
-        job.admit(dir, 0)?;
-        let child = match (existing, current) {
-            (Some(fd), Some(info)) if is_dir(&info) => Some(open_beneath(
-                fd,
-                name,
-                libc::O_DIRECTORY | libc::O_RDONLY,
-                0,
-            )?),
+fn create_dir(parent: &OwnedFd, name: &str, mode: u32) -> Result<OwnedFd, Refusal> {
+    mkdir_mode(parent, name, 0o700 | (mode & 0o070))?;
+    open_beneath(parent, name, DIR, 0)
+}
+
+fn start(
+    from: &OwnedFd,
+    name: &str,
+    out: &OwnedFd,
+    dest: &str,
+    existing: Option<&OwnedFd>,
+    job: &Job,
+) -> Result<Option<Work>, Refusal> {
+    let st = stat_at(from, name)?;
+    let current = existing.map(|fd| readable(fd, name)).transpose()?.flatten();
+    if is_file(&st) {
+        let size = st.st_size as u64;
+        job.admit(out, size)?;
+        let source = open_beneath(from, name, libc::O_RDONLY | libc::O_NOFOLLOW, 0)?;
+        let fd = open_beneath(
+            out,
+            dest,
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
+            st.st_mode & 0o660,
+        )?;
+        Ok(Some(Work::Copy {
+            source: source.into(),
+            output: fd.into(),
+            left: size,
+        }))
+    } else if is_dir(&st) {
+        job.admit(out, 0)?;
+        let existing = match (existing, current) {
+            (Some(fd), Some(info)) if is_dir(&info) => Some(open_beneath(fd, name, DIR, 0)?),
             _ => None,
         };
-        let source = open_beneath(from, name, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
-        let mut children = Vec::new();
-        for entry in rustix::fs::Dir::read_from(&source).map_err(|e| io(e.into()))? {
-            let entry = entry.map_err(|e| io(e.into()))?;
-            let inner = entry
-                .file_name()
-                .to_str()
-                .map_err(|_| refuse("request-invalid", "invalid file name"))?;
-            if matches!(inner, "." | "..")
-                || hidden(true, inner)
-                || inner.starts_with(UPLOAD_PREFIX)
-                || inner.starts_with(STAGE)
-            {
-                continue;
-            }
-            if let Some(node) = Self::prepare(&source, inner, dir, child.as_ref(), job, count)? {
-                children.push((inner.to_owned(), node));
-            }
-        }
-        Ok(Some(Self::Folder(st.st_mode, children)))
-    }
-
-    fn fill(&mut self, dir: &OwnedFd, job: &Job, budget: &mut usize) -> Result<bool, Refusal> {
-        match self {
-            Self::Folder(_, children) => {
-                for (_, node) in children {
-                    if !node.fill(dir, job, budget)? {
-                        return Ok(false);
-                    }
-                }
-            }
-            Self::File {
-                source,
-                output,
-                left,
-            } => {
-                if *left == 0 {
-                    return Ok(true);
-                }
-                let mut buf = vec![0; (*left).min(1024 * 1024) as usize];
-                while *left > 0 && *budget > 0 {
-                    job.check()?;
-                    let n = buf.len().min(*budget).min(*left as usize);
-                    source.read_exact(&mut buf[..n]).map_err(io)?;
-                    job.chunk(dir, n as u64)?;
-                    output.write_all(&buf[..n]).map_err(io)?;
-                    *budget -= n;
-                    *left -= n as u64;
-                }
-                output.sync_all().map_err(io)?;
-                if *left > 0 {
-                    return Ok(false);
-                }
-            }
-        }
-        Ok(true)
-    }
-
-    fn link(&self, dir: &OwnedFd, name: &str, job: &Job) -> Result<(), Refusal> {
-        job.check()?;
-        match self {
-            Self::File { output, .. } => {
-                rustix::fs::linkat(output, "", dir, name, rustix::fs::AtFlags::EMPTY_PATH)
-                    .map_err(|e| io(e.into()))?;
-                job.copied();
-            }
-            Self::Folder(mode, children) => {
-                mkdir_mode(dir, name, 0o700 | (mode & 0o070))?;
-                let child = open_beneath(dir, name, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
-                for (inner, node) in children {
-                    node.link(&child, inner, job)?;
-                }
-                let mask = fstat(&child)?.st_mode & mode & 0o770;
-                nix::sys::stat::fchmod(&child, Mode::from_bits_truncate(mask)).map_err(errno)?;
-                nix::unistd::fsync(&child).map_err(errno)?;
-            }
-        }
-        Ok(())
+        let source = open_beneath(from, name, DIR, 0)?;
+        let entries = rustix::fs::Dir::read_from(&source).map_err(|e| io(e.into()))?;
+        Ok(Some(Work::Visit {
+            source,
+            entries,
+            out: create_dir(out, dest, st.st_mode)?,
+            existing,
+            mode: st.st_mode,
+        }))
+    } else {
+        Ok(None)
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::fs;
-
-    fn directory() -> (tempfile::TempDir, OwnedFd) {
-        let temp = tempfile::tempdir().unwrap();
-        let fd = open_root(temp.path().to_str().unwrap()).unwrap();
-        (temp, fd)
-    }
-
-    #[test]
-    fn large_file_uses_bounded_turns_and_never_replaces_a_late_collision() {
-        let (source, snapshot) = directory();
-        let (dest, live) = directory();
-        fs::create_dir(source.path().join("album")).unwrap();
-        let data = vec![42; 2 * MAX_PAYLOAD + 3];
-        let path = "album/video.mp4";
-        fs::write(source.path().join(path), &data).unwrap();
-        let mut item = Item::new(path).unwrap();
-        let job = Job::default();
-        for bytes in [MAX_PAYLOAD, 2 * MAX_PAYLOAD, data.len()] {
-            assert!(item.step(&live, &snapshot, &job).unwrap().is_none());
-            assert_eq!(job.bytes.load(Relaxed), bytes as u64);
-            assert_eq!(fs::read_dir(dest.path().join("album")).unwrap().count(), 0);
-        }
-        fs::write(dest.path().join(path), b"new").unwrap();
-        let restored = item.step(&live, &snapshot, &job).unwrap().unwrap();
-        assert_eq!(restored, "album/video (2).mp4");
-        assert_eq!(fs::read(dest.path().join(restored)).unwrap(), data);
-        assert_eq!(fs::read(dest.path().join(path)).unwrap(), b"new");
-        assert_eq!(job.files.load(Relaxed), 1);
-    }
-
-    #[test]
-    fn folder_shares_one_budget_and_preserves_empty_entries() {
-        let (source, snapshot) = directory();
-        let (dest, live) = directory();
-        fs::create_dir_all(source.path().join("photos/empty")).unwrap();
-        fs::write(source.path().join("photos/blank"), b"").unwrap();
-        for name in ["one", "two"] {
-            fs::write(
-                source.path().join("photos").join(name),
-                vec![3; MAX_PAYLOAD / 2 + 1],
-            )
-            .unwrap();
-        }
-        std::os::unix::fs::symlink("one", source.path().join("photos/link")).unwrap();
-        let job = Job::default();
-        let mut item = Item::new("photos").unwrap();
-        assert!(item.step(&live, &snapshot, &job).unwrap().is_none());
-        assert_eq!(job.bytes.load(Relaxed), MAX_PAYLOAD as u64);
-        assert!(item.step(&live, &snapshot, &job).unwrap().is_none());
-        assert!(!dest.path().join("photos").exists());
-        assert_eq!(
-            item.step(&live, &snapshot, &job).unwrap().as_deref(),
-            Some("photos")
-        );
-        assert_eq!(job.files.load(Relaxed), 3);
-        assert!(dest.path().join("photos/empty").is_dir());
-        assert!(dest.path().join("photos/blank").is_file());
-        assert_eq!(fs::read_dir(dest.path().join("photos")).unwrap().count(), 4);
-        for name in ["one", "two"] {
-            assert_eq!(
-                fs::read(dest.path().join("photos").join(name)).unwrap(),
-                vec![3; MAX_PAYLOAD / 2 + 1]
-            );
-        }
-    }
-
-    #[test]
-    fn cancellation_and_parent_replacement_discard_unpublished_bytes() {
-        let (source, snapshot) = directory();
-        let (dest, live) = directory();
-        fs::create_dir(source.path().join("docs")).unwrap();
-        fs::write(source.path().join("docs/file"), b"private").unwrap();
-        for cancel in [true, false] {
-            let job = Job::default();
-            let mut item = Item::new("docs/file").unwrap();
-            assert!(item.step(&live, &snapshot, &job).unwrap().is_none());
-            if cancel {
-                job.cancelled.store(true, Relaxed);
-            } else {
-                fs::rename(dest.path().join("docs"), dest.path().join("old")).unwrap();
-                fs::create_dir(dest.path().join("docs")).unwrap();
-            }
-            assert!(item.step(&live, &snapshot, &job).is_err());
-            drop(item);
-            assert!(!dest.path().join("docs/file").exists());
-            assert!(!dest.path().join("old/file").exists());
-        }
-    }
-
-    #[test]
-    fn tree_metadata_limit_is_independent_of_payload_size() {
-        let (source, snapshot) = directory();
-        let (dest, live) = directory();
-        fs::create_dir(source.path().join("docs")).unwrap();
-        for i in 0..16 {
-            fs::write(source.path().join(format!("docs/{i}")), b"").unwrap();
-        }
-        let mut item = Item::new("docs").unwrap();
-        assert!(item.step(&live, &snapshot, &Job::default()).is_err());
-        assert_eq!(fs::read_dir(dest.path()).unwrap().count(), 0);
-    }
-}
+mod tests;

@@ -257,6 +257,7 @@ async fn main() -> ExitCode {
         }
     }
     let storage = StateFiles::system();
+    enzimos_server_system::files::recover_staged_restores(&storage);
     let apps = apps::Apps::system(storage.clone());
     let vms = vms::Vms::system(storage.clone());
     let registry = Registry::default()

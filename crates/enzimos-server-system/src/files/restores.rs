@@ -1,4 +1,4 @@
-mod smart;
+pub(super) mod smart;
 use super::*;
 use std::sync::{
     Arc, Mutex,
@@ -145,10 +145,11 @@ pub(super) fn start(
                 let supervisor = std::thread::current();
                 let progress = &worker;
                 let login = &account;
+                let state_ref = &state;
                 let copy = std::thread::Builder::new()
                     .spawn_scoped(scope, move || {
                         let result = if let Some((_, folder)) = &live.share.history {
-                            smart::restore(&live, &from, folder, login, progress)
+                            smart::restore(&live, &from, folder, login, progress, state_ref)
                         } else {
                             restore(live, from, who, progress)
                         };

@@ -260,6 +260,10 @@ impl StateFiles {
         )
     }
 
+    pub(crate) fn restore_journal(&self) -> PathBuf {
+        self.durable.with_file_name("smart-restores")
+    }
+
     pub(super) fn mounts_dir(&self) -> PathBuf {
         self.durable.with_file_name("mounts")
     }
@@ -346,7 +350,7 @@ fn read_checked<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> Result<T
     }
 }
 
-fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), Refusal> {
+pub(crate) fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), Refusal> {
     let fail =
         |e: std::io::Error| Refusal("state-write-failed", format!("{}: {e}", path.display()));
     let dir = path.parent().unwrap_or(Path::new("/"));
