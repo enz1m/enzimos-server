@@ -20,14 +20,33 @@ use enzimos_server_vms::layout::{self, VmPaths};
 
 use crate::operation::Refusal;
 
-/// The marker file in a VM root, holding this server's machine id.
+/// The marker file in a VM root, holding this installation's VM identity.
 pub const ROOT_MARKER: &str = ".enzimos-vm-root";
 
-/// This machine's id, which marks the VM roots it created.
+const OWNER: &str = "var/lib/enzimos-server-system/vm-owner";
+
+/// Legacy roots and rollback journals use the machine ID. Rotate only the
+/// VM identity in the staged root, including for pools currently offline.
+pub(crate) fn retire_roots(root: &Path) -> std::io::Result<()> {
+    std::fs::write(
+        root.join(OWNER),
+        std::fs::read("/proc/sys/kernel/random/uuid")?,
+    )
+}
+
+fn owner(root: &Path) -> String {
+    match std::fs::read_to_string(root.join(OWNER)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::read_to_string(root.join("etc/machine-id"))
+        }
+        result => result,
+    }
+    .map(|s| s.trim().to_owned())
+    .unwrap_or_default()
+}
+
 pub fn machine_id() -> String {
-    std::fs::read_to_string("/etc/machine-id")
-        .map(|s| s.trim().to_owned())
-        .unwrap_or_default()
+    owner(Path::new("/"))
 }
 
 /// Why `path` cannot be trusted, if it cannot: it must exist as `dir` says,
@@ -258,7 +277,14 @@ pub fn stamp(dir: &Path, mode: u32, gid: u32) -> Result<(), Refusal> {
         .mode(0o600)
         .open(&aside)
         .map_err(fail)?;
-    std::io::Write::write_all(&mut f, machine_id().as_bytes()).map_err(fail)?;
+    let id = machine_id();
+    if id.is_empty() {
+        return Err(Refusal(
+            "state-write-failed",
+            "VM identity unavailable".into(),
+        ));
+    }
+    std::io::Write::write_all(&mut f, id.as_bytes()).map_err(fail)?;
     f.sync_all().map_err(fail)?;
     std::fs::rename(&aside, &marker).map_err(fail)?;
     sync_dir(dir).map_err(fail)
@@ -524,6 +550,24 @@ mod tests {
         );
     }
 
+    #[test]
+    fn reset_retires_offline_vm_roots_and_rollback_journals() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        std::fs::create_dir_all(root.join(OWNER).parent().unwrap()).unwrap();
+        std::fs::create_dir(root.join("etc")).unwrap();
+        std::fs::write(root.join("etc/machine-id"), "legacy").unwrap();
+        assert_eq!(owner(root), "legacy");
+        retire_roots(root).unwrap();
+        let first = owner(root);
+        assert!(!first.is_empty() && first != "legacy");
+        retire_roots(root).unwrap();
+        assert_ne!(owner(root), first);
+        assert_eq!(
+            std::fs::read_to_string(root.join("etc/machine-id")).unwrap(),
+            "legacy"
+        );
+    }
     #[test]
     fn imported_content_loses_its_marker_before_anything_changes() {
         let d = tempfile::tempdir().unwrap();

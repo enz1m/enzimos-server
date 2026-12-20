@@ -68,6 +68,13 @@ fn prepare(root: &Path, smart: bool) -> Result<(), Refusal> {
     if system.join("update").try_exists().map_err(failed)? {
         retain(&system.join("update"), &["installed.json"]).map_err(failed)?;
     }
+    crate::vms::trust::retire_roots(root).map_err(failed)?;
+    // Remove libvirt's persistent domains and autostart links, leaving
+    // network definitions and the pool's disk images alone.
+    let domains = root.join("etc/libvirt/qemu");
+    if domains.try_exists().map_err(failed)? {
+        retain(&domains, &["networks"]).map_err(failed)?;
+    }
     for path in [
         "etc/samba/smb.conf",
         "etc/avahi/services/enzimos-server-smb.service",
@@ -154,7 +161,7 @@ pub(crate) fn request(
         "erased": [
             "accounts, sessions, alerts and dashboard history",
             "SSH and VPN keys, TLS certificates and device pairings",
-            "app and virtual machine configuration, automation scripts and credentials",
+            "app configuration, active VM definitions and autostart, automation scripts and credentials",
             "network profiles, time zone, UPS, power and maintenance settings",
             "share permissions, Smart Pool account grants, network exports and remote mount credentials",
             "custom update source and system restore point"
@@ -162,7 +169,7 @@ pub(crate) fn request(
         "kept": [
             "server name, installed system, Secure Boot and disk unlock keys",
             "storage pools, Smart Pools and their folders, pool keys, datasets, share definitions and data",
-            "app data and virtual disks on storage pools",
+            "app data and virtual disks on storage pools; old VM configurations require manual import",
             "system logs and automation audit history"
         ],
         "smartPools":smart,
@@ -307,7 +314,7 @@ mod tests {
             api.join("boot"),
             system.join("pool-keys"),
             system.join("apps"),
-            root.join("etc"),
+            root.join("etc/libvirt/qemu/networks"),
         ] {
             fs::create_dir_all(path).unwrap();
         }
@@ -318,7 +325,11 @@ mod tests {
             "pools":[{"name":"tank","kind":"btrfs","layout":"single","disks":["one"],"datasets":["tank/docs"]}],
             "shares":[{"name":"docs","path":"/srv/pools/tank/docs","source":"tank/docs","readOnly":false,"access":[{"user":"owner","level":"read"}]}]
         })).unwrap()).unwrap();
+        fs::write(root.join("etc/libvirt/qemu/old.xml"), "old").unwrap();
         prepare(root, true).unwrap();
+        assert!(!root.join("etc/libvirt/qemu/old.xml").exists());
+        assert!(root.join("etc/libvirt/qemu/networks").exists());
+        assert!(system.join("vm-owner").exists());
         assert_eq!(fs::read(root.join(MARKER)).unwrap(), b"smart");
         let data = StateFiles::new(state, root.join("runtime"))
             .durable_checked()
