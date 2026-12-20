@@ -461,6 +461,11 @@ async fn main() -> ExitCode {
     // A UPS shutdown that was on its way before a restart is back in hand
     // before anything can change the UPS settings.
     enzimos_server_system::ups::load_pending(&enzimos_server_system::ups::Store::system());
+    if state_dir == std::path::Path::new("/var/lib/enzimos-server-system")
+        && let Err(e) = enzimos_server_system::ups::migrate_users()
+    {
+        tracing::warn!(%e,"UPS permission migration failed");
+    }
     let automation_ready = state_dir == std::path::Path::new("/var/lib/enzimos-server-system")
         && matches!(
             tokio::task::spawn_blocking(enzimos_server_system::automation::reconcile).await,

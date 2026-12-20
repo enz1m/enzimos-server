@@ -465,20 +465,52 @@ fn apply(s: &Settings) -> Result<(), Refusal> {
     apply_on(s, &share_on)
 }
 
+fn upgraded_users(s: &Settings, current: &str) -> Option<String> {
+    let expected = config_files(s, &[]).remove("upsd.users")?;
+    (current == expected.replace("\tinstcmds = test.battery.start.quick\n", "")
+        && current != expected)
+        .then_some(expected)
+}
+
+/// Only migrate our previous generated USB credentials, preserving any
+/// secondary monitor and leaving custom files alone.
+pub fn migrate_users() -> Result<(), Refusal> {
+    let _config = NUT_CONFIG.lock().expect("nut lock");
+    let s = Store::system()
+        .read_checked()
+        .map_err(|e| Refusal("ups-failed", e))?;
+    if s.mode != "usb" {
+        return Ok(());
+    }
+    let current = std::fs::read_to_string(Path::new(NUT).join("upsd.users"))
+        .map_err(|e| Refusal("ups-failed", e.to_string()))?;
+    if let Some(users) = upgraded_users(&s, &current) {
+        write_nut("upsd.users", &users)?;
+        try_run(
+            "systemctl",
+            &["try-reload-or-restart", "nut-server.service"],
+        )
+        .ok_or_else(|| Refusal("ups-failed", "Cannot reload NUT permissions".into()))?;
+    }
+    Ok(())
+}
+
+fn write_nut(name: &str, body: &str) -> Result<(), Refusal> {
+    let path = Path::new(NUT).join(name);
+    write_private(&path, body.as_bytes(), 0o640)?;
+    if let Some(group) = nix::unistd::Group::from_name("nut").ok().flatten() {
+        nix::unistd::chown(&path, None, Some(group.gid))
+            .map_err(|e| Refusal("ups-failed", e.to_string()))?;
+    }
+    Ok(())
+}
+
 /// Writes NUT's files for sharing on `share_on` (only the loopback when
 /// empty) and restarts it; the addresses count as in use once it has.
 fn apply_on(s: &Settings, share_on: &[String]) -> Result<(), Refusal> {
     let files = config_files(s, share_on);
-    let nut_gid = nix::unistd::Group::from_name("nut")
-        .ok()
-        .flatten()
-        .map(|g| g.gid);
     for (name, body) in &files {
-        let path = Path::new(NUT).join(name);
-        write_private(&path, body.as_bytes(), 0o640)?;
-        if let Some(gid) = nut_gid {
-            let _ = nix::unistd::chown(&path, None, Some(gid));
-        }
+        write_nut(name, body)?;
     }
     let units: &[&str] = match s.mode.as_str() {
         "usb" => &[
@@ -1064,6 +1096,23 @@ pub fn tick(store: &Store, now: i64) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn migrate_only_legacy_usb_permissions() {
+        for share in [true, false] {
+            let s = Settings {
+                mode: "usb".into(),
+                share,
+                monitor_password: "secret".into(),
+                share_password: "shared".into(),
+                ..Default::default()
+            };
+            let users = &config_files(&s, &[])["upsd.users"];
+            let old = users.replace("\tinstcmds = test.battery.start.quick\n", "");
+            assert_eq!(upgraded_users(&s, &old).as_ref(), Some(users));
+            assert!(upgraded_users(&s, users).is_none());
+            assert!(upgraded_users(&s, "custom").is_none());
+        }
+    }
     #[test]
     fn nut_files_for_each_mode() {
         let mut s = Settings {
