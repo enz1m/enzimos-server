@@ -597,6 +597,10 @@ pub(crate) struct AppRoutes {
     ports: std::collections::HashMap<String, u16>,
 }
 impl Public {
+    fn covers_apps(&self, parent: &str) -> bool {
+        self.wildcard && self.name == parent && self.select(parent, now()).is_some()
+    }
+
     pub(crate) fn browser_key(
         &self,
         certs: &serve::Certificates,
@@ -636,7 +640,7 @@ pub(crate) fn app_port(certs: &serve::Certificates, host: &str) -> Option<Option
     Some(
         public
             .as_ref()
-            .filter(|p| p.wildcard && p.name == parent && p.select(parent, now()).is_some())
+            .filter(|p| p.covers_apps(parent))
             .and_then(|_| routes.ports.get(host).copied()),
     )
 }

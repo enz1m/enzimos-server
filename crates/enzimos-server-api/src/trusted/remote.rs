@@ -554,6 +554,19 @@ async fn update(
                         .filter(|c| c.wildcard)
                         .ok_or_else(bad)?
                         .domain;
+                    if !state.certificates.as_ref().is_some_and(|certs| {
+                        certs
+                            .public
+                            .read()
+                            .expect("certificate lock")
+                            .as_ref()
+                            .is_some_and(|p| p.covers_apps(&domain))
+                    }) {
+                        return Err(Error::bad_request(
+                            "certificate-required",
+                            "Wait for a valid wildcard certificate for this domain before making the app public.",
+                        ));
+                    }
                     policy.public.insert(id.clone(), app.grant(&domain));
                 } else {
                     if !policy.enabled
@@ -664,6 +677,18 @@ mod tests {
         let mut state = AppState::for_tests(None).0.with_system(system.clone());
         let svc = Arc::new(Service::new(dir.path().join("acme"), false));
         state.trusted = Some(svc.clone());
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec![
+            "box.example.com".into(),
+            "*.box.example.com".into(),
+        ])
+        .unwrap()
+        .self_signed(&key)
+        .unwrap();
+        let key =
+            serve::certified_key(cert.pem().as_bytes(), key.serialize_pem().as_bytes()).unwrap();
+        let certs = Arc::new(serve::Certificates::new(key.clone()));
+        state = state.with_certificates(certs.clone());
         let mut c = super::super::tests::config();
         c.method = "cloudflare".into();
         c.secret = "test".into();
@@ -702,6 +727,7 @@ mod tests {
         };
         policy.save(&svc).unwrap();
         let logout = Request::post("/api/v1/settings/app-access")
+            .header("Host", "localhost")
             .header("Cookie", format!("{COOKIE}=owner"))
             .header("X-CSRF-Token", "csrf")
             .header("Content-Type", "application/json")
@@ -720,6 +746,7 @@ mod tests {
         policy.save(&svc).unwrap();
         let change = |name: &str, csrf: &str, app: &str, enabled: bool| {
             let req = Request::post("/api/v1/settings/app-access")
+                .header("Host", "localhost")
                 .header("Cookie", format!("{COOKIE}={name}"))
                 .header("X-CSRF-Token", csrf)
                 .header("Content-Type", "application/json")
@@ -735,7 +762,18 @@ mod tests {
         assert_eq!(change("member", "csrf", "demo", true).await, 403);
         assert_eq!(change("owner", "wrong", "demo", true).await, 403);
         assert_eq!(change("owner", "csrf", "unknown", true).await, 400);
+        assert_eq!(change("owner", "csrf", "demo", true).await, 400);
         assert!(Policy::load(&svc).unwrap().public.is_empty());
+        let install = |domain: &str, wildcard: bool, until: i64| {
+            *certs.public.write().unwrap() = Some(Public {
+                name: domain.into(),
+                wildcard,
+                from: super::now() - 60,
+                until,
+                key: Arc::new(key.clone()),
+            });
+        };
+        install("box.example.com", true, super::now() + 600);
         assert_eq!(change("owner", "csrf", "demo", true).await, 204);
         assert_eq!(
             Policy::load(&svc).unwrap().public["demo"].domain,
@@ -743,6 +781,7 @@ mod tests {
         );
         let expose = |mode: &str| {
             let req = Request::post("/api/v1/settings/app-access")
+                .header("Host", "localhost")
                 .header("Cookie", format!("{COOKIE}=owner"))
                 .header("X-CSRF-Token", "csrf")
                 .header("Content-Type", "application/json")
@@ -760,6 +799,16 @@ mod tests {
             .tailnet
             .insert("demo".into(), policy.public.remove("demo").unwrap());
         policy.save(&svc).unwrap();
+        for (domain, wildcard, until) in [
+            ("other.example.com", true, super::now() + 600),
+            ("box.example.com", false, super::now() + 600),
+            ("box.example.com", true, super::now()),
+        ] {
+            install(domain, wildcard, until);
+            assert_eq!(expose("public").await, 400);
+            assert!(Policy::load(&svc).unwrap().tailnet.contains_key("demo"));
+        }
+        install("box.example.com", true, super::now() + 600);
         let blocked = svc.dir.join("app-access.tmp");
         fs::create_dir(&blocked).unwrap();
         assert_eq!(expose("public").await, 500);
