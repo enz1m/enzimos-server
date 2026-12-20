@@ -64,7 +64,7 @@ impl Query for TimeZone {
     }
 }
 
-/// `snapshots`: `{dataset}`, newest first.
+/// Snapshots across managed pools, optionally filtered by dataset, newest first.
 pub struct Snapshots {
     pub state: StateFiles,
 }
@@ -75,7 +75,10 @@ impl Query for Snapshots {
     }
 
     fn run(&self, params: &Value) -> Result<Value, Refusal> {
-        let dataset = super::param_str(params, "dataset")?;
+        let dataset = match &params["dataset"] {
+            Value::Null => None,
+            _ => Some(super::param_str(params, "dataset")?),
+        };
         serde_json::to_value(snapshots::list(&self.state, dataset))
             .map_err(|e| Refusal("internal", e.to_string()))
     }

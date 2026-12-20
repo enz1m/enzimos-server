@@ -65,8 +65,43 @@ struct Record {
     missed: bool,
     #[serde(default)]
     cancelled: bool,
+    #[serde(default)]
+    started: Option<i64>,
+    #[serde(default)]
+    history: Vec<Value>,
+    #[serde(default)]
+    repository_bytes: Option<u64>,
 }
 impl Record {
+    fn rotation(&self, args: &Value) -> Result<Plan> {
+        let field = |key: &str| {
+            args[key]
+                .as_str()
+                .filter(|v| !v.trim().is_empty() && !v.contains('\0'))
+                .map(str::to_owned)
+                .ok_or_else(invalid)
+        };
+        let mut plan = self.plan.clone().ok_or_else(invalid)?;
+        plan.access = field("access")?;
+        plan.secret = field("secret")?;
+        Ok(plan)
+    }
+    fn record_backup(&mut self, job: &Value, now: i64) {
+        let result = match job["error"].as_str() {
+            None => "success",
+            Some("Cancelled") => "cancelled",
+            Some(_) => "failed",
+        };
+        let error = job["error"]
+            .as_str()
+            .map(|s| s.chars().take(360).collect::<String>());
+        self.history.insert(
+            0,
+            json!({"startedAt":self.started.unwrap_or(now),"endedAt":now,
+            "result":result,"bytesAdded":job["bytesAdded"].as_u64(),"error":error}),
+        );
+        self.history.truncate(500);
+    }
     fn busy(&self) -> bool {
         self.job["done"] == false
     }
@@ -74,7 +109,7 @@ impl Record {
         let plan = self.plan.as_ref().map(
             |p| json!({"kind":p.kind,"endpoint":p.endpoint,"region":p.region,"policy":p.policy}),
         );
-        json!({"plan":plan,"job":self.job,"last":self.last,"due":self.due})
+        json!({"plan":plan,"job":self.job,"last":self.last,"due":self.due,"history":self.history,"repositoryBytes":self.repository_bytes})
     }
     fn set_policy(&mut self, policy: Policy, now: i64) -> Result<()> {
         policy.validate()?;
@@ -90,6 +125,7 @@ impl Record {
 pub(crate) struct Service {
     dir: PathBuf,
     lock: Mutex<()>,
+    rotation: std::sync::Mutex<Option<(String, Plan)>>,
 }
 fn cloud_call(body: Value) -> Call {
     Call::CloudBackup(crate::system::CloudRequest(body))
@@ -151,12 +187,26 @@ impl Service {
         args: &Value,
         trigger: Trigger,
     ) -> Result<()> {
+        let rotation = (action == "update-credentials")
+            .then(|| r.rotation(args))
+            .transpose()?;
+        if action == "backup" && args["resume"] != true {
+            r.started = Some(state.now());
+        }
         r.cancelled = false;
         r.job =
             json!({"action":action,"id":crate::random::token(),"done":false,"phase":"starting"});
         // An interrupted backup is retryable. Never replay a restore or init.
         self.save(&state.sealer, r)?;
-        match self.dispatch(state, r, args).await {
+        let dispatched = if let Some(plan) = rotation {
+            let id = r.job["id"].as_str().ok_or_else(invalid)?.to_owned();
+            let call = cloud_call(json!({"action":action,"id":id,"plan":plan}));
+            *self.rotation.lock().unwrap() = Some((id, plan));
+            state.system.call(call).await
+        } else {
+            self.dispatch(state, r, args).await
+        };
+        match dispatched {
             Ok(job) => {
                 r.job = job;
                 self.save(&state.sealer, r)
@@ -174,6 +224,23 @@ impl Service {
     }
     async fn finish(&self, state: &AppState, r: &mut Record, job: Value) -> Result<()> {
         let now = state.now();
+        let mut job = job;
+        if job["action"] == "update-credentials" {
+            let mut rotation = self.rotation.lock().unwrap();
+            if job["error"].is_null() {
+                if let Some((_, plan)) = rotation.as_ref().filter(|(id, _)| job["id"] == *id) {
+                    r.plan = Some(plan.clone());
+                } else {
+                    job["error"] = json!("Verification interrupted. Enter the credentials again.");
+                }
+            } else {
+                *rotation = None;
+            }
+        }
+        if job["action"] == "backup" {
+            r.record_backup(&job, now);
+            r.started = None;
+        }
         let pending = r.pending.take();
         let key = format!("cloud:{}", job["action"].as_str().ok_or_else(invalid)?);
         if job["error"].is_null() {
@@ -182,6 +249,11 @@ impl Service {
                 r.missed = false;
                 r.plan = Some(plan);
                 r.last = None;
+                r.history.clear();
+                r.repository_bytes = None;
+            }
+            if let Some(bytes) = job["repositoryBytes"].as_u64() {
+                r.repository_bytes = Some(bytes);
             }
             if job["action"] == "backup" {
                 r.last = Some(now);
@@ -206,7 +278,11 @@ impl Service {
             .await?;
         }
         r.job = job;
-        self.save(&state.sealer, r)
+        self.save(&state.sealer, r)?;
+        if r.job["action"] == "update-credentials" {
+            *self.rotation.lock().unwrap() = None;
+        }
+        Ok(())
     }
     async fn tick(&self, state: &AppState) -> Result<bool> {
         let _lock = self.lock.lock().await;
@@ -277,6 +353,7 @@ pub fn start(state: &mut AppState, dir: PathBuf) {
     let svc = Arc::new(Service {
         dir,
         lock: Mutex::new(()),
+        rotation: Default::default(),
     });
     state.cloud = Some(svc.clone());
     let state = state.clone();
@@ -373,6 +450,11 @@ async fn handle(
                 .await?;
             "cloud-connect"
         }
+        "update-credentials" => {
+            svc.begin(&state, &mut r, action, &args, Trigger::Manual)
+                .await?;
+            "cloud-update-credentials"
+        }
         "disconnect" => {
             r = Record::default();
             svc.save(&state.sealer, &r)?;
@@ -424,6 +506,7 @@ mod tests {
         Service {
             dir: dir.path().join("cloud"),
             lock: Mutex::new(()),
+            rotation: Default::default(),
         }
     }
 
@@ -449,6 +532,83 @@ mod tests {
         assert!(svc.load(&key).is_err());
     }
     #[tokio::test]
+    async fn rotate_only_after_verification_and_preserve_schedule() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(&dir);
+        let system = crate::system::FixedSystem::default().with(
+            "cloud-backup",
+            json!({"action":"update-credentials","done":false}),
+        );
+        let state = AppState::for_tests(None).0.with_system(system.clone());
+        let mut r = Record {
+            plan: Some(example()),
+            last: Some(10),
+            due: Some(50),
+            ..Default::default()
+        };
+        let args = json!({"access":"replacement-id","secret":"replacement-secret","endpoint":"other","password":"ignored"});
+        for failed in [true, false] {
+            svc.begin(&state, &mut r, "update-credentials", &args, Trigger::Manual)
+                .await
+                .unwrap();
+            let saved = svc.load(&state.sealer).unwrap();
+            assert_eq!(saved.plan.unwrap().secret, "private-token");
+            let calls = system.calls();
+            let Some(Call::CloudBackup(crate::system::CloudRequest(request))) = calls.last() else {
+                panic!()
+            };
+            assert_eq!(request["plan"]["access"], "replacement-id");
+            assert_eq!(request["plan"]["password"], "private-password");
+            assert_eq!(request["plan"]["endpoint"], example().endpoint);
+            let job = json!({"action":"update-credentials","id":request["id"],"done":true,"error":failed.then_some("rejected")});
+            svc.finish(&state, &mut r, job).await.unwrap();
+            r = svc.load(&state.sealer).unwrap();
+            assert_eq!(
+                r.plan.as_ref().unwrap().secret,
+                if failed {
+                    "private-token"
+                } else {
+                    "replacement-secret"
+                }
+            );
+            assert_eq!((r.last, r.due), (Some(10), Some(50)));
+            assert!(!format!("{calls:?} {}", r.view()).contains("replacement"));
+        }
+    }
+
+    #[tokio::test]
+    async fn history_keeps_recent_runs_and_last_measured_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(&dir);
+        let state = AppState::for_tests(None).0;
+        let mut r = Record {
+            started: Some(7),
+            history: vec![Value::Null; 500],
+            ..Default::default()
+        };
+        svc.finish(
+            &state,
+            &mut r,
+            json!({"action":"backup","done":true,"bytesAdded":123,"repositoryBytes":456}),
+        )
+        .await
+        .unwrap();
+        svc.finish(
+            &state,
+            &mut r,
+            json!({"action":"backup","done":true,"error":"Cancelled"}),
+        )
+        .await
+        .unwrap();
+        let v = svc.load(&state.sealer).unwrap().view();
+        assert_eq!(v["history"].as_array().unwrap().len(), 500);
+        assert_eq!(v["history"][0]["result"], "cancelled");
+        assert_eq!(v["history"][1]["startedAt"], 7);
+        assert_eq!(v["history"][1]["bytesAdded"], 123);
+        assert_eq!(v["repositoryBytes"], 456);
+    }
+
+    #[tokio::test]
     async fn failed_scheduled_dispatch_is_reported_once_and_consumes_the_deadline() {
         let dir = tempfile::tempdir().unwrap();
         let svc = service(&dir);
@@ -466,6 +626,7 @@ mod tests {
         }
         let saved = svc.load(&state.sealer).unwrap();
         assert!(saved.job["error"].is_string());
+        assert_eq!(saved.history[0]["result"], "failed");
         assert!(saved.due.unwrap() > state.now());
         assert_eq!(system.calls().len(), 1);
         let notices = state

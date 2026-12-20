@@ -44,6 +44,8 @@ struct Point {
     at: i64,
     scheduled: bool,
     config: Value,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    bytes: Option<u64>,
 }
 
 #[derive(Default)]
@@ -115,6 +117,26 @@ struct Schedule {
 struct Settings {
     schedules: BTreeMap<String, Schedule>,
     last: BTreeMap<String, Value>,
+}
+fn record_run(last: &mut Value, at: i64, action: &str, status: &str, scheduled: bool) {
+    let result = match status {
+        "complete" => "success",
+        "Cancelled" => "cancelled",
+        _ => "failed",
+    };
+    let mut history = match last["history"].take() {
+        Value::Array(rows) => rows,
+        _ => Vec::new(),
+    };
+    history.insert(0, json!({"at":at,"action":action,"result":result}));
+    history.truncate(90);
+    last["history"] = Value::Array(history);
+    last["at"] = json!(at);
+    last["status"] = json!(status);
+    last["action"] = json!(action);
+    if scheduled {
+        last["scheduledAt"] = json!(at);
+    }
 }
 fn settings(apps: &Apps) -> Result<Settings> {
     match fs::read(apps.state.join("backups.json")) {
@@ -203,10 +225,12 @@ impl Target {
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(self.path(id)?)?;
-        if !file.metadata()?.is_file() {
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
             return Err("Not a backup file".into());
         }
-        let reader = archive::Reader::open(file, key)?;
+        let mut reader = archive::Reader::open(file, key)?;
+        reader.point.bytes = Some(metadata.len());
         if reader.point.id != id {
             return Err("Backup identity mismatch".into());
         }
@@ -272,6 +296,7 @@ fn backup(
         item: job.item.clone(),
         at,
         scheduled: policy.is_some(),
+        bytes: None,
         config: Value::Null,
     };
     let write = |config, path: Option<&std::path::Path>| -> Result<()> {
@@ -433,12 +458,7 @@ fn launch(apps: Apps, request: Request, at: i64, policy: Option<Schedule>) -> Re
         };
         let saved = edit(&apps, |s| {
             let last = s.last.entry(job.item.clone()).or_insert(json!({}));
-            last["at"] = json!(at);
-            last["status"] = json!(status);
-            last["action"] = json!(request.action);
-            if policy.is_some() {
-                last["scheduledAt"] = json!(at);
-            }
+            record_run(last, at, &request.action, &status, policy.is_some());
         });
         job.phase(if saved.is_ok() {
             &status
@@ -676,6 +696,11 @@ mod tests {
             job
         };
         let old = make(1);
+        let points = target.points(&key).unwrap().0;
+        assert_eq!(
+            points[0].bytes,
+            Some(fs::metadata(target.path(&old.id).unwrap()).unwrap().len())
+        );
         verify_and_retain(&target, &key, &old, Some(&policy)).unwrap();
         let pipe = data.path().join("pipe");
         assert!(
@@ -759,4 +784,19 @@ fn withdrawal_cancels_both_ends_but_suppresses_restart_only_on_the_source() {
     assert!(job.restart_allowed().is_err());
     job.done.store(true, Relaxed);
     assert!(!job.cancel_home("source"));
+}
+
+#[test]
+fn manual_runs_preserve_the_scheduled_deadline_and_bound_history() {
+    let mut last = json!({});
+    record_run(&mut last, 1, "backup", "complete", true);
+    for at in 2..=100 {
+        record_run(&mut last, at, "restore", "Cancelled", false);
+    }
+    assert_eq!(last["scheduledAt"], 1);
+    assert_eq!(last["history"].as_array().unwrap().len(), 90);
+    assert_eq!(
+        last["history"][0],
+        json!({"at":100,"action":"restore","result":"cancelled"})
+    );
 }

@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use enzimos_server_protocol::{
-    Operation, OperationRequest, OperationSubmit, Snapshot, StorageOverview,
+    Operation, OperationRequest, OperationSubmit, SnapshotSize, StorageOverview,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -703,14 +703,14 @@ async fn overview(State(state): State<AppState>, _admin: Admin) -> Result<Json<S
 
 #[derive(Deserialize)]
 struct DatasetQuery {
-    dataset: String,
+    dataset: Option<String>,
 }
 
 async fn snapshots(
     State(state): State<AppState>,
     _admin: Admin,
     Query(q): Query<DatasetQuery>,
-) -> Result<Json<Vec<Snapshot>>> {
+) -> Result<Json<Vec<SnapshotSize>>> {
     let answer = state
         .system
         .call(Call::Query {

@@ -1,5 +1,5 @@
 use super::{
-    control::{Job, Link, deny, field, parse, retire},
+    control::{INTERRUPTED, Job, Link, Outcome, Run, deny, field, parse, retire},
     journal::{Binding, Ledger, Transfer, transaction},
     native::{Destination, opaque, receive_args, snapshot_guid, zfs},
     pipes,
@@ -163,6 +163,10 @@ fn prepare(l: &Link, k: &str, v: &Value) -> Result<Value> {
     }
     Ok(json!(t))
 }
+fn record_run(j: &mut Job, at: i64, bytes: Option<u64>, result: Outcome) {
+    j.history.insert(0, Run(at, bytes, result));
+    j.history.truncate(90);
+}
 fn sender(l: &Link, k: &str, v: &Value, a: &str) -> Result<Value> {
     let tx: Transfer = parse(&v["tx"])?;
     let j = transaction(|db| {
@@ -256,7 +260,9 @@ fn sender(l: &Link, k: &str, v: &Value, a: &str) -> Result<Value> {
             {
                 return Err(deny());
             }
-            j.last_success = Some(now());
+            let at = now();
+            j.last_success = Some(at);
+            record_run(j, at, v["bytes"].as_u64(), Outcome::Success);
             j.status = "Verified".into();
             j.sending = None;
             j.final_decision = None;
@@ -499,6 +505,18 @@ fn apply_fence(j: &mut Job, confirmed: &Value, when: i64) -> Result<()> {
             && t.generation == j.generation
             && j.final_decision.is_some()
     });
+    if j.sending.is_some() {
+        record_run(
+            j,
+            when,
+            None,
+            if committed {
+                Outcome::Success
+            } else {
+                Outcome::Cancelled
+            },
+        );
+    }
     j.fence_pending = false;
     j.sending = None;
     j.final_decision = None;
@@ -533,8 +551,9 @@ pub fn dispatch(scope: &str, l: &Link, a: &str, v: &Value) -> Result<Value> {
         ("worker", "due") => due(l),
         ("worker", "prepare") => prepare(l, field(v, "id")?, v),
         ("worker", "failure") => transaction(|db| {
-            job(db, l, field(v, "id")?)?.status =
-                "Transfer interrupted. Check the link, storage and receiver grant.".into();
+            let j = job(db, l, field(v, "id")?)?;
+            j.status = INTERRUPTED.into();
+            record_run(j, now(), v["bytes"].as_u64(), Outcome::Failed);
             Ok(Value::Null)
         }),
         ("worker", _) => sender(l, field(v, "id")?, v, a),
@@ -794,11 +813,26 @@ mod tests {
             missed: None,
             last_occurrence: None,
             last_success: None,
+            history: vec![],
             status: "Cancellation pending".into(),
             pins: vec![],
             retiring: vec![tx.clone()],
         };
         (job, tx)
+    }
+
+    #[test]
+    fn outgoing_history_bounds_attempts_and_keeps_partial_bytes() {
+        let (mut job, _) = fence_job(false);
+        for at in 1..=100 {
+            record_run(&mut job, at, Some(12), Outcome::Failed);
+        }
+        let saved: Job = serde_json::from_value(json!(job)).unwrap();
+        assert_eq!(saved.history.len(), 90);
+        assert_eq!(
+            saved.history[0].view(),
+            json!({"at":100,"bytes":12,"result":"failed","error":INTERRUPTED})
+        );
     }
 
     #[test]
@@ -810,6 +844,7 @@ mod tests {
         assert!(j.sending.is_none());
         assert!(j.final_decision.is_none());
         assert_eq!(j.last_success, Some(700));
+        assert_eq!(j.history[0].view()["result"], "success");
         assert_eq!(j.status, "Committed before stop");
 
         let (mut unpermitted, tx) = fence_job(false);

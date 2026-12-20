@@ -9,7 +9,7 @@
 //! counts as its own hour.
 
 mod lifecycle;
-use enzimos_server_protocol::{PoolKind, Snapshot, SnapshotPolicy};
+use enzimos_server_protocol::{PoolKind, Snapshot, SnapshotPolicy, SnapshotSize};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan};
 pub use lifecycle::DatasetChange;
@@ -237,6 +237,13 @@ fn btrfs_history(dataset: &str) -> Vec<(String, i64)> {
     let Some((pool, name)) = dataset.split_once('/') else {
         return Vec::new();
     };
+    btrfs_rows(pool)
+        .lines()
+        .filter_map(|line| btrfs_entry(line, name))
+        .collect()
+}
+
+fn btrfs_rows(pool: &str) -> String {
     let Ok(output) = std::process::Command::new("btrfs")
         .args([
             "subvolume",
@@ -249,15 +256,12 @@ fn btrfs_history(dataset: &str) -> Vec<(String, i64)> {
         .env("TZ", "UTC")
         .output()
     else {
-        return Vec::new();
+        return String::new();
     };
     if !output.status.success() {
-        return Vec::new();
+        return String::new();
     }
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| btrfs_entry(line, name))
-        .collect()
+    String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
 fn btrfs_entry(line: &str, dataset: &str) -> Option<(String, i64)> {
@@ -516,19 +520,124 @@ impl Provider for SnapshotCreate {
     }
 }
 
-/// The snapshots of one dataset, newest first.
-pub fn list(state: &StateFiles, dataset: &str) -> Vec<Snapshot> {
-    let mut out: Vec<Snapshot> = list_snapshots(&state.durable(), dataset)
-        .into_iter()
-        .map(|(name, created_at)| Snapshot {
-            dataset: dataset.to_owned(),
-            automatic: parse_auto(&name).is_some(),
-            name,
+fn sized(
+    dataset: &str,
+    name: &str,
+    created_at: i64,
+    referenced_bytes: Option<u64>,
+) -> SnapshotSize {
+    SnapshotSize {
+        snapshot: Snapshot {
+            dataset: dataset.into(),
+            name: name.into(),
             created_at,
+            automatic: parse_auto(name).is_some(),
+        },
+        referenced_bytes,
+    }
+}
+
+fn zfs_row(line: &str) -> Option<SnapshotSize> {
+    let mut fields = line.split('\t');
+    let (dataset, name) = fields.next()?.split_once('@')?;
+    let created = fields.next()?;
+    let at = parse_auto(name).map_or_else(|| created.parse().unwrap_or(0), |(_, t)| t);
+    Some(sized(dataset, name, at, fields.next()?.parse().ok()))
+}
+
+fn referenced_groups(rows: &str) -> std::collections::HashMap<&str, u64> {
+    rows.lines()
+        .filter_map(|row| {
+            let mut columns = row.split_whitespace();
+            Some((
+                columns.next()?.strip_prefix("0/")?,
+                columns.next()?.parse().ok()?,
+            ))
         })
-        .collect();
-    out.sort_by_key(|s| std::cmp::Reverse(s.created_at));
+        .collect()
+}
+
+/// Lists all managed datasets with one inventory per matching pool.
+pub fn list(state: &StateFiles, dataset: Option<&str>) -> Vec<SnapshotSize> {
+    let mut out = vec![];
+    for pool in state.durable().pools {
+        if dataset.is_some_and(|d| d.split_once('/').map(|x| x.0) != Some(pool.name.as_str())) {
+            continue;
+        }
+        match pool.kind {
+            PoolKind::Zfs => {
+                let rows = try_run(
+                    "zfs",
+                    &[
+                        "list",
+                        "-H",
+                        "-p",
+                        "-r",
+                        "-t",
+                        "snapshot",
+                        "-o",
+                        "name,creation,referenced",
+                        &pool.name,
+                    ],
+                )
+                .unwrap_or_default();
+                out.extend(rows.lines().filter_map(zfs_row).filter(|row| {
+                    let d = &row.snapshot.dataset;
+                    d.contains('/') && dataset.is_none_or(|selected| selected == d)
+                }));
+            }
+            PoolKind::Btrfs => {
+                let rows = btrfs_rows(&pool.name);
+                let groups = try_run(
+                    "btrfs",
+                    &[
+                        "qgroup",
+                        "show",
+                        "--raw",
+                        &format!("{POOL_ROOT}/{}", pool.name),
+                    ],
+                )
+                .unwrap_or_default();
+                let sizes = referenced_groups(&groups);
+                let datasets: std::collections::HashSet<_> = pool.datasets.into_iter().collect();
+                for line in rows.lines() {
+                    let Some((_, path)) = line.split_once(" path .snapshots/") else {
+                        continue;
+                    };
+                    let Some((folder, _)) = path.split_once('/') else {
+                        continue;
+                    };
+                    let d = format!("{}/{folder}", pool.name);
+                    if !datasets.contains(&d) || dataset.is_some_and(|selected| selected != d) {
+                        continue;
+                    }
+                    if let Some((name, at)) = btrfs_entry(line, folder) {
+                        let bytes = line
+                            .split_whitespace()
+                            .nth(1)
+                            .and_then(|id| sizes.get(id))
+                            .copied();
+                        out.push(sized(&d, &name, at, bytes));
+                    }
+                }
+            }
+            PoolKind::Array => {}
+        }
+    }
+    out.sort_by_key(|s| std::cmp::Reverse(s.snapshot.created_at));
     out
+}
+
+#[test]
+fn inventories_report_referenced_bytes_without_counting_parent_groups() {
+    let row = zfs_row("pool/home@copy\t123\t8192").unwrap();
+    assert_eq!(
+        json!(row),
+        json!({"dataset":"pool/home","name":"copy","createdAt":123,"automatic":false,"referencedBytes":8192})
+    );
+    let groups = referenced_groups("qgroupid rfer excl\n0/42 4096 100\n1/42 999 33");
+    assert_eq!(groups.get("42"), Some(&4096));
+    assert_eq!(groups.get("43"), None);
 }
 
 #[cfg(test)]

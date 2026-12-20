@@ -57,6 +57,25 @@ impl Link {
             && self.certificate == b.certificate
     }
 }
+pub(super) const INTERRUPTED: &str =
+    "Transfer interrupted. Check the link, storage and receiver grant.";
+
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Outcome {
+    Success,
+    Failed,
+    Cancelled,
+}
+
+// Every stream frame reads the ledger, so expand the error summary only for the dashboard.
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Run(pub i64, pub Option<u64>, pub Outcome);
+impl Run {
+    pub(super) fn view(&self) -> Value {
+        json!({"at":self.0,"bytes":self.1,"result":self.2,"error":(self.2==Outcome::Failed).then_some(INTERRUPTED)})
+    }
+}
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Job {
     pub link: Link,
@@ -77,6 +96,8 @@ pub struct Job {
     pub missed: Option<i64>,
     pub last_occurrence: Option<String>,
     pub last_success: Option<i64>,
+    #[serde(default)]
+    pub(super) history: Vec<Run>,
     pub status: String,
     pub pins: Vec<Transfer>,
     pub retiring: Vec<Transfer>,
@@ -94,7 +115,7 @@ pub(super) fn parse<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T> {
 }
 fn overview(db: &Ledger) -> Value {
     let jobs=db.jobs.iter().map(|(key,j)|json!({"id":key,"peer":j.link.peer,"source":j.source,"cron":j.cron,"zone":j.zone,
-        "nextRun":j.next_run,"missed":j.missed,"generation":j.generation,"status":j.status,"enabled":j.enabled,"lastSuccess":j.last_success,
+        "nextRun":j.next_run,"missed":j.missed,"generation":j.generation,"status":j.status,"enabled":j.enabled,"lastSuccess":j.last_success,"history":j.history.iter().map(Run::view).collect::<Vec<_>>(),
         "pinned":j.pins.len(),"retiring":j.retiring.len(),"fencePending":j.fence_pending,"target":j.target})).collect::<Vec<_>>();
     let targets=db.receivers.iter().map(|(key,r)|json!({"id":key,"peer":r.binding.peer,"enabled":r.enabled,
         "dataset":r.binding.dataset,"datasetGuid":r.binding.dataset_guid.to_string(),"raw":r.binding.raw,"pool":db.targets.get(key).map(|d|&d.pool),
@@ -180,6 +201,7 @@ fn approve_source(link: Link, v: &Value) -> Result<Value> {
         missed: None,
         last_occurrence: None,
         last_success: None,
+        history: vec![],
         status: "Awaiting receiver approval".into(),
         pins: vec![],
         retiring: vec![],

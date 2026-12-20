@@ -439,6 +439,15 @@ pub struct Snapshot {
     pub automatic: bool,
 }
 
+/// A snapshot with its referenced size when the filesystem tracks it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotSize {
+    #[serde(flatten)]
+    pub snapshot: Snapshot,
+    pub referenced_bytes: Option<u64>,
+}
+
 /// `GET /api/v1/storage`: everything the storage pages show.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]

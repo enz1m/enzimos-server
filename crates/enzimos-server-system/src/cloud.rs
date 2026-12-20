@@ -114,6 +114,8 @@ struct Job {
     cancel: Arc<AtomicBool>,
     bytes: AtomicU64,
     total: AtomicU64,
+    added: Mutex<Option<u64>>,
+    repository_bytes: Mutex<Option<u64>>,
     phase: Mutex<String>,
     homes: Mutex<Vec<String>>,
     result: Mutex<Option<Result<Value>>>,
@@ -137,7 +139,7 @@ impl Job {
     fn status(&self) -> Value {
         let result = self.result.lock().unwrap();
         json!({"id":self.id,"action":self.action,"bytes":self.bytes.load(Relaxed),"total":self.total.load(Relaxed),
-            "phase":*self.phase.lock().unwrap(),"done":result.is_some(),
+            "bytesAdded":*self.added.lock().unwrap(),"repositoryBytes":*self.repository_bytes.lock().unwrap(),"phase":*self.phase.lock().unwrap(),"done":result.is_some(),
             "error":result.as_ref().and_then(|r|r.as_ref().err()),"data":result.as_ref().and_then(|r|r.as_ref().ok())})
     }
     fn check(&self) -> Result<()> {
@@ -374,6 +376,11 @@ fn execute(
                 for line in input.lines() {
                     let line = line.map_err(|_| FAILED)?;
                     if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                        if v["message_type"] == "summary" {
+                            *job.added.lock().unwrap() = v["data_added_packed"]
+                                .as_u64()
+                                .or_else(|| v["data_added"].as_u64());
+                        }
                         if let Some(n) = v["bytes_done"]
                             .as_u64()
                             .or_else(|| v["total_bytes_processed"].as_u64())
@@ -385,7 +392,7 @@ fn execute(
                         }
                     }
                 }
-            } else if matches!(phase, "snapshots" | "browse") {
+            } else if matches!(phase, "snapshots" | "browse" | "stats") {
                 input
                     .take(16 * 1024 * 1024 + 1)
                     .read_to_end(&mut data)
@@ -398,7 +405,10 @@ fn execute(
             }
             Ok(data)
         });
-        let timeout = if matches!(phase, "init" | "connect" | "browse" | "snapshots") {
+        let timeout = if matches!(
+            phase,
+            "init" | "connect" | "browse" | "snapshots" | "stats" | "update-credentials"
+        ) {
             300
         } else {
             7 * 86400
@@ -874,9 +884,9 @@ fn run(job: &Job, r: &Request, sources: &[Source]) -> Result<Value> {
     let p = &r.plan;
     let mut cmd = repository(p, dir)?;
     match r.action.as_str() {
-        "init" | "connect" | "check" => {
+        "init" | "connect" | "check" | "update-credentials" => {
             match r.action.as_str() {
-                "connect" => cmd.args(["cat", "config"]),
+                "connect" | "update-credentials" => cmd.args(["cat", "config"]),
                 "check" => cmd.args(["check", "--read-data"]),
                 _ => cmd.arg("init"),
             };
@@ -963,6 +973,17 @@ fn run(job: &Job, r: &Request, sources: &[Source]) -> Result<Value> {
         "browse" => return Ok(Value::Array(listing(job, p, dir, &r.snapshot, &r.path)?)),
         "restore" => return restore(job, r, dir, sources),
         _ => return Err(INVALID),
+    }
+    if matches!(r.action.as_str(), "connect" | "backup" | "check" | "init") {
+        // A failed size probe must not turn a committed backup into a failure.
+        if let Ok(mut stats) = repository(p, dir) {
+            stats.args(["--json", "stats", "--mode", "raw-data"]);
+            if let Ok(bytes) = execute(job, stats, "stats", None)
+                && let Ok(v) = serde_json::from_slice::<Value>(&bytes)
+            {
+                *job.repository_bytes.lock().unwrap() = v["total_size"].as_u64();
+            }
+        }
     }
     Ok(Value::Null)
 }

@@ -134,10 +134,14 @@ struct Sender<'a> {
     identity: &'a str,
     paired: &'a Paired,
     job: &'a Value,
+    bytes: std::sync::atomic::AtomicU64,
 }
 impl Sender<'_> {
     async fn call(&self, mut req: Value) -> Result<Value> {
         req["id"] = self.job["id"].clone();
+        if matches!(req["action"].as_str(), Some("ack" | "failure")) {
+            req["bytes"] = json!(self.bytes.load(std::sync::atomic::Ordering::Relaxed));
+        }
         local(self.state, "worker", self.identity.into(), req).await
     }
     async fn current(&self) -> Result<()> {
@@ -162,15 +166,18 @@ impl Sender<'_> {
                 let data = self
                     .call(json!({"action":"read","seq":seq,"tx":tx}))
                     .await?;
-                let eof = data.as_str().ok_or_else(denied)?.is_empty();
-                if eof {
+                let frame = data.as_str().ok_or_else(denied)?;
+                if frame.is_empty() {
                     return Ok(seq);
                 }
+                let bytes = frame.trim_end_matches('=').len() * 3 / 4;
                 remote(
                     self.paired,
                     json!({"action":"write","seq":seq,"target":target,"tx":tx,"data":data}),
                 )
                 .await?;
+                self.bytes
+                    .fetch_add(bytes as u64, std::sync::atomic::Ordering::Relaxed);
             }
             Err(denied())
         };
@@ -235,6 +242,7 @@ async fn round(state: &AppState) -> Result<()> {
                 peer: &row.id,
                 identity: &identity,
                 paired: &paired,
+                bytes: Default::default(),
                 job,
             };
             if !matches!(

@@ -1243,6 +1243,28 @@ async fn private_controls_require_admin_and_csrf() {
     )
     .await;
     let bob = auth_of(&reply);
+    for auth in [&bob, &no_token] {
+        let request =
+            json!({"action":"update-credentials","access":"new-id","secret":"new-secret"});
+        assert_eq!(
+            send(
+                &state,
+                "POST",
+                "/settings/cloud-backup",
+                Some(request),
+                auth
+            )
+            .await
+            .0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    assert!(
+        !system
+            .calls()
+            .iter()
+            .any(|c| matches!(c, Call::CloudBackup(_)))
+    );
     let ssh = "/settings/ssh";
     for action in ["list", "configure", "add", "remove"] {
         let body = Some(json!({"action":action}));
@@ -1376,5 +1398,45 @@ async fn smart_encryption_binds_preparation_and_keeps_keys_out_of_operations() {
             .filter(|c| matches!(c, Call::Plan { .. }))
             .count(),
         1
+    );
+}
+
+#[tokio::test]
+async fn snapshots_batch_preserves_sizes_and_optional_filter() {
+    let (state, system) = fixture();
+    let auth = admin(&state).await;
+    let rows = json!([
+        {"dataset":"tank/docs","name":"one","automatic":false,"createdAt":25,"referencedBytes":123},
+        {"dataset":"tank/photos","name":"two","automatic":false,"createdAt":15,"referencedBytes":null}
+    ]);
+    system.set("snapshots", rows.clone());
+    let (status, reply) = send(&state, "GET", "/storage/snapshots", None, &auth).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(reply, rows);
+    let filtered = json!([rows[0]]);
+    system.set("snapshots", filtered.clone());
+    assert_eq!(
+        send(
+            &state,
+            "GET",
+            "/storage/snapshots?dataset=tank%2Fdocs",
+            None,
+            &auth
+        )
+        .await
+        .1,
+        filtered
+    );
+    let queries = system
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            Call::Query { name, params } if name == "snapshots" => Some(params),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        queries,
+        [json!({"dataset":null}), json!({"dataset":"tank/docs"})]
     );
 }
