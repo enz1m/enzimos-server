@@ -226,6 +226,9 @@ impl Service {
         let now = state.now();
         let mut job = job;
         if job["action"] == "update-credentials" {
+            if r.cancelled {
+                job["error"] = json!("Cancelled");
+            }
             let mut rotation = self.rotation.lock().unwrap();
             if job["error"].is_null() {
                 if let Some((_, plan)) = rotation.as_ref().filter(|(id, _)| job["id"] == *id) {
@@ -547,7 +550,7 @@ mod tests {
             ..Default::default()
         };
         let args = json!({"access":"replacement-id","secret":"replacement-secret","endpoint":"other","password":"ignored"});
-        for failed in [true, false] {
+        for (failed, cancelled) in [(true, false), (false, true), (false, false)] {
             svc.begin(&state, &mut r, "update-credentials", &args, Trigger::Manual)
                 .await
                 .unwrap();
@@ -561,16 +564,22 @@ mod tests {
             assert_eq!(request["plan"]["password"], "private-password");
             assert_eq!(request["plan"]["endpoint"], example().endpoint);
             let job = json!({"action":"update-credentials","id":request["id"],"done":true,"error":failed.then_some("rejected")});
+            r.cancelled = cancelled;
             svc.finish(&state, &mut r, job).await.unwrap();
             r = svc.load(&state.sealer).unwrap();
             assert_eq!(
                 r.plan.as_ref().unwrap().secret,
-                if failed {
+                if failed || cancelled {
                     "private-token"
                 } else {
                     "replacement-secret"
                 }
             );
+            if cancelled {
+                assert_eq!(r.job["error"], "Cancelled");
+                assert_eq!(r.plan.as_ref().unwrap().access, "private-id");
+                assert!(svc.rotation.lock().unwrap().is_none());
+            }
             assert_eq!((r.last, r.due), (Some(10), Some(50)));
             assert!(!format!("{calls:?} {}", r.view()).contains("replacement"));
         }
