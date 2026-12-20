@@ -1,0 +1,13 @@
+#!/bin/bash
+# Keep Docker available until Smart workload withdrawal has inspected and
+# stopped its containers. When the engine itself lives on a Smart home,
+# withdrawal stops Docker synchronously and must not wait on its own unit.
+set -euo pipefail
+config=/etc/docker/daemon.json
+[[ -f $config ]] || exit 0
+root=$(jq -er '."data-root" | strings' "$config") || exit 0
+[[ $root =~ ^/srv/pools/[^/]+/docker$ ]] || exit 0
+[[ $root =~ ^/srv/pools/smart-[0-9a-f]{24}/docker$ ]] && exit 0
+dir=$1/enzimos-server-system.service.d
+mkdir -p "$dir"
+printf '[Unit]\nAfter=docker.service\n' >"$dir/50-enzimos-docker-order.conf"
