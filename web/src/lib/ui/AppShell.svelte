@@ -10,8 +10,9 @@
     leading,
     center,
     trailing,
+    flush = false,
     children,
-  }: { sidebar: Snippet; leading?: Snippet; center?: Snippet; trailing?: Snippet; children: Snippet } = $props();
+  }: { sidebar: Snippet; leading?: Snippet; center?: Snippet; trailing?: Snippet; flush?: boolean; children: Snippet } = $props();
   let drawerOpen = $state(false);
 </script>
 
@@ -27,8 +28,8 @@
       <div class="center">{#if center}{@render center()}{/if}</div>
       <div class="end">{#if trailing}{@render trailing()}{/if}</div>
     </div>
-    <div class="scroller">
-      <div class="content">{@render children()}</div>
+    <div class="scroller" class:flush>
+      <div class="content" class:flush>{@render children()}</div>
     </div>
   </div>
 </div>
@@ -51,12 +52,20 @@
   .center { display: flex; justify-content: center; }
   .center > :global(*) { width: 100%; }
   .scroller { flex: 1; overflow-y: auto; }
+  .scroller.flush { overflow: hidden; display: flex; flex-direction: column; min-height: 0; }
   .content {
     display: flex;
     flex-direction: column;
     gap: var(--enz-space-12);
     max-width: 920px;
     padding: var(--enz-space-6) var(--enz-space-10) var(--enz-space-15);
+  }
+  .content.flush {
+    max-width: none;
+    padding: 0;
+    gap: 0;
+    flex: 1;
+    min-height: 0;
   }
   .menu, .scrim { display: none; }
 

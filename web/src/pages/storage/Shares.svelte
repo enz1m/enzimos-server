@@ -1,13 +1,44 @@
 <script lang="ts">
-  import {onMount,untrack} from "svelte";
-  import {api} from "../../lib/api/client";
-  import {status} from "../../lib/storage/smart";
+  import { onMount, untrack } from "svelte";
+  import { api } from "../../lib/api/client";
   import type { Account } from "../../lib/api/generated/Account";
   import type { Share } from "../../lib/api/generated/Share";
   import type { StorageOverview } from "../../lib/api/generated/StorageOverview";
+  import { bytes } from "../../lib/format";
   import { t } from "../../lib/i18n";
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
-  import { Badge, Button, Icon, PageHeader, Row, Section, Select, Switch, TextField } from "../../lib/ui";
+  import {
+    SHARE_NAME,
+    accountAvatarUrl,
+    buildShareRequest,
+    draftFromShare,
+    filterShares,
+    isShareDirty,
+    nfsClientsValid,
+    parseNfsClients,
+    shareNeedsAttention,
+    sharePool,
+    shareUsedBytes,
+    stackedAccessUsers,
+    timeMachineLimitValid,
+    type ShareDraft,
+    type ShareFilter,
+  } from "../../lib/storage/shares";
+  import { status } from "../../lib/storage/smart";
+  import {
+    Badge,
+    Button,
+    Icon,
+    Row,
+    SearchField,
+    Section,
+    Segmented,
+    Select,
+    Switch,
+    TextField,
+    UserAvatar,
+    showToast,
+  } from "../../lib/ui";
 
   let {
     storage,
@@ -16,194 +47,609 @@
     openPools,
     onchanged,
     open: initiallyOpen,
-  }: { openPools?:()=>void; storage: StorageOverview; accounts: Account[]; server: string; onchanged: () => void; open?: string } = $props();
+  }: {
+    openPools?: () => void;
+    storage: StorageOverview;
+    accounts: Account[];
+    server: string;
+    onchanged: () => void;
+    open?: string;
+  } = $props();
 
   let smart = $state(false);
   onMount(() => {
-    if (openPools)
+    if (openPools) {
       void api
         .smartPools()
         .then((data) => {
           smart = status(data).supported;
         })
         .catch(() => {});
+    }
   });
-  const NAME = /^[a-z][a-z0-9_-]{0,31}$/;
+
   const datasets = $derived(storage.pools.flatMap((p) => p.datasets.map((d) => d.name)));
   const unshared = $derived(datasets.filter((d) => !storage.shares.some((s) => s.source === d)));
 
-  let open = $state(false);
-  let editing = $state<Share | null>(null);
-  let name = $state("");
-  let dataset = $state("");
-  let levels = $state<Record<string, string>>({});
-  // What anyone on the network may do without a password.
-  let anyone = $state("none");
-  let previousVersions = $state(true);
-  let tmOn = $state(false);
-  let tmLimit = $state("");
-  const tmLimitOk = $derived(tmLimit.trim() === "" || (/^\d+$/.test(tmLimit.trim()) && Number(tmLimit) >= 10));
-  let nfsOn = $state(false);
-  let nfsClients = $state("");
-  let nfsReadOnly = $state(false);
-  let removing = $state<Share | null>(null);
-  // Addresses or networks, separated by spaces or commas.
-  const CLIENT = /^([0-9.]+|[0-9a-fA-F:]+)(\/\d{1,3})?$/;
-  const clientList = $derived(nfsClients.split(/[\s,]+/).filter(Boolean));
-  const clientsOk = $derived(clientList.length > 0 && clientList.every((c) => CLIENT.test(c) && !/\/0$/.test(c)));
-  let removeOpen = $state(false);
+  // Filter & selection state
+  let query = $state("");
+  let filter = $state<ShareFilter>("all");
+  let selectedName = $state<string | null>(null);
+  let mobileInspector = $state(false);
+
+  const nfsCount = $derived(storage.shares.filter((s) => !!s.nfs).length);
+  const tmCount = $derived(storage.shares.filter((s) => !!s.timeMachine).length);
+  const attentionCount = $derived(storage.shares.filter((s) => shareNeedsAttention(s, storage)).length);
+  const visibleShares = $derived(filterShares(storage.shares, storage, query, filter));
+
+  const selected = $derived(
+    storage.shares.find((s) => s.name === selectedName) ?? visibleShares[0] ?? storage.shares[0] ?? null,
+  );
+  const selectedPool = $derived(selected ? sharePool(selected, storage) : undefined);
+  const selectedUsed = $derived(selected ? shareUsedBytes(selected, storage) : null);
+
+  // Inline inspector draft for the selected share
+  let draft = $state<ShareDraft>({
+    name: "",
+    dataset: "",
+    levels: {},
+    anyone: "none",
+    previousVersions: true,
+    tmOn: false,
+    tmLimit: "",
+    nfsOn: false,
+    nfsClients: "",
+    nfsReadOnly: false,
+  });
+
+  function syncDraft(share: Share | null) {
+    draft = draftFromShare(share, accounts, unshared[0] ?? "");
+  }
 
   $effect(() => {
-    const share = storage.shares.find((s) => s.name === initiallyOpen);
-    if (share) untrack(() => start(share));
+    if (initiallyOpen && storage.shares.some((s) => s.name === initiallyOpen)) {
+      untrack(() => {
+        selectedName = initiallyOpen;
+        mobileInspector = true;
+      });
+    }
   });
-  function start(share: Share | null) {
-    editing = share;
-    name = share?.name ?? "";
-    dataset = share?.source ?? unshared[0] ?? "";
-    levels = Object.fromEntries(accounts.map((a) => [a.name, share?.access.find((x) => x.user === a.name)?.level ?? "none"]));
-    anyone = share?.guest ?? "none";
-    previousVersions = share?.previousVersions ?? true;
-    tmOn = !!share?.timeMachine;
-    tmLimit = share?.timeMachine?.maxBytes ? String(Math.round(Number(share.timeMachine.maxBytes) / 1e9)) : "";
-    nfsOn = !!share?.nfs;
-    nfsClients = share?.nfs?.clients.join(" ") ?? "";
-    nfsReadOnly = share?.nfs?.readOnly ?? false;
-    open = true;
+
+  $effect(() => {
+    const share = selected;
+    void accounts;
+    untrack(() => syncDraft(share));
+  });
+
+  const dirty = $derived(selected ? isShareDirty(selected, draft, accounts) : false);
+  const draftClients = $derived(parseNfsClients(draft.nfsClients));
+  const draftClientsOk = $derived(nfsClientsValid(draftClients));
+  const draftTmLimitOk = $derived(timeMachineLimitValid(draft.tmLimit));
+  const draftHasWriter = $derived(Object.values(draft.levels).includes("write"));
+  const draftRequest = $derived(selected ? buildShareRequest(draft, selected) : null);
+
+  // Dialog states: save inline edits, create new share, or remove share
+  let saveOpen = $state(false);
+  let createOpen = $state(false);
+  let createDraft = $state<ShareDraft>({
+    name: "",
+    dataset: "",
+    levels: {},
+    anyone: "none",
+    previousVersions: true,
+    tmOn: false,
+    tmLimit: "",
+    nfsOn: false,
+    nfsClients: "",
+    nfsReadOnly: false,
+  });
+  let removing = $state<Share | null>(null);
+  let removeOpen = $state(false);
+
+  const createClients = $derived(parseNfsClients(createDraft.nfsClients));
+  const createClientsOk = $derived(nfsClientsValid(createClients));
+
+  function openCreate() {
+    createDraft = draftFromShare(null, accounts, unshared[0] ?? "");
+    createOpen = true;
   }
-  function request() {
-    if (!NAME.test(name)) return null;
-    const access = Object.entries(levels)
-      .filter(([, level]) => level !== "none")
-      .map(([user, level]) => ({ user, level }));
-    const guest = anyone === "none" ? null : anyone;
-    if (editing?.readOnly) return { operation: "share-set", params: { name, access, guest } };
-    if (nfsOn && !clientsOk) return null;
-    if (tmOn && (!tmLimitOk || !Object.values(levels).includes("write"))) return null;
-    const nfs = nfsOn ? { clients: clientList, readOnly: nfsReadOnly } : null;
-    const timeMachine = tmOn ? { maxBytes: tmLimit.trim() ? Number(tmLimit) * 1e9 : null } : null;
-    return dataset ? { operation: "share-set", params: { name, dataset, access, nfs, timeMachine, previousVersions, guest } } : null;
+
+  function selectShare(share: Share) {
+    selectedName = share.name;
+    mobileInspector = true;
   }
+
+  function handleListKeydown(event: KeyboardEvent, index: number) {
+    if (visibleShares.length === 0) return;
+    let next = -1;
+    if (event.key === "ArrowDown") next = (index + 1) % visibleShares.length;
+    else if (event.key === "ArrowUp") next = (index - 1 + visibleShares.length) % visibleShares.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = visibleShares.length - 1;
+    if (next < 0) return;
+    event.preventDefault();
+    selectedName = visibleShares[next].name;
+    const list = (event.currentTarget as HTMLElement).parentElement;
+    (list?.children[next] as HTMLElement | undefined)?.focus();
+  }
+
+  let copied = $state(false);
+  async function copySmbAddress(name: string) {
+    const addr = `\\\\${server}\\${name}`;
+    try {
+      await navigator.clipboard.writeText(addr);
+      copied = true;
+      showToast("success", t("share-password-copied"));
+      setTimeout(() => (copied = false), 1800);
+    } catch {
+      showToast("error", t("share-password-copy-failed"));
+    }
+  }
+
   const levelOptions = (readOnly: boolean) => [
     { value: "none", label: t("access-none") },
     { value: "read", label: t("access-read") },
     ...(readOnly ? [] : [{ value: "write", label: t("access-write") }]),
   ];
-  function accessSummary(share: Share) {
-    const people = share.access.map((a) => t(`share-access-summary-${a.level}`, { user: a.user }));
-    if (share.guest) people.unshift(t(`share-anyone-summary-${share.guest}`));
-    return people.length ? people.join(", ") : t("share-nobody");
+
+  function rowSubtitle(share: Share): string {
+    const pool = sharePool(share, storage);
+    if (pool?.locked) return `${share.source} · Locked`;
+    const tags = [
+      share.source,
+      share.nfs ? t("share-nfs-badge") : "",
+      share.timeMachine ? t("share-tm-badge") : "",
+      share.guest ? t("share-anyone-badge") : "",
+      share.readOnly ? t("share-read-only") : "",
+    ].filter(Boolean);
+    return tags.join(" · ");
   }
 </script>
 
-<PageHeader title={t("shares-title")} description={t("shares-description", { server })}>
-  {#snippet actions()}
-    <Button variant="primary" size="lg" icon="plus" disabled={unshared.length === 0} onclick={() => start(null)}>{t("shares-new")}</Button>
-  {/snippet}
-</PageHeader>
-{#if smart && openPools}
-  <Section><Row title="Smart folder sharing" subtitle="Open Pools and choose a folder to manage read-only access." icon="folder" onclick={openPools}/></Section>
+{#if storage.shares.length === 0}
+  <div class="empty-wrap">
+    <div class="empty-head">
+      <div>
+        <h1>{t("shares-title")}</h1>
+        <p>{t("shares-description", { server })}</p>
+      </div>
+      <Button variant="primary" size="lg" icon="plus" disabled={unshared.length === 0} onclick={openCreate}>
+        {t("shares-new")}
+      </Button>
+    </div>
+
+    {#if smart && openPools}
+      <Section>
+        <Row
+          title="Smart folder sharing"
+          subtitle="Open Pools and choose a folder to manage read-only access."
+          icon="folder"
+          onclick={openPools}
+        />
+      </Section>
+    {/if}
+
+    <div class="empty-card">
+      <div class="empty-icon"><Icon name="share-2" size={24} /></div>
+      <h2>{t("shares-none")}</h2>
+      <p>{datasets.length ? t("shares-none-hint") : t("shares-none-no-datasets")}</p>
+      <div class="empty-actions">
+        <Button variant="primary" size="lg" icon="plus" disabled={unshared.length === 0} onclick={openCreate}>
+          {t("shares-new")}
+        </Button>
+        {#if openPools}
+          <Button size="lg" onclick={openPools}>Open Pools</Button>
+        {/if}
+      </div>
+      {#if unshared.length > 0}
+        <div class="ready-list">
+          <span>Ready to share:</span>
+          {#each unshared.slice(0, 4) as ds (ds)}
+            <span class="ready-pill"><Icon name="database" size={12} /> {ds}</span>
+          {/each}
+        </div>
+      {/if}
+    </div>
+  </div>
+{:else}
+  <div class="split" class:mobile-detail={mobileInspector}>
+    <aside class="list-pane" aria-label={t("shares-title")}>
+      <div class="list-head">
+        <div class="list-title-row">
+          <h1>{t("shares-title")}</h1>
+          <Button variant="primary" icon="plus" disabled={unshared.length === 0} onclick={openCreate}>
+            {t("shares-new")}
+          </Button>
+        </div>
+
+        <SearchField bind:value={query} placeholder="Filter shares…" />
+
+        <div class="filters" role="group" aria-label="Filter shares by type">
+          <button type="button" class="pill" class:active={filter === "all"} aria-pressed={filter === "all"} onclick={() => (filter = "all")}>
+            All · {storage.shares.length}
+          </button>
+          {#if nfsCount > 0}
+            <button type="button" class="pill" class:active={filter === "nfs"} aria-pressed={filter === "nfs"} onclick={() => (filter = "nfs")}>
+              {t("share-nfs-badge")} · {nfsCount}
+            </button>
+          {/if}
+          {#if tmCount > 0}
+            <button type="button" class="pill" class:active={filter === "timeMachine"} aria-pressed={filter === "timeMachine"} onclick={() => (filter = "timeMachine")}>
+              {t("share-tm-badge")} · {tmCount}
+            </button>
+          {/if}
+          {#if attentionCount > 0}
+            <button type="button" class="pill warn" class:active={filter === "attention"} aria-pressed={filter === "attention"} onclick={() => (filter = "attention")}>
+              Attention · {attentionCount}
+            </button>
+          {/if}
+        </div>
+
+        {#if smart && openPools}
+          <button type="button" class="smart-link" onclick={openPools}>
+            <Icon name="folder" size={15} />
+            <span>Smart folder sharing in Pools</span>
+            <Icon name="chevron-right" size={14} />
+          </button>
+        {/if}
+      </div>
+
+      <div class="items" role="listbox" aria-label={t("shares-title")}>
+        {#if visibleShares.length === 0}
+          <div class="no-matches">No shares match your filter.</div>
+        {:else}
+          {#each visibleShares as share, i (share.name)}
+            {@const isSel = selected?.name === share.name}
+            {@const pool = sharePool(share, storage)}
+            {@const isLocked = !!pool?.locked}
+            {@const used = shareUsedBytes(share, storage)}
+            {@const stack = stackedAccessUsers(share, accounts, 3)}
+            <button
+              type="button"
+              role="option"
+              aria-selected={isSel}
+              class="item"
+              class:selected={isSel}
+              class:locked={isLocked}
+              onclick={() => selectShare(share)}
+              onkeydown={(e) => handleListKeydown(e, i)}
+            >
+              <span class="item-icon" class:locked={isLocked}>
+                <Icon name={isLocked ? "lock" : share.readOnly ? "folder-lock" : "share-2"} size={16} />
+              </span>
+
+              <span class="item-body">
+                <span class="item-name">{share.name}</span>
+                <span class="item-sub">
+                  <span
+                    class="status-dot"
+                    class:locked={isLocked}
+                    class:readonly={share.readOnly && !isLocked}
+                    class:online={!isLocked && !share.readOnly}
+                    aria-hidden="true"
+                  ></span>
+                  <span class="item-sub-text">{rowSubtitle(share)}</span>
+                </span>
+              </span>
+
+              <span class="item-meta">
+                {#if used !== null}
+                  <span class="item-size">{bytes(used)}</span>
+                {/if}
+                {#if stack.total > 0 || share.guest}
+                  <span
+                    class="avatar-stack"
+                    role="img"
+                    aria-label={share.guest ? `Anyone (${share.guest}), ${stack.label}` : stack.label}
+                  >
+                    {#each stack.visible as entry (entry.name)}
+                      <span class="stack-item">
+                        <UserAvatar name={entry.name} src={entry.avatarUrl} size={20} />
+                      </span>
+                    {/each}
+                    {#if stack.overflow > 0}
+                      <span class="stack-more" aria-hidden="true">+{stack.overflow}</span>
+                    {/if}
+                  </span>
+                {/if}
+              </span>
+            </button>
+          {/each}
+        {/if}
+      </div>
+    </aside>
+
+    {#if selected}
+      <section class="inspector" aria-label={t("share-edit", { name: selected.name })}>
+        <button type="button" class="mobile-back" onclick={() => (mobileInspector = false)}>
+          <Icon name="chevron-left" size={16} />
+          <span>{t("shares-title")}</span>
+        </button>
+
+        <header class="insp-head">
+          <div class="insp-title-block">
+            <div class="insp-title-row">
+              <h2>{selected.name}</h2>
+              {#if selectedPool?.locked}
+                <Badge tone="warning">Locked</Badge>
+              {:else if selected.readOnly}
+                <Badge>{t("share-read-only")}</Badge>
+              {:else}
+                <Badge tone="success">Online</Badge>
+              {/if}
+              {#if selected.guest}
+                <Badge tone="warning">{t("share-anyone-badge")}</Badge>
+              {/if}
+              {#if selectedPool?.encrypted && !selectedPool.locked}
+                <Badge>Encrypted</Badge>
+              {/if}
+            </div>
+            <p class="insp-meta">
+              <span>{selected.source}</span>
+              {#if selectedUsed !== null}
+                <span>·</span>
+                <span>{bytes(selectedUsed)}</span>
+              {/if}
+              <span>·</span>
+              <span class="mono-path">{selected.path}</span>
+            </p>
+          </div>
+          {#if !selected.readOnly}
+            <Button
+              variant="destructive"
+              icon="trash-2"
+              onclick={() => {
+                removing = selected;
+                removeOpen = true;
+              }}
+            >
+              {t("share-remove")}
+            </Button>
+          {/if}
+        </header>
+
+        {#if selectedPool?.locked}
+          <div class="callout warning" role="status">
+            <Icon name="lock" size={16} />
+            <div class="callout-body">
+              <strong>Pool {selectedPool.name} is locked.</strong>
+              <span>This share stays offline until the encrypted pool is unlocked.</span>
+            </div>
+            {#if openPools}
+              <Button onclick={openPools}>Open Pools</Button>
+            {/if}
+          </div>
+        {/if}
+
+        <div class="card connect-card">
+          <div class="connect-top">
+            <span class="card-kicker">SMB address</span>
+            <Button variant="ghost" icon={copied ? "check" : "copy"} onclick={() => copySmbAddress(selected.name)}>
+              {copied ? t("share-password-copied") : t("share-password-copy")}
+            </Button>
+          </div>
+          <code class="smb-addr">\\{server}\{selected.name}</code>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>{t("share-access")}</h3>
+            <span class="card-hint">{t("shares-description", { server })}</span>
+          </div>
+
+          <div class="access-list">
+            {#each accounts as account (account.name)}
+              <div class="access-row">
+                <div class="person">
+                  <UserAvatar name={account.name} src={accountAvatarUrl(account)} size={28} />
+                  <div class="person-text">
+                    <strong>{account.name}</strong>
+                    <small>
+                      {account.sharePassword ? t(`role-${account.role}`) : t("share-password-none-short")}
+                    </small>
+                  </div>
+                </div>
+                <Segmented
+                  label={t("share-access-for", { user: account.name })}
+                  bind:value={draft.levels[account.name]}
+                  options={levelOptions(selected.readOnly)}
+                />
+              </div>
+            {/each}
+
+            <div class="access-row anyone-row">
+              <div class="person">
+                <span class="globe-avatar" aria-hidden="true"><Icon name="globe" size={15} /></span>
+                <div class="person-text">
+                  <strong>{t("share-anyone")}</strong>
+                  <small>Open without a password over SMB</small>
+                </div>
+              </div>
+              <Segmented
+                label={t("share-anyone")}
+                bind:value={draft.anyone}
+                options={levelOptions(selected.readOnly)}
+              />
+            </div>
+
+            {#if draft.anyone !== "none"}
+              <p class="callout warning">
+                <Icon name="triangle-alert" size={16} />
+                <span>{t(draft.anyone === "write" ? "share-anyone-warning-write" : "share-anyone-warning-read")}</span>
+              </p>
+            {/if}
+          </div>
+        </div>
+
+        {#if !selected.readOnly}
+          <div class="toggles-grid">
+            <div class="card toggle-card">
+              <div class="toggle-top">
+                <h3>{t("share-previous-versions")}</h3>
+                <Switch label={t("share-previous-versions")} bind:checked={draft.previousVersions} />
+              </div>
+              <p class="muted">{t("share-previous-help")}</p>
+            </div>
+
+            <div class="card toggle-card">
+              <div class="toggle-top">
+                <h3>{t("share-tm")}</h3>
+                <Switch label={t("share-tm")} bind:checked={draft.tmOn} />
+              </div>
+              <p class="muted">{t("share-tm-hint")}</p>
+              {#if draft.tmOn}
+                {#if !draftHasWriter}
+                  <p class="error-text" role="alert">{t("share-tm-no-writer")}</p>
+                {/if}
+                <TextField
+                  label={t("share-tm-limit")}
+                  bind:value={draft.tmLimit}
+                  hint={t("share-tm-limit-hint")}
+                  error={!draftTmLimitOk ? t("share-tm-limit-invalid") : undefined}
+                />
+              {/if}
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="toggle-top">
+              <h3>{t("share-nfs")}</h3>
+              <Switch label={t("share-nfs")} bind:checked={draft.nfsOn} />
+            </div>
+            {#if draft.nfsOn}
+              <p class="callout warning">
+                <Icon name="triangle-alert" size={16} />
+                <span>{t("share-nfs-warning")}</span>
+              </p>
+              <div class="nfs-fields">
+                <TextField
+                  label={t("share-nfs-clients")}
+                  bind:value={draft.nfsClients}
+                  hint={t("share-nfs-clients-hint")}
+                  error={draft.nfsClients && !draftClientsOk ? t("share-nfs-clients-invalid") : undefined}
+                />
+                <div class="nfs-ro">
+                  <span>{t("share-nfs-read-only")}</span>
+                  <Switch label={t("share-nfs-read-only")} bind:checked={draft.nfsReadOnly} />
+                </div>
+              </div>
+            {/if}
+          </div>
+        {/if}
+
+        <div class="sticky-bar" class:dirty aria-live="polite">
+          <span class="sticky-text">
+            {#if dirty}
+              Unsaved changes for <strong>{selected.name}</strong>
+            {:else}
+              All changes saved for <strong>{selected.name}</strong>
+            {/if}
+          </span>
+          <div class="sticky-actions">
+            <Button disabled={!dirty} onclick={() => syncDraft(selected)}>Reset</Button>
+            <Button variant="primary" disabled={!dirty || !draftRequest} onclick={() => (saveOpen = true)}>
+              {t("share-save")}
+            </Button>
+          </div>
+        </div>
+      </section>
+    {/if}
+  </div>
 {/if}
 
-<Section>
-  {#if storage.shares.length === 0}
-    <Row icon="share-2" title={t("shares-none")} subtitle={datasets.length ? t("shares-none-hint") : t("shares-none-no-datasets")} />
-  {/if}
-  {#each storage.shares as share (share.name)}
-    <Row
-      icon={share.readOnly ? "folder-lock" : "share-2"}
-      title={share.name}
-      subtitle={[`\\\\${server}\\${share.name}`, accessSummary(share), share.timeMachine ? t("share-tm-badge") : "", share.nfs ? t("share-nfs-summary", { clients: share.nfs.clients.join(", ") }) : ""].filter(Boolean).join(" · ")}
-      onclick={() => start(share)}
-    >
-      {#snippet trailing()}
-        {#if share.guest}<Badge tone="warning">{t("share-anyone-badge")}</Badge>{/if}
-        {#if share.timeMachine}<Badge>{t("share-tm-badge")}</Badge>{/if}
-        {#if share.nfs}<Badge>{t("share-nfs-badge")}</Badge>{/if}
-        {#if share.readOnly}<Badge>{t("share-read-only")}</Badge>{/if}
-      {/snippet}
-    </Row>
-  {/each}
-</Section>
-
+<!-- Inline inspector save confirmation (plan -> review -> run) -->
 <ChangeDialog
-  bind:open
-  title={editing ? t("share-edit", { name: editing.name }) : t("shares-new")}
+  bind:open={saveOpen}
+  title={selected ? t("share-edit", { name: selected.name }) : t("shares-title")}
   confirm={t("share-save")}
-  done={t("share-saved", { name })}
-  {request}
+  done={t("share-saved", { name: draft.name })}
+  request={() => draftRequest}
   ondone={onchanged}
+/>
+
+<!-- Create new share dialog (2-column layout) -->
+<ChangeDialog
+  bind:open={createOpen}
+  title={t("shares-new")}
+  confirm={t("share-save")}
+  done={t("share-saved", { name: createDraft.name })}
+  request={() => buildShareRequest(createDraft, null)}
+  ondone={() => {
+    selectedName = createDraft.name;
+    onchanged();
+  }}
 >
   {#snippet form()}
-    <div class="form">
-      {#if !editing}
-        <TextField label={t("share-name")} bind:value={name} hint={t("share-name-hint")} error={name && !NAME.test(name) ? t("name-invalid") : undefined} />
-        <div class="line">
-          <span>{t("share-dataset")}</span>
-          <Select label={t("share-dataset")} bind:value={dataset} options={unshared.map((d) => ({ value: d, label: d }))} />
-        </div>
-      {:else}
-        <p class="path">{editing.path}</p>
-      {/if}
-      <div class="access">
+    <div class="create-form">
+      <TextField
+        label={t("share-name")}
+        bind:value={createDraft.name}
+        hint={t("share-name-hint")}
+        error={createDraft.name && !SHARE_NAME.test(createDraft.name) ? t("name-invalid") : undefined}
+      />
+      <div class="line">
+        <span>{t("share-dataset")}</span>
+        <Select
+          label={t("share-dataset")}
+          bind:value={createDraft.dataset}
+          options={unshared.map((d) => ({ value: d, label: d }))}
+        />
+      </div>
+
+      <div class="create-section">
         <span class="legend">{t("share-access")}</span>
         {#each accounts as account (account.name)}
           <div class="line">
-            <span>{account.name}</span>
-            <Select label={t("share-access-for", { user: account.name })} bind:value={levels[account.name]} options={levelOptions(!!editing?.readOnly)} />
+            <span class="person-inline">
+              <UserAvatar name={account.name} src={accountAvatarUrl(account)} size={22} />
+              <span>{account.name}</span>
+            </span>
+            <Select
+              label={t("share-access-for", { user: account.name })}
+              bind:value={createDraft.levels[account.name]}
+              options={levelOptions(false)}
+            />
           </div>
         {/each}
         <div class="line">
-          <span class="anyone"><Icon name="globe" size={16} />{t("share-anyone")}</span>
-          <Select label={t("share-anyone")} bind:value={anyone} options={levelOptions(!!editing?.readOnly)} />
+          <span class="person-inline"><Icon name="globe" size={16} />{t("share-anyone")}</span>
+          <Select label={t("share-anyone")} bind:value={createDraft.anyone} options={levelOptions(false)} />
         </div>
-        {#if anyone !== "none"}
-          <p class="warning"><Icon name="triangle-alert" size={16} /><span>{t(anyone === "write" ? "share-anyone-warning-write" : "share-anyone-warning-read")}</span></p>
+        {#if createDraft.anyone !== "none"}
+          <p class="callout warning">
+            <Icon name="triangle-alert" size={16} />
+            <span>{t(createDraft.anyone === "write" ? "share-anyone-warning-write" : "share-anyone-warning-read")}</span>
+          </p>
         {/if}
       </div>
-      {#if !editing?.readOnly}
-        <div class="nfs">
-          <div class="line"><span>{t("share-previous-versions")}</span><Switch label={t("share-previous-versions")} bind:checked={previousVersions} /></div>
-          <p class="muted">{t("share-previous-help")}</p>
-          <div class="line"><span>{t("share-tm")}</span><Switch label={t("share-tm")} bind:checked={tmOn} /></div>
-          {#if tmOn}
-            <p class="hint-text">{t("share-tm-hint")}</p>
-            {#if !Object.values(levels).includes("write")}<p class="error-text">{t("share-tm-no-writer")}</p>{/if}
-            <TextField
-              label={t("share-tm-limit")}
-              bind:value={tmLimit}
-              hint={t("share-tm-limit-hint")}
-              error={!tmLimitOk ? t("share-tm-limit-invalid") : undefined}
-            />
-          {/if}
+
+      <div class="create-section">
+        <div class="line">
+          <span>{t("share-previous-versions")}</span>
+          <Switch label={t("share-previous-versions")} bind:checked={createDraft.previousVersions} />
         </div>
-        <div class="nfs">
-          <div class="line"><span>{t("share-nfs")}</span><Switch label={t("share-nfs")} bind:checked={nfsOn} /></div>
-          {#if nfsOn}
-            <p class="warning"><Icon name="triangle-alert" size={16} /><span>{t("share-nfs-warning")}</span></p>
-            <TextField
-              label={t("share-nfs-clients")}
-              bind:value={nfsClients}
-              hint={t("share-nfs-clients-hint")}
-              error={nfsClients && !clientsOk ? t("share-nfs-clients-invalid") : undefined}
-            />
-            <div class="line"><span>{t("share-nfs-read-only")}</span><Switch label={t("share-nfs-read-only")} bind:checked={nfsReadOnly} /></div>
-            {#if clientsOk}
-              <div class="mount">
-                <span class="path">{t("share-nfs-mount")}</span>
-                <code>sudo mount -t nfs4 {server}.local:{editing?.path ?? `/srv/pools/${dataset}`} /mnt/{editing?.name ?? (name || "share")}</code>
-              </div>
-            {/if}
-          {/if}
+        <div class="line">
+          <span>{t("share-nfs")}</span>
+          <Switch label={t("share-nfs")} bind:checked={createDraft.nfsOn} />
         </div>
-      {/if}
-      {#if editing && !editing.readOnly}
-        <div class="remove"><Button variant="destructive" icon="trash-2" onclick={() => { removing = editing; open = false; removeOpen = true; }}>{t("share-remove")}</Button></div>
-      {/if}
+        {#if createDraft.nfsOn}
+          <TextField
+            label={t("share-nfs-clients")}
+            bind:value={createDraft.nfsClients}
+            hint={t("share-nfs-clients-hint")}
+            error={createDraft.nfsClients && !createClientsOk ? t("share-nfs-clients-invalid") : undefined}
+          />
+          <div class="line">
+            <span>{t("share-nfs-read-only")}</span>
+            <Switch label={t("share-nfs-read-only")} bind:checked={createDraft.nfsReadOnly} />
+          </div>
+        {/if}
+      </div>
     </div>
   {/snippet}
 </ChangeDialog>
 
+<!-- Stop sharing confirmation -->
 <ChangeDialog
   bind:open={removeOpen}
   title={t("share-remove-title", { name: removing?.name ?? "" })}
@@ -211,23 +657,523 @@
   destructive
   done={t("share-removed", { name: removing?.name ?? "" })}
   request={() => (removing ? { operation: "share-remove", params: { name: removing.name } } : null)}
-  ondone={onchanged}
+  ondone={() => {
+    if (selectedName === removing?.name) selectedName = null;
+    mobileInspector = false;
+    onchanged();
+  }}
 />
 
 <style>
-  .form { display: flex; flex-direction: column; gap: var(--enz-space-6); color: var(--enz-text); }
-  .line { display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-6); }
-  .access { display: flex; flex-direction: column; gap: var(--enz-space-2); }
-  .legend { font-size: var(--enz-text-footnote); font-weight: var(--enz-weight-medium); color: var(--enz-text-muted); }
-  .path { margin: 0; font-size: var(--enz-text-label); color: var(--enz-text-muted); }
-  .remove { display: flex; justify-content: flex-start; }
-  .anyone { display: inline-flex; align-items: center; gap: var(--enz-space-3); }
-  .nfs { display: flex; flex-direction: column; gap: var(--enz-space-4); }
-  .hint-text { margin: 0; font-size: var(--enz-text-footnote); color: var(--enz-text-muted); }
+  /* ── Empty state ───────────────────────────────────────────────────── */
+  .empty-wrap {
+    max-width: 920px;
+    padding: var(--enz-space-6) var(--enz-space-10) var(--enz-space-15);
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-9);
+  }
+  .empty-head {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: var(--enz-space-8);
+  }
+  .empty-head h1 { margin: 0; font-size: var(--enz-text-title1); font-weight: var(--enz-weight-extrabold); }
+  .empty-head p { margin: var(--enz-space-2) 0 0; color: var(--enz-text-muted); }
+  .empty-card {
+    background: var(--enz-surface);
+    border: 1px solid var(--enz-border);
+    border-radius: 16px;
+    padding: 44px 28px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: var(--enz-space-5);
+  }
+  .empty-icon {
+    width: 52px;
+    height: 52px;
+    border-radius: 16px;
+    background: var(--enz-accent-soft);
+    color: var(--enz-accent-ink-on-soft);
+    display: grid;
+    place-items: center;
+  }
+  .empty-card h2 { margin: 0; font-size: var(--enz-text-title); font-weight: var(--enz-weight-bold); }
+  .empty-card p { margin: 0; color: var(--enz-text-muted); max-width: 44ch; }
+  .empty-actions { display: flex; gap: var(--enz-space-4); flex-wrap: wrap; justify-content: center; }
+  .ready-list {
+    display: flex;
+    align-items: center;
+    gap: var(--enz-space-3);
+    flex-wrap: wrap;
+    justify-content: center;
+    font-size: var(--enz-text-footnote);
+    color: var(--enz-text-muted);
+    margin-top: var(--enz-space-2);
+  }
+  .ready-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: 6px;
+    background: var(--enz-background);
+    border: 1px solid var(--enz-border);
+    font-family: var(--enz-font-mono);
+    font-size: var(--enz-text-label);
+    color: var(--enz-text);
+  }
+
+  /* ── Split Workspace ───────────────────────────────────────────────── */
+  .split {
+    display: grid;
+    grid-template-columns: 372px minmax(0, 1fr);
+    flex: 1;
+    min-height: 0;
+    border-top: 1px solid var(--enz-border);
+  }
+
+  .list-pane {
+    display: flex;
+    flex-direction: column;
+    background: var(--enz-surface);
+    border-right: 1px solid var(--enz-border);
+    min-height: 0;
+  }
+
+  .list-head {
+    padding: var(--enz-space-8) var(--enz-space-8) var(--enz-space-6);
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-5);
+    border-bottom: 1px solid var(--enz-border);
+  }
+
+  .list-title-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--enz-space-4);
+  }
+  .list-title-row h1 {
+    margin: 0;
+    font-size: var(--enz-text-large-title);
+    font-weight: var(--enz-weight-extrabold);
+    letter-spacing: -0.02em;
+  }
+
+  .filters {
+    display: flex;
+    gap: var(--enz-space-2);
+    flex-wrap: wrap;
+  }
+  .pill {
+    border: 1px solid transparent;
+    border-radius: var(--enz-radius-full);
+    padding: 4px 10px;
+    font: inherit;
+    font-size: var(--enz-text-label);
+    font-weight: var(--enz-weight-medium);
+    background: var(--enz-background);
+    color: var(--enz-text-muted);
+    cursor: pointer;
+  }
+  .pill:hover { background: var(--enz-surface-hover); color: var(--enz-text); }
+  .pill.active { background: var(--enz-accent-soft); color: var(--enz-accent-ink-on-soft); }
+  .pill.warn { background: var(--enz-warning-soft); color: var(--enz-tone-warning-fg); }
+
+  .smart-link {
+    display: flex;
+    align-items: center;
+    gap: var(--enz-space-4);
+    padding: 7px 10px;
+    border: 1px solid var(--enz-border);
+    border-radius: var(--enz-radius-lg);
+    background: var(--enz-background);
+    color: var(--enz-text-muted);
+    font: inherit;
+    font-size: var(--enz-text-footnote);
+    cursor: pointer;
+    text-align: start;
+  }
+  .smart-link span { flex: 1; }
+  .smart-link:hover { color: var(--enz-text); background: var(--enz-surface-hover); }
+
+  .items {
+    flex: 1;
+    overflow-y: auto;
+    padding: var(--enz-space-4);
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .no-matches {
+    padding: var(--enz-space-10) var(--enz-space-6);
+    text-align: center;
+    color: var(--enz-text-muted);
+    font-size: var(--enz-text-footnote);
+  }
+
+  .item {
+    --stack-ring: var(--enz-surface);
+    display: flex;
+    align-items: center;
+    gap: var(--enz-space-6);
+    width: 100%;
+    padding: 10px 12px;
+    border: 1px solid transparent;
+    border-radius: var(--enz-radius-lg);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+  .item:hover {
+    background: var(--enz-overlay-hover);
+    --stack-ring: var(--enz-surface-hover);
+  }
+  .item.selected {
+    background: var(--enz-sidebar-selected-bg);
+    border-color: color-mix(in srgb, var(--enz-accent) 28%, transparent);
+    --stack-ring: color-mix(in srgb, var(--enz-accent) 14%, var(--enz-surface));
+  }
+  .item.locked { opacity: 0.88; }
+
+  .item-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+    background: var(--enz-background);
+    border: 1px solid var(--enz-border);
+    display: grid;
+    place-items: center;
+    color: var(--enz-text-muted);
+    flex: none;
+  }
+  .item.selected .item-icon {
+    background: var(--enz-surface);
+    color: var(--enz-accent);
+    border-color: color-mix(in srgb, var(--enz-accent) 30%, transparent);
+  }
+  .item-icon.locked {
+    background: var(--enz-warning-soft);
+    color: var(--enz-tone-warning-fg);
+    border-color: transparent;
+  }
+
+  .item-body {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .item-name {
+    font-weight: var(--enz-weight-semibold);
+    font-size: 13.5px;
+    color: var(--enz-text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .item-sub {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--enz-text-label);
+    color: var(--enz-text-muted);
+    min-width: 0;
+  }
+  .item-sub-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .status-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: var(--enz-radius-full);
+    flex: none;
+  }
+  .status-dot.online { background: var(--enz-success); }
+  .status-dot.locked { background: var(--enz-warning); }
+  .status-dot.readonly { background: var(--enz-text-subtle); }
+
+  /* Right column: size on top, stacked overlapping user avatars directly underneath */
+  .item-meta {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    justify-content: center;
+    gap: 5px;
+    flex: none;
+  }
+  .item-size {
+    font-size: var(--enz-text-label);
+    font-weight: var(--enz-weight-medium);
+    color: var(--enz-text-muted);
+    white-space: nowrap;
+  }
+  .avatar-stack {
+    display: inline-flex;
+    align-items: center;
+  }
+  .stack-item {
+    display: inline-flex;
+    border-radius: var(--enz-radius-full);
+    box-shadow: 0 0 0 2px var(--stack-ring);
+  }
+  .stack-item + .stack-item {
+    margin-inline-start: -6px;
+  }
+  .stack-more {
+    display: inline-grid;
+    place-items: center;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 5px;
+    margin-inline-start: -5px;
+    border-radius: var(--enz-radius-full);
+    background: var(--enz-surface-alt);
+    color: var(--enz-text-muted);
+    font-size: 10px;
+    font-weight: var(--enz-weight-semibold);
+    box-shadow: 0 0 0 2px var(--stack-ring);
+  }
+
+  /* ── Detail & Edit Inspector ───────────────────────────────────────── */
+  .inspector {
+    flex: 1;
+    min-width: 0;
+    overflow-y: auto;
+    padding: var(--enz-space-10) var(--enz-space-11) var(--enz-space-12);
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-8);
+    background: var(--enz-background);
+  }
+
+  .mobile-back {
+    display: none;
+    align-items: center;
+    gap: var(--enz-space-2);
+    align-self: flex-start;
+    padding: 4px 10px 4px 4px;
+    border: 0;
+    border-radius: var(--enz-radius-full);
+    background: transparent;
+    color: var(--enz-accent);
+    font: inherit;
+    font-weight: var(--enz-weight-medium);
+    cursor: pointer;
+  }
+  .mobile-back:hover { background: var(--enz-overlay-hover); }
+
+  .insp-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--enz-space-6);
+    flex-wrap: wrap;
+  }
+  .insp-title-row {
+    display: flex;
+    align-items: center;
+    gap: var(--enz-space-4);
+    flex-wrap: wrap;
+  }
+  .insp-title-row h2 {
+    margin: 0;
+    font-size: var(--enz-text-large-title);
+    font-weight: var(--enz-weight-extrabold);
+    letter-spacing: -0.02em;
+  }
+  .insp-meta {
+    margin: var(--enz-space-2) 0 0;
+    display: flex;
+    align-items: center;
+    gap: var(--enz-space-3);
+    flex-wrap: wrap;
+    font-size: var(--enz-text-footnote);
+    color: var(--enz-text-muted);
+  }
+  .mono-path { font-family: var(--enz-font-mono); font-size: var(--enz-text-label); }
+
+  .card {
+    background: var(--enz-surface);
+    border: 1px solid var(--enz-border);
+    border-radius: 14px;
+    padding: var(--enz-space-8) var(--enz-space-9);
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-6);
+  }
+  .card h3 { margin: 0; font-size: 14px; font-weight: var(--enz-weight-bold); }
+  .card-head {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .card-hint { font-size: var(--enz-text-footnote); color: var(--enz-text-muted); }
+
+  .connect-card { gap: var(--enz-space-3); padding: var(--enz-space-6) var(--enz-space-8); }
+  .connect-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--enz-space-4);
+  }
+  .card-kicker {
+    font-size: var(--enz-text-label);
+    font-weight: var(--enz-weight-semibold);
+    color: var(--enz-text-muted);
+  }
+  .smb-addr {
+    font-family: var(--enz-font-mono);
+    font-size: 13px;
+    color: var(--enz-text);
+    user-select: all;
+    overflow-wrap: anywhere;
+  }
+
+  .access-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-4);
+  }
+  .access-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--enz-space-6);
+    padding-top: var(--enz-space-4);
+    border-top: 1px solid color-mix(in srgb, var(--enz-border) 65%, transparent);
+    flex-wrap: wrap;
+  }
+  .access-row:first-child { padding-top: 0; border-top: 0; }
+  .anyone-row { border-top-color: var(--enz-border); }
+
+  .person {
+    display: flex;
+    align-items: center;
+    gap: var(--enz-space-5);
+    min-width: 0;
+  }
+  .person-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .person-text strong { font-size: var(--enz-text-body); font-weight: var(--enz-weight-semibold); }
+  .person-text small { font-size: var(--enz-text-label); color: var(--enz-text-muted); }
+  .globe-avatar {
+    width: 28px;
+    height: 28px;
+    border-radius: var(--enz-radius-full);
+    background: var(--enz-warning-soft);
+    color: var(--enz-tone-warning-fg);
+    display: grid;
+    place-items: center;
+    flex: none;
+  }
+
+  .toggles-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--enz-space-6);
+  }
+  .toggle-card { gap: var(--enz-space-4); }
+  .toggle-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--enz-space-5);
+  }
+  .muted { margin: 0; font-size: var(--enz-text-footnote); color: var(--enz-text-muted); line-height: 1.45; }
   .error-text { margin: 0; font-size: var(--enz-text-footnote); color: var(--enz-error); }
-  .nfs + .nfs { margin-top: var(--enz-space-3); }
-  .warning { margin: 0; display: flex; gap: var(--enz-space-3); align-items: flex-start; padding: var(--enz-space-4) var(--enz-space-5); border-radius: var(--enz-shape-row); background: var(--enz-warning-soft); color: var(--enz-tone-warning-fg); }
-  .warning :global(.icon) { flex: none; margin-top: 2px; }
-  .mount { display: flex; flex-direction: column; gap: var(--enz-space-2); }
-  code { font-size: var(--enz-text-label); padding: var(--enz-space-3) var(--enz-space-4); border-radius: var(--enz-shape-row); background: var(--enz-surface); overflow-wrap: anywhere; user-select: all; }
+
+  .nfs-fields {
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-5);
+  }
+  .nfs-ro {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--enz-space-6);
+    padding: var(--enz-space-4) var(--enz-space-6);
+    border-radius: var(--enz-radius-lg);
+    background: var(--enz-background);
+    border: 1px solid var(--enz-border);
+  }
+
+  .callout {
+    margin: 0;
+    display: flex;
+    align-items: flex-start;
+    gap: var(--enz-space-4);
+    padding: var(--enz-space-5) var(--enz-space-6);
+    border-radius: var(--enz-radius-lg);
+    font-size: var(--enz-text-footnote);
+    line-height: 1.45;
+  }
+  .callout.warning {
+    background: var(--enz-warning-soft);
+    color: var(--enz-tone-warning-fg);
+  }
+  .callout-body {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .sticky-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--enz-space-6);
+    padding: var(--enz-space-6) var(--enz-space-8);
+    border-radius: 12px;
+    background: var(--enz-surface);
+    border: 1px solid var(--enz-border);
+    flex-wrap: wrap;
+  }
+  .sticky-bar.dirty {
+    border-color: color-mix(in srgb, var(--enz-accent) 45%, var(--enz-border));
+    box-shadow: var(--enz-elevation-2);
+  }
+  .sticky-text { font-size: var(--enz-text-footnote); color: var(--enz-text-muted); }
+  .sticky-actions { display: flex; gap: var(--enz-space-4); }
+
+  /* ── Create Share Dialog Form ──────────────────────────────────────── */
+  .create-form { display: flex; flex-direction: column; gap: var(--enz-space-6); color: var(--enz-text); }
+  .create-section { display: flex; flex-direction: column; gap: var(--enz-space-3); }
+  .line { display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-6); }
+  .person-inline { display: inline-flex; align-items: center; gap: var(--enz-space-4); }
+  .legend { font-size: var(--enz-text-footnote); font-weight: var(--enz-weight-medium); color: var(--enz-text-muted); }
+
+  /* ── Responsive (narrow & mobile 390x844) ──────────────────────────── */
+  @media (max-width: 1080px) {
+    .split { grid-template-columns: 320px minmax(0, 1fr); }
+    .inspector { padding: var(--enz-space-8); }
+    .toggles-grid { grid-template-columns: 1fr; }
+  }
+
+  @media (max-width: 820px) {
+    .split { grid-template-columns: 1fr; }
+    .split:not(.mobile-detail) .inspector { display: none; }
+    .split.mobile-detail .list-pane { display: none; }
+    .list-pane { border-right: 0; }
+    .mobile-back { display: inline-flex; }
+    .inspector { padding: var(--enz-space-6) var(--enz-space-6) var(--enz-space-12); }
+    .empty-wrap { padding: var(--enz-space-6); }
+    .empty-head { flex-direction: column; align-items: stretch; }
+  }
 </style>

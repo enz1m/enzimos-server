@@ -115,7 +115,91 @@
               : new URLSearchParams(location.search).has("smart") ? fixtureStorage() : plainStorage;
   if (initial === "apps-store" || initial === "app-details" || initial === "app-manage" || initial === "apps-restored" || initial === "apps-restore-failed") page = "apps";
   if (initial === "user-dialog") page = "users";
-  if (initial === "nfs-share" || initial === "tm-share") page = "shares";
+  if (initial === "nfs-share" || initial === "tm-share" || initial === "shares-many") page = "shares";
+  const demoAccounts =
+    initial === "shares-many"
+      ? [
+          ...accounts,
+          { name: "clara", role: "member" as const, totpEnabled: true, sharePassword: true, uid128: "00000000-0000-4000-8000-000000000003" },
+          { name: "david", role: "member" as const, totpEnabled: false, sharePassword: false, uid128: "00000000-0000-4000-8000-000000000004" },
+          { name: "elena", role: "member" as const, totpEnabled: true, sharePassword: true, uid128: "00000000-0000-4000-8000-000000000005" },
+        ]
+      : accounts;
+  const demoStorage =
+    initial === "shares-many"
+      ? {
+          ...storage,
+          pools: [
+            ...storage.pools,
+            {
+              ...storage.pools[0],
+              name: "vault",
+              sizeBytes: 4_000_000_000_000,
+              usedBytes: 1_090_000_000_000,
+              path: "/srv/pools/vault",
+              encrypted: true,
+              locked: true,
+              datasets: [
+                { name: "vault/documents", path: "/srv/pools/vault/documents", usedBytes: 680_000_000_000, snapshotPolicy: { hourly: 0, daily: 7, weekly: 4, monthly: 6 } },
+                { name: "vault/finance", path: "/srv/pools/vault/finance", usedBytes: 410_000_000_000, snapshotPolicy: { hourly: 0, daily: 7, weekly: 4, monthly: 6 } },
+              ],
+            },
+          ],
+          shares: [
+            {
+              ...storage.shares[0],
+              access: [
+                { user: "anna", level: "write" as const },
+                { user: "ben", level: "read" as const },
+                { user: "clara", level: "read" as const },
+                { user: "david", level: "read" as const },
+                { user: "elena", level: "read" as const },
+              ],
+            },
+            storage.shares[1],
+            {
+              name: "backups",
+              path: "/srv/pools/tank/backups",
+              source: "tank/backups",
+              readOnly: false,
+              access: [
+                { user: "anna", level: "write" as const },
+                { user: "ben", level: "write" as const },
+                { user: "clara", level: "write" as const },
+              ],
+              nfs: null,
+              timeMachine: { maxBytes: null },
+              guest: null,
+              previousVersions: false,
+            },
+            {
+              name: "documents",
+              path: "/srv/pools/vault/documents",
+              source: "vault/documents",
+              readOnly: false,
+              access: [{ user: "anna", level: "write" as const }],
+              nfs: null,
+              timeMachine: null,
+              guest: null,
+              previousVersions: true,
+            },
+            {
+              name: "old-archive",
+              path: "/srv/imports/tower/archive",
+              source: "legacy/archive",
+              readOnly: true,
+              access: [
+                { user: "anna", level: "read" as const },
+                { user: "ben", level: "read" as const },
+              ],
+              nfs: null,
+              timeMachine: null,
+              guest: null,
+              previousVersions: false,
+            },
+          ],
+        }
+      : storage;
   if (initial === "settings-boot-off" || initial === "settings-agent" || initial.startsWith("updates") || initial.startsWith("settings-")) page = "settings";
   const updateReview = initial === "updates-review" ? updatePlan : initial === "updates-rollback" ? rollbackPlan : null;
   const updateState = initial === "updates-current" ? upToDate : initial === "updates-unsupported" ? unsupported : demoUpdates;
@@ -142,7 +226,7 @@
 {:else if screen === "code"}
   <Login server="tower" pendingToken="demo" onsignedin={() => {}} />
 {:else}
-  <AppShell>
+  <AppShell flush={page === "shares"}>
     {#snippet sidebar()}
       <Sidebar title="tower" groups={navigation(!member)} bind:selected={page} />
     {/snippet}
@@ -178,7 +262,7 @@
     {:else if page === "overview"}
       <Overview {stats} {cpuHistory} {networkHistory} {notifications} onread={() => {}} admin={!member} loadDisks={async () => storage.disks.map((d) => d.disk)} loadStorage={async () => storage} loadApps={async () => demoApps.installed.map((a) => ({ id: a.id, name: a.name, status: a.status, webUrl: a.webUrl, hasIcon: a.hasIcon }))} onnavigate={(next) => { poolTab = next === "disks" ? "disks" : "pools"; page = next === "disks" ? "pools" : next; }} />
     {:else}
-      <Workspace {page} account={accounts[0]} {poolTab} {poolPreview} {diskPreview} server="tower" loadStorage={async () => storage} loadAccounts={async () => accounts} loadSnapshots={async () => snapshots} loadSettings={async () => ({ timeZone: "Europe/Dublin", timeZones: ["America/New_York", "Europe/Dublin", "UTC"], bootSecurity: initial === "settings-boot-off" ? bootOff : bootOn })} showApp={initial === "app-details" ? (new URLSearchParams(location.search).get("app") ?? "immich") : undefined} manageApp={initial === "app-manage" ? "jellyfin" : undefined} openUser={initial === "user-dialog" ? "ben" : undefined} openShare={initial === "nfs-share" ? "media" : initial === "tm-share" ? "photos" : undefined} loadApps={async () => (initial === "apps-store" || initial === "app-review" || initial === "app-details" ? { ...demoApps, installed: [] } : demoApps)} loadAppDetails={async (id) => { const found = demoApps.catalogue.find((a) => a.id === id); return found && id !== "immich" ? { id: found.id, name: found.name, version: found.version, description: found.summary, homepage: `https://${found.id}.org`, permissions: found.permissions, gpuAvailable: true, coralAvailable: false, screenshots: 0 } : immichDetails; }} loadAppLogs={async () => ({ logs: "" })} showRestoreFailure={initial === "apps-restore-failed" ? "navidrome" : undefined} loadRestore={async () => (initial === "apps-restored" || initial === "apps-restore-failed" ? { phase: "finished", apps: { audiobookshelf: "queued", navidrome: "failed: command-failed: docker compose pull: lookup ghcr.io: no such host", jellyfin: "running" } } : null)} />
+      <Workspace {page} account={demoAccounts[0]} {poolTab} {poolPreview} {diskPreview} server="tower" loadStorage={async () => demoStorage} loadAccounts={async () => demoAccounts} loadSnapshots={async () => snapshots} loadSettings={async () => ({ timeZone: "Europe/Dublin", timeZones: ["America/New_York", "Europe/Dublin", "UTC"], bootSecurity: initial === "settings-boot-off" ? bootOff : bootOn })} showApp={initial === "app-details" ? (new URLSearchParams(location.search).get("app") ?? "immich") : undefined} manageApp={initial === "app-manage" ? "jellyfin" : undefined} openUser={initial === "user-dialog" ? "ben" : undefined} openShare={initial === "nfs-share" ? "media" : initial === "tm-share" ? "photos" : undefined} loadApps={async () => (initial === "apps-store" || initial === "app-review" || initial === "app-details" ? { ...demoApps, installed: [] } : demoApps)} loadAppDetails={async (id) => { const found = demoApps.catalogue.find((a) => a.id === id); return found && id !== "immich" ? { id: found.id, name: found.name, version: found.version, description: found.summary, homepage: `https://${found.id}.org`, permissions: found.permissions, gpuAvailable: true, coralAvailable: false, screenshots: 0 } : immichDetails; }} loadAppLogs={async () => ({ logs: "" })} showRestoreFailure={initial === "apps-restore-failed" ? "navidrome" : undefined} loadRestore={async () => (initial === "apps-restored" || initial === "apps-restore-failed" ? { phase: "finished", apps: { audiobookshelf: "queued", navidrome: "failed: command-failed: docker compose pull: lookup ghcr.io: no such host", jellyfin: "running" } } : null)} />
     {/if}
   </AppShell>
   {#if initial === "pairing-code"}
