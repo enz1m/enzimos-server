@@ -47,9 +47,10 @@ export const vmsOverview: VmsOverview = {
   kvm: true,
   foreign: [],
   vms: [
-    { name: "home-assistant", description: "Home Assistant OS", os: "linux", state: "running", pool: "tank", vcpus: 2, memoryBytes: 4 * GIB, diskBytes: 9 * GIB, autostart: { enabled: true, order: 10, delaySeconds: 60 }, template: false, addresses: ["192.168.1.40"], passthrough: ["Sonoff Zigbee 3.0"] },
-    { name: "win11", description: "Gaming and Office", os: "windows11", state: "running", pool: "tank", vcpus: 8, memoryBytes: 16 * GIB, diskBytes: 182 * GIB, autostart: { enabled: true, order: 20, delaySeconds: 30 }, template: false, addresses: ["192.168.1.52"], passthrough: ["GeForce RTX 3060"] },
-    { name: "debian-dev", description: "", os: "linux", state: "stopped", pool: "fast", vcpus: 4, memoryBytes: 8 * GIB, diskBytes: 21 * GIB, autostart: { enabled: false, order: 10, delaySeconds: 0 }, template: false, addresses: [], passthrough: [] },
+    { name: "home-assistant", description: "Home Assistant OS", os: "linux", state: "running", pool: "tank", vcpus: 2, memoryBytes: 4 * GIB, diskBytes: 9 * GIB, autostart: { enabled: true, order: 10, delaySeconds: 60 }, template: false, addresses: ["192.168.1.40"], passthrough: ["Sonoff Zigbee 3.0"], cpuPercent: 6.4, memoryUsedBytes: 1.8 * GIB, isoAttached: false, installing: false },
+    { name: "win11", description: "Gaming and Office", os: "windows11", state: "running", pool: "tank", vcpus: 8, memoryBytes: 16 * GIB, diskBytes: 182 * GIB, autostart: { enabled: true, order: 20, delaySeconds: 30 }, template: false, addresses: ["192.168.1.52"], passthrough: ["GeForce RTX 3060"], cpuPercent: 24.2, memoryUsedBytes: 8.6 * GIB, isoAttached: true, installing: false },
+    { name: "debian-lab", description: "Debian 13 installer", os: "linux", state: "running", pool: "fast", vcpus: 4, memoryBytes: 8 * GIB, diskBytes: 21 * GIB, autostart: { enabled: false, order: 10, delaySeconds: 0 }, template: false, addresses: [], passthrough: [], cpuPercent: 48.5, memoryUsedBytes: 1.2 * GIB, isoAttached: true, installing: true },
+    { name: "debian-dev", description: "", os: "linux", state: "stopped", pool: "fast", vcpus: 4, memoryBytes: 8 * GIB, diskBytes: 21 * GIB, autostart: { enabled: false, order: 10, delaySeconds: 0 }, template: false, addresses: [], passthrough: [], isoAttached: false, installing: false },
     { name: "ubuntu-base", description: "Ubuntu 26.04 with updates", os: "linux", state: "stopped", pool: "tank", vcpus: 2, memoryBytes: 4 * GIB, diskBytes: 6 * GIB, autostart: { enabled: false, order: 10, delaySeconds: 0 }, template: true, addresses: [], passthrough: [] },
   ],
   jobs: [{ id: "j1", kind: "backup", vm: "home-assistant", state: "running", permille: 640, detail: "disk0: 5.8 of 9 GB" }],
@@ -74,6 +75,7 @@ export const vmDetails: VmDetails = {
   ],
   diskUsage: [{ disk: "disk0", usedBytes: 182_000_000_000 }],
   clones: [],
+  uptimeSeconds: 3 * 86400 + 11 * 3600,
 };
 
 const pci = (address: string, vendorId: string, deviceId: string, vendor: string, name: string, kind: PciDevice["kind"], driver: string, iommuGroup: number, extra: Partial<PciDevice> = {}): PciDevice => ({ address, vendorId, deviceId, vendor, name, kind, driver, iommuGroup, usedBy: [], ...extra });
@@ -164,13 +166,141 @@ function samples(): VmSample[] {
 
 const done: Operation = { id: "0".repeat(32), operation: "vm-power", state: "completed", plan: {}, planSha256: "", progress: "", result: null };
 
+const homeAssistant: VmConfig = {
+  name: "home-assistant",
+  description: "Home Assistant OS",
+  uuid: "3a2d4e1f-9b8c-4a7d-8e6f-1a2b3c4d5e6f",
+  os: "linux",
+  pool: "tank",
+  firmware: "uefi",
+  tpm: false,
+  cpu: { sockets: 1, cores: 2, threads: 1, pinning: [] },
+  memory: { maxBytes: 4 * GIB, currentBytes: 4 * GIB, balloon: true, hugepages: false },
+  disks: [{ id: "disk0", bus: "virtio", source: { kind: "volume", sizeBytes: 32 * GIB, format: "raw" } }],
+  cdroms: [],
+  networks: [{ mode: { kind: "lan", interface: "enp3s0" }, mac: "52:54:00:1a:2b:3c", model: "virtio" }],
+  pci: [],
+  usb: [{ vendorId: "10c4", productId: "ea60", name: "ITead Sonoff Zigbee 3.0 USB Dongle Plus" }],
+  sharedFolders: [],
+  autostart: { enabled: true, order: 10, delaySeconds: 60 },
+  template: false,
+  consoleLossAccepted: false,
+  backupSchedule: { frequency: "daily", hour: 2, weekday: 0, pool: "backup", keep: 7 },
+  createdAt: now - 65 * 86400,
+};
+
+const debianDev: VmConfig = {
+  name: "debian-dev",
+  description: "Debian 13 lab",
+  uuid: "9c8b7a6d-5e4f-3a2b-1c0d-9e8f7a6b5c4d",
+  os: "linux",
+  pool: "fast",
+  firmware: "uefi",
+  tpm: false,
+  cpu: { sockets: 1, cores: 4, threads: 1, pinning: [] },
+  memory: { maxBytes: 8 * GIB, currentBytes: 8 * GIB, balloon: true, hugepages: false },
+  disks: [{ id: "disk0", bus: "virtio", source: { kind: "volume", sizeBytes: 64 * GIB, format: "raw" } }],
+  cdroms: [{ iso: "debian-13.2.0-amd64-netinst.iso", sha256: "", transfer: "" }],
+  networks: [{ mode: { kind: "nat" }, mac: "52:54:00:9a:8b:7c", model: "virtio" }],
+  pci: [],
+  usb: [],
+  sharedFolders: [],
+  autostart: { enabled: false, order: 10, delaySeconds: 0 },
+  template: false,
+  consoleLossAccepted: false,
+  createdAt: now - 14 * 86400,
+};
+
+const detailsByName: Record<string, VmDetails> = {
+  "home-assistant": {
+    config: homeAssistant,
+    state: "running",
+    addresses: ["192.168.1.40"],
+    snapshots: [
+      { id: "vm-20310408-030000", label: "Before 2026.12 core update", createdAt: now - 8 * 86400, whileRunning: true, usedBytes: 1_200_000_000 },
+      { id: "vm-20310415-030000", label: "Zigbee coordinator setup", createdAt: now - 1 * 86400, whileRunning: true, usedBytes: 640_000_000 },
+    ],
+    backups: [
+      { id: "backup:home-assistant:20310416-020000", vm: "home-assistant", pool: "backup", createdAt: now - 6 * 3600, sizeBytes: 8_900_000_000, complete: true, files: [] },
+    ],
+    diskUsage: [{ disk: "disk0", usedBytes: 9_200_000_000 }],
+    clones: [],
+    uptimeSeconds: 18 * 86400 + 4 * 3600,
+  },
+  win11: vmDetails,
+  "debian-lab": {
+    config: { ...debianDev, name: "debian-lab" },
+    state: "running",
+    addresses: [],
+    snapshots: [],
+    backups: [],
+    diskUsage: [{ disk: "disk0", usedBytes: 3_400_000_000 }],
+    clones: [],
+    uptimeSeconds: 14 * 60,
+  },
+  "debian-dev": {
+    config: debianDev,
+    state: "stopped",
+    addresses: [],
+    snapshots: [],
+    backups: [],
+    diskUsage: [{ disk: "disk0", usedBytes: 21_000_000_000 }],
+    clones: [],
+  },
+};
+
+function demoPreviewSvg(name: string): string {
+  const lines =
+    name === "home-assistant"
+      ? [
+          { y: 36, fill: "#38bdf8", text: "Home Assistant OS 14.2 - ha.local:8123" },
+          { y: 62, fill: "#a1a1aa", text: "System information:" },
+          { y: 84, fill: "#e4e4e7", text: "IPv4 addresses for enp1s0: 192.168.1.40/24" },
+          { y: 104, fill: "#e4e4e7", text: "Core version: 2026.12.1 · Supervisor: 2026.12.0" },
+          { y: 124, fill: "#e4e4e7", text: "Zigbee coordinator: /dev/ttyUSB0 (Sonoff 3.0)" },
+          { y: 156, fill: "#4ade80", text: "ha &gt; _" },
+        ]
+      : name === "debian-lab"
+        ? [
+            { y: 36, fill: "#60a5fa", text: "Debian GNU/Linux 13 Installer" },
+            { y: 66, fill: "#e4e4e7", text: "Installing the base system..." },
+            { y: 92, fill: "#a1a1aa", text: "Unpacking linux-image-amd64 (68%)" },
+            { y: 120, fill: "#38bdf8", text: "[################........] 68%" },
+          ]
+        : [
+            { y: 36, fill: "#60a5fa", text: `${name} · 1920x1080` },
+            { y: 66, fill: "#e4e4e7", text: "Guest display active via noVNC" },
+            { y: 94, fill: "#4ade80", text: "Ready" },
+          ];
+  const body = lines
+    .map((l) => `<text x="18" y="${l.y}" fill="${l.fill}" font-family="monospace" font-size="13">${l.text}</text>`)
+    .join("");
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="384" height="240" viewBox="0 0 384 240"><rect width="384" height="240" fill="#0d1117"/>${body}</svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
 export function demoSource(options: { noKvm?: boolean; noLibrary?: boolean } = {}): VmSource {
   return {
     overview: async () => (options.noKvm ? { ...vmsOverview, kvm: false, kvmProblem: "The processor supports virtualization, but it is turned off. Turn on Intel VT-x (Virtualization Technology) in the server's firmware settings, then restart." } : vmsOverview),
     host: async () => vmHost,
     preset: async (os, name, pool, iso) => ({ ...win11, name, pool, os, description: "", pci: [], usb: [], sharedFolders: [], autostart: { enabled: false, order: 10, delaySeconds: 0 }, backupSchedule: undefined, cpu: { sockets: 1, cores: 2, threads: 2, pinning: [] }, memory: { maxBytes: 8 * GIB, currentBytes: 8 * GIB, balloon: false, hugepages: false }, disks: [{ id: "disk0", bus: "sata", source: { kind: "volume", sizeBytes: 80 * GIB, format: "raw" } }], cdroms: [{ iso, sha256: "", transfer: "" }, { iso: "virtio-win.iso", sha256: "", transfer: "" }], networks: [{ mode: { kind: "nat" }, mac: "", model: "e1000e" }] }),
-    details: async (name) => ({ ...vmDetails, config: { ...vmDetails.config, name } }),
-    stats: async () => ({ samples: samples() }),
+    details: async (name) => detailsByName[name] ?? { ...vmDetails, config: { ...vmDetails.config, name } },
+    stats: async (name, _range = "live") => ({
+      samples:
+        name === "home-assistant"
+          ? Array.from({ length: 40 }, (_, i) => ({
+              at: now - (40 - i) * 2,
+              cpuPercent: 6 + 3.5 * Math.sin(i / 4) + (i % 5) * 0.7,
+              memoryUsedBytes: (1.75 + 0.12 * Math.sin(i / 8)) * GIB,
+              memoryBytes: 4 * GIB,
+              diskReadBytesPerSecond: 1_900_000 + 1_200_000 * Math.abs(Math.sin(i / 3)),
+              diskWriteBytesPerSecond: 600_000 + 400_000 * Math.abs(Math.cos(i / 5)),
+              netReceiveBytesPerSecond: 820_000 + 450_000 * Math.abs(Math.sin(i / 6)),
+              netTransmitBytesPerSecond: 180_000 + 70_000 * Math.abs(Math.cos(i / 2)),
+            }))
+          : samples(),
+    }),
+    screenshotUrl: (name) => demoPreviewSvg(name),
     logs: async () => ({ logs: "2031-04-16 09:12:03.402+0000: starting up libvirt version: 12.10.0, qemu version: 11.1.4\n-name guest=win11,debug-threads=on\n2031-04-16 09:12:04.118+0000: Domain id=3 is tainted: host-cpu\n" }),
     power: async () => done,
     consoleTicket: async () => ({ ticket: "demo" }),

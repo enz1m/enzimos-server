@@ -333,7 +333,7 @@
 {:else if screen === "code"}
   <Login server="tower" pendingToken="demo" onsignedin={() => {}} />
 {:else}
-  <AppShell flush={page === "shares" || (page === "users" && !member) || page === "pools" || page === "apps"} wide={page === "overview" || page === "notifications"}>
+  <AppShell flush={page === "shares" || (page === "users" && !member) || page === "pools" || page === "apps" || page === "vms" || page.startsWith("vm:")} wide={page === "overview" || page === "notifications"}>
     {#snippet sidebar()}
       <Sidebar title="tower" groups={navigation(!member)} bind:selected={page} />
     {/snippet}

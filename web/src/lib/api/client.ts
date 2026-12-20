@@ -452,13 +452,18 @@ import type { Workloads } from "./generated/Workloads";
 
 const vm = (name: string) => `/vms/${encodeURIComponent(name)}`;
 
+export type VmStatsRange = "live" | "1h" | "24h" | "7d";
+
 export const vmApi = {
   overview: () => request<VmsOverview>("GET", "/vms"),
   host: () => request<VmHost>("GET", "/vms/host"),
   preset: (os: VmOs, name: string, pool: string, iso: string) =>
     request<VmConfig>("GET", `/vms/presets?${new URLSearchParams({ os, name, pool, iso })}`),
   details: (name: string) => request<VmDetails>("GET", vm(name)),
-  stats: (name: string) => request<VmStats>("GET", `${vm(name)}/stats`),
+  stats: (name: string, range: VmStatsRange = "live") =>
+    request<VmStats>("GET", range === "live" ? `${vm(name)}/stats` : `${vm(name)}/stats?range=${encodeURIComponent(range)}`),
+  screenshotUrl: (name: string, bust?: number) =>
+    `/api/v1${vm(name)}/screenshot${bust ? `?t=${bust}` : ""}`,
   logs: (name: string, lines = 300) => request<{ logs: string }>("GET", `${vm(name)}/logs?lines=${lines}`),
   power: (name: string, action: string) => request<Operation>("POST", `${vm(name)}/power`, { action }),
   consoleTicket: (name: string) => request<ConsoleTicket>("POST", `${vm(name)}/console`, {}),
