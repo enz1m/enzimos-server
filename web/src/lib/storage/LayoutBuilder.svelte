@@ -250,24 +250,12 @@
     if (ch.mode === "shortPause") return "During the move, saving pauses briefly.";
     return "During the move, this folder is offline.";
   });
-  const targetSupportsSmbEdit = $derived.by(() => {
-    const ch = preview.change;
-    if (ch && typeof ch.smbEditingSupported === "boolean") return ch.smbEditingSupported;
-    return (
-      policy.recipe.kind === "copies" &&
-      policy.recipe.n === 2 &&
-      preview.participatingMembers.length === 2 &&
-      (!policy.cache || policy.cache.members.length === 0)
-    );
-  });
-  const afterAccessText = $derived.by(() => {
-    const ch = preview.change;
-    if (!ch) return "";
-    if (!targetSupportsSmbEdit) {
-      return "After the move, people can open and copy files over the network, but they won't be able to save changes. Keep a two-disk Safe layout to keep network editing available.";
-    }
-    return "After the move, people can open, copy, and save files over the network if given edit permission.";
-  });
+  const targetSupportsSmbEdit = $derived(preview.change?.smbEditingSupported ?? !preview.change?.smbEditingBecomesReadonly);
+  const afterAccessText = $derived(
+    preview.change?.smbEditingBecomesReadonly
+      ? "Editing will pause until the server verifies this layout."
+      : "After the move, people with edit permission can save files over the network.",
+  );
   const customDataCount = $derived(
     preset === "custom" ? disks.filter((d) => (diskRoles[d.memberGuid] ?? "data") === "data").length : 0,
   );
@@ -825,7 +813,7 @@
           {#if policy.recipe.kind === "parity"}
             <div class="alert info">
               <Icon name="info" size={16} />
-              <span>Distributed parity folders are read-only over SMB. People can open and copy files, but cannot save changes over the network.</span>
+              <span>Network editing starts after the server verifies parity and checks the filesystem.</span>
             </div>
           {:else if policy.recipe.kind === "single"}
             <div class="alert info">

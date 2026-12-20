@@ -28,7 +28,7 @@ fn disk(m: &Member) -> (RecordDisk, File) {
     f.set_len(64 << 20).unwrap();
     (RecordDisk::fixture(m.clone(), f.try_clone().unwrap()), f)
 }
-fn setup() -> (TempDir, Store, String, Layout, Vec<RecordDisk>, Vec<File>) {
+pub(super) fn setup() -> (TempDir, Store, String, Layout, Vec<RecordDisk>, Vec<File>) {
     let dir = tempdir().unwrap();
     let mut store = Store::fixture(dir.path(), true).unwrap();
     let pool = store.new_pool().unwrap();
@@ -78,6 +78,35 @@ fn slot(d: &RecordDisk, i: usize) -> Box<media::Header> {
     };
     h
 }
+#[test]
+fn wider_writer_homes_require_all_distinct_equal_bindings() {
+    let (_, _, _, mut l, _, _) = setup();
+    for n in 3..=4 {
+        let disk = member(n);
+        let id = disk.records_guid.clone();
+        l.members.push(disk);
+        let area = &mut l.areas[0];
+        area.legs.push(id.clone());
+        area.devices.insert(
+            id.clone(),
+            records::Device {
+                devid: n as u64,
+                uuid: format!("30000000-0000-0000-0000-{n:012x}"),
+                bytes: 512 << 20,
+            },
+        );
+        for preset in [SmartPreset::Safe, SmartPreset::SuperSafe, SmartPreset::Fast] {
+            let mut a = l.areas[0].clone();
+            a.preset = preset;
+            assert!(writers::eligible(&l, &a));
+            a.devices.get_mut(&id).unwrap().bytes += placement::EXTENT;
+            assert!(!writers::eligible(&l, &a));
+            a.devices.remove(&id);
+            assert!(!writers::eligible(&l, &a));
+        }
+    }
+}
+
 #[test]
 fn discard_requires_an_adjudicated_fast_loss() {
     let (_dir, store, _, mut layout, _, _) = setup();

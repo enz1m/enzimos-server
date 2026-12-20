@@ -233,12 +233,16 @@ impl LayoutPolicy {
     /// True when this policy can host qualified VFS-admitted SMB editing.
     pub fn supports_smb_editing(&self, active_legs: usize) -> bool {
         match self.recipe {
-            Recipe::Copies { n: 2 } => self.cache.is_none() && active_legs == 2,
-            Recipe::Copies { n: 3 } => self.cache.is_none() && active_legs == 3,
+            Recipe::Copies { n: 2 } | Recipe::Stripe => {
+                self.cache.is_none() && (2..=32).contains(&active_legs)
+            }
+            Recipe::Copies { n: 3 } => self.cache.is_none() && (3..=32).contains(&active_legs),
             Recipe::Single => active_legs == 1,
             Recipe::Parity { p: 1 } => active_legs >= 3,
             Recipe::Parity { p: 2 } => active_legs >= 4,
-            Recipe::MirrorTail => self.cache.is_none() && active_legs >= 2,
+            Recipe::FastMirror { .. } | Recipe::MirrorTail => {
+                self.cache.is_none() && active_legs >= 2
+            }
             _ => false,
         }
     }
@@ -729,7 +733,9 @@ mod tests {
     fn smb_editing_gate_part_a_safe_supersafe_and_bare_unsafe() {
         let safe = LayoutPolicy::from_template(PresetTemplate::Safe);
         assert!(safe.supports_smb_editing(2));
-        assert!(!safe.supports_smb_editing(3));
+        assert!(safe.supports_smb_editing(3));
+        assert!(safe.supports_smb_editing(32));
+        assert!(!safe.supports_smb_editing(33));
 
         let super_safe = LayoutPolicy::from_template(PresetTemplate::SuperSafe);
         assert!(super_safe.supports_smb_editing(3));
@@ -765,7 +771,7 @@ mod tests {
         assert!(fast_mirror.supports_smb_editing(2));
 
         let striped = LayoutPolicy::from_template(PresetTemplate::Fast);
-        assert!(!striped.supports_smb_editing(2));
+        assert!(striped.supports_smb_editing(2));
     }
 
     #[test]

@@ -33,6 +33,16 @@ pub(super) struct Chunk {
     pub(super) length: u64,
 }
 
+impl Chunk {
+    fn physical_length(&self) -> u64 {
+        if self.profile == "raid0" {
+            self.length / self.stripes.len() as u64
+        } else {
+            self.length
+        }
+    }
+}
+
 // Charge every allocated stripe, including metadata and system chunks.
 // Keep existing stripes charged until a complete replacement chunk fits.
 pub(super) fn evacuation(a: &Area, source: &str, tree: &str) -> Result<()> {
@@ -242,24 +252,16 @@ pub struct SyncedSpace {
     pub statfs_available: u64,
 }
 
-/// Contiguous, unallocated physical suffix common to all participating mirrored legs
-/// (`Safe`: 2-leg `raid1`; `SuperSafe`: 3-leg `raid1c3` on 3 distinct devices).
-/// Account for the superblock mirrors even if the chunk tree is sparse.
-/// Call only after estimate has rejected overlaps and invalid profiles.
-pub(super) fn mirrored_tail(
+/// Common suffix after the last physical stripe on every participating
+/// device. Even when a chunk uses only a subset, budget for any placement.
+/// Call after data_and_metadata validates the ranges for overlap.
+pub(super) fn common_tail(
     preset: SmartPreset,
     tree: &str,
     sizes: &BTreeMap<u64, u64>,
 ) -> Result<u64> {
-    let (width, expected_profile) = match preset {
-        SmartPreset::Safe => (2usize, "raid1"),
-        SmartPreset::SuperSafe => (3usize, "raid1c3"),
-        _ => return Err(invalid("unsupported mirrored tail preset")),
-    };
-    require(
-        sizes.len() == width,
-        "unexpected device count for mirrored tail",
-    )?;
+    require(sizes.len() >= 2, "expected multiple devices")?;
+    let (data, meta) = profiles(preset, sizes.len())?;
     let mut end = BTreeMap::new();
     for (&id, &size) in sizes {
         let start = [1 << 20, 65 << 20, (256u64 << 30) + (1 << 20)]
@@ -270,18 +272,18 @@ pub(super) fn mirrored_tail(
         end.insert(id, start);
     }
     for c in parse(tree)? {
-        let distinct: BTreeSet<u64> = c.stripes.iter().map(|(id, _)| *id).collect();
-        require(
-            c.profile == expected_profile && c.stripes.len() == width && distinct.len() == width,
-            "not mirrored across distinct devices",
-        )?;
+        let expected = if c.kind == "DATA" { data } else { meta };
+        // parse() already requires distinct device IDs and the exact stripe
+        // count for each replicated profile.
+        require(c.profile == expected, "unexpected physical profile")?;
+        let stripe_bytes = c.physical_length();
         for (id, offset) in c.stripes {
             let last = end
                 .get_mut(&id)
                 .ok_or_else(|| invalid("unknown physical stripe"))?;
             *last = (*last).max(
                 offset
-                    .checked_add(c.length)
+                    .checked_add(stripe_bytes)
                     .ok_or_else(|| invalid("invalid physical stripe"))?,
             );
         }
@@ -298,7 +300,7 @@ pub(super) fn mirrored_tail(
 
 #[cfg(test)]
 pub(super) fn safe_tail(tree: &str, sizes: &BTreeMap<u64, u64>) -> Result<u64> {
-    mirrored_tail(SmartPreset::Safe, tree, sizes)
+    common_tail(SmartPreset::Safe, tree, sizes)
 }
 
 /// Estimate only the geometries qualified by the fill tests. Physical gaps
@@ -320,9 +322,7 @@ pub(super) fn data_and_metadata(
     let n = space.device_bytes.len();
     let width = if p == SmartPreset::SuperSafe { 3 } else { 2 };
     let (data, meta) = profiles(p, n).ok()?;
-    if width == 2
-        && (n != 2 || space.device_bytes.values().min() != space.device_bytes.values().max())
-    {
+    if n < 2 || space.device_bytes.values().min() != space.device_bytes.values().max() {
         return None;
     }
     if space
@@ -342,14 +342,26 @@ pub(super) fn data_and_metadata(
         if c.profile != if c.kind == "DATA" { data } else { meta } {
             return None;
         }
-        let size = if c.profile == "raid0" {
-            c.length / 2
-        } else {
-            c.length
-        };
+        let size = c.physical_length();
         for (d, start) in c.stripes {
             spans.get_mut(&d)?.push((start, start.checked_add(size)?));
         }
+    }
+    // Wider homes can mix distinct data and metadata stripe sets.
+    // Never use aggregate free space to promise a contiguous allocation.
+    if n > width || p == SmartPreset::Fast {
+        for runs in spans.values_mut() {
+            runs.sort();
+            if runs.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+                return None;
+            }
+        }
+        let tail = common_tail(p, tree, &space.device_bytes).ok()?;
+        let logical = space.free_data.checked_add(tail)?;
+        return Some((
+            logical.saturating_sub(8 * M).min(space.statfs_available),
+            logical / 100 + 8 * M,
+        ));
     }
     let mut gaps = Vec::new();
     for runs in spans.values_mut() {
@@ -400,6 +412,45 @@ mod tests {
         }
         out
     }
+    #[test]
+    fn wide_safe_checks_two_data_copies_and_three_metadata_copies() {
+        let mut map = tree("RAID1");
+        for i in [2, 3] {
+            let offset = i << 20;
+            let old = format!(
+                "RAID1\nnum_stripes 2 sub_stripes 1\nstripe 0 devid 1 offset {offset}\nstripe 1 devid 2 offset {offset}"
+            );
+            map = map.replace(&old, &format!("RAID1C3\nnum_stripes 3 sub_stripes 1\nstripe 0 devid 1 offset {offset}\nstripe 1 devid 2 offset {offset}\nstripe 2 devid 3 offset {offset}"));
+        }
+        for n in [3, 4] {
+            let space = SyncedSpace {
+                device_bytes: (1..=n).map(|id| (id, 1 << 30)).collect(),
+                free_data: 0,
+                free_metadata: 64 << 20,
+                global_reserve: 8 << 20,
+                statfs_available: 1 << 30,
+            };
+            assert!(estimate(SmartPreset::Safe, &map, &space).is_some());
+            assert!(estimate(SmartPreset::Safe, &tree("RAID1"), &space).is_none());
+            assert!(
+                estimate(
+                    SmartPreset::Safe,
+                    &map.replace("devid 3", "devid 2"),
+                    &space
+                )
+                .is_none()
+            );
+            assert!(
+                estimate(
+                    SmartPreset::Safe,
+                    &map.replace("offset 3145728", "offset 2097152"),
+                    &space
+                )
+                .is_none()
+            );
+        }
+    }
+
     #[test]
     fn only_a_paired_physical_suffix_can_fund_more_metadata() {
         let sizes = BTreeMap::from([(1, 1024 << 20), (2, 1024 << 20)]);

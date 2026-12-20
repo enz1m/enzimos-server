@@ -302,7 +302,7 @@ test("uncalibrated disks report unknown speed and pending allocations mark capac
   assert.equal(res.capacityApproximate, true);
 });
 
-test("change layout preview reports before/after bytes, ETA, online/offline mode, and SMB read-only notice", () => {
+test("change layout preview reports before/after bytes, ETA, online/offline mode, and continued SMB editing", () => {
   const current = {
     policy: {
       recipe: { kind: "copies", n: 2 },
@@ -326,8 +326,8 @@ test("change layout preview reports before/after bytes, ETA, online/offline mode
   const res = computeLocalPreview({ disks: DISKS, policy: target, budget: BUDGET, currentFolder: current });
   assert.ok(res.change);
   assert.equal(res.change.mode, "online");
-  assert.equal(res.change.smbEditingSupported, false);
-  assert.equal(res.change.smbEditingBecomesReadonly, true);
+  assert.equal(res.change.smbEditingSupported, true);
+  assert.equal(res.change.smbEditingBecomesReadonly, false);
   assert.equal(res.change.beforePerDiskBytes.length, 2);
   assert.equal(res.allocationPerTb.length, 3);
   assert.ok(res.change.estimatedSeconds && res.change.estimatedSeconds > 0);

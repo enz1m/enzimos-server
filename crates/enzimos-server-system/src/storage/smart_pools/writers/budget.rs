@@ -326,7 +326,7 @@ pub fn assess(
         floor,
         charge.metadata,
     )?;
-    let tail = health::mirrored_tail(home.preset, &live.tree, &space.device_bytes)?;
+    let tail = health::common_tail(home.preset, &live.tree, &space.device_bytes)?;
     let reserve = if deficit == 0 {
         0
     } else {
@@ -360,7 +360,7 @@ pub fn assess(
         .ok_or_else(|| invalid("missing writer devices"))?
         .bytes;
     let forecast = |data| {
-        with_chunk_slack(size, data_cap, |extra| {
+        with_chunk_slack(size, home.legs.len() as u64, data_cap, |extra| {
             let combined = reserve
                 .checked_add(extra)
                 .ok_or_else(|| invalid("writer reservation overflow"))?;
@@ -392,11 +392,12 @@ pub fn assess(
 }
 
 // A small write can make Btrfs allocate a whole new data block group.
-// For two equal RAID1 legs, budget 1/8 of total physical size (rounded
+// For equal legs, budget 1/8 of total physical size (rounded
 // above the allocator's 10% limit) up to the configured data chunk cap.
 // Recompute on the proposed geometry before committing any extension.
 fn with_chunk_slack(
     size: u64,
+    legs: u64,
     cap: u64,
     mut compute: impl FnMut(u64) -> Result<(u64, u64, Capacity)>,
 ) -> Result<(u64, u64, Capacity, u64)> {
@@ -404,8 +405,9 @@ fn with_chunk_slack(
     for _ in 0..32 {
         let extra = size
             .checked_add(delta)
+            .and_then(|bytes| bytes.checked_mul(legs))
             .ok_or_else(|| invalid("writer geometry overflow"))?
-            .div_ceil(4)
+            .div_ceil(8)
             .min(cap);
         let (data, meta, result) = compute(extra)?;
         match result {
@@ -671,7 +673,7 @@ fn burst_measurement_keeps_the_high_watermark_after_idle() {
 fn data_chunk_slack_is_recomputed_before_using_the_last_quantum() {
     let q = growth::QUANTUM;
     let cost = |available, required, extendable| {
-        with_chunk_slack(4 * q, 10 * q, |extra| {
+        with_chunk_slack(4 * q, 2, 10 * q, |extra| {
             Ok((
                 available,
                 0,
@@ -851,4 +853,16 @@ fn cleanup_needs_metadata_but_no_free_data_chunk() {
     ));
     assert!(deletion(1, u64::MAX).is_err());
     assert!(deletion(9, 0).is_err());
+}
+
+#[test]
+fn wide_chunk_allowance_scales_with_the_total_physical_size() {
+    let measure = |legs| {
+        with_chunk_slack(8 << 30, legs, 10 << 30, |_| Ok((0, 0, Capacity::Ready)))
+            .unwrap()
+            .3
+    };
+    assert_eq!(measure(3), 3 << 30);
+    assert_eq!(measure(4), 4 << 30);
+    assert_eq!(measure(32), 10 << 30);
 }

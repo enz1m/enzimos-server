@@ -1062,7 +1062,7 @@ mod tests {
     }
 
     #[test]
-    fn preview_computes_decimal_1tb_parity_shares_and_flags_smb_readonly_transition() {
+    fn preview_computes_decimal_1tb_parity_shares_and_preserves_smb_editing() {
         let s = snap();
         let host = AdmissionLedger {
             default_journal_mib: 8,
@@ -1091,7 +1091,7 @@ mod tests {
                 .contains("1 disk's worth of distributed parity")
         );
 
-        // Changing a 2-leg Safe SMB-editable folder to 3-leg Safe warns that SMB becomes read-only
+        // Adding a third leg preserves editing after the layout change.
         let safe3 = LayoutPolicy {
             recipe: Recipe::Copies { n: 2 },
             scope: DiskScope::Exact {
@@ -1112,7 +1112,8 @@ mod tests {
         assert!(ch.valid);
         let cp = ch.change.unwrap();
         assert_eq!(cp.mode, ChangeMode::Online);
-        assert!(cp.smb_editing_becomes_readonly);
+        assert!(cp.smb_editing_supported);
+        assert!(!cp.smb_editing_becomes_readonly);
         // Adding a disk does not remove any leg LV, so vg_extents_released_immediately is false.
         assert!(!cp.vg_extents_released_immediately);
 

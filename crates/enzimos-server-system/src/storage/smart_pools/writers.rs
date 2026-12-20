@@ -8,7 +8,7 @@ pub mod package;
 pub(super) mod priority;
 pub mod request;
 use super::{Area, Folder, Layout, Result, Revision, Store, activation, growth, invalid, require};
-use enzimos_server_protocol::{SmartGrant, SmartOperation, SmartPreset};
+use enzimos_server_protocol::{SmartGrant, SmartOperation};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -144,7 +144,7 @@ pub(super) fn home_has_attached_cache(layout: &Layout, fs_uuid: &str) -> bool {
 }
 
 pub fn is_growable_area(area: &Area) -> bool {
-    matches!(area.preset, SmartPreset::Safe | SmartPreset::SuperSafe)
+    area.legs.len() >= 2
 }
 
 pub fn is_unsafe_single_area(area: &Area) -> bool {
@@ -157,31 +157,25 @@ pub fn is_unsafe_single_area(area: &Area) -> bool {
 
 pub fn eligible(layout: &Layout, area: &Area) -> bool {
     let cache = cache_attachment_for_home(layout, &area.fs_uuid);
-    let expected_legs = if is_unsafe_single_area(area) {
-        if let Some(ca) = cache
-            && !matches!(
-                ca.ownership,
-                super::ssd_tier::CacheOwnership::Attached { .. }
-                    | super::ssd_tier::CacheOwnership::Bypassed { .. }
-            )
+    let n = area.legs.len();
+    if n == 1 {
+        if !is_unsafe_single_area(area)
+            || cache.is_some_and(|ca| {
+                !matches!(
+                    ca.ownership,
+                    super::ssd_tier::CacheOwnership::Attached { .. }
+                        | super::ssd_tier::CacheOwnership::Bypassed { .. }
+                )
+            })
         {
             return false;
         }
-        1
-    } else {
-        if cache.is_some() {
-            return false;
-        }
-        match area.preset {
-            SmartPreset::Safe => 2,
-            SmartPreset::SuperSafe => 3,
-            _ => return false,
-        }
-    };
+    } else if cache.is_some() || super::health::profiles(area.preset, n).is_err() {
+        return false;
+    }
     let distinct_legs: BTreeSet<&str> = area.legs.iter().map(String::as_str).collect();
-    area.legs.len() == expected_legs
-        && distinct_legs.len() == expected_legs
-        && area.devices.len() == expected_legs
+    distinct_legs.len() == n
+        && area.devices.len() == n
         && area.devices.values().map(|d| d.bytes).min()
             == area.devices.values().map(|d| d.bytes).max()
         && area.legs.iter().all(|id| {
@@ -291,8 +285,7 @@ pub enum Capacity {
 }
 
 /// Inputs are *per leg*, in bytes, after metadata and other commitments.
-/// Uses the smallest extension allowance across all participating legs (`n = 2` for Safe,
-/// `n = 3` for Super safe). A speculative early grow must never cause a spurious disk-full response.
+/// Uses the smallest extension allowance across all participating legs. A speculative early grow must never cause a spurious disk-full response.
 pub fn capacity_for_legs(
     available: u64,
     required: u64,

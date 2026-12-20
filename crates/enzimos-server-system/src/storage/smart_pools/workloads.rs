@@ -10,7 +10,7 @@ use crate::storage::{
     POOL_ROOT, inventory,
     state::{ManagedPool, StateFiles},
 };
-use enzimos_server_protocol::{PoolKind, PoolLayout};
+use enzimos_server_protocol::{PoolKind, PoolLayout, SmartPreset};
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
@@ -123,7 +123,10 @@ fn homes(store: &Store, pool: &str, l: &Layout) -> Vec<Home> {
         } else if writers::home_has_attached_cache(l, area) {
             "SSD cache"
         } else if l.areas.iter().any(|a| {
-            a.fs_uuid == *area && !writers::is_unsafe_single_area(a) && a.exclusive_folder.is_none()
+            // SMB admission also permits unprotected Fast stripes.
+            a.fs_uuid == *area
+                && matches!(a.preset, SmartPreset::Safe | SmartPreset::SuperSafe)
+                && a.exclusive_folder.is_none()
         }) {
             "Mirror"
         } else {
@@ -581,6 +584,16 @@ fn withdraw(dir: &str, backup: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn smb_editable_stripes_are_never_workload_mirrors() {
+        let (_dir, store, pool, mut layout, _, _) = super::super::tests::setup();
+        let choices = homes(&store, &pool, &layout);
+        assert_eq!(choices.len(), 1);
+        assert!(choices[0].label.contains(" · Mirror · "));
+        layout.areas[0].preset = SmartPreset::Fast;
+        assert!(writers::eligible(&layout, &layout.areas[0]));
+        assert!(homes(&store, &pool, &layout).is_empty());
+    }
     #[test]
     fn failed_withdrawals_back_off_and_remain_visible() {
         let mut w = Withdrawal::new("closing");
