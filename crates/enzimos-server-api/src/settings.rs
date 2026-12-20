@@ -17,6 +17,7 @@ use crate::system::Call;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/settings", get(read))
+        .route("/settings/locale", put(set_locale))
         .route("/settings/ssh", post(ssh))
         .route("/sensors", get(crate::sensors::read))
         .route("/settings/time-zone", put(set_time_zone))
@@ -218,7 +219,43 @@ async fn logs(
     Ok(Json(answer))
 }
 
-async fn read(State(state): State<AppState>, _admin: Admin) -> Result<Json<ServerSettings>> {
+pub(crate) async fn locale(state: &AppState, uid: &str) -> Result<Option<String>> {
+    let key = format!("locale:{uid}");
+    state
+        .store
+        .run(move |conn| crate::store::setting(conn, &key))
+        .await
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct Language {
+    locale: String,
+}
+
+async fn set_locale(
+    State(state): State<AppState>,
+    user: crate::auth::SignedIn,
+    Json(req): Json<Language>,
+) -> Result<Json<Language>> {
+    if !matches!(
+        req.locale.as_str(),
+        "en" | "bn" | "hi" | "id" | "ja" | "ru" | "zh-Hans"
+    ) {
+        return Err(Error::bad_request(
+            "request-invalid",
+            "Unsupported language",
+        ));
+    }
+    let key = format!("locale:{}", user.account.uid128);
+    let value = req.locale.clone();
+    state
+        .store
+        .run(move |conn| crate::store::set_setting(conn, &key, Some(&value)))
+        .await?;
+    Ok(Json(req))
+}
+
+async fn read(State(state): State<AppState>, Admin(admin): Admin) -> Result<Json<ServerSettings>> {
     let answer = state.system.query("time-zone").await?;
     let mut settings: ServerSettings = serde_json::from_value(answer).map_err(Error::internal)?;
     // A system service from before the query answers it with an error;
@@ -226,6 +263,7 @@ async fn read(State(state): State<AppState>, _admin: Admin) -> Result<Json<Serve
     if let Ok(boot) = state.system.query("boot-security").await {
         settings.boot_security = serde_json::from_value(boot).unwrap_or_default();
     }
+    settings.locale = locale(&state, &admin.account.uid128).await?;
     Ok(Json(settings))
 }
 

@@ -210,6 +210,19 @@ async fn operations_are_for_administrators_and_carry_the_actor() {
     )
     .await;
     let ben = auth_of(&reply);
+    assert_eq!(
+        send(
+            &state,
+            "PUT",
+            "/settings/locale",
+            Some(json!({"locale":"bn"})),
+            &ben
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert!(send(&state, "GET", "/session", None, &anna).await.1["locale"].is_null());
     let (status, _) = send(
         &state,
         "POST",
@@ -748,6 +761,45 @@ async fn files_go_to_the_root_service_as_the_signed_in_account() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn language_follows_the_signed_in_account() {
+    let (state, system) = fixture();
+    let anna = admin(&state).await;
+    system.set("time-zone", json!({"timeZone":"UTC","timeZones":["UTC"]}));
+    for (locale, status) in [
+        ("unknown", StatusCode::BAD_REQUEST),
+        ("zh-Hans", StatusCode::OK),
+    ] {
+        assert_eq!(
+            send(
+                &state,
+                "PUT",
+                "/settings/locale",
+                Some(json!({"locale":locale})),
+                &anna
+            )
+            .await
+            .0,
+            status
+        );
+    }
+    let (_, login) = send(
+        &state,
+        "POST",
+        "/auth/login",
+        Some(json!({"name":"anna","password":PASSWORD})),
+        &Auth::default(),
+    )
+    .await;
+    assert_eq!(login["session"]["locale"], "zh-Hans");
+    for path in ["/settings", "/session"] {
+        assert_eq!(
+            send(&state, "GET", path, None, &auth_of(&login)).await.1["locale"],
+            "zh-Hans"
+        );
+    }
 }
 
 #[tokio::test]

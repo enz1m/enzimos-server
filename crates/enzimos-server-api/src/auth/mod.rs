@@ -309,6 +309,7 @@ async fn start_session(state: &AppState, account: AccountRow, client: String) ->
     audit(state, Some(account.name.clone()), "sign-in", client, "ok").await;
     let body = LoginResponse::SignedIn {
         session: Session {
+            locale: crate::settings::locale(state, &account.uid128).await?,
             account: account_view(&account),
             csrf_token,
         },
@@ -418,11 +419,12 @@ async fn setup(
     start_session(&state, account, client).await
 }
 
-async fn session(signed_in: SignedIn) -> Json<Session> {
-    Json(Session {
+async fn session(State(state): State<AppState>, signed_in: SignedIn) -> Result<Json<Session>> {
+    Ok(Json(Session {
+        locale: crate::settings::locale(&state, &signed_in.account.uid128).await?,
         account: account_view(&signed_in.account),
         csrf_token: signed_in.csrf_token,
-    })
+    }))
 }
 
 async fn login(

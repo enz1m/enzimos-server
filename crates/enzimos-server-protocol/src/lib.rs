@@ -81,6 +81,9 @@ api_type! {
 /// `GET /api/v1/session`: the signed-in account and the CSRF token to send
 /// in the `x-csrf-token` header on every change.
 pub struct Session {
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locale: Option<String>,
     pub account: Account,
     pub csrf_token: String,
 }

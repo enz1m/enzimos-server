@@ -535,6 +535,9 @@ pub struct AccountCreate {
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
 pub struct ServerSettings {
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locale: Option<String>,
     /// The IANA time zone snapshot schedules follow, such as `Europe/Dublin`.
     pub time_zone: String,
     /// Every zone the server can use.
