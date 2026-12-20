@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use enzimos_server_protocol::{
@@ -25,18 +26,73 @@ const HISTORY: usize = 150;
 /// Duration of fast polling after a list or live graph request.
 const WATCH: Duration = Duration::from_secs(60);
 
+const ADDRESS_TTL: Duration = Duration::from_secs(15);
+
+struct AddressEntry {
+    uuid: String,
+    state: VmState,
+    result: OnceLock<(Instant, Vec<String>)>,
+}
+
 /// Live figures and recent samples for the history collector.
 #[derive(Default)]
 pub struct StatsState {
     watched_until: Option<Instant>,
+    addresses: BTreeMap<String, Arc<AddressEntry>>,
     previous: BTreeMap<String, (Instant, Reading)>,
     pub history: BTreeMap<String, VecDeque<VmSample>>,
 }
 
 impl StatsState {
+    fn address_lookup(
+        &mut self,
+        config: &VmConfig,
+        state: VmState,
+        now: Instant,
+    ) -> Option<Arc<AddressEntry>> {
+        if !matches!(state, VmState::Running | VmState::Paused) {
+            self.addresses.remove(&config.name);
+            return None;
+        }
+        if let Some(entry) = self.addresses.get(&config.name)
+            && entry.uuid == config.uuid
+            && entry.state == state
+            && entry
+                .result
+                .get()
+                .is_none_or(|(at, _)| now.duration_since(*at) < ADDRESS_TTL)
+        {
+            return Some(entry.clone());
+        }
+        let lookup = Arc::new(AddressEntry {
+            uuid: config.uuid.clone(),
+            state,
+            result: OnceLock::new(),
+        });
+        self.addresses.insert(config.name.clone(), lookup.clone());
+        Some(lookup)
+    }
+
     pub fn watching(&self) -> bool {
         self.watched_until.is_some_and(|t| t > Instant::now())
     }
+}
+
+fn addresses(vms: &Vms, config: &VmConfig, state: VmState) -> Vec<String> {
+    let lookup =
+        vms.stats
+            .lock()
+            .expect("stats lock")
+            .address_lookup(config, state, Instant::now());
+    let Some(lookup) = lookup else {
+        return Vec::new();
+    };
+    // Concurrent list and detail requests share discovery without holding the sampler lock.
+    let (_, values) = lookup.result.get_or_init(|| {
+        let values = vms.addresses(&config.name);
+        (Instant::now(), values)
+    });
+    values.clone()
 }
 
 /// Takes one sample of every running VM.
@@ -64,6 +120,11 @@ pub fn sample(vms: &Vms) {
     let now = Instant::now();
     let at = super::now();
     let mut state = vms.stats.lock().expect("stats lock");
+    state.addresses.retain(|name, entry| {
+        readings
+            .get(name)
+            .is_some_and(|r| super::state_of(r.state) == entry.state)
+    });
     state.previous.retain(|name, _| readings.contains_key(name));
     state.history.retain(|name, _| readings.contains_key(name));
     for (name, reading) in readings {
@@ -287,11 +348,7 @@ fn summary(vms: &Vms, config: &VmConfig, paths: &VmPaths, state: VmState) -> VmS
             .sum(),
         autostart: config.autostart.clone(),
         template: config.template,
-        addresses: if running {
-            vms.addresses(&config.name)
-        } else {
-            Vec::new()
-        },
+        addresses: addresses(vms, config, state),
         passthrough: config
             .pci
             .iter()
@@ -402,11 +459,7 @@ impl Query for VmQuery {
         };
         let details = VmDetails {
             uptime_seconds: if running { uptime(name) } else { None },
-            addresses: if running {
-                vms.addresses(name)
-            } else {
-                Vec::new()
-            },
+            addresses: addresses(vms, &config, state),
             snapshots: snapshots(&paths),
             backups: backups(vms, Some(name)),
             disk_usage: disk_usage(&config, &paths),
@@ -503,5 +556,42 @@ impl Query for MediaQuery {
             }
         }
         Ok(json!({ "isos": isos, "roms": roms }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use enzimos_server_protocol::VmOs;
+
+    #[test]
+    fn address_discovery_shares_pending_and_empty_results_until_expiry_or_state_change() {
+        let mut stats = StatsState::default();
+        let mut config = enzimos_server_vms::presets::preset(VmOs::Linux, "demo", "pool", "", &[]);
+        let now = Instant::now();
+        let mut lookup = |state, at| stats.address_lookup(&config, state, at);
+        let first = lookup(VmState::Running, now).unwrap();
+        assert!(Arc::ptr_eq(&first, &lookup(VmState::Running, now).unwrap()));
+        first.result.set((now, Vec::new())).unwrap();
+        assert!(
+            lookup(VmState::Running, now)
+                .unwrap()
+                .result
+                .get()
+                .is_some()
+        );
+        let later = now + ADDRESS_TTL;
+        let next = lookup(VmState::Running, later).unwrap();
+        assert!(!Arc::ptr_eq(&first, &next));
+        let paused = lookup(VmState::Paused, later).unwrap();
+        assert!(!Arc::ptr_eq(&next, &paused));
+        assert!(lookup(VmState::Stopped, later).is_none());
+        let resumed = lookup(VmState::Paused, later).unwrap();
+        assert!(!Arc::ptr_eq(&paused, &resumed));
+        config.uuid = "replacement".into();
+        let other = stats
+            .address_lookup(&config, VmState::Paused, later)
+            .unwrap();
+        assert!(!Arc::ptr_eq(&resumed, &other));
     }
 }
