@@ -167,7 +167,7 @@
             {#if restoringFolder}
               <p>Recover {file} into a new folder at the top of a classic share. Existing folders are never merged or replaced. Folders containing links or special files cannot be restored as a group.</p>
             {:else}
-            <p>{file} · Existing files are never replaced. Stop the app before recovering its live data. Smart shares require editor access and an existing folder. Use a classic share for files over 8 MiB.</p>
+            <p>{file} · Existing files are never replaced. Stop the app before recovering its live data. Smart shares require editor access and an existing folder.</p>
             {/if}
             {#if choices.options.length}
               <div>Restore to · <Select label="Restore to" bind:value={destination} options={choices.options} /></div>

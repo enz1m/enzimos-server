@@ -300,7 +300,33 @@ fn repository(p: &Plan, dir: &Path) -> Result<Command> {
     Ok(cmd)
 }
 
+const SMART_DEST: &str = "Smart restore needs editor access, an existing folder, a new filename and available storage. If the share is busy, try again.";
+
+fn smart_download(
+    job: &Job,
+    mut input: impl Read,
+    sink: &mut crate::files::smart_file::Sink<'_>,
+) -> Result<()> {
+    use storage::smart_pools::writers::admission::MAX_PAYLOAD;
+    let mut remaining = job.total.load(Relaxed);
+    let mut buf = vec![0; remaining.min(MAX_PAYLOAD as u64) as usize];
+    while remaining > 0 {
+        job.check()?;
+        let n = remaining.min(MAX_PAYLOAD as u64) as usize;
+        input.read_exact(&mut buf[..n]).map_err(|_| FAILED)?;
+        job.check()?;
+        sink(&buf[..n]).map_err(|_| SMART_DEST)?;
+        remaining -= n as u64;
+        job.bytes.fetch_add(n as u64, Relaxed);
+    }
+    if input.read(&mut [0]).map_err(|_| FAILED)? != 0 {
+        return Err(FAILED);
+    }
+    Ok(())
+}
+
 enum Output<'a> {
+    Smart(&'a mut crate::files::smart_file::Sink<'a>),
     File(&'a mut File),
     Inventory(&'a Path, &'a mut Inventory),
     Folder(&'a OwnedFd, u32, u32, Inventory),
@@ -326,6 +352,8 @@ fn execute(
             } else if let Some(Output::Folder(root, uid, gid, expected)) = output {
                 unpack_folder(job, &mut input, root, uid, gid, expected)?;
                 std::io::copy(&mut input, &mut std::io::sink()).map_err(|_| FAILED)?;
+            } else if let Some(Output::Smart(sink)) = output {
+                smart_download(job, input, sink)?;
             } else if let Some(Output::File(target)) = output {
                 let mut buf = vec![0; 128 * 1024];
                 loop {
@@ -681,27 +709,20 @@ fn restore(job: &Job, r: &Request, dir: &Path, sources: &[Source]) -> Result<Val
     let mut cmd = repository(&r.plan, dir)?;
     cmd.args(["dump", &r.snapshot, &r.path]);
     if let Some(folder) = &source.smart {
-        if size > storage::smart_pools::writers::admission::MAX_PAYLOAD as u64 {
-            return Err("Smart restore allows 8 MiB. Choose a classic share for larger files.");
-        }
-        let mut staging = tempfile::tempfile_in(dir).map_err(|_| DEST)?;
-        execute(job, cmd, "restore", Some(Output::File(&mut staging)))?;
-        if job.bytes.load(Relaxed) != size {
-            return Err(FAILED);
-        }
-        job.check()?;
-        crate::files::cloud_restore(
+        let target = crate::files::smart_file::Target {
             folder,
-            &r.uid,
-            &r.account,
-            root.to_str().ok_or(DEST)?,
-            rel.to_str().ok_or(DEST)?,
-            job.cancel.clone(),
-            staging,
-        )
-        .map_err(
-            |_| "Smart restore requires editor access, an existing folder and a new filename.",
-        )?;
+            uid: &r.uid,
+            account: &r.account,
+            root: root.to_str().ok_or(DEST)?,
+            relative: rel.to_str().ok_or(DEST)?,
+            cancelled: job.cancel.clone(),
+        };
+        let result = target.restore(|sink| {
+            execute(job, cmd, "restore", Some(Output::Smart(sink)))?;
+            job.check()
+        });
+        job.check()?;
+        result.map_err(|_| SMART_DEST)??;
         return Ok(json!({"restored":root.join(rel)}));
     }
     let name = rel.file_name().ok_or(DEST)?;
@@ -855,6 +876,51 @@ fn run(job: &Job, r: &Request, sources: &[Source]) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn smart_restore_bounds_turns_and_requires_exact_snapshot_size() {
+        use storage::smart_pools::writers::admission::MAX_PAYLOAD;
+        let size = MAX_PAYLOAD * 2 + 5;
+        let job = Job::default();
+        job.total.store(size as u64, Relaxed);
+        let mut turns = vec![];
+        smart_download(&job, std::io::repeat(7).take(size as u64), &mut |chunk| {
+            turns.push(chunk.len());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(turns, [MAX_PAYLOAD, MAX_PAYLOAD, 5]);
+        assert_eq!(job.bytes.load(Relaxed), size as u64);
+        for actual in [0, 2] {
+            let job = Job::default();
+            job.total.store(1, Relaxed);
+            assert_eq!(
+                smart_download(&job, std::io::repeat(0).take(actual), &mut |_| Ok(())),
+                Err(FAILED)
+            );
+        }
+    }
+
+    #[test]
+    fn smart_restore_stops_on_a_refused_turn() {
+        use storage::smart_pools::writers::admission::MAX_PAYLOAD;
+        let job = Job::default();
+        job.total.store(MAX_PAYLOAD as u64 * 3, Relaxed);
+        let mut turns = 0;
+        let result = smart_download(&job, std::io::repeat(0), &mut |_| {
+            turns += 1;
+            if turns == 2 {
+                return Err(crate::operation::Refusal(
+                    "request-invalid",
+                    "Access changed".into(),
+                ));
+            }
+            Ok(())
+        });
+        assert_eq!(result, Err(SMART_DEST));
+        assert_eq!(turns, 2);
+        assert_eq!(job.bytes.load(Relaxed), MAX_PAYLOAD as u64);
+    }
+
     fn example() -> Plan {
         Plan {
             kind: "s3".into(),

@@ -815,58 +815,8 @@ fn mkdir_mode(dir: &OwnedFd, name: &str, mode: u32) -> Result<(), Refusal> {
     nix::sys::stat::mkdirat(dir, name, Mode::from_bits_truncate(mode)).map_err(errno)
 }
 
-/// Publish a downloaded file through the same editor permit and private
-/// staging directory as snapshot recovery. Never wait for the network here.
-pub(crate) fn cloud_restore(
-    folder: &Folder,
-    uid: &str,
-    account: &str,
-    root: &str,
-    relative: &str,
-    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    mut data: std::fs::File,
-) -> Result<(), Refusal> {
-    use std::io::Seek;
-    let who = owner(account)?;
-    let (parent, name) = parent_and_name(relative)?;
-    let size = data.metadata().map_err(io)?.len();
-    if size > crate::storage::smart_pools::writers::admission::MAX_PAYLOAD as u64 {
-        return Err(refuse(
-            "request-invalid",
-            "Smart restore exceeds the file limit",
-        ));
-    }
-    data.rewind().map_err(io)?;
-    readiness::restore(folder, uid, account, cancelled.clone(), || {
-        let dir = open_root(root)?;
-        std::thread::scope(|scope| {
-            scope
-                .spawn(move || {
-                    drop_privileges(who)?;
-                    let target =
-                        open_beneath(&dir, &parent, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
-                    publish(&target, &name, |stage| {
-                        let mut out = std::fs::File::from(open_beneath(
-                            stage,
-                            "item",
-                            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
-                            0o660,
-                        )?);
-                        if std::io::copy(&mut data, &mut out).map_err(io)? != size
-                            || cancelled.load(std::sync::atomic::Ordering::Relaxed)
-                        {
-                            return Err(refuse("request-invalid", "Restore interrupted"));
-                        }
-                        out.sync_all().map_err(io)
-                    })
-                })
-                .join()
-                .map_err(|_| refuse("internal", "Restore stopped"))?
-        })
-    })
-}
-
 mod restores;
+pub(crate) mod smart_file;
 
 fn restore(
     live: Place,
