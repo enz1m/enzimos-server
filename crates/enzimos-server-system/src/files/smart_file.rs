@@ -23,10 +23,10 @@ pub(crate) struct Target<'a> {
 
 pub(crate) type Sink<'a> = dyn FnMut(&[u8]) -> Result<(), Refusal> + Send + 'a;
 
-struct Request {
+struct Request<D, R> {
     root: OwnedFd,
-    data: Option<Vec<u8>>,
-    reply: mpsc::SyncSender<Result<(), Refusal>>,
+    data: D,
+    reply: mpsc::SyncSender<Result<R, Refusal>>,
 }
 
 impl Target<'_> {
@@ -34,30 +34,48 @@ impl Target<'_> {
         &self,
         download: impl FnOnce(&mut Sink<'_>) -> Result<(), E>,
     ) -> Result<Result<(), E>, Refusal> {
-        let who = owner(self.account)?;
         let (parent, name) = parent_and_name(self.relative)?;
+        let mut file = Pending::default();
+        self.editor(
+            move |root, data: Option<Vec<u8>>| {
+                let dir = open_beneath(&root, &parent, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
+                file.apply(&dir, &name, data.as_deref(), &self.cancelled)
+            },
+            |turn| {
+                if let Err(e) = download(&mut |chunk| turn(Some(chunk.to_vec()))) {
+                    return Ok(Err(e));
+                }
+                turn(None)?;
+                Ok(Ok(()))
+            },
+        )
+    }
+
+    // Only the editor changes credentials. The caller retains access to the
+    // grant store and independently admits each bounded write or publication.
+    pub(super) fn editor<D: Send, R: Send, T>(
+        &self,
+        mut apply: impl FnMut(OwnedFd, D) -> Result<R, Refusal> + Send,
+        run: impl FnOnce(&mut (dyn FnMut(D) -> Result<R, Refusal> + Send)) -> Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
+        let who = owner(self.account)?;
         std::thread::scope(|scope| {
-            let (send, requests) = mpsc::sync_channel::<Request>(0);
+            let (send, requests) = mpsc::sync_channel::<Request<D, R>>(0);
 
             let stopped = || refuse("internal", "Restore worker stopped");
             scope.spawn(move || {
-                let mut file = Pending::default();
                 if drop_privileges(who).is_err() {
                     return;
                 }
                 for Request { root, data, reply } in requests {
-                    let result = (|| {
-                        let dir =
-                            open_beneath(&root, &parent, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
-                        file.apply(&dir, &name, data.as_deref(), &self.cancelled)
-                    })();
-                    let done = result.is_err() || data.is_none();
+                    let result = apply(root, data);
+                    let done = result.is_err();
                     if reply.send(result).is_err() || done {
                         break;
                     }
                 }
             });
-            let turn = move |data: Option<Vec<u8>>| {
+            let mut turn = move |data: D| {
                 readiness::restore(
                     self.folder,
                     self.uid,
@@ -75,11 +93,7 @@ impl Target<'_> {
                     },
                 )
             };
-            if let Err(e) = download(&mut |chunk| turn(Some(chunk.to_vec()))) {
-                return Ok(Err(e));
-            }
-            turn(None)?;
-            Ok(Ok(()))
+            run(&mut turn)
         })
     }
 }
@@ -87,7 +101,7 @@ impl Target<'_> {
 #[derive(Default)]
 struct Pending(Option<(OwnedFd, File)>);
 
-fn identity(dir: &OwnedFd) -> Result<(u64, u32, u32, u64), Refusal> {
+pub(super) fn identity(dir: &OwnedFd) -> Result<(u64, u32, u32, u64), Refusal> {
     let st = fs::statx(
         dir,
         "",
@@ -102,6 +116,17 @@ fn identity(dir: &OwnedFd) -> Result<(u64, u32, u32, u64), Refusal> {
         st.stx_dev_minor,
         st.stx_ino,
     ))
+}
+
+pub(super) fn anonymous(dir: &OwnedFd, mode: u32) -> Result<File, Refusal> {
+    fs::openat(
+        dir,
+        ".",
+        OFlags::TMPFILE | OFlags::WRONLY | OFlags::CLOEXEC,
+        Mode::from_bits_truncate(mode & 0o660),
+    )
+    .map(File::from)
+    .map_err(|e| io(e.into()))
 }
 
 impl Pending {
@@ -119,14 +144,7 @@ impl Pending {
             if stat_at(dir, name).is_ok() {
                 return Err(refuse("exists", "Destination already exists"));
             }
-            let fd = fs::openat(
-                dir,
-                ".",
-                OFlags::TMPFILE | OFlags::WRONLY | OFlags::CLOEXEC,
-                Mode::from_bits_truncate(0o660),
-            )
-            .map_err(|e| io(e.into()))?;
-            self.0 = Some((dir.try_clone().map_err(io)?, File::from(fd)));
+            self.0 = Some((dir.try_clone().map_err(io)?, anonymous(dir, 0o660)?));
         }
         let (original, file) = self.0.as_mut().unwrap();
         if identity(original)? != identity(dir)? {

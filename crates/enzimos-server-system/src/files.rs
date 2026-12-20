@@ -825,9 +825,16 @@ fn restore(
     job: &restores::Job,
 ) -> Result<Value, Refusal> {
     drop_privileges(who)?;
+    restore_paths(job, |path| restore_one(&live, &from, path, job))
+}
+
+fn restore_paths(
+    job: &restores::Job,
+    mut one: impl FnMut(&str) -> Result<String, Refusal>,
+) -> Result<Value, Refusal> {
     let mut restored = Vec::new();
     for path in &job.paths {
-        match restore_one(&live, &from, path, job) {
+        match one(path) {
             Ok(name) => restored.push(name),
             Err(mut e) => {
                 if !restored.is_empty() {
