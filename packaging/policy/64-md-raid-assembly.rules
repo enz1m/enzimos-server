@@ -1,0 +1,4 @@
+# Mask mdadm's incremental assembly rule. Smart pools open integrity
+# mappings for read-only inspection before assembling the verified set.
+# Auto-assembly claims these mappings and can start a mirror on read-only
+# devices. Keep 63-md-raid-arrays.rules for the names of managed arrays.

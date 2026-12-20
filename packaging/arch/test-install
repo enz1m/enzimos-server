@@ -19,6 +19,7 @@ check "Smart VFS package owns the module" bash -c "pacman -Qqo /usr/lib/samba/vf
 check "Smart VFS stock Samba ABI" bash -c "echo \"6576e63b8b207251c8bb47a7c254dc24a69567f77ff9a6a9647760f6e1d61571  /usr/lib/samba/libsmbd-base-private-samba.so\" | sha256sum -c -"
 check "Smart VFS resolves against stock exports" bash -c "ldd -r /usr/lib/samba/vfs/enzim_smart.so >/tmp/vfs-ldd 2>&1 && ! grep -E \"not found|undefined symbol\" /tmp/vfs-ldd"
 check "Smart pool partitioning and volume tools" bash -c "for tool in sgdisk lvmdevices pvcreate vgcreate lvcreate mkfs.btrfs dmsetup; do command -v \$tool || exit 1; done; sgdisk --version"
+check "Smart pools own RAID assembly and keep md naming" bash -c "test -f /etc/udev/rules.d/64-md-raid-assembly.rules && ! grep -Eq \"^[[:space:]]*[^#[:space:]]\" /etc/udev/rules.d/64-md-raid-assembly.rules && test -s /usr/lib/udev/rules.d/63-md-raid-arrays.rules && test ! -e /etc/udev/rules.d/63-md-raid-arrays.rules"
 check "sysusers" systemd-sysusers
 check "tmpfiles" systemd-tmpfiles --create /usr/lib/tmpfiles.d/enzimos-server.conf
 check "account enzimos-server is in enzimos-console" bash -c "id -nG enzimos-server | grep -qw enzimos-console"
