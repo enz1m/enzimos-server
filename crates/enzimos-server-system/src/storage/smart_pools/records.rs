@@ -408,7 +408,8 @@ impl Layout {
                 "invalid parity set geometry",
             )?;
             require(
-                matches!(ps.policy.recipe, super::policy::Recipe::Parity { p: 1 })
+                matches!(ps.policy.recipe, super::policy::Recipe::Parity { p: 1 | 2 })
+                    && ps.members.len() >= ps.policy.min_legs()
                     && super::policy::validate_policy(
                         &ps.policy,
                         &active_set,

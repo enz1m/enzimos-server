@@ -139,6 +139,20 @@ impl Operation {
         }
         let id = pool(params)?;
         let h = s.history(id)?;
+        if self.kind == "smart-pool-job-control"
+            && matches!(
+                params["action"].as_str(),
+                Some("resume-reshape" | "cancel-reshape")
+            )
+        {
+            let job = super::parity::reshape::pending_job(&s.journal, id)?
+                .ok_or_else(|| invalid("no pending parity change"))?;
+            require(!super::pool_busy(id), "parity operation still running")?;
+            if params["action"] == "cancel-reshape" {
+                job.check_cancel(s.verified_layout(id)?.as_ref())?;
+            }
+            return Ok(json!({"params":params,"revision":h.tip(),"reshape":job}));
+        }
         if self.kind == "smart-pool-job-control" && params["action"] == "finish-import" {
             require(
                 h.origin.is_some() && h.settled() && !h.destroyed && s.pending_job(id)?.is_none(),
@@ -311,6 +325,10 @@ impl Operation {
         require(
             !super::pool_busy(id),
             "pool is owned by an active storage operation",
+        )?;
+        require(
+            super::parity::reshape::pending_job(&s.journal, id)?.is_none(),
+            "resume the offline parity change before further mutations",
         )?;
         let pjob_path = format!("pools/{id}/parity-create-job");
         if s.journal.exists(&pjob_path)? {
@@ -1099,6 +1117,8 @@ impl Operation {
                 });
                 super::policy::check_record_budget(&projected, true)?;
             }
+        } else if self.kind == "smart-parity-set-reshape" {
+            super::parity::reshape::plan(s, id, &layout, params, String::new())?;
         } else if self.kind == "smart-parity-set-scrub" {
             let home = params["homeId"]
                 .as_str()
@@ -1393,6 +1413,23 @@ impl Operation {
         let id = pool(params)?;
         require(self.review(&s, params)? == *plan, "reviewed plan changed")?;
         if self.kind == "smart-pool-job-control" {
+            if matches!(
+                params["action"].as_str(),
+                Some("resume-reshape" | "cancel-reshape")
+            ) {
+                let _lease = super::acquire_pool_lease(id, self.kind)?;
+                if params["action"] == "cancel-reshape" {
+                    let mut job = super::parity::reshape::pending_job(&s.journal, id)?
+                        .ok_or_else(|| invalid("no pending parity change"))?;
+                    job.request_cancel(&s, id, s.verified_layout(id)?.as_ref())?;
+                }
+                s.activate(id, false)?;
+                require(
+                    super::parity::reshape::pending_job(&s.journal, id)?.is_none(),
+                    "parity change still pending",
+                )?;
+                return Ok(json!({"pool":id}));
+            }
             if params["action"] == "discard-provision" {
                 s.discard_initial(id)?;
                 return Ok(json!({"discarded":id}));
@@ -3319,6 +3356,17 @@ impl Operation {
                     "generation": r.generation,
                 }));
             }
+            "smart-parity-set-reshape" => {
+                let _lease = super::acquire_pool_lease(id, self.kind)?;
+                let job = super::parity::reshape::plan(&s, id, &layout, params, digest)?;
+                pending_guard.arm(id);
+                drop(priority);
+                let s = super::parity::reshape::start(s, self.mount.clone(), id, &layout, job)?;
+                pending_guard.refresh_with(&s);
+                return Ok(
+                    json!({"pool":id,"homeId":params["homeId"],"revision":s.history(id)?.tip()}),
+                );
+            }
             "smart-parity-set-scrub" => {
                 let _lease = super::acquire_pool_lease(id, self.kind)?;
                 let home_id = params["homeId"]
@@ -5217,6 +5265,7 @@ pub fn register(
         "smart-pool-schedule-set",
         "smart-pool-area-create",
         "smart-parity-set-create",
+        "smart-parity-set-reshape",
         "smart-parity-set-scrub",
         "smart-parity-set-maintenance",
         "smart-pool-calibrate-disks",

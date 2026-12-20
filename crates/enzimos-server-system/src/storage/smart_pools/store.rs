@@ -856,6 +856,12 @@ impl Store {
         if self.pending_job(pool)?.is_some() {
             return Ok(true);
         }
+        if !matches!(
+            super::parity::reshape::pending_job(&self.journal, pool),
+            Ok(None)
+        ) {
+            return Ok(true);
+        }
         let pc_path = format!("pools/{pool}/parity-create-job");
         if self.journal.exists(&pc_path)? {
             match self

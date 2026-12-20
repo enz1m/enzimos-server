@@ -1312,6 +1312,7 @@ impl Store {
                             obs.push(ob.clone());
                             charged_job = Some(ob);
                         }
+                        let change = super::parity::reshape::pending_job(&self.journal, &pool)?;
                         for set in &layout.parity_sets {
                             let j_mib = set
                                 .members
@@ -1344,7 +1345,9 @@ impl Store {
                                     home_id: set.home_id.clone(),
                                     role,
                                     journal_mib: j_mib,
-                                    count: set.members.len(),
+                                    count: change
+                                        .as_ref()
+                                        .map_or(set.members.len(), |job| job.reservation(set)),
                                 },
                             )?;
                             obs.push(ob);

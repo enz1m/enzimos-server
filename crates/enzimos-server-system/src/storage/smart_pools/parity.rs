@@ -1,9 +1,9 @@
-//! Stage B distributed parity engine (md RAID5 + PPL over journaled dm-integrity).
+//! Stage B distributed parity engine (md RAID5 + PPL or RAID6 + bitmap over journaled dm-integrity).
 //!
 //! Enforces all M-B0 qualification and M-B1 review contracts:
 //! - Mandatory flush + close + reopen + resumable O_DIRECT zero-proof (B-01/B-02).
 //! - Strict per-slot `mdadm --examine` gate verifying Array UUID, Data Offset,
-//!   Raid Devices, PPL, unique Device Role, explicit clean/active State, and
+//!   Raid Devices, protection policy, unique Device Role, explicit clean/active State, and
 //!   matching Events before any `mdadm --assemble` (B-03, Blocker #2).
 //! - Exact device-bounded, sequence-gap-checked, progress-based `/dev/kmsg` +
 //!   sysfs `md check` observer (B-06, Major #9).
@@ -172,7 +172,7 @@ pub struct MemberExamine {
 }
 
 /// Parse one single member's `mdadm --examine` output strictly.
-/// Missing or unfamiliar State, missing Role, missing Events, or missing PPL
+/// Missing or unfamiliar State, missing Role, missing Events, or missing level-specific protection
 /// returns Err so callers fail closed as AmbiguousOffline.
 pub fn parse_member_examine(out: &str) -> Result<MemberExamine> {
     let mut array_uuid = None;
@@ -185,10 +185,16 @@ pub fn parse_member_examine(out: &str) -> Result<MemberExamine> {
     let mut state_seen = false;
     let mut array_state_raw: Option<String> = None;
     let mut has_ppl = false;
+    let mut internal_bitmap = false;
+    let mut level = None;
 
     for line in out.lines() {
         let t = line.trim();
-        if let Some(v) = t.strip_prefix("Array UUID :") {
+        if let Some(v) = t.strip_prefix("Raid Level :") {
+            level = Some(v.trim());
+        } else if t.starts_with("Internal Bitmap :") {
+            internal_bitmap = true;
+        } else if let Some(v) = t.strip_prefix("Array UUID :") {
             array_uuid = Some(v.trim().to_owned());
         } else if let Some(v) = t.strip_prefix("Raid Devices :") {
             raid_devices = v.trim().parse::<u32>().ok();
@@ -232,8 +238,13 @@ pub fn parse_member_examine(out: &str) -> Result<MemberExamine> {
     let array_degraded = array_state.contains('.');
 
     require(
-        state_seen && (state_clean ^ state_dirty) && has_ppl,
-        "incomplete or non-PPL md examine header",
+        state_seen
+            && (state_clean ^ state_dirty)
+            && matches!(
+                (level, has_ppl, internal_bitmap),
+                (Some("raid5"), true, false) | (Some("raid6"), false, true)
+            ),
+        "incomplete md header or wrong parity protection",
     )?;
     Ok(MemberExamine {
         array_uuid: array_uuid.ok_or_else(|| invalid("missing Array UUID"))?,
@@ -875,7 +886,7 @@ pub fn teardown_aborted_parity_set(
 }
 
 /// Verify the live running md array geometry, width, roles, slot-to-mapper bindings,
-/// chunk size, PPL, and sysfs degraded count after assembly and before writable mount (Row 2, C).
+/// chunk size, consistency policy, and sysfs degraded count after assembly and before writable mount (Row 2, C).
 fn verify_running_md_geometry(
     pool: &str,
     md_dev: &str,
@@ -887,7 +898,7 @@ fn verify_running_md_geometry(
     let mut raid_level_ok = false;
     let mut raid_devices_ok = false;
     let mut chunk_ok = false;
-    let mut ppl_ok = false;
+    let mut policy_ok = false;
     let mut uuid_ok = false;
     let mut active_devices: Option<usize> = None;
     let mut failed_devices: Option<usize> = None;
@@ -896,13 +907,13 @@ fn verify_running_md_geometry(
     for line in detail.lines() {
         let t = line.trim();
         if let Some(v) = t.strip_prefix("Raid Level :") {
-            raid_level_ok = v.trim() == "raid5";
+            raid_level_ok = v.trim() == if dual(set) { "raid6" } else { "raid5" };
         } else if let Some(v) = t.strip_prefix("Raid Devices :") {
             raid_devices_ok = v.trim().parse::<usize>().ok() == Some(set.members.len());
         } else if let Some(v) = t.strip_prefix("Chunk Size :") {
             chunk_ok = v.trim() == expected_chunk;
         } else if let Some(v) = t.strip_prefix("Consistency Policy :") {
-            ppl_ok = v.trim() == "ppl";
+            policy_ok = v.trim() == protection(set);
         } else if let Some(v) = t.strip_prefix("UUID :") {
             uuid_ok = v.trim() == set.md_uuid;
         } else if let Some(v) = t.strip_prefix("Active Devices :") {
@@ -912,8 +923,8 @@ fn verify_running_md_geometry(
         }
     }
     require(
-        raid_level_ok && raid_devices_ok && chunk_ok && ppl_ok && uuid_ok,
-        "running md array geometry, UUID, chunk size, or PPL policy mismatch",
+        raid_level_ok && raid_devices_ok && chunk_ok && policy_ok && uuid_ok,
+        "running md array geometry, UUID, chunk size, or consistency policy mismatch",
     )?;
     require(
         active_devices.is_some_and(|a| a >= expected_active) && failed_devices == Some(0),
@@ -959,10 +970,21 @@ fn verify_running_md_geometry(
     Ok(())
 }
 
+pub(super) mod reshape;
 pub(super) mod session;
 
-fn check_sync(read: impl Fn(&str) -> Result<String>, checking: bool) -> Result<()> {
-    require(read("consistency_policy")? == "ppl", "missing PPL")?;
+fn dual(set: &ParitySet) -> bool {
+    matches!(set.policy.recipe, super::policy::Recipe::Parity { p: 2 })
+}
+fn protection(set: &ParitySet) -> &'static str {
+    if dual(set) { "bitmap" } else { "ppl" }
+}
+
+fn check_sync(policy: &str, read: impl Fn(&str) -> Result<String>, checking: bool) -> Result<()> {
+    require(
+        read("consistency_policy")? == policy,
+        "wrong parity consistency policy",
+    )?;
     let action = read("sync_action")?;
     require(
         action == "idle" || (checking && action == "check"),
@@ -973,6 +995,7 @@ fn check_sync(read: impl Fn(&str) -> Result<String>, checking: bool) -> Result<(
 }
 
 fn check_running_events(
+    dual: bool,
     uuid: &str,
     offset: u64,
     width: usize,
@@ -983,7 +1006,8 @@ fn check_running_events(
     for slot in 0..width {
         let m = parse_member_examine(&examine(slot)?)?;
         require(
-            m.array_uuid == uuid
+            m.has_ppl != dual
+                && m.array_uuid == uuid
                 && m.data_offset_sectors == offset
                 && m.raid_devices as usize == width
                 && m.device_role as usize == slot
@@ -1045,6 +1069,7 @@ fn events(pool: &str, set: &ParitySet) -> Result<Vec<u64>> {
 
 fn clean_events(pool: &str, set: &ParitySet) -> Result<Vec<u64>> {
     check_running_events(
+        dual(set),
         &set.md_uuid,
         set.data_offset_sectors,
         set.members.len(),
@@ -1068,7 +1093,7 @@ fn healthy(pool: &str, set: &ParitySet, examine: bool, checking: bool) -> Result
             .map(|s| s.trim().to_owned())
             .map_err(unavailable)
     };
-    check_sync(field, checking)?;
+    check_sync(protection(set), field, checking)?;
     for pm in &set.members {
         super::ssd_tier::verify_dm_integrity_zero_mismatches(&dm_name(
             pool,
@@ -1280,7 +1305,13 @@ fn assemble_parity_set_ex(
     let mut per_member_out = Vec::with_capacity(dm_paths.len());
     for p in &dm_paths {
         match command("mdadm", &["--examine", p]) {
-            Ok(out) => per_member_out.push(out),
+            Ok(out) if parse_member_examine(&out).is_ok_and(|m| m.has_ppl != dual(set)) => {
+                per_member_out.push(out)
+            }
+            Ok(_) => {
+                close_opened(&opened_names);
+                return Err(invalid("unexpected md member protection"));
+            }
             Err(e) => {
                 close_opened(&opened_names);
                 return Err(e);
@@ -1308,6 +1339,7 @@ fn assemble_parity_set_ex(
     let mut effective_ro = want_ro || decision != ExamineDecision::CleanFullWidth;
     if !effective_ro {
         let captured = check_running_events(
+            dual(set),
             &set.md_uuid,
             set.data_offset_sectors,
             set.members.len(),
@@ -2001,6 +2033,7 @@ mod tests {
             "\
           Magic : a92b4efc
      Array UUID : {uuid}
+   Raid Level : raid5
    Raid Devices : 3
     Data Offset : 4096 sectors
           State : {state}
@@ -2010,6 +2043,22 @@ mod tests {
 Consistency Policy : ppl
 "
         )
+    }
+
+    #[test]
+    fn dual_parity_needs_an_internal_bitmap_and_matching_level() {
+        let header = hdr("md", 0, 8, "clean", "AAAA")
+            .replace("Raid Devices : 3", "Raid Devices : 4")
+            .replace("raid5", "raid6");
+        assert!(parse_member_examine(&header).is_err());
+        let dual = header.replace(
+            "Consistency Policy : ppl",
+            "Internal Bitmap : 8 sectors from superblock",
+        );
+        assert!(!parse_member_examine(&dual).unwrap().has_ppl);
+        assert!(parse_member_examine(&dual.replace("raid6", "raid5")).is_err());
+        assert!(parse_member_examine(&dual.replace("Internal Bitmap", "External Bitmap")).is_err());
+        assert!(check_running_events(false, "md", 4096, 4, |_| Ok(dual.clone())).is_err());
     }
 
     #[test]
@@ -2123,9 +2172,9 @@ Consistency Policy : ppl
     #[test]
     fn surviving_array_requires_matching_events_and_readable_headers() {
         let member = |slot: usize| hdr("md", slot as u32, 42, "clean", "AAA");
-        check_running_events("md", 4096, 3, |slot| Ok(member(slot))).unwrap();
+        check_running_events(false, "md", 4096, 3, |slot| Ok(member(slot))).unwrap();
         assert!(
-            check_running_events("md", 4096, 3, |slot| Ok(hdr(
+            check_running_events(false, "md", 4096, 3, |slot| Ok(hdr(
                 "md",
                 slot as u32,
                 42 + slot as u64,
@@ -2135,7 +2184,7 @@ Consistency Policy : ppl
             .is_err()
         );
         assert!(
-            check_running_events("md", 4096, 3, |slot| Ok(hdr(
+            check_running_events(false, "md", 4096, 3, |slot| Ok(hdr(
                 "md",
                 slot as u32,
                 42,
@@ -2144,13 +2193,15 @@ Consistency Policy : ppl
             )))
             .is_err()
         );
-        assert!(check_running_events("md", 4096, 3, |_| Err(invalid("missing mapper"))).is_err());
+        assert!(
+            check_running_events(false, "md", 4096, 3, |_| Err(invalid("missing mapper"))).is_err()
+        );
     }
 
     #[test]
     fn active_transition_defers_admission_but_real_faults_and_clean_deltas_do_not_pass() {
         let sample = |active, loss| {
-            check_running_events("md", 4096, 3, |slot| {
+            check_running_events(false, "md", 4096, 3, |slot| {
                 Ok(hdr(
                     "md",
                     slot as u32,
@@ -2173,6 +2224,7 @@ Consistency Policy : ppl
     fn unknown_sync_and_unreadable_counters_fence_writes() {
         let probe = |action: &str, count: &str, checking: bool| {
             check_sync(
+                "ppl",
                 |field| {
                     Ok(match field {
                         "consistency_policy" => "ppl",
@@ -2195,6 +2247,6 @@ Consistency Policy : ppl
         ] {
             assert!(probe(action, count, false).is_err());
         }
-        assert!(check_sync(|_| Err(invalid("unreadable")), false).is_err());
+        assert!(check_sync("ppl", |_| Err(invalid("unreadable")), false).is_err());
     }
 }

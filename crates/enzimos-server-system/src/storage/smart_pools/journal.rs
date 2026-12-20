@@ -190,6 +190,27 @@ impl Journal {
         }
     }
 
+    pub(super) fn reshape_backup(&self, pool: &str, home: &str, fs_uuid: &str) -> Result<String> {
+        self.admit()?;
+        self.verify_pool(pool)?;
+        require(
+            self.mount
+                .as_ref()
+                .is_some_and(|m| m.filesystem_uuid != fs_uuid),
+            "reshape backup must be off the array",
+        )?;
+        require(super::policy::valid_home_id(home), "invalid reshape home")?;
+        let name = format!("pools/{pool}/reshape-{home}.backup");
+        if self.exists(&name)? {
+            let meta = std::fs::symlink_metadata(self.path(&name)).map_err(unavailable)?;
+            require(
+                meta.is_file() && meta.nlink() == 1,
+                "unexpected reshape backup",
+            )?;
+        }
+        Ok(format!("{MOUNT}/{name}"))
+    }
+
     fn path(&self, name: &str) -> PathBuf {
         let base = PathBuf::from(format!("/proc/self/fd/{}", self.root.as_raw_fd()));
         base.join(self.staging.as_deref().unwrap_or("")).join(name)

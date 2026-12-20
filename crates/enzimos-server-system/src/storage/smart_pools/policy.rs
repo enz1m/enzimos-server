@@ -237,6 +237,7 @@ impl LayoutPolicy {
             Recipe::Copies { n: 3 } => self.cache.is_none() && active_legs == 3,
             Recipe::Single => active_legs == 1,
             Recipe::Parity { p: 1 } => active_legs >= 3,
+            Recipe::Parity { p: 2 } => active_legs >= 4,
             Recipe::MirrorTail => self.cache.is_none() && active_legs >= 2,
             _ => false,
         }
@@ -248,7 +249,7 @@ impl LayoutPolicy {
         match self.recipe {
             Recipe::Single | Recipe::Stripe => 0,
             Recipe::Copies { n: 2 } | Recipe::Parity { p: 1 } | Recipe::MirrorTail => 1,
-            Recipe::Copies { n: 3 } => 2,
+            Recipe::Copies { n: 3 } | Recipe::Parity { p: 2 } => 2,
             Recipe::FastMirror { .. } => 1,
             _ => 0,
         }
@@ -424,10 +425,10 @@ pub fn validate_policy(
             }
         }
         Recipe::Parity { p } => {
-            if *p != 1 {
+            if !matches!(*p, 1 | 2) {
                 push(
                     "unsupported-parity",
-                    format!("Only single distributed parity (p = 1) is supported (got p = {p})"),
+                    format!("Parity must be 1 or 2 (got p = {p})"),
                 );
             }
         }
@@ -653,7 +654,7 @@ mod tests {
                 cache: None,
             },
             LayoutPolicy {
-                recipe: Recipe::Parity { p: 2 },
+                recipe: Recipe::Parity { p: 3 },
                 scope: DiskScope::Auto,
                 media: MediaFilter::Any,
                 cache: None,
@@ -746,6 +747,14 @@ mod tests {
         };
         assert!(parity.supports_smb_editing(3));
         assert!(!parity.supports_smb_editing(2));
+        let dual = LayoutPolicy {
+            recipe: Recipe::Parity { p: 2 },
+            ..parity
+        };
+        assert_eq!(dual.min_legs(), 4);
+        assert_eq!(dual.healthy_survivability(), 2);
+        assert!(!dual.supports_smb_editing(3));
+        assert!(dual.supports_smb_editing(4));
 
         let fast_mirror = LayoutPolicy {
             recipe: Recipe::MirrorTail,

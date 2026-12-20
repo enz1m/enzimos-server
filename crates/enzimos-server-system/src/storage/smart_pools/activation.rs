@@ -525,6 +525,13 @@ impl Store {
             lvm("vgchange", &args)?;
             report(pool, m)?;
         }
+        if let Some(job) = super::parity::reshape::pending_job(&self.journal, pool)? {
+            require(
+                !rescue && !recovered && !degraded(&layout),
+                "offline parity change requires all members",
+            )?;
+            super::parity::reshape::run(self, pool, &mut layout, job)?;
+        }
         let pool_degraded = degraded(&layout);
         // Reconcile any interrupted M-B1 intent jobs and drain UUID-bound LV reclaim ledger.
         let mut interrupted_device_change_areas = BTreeSet::new();

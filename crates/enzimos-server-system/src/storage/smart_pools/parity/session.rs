@@ -141,7 +141,7 @@ impl State {
             return Ok(self.admitted(j, pool, set));
         }
         // During daemon absence md is authoritative. A matching one-use seal
-        // and clean, full PPL headers with identical per-slot counters suffice
+        // and clean, fully protected headers with identical per-slot counters suffice
         // at startup. They do not prove uninterrupted observation.
         // Consume a separate one-use seal before observing the array. Even a failed
         // open replacement then leaves the previous closed proof unusable.

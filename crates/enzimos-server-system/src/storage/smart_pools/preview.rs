@@ -670,6 +670,9 @@ pub fn preview(
             Recipe::Copies { n: 3 } => {
                 "2 disk failures tolerated (3 copies across participating disks).".into()
             }
+            Recipe::Parity { p: 2 } => format!(
+                "2 disk failures tolerated per group (2 disks' worth of distributed parity across {k} disks)."
+            ),
             Recipe::Parity { p: 1 } => format!(
                 "1 disk failure tolerated per group (1 disk's worth of distributed parity across {k} disks)."
             ),

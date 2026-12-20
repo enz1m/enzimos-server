@@ -64,7 +64,11 @@ impl Registry {
 static POOLS: LazyLock<Mutex<Registry>> = LazyLock::new(Default::default);
 
 /// Verify no unsettled pool/home intent job blocks SMB writer admission or completion (Follow-up #4).
-pub(super) fn check_no_blocking_intent_jobs(store: &Store, pool: &str) -> Result<()> {
+pub(in super::super) fn check_no_blocking_intent_jobs(store: &Store, pool: &str) -> Result<()> {
+    require(
+        super::super::parity::reshape::pending_job(&store.journal, pool)?.is_none(),
+        "offline parity change in progress",
+    )?;
     let pjob_path = format!("pools/{pool}/parity-create-job");
     if store.journal.exists(&pjob_path)? {
         let pjob: Option<super::super::parity::ParityCreateJob> =

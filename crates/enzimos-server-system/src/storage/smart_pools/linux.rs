@@ -916,7 +916,7 @@ fn scrub_status_must_be_unambiguous() {
 }
 
 #[cfg(test)]
-mod fixture {
+pub(super) mod fixture {
     use std::{cell::RefCell, collections::VecDeque};
     struct Script {
         responses: VecDeque<String>,
@@ -924,6 +924,14 @@ mod fixture {
     }
     thread_local! {
         static SCRIPT: RefCell<Option<Script>> = const { RefCell::new(None) };
+    }
+    pub(in super::super) fn without_commands(f: impl FnOnce()) {
+        SCRIPT.set(Some(Script {
+            responses: VecDeque::new(),
+            calls: vec![],
+        }));
+        f();
+        assert!(SCRIPT.take().unwrap().calls.is_empty());
     }
     pub(super) fn invoke(program: &str, args: &[&str]) -> Option<String> {
         SCRIPT.with_borrow_mut(|s| {
