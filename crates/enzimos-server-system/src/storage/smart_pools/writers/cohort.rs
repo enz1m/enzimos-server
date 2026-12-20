@@ -748,7 +748,9 @@ pub fn shutdown(mount: IntentMount) -> Vec<String> {
     let mut clean = Vec::new();
     let mut by_pool: BTreeMap<String, Vec<Arc<Cohort>>> = BTreeMap::new();
     {
-        let Ok(pools) = POOLS.lock() else { return clean };
+        let Ok(pools) = POOLS.lock() else {
+            return clean;
+        };
         for ((pool, _area), cohort) in &pools.active {
             by_pool
                 .entry(pool.clone())

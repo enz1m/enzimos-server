@@ -11,6 +11,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::{
     fs::File,
     io::{BufRead, BufReader, Read, Write},
+    os::fd::{AsRawFd, OwnedFd},
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -58,6 +59,7 @@ struct Request {
     uid: String,
     snapshot: String,
     path: String,
+    folder: bool,
     destination: String,
     name: String,
 }
@@ -297,11 +299,16 @@ fn repository(p: &Plan, dir: &Path) -> Result<Command> {
     Ok(cmd)
 }
 
+enum Output<'a> {
+    File(&'a mut File),
+    Folder(&'a OwnedFd, u32, u32),
+}
+
 fn execute(
     job: &Job,
     mut cmd: Command,
     phase: &str,
-    mut file: Option<&mut File>,
+    output: Option<Output<'_>>,
 ) -> Result<Vec<u8>> {
     job.check()?;
     *job.phase.lock().unwrap() = phase.into();
@@ -309,10 +316,13 @@ fn execute(
     let out = child.stdout.take().ok_or(FAILED)?;
     let start = Instant::now();
     std::thread::scope(|scope| {
-        let reader = scope.spawn(|| {
+        let reader = scope.spawn(move || {
             let mut input = BufReader::new(out);
             let mut data = Vec::new();
-            if let Some(target) = file.as_mut() {
+            if let Some(Output::Folder(root, uid, gid)) = output {
+                unpack_folder(job, &mut input, root, uid, gid)?;
+                std::io::copy(&mut input, &mut std::io::sink()).map_err(|_| FAILED)?;
+            } else if let Some(Output::File(target)) = output {
                 let mut buf = vec![0; 128 * 1024];
                 loop {
                     let n = input.read(&mut buf).map_err(|_| FAILED)?;
@@ -420,13 +430,134 @@ fn listing(job: &Job, p: &Plan, dir: &Path, snapshot: &str, path: &str) -> Resul
     Ok(rows)
 }
 
+const FOLDER_DEST: &str = "Choose a new folder name in a writable classic share.";
+const UNSUPPORTED: &str = "Only regular files and folders can be recovered together. Choose a folder without links or special files.";
+
+fn unpack_folder(job: &Job, input: impl Read, root: &OwnedFd, uid: u32, gid: u32) -> Result<()> {
+    let mut archive = tar::Archive::new(input);
+    let mut buffer = vec![0; 128 * 1024];
+    for entry in archive.entries().map_err(|_| FAILED)? {
+        job.check()?;
+        let mut entry = entry.map_err(|_| FAILED)?;
+        let path = entry.path().map_err(|_| INVALID)?.into_owned();
+        let name = path.file_name().ok_or(INVALID)?;
+        let parent =
+            safe_fs::ensure_dirs(root, path.parent().ok_or(INVALID)?, 0o700).map_err(|_| DEST)?;
+        let kind = entry.header().entry_type();
+        if kind.is_dir() {
+            let folder = safe_fs::ensure_dirs(&parent, Path::new(name), 0o700).map_err(|_| DEST)?;
+            safe_fs::own(&folder, uid, gid, 0o770).map_err(|_| DEST)?;
+        } else if kind.is_file() {
+            let fd = fs::openat(
+                &parent,
+                name,
+                OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC,
+                Mode::RUSR | Mode::WUSR,
+            )
+            .map_err(|_| DEST)?;
+            let mut out = File::from(fd);
+            let mut remaining = entry.size();
+            while remaining > 0 {
+                job.check()?;
+                let n = entry.read(&mut buffer).map_err(|_| FAILED)?;
+                if n == 0 {
+                    return Err(FAILED);
+                }
+                out.write_all(&buffer[..n]).map_err(|_| DEST)?;
+                remaining -= n as u64;
+                job.bytes.fetch_add(n as u64, Relaxed);
+            }
+            safe_fs::own(&out.into(), uid, gid, 0o660).map_err(|_| DEST)?;
+        } else {
+            return Err(UNSUPPORTED);
+        }
+    }
+    Ok(())
+}
+
+fn restore_folder(job: &Job, cmd: Command, root: &Path, name: &str) -> Result<Value> {
+    if name.trim().is_empty() || name.contains('/') || !directory(&format!("/{name}")) {
+        return Err(FOLDER_DEST);
+    }
+    let base = safe_fs::open_dir(root).map_err(|_| FOLDER_DEST)?;
+    if !matches!(
+        fs::statat(&base, name, AtFlags::SYMLINK_NOFOLLOW),
+        Err(rustix::io::Errno::NOENT)
+    ) {
+        return Err(FOLDER_DEST);
+    }
+    let owner = fs::fstat(&base).map_err(|_| DEST)?;
+    // Keep the entire tree private until restic exits successfully. Pin the
+    // staging directory so renaming it cannot redirect extraction or cleanup.
+    let outer = tempfile::Builder::new()
+        .prefix(".enzimos-restore-")
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(format!("/proc/self/fd/{}", base.as_raw_fd()))
+        .map_err(|_| DEST)?
+        .keep();
+    let result = (|| {
+        let private = fs::open(
+            &outer,
+            OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|_| DEST)?;
+        let info = fs::fstat(&private).map_err(|_| DEST)?;
+        if info.st_uid != rustix::process::geteuid().as_raw() || info.st_mode & 0o077 != 0 {
+            return Err(DEST);
+        }
+        let tree = tempfile::tempdir_in(format!("/proc/self/fd/{}", private.as_raw_fd()))
+            .map_err(|_| DEST)?;
+        let staged = fs::open(
+            tree.path(),
+            OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|_| DEST)?;
+        execute(
+            job,
+            cmd,
+            "restore",
+            Some(Output::Folder(&staged, owner.st_uid, owner.st_gid)),
+        )?;
+        safe_fs::own(&staged, owner.st_uid, owner.st_gid, 0o770).map_err(|_| DEST)?;
+        job.check()?;
+        fs::renameat_with(
+            &private,
+            tree.path().file_name().ok_or(DEST)?,
+            &base,
+            name,
+            fs::RenameFlags::NOREPLACE,
+        )
+        .map_err(|_| FOLDER_DEST)?;
+        fs::fsync(&base).map_err(|_| DEST)?;
+        Ok(json!({"restored":root.join(name)}))
+    })();
+    let _ = std::fs::remove_dir(outer);
+    result
+}
+
 fn restore(job: &Job, r: &Request, dir: &Path, sources: &[Source]) -> Result<Value> {
     let path = Path::new(&r.path);
     let parent = path.parent().and_then(Path::to_str).ok_or(INVALID)?;
     let item = listing(job, &r.plan, dir, &r.snapshot, parent)?
         .into_iter()
-        .find(|row| row["path"] == r.path && row["type"] == "file")
+        .find(|row| row["path"] == r.path && row["type"] == if r.folder { "dir" } else { "file" })
         .ok_or(INVALID)?;
+    if r.folder {
+        let source = sources
+            .iter()
+            .find(|s| {
+                s.writable
+                    && s.id == r.destination
+                    && s.id.starts_with("share:")
+                    && s.smart.is_none()
+            })
+            .ok_or(FOLDER_DEST)?;
+        let mut cmd = repository(&r.plan, dir)?;
+        cmd.args(["dump", &format!("{}:{}", r.snapshot, r.path), "/"]);
+        return restore_folder(job, cmd, &source.path, &r.name);
+    }
     let size = item["size"].as_u64().unwrap_or(0);
     job.total.store(size, Relaxed);
     let (source, rel) = if r.destination == "original" {
@@ -460,7 +591,7 @@ fn restore(job: &Job, r: &Request, dir: &Path, sources: &[Source]) -> Result<Val
             return Err("Smart restore allows 8 MiB. Choose a classic share for larger files.");
         }
         let mut staging = tempfile::tempfile_in(dir).map_err(|_| DEST)?;
-        execute(job, cmd, "restore", Some(&mut staging))?;
+        execute(job, cmd, "restore", Some(Output::File(&mut staging)))?;
         if job.bytes.load(Relaxed) != size {
             return Err(FAILED);
         }
@@ -491,7 +622,7 @@ fn restore(job: &Job, r: &Request, dir: &Path, sources: &[Source]) -> Result<Val
     )
     .map_err(|_| DEST)?;
     let mut out = File::from(fd);
-    execute(job, cmd, "restore", Some(&mut out))?;
+    execute(job, cmd, "restore", Some(Output::File(&mut out)))?;
     if job.bytes.load(Relaxed) != size {
         return Err(FAILED);
     }
@@ -644,6 +775,57 @@ mod tests {
             ..Plan::default()
         }
     }
+    fn archive_command(path: &Path) -> Command {
+        let mut cmd = Command::new("cat");
+        cmd.arg(path).stdout(Stdio::piped()).process_group(0);
+        cmd
+    }
+
+    #[test]
+    fn folder_recovery_preserves_structure_and_never_merges() {
+        let tmp = tempfile::tempdir().unwrap();
+        let album = tmp.path().join("album");
+        std::fs::create_dir_all(album.join("empty")).unwrap();
+        std::fs::write(album.join("photo"), b"image").unwrap();
+        let archive = tmp.path().join("backup.tar");
+        let mut tar = tar::Builder::new(File::create(&archive).unwrap());
+        tar.append_dir_all("album", &album).unwrap();
+        tar.finish().unwrap();
+        let job = Job::default();
+        let recover = |name| restore_folder(&job, archive_command(&archive), tmp.path(), name);
+        recover("copy").unwrap();
+        assert_eq!(job.bytes.load(Relaxed), 5);
+        let copy = tmp.path().join("copy/album");
+        assert!(copy.join("empty").is_dir());
+        assert_eq!(std::fs::read(copy.join("photo")).unwrap(), b"image");
+        std::fs::write(copy.join("photo"), b"new").unwrap();
+        assert_eq!(recover("copy"), Err(FOLDER_DEST));
+        assert_eq!(std::fs::read(copy.join("photo")).unwrap(), b"new");
+        for bad in ["", ".", "..", "/absolute", "sub/name"] {
+            assert_eq!(recover(bad), Err(FOLDER_DEST));
+        }
+    }
+
+    #[test]
+    fn rejected_or_incomplete_trees_leave_no_visible_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("backup.tar");
+        let mut tar = tar::Builder::new(File::create(&archive).unwrap());
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Symlink);
+        header.set_size(0);
+        tar.append_link(&mut header, "link", "../outside").unwrap();
+        tar.finish().unwrap();
+        let job = Job::default();
+        let recover = || restore_folder(&job, archive_command(&archive), tmp.path(), "copy");
+        assert_eq!(recover(), Err(UNSUPPORTED));
+        std::fs::write(&archive, b"truncated").unwrap();
+        assert_eq!(recover(), Err(FAILED));
+        job.cancel.store(true, Relaxed);
+        assert_eq!(recover(), Err("Cancelled"));
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
+
     #[test]
     fn rejects_local_repositories_and_unsafe_paths() {
         let dir = tempfile::tempdir().unwrap();
@@ -825,6 +1007,14 @@ mod tests {
         req.name = "recovered/image".into();
         call("restore", &mut req).unwrap();
         assert_eq!(std::fs::read(path.join(&req.name)).unwrap(), b"only copy");
+        req.folder = true;
+        req.path = sources[0].path.to_str().unwrap().into();
+        req.name = "album".into();
+        call("restore", &mut req).unwrap();
+        assert_eq!(
+            std::fs::read(path.join("album/image")).unwrap(),
+            b"only copy"
+        );
         eprintln!("DESELECTED_SOURCE_RECOVERY_OK");
     }
 

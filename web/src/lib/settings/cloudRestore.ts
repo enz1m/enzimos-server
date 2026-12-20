@@ -1,9 +1,9 @@
 export type Source = { id: string; path: string; writable: boolean };
 
-export function restoreChoices(file: string, sources: Source[]) {
+export function restoreChoices(file: string, sources: Source[], folder = false) {
   const writable = sources.filter(s => s.writable);
-  const original = writable.find(s => file.startsWith(s.path + "/"));
-  const shares = writable.filter(s => !s.id.startsWith("app:"));
+  const original = folder ? undefined : writable.find(s => file.startsWith(s.path + "/"));
+  const shares = writable.filter(s => s.id.startsWith("share:") || (!folder && s.id.startsWith("smart:")));
   const preferred = shares.find(s => s === original) ?? shares[0];
   const options = shares.map(s => ({
     value: s.id,

@@ -15,6 +15,7 @@ test-failpoints = []
 
 [dependencies]
 tempfile = "3"
+tar = { version = "0.4", default-features = false }
 enzimos-server-protocol.workspace = true
 enzimos-server-apps.workspace = true
 enzimos-server-vms.workspace = true

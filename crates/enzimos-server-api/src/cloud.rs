@@ -140,6 +140,7 @@ impl Service {
             };
         let arg = |k: &str| args[k].as_str().unwrap_or_default();
         state.system.call(cloud_call(json!({"action":r.job["action"],"id":r.job["id"],"plan":plan,"config":config,"resume":args["resume"].as_bool().unwrap_or(false),
+            "folder":args["folder"].as_bool().unwrap_or(false),
             "uid":arg("uid"),"account":arg("account"),"snapshot":arg("snapshot"),"path":arg("path"),"destination":arg("destination"),"name":arg("name")}))).await
     }
     async fn begin(
@@ -373,6 +374,7 @@ async fn handle(
         }
         "backup" | "check" | "snapshots" | "browse" | "restore" if r.plan.is_some() => {
             let params = json!({"uid":admin.account.uid128,"account":admin.account.name,
+                "folder":args["folder"],
                 "snapshot":args["snapshot"],"path":args["path"],"destination":args["destination"],"name":args["name"]});
             svc.begin(&state, &mut r, action, &params, Trigger::Manual)
                 .await?;

@@ -27,8 +27,10 @@
   const time = (stamp: number) => new Date(stamp * 1000).toLocaleString();
   const leaf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
   const bytes = (n: number) => n < 1024 ? n + " B" : n < 1048576 ? Math.round(n / 1024) + " KiB" : (n / 1048576).toFixed(1) + " MiB";
-  let choices = $derived(restoreChoices(file, sources));
-  let samePath = $derived(sources.some(s => s.id === destination && s.path + "/" + name === file));
+  let restoringFolder = $derived(!!file && file === folder);
+  let choices = $derived(restoreChoices(file, sources, restoringFolder));
+  let invalidFolder = $derived(restoringFolder && (!name.trim() || name.includes("/") || name === "." || name === ".."));
+  let samePath = $derived(!restoringFolder && sources.some(s => s.id === destination && s.path + "/" + name === file));
   function policy(): Policy {
     return {sources:selected, keep:Number(keep), limit:Number(limit), hour:hour==="off" ? null : Number(hour)};
   }
@@ -152,6 +154,9 @@
           <strong>{snapshot.slice(0,8)} · {folder}</strong>
           <div class="list">
             <Button disabled={locked} onclick={()=>{if(folder==="/"){snapshot=file="";}else browse(snapshot,folder.slice(0,folder.lastIndexOf("/"))||"/");}}>← Back</Button>
+            {#if folder !== "/"}
+              <Button disabled={locked} onclick={()=>choose(folder)}>Restore this folder…</Button>
+            {/if}
             {#each entries as entry}
               <Button disabled={locked} onclick={()=>entry.type==="dir"? browse(snapshot,entry.path) : choose(entry.path)}>
                 {leaf(entry.path)}{entry.type==="dir" ? " /" : " · "+bytes(entry.size||0)}
@@ -159,12 +164,16 @@
             {/each}
           </div>
           {#if file}
+            {#if restoringFolder}
+              <p>Recover {file} into a new folder at the top of a classic share. Existing folders are never merged or replaced. Folders containing links or special files cannot be restored as a group.</p>
+            {:else}
             <p>{file} · Existing files are never replaced. Stop the app before recovering its live data. Smart shares require editor access and an existing folder. Use a classic share for files over 8 MiB.</p>
+            {/if}
             {#if choices.options.length}
               <div>Restore to · <Select label="Restore to" bind:value={destination} options={choices.options} /></div>
-              {#if destination && destination!=="original"}<TextField label="New relative path" bind:value={name} error={samePath ? "Choose Original location to use this path." : undefined} />{/if}
-              <div><Button variant="primary" disabled={locked || !destination || samePath || (destination!=="original" && !name)} onclick={()=>send("restore",{snapshot,path:file,destination,name})}>Restore file</Button></div>
-            {:else}<p>Mount a writable share to recover this file.</p>{/if}
+              {#if destination && destination!=="original"}<TextField label={restoringFolder ? "New folder name" : "New relative path"} bind:value={name} error={invalidFolder ? "Enter a folder name without a path." : samePath ? "Choose Original location to use this path." : undefined} />{/if}
+              <div><Button variant="primary" disabled={locked || !destination || invalidFolder || samePath || (destination!=="original" && !name)} onclick={()=>send("restore",{snapshot,path:file,destination,name,folder:restoringFolder})}>{restoringFolder ? "Restore folder" : "Restore file"}</Button></div>
+            {:else}<p>{restoringFolder ? "Mount a writable classic share to recover this folder." : "Mount a writable share to recover this file."}</p>{/if}
           {/if}
         {/if}
         <strong>Backup plan</strong>

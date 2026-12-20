@@ -12,8 +12,8 @@ pub(crate) mod boundary;
 pub mod catalogue;
 pub mod containers;
 pub mod custom;
-pub mod runtime;
 mod resume;
+pub mod runtime;
 
 use std::collections::BTreeMap;
 use std::io::Read;
