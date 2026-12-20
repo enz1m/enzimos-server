@@ -803,6 +803,34 @@ async fn language_follows_the_signed_in_account() {
 }
 
 #[tokio::test]
+async fn install_once_is_cancelable() {
+    let (state, system) = fixture();
+    let anna = admin(&state).await;
+    system.set(
+        "update-status",
+        json!({"supported":true,"checking":false,"source":{"url":"example","custom":false}}),
+    );
+    let path = "/updates/install-at";
+    let at = state.now() + 120;
+    for (value, status) in [(0, StatusCode::BAD_REQUEST), (at, StatusCode::OK)] {
+        assert_eq!(
+            send(&state, "PUT", path, Some(json!({"installAt":value})), &anna)
+                .await
+                .0,
+            status
+        );
+    }
+    let (_, data) = send(&state, "GET", "/updates", None, &anna).await;
+    assert_eq!(data["installAt"], at);
+    assert_eq!(data["schedule"]["enabled"], false);
+    assert_eq!(
+        send(&state, "DELETE", path, None, &anna).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(send(&state, "GET", "/updates", None, &anna).await.1["installAt"].is_null());
+}
+
+#[tokio::test]
 async fn ups_settings_go_straight_to_the_root_service() {
     let (state, system) = fixture();
     let anna = admin(&state).await;

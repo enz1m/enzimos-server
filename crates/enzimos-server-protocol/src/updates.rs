@@ -38,6 +38,9 @@ pub struct PackageChange {
 api_type! {
 /// What the channel offered when it was last asked.
 pub struct UpdateCheck {
+    #[ts(optional, type = "number")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
     /// Unix seconds.
     #[ts(type = "number")]
     pub at: i64,
@@ -119,6 +122,9 @@ pub struct UpdateSource {
 api_type! {
 /// `GET /api/v1/updates`.
 pub struct UpdateStatus {
+    #[ts(optional, type = "number")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_at: Option<i64>,
     /// False on servers installed before updates were possible (alpha-1 on
     /// ext4): they are reinstalled instead.
     pub supported: bool,

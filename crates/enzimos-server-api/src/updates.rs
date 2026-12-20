@@ -16,6 +16,7 @@ use crate::error::{Error, Result};
 use crate::system::Call;
 use crate::{AppState, random, store};
 
+const ONCE: &str = "update-install-at";
 const SCHEDULE: &str = "update-schedule";
 /// The outcome last notified, by its time.
 const NOTIFIED: &str = "update-notified";
@@ -28,6 +29,57 @@ pub fn routes() -> Router<AppState> {
         .route("/updates", get(status))
         .route("/updates/check", post(check))
         .route("/updates/schedule", put(set_schedule))
+        .route(
+            "/updates/install-at",
+            put(install_at).delete(cancel_install),
+        )
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Once {
+    install_at: i64,
+}
+
+async fn install_at(
+    State(state): State<AppState>,
+    _admin: Admin,
+    Json(req): Json<Once>,
+) -> Result<Json<Once>> {
+    if !(1..=25 * 3600).contains(&req.install_at.saturating_sub(state.now())) {
+        return Err(Error::bad_request(
+            "request-invalid",
+            "Choose a time in the next 25 hours",
+        ));
+    }
+    let at = req.install_at.to_string();
+    state
+        .store
+        .run(move |conn| store::set_setting(conn, ONCE, Some(&at)))
+        .await?;
+    Ok(Json(req))
+}
+
+async fn cancel_install(
+    State(state): State<AppState>,
+    _admin: Admin,
+) -> Result<axum::http::StatusCode> {
+    state
+        .store
+        .run(|conn| store::set_setting(conn, ONCE, None))
+        .await?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+fn claim_once(conn: &rusqlite::Connection, now: i64) -> Result<bool> {
+    let Some(at) = store::setting(conn, ONCE)?.and_then(|v| v.parse::<i64>().ok()) else {
+        return Ok(false);
+    };
+    if at > now {
+        return Ok(false);
+    }
+    store::set_setting(conn, ONCE, None)?;
+    Ok(now.saturating_sub(at) < 300)
 }
 
 fn default_schedule() -> UpdateSchedule {
@@ -50,6 +102,11 @@ async fn schedule(state: &AppState) -> UpdateSchedule {
 
 async fn read_status(state: &AppState) -> Result<UpdateStatus> {
     let mut answer = state.system.query("update-status").await?;
+    answer["installAt"] = json!(
+        setting(state, ONCE)
+            .await
+            .and_then(|v| v.parse::<i64>().ok())
+    );
     answer["schedule"] = serde_json::to_value(schedule(state).await).map_err(Error::internal)?;
     serde_json::from_value(answer).map_err(Error::internal)
 }
@@ -182,16 +239,26 @@ async fn local_now(state: &AppState) -> Option<(String, String)> {
 /// At the scheduled time, once a day: check, then install a newer release.
 async fn automatic(state: &AppState) {
     let schedule = schedule(state).await;
-    if !schedule.enabled {
+    let now = state.now();
+    let once = state
+        .store
+        .run(move |conn| claim_once(conn, now))
+        .await
+        .unwrap_or(false);
+    if !schedule.enabled && !once {
         return;
     }
     let Some((today, time)) = local_now(state).await else {
         return;
     };
-    if time != schedule.time || setting(state, RAN_ON).await.as_deref() == Some(today.as_str()) {
+    if schedule.enabled
+        && time == schedule.time
+        && setting(state, RAN_ON).await.as_deref() != Some(today.as_str())
+    {
+        set(state, RAN_ON, today).await;
+    } else if !once {
         return;
     }
-    set(state, RAN_ON, today).await;
     if state.system.query("update-check").await.is_err() {
         return;
     }
@@ -286,6 +353,20 @@ mod tests {
         for bad in ["24:00", "3:30", "03:60", "0330", "aa:bb", "", "03:30:00"] {
             assert!(!valid_time(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_one_shot_is_claimed_only_once_and_never_hours_late() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            .unwrap();
+        store::set_setting(&conn, ONCE, Some("300")).unwrap();
+        assert!(!claim_once(&conn, 299).unwrap());
+        assert!(claim_once(&conn, 301).unwrap());
+        assert!(!claim_once(&conn, 302).unwrap());
+        store::set_setting(&conn, ONCE, Some("300")).unwrap();
+        assert!(!claim_once(&conn, 1000).unwrap());
+        assert!(store::setting(&conn, ONCE).unwrap().is_none());
     }
 
     #[test]

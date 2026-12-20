@@ -41,7 +41,7 @@ use crate::operation::Refusal;
 use crate::provider::{ProgressFn, Provider, RunFuture};
 use crate::query::Query;
 
-/// Update state. It lives in `@`, so it rolls back with the system.
+/// Update state rolls back with the system.
 pub const STATE: &str = "/var/lib/enzimos-server-system/update";
 /// The production archive key, for `gpgv`.
 pub const KEYRING: &str = "/usr/share/enzimos-server/update-keyring.gpg";
@@ -1019,9 +1019,23 @@ fn resolve_apply_queries(
     Ok((planned, local))
 }
 
-/// The packages `channel` would change, worked out in a copy of the package
-/// database: the system's own is left alone.
-fn plan_changes(channel: &Channel, dir: &Path) -> Result<Vec<Change>, Refusal> {
+fn transaction_size(planned: &str) -> Result<(String, u64), Refusal> {
+    let mut packages = String::new();
+    let mut total = 0u64;
+    for line in planned.lines() {
+        let invalid = || refuse("update-unresolvable", "invalid package download size");
+        let (package, size) = line.rsplit_once(' ').ok_or_else(invalid)?;
+        total = total
+            .checked_add(size.parse().map_err(|_| invalid())?)
+            .ok_or_else(invalid)?;
+        packages.push_str(package);
+        packages.push('\n');
+    }
+    Ok((packages, total))
+}
+
+/// Resolves changes against a private copy of the package database.
+fn plan_changes(channel: &Channel, dir: &Path) -> Result<(Vec<Change>, u64), Refusal> {
     let db = dir.join("db");
     let _ = std::fs::remove_dir_all(&db);
     std::fs::create_dir_all(&db).map_err(|e| refuse("state-write-failed", e.to_string()))?;
@@ -1059,7 +1073,7 @@ fn plan_changes(channel: &Channel, dir: &Path) -> Result<Vec<Change>, Refusal> {
             "-Sup",
             "--noconfirm",
             "--print-format",
-            "%n %v",
+            "%n %v %s",
         ],
     ) {
         Ok(p) => p,
@@ -1068,15 +1082,18 @@ fn plan_changes(channel: &Channel, dir: &Path) -> Result<Vec<Change>, Refusal> {
             return Err(refuse("update-unresolvable", e.1));
         }
     };
+    let (planned, size) = transaction_size(&planned)?;
     let diff = changes(&planned, &local);
     check_kernel_zfs_plan(&diff, &local, &repo_zfs)?;
-    Ok(diff)
+    Ok((diff, size))
 }
 
 /// The last check, for the dashboard.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LastCheck {
+    #[serde(default)]
+    pub size_bytes: Option<u64>,
     pub at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<Channel>,
@@ -1089,21 +1106,23 @@ fn check_now() -> LastCheck {
     let dir = state("check");
     let result = fetch_channel(&dir).and_then(|channel| {
         let current = installed().map(|i| i.sequence);
-        let changes = if Some(channel.sequence) == current {
-            Vec::new()
+        let (changes, size) = if Some(channel.sequence) == current {
+            (Vec::new(), 0)
         } else {
             plan_changes(&channel, &dir)?
         };
-        Ok((channel, changes))
+        Ok((channel, changes, size))
     });
     let check = match result {
-        Ok((channel, changes)) => LastCheck {
+        Ok((channel, changes, size)) => LastCheck {
+            size_bytes: Some(size),
             at: now(),
             channel: Some(channel),
             changes,
             error: None,
         },
         Err(e) => LastCheck {
+            size_bytes: None,
             at: now(),
             channel: None,
             changes: Vec::new(),
@@ -1500,7 +1519,7 @@ impl Query for UpdateStatus {
             "checking": CHECKING.load(std::sync::atomic::Ordering::SeqCst),
             "installed": installed(),
             "lastCheck": read_json::<LastCheck>(&state("last-check.json")).map(|c| json!({
-                "at": c.at,
+                "at": c.at,"sizeBytes":c.size_bytes,
                 "release": c.channel.as_ref().map(|ch| json!({
                     "channel": ch.channel, "sequence": ch.sequence, "released": ch.released,
                 })),
@@ -2208,6 +2227,14 @@ mod tests {
         );
     }
 
+    #[test]
+    fn download_size() {
+        assert_eq!(
+            transaction_size("foo 1 800\nbar 2 300\n").unwrap(),
+            ("foo 1\nbar 2\n".into(), 1100)
+        );
+        assert!(transaction_size("foo 1 bad").is_err());
+    }
     #[test]
     fn package_changes() {
         let planned = "linux 7.3.9.arch1-1\nenzimos-driver-zfs 2.4.5-2\nnewdep 1.0-1\n";
