@@ -534,15 +534,32 @@ impl Query for AppsQuery {
 
     fn run(&self, params: &Value) -> Result<Value, Refusal> {
         let apps = &self.0;
+        // Name publication depends on installation records, even for
+        // stopped apps. It needs neither Docker nor a catalogue refresh.
+        if params["routesOnly"] == true {
+            let routes: Vec<_> = apps.installed().into_iter().map(|(installed, app)| {
+                json!({"webUrl": web_url(&app, installed.web_port), "webPort": installed.web_port})
+            }).collect();
+            return Ok(json!({"installed": routes}));
+        }
         let (catalogue, problem) = apps.catalogue(params["refresh"] == true);
         let entries: Vec<Entry> = catalogue.map(|c| c.apps).unwrap_or_default();
-        let installed = apps
-            .installed()
+        let installs = apps.installed();
+        let inventory = if params["dashboard"] == true && installs.len() > 1 {
+            runtime::Inventory::load()
+        } else {
+            None
+        };
+        let installed = installs
             .into_iter()
             .map(|(installed, app)| {
                 let services: Vec<String> = app.services.keys().cloned().collect();
-                let status =
-                    runtime::status(&installed.id, &apps.compose_file(&installed.id), &services);
+                let file = apps.compose_file(&installed.id);
+                let status = inventory
+                    .as_ref()
+                    .filter(|_| file.is_file())
+                    .and_then(|rows| rows.status(&installed.id, &services))
+                    .unwrap_or_else(|| runtime::status(&installed.id, &file, &services));
                 let newer = entries
                     .iter()
                     .find(|e| e.id == installed.id && e.sha256 != installed.sha256);
@@ -2266,6 +2283,39 @@ mod tests {
         assert!(
             name.chars()
                 .all(|c| c.is_ascii_alphanumeric() || "-.".contains(c))
+        );
+    }
+
+    #[test]
+    fn name_refresh_reads_only_installed_routes() {
+        let dir = tempfile::tempdir().unwrap();
+        let apps = Apps {
+            state: dir.path().to_owned(),
+            storage: StateFiles::new(dir.path().join("durable"), dir.path().join("runtime")),
+        };
+        let record = apps.dir("uptime-kuma");
+        std::fs::create_dir_all(&record).unwrap();
+        std::fs::write(
+            record.join("install.json"),
+            json!({
+                "id":"uptime-kuma","name":"Uptime Kuma","version":"2","sha256":"abc",
+                "pool":"tank","dataset":"tank/app-uptime-kuma","dataPath":"/data",
+                "storage":{},"shares":{},"gpu":false,"secrets":{},"webPort":3001
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            record.join("app.toml"),
+            include_str!("../../../../catalogue/uptime-kuma/app.toml"),
+        )
+        .unwrap();
+        let routes = AppsQuery(apps).run(&json!({"routesOnly":true})).unwrap();
+        assert_eq!(
+            routes,
+            json!({"installed":[{
+                "webUrl":url_for(&hostname(), "uptime-kuma", "/"),"webPort":3001
+            }]})
         );
     }
 

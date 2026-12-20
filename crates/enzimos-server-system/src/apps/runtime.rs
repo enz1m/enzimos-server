@@ -1,5 +1,6 @@
 //! Running apps with Docker Engine and the compose plugin.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -108,6 +109,63 @@ pub fn summarise(services: &[String], containers: &[Container]) -> Status {
     }
 }
 
+/// A single Docker listing for the dashboard. Actions and access checks
+/// continue to inspect the specific Compose project.
+pub(super) struct Inventory(BTreeMap<String, Vec<Container>>);
+
+impl Inventory {
+    pub(super) fn load() -> Option<Self> {
+        let out = try_run(
+            "timeout",
+            &[
+                "--kill-after=1s",
+                "5s",
+                "docker",
+                "ps",
+                "--all",
+                "--filter",
+                "label=com.docker.compose.config-hash",
+                "--format",
+                r#"[{{json (.Label "com.docker.compose.project")}},{{json (.Label "com.docker.compose.service")}},{{json .State}},{{json .HealthStatus}}]"#,
+            ],
+        )?;
+        Self::parse(&out)
+    }
+
+    fn parse(output: &str) -> Option<Self> {
+        let mut rows = BTreeMap::<String, Vec<Container>>::new();
+        for line in output.lines() {
+            let [project, service, state, health]: [String; 4] = serde_json::from_str(line).ok()?;
+            if project.starts_with("enzimos-app-") {
+                rows.entry(project).or_default().push(Container {
+                    service,
+                    state,
+                    // Docker ps prints "none" where Compose leaves Health empty.
+                    health: if health == "none" {
+                        String::new()
+                    } else {
+                        health
+                    },
+                });
+            }
+        }
+        Some(Self(rows))
+    }
+
+    pub(super) fn status(&self, id: &str, services: &[String]) -> Option<Status> {
+        let rows = self.0.get(&project(id))?;
+        // Let Compose resolve replicas, orphans and one-off containers.
+        if rows.len() != services.len()
+            || !services
+                .iter()
+                .all(|s| rows.iter().any(|r| r.service == *s))
+        {
+            return None;
+        }
+        Some(summarise(services, rows))
+    }
+}
+
 pub fn status(id: &str, file: &Path, services: &[String]) -> Status {
     match try_run(
         "docker",
@@ -173,6 +231,31 @@ pub fn wait_healthy(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dashboard_groups_projects_and_defers_ambiguous_results() {
+        let rows = Inventory::parse(
+            r#"["enzimos-app-a","web","running","healthy"]
+["enzimos-app-b","web","running","unhealthy"]
+["enzimos-app-a","db","running","starting"]
+["enzimos-custom-a","db","exited",""]
+["enzimos-app-d","web","running","none"]
+["enzimos-app-c","web","exited",""]
+["enzimos-app-c","web","running",""]"#,
+        )
+        .unwrap();
+        let web = vec!["web".into()];
+        assert_eq!(
+            rows.status("a", &["web".into(), "db".into()]),
+            Some(Status::Starting)
+        );
+        assert_eq!(rows.status("b", &web), Some(Status::Unhealthy));
+        assert_eq!(rows.status("a", &web), None);
+        assert_eq!(rows.status("c", &web), None);
+        assert_eq!(rows.status("d", &web), Some(Status::Running));
+        assert_eq!(rows.status("missing", &web), None);
+        assert!(Inventory::parse("unexpected").is_none());
+    }
 
     #[test]
     fn ps_output_and_status() {

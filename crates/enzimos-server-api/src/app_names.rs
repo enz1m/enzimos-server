@@ -77,7 +77,8 @@ pub fn spawn(state: AppState, certificates: Arc<Certificates>) {
 }
 
 async fn refresh(state: &AppState, certificates: &Certificates) {
-    let Ok(apps) = state.system.query("apps").await else {
+    let Ok(apps) = crate::apps::query(state, "apps", serde_json::json!({"routesOnly":true})).await
+    else {
         return;
     };
     let mut hosts = HashMap::new();

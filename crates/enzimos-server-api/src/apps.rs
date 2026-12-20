@@ -49,7 +49,7 @@ fn valid_id(id: &str) -> Result<()> {
     }
 }
 
-async fn query(state: &AppState, name: &str, params: Value) -> Result<Value> {
+pub(crate) async fn query(state: &AppState, name: &str, params: Value) -> Result<Value> {
     state
         .system
         .call(Call::Query {
@@ -70,7 +70,12 @@ async fn overview(
     _admin: Admin,
     Query(q): Query<Refresh>,
 ) -> Result<Json<AppsOverview>> {
-    let answer = query(&state, "apps", json!({ "refresh": q.refresh })).await?;
+    let answer = query(
+        &state,
+        "apps",
+        json!({ "refresh": q.refresh, "dashboard": true }),
+    )
+    .await?;
     Ok(Json(
         serde_json::from_value(answer).map_err(Error::internal)?,
     ))
@@ -82,7 +87,12 @@ async fn running(
     State(state): State<AppState>,
     _signed_in: SignedIn,
 ) -> Result<Json<Vec<RunningApp>>> {
-    let answer = query(&state, "apps", json!({ "refresh": false })).await?;
+    let answer = query(
+        &state,
+        "apps",
+        json!({ "refresh": false, "dashboard": true }),
+    )
+    .await?;
     let overview: AppsOverview = serde_json::from_value(answer).map_err(Error::internal)?;
     Ok(Json(
         overview

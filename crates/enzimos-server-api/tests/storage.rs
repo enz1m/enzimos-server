@@ -602,7 +602,7 @@ async fn apps_routes() {
     );
     assert!(system.calls().contains(&Call::Query {
         name: "apps".into(),
-        params: json!({"refresh": true})
+        params: json!({"refresh": true, "dashboard": true})
     }));
     let (status, _) = send(&state, "GET", "/apps", None, &Auth::default()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
