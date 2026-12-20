@@ -1158,10 +1158,11 @@ impl Store {
         enabled: &BTreeMap<String, String>,
     ) -> Result<(Revision, Box<Layout>)> {
         let pool = revision.pool.clone();
-        if cohort::Cohort::lookup(&pool).is_some()
-            || !super::readiness::editing_available()
-            || layout.writers_active.is_some()
-        {
+        if !super::readiness::editing_available() {
+            return Ok((revision, layout));
+        }
+        let has_live_cohort = cohort::Cohort::lookup(&pool).is_some();
+        if !has_live_cohort && layout.writers_active.is_some() {
             return Ok((revision, layout));
         }
         let Some(WriterResume::Clean {
@@ -1178,7 +1179,15 @@ impl Store {
             record_renewal(&self.journal, &pool, RenewalReason::MemberLoss, true)?;
             return Ok((revision, layout));
         }
-        if *clean_rev != revision {
+        let rev_ok = if has_live_cohort {
+            clean_rev.pool == revision.pool
+                && clean_rev.installation == revision.installation
+                && revision.generation >= clean_rev.generation
+                && clean_rev.grant_epoch == revision.grant_epoch
+        } else {
+            *clean_rev == revision
+        };
+        if !rev_ok {
             record_renewal(&self.journal, &pool, RenewalReason::PoolChanged, false)?;
             return Ok((revision, layout));
         }
@@ -1193,6 +1202,11 @@ impl Store {
         }
         let mut plan: Vec<(String, Vec<String>)> = Vec::with_capacity(homes_map.len());
         for (home_area, fids) in &homes_map {
+            let already_ready = cohort::Cohort::lookup_home(&pool, home_area)
+                .is_some_and(|c| fids.iter().all(|fid| c.permits_folder(fid)));
+            if already_ready {
+                continue;
+            }
             if !home_eligible(self, &pool, &layout, home_area) || fids.is_empty() {
                 record_renewal(&self.journal, &pool, RenewalReason::PoolChanged, false)?;
                 return Ok((revision, layout));
@@ -1226,6 +1240,9 @@ impl Store {
             }
             plan.push((home_area.clone(), live_folders));
         }
+        if plan.is_empty() {
+            return Ok((revision, layout));
+        }
         let target = budget::Load::default().target()?;
         let mut cur_rev = revision;
         let mut cur_layout = layout;
@@ -1233,46 +1250,61 @@ impl Store {
             Vec::with_capacity(plan.len());
         let mut total_folders = 0usize;
         for (home_area, live_folders) in &plan {
-            let budget::Preparation::Ready(head) = self.prepare_writers(
-                &cur_rev,
-                home_area,
-                budget::Charge {
-                    data: 0,
-                    metadata: 4 << 20,
-                    allocate: false,
-                },
-                target,
-                &Default::default(),
-            )?
-            else {
-                for c in resumed_cohorts {
-                    let _ = c.retire(self);
-                }
-                record_renewal(&self.journal, &pool, RenewalReason::PoolChanged, false)?;
-                let super::Assembly::Ready { revision, layout } = self.reconcile(&pool)? else {
-                    return Ok((cur_rev, cur_layout));
-                };
-                return Ok((revision, layout));
-            };
-            let cohort = match self.begin_writers(&head, home_area) {
-                Ok(c) => c,
-                Err(e) => {
-                    tracing::warn!(%pool, area = %home_area, %e, "automatic writer resume failed to open epoch");
-                    for c in resumed_cohorts {
-                        let _ = c.retire(self);
-                    }
-                    record_renewal(&self.journal, &pool, RenewalReason::UncleanRestart, true)?;
-                    let super::Assembly::Ready { revision, layout } = self.reconcile(&pool)? else {
-                        return Ok((cur_rev, cur_layout));
+            let (cohort, newly_opened) =
+                if let Some(existing) = cohort::Cohort::lookup_home(&pool, home_area) {
+                    (existing, false)
+                } else {
+                    let budget::Preparation::Ready(head) = self.prepare_writers(
+                        &cur_rev,
+                        home_area,
+                        budget::Charge {
+                            data: 0,
+                            metadata: 4 << 20,
+                            allocate: false,
+                        },
+                        target,
+                        &Default::default(),
+                    )?
+                    else {
+                        for c in resumed_cohorts {
+                            let _ = c.retire(self);
+                        }
+                        record_renewal(&self.journal, &pool, RenewalReason::PoolChanged, false)?;
+                        let super::Assembly::Ready { revision, layout } = self.reconcile(&pool)?
+                        else {
+                            return Ok((cur_rev, cur_layout));
+                        };
+                        return Ok((revision, layout));
                     };
-                    return Ok((revision, layout));
-                }
-            };
+                    match self.begin_writers(&head, home_area) {
+                        Ok(c) => (c, true),
+                        Err(e) => {
+                            tracing::warn!(%pool, area = %home_area, %e, "automatic writer resume failed to open epoch");
+                            for c in resumed_cohorts {
+                                let _ = c.retire(self);
+                            }
+                            record_renewal(
+                                &self.journal,
+                                &pool,
+                                RenewalReason::UncleanRestart,
+                                true,
+                            )?;
+                            let super::Assembly::Ready { revision, layout } =
+                                self.reconcile(&pool)?
+                            else {
+                                return Ok((cur_rev, cur_layout));
+                            };
+                            return Ok((revision, layout));
+                        }
+                    }
+                };
             let current_layout = match cohort.validate(self) {
                 Ok(l) => l,
                 Err(e) => {
                     tracing::warn!(%pool, area = %home_area, %e, "automatic writer resume failed validation");
-                    let _ = cohort.retire(self);
+                    if newly_opened {
+                        let _ = cohort.retire(self);
+                    }
                     for c in resumed_cohorts {
                         let _ = c.retire(self);
                     }
@@ -1285,7 +1317,9 @@ impl Store {
             };
             for fid in live_folders {
                 let Some(f) = current_layout.folders.iter().find(|f| f.id == *fid) else {
-                    let _ = cohort.retire(self);
+                    if newly_opened {
+                        let _ = cohort.retire(self);
+                    }
                     for c in resumed_cohorts {
                         let _ = c.retire(self);
                     }
@@ -1297,7 +1331,9 @@ impl Store {
                 };
                 if let Err(e) = cohort.prepare_folder(self, f) {
                     tracing::warn!(%pool, folder = %fid, %e, "automatic writer resume refused folder permissions");
-                    let _ = cohort.retire(self);
+                    if newly_opened {
+                        let _ = cohort.retire(self);
+                    }
                     for c in resumed_cohorts {
                         let _ = c.retire(self);
                     }
@@ -1311,9 +1347,11 @@ impl Store {
             cur_rev = cohort.head()?;
             cur_layout = cohort.validate(self)?;
             total_folders += live_folders.len();
-            resumed_cohorts.push(cohort);
+            if newly_opened {
+                resumed_cohorts.push(cohort);
+            }
         }
-        tracing::info!(%pool, homes = resumed_cohorts.len(), folders = total_folders, "resumed Smart SMB editing after clean restart");
+        tracing::info!(%pool, homes = plan.len(), folders = total_folders, "resumed Smart SMB editing after clean restart");
         Ok((cur_rev, cur_layout))
     }
 }
