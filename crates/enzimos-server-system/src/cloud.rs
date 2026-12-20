@@ -650,6 +650,21 @@ fn restore_folder(
     result
 }
 
+fn finish_smart_restore(
+    job: &Job,
+    path: PathBuf,
+    result: std::result::Result<Result<()>, crate::operation::Refusal>,
+) -> Result<Value> {
+    // A cancel during directory sync or writer completion cannot undo the link.
+    let error = match result {
+        Ok(Ok(())) => return Ok(json!({"restored":path})),
+        Ok(Err(error)) => error,
+        Err(_) => SMART_DEST,
+    };
+    job.check()?;
+    Err(error)
+}
+
 fn restore(job: &Job, r: &Request, dir: &Path, sources: &[Source]) -> Result<Value> {
     let path = Path::new(&r.path);
     let parent = path.parent().and_then(Path::to_str).ok_or(INVALID)?;
@@ -721,9 +736,7 @@ fn restore(job: &Job, r: &Request, dir: &Path, sources: &[Source]) -> Result<Val
             execute(job, cmd, "restore", Some(Output::Smart(sink)))?;
             job.check()
         });
-        job.check()?;
-        result.map_err(|_| SMART_DEST)??;
-        return Ok(json!({"restored":root.join(rel)}));
+        return finish_smart_restore(job, root.join(rel), result);
     }
     let name = rel.file_name().ok_or(DEST)?;
     let base = safe_fs::open_dir(root).map_err(|_| DEST)?;
@@ -876,6 +889,25 @@ fn run(job: &Job, r: &Request, sources: &[Source]) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn late_cancel_does_not_hide_a_published_smart_restore() {
+        let job = Job::default();
+        let finish = |result| finish_smart_restore(&job, "video".into(), result);
+        let refused = || {
+            Err(crate::operation::Refusal(
+                "request-invalid",
+                "Interrupted".into(),
+            ))
+        };
+        assert_eq!(finish(refused()), Err(SMART_DEST));
+        assert_eq!(finish(Ok(Err(FAILED))), Err(FAILED));
+
+        job.cancel.store(true, Relaxed);
+        assert_eq!(finish(Ok(Ok(()))), Ok(json!({"restored":"video"})));
+        assert_eq!(finish(refused()), Err("Cancelled"));
+        assert_eq!(finish(Ok(Err(FAILED))), Err("Cancelled"));
+    }
+
     #[test]
     fn smart_restore_bounds_turns_and_requires_exact_snapshot_size() {
         use storage::smart_pools::writers::admission::MAX_PAYLOAD;
