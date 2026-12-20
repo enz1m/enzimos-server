@@ -101,6 +101,25 @@ type Inventory = {
   parityQuarantinedReason?: string | null;
   activeIntentJob?: { kind: string; progress: string } | null;
 };
+
+export function folderLayout(inventory: Inventory | null | undefined, id: string) {
+  const mirror = inventory?.fastMirrorStatus?.find(m => m.fsUuid === id);
+  if (mirror || inventory?.fastMirrors?.some(m => m.fsUuid === id)) {
+    return { label: "ui-smart-pool-fast-mirror", readable: Boolean(mirror?.mounted) };
+  }
+  const parity = inventory?.paritySets?.find(p => p.fs_uuid === id);
+  if (parity) {
+    const status = inventory?.paritySetStatus?.find(p => p.homeId === parity.home_id);
+    return { label: "ui-smart-pool-distributed-parity", readable: status?.mounted ?? (parity.state === "ready") };
+  }
+  const area = inventory?.areas.find(a => a.id === id);
+  const single = area?.preset === "fast" && inventory?.bindings.find(b => b.fs_uuid === id)?.legs.length === 1;
+  return {
+    label: single ? "ui-smart-pool-unsafe" : area ? "smart-" + area.preset : "ui-smart-pool-unknown",
+    readable: Boolean(area?.readable),
+  };
+}
+
 export type Decision = {
   expected: { expected: Member; state: string }[];
   verified: string[];

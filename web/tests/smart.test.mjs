@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { sourceRefusal, review, same, status, protect, eligible, ready, resolved, writable, renewalMessage } from "../src/lib/storage/smart.ts";
+import { folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, resolved, writable, renewalMessage } from "../src/lib/storage/smart.ts";
 const members = ["a", "b", "c"].map((id) => ({
   records_guid: id,
   disk: { id, byId: "/dev/disk/by-id/" + id, serial: "duplicate", sizeBytes: 2 ** 40, model: "Disk" },
@@ -199,4 +199,14 @@ test("FastMirror history belongs to its recorded filesystem", () => {
   assert.equal(read().folders[0].history[0].name,"saved");
   inventory.folders[0].area = "foreign";
   assert.ok(!read());
+});
+
+test("FastMirror folders use their mount status even outside the area list", () => {
+  const inventory = { areas: [], fastMirrors: [{ fsUuid: "projects" }] };
+  const label = "ui-smart-pool-fast-mirror";
+  assert.deepEqual(folderLayout(inventory, "projects"), { label, readable: false });
+  for (const mounted of [true, false]) {
+    inventory.fastMirrorStatus = [{ fsUuid: "other", mounted: !mounted }, { fsUuid: "projects", mounted }];
+    assert.deepEqual(folderLayout(inventory, "projects"), { label, readable: mounted });
+  }
 });

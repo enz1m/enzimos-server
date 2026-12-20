@@ -20,6 +20,7 @@
     type ParitySetStatus,
   } from "../../lib/storage/layout";
   import {
+    folderLayout,
     sourceRefusal,
     actionLabel,
     ensure,
@@ -1019,25 +1020,15 @@
       {#if can}<Row title={labels.grow} onclick={() => begin("grow")} />{/if}
     {:else if panel === "folder" && folder}
       {@const area = i?.areas.find((a) => a.id === folder?.area)}
-      {@const binding = i?.bindings.find((b) => b.fs_uuid === folder?.area)}
-      {@const paritySet = i?.paritySets?.find((ps) => ps.fs_uuid === folder?.area)}
-      {@const parityStatus = paritySet ? i?.paritySetStatus?.find((s) => s.homeId === paritySet.home_id) : undefined}
-      {@const mirror = i?.fastMirrorStatus?.find(m => m.fsUuid === folder?.area)}
-      {@const folderLayoutLabel = mirror ? "FastMirror" : paritySet
-        ? t("ui-smart-pool-distributed-parity")
-        : area?.preset === "fast" && binding?.legs.length === 1
-          ? t("ui-smart-pool-unsafe")
-          : t("smart-" + area?.preset)}
-      {@const folderReadable = mirror ? mirror.mounted : paritySet
-        ? Boolean(parityStatus ? parityStatus.mounted : paritySet.state === "ready")
-        : Boolean(area?.readable)}
-      <p>{folderLayoutLabel} · {folder.snapshots} {t("ui-smart-pool-snapshots")} {folderReadable ? t("ui-smart-pool-readable") : t("ui-smart-pool-unavailable")}</p>
+      {@const layout = folderLayout(i, folder.area)}
+      {@const folderLayoutLabel = t(layout.label)}
+      <p>{folderLayoutLabel} · {folder.snapshots} {t("ui-smart-pool-snapshots")} {layout.readable ? t("ui-smart-pool-readable") : t("ui-smart-pool-unavailable")}</p>
       <p>
         {pool.audit?.folders?.[folder.id]
           ? pool.audit.folders[folder.id].uncheckedFiles + " "+t("ui-smart-pool-files-outside-protection-checks")
           : t("ui-smart-pool-file-coverage-not-checked")}
       </p>
-      {#if paritySet}
+      {#if i?.paritySets?.some(ps => ps.fs_uuid === folder?.area)}
         <p>{t("ui-smart-pool-distributed-parity-folders-are-read-only")}</p>
       {:else if area?.preset === "superSafe" || area?.preset === "fast"}
         <p>{folderLayoutLabel} {t("ui-smart-pool-folders-are-read-only-over-smb")}</p>
