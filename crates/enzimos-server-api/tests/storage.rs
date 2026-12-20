@@ -967,6 +967,15 @@ async fn a_configuration_backup_sets_up_a_new_server() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = send(
+        &state,
+        "PUT",
+        "/settings/locale",
+        Some(json!({"locale":"hi"})),
+        &anna,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
     let (status, file) = download(
         &state,
         json!({"passphrase": passphrase, "currentPassword": PASSWORD}),
@@ -1060,7 +1069,7 @@ async fn a_configuration_backup_sets_up_a_new_server() {
     // Then the root service ends setup for good.
     assert_eq!(calls.last(), Some(&Call::CloseSetup), "{calls:?}");
     // The old password signs in; the setup code is spent.
-    let (status, _) = send(
+    let (status, restored) = send(
         &fresh,
         "POST",
         "/auth/login",
@@ -1069,6 +1078,7 @@ async fn a_configuration_backup_sets_up_a_new_server() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(restored["session"]["locale"], "hi");
     let (status, _) = send(
         &fresh,
         "POST",

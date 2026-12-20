@@ -302,15 +302,16 @@ struct Language {
     locale: String,
 }
 
+pub(crate) fn supported_locale(locale: &str) -> bool {
+    matches!(locale, "en" | "bn" | "hi" | "id" | "ja" | "ru" | "zh-Hans")
+}
+
 async fn set_locale(
     State(state): State<AppState>,
     user: crate::auth::SignedIn,
     Json(req): Json<Language>,
 ) -> Result<Json<Language>> {
-    if !matches!(
-        req.locale.as_str(),
-        "en" | "bn" | "hi" | "id" | "ja" | "ru" | "zh-Hans"
-    ) {
+    if !supported_locale(&req.locale) {
         return Err(Error::bad_request(
             "request-invalid",
             "Unsupported language",

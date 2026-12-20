@@ -128,7 +128,7 @@ fn export_api(
 ) -> Result<Value> {
     let mut accounts = Vec::new();
     let mut statement = conn.prepare(
-        "SELECT id, name, role, password_hash, totp_secret, disabled, created_at, share_password_sealed, share_password_at FROM accounts ORDER BY id",
+        "SELECT id, name, role, password_hash, totp_secret, disabled, created_at, share_password_sealed, share_password_at, uid128 FROM accounts ORDER BY id",
     )?;
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
@@ -143,6 +143,7 @@ fn export_api(
             .collect();
         accounts.push(json!({
             "name": row.get::<_, String>(1)?,
+            "locale": store::setting(conn,&format!("locale:{}",row.get::<_,String>(9)?))?,
             "role": row.get::<_, String>(2)?,
             "passwordHash": row.get::<_, String>(3)?,
             "totpSecret": totp.map(|t| BASE64.encode(&t)),
@@ -154,7 +155,7 @@ fn export_api(
         }));
     }
     let settings: Vec<Value> = conn
-        .prepare("SELECT key, value FROM settings WHERE key NOT IN ('update-install-at', 'last-config-backup') ORDER BY key")?
+        .prepare("SELECT key, value FROM settings WHERE key NOT LIKE 'locale:%' AND key NOT IN ('update-install-at', 'last-config-backup') ORDER BY key")?
         .query_map([], |r| {
             Ok(json!({ "key": r.get::<_, String>(0)?, "value": r.get::<_, String>(1)? }))
         })?
@@ -462,11 +463,18 @@ fn import_api(
         let totp = a["totpSecret"]
             .as_str()
             .and_then(|t| BASE64.decode(t.as_bytes()).ok());
+        let uid = store::new_account_uid();
         tx.execute(
             "INSERT INTO accounts (name, role, password_hash, totp_secret, disabled, created_at, uid128) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![name, role, hash, totp, a["disabled"] == true, a["createdAt"].as_i64().unwrap_or(now), store::new_account_uid()],
+            params![name, role, hash, totp, a["disabled"] == true, a["createdAt"].as_i64().unwrap_or(now), uid],
         )?;
         let id = tx.last_insert_rowid();
+        if let Some(locale) = a["locale"]
+            .as_str()
+            .filter(|v| crate::settings::supported_locale(v))
+        {
+            store::set_setting(&tx, &format!("locale:{uid}"), Some(locale))?;
+        }
         // Kept sealed with the account, so a restore cut off after this
         // step can still give it its share login.
         if let Some(share) = a["sharePassword"].as_str() {
@@ -500,7 +508,7 @@ fn import_api(
     }
     for s in api["settings"].as_array().into_iter().flatten() {
         if let (Some(k), Some(v)) = (s["key"].as_str(), s["value"].as_str()) {
-            if matches!(k, "update-install-at" | "last-config-backup") {
+            if k.starts_with("locale:") || matches!(k, "update-install-at" | "last-config-backup") {
                 continue;
             }
             tx.execute(
