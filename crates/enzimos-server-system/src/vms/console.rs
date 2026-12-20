@@ -7,6 +7,7 @@
 //! needing access to libvirt.
 
 use std::os::fd::OwnedFd;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 
@@ -121,8 +122,14 @@ fn open_serial(name: &str, uuid: &str) -> Result<OwnedFd, Error> {
     Ok(tty.into())
 }
 
+fn capture_dir() -> std::io::Result<tempfile::TempDir> {
+    tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+}
+
 fn capture(name: &str) -> Result<Vec<u8>, Error> {
-    let dir = tempfile::tempdir().map_err(failed)?;
+    let dir = capture_dir().map_err(failed)?;
     let path = dir.path().join("screen");
     crate::storage::run(
         "vm-console-failed",
@@ -315,6 +322,15 @@ mod tests {
         wait.recv().unwrap();
         let second = shared_capture("shared".into(), || panic!("duplicate capture")).unwrap();
         assert_eq!(first.join().unwrap().unwrap(), second);
+    }
+
+    #[test]
+    fn raw_screens_are_private() {
+        let dir = capture_dir().unwrap();
+        assert_eq!(
+            dir.path().metadata().unwrap().permissions().mode() & 0o777,
+            0o700
+        );
     }
 
     #[test]
