@@ -816,6 +816,7 @@ fn mkdir_mode(dir: &OwnedFd, name: &str, mode: u32) -> Result<(), Refusal> {
 }
 
 mod restores;
+pub(crate) use restores::smart::cloud as smart_tree;
 pub use restores::smart::recover_staged_restores;
 pub(crate) mod smart_file;
 

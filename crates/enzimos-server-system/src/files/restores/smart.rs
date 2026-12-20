@@ -5,6 +5,7 @@ use crate::storage::smart_pools::writers::admission::MAX_PAYLOAD;
 use std::fs::File;
 use std::io::{Read, Write};
 mod cleanup;
+pub(crate) mod cloud;
 use cleanup::Record;
 pub use cleanup::recover_staged_restores;
 
@@ -31,10 +32,7 @@ pub(super) fn restore(
             cancelled: job.cancelled.clone(),
         };
         let mut item = as_caller(account, from, || Item::new(path, &live.root, &from.root))?;
-        let mut record = Record::new(&target, &item);
-        let journal = state.restore_journal().join(&item.temp);
-        record.save(&journal)?;
-        item.log = Some(File::create_new(journal.with_extension("items")).map_err(io)?);
+        let mut journal = item.tree.journal(&target, state)?;
         let result = target.editor(
             |root, ()| {
                 if smart_file::identity(&root)? != smart_file::identity(&live.root)? {
@@ -46,24 +44,15 @@ pub(super) fn restore(
                 job.check()?;
                 match turn(())? {
                     Progress::Created(ino) => {
-                        record.inode = Some(ino);
-                        record.save(&journal)?;
+                        journal.created(ino)?;
                     }
                     Progress::More => (),
                     Progress::Published(path) => return Ok(path),
                 }
             },
         );
-        // A cancelled job needs a separate admission for rollback. Never
-        // discard the journal if the pool is fenced or no longer available.
-        item.stack.clear();
-        if result.is_err()
-            && let Err(e) = record.clean(&journal)
-        {
-            tracing::warn!(reason=%e.1,"Smart restore cleanup deferred");
-        } else {
-            cleanup::forget(&journal);
-        }
+        drop(item);
+        journal.finish(result.is_ok());
         result
     })
 }
@@ -78,13 +67,94 @@ enum Progress {
     Published(String),
 }
 
-struct Item {
-    path: String,
+struct Journal {
+    record: Record,
+    path: std::path::PathBuf,
+}
+impl Journal {
+    fn created(&mut self, ino: u64) -> Result<(), Refusal> {
+        self.record.inode = Some(ino);
+        self.record.save(&self.path)
+    }
+    fn finish(self, published: bool) {
+        // A cancelled job needs a separate admission for rollback. Never
+        // discard the journal if the pool is fenced or no longer available.
+        if !published && let Err(e) = self.record.clean(&self.path) {
+            tracing::warn!(reason=%e.1,"Smart restore cleanup deferred");
+        } else {
+            cleanup::forget(&self.path);
+        }
+    }
+}
+
+struct Stage {
     ancestor: String,
     parent: OwnedFd,
     temp: String,
     stage: Option<OwnedFd>,
     log: Option<File>,
+}
+impl Stage {
+    fn new(ancestor: String, parent: OwnedFd) -> Result<Self, Refusal> {
+        let mut nonce = [0; 16];
+        getrandom(&mut nonce)?;
+        Ok(Self {
+            ancestor,
+            parent,
+            temp: format!("{STAGE}{}", data_encoding::HEXLOWER.encode(&nonce)),
+            stage: None,
+            log: None,
+        })
+    }
+
+    fn journal(
+        &mut self,
+        target: &smart_file::Target<'_>,
+        state: &StateFiles,
+    ) -> Result<Journal, Refusal> {
+        let record = Record::new(target, self);
+        let path = state.restore_journal().join(&self.temp);
+        record.save(&path)?;
+        self.log = Some(File::create_new(path.with_extension("items")).map_err(io)?);
+        Ok(Journal { record, path })
+    }
+
+    fn prepare(&mut self, live: &OwnedFd) -> Result<Option<u64>, Refusal> {
+        let parent = open_beneath(live, &self.ancestor, DIR, 0)?;
+        if smart_file::identity(&parent)? != smart_file::identity(&self.parent)? {
+            return Err(changed());
+        }
+        let Some(stage) = &self.stage else {
+            mkdir_mode(&parent, &self.temp, 0o700)?;
+            let dir = open_beneath(&parent, &self.temp, DIR, 0)?;
+            let info = cleanup::private(&dir)?;
+            nix::unistd::fsync(&parent).map_err(errno)?;
+            self.stage = Some(dir);
+            return Ok(Some(info.st_ino));
+        };
+        let current = open_beneath(&parent, &self.temp, DIR, 0)?;
+        if smart_file::identity(stage)? != smart_file::identity(&current)? {
+            return Err(changed());
+        }
+        cleanup::private(stage)?;
+        Ok(None)
+    }
+
+    fn publish(&self, top: &str, job: &Job) -> Result<(), Refusal> {
+        let stage = self.stage.as_ref().ok_or_else(changed)?;
+        let parent = &self.parent;
+        nix::unistd::fsync(stage).map_err(errno)?;
+        job.check()?;
+        rename(stage, "item", parent, top)?;
+        unlink_at(parent, &self.temp, true)?;
+        nix::unistd::fsync(parent).map_err(errno)?;
+        Ok(())
+    }
+}
+
+struct Item {
+    path: String,
+    tree: Stage,
     missing: Vec<(String, u32)>,
     source: OwnedFd,
     name: String,
@@ -117,15 +187,9 @@ impl Item {
         if missing.len() > 128 {
             return Err(refuse("request-invalid", "folder nesting too deep"));
         }
-        let mut nonce = [0; 16];
-        getrandom(&mut nonce)?;
         Ok(Self {
             path: path.to_owned(),
-            ancestor: existing.join("/"),
-            parent,
-            temp: format!("{STAGE}{}", data_encoding::HEXLOWER.encode(&nonce)),
-            stage: None,
-            log: None,
+            tree: Stage::new(existing.join("/"), parent)?,
             missing,
             source,
             name,
@@ -136,41 +200,25 @@ impl Item {
 
     fn step(&mut self, live: &OwnedFd, job: &Job) -> Result<Progress, Refusal> {
         job.check()?;
-        let parent = open_beneath(live, &self.ancestor, DIR, 0)?;
-        if smart_file::identity(&parent)? != smart_file::identity(&self.parent)? {
-            return Err(changed());
+        if let Some(ino) = self.tree.prepare(live)? {
+            return Ok(Progress::Created(ino));
         }
-        let Some(stage) = &self.stage else {
-            mkdir_mode(&parent, &self.temp, 0o700)?;
-            let dir = open_beneath(&parent, &self.temp, DIR, 0)?;
-            let info = cleanup::private(&dir)?;
-            nix::unistd::fsync(&parent).map_err(errno)?;
-            self.stage = Some(dir);
-            return Ok(Progress::Created(info.st_ino));
-        };
-        let current = open_beneath(&parent, &self.temp, DIR, 0)?;
-        if smart_file::identity(stage)? != smart_file::identity(&current)? {
-            return Err(changed());
-        }
-        cleanup::private(stage)?;
+        let parent = &self.tree.parent;
+        let stage = self.tree.stage.as_ref().ok_or_else(changed)?;
         if self.ready {
             let (top, restored) = if let Some((top, _)) = self.missing.first() {
                 (top.clone(), self.path.clone())
             } else {
-                readable(&parent, &self.name)?;
-                let free = free_name(&parent, &self.name)?;
-                let path = if self.ancestor.is_empty() {
+                readable(parent, &self.name)?;
+                let free = free_name(parent, &self.name)?;
+                let path = if self.tree.ancestor.is_empty() {
                     free.clone()
                 } else {
-                    format!("{}/{free}", self.ancestor)
+                    format!("{}/{free}", self.tree.ancestor)
                 };
                 (free, path)
             };
-            nix::unistd::fsync(stage).map_err(errno)?;
-            job.check()?;
-            rename(stage, "item", &parent, &top)?;
-            unlink_at(&parent, &self.temp, true)?;
-            nix::unistd::fsync(&parent).map_err(errno)?;
+            self.tree.publish(&top, job)?;
             return Ok(Progress::Published(restored));
         }
         if self.stack.is_empty() {
@@ -179,7 +227,7 @@ impl Item {
                 index: 0,
             });
         }
-        let log = self.log.as_mut().ok_or_else(changed)?;
+        let log = self.tree.log.as_mut().ok_or_else(changed)?;
         let mut bytes = MAX_PAYLOAD;
         for _ in 0..BATCH {
             job.check()?;
@@ -204,7 +252,7 @@ impl Item {
                             index: index + 1,
                         });
                     } else {
-                        let existing = self.missing.is_empty().then_some(&parent);
+                        let existing = self.missing.is_empty().then_some(parent);
                         self.stack.push(
                             start(&self.source, &self.name, &out, dest, existing, job, log)?
                                 .ok_or_else(|| {

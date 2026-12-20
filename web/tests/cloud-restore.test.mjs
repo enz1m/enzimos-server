@@ -19,13 +19,13 @@ test("original-only recovery stays unselected until explicitly chosen", () => {
   assert.deepEqual(choice.options.map(o => o.value), ["", "original"]);
 });
 
-test("folder recovery only offers a new copy on a writable classic share", () => {
+test("folder recovery only offers a new copy on writable classic and Smart shares", () => {
   const smart = {id: "smart:media", path: "/smart", writable: true};
-  const other = [app, smart, {...share, writable: false}];
-  const choice = restoreChoices("/docs/album", [...other, share], true);
-  assert.deepEqual(choice.options, [{value: share.id, label: "Docs"}]);
+  const other = [app, {...smart, writable: false}, {...share, writable: false}];
+  const choice = restoreChoices("/docs/album", [...other, share, smart], true);
+  assert.deepEqual(choice.options, [{value: share.id, label: "Docs"}, {value: smart.id, label: "Smart · /smart"}]);
   assert.equal(choice.destination, share.id);
   assert.equal(choice.name, "Recovered-album");
   assert.deepEqual(restoreChoices("/media/album", other, true).options, []);
-  assert.equal(restoreChoices("/smart/photo", other).destination, smart.id);
+  assert.equal(restoreChoices("/smart/photo", [...other, smart], true).destination, smart.id);
 });

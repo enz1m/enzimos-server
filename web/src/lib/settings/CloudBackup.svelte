@@ -165,7 +165,7 @@
           </div>
           {#if file}
             {#if restoringFolder}
-              <p>Recover {file} into a new folder at the top of a classic share. Existing folders are never merged or replaced. Folders containing links or special files cannot be restored as a group.</p>
+              <p>Recover {file} into a new folder at the top of a writable share. Existing folders are never merged or replaced. Folders containing links or special files cannot be restored as a group.</p>
             {:else}
             <p>{file} · Existing files are never replaced. Stop the app before recovering its live data. Smart shares require editor access and an existing folder.</p>
             {/if}
@@ -173,7 +173,7 @@
               <div>Restore to · <Select label="Restore to" bind:value={destination} options={choices.options} /></div>
               {#if destination && destination!=="original"}<TextField label={restoringFolder ? "New folder name" : "New relative path"} bind:value={name} error={invalidFolder ? "Enter a folder name without a path." : samePath ? "Choose Original location to use this path." : undefined} />{/if}
               <div><Button variant="primary" disabled={locked || !destination || invalidFolder || samePath || (destination!=="original" && !name)} onclick={()=>send("restore",{snapshot,path:file,destination,name,folder:restoringFolder})}>{restoringFolder ? "Restore folder" : "Restore file"}</Button></div>
-            {:else}<p>{restoringFolder ? "Mount a writable classic share to recover this folder." : "Mount a writable share to recover this file."}</p>{/if}
+            {:else}<p>{restoringFolder ? "Mount a writable share to recover this folder." : "Mount a writable share to recover this file."}</p>{/if}
           {/if}
         {/if}
         <strong>Backup plan</strong>

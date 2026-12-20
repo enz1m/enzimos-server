@@ -9,7 +9,7 @@ pub(super) fn directory() -> (tempfile::TempDir, OwnedFd) {
 
 pub(super) fn begin(path: &str, live: &OwnedFd, snapshot: &OwnedFd, job: &Job) -> Item {
     let mut item = Item::new(path, live, snapshot).unwrap();
-    item.log = Some(tempfile::tempfile().unwrap());
+    item.tree.log = Some(tempfile::tempfile().unwrap());
     assert!(matches!(
         item.step(live, job).unwrap(),
         Progress::Created(_)

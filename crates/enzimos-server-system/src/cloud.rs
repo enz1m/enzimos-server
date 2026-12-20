@@ -1,6 +1,6 @@
 //! One bounded restic worker. Only the local inventory can supply filesystem
 //! roots. Never return backend output or command errors containing secrets.
-use crate::{apps::Apps, safe_fs, storage};
+use crate::{apps::Apps, files::smart_tree, safe_fs, storage};
 use rustix::{
     fs::{self, AtFlags, Mode, OFlags},
     process::{Pid, Signal, kill_process_group},
@@ -27,8 +27,7 @@ const INVALID: &str = "Check the repository, credentials and backup options.";
 const FAILED: &str =
     "Restic failed. Check connectivity, repository password, permissions and available space.";
 const UNAVAILABLE: &str = "A selected location is unavailable or no longer mounted.";
-const DEST: &str =
-    "Choose a writable location and a new filename. Existing files are never replaced.";
+const DEST: &str = "Choose a writable location and a new name. Existing files are never replaced.";
 const TAG: &str = "enzimos-cloud";
 const CONFIG: &str = "settings.enzimos-backup";
 
@@ -300,7 +299,7 @@ fn repository(p: &Plan, dir: &Path) -> Result<Command> {
     Ok(cmd)
 }
 
-const SMART_DEST: &str = "Smart restore needs editor access, an existing folder, a new filename and available storage. If the share is busy, try again.";
+const SMART_DEST: &str = "Smart restore needs editor access, an existing folder, a new name and available storage. If the share is busy, try again.";
 
 fn smart_download(
     job: &Job,
@@ -326,6 +325,7 @@ fn smart_download(
 }
 
 enum Output<'a> {
+    SmartFolder(&'a mut smart_tree::Sink<'a>, Inventory),
     Smart(&'a mut crate::files::smart_file::Sink<'a>),
     File(&'a mut File),
     Inventory(&'a Path, &'a mut Inventory),
@@ -349,6 +349,9 @@ fn execute(
             let mut data = Vec::new();
             if let Some(Output::Inventory(root, expected)) = output {
                 read_inventory(job, input, root, expected)?;
+            } else if let Some(Output::SmartFolder(sink, expected)) = output {
+                unpack_smart(job, &mut input, sink, expected)?;
+                std::io::copy(&mut input, &mut std::io::sink()).map_err(|_| FAILED)?;
             } else if let Some(Output::Folder(root, uid, gid, expected)) = output {
                 unpack_folder(job, &mut input, root, uid, gid, expected)?;
                 std::io::copy(&mut input, &mut std::io::sink()).map_err(|_| FAILED)?;
@@ -463,12 +466,12 @@ fn listing(job: &Job, p: &Plan, dir: &Path, snapshot: &str, path: &str) -> Resul
     Ok(rows)
 }
 
-const FOLDER_DEST: &str = "Choose a new folder name in a writable classic share.";
+const FOLDER_DEST: &str = "Choose a new folder name in a writable share.";
 const UNSUPPORTED: &str = "Only regular files and folders can be recovered together. Choose a folder without links or special files.";
 
 const INCOMPLETE: &str = "The restored folder does not match the snapshot. No copy was saved. Verify the backup and try again.";
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone, Copy)]
 enum Item {
     Directory,
     File(u64),
@@ -517,23 +520,17 @@ fn read_inventory(
     Ok(())
 }
 
-fn unpack_folder(
+fn visit_folder(
     job: &Job,
     input: impl Read,
-    root: &OwnedFd,
-    uid: u32,
-    gid: u32,
     mut expected: Inventory,
+    mut visit: impl FnMut(&Path, Item, &mut dyn Read) -> Result<()>,
 ) -> Result<()> {
     let mut archive = tar::Archive::new(input);
-    let mut buffer = vec![0; 128 * 1024];
     for entry in archive.entries().map_err(|_| FAILED)? {
         job.check()?;
         let mut entry = entry.map_err(|_| FAILED)?;
         let path = entry.path().map_err(|_| INVALID)?.into_owned();
-        let name = path.file_name().ok_or(INVALID)?;
-        let parent =
-            safe_fs::ensure_dirs(root, path.parent().ok_or(INVALID)?, 0o700).map_err(|_| DEST)?;
         let kind = entry.header().entry_type();
         let item = if kind.is_dir() {
             Item::Directory
@@ -545,10 +542,68 @@ fn unpack_folder(
         if expected.remove(&path) != Some(item) {
             return Err(INCOMPLETE);
         }
-        if kind.is_dir() {
+        visit(&path, item, &mut entry)?;
+    }
+    if !expected.is_empty() {
+        return Err(INCOMPLETE);
+    }
+    Ok(())
+}
+
+fn unpack_smart(
+    job: &Job,
+    input: impl Read,
+    sink: &mut smart_tree::Sink<'_>,
+    expected: Inventory,
+) -> Result<()> {
+    use smart_tree::{Batch, Part};
+    let mut batch = Batch::default();
+    visit_folder(job, input, expected, |path, item, entry| {
+        let name = path.to_str().ok_or(UNSUPPORTED)?.to_owned();
+        let part = match item {
+            Item::Directory => Part::Directory(name),
+            Item::File(size) => Part::File(name, size),
+        };
+        job.bytes
+            .fetch_add(batch.push(part, sink).map_err(|_| SMART_DEST)?, Relaxed);
+        if let Item::File(mut remaining) = item {
+            while remaining > 0 {
+                job.check()?;
+                let n = remaining.min(batch.remaining() as u64) as usize;
+                let mut data = vec![0; n];
+                entry.read_exact(&mut data).map_err(|_| FAILED)?;
+                job.bytes.fetch_add(
+                    batch.push(Part::Data(data), sink).map_err(|_| SMART_DEST)?,
+                    Relaxed,
+                );
+                remaining -= n as u64;
+            }
+        }
+        Ok(())
+    })?;
+    job.check()?;
+    job.bytes
+        .fetch_add(batch.flush(sink).map_err(|_| SMART_DEST)?, Relaxed);
+    Ok(())
+}
+
+fn unpack_folder(
+    job: &Job,
+    input: impl Read,
+    root: &OwnedFd,
+    uid: u32,
+    gid: u32,
+    expected: Inventory,
+) -> Result<()> {
+    let mut buffer = vec![0; 128 * 1024];
+    visit_folder(job, input, expected, |path, item, entry| {
+        let name = path.file_name().ok_or(INVALID)?;
+        let parent =
+            safe_fs::ensure_dirs(root, path.parent().ok_or(INVALID)?, 0o700).map_err(|_| DEST)?;
+        if item == Item::Directory {
             let folder = safe_fs::ensure_dirs(&parent, Path::new(name), 0o700).map_err(|_| DEST)?;
             safe_fs::own(&folder, uid, gid, 0o770).map_err(|_| DEST)?;
-        } else {
+        } else if let Item::File(mut remaining) = item {
             let fd = fs::openat(
                 &parent,
                 name,
@@ -557,7 +612,6 @@ fn unpack_folder(
             )
             .map_err(|_| DEST)?;
             let mut out = File::from(fd);
-            let mut remaining = entry.size();
             while remaining > 0 {
                 job.check()?;
                 let n = entry.read(&mut buffer).map_err(|_| FAILED)?;
@@ -570,11 +624,8 @@ fn unpack_folder(
             }
             safe_fs::own(&out.into(), uid, gid, 0o660).map_err(|_| DEST)?;
         }
-    }
-    if !expected.is_empty() {
-        return Err(INCOMPLETE);
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 fn restore_folder(
@@ -678,10 +729,12 @@ fn restore(job: &Job, r: &Request, dir: &Path, sources: &[Source]) -> Result<Val
             .find(|s| {
                 s.writable
                     && s.id == r.destination
-                    && s.id.starts_with("share:")
-                    && s.smart.is_none()
+                    && (s.id.starts_with("share:") || s.smart.is_some())
             })
             .ok_or(FOLDER_DEST)?;
+        if r.name.trim().is_empty() || r.name.contains('/') || !directory(&format!("/{}", r.name)) {
+            return Err(FOLDER_DEST);
+        }
         let mut inventory = Inventory::new();
         let mut list = repository(&r.plan, dir)?;
         list.args(["--json", "ls", "--recursive", &r.snapshot, &r.path]);
@@ -693,6 +746,27 @@ fn restore(job: &Job, r: &Request, dir: &Path, sources: &[Source]) -> Result<Val
         )?;
         let mut cmd = repository(&r.plan, dir)?;
         cmd.args(["dump", &format!("{}:{}", r.snapshot, r.path), "/"]);
+        if let Some(folder) = &source.smart {
+            smart_tree::check_inventory(inventory.len(), job.total.load(Relaxed))?;
+            let target = crate::files::smart_file::Target {
+                folder,
+                uid: &r.uid,
+                account: &r.account,
+                root: source.path.to_str().ok_or(FOLDER_DEST)?,
+                relative: &r.name,
+                cancelled: job.cancel.clone(),
+            };
+            let result = target.restore_folder(|sink| {
+                execute(
+                    job,
+                    cmd,
+                    "restore",
+                    Some(Output::SmartFolder(sink, inventory)),
+                )
+                .map(drop)
+            });
+            return finish_smart_restore(job, source.path.join(&r.name), result);
+        }
         return restore_folder(job, cmd, &source.path, &r.name, inventory);
     }
     let size = item["size"].as_u64().unwrap_or(0);
@@ -1066,6 +1140,40 @@ mod tests {
             Err(INCOMPLETE)
         );
         assert!(!tmp.path().join("copy").exists());
+    }
+
+    #[test]
+    fn smart_folder_checks_inventory_even_after_sending_batches() {
+        let mut tar = tar::Builder::new(Vec::new());
+        let mut inventory = Inventory::new();
+        for i in 0..20 {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(1);
+            tar.append_data(&mut header, i.to_string(), &b"x"[..])
+                .unwrap();
+            inventory.insert(i.to_string().into(), Item::File(1));
+        }
+        let archive = tar.into_inner().unwrap();
+        let job = Job::default();
+        let mut missing = inventory.clone();
+        missing.insert("empty".into(), Item::Directory);
+        let mut turns = 0;
+        assert_eq!(
+            unpack_smart(
+                &job,
+                &archive[..],
+                &mut |_| {
+                    turns += 1;
+                    Ok(())
+                },
+                missing
+            ),
+            Err(INCOMPLETE)
+        );
+        assert!(turns > 1);
+        let job = Job::default();
+        unpack_smart(&job, &archive[..], &mut |_| Ok(()), inventory).unwrap();
+        assert_eq!(job.bytes.load(Relaxed), 20);
     }
 
     #[test]

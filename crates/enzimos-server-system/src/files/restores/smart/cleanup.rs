@@ -59,7 +59,7 @@ pub(super) fn forget(path: &Path) {
 }
 
 impl Record {
-    pub(super) fn new(target: &smart_file::Target<'_>, item: &Item) -> Self {
+    pub(super) fn new(target: &smart_file::Target<'_>, item: &Stage) -> Self {
         Self {
             folder: target.folder.id.clone(),
             volume: target.folder.subvolume_uuid.clone(),
@@ -260,9 +260,9 @@ mod tests {
         Record {
             folder: "folder".into(),
             volume: "volume".into(),
-            ancestor: item.ancestor.clone(),
-            temp: item.temp.clone(),
-            inode: Some(fstat(item.stage.as_ref().unwrap()).unwrap().st_ino),
+            ancestor: item.tree.ancestor.clone(),
+            temp: item.tree.temp.clone(),
+            inode: Some(fstat(item.tree.stage.as_ref().unwrap()).unwrap().st_ino),
         }
     }
 
@@ -279,9 +279,9 @@ mod tests {
         let job = Job::default();
         let mut item = begin(path, &live, &snapshot, &job);
         let record = recorded(&item);
-        let file = journal.path().join(&item.temp);
+        let file = journal.path().join(&item.tree.temp);
         record.save(&file).unwrap();
-        item.log = Some(File::create_new(file.with_extension("items")).unwrap());
+        item.tree.log = Some(File::create_new(file.with_extension("items")).unwrap());
         while !item.ready {
             item.step(&live, &job).unwrap();
         }
@@ -321,10 +321,10 @@ mod tests {
         let job = Job::default();
         let item = begin("file", &live, &snapshot, &job);
         let record = recorded(&item);
-        let stage = dest.path().join(&item.temp);
+        let stage = dest.path().join(&item.tree.temp);
         let other = dest.path().join("other");
         fs::rename(&stage, &other).unwrap();
-        mkdir_mode(&live, &item.temp, 0o700).unwrap();
+        mkdir_mode(&live, &item.tree.temp, 0o700).unwrap();
         fs::write(stage.join("keep"), b"safe").unwrap();
         assert!(record.batch(&live, &Entries::new(), &|_| panic!()).is_err());
         assert_eq!(fs::read(stage.join("keep")).unwrap(), b"safe");
@@ -345,13 +345,13 @@ mod tests {
         fs::create_dir(source.path().join("photos")).unwrap();
         fs::write(source.path().join("photos/a"), b"photo").unwrap();
         let mut item = begin("photos", &live, &snapshot, &job);
-        item.log = Some(File::create_new(path.with_extension("items")).unwrap());
+        item.tree.log = Some(File::create_new(path.with_extension("items")).unwrap());
         let record = recorded(&item);
         while !item.ready {
             item.step(&live, &job).unwrap();
         }
         let owned = entries(&path).unwrap();
-        let tree = dest.path().join(&item.temp).join("item");
+        let tree = dest.path().join(&item.tree.temp).join("item");
         assert!(record.batch(&live, &owned, &|_| Err(changed())).is_err());
         assert_eq!(fs::read(tree.join("a")).unwrap(), b"photo");
         let foreign = dest.path().join("foreign");
