@@ -1,4 +1,5 @@
 use super::*;
+mod netbird;
 use std::collections::BTreeMap;
 use tokio::process::Child;
 
@@ -13,6 +14,10 @@ struct Policy {
     control: Option<String>,
     public: BTreeMap<String, Grant>,
     tailnet: BTreeMap<String, Grant>,
+    #[serde(default)]
+    netbird: BTreeMap<String, Grant>,
+    #[serde(default, rename = "managementUrl")]
+    management: Option<String>,
 }
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Grant {
@@ -93,6 +98,7 @@ async fn inventory(state: &AppState) -> Result<Vec<App>> {
 }
 #[derive(Default)]
 pub(super) struct Runtime {
+    bird: netbird::Node,
     daemon: Option<Child>,
     cached: Option<(std::time::Instant, Value)>,
     serving: BTreeMap<u16, Child>,
@@ -126,6 +132,10 @@ async fn status(dir: &Path) -> Option<Value> {
 const DEFAULT_CONTROL: &str = "https://login.tailscale.com";
 
 fn control_origin(raw: &str) -> Result<Option<String>> {
+    Ok(Some(https_origin(raw)?).filter(|s| s != DEFAULT_CONTROL))
+}
+
+fn https_origin(raw: &str) -> Result<String> {
     let bad = || {
         Error::bad_request(
             "request-invalid",
@@ -148,7 +158,7 @@ fn control_origin(raw: &str) -> Result<Option<String>> {
         return Err(bad());
     }
     let origin = url.origin().ascii_serialization();
-    Ok((origin != DEFAULT_CONTROL).then_some(origin))
+    Ok(origin)
 }
 
 fn login_url<'a>(node: &'a Value, control: Option<&str>) -> Option<&'a str> {
@@ -298,7 +308,7 @@ impl Runtime {
         let c = svc.load(&state.sealer)?.config.filter(|c| c.wildcard);
         let domain = c.as_ref().map(|c| c.domain.as_str());
         let dir = policy.dir(svc);
-        let before = policy.public.len() + policy.tailnet.len();
+        let before = policy.public.len() + policy.tailnet.len() + policy.netbird.len();
         policy.public.retain(|id, g| {
             domain == Some(&g.domain)
                 && apps.iter().any(|a| &a.id == id && a.grant(&g.domain) == *g)
@@ -306,13 +316,21 @@ impl Runtime {
         policy
             .tailnet
             .retain(|id, g| apps.iter().any(|a| &a.id == id && a.grant("") == *g));
+        policy.netbird.retain(|id, g| {
+            policy.management.is_some() && apps.iter().any(|a| &a.id == id && a.grant("") == *g)
+        });
+        let mut bird_ports = Vec::new();
         let mut ports = std::collections::HashMap::new();
         let mut tail = Vec::new();
         let mut rows = Vec::new();
         for a in apps {
             let public = policy.public.contains_key(&a.id);
             let private = policy.tailnet.contains_key(&a.id);
+            let bird = policy.netbird.contains_key(&a.id);
             if a.running {
+                if bird {
+                    bird_ports.push(a.port);
+                }
                 if public && let Some(d) = domain {
                     ports.insert(format!("{}.{d}", a.id), a.port);
                 }
@@ -322,7 +340,7 @@ impl Runtime {
             }
             rows.push(json!({
                 "id": a.id, "name": a.name, "running": a.running, "port": a.port,
-                "public": public, "tailnet": private
+                "public": public, "tailnet": private,"netbird":bird
             }));
         }
 
@@ -337,15 +355,22 @@ impl Runtime {
         } else {
             self.stop().await
         }
-        if before != policy.public.len() + policy.tailnet.len() {
+        if before != policy.public.len() + policy.tailnet.len() + policy.netbird.len() {
             policy.save(svc)?
         }
         Self::change_routes(state, domain, ports);
+        let mut bird = self
+            .bird
+            .reconcile(state, svc, policy.management.as_deref(), bird_ports)
+            .await;
+        if !bird.is_null() {
+            bird["retryable"] = json!(self.bird.can_retry() && policy.netbird.is_empty());
+        }
         let login = login_url(&node, policy.control.as_deref());
         let (count, peers) = peers(&node);
         let qr = login.and_then(|url| crate::auth::qr_svg(url).ok());
         Ok(json!({
-            "apps": rows, "domain": domain, "enabled": policy.enabled,
+            "apps": rows,"netbird":bird, "domain": domain, "enabled": policy.enabled,
             "status": node["BackendState"], "ip": node["TailscaleIPs"][0],
             "login": login, "qr": qr,"peerCount":count,"peers":peers,
             "controlUrl":policy.control.as_deref().unwrap_or(DEFAULT_CONTROL)
@@ -357,7 +382,11 @@ async fn reconcile(state: &AppState, interactive: bool) -> Result<Value> {
     let mut runtime = svc.remote.lock().await;
     let result = async {
         let policy = Policy::load(svc)?;
-        if !interactive && !policy.enabled && policy.public.is_empty() {
+        if !interactive
+            && !policy.enabled
+            && policy.management.is_none()
+            && policy.public.is_empty()
+        {
             Runtime::change_routes(state, None, Default::default());
             runtime.stop().await;
             return Ok(Value::Null);
@@ -371,6 +400,7 @@ async fn reconcile(state: &AppState, interactive: bool) -> Result<Value> {
     if result.is_err() {
         Runtime::change_routes(state, None, Default::default());
         runtime.stop().await;
+        runtime.bird = Default::default();
     }
     result
 }
@@ -432,6 +462,7 @@ async fn ready(dir: &Path, port: u16, child: &mut Child) -> Result<()> {
 #[derive(Deserialize, Clone, Copy, PartialEq)]
 #[serde(rename_all = "lowercase")]
 enum Exposure {
+    Netbird,
     Home,
     Tailnet,
     Public,
@@ -440,6 +471,13 @@ enum Exposure {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase")]
 enum Change {
+    Netbird {
+        enabled: bool,
+        #[serde(rename = "managementUrl")]
+        management: Option<String>,
+        #[serde(rename = "setupKey")]
+        key: Option<String>,
+    },
     Tailscale {
         enabled: bool,
         #[serde(rename = "controlUrl")]
@@ -459,6 +497,44 @@ enum Change {
     },
 }
 
+async fn save_exposure(
+    svc: &Service,
+    old: &Policy,
+    next: &Policy,
+    node: &mut netbird::Node,
+    staged: Option<u16>,
+) -> Result<()> {
+    let Some(port) = staged else {
+        return next.save(svc);
+    };
+    if let Err(e) = next.save(svc) {
+        let _ = node.finish(port, false).await;
+        return Err(e);
+    }
+    // A cancelled request must also restore the old grant if the helper has
+    // not yet acknowledged the commit.
+    struct Rollback<'a> {
+        svc: &'a Service,
+        previous: Option<&'a Policy>,
+    }
+    impl Drop for Rollback<'_> {
+        fn drop(&mut self) {
+            if let Some(old) = self.previous
+                && old.save(self.svc).is_err()
+            {
+                tracing::error!("failed to restore app access policy");
+            }
+        }
+    }
+    let mut rollback = Rollback {
+        svc,
+        previous: Some(old),
+    };
+    node.finish(port, true).await?;
+    rollback.previous = None;
+    Ok(())
+}
+
 async fn update(
     State(state): State<AppState>,
     Admin(admin): Admin,
@@ -476,6 +552,42 @@ async fn update(
         )
     };
     let enabled = match change {
+        Change::Netbird {
+            enabled,
+            management,
+            key,
+        } => {
+            if enabled {
+                let origin = https_origin(management.as_deref().unwrap_or(netbird::CLOUD))?;
+                let key = key.as_deref().unwrap_or_default();
+                if key.len() > 512
+                    || key.chars().any(|c| c.is_control() || c.is_whitespace())
+                    || (policy.management.is_some()
+                        && (!runtime.bird.can_retry() || !policy.netbird.is_empty()))
+                {
+                    return Err(bad());
+                }
+                if let Some(previous) = &policy.management {
+                    runtime.bird.stop().await?;
+                    netbird::remove_profile(svc, previous)?;
+                }
+                let mut node = netbird::Node::start(svc, &origin, Some(key)).await?;
+                policy.management = Some(origin.clone());
+                if let Err(e) = policy.save(svc) {
+                    node.stop().await?;
+                    netbird::remove_profile(svc, &origin)?;
+                    return Err(e);
+                }
+                runtime.bird = node;
+            } else if let Some(origin) = policy.management.take() {
+                runtime.bird.stop().await?;
+                policy.netbird.clear();
+                policy.save(svc)?;
+                netbird::remove_profile(svc, &origin)?;
+                netbird::disconnected(&state).await;
+            }
+            enabled
+        }
         Change::Tailscale { enabled, control } => {
             if enabled {
                 let origin = control
@@ -522,17 +634,23 @@ async fn update(
             enabled
         }
         action => {
-            let (id, public, tailnet) = match action {
+            let (id, public, tailnet, bird) = match action {
                 Change::Exposure { app, exposure } => (
                     app,
                     Some(exposure == Exposure::Public),
                     Some(exposure == Exposure::Tailnet),
+                    exposure == Exposure::Netbird,
                 ),
-                Change::Public { app, enabled } => (app, Some(enabled), None),
-                Change::Tailnet { app, enabled } => (app, None, Some(enabled)),
+                Change::Public { app, enabled } => (app, Some(enabled), None, false),
+                Change::Tailnet { app, enabled } => (app, None, Some(enabled), false),
                 _ => unreachable!(),
             };
-            let enabled = public == Some(true) || tailnet == Some(true);
+            let enabled = public == Some(true) || tailnet == Some(true) || bird;
+            let previous = policy.clone();
+            let old_bird = policy.netbird.get(&id).map(|g| g.port);
+            if enabled || (public.is_some() && tailnet.is_some()) {
+                policy.netbird.remove(&id);
+            }
             let old_port = policy.tailnet.get(&id).map(|g| g.port);
             if public == Some(false) {
                 policy.public.remove(&id);
@@ -541,13 +659,22 @@ async fn update(
                 policy.tailnet.remove(&id);
             }
             let mut staged = None;
+            let mut staged_bird = None;
             if enabled {
                 let app = inventory(&state)
                     .await?
                     .into_iter()
                     .find(|a| a.id == id && a.running)
                     .ok_or_else(bad)?;
-                if public == Some(true) {
+                if bird {
+                    if policy.management.is_none() {
+                        return Err(bad());
+                    }
+                    if runtime.bird.stage(app.port).await? {
+                        staged_bird = Some(app.port);
+                    }
+                    policy.netbird.insert(id.clone(), app.grant(""));
+                } else if public == Some(true) {
                     let domain = svc
                         .load(&state.sealer)?
                         .config
@@ -584,8 +711,7 @@ async fn update(
                     policy.tailnet.insert(id.clone(), app.grant(""));
                 }
             }
-            // A staged foreground listener dies on drop if the single policy write fails.
-            policy.save(svc)?;
+            save_exposure(svc, &previous, &policy, &mut runtime.bird, staged_bird).await?;
             if let Some((port, child)) = staged {
                 runtime.serving.insert(port, child);
             }
@@ -605,6 +731,11 @@ async fn update(
                     routes.domains.insert(g.domain.clone());
                     routes.ports.insert(format!("{id}.{}", g.domain), g.port);
                 }
+            }
+            if let Some(port) = old_bird
+                && !policy.netbird.values().any(|g| g.port == port)
+            {
+                runtime.bird.withdraw(port).await;
             }
             enabled
         }
@@ -792,6 +923,7 @@ mod tests {
             let router = crate::router(state.clone());
             async move { router.oneshot(req).await.unwrap().status() }
         };
+        assert_eq!(expose("netbird").await, 400);
         assert_eq!(expose("tailnet").await, 400);
         assert!(Policy::load(&svc).unwrap().public.contains_key("demo"));
         let mut policy = Policy::load(&svc).unwrap();
@@ -834,6 +966,7 @@ mod tests {
         let mut policy = Policy::load(&svc).unwrap();
         assert!(!policy.enabled && policy.tailnet.is_empty() && policy.public.is_empty());
         let mut app=App::parse(&json!({"id":"demo","name":"Demo","dataset":"A","webPort":9000,"webUrl":"https://tower-demo.local","status":"running"})).unwrap();
+        policy.netbird.insert(app.id.clone(), app.grant(""));
         policy.tailnet.insert(app.id.clone(), app.grant(""));
         policy.save(&svc).unwrap();
         app.port += 1;
@@ -842,6 +975,7 @@ mod tests {
             .await
             .unwrap();
         assert!(Policy::load(&svc).unwrap().tailnet.is_empty());
+        assert!(Policy::load(&svc).unwrap().netbird.is_empty());
         assert!(
             login_url(
                 &json!({"AuthURL":"https://login.tailscale.com.evil.example/a"}),

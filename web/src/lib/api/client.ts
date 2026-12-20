@@ -87,9 +87,13 @@ export type TailscalePeer = {
   name: string; os: string | null; online: boolean; lastSeen: string | null;
 };
 export type RemoteApp = {
-  id: string; name: string; running: boolean; port: number; public: boolean; tailnet: boolean;
+  id: string; name: string; running: boolean; port: number; public: boolean; tailnet: boolean; netbird?: boolean;
 };
 export type AppAccess = {
+  netbird?: {
+    status: string; controlUrl: string; ip?: string; login?: string; code?: string; reason?: string; retryable?: boolean;
+    peerCount?: number; peers?: Pick<TailscalePeer, "name" | "online">[];
+  } | null;
   enabled: boolean; status: string | null; login: string | null; qr: string | null;
   ip: string | null; domain: string | null; controlUrl?: string;
   peerCount?: number; peers?: TailscalePeer[]; apps: RemoteApp[];
@@ -156,14 +160,14 @@ export const api = {
   ssh: <T>(action: string, params: object = {}) => request<T>("POST", "/settings/ssh", { ...params, action }),
   sensors: () => request<Sensor[]>("GET", "/sensors"),
   appAccess: () => request<AppAccess>("GET", "/settings/app-access"),
-  changeAccess: (action: string, enabled: boolean, app?: string, controlUrl?: string) =>
+  changeAccess: (action: string, enabled: boolean, app?: string, controlUrl?: string, setupKey?: string) =>
     request<void>("POST", "/settings/app-access", {
       action,
       enabled,
       app,
-      ...(controlUrl !== undefined ? { controlUrl } : {}),
+      ...(action === "netbird" ? { managementUrl: controlUrl, setupKey } : { controlUrl }),
     }),
-  setAppExposure: (app: string, exposure: "home" | "tailnet" | "public") =>
+  setAppExposure: (app: string, exposure: "home" | "tailnet" | "netbird" | "public") =>
     request<void>("POST", "/settings/app-access", { action: "exposure", app, exposure }),
   certificate: () => request<DashboardCertificate>("GET", "/settings/certificate"),
   setCertificate: (config: {

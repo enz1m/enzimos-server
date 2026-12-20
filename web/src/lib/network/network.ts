@@ -8,8 +8,8 @@ import type {
 } from "../api/client";
 import type { SystemStats } from "../api/generated/SystemStats";
 
-export type AppExposureMode = "home" | "tailscale" | "public";
-export type BackendAppExposure = "home" | "tailnet" | "public";
+export type AppExposureMode = "home" | "netbird" | "tailscale" | "public";
+export type BackendAppExposure = "home" | "netbird" | "tailnet" | "public";
 
 export const DEFAULT_TAILSCALE_CONTROL_URL = "https://login.tailscale.com";
 
@@ -39,9 +39,10 @@ export type HardwareNetworkStatus = {
   wired: { name: string; enabled: boolean }[];
 };
 
-/** Effective 3-way exposure level for an installed web app. */
+/** Effective exposure level for an installed web app. */
 export function appExposure(app: RemoteApp): AppExposureMode {
   if (app.public) return "public";
+  if (app.netbird) return "netbird";
   if (app.tailnet) return "tailscale";
   return "home";
 }
@@ -53,15 +54,17 @@ export function exposureTarget(mode: AppExposureMode): BackendAppExposure {
 
 /**
  * Computes which grants differ between the app's current flags and the
- * requested 3-way mode. Returns an empty array only when both flags already
+ * requested mode. Returns an empty array only when all flags already
  * match the requested exclusive mode.
  */
 export function appExposureChanges(
   app: RemoteApp,
   target: AppExposureMode,
-): { action: "public" | "tailnet"; enabled: boolean }[] {
-  const changes: { action: "public" | "tailnet"; enabled: boolean }[] = [];
-  if (target === "home") {
+): { action: "public" | "tailnet" | "netbird"; enabled: boolean }[] {
+  const changes: { action: "public" | "tailnet" | "netbird"; enabled: boolean }[] = [];
+  if (target === "netbird" && !app.netbird) changes.push({ action: "netbird", enabled: true });
+  if (target !== "netbird" && app.netbird) changes.push({ action: "netbird", enabled: false });
+  if (target === "home" || target === "netbird") {
     if (app.public) changes.push({ action: "public", enabled: false });
     if (app.tailnet) changes.push({ action: "tailnet", enabled: false });
   } else if (target === "tailscale") {
@@ -79,9 +82,11 @@ export function appAccessUrl(
   app: RemoteApp,
   domain: string | null | undefined,
   tailscaleIp: string | null | undefined,
+  netbirdIp?: string,
 ): string | null {
   if (!app.running) return null;
   if (app.public && domain) return `https://${app.id}.${domain}`;
+  if (app.netbird && netbirdIp) return `http://${netbirdIp}:${app.port}`;
   if (app.tailnet && tailscaleIp) return `http://${tailscaleIp}:${app.port}`;
   return null;
 }
@@ -253,7 +258,7 @@ export type Verdict = {
   compactTitle: string;
   homeHost: string;
   homeDetail: string;
-  remoteKind: "tailscale" | "wireguard";
+  remoteKind: "tailscale" | "netbird" | "wireguard";
   remoteLabel: string;
   remoteAddress: string;
   remoteDetail: string;
@@ -282,7 +287,7 @@ export function reachabilityVerdict(
   const customControl = isCustomControlUrl(access?.controlUrl);
   const vpnRunning = Boolean(vpn?.enabled && vpn?.running);
 
-  let remoteKind: "tailscale" | "wireguard" = "tailscale";
+  let remoteKind: "tailscale" | "netbird" | "wireguard" = "tailscale";
   let remoteLabel = customControl ? "Headscale" : "Tailscale";
   let remoteAddress = "Off";
   let remoteDetail = "Not connected";
@@ -297,10 +302,17 @@ export function reachabilityVerdict(
     } else {
       parts.push("Connected");
     }
+    if (access?.netbird?.status === "Running") parts.push("NetBird");
     if (vpnRunning && vpn) {
       parts.push(`WireGuard ${vpn.peers.length} ${vpn.peers.length === 1 ? "peer" : "peers"}`);
     }
     remoteDetail = parts.join(" · ");
+    remoteActive = true;
+  } else if (access?.netbird?.status === "Running") {
+    remoteKind = "netbird";
+    remoteLabel = "NetBird";
+    remoteAddress = access.netbird.ip ?? "";
+    remoteDetail = controlServerHost(access.netbird.controlUrl);
     remoteActive = true;
   } else if (vpnRunning && vpn) {
     // Check running WireGuard before falling back to a waiting Tailscale login.
@@ -327,7 +339,7 @@ export function reachabilityVerdict(
     publicDetail = parts.join(" · ");
   }
 
-  // Only confirmed remote tunnels (Tailscale/Headscale or WireGuard) prove
+  // Only confirmed remote tunnels prove
   // outside reachability; a DNS-issued HTTPS certificate alone cannot verify
   // inbound router port forwarding.
   const tone = !connectedLocal ? "error" : remoteActive ? "success" : "warning";

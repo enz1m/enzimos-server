@@ -23,6 +23,7 @@ build() {
     ${CC:-cc} $CFLAGS -Wall -Wextra -Werror -std=gnu11 -o "$srcdir/enzimos-server-kiosk" console/kiosk.c \
         $(pkg-config --cflags --libs wpe-webkit-2.0 wpe-platform-2.0) $LDFLAGS
     (cd tools/tailnet && CGO_ENABLED=0 go build -mod=readonly -trimpath -tags ts_omit_logtail,ts_omit_portmapper,ts_omit_taildrop,ts_omit_drive,ts_omit_webclient -o "$srcdir/enzimos-tailnet" .)
+    (cd tools/netbird && CGO_ENABLED=0 go build -mod=readonly -trimpath -o "$srcdir/enzimos-netbird" .)
     cd web
     npm ci --no-audit --no-fund
     npm run build
@@ -44,6 +45,8 @@ package_enzimos-server-api() {
     depends=(gcc-libs glibc systemd 'lego>=5.5' bind tailscale)
     cd "enzimos-server-$pkgver"
     install -Dm755 "$srcdir/enzimos-tailnet" "$pkgdir/usr/lib/enzimos-server/enzimos-tailnet"
+    install -Dm755 "$srcdir/enzimos-netbird" "$pkgdir/usr/lib/enzimos-server/enzimos-netbird"
+    install -Dm644 tools/netbird/LICENSE.netbird "$pkgdir/usr/share/licenses/$pkgname/NetBird"
     install -Dm755 "$srcdir/target/release/enzimos-server-api" "$pkgdir/usr/lib/enzimos-server/enzimos-server-api"
     install -Dm755 "$srcdir/target/release/enzimos-server-cli" "$pkgdir/usr/bin/enzimos-server-cli"
     install -d "$pkgdir/usr/share/enzimos-server"

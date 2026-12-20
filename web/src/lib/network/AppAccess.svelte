@@ -1,6 +1,4 @@
 <script lang="ts">
-  // Per-app 3-way exposure control (Home only / Tailscale / Public HTTPS)
-  // (Home only / Tailscale / Public HTTPS) wired to /api/v1/settings/app-access.
   import { ApiFailure, api, iconUrl, type AppAccess, type RemoteApp } from "../api/client";
   import { describe } from "../errors";
   import { t } from "../i18n";
@@ -21,12 +19,14 @@
     onchanged,
     onconfigurecert,
     onmanagetailscale,
+    onmanagenetbird,
   }: {
     current: AppAccess | null;
     error?: string;
     setExposure?: typeof api.setAppExposure;
     onchanged?: () => void | Promise<void>;
     onconfigurecert?: () => void;
+    onmanagenetbird?: () => void;
     onmanagetailscale?: () => void;
   } = $props();
 
@@ -42,6 +42,7 @@
 
   const dialogTitle = $derived.by(() => {
     if (!targetApp) return "";
+    if (targetMode === "netbird") return t("ui-netbird-share") + " · " + targetApp.name;
     if (targetMode === "home") return `Keep ${targetApp.name} on home network only?`;
     if (targetMode === "tailscale") return `Share ${targetApp.name} on Tailscale?`;
     return `Publish ${targetApp.name} over Public HTTPS?`;
@@ -55,6 +56,10 @@
     }
     if (mode === "tailscale" && !connected) {
       onmanagetailscale?.();
+      return;
+    }
+    if (mode === "netbird" && current?.netbird?.status !== "Running") {
+      onmanagenetbird?.();
       return;
     }
     targetApp = item;
@@ -121,7 +126,7 @@
     <div class="app-list">
       {#each current.apps as item (item.id)}
         {@const mode = appExposure(item)}
-        {@const url = appAccessUrl(item, current.domain, current.ip)}
+        {@const url = appAccessUrl(item, current.domain, current.ip, current.netbird?.ip)}
         {@const canTailscale = item.running && (connected || Boolean(onmanagetailscale))}
         {@const canPublic = item.running && (Boolean(current.domain) || Boolean(onconfigurecert))}
         <div class="app-row">
@@ -150,6 +155,8 @@
                   <a href={url} target="_blank" rel="noreferrer" class="mono">{url}</a>
                 {:else if !item.running}
                   {t("ui-app-access-app-stopped")}
+                {:else if item.netbird}
+                  {t("ui-netbird-unavailable")}
                 {:else}
                   Only on your home network
                 {/if}
@@ -180,6 +187,16 @@
             <button
               type="button"
               role="radio"
+              aria-checked={mode === "netbird"}
+              class:active={mode === "netbird"}
+              disabled={!item.running}
+              onclick={() => requestMode(item, "netbird")}
+            >
+              NetBird
+            </button>
+            <button
+              type="button"
+              role="radio"
               aria-checked={mode === "public"}
               class:active={mode === "public"}
               disabled={!canPublic && mode !== "public"}
@@ -206,6 +223,8 @@
         <span class="mono">{current?.domain}</span>
         {t("ui-app-access-with-a-cname-access-starts-when")}
       </p>
+    {:else if targetMode === "netbird"}
+      <p>{t("ui-netbird-access")} <span class="mono">{targetApp?.port}</span></p>
     {:else}
       <p>
         {t("ui-app-access-tailnet-peers-allowed-by-your-access")}
@@ -229,7 +248,7 @@
       </Button>
     {:else}
       <Button variant={targetMode === "home" ? "destructive" : "primary"} disabled={busy} onclick={applyMode}>
-        {targetMode === "home" ? "Set to Home only" : targetMode === "tailscale" ? "Share on Tailscale" : "Publish HTTPS"}
+        {targetMode === "home" ? "Set to Home only" : targetMode === "tailscale" ? "Share on Tailscale" : targetMode === "netbird" ? t("ui-netbird-share") : "Publish HTTPS"}
       </Button>
     {/if}
   {/snippet}
@@ -371,7 +390,7 @@
     border-radius: var(--enz-shape-button-group);
     background: var(--enz-surface-alt);
     border: 1px solid var(--enz-border);
-    flex: none;
+    flex-wrap: wrap;
   }
   .mode-group button {
     border: 0;
@@ -421,7 +440,7 @@
     .mode-group {
       width: 100%;
       display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
+      grid-template-columns: repeat(2, minmax(0, 1fr));
     }
     .mode-group button {
       padding: 0 var(--enz-space-2);

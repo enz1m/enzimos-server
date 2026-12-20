@@ -19,7 +19,7 @@ import {
 
 const NOW = 1_760_000_000;
 
-test("3-way app exposure maps, computes mutations, and handles public+tailnet downgrade", () => {
+test("app exposure maps, computes mutations, and handles public+tailnet downgrade", () => {
   const home = { id: "syncthing", name: "Syncthing", running: true, port: 8384, public: false, tailnet: false };
   const tail = { id: "vaultwarden", name: "Vaultwarden", running: true, port: 8222, public: false, tailnet: true };
   const pub = { id: "immich", name: "Immich", running: true, port: 2283, public: true, tailnet: false };
@@ -248,4 +248,15 @@ test("traffic series extracts RX/TX and generates valid SVG paths", () => {
   const path = buildTrafficPath(s.rx, s.maxBytes, 300, 80);
   assert.ok(path.line.startsWith("M "));
   assert.ok(path.area.endsWith("Z"));
+});
+
+test("NetBird exposure uses its own address and replaces other grants", () => {
+  const app = { id: "demo", port: 9000, running: true, public: false, tailnet: false, netbird: true };
+  assert.equal(appExposure(app), "netbird");
+  assert.equal(exposureTarget("netbird"), "netbird");
+  assert.deepEqual(appExposureChanges(app, "netbird"), []);
+  assert.deepEqual(appExposureChanges(app, "home"), [{ action: "netbird", enabled: false }]);
+  assert.equal(appAccessUrl(app, null, "100.64.1.1"), null);
+  assert.equal(appAccessUrl(app, null, "100.64.1.1", "100.70.1.1"), "http://100.70.1.1:9000");
+  assert.equal(reachabilityVerdict(null, { netbird: { status: "Running", ip: "100.70.1.1", controlUrl: "https://api.netbird.io" } }).remoteKind, "netbird");
 });

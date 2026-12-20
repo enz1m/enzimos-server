@@ -126,6 +126,43 @@
   let controlMode = $state<"default" | "custom">("default");
   let customControlUrl = $state("");
 
+  const bird = $derived(appAccess?.netbird);
+  const birdOnline = $derived(bird?.status === "Running");
+  let birdOpen = $state(false);
+  let birdBusy = $state(false);
+  let birdError = $state("");
+  let birdControl = $state("");
+  let birdKey = $state("");
+  let birdPeers = $state(false);
+  let birdEnable = $state(false);
+
+  $effect(() => {
+    if (!birdOpen) birdKey = "";
+  });
+
+  function openBird(retry = false) {
+    birdEnable = retry || !bird;
+    if (retry && bird) birdControl = bird.controlUrl;
+    birdKey = birdError = "";
+    birdOpen = true;
+  }
+
+  async function saveBird() {
+    birdBusy = true;
+    try {
+      const origin = birdEnable && birdControl.trim() ? validateControlUrl(birdControl) : undefined;
+      if (origin === null) return;
+      await changeAccess("netbird", birdEnable, undefined, origin, birdKey.trim() || undefined);
+      birdOpen = false;
+      await refreshAppAccess();
+    } catch (e) {
+      birdError = describe(e);
+    } finally {
+      birdKey = "";
+      birdBusy = false;
+    }
+  }
+
   // Wi-Fi connect, scan & Wake-on-LAN send dialogs.
   let wifiOpen = $state(false);
   let wifiDevice = $state("");
@@ -226,7 +263,7 @@
     let accessTimer: ReturnType<typeof setTimeout>;
     async function pollAccess() {
       if (!stopped) {
-        const delay = appAccess?.enabled && appAccess.status !== "Running" ? 3000 : 15000;
+        const delay = (bird && !birdOnline) || (appAccess?.enabled && appAccess.status !== "Running") ? 3000 : 15000;
         accessTimer = setTimeout(async () => {
           if (!stopped && !tailscaleOpen) await refreshAppAccess();
           void pollAccess();
@@ -518,7 +555,8 @@
   }
 
   function openRemoteControl() {
-    if (verdict.remoteKind === "wireguard") {
+    if (verdict.remoteKind === "netbird") openBird();
+    else if (verdict.remoteKind === "wireguard") {
       vpnSettingsOpen = true;
     } else {
       openTailscale(!appAccess?.enabled);
@@ -722,6 +760,7 @@
             setExposure={setAppExposure}
             onchanged={refreshAppAccess}
             onconfigurecert={() => (certOpen = true)}
+            onmanagenetbird={() => bird ? showToast("error", t("ui-netbird-unavailable")) : openBird()}
             onmanagetailscale={() => openTailscale(true)}
           />
 
@@ -929,7 +968,6 @@
             </div>
           </section>
 
-          <!-- Remote Access (Tailscale + WireGuard VPN) -->
           <section class="feed-card" aria-label="Remote access">
             <div class="card-head">
               <h2 class="card-title"><Icon name="shield-check" size={16} /> Remote Access</h2>
@@ -994,6 +1032,53 @@
                         </div>
                       </div>
                       <Badge tone={peer.online ? "success" : "neutral"}>{peer.online ? "Online" : "Offline"}</Badge>
+                    </div>
+                  {/each}
+                </div>
+              {/if}
+
+              <div class="remote-row">
+                <div class="remote-left">
+                  <Icon name="key-round" size={16} />
+                  <div>
+                    <div class="remote-title">
+                      <span>NetBird</span>
+                      <Badge tone={birdOnline ? "success" : bird ? "warning" : "neutral"}>
+                        {birdOnline ? t("ui-app-access-connected") : !bird ? t("ui-smart-pool-off") : bird.status === "Connecting" || bird.login ? t("ui-netbird-connecting") : t("ui-netbird-unavailable")}
+                      </Badge>
+                    </div>
+                    <div class="remote-sub">
+                      {#if bird?.login}
+                        <a href={bird.login} target="_blank" rel="noreferrer">{t("ui-netbird-login")}</a>
+                        <span class="mono">{bird.code ?? ""}</span>
+                      {:else if bird?.status === "Failed"}
+                        {bird.reason === "key" ? t("ui-netbird-error-key") : bird.reason === "login" ? t("ui-netbird-error-login") : bird.reason === "management" ? t("ui-netbird-error-server") : t("ui-netbird-error-client")}
+                      {:else if bird}
+                        <span class="mono">{bird.ip ?? ""}</span> {controlServerHost(bird.controlUrl)}
+                      {:else}
+                        {t("ui-netbird-description")}
+                      {/if}
+                    </div>
+                  </div>
+                </div>
+                <div class="head-actions">
+                  {#if birdOnline}
+                    <Button variant="ghost" onclick={() => (birdPeers = !birdPeers)}>
+                      {t("ui-netbird-devices")} ({bird?.peerCount ?? 0})
+                    </Button>
+                  {/if}
+                  {#if bird?.retryable}
+                    <Button onclick={() => openBird(true)}>{t("ui-app-access-retry-login")}</Button>
+                  {/if}
+                  <Button onclick={() => openBird()}>{bird ? t("ui-app-access-disconnect") : t("ui-certificate-set-up")}</Button>
+                </div>
+              </div>
+              {#if birdOnline && birdPeers && bird?.peers?.length}
+                <div class="peers-drawer">
+                  {#each bird.peers as peer}
+                    <div class="ts-peer-row">
+                      <span class="ts-peer-name">{peer.name}</span>
+                      <Badge tone={peer.online ? "success" : "neutral"}>{peer.online ? t("ui-shares-online") : t("ui-smart-pool-fenced-offline")}</Badge>
                     </div>
                   {/each}
                 </div>
@@ -1174,6 +1259,24 @@
   request={() => (removing ? { operation: "network-change", params: { change: "remove", interface: removing.name } } : null)}
   ondone={refresh}
 />
+
+<Dialog bind:open={birdOpen} title={birdEnable ? t("ui-netbird-connect") : t("ui-netbird-disconnect")} dismissible={!birdBusy}>
+  <div class="dialog-stack">
+    {#if birdEnable}
+      <TextField label={t("ui-netbird-url")} placeholder="https://api.netbird.io" type="url" autocomplete="off" bind:value={birdControl} />
+      <TextField label={t("ui-netbird-key")} hint={t("ui-netbird-hint")} type="password" autocomplete="off" bind:value={birdKey} />
+    {:else}
+      <p class="dialog-copy">{t("ui-netbird-stop")}</p>
+    {/if}
+    {#if birdError}<p class="error" role="alert">{birdError}</p>{/if}
+  </div>
+  {#snippet actions()}
+    <Button disabled={birdBusy} onclick={() => (birdOpen = false)}>{t("ui-certificate-cancel")}</Button>
+    <Button variant={birdEnable ? "primary" : "destructive"} disabled={birdBusy || (birdEnable && !!birdControl.trim() && !validateControlUrl(birdControl))} onclick={saveBird}>
+      {birdEnable ? t("ui-app-access-enable") : t("ui-app-access-disconnect")}
+    </Button>
+  {/snippet}
+</Dialog>
 
 <Dialog
   bind:open={tailscaleOpen}
