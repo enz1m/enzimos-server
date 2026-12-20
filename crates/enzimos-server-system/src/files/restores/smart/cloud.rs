@@ -97,13 +97,7 @@ impl Writer {
                     let out = open_beneath(root, &parent, DIR, 0)?;
                     if let Part::File(_, size) = part {
                         job.admit(&out, size)?;
-                        let fd = open_beneath(
-                            &out,
-                            &name,
-                            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
-                            0o660,
-                        )?;
-                        cleanup::remember(log, &out, &fd)?;
+                        let fd = cleanup::create(log, &out, &name, false, 0o660)?;
                         self.pending = Some((fd.into(), size));
                     } else {
                         job.admit(&out, 0)?;

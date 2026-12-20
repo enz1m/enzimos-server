@@ -328,7 +328,7 @@ enum Output<'a> {
     SmartFolder(&'a mut smart_tree::Sink<'a>, Inventory),
     Smart(&'a mut crate::files::smart_file::Sink<'a>),
     File(&'a mut File),
-    Inventory(&'a Path, &'a mut Inventory),
+    Inventory(&'a Path, &'a mut Inventory, bool),
     Folder(&'a OwnedFd, u32, u32, Inventory),
 }
 
@@ -347,8 +347,8 @@ fn execute(
         let reader = scope.spawn(move || {
             let mut input = BufReader::new(out);
             let mut data = Vec::new();
-            if let Some(Output::Inventory(root, expected)) = output {
-                read_inventory(job, input, root, expected)?;
+            if let Some(Output::Inventory(root, expected, smart)) = output {
+                read_inventory(job, input, root, expected, smart)?;
             } else if let Some(Output::SmartFolder(sink, expected)) = output {
                 unpack_smart(job, &mut input, sink, expected)?;
                 std::io::copy(&mut input, &mut std::io::sink()).map_err(|_| FAILED)?;
@@ -484,6 +484,7 @@ fn read_inventory(
     input: impl BufRead,
     root: &Path,
     expected: &mut Inventory,
+    smart: bool,
 ) -> Result<()> {
     let mut found_root = false;
     let mut total = 0u64;
@@ -509,6 +510,9 @@ fn read_inventory(
             }
             _ => return Err(UNSUPPORTED),
         };
+        if smart {
+            smart_tree::check_inventory(expected.len() + 1, total)?;
+        }
         if expected.insert(relative.to_owned(), item).is_some() {
             return Err(INCOMPLETE);
         }
@@ -742,12 +746,15 @@ fn restore(job: &Job, r: &Request, dir: &Path, sources: &[Source]) -> Result<Val
             job,
             list,
             "Checking snapshot",
-            Some(Output::Inventory(path, &mut inventory)),
+            Some(Output::Inventory(
+                path,
+                &mut inventory,
+                source.smart.is_some(),
+            )),
         )?;
         let mut cmd = repository(&r.plan, dir)?;
         cmd.args(["dump", &format!("{}:{}", r.snapshot, r.path), "/"]);
         if let Some(folder) = &source.smart {
-            smart_tree::check_inventory(inventory.len(), job.total.load(Relaxed))?;
             let target = crate::files::smart_file::Target {
                 folder,
                 uid: &r.uid,
@@ -1085,6 +1092,25 @@ mod tests {
     }
 
     #[test]
+    fn smart_inventory_stops_reading_at_the_first_excess_entry() {
+        let mut inventory: Inventory = (0..100_000)
+            .map(|i| (i.to_string().into(), Item::Directory))
+            .collect();
+        let mut input = &b"{\"type\":\"dir\",\"path\":\"/album/extra\"}\nunread\n"[..];
+        let error = read_inventory(
+            &Job::default(),
+            &mut input,
+            Path::new("/album"),
+            &mut inventory,
+            true,
+        )
+        .unwrap_err();
+        assert!(error.contains("100,000"));
+        assert_eq!(inventory.len(), 100_000);
+        assert_eq!(input, b"unread\n");
+    }
+
+    #[test]
     fn successful_dump_must_match_every_snapshot_entry() {
         let tmp = tempfile::tempdir().unwrap();
         let archive = tmp.path().join("backup.tar");
@@ -1108,6 +1134,7 @@ mod tests {
                 listing.as_bytes(),
                 Path::new("/album"),
                 &mut inventory,
+                false,
             )?;
             restore_folder(
                 &job,

@@ -21,39 +21,122 @@ pub(super) fn private(dir: &OwnedFd) -> Result<libc::stat, Refusal> {
     Ok(info)
 }
 
-type Entries = BTreeSet<(u64, u64)>;
+#[derive(Default)]
+struct Entries {
+    pinned: BTreeSet<(u64, u64)>,
+    pending: Option<Intent>,
+}
 
-// The service opens this descriptor outside the share. Record each new
-// inode before writing file data or populating a child directory.
-pub(super) fn remember(log: &mut File, parent: &OwnedFd, child: &OwnedFd) -> Result<(), Refusal> {
-    let mut pair = [0; 16];
-    pair[..8].copy_from_slice(&fstat(parent)?.st_ino.to_le_bytes());
-    pair[8..].copy_from_slice(&fstat(child)?.st_ino.to_le_bytes());
-    log.write_all(&pair)
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Intent {
+    parent: u64,
+    name: String,
+    folder: bool,
+    uid: u32,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+enum Event {
+    Creating(Intent),
+    Created(u64),
+}
+
+fn append(log: &mut File, event: Event) -> Result<(), Refusal> {
+    let mut line = serde_json::to_vec(&event).map_err(|_| changed())?;
+    line.push(b'\n');
+    log.write_all(&line)
         .and_then(|_| log.sync_data())
         .map_err(io)
 }
 
+fn intend(log: &mut File, parent: &OwnedFd, folder: bool) -> Result<String, Refusal> {
+    let mut nonce = [0; 16];
+    getrandom(&mut nonce)?;
+    let name = format!("{STAGE}{}", data_encoding::HEXLOWER.encode(&nonce));
+    append(
+        log,
+        Event::Creating(Intent {
+            parent: fstat(parent)?.st_ino,
+            name: name.clone(),
+            folder,
+            uid: nix::unistd::geteuid().as_raw(),
+        }),
+    )?;
+    Ok(name)
+}
+
+// Only the editor creates entries, one at a time. Until the inode is
+// durable the entry has a private random name and must remain empty.
+pub(super) fn create(
+    log: &mut File,
+    parent: &OwnedFd,
+    name: &str,
+    folder: bool,
+    mode: u32,
+) -> Result<OwnedFd, Refusal> {
+    let temp = intend(log, parent, folder)?;
+    let child = if folder {
+        mkdir_mode(parent, &temp, mode)?;
+        open_beneath(parent, &temp, DIR, 0)?
+    } else {
+        open_beneath(
+            parent,
+            &temp,
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
+            mode,
+        )?
+    };
+    append(log, Event::Created(fstat(&child)?.st_ino))?;
+    rename(parent, &temp, parent, name)?;
+    Ok(child)
+}
+
 fn entries(path: &Path) -> Result<Entries, Refusal> {
-    let bytes = match std::fs::read(path.with_extension("items")) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Entries::new()),
+    use std::io::{BufRead, BufReader};
+    let mut owned = Entries::default();
+    let file = match File::open(path.with_extension("wal")) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // Older restores used fixed-width parent/inode pairs.
+            match std::fs::read(path.with_extension("items")) {
+                Ok(bytes) => {
+                    for pair in bytes.as_chunks::<16>().0 {
+                        owned.pinned.insert((
+                            u64::from_le_bytes(pair[..8].try_into().unwrap()),
+                            u64::from_le_bytes(pair[8..].try_into().unwrap()),
+                        ));
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(io(e)),
+            }
+            return Ok(owned);
+        }
         Err(e) => return Err(io(e)),
     };
-    Ok(bytes
-        .as_chunks::<16>()
-        .0
-        .iter()
-        .map(|pair| {
-            (
-                u64::from_le_bytes(pair[..8].try_into().unwrap()),
-                u64::from_le_bytes(pair[8..].try_into().unwrap()),
-            )
-        })
-        .collect())
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        reader.read_until(b'\n', &mut line).map_err(io)?;
+        // A torn final append cannot have authorized the next operation.
+        if !line.ends_with(b"\n") {
+            break;
+        }
+        match serde_json::from_slice(&line).map_err(|_| changed())? {
+            Event::Creating(intent) if owned.pending.is_none() => owned.pending = Some(intent),
+            Event::Created(ino) => {
+                let intent = owned.pending.take().ok_or_else(changed)?;
+                owned.pinned.insert((intent.parent, ino));
+            }
+            _ => return Err(changed()),
+        }
+    }
+    Ok(owned)
 }
 
 pub(super) fn forget(path: &Path) {
+    let _ = std::fs::remove_file(path.with_extension("wal"));
     let _ = std::fs::remove_file(path.with_extension("items"));
     let _ = std::fs::remove_file(path);
 }
@@ -197,10 +280,18 @@ fn collect(
         }
         let info = stat_at(dir, name)?;
         let folder = is_dir(&info);
-        if (!folder && !is_file(&info))
-            || info.st_ino == 256
-            || info.st_dev != parent.st_dev
-            || !owned.contains(&(parent.st_ino, info.st_ino))
+        if (!folder && !is_file(&info)) || info.st_ino == 256 || info.st_dev != parent.st_dev {
+            return Err(changed());
+        }
+        let confirmed = owned.pinned.contains(&(parent.st_ino, info.st_ino));
+        if !confirmed
+            && !owned.pending.as_ref().is_some_and(|intent| {
+                intent.parent == parent.st_ino
+                    && intent.name == name
+                    && intent.folder == folder
+                    && intent.uid == info.st_uid
+                    && (folder || (info.st_size == 0 && info.st_nlink == 1))
+            })
         {
             return Err(changed());
         }
@@ -209,7 +300,8 @@ fn collect(
         if pinned.st_ino != info.st_ino || pinned.st_dev != info.st_dev {
             return Err(changed());
         }
-        if folder {
+        // For an unconfirmed directory only rmdir is safe. Never descend.
+        if folder && confirmed {
             collect(&child, owned, batch, depth + 1)?;
             if batch.len() == BATCH {
                 break;
@@ -267,6 +359,64 @@ mod tests {
     }
 
     #[test]
+    fn restart_handles_intent_before_creation_and_before_inode_sync() {
+        for folder in [false, true] {
+            for created in [false, true] {
+                let (_source, snapshot) = directory();
+                let (dest, live) = directory();
+                let journal = tempfile::tempdir().unwrap();
+                let item = begin("file", &live, &snapshot, &Job::default());
+                let record = recorded(&item);
+                let path = journal.path().join(&record.temp);
+                let mut log = File::create_new(path.with_extension("wal")).unwrap();
+                let stage = item.tree.stage.as_ref().unwrap();
+                let parent = create(&mut log, stage, "item", true, 0o770).unwrap();
+                let temp = intend(&mut log, &parent, folder).unwrap();
+                if created {
+                    if folder {
+                        mkdir_mode(&parent, &temp, 0o770).unwrap();
+                    } else {
+                        File::create_new(dest.path().join(&record.temp).join("item").join(temp))
+                            .unwrap();
+                    }
+                    log.write_all(br#"{"Created":"#).unwrap();
+                }
+                drop((item, log, parent));
+                let owned = entries(&path).unwrap();
+                assert!(record.batch(&live, &owned, &|_| Ok(())).unwrap());
+                assert_eq!(fs::read_dir(dest.path()).unwrap().count(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn pending_creation_never_authorizes_removing_data() {
+        for folder in [false, true] {
+            let (_source, snapshot) = directory();
+            let (dest, live) = directory();
+            let journal = tempfile::tempdir().unwrap();
+            let item = begin("file", &live, &snapshot, &Job::default());
+            let record = recorded(&item);
+            let path = journal.path().join(&record.temp);
+            let mut log = File::create_new(path.with_extension("wal")).unwrap();
+            let stage = item.tree.stage.as_ref().unwrap();
+            let temp = intend(&mut log, stage, folder).unwrap();
+            let mut foreign = dest.path().join(&record.temp).join(temp);
+            if folder {
+                fs::create_dir(&foreign).unwrap();
+                foreign.push("keep");
+            }
+            fs::write(&foreign, b"preserve").unwrap();
+            assert!(
+                record
+                    .batch(&live, &entries(&path).unwrap(), &|_| Ok(()))
+                    .is_err()
+            );
+            assert_eq!(fs::read(foreign).unwrap(), b"preserve");
+        }
+    }
+
+    #[test]
     fn cancelled_tree_can_be_discarded_in_batches_after_restart() {
         let (source, snapshot) = directory();
         let (dest, live) = directory();
@@ -281,7 +431,7 @@ mod tests {
         let record = recorded(&item);
         let file = journal.path().join(&item.tree.temp);
         record.save(&file).unwrap();
-        item.tree.log = Some(File::create_new(file.with_extension("items")).unwrap());
+        item.tree.log = Some(File::create_new(file.with_extension("wal")).unwrap());
         while !item.ready {
             item.step(&live, &job).unwrap();
         }
@@ -326,12 +476,20 @@ mod tests {
         fs::rename(&stage, &other).unwrap();
         mkdir_mode(&live, &item.tree.temp, 0o700).unwrap();
         fs::write(stage.join("keep"), b"safe").unwrap();
-        assert!(record.batch(&live, &Entries::new(), &|_| panic!()).is_err());
+        assert!(
+            record
+                .batch(&live, &Entries::default(), &|_| panic!())
+                .is_err()
+        );
         assert_eq!(fs::read(stage.join("keep")).unwrap(), b"safe");
         fs::rename(&stage, dest.path().join("keep")).unwrap();
         fs::rename(&other, &stage).unwrap();
         std::os::unix::fs::symlink(dest.path().join("keep"), stage.join("link")).unwrap();
-        assert!(record.batch(&live, &Entries::new(), &|_| panic!()).is_err());
+        assert!(
+            record
+                .batch(&live, &Entries::default(), &|_| panic!())
+                .is_err()
+        );
         assert_eq!(fs::read(dest.path().join("keep/keep")).unwrap(), b"safe");
     }
 
@@ -345,7 +503,7 @@ mod tests {
         fs::create_dir(source.path().join("photos")).unwrap();
         fs::write(source.path().join("photos/a"), b"photo").unwrap();
         let mut item = begin("photos", &live, &snapshot, &job);
-        item.tree.log = Some(File::create_new(path.with_extension("items")).unwrap());
+        item.tree.log = Some(File::create_new(path.with_extension("wal")).unwrap());
         let record = recorded(&item);
         while !item.ready {
             item.step(&live, &job).unwrap();

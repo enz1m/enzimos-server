@@ -115,7 +115,7 @@ impl Stage {
         let record = Record::new(target, self);
         let path = state.restore_journal().join(&self.temp);
         record.save(&path)?;
-        self.log = Some(File::create_new(path.with_extension("items")).map_err(io)?);
+        self.log = Some(File::create_new(path.with_extension("wal")).map_err(io)?);
         Ok(Journal { record, path })
     }
 
@@ -365,10 +365,7 @@ enum Work {
 }
 
 fn create_dir(parent: &OwnedFd, name: &str, mode: u32, log: &mut File) -> Result<OwnedFd, Refusal> {
-    mkdir_mode(parent, name, 0o700 | (mode & 0o070))?;
-    let dir = open_beneath(parent, name, DIR, 0)?;
-    cleanup::remember(log, parent, &dir)?;
-    Ok(dir)
+    cleanup::create(log, parent, name, true, 0o700 | (mode & 0o070))
 }
 
 fn start(
@@ -386,13 +383,7 @@ fn start(
         let size = st.st_size as u64;
         job.admit(out, size)?;
         let source = open_beneath(from, name, libc::O_RDONLY | libc::O_NOFOLLOW, 0)?;
-        let fd = open_beneath(
-            out,
-            dest,
-            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
-            st.st_mode & 0o660,
-        )?;
-        cleanup::remember(log, out, &fd)?;
+        let fd = cleanup::create(log, out, dest, false, st.st_mode & 0o660)?;
         Ok(Some(Work::Copy {
             source: source.into(),
             output: fd.into(),
