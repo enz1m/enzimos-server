@@ -853,6 +853,7 @@ mod tests {
                 temperature_celsius: None,
                 power_on_hours: None,
                 asleep: false,
+                slot: None,
             },
             role,
             by_id: format!("/dev/disk/by-id/ata-M_{}", id.to_uppercase()),

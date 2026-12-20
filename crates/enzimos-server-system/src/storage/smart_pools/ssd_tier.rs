@@ -1300,10 +1300,8 @@ pub struct FastMirrorRuntimeStatus {
     pub mounted: bool,
     pub writable: bool,
     pub degraded: bool,
-    #[serde(default)]
-    pub rebuilding: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rebuild_progress: Option<String>,
+    #[serde(flatten)]
+    rebuild: super::telemetry::Rebuild,
     pub failures_tolerated: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub missing_side: Option<String>,
@@ -1825,28 +1823,14 @@ pub fn probe_fast_mirror_status(
     let ssd_ok = side_present(&fm.ssd_side);
     let hdd_ok = side_present(&fm.hdd_side);
     let md_path = fast_mirror_md_path(pool, &fm.home_id);
-    let md_kname = std::fs::canonicalize(&md_path)
-        .ok()
-        .and_then(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()));
-    let md_degraded = md_kname
-        .as_deref()
-        .and_then(|k| std::fs::read_to_string(format!("/sys/block/{k}/md/degraded")).ok())
+    let md = super::telemetry::md_dir(&md_path);
+    let md_degraded = md
+        .as_ref()
+        .and_then(|dir| std::fs::read_to_string(dir.join("degraded")).ok())
         .map(|s| s.trim() != "0")
         .unwrap_or(!ssd_ok || !hdd_ok);
-    let sync_action = md_kname
-        .as_deref()
-        .and_then(|k| std::fs::read_to_string(format!("/sys/block/{k}/md/sync_action")).ok())
-        .map(|s| s.trim().to_owned())
-        .unwrap_or_default();
-    let rebuilding = matches!(sync_action.as_str(), "recover" | "resync");
-    let rebuild_progress = if rebuilding {
-        md_kname
-            .as_deref()
-            .and_then(|k| std::fs::read_to_string(format!("/sys/block/{k}/md/sync_completed")).ok())
-            .map(|s| s.trim().to_owned())
-    } else {
-        None
-    };
+    let rebuild = super::telemetry::sample(md.as_deref(), &fm.md_uuid);
+    let rebuilding = rebuild.rebuilding;
     let degraded = md_degraded || !ssd_ok || !hdd_ok || rebuilding;
     let missing_side = if !ssd_ok && hdd_ok {
         Some("ssd".into())
@@ -1870,7 +1854,7 @@ pub fn probe_fast_mirror_status(
             Some("inspect".into()),
         )
     } else if rebuilding {
-        let prog = rebuild_progress.as_deref().unwrap_or("in progress");
+        let prog = rebuild.rebuild_progress.as_deref().unwrap_or("in progress");
         (
             Some(format!(
                 "Fast mirror is rebuilding ({prog}); 0 failures tolerated until rebuild finishes."
@@ -1904,8 +1888,7 @@ pub fn probe_fast_mirror_status(
         mounted: mounted_any,
         writable: mounted_rw,
         degraded,
-        rebuilding,
-        rebuild_progress,
+        rebuild,
         failures_tolerated,
         missing_side,
         warning,

@@ -4521,8 +4521,9 @@ fn inventory(
     layout: &super::Layout,
     revision: &super::Revision,
 ) -> Result<Value> {
-    use super::{activation, health, linux};
+    use super::{activation, health, linux, telemetry};
     use enzimos_server_protocol::{Salvage, SmartArea, SmartHealth};
+    let mut used_bytes = Some(0u64);
     let scrubbed = s.scrub_verified(revision)?;
     let present = layout
         .members
@@ -4540,14 +4541,17 @@ fn inventory(
             state.writable &= opts.trim().split(',').any(|o| o == "rw");
             Ok(state)
         };
-        areas.push(inspect().unwrap_or_else(|_| SmartArea {
+        let area = inspect().unwrap_or_else(|_| SmartArea {
             id: a.fs_uuid.clone(),
             preset: a.preset,
             readable: false,
             writable: false,
             redundancy: 0,
             salvage: Salvage::Unknown,
-        }));
+        });
+        used_bytes =
+            telemetry::add_usage(used_bytes, area.readable, &activation::path(id, &a.fs_uuid));
+        areas.push(area);
     }
     // Sample cache faults under the same lock as completion, before reporting
     // whether the corresponding parity home can still accept writes.
@@ -4620,7 +4624,8 @@ fn inventory(
             .filter(|f| f.area == ps.fs_uuid && f.retained_until.is_none())
             .map(|f| f.name.as_str())
             .collect();
-        parity_statuses.push(json!({
+        used_bytes = telemetry::add_usage(used_bytes, is_mounted, &dir);
+        let mut status = json!({
             "homeId": ps.home_id,
             "state": ps.state,
             "mounted": is_mounted,
@@ -4628,7 +4633,13 @@ fn inventory(
             "writable": is_rw && !unresolved_scrub && ps.state == super::records::ParitySetState::Ready,
             "nextAction": next_action,
             "folders": parity_folders,
-        }));
+        });
+        let md = telemetry::md_dir(&super::parity::md_device_path(id, &ps.home_id));
+        let rebuild = telemetry::sample(md.as_deref(), &ps.md_uuid);
+        if let (Some(fields), Value::Object(extra)) = (status.as_object_mut(), json!(rebuild)) {
+            fields.extend(extra);
+        }
+        parity_statuses.push(status);
     }
     let area_missing = layout
         .areas
@@ -4702,6 +4713,13 @@ fn inventory(
         .iter()
         .map(|fm| super::ssd_tier::probe_fast_mirror_status(id, fm, &layout.members))
         .collect();
+    for fm in &fm_statuses {
+        used_bytes = telemetry::add_usage(
+            used_bytes,
+            fm.mounted,
+            &super::ssd_tier::fast_mirror_mount_path(id, &fm.home_id),
+        );
+    }
     let fm_health = if fm_statuses.iter().any(|s| !s.mounted) {
         "offline"
     } else if fm_statuses.iter().any(|s| s.degraded) {
@@ -4721,7 +4739,7 @@ fn inventory(
         "ok"
     };
     Ok(
-        json!({"name":layout.name,"members":layout.members,"retired":layout.retired,"bindings":layout.areas,"paritySets":layout.parity_sets,"writersActive":layout.has_active_writers(),"fastMirrors":layout.fast_mirrors,"fastMirrorStatus":fm_statuses,"fastMirrorHealth":fm_health,"cacheAttachments":layout.cache_attachments,"cacheStatus":cache_statuses,"cacheHealth":cache_health,"paritySetStatus":parity_statuses,"parityHealth":parity_health,"health":health,"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
+        json!({"name":layout.name,"usedBytes":used_bytes,"members":layout.members,"retired":layout.retired,"bindings":layout.areas,"paritySets":layout.parity_sets,"writersActive":layout.has_active_writers(),"fastMirrors":layout.fast_mirrors,"fastMirrorStatus":fm_statuses,"fastMirrorHealth":fm_health,"cacheAttachments":layout.cache_attachments,"cacheStatus":cache_statuses,"cacheHealth":cache_health,"paritySetStatus":parity_statuses,"parityHealth":parity_health,"health":health,"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
     )
 }
 

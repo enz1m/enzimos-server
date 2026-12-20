@@ -32,6 +32,7 @@ mod records;
 mod snapshots;
 pub mod ssd_tier;
 mod store;
+mod telemetry;
 mod topology;
 pub mod workloads;
 pub mod writers;

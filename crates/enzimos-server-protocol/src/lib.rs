@@ -264,6 +264,8 @@ pub struct Disk {
     /// Spun down now; its SMART figures are from before it slept.
     #[serde(default)]
     pub asleep: bool,
+    #[ts(skip)]
+    pub slot: Option<u32>,
 }
 }
 

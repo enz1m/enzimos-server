@@ -735,6 +735,7 @@ mod tests {
                 temperature_celsius: None,
                 power_on_hours: None,
                 asleep: false,
+                slot: None,
             },
             role: DiskRole::Empty,
             by_id: String::new(),

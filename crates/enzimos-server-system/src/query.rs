@@ -129,6 +129,30 @@ pub fn smart_report(name: &str, rotational: bool) -> Value {
     report
 }
 
+fn enclosure_slot(device: &std::path::Path) -> Option<u32> {
+    let mut slot = None;
+    for entry in std::fs::read_dir(device).ok()? {
+        let entry = entry.ok()?;
+        if entry
+            .file_name()
+            .as_encoded_bytes()
+            .starts_with(b"enclosure_device:")
+        {
+            if slot.is_some() {
+                return None;
+            }
+            slot = Some(
+                std::fs::read_to_string(entry.path().join("slot"))
+                    .ok()?
+                    .trim()
+                    .parse()
+                    .ok()?,
+            );
+        }
+    }
+    slot
+}
+
 /// One disk from its `lsblk` entry and `smartctl --json` output.
 pub fn disk(device: &Value, smart: &Value) -> Disk {
     let name = text(&device["name"]);
@@ -149,6 +173,9 @@ pub fn disk(device: &Value, smart: &Value) -> Disk {
     let (health, health_notes) = health(smart);
     Disk {
         id,
+        slot: enclosure_slot(std::path::Path::new(&format!(
+            "/sys/class/block/{name}/device"
+        ))),
         name,
         model,
         serial,
@@ -226,6 +253,21 @@ pub fn health(smart: &Value) -> (DiskHealth, Vec<String>) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_a_unique_enclosure_slot_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let device = dir.path();
+        assert_eq!(super::enclosure_slot(device), None);
+        let link = device.join("enclosure_device:7");
+        std::fs::create_dir(&link).unwrap();
+        std::fs::write(link.join("slot"), "-1").unwrap();
+        assert_eq!(super::enclosure_slot(device), None);
+        std::fs::write(link.join("slot"), "0\n").unwrap();
+        assert_eq!(super::enclosure_slot(device), Some(0));
+        std::fs::create_dir(device.join("enclosure_device:8")).unwrap();
+        assert_eq!(super::enclosure_slot(device), None);
+    }
 
     fn sata(reallocated: u64, passed: bool) -> Value {
         json!({
