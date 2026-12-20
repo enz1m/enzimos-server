@@ -9,7 +9,7 @@ packages=$(realpath "${1:?usage: test-install PACKAGE_DIR ZFS_PACKAGE_DIR}")
 zfs=$(realpath "${2:?usage: test-install PACKAGE_DIR ZFS_PACKAGE_DIR}")
 image=${ENZIMOS_SERVER_TEST_IMAGE:-archlinux:base}
 docker run --rm -v "$packages:/pkgs:ro" -v "$zfs:/zfs:ro" "$image" bash -euo pipefail -c '
-pacman -Sy --noconfirm --needed namcap curl dbus systemd firewalld networkmanager >/dev/null 2>&1
+pacman -Syu --noconfirm --needed namcap curl dbus systemd firewalld networkmanager >/dev/null 2>&1
 check() { printf "%-58s" "$1"; shift; if "$@" >/tmp/out 2>&1; then echo ok; else echo FAILED; cat /tmp/out; exit 1; fi; }
 
 for p in /pkgs/enzimos-*.pkg.tar.zst; do namcap "$p" | grep -E " E: " && { echo "namcap error in $p"; exit 1; } || true; done
