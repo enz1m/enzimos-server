@@ -540,6 +540,9 @@ fn sized(
 fn zfs_row(line: &str) -> Option<SnapshotSize> {
     let mut fields = line.split('\t');
     let (dataset, name) = fields.next()?.split_once('@')?;
+    if super::replication_dataset(dataset) {
+        return None;
+    }
     let created = fields.next()?;
     let at = parse_auto(name).map_or_else(|| created.parse().unwrap_or(0), |(_, t)| t);
     Some(sized(dataset, name, at, fields.next()?.parse().ok()))
@@ -626,6 +629,18 @@ pub fn list(state: &StateFiles, dataset: Option<&str>) -> Vec<SnapshotSize> {
     }
     out.sort_by_key(|s| std::cmp::Reverse(s.snapshot.created_at));
     out
+}
+
+#[test]
+fn local_inventory_excludes_receivers_and_restore_staging() {
+    let rows = [
+        "tank/.enzimos-replica-a/history@copy\t1\t100",
+        "tank/.enzimos-restore-b@copy\t2\t200",
+        "tank/.enzimos-dest-c/child@copy\t3\t300",
+        "tank/photos/history@copy\t4\t400",
+    ];
+    let local: Vec<_> = rows.into_iter().filter_map(zfs_row).collect();
+    assert_eq!(local, [sized("tank/photos/history", "copy", 4, Some(400))]);
 }
 
 #[test]

@@ -215,10 +215,7 @@ pub fn mount_zfs_pool_datasets(pool: &str, children: &[String]) -> Result<(), Re
             if ds.is_empty() || ds == pool {
                 continue;
             }
-            if ds.contains("/.enzimos-replica-")
-                || ds.contains("/.enzimos-restore-")
-                || ds.contains("/.enzimos-dest-")
-            {
+            if super::replication_dataset(ds) {
                 continue;
             }
             if root != "-" && root != pool {

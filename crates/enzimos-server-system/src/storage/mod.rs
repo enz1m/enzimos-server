@@ -154,6 +154,12 @@ pub fn valid_name(name: &str) -> bool {
         && bytes.all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_'))
 }
 
+fn replication_dataset(dataset: &str) -> bool {
+    dataset.contains("/.enzimos-replica-")
+        || dataset.contains("/.enzimos-restore-")
+        || dataset.contains("/.enzimos-dest-")
+}
+
 /// Pool names ZFS keeps for itself: `zpool create` refuses them.
 pub fn reserved_pool_name(name: &str) -> bool {
     ["mirror", "raidz", "draid", "spare"]
