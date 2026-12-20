@@ -1033,6 +1033,38 @@ struct Grants {
 
 const ACCOUNTS: &str = "accounts/revocations";
 impl Store {
+    pub(crate) fn reset_inventory(&self) -> Result<Vec<String>> {
+        self.grants()?;
+        let mut names = Vec::new();
+        for id in self.enrolled_pools()? {
+            require(
+                self.pending_job(&id)?.is_none(),
+                "finish pending Smart Pool work before resetting",
+            )?;
+            if self.history(&id)?.destroyed {
+                continue;
+            }
+            let plan: serde_json::Value = self.journal.single(&format!("pools/{id}/provision"))?;
+            names.push(plan["request"]["name"].as_str().unwrap_or(&id).to_owned());
+        }
+        Ok(names)
+    }
+
+    // The intent ledger survives a root exchange. Replaying a partial pass
+    // skips identities whose durable revocation already removed every grant.
+    pub(crate) fn revoke_all_grants(&mut self) -> Result<()> {
+        let users: BTreeSet<_> = self
+            .grants()?
+            .issued
+            .into_keys()
+            .map(|(uid, _)| uid)
+            .collect();
+        for uid in users {
+            self.revoke(&uid, AccountEvent::Deleted)?;
+        }
+        Ok(())
+    }
+
     fn grants(&self) -> Result<Grants> {
         let mut g = Grants::default();
         self.journal.scan(ACCOUNTS, |change: Change| {

@@ -238,6 +238,24 @@ fn journal_damage_or_missing_reserve_stops_new_work() {
     assert!(s.assemble("../", &d).is_err());
 }
 #[test]
+fn reset_retires_every_grant_even_after_restart() {
+    let (dir, mut s, _, _, _, _) = setup();
+    let folder = nonce().unwrap();
+    let uid = nonce().unwrap();
+    let other = nonce().unwrap();
+    let g = s.issue(&folder, &uid, "user").unwrap();
+    let h = s.issue(&folder, &other, "other").unwrap();
+    s.revoke_all_grants().unwrap();
+    drop(s);
+    let mut s = Store::fixture(dir.path(), false).unwrap();
+    let epoch = s.grant_epoch().unwrap();
+    s.revoke_all_grants().unwrap();
+    assert_eq!(epoch, s.grant_epoch().unwrap());
+    assert!(!s.permits(&folder, &g, Some((&uid, "user"))).unwrap());
+    assert!(!s.permits(&folder, &h, Some((&other, "other"))).unwrap());
+    assert!(s.issue(&folder, &uid, "user").is_err());
+}
+#[test]
 fn grants_require_exact_active_identity_folder_and_unrevoked_epoch() {
     let (dir, mut s, _, _, _, _) = setup();
     let uid = nonce().unwrap();

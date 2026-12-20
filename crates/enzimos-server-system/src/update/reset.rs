@@ -3,6 +3,7 @@ use super::{
     delete_subvolume, refuse, run, state,
 };
 use crate::operation::Refusal;
+use crate::storage::smart_pools::{IntentMount, Store};
 use crate::storage::state::{Durable, StateFiles};
 use serde_json::{Value, json};
 use std::fs;
@@ -40,7 +41,7 @@ fn retain(dir: &Path, keep: &[&str]) -> std::io::Result<()> {
     Ok(())
 }
 
-fn prepare(root: &Path) -> Result<(), Refusal> {
+fn prepare(root: &Path, smart: bool) -> Result<(), Refusal> {
     let api = root.join("var/lib/enzimos-server");
     let system = root.join("var/lib/enzimos-server-system");
     let storage = StateFiles::new(system.join("storage.json"), root.join("run/imports.json"));
@@ -111,10 +112,14 @@ fn prepare(root: &Path) -> Result<(), Refusal> {
     for name in ["passwd-", "shadow-", "group-", "gshadow-"] {
         remove(&root.join("etc").join(name)).map_err(failed)?;
     }
-    fs::write(root.join(MARKER), b"pending").map_err(failed)
+    fs::write(root.join(MARKER), if smart { "smart" } else { "pending" }).map_err(failed)
 }
 
-pub(crate) fn request(hostname: &str, apply: bool) -> Result<Value, Refusal> {
+pub(crate) fn request(
+    hostname: &str,
+    apply: bool,
+    mount: Option<IntentMount>,
+) -> Result<Value, Refusal> {
     if hostname.is_empty()
         || fs::read_to_string("/proc/sys/kernel/hostname")
             .map_err(failed)?
@@ -139,6 +144,11 @@ pub(crate) fn request(hostname: &str, apply: bool) -> Result<Value, Refusal> {
     }
     drop(crate::automation::authority::Guard::open().map_err(failed)?);
     let data = StateFiles::system().durable_checked()?;
+    let smart = mount
+        .clone()
+        .map(|m| Store::review(m)?.reset_inventory())
+        .transpose()?
+        .unwrap_or_default();
     let preview = json!({
         "applied": apply,
         "erased": [
@@ -146,16 +156,17 @@ pub(crate) fn request(hostname: &str, apply: bool) -> Result<Value, Refusal> {
             "SSH and VPN keys, TLS certificates and device pairings",
             "app and virtual machine configuration, automation scripts and credentials",
             "network profiles, time zone, UPS, power and maintenance settings",
-            "share permissions, network exports and remote mount credentials",
+            "share permissions, Smart Pool account grants, network exports and remote mount credentials",
             "custom update source and system restore point"
         ],
         "kept": [
             "server name, installed system, Secure Boot and disk unlock keys",
-            "storage pools, pool keys, datasets, share definitions and data",
+            "storage pools, Smart Pools and their folders, pool keys, datasets, share definitions and data",
             "app data and virtual disks on storage pools",
             "system logs and automation audit history"
         ],
-        "pools": data.pools.iter().map(|p|&p.name).collect::<Vec<_>>(),
+        "smartPools":smart,
+        "pools": data.pools.iter().map(|p|&p.name).chain(smart.iter()).collect::<Vec<_>>(),
         "shares": data.shares.iter().map(|s|&s.name).collect::<Vec<_>>()
     });
     if !apply {
@@ -177,10 +188,8 @@ pub(crate) fn request(hostname: &str, apply: bool) -> Result<Value, Refusal> {
     // Only the snapshot is edited. The signed boot entry always names @, even
     // if power is lost during the exchange.
     let result = (|| {
-        prepare(&staged)?;
+        prepare(&staged, mount.is_some())?;
         run("sync", &[])?;
-        remove(&Path::new(ESP_LINUX).join(RESTORE_IMAGE)).map_err(failed)?;
-        delete_subvolume(&top, RESTORE)?;
         rustix::fs::renameat_with(
             rustix::fs::CWD,
             &staged,
@@ -199,6 +208,9 @@ pub(crate) fn request(hostname: &str, apply: bool) -> Result<Value, Refusal> {
     COMMITTED.store(true, Ordering::Release);
     tracing::warn!("factory reset committed; restarting into setup");
     run("sync", &[])?;
+    if let Err(e) = retire_restore(&top) {
+        tracing::error!(%e,"retrying restore point removal on startup");
+    }
     run(
         "systemd-run",
         &[
@@ -210,6 +222,13 @@ pub(crate) fn request(hostname: &str, apply: bool) -> Result<Value, Refusal> {
     )
     .or_else(|_| run("systemctl", &["--no-block", "reboot"]))?;
     Ok(preview)
+}
+
+// Never retire the fallback until the new @ and cleanup marker are durable.
+fn retire_restore(top: &Top) -> Result<(), Refusal> {
+    remove(&Path::new(ESP_LINUX).join(RESTORE_IMAGE)).map_err(failed)?;
+    run("sync", &[])?;
+    delete_subvolume(top, RESTORE)
 }
 
 fn discard_retired_root() -> Result<(), Refusal> {
@@ -233,12 +252,20 @@ fn discard_retired_root() -> Result<(), Refusal> {
     Ok(())
 }
 
-pub fn finish() -> Result<(), Refusal> {
+pub fn finish(mount: Option<IntentMount>) -> Result<(), Refusal> {
     let marker = Path::new("/").join(MARKER);
     let preparing = state("reset-preparing");
     // Only the exchanged @ carries the cleanup marker. Revoke automation
     // once, before the scheduler or the setup grant can start.
     if marker.try_exists().map_err(failed)? {
+        if current_subvolume().as_deref() != Some(ROOT) {
+            return Err(refuse("reset-pending", "Restart to finish the reset"));
+        }
+        retire_restore(&Top::mount()?)?;
+        if fs::read(&marker).map_err(failed)? == b"smart" {
+            Store::open(mount.ok_or_else(|| failed("Smart Pool ledger unavailable"))?)?
+                .revoke_all_grants()?;
+        }
         let _guard = crate::automation::authority::Guard::open().map_err(failed)?;
         retain(
             Path::new(crate::automation::authority::DIR),
@@ -291,7 +318,8 @@ mod tests {
             "pools":[{"name":"tank","kind":"btrfs","layout":"single","disks":["one"],"datasets":["tank/docs"]}],
             "shares":[{"name":"docs","path":"/srv/pools/tank/docs","source":"tank/docs","readOnly":false,"access":[{"user":"owner","level":"read"}]}]
         })).unwrap()).unwrap();
-        prepare(root).unwrap();
+        prepare(root, true).unwrap();
+        assert_eq!(fs::read(root.join(MARKER)).unwrap(), b"smart");
         let data = StateFiles::new(state, root.join("runtime"))
             .durable_checked()
             .unwrap();

@@ -712,9 +712,10 @@ impl Service {
                 "server-busy: wait for running operations".into(),
             ));
         }
+        let mount = self.smart_mount.clone();
         let result = tokio::task::spawn_blocking(move || {
             let _guard = guard;
-            crate::update::reset::request(&hostname, apply)
+            crate::update::reset::request(&hostname, apply, mount)
         })
         .await
         .map_err(|e| Error::Refused(format!("internal: {e}")))??;

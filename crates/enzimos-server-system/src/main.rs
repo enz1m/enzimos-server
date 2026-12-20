@@ -213,7 +213,7 @@ async fn main() -> ExitCode {
         }
     }
     if state_dir == std::path::Path::new("/var/lib/enzimos-server-system")
-        && let Err(e) = update::reset::finish()
+        && let Err(e) = update::reset::finish(smart_mount.clone())
     {
         tracing::error!(%e,"factory reset cleanup failed");
         return ExitCode::FAILURE;
