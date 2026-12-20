@@ -13,6 +13,7 @@ pub mod dashboard;
 pub mod devices;
 pub mod error;
 pub mod files;
+mod history;
 pub mod network;
 pub mod peers;
 mod random;

@@ -1,0 +1,29 @@
+id = "mosquitto"
+name = "Eclipse Mosquitto"
+version = "fa12172a0513"
+summary = "Run an MQTT broker for sensors and home automation"
+description = "Run an MQTT broker for sensors and home automation. Supply mosquitto.conf with a listener on 1883 and authentication in the configuration share. Use /mosquitto/data for persistence."
+categories = ["home"]
+license = "EPL-2.0"
+homepage = "https://mosquitto.org"
+
+[network]
+lan_ports = [{ service = "server", port = 1883, protocol = "tcp", purpose = "MQTT broker" }]
+
+[storage.data]
+kind = "data"
+access = "rw"
+label = "Application data"
+
+[storage.settings]
+kind = "share"
+access = "ro"
+label = "Private configuration folder"
+
+[services.server]
+image = "docker.io/library/eclipse-mosquitto:2@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4"
+user = "{{uid}}:{{gid}}"
+mounts = [
+  { storage = "data", target = "/mosquitto/data" },
+  { storage = "settings", read_only = true, target = "/mosquitto/config" },
+]

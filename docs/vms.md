@@ -68,7 +68,17 @@ start.
 
 The ISO library is the dataset `POOL/vm-library`, mounted at
 `/srv/vm-library` for the API, which writes uploads and downloads into it.
-GPU option ROMs are in its `vbios/` folder.
+GPU option ROMs are in its `vbios/` folder. Only the API account lists the
+library. The VM group may traverse it to open named files (0710). When the
+API prepares a NoCloud seed, the system service tightens existing library
+permissions before publishing the ISO as `libvirt-qemu` (0600).
+
+Disk imports share the library's 32 GiB transfer ceiling. The worker checks
+the size again before hashing the input. Inspection has 30 seconds and a
+1 MiB output limit. The virtual disk must fit the first managed volume.
+Conversion has two hours. Both deadlines allow five seconds for termination
+before a forced stop. Failure discards the staged VM and leaves the source
+in the library.
 
 ## Privileges
 

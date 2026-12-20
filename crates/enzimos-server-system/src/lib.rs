@@ -16,6 +16,7 @@ mod cloud;
 pub mod config_backup;
 pub mod diagnostics;
 pub mod files;
+mod hardware;
 pub mod network;
 pub mod operation;
 pub mod power;

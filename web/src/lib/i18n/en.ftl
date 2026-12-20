@@ -1900,12 +1900,12 @@ vms-description = { $count ->
    *[other] { $running } of { $count } running
 }
 vms-machines = Machines
-vms-library = ISO library
+vms-library = Image library
 vms-new = New VM
 vms-unavailable = Virtual machines are unavailable
 vms-no-kvm = This server can’t run virtual machines
 vms-none = No virtual machines yet
-vms-none-hint = Create one from an installer image in the ISO library.
+vms-none-hint = Start with an installer or import a disk image.
 vms-need-pool = Virtual machines live on a pool. Create a pool first.
 vms-jobs = In progress
 vms-templates = Templates
@@ -2132,7 +2132,7 @@ vm-pci-group = IOMMU group { $id }
 vm-pci-no-group = Not in an IOMMU group
 vm-pci-rom = Option ROM (vBIOS)
 vm-pci-rom-none = The card’s own
-vm-pci-rom-hint = Some GPUs need a ROM file to start in a VM. Upload ROMs in the ISO library.
+vm-pci-rom-hint = Some GPUs need a ROM file to start in a VM. Upload ROMs in the image library.
 pci-kind-gpu = GPU
 pci-kind-audio = Audio
 pci-kind-usb = USB controller
@@ -2287,11 +2287,11 @@ vm-create-step-cpu = Processor and memory
 vm-create-step-storage = Disk
 vm-create-step-network = Network
 vm-create-no-pool = Create a pool first: virtual machines live on a pool.
-vm-create-no-library = Add installer images to the ISO library first, or create the VM with an empty drive.
-vm-library-open = Open the ISO library
+vm-create-no-library = Add an installer or disk image to the library first, or create the VM with an empty drive.
+vm-library-open = Open the image library
 vm-create-iso = Installer image
 vm-create-no-iso = None (empty drive)
-vm-create-iso-hint = From the ISO library.
+vm-create-iso-hint = From the image library.
 vm-iso-downloading-name = { $name } (downloading)
 vm-create-drivers-offer = Windows needs the VirtIO drivers for fast disks and networking.
 vm-create-drivers-download = Download them
@@ -2304,29 +2304,29 @@ vm-create-review = Create { $name }?
 vm-create-confirm = Create VM
 vm-created = { $name } was created
 
-## ISO library
+## Image library
 
-vm-lib-title = ISO library
-vm-lib-setup-title = Set up the ISO library
-vm-lib-setup-hint = Installer images and GPU ROMs are kept in a dataset on a pool.
+vm-lib-title = Image library
+vm-lib-setup-title = Set up the image library
+vm-lib-setup-hint = Disk images, installers and GPU ROMs are kept in a dataset on a pool.
 vm-lib-need-pool = Create a pool first.
 vm-lib-setup = Set up
 vm-lib-setup-pool-hint = The library is the dataset vm-library on this pool.
-vm-lib-ready = The ISO library is ready
+vm-lib-ready = The image library is ready
 vm-lib-images = { $count ->
-    [0] Installer images
-    [one] 1 installer image
-   *[other] { $count } installer images
+    [0] Library images
+    [one] 1 library image
+   *[other] { $count } library images
 }
 vm-lib-description = Kept in { $dataset }
 vm-lib-empty = The library is empty
-vm-lib-empty-hint = Upload an ISO from this computer or download one by its address.
-vm-lib-upload = Upload ISO
+vm-lib-empty-hint = Upload or download an ISO, QCOW2, VMDK, VHDX or raw disk image.
+vm-lib-upload = Upload image
 vm-lib-download = Download
 vm-lib-download-title = Download an ISO
 vm-lib-url = Address
 vm-lib-file-name = Save as
-vm-lib-file-name-hint = Letters, digits, dots and dashes, ending in .iso.
+vm-lib-file-name-hint = Use .iso, .qcow2, .vmdk, .vhdx, .img or .raw.
 vm-lib-sha = Expected SHA-256 (optional)
 vm-lib-sha-hint = From the download page. The download fails if the image differs.
 vm-lib-progress = { $received } of { $total }
@@ -2336,7 +2336,7 @@ vm-lib-failed = Failed
 vm-lib-uploading = Uploading: { $sent } of { $total }
 vm-lib-uploaded = { $name } was added
 vm-lib-upload-failed = { $name } wasn’t added
-vm-lib-iso-invalid-name = { $name } isn’t an .iso file name the library accepts
+vm-lib-iso-invalid-name = { $name } isn’t an image name the library accepts
 vm-lib-rom-invalid-name = { $name } isn’t a .rom file
 vm-lib-source = From
 vm-lib-roms = { $count ->

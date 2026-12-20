@@ -126,6 +126,7 @@ export const isoLibrary: IsoLibrary = {
   dataset: "tank/vm-library",
   freeBytes: 2_310_000_000_000,
   images: [
+    { name: "linux-cloud.qcow2", sizeBytes: 638_000_000, sha256: "9".repeat(64), addedAt: now - 86400, source: "upload", usedBy: [] },
     { name: "Win11_25H2_English_x64.iso", sizeBytes: 7_890_000_000, sha256: "d141f6030fed50f75e2b03e1eb2e53646c4b21e5386047cb860af5223f102a32", addedAt: now - 30 * 86400, source: "upload", usedBy: ["win11"] },
     { name: "virtio-win.iso", sizeBytes: 753_000_000, sha256: "57b0f6dc8dc92dc2ae8621f8b1bfbd8a873de9bedc788c4c4b305ea28acc77cd", addedAt: now - 30 * 86400, source: "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso", usedBy: ["win11"] },
     { name: "debian-13.2.0-amd64-netinst.iso", sizeBytes: 784_000_000, sha256: "677c4d57aa034dc192b5191870141057574c1b05df2b9569c0ee08aa4e32125d", addedAt: now - 9 * 86400, source: "https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/debian-13.2.0-amd64-netinst.iso", usedBy: [] },

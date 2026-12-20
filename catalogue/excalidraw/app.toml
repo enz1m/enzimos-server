@@ -1,0 +1,16 @@
+id = "excalidraw"
+name = "Excalidraw"
+version = "f7ee194addd6"
+summary = "Sketch on a virtual whiteboard and export drawings"
+description = "Sketch on a virtual whiteboard and export drawings. Drawings live in browser storage. Export a copy before clearing your site data."
+categories = ["productivity"]
+license = "MIT"
+homepage = "https://excalidraw.com"
+
+[web]
+service = "server"
+port = 80
+
+[services.server]
+image = "docker.io/excalidraw/excalidraw:latest@sha256:f7ee194addd607bf831d2af0f0a34463dd4225e426cf35199ef0b12a803398e9"
+capabilities = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"]

@@ -236,10 +236,103 @@ pub fn verify(config: &mut VmConfig) -> Result<bool, Refusal> {
     Ok(changed)
 }
 
+/// Only the API account lists the library. QEMU can traverse it to open
+/// a named disk, and only its account can read a generated seed.
+pub(crate) fn publish_seed(name: &str, bytes: &[u8]) -> Result<(), Refusal> {
+    let account = |user: &str| {
+        nix::unistd::User::from_name(user)
+            .ok()
+            .flatten()
+            .map(|u| u.uid.as_raw())
+            .ok_or_else(|| Refusal("user-not-found", user.into()))
+    };
+    let dir = Path::new(LIBRARY_PATH);
+    if !dir
+        .join(enzimos_server_vms::layout::LIBRARY_MARKER)
+        .is_file()
+    {
+        return Err(Refusal(
+            "not-found",
+            "Set up the image library first.".into(),
+        ));
+    }
+    store_seed(
+        dir,
+        name,
+        bytes,
+        account("enzimos-server")?,
+        account("libvirt-qemu")?,
+        super::trust::vm_group()?,
+    )
+    .map_err(|e| {
+        Refusal(
+            "state-write-failed",
+            format!("Cannot publish private seed: {e}"),
+        )
+    })
+}
+
+fn store_seed(
+    dir: &Path,
+    name: &str,
+    bytes: &[u8],
+    api: u32,
+    qemu: u32,
+    group: u32,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, fchown};
+    if !name
+        .strip_prefix("seed-")
+        .and_then(|v| v.strip_suffix(".iso"))
+        .is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        || bytes.is_empty()
+        || bytes.len() > 2 * 1024 * 1024
+    {
+        return Err(std::io::Error::other("Invalid seed"));
+    }
+    let folder = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(dir)?;
+    if folder.metadata()?.uid() != api {
+        return Err(std::io::Error::other("Unexpected library owner"));
+    }
+    // Also tighten libraries created before private seeds were supported.
+    fchown(&folder, None, Some(group))?;
+    folder.set_permissions(std::fs::Permissions::from_mode(0o710))?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.as_file()
+        .set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    tmp.write_all(bytes)?;
+    fchown(tmp.as_file(), Some(qemu), Some(group))?;
+    tmp.as_file().sync_all()?;
+    tmp.persist_noclobber(dir.join(name))?;
+    folder.sync_all()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    #[ignore = "requires isolated root accounts"]
+    fn guest_private_seed() {
+        use std::os::unix::fs::MetadataExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::os::unix::fs::chown(dir, Some(200), Some(200)).unwrap();
+        let name = "seed-0123456789abcdef0123456789abcdef.iso";
+        store_seed(dir, name, b"private", 200, 201, 202).unwrap();
+        let m = dir.metadata().unwrap();
+        assert_eq!((m.uid(), m.gid(), m.mode() & 0o777), (200, 202, 0o710));
+        let m = dir.join(name).metadata().unwrap();
+        assert_eq!((m.uid(), m.gid(), m.mode() & 0o777), (201, 202, 0o600));
+        assert!(store_seed(dir, name, b"replacement", 200, 201, 202).is_err());
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
+        assert_eq!(std::fs::read(dir.join(name)).unwrap(), b"private");
+        assert!(store_seed(dir, "../seed.iso", b"a", 200, 201, 202).is_err());
+    }
     #[test]
     fn hashes_follow_the_file_not_the_name() {
         let dir = tempfile::tempdir().unwrap();

@@ -1,0 +1,29 @@
+id = "registry"
+name = "Distribution Registry"
+version = "a3d8aaa63ed8"
+summary = "Store container images for development on a trusted LAN"
+description = "Store container images for development on a trusted LAN. Requires a private configuration share with config.yml, TLS and authentication on port 5000. Store images in /var/lib/registry."
+categories = ["development"]
+license = "Apache-2.0"
+homepage = "https://distribution.github.io/distribution/"
+
+[network]
+lan_ports = [{ service = "server", port = 5000, protocol = "tcp", purpose = "Authenticated container registry" }]
+
+[storage.data]
+kind = "data"
+access = "rw"
+label = "Application data"
+
+[storage.settings]
+kind = "share"
+access = "ro"
+label = "Private configuration folder"
+
+[services.server]
+image = "docker.io/library/registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
+user = "{{uid}}:{{gid}}"
+mounts = [
+  { storage = "data", target = "/var/lib/registry" },
+  { storage = "settings", read_only = true, target = "/etc/docker/registry" },
+]

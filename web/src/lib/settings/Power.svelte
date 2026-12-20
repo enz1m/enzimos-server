@@ -8,6 +8,7 @@
   import { describe, describeOperationError } from "../errors";
   import { t } from "../i18n";
   import { Badge, Button, Icon, Row, Section, Select, showToast } from "../ui";
+  import Hardware from "./Hardware.svelte";
   import UpsDialog from "./UpsDialog.svelte";
 
   let {
@@ -173,6 +174,8 @@
     {/if}
   {/if}
 </Section>
+
+<Hardware />
 
 {#if ups}
   <UpsDialog bind:open={upsOpen} overview={ups} {loadDevices} save={saveUps} {server} onsaved={refreshUps} />

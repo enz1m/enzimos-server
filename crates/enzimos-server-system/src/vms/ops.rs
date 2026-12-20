@@ -351,9 +351,16 @@ impl Provider for VmCreate {
         vms.usb_problem(&config.usb)?;
         media::bind_drives(&mut config.cdroms, &[])?;
         let paths = VmPaths::new(kind, &config.pool, &config.name);
+        let import = super::import::plan(&params["import"], &config)?;
+        if let Some(file) = import["name"].as_str() {
+            warnings.push(format!(
+                "Import {file} into the first disk. The library copy is retained."
+            ));
+        }
         let mut commands = paths.create_commands(&config.disks, true);
         commands.extend(firmware_commands(&config, &paths));
         Ok(json!({
+            "import": import,
             "vm": { "name": config.name, "action": "create", "pool": config.pool },
             "config": config,
             "changes": summary(&config),
@@ -376,6 +383,10 @@ impl Provider for VmCreate {
                     "vm-create-failed",
                     &stage.create_commands(&config.disks, true),
                 )?;
+                if !plan["import"].is_null() {
+                    progress("importing");
+                    super::import::run(&plan["import"], &config, stage)?;
+                }
                 run_all("vm-create-failed", &firmware_commands(&config, stage))?;
                 if config.firmware == VmFirmware::UefiSecureBoot {
                     verify_secure_boot(stage)?;
@@ -2268,11 +2279,22 @@ impl Provider for VmLibrarySetup {
             for sub in ["", "vbios", ".transfers", ".meta"] {
                 let dir = Path::new(LIBRARY_PATH).join(sub);
                 std::fs::create_dir_all(&dir).map_err(fail)?;
-                std::os::unix::fs::chown(&dir, Some(user.uid.as_raw()), Some(user.gid.as_raw()))
+                let group = if sub.is_empty() {
+                    trust::vm_group()?
+                } else {
+                    user.gid.as_raw()
+                };
+                std::os::unix::fs::chown(&dir, Some(user.uid.as_raw()), Some(group))
                     .map_err(fail)?;
                 use std::os::unix::fs::PermissionsExt;
-                // QEMU reads images as its own account; the files are not secret.
-                let mode = if sub.starts_with('.') { 0o700 } else { 0o755 };
+                // QEMU traverses the library by name. Transfer and metadata directories stay private.
+                let mode = if sub.is_empty() {
+                    0o710
+                } else if sub.starts_with('.') {
+                    0o700
+                } else {
+                    0o755
+                };
                 std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode))
                     .map_err(fail)?;
             }

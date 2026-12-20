@@ -10,10 +10,42 @@ use enzimos_server_system::apps::catalogue::{
 #[test]
 fn the_installed_catalogue_loads_every_app_with_its_logo() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../catalogue");
+    let errors: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|d| d.path().join("app.toml"))
+        .filter(|p| p.is_file())
+        .filter_map(|p| {
+            enzimos_server_apps::catalogue::entry(&std::fs::read(&p).unwrap(), None)
+                .err()
+                .map(|e| format!("{}: {e}", p.display()))
+        })
+        .collect();
+    assert!(errors.is_empty(), "{errors:#?}");
     let catalogue = local_catalogue(&dir).expect("catalogue");
     // The apps the store must offer: an empty or partly missing catalogue
     // fails here, not only a broken one.
     for id in [
+        "calibre-web",
+        "changedetection",
+        "cloudflared",
+        "deluge",
+        "drawio",
+        "excalidraw",
+        "freshrss",
+        "gotify",
+        "heimdall",
+        "it-tools",
+        "jackett",
+        "lidarr",
+        "mosquitto",
+        "nzbget",
+        "pyload-ng",
+        "registry",
+        "sabnzbd",
+        "thelounge",
+        "transmission",
+        "zigbee2mqtt",
         "actual-budget",
         "adguard-home",
         "audiobookshelf",

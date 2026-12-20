@@ -20,6 +20,8 @@ pub enum Call {
     Mounts(MountRequest),
     AppBackup(Value),
     CloudBackup(CloudRequest),
+    Hardware(CloudRequest),
+    PublishSeed(String, SeedBytes),
     Replication {
         scope: String,
         identity: String,
@@ -370,6 +372,8 @@ impl SystemClient for BusSystem {
                 Call::Ssh(request) => proxy.ssh(&request.to_string()).await,
                 Call::Mounts(request) => proxy.mounts(&request.0.to_string()).await,
                 Call::CloudBackup(request) => proxy.cloud_backup(&request.0.to_string()).await,
+                Call::PublishSeed(name, bytes) => proxy.publish_seed(&name, &bytes.0).await,
+                Call::Hardware(request) => proxy.hardware(&request.0.to_string()).await,
                 Call::AppBackup(request) => proxy.app_backup(&request.to_string()).await,
                 Call::Replication {
                     scope,
@@ -528,6 +532,8 @@ impl SystemClient for FixedSystem {
             Call::Ssh(_) => "ssh".into(),
             Call::Mounts(_) => "mounts".into(),
             Call::CloudBackup(_) => "cloud-backup".into(),
+            Call::PublishSeed(..) => "publish-seed".into(),
+            Call::Hardware(_) => "hardware".into(),
             Call::AppBackup(_) => "app-backup".into(),
             Call::Replication { .. } => "replication".into(),
             Call::Automation { .. } => "automation".into(),
@@ -605,5 +611,13 @@ pub struct CloudRequest(pub(crate) Value);
 impl std::fmt::Debug for CloudRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("[private cloud backup request]")
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub struct SeedBytes(pub(crate) Vec<u8>);
+impl std::fmt::Debug for SeedBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<private seed>")
     }
 }

@@ -95,7 +95,7 @@
   const vcpus = $derived(int(f.sockets) * int(f.cores) * int(f.threads));
   const lanInterfaces = $derived(host.interfaces.filter((i) => i.kind === "ethernet"));
   const bridges = $derived(host.interfaces.filter((i) => i.kind === "bridge"));
-  const isos = $derived((library?.images ?? []).map((i) => i.name).concat((library?.transfers ?? []).map((x) => x.name)));
+  const isos = $derived((library?.images ?? []).map((i) => i.name).concat((library?.transfers ?? []).map((x) => x.name)).filter(name => /\.iso$/i.test(name)));
   const nextDiskId = $derived.by(() => {
     for (let n = 0; ; n++) if (!config.disks.some((d) => d.id === `disk${n}`)) return `disk${n}`;
   });

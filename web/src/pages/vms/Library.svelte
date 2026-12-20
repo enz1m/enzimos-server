@@ -2,6 +2,7 @@
   // Installer images and GPU option ROMs, on a pool dataset the dashboard
   // writes into. Every image shows the SHA-256 the server computed.
   import { onMount } from "svelte";
+  import { request } from "../../lib/api/client";
   import type { IsoImage } from "../../lib/api/generated/IsoImage";
   import type { IsoLibrary } from "../../lib/api/generated/IsoLibrary";
   import { describe } from "../../lib/errors";
@@ -13,6 +14,19 @@
   import "../../lib/vms/vms.css";
 
   let { library, pools, onchanged }: { library: IsoLibrary | null; pools: string[]; onchanged: () => void } = $props();
+  let seedOpen = $state(false), user = $state(""), key = $state(""), making = $state(false);
+  async function seed() {
+    making = true;
+    try {
+      const image = await request<IsoImage>("POST", "/vms/seed", { user, key });
+      showToast("success", image.name + " added. Attach it as the installer ISO.");
+      key = "";
+      seedOpen = false;
+      onchanged();
+    } catch (e) {
+      showToast("error", "Could not create seed", describe(e));
+    } finally { making = false; }
+  }
   let setupOpen = $state(false);
   let pool = $state("");
   let downloadOpen = $state(false);
@@ -25,7 +39,7 @@
   let removing = $state<{ image: IsoImage; rom: boolean } | null>(null);
   let input = $state<HTMLInputElement>();
   let romInput = $state<HTMLInputElement>();
-  const ISO = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,123}\.(iso|ISO)$/;
+  const ISO = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,123}\.(iso|raw|img|qcow2|vmdk|vhdx)$/i;
 
   // Transfers advance on the server; follow them while any runs.
   onMount(() => {
@@ -134,10 +148,18 @@
       </div>
     {/each}
     <div class="vm-footer">
-      <input bind:this={input} type="file" accept=".iso" multiple hidden onchange={(e) => { upload(e.currentTarget.files); e.currentTarget.value = ""; }} />
+      <Button variant="ghost" onclick={() => seedOpen = !seedOpen}>Cloud-init seed</Button>
+      <input bind:this={input} type="file" accept=".iso,.raw,.img,.qcow2,.vmdk,.vhdx" multiple hidden onchange={(e) => { upload(e.currentTarget.files); e.currentTarget.value = ""; }} />
       <Button variant="ghost" icon="download" onclick={() => { url = ""; fileName = ""; sha = ""; downloadError = ""; downloadOpen = true; }}>{t("vm-lib-download-from")}</Button>
       <Button variant="ghost" icon="plus" onclick={() => input?.click()}>{t("vm-lib-upload")}</Button>
     </div>
+    {#if seedOpen}
+      <div class="vm-form pad">
+        <TextField label="Linux username" bind:value={user} hint="Creates an account with passwordless sudo on a cloud-ready guest." />
+        <TextField label="SSH public key" placeholder="ssh-ed25519 …" bind:value={key} />
+        <Button disabled={making || !user || !key} onclick={seed}>Create NoCloud ISO</Button>
+      </div>
+    {/if}
   </Section>
 
   <Section title={t("vm-lib-roms", { count: library.roms.length })} description={t("vm-lib-roms-hint")}>

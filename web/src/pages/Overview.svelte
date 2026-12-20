@@ -12,6 +12,7 @@
   import ChangeDialog from "../lib/storage/ChangeDialog.svelte";
   import { Badge, Button, IconButton, Meter, PageHeader, Row, Section, Sparkline, Stat } from "../lib/ui";
   import Workloads from "../lib/vms/Workloads.svelte";
+  import History from "../lib/settings/History.svelte";
   import Sensors from "../lib/settings/Sensors.svelte";
 
   let {
@@ -131,7 +132,7 @@
   {/if}
 </div>
 
-{#if admin}<Sensors {disks} />{/if}
+{#if admin}<History /><Sensors {disks} />{/if}
 
 {#if apps && apps.length}
   <Section title={t("overview-apps")}>

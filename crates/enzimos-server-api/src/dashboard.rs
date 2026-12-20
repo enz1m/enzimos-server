@@ -52,6 +52,8 @@ pub enum Update {
 
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .route("/history", get(crate::history::query))
+        .route("/settings/hardware", post(crate::history::hardware))
         .route("/events", get(events))
         .route("/notifications", get(list_notifications))
         .route("/notifications/read", post(read_notifications))
@@ -427,6 +429,7 @@ fn cache_owner(status: &serde_json::Value, disk_id: &str) -> Option<String> {
 /// quietly unless it already needs attention.
 pub async fn check_disks(state: &AppState) -> Result<()> {
     let disks = fetch_disks(state).await?;
+    crate::history::temperatures(state, &disks).await;
     check_temperatures(state, &disks).await;
     let inventory = if disks
         .iter()
@@ -666,6 +669,7 @@ pub fn spawn_background(state: AppState) {
     let stats_state = state.clone();
     tokio::spawn(async move {
         let mut sampler = Sampler::default();
+        let mut history = crate::history::Collector::default();
         let mut interval = tokio::time::interval(STATS_INTERVAL);
         loop {
             interval.tick().await;
@@ -673,6 +677,7 @@ pub fn spawn_background(state: AppState) {
             let Ok(reading) = reading else { continue };
             let stats = sampler.sample(&reading, std::time::Instant::now());
             *stats_state.latest_stats.lock().expect("stats lock") = Some(stats.clone());
+            history.sample(&stats_state, &stats).await;
             let _ = stats_state.updates.send(Update::Stats(stats));
         }
     });

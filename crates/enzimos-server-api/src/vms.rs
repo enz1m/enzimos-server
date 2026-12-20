@@ -21,7 +21,7 @@ use enzimos_server_protocol::{
     Role, VmConfig, VmDetails, VmHost, VmOs, VmStats, VmsOverview, Workload, Workloads,
 };
 use enzimos_server_vms::layout::{LIBRARY_MARKER, LIBRARY_PATH};
-use enzimos_server_vms::names::{valid_iso_name, valid_vm_name};
+use enzimos_server_vms::names::{disk_format, valid_iso_name, valid_vm_name};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -45,6 +45,7 @@ pub fn routes() -> Router<AppState> {
         .route("/vms/host", get(host))
         .route("/vms/presets", get(presets))
         .route("/vms/library", get(library))
+        .route("/vms/seed", post(seed))
         .route("/vms/library/downloads", post(download))
         .route(
             "/vms/library/vbios/{file}",
@@ -411,7 +412,7 @@ pub fn library_dir() -> PathBuf {
 }
 
 /// The largest image the library takes, and how long a transfer may run.
-pub const MAX_IMAGE: u64 = 32 << 30;
+pub const MAX_IMAGE: u64 = enzimos_server_vms::layout::MAX_IMAGE_BYTES;
 const MAX_TRANSFER_SECONDS: u64 = 6 * 3600;
 /// Transfers at the same time.
 const MAX_TRANSFERS: usize = 2;
@@ -590,7 +591,10 @@ fn images_in(dir: &Path, folder: &Path, ext: &str) -> Vec<IsoImage> {
             rd.flatten()
                 .filter_map(|e| {
                     let name = e.file_name().into_string().ok()?;
-                    if name.starts_with('.') || !name.to_ascii_lowercase().ends_with(ext) {
+                    if name.starts_with('.')
+                        || !(name.to_ascii_lowercase().ends_with(ext)
+                            || (ext == ".iso" && disk_format(&name).is_some()))
+                    {
                         return None;
                     }
                     let meta = e.metadata().ok()?;
@@ -731,6 +735,151 @@ fn open_partial(dir: &Path, name: &str, transfer: &str) -> Result<(Partial, std:
     Ok((guard, file))
 }
 
+fn cloud_user(user: &str, key: &str) -> Result<String> {
+    let bad = || {
+        Error::bad_request(
+            "request-invalid",
+            "Use a Linux user name and an Ed25519 public key.",
+        )
+    };
+    if user.is_empty()
+        || user.len() > 32
+        || !user.as_bytes()[0].is_ascii_lowercase()
+        || !user
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+    {
+        return Err(bad());
+    }
+    let mut parts = key.split_whitespace();
+    if parts.next() != Some("ssh-ed25519") {
+        return Err(bad());
+    }
+    let data = parts.next().ok_or_else(bad)?;
+    let bytes = data_encoding::BASE64
+        .decode(data.as_bytes())
+        .map_err(|_| bad())?;
+    if bytes.len() != 51 || !bytes.starts_with(b"\0\0\0\x0bssh-ed25519\0\0\0\x20") {
+        return Err(bad());
+    }
+    Ok(format!(
+        "#cloud-config\nssh_pwauth: false\nusers:\n  - name: '{user}'\n    lock_passwd: true\n    sudo: 'ALL=(ALL) NOPASSWD:ALL'\n    ssh_authorized_keys:\n      - ssh-ed25519 {data}\n"
+    ))
+}
+fn make_seed(dir: &Path, user_data: String) -> std::io::Result<(String, Vec<u8>)> {
+    let temp = tempfile::tempdir_in(dir.join(".transfers"))?;
+    let id = hex(&random::bytes::<16>());
+    let name = format!("seed-{id}.iso");
+    std::fs::write(temp.path().join("user-data"), user_data)?;
+    std::fs::write(
+        temp.path().join("meta-data"),
+        format!("instance-id: {id}\n"),
+    )?;
+    let result = std::process::Command::new("xorriso")
+        .current_dir(temp.path())
+        .args([
+            "-as",
+            "mkisofs",
+            "-V",
+            "cidata",
+            "-J",
+            "-r",
+            "-o",
+            "seed.iso",
+            "user-data",
+            "meta-data",
+        ])
+        .output()?;
+    if !result.status.success() {
+        return Err(std::io::Error::other("Could not build cloud-init media"));
+    }
+    let path = temp.path().join("seed.iso");
+    Ok((name, std::fs::read(path)?))
+}
+async fn seed(
+    State(state): State<AppState>,
+    Admin(admin): Admin,
+    Client(client): Client,
+    Json(v): Json<Value>,
+) -> Result<Json<IsoImage>> {
+    let dir = library_dir();
+    require_library(&dir)?;
+    let data = cloud_user(
+        v["user"].as_str().unwrap_or_default(),
+        v["key"].as_str().unwrap_or_default(),
+    )?;
+    let now = state.now();
+    let folder = dir.clone();
+    let (name, bytes) = tokio::task::spawn_blocking(move || make_seed(&folder, data))
+        .await
+        .map_err(Error::internal)?
+        .map_err(Error::internal)?;
+    let sha256 = hex(&Sha256::digest(&bytes));
+    state
+        .system
+        .call(Call::PublishSeed(
+            name.clone(),
+            crate::system::SeedBytes(bytes),
+        ))
+        .await?;
+    if let Err(e) = write_meta(
+        &dir,
+        &name,
+        &Meta {
+            sha256,
+            added_at: now,
+            source: String::new(),
+            transfer: random::token(),
+        },
+    ) {
+        let _ = std::fs::remove_file(dir.join(&name));
+        return Err(Error::internal(e));
+    }
+    let iso = image(&dir, &name);
+    audit(&state, Some(admin.account.name), "vm-seed", client, "ok").await;
+    Ok(Json(iso))
+}
+
+#[cfg(test)]
+mod seed_tests {
+    use super::*;
+    #[test]
+    fn seed_validation() {
+        assert!(cloud_user("bad\nuser", "ssh-ed25519 foo").is_err());
+        assert!(cloud_user("user", "ssh-ed25519 foo").is_err());
+        let mut bytes = b"\0\0\0\x0bssh-ed25519\0\0\0\x20".to_vec();
+        bytes.extend([42; 32]);
+        let data = cloud_user(
+            "user",
+            &format!(
+                "ssh-ed25519 {} comment\nunsafe",
+                data_encoding::BASE64.encode(&bytes)
+            ),
+        )
+        .unwrap();
+        assert!(!data.contains("unsafe"));
+    }
+    #[test]
+    #[ignore = "requires xorriso in guest"]
+    fn guest_seed() {
+        let t = tempfile::tempdir().unwrap();
+        for name in [".transfers", ".meta"] {
+            std::fs::create_dir(t.path().join(name)).unwrap();
+        }
+        let (name, bytes) = make_seed(t.path(), "#cloud-config\n".into()).unwrap();
+        assert!(!t.path().join(name).exists());
+        assert_eq!(
+            std::fs::read_dir(t.path().join(".transfers"))
+                .unwrap()
+                .count(),
+            0
+        );
+        for s in ["cidata", "instance-id:", "#cloud-config"] {
+            assert!(bytes.windows(s.len()).any(|w| w == s.as_bytes()));
+        }
+    }
+}
+
 /// `PUT /vms/library/{file}.iso`: streams the body to the library,
 /// hashing it on the way, within the space reserved for it.
 async fn upload_iso(
@@ -741,10 +890,10 @@ async fn upload_iso(
     headers: HeaderMap,
     body: Body,
 ) -> Result<Json<IsoImage>> {
-    if !valid_iso_name(&file) {
+    if !valid_iso_name(&file) && disk_format(&file).is_none() {
         return Err(Error::bad_request(
             "request-invalid",
-            "ISO names end in .iso and use letters, digits, ., -, _ and +",
+            "Use an ISO, QCOW2, VMDK, VHDX, raw or img filename.",
         ));
     }
     let dir = library_dir();
@@ -983,7 +1132,7 @@ async fn remove_iso(
     Client(client): Client,
     UrlPath(file): UrlPath<String>,
 ) -> Result<StatusCode> {
-    if !valid_iso_name(&file) {
+    if !valid_iso_name(&file) && disk_format(&file).is_none() {
         return Err(Error::bad_request("request-invalid", "not an ISO name"));
     }
     remove(&state, signed_in.account.name, client, "iso", file).await
@@ -1110,10 +1259,10 @@ async fn download(
     resolve_hop(&url)
         .await
         .map_err(|why| Error::bad_request("url-refused", why))?;
-    if !valid_iso_name(&req.name) {
+    if !valid_iso_name(&req.name) && disk_format(&req.name).is_none() {
         return Err(Error::bad_request(
             "request-invalid",
-            "ISO names end in .iso and use letters, digits, ., -, _ and +",
+            "Use an ISO, QCOW2, VMDK, VHDX, raw or img filename.",
         ));
     }
     if !valid_sha256(&req.sha256) {

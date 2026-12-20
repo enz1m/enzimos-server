@@ -1,0 +1,25 @@
+id = "heimdall"
+name = "Heimdall"
+version = "172e2b8aee7f"
+summary = "Build a personal start page with shortcuts to local services"
+description = "Build a personal start page with shortcuts to local services. Complete setup on a trusted network before sharing access. Change any default password at first sign-in."
+categories = ["home"]
+license = "MIT"
+homepage = "https://heimdall.site"
+
+[web]
+service = "server"
+port = 80
+
+[storage.data]
+kind = "data"
+access = "rw"
+label = "Settings and database"
+
+[services.server]
+image = "lscr.io/linuxserver/heimdall:latest@sha256:172e2b8aee7f439594e63ac324c09bff61cb1aa1a5b0cd769392d89a56f9ab99"
+capabilities = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "KILL", "SETGID", "SETUID"]
+environment = { PUID = "{{uid}}", PGID = "{{gid}}", TZ = "{{time_zone}}" }
+mounts = [
+  { storage = "data", target = "/config" },
+]

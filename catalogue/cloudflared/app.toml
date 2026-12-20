@@ -1,0 +1,21 @@
+id = "cloudflared"
+name = "Cloudflare Tunnel"
+version = "1984c699f486"
+summary = "Connect a locally managed tunnel to Cloudflare"
+description = "Connect a locally managed tunnel to Cloudflare. Provide config.yml and a tunnel credentials file under /etc/cloudflared in a private read-only share. Route only the services you intend to publish."
+categories = ["network"]
+license = "Apache-2.0"
+homepage = "https://github.com/cloudflare/cloudflared"
+
+[storage.settings]
+kind = "share"
+access = "ro"
+label = "Private configuration folder"
+
+[services.server]
+image = "docker.io/cloudflare/cloudflared:latest@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4"
+user = "{{uid}}:{{gid}}"
+command = ["tunnel", "--no-autoupdate", "--config", "/etc/cloudflared/config.yml", "run"]
+mounts = [
+  { storage = "settings", read_only = true, target = "/etc/cloudflared" },
+]

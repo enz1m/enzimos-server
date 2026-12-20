@@ -15,6 +15,8 @@ use enzimos_server_protocol::{PoolKind, VmDisk, VmDiskSource, VmImageFormat};
 pub const POOL_ROOT: &str = "/srv/pools";
 /// Where the ISO library dataset is mounted, for the API to write into.
 pub const LIBRARY_PATH: &str = "/srv/vm-library";
+/// Library transfer limit, checked again before reading a disk for import.
+pub const MAX_IMAGE_BYTES: u64 = 32 << 30;
 /// The API writes nothing into the library without this file, so it never
 /// fills the boot drive when the dataset is not mounted.
 pub const LIBRARY_MARKER: &str = ".enzimos-vm-library";

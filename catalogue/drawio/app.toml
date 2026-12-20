@@ -1,0 +1,16 @@
+id = "drawio"
+name = "draw.io"
+version = "f9ef8906a807"
+summary = "Design flowcharts and diagrams with a browser editor"
+description = "Design flowcharts and diagrams with a browser editor. Complete setup on a trusted network before sharing access. Change any default password at first sign-in."
+categories = ["productivity"]
+license = "Apache-2.0"
+homepage = "https://www.drawio.com"
+
+[web]
+service = "server"
+port = 8080
+
+[services.server]
+image = "docker.io/jgraph/drawio:latest@sha256:f9ef8906a8079f5f87fe0ccdf26a15af323d6e41988cc03f768d2b939a9e6933"
+capabilities = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"]

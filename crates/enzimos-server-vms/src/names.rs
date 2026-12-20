@@ -154,6 +154,21 @@ pub fn valid_iso_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'+'))
 }
 
+/// Standalone disk images are library files, never CD media.
+pub fn disk_format(name: &str) -> Option<&'static str> {
+    let (stem, ext) = name.rsplit_once('.')?;
+    if name.len() > 128 || !valid_iso_name(&format!("{stem}.iso")) {
+        return None;
+    }
+    match ext.to_ascii_lowercase().as_str() {
+        "raw" | "img" => Some("raw"),
+        "qcow2" => Some("qcow2"),
+        "vmdk" => Some("vmdk"),
+        "vhdx" => Some("vhdx"),
+        _ => None,
+    }
+}
+
 /// Hex digits of a PCI address `0000:01:00.0`.
 pub fn valid_pci_address(address: &str) -> bool {
     let bytes = address.as_bytes();

@@ -1,0 +1,16 @@
+id = "it-tools"
+name = "IT Tools"
+version = "8b8128748339"
+summary = "Format JSON and convert encodings locally in the browser"
+description = "Format JSON and convert encodings locally in the browser. Complete setup on a trusted network before sharing access. Change any default password at first sign-in."
+categories = ["development"]
+license = "GPL-3.0-only"
+homepage = "https://it-tools.tech"
+
+[web]
+service = "server"
+port = 80
+
+[services.server]
+image = "docker.io/corentinth/it-tools:latest@sha256:8b8128748339583ca951af03dfe02a9a4d7363f61a216226fc28030731a5a61f"
+capabilities = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"]

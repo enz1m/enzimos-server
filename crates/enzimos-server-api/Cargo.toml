@@ -24,7 +24,6 @@ enzimos-server-vms.workspace = true
 nix = { version = "0.30", default-features = false, features = ["fs"] }
 hyper = { version = "1", features = ["server", "client", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto", "server-graceful", "service", "client-legacy", "http1"] }
-data-encoding = "2"
 getrandom = "0.3"
 hmac = "0.12"
 http-body-util = "0.1"
@@ -52,12 +51,13 @@ tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
+data-encoding = "2"
+tempfile = "3"
 [dev-dependencies]
 nix = { version = "0.30", default-features = false, features = ["fs"] }
 bytes = "1"
 data-encoding = "2"
 proptest = "1"
-tempfile = "3"
 
 [lints]
 workspace = true

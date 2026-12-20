@@ -52,8 +52,11 @@
   let tpm = $state(false);
   let firmware = $state("uefi");
 
-  const images = $derived(library?.images.map((i) => i.name) ?? []);
-  const pending = $derived(library?.transfers.filter((x) => x.state !== "failed").map((x) => x.name) ?? []);
+  let diskImage = $state("");
+  const names = $derived(library?.images.map(i => i.name) ?? []);
+  const disks = $derived(names.filter(n => /\.(raw|img|qcow2|vmdk|vhdx)$/i.test(n)));
+  const images = $derived(names.filter(n => /\.iso$/i.test(n)));
+  const pending = $derived(library?.transfers.filter((x) => x.state !== "failed" && /\.iso$/i.test(x.name)).map((x) => x.name) ?? []);
   const isos = $derived([...images, ...pending.filter((p) => !images.includes(p))]);
   const installers = $derived(isos.filter((n) => !n.toLowerCase().startsWith("virtio-win")));
   const hasDrivers = $derived(isos.some((n) => n.toLowerCase().startsWith("virtio-win")));
@@ -180,6 +183,9 @@
       {#if !library?.dataset}
         <p class="vm-note info"><Icon name="info" size={16} /><span>{t("vm-create-no-library")} <Button variant="ghost" onclick={onlibrary}>{t("vm-library-open")}</Button></span></p>
       {:else}
+        {#if disks.length}
+          <SelectField label="First disk" bind:value={diskImage} options={[{ value: "", label: "Create a blank disk" }, ...disks.map(value => ({ value, label: value }))]} hint="Choose a standalone image. Set the disk size at least as large as its virtual capacity. Attach a NoCloud seed below for cloud-ready Linux." />
+        {/if}
         <SelectField label={t("vm-create-iso")} bind:value={iso} options={[{ value: "", label: t("vm-create-no-iso") }, ...installers.map((n) => ({ value: n, label: pending.includes(n) ? t("vm-iso-downloading-name", { name: n }) : n }))]} hint={t("vm-create-iso-hint")} />
         {#if os === "windows11"}
           <p class="vm-note info">
@@ -256,7 +262,7 @@
   done={t("vm-created", { name })}
   request={() => {
     const c = final();
-    return c ? { operation: "vm-create", params: { config: c } } : null;
+    return c ? { operation: "vm-create", params: { config: c, import: diskImage || null } } : null;
   }}
   ondone={() => oncreated(name)}
 />

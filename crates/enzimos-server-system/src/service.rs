@@ -93,6 +93,7 @@ impl Service {
 
     /// Answers these read-only queries through `Query`.
     pub fn with_queries(mut self, queries: Queries) -> Self {
+        crate::hardware::restore();
         self.queries = queries;
         self
     }
@@ -353,6 +354,35 @@ impl Service {
         tokio::task::spawn_blocking(move || crate::storage::mounts::request(&state, &request))
             .await
             .map_err(|_| Error::Refused("internal: mounts unavailable".into()))?
+            .map(|v| v.to_string())
+            .map_err(|e| Error::Refused(format!("request-invalid: {e}")))
+    }
+
+    async fn publish_seed(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        name: String,
+        bytes: Vec<u8>,
+    ) -> Result<String, Error> {
+        self.check_caller(&header, connection).await?;
+        tokio::task::spawn_blocking(move || crate::vms::media::publish_seed(&name, &bytes))
+            .await
+            .map_err(|_| Error::Refused("internal: seed unavailable".into()))??;
+        Ok("{}".into())
+    }
+
+    async fn hardware(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        request: String,
+    ) -> Result<String, Error> {
+        self.check_caller(&header, connection).await?;
+
+        tokio::task::spawn_blocking(move || crate::hardware::request(&request))
+            .await
+            .map_err(|_| Error::Refused("internal: hardware unavailable".into()))?
             .map(|v| v.to_string())
             .map_err(|e| Error::Refused(format!("request-invalid: {e}")))
     }
@@ -902,6 +932,8 @@ pub trait ServerSystem {
     fn cancel(&self, request_id: &str) -> zbus::Result<String>;
     fn ssh(&self, request: &str) -> zbus::Result<String>;
     fn mounts(&self, request: &str) -> zbus::Result<String>;
+    fn publish_seed(&self, name: &str, bytes: &[u8]) -> zbus::Result<String>;
+    fn hardware(&self, request: &str) -> zbus::Result<String>;
     fn cloud_backup(&self, request: &str) -> zbus::Result<String>;
     fn app_backup(&self, request: &str) -> zbus::Result<String>;
     fn replication(&self, scope: &str, identity: &str, request: &str) -> zbus::Result<String>;

@@ -1,0 +1,31 @@
+id = "pyload-ng"
+name = "pyLoad"
+version = "a93162d1e940"
+summary = "Manage direct downloads and file-host queues"
+description = "Manage direct downloads and file-host queues. Complete setup on a trusted network before sharing access. Change any default password at first sign-in."
+categories = ["files"]
+license = "GPL-3.0-only"
+homepage = "https://github.com/pyload/pyload"
+
+[web]
+service = "server"
+port = 8000
+
+[storage.data]
+kind = "data"
+access = "rw"
+label = "Settings and database"
+
+[storage.downloads]
+kind = "share"
+access = "rw"
+label = "Downloads folder"
+
+[services.server]
+image = "lscr.io/linuxserver/pyload-ng:latest@sha256:a93162d1e940368e26cee820b56281dbf21fda1052c58932fdd155fc7cbe4cde"
+capabilities = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "KILL", "SETGID", "SETUID"]
+environment = { PUID = "{{uid}}", PGID = "{{gid}}", TZ = "{{time_zone}}" }
+mounts = [
+  { storage = "data", target = "/config" },
+  { storage = "downloads", target = "/downloads" },
+]

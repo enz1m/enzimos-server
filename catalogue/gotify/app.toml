@@ -1,0 +1,25 @@
+id = "gotify"
+name = "Gotify"
+version = "0d136716127c"
+summary = "Deliver push notifications to your phone and browser"
+description = "Deliver push notifications to your phone and browser. Sign in as admin with the generated password."
+categories = ["monitoring"]
+license = "MIT"
+homepage = "https://gotify.net"
+
+[web]
+service = "server"
+port = 80
+
+[storage.data]
+kind = "data"
+access = "rw"
+label = "Application data"
+
+[services.server]
+image = "docker.io/gotify/server:latest@sha256:0d136716127ca81f2ffd451b9aaf98c3e9e335e50c0c16d5a49180b5a40468eb"
+user = "{{uid}}:{{gid}}"
+environment = { GOTIFY_DEFAULTUSER_PASS = "{{secret:admin}}" }
+mounts = [
+  { storage = "data", target = "/app/data" },
+]
