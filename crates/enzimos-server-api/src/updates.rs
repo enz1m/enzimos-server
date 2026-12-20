@@ -259,30 +259,58 @@ async fn automatic(state: &AppState) {
     } else if !once {
         return;
     }
-    if state.system.query("update-check").await.is_err() {
-        return;
-    }
-    let mut status = None;
-    for _ in 0..120 {
-        tokio::time::sleep(Duration::from_secs(5)).await;
-        match read_status(state).await {
-            Ok(s) if !s.checking => {
-                status = Some(s);
-                break;
-            }
-            _ => {}
+    if let Err(reason) = attempt(state).await {
+        tracing::warn!(reason, "scheduled update failed");
+        if once
+            && let Err(e) = crate::dashboard::notify_about(
+                state,
+                "updates",
+                NotificationLevel::Warning,
+                "Scheduled update did not start".into(),
+                format!("{reason} Check for updates and schedule another installation."),
+            )
+            .await
+        {
+            tracing::error!(?e, "could not record scheduled update failure");
         }
     }
-    let Some(status) = status else { return };
-    let Some(release) = status.last_check.as_ref().and_then(|c| c.release.clone()) else {
-        return;
-    };
+}
+
+async fn checked_status(state: &AppState) -> Result<UpdateStatus, &'static str> {
+    state
+        .system
+        .query("update-check")
+        .await
+        .map_err(|_| "The update check could not start.")?;
+    loop {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        if let Ok(status) = read_status(state).await
+            && !status.checking
+        {
+            return Ok(status);
+        }
+    }
+}
+
+async fn attempt(state: &AppState) -> Result<(), &'static str> {
+    let status = tokio::time::timeout(Duration::from_secs(600), checked_status(state))
+        .await
+        .map_err(|_| "The update check timed out.")??;
+    if !status.supported {
+        return Err("This server cannot install updates.");
+    }
+    let release = status
+        .last_check
+        .as_ref()
+        .filter(|c| c.error.is_none())
+        .and_then(|c| c.release.as_ref())
+        .ok_or("The update check failed.")?;
     let newer = status
         .installed
         .as_ref()
         .is_none_or(|i| release.sequence > i.sequence);
-    if !newer || !status.supported {
-        return;
+    if !newer {
+        return Ok(());
     }
     let id: String = random::bytes::<16>()
         .iter()
@@ -297,34 +325,30 @@ async fn automatic(state: &AppState) {
             actor: ACTOR.into(),
         })
         .await;
-    let Ok(record) = planned else {
-        tracing::warn!("automatic update could not be planned");
-        return;
-    };
-    let Some(digest) = record["planSha256"].as_str().map(str::to_owned) else {
-        return;
-    };
-    if state
+    let record = planned.map_err(|_| "The update could not be planned.")?;
+    let digest = record["planSha256"]
+        .as_str()
+        .ok_or("The update plan was incomplete.")?;
+    state
         .system
         .call(Call::Submit {
             id,
-            plan_sha256: digest,
+            plan_sha256: digest.to_owned(),
         })
         .await
-        .is_ok()
-    {
-        let _ = crate::dashboard::notify_about(
-            state,
-            "updates",
-            NotificationLevel::Info,
-            "Updating the server".into(),
-            format!(
-                "Automatic updates are installing release {} of {}. The server restarts when it is done.",
-                release.sequence, release.released
-            ),
-        )
-        .await;
-    }
+        .map_err(|_| "The update could not be submitted.")?;
+    let _ = crate::dashboard::notify_about(
+        state,
+        "updates",
+        NotificationLevel::Info,
+        "Updating the server".into(),
+        format!(
+            "Automatic updates are installing release {} of {}. The server restarts when it is done.",
+            release.sequence, release.released
+        ),
+    )
+    .await;
+    Ok(())
 }
 
 /// Notifications for update outcomes, and automatic updates.
@@ -367,6 +391,42 @@ mod tests {
         store::set_setting(&conn, ONCE, Some("300")).unwrap();
         assert!(!claim_once(&conn, 1000).unwrap());
         assert!(store::setting(&conn, ONCE).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_failed_one_shot_notifies_the_inbox_once() {
+        let state = AppState::for_tests(None).0;
+        set(&state, ONCE, state.now().to_string()).await;
+        automatic(&state).await;
+        automatic(&state).await;
+        let inbox = state
+            .store
+            .run(|db| store::notifications(db, 10))
+            .await
+            .unwrap();
+        assert_eq!(inbox.len(), 1);
+        assert_eq!(inbox[0].level, NotificationLevel::Warning);
+        assert!(inbox[0].body.contains("check could not start"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_check_that_never_finishes_notifies_the_inbox() {
+        let system =
+            crate::system::FixedSystem::default().with("update-check", json!({"checking":true}));
+        system.set(
+            "update-status",
+            json!({"supported":true,"checking":true,"source":{"url":"test","custom":false}}),
+        );
+        let state = AppState::for_tests(None).0.with_system(system);
+        set(&state, ONCE, state.now().to_string()).await;
+        automatic(&state).await;
+        let inbox = state
+            .store
+            .run(|db| store::notifications(db, 10))
+            .await
+            .unwrap();
+        assert_eq!(inbox.len(), 1);
+        assert!(inbox[0].body.contains("timed out"));
     }
 
     #[test]

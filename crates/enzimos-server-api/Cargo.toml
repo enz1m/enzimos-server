@@ -55,6 +55,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 data-encoding = "2"
 tempfile = "3"
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 nix = { version = "0.30", default-features = false, features = ["fs"] }
 bytes = "1"
 data-encoding = "2"
