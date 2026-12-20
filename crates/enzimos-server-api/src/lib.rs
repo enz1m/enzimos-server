@@ -8,6 +8,7 @@ pub mod apps;
 pub mod auth;
 mod automation;
 pub mod cloud;
+mod cloud_oauth;
 pub mod config_backup;
 pub mod dashboard;
 pub mod devices;

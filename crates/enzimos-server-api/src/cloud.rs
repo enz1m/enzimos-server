@@ -50,13 +50,21 @@ struct Plan {
     secret: String,
     host_key: String,
     password: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    drive_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    drive_type: String,
     #[serde(default)]
     series: String,
     #[serde(flatten)]
     policy: Policy,
 }
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Record {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    label: String,
     plan: Option<Plan>,
     pending: Option<Plan>,
     job: Value,
@@ -71,8 +79,18 @@ struct Record {
     history: Vec<Value>,
     #[serde(default)]
     repository_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    extra: Vec<Record>,
 }
+const MAX_DESTINATIONS: usize = 8;
 impl Record {
+    fn dest_id(&self) -> &str {
+        if self.id.is_empty() {
+            "default"
+        } else {
+            &self.id
+        }
+    }
     fn rotation(&self, args: &Value) -> Result<Plan> {
         let field = |key: &str| {
             args[key]
@@ -105,11 +123,63 @@ impl Record {
     fn busy(&self) -> bool {
         self.job["done"] == false
     }
-    fn view(&self) -> Value {
+    fn any_busy(&self) -> bool {
+        self.busy() || self.extra.iter().any(Record::busy)
+    }
+    fn busy_dest_id(&self) -> Option<String> {
+        if self.busy() {
+            Some(self.dest_id().to_owned())
+        } else {
+            self.extra
+                .iter()
+                .find(|d| d.busy())
+                .map(|d| d.dest_id().to_owned())
+        }
+    }
+    fn single_view(&self) -> Value {
         let plan = self.plan.as_ref().map(
             |p| json!({"kind":p.kind,"endpoint":p.endpoint,"region":p.region,"policy":p.policy}),
         );
-        json!({"plan":plan,"job":self.job,"last":self.last,"due":self.due,"history":self.history,"repositoryBytes":self.repository_bytes})
+        json!({"id":self.dest_id(),"label":self.label,"plan":plan,"job":self.job,"last":self.last,"due":self.due,"history":self.history,"repositoryBytes":self.repository_bytes})
+    }
+    fn all_views(&self) -> Vec<Value> {
+        let mut list = Vec::new();
+        if self.plan.is_some() || self.pending.is_some() || self.busy() || !self.extra.is_empty() {
+            list.push(self.single_view());
+        }
+        for d in &self.extra {
+            list.push(d.single_view());
+        }
+        list
+    }
+    #[cfg(test)]
+    fn view(&self) -> Value {
+        self.view_for(None)
+    }
+    fn view_for(&self, dest_id: Option<&str>) -> Value {
+        let target = match dest_id {
+            None | Some("default") => self,
+            Some(id) if id == self.dest_id() => self,
+            Some(id) => self
+                .extra
+                .iter()
+                .find(|d| d.dest_id() == id)
+                .unwrap_or(self),
+        };
+        let mut v = target.single_view();
+        v["destinations"] = Value::Array(self.all_views());
+        v
+    }
+    fn target_mut(&mut self, dest_id: Option<&str>) -> Result<&mut Record> {
+        match dest_id {
+            None | Some("default") => Ok(self),
+            Some(id) if id == self.dest_id() => Ok(self),
+            Some(id) => self
+                .extra
+                .iter_mut()
+                .find(|d| d.dest_id() == id)
+                .ok_or_else(invalid),
+        }
     }
     fn set_policy(&mut self, policy: Policy, now: i64) -> Result<()> {
         policy.validate()?;
@@ -126,6 +196,7 @@ pub(crate) struct Service {
     dir: PathBuf,
     lock: Mutex<()>,
     rotation: std::sync::Mutex<Option<(String, Plan)>>,
+    oauth: crate::cloud_oauth::OAuthStore,
 }
 fn cloud_call(body: Value) -> Call {
     Call::CloudBackup(crate::system::CloudRequest(body))
@@ -179,6 +250,7 @@ impl Service {
             "folder":args["folder"].as_bool().unwrap_or(false),
             "uid":arg("uid"),"account":arg("account"),"snapshot":arg("snapshot"),"path":arg("path"),"destination":arg("destination"),"name":arg("name")}))).await
     }
+    #[cfg(test)]
     async fn begin(
         &self,
         state: &AppState,
@@ -187,34 +259,63 @@ impl Service {
         args: &Value,
         trigger: Trigger,
     ) -> Result<()> {
-        let rotation = (action == "update-credentials")
-            .then(|| r.rotation(args))
-            .transpose()?;
-        if action == "backup" && args["resume"] != true {
-            r.started = Some(state.now());
+        self.begin_target(state, r, None, action, args, trigger)
+            .await
+    }
+    #[cfg(test)]
+    async fn finish(&self, state: &AppState, r: &mut Record, job: Value) -> Result<()> {
+        self.finish_target(state, r, None, job).await
+    }
+    async fn begin_target(
+        &self,
+        state: &AppState,
+        root: &mut Record,
+        dest_id: Option<&str>,
+        action: &str,
+        args: &Value,
+        trigger: Trigger,
+    ) -> Result<()> {
+        let rotation = {
+            let t = root.target_mut(dest_id)?;
+            (action == "update-credentials")
+                .then(|| t.rotation(args))
+                .transpose()?
+        };
+        {
+            let t = root.target_mut(dest_id)?;
+            if action == "backup" && args["resume"] != true {
+                t.started = Some(state.now());
+            }
+            t.cancelled = false;
+            t.job = json!({"action":action,"id":crate::random::token(),"done":false,"phase":"starting"});
         }
-        r.cancelled = false;
-        r.job =
-            json!({"action":action,"id":crate::random::token(),"done":false,"phase":"starting"});
         // An interrupted backup is retryable. Never replay a restore or init.
-        self.save(&state.sealer, r)?;
+        self.save(&state.sealer, root)?;
         let dispatched = if let Some(plan) = rotation {
-            let id = r.job["id"].as_str().ok_or_else(invalid)?.to_owned();
+            let id = root.target_mut(dest_id)?.job["id"]
+                .as_str()
+                .ok_or_else(invalid)?
+                .to_owned();
             let call = cloud_call(json!({"action":action,"id":id,"plan":plan}));
             *self.rotation.lock().unwrap() = Some((id, plan));
             state.system.call(call).await
         } else {
-            self.dispatch(state, r, args).await
+            let target_snapshot = root.target_mut(dest_id)?.clone();
+            self.dispatch(state, &target_snapshot, args).await
         };
         match dispatched {
             Ok(job) => {
-                r.job = job;
-                self.save(&state.sealer, r)
+                root.target_mut(dest_id)?.job = job;
+                self.save(&state.sealer, root)
             }
             Err(e) => {
-                self.finish(state,r,json!({"action":action,"done":true,"error":"Could not prepare or start the job."})).await?;
-                // finish has persisted and announced the failed job. Only
-                // scheduler infrastructure failures should reach the outer alarm.
+                self.finish_target(
+                    state,
+                    root,
+                    dest_id,
+                    json!({"action":action,"done":true,"error":"Could not prepare or start the job."}),
+                )
+                .await?;
                 match trigger {
                     Trigger::Manual => Err(e),
                     Trigger::Scheduler => Ok(()),
@@ -222,17 +323,30 @@ impl Service {
             }
         }
     }
-    async fn finish(&self, state: &AppState, r: &mut Record, job: Value) -> Result<()> {
+    async fn finish_target(
+        &self,
+        state: &AppState,
+        root: &mut Record,
+        dest_id: Option<&str>,
+        job: Value,
+    ) -> Result<()> {
         let now = state.now();
         let mut job = job;
+        // Never persist or expose refreshed OAuth tokens in job status/history.
+        let refreshed_token = job
+            .as_object_mut()
+            .and_then(|m| m.remove("refreshedToken"))
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .filter(|s| !s.is_empty() && s.len() <= 16384 && !s.contains(['\n', '\r', '\0']));
+        let t = root.target_mut(dest_id)?;
         if job["action"] == "update-credentials" {
-            if r.cancelled {
+            if t.cancelled {
                 job["error"] = json!("Cancelled");
             }
             let mut rotation = self.rotation.lock().unwrap();
             if job["error"].is_null() {
                 if let Some((_, plan)) = rotation.as_ref().filter(|(id, _)| job["id"] == *id) {
-                    r.plan = Some(plan.clone());
+                    t.plan = Some(plan.clone());
                 } else {
                     job["error"] = json!("Verification interrupted. Enter the credentials again.");
                 }
@@ -241,25 +355,57 @@ impl Service {
             }
         }
         if job["action"] == "backup" {
-            r.record_backup(&job, now);
-            r.started = None;
+            t.record_backup(&job, now);
+            t.started = None;
         }
-        let pending = r.pending.take();
+        let pending = t.pending.take();
         let key = format!("cloud:{}", job["action"].as_str().ok_or_else(invalid)?);
-        if job["error"].is_null() {
+        let success_notify = if job["error"].is_null() {
             if let Some(plan) = pending {
-                r.due = plan.policy.next(now);
-                r.missed = false;
-                r.plan = Some(plan);
-                r.last = None;
-                r.history.clear();
-                r.repository_bytes = None;
+                t.due = plan.policy.next(now);
+                t.missed = false;
+                t.plan = Some(plan);
+                t.last = None;
+                t.history.clear();
+                t.repository_bytes = None;
             }
             if let Some(bytes) = job["repositoryBytes"].as_u64() {
-                r.repository_bytes = Some(bytes);
+                t.repository_bytes = Some(bytes);
             }
             if job["action"] == "backup" {
-                r.last = Some(now);
+                t.last = Some(now);
+                Some(true)
+            } else {
+                Some(false)
+            }
+        } else {
+            None
+        };
+        let is_cancelled = job["error"] == "Cancelled";
+        let is_rotation = job["action"] == "update-credentials";
+        if let Some(tok) = refreshed_token
+            && let Some(plan) = t.plan.as_mut()
+        {
+            plan.secret = tok;
+        }
+        t.job = job;
+        // Remove an extra destination whose initial init/connect failed.
+        if let Some(id) = dest_id
+            && id != "default"
+            && id != root.dest_id()
+            && root
+                .extra
+                .iter()
+                .any(|d| d.dest_id() == id && d.plan.is_none() && d.pending.is_none())
+        {
+            root.extra.retain(|d| d.dest_id() != id);
+        }
+        self.save(&state.sealer, root)?;
+        if is_rotation {
+            *self.rotation.lock().unwrap() = None;
+        }
+        match success_notify {
+            Some(true) => {
                 crate::dashboard::condition(
                     state,
                     "backups",
@@ -269,21 +415,19 @@ impl Service {
                     "The off-site recovery point is ready.".into(),
                 )
                 .await?;
-            } else {
+            }
+            Some(false) => {
                 crate::inbox::clear(state, key).await?;
             }
-        } else if job["error"] != "Cancelled" {
-            warn(
-                state,
-                &key,
-                "Cloud backup job failed. Open Settings to check the repository and job status.",
-            )
-            .await?;
-        }
-        r.job = job;
-        self.save(&state.sealer, r)?;
-        if r.job["action"] == "update-credentials" {
-            *self.rotation.lock().unwrap() = None;
+            None if !is_cancelled => {
+                warn(
+                    state,
+                    &key,
+                    "Cloud backup job failed. Open Settings to check the repository and job status.",
+                )
+                .await?;
+            }
+            None => {}
         }
         Ok(())
     }
@@ -291,53 +435,99 @@ impl Service {
         let _lock = self.lock.lock().await;
         let mut r = self.load(&state.sealer)?;
         let now = state.now();
-        if r.due.is_some_and(|at| now >= at + 3600) && !r.missed {
-            warn(
-                state,
-                "cloud:missed",
-                "A scheduled cloud backup was missed. The server will catch up when available.",
-            )
-            .await?;
-            r.missed = true;
-            self.save(&state.sealer, &r)?;
+        let ids: Vec<String> = std::iter::once(r.dest_id().to_owned())
+            .chain(r.extra.iter().map(|d| d.dest_id().to_owned()))
+            .collect();
+        for id in &ids {
+            let missed_now = {
+                let t = r.target_mut(Some(id))?;
+                if t.due.is_some_and(|at| now >= at + 3600) && !t.missed {
+                    t.missed = true;
+                    true
+                } else {
+                    false
+                }
+            };
+            if missed_now {
+                warn(
+                    state,
+                    "cloud:missed",
+                    "A scheduled cloud backup was missed. The server will catch up when available.",
+                )
+                .await?;
+                self.save(&state.sealer, &r)?;
+            }
         }
-        if r.busy() {
-            let action = if r.cancelled { "cancel" } else { "status" };
+        let busy_id = ids
+            .iter()
+            .find(|id| r.target_mut(Some(id)).is_ok_and(|t| t.busy()))
+            .cloned();
+        if let Some(id) = busy_id {
+            let (action, job_id, job_action, cancelled) = {
+                let t = r.target_mut(Some(&id))?;
+                (
+                    if t.cancelled { "cancel" } else { "status" },
+                    t.job["id"].clone(),
+                    t.job["action"].clone(),
+                    t.cancelled,
+                )
+            };
             let job = state
                 .system
-                .call(cloud_call(json!({"action":action,"id":r.job["id"]})))
+                .call(cloud_call(json!({"action":action,"id":job_id})))
                 .await?;
             if job.is_null() {
-                if r.job["action"] == "backup" && !r.cancelled {
-                    self.begin(
+                if job_action == "backup" && !cancelled {
+                    self.begin_target(
                         state,
                         &mut r,
+                        Some(&id),
                         "backup",
                         &json!({"resume":true}),
                         Trigger::Scheduler,
                     )
                     .await?;
                 } else {
-                    let error = if r.cancelled {
+                    let error = if cancelled {
                         "Cancelled"
                     } else {
                         "Job interrupted. Start again."
                     };
-                    let done = json!({"action":r.job["action"],"done":true,"error":error});
-                    self.finish(state, &mut r, done).await?;
+                    let done = json!({"action":job_action,"done":true,"error":error});
+                    self.finish_target(state, &mut r, Some(&id), done).await?;
                 }
             } else if job["done"] == true {
-                self.finish(state, &mut r, job).await?;
+                self.finish_target(state, &mut r, Some(&id), job).await?;
             }
         }
-        if !r.busy() && r.due.is_some_and(|at| now >= at) {
-            r.due = r.plan.as_ref().and_then(|p| p.policy.next(now));
-            r.missed = false;
-            crate::inbox::clear(state, "cloud:missed".into()).await?;
-            self.begin(state, &mut r, "backup", &Value::Null, Trigger::Scheduler)
-                .await?;
+        if !r.any_busy() {
+            for id in &ids {
+                let due_now = {
+                    let t = r.target_mut(Some(id))?;
+                    if t.due.is_some_and(|at| now >= at) {
+                        t.due = t.plan.as_ref().and_then(|p| p.policy.next(now));
+                        t.missed = false;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if due_now {
+                    crate::inbox::clear(state, "cloud:missed".into()).await?;
+                    self.begin_target(
+                        state,
+                        &mut r,
+                        Some(id),
+                        "backup",
+                        &Value::Null,
+                        Trigger::Scheduler,
+                    )
+                    .await?;
+                    break;
+                }
+            }
         }
-        Ok(r.busy())
+        Ok(r.any_busy())
     }
 }
 async fn warn(state: &AppState, key: &str, body: &str) -> Result<()> {
@@ -357,6 +547,7 @@ pub fn start(state: &mut AppState, dir: PathBuf) {
         dir,
         lock: Mutex::new(()),
         rotation: Default::default(),
+        oauth: Default::default(),
     });
     state.cloud = Some(svc.clone());
     let state = state.clone();
@@ -418,73 +609,211 @@ async fn handle(
                 .await?,
         ));
     }
+    if action == "oauth-start" {
+        let provider = args["provider"].as_str().ok_or_else(invalid)?;
+        let client_id = args["clientId"].as_str().unwrap_or_default().trim();
+        let client_secret = args["clientSecret"].as_str().unwrap_or_default().trim();
+        let prefer_code = args["flow"].as_str() == Some("code");
+        let res = svc
+            .oauth
+            .start(provider, client_id, client_secret, prefer_code, state.now())
+            .await?;
+        return Ok(reply(res));
+    }
+    if action == "oauth-complete" {
+        let session_id = args["sessionId"].as_str().ok_or_else(invalid)?;
+        let code = args["code"].as_str();
+        let res = svc.oauth.complete(session_id, code, state.now()).await?;
+        return Ok(reply(res));
+    }
     let _lock = svc.lock.lock().await;
     let mut r = svc.load(&state.sealer)?;
+    let dest_id = args["destinationId"].as_str().filter(|s| !s.is_empty());
     if action == "status" {
-        let mut view = r.view();
-        if r.busy() {
-            let job = state
+        let busy_id = r.busy_dest_id();
+        let mut live_job = None;
+        let mut failed_new_job = None;
+        if let Some(id) = busy_id {
+            let job_id = r.target_mut(Some(&id))?.job["id"].clone();
+            let mut job = state
                 .system
-                .call(cloud_call(json!({"action":"status","id":r.job["id"]})))
+                .call(cloud_call(json!({"action":"status","id":job_id})))
                 .await?;
             if job["done"] == true {
-                svc.finish(&state, &mut r, job).await?;
-                view = r.view();
+                let mut clean_job = job.clone();
+                if let Some(m) = clean_job.as_object_mut() {
+                    m.remove("refreshedToken");
+                }
+                svc.finish_target(&state, &mut r, Some(&id), job).await?;
+                if dest_id == Some(id.as_str())
+                    && !clean_job["error"].is_null()
+                    && r.extra.iter().all(|d| d.dest_id() != id)
+                    && r.dest_id() != id
+                {
+                    failed_new_job = Some(clean_job);
+                }
             } else if !job.is_null() {
-                view["job"] = job;
+                if let Some(m) = job.as_object_mut() {
+                    m.remove("refreshedToken");
+                }
+                live_job = Some((id, job));
+            }
+        }
+        let mut view = r.view_for(dest_id);
+        if let Some(failed) = failed_new_job {
+            view["job"] = failed;
+        }
+        if let Some((ref id, ref job)) = live_job {
+            if view["id"].as_str() == Some(id.as_str()) {
+                view["job"] = job.clone();
+            }
+            if let Some(arr) = view["destinations"].as_array_mut() {
+                for d in arr {
+                    if d["id"].as_str() == Some(id.as_str()) {
+                        d["job"] = job.clone();
+                    }
+                }
             }
         }
         return Ok(reply(view));
     }
-    if r.busy() && action != "cancel" {
+    if r.any_busy() && action != "cancel" {
         return Err(Error::bad_request("busy", "A cloud job is running."));
     }
+    let mut active_dest = dest_id.map(str::to_owned);
     let event = match action {
         "init" | "connect" => {
             let mut plan: Plan =
                 serde_json::from_value(args["plan"].clone()).map_err(|_| invalid())?;
+            if let Some(token_id) = args["oauthTokenId"].as_str().filter(|s| !s.is_empty()) {
+                let tok = svc
+                    .oauth
+                    .take_token(token_id, &plan.kind, state.now())
+                    .ok_or_else(invalid)?;
+                plan.secret = tok.token_json;
+                if plan.access.is_empty() {
+                    plan.access = tok.client_id;
+                }
+                if plan.host_key.is_empty() {
+                    plan.host_key = tok.client_secret;
+                }
+                if !tok.drive_id.is_empty() {
+                    plan.drive_id = tok.drive_id;
+                }
+                if !tok.drive_type.is_empty() {
+                    plan.drive_type = tok.drive_type;
+                }
+            }
             plan.policy.validate()?;
             plan.series = format!(
                 "server-{}",
                 data_encoding::HEXLOWER.encode(&crate::random::bytes::<12>())
             );
-            r.pending = Some(plan);
-            svc.begin(&state, &mut r, action, &args, Trigger::Manual)
-                .await?;
+            let label = args["label"]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .chars()
+                .take(64)
+                .collect::<String>();
+            let adding = dest_id == Some("new") || args["addDestination"] == true;
+            let target_id = if adding && (r.plan.is_some() || r.pending.is_some()) {
+                if 1 + r.extra.len() >= MAX_DESTINATIONS {
+                    return Err(Error::bad_request(
+                        "limit-reached",
+                        "At most 8 backup destinations are supported.",
+                    ));
+                }
+                let new_id = format!(
+                    "dest-{}",
+                    data_encoding::HEXLOWER.encode(&crate::random::bytes::<6>())
+                );
+                r.extra.push(Record {
+                    id: new_id.clone(),
+                    label,
+                    pending: Some(plan),
+                    ..Default::default()
+                });
+                Some(new_id)
+            } else {
+                let t = r.target_mut(if adding { None } else { dest_id })?;
+                if !label.is_empty() {
+                    t.label = label;
+                }
+                t.pending = Some(plan);
+                Some(t.dest_id().to_owned())
+            };
+            active_dest = target_id.clone();
+            svc.begin_target(
+                &state,
+                &mut r,
+                target_id.as_deref(),
+                action,
+                &args,
+                Trigger::Manual,
+            )
+            .await?;
             "cloud-connect"
         }
         "update-credentials" => {
-            svc.begin(&state, &mut r, action, &args, Trigger::Manual)
+            svc.begin_target(&state, &mut r, dest_id, action, &args, Trigger::Manual)
                 .await?;
             "cloud-update-credentials"
         }
         "disconnect" => {
-            r = Record::default();
+            match dest_id {
+                Some(id) if id != "default" && id != r.dest_id() => {
+                    let before = r.extra.len();
+                    r.extra.retain(|d| d.dest_id() != id);
+                    if r.extra.len() == before {
+                        return Err(invalid());
+                    }
+                    active_dest = None;
+                }
+                _ => {
+                    if r.extra.is_empty() {
+                        r = Record::default();
+                    } else {
+                        let mut promoted = r.extra.remove(0);
+                        promoted.extra = std::mem::take(&mut r.extra);
+                        r = promoted;
+                    }
+                    active_dest = None;
+                }
+            }
             svc.save(&state.sealer, &r)?;
             "cloud-disconnect"
         }
         "policy" => {
-            r.set_policy(
+            let t = r.target_mut(dest_id)?;
+            t.set_policy(
                 serde_json::from_value(args["policy"].clone()).map_err(|_| invalid())?,
                 state.now(),
             )?;
             svc.save(&state.sealer, &r)?;
             "cloud-policy"
         }
-        "cancel" if r.busy() => {
-            r.cancelled = true;
+        "cancel" if r.any_busy() => {
+            let busy_id = r.busy_dest_id().ok_or_else(invalid)?;
+            let job_id = {
+                let t = r.target_mut(Some(&busy_id))?;
+                t.cancelled = true;
+                t.job["id"].clone()
+            };
             svc.save(&state.sealer, &r)?;
             state
                 .system
-                .call(cloud_call(json!({"action":"cancel","id":r.job["id"]})))
+                .call(cloud_call(json!({"action":"cancel","id":job_id})))
                 .await?;
             "cloud-cancel"
         }
-        "backup" | "check" | "snapshots" | "browse" | "restore" if r.plan.is_some() => {
+        "backup" | "check" | "snapshots" | "browse" | "restore"
+            if r.target_mut(dest_id).is_ok_and(|t| t.plan.is_some()) =>
+        {
             let params = json!({"uid":admin.account.uid128,"account":admin.account.name,
                 "folder":args["folder"],
                 "snapshot":args["snapshot"],"path":args["path"],"destination":args["destination"],"name":args["name"]});
-            svc.begin(&state, &mut r, action, &params, Trigger::Manual)
+            svc.begin_target(&state, &mut r, dest_id, action, &params, Trigger::Manual)
                 .await?;
             match action {
                 "backup" => "cloud-backup",
@@ -496,7 +825,7 @@ async fn handle(
         _ => return Err(invalid()),
     };
     audit(&state, Some(admin.account.name), event, client, "ok").await;
-    Ok(reply(r.view()))
+    Ok(reply(r.view_for(active_dest.as_deref())))
 }
 
 #[cfg(test)]
@@ -510,6 +839,7 @@ mod tests {
             dir: dir.path().join("cloud"),
             lock: Mutex::new(()),
             rotation: Default::default(),
+            oauth: Default::default(),
         }
     }
 
@@ -838,5 +1168,83 @@ mod tests {
         let bundle: Value = serde_json::from_slice(&plain).unwrap();
         assert_eq!(bundle["system"]["shares"][0], "Docs");
         assert!(!bundle.to_string().contains("private-token"));
+    }
+
+    #[test]
+    fn multiple_destinations_seal_independently_and_hide_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(&dir);
+        let key = Sealer::for_tests();
+        let mut gdrive = example();
+        gdrive.kind = "gdrive".into();
+        gdrive.endpoint = "Backups/Home".into();
+        gdrive.secret = r#"{"access_token":"secret-oauth-token","token_type":"Bearer"}"#.into();
+
+        let mut local = example();
+        local.kind = "local".into();
+        local.endpoint = "/srv/mounts/usb-disk/repo".into();
+        local.access.clear();
+        local.secret.clear();
+
+        let record = Record {
+            id: "default".into(),
+            label: "USB Disk".into(),
+            plan: Some(local),
+            extra: vec![Record {
+                id: "dest-cloud1".into(),
+                label: "Google Drive".into(),
+                plan: Some(gdrive),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        svc.save(&key, &record).unwrap();
+        let loaded = svc.load(&key).unwrap();
+        let view = loaded.view_for(Some("dest-cloud1"));
+        assert_eq!(view["id"], "dest-cloud1");
+        assert_eq!(view["plan"]["kind"], "gdrive");
+        assert_eq!(view["destinations"].as_array().unwrap().len(), 2);
+        let serialized = view.to_string();
+        assert!(!serialized.contains("secret-oauth-token"));
+        assert!(!serialized.contains("private-password"));
+    }
+
+    #[tokio::test]
+    async fn finish_persists_refreshed_token_and_strips_it_from_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(&dir);
+        let state = AppState::for_tests(None).0;
+        let mut plan = example();
+        plan.kind = "onedrive".into();
+        plan.endpoint = "Backups".into();
+        plan.secret = r#"{"access_token":"old-tok","refresh_token":"old-ref"}"#.into();
+        plan.drive_id = "drv-1".into();
+        plan.drive_type = "personal".into();
+        let mut record = Record {
+            plan: Some(plan),
+            job: json!({"action":"backup","id":"j1","done":false}),
+            ..Default::default()
+        };
+        let rotated = r#"{"access_token":"new-tok","refresh_token":"new-ref"}"#;
+        svc.finish_target(
+            &state,
+            &mut record,
+            None,
+            json!({
+                "id": "j1",
+                "action": "backup",
+                "done": true,
+                "error": Value::Null,
+                "refreshedToken": rotated
+            }),
+        )
+        .await
+        .unwrap();
+        let loaded = svc.load(&state.sealer).unwrap();
+        assert_eq!(loaded.plan.as_ref().unwrap().secret, rotated);
+        assert_eq!(loaded.plan.as_ref().unwrap().drive_id, "drv-1");
+        assert_eq!(loaded.plan.as_ref().unwrap().drive_type, "personal");
+        assert!(loaded.job.get("refreshedToken").is_none());
+        assert!(!loaded.view().to_string().contains("new-ref"));
     }
 }

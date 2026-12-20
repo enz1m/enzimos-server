@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { t } from "../i18n";
   import { api } from "../api/client";
   import { Button, Row, Section, Select, TextField } from "../ui";
 
@@ -9,21 +10,56 @@
   type Entry = { path: string; type: "file" | "dir"; size: number };
   type Job = { id: string; action: string; done: boolean; bytes: number; total: number;
     phase: string; error?: string; data?: Snapshot[] | Entry[] | {restored: string} };
-  type Status = { plan?: {kind: string; endpoint: string; policy: Policy}; last?: number; due?: number; job?: Job };
+  type DestinationView = {
+    id: string;
+    label?: string;
+    plan?: { kind: string; endpoint: string; region?: string; policy: Policy };
+    last?: number;
+    due?: number;
+    job?: Job;
+  };
+  type Status = DestinationView & { destinations?: DestinationView[] };
+  type OAuthStart = {
+    sessionId: string;
+    flow: "device" | "code";
+    authUrl: string;
+    userCode?: string;
+    interval?: number;
+    expiresIn?: number;
+  };
 
-  let status = $state<Status>({});
+  let status = $state<Status>({ id: "default" });
+  let destinations = $derived(status.destinations ?? []);
+  let activeDest = $state("default");
+  let adding = $state(false);
   let sources = $state<Source[]>([]);
   let open = $state(false), busy = $state(false), error = $state(""), notice = $state("");
-  let kind = $state("s3"), endpoint = $state(""), region = $state(""), access = $state("");
+  let kind = $state("s3"), endpoint = $state(""), region = $state(""), access = $state(""), destLabel = $state("");
   let confirmPassword = $state("");
   let secret = $state(""), hostKey = $state(""), password = $state(""), currentPassword = $state("");
+  let oauth = $state<OAuthStart | null>(null);
+  let oauthCode = $state(""), oauthTokenId = $state(""), oauthBusy = $state(false);
   let selected = $state<string[]>(["config"]), keep = $state("14"), limit = $state("0"), hour = $state("off");
   let snapshots = $state<Snapshot[]>([]), entries = $state<Entry[]>([]);
   let snapshot = $state(""), folder = $state("/"), file = $state(""), destination = $state(""), name = $state("");
-  let running = $derived(status.job && !status.job.done);
+  let activeJob = $derived(
+    (status.job && !status.job.done ? status.job : null)
+    ?? destinations.find((d) => d.job && !d.job.done)?.job
+    ?? null,
+  );
+  let running = $derived(activeJob !== null);
   let locked = $derived(busy || running);
   let disconnecting = $state(false);
   let lastJob = "";
+  const isOAuth = $derived(kind === "gdrive" || kind === "onedrive" || kind === "dropbox");
+  const storageOptions = $derived([
+    { value: "s3", label: t("ui-cloud-kind-s3") },
+    { value: "sftp", label: t("ui-cloud-kind-sftp") },
+    { value: "gdrive", label: t("ui-cloud-kind-gdrive") },
+    { value: "onedrive", label: t("ui-cloud-kind-onedrive") },
+    { value: "dropbox", label: t("ui-cloud-kind-dropbox") },
+    { value: "local", label: t("ui-cloud-kind-local") },
+  ]);
   const time = (stamp: number) => new Date(stamp * 1000).toLocaleString();
   const leaf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
   const bytes = (n: number) => n < 1024 ? n + " B" : n < 1048576 ? Math.round(n / 1024) + " KiB" : (n / 1048576).toFixed(1) + " MiB";
@@ -31,19 +67,38 @@
   let choices = $derived(restoreChoices(file, sources, restoringFolder));
   let invalidFolder = $derived(restoringFolder && (!name.trim() || name.includes("/") || name === "." || name === ".."));
   let samePath = $derived(!restoringFolder && sources.some(s => s.id === destination && s.path + "/" + name === file));
+  const destTitle = (d: DestinationView) => d.label || d.plan?.endpoint || t("ui-cloud-repository");
+
   function policy(): Policy {
     return {sources:selected, keep:Number(keep), limit:Number(limit), hour:hour==="off" ? null : Number(hour)};
   }
-  function apply(next: Status, reset: boolean) {
+  function clearForm() {
+    secret = access = hostKey = endpoint = region = destLabel = "";
+    password = confirmPassword = currentPassword = "";
+    oauth = null;
+    oauthCode = "";
+    oauthTokenId = "";
+  }
+  function apply(next: Status, reset: boolean, action = "status") {
     status = next;
+    if (next.id && (!adding || action === "init" || action === "connect" || action === "disconnect")) {
+      activeDest = next.id;
+    }
     const job = status.job;
     if (job?.done && lastJob !== job.id) {
       lastJob = job.id;
-      if (!job.error) {
+      if (job.error) {
+        error = job.error;
+        if (adding && next.id) activeDest = next.id;
+      } else {
         if (job.action==="snapshots") snapshots = job.data as Snapshot[];
         if (job.action==="browse" && snapshot) entries = job.data as Entry[];
-        if (job.action==="restore") notice = "Recovered to " + (job.data as {restored:string}).restored;
-        if (job.action==="connect" || job.action==="init") reset = true;
+        if (job.action==="restore") notice = t("ui-cloud-recovered-to", { path: (job.data as {restored:string}).restored });
+        if (job.action==="connect" || job.action==="init") {
+          adding = false;
+          if (next.id) activeDest = next.id;
+          reset = true;
+        }
       }
     }
     if (reset && status.plan) {
@@ -54,32 +109,108 @@
   async function send(action: string, args: object = {}, reset = false) {
     if (busy) return;
     busy = true;
-    error = "";
-    if (action !== "status") notice = "";
+    if (action !== "status") {
+      error = "";
+      notice = "";
+    }
     try {
-      apply(await api.cloudBackup<Status>(action,args),reset);
-      if (action==="policy") notice = "Backup plan saved.";
+      const payload = { destinationId: activeDest, ...args };
+      apply(await api.cloudBackup<Status>(action, payload), reset || action === "disconnect", action);
+      if (action==="policy") notice = t("ui-cloud-plan-saved");
       if (action==="disconnect") {
-        disconnecting=false; snapshots=[]; snapshot=file=""; entries=[]; selected=["config"]; hour="off";
+        disconnecting=false; adding=false; snapshots=[]; snapshot=file=""; entries=[];
+        if (!status.plan) {
+          selected=["config"]; keep="14"; limit="0"; hour="off";
+        }
       }
-    } catch (e) { error = e instanceof Error ? e.message : "Could not reach the backup service."; }
+    } catch (e) { error = e instanceof Error ? e.message : t("ui-cloud-unreachable"); }
     finally {
-      if (["init","connect","disconnect"].includes(action)) currentPassword=secret=password=confirmPassword="";
+      if (["init","connect","disconnect"].includes(action)) {
+        currentPassword=secret=password=confirmPassword="";
+        oauth=null; oauthCode=""; oauthTokenId="";
+      }
       busy=false;
+    }
+  }
+  async function startOAuth() {
+    if (oauthBusy || !access.trim()) return;
+    oauthBusy = true;
+    error = "";
+    try {
+      oauth = await api.cloudBackup<OAuthStart>("oauth-start", {
+        provider: kind,
+        clientId: access.trim(),
+        clientSecret: hostKey.trim(),
+      });
+      oauthTokenId = "";
+      oauthCode = "";
+    } catch (e) {
+      error = e instanceof Error ? e.message : t("ui-cloud-oauth-failed");
+    } finally {
+      oauthBusy = false;
+    }
+  }
+  async function completeOAuth() {
+    if (oauthBusy || !oauth) return;
+    oauthBusy = true;
+    error = "";
+    try {
+      const res = await api.cloudBackup<{ status: string; tokenId?: string }>("oauth-complete", {
+        sessionId: oauth.sessionId,
+        code: oauth.flow === "code" ? oauthCode.trim() : undefined,
+      });
+      if (res.status === "authorized" && res.tokenId) {
+        oauthTokenId = res.tokenId;
+        oauth = null;
+        oauthCode = "";
+        notice = t("ui-cloud-oauth-authorized");
+      } else {
+        notice = t("ui-cloud-oauth-pending");
+      }
+    } catch (e) {
+      error = e instanceof Error ? e.message : t("ui-cloud-oauth-failed");
+    } finally {
+      oauthBusy = false;
     }
   }
   async function toggle() {
     open=!open;
     currentPassword=secret=password=confirmPassword="";
     disconnecting=false;
+    adding=false;
     if (open) {
       await send("status",{},true);
       try { sources=await api.cloudBackup<Source[]>("sources"); }
-      catch { error="Could not list mounted shares and apps."; }
+      catch { error=t("ui-cloud-sources-failed"); }
     }
   }
+  function selectDestination(id: string) {
+    adding = false;
+    disconnecting = false;
+    snapshots = [];
+    snapshot = file = "";
+    entries = [];
+    activeDest = id;
+    void send("status", { destinationId: id }, true);
+  }
+  function startAddDestination() {
+    adding = true;
+    disconnecting = false;
+    clearForm();
+    selected = ["config"];
+    keep = "14";
+    limit = "0";
+    hour = "off";
+  }
   function setup(action:string) {
-    void send(action,{currentPassword,plan:{kind,endpoint,region,access,secret,hostKey,password,...policy()}});
+    void send(action, {
+      destinationId: adding ? "new" : activeDest,
+      addDestination: adding,
+      label: destLabel.trim(),
+      currentPassword,
+      oauthTokenId: isOAuth ? oauthTokenId : undefined,
+      plan: { kind, endpoint: endpoint.trim(), region: region.trim(), access: access.trim(), secret, hostKey: hostKey.trim(), password, ...policy() },
+    });
   }
   function browse(id:string,path:string) {
     snapshot=id;folder=path;file="";entries=[];
@@ -97,49 +228,101 @@
   });
 </script>
 
-<Section title="Off-site backup" description="Keep an encrypted copy on another server or in object storage.">
-  <Row icon="archive" title={status.plan?.endpoint || "Cloud repository"}
-    subtitle={status.last ? "Last backup " + time(status.last) : status.plan ? "No successful backup yet" : "S3, Backblaze B2, Cloudflare R2, MinIO or SFTP"}>
-    {#snippet trailing()}<Button disabled={busy} onclick={toggle}>{open ? "Close" : status.plan ? "Manage" : "Set up"}</Button>{/snippet}
+<Section title={t("ui-cloud-title")} description={t("ui-cloud-description")}>
+  <Row icon="archive" title={destTitle(status)}
+    subtitle={status.last ? t("ui-cloud-last-backup", { when: time(status.last) }) : status.plan ? t("ui-cloud-no-backup-yet") : t("ui-cloud-providers-hint")}>
+    {#snippet trailing()}<Button disabled={busy} onclick={toggle}>{open ? t("ui-cloud-close") : status.plan ? t("ui-cloud-manage") : t("ui-cloud-set-up")}</Button>{/snippet}
   </Row>
-  {#if running && status.job}
-    <Row icon="refresh-cw" title={status.job.phase || status.job.action}
-      subtitle={bytes(status.job.bytes || 0) + (status.job.total ? " of " + bytes(status.job.total) : "")}>
-      {#snippet trailing()}<Button disabled={busy} onclick={()=>send("cancel")}>Cancel</Button>{/snippet}
+  {#if activeJob}
+    <Row icon="refresh-cw" title={activeJob.phase || activeJob.action}
+      subtitle={bytes(activeJob.bytes || 0) + (activeJob.total ? " " + t("ui-cloud-of") + " " + bytes(activeJob.total) : "")}>
+      {#snippet trailing()}<Button disabled={busy} onclick={()=>send("cancel")}>{t("ui-cloud-cancel")}</Button>{/snippet}
     </Row>
   {/if}
   {#if error || status.job?.error}<p class="error" role="alert">{error || status.job?.error}</p>{/if}
   {#if open}
     <div class="panel">
-      {#if notice}<p role="status">{notice}</p>
-      {:else if status.job?.done && !status.job.error}<p role="status">Completed · {status.job.action}</p>{/if}
-      {#if !status.plan}
-        <p>Use a dedicated bucket prefix or folder. Save the repository password somewhere else. You’ll need it to recover your files and open the settings backup.</p>
-        <div class="grid">
-          <div>Storage · <Select label="Storage" onchange={()=>{secret=access=hostKey=endpoint=region="";}} bind:value={kind} options={[{value:"s3",label:"S3 compatible"},{value:"sftp",label:"SFTP"}]} /></div>
-          <TextField label="Repository URL" bind:value={endpoint} placeholder={kind==="s3" ? "https://s3.example.com/bucket/server" : "sftp://host:22/absolute/path"} />
-          {#if kind==="s3"}
-            <TextField label="Region (optional)" bind:value={region} />
-            <TextField label="Access key ID" bind:value={access} />
-            <TextField label="Secret access key" type="password" bind:value={secret} autocomplete="off" />
-          {:else}
-            <TextField label="SSH username" bind:value={access} />
-            <TextField label="Verified host public key" placeholder="ssh-ed25519 …" bind:value={hostKey} />
-            <label>Dedicated private key without passphrase<textarea rows="4" bind:value={secret} spellcheck="false" autocomplete="off"></textarea></label>
+      {#if destinations.length > 0}
+        <div class="actions">
+          {#each destinations as dest (dest.id)}
+            <Button
+              variant={!adding && activeDest === dest.id ? "primary" : "ghost"}
+              disabled={busy}
+              onclick={() => selectDestination(dest.id)}
+            >
+              {destTitle(dest)}
+            </Button>
+          {/each}
+          {#if destinations.length < 8}
+            <Button variant={adding ? "primary" : "ghost"} disabled={locked} onclick={startAddDestination}>
+              + {t("ui-cloud-add-destination")}
+            </Button>
           {/if}
-          <TextField label="Repository password · 12 characters minimum" type="password" bind:value={password} autocomplete="new-password" />
-          <TextField label="Repeat password for a new repository" type="password" bind:value={confirmPassword} autocomplete="new-password" />
-          <TextField label="Current dashboard password" type="password" bind:value={currentPassword} autocomplete="current-password" />
+        </div>
+      {/if}
+      {#if notice}<p role="status">{notice}</p>
+      {:else if status.job?.done && !status.job.error && !adding}<p role="status">{t("ui-cloud-completed", { action: status.job.action })}</p>{/if}
+      {#if !status.plan || adding}
+        <p>{t("ui-cloud-setup-intro")}</p>
+        <div class="grid">
+          <div>{t("ui-cloud-storage")} · <Select label={t("ui-cloud-storage")} onchange={clearForm} bind:value={kind} options={storageOptions} /></div>
+          <TextField label={t("ui-cloud-dest-label")} bind:value={destLabel} placeholder={t("ui-cloud-dest-label-placeholder")} />
+          <TextField
+            label={isOAuth ? t("ui-cloud-remote-folder") : kind === "local" ? t("ui-cloud-local-path") : t("ui-cloud-repo-url")}
+            bind:value={endpoint}
+            placeholder={kind==="s3" ? "https://s3.example.com/bucket/server" : kind==="sftp" ? "sftp://host:22/absolute/path" : kind==="local" ? "/srv/mounts/backup-drive/server" : "enzimos-backup"}
+          />
+          {#if kind==="s3"}
+            <TextField label={t("ui-cloud-region")} bind:value={region} />
+            <TextField label={t("ui-cloud-access-key")} bind:value={access} />
+            <TextField label={t("ui-cloud-secret-key")} type="password" bind:value={secret} autocomplete="off" />
+          {:else if kind==="sftp"}
+            <TextField label={t("ui-cloud-ssh-user")} bind:value={access} />
+            <TextField label={t("ui-cloud-host-key")} placeholder="ssh-ed25519 …" bind:value={hostKey} />
+            <label>{t("ui-cloud-private-key")}<textarea rows="4" bind:value={secret} spellcheck="false" autocomplete="off"></textarea></label>
+          {:else if isOAuth}
+            <TextField label={t("ui-cloud-oauth-client-id")} bind:value={access} />
+            <TextField label={t("ui-cloud-oauth-client-secret")} type="password" bind:value={hostKey} autocomplete="off" />
+            <div class="oauth-box">
+              <Button disabled={oauthBusy || !access.trim()} onclick={startOAuth}>
+                {oauthTokenId ? t("ui-cloud-oauth-reauthorize") : t("ui-cloud-oauth-authorize")}
+              </Button>
+              {#if oauth}
+                <p>
+                  {t("ui-cloud-oauth-open")}
+                  <a href={oauth.authUrl} target="_blank" rel="noreferrer">{oauth.authUrl}</a>
+                </p>
+                {#if oauth.userCode}
+                  <p><strong>{t("ui-cloud-oauth-user-code")}: {oauth.userCode}</strong></p>
+                {/if}
+                {#if oauth.flow === "code"}
+                  <TextField label={t("ui-cloud-oauth-code-input")} bind:value={oauthCode} autocomplete="off" />
+                {/if}
+                <Button variant="primary" disabled={oauthBusy || (oauth.flow === "code" && !oauthCode.trim())} onclick={completeOAuth}>
+                  {t("ui-cloud-oauth-complete")}
+                </Button>
+              {/if}
+              {#if oauthTokenId}
+                <p role="status">{t("ui-cloud-oauth-ready")}</p>
+              {/if}
+            </div>
+          {/if}
+          <TextField label={t("ui-cloud-repo-password")} type="password" bind:value={password} autocomplete="new-password" />
+          <TextField label={t("ui-cloud-repeat-password")} type="password" bind:value={confirmPassword} autocomplete="new-password" />
+          <TextField label={t("ui-cloud-current-password")} type="password" bind:value={currentPassword} autocomplete="current-password" />
         </div>
         <div class="actions">
-          <Button disabled={locked || password.length<12 || !currentPassword} onclick={()=>setup("connect")}>Test and connect existing</Button>
-          <Button variant="primary" disabled={locked || password.length<12 || !currentPassword || confirmPassword!==password} onclick={()=>setup("init")}>Create new repository</Button>
+          {#if adding}
+            <Button disabled={busy} onclick={() => { adding = false; activeDest = status.id || "default"; }}>{t("ui-cloud-cancel")}</Button>
+          {/if}
+          <Button disabled={locked || password.length<12 || !currentPassword || (isOAuth && !oauthTokenId && !secret.trim())} onclick={()=>setup("connect")}>{t("ui-cloud-connect-existing")}</Button>
+          <Button variant="primary" disabled={locked || password.length<12 || !currentPassword || confirmPassword!==password || (isOAuth && !oauthTokenId && !secret.trim())} onclick={()=>setup("init")}>{t("ui-cloud-create-new")}</Button>
         </div>
       {:else}
         <div class="actions">
-          <Button variant="primary" disabled={locked || !status.plan.policy.sources.length} onclick={()=>send("backup")}>Back up now</Button>
-          <Button disabled={locked} onclick={()=>send("check")}>Verify all data</Button>
-          <Button disabled={locked} onclick={()=>{snapshot=file=""; snapshots=[]; void send("snapshots");}}>Browse snapshots</Button>
+          <Button variant="primary" disabled={locked || !status.plan.policy.sources.length} onclick={()=>send("backup")}>{t("ui-cloud-backup-now")}</Button>
+          <Button disabled={locked} onclick={()=>send("check")}>{t("ui-cloud-verify-all")}</Button>
+          <Button disabled={locked} onclick={()=>{snapshot=file=""; snapshots=[]; void send("snapshots");}}>{t("ui-cloud-browse-snapshots")}</Button>
         </div>
         {#if snapshots.length && !snapshot}
           <div class="list">
@@ -148,14 +331,14 @@
             {/each}
           </div>
         {:else if status.job?.action==="snapshots" && status.job.done && !status.job.error && !snapshots.length}
-          <p>No snapshots yet.</p>
+          <p>{t("ui-cloud-no-snapshots")}</p>
         {/if}
         {#if snapshot}
           <strong>{snapshot.slice(0,8)} · {folder}</strong>
           <div class="list">
-            <Button disabled={locked} onclick={()=>{if(folder==="/"){snapshot=file="";}else browse(snapshot,folder.slice(0,folder.lastIndexOf("/"))||"/");}}>← Back</Button>
+            <Button disabled={locked} onclick={()=>{if(folder==="/"){snapshot=file="";}else browse(snapshot,folder.slice(0,folder.lastIndexOf("/"))||"/");}}>← {t("ui-cloud-back")}</Button>
             {#if folder !== "/"}
-              <Button disabled={locked} onclick={()=>choose(folder)}>Restore this folder…</Button>
+              <Button disabled={locked} onclick={()=>choose(folder)}>{t("ui-cloud-restore-folder-action")}</Button>
             {/if}
             {#each entries as entry}
               <Button disabled={locked} onclick={()=>entry.type==="dir"? browse(snapshot,entry.path) : choose(entry.path)}>
@@ -165,48 +348,48 @@
           </div>
           {#if file}
             {#if restoringFolder}
-              <p>Recover {file} into a new folder at the top of a writable share. Existing folders are never merged or replaced. Folders containing links or special files cannot be restored as a group.</p>
+              <p>{t("ui-cloud-recover-folder-hint", { path: file })}</p>
             {:else}
-            <p>{file} · Existing files are never replaced. Stop the app before recovering its live data. Smart shares require editor access and an existing folder.</p>
+              <p>{t("ui-cloud-recover-file-hint", { path: file })}</p>
             {/if}
             {#if choices.options.length}
-              <div>Restore to · <Select label="Restore to" bind:value={destination} options={choices.options} /></div>
-              {#if destination && destination!=="original"}<TextField label={restoringFolder ? "New folder name" : "New relative path"} bind:value={name} error={invalidFolder ? "Enter a folder name without a path." : samePath ? "Choose Original location to use this path." : undefined} />{/if}
-              <div><Button variant="primary" disabled={locked || !destination || invalidFolder || samePath || (destination!=="original" && !name)} onclick={()=>send("restore",{snapshot,path:file,destination,name,folder:restoringFolder})}>{restoringFolder ? "Restore folder" : "Restore file"}</Button></div>
-            {:else}<p>{restoringFolder ? "Mount a writable share to recover this folder." : "Mount a writable share to recover this file."}</p>{/if}
+              <div>{t("ui-cloud-restore-to")} · <Select label={t("ui-cloud-restore-to")} bind:value={destination} options={choices.options} /></div>
+              {#if destination && destination!=="original"}<TextField label={restoringFolder ? t("ui-cloud-new-folder-name") : t("ui-cloud-new-relative-path")} bind:value={name} error={invalidFolder ? t("ui-cloud-invalid-folder") : samePath ? t("ui-cloud-same-path") : undefined} />{/if}
+              <div><Button variant="primary" disabled={locked || !destination || invalidFolder || samePath || (destination!=="original" && !name)} onclick={()=>send("restore",{snapshot,path:file,destination,name,folder:restoringFolder})}>{restoringFolder ? t("ui-cloud-restore-folder") : t("ui-cloud-restore-file")}</Button></div>
+            {:else}<p>{restoringFolder ? t("ui-cloud-mount-share-folder") : t("ui-cloud-mount-share-file")}</p>{/if}
           {/if}
         {/if}
-        <strong>Backup plan</strong>
-        <p>Live files can change during backup. Stop writers or make a database dump first. App data includes the installed app’s dataset. Select shared folders separately.</p>
+        <strong>{t("ui-cloud-plan-heading")}</strong>
+        <p>{t("ui-cloud-live-files-hint")}</p>
         <div class="grid">
-          <label><input type="checkbox" value="config" bind:group={selected} />Encrypted server settings</label>
+          <label><input type="checkbox" value="config" bind:group={selected} />{t("ui-cloud-encrypted-settings")}</label>
           {#each sources as source}
-            <label><input type="checkbox" value={source.id} bind:group={selected} />{source.id.startsWith("smart:") ? "Smart · "+source.path : source.id.replace("share:","Share · ").replace("app:","App · ")}</label>
+            <label><input type="checkbox" value={source.id} bind:group={selected} />{source.id.startsWith("smart:") ? "Smart · "+source.path : source.id.replace("share:", t("ui-cloud-share-prefix") + " · ").replace("app:", t("ui-cloud-app-prefix") + " · ")}</label>
           {/each}
           {#each selected.filter(id=>id!=="config" && !sources.some(s=>s.id===id)) as id}
-            <label><input type="checkbox" value={id} bind:group={selected} />{id} · unavailable</label>
+            <label><input type="checkbox" value={id} bind:group={selected} />{id} · {t("ui-cloud-unavailable")}</label>
           {/each}
         </div>
         <div class="grid">
-          <div>Daily backup (UTC) · <Select label="Daily backup (UTC)" bind:value={hour} options={[{label:"Manual only",value:"off"},...Array.from({length:24},(_,i)=>({label:String(i).padStart(2,"0")+":00",value:String(i)}))]} /></div>
-          <TextField inputmode="numeric" label="Newest snapshots to keep (1–3650)" bind:value={keep} />
-          <TextField inputmode="numeric" label="KiB/s each way · 0 for unlimited" bind:value={limit} />
+          <div>{t("ui-cloud-daily-utc")} · <Select label={t("ui-cloud-daily-utc")} bind:value={hour} options={[{label:t("ui-cloud-manual-only"),value:"off"},...Array.from({length:24},(_,i)=>({label:String(i).padStart(2,"0")+":00",value:String(i)}))]} /></div>
+          <TextField inputmode="numeric" label={t("ui-cloud-keep-snapshots")} bind:value={keep} />
+          <TextField inputmode="numeric" label={t("ui-cloud-bandwidth-limit")} bind:value={limit} />
         </div>
-        <p>Retention applies separately to each selection of sources. Deselecting a source keeps its previous backups. {status.due ? "Next run "+time(status.due) : ""}</p>
+        <p>{t("ui-cloud-retention-hint")} {status.due ? t("ui-cloud-next-run", { when: time(status.due) }) : ""}</p>
         <div class="actions">
-          <Button variant="primary" disabled={locked || !selected.length} onclick={()=>send("policy",{policy:policy()})}>Save plan</Button>
-          <Button disabled={locked} onclick={()=>{disconnecting=!disconnecting;currentPassword="";}}>{disconnecting?"Cancel":"Disconnect…"}</Button>
+          <Button variant="primary" disabled={locked || !selected.length} onclick={()=>send("policy",{policy:policy()})}>{t("ui-cloud-save-plan")}</Button>
+          <Button disabled={locked} onclick={()=>{disconnecting=!disconnecting;currentPassword="";}}>{disconnecting ? t("ui-cloud-cancel") : t("ui-cloud-disconnect-ellipsis")}</Button>
         </div>
         {#if disconnecting}
-          <TextField label="Current dashboard password" type="password" bind:value={currentPassword} autocomplete="current-password" hint="Remove the local plan and credentials. Remote snapshots stay in the repository." />
-          <div><Button variant="destructive" disabled={locked || !currentPassword} onclick={()=>send("disconnect",{currentPassword})}>Disconnect repository</Button></div>
+          <TextField label={t("ui-cloud-current-password")} type="password" bind:value={currentPassword} autocomplete="current-password" hint={t("ui-cloud-disconnect-hint")} />
+          <div><Button variant="destructive" disabled={locked || !currentPassword} onclick={()=>send("disconnect",{currentPassword})}>{t("ui-cloud-disconnect-confirm")}</Button></div>
         {/if}
       {/if}
     </div>
   {/if}
 </Section>
 <style>
-  .panel,.list,label{display:grid;gap:12px;min-width:0}
+  .panel,.list,.oauth-box,label{display:grid;gap:12px;min-width:0}
   .panel,.error{padding:16px;overflow-wrap:anywhere}
   .grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr))}
   .actions{display:flex;flex-wrap:wrap;gap:8px}

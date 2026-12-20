@@ -31,7 +31,7 @@ const DEST: &str = "Choose a writable location and a new name. Existing files ar
 const TAG: &str = "enzimos-cloud";
 const CONFIG: &str = "settings.enzimos-backup";
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Plan {
     kind: String,
@@ -41,6 +41,8 @@ struct Plan {
     secret: String,
     host_key: String,
     password: String,
+    drive_id: String,
+    drive_type: String,
     sources: Vec<String>,
     keep: u16,
     limit: u32,
@@ -118,6 +120,7 @@ struct Job {
     repository_bytes: Mutex<Option<u64>>,
     phase: Mutex<String>,
     homes: Mutex<Vec<String>>,
+    refreshed_token: Mutex<Option<String>>,
     result: Mutex<Option<Result<Value>>>,
 }
 static ACTIVE: Mutex<Option<Arc<Job>>> = Mutex::new(None);
@@ -138,9 +141,13 @@ pub(crate) fn cancel_home(name: &str) -> bool {
 impl Job {
     fn status(&self) -> Value {
         let result = self.result.lock().unwrap();
-        json!({"id":self.id,"action":self.action,"bytes":self.bytes.load(Relaxed),"total":self.total.load(Relaxed),
+        let mut status = json!({"id":self.id,"action":self.action,"bytes":self.bytes.load(Relaxed),"total":self.total.load(Relaxed),
             "bytesAdded":*self.added.lock().unwrap(),"repositoryBytes":*self.repository_bytes.lock().unwrap(),"phase":*self.phase.lock().unwrap(),"done":result.is_some(),
-            "error":result.as_ref().and_then(|r|r.as_ref().err()),"data":result.as_ref().and_then(|r|r.as_ref().ok())})
+            "error":result.as_ref().and_then(|r|r.as_ref().err()),"data":result.as_ref().and_then(|r|r.as_ref().ok())});
+        if let Some(tok) = self.refreshed_token.lock().unwrap().as_ref() {
+            status["refreshedToken"] = json!(tok);
+        }
+        status
     }
     fn check(&self) -> Result<()> {
         if self.cancel.load(Relaxed) {
@@ -216,14 +223,68 @@ fn token(s: &str) -> bool {
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
+fn valid_rclone_path(s: &str) -> bool {
+    let trimmed = s.trim_matches('/');
+    !trimmed.is_empty()
+        && trimmed.len() <= 256
+        && !s.starts_with('-')
+        && !s.contains(['\n', '\r', '\0', ':'])
+        && !trimmed
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+}
+
+fn valid_local_repo(s: &str) -> bool {
+    let allowed_root = s.starts_with("/srv/pools/") || s.starts_with("/srv/mounts/");
+    allowed_root
+        && s.len() <= 512
+        && !s.contains(['\n', '\r', '\0'])
+        && !s.split('/').any(|seg| seg == "." || seg == "..")
+        && s.strip_prefix("/srv/pools/")
+            .is_none_or(|rel| !crate::apps::boundary::reserved(rel))
+}
+
+fn valid_rclone_token(s: &str) -> bool {
+    if s.is_empty() || s.len() > 16384 || s.contains(['\n', '\r', '\0']) {
+        return false;
+    }
+    serde_json::from_str::<Value>(s).is_ok_and(|v| {
+        v.as_object().is_some_and(|m| {
+            m.get("access_token")
+                .and_then(Value::as_str)
+                .is_some_and(|t| !t.is_empty())
+        })
+    })
+}
+
+fn read_refreshed_rclone_token(dir: &Path, original: &str) -> Option<String> {
+    let raw = std::fs::read_to_string(dir.join("rclone.conf")).ok()?;
+    let mut in_remote = false;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_remote = trimmed == "[remote]";
+            continue;
+        }
+        if in_remote
+            && let Some((k, v)) = trimmed.split_once('=')
+            && k.trim() == "token"
+        {
+            let val = v.trim();
+            if valid_rclone_token(val) && val != original {
+                return Some(val.to_owned());
+            }
+        }
+    }
+    None
+}
+
 fn repository(p: &Plan, dir: &Path) -> Result<Command> {
     if p.password.chars().count() < 12
         || p.password.trim() != p.password
         || p.password.contains(['\n', '\r', '\0'])
         || !(1..=3650).contains(&p.keep)
         || p.limit > 1_000_000
-        || p.secret.is_empty()
-        || p.access.is_empty()
         || !token(&p.series)
         || p.sources.len() > 256
     {
@@ -247,6 +308,76 @@ fn repository(p: &Plan, dir: &Path) -> Result<Command> {
             "--limit-download",
             &p.limit.to_string(),
         ]);
+    match p.kind.as_str() {
+        "gdrive" | "onedrive" | "dropbox" => {
+            if !valid_rclone_path(&p.endpoint) || !valid_rclone_token(&p.secret) {
+                return Err(INVALID);
+            }
+            let rclone_type = match p.kind.as_str() {
+                "gdrive" => "drive",
+                "onedrive" => "onedrive",
+                "dropbox" => "dropbox",
+                _ => unreachable!(),
+            };
+            if !p.access.is_empty()
+                && (p.access.contains(['\n', '\r', '\0']) || p.access.len() > 512)
+            {
+                return Err(INVALID);
+            }
+            if !p.host_key.is_empty()
+                && (p.host_key.contains(['\n', '\r', '\0']) || p.host_key.len() > 512)
+            {
+                return Err(INVALID);
+            }
+            if !p.drive_id.is_empty()
+                && (p.drive_id.contains(['\n', '\r', '\0']) || p.drive_id.len() > 256)
+            {
+                return Err(INVALID);
+            }
+            if !p.drive_type.is_empty()
+                && (p.drive_type.contains(['\n', '\r', '\0']) || p.drive_type.len() > 64)
+            {
+                return Err(INVALID);
+            }
+            let conf_path = dir.join("rclone.conf");
+            // Keep any refreshed token rclone wrote during an earlier command in this job.
+            if !conf_path.exists() {
+                let mut conf = format!("[remote]\ntype = {rclone_type}\ntoken = {}\n", p.secret);
+                if !p.access.is_empty() {
+                    conf.push_str(&format!("client_id = {}\n", p.access));
+                }
+                if !p.host_key.is_empty() {
+                    conf.push_str(&format!("client_secret = {}\n", p.host_key));
+                }
+                if p.kind == "onedrive" {
+                    if !p.drive_id.is_empty() {
+                        conf.push_str(&format!("drive_id = {}\n", p.drive_id));
+                    }
+                    if !p.drive_type.is_empty() {
+                        conf.push_str(&format!("drive_type = {}\n", p.drive_type));
+                    }
+                }
+                std::fs::write(&conf_path, conf).map_err(|_| FAILED)?;
+                std::fs::set_permissions(&conf_path, std::fs::Permissions::from_mode(0o600))
+                    .map_err(|_| FAILED)?;
+            }
+            let folder = p.endpoint.trim_matches('/');
+            cmd.env("RCLONE_CONFIG", &conf_path)
+                .env("RESTIC_REPOSITORY", format!("rclone:remote:{folder}"));
+            return Ok(cmd);
+        }
+        "local" => {
+            if !valid_local_repo(&p.endpoint) {
+                return Err(INVALID);
+            }
+            cmd.env("RESTIC_REPOSITORY", &p.endpoint);
+            return Ok(cmd);
+        }
+        _ => {}
+    }
+    if p.secret.is_empty() || p.access.is_empty() {
+        return Err(INVALID);
+    }
     let u = url::Url::parse(&p.endpoint).map_err(|_| INVALID)?;
     if u.host_str().is_none()
         || u.query().is_some()
@@ -875,12 +1006,22 @@ fn retention_tags(sources: &[String]) -> String {
 }
 
 fn run(job: &Job, r: &Request, sources: &[Source]) -> Result<Value> {
-    let dir = tempfile::Builder::new()
+    let tmp = tempfile::Builder::new()
         .permissions(std::fs::Permissions::from_mode(0o700))
         .prefix("cloud-")
         .tempdir_in("/run")
         .map_err(|_| FAILED)?;
-    let dir = dir.path();
+    let dir = tmp.path();
+    let res = run_in_dir(job, r, sources, dir);
+    if matches!(r.plan.kind.as_str(), "gdrive" | "onedrive" | "dropbox")
+        && let Some(updated) = read_refreshed_rclone_token(dir, &r.plan.secret)
+    {
+        *job.refreshed_token.lock().unwrap() = Some(updated);
+    }
+    res
+}
+
+fn run_in_dir(job: &Job, r: &Request, sources: &[Source], dir: &Path) -> Result<Value> {
     let p = &r.plan;
     let mut cmd = repository(p, dir)?;
     match r.action.as_str() {
@@ -1509,5 +1650,87 @@ mod tests {
             .into();
         assert!(run(&Job::default(), &r, &[]).is_err());
         eprintln!("SFTP_AND_PIN_REFUSAL_OK");
+    }
+
+    #[test]
+    fn rclone_and_local_repository_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        let token = r#"{"access_token":"tok123","token_type":"Bearer","refresh_token":"ref456"}"#;
+        for (kind, rclone_type) in [
+            ("gdrive", "drive"),
+            ("onedrive", "onedrive"),
+            ("dropbox", "dropbox"),
+        ] {
+            let sub = dir.path().join(kind);
+            std::fs::create_dir(&sub).unwrap();
+            let mut plan = example();
+            plan.kind = kind.into();
+            plan.endpoint = "Backups/enzim-server".into();
+            plan.access = "client-id-1".into();
+            plan.host_key = "client-secret-1".into();
+            plan.secret = token.into();
+            if kind == "onedrive" {
+                plan.drive_id = "drv-12345".into();
+                plan.drive_type = "personal".into();
+            }
+            let _cmd = repository(&plan, &sub).expect(kind);
+            let conf = std::fs::read_to_string(sub.join("rclone.conf")).unwrap();
+            assert!(conf.contains(&format!("type = {rclone_type}\n")));
+            assert!(conf.contains(&format!("token = {token}\n")));
+            assert!(conf.contains("client_id = client-id-1\n"));
+            assert!(conf.contains("client_secret = client-secret-1\n"));
+            if kind == "onedrive" {
+                assert!(conf.contains("drive_id = drv-12345\n"));
+                assert!(conf.contains("drive_type = personal\n"));
+            }
+            assert_eq!(
+                std::fs::metadata(sub.join("rclone.conf"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+
+            // Simulate rclone rotating the refresh token mid-job: a second repository()
+            // call in the same dir must not overwrite it, and read_refreshed_rclone_token
+            // must pick up the new token.
+            let rotated =
+                r#"{"access_token":"tok999","token_type":"Bearer","refresh_token":"ref999"}"#;
+            std::fs::write(
+                sub.join("rclone.conf"),
+                format!("[remote]\ntype = {rclone_type}\ntoken = {rotated}\n"),
+            )
+            .unwrap();
+            let _cmd2 = repository(&plan, &sub).expect(kind);
+            assert_eq!(
+                read_refreshed_rclone_token(&sub, token).as_deref(),
+                Some(rotated)
+            );
+            assert_eq!(read_refreshed_rclone_token(&sub, rotated), None);
+
+            // Reject INI newline injection in token and traversal in folder path.
+            let mut bad_token = plan.clone();
+            bad_token.secret = format!("{token}\n[evil]\ntype = local");
+            assert!(repository(&bad_token, &sub).is_err());
+
+            let mut bad_path = plan.clone();
+            bad_path.endpoint = "../escape".into();
+            assert!(repository(&bad_path, &sub).is_err());
+        }
+
+        // Local disk / pool destination.
+        let mut local = example();
+        local.kind = "local".into();
+        local.endpoint = "/srv/mounts/usb-backup/server-repo".into();
+        local.access.clear();
+        local.secret.clear();
+        assert!(repository(&local, dir.path()).is_ok());
+
+        local.endpoint = "/srv/pools/tank/app-immich".into();
+        assert!(repository(&local, dir.path()).is_err());
+
+        local.endpoint = "/etc/shadow".into();
+        assert!(repository(&local, dir.path()).is_err());
     }
 }
