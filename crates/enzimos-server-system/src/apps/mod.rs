@@ -1463,6 +1463,16 @@ pub fn reinstall(apps: &Apps, backed: &Installed) -> Result<Value, Refusal> {
 /// small system disk. Set once, before Docker first starts.
 const DOCKER_CONFIG: &str = "/etc/docker/daemon.json";
 
+fn fresh_engine(path: &Path) -> Result<std::path::PathBuf, Refusal> {
+    use std::os::unix::fs::DirBuilderExt;
+    let engine = path.join(format!("engine-{}", random_secret()?));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&engine)
+        .map_err(|e| Refusal("app-storage", e.to_string()))?;
+    Ok(engine)
+}
+
 fn docker_storage(apps: &Apps, pool: &str) -> Result<(), Refusal> {
     if Path::new(DOCKER_CONFIG).exists() {
         let path = Apps::docker_root()
@@ -1477,12 +1487,44 @@ fn docker_storage(apps: &Apps, pool: &str) -> Result<(), Refusal> {
             return Err(Refusal("app-storage", "Docker dataset unavailable".into()));
         }
         boundary::directory(Path::new(&path))?;
+        let engine = Apps::engine_path()
+            .ok_or_else(|| Refusal("app-storage", "Missing Docker engine".into()))?;
+        boundary::directory(Path::new(&engine))?;
         boundary::check_allocation(&apps.storage, Path::new(&path))?;
         return Ok(());
     }
     let dataset = format!("{pool}/docker");
     let path = format!("{POOL_ROOT}/{dataset}");
-    create_dataset(apps, pool, &dataset, &path)?;
+    let path = if apps
+        .storage
+        .workloads()
+        .pools
+        .iter()
+        .any(|p| p.name == pool && p.datasets.contains(&dataset))
+    {
+        // A reset forgets Docker but preserves the pool. Never run containers
+        // or read daemon state left by an earlier installation.
+        use std::os::unix::fs::MetadataExt;
+        let dir = Path::new(&path);
+        boundary::check_allocation(&apps.storage, dir)?;
+        let meta = boundary::directory(dir)?
+            .0
+            .metadata()
+            .map_err(|e| Refusal("app-storage", e.to_string()))?;
+        if meta.uid() != 0
+            || meta.mode() & 0o022 != 0
+            || !crate::storage::mounted_exactly(&apps.storage, &dataset, &path)
+        {
+            return Err(Refusal(
+                "app-storage",
+                "Cannot verify retained Docker dataset".into(),
+            ));
+        }
+        fresh_engine(dir)?
+    } else {
+        create_dataset(apps, pool, &dataset, &path)?;
+        std::path::PathBuf::from(path)
+    };
     std::fs::create_dir_all("/etc/docker")
         .map_err(|e| Refusal("state-write-failed", e.to_string()))?;
     let config = json!({ "data-root": path, "log-driver": "local", "storage-driver": "overlay2" });
@@ -2146,8 +2188,19 @@ impl Apps {
         let _ = std::fs::remove_dir_all(self.dir(id));
     }
 
-    /// Where Docker keeps images and containers, if it has been set.
+    /// Reserve the whole dataset even if Docker uses a fresh subdirectory.
     pub fn docker_root() -> Option<String> {
+        let path = Self::engine_path()?;
+        if let Some((parent, id)) = path.rsplit_once("/engine-")
+            && id.len() == 48
+            && id.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Some(parent.to_owned());
+        }
+        Some(path)
+    }
+
+    fn engine_path() -> Option<String> {
         let config: Value = serde_json::from_slice(&std::fs::read(DOCKER_CONFIG).ok()?).ok()?;
         config["data-root"].as_str().map(String::from)
     }
@@ -2240,6 +2293,18 @@ fn array_refusal() -> Refusal {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn retained_docker_data_is_never_loaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("containers");
+        std::fs::write(&old, "old").unwrap();
+        let first = super::fresh_engine(dir.path()).unwrap();
+        let next = super::fresh_engine(dir.path()).unwrap();
+        assert_ne!(first, next);
+        assert!(next.read_dir().unwrap().next().is_none());
+        assert_eq!(std::fs::read(old).unwrap(), b"old");
+    }
+
     use super::*;
 
     #[test]
