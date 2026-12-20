@@ -9,7 +9,7 @@ const SMB: &str = "/usr/bin/smbd";
 const BASE: &str = "/usr/lib/samba/libsmbd-base-private-samba.so";
 const FILTER: &str = "/usr/lib/samba/vfs/enzim_smart.so";
 const DIGEST: &str = "6576e63b8b207251c8bb47a7c254dc24a69567f77ff9a6a9647760f6e1d61571";
-const PIN: &str = "samba 2:4.25.3-1\nsmbclient 2:4.25.3-1\nenzimos-smart-vfs 4.25.3-2\n";
+const PIN: &str = "samba 2:4.25.3-1\nsmbclient 2:4.25.3-1\nenzimos-smart-vfs 4.25.3-3\n";
 
 #[derive(PartialEq, Eq)]
 struct FileId(u64, u64, i64, i64);
@@ -67,6 +67,12 @@ mod tests {
         for line in PIN.lines().take(2) {
             assert!(recipe.contains(&format!("'{}'", line.replace(' ', "="))));
         }
+        let (_, version) = PIN.lines().last().unwrap().split_once(' ').unwrap();
+        let (pkgver, pkgrel) = version.split_once('-').unwrap();
+        assert!(recipe.contains(&format!("pkgver={pkgver}\n")));
+        assert!(recipe.contains(&format!("pkgrel={pkgrel}\n")));
+        let system = include_str!("../../../../../../packaging/arch/PKGBUILD");
+        assert!(system.contains(&format!("enzimos-smart-vfs={version} ")));
         assert!(recipe.contains(DIGEST));
         let source = include_str!("../../../../../../packaging/samba/enzim_smart.c");
         assert!(source.contains("SMB_VFS_INTERFACE_VERSION != 53"));

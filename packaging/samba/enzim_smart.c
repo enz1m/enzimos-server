@@ -206,9 +206,23 @@ static int smart_times(vfs_handle_struct *h, files_struct *f, struct smb_file_ti
 {
     GUARDED(true, 0, SMB_VFS_NEXT_FNTIMES(h, f, ft));
 }
+/* Samba translates DOS attribute updates through the owning group's
+ * permissions. Smart leaves that group empty and uses the POSIX mask for
+ * named users. Keep an existing managed mask when only its read bit would
+ * be lost. Never grant a bit that is absent on the pinned inode. */
+static int apply_mode(vfs_handle_struct *h, files_struct *f, mode_t mode)
+{
+    struct stat st;
+    if (fstat(fsp_get_pathref_fd(f), &st) < 0) return -1;
+    mode_t managed = S_ISDIR(st.st_mode) ? 0770 : 0660;
+    if ((st.st_mode & 07777) == managed &&
+        (mode & 07777) == (managed & ~S_IRGRP)) return 0;
+    return SMB_VFS_NEXT_FCHMOD(h, f, mode);
+}
+
 static int smart_chmod(vfs_handle_struct *h, files_struct *f, mode_t mode)
 {
-    GUARDED(true, 0, SMB_VFS_NEXT_FCHMOD(h, f, mode));
+    GUARDED(true, 0, apply_mode(h, f, mode));
 }
 
 /* No unmetered preallocation, socket splice or server-side copy. */

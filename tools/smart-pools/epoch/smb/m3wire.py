@@ -1,4 +1,4 @@
-import subprocess as sp,json,secrets,time,pathlib
+import subprocess as sp,json,secrets,time,pathlib,tarfile
 bus="dev.enzim.ServerSystem1"
 def call(method,*args):
     out=sp.check_output(["busctl","--json=short","--timeout=90","call",bus,"/dev/enzim/ServerSystem1",bus,method,"s"*len(args),*args],text=True)
@@ -117,6 +117,15 @@ for name,n in [('alice',65536),('ben',10001)]:
  print('ACK',name,n,hashlib.sha256(data).hexdigest())
 smb('cora','get article reply')
 assert pathlib.Path('reply').read_bytes()==data
+# Restoring timestamps and DOS attributes must preserve the named reader's mask.
+with tarfile.open('album.tar','w') as archive:
+ archive.add('payload',arcname='recovered')
+sp.run(['smbclient','//127.0.0.1/sp-'+f,'-U','alice','-m','SMB3','-Tx','album.tar'],
+       check=True,env=dict(os.environ,PASSWD=accounts['alice']),timeout=95)
+assert (src/'recovered').stat().st_mode & 0o777 == 0o660
+smb('cora','get recovered restored')
+assert pathlib.Path('restored').read_bytes()==data
+smb('alice','del recovered')
 smb('cora','put payload denied',True)
 assert not (src/'denied').exists()
 smb('alice','rename article report')
