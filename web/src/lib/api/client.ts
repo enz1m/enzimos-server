@@ -307,6 +307,7 @@ export const files = {
   shares: () => request<FileShare[]>("GET", "/files"),
   list: (share: string, path: string, snapshot?: string, cursor?: string) => request<FileListing>("GET", `${at(share)}/list?${query({ path, snapshot, cursor })}`),
   snapshots: (share: string) => request<FileSnapshot[]>("GET", `${at(share)}/snapshots`),
+  startFolder: (share: string, path: string, name: string) => request<{stage: string}>("POST", `${at(share)}/start-folder`, { path, name }),
   mkdir: (share: string, path: string, name: string) => request<unknown>("POST", `${at(share)}/mkdir`, { path, name }),
   rename: (share: string, path: string, name: string) => request<unknown>("POST", `${at(share)}/rename`, { path, name }),
   move: (share: string, paths: string[], to: string) => request<unknown>("POST", `${at(share)}/move`, { paths, to }),

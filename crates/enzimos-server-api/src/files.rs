@@ -103,6 +103,7 @@ async fn change(
 ) -> Result<Json<Value>> {
     if ![
         "mkdir",
+        "start-folder",
         "rename",
         "move",
         "delete",
@@ -312,23 +313,30 @@ async fn upload(
         params: Some(params.clone()),
     };
     let mut file = tokio::fs::File::from_std(std::fs::File::from(fd));
-    let mut stream = body.into_data_stream();
-    let written: std::result::Result<(), String> = async {
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|e| e.to_string())?;
-            file.write_all(&chunk).await.map_err(|e| e.to_string())?;
-        }
-        file.sync_all().await.map_err(|e| e.to_string())
-    }
-    .await;
+    let written = write_upload(&mut file, body).await;
     drop(file);
     if let Err(e) = written {
-        return Err(Error::new(StatusCode::BAD_REQUEST, "upload-failed", e));
+        return Err(Error::new(
+            StatusCode::BAD_REQUEST,
+            "upload-failed",
+            e.to_string(),
+        ));
     }
     params["name"] = json!(name);
     let committed = files(&state, &account, "commit", params).await?;
     cleanup.params = None;
     Ok(Json(committed))
+}
+
+async fn write_upload(file: &mut tokio::fs::File, body: Body) -> std::io::Result<()> {
+    let mut stream = body.into_data_stream();
+    while let Some(chunk) = stream.next().await {
+        file.write_all(&chunk.map_err(std::io::Error::other)?)
+            .await?;
+    }
+    // Tokio may defer the last write error until flush. sync_all alone can miss it.
+    file.flush().await?;
+    file.sync_all().await
 }
 
 /// Removes an upload's hidden file when dropped, unless it was committed.
@@ -352,6 +360,19 @@ impl Drop for Discard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn final_write_failure_stops_upload_before_commit() {
+        let mut file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .await
+            .unwrap();
+        let error = write_upload(&mut file, Body::from("last chunk"))
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::StorageFull);
+    }
 
     fn with_range(value: &str) -> HeaderMap {
         let mut h = HeaderMap::new();

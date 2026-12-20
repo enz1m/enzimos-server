@@ -332,7 +332,7 @@ fn hidden(top: bool, name: &str) -> bool {
     top && (name == ".zfs" || name == ".snapshots")
 }
 
-/// `files-shares`, `files-list`, `files-mkdir`, `files-rename`,
+/// `files-shares`, `files-list`, `files-mkdir`, `files-start-folder`, `files-rename`,
 /// `files-move`, `files-delete`, `files-restore`, `files-snapshots`,
 /// `files-commit` and `files-discard`.
 pub fn handle(
@@ -419,7 +419,7 @@ pub fn handle(
             })?;
             restores::start(state, account, params, live, from, paths, background)
         }
-        "mkdir" | "rename" | "move" | "delete" | "commit" | "discard" => {
+        "mkdir" | "start-folder" | "rename" | "move" | "delete" | "commit" | "discard" => {
             let p = place(state, account, params, true)?;
             as_caller(account, &p, || mutate(account, &p, action, params))
         }
@@ -432,6 +432,13 @@ pub fn handle(
 
 fn mutate(account: &str, p: &Place, action: &str, params: &Value) -> Result<Value, Refusal> {
     match action {
+        "start-folder" => {
+            let name = param_str(params, "name")?;
+            let uid = param_str(params, "uid")?;
+            let dir = open_beneath(&p.root, &p.path, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
+            let stage = start_folder(&dir, uid, name, owner(account)?)?;
+            Ok(json!({ "stage": stage }))
+        }
         "mkdir" => {
             let name = param_str(params, "name")?;
             valid_name(name)?;
@@ -508,6 +515,62 @@ fn mutate(account: &str, p: &Place, action: &str, params: &Value) -> Result<Valu
 
 const STAGE: &str = ".enzimos-restore-";
 const UPLOAD_PREFIX: &str = ".enzimos-upload-";
+
+fn start_folder(dir: &OwnedFd, uid: &str, name: &str, who: (u32, u32)) -> Result<String, Refusal> {
+    use sha2::{Digest, Sha256};
+    valid_name(name)?;
+    if name.starts_with(UPLOAD_PREFIX) || uid.is_empty() {
+        return Err(refuse("request-invalid", "invalid folder upload"));
+    }
+    match stat_at(dir, name) {
+        Ok(_) => {
+            return Err(refuse(
+                "exists",
+                "something with that name is already there",
+            ));
+        }
+        Err(Refusal("not-found", _)) => (),
+        Err(e) => return Err(e),
+    }
+    let key = Sha256::digest(format!("{uid}\0{name}"));
+    let prefix = format!(
+        "{UPLOAD_PREFIX}folder-{}-",
+        data_encoding::HEXLOWER.encode(&key)
+    );
+    let fresh = || {
+        let mut nonce = [0; 16];
+        getrandom(&mut nonce)?;
+        Ok::<_, Refusal>(format!(
+            "{prefix}{}",
+            data_encoding::HEXLOWER.encode(&nonce)
+        ))
+    };
+    let mut stale = Vec::new();
+    for entry in rustix::fs::Dir::read_from(dir).map_err(|e| io(e.into()))? {
+        let entry = entry.map_err(|e| io(e.into()))?;
+        if let Ok(old) = entry.file_name().to_str()
+            && let Some(suffix) = old.strip_prefix(&prefix)
+            && suffix.len() == 32
+            && suffix.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            stale.push(old.to_owned());
+        }
+    }
+    for old in stale {
+        let info = stat_at(dir, &old)?;
+        if is_dir(&info) && info.st_uid == who.0 {
+            // Detach the old attempt before deletion so a late rename cannot publish a partial tree.
+            let discarded = fresh()?;
+            rename(dir, &old, dir, &discarded)?;
+            remove(dir, &discarded)?;
+        }
+    }
+    let stage = fresh()?;
+    mkdir_at(dir, &stage)?;
+    let fd = open_beneath(dir, &stage, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
+    chown_fd(&fd, who, 0o2770)?;
+    Ok(stage)
+}
 
 /// Opens a file to download (`read`) or a new hidden file to upload into
 /// (`upload`, in the folder `path`). Returns the descriptor and what the
@@ -1060,6 +1123,29 @@ mod tests {
         assert_eq!(free_name(&root, "report.pdf").unwrap(), "report (3).pdf");
         assert_eq!(free_name(&root, "new.txt").unwrap(), "new.txt");
         assert_eq!(free_name(&root, ".hidden").unwrap(), ".hidden");
+    }
+
+    #[test]
+    fn folder_retry_retires_only_the_matching_unpublished_attempt() {
+        let tmp = temp();
+        let dir = open_root(tmp.path().to_str().unwrap()).unwrap();
+        let st = fstat(&dir).unwrap();
+        let begin = |uid, name| start_folder(&dir, uid, name, (st.st_uid, st.st_gid));
+        let old = begin("first", "album").unwrap();
+        let other = begin("second", "album").unwrap();
+        let sibling = begin("first", "other").unwrap();
+        std::fs::write(tmp.path().join(&old).join("partial"), b"x").unwrap();
+        assert!(!tmp.path().join("album").exists());
+        let next = begin("first", "album").unwrap();
+        assert_ne!(old, next);
+        assert!(!tmp.path().join(&old).exists());
+        assert!(tmp.path().join(other).is_dir());
+        assert!(tmp.path().join(sibling).is_dir());
+        assert!(rename(&dir, &old, &dir, "album").is_err());
+        mkdir_at(&dir, "album").unwrap();
+        assert!(rename(&dir, &next, &dir, "album").is_err());
+        assert!(begin("first", "album").is_err());
+        assert!(tmp.path().join(next).is_dir());
     }
 
     #[test]

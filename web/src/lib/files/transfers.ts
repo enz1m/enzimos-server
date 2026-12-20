@@ -1,7 +1,7 @@
 import type { files } from "../api/client";
 
 type Item = { path: string; file?: File };
-type TransferApi = Pick<typeof files, "mkdir" | "upload">;
+type TransferApi = Pick<typeof files, "startFolder" | "mkdir" | "upload" | "rename" | "remove">;
 
 function parts(path: string) {
   const names = path.split("/");
@@ -43,32 +43,57 @@ export async function dropped(data: DataTransfer): Promise<Item[]> {
 
 export async function transfer(api: TransferApi, share: string, destination: string, items: Item[],
     progress: (path: string, done: number) => void, failed: (path: string, error: unknown) => void) {
-  const created = new Set<string>();
-  const blocked = new Set<string>();
-  for (const [index, item] of items.entries()) {
-    let path = destination;
-    let relative = "";
-    const report = (done: number) => progress(item.path, (index + done) / items.length);
-    report(0);
+  const groups = new Map<string, Item[]>();
+  for (const item of items) {
+    const root = item.path.split("/", 1)[0];
+    const group = groups.get(root) ?? [];
+    group.push(item);
+    groups.set(root, group);
+  }
+
+  let completed = 0;
+  for (const [root, group] of groups) {
+    let stage = "";
+    let current = root;
+    const report = (done: number) => progress(current, (completed + done) / items.length);
+    const end = completed + group.length;
     try {
-      const dirs = parts(item.path);
-      if (item.file && dirs.pop() !== item.file.name) throw new Error(item.path);
-      for (const name of dirs) {
-        relative = relative ? relative + "/" + name : name;
-        if (blocked.has(relative)) break;
-        if (!created.has(relative)) {
-          // A name collision must never merge the upload into an existing tree.
-          await api.mkdir(share, path, name);
-          created.add(relative);
-        }
-        path = path ? path + "/" + name : name;
+      report(0);
+      current = group[0].path;
+      parts(current);
+      current = root;
+      if (group.some(item => !item.file || item.path !== root)) {
+        const {stage: name} = await api.startFolder(share, destination, root);
+        if (!/^\.enzimos-upload-folder-[a-f0-9-]+$/.test(name)) throw new Error("Invalid upload folder");
+        stage = destination ? destination + "/" + name : name;
       }
-      if (item.file && !blocked.has(relative)) await api.upload(share, path, item.file, report);
+      const created = new Set<string>();
+      for (const item of group) {
+        current = item.path;
+        report(0);
+        const dirs = parts(current);
+        if (item.file && dirs.pop() !== item.file.name) throw new Error(current);
+        if (stage && dirs.shift() !== root) throw new Error(current);
+        let path = stage || destination;
+        for (const name of dirs) {
+          if (name.startsWith(".enzimos-upload-")) throw new Error(current);
+          const next = path + "/" + name;
+          if (!created.has(next)) {
+            await api.mkdir(share, path, name);
+            created.add(next);
+          }
+          path = next;
+        }
+        if (item.file) await api.upload(share, path, item.file, report);
+        completed++;
+      }
+      current = root;
+      if (stage) await api.rename(share, stage, root);
     } catch (error) {
-      if (relative && !created.has(relative)) {
-        blocked.add(relative);
-        failed(relative, error);
-      } else failed(item.path, error);
+      // If the connection is gone, the next startFolder retires this attempt.
+      if (stage) await api.remove(share, [stage]).catch(() => {});
+      failed(current, error);
     }
+    completed = end;
   }
 }
