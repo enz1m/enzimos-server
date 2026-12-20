@@ -199,7 +199,10 @@ impl Drop for LockedPageAlloc {
 /// Registers a child-only `pre_exec` hook that clears `FD_CLOEXEC` on `raw_fd`
 /// right before `execve`, so an anonymous `memfd_create(CLOEXEC)` descriptor is
 /// never inheritable by any other concurrently spawned child process.
-#[allow(unsafe_code, reason = "pre_exec and fcntl(F_SETFD, 0) are async-signal-safe")]
+#[allow(
+    unsafe_code,
+    reason = "pre_exec and fcntl(F_SETFD, 0) are async-signal-safe"
+)]
 pub fn clear_cloexec_for_child(cmd: &mut std::process::Command, raw_fd: std::os::fd::RawFd) {
     use std::os::unix::process::CommandExt;
     // SAFETY: fcntl(raw_fd, F_SETFD, 0) is async-signal-safe and mutates only

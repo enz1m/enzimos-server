@@ -505,17 +505,14 @@ pub fn parse_dm_cache_status(line: &str) -> Result<DmCacheStatus> {
         .checked_add(nr_pol)
         .filter(|&end| end <= tokens.len())
         .ok_or_else(|| invalid("truncated dm-cache status inside policy args"))?;
-    let policy_args: Vec<String> = tokens[i..pol_end]
-        .iter()
-        .map(|s| (*s).to_owned())
-        .collect();
+    let policy_args: Vec<String> = tokens[i..pol_end].iter().map(|s| (*s).to_owned()).collect();
     i = pol_end;
 
     let mode = next(&mut i)
         .ok_or_else(|| invalid("truncated dm-cache status at mode"))?
         .to_owned();
-    let check_tok = next(&mut i)
-        .ok_or_else(|| invalid("truncated dm-cache status at needs_check flag"))?;
+    let check_tok =
+        next(&mut i).ok_or_else(|| invalid("truncated dm-cache status at needs_check flag"))?;
     let needs_check = match check_tok {
         "-" => false,
         "needs_check" => true,
@@ -574,8 +571,14 @@ impl DmCacheStatus {
                 needs_check,
                 ..
             } => {
-                require(mode == "rw", &format!("dm-cache mode is '{mode}' (expected 'rw')"))?;
-                require(!*needs_check, "dm-cache metadata flagged needs_check; refusing CleanHandoff")?;
+                require(
+                    mode == "rw",
+                    &format!("dm-cache mode is '{mode}' (expected 'rw')"),
+                )?;
+                require(
+                    !*needs_check,
+                    "dm-cache metadata flagged needs_check; refusing CleanHandoff",
+                )?;
                 require(
                     policy == "cleaner",
                     &format!("dm-cache policy is '{policy}' (expected 'cleaner' during handoff)"),
@@ -612,7 +615,10 @@ impl DmCacheStatus {
                 needs_check,
                 ..
             } => {
-                require(mode == "rw", &format!("dm-cache mode is '{mode}' (expected 'rw')"))?;
+                require(
+                    mode == "rw",
+                    &format!("dm-cache mode is '{mode}' (expected 'rw')"),
+                )?;
                 require(!*needs_check, "dm-cache metadata flagged needs_check")?;
                 let want_feat = match expected_mode {
                     CacheMode::WriteThrough => "writethrough",
@@ -684,8 +690,14 @@ pub fn authorize_cache_teardown(
                 ),
                 "Path A preserving stop applies only to Attached or Draining cache ownership",
             )?;
-            require(*exclusive_unmounted, "Path A preserving stop requires exclusive clean unmount")?;
-            require(*zero_holders, "Path A preserving stop requires zero upper holders")?;
+            require(
+                *exclusive_unmounted,
+                "Path A preserving stop requires exclusive clean unmount",
+            )?;
+            require(
+                *zero_holders,
+                "Path A preserving stop requires zero upper holders",
+            )?;
             Ok(TeardownAuthorization {
                 allow_kernel_stop: true,
                 resume_before_remove_forbidden: false,
@@ -877,7 +889,10 @@ pub fn build_dm_cache_table(
     policy: &str,
     recovery_reconstruct: bool,
 ) -> Result<String> {
-    require(origin_sectors > 0, "dm-cache origin_sectors must be non-zero")?;
+    require(
+        origin_sectors > 0,
+        "dm-cache origin_sectors must be non-zero",
+    )?;
     if mode == CacheMode::WriteBack
         && !writeback_cache_enabled()
         && policy != "cleaner"
@@ -919,7 +934,10 @@ pub fn build_fast_mirror_create_args(
     hdd_exported_sectors: u64,
     zero_proven: bool,
 ) -> Result<Vec<String>> {
-    require(zero_proven, "FastMirror creation requires full O_DIRECT zero-proof on both sides")?;
+    require(
+        zero_proven,
+        "FastMirror creation requires full O_DIRECT zero-proof on both sides",
+    )?;
     require(
         ssd_exported_sectors > 0 && ssd_exported_sectors == hdd_exported_sectors,
         &format!(
@@ -1008,7 +1026,10 @@ fn verify_zero_readback_o_direct(dev: &str) -> Result<u64> {
     while pos < total_bytes {
         let want = ((total_bytes - pos) as usize).min(chunk_len);
         let n = f.read(&mut buf[..want]).map_err(unavailable)?;
-        require(n > 0, &format!("unexpected EOF during O_DIRECT zero-proof on {dev}"))?;
+        require(
+            n > 0,
+            &format!("unexpected EOF during O_DIRECT zero-proof on {dev}"),
+        )?;
         require(
             buf[..n].iter().all(|&b| b == 0),
             &format!("non-zero byte detected during O_DIRECT zero-proof on {dev} at offset {pos}"),
@@ -1211,7 +1232,10 @@ pub fn provision_fast_mirror_home(
         .map_err(unavailable)?;
     require(
         wb.trim() == "0",
-        &format!("FastMirror write_behind backlog must be 0 (got '{}')", wb.trim()),
+        &format!(
+            "FastMirror write_behind backlog must be 0 (got '{}')",
+            wb.trim()
+        ),
     )?;
     let detail = super::linux::command("mdadm", &["--detail", "--export", &md_path])?;
     let md_uuid = detail
@@ -1235,7 +1259,14 @@ pub fn provision_fast_mirror_home(
     std::fs::create_dir_all(&mount_dir).map_err(unavailable)?;
     super::linux::command(
         "mount",
-        &["-t", "btrfs", "-o", "nodev,nosuid,noexec", &md_path, &mount_dir],
+        &[
+            "-t",
+            "btrfs",
+            "-o",
+            "nodev,nosuid,noexec",
+            &md_path,
+            &mount_dir,
+        ],
     )?;
     let subvol_path = format!("{mount_dir}/f{}", job.folder_id);
     super::linux::command("btrfs", &["subvolume", "create", &subvol_path])?;
@@ -1384,10 +1415,7 @@ pub enum P12Verdict {
 /// completely replaced in the committed `fm` record (Blocker #2: prevents an old
 /// authority file from stranding a healthy rebuilt mirror after a crash between
 /// layout commit and authority clear).
-pub fn authority_superseded_by_layout(
-    auth: &FastMirrorAuthority,
-    fm: &FastMirrorRecord,
-) -> bool {
+pub fn authority_superseded_by_layout(auth: &FastMirrorAuthority, fm: &FastMirrorRecord) -> bool {
     !auth.fenced_peer_members.is_empty()
         && auth
             .fenced_peer_members
@@ -1592,12 +1620,9 @@ pub fn validate_replace_preconditions(
             degraded.trim()
         ),
     )?;
-    let has_spare = members.iter().any(|m| {
-        m.slot == "none"
-            || m.state
-                .split(',')
-                .any(|tok| tok.trim() == "spare")
-    });
+    let has_spare = members
+        .iter()
+        .any(|m| m.slot == "none" || m.state.split(',').any(|tok| tok.trim() == "spare"));
     require(
         !has_spare,
         "FastMirror already has a spare or rebuilding device; wait for active rebuild instead of adding another",
@@ -1645,7 +1670,10 @@ pub fn verify_rebuilt_member(
 ) -> Result<()> {
     require(
         degraded.trim() == "0",
-        &format!("FastMirror still degraded after rebuild (degraded='{}')", degraded.trim()),
+        &format!(
+            "FastMirror still degraded after rebuild (degraded='{}')",
+            degraded.trim()
+        ),
     )?;
     require(
         sync_action.trim() == "idle",
@@ -1698,12 +1726,17 @@ pub fn verify_rebuilt_member(
         .filter(|m| {
             (m.slot == "0" || m.slot == "1")
                 && m.state.split(',').any(|t| t.trim() == "in_sync")
-                && !m.state.split(',').any(|t| t.trim() == "spare" || t.trim() == "faulty")
+                && !m
+                    .state
+                    .split(',')
+                    .any(|t| t.trim() == "spare" || t.trim() == "faulty")
         })
         .count();
     require(
         active_in_sync == 2,
-        &format!("FastMirror expected 2 active in_sync members after rebuild (found {active_in_sync})"),
+        &format!(
+            "FastMirror expected 2 active in_sync members after rebuild (found {active_in_sync})"
+        ),
     )?;
     Ok(())
 }
@@ -1730,14 +1763,24 @@ pub fn verify_degraded_fast_mirror_for_replace(
         .map_err(unavailable)?;
     let members = read_md_members(md_kname)?;
     let surviving_side = if side == "ssd" { "hdd" } else { "ssd" };
-    let surv_map = format!("/dev/mapper/{}", fast_mirror_integrity_name(pool, &fm.home_id, surviving_side));
+    let surv_map = format!(
+        "/dev/mapper/{}",
+        fast_mirror_integrity_name(pool, &fm.home_id, surviving_side)
+    );
     let surv_kname = std::fs::canonicalize(&surv_map)
-        .map_err(|_| invalid(format!("surviving {surviving_side} dm-integrity device is not open")))?
+        .map_err(|_| {
+            invalid(format!(
+                "surviving {surviving_side} dm-integrity device is not open"
+            ))
+        })?
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or_else(|| unavailable("unreadable surviving dm-integrity kname"))?
         .to_owned();
-    let req_map = format!("/dev/mapper/{}", fast_mirror_integrity_name(pool, &fm.home_id, side));
+    let req_map = format!(
+        "/dev/mapper/{}",
+        fast_mirror_integrity_name(pool, &fm.home_id, side)
+    );
     let req_kname = std::fs::canonicalize(&req_map)
         .ok()
         .and_then(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()));
@@ -1764,15 +1807,19 @@ pub fn probe_fast_mirror_status(
         std::time::Duration::from_secs(2),
     )
     .unwrap_or(false);
-    let mounted_any = mounted_rw || super::linux::mounted(&mount_dir, &fm.fs_uuid, 2).unwrap_or(false);
+    let mounted_any =
+        mounted_rw || super::linux::mounted(&mount_dir, &fm.fs_uuid, 2).unwrap_or(false);
     let lv_name = fast_mirror_lv_name(&fm.home_id);
     let side_present = |guids: &BTreeSet<String>| {
         guids.iter().all(|g| {
-            members.iter().find(|m| &m.records_guid == g).is_some_and(|m| {
-                Path::new(&format!("/dev/{}/{lv_name}", super::provision::vg(pool, m)))
-                    .try_exists()
-                    .unwrap_or(false)
-            })
+            members
+                .iter()
+                .find(|m| &m.records_guid == g)
+                .is_some_and(|m| {
+                    Path::new(&format!("/dev/{}/{lv_name}", super::provision::vg(pool, m)))
+                        .try_exists()
+                        .unwrap_or(false)
+                })
         })
     };
     let ssd_ok = side_present(&fm.ssd_side);
@@ -1812,7 +1859,11 @@ pub fn probe_fast_mirror_status(
     } else {
         None
     };
-    let failures_tolerated = if mounted_any && !degraded && !rebuilding { 1 } else { 0 };
+    let failures_tolerated = if mounted_any && !degraded && !rebuilding {
+        1
+    } else {
+        0
+    };
     let (warning, next_action) = if !mounted_any {
         (
             Some("Fast mirror is offline (0 failures tolerated). Reconnect a surviving disk or inspect before mounting.".into()),
@@ -1917,8 +1968,8 @@ fn examine_side_readonly(backing: &str, tmp_name: &str) -> Result<MdExamineInfo>
             ],
         )?;
     }
-    let res = super::linux::command("mdadm", &["--examine", &map])
-        .and_then(|out| parse_md_examine(&out));
+    let res =
+        super::linux::command("mdadm", &["--examine", &map]).and_then(|out| parse_md_examine(&out));
     if !already {
         let _ = super::linux::command("integritysetup", &["close", tmp_name]);
     }
@@ -1939,8 +1990,8 @@ fn detect_live_md_degraded_survivor(
     let Some(md_kname) = real_md.file_name().and_then(|s| s.to_str()) else {
         return Ok(None);
     };
-    let deg = std::fs::read_to_string(format!("/sys/block/{md_kname}/md/degraded"))
-        .unwrap_or_default();
+    let deg =
+        std::fs::read_to_string(format!("/sys/block/{md_kname}/md/degraded")).unwrap_or_default();
     if deg.trim() != "1" {
         return Ok(None);
     }
@@ -2067,8 +2118,14 @@ pub(super) fn record_live_fast_mirror_authority(
     journal: &super::journal::Journal,
 ) -> Result<Option<FastMirrorAuthority>> {
     let md_path = fast_mirror_md_path(pool, &fm.home_id);
-    let ssd_map = format!("/dev/mapper/{}", fast_mirror_integrity_name(pool, &fm.home_id, "ssd"));
-    let hdd_map = format!("/dev/mapper/{}", fast_mirror_integrity_name(pool, &fm.home_id, "hdd"));
+    let ssd_map = format!(
+        "/dev/mapper/{}",
+        fast_mirror_integrity_name(pool, &fm.home_id, "ssd")
+    );
+    let hdd_map = format!(
+        "/dev/mapper/{}",
+        fast_mirror_integrity_name(pool, &fm.home_id, "hdd")
+    );
     let Some(surv_idx) = detect_live_md_degraded_survivor(&md_path, &ssd_map, &hdd_map)? else {
         return Ok(None);
     };
@@ -2185,7 +2242,10 @@ pub(super) fn validate_fast_mirror_for_smb(
     let md_path = fast_mirror_md_path(pool, &fm.home_id);
     require(
         super::linux::mounted(&mount_dir, &fm.fs_uuid, 5)?
-            && super::readiness::verify_mount_backing_device_in_set(&mount_dir, &[md_path.as_str()])?,
+            && super::readiness::verify_mount_backing_device_in_set(
+                &mount_dir,
+                &[md_path.as_str()],
+            )?,
         "FastMirror root mount or backing device mismatch",
     )?;
     let canon = std::fs::canonicalize(&md_path).map_err(unavailable)?;
@@ -2218,7 +2278,12 @@ pub(super) fn validate_fast_mirror_for_smb(
             "FastMirror replacement is not in Rebuilding phase; SMB writes blocked",
         )?;
     }
-    if degraded == 0 && sync_action == "idle" && active_replace.as_ref().is_none_or(|j| j.home_id != fm.home_id) {
+    if degraded == 0
+        && sync_action == "idle"
+        && active_replace
+            .as_ref()
+            .is_none_or(|j| j.home_id != fm.home_id)
+    {
         let auth_path = fast_mirror_authority_path(pool, &fm.home_id);
         let leftover: Option<FastMirrorAuthority> = if journal.exists(&auth_path)? {
             journal.single(&auth_path)?
@@ -2241,8 +2306,9 @@ pub(super) fn validate_fast_mirror_for_smb(
         verify_dm_integrity_zero_mismatches(&ssd_int)?;
         verify_dm_integrity_zero_mismatches(&hdd_int)?;
     } else {
-        let auth = record_live_fast_mirror_authority(pool, fm, journal)?
-            .ok_or_else(|| unavailable("FastMirror degraded/rebuilding without provable single in_sync survivor"))?;
+        let auth = record_live_fast_mirror_authority(pool, fm, journal)?.ok_or_else(|| {
+            unavailable("FastMirror degraded/rebuilding without provable single in_sync survivor")
+        })?;
         let surv_int = if auth.authoritative_side == "ssd" {
             &ssd_int
         } else {
@@ -2276,7 +2342,11 @@ pub fn check_fast_mirror_cutover_evidence(
         ),
     )?;
     if let Some(auth) = existing_auth {
-        let expected_surv = if replacing_side == "ssd" { "hdd" } else { "ssd" };
+        let expected_surv = if replacing_side == "ssd" {
+            "hdd"
+        } else {
+            "ssd"
+        };
         let uuid_ok = auth.md_uuid.is_empty() || auth.md_uuid == expected_md_uuid;
         require(
             uuid_ok && auth.authoritative_side == expected_surv,
@@ -2441,12 +2511,8 @@ pub(super) fn assemble_fast_mirror_home(
     journal: &super::journal::Journal,
 ) -> Result<bool> {
     let mount_dir = fast_mirror_mount_path(pool, &fm.home_id);
-    if super::linux::mounted_rw_timeout(
-        &mount_dir,
-        &fm.fs_uuid,
-        std::time::Duration::from_secs(3),
-    )
-    .unwrap_or(false)
+    if super::linux::mounted_rw_timeout(&mount_dir, &fm.fs_uuid, std::time::Duration::from_secs(3))
+        .unwrap_or(false)
     {
         // Blocker #1: if the already-mounted FastMirror degraded live before restart,
         // durably persist `FastMirrorAuthority` for the live survivor right now!
@@ -2516,8 +2582,14 @@ pub(super) fn assemble_fast_mirror_home(
     };
 
     let active_guids: BTreeSet<&str> = members.iter().map(|m| m.records_guid.as_str()).collect();
-    let ssd_retired = fm.ssd_side.iter().any(|g| !active_guids.contains(g.as_str()));
-    let hdd_retired = fm.hdd_side.iter().any(|g| !active_guids.contains(g.as_str()));
+    let ssd_retired = fm
+        .ssd_side
+        .iter()
+        .any(|g| !active_guids.contains(g.as_str()));
+    let hdd_retired = fm
+        .hdd_side
+        .iter()
+        .any(|g| !active_guids.contains(g.as_str()));
     let verdict = evaluate_p12_authority(
         ssd_info.as_ref(),
         hdd_info.as_ref(),
@@ -2527,7 +2599,10 @@ pub(super) fn assemble_fast_mirror_home(
         hdd_retired,
     );
     let (selected_sides, degraded) = match verdict {
-        P12Verdict::HealthyMatch => (vec![(&ssd_backing, &ssd_int), (&hdd_backing, &hdd_int)], false),
+        P12Verdict::HealthyMatch => (
+            vec![(&ssd_backing, &ssd_int), (&hdd_backing, &hdd_int)],
+            false,
+        ),
         P12Verdict::DegradedSingleSide { ref side } => {
             // Persist authoritative side & fence peer BEFORE degraded writable assembly!
             let next_epoch = authority
@@ -2606,12 +2681,22 @@ pub(super) fn assemble_fast_mirror_home(
         .map_err(unavailable)?;
     require(
         wb.trim() == "0",
-        &format!("FastMirror write_behind backlog must be 0 on boot (got '{}')", wb.trim()),
+        &format!(
+            "FastMirror write_behind backlog must be 0 on boot (got '{}')",
+            wb.trim()
+        ),
     )?;
     std::fs::create_dir_all(&mount_dir).map_err(unavailable)?;
     super::linux::command(
         "mount",
-        &["-t", "btrfs", "-o", "nodev,nosuid,noexec", &md_path, &mount_dir],
+        &[
+            "-t",
+            "btrfs",
+            "-o",
+            "nodev,nosuid,noexec",
+            &md_path,
+            &mount_dir,
+        ],
     )?;
     Ok(degraded)
 }
@@ -2772,7 +2857,11 @@ pub(super) fn resume_fast_mirror_replace_job(
         let m = members
             .iter()
             .find(|m| &m.records_guid == g)
-            .ok_or_else(|| invalid(format!("unknown surviving member {g} during rebuild resume")))?;
+            .ok_or_else(|| {
+                invalid(format!(
+                    "unknown surviving member {g} during rebuild resume"
+                ))
+            })?;
         let p = format!("/dev/{}/{lv_name}", super::provision::vg(pool, m));
         require(
             Path::new(&p).try_exists().unwrap_or(false),
@@ -2798,7 +2887,13 @@ pub(super) fn resume_fast_mirror_replace_job(
     if !Path::new(&surv_map).try_exists().unwrap_or(false) {
         super::linux::command(
             "integritysetup",
-            &["open", "--buffer-sectors", "128", &surv_backing, &surv_int_name],
+            &[
+                "open",
+                "--buffer-sectors",
+                "128",
+                &surv_backing,
+                &surv_int_name,
+            ],
         )?;
     }
 
@@ -2808,7 +2903,11 @@ pub(super) fn resume_fast_mirror_replace_job(
         let m = members
             .iter()
             .find(|m| &m.records_guid == g)
-            .ok_or_else(|| invalid(format!("unknown replacement member {g} during rebuild resume")))?;
+            .ok_or_else(|| {
+                invalid(format!(
+                    "unknown replacement member {g} during rebuild resume"
+                ))
+            })?;
         let p = format!("/dev/{}/{lv_name}", super::provision::vg(pool, m));
         require(
             Path::new(&p).try_exists().unwrap_or(false),
@@ -2895,7 +2994,14 @@ pub(super) fn resume_fast_mirror_replace_job(
         std::fs::create_dir_all(&mount_dir).map_err(unavailable)?;
         super::linux::command(
             "mount",
-            &["-t", "btrfs", "-o", "nodev,nosuid,noexec", &md_path, &mount_dir],
+            &[
+                "-t",
+                "btrfs",
+                "-o",
+                "nodev,nosuid,noexec",
+                &md_path,
+                &mount_dir,
+            ],
         )?;
     }
     wait_and_verify_fast_mirror_rebuild(pool, fm, job)
@@ -3079,7 +3185,10 @@ pub fn teardown_aborted_fast_mirror_replace(
         "refusing to tear down a replacement device already joined to the parent FastMirror md array",
     )?;
     let int_name = fast_mirror_integrity_name(pool, &job.home_id, &job.side);
-    if Path::new(&format!("/dev/mapper/{int_name}")).try_exists().unwrap_or(false) {
+    if Path::new(&format!("/dev/mapper/{int_name}"))
+        .try_exists()
+        .unwrap_or(false)
+    {
         super::linux::command("integritysetup", &["close", &int_name])?;
     }
     let side_tag = if job.side == "ssd" { "s" } else { "h" };
@@ -3144,7 +3253,9 @@ pub fn teardown_aborted_fast_mirror_replace(
             .members
             .iter()
             .find(|m| m.records_guid == item.disk_guid)
-            .ok_or_else(|| invalid("missing member for guarded FastMirror replacement LV removal"))?;
+            .ok_or_else(|| {
+                invalid("missing member for guarded FastMirror replacement LV removal")
+            })?;
         let target = format!("{}/{}", item.vg_name, item.lv_name);
         super::linux::mutate_pv(m, "lvremove", &["-y", &target])?;
     }
@@ -3307,7 +3418,10 @@ pub fn verify_live_cache_table(
 
 /// Return true ONLY if `mount_dir` is mounted specifically from `expected_dev` (comparing MAJ:MIN).
 pub fn verify_mount_source(mount_dir: &str, expected_dev: &str) -> Result<bool> {
-    let out = match super::linux::command("findmnt", &["-rn", "-o", "SOURCE", "--mountpoint", mount_dir]) {
+    let out = match super::linux::command(
+        "findmnt",
+        &["-rn", "-o", "SOURCE", "--mountpoint", mount_dir],
+    ) {
         Ok(o) => o,
         Err(_) => return Ok(false),
     };
@@ -3339,7 +3453,9 @@ fn verify_cache_md_members(expected_uuid: &str, int_maps: &[String]) -> Result<(
             .lines()
             .find(|l| l.trim_start().starts_with("Array UUID"))
             .and_then(|l| l.split_once(':').map(|(_, v)| v.trim()))
-            .ok_or_else(|| unavailable(format!("missing Array UUID on cache mirror member {map}")))?;
+            .ok_or_else(|| {
+                unavailable(format!("missing Array UUID on cache mirror member {map}"))
+            })?;
         require(
             uuid_line == expected_uuid,
             &format!(
@@ -3352,7 +3468,9 @@ fn verify_cache_md_members(expected_uuid: &str, int_maps: &[String]) -> Result<(
         });
         require(
             !faulty,
-            &format!("cache mirror member {map} is marked faulty in md superblock; refusing stale leg"),
+            &format!(
+                "cache mirror member {map} is marked faulty in md superblock; refusing stale leg"
+            ),
         )?;
     }
     Ok(())
@@ -3489,7 +3607,12 @@ pub fn provision_and_attach_cache(
         )?;
         let lv_uuid = super::linux::command(
             "lvs",
-            &["--noheadings", "-o", "lv_uuid", &format!("{vg_name}/{lv_name}")],
+            &[
+                "--noheadings",
+                "-o",
+                "lv_uuid",
+                &format!("{vg_name}/{lv_name}"),
+            ],
         )?
         .trim()
         .to_owned();
@@ -3505,7 +3628,10 @@ pub fn provision_and_attach_cache(
         let mut int_maps = Vec::with_capacity(2);
         for (idx, lv) in lvs.iter().enumerate() {
             let iname = cache_integrity_name(pool, &job.home_id, idx);
-            if Path::new(&format!("/dev/mapper/{iname}")).try_exists().unwrap_or(false) {
+            if Path::new(&format!("/dev/mapper/{iname}"))
+                .try_exists()
+                .unwrap_or(false)
+            {
                 super::linux::command("integritysetup", &["close", &iname])?;
             }
             super::linux::command(
@@ -3737,7 +3863,14 @@ pub fn teardown_aborted_cache_attach(
         std::fs::create_dir_all(mount_dir).map_err(unavailable)?;
         super::linux::command(
             "mount",
-            &["-t", "btrfs", "-o", "nodev,nosuid,noexec", origin_dev, mount_dir],
+            &[
+                "-t",
+                "btrfs",
+                "-o",
+                "nodev,nosuid,noexec",
+                origin_dev,
+                mount_dir,
+            ],
         )?;
     }
     Ok(())
@@ -3767,12 +3900,10 @@ fn reconstruct_cache_offline(
             let p = format!("/dev/{}/{lv_name}", super::provision::vg(pool, m));
             if Path::new(&p).try_exists().unwrap_or(false) {
                 if let Some(want_uuid) = ca.cache_lv_uuids.get(g) {
-                    let got_uuid = super::linux::command(
-                        "lvs",
-                        &["--noheadings", "-o", "lv_uuid", &p],
-                    )?
-                    .trim()
-                    .to_owned();
+                    let got_uuid =
+                        super::linux::command("lvs", &["--noheadings", "-o", "lv_uuid", &p])?
+                            .trim()
+                            .to_owned();
                     require(
                         &got_uuid == want_uuid,
                         &format!(
@@ -3839,7 +3970,9 @@ fn reconstruct_cache_offline(
                 .unwrap_or("");
             require(
                 got_uuid == want_uuid,
-                &format!("existing {md_path} MD_UUID mismatch (got {got_uuid}, expected {want_uuid})"),
+                &format!(
+                    "existing {md_path} MD_UUID mismatch (got {got_uuid}, expected {want_uuid})"
+                ),
             )?;
         }
     }
@@ -4206,9 +4339,7 @@ pub fn classify_mount_withdrawal(
     mountinfo_after_umount: Option<&str>,
     mount_dir: &str,
 ) -> MountWithdrawalOutcome {
-    let has_ro = |opts: Option<&str>| {
-        opts.is_some_and(|o| o.trim().split(',').any(|k| k == "ro"))
-    };
+    let has_ro = |opts: Option<&str>| opts.is_some_and(|o| o.trim().split(',').any(|k| k == "ro"));
     if has_ro(initial_options) {
         return MountWithdrawalOutcome::ReadOnly;
     }
@@ -4260,8 +4391,11 @@ pub(super) fn withdraw_mount_if_present(pool: &str, mount_dir: &str) -> Result<(
 /// - Returns `Err` (non-fatal fence) when proven `Withdrawn`.
 /// - Returns `Err(MOUNT_WITHDRAWAL_FAILED: ...)` when withdrawal failed or mount state is unknown!
 fn enforce_mount_readonly_or_withdraw(pool: &str, mount_dir: &str) -> Result<()> {
-    let initial_opts =
-        super::linux::command("findmnt", &["-rn", "-o", "OPTIONS", "--mountpoint", mount_dir]).ok();
+    let initial_opts = super::linux::command(
+        "findmnt",
+        &["-rn", "-o", "OPTIONS", "--mountpoint", mount_dir],
+    )
+    .ok();
     if initial_opts
         .as_deref()
         .is_some_and(|o| o.trim().split(',').any(|k| k == "ro"))
@@ -4270,7 +4404,11 @@ fn enforce_mount_readonly_or_withdraw(pool: &str, mount_dir: &str) -> Result<()>
     }
     let remount_ok = super::linux::command("mount", &["-o", "remount,ro", mount_dir]).is_ok();
     let opts_after = if remount_ok {
-        super::linux::command("findmnt", &["-rn", "-o", "OPTIONS", "--mountpoint", mount_dir]).ok()
+        super::linux::command(
+            "findmnt",
+            &["-rn", "-o", "OPTIONS", "--mountpoint", mount_dir],
+        )
+        .ok()
     } else {
         None
     };
@@ -4429,17 +4567,21 @@ pub fn probe_cache_status(
     .unwrap_or(false);
     let mounted_any =
         mounted_rw || super::linux::mounted(mount_dir, &ca.origin_uuid, 5).unwrap_or(false);
-    let mounted_via_cache = live_target && verify_mount_source(mount_dir, &dm_path).unwrap_or(false);
+    let mounted_via_cache =
+        live_target && verify_mount_source(mount_dir, &dm_path).unwrap_or(false);
     let lv_name = cache_lv_name(&ca.home_id);
     let present = ca
         .cache_members
         .iter()
         .filter(|g| {
-            members.iter().find(|m| &m.records_guid == *g).is_some_and(|m| {
-                Path::new(&format!("/dev/{}/{lv_name}", super::provision::vg(pool, m)))
-                    .try_exists()
-                    .unwrap_or(false)
-            })
+            members
+                .iter()
+                .find(|m| &m.records_guid == *g)
+                .is_some_and(|m| {
+                    Path::new(&format!("/dev/{}/{lv_name}", super::provision::vg(pool, m)))
+                        .try_exists()
+                        .unwrap_or(false)
+                })
         })
         .count();
     // Fail CLOSED on probe/parse errors when a live target exists!
@@ -4632,8 +4774,17 @@ mod tests {
     fn strict_dm_cache_status_parser_handles_fail_parity_and_clean_handoff() {
         // Short 4-token Fail line (CM_FAIL)
         let fail = parse_dm_cache_status("0 524288 cache Fail").unwrap();
-        assert_eq!(fail, DmCacheStatus::Fail { start: 0, length: 524_288 });
-        assert!(fail.verify_clean_handoff_barrier(CacheMode::WriteBack).is_err());
+        assert_eq!(
+            fail,
+            DmCacheStatus::Fail {
+                start: 0,
+                length: 524_288
+            }
+        );
+        assert!(
+            fail.verify_clean_handoff_barrier(CacheMode::WriteBack)
+                .is_err()
+        );
 
         // Real Dell Parity+WB status line with kernel-appended no_discard_passdown
         let parity_line = "0 744960 cache 8 10/4096 512 38/667 5 13 0 0 0 0 34 3 metadata2 writeback no_discard_passdown 2 migration_threshold 2048 smq 0 rw -";
@@ -4648,7 +4799,10 @@ mod tests {
                 ..
             } => {
                 assert_eq!(*nr_dirty, 34);
-                assert_eq!(features, &vec!["metadata2", "writeback", "no_discard_passdown"]);
+                assert_eq!(
+                    features,
+                    &vec!["metadata2", "writeback", "no_discard_passdown"]
+                );
                 assert_eq!(policy, "smq");
                 assert_eq!(mode, "rw");
                 assert!(!*needs_check);
@@ -4657,27 +4811,40 @@ mod tests {
         }
         assert!(st.verify_active_mode(CacheMode::WriteBack).is_ok());
         assert!(st.verify_active_mode(CacheMode::WriteThrough).is_err());
-        assert!(st.verify_clean_handoff_barrier(CacheMode::WriteBack).is_err());
+        assert!(
+            st.verify_clean_handoff_barrier(CacheMode::WriteBack)
+                .is_err()
+        );
 
         // Clean cleaner handoff status line
         let clean = parse_dm_cache_status(
             "0 524288 cache 8 10/4096 512 0/667 5 13 0 0 38 0 0 2 metadata2 writeback 2 migration_threshold 2048 cleaner 0 rw -",
         )
         .unwrap();
-        assert!(clean.verify_clean_handoff_barrier(CacheMode::WriteBack).is_ok());
+        assert!(
+            clean
+                .verify_clean_handoff_barrier(CacheMode::WriteBack)
+                .is_ok()
+        );
 
         // Reject needs_check, ro, truncated, and trailing garbage
         let nc = parse_dm_cache_status(
             "0 524288 cache 8 10/4096 512 0/667 0 0 0 0 0 0 0 2 metadata2 writeback 2 migration_threshold 2048 cleaner 0 rw needs_check",
         )
         .unwrap();
-        assert!(nc.verify_clean_handoff_barrier(CacheMode::WriteBack).is_err());
+        assert!(
+            nc.verify_clean_handoff_barrier(CacheMode::WriteBack)
+                .is_err()
+        );
 
         let ro = parse_dm_cache_status(
             "0 524288 cache 8 10/4096 512 0/667 0 0 0 0 0 0 0 2 metadata2 writeback 2 migration_threshold 2048 cleaner 0 ro -",
         )
         .unwrap();
-        assert!(ro.verify_clean_handoff_barrier(CacheMode::WriteBack).is_err());
+        assert!(
+            ro.verify_clean_handoff_barrier(CacheMode::WriteBack)
+                .is_err()
+        );
 
         assert!(parse_dm_cache_status("0 524288 cache 8 10/4096").is_err());
         assert!(
@@ -4965,7 +5132,8 @@ mod tests {
     }
 
     #[test]
-    fn replace_preconditions_and_post_rebuild_reject_healthy_wrong_side_spare_and_missing_write_mostly() {
+    fn replace_preconditions_and_post_rebuild_reject_healthy_wrong_side_spare_and_missing_write_mostly()
+     {
         let surv_hdd = MdMemberSysfs {
             kname: "dm-2".into(),
             slot: "1".into(),
@@ -5020,8 +5188,15 @@ mod tests {
         );
         // Pre-mutation: genuine degraded array with surviving HDD active -> accepted!
         assert!(
-            validate_replace_preconditions("1", "2", "ssd", std::slice::from_ref(&surv_hdd), "dm-2", None)
-                .is_ok()
+            validate_replace_preconditions(
+                "1",
+                "2",
+                "ssd",
+                std::slice::from_ref(&surv_hdd),
+                "dm-2",
+                None
+            )
+            .is_ok()
         );
 
         // Post-rebuild: spare-only outcome (slot=none) MUST be refused!
@@ -5055,15 +5230,7 @@ mod tests {
         );
         // Post-rebuild: verified 2-member in_sync with write_mostly on HDD -> accepted!
         assert!(
-            verify_rebuilt_member(
-                "0",
-                "idle",
-                "0",
-                &[active_ssd, surv_hdd],
-                "dm-2",
-                true,
-            )
-            .is_ok()
+            verify_rebuilt_member("0", "idle", "0", &[active_ssd, surv_hdd], "dm-2", true,).is_ok()
         );
     }
 
@@ -5120,20 +5287,30 @@ mod tests {
             "hdd"
         );
         // Base txid/generation mismatch, empty txid, or zero generation -> refused!
-        assert!(validate_replace_resume_authority(&decoded, Some(&hdd_auth), "tx-other", 7).is_err());
-        assert!(validate_replace_resume_authority(&decoded, Some(&hdd_auth), "tx-base-1", 8).is_err());
+        assert!(
+            validate_replace_resume_authority(&decoded, Some(&hdd_auth), "tx-other", 7).is_err()
+        );
+        assert!(
+            validate_replace_resume_authority(&decoded, Some(&hdd_auth), "tx-base-1", 8).is_err()
+        );
         let mut empty_tx = decoded.clone();
         empty_tx.base_txid.clear();
-        assert!(validate_replace_resume_authority(&empty_tx, Some(&hdd_auth), "tx-base-1", 7).is_err());
+        assert!(
+            validate_replace_resume_authority(&empty_tx, Some(&hdd_auth), "tx-base-1", 7).is_err()
+        );
         let mut zero_gen = decoded.clone();
         zero_gen.base_generation = 0;
-        assert!(validate_replace_resume_authority(&zero_gen, Some(&hdd_auth), "tx-base-1", 7).is_err());
+        assert!(
+            validate_replace_resume_authority(&zero_gen, Some(&hdd_auth), "tx-base-1", 7).is_err()
+        );
         // Conflicting authority (SSD marked authoritative while replacing SSD) -> refused!
         let ssd_auth = FastMirrorAuthority {
             authoritative_side: "ssd".into(),
             ..hdd_auth
         };
-        assert!(validate_replace_resume_authority(&decoded, Some(&ssd_auth), "tx-base-1", 7).is_err());
+        assert!(
+            validate_replace_resume_authority(&decoded, Some(&ssd_auth), "tx-base-1", 7).is_err()
+        );
     }
 
     #[test]
@@ -5175,9 +5352,14 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&detach).unwrap()).unwrap();
         assert_eq!(dec_detach.phase, CacheDetachPhase::Draining);
 
-        assert_eq!(cache_dm_name(&attach.pool, &attach.home_id), "ezc-abcdef01-01234567");
+        assert_eq!(
+            cache_dm_name(&attach.pool, &attach.home_id),
+            "ezc-abcdef01-01234567"
+        );
         assert_eq!(cache_lv_name(&attach.home_id), "ca0123456789ab");
-        const { assert!(super::super::policy::WRITEBACK_CACHE_ENABLED_DEFAULT); }
+        const {
+            assert!(super::super::policy::WRITEBACK_CACHE_ENABLED_DEFAULT);
+        }
     }
 
     #[test]
@@ -5212,7 +5394,9 @@ mod tests {
         let retired_b = BTreeSet::from([ssd_b.to_owned()]);
 
         // 1) Unrecorded singleton with full AA + peer NOT retired -> FENCE!
-        assert!(validate_cache_mirror_survivor(&ca, ssd_a, &ex_full_aa, None, &empty_retired).is_err());
+        assert!(
+            validate_cache_mirror_survivor(&ca, ssd_a, &ex_full_aa, None, &empty_retired).is_err()
+        );
 
         // 2) CRITICAL FIRST-DECISION CASE: stale SSD A with full AA EVEN AFTER owner retires SSD B -> STRICTLY FENCED AS AMBIGUOUS!
         assert!(validate_cache_mirror_survivor(&ca, ssd_a, &ex_full_aa, None, &retired_b).is_err());
@@ -5232,35 +5416,54 @@ mod tests {
             array_state: ".A".into(),
             device_role: "faulty".into(),
         };
-        assert!(validate_cache_mirror_survivor(&ca, ssd_a, &ex_failed_self_slot0, None, &retired_b).is_err());
-        assert!(validate_cache_mirror_survivor(&ca, ssd_a, &ex_faulty_role, None, &retired_b).is_err());
+        assert!(
+            validate_cache_mirror_survivor(&ca, ssd_a, &ex_failed_self_slot0, None, &retired_b)
+                .is_err()
+        );
+        assert!(
+            validate_cache_mirror_survivor(&ca, ssd_a, &ex_faulty_role, None, &retired_b).is_err()
+        );
 
         // 3) Degraded survivor SSD B (.A) with peer NOT yet retired -> FENCE until adjudication!
-        assert!(validate_cache_mirror_survivor(&ca, ssd_b, &ex_degraded_dot_a, None, &empty_retired).is_err());
+        assert!(
+            validate_cache_mirror_survivor(&ca, ssd_b, &ex_degraded_dot_a, None, &empty_retired)
+                .is_err()
+        );
 
         // 4) Degraded survivor SSD B (.A) after SSD A adjudicated retired -> promoted to authoritative degraded writer!
-        let new_auth = validate_cache_mirror_survivor(&ca, ssd_b, &ex_degraded_dot_a, None, &retired_a)
-            .unwrap()
-            .expect("must return new authority to persist before degraded writes");
+        let new_auth =
+            validate_cache_mirror_survivor(&ca, ssd_b, &ex_degraded_dot_a, None, &retired_a)
+                .unwrap()
+                .expect("must return new authority to persist before degraded writes");
         assert_eq!(new_auth.authoritative_member, ssd_b);
         assert_eq!(new_auth.fenced_peer_member, ssd_a);
 
         // 5) Authoritative SSD B returning on restart -> ALLOWED (Ok(None))!
         assert_eq!(
-            validate_cache_mirror_survivor(&ca, ssd_b, &ex_degraded_dot_a, Some(&new_auth), &retired_a).unwrap(),
+            validate_cache_mirror_survivor(
+                &ca,
+                ssd_b,
+                &ex_degraded_dot_a,
+                Some(&new_auth),
+                &retired_a
+            )
+            .unwrap(),
             None
         );
 
         // 6) Stale SSD A returning alone (even if someone retires B later!) -> STRICTLY FENCED!
-        assert!(validate_cache_mirror_survivor(&ca, ssd_a, &ex_full_aa, Some(&new_auth), &retired_b).is_err());
+        assert!(
+            validate_cache_mirror_survivor(&ca, ssd_a, &ex_full_aa, Some(&new_auth), &retired_b)
+                .is_err()
+        );
     }
 
     #[test]
     fn mount_withdrawal_classifier_fails_closed_on_busy_and_probe_errors() {
         let mp = "/run/enzimos-server/pools/p1/ah1";
-        let mi_present =
-            "101 29 0:42 / /run/enzimos-server/pools/p1/ah1 rw,relatime - btrfs /dev/mapper/ezc rw\n";
-        let mi_absent = "101 29 0:42 / /run/enzimos-server/pools/p1/other rw,relatime - btrfs /dev/sda rw\n";
+        let mi_present = "101 29 0:42 / /run/enzimos-server/pools/p1/ah1 rw,relatime - btrfs /dev/mapper/ezc rw\n";
+        let mi_absent =
+            "101 29 0:42 / /run/enzimos-server/pools/p1/other rw,relatime - btrfs /dev/sda rw\n";
 
         assert!(mountpoint_present_in_mountinfo(mi_present, mp));
         assert!(!mountpoint_present_in_mountinfo(mi_absent, mp));

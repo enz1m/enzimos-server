@@ -227,7 +227,8 @@ impl Layout {
     }
 
     pub fn set_writer_home(&mut self, fs_uuid: String, epoch: String) {
-        self.active_writer_homes.insert(fs_uuid.clone(), epoch.clone());
+        self.active_writer_homes
+            .insert(fs_uuid.clone(), epoch.clone());
         if self.writers_active.is_none() {
             self.writers_active = Some((epoch, fs_uuid));
         }

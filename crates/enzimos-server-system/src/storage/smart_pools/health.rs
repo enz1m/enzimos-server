@@ -272,9 +272,7 @@ pub(super) fn mirrored_tail(
     for c in parse(tree)? {
         let distinct: BTreeSet<u64> = c.stripes.iter().map(|(id, _)| *id).collect();
         require(
-            c.profile == expected_profile
-                && c.stripes.len() == width
-                && distinct.len() == width,
+            c.profile == expected_profile && c.stripes.len() == width && distinct.len() == width,
             "not mirrored across distinct devices",
         )?;
         for (id, offset) in c.stripes {
