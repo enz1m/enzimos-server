@@ -1,4 +1,7 @@
 <script lang="ts">
+  import Backups from "./Backups.svelte";
+  import type { Stack } from "./import";
+  let recovered = $state<{ stack: Stack; secrets: Record<string, Record<string,string>> }>();
   import CustomApps from "./CustomApps.svelte";
   import { untrack } from "svelte";
   import { api, screenshotUrl } from "../../lib/api/client";
@@ -232,6 +235,7 @@
       bind:value={view}
       options={[
         { value: "store", label: t("apps-store") },
+        { value: "backups", label: t("app-backups") },
         { value: "custom", label: "Custom" },
         { value: "installed", label: t("apps-installed", { count: apps.installed.length }) },
       ]}
@@ -240,8 +244,10 @@
 </PageHeader>
 
 
-{#if view === "custom"}
-  <CustomApps />
+{#if view === "backups"}
+  <Backups catalogue={apps.catalogue} {onnavigate} {onchanged} onreview={(definition) => { recovered = definition; view = "custom"; }} />
+{:else if view === "custom"}
+  <CustomApps {recovered} onconsume={() => (recovered = undefined)} />
 {:else if view === "store"}
   {#if apps.catalogueProblem}
     <Section><Row icon="triangle-alert" title={t("apps-catalogue-problem")} subtitle={apps.catalogueProblem} /></Section>

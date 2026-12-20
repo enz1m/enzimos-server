@@ -198,7 +198,10 @@ impl Worker {
                     let _ = store.lock().await.progress(&id, &step, now);
                 });
             });
-            let outcome = provider.run(record.plan.clone(), progress).await;
+            let outcome = {
+                let _guard = crate::apps::backup::CHANGE.lock().await;
+                provider.run(record.plan.clone(), progress).await
+            };
             let finished = service
                 .store
                 .lock()
@@ -323,6 +326,22 @@ impl Service {
             .await
             .cancel(&request_id, (self.clock)())?;
         Ok(Self::public(&record))
+    }
+
+    /// Backup keys never enter the operation store.
+    async fn app_backup(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        request: String,
+    ) -> Result<String, Error> {
+        self.check_caller(&header, connection).await?;
+        let (_, apps) = self.backup_parts()?;
+        tokio::task::spawn_blocking(move || crate::apps::backup::request(apps, &request))
+            .await
+            .map_err(|_| Error::Refused("internal: backup unavailable".into()))?
+            .map(|v| v.to_string())
+            .map_err(|e| Error::Refused(format!("request-invalid: {e}")))
     }
 
     /// Fixed replication protocol, separate from generic plan replay.
@@ -831,6 +850,7 @@ pub trait ServerSystem {
     fn submit(&self, request_id: &str, plan_sha256: &str) -> zbus::Result<String>;
     fn status(&self, request_id: &str) -> zbus::Result<String>;
     fn cancel(&self, request_id: &str) -> zbus::Result<String>;
+    fn app_backup(&self, request: &str) -> zbus::Result<String>;
     fn replication(&self, scope: &str, identity: &str, request: &str) -> zbus::Result<String>;
     fn automation(&self, actor: &str, session: &str, request: &str) -> zbus::Result<String>;
     fn query(&self, name: &str, params: &str) -> zbus::Result<String>;

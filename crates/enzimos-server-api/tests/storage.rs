@@ -1189,3 +1189,62 @@ async fn accounts_already_written_turn_restore_and_discard_away() {
     }
     panic!("setup was not settled: {:?}", system.calls());
 }
+
+#[tokio::test]
+async fn backup_control_and_key_export_require_admin_and_csrf() {
+    let (state, system) = fixture();
+    let anna = admin(&state).await;
+    let path = "/apps/backup";
+    let key = Some(json!({"action":"key"}));
+    assert_eq!(
+        send(&state, "POST", path, key.clone(), &Auth::default())
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    let no_token = Auth {
+        cookie: anna.cookie.clone(),
+        csrf: String::new(),
+    };
+    assert_eq!(
+        send(&state, "POST", path, key.clone(), &no_token).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, _) = send(
+        &state,
+        "POST",
+        "/accounts",
+        Some(json!({"name":"bob","role":"member","password":PASSWORD})),
+        &anna,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (_, reply) = send(
+        &state,
+        "POST",
+        "/auth/login",
+        Some(json!({"name":"bob","password":PASSWORD})),
+        &Auth::default(),
+    )
+    .await;
+    let bob = auth_of(&reply);
+    for action in ["list", "key", "definition", "restore", "cancel", "schedule"] {
+        assert_eq!(
+            send(&state, "POST", path, Some(json!({"action":action})), &bob)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    assert!(
+        !system
+            .calls()
+            .iter()
+            .any(|c| matches!(c, Call::AppBackup(_)))
+    );
+    system.set("app-backup", json!({"key":"available"}));
+    assert_eq!(
+        send(&state, "POST", path, key, &anna).await.0,
+        StatusCode::OK
+    );
+}

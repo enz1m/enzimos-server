@@ -1,0 +1,222 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { api } from "../../lib/api/client";
+  import { describe } from "../../lib/errors";
+  import { bytes } from "../../lib/format";
+  import { t } from "../../lib/i18n";
+  import { Badge, Button, Dialog, Row, Section, SelectField, TextField } from "../../lib/ui";
+  import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
+  import type { Stack } from "./import";
+
+  type Schedule = { target: string; daily: number; weekly: number; hour: number };
+  type Last = { at: number; status: string };
+  type Inventory = { items: string[]; targets: string[]; pools: string[]; settings: {
+    schedules: Record<string, Schedule>; last: Record<string, Last>;
+  }};
+  type Point = { id: string; item: string; at: number; scheduled: boolean };
+  type Job = { id: string; item: string; phase: string; bytes: number; done: boolean };
+  type Definition = { stack: Stack; secrets: Record<string,Record<string,string>> };
+  type Plan = { operation: string; params: Record<string, unknown> };
+  let { catalogue, onnavigate, onchanged, onreview }: {
+    catalogue: { id: string; name: string }[];
+    onnavigate?: (page: string) => void; onchanged: () => void; onreview: (definition: Definition) => void;
+  } = $props();
+  const send = api.appBackup;
+  let inventory = $state<Inventory>();
+  let item = $state("");
+  let target = $state("");
+  let pool = $state("");
+  let custom = $state("");
+  let hour = $state("2");
+  let daily = $state("7");
+  let weekly = $state("4");
+  let key = $state("");
+  let points = $state<Point[]>([]);
+  let unreadable = $state(0);
+  let selected = $state<Point>();
+  let show = $state(false);
+  let reviewing = $state(false);
+  let plan = $state<Plan>();
+  let job = $state<Job | null>(null);
+  let busy = $state(false);
+  let error = $state("");
+  let notice = $state("");
+  const active = $derived(!!job && !job.done);
+  function label(item: string) {
+    const [kind, id] = item.split(":");
+    if (kind === "app") return catalogue.find(app => app.id === id)?.name ?? id;
+    return t(kind === "vm" ? "app-backup-vm-name" : "app-backup-stack-name", { id });
+  }
+  const sources = (values: string[]) => values.map(value => ({ value, label: label(value) }));
+  const names = (values: string[]) => values.map(value => ({ value, label: value }));
+  const time = (at: number) => new Date(at * 1000).toLocaleString();
+  const phase = (value: string) => ["waiting", "copying", "stopping", "restoring", "activating", "restarting", "complete"].includes(value) ? t("app-backup-" + value) : value;
+  const items = $derived([...new Set([...(inventory?.items ?? []), ...Object.keys(inventory?.settings.schedules ?? {})])]);
+  const configured = $derived(inventory?.settings.schedules[item]);
+  const last = $derived(inventory?.settings.last[item]);
+  const hours = Array.from({length: 24}, (_, h) => ({ value: String(h), label: String(h).padStart(2, "0") + ":00 UTC" }));
+  let request = 0;
+  let previousItem = "";
+  $effect(() => {
+    if (!inventory || !item || item === previousItem) return;
+    previousItem = item;
+    target = configured?.target ?? target;
+    hour = String(configured?.hour ?? 2);
+    daily = String(configured?.daily ?? 7);
+    weekly = String(configured?.weekly ?? 4);
+  });
+  async function load() {
+    inventory = await send<Inventory>("list");
+    item ||= items[0] ?? "";
+    target ||= inventory.targets[0] ?? "";
+    pool ||= inventory.pools[0] ?? "";
+  }
+  async function browse(dataset: string, recovery: string) {
+    const current = ++request;
+    points = []; unreadable = 0;
+    if (!dataset || (recovery && recovery.trim().length !== 64)) return;
+    try {
+      const result = await send<{points: Point[]; unreadable: number}>("archives", {target: dataset, key: recovery});
+      if (current === request) { points = result.points; unreadable = result.unreadable; }
+    } catch (e) { if (current === request) error = describe(e); }
+  }
+  $effect(() => { void browse(target, key); });
+  async function run(work: () => Promise<void>) {
+    if (busy) return;
+    busy = true; error = notice = "";
+    try { await work(); } catch (e) { error = describe(e); } finally { busy = false; }
+  }
+  async function poll() {
+    const current = await send<Job | null>("status");
+    if (current?.done && (current.id !== job?.id || !job?.done)) {
+      job = current;
+      await load();
+      await browse(target, key);
+      onchanged();
+    } else job = current;
+  }
+  onMount(() => {
+    void run(async () => { await load(); job = await send<Job | null>("status"); });
+    let polling = false;
+    const timer = setInterval(async () => {
+      if (busy || polling) return;
+      polling = true;
+      try { await poll(); } catch (e) { error = describe(e); } finally { polling = false; }
+    }, 2000);
+    return () => clearInterval(timer);
+  });
+  async function schedule(enable: boolean) {
+    await send("schedule", {item, schedule: enable ? {target, daily: Number(daily), weekly: Number(weekly), hour: Number(hour)} : null});
+    await load();
+    notice = t(enable ? "app-backup-saved" : "app-backup-disabled");
+  }
+  async function downloadKey() {
+    const reply = await send<{key: string}>("key");
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([reply.key + "\n"], { type: "text/plain" }));
+    link.download = "enzimos-app-backup-key.txt";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+  function review(point: Point) {
+    selected = point; custom = point.item; show = true; error = "";
+  }
+  async function restore(definition = false) {
+    if (!selected) return;
+    const params = { item: selected.item, target, key, pool, id: selected.id, confirm: true };
+    if (selected.item.startsWith("vm:")) {
+      plan = await send<Plan>("definition", params);
+      reviewing = true;
+    } else if (definition) {
+      const result = await send<Definition>("definition", params);
+      result.stack.pool = pool;
+      onreview(result);
+    } else {
+      job = await send<Job>("restore", { ...params, custom_id: custom.replace(/^custom:/, "") });
+    }
+    show = false;
+  }
+</script>
+
+{#if error && !show}<p role="alert">{error}</p>{/if}
+{#if notice}<p role="status">{notice}</p>{/if}
+{#if inventory}
+  <Section title={t("app-backup-title")} description={t("app-backup-description")}>
+    <div class="form">
+      <div class="grid">
+        <SelectField label={t("app-backup-source")} bind:value={item} options={sources(items)} />
+        <SelectField label={t("app-backup-target")} bind:value={target} options={names(inventory.targets)} />
+      </div>
+      {#if !inventory.targets.length}<p>{t("app-backup-no-target")}</p>{/if}
+      <div class="actions">
+        <Button variant="primary" disabled={busy || active || !target || !inventory.items.includes(item)} onclick={() => run(async () => { job = await send<Job>("backup", {item, target}); })}>{t("app-backup-now")}</Button>
+        <Button icon="download" disabled={busy} onclick={() => run(downloadKey)}>{t("app-backup-key")}</Button>
+        {#if onnavigate}<Button variant="ghost" onclick={() => onnavigate?.("servers")}>{t("app-backup-link")}</Button>{/if}
+      </div>
+      <p>{t("app-backup-key-help")}</p>
+    </div>
+    {#if job}
+      <Row title={label(job.item)} subtitle={phase(job.phase) + " · " + bytes(job.bytes)}>
+        {#snippet trailing()}
+          {#if active}
+            <Button disabled={busy || job?.phase === "activating"} onclick={() => run(async () => { await send("cancel", {id: job?.id}); })}>{t("cancel")}</Button>
+          {:else}<Badge tone={job?.phase === "complete" ? "success" : "warning"}>{job?.phase === "complete" ? t("app-backup-complete") : t("app-backup-check")}</Badge>{/if}
+        {/snippet}
+      </Row>
+    {/if}
+  </Section>
+  {#if item}
+    <Section title={t("app-backup-schedule")} description={configured ? configured.target + " · " + hours[configured.hour].label : t("app-backup-off")}>
+      <div class="form">
+        <div class="grid three">
+          <SelectField label={t("app-backup-hour")} bind:value={hour} options={hours}/>
+          <TextField label={t("app-backup-daily")} type="number" bind:value={daily}/>
+          <TextField label={t("app-backup-weekly")} type="number" bind:value={weekly}/>
+        </div>
+        <div class="actions">
+          <Button disabled={busy || !target || !inventory.items.includes(item)} onclick={() => run(() => schedule(true))}>{t("app-backup-save")}</Button>
+          {#if configured}<Button disabled={busy} onclick={() => run(() => schedule(false))}>{t("app-backup-stop")}</Button>{/if}
+          {#if last}<p>{time(last.at)} · {phase(last.status)}</p>{/if}
+        </div>
+      </div>
+    </Section>
+  {/if}
+  <Section title={t("app-backup-archives")} description={t("app-backup-restore-help")}>
+    <div class="form">
+      <TextField label={t("app-backup-foreign-key")} bind:value={key} type="password" autocomplete="off" />
+      {#if unreadable}<p>{t("app-backup-unreadable", {count: unreadable})}</p>{/if}
+    </div>
+    {#each points as point (point.id)}
+      <Row icon="archive" title={label(point.item)} subtitle={time(point.at) + " · " + t(point.scheduled ? "app-backup-automatic" : "app-backup-manual")}>
+        {#snippet trailing()}<Button disabled={busy || active} onclick={() => review(point)}>{t("app-backup-restore")}</Button>{/snippet}
+      </Row>
+    {:else}<Row title={t("app-backup-empty")} />{/each}
+  </Section>
+{:else if !error}<p>{t("loading")}</p>{/if}
+
+<Dialog bind:open={show} title={t("app-backup-review")}>
+  {#if selected && inventory}
+    <strong>{label(selected.item)} · {time(selected.at)}</strong>
+    <p>{t(selected.item.startsWith("vm:") ? "app-backup-vm" : "app-backup-replace")}</p>
+    <SelectField label={t("app-backup-pool")} bind:value={pool} options={names(inventory.pools)} />
+    {#if selected.item.startsWith("custom:")}
+      <p>{t("app-backup-custom")}</p>
+      <SelectField label={t("app-backup-stack")} bind:value={custom} options={sources(inventory.items.filter(i => i.startsWith("custom:")))} />
+      <Button disabled={busy} onclick={() => run(() => restore(true))}>{t("app-backup-review-stack")}</Button>
+    {/if}
+    {#if error}<p role="alert">{error}</p>{/if}
+  {/if}
+  {#snippet actions()}
+    <Button onclick={() => show = false}>{t("cancel")}</Button>
+    <Button variant="destructive" disabled={busy || !pool} onclick={() => run(() => restore())}>{t("app-backup-restore")}</Button>
+  {/snippet}
+</Dialog>
+<ChangeDialog bind:open={reviewing} title={t("app-backup-vm-review")} confirm={t("app-backup-restore")} done={t("app-backup-vm-done")} request={() => plan ?? null} ondone={onchanged}/>
+
+<style>
+  .form { padding: var(--enz-space-8); display: grid; gap: var(--enz-space-6); }
+  .grid { display: grid; gap: var(--enz-space-6); grid-template-columns: repeat(auto-fit,minmax(min(100%, 220px),1fr)); }
+  .actions { display: flex; flex-wrap: wrap; gap: var(--enz-space-4); align-items: center; }
+  p { color: var(--enz-text-muted); margin: 0; font-size: var(--enz-text-footnote); }
+  p[role="alert"] { color: var(--enz-error); }
+</style>

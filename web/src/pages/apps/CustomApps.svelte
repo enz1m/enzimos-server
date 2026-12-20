@@ -3,6 +3,10 @@
   import { api } from "../../lib/api/client";
   import { Button, Badge, Section } from "../../lib/ui";
   import { parse, service, full, type Stack } from "./import";
+  let { recovered, onconsume }: {
+    recovered?: { stack: Stack; secrets: Record<string,Record<string,string>> };
+    onconsume?: () => void;
+  } = $props();
   type Image={registry:string;repository:string;reference:string;config:string;manifest:string;index:string;entrypoint:string[];command:string[];health:boolean};
   type Plan={id:string;stack:Stack;images:Record<string,Image>;users:Record<string,number>;full:boolean;secret_versions:Record<string,Record<string,string>>};
   type RecordView={id:string;revision:string;plan:Plan;desired:boolean;previousDefinition:boolean;status:string;snapshot?:string};
@@ -37,6 +41,12 @@
   const send=<T,>(action:string,body={})=>api.automation<T>({action:"custom-"+action,...body});
   async function refresh(){inventory=await send<Inventory>("list");}
   onMount(()=>{
+    if (recovered) {
+      draft = recovered.stack;
+      secrets = recovered.secrets;
+      mode = "form";
+      onconsume?.();
+    }
     void refresh().catch(()=>error="Custom apps are unavailable.");
     const interval=setInterval(()=>{if(mode==="list"&&!busy)void refresh().catch(()=>{});},5000);
     return ()=>clearInterval(interval);

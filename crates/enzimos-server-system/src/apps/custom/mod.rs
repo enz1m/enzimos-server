@@ -727,3 +727,87 @@ pub(crate) fn ensure_catalogue_lan(
     }
     Ok((parent.name, ip_str))
 }
+
+pub(super) fn backup_items() -> Result<Vec<String>> {
+    Ok(State::read()?
+        .apps
+        .keys()
+        .map(|id| format!("custom:{id}"))
+        .collect())
+}
+
+// A backup never imports a review ticket, host paths or a Full Access grant.
+// Only a matching locally admitted stack may receive data.
+pub(super) fn with_backup<T>(
+    id: &str,
+    restore: Option<&Value>,
+    work: impl FnOnce(Value, &Path, &mut dyn FnMut(&mut bool) -> Result<()>) -> Result<T>,
+) -> Result<T> {
+    let _work = WORK.try_lock().map_err(|_| "App change in progress")?;
+    let db = State::read()?;
+    let mut r = db
+        .apps
+        .get(id)
+        .ok_or("Review and install this custom stack first")?
+        .clone();
+    if !r.prepared || r.in_flight.is_some() || r.cleanup_pending {
+        return Err("Wait for the stack change to finish".into());
+    }
+    let _pins = storage::verify(&r.plan, &r.storage_id)?;
+    let config = json!({"stack":r.plan.stack,"users":r.plan.users,"images":r.plan.images,"secrets":r.secrets});
+    if let Some(saved) = restore {
+        let mut stack = saved["stack"].clone();
+        stack["pool"] = json!(r.plan.stack.pool);
+        if stack != config["stack"]
+            || saved["images"] != config["images"]
+            || saved["secrets"] != config["secrets"]
+        {
+            return Err(
+                "Review the matching stack, images and secrets before restoring data".into(),
+            );
+        }
+    }
+    let resume = |r: &mut Record| -> Result<()> {
+        if r.desired {
+            runtime::reconcile(r, &db)?;
+            runtime::check_running(r)?;
+            runtime::persist(&lock()?, r)?;
+        }
+        Ok(())
+    };
+    let root = r.plan.storage.root.clone();
+    let mut activated = false;
+    let mut blocked = false;
+    let outcome = (|| {
+        if r.desired {
+            runtime::admit(&lock()?, &r)?;
+            runtime::pause(&r)?;
+        }
+        // Keep the admitted container IDs across capture. During restore the
+        // caller still owns both volume trees while activation is attempted.
+        work(config, Path::new(&root), &mut |can_rollback| {
+            if let Err(error) = resume(&mut r) {
+                if let Err(stop) = runtime::pause(&r) {
+                    blocked = true;
+                    *can_rollback = false;
+                    return Err(format!("{error}. Cannot stop restored services: {stop}"));
+                }
+                r.in_flight = None;
+                runtime::persist(&lock()?, &r)?;
+                return Err(error);
+            }
+            activated = true;
+            Ok(())
+        })
+    })();
+    if !activated
+        && !blocked
+        && let Err(restart) = resume(&mut r)
+    {
+        return Err(match outcome {
+            Err(error) => format!("{error}. Restart also failed: {restart}"),
+            Ok(_) => format!("Could not restart stack: {restart}"),
+        });
+    }
+    outcome
+}

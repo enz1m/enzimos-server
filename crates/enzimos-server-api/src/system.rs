@@ -16,6 +16,7 @@ pub type QueryFuture<'a> = Pin<Box<dyn Future<Output = Result<Value>> + Send + '
 /// One request to the root service.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Call {
+    AppBackup(Value),
     Replication {
         scope: String,
         identity: String,
@@ -363,6 +364,7 @@ impl SystemClient for BusSystem {
                 .await
                 .map_err(|e| Error::internal(format_args!("system service: {e}")))?;
             let answer = match call {
+                Call::AppBackup(request) => proxy.app_backup(&request.to_string()).await,
                 Call::Replication {
                     scope,
                     identity,
@@ -517,6 +519,7 @@ impl FixedSystem {
 impl SystemClient for FixedSystem {
     fn call(&self, call: Call) -> QueryFuture<'_> {
         let key = match &call {
+            Call::AppBackup(_) => "app-backup".into(),
             Call::Replication { .. } => "replication".into(),
             Call::Automation { .. } => "automation".into(),
             Call::Query { name, .. } => name.clone(),

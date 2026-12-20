@@ -82,6 +82,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 }
 
 export const api = {
+  appBackup: <T>(action: string, params: object = {}) => request<T>("POST", "/apps/backup", { ...params, action }),
   automation: <T>(body: unknown) => request<T>("POST", "/automation", body),
   health: () => request<Health>("GET", "/health"),
   session: () => request<Session>("GET", "/session"),

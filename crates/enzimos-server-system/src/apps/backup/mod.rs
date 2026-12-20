@@ -1,0 +1,664 @@
+//! Portable, encrypted application backups. Changes share the operation
+//! worker's exclusion gate. Keys and manifests never enter its public log.
+mod archive;
+mod workloads;
+use super::{Apps, boundary, custom, private_dir, write_private};
+use crate::{
+    operation::Refusal,
+    storage::{self, POOL_ROOT},
+    vms::Vms,
+};
+use data_encoding::HEXLOWER;
+use enzimos_server_protocol::PoolKind;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::PathBuf;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+fn random<const N: usize>() -> std::result::Result<[u8; N], getrandom::Error> {
+    let mut b = [0; N];
+    getrandom::fill(&mut b)?;
+    Ok(b)
+}
+fn reason(e: Refusal) -> String {
+    e.1
+}
+
+pub(crate) static CHANGE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static ACTIVE: Mutex<Option<Arc<Job>>> = Mutex::new(None);
+static SETTINGS: Mutex<()> = Mutex::new(());
+const DAY: i64 = 86400;
+
+#[derive(Default, Serialize, Deserialize)]
+struct Point {
+    id: String,
+    item: String,
+    at: i64,
+    scheduled: bool,
+    config: Value,
+}
+
+#[derive(Default)]
+struct Job {
+    id: String,
+    item: String,
+    cancelled: AtomicBool,
+    bytes: AtomicU64,
+    phase: Mutex<String>,
+    done: AtomicBool,
+}
+impl Job {
+    fn check(&self) -> Result<()> {
+        if self.cancelled.load(Relaxed) {
+            return Err("Cancelled".into());
+        }
+        Ok(())
+    }
+    fn advance(&self, n: usize) {
+        self.bytes.fetch_add(n as u64, Relaxed);
+    }
+    fn phase(&self, phase: &str) {
+        *self.phase.lock().unwrap() = phase.into();
+    }
+    fn status(&self) -> Value {
+        json!({"id":self.id,"item":self.item,"phase":*self.phase.lock().unwrap(),"bytes":self.bytes.load(Relaxed),"done":self.done.load(Relaxed)})
+    }
+}
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+struct Schedule {
+    target: String,
+    hour: u8,
+    daily: u16,
+    weekly: u16,
+}
+#[derive(Default, Serialize, Deserialize)]
+struct Settings {
+    schedules: BTreeMap<String, Schedule>,
+    last: BTreeMap<String, Value>,
+}
+fn settings(apps: &Apps) -> Result<Settings> {
+    match fs::read(apps.state.join("backups.json")) {
+        Ok(data) => Ok(serde_json::from_slice(&data)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
+        Err(e) => Err(e.into()),
+    }
+}
+fn edit(apps: &Apps, update: impl FnOnce(&mut Settings)) -> Result<()> {
+    let _guard = SETTINGS.lock().unwrap();
+    let mut s = settings(apps)?;
+    update(&mut s);
+    private_dir(&apps.state).map_err(reason)?;
+    write_private(&apps.state.join("backups.json"), &serde_json::to_vec(&s)?).map_err(reason)?;
+    Ok(())
+}
+fn key(apps: &Apps, provided: &str) -> Result<[u8; 32]> {
+    if !provided.is_empty() {
+        return HEXLOWER
+            .decode(provided.trim().as_bytes())
+            .ok()
+            .and_then(|b| b.try_into().ok())
+            .ok_or_else(|| "Enter a 64-character recovery key".into());
+    }
+    let _guard = SETTINGS.lock().unwrap();
+    let path = apps.state.join("backup.key");
+    match fs::read(&path) {
+        Ok(bytes) => bytes
+            .try_into()
+            .map_err(|_| "Local recovery key is damaged".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            private_dir(&apps.state).map_err(reason)?;
+            let bytes = random::<32>().map_err(|_| "Random source unavailable")?;
+            write_private(&path, &bytes).map_err(reason)?;
+            File::open(&apps.state)?.sync_all()?;
+            Ok(bytes)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+fn datasets(apps: &Apps) -> Result<Vec<String>> {
+    let state = apps.storage.durable_checked().map_err(reason)?;
+    Ok(state
+        .pools
+        .iter()
+        .filter(|p| p.kind != PoolKind::Array)
+        .flat_map(|p| &p.datasets)
+        .filter(|s| {
+            storage::shares::valid_dataset(s)
+                && !boundary::reserved(s)
+                && state.backups.as_ref() != Some(s)
+        })
+        .cloned()
+        .collect())
+}
+struct Target(File);
+impl Target {
+    fn open(apps: &Apps, name: &str) -> Result<Self> {
+        if !datasets(apps)?.iter().any(|d| d == name) {
+            return Err("Choose a managed backup dataset".into());
+        }
+        let path = format!("{POOL_ROOT}/{name}");
+        let (file, _) = boundary::check_share(&apps.storage, path.as_ref()).map_err(reason)?;
+        if !storage::mounted_exactly(&apps.storage, name, &path) {
+            return Err("Unlock and mount the destination first".into());
+        }
+        Ok(Self(file))
+    }
+    fn dir(&self) -> PathBuf {
+        format!("/proc/self/fd/{}", self.0.as_raw_fd()).into()
+    }
+    fn path(&self, id: &str) -> Result<PathBuf> {
+        if id.len() != 32 || HEXLOWER.decode(id.as_bytes()).is_err() {
+            return Err("Invalid backup ID".into());
+        }
+        Ok(self.dir().join(format!("appdata-{id}.ezb")))
+    }
+    fn reader(&self, id: &str, key: &[u8; 32]) -> Result<archive::Reader<File>> {
+        let file = File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(self.path(id)?)?;
+        if !file.metadata()?.is_file() {
+            return Err("Not a backup file".into());
+        }
+        let reader = archive::Reader::open(file, key)?;
+        if reader.point.id != id {
+            return Err("Backup identity mismatch".into());
+        }
+        Ok(reader)
+    }
+    fn points(&self, key: &[u8; 32]) -> Result<(Vec<Point>, usize)> {
+        let mut points = vec![];
+        let mut unreadable = 0;
+        for entry in fs::read_dir(self.dir())? {
+            let name = entry?.file_name();
+            let Some(id) = name
+                .to_str()
+                .and_then(|s| s.strip_prefix("appdata-"))
+                .and_then(|s| s.strip_suffix(".ezb"))
+            else {
+                continue;
+            };
+            if points.len() + unreadable >= 4096 {
+                return Err("Too many archives in this dataset".into());
+            }
+            match self.reader(id, key) {
+                Ok(r) => points.push(Point {
+                    config: Value::Null,
+                    ..r.point
+                }),
+                Err(_) => unreadable += 1,
+            }
+        }
+        points.sort_by_key(|p| std::cmp::Reverse(p.at));
+        Ok((points, unreadable))
+    }
+}
+
+// One newest recovery point per UTC day and Monday-based week. Manual
+// backups and other workloads are never candidates for scheduled cleanup.
+fn expired<'a>(points: &'a [Point], item: &str, policy: &Schedule) -> Vec<&'a str> {
+    let mut days = BTreeSet::new();
+    let mut weeks = BTreeSet::new();
+    let mut remove = vec![];
+    for p in points.iter().filter(|p| p.item == item && p.scheduled) {
+        let day = p.at.div_euclid(DAY);
+        let daily = days.insert(day) && days.len() <= policy.daily as usize;
+        let weekly = weeks.insert((day + 3).div_euclid(7)) && weeks.len() <= policy.weekly as usize;
+        if !daily && !weekly {
+            remove.push(p.id.as_str());
+        }
+    }
+    remove
+}
+
+fn backup(
+    apps: &Apps,
+    target: &Target,
+    dataset: &str,
+    job: &Job,
+    at: i64,
+    policy: Option<&Schedule>,
+) -> Result<()> {
+    let key = key(apps, "")?;
+    let mut finished = None;
+    let point = Point {
+        id: job.id.clone(),
+        item: job.item.clone(),
+        at,
+        scheduled: policy.is_some(),
+        config: Value::Null,
+    };
+    let write = |config, path: Option<&std::path::Path>| -> Result<()> {
+        // An unsuccessful write must release space before the workload
+        // restarts. Docker can be using this same pool.
+        let mut out = tempfile::Builder::new()
+            .prefix(".partial-")
+            .tempfile_in(target.dir())?;
+        let point = Point { config, ..point };
+        job.phase("copying");
+        if let Some(path) = path {
+            workloads::pack(path, job, |input| {
+                archive::write(out.as_file_mut(), &key, &point, input, job)
+            })?;
+        } else {
+            archive::write(out.as_file_mut(), &key, &point, std::io::empty(), job)?;
+        }
+        job.check()?;
+        out.as_file().sync_all()?;
+        finished = Some(out);
+        Ok(())
+    };
+    workloads::capture(apps, job, |config, path| {
+        let result = write(config, path);
+        if result.is_err() {
+            // Unlink precedes quota reclamation. Flush the deletion before
+            // Docker writes container state on the same pool.
+            let _ = rustix::fs::syncfs(&target.0);
+            if let Some((pool, _)) = dataset.split_once('/')
+                && apps
+                    .storage
+                    .durable()
+                    .pools
+                    .iter()
+                    .any(|p| p.name == pool && p.kind == PoolKind::Zfs)
+            {
+                let _ = storage::try_run("zpool", &["sync", pool]);
+            }
+        }
+        result
+    })?;
+    let out = finished.ok_or("Missing archive")?;
+    job.phase("activating");
+    job.check()?;
+    let path = target.path(&job.id)?;
+    out.persist_noclobber(&path)?;
+    verify_and_retain(target, &key, job, policy)
+}
+
+fn verify_and_retain(
+    target: &Target,
+    key: &[u8; 32],
+    job: &Job,
+    policy: Option<&Schedule>,
+) -> Result<()> {
+    target.0.sync_all()?;
+    // Inventory reads only the header. Require the authenticated final
+    // frame from the published file before spending a retention slot.
+    if let Err(error) = target
+        .reader(&job.id, key)
+        .and_then(|r| r.extract(std::io::sink(), &Job::default()))
+    {
+        fs::remove_file(target.path(&job.id)?)?;
+        target.0.sync_all()?;
+        return Err(format!("Backup verification failed: {error}").into());
+    }
+    if let Some(policy) = policy {
+        let (points, _) = target.points(key)?;
+        if !points.iter().any(|p| p.id == job.id) {
+            return Err("Backup was moved before verification".into());
+        }
+        for id in expired(&points, &job.item, policy) {
+            fs::remove_file(target.path(id)?)?;
+        }
+        target.0.sync_all()?;
+    }
+    Ok(())
+}
+
+fn items(apps: &Apps) -> Result<Vec<String>> {
+    let mut items: Vec<_> = apps
+        .installed()
+        .into_iter()
+        .map(|(i, _)| format!("app:{}", i.id))
+        .collect();
+    items.extend(custom::backup_items()?);
+    items.extend(
+        Vms::system(apps.storage.clone())
+            .configs()
+            .into_iter()
+            .map(|(vm, _)| format!("vm:{}", vm.name)),
+    );
+    Ok(items)
+}
+fn launch(apps: Apps, request: Request, at: i64, policy: Option<Schedule>) -> Result<Value> {
+    let mut active = ACTIVE.lock().unwrap();
+    if active.as_ref().is_some_and(|j| !j.done.load(Relaxed)) {
+        return Err("Another backup or restore is running".into());
+    }
+    let id = HEXLOWER.encode(&random::<16>().map_err(|_| "Random source unavailable")?);
+    let job = Arc::new(Job {
+        id,
+        item: request.item.clone(),
+        phase: Mutex::new("waiting".into()),
+        ..Job::default()
+    });
+    *active = Some(job.clone());
+    let reply = job.status();
+    tokio::task::spawn_blocking(move || {
+        let _guard = CHANGE.blocking_lock();
+        let run = || -> Result<()> {
+            job.check()?;
+            let target = Target::open(&apps, &request.target)?;
+            if request.action == "restore" {
+                let reader = target.reader(&request.id, &key(&apps, &request.key)?)?;
+                if reader.point.item != job.item {
+                    return Err("Backup does not match the selected app".into());
+                }
+                workloads::restore(&apps, &job, reader, &request.pool, &request.custom_id)
+            } else {
+                backup(&apps, &target, &request.target, &job, at, policy.as_ref())
+            }
+        };
+        let status: String = match run() {
+            Ok(()) => "complete".into(),
+            Err(e) => e.to_string().chars().take(360).collect(),
+        };
+        let saved = edit(&apps, |s| {
+            let last = s.last.entry(job.item.clone()).or_insert(json!({}));
+            last["at"] = json!(at);
+            last["status"] = json!(status);
+            last["action"] = json!(request.action);
+            if policy.is_some() {
+                last["scheduledAt"] = json!(at);
+            }
+        });
+        job.phase(if saved.is_ok() {
+            &status
+        } else {
+            "Cannot save job status"
+        });
+        job.done.store(true, Relaxed);
+        if saved.is_ok() && policy.is_some() {
+            tick(&apps, crate::vms::now());
+        }
+    });
+    Ok(reply)
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Request {
+    action: String,
+    item: String,
+    target: String,
+    key: String,
+    id: String,
+    pool: String,
+    schedule: Option<Schedule>,
+    confirm: bool,
+    custom_id: String,
+}
+
+pub(crate) fn request(apps: Apps, raw: &str) -> Result<Value> {
+    let req: Request = serde_json::from_str(raw)?;
+    let now = crate::vms::now();
+    match req.action.as_str() {
+        "list" => {
+            let settings = settings(&apps)?;
+            let pools: Vec<_> = apps
+                .storage
+                .durable_checked()
+                .map_err(reason)?
+                .pools
+                .into_iter()
+                .filter(|p| p.kind != PoolKind::Array)
+                .map(|p| p.name)
+                .collect();
+            Ok(
+                json!({"items":items(&apps)?,"targets":datasets(&apps)?,"pools":pools,"settings":settings}),
+            )
+        }
+        "status" => Ok(json!(ACTIVE.lock().unwrap().as_ref().map(|j| j.status()))),
+        "cancel" => {
+            let active = ACTIVE.lock().unwrap();
+            let job = active
+                .as_ref()
+                .filter(|j| j.id == req.id && !j.done.load(Relaxed))
+                .ok_or("Job ended")?;
+            if job.phase.lock().unwrap().as_str() == "activating" {
+                return Err("Already applying changes".into());
+            }
+            job.cancelled.store(true, Relaxed);
+            Ok(job.status())
+        }
+        "key" => Ok(json!({"key":HEXLOWER.encode(&key(&apps,"")?)})),
+        "archives" => {
+            let (points, unreadable) =
+                Target::open(&apps, &req.target)?.points(&key(&apps, &req.key)?)?;
+            Ok(json!({"points":points,"unreadable":unreadable}))
+        }
+        "schedule" => {
+            if let Some(s) = &req.schedule {
+                if s.hour > 23
+                    || s.daily > 365
+                    || s.weekly > 104
+                    || (s.daily == 0 && s.weekly == 0)
+                    || !items(&apps)?.contains(&req.item)
+                {
+                    return Err("Choose an app, a valid UTC hour and retention".into());
+                }
+                Target::open(&apps, &s.target)?;
+            }
+            edit(&apps, |s| {
+                if let Some(schedule) = req.schedule {
+                    s.schedules.insert(req.item, schedule);
+                } else {
+                    s.schedules.remove(&req.item);
+                }
+            })?;
+            tick(&apps, now);
+            Ok(json!({}))
+        }
+        "backup" if items(&apps)?.contains(&req.item) => launch(apps, req, now, None),
+        "restore" if req.confirm => launch(apps, req, now, None),
+        "definition" => {
+            let r = Target::open(&apps, &req.target)?.reader(&req.id, &key(&apps, &req.key)?)?;
+            if r.point.item.starts_with("custom:") && req.confirm {
+                return Ok(
+                    json!({"stack":r.point.config["stack"],"secrets":r.point.config["secrets"]}),
+                );
+            }
+            if !r.point.item.starts_with("vm:") {
+                return Err("Choose a VM backup".into());
+            }
+            let mut config: enzimos_server_protocol::VmConfig =
+                serde_json::from_value(r.point.config.clone())?;
+            r.extract(std::io::sink(), &Job::default())?;
+            config.autostart.enabled = false;
+            config.console_loss_accepted = false;
+            let name = config.name.clone();
+            if let Ok((current, _)) = Vms::system(apps.storage.clone()).find(&name) {
+                config.disks = current.disks;
+                config.pool = current.pool;
+                config.uuid = current.uuid;
+                Ok(json!({"operation":"vm-update","params":{"name":name,"config":config}}))
+            } else {
+                config.uuid.clear();
+                config.pool = req.pool;
+                config.disks.retain(|d| {
+                    matches!(
+                        d.source,
+                        enzimos_server_protocol::VmDiskSource::Volume { .. }
+                    )
+                });
+                Ok(json!({"operation":"vm-create","params":{"config":config}}))
+            }
+        }
+        _ => Err("Unknown workload or unconfirmed restore".into()),
+    }
+}
+
+pub fn tick(apps: &Apps, now: i64) {
+    let Ok(s) = settings(apps) else { return };
+    for (item, p) in s.schedules {
+        let start = now.div_euclid(DAY) * DAY + i64::from(p.hour) * 3600;
+        if now >= start
+            && s.last
+                .get(&item)
+                .and_then(|v| v["scheduledAt"].as_i64())
+                .unwrap_or(0)
+                < start
+        {
+            let _ = launch(
+                apps.clone(),
+                Request {
+                    action: "backup".into(),
+                    item,
+                    target: p.target.clone(),
+                    ..Default::default()
+                },
+                now,
+                Some(p),
+            );
+            break;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn retention_is_per_workload_and_keeps_manual_and_weekly_points() {
+        let mut points: Vec<_> = (0..=17)
+            .rev()
+            .map(|day| Point {
+                id: day.to_string(),
+                at: day * DAY,
+                item: "app:a".into(),
+                scheduled: true,
+                ..Default::default()
+            })
+            .collect();
+        points.push(Point {
+            id: "manual".into(),
+            item: "app:a".into(),
+            ..Default::default()
+        });
+        points.push(Point {
+            id: "other".into(),
+            item: "vm:a".into(),
+            scheduled: true,
+            ..Default::default()
+        });
+        let policy = Schedule {
+            target: "pool/copies".into(),
+            daily: 2,
+            weekly: 3,
+            hour: 3,
+        };
+        let expired = expired(&points, "app:a", &policy);
+        let kept: Vec<_> = points
+            .iter()
+            .filter(|p| !expired.contains(&p.id.as_str()))
+            .map(|p| p.id.as_str())
+            .collect();
+        assert_eq!(kept, ["17", "16", "10", "3", "manual", "other"]);
+    }
+    #[test]
+    fn one_copy_policy_rejects_pipes_and_truncated_streams_before_pruning() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let target = Target(File::open(dir.path()).unwrap());
+        let policy = Schedule {
+            target: "pool/copies".into(),
+            hour: 0,
+            daily: 1,
+            weekly: 0,
+        };
+        let key = [1; 32];
+        let make = |n: u8| {
+            let job = Job {
+                id: format!("{n:032x}"),
+                item: "custom:stack".into(),
+                ..Job::default()
+            };
+            let point = Point {
+                id: job.id.clone(),
+                item: job.item.clone(),
+                at: n.into(),
+                scheduled: true,
+                ..Point::default()
+            };
+            let mut out = File::create(target.path(&job.id).unwrap()).unwrap();
+            workloads::pack(data.path(), &job, |input| {
+                archive::write(&mut out, &key, &point, input, &job)
+            })
+            .unwrap();
+            job
+        };
+        let old = make(1);
+        verify_and_retain(&target, &key, &old, Some(&policy)).unwrap();
+        let pipe = data.path().join("pipe");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&pipe)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            workloads::pack(data.path(), &Job::default(), |_| panic!("pipe accepted")).is_err()
+        );
+        fs::remove_file(pipe).unwrap();
+        let broken = make(2);
+        let path = target.path(&broken.id).unwrap();
+        let out = File::options().write(true).open(&path).unwrap();
+        out.set_len(out.metadata().unwrap().len() - 1).unwrap();
+        assert!(target.reader(&broken.id, &key).is_ok());
+        assert!(verify_and_retain(&target, &key, &broken, Some(&policy)).is_err());
+        assert!(!path.exists());
+        target
+            .reader(&old.id, &key)
+            .unwrap()
+            .extract(std::io::sink(), &Job::default())
+            .unwrap();
+        let good = make(3);
+        verify_and_retain(&target, &key, &good, Some(&policy)).unwrap();
+        assert!(!target.path(&old.id).unwrap().exists());
+    }
+    #[test]
+    fn cancellation_and_backup_names_fail_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = Target(File::open(dir.path()).unwrap());
+        for id in ["../bad", "", "0000000000000000000000000000000/"] {
+            assert!(target.path(id).is_err());
+        }
+        let id = "a".repeat(32);
+        std::os::unix::fs::symlink("/dev/null", target.path(&id).unwrap()).unwrap();
+        assert!(target.reader(&id, &[0; 32]).is_err());
+        let job = Job::default();
+        job.cancelled.store(true, Relaxed);
+        assert!(
+            archive::write(
+                &mut vec![],
+                &[0; 32],
+                &Point::default(),
+                std::io::empty(),
+                &job
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn fresh_install_can_read_with_exported_key_without_replacing_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut apps = Apps::system(storage::state::StateFiles::system());
+        apps.state = dir.path().join("first");
+        let first = key(&apps, "").unwrap();
+        assert_eq!(key(&apps, "").unwrap(), first);
+        apps.state = dir.path().join("second");
+        let second = key(&apps, "").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(key(&apps, &HEXLOWER.encode(&first)).unwrap(), first);
+        assert_eq!(key(&apps, "").unwrap(), second);
+    }
+}

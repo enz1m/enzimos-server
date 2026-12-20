@@ -18,11 +18,21 @@ use crate::system::Call;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/apps", get(overview))
+        .route("/apps/backup", axum::routing::post(backup))
         .route("/apps/{id}/details", get(details))
         .route("/apps/running", get(running))
         .route("/apps/{id}/icon", get(icon))
         .route("/apps/{id}/screenshots/{index}", get(screenshot))
         .route("/apps/{id}/logs", get(logs))
+}
+
+async fn backup(
+    State(state): State<AppState>,
+    _admin: Admin,
+    Json(request): Json<Value>,
+) -> Result<Response> {
+    let reply = state.system.call(Call::AppBackup(request)).await?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(reply)).into_response())
 }
 
 fn valid_id(id: &str) -> Result<()> {

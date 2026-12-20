@@ -50,6 +50,32 @@ fn owned(r: &Record) -> Result<Vec<String>> {
         .map(str::to_string)
         .collect())
 }
+pub(super) fn pause(r: &Record) -> Result<()> {
+    let ids = owned(r)?;
+    if ids.len() != r.containers.len() || !r.containers.values().all(|(id, _)| ids.contains(id)) {
+        return Err("Stack containers changed".into());
+    }
+    for name in r.plan.stack.order()?.into_iter().rev() {
+        let (id, _) = r.containers.get(&name).ok_or("Stack is not ready")?;
+        engine(&["stop", id])?;
+    }
+    Ok(())
+}
+
+pub(super) fn check_running(r: &Record) -> Result<()> {
+    // An entry point can exit just after Docker acknowledges start.
+    std::thread::sleep(Duration::from_secs(1));
+    for (name, (id, _)) in &r.containers {
+        let state = &inspect(id)?["State"];
+        if state["Running"] != true
+            || (r.plan.images[name].health && state["Health"]["Status"] != "healthy")
+        {
+            return Err(format!("{name}: service failed after start"));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn stop(r: &Record) -> Result<()> {
     if r.containers.is_empty() && r.in_flight.is_none() && !Path::new("/run/docker.sock").exists() {
         return Ok(());

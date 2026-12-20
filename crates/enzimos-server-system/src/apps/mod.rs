@@ -7,6 +7,7 @@
 //! every update; an update that does not come up healthy is rolled back,
 //! image and data together.
 
+pub mod backup;
 pub(crate) mod boundary;
 pub mod catalogue;
 pub mod custom;
