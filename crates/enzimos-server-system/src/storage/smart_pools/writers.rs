@@ -586,14 +586,44 @@ impl Store {
             }
             None => return Err(invalid("missing writer home")),
         }
-        // Clear any prior clean-close marker before opening a live epoch so an
-        // unexpected crash always requires explicit renewal.
-        record_renewal(
-            &self.journal,
-            &base.pool,
-            RenewalReason::UncleanRestart,
-            false,
-        )?;
+        // Clear this home from any prior clean-close marker before opening a
+        // live epoch; if other homes still await boot resume, preserve their
+        // clean-close entries until they open (a crash still fails closed via
+        // dirty `layout.writers_active`).
+        let mut remaining = match self.writer_resume(&base.pool)? {
+            Some(WriterResume::Clean {
+                revision: clean_rev,
+                area: clean_area,
+                folders: clean_folders,
+                homes: clean_map,
+                grant_epoch: clean_grant,
+            }) => {
+                let mut m = clean_homes(&clean_area, &clean_folders, &clean_map);
+                m.remove(area);
+                if m.is_empty() {
+                    None
+                } else {
+                    Some(WriterResume::Clean {
+                        revision: clean_rev,
+                        area: String::new(),
+                        folders: BTreeSet::new(),
+                        homes: m,
+                        grant_epoch: clean_grant,
+                    })
+                }
+            }
+            _ => None,
+        };
+        if let Some(keep) = remaining.take() {
+            self.record_writer_resume(&base.pool, &keep)?;
+        } else {
+            record_renewal(
+                &self.journal,
+                &base.pool,
+                RenewalReason::UncleanRestart,
+                false,
+            )?;
+        }
         let epoch = super::nonce()?;
         let area_owned = area.to_owned();
         self.persist_epoch_update(base, &layout, move |next| {
