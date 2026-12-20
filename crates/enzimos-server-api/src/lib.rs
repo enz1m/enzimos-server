@@ -44,7 +44,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use enzimos_server_protocol::{API_PREFIX, Health, TlsInfo};
-use tower::Layer;
+use tower::{Layer, ServiceExt};
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::set_header::SetResponseHeaderLayer;
 
@@ -460,13 +460,40 @@ pub fn router(state: AppState) -> Router {
     let mut app = Router::new().nest(API_PREFIX, api).with_state(state);
     if let Some(dir) = ui_dir {
         // Client-side routes resolve to index.html; real assets are served as files.
-        let index = ServeFile::new(dir.join("index.html"));
+        // A missing hashed URL can also resolve to the SPA. Mark the fallback
+        // itself so it never inherits an immutable policy from the request.
+        let index = SetResponseHeaderLayer::overriding(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-cache"),
+        )
+        .layer(ServeFile::new(dir.join("index.html")));
         let files = ServeDir::new(&dir).precompressed_gzip().fallback(index);
         let vary = SetResponseHeaderLayer::appending(
             header::VARY,
             HeaderValue::from_static("Accept-Encoding"),
         );
-        app = app.fallback_service(vary.layer(files));
+        let files = vary.layer(files);
+        app = app.fallback_service(tower::service_fn(move |request: axum::extract::Request| {
+            let hashed = hashed_asset(request.uri().path());
+            let response = files.clone().oneshot(request);
+            async move {
+                let mut response = response.await?;
+                let policy = if hashed
+                    && matches!(
+                        response.status(),
+                        StatusCode::OK | StatusCode::PARTIAL_CONTENT | StatusCode::NOT_MODIFIED
+                    ) {
+                    "public, max-age=31536000, immutable"
+                } else {
+                    "no-cache"
+                };
+                response
+                    .headers_mut()
+                    .entry(header::CACHE_CONTROL)
+                    .or_insert(HeaderValue::from_static(policy));
+                Ok::<_, std::convert::Infallible>(response)
+            }
+        }));
     }
     app.layer(SetResponseHeaderLayer::overriding(
         header::X_CONTENT_TYPE_OPTIONS,
@@ -487,6 +514,31 @@ pub fn router(state: AppState) -> Router {
         proxy_state,
         app_names::route,
     ))
+}
+
+// Vite emits /assets/<name>-<eight URL-safe hash characters>.<extension>.
+// The hash itself may contain a hyphen.
+fn hashed_asset(path: &str) -> bool {
+    let Some((stem, ext)) = path
+        .strip_prefix("/assets/")
+        .and_then(|name| name.rsplit_once('.'))
+    else {
+        return false;
+    };
+    if stem.contains('/')
+        || ext.is_empty()
+        || !ext.bytes().all(|b| b.is_ascii_alphanumeric())
+        || ext.eq_ignore_ascii_case("html")
+        || ext.eq_ignore_ascii_case("htm")
+    {
+        return false;
+    }
+    let bytes = stem.as_bytes();
+    bytes.len() > 9
+        && bytes[bytes.len() - 9] == b'-'
+        && bytes[bytes.len() - 8..]
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
 /// This machine's host name.
@@ -532,7 +584,6 @@ mod tests {
     use axum::http::Request;
     use enzimos_server_protocol::ApiError;
     use http_body_util::BodyExt;
-    use tower::ServiceExt;
 
     async fn get_path(app: Router, path: &str) -> (StatusCode, Vec<u8>) {
         let response = app
@@ -592,6 +643,48 @@ mod tests {
             );
             let body = response.into_body().collect().await.unwrap().to_bytes();
             assert_eq!(body, if gzip { "compressed" } else { "plain" });
+        }
+    }
+
+    #[tokio::test]
+    async fn only_hashed_build_assets_are_immutable() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("assets")).unwrap();
+        for file in [
+            "index.html",
+            "assets/ui-C-5q4AVE.js",
+            "assets/plain.js",
+            "assets/doc-12345678.html",
+            "app-12345678.js",
+        ] {
+            std::fs::write(dir.path().join(file), b"ui").unwrap();
+        }
+        let app = router(AppState::for_tests(Some(dir.path().into())).0);
+        for (path, expected) in [
+            (
+                "/assets/ui-C-5q4AVE.js",
+                "public, max-age=31536000, immutable",
+            ),
+            ("/", "no-cache"),
+            ("/index.html", "no-cache"),
+            ("/storage/pools", "no-cache"),
+            ("/assets/missing-12345678.js", "no-cache"),
+            ("/assets/plain.js", "no-cache"),
+            ("/assets/doc-12345678.html", "no-cache"),
+            ("/app-12345678.js", "no-cache"),
+            ("/api/v1/health", "no-store"),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(Request::get(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert_eq!(
+                response.headers()[header::CACHE_CONTROL],
+                expected,
+                "{path}"
+            );
         }
     }
 
