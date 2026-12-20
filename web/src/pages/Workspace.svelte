@@ -8,7 +8,7 @@
   import type { StorageOverview } from "../lib/api/generated/StorageOverview";
   import { describe } from "../lib/errors";
   import { t } from "../lib/i18n";
-  import { Row, Section } from "../lib/ui";
+  import { Button, Row, Section } from "../lib/ui";
   import Import from "./storage/Import.svelte";
   import Pools from "./storage/Pools.svelte";
   import Shares from "./storage/Shares.svelte";
@@ -78,25 +78,27 @@
   let accounts = $state<Account[]>([]);
   let error = $state("");
   let apps = $state<AppsOverview | null>(null);
+  let appsError = $state("");
 
   async function refreshApps(fresh = false) {
+    appsError = "";
     try {
       apps = await loadApps(fresh);
     } catch (e) {
-      error = describe(e);
+      appsError = describe(e);
     }
   }
 
   async function refresh() {
+    error = "";
     try {
       [storage, accounts] = await Promise.all([loadStorage(), loadAccounts()]);
-      error = "";
     } catch (e) {
       error = describe(e);
     }
   }
   $effect(() => {
-    void page;
+    if (page === "settings" || page === "system-devices" || page === "vms" || page.startsWith("vm:")) return;
     refresh();
     // The first visit fetches the catalogue; later ones use the last one.
     if (page === "apps") refreshApps(untrack(() => apps === null));
@@ -110,7 +112,11 @@
 {:else if page === "system-devices"}
   <SystemDevices />
 {:else if error && !storage}
-  <Section><Row icon="triangle-alert" title={t("storage-unavailable")} subtitle={error} /></Section>
+  <Section>
+    <Row icon="triangle-alert" title={t("storage-unavailable")} subtitle={error}>
+      {#snippet trailing()}<Button onclick={refresh}>{t("startup-retry")}</Button>{/snippet}
+    </Row>
+  </Section>
 {:else if page === "users"}
   <Users {account} admin {accounts} shares={storage?.shares ?? []} onchanged={() => { refresh(); onaccount?.(); }} open={openUser} />
 {:else if !storage}
@@ -118,11 +124,17 @@
 {:else if page === "apps"}
   {#if apps}
     <Apps {apps} {storage} onchanged={(fresh) => { refresh(); refreshApps(fresh); }} loadDetails={loadAppDetails} loadLogs={loadAppLogs} {loadRestore} {showRestoreFailure} show={showApp} manageId={manageApp} {onnavigate} />
+  {:else if appsError}
+    <Section>
+      <Row icon="triangle-alert" title={t("catalogue-unavailable")} subtitle={appsError}>
+        {#snippet trailing()}<Button onclick={() => refreshApps(true)}>{t("startup-retry")}</Button>{/snippet}
+      </Row>
+    </Section>
   {:else}
     <p class="loading">{t("loading")}</p>
   {/if}
 {:else if page === "pools"}
-  <Pools {storage} {accounts} {loadStorage} onchanged={refresh} bind:tab={poolTab} preview={poolPreview} openDisk={diskPreview} />
+  <Pools openShares={onnavigate ? () => onnavigate?.("shares") : undefined} {storage} {accounts} {loadStorage} onchanged={refresh} bind:tab={poolTab} preview={poolPreview} openDisk={diskPreview} />
 {:else if page === "shares"}
   <Shares openPools={onnavigate?()=>{poolTab="pools";onnavigate?.("pools")}:undefined} {storage} {accounts} {server} onchanged={refresh} open={openShare} />
 {:else if page === "import"}

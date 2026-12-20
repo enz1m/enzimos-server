@@ -32,13 +32,15 @@ import type { StorageOverview } from "./generated/StorageOverview";
 
 /** An API failure carrying the server's stable error code. */
 export class ApiFailure extends Error {
-  constructor(
-    readonly status: number,
-    readonly code: string,
-    message: string,
-    readonly retryAfter?: number,
-  ) {
+  readonly status: number;
+  readonly code: string;
+  readonly retryAfter?: number;
+
+  constructor(status: number, code: string, message: string, retryAfter?: number) {
     super(message);
+    this.status = status;
+    this.code = code;
+    this.retryAfter = retryAfter;
   }
 }
 
@@ -111,6 +113,15 @@ export type Provider = {
 };
 
 export type AppSample = { app:string; service:string; container:string; cpuPercent:number|null; memoryBytes:number|null };
+
+// Both inventories take the same non-blocking lock on the server. A page
+// change can start both reads together, or overlap a previous page's read.
+let inventoryReady = Promise.resolve();
+function inventory<T>(path: string): Promise<T> {
+  const result = inventoryReady.then(() => request<T>("GET", path));
+  inventoryReady = result.then(() => {}, () => {});
+  return result;
+}
 
 export const api = {
   keys: () => request<ApiKey[]>("GET", "/keys"),
@@ -220,12 +231,12 @@ export const api = {
   disks: () => request<Disk[]>("GET", "/disks"),
   notifications: () => request<Notification[]>("GET", "/notifications"),
   markRead: (upTo: number) => request<void>("POST", "/notifications/read", { upTo }),
-  smartPools: () => request<unknown>("GET", "/storage/smart-pools"),
+  smartPools: () => inventory<unknown>("/storage/smart-pools"),
   smartForecast: (
     kind: "space" | "failure-preview" | "recovery-kit" | "layout-preview",
     params: Record<string, unknown>,
   ) => request<unknown>("POST", "/storage/smart-pools/" + kind, params),
-  storage: () => request<StorageOverview>("GET", "/storage"),
+  storage: () => inventory<StorageOverview>("/storage"),
   snapshots: (dataset: string) => request<Snapshot[]>("GET", `/storage/snapshots?dataset=${encodeURIComponent(dataset)}`),
   plan: (operation: string, params: Record<string, unknown>) => request<Operation>("POST", "/operations", { operation, params }),
   submit: (id: string, planSha256: string) => request<Operation>("POST", `/operations/${id}/submit`, { planSha256 }),

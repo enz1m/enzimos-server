@@ -5,7 +5,7 @@
   import type { Session } from "./lib/api/generated/Session";
   import type { SystemStats } from "./lib/api/generated/SystemStats";
   import { t } from "./lib/i18n";
-  import { AppShell, IconButton, Sidebar, Toasts, showToast, type SidebarGroup } from "./lib/ui";
+  import { AppShell, AuthCard, Button, IconButton, Sidebar, Toasts, showToast, type SidebarGroup } from "./lib/ui";
   import Access from "./lib/settings/Access.svelte";
   import Login from "./pages/Login.svelte";
   import Overview from "./pages/Overview.svelte";
@@ -62,6 +62,7 @@
   });
 
   async function start() {
+    view = { kind: "loading" };
     try {
       const health = await api.health();
       server = health.hostname;
@@ -140,7 +141,11 @@
 {:else if view.kind === "login"}
   <Login server={server || location.hostname} onsignedin={signedIn} />
 {:else if view.kind === "unreachable"}
-  <p class="center">{t("error-unreachable")}</p>
+  <AuthCard title={t("error-unreachable")} intro={t("startup-retry-hint")}>
+    <Button variant="primary" onclick={start}>{t("startup-retry")}</Button>
+  </AuthCard>
+{:else if view.kind === "loading"}
+  <p class="center" role="status">{t("loading")}</p>
 {:else if view.kind === "app" && session}
   <AppShell route={page} flush={page === "shares" || (page === "users" && admin)}>
     {#snippet sidebar()}<Sidebar title={server || t("app-name")} {groups} bind:selected={page} />{/snippet}

@@ -5,10 +5,14 @@ app-name = enzimOS 服务器
 ## Sign-in and setup
 
 setup-title = 设置此服务器
-setup-intro = 创建管理员账户。设置代码显示在连接到服务器的监视器上。
+setup-intro = 输入服务器屏幕上显示的 12 位数字以创建管理员账户。空格和连字符可省略。
+setup-code-length = 请输入服务器屏幕上显示的全部 12 位数字。
+startup-retry-hint = 如果服务器刚刚启动，请稍等片刻。确认已连接到同一网络，然后重试。
+startup-retry = 重试
+catalogue-unavailable = 无法加载应用目录
 setup-code = 设置代码
 setup-name = 用户名
-setup-name-hint = 小写字母、数字、- 和 _
+setup-name-hint = 以小写英文字母开头，最多 32 个字符，可使用小写字母、数字、连字符和下划线。
 setup-password = 密码
 setup-password-hint = 至少 12 个字符
 setup-password-confirm = 重复密码
@@ -363,23 +367,24 @@ health-pool-degraded = 降级
 health-pool-faulted = 有缺陷
 health-pool-unavailable = 不可用
 health-pool-locked = 锁定
+pool-open-shares = 打开共享
 dataset-new = 新数据集
 dataset-new-in = { $pool } 中的新数据集
 dataset-name = 名称
-dataset-hint = 数据集是一个具有自己的快照的文件夹，例如媒体或照片。
+dataset-hint = 在此创建文件夹（例如 photos），然后打开“共享”选择允许访问的用户。每个文件夹都可以有自己的快照。
 dataset-create-confirm = 创建
 dataset-created = 已创建数据集 { $name }
 
 ## Shares
 
 shares-title = 股份
-shares-description = 人们从电脑上打开的文件夹位于 \\{ $server }。人们使用他们的服务器账户登录，除非共享对任何人开放。标记为 NFS 的共享也可以从您列出的电脑上打开。
+shares-description = 在 Windows 文件资源管理器中打开 \\{ $server }。在 Mac 上，选择访达 → 前往 → 连接服务器，输入 smb://{ $server }。如需登录，请使用用户名和在“用户”中单独设置的共享密码。
 shares-new = 新分享
 shares-none = 尚未分享任何内容
 shares-none-hint = 共享数据集，以便人们可以从电脑上打开它。
-shares-none-no-datasets = 首先创建一个池和一个数据集。
+shares-none-no-datasets = 在“存储池”中为传统池新建数据集，然后返回此处。智能池的访问权限可直接在文件夹上设置。
 share-name = 名称
-share-name-hint = 人们在网络上看到的名字。
+share-name-hint = 网络上显示的名称，例如 photos。以小写英文字母开头，最多 32 个字符，可使用小写字母、数字、连字符和下划线。
 share-dataset = 数据集
 share-access = 谁能打开
 share-access-for = 访问 { $user }
@@ -572,7 +577,7 @@ user-password-set = { $name } 设置的密码
 user-remove = 移除
 user-remove-title = 删除 { $name }？
 user-remove-body = 他们无法再登录或打开共享。他们的文件保留下来。
-user-added = 添加了 { $name }
+user-added = 已添加 { $name }。请设置共享密码以访问文件。
 user-removed = { $name } 已删除
 user-you = 你
 role-admin = 管理员
@@ -1628,7 +1633,7 @@ config-backup-password = 您当前的密码
 config-backup-short = 至少使用 12 个字符。
 config-backup-differ = 密码不匹配。
 config-backup-done = 设置备份已下载
-config-backup-done-hint = 将其及其密码保存在该服务器以外的其他地方。
+config-backup-done-hint = 将加密文件存放在此服务器之外，另用密码管理器保管密码短语。
 
 ## Restore at setup
 setup-restore-question = 从旧系统磁盘迁移？
@@ -2476,7 +2481,7 @@ share-previous-help = 更旧版本保留当时的权限。 现在更改文件的
 files-load-more = 加载更多
 app-backups = 备份
 app-backup-title = 应用程序数据备份
-app-backup-description = 保存设置、秘密和应用程序数据。 运行的容器在复制过程中停止,然后重新启动。 共享文件夹和 VM 磁盘不包括在内。
+app-backup-description = 尽可能选择另一块磁盘上的非共享位置。 保存设置、秘密和应用程序数据。 运行的容器在复制过程中停止,然后重新启动。 共享文件夹和 VM 磁盘不包括在内。
 app-backup-source = 应用程序或虚拟机
 app-backup-target = 备份目标
 app-backup-no-target = 在磁盘 下启用智能家居、创建 ZFS 或 btrfs 数据集,或连接可写、非共享挂载。

@@ -5,10 +5,14 @@ app-name = enzimOS Server
 ## Sign-in and setup
 
 setup-title = Set up this server
-setup-intro = Create the administrator account. The setup code is shown on a monitor connected to the server.
+setup-intro = Enter the 12 digits on the server’s screen to create your administrator account. Spaces and dashes are optional.
+setup-code-length = Enter all 12 digits shown on the server’s screen.
+startup-retry-hint = If you just started the server, wait a moment. Check that you’re on the same network and try again.
+startup-retry = Try again
+catalogue-unavailable = Couldn’t load the app catalogue
 setup-code = Setup code
 setup-name = User name
-setup-name-hint = Lowercase letters, digits, - and _
+setup-name-hint = Start with a lowercase letter. Use up to 32 lowercase letters, digits, hyphens or underscores.
 setup-password = Password
 setup-password-hint = At least 12 characters
 setup-password-confirm = Repeat the password
@@ -390,23 +394,24 @@ health-pool-degraded = Degraded
 health-pool-faulted = Faulted
 health-pool-unavailable = Unavailable
 health-pool-locked = Locked
+pool-open-shares = Open Shares
 dataset-new = New dataset
 dataset-new-in = New dataset in { $pool }
 dataset-name = Name
-dataset-hint = A dataset is a folder with its own snapshots, such as media or photos.
+dataset-hint = Create a folder such as photos here, then open Shares to choose who can use it. Each folder can have its own snapshots.
 dataset-create-confirm = Create
 dataset-created = Dataset { $name } created
 
 ## Shares
 
 shares-title = Shares
-shares-description = Folders people open from their computers at \\{ $server }. People sign in with their server account, unless a share is open to anyone. Shares marked NFS can also be opened from the computers you list.
+shares-description = In Windows, open \\{ $server } in File Explorer. On a Mac, use Finder → Go → Connect to Server and enter smb://{ $server }. When prompted, use your user name and the separate share password set in Users.
 shares-new = New share
 shares-none = Nothing is shared yet
 shares-none-hint = Share a dataset so people can open it from their computers.
-shares-none-no-datasets = Create a pool and a dataset first.
+shares-none-no-datasets = In Pools, choose New dataset on a classic pool to create a folder, then return here. For a Smart pool, manage access on the folder in Pools.
 share-name = Name
-share-name-hint = The name people see on the network.
+share-name-hint = The network name, for example photos. Start with a lowercase letter and use up to 32 lowercase letters, digits, hyphens or underscores.
 share-dataset = Dataset
 share-access = Who can open it
 share-access-for = Access for { $user }
@@ -599,7 +604,7 @@ user-password-set = Password for { $name } set
 user-remove = Remove
 user-remove-title = Remove { $name }?
 user-remove-body = They can no longer sign in or open shares. Their files stay.
-user-added = { $name } added
+user-added = { $name } added. Set a share password for file access.
 user-removed = { $name } removed
 user-you = You
 role-admin = Administrator
@@ -1655,7 +1660,7 @@ config-backup-password = Your current password
 config-backup-short = Use at least 12 characters.
 config-backup-differ = The passphrases don't match.
 config-backup-done = Settings backup downloaded
-config-backup-done-hint = Keep it somewhere other than this server, with its passphrase.
+config-backup-done-hint = Keep the encrypted file off this server. Save its passphrase separately in a password manager.
 
 ## Restore at setup
 setup-restore-question = Moving from an old system disk?
@@ -2478,7 +2483,7 @@ files-load-more = Load more
 
 app-backups = Backups
 app-backup-title = App data backups
-app-backup-description = Save settings, secrets and app data. Running containers stop while copying, then restart. Shared folders and VM disks are excluded.
+app-backup-description = Choose a private destination on another disk if possible. Save settings, secrets and app data. Running containers stop while copying, then restart. Shared folders and VM disks are excluded.
 app-backup-source = App or virtual machine
 app-backup-target = Backup destination
 app-backup-no-target = Enable a Smart home, create a ZFS or btrfs dataset, or connect a writable, unshared mount under Disks.

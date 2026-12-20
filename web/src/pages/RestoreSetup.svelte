@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { setupCode } from "../lib/account/setup";
   // Setting the server up from a settings backup instead of a new account:
   // read the file, show what it holds, then restore.
   import { ApiFailure, api, type RestoreReport, type RestoreSummary } from "../lib/api/client";
@@ -57,6 +58,8 @@
   async function check(event: SubmitEvent) {
     event.preventDefault();
     errors = {};
+    const token = setupCode(code);
+    if (!token) { errors = { code: t("setup-code-length") }; return; }
     if (!file) {
       errors = { file: t("restore-pick-file") };
       return;
@@ -66,7 +69,7 @@
       data = await base64(file);
       // Each reading is reviewed afresh: no pool stays chosen from before.
       approve = [];
-      summary = await read(code.trim(), passphrase, data);
+      summary = await read(token, passphrase, data);
     } catch (e) {
       fail(e);
     } finally {
@@ -79,7 +82,9 @@
     busy = true;
     try {
       // Only pools this reviewed backup says wait for approval.
-      report = await restore(code.trim(), passphrase, data, approve.filter((p) => otherSystem.includes(p)));
+      const token = setupCode(code);
+      if (!token) { errors = { code: t("setup-code-length") }; return; }
+      report = await restore(token, passphrase, data, approve.filter((p) => otherSystem.includes(p)));
     } catch (e) {
       fail(e);
     } finally {
@@ -165,7 +170,7 @@
 {:else}
   <AuthCard title={t("restore-title")} intro={t("restore-intro")}>
     <form onsubmit={check}>
-      <TextField label={t("setup-code")} bind:value={code} placeholder="0000-0000-0000" autocomplete="one-time-code" error={errors.code} />
+      <TextField label={t("setup-code")} bind:value={code} inputmode="numeric" placeholder="0000-0000-0000" autocomplete="one-time-code" error={errors.code} />
       <label class="file">
         <span class="label">{t("restore-file")}</span>
         <span class="picker">

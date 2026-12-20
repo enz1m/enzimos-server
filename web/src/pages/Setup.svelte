@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { USER_NAME } from "../lib/account/users";
+  import { setupCode } from "../lib/account/setup";
   import { ApiFailure, api, type RestoreReport, type RestoreSummary } from "../lib/api/client";
   import type { Session } from "../lib/api/generated/Session";
   import { describe } from "../lib/errors";
@@ -39,7 +41,9 @@
   async function discard() {
     busy = true;
     try {
-      await api.abandonRestore(code.trim());
+      const token = setupCode(code);
+      if (!token) { errors = { code: t("setup-code-length") }; return; }
+      await api.abandonRestore(token);
       interrupted = false;
       errors = { form: t("setup-restore-discarded") };
     } catch (e) {
@@ -52,13 +56,15 @@
   async function submit(event: SubmitEvent) {
     event.preventDefault();
     errors = {};
-    if (password !== confirm) {
-      errors = { confirm: t("setup-passwords-differ") };
-      return;
-    }
+    const token = setupCode(code);
+    if (!token) errors.code = t("setup-code-length");
+    if (!USER_NAME.test(name.trim())) errors.name = t("setup-name-hint");
+    if (Array.from(password).length < 12) errors.password = t("error-password-too-short");
+    if (password !== confirm) errors.confirm = t("setup-passwords-differ");
+    if (!token || Object.keys(errors).length) return;
     busy = true;
     try {
-      const result = await api.setup(code.trim(), name.trim(), password, timeZone);
+      const result = await api.setup(token, name.trim(), password, timeZone);
       if (result.status === "signedIn") onsignedin(result.session);
     } catch (e) {
       // Field problems show under their field; the rest above the actions.
@@ -80,7 +86,7 @@
 {:else}
 <AuthCard title={t("setup-title")} intro={t("setup-intro")}>
   <form onsubmit={submit}>
-    <TextField label={t("setup-code")} bind:value={code} placeholder="0000-0000-0000" autocomplete="one-time-code" error={errors.code} />
+    <TextField label={t("setup-code")} bind:value={code} inputmode="numeric" placeholder="0000-0000-0000" autocomplete="one-time-code" error={errors.code} />
     <TextField label={t("setup-name")} bind:value={name} autocomplete="username" hint={t("setup-name-hint")} error={errors.name} />
     <TextField label={t("setup-password")} type="password" bind:value={password} autocomplete="new-password" hint={t("setup-password-hint")} error={errors.password} />
     <TextField label={t("setup-password-confirm")} type="password" bind:value={confirm} autocomplete="new-password" error={errors.confirm} />

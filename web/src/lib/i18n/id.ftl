@@ -5,10 +5,14 @@ app-name = enzimOS Server
 ## Sign-in and setup
 
 setup-title = Siapkan server ini
-setup-intro = Buat akun administrator. Kode pengaturan ditampilkan pada monitor yang terhubung ke server.
+setup-intro = Masukkan 12 digit di layar server untuk membuat akun administrator. Spasi dan tanda hubung boleh dihilangkan.
+setup-code-length = Masukkan semua 12 digit di layar server.
+startup-retry-hint = Jika server baru dinyalakan, tunggu sebentar. Pastikan Anda berada di jaringan yang sama lalu coba lagi.
+startup-retry = Coba lagi
+catalogue-unavailable = Katalog aplikasi gagal dimuat
 setup-code = Kode pengaturan
 setup-name = Nama Pengguna
-setup-name-hint = Huruf kecil, angka, - dan _
+setup-name-hint = Awali dengan huruf kecil. Gunakan maksimal 32 huruf kecil, angka, tanda hubung, atau garis bawah.
 setup-password = Kata Sandi
 setup-password-hint = Setidaknya 12 karakter
 setup-password-confirm = Ulangi kata sandinya
@@ -363,23 +367,24 @@ health-pool-degraded = Terdegradasi
 health-pool-faulted = Salah
 health-pool-unavailable = Tidak Tersedia
 health-pool-locked = Terkunci
+pool-open-shares = Buka Berbagi
 dataset-new = Kumpulan data baru
 dataset-new-in = Kumpulan data baru di { $pool }
 dataset-name = Nama
-dataset-hint = Kumpulan data adalah folder dengan cuplikannya sendiri, seperti media atau foto.
+dataset-hint = Buat folder seperti photos, lalu buka Berbagi untuk memilih siapa yang dapat mengaksesnya. Setiap folder dapat memiliki cuplikan sendiri.
 dataset-create-confirm = Buat
 dataset-created = Kumpulan data { $name } dibuat
 
 ## Shares
 
 shares-title = Bagikan
-shares-description = Folder yang dibuka orang dari komputer mereka di \\{ $server }. Orang-orang masuk dengan akun server mereka, kecuali suatu bagian terbuka untuk siapa pun. Saham bertanda NFS juga dapat dibuka dari komputer yang Anda daftarkan.
+shares-description = Di Windows, buka \\{ $server } di File Explorer. Di Mac, pilih Finder → Buka → Hubungkan ke Server lalu masukkan smb://{ $server }. Jika diminta, gunakan nama pengguna dan kata sandi berbagi yang diatur terpisah di Pengguna.
 shares-new = Bagian baru
 shares-none = Belum ada yang dibagikan
 shares-none-hint = Bagikan kumpulan data sehingga orang dapat membukanya dari komputer mereka.
-shares-none-no-datasets = Buat kumpulan dan kumpulan data terlebih dahulu.
+shares-none-no-datasets = Di Pool, buat set data baru di pool klasik lalu kembali ke sini. Untuk pool pintar, atur akses langsung di foldernya.
 share-name = Nama
-share-name-hint = Nama yang dilihat orang di jaringan.
+share-name-hint = Nama di jaringan, misalnya photos. Awali dengan huruf kecil. Gunakan maksimal 32 huruf kecil, angka, tanda hubung, atau garis bawah.
 share-dataset = Kumpulan data
 share-access = Siapa yang bisa membukanya
 share-access-for = Akses untuk { $user }
@@ -572,7 +577,7 @@ user-password-set = Kata sandi untuk { $name } disetel
 user-remove = Hapus
 user-remove-title = Hapus { $name }?
 user-remove-body = Mereka tidak dapat lagi masuk atau membuka share. File mereka tetap ada.
-user-added = { $name } ditambahkan
+user-added = { $name } ditambahkan. Atur kata sandi berbagi untuk akses berkas.
 user-removed = { $name } dihapus
 user-you = Anda
 role-admin = Administrator
@@ -1628,7 +1633,7 @@ config-backup-password = Kata sandi Anda saat ini
 config-backup-short = Gunakan setidaknya 12 karakter.
 config-backup-differ = Frasa sandinya tidak cocok.
 config-backup-done = Cadangan pengaturan diunduh
-config-backup-done-hint = Simpan di tempat lain selain server ini, beserta frasa sandinya.
+config-backup-done-hint = Simpan berkas terenkripsi di luar server ini. Simpan frasa sandinya secara terpisah di pengelola kata sandi.
 
 ## Restore at setup
 setup-restore-question = Pindah dari disk sistem lama?
@@ -2476,7 +2481,7 @@ share-previous-help = Versi yang lebih tua mempertahankan izin yang mereka milik
 files-load-more = Muatkan lebih banyak
 app-backups = Cadangan
 app-backup-title = Salinan data aplikasi
-app-backup-description = Simpan pengaturan, rahasia dan data aplikasi. Container yang berjalan berhenti saat menyalin, lalu mulai lagi. Folder bersama dan disk VM dieksklusifkan.
+app-backup-description = Jika memungkinkan, pilih tujuan pribadi di disk lain. Simpan pengaturan, rahasia dan data aplikasi. Container yang berjalan berhenti saat menyalin, lalu mulai lagi. Folder bersama dan disk VM dieksklusifkan.
 app-backup-source = Aplikasi atau mesin virtual
 app-backup-target = Destinasi cadangan
 app-backup-no-target = Aktifkan Smart home, buat set data ZFS atau btrfs, atau sambungkan mount yang dapat ditulis, tidak dibagikan di bawah Diska.

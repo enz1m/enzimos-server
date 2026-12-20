@@ -24,6 +24,7 @@
     accounts,
     loadStorage,
     onchanged,
+    openShares,
     tab = $bindable("pools"),
     preview,
     openDisk,
@@ -32,6 +33,7 @@
     accounts: Account[];
     loadStorage:typeof api.storage;
     onchanged: () => void;
+    openShares?: () => void;
     tab?: string;
     /** Opens the change chooser, or one change, on the first pool (screenshots). */
     preview?: string;
@@ -236,6 +238,10 @@
   );
   $effect(() => {
     if (!layouts.some((l) => l.value === layout)) layout = "mirror";
+  });
+  $effect(() => {
+    // When leaving a multi-disk layout, ask which disk to keep.
+    if (layout === "single" && chosen.length > 1) chosen = [];
   });
   const disksOk = $derived(layout === "single" ? chosen.length === 1 : chosen.length >= minimum[layout]);
   function startPool() {
@@ -599,7 +605,13 @@
       </Row>
     {/each}
     {#if !isLocked(pool)}
+      {#if pool.health === "online" && !pool.datasets.length}
+        <Row icon="folder" title={t("pool-datasets")} subtitle={t("dataset-hint")} />
+      {/if}
       <div class="footer">
+        {#if openShares && pool.health === "online" && pool.datasets.length && !storage.shares.length}
+          <Button icon="share-2" onclick={openShares}>{t("pool-open-shares")}</Button>
+        {/if}
         <Button variant="ghost" icon="plus" onclick={() => startDataset(pool)}>{t("dataset-new")}</Button>
         {#if changes(pool).length}<Button variant="ghost" icon="sliders-horizontal" onclick={() => choose(pool)}>{t("pool-change")}</Button>{/if}
       </div>
@@ -652,9 +664,13 @@
         {#if !empty.length}<p>{t("ops-no-disks")}</p>{/if}
         {#each empty as d (d.disk.id)}
           <label class="disk">
-            <input type="checkbox" checked={chosen.includes(d.disk.id)} onchange={() => toggle(d.disk.id)} />
+            {#if layout === "single"}
+              <input type="radio" name="pool-disk" checked={chosen[0] === d.disk.id} onchange={() => chosen = [d.disk.id]} />
+            {:else}
+              <input type="checkbox" checked={chosen.includes(d.disk.id)} onchange={() => toggle(d.disk.id)} />
+            {/if}
             <span class="model">{d.disk.model || d.disk.name}</span>
-            <span class="detail">{bytes(d.disk.sizeBytes)} · {transportName(d.disk.transport)} · {d.disk.serial} · {d.disk.id}</span>
+            <span class="detail">{bytes(d.disk.sizeBytes)}{#if transportName(d.disk.transport)} · {transportName(d.disk.transport)}{/if} · {d.disk.serial} · {d.disk.id}</span>
           </label>
         {/each}
       </fieldset>

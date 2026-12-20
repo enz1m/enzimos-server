@@ -5,10 +5,14 @@ app-name = enzimOS サーバー
 ## Sign-in and setup
 
 setup-title = このサーバーをセットアップする
-setup-intro = 管理者アカウントを作成します。セットアップ コードは、サーバーに接続されたモニターに表示されます。
+setup-intro = サーバー画面の12桁の数字を入力して管理者アカウントを作成します。スペースとハイフンは省略できます。
+setup-code-length = サーバー画面の数字を12桁すべて入力してください。
+startup-retry-hint = サーバーを起動した直後は少しお待ちください。同じネットワークに接続していることを確認し、もう一度お試しください。
+startup-retry = 再試行
+catalogue-unavailable = アプリ一覧を読み込めませんでした
 setup-code = セットアップコード
 setup-name = ユーザー名
-setup-name-hint = 小文字、数字、-、_
+setup-name-hint = 英小文字で始め、英小文字、数字、ハイフン、アンダースコアを32文字以内で入力してください。
 setup-password = パスワード
 setup-password-hint = 少なくとも 12 文字
 setup-password-confirm = パスワードを繰り返してください
@@ -363,23 +367,24 @@ health-pool-degraded = 劣化した
 health-pool-faulted = 障害が発生しました
 health-pool-unavailable = 利用不可
 health-pool-locked = ロックされています
+pool-open-shares = 共有を開く
 dataset-new = 新しいデータセット
 dataset-new-in = { $pool } の新しいデータセット
 dataset-name = 名前
-dataset-hint = データセットは、メディアや写真などの独自のスナップショットを含むフォルダーです。
+dataset-hint = photos などのフォルダーを作成し、「共有」で利用者を選びます。フォルダーごとにスナップショットを保存できます。
 dataset-create-confirm = 作成
 dataset-created = データセット { $name } が作成されました
 
 ## Shares
 
 shares-title = 株式
-shares-description = \\{ $server } にあるコンピューターからユーザーが開くフォルダー。共有が誰でも公開されている場合を除き、ユーザーはサーバー アカウントを使用してサインインします。 NFS とマークされた共有は、リストしたコンピュータから開くこともできます。
+shares-description = Windows のエクスプローラーで \\{ $server } を開きます。Mac では Finder の「移動」→「サーバへ接続」で smb://{ $server } を入力します。認証にはユーザー名と「ユーザー」で別途設定した共有パスワードを使います。
 shares-new = 新しいシェア
 shares-none = まだ何も共有されていません
 shares-none-hint = データセットを共有すると、ユーザーは自分のコンピューターからデータセットを開くことができます。
-shares-none-no-datasets = まずプールとデータセットを作成します。
+shares-none-no-datasets = 「プール」で従来のプールにデータセットを作成してからここに戻ります。スマートプールではフォルダーごとにアクセス権を設定します。
 share-name = 名前
-share-name-hint = ネットワーク上で人々が目にする名前。
+share-name-hint = ネットワーク上の名前（例：photos）。英小文字で始め、英小文字、数字、ハイフン、アンダースコアを32文字以内で入力してください。
 share-dataset = データセット
 share-access = 誰が開けられるのか
 share-access-for = { $user } のアクセス
@@ -572,7 +577,7 @@ user-password-set = { $name } のパスワードを設定しました
 user-remove = 削除
 user-remove-title = { $name } を削除しますか?
 user-remove-body = サインインしたり、共有を開いたりすることはできなくなります。彼らのファイルは残ります。
-user-added = { $name } が追加されました
+user-added = { $name } を追加しました。ファイルにアクセスするには共有パスワードを設定してください。
 user-removed = { $name } が削除されました
 user-you = あなた
 role-admin = 管理者
@@ -1628,7 +1633,7 @@ config-backup-password = 現在のパスワード
 config-backup-short = 少なくとも 12 文字を使用してください。
 config-backup-differ = パスフレーズが一致しません。
 config-backup-done = 設定のバックアップがダウンロードされました
-config-backup-done-hint = このサーバー以外の場所にパスフレーズとともに保管してください。
+config-backup-done-hint = 暗号化したファイルをこのサーバー以外に保管し、パスフレーズは別途パスワードマネージャーに保存してください。
 
 ## Restore at setup
 setup-restore-question = 古いシステムディスクから移動しますか?
@@ -2476,7 +2481,7 @@ share-previous-help = 古いバージョンは当時の権限を保持します�
 files-load-more = もっと読み込む
 app-backups = バックアップ
 app-backup-title = アプリケーションデータのバックアップ
-app-backup-description = 設定、秘密、アプリケーションデータを保存します。実行中のコンテナはコピー中に停止し、再起動します。共有フォルダや VM ディスクは除外します。
+app-backup-description = 可能であれば、別のディスクにある非公開の保存先を選択してください。 設定、秘密、アプリケーションデータを保存します。実行中のコンテナはコピー中に停止し、再起動します。共有フォルダや VM ディスクは除外します。
 app-backup-source = アプリケーションまたは仮想マシン
 app-backup-target = バックアップ先
 app-backup-no-target = スマートホームを有効にし、ZFSまたは btrfs データセットを作成し、またはディスクの下に書き込み可能な共有されていないマウントを接続します。
