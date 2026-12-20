@@ -1767,6 +1767,70 @@ impl Operation {
                 return Ok(json!(decided));
             }
             "smart-pool-area-create" | "smart-pool-disk-add" => {
+                let auto_grow = self.kind == "smart-pool-disk-add"
+                    && params["autoGrow"].as_bool().unwrap_or(false);
+                let keep_as_spare = params["keepAsSpare"].as_bool().unwrap_or(false);
+                let check_autogrow_safety = |s: &Store, cur: &super::Layout| -> Result<()> {
+                    let steer = "A disk in this pool is degraded, missing, failing, or pending recovery; use Replace instead of auto-growing folders";
+                    require(!super::activation::degraded(cur), steer)?;
+                    require(
+                        s.pending_job(id)?.is_none()
+                            && !s.has_active_job(id)?
+                            && super::parity::reshape::pending_job(&s.journal, id)?.is_none()
+                            && super::cache_replace::pending(s, id)?.is_none(),
+                        steer,
+                    )?;
+                    for job_name in [
+                        "parity-expand-job",
+                        "parity-evacuate-job",
+                        "fast-mirror-create-job",
+                        "fast-mirror-replace-job",
+                    ] {
+                        let jp = format!("pools/{id}/{job_name}");
+                        if s.journal.exists(&jp)? {
+                            let val: Option<serde_json::Value> = s.journal.single(&jp)?;
+                            require(val.is_none(), steer)?;
+                        }
+                    }
+                    // Verify every runtime parity tier AND FastMirror md device is healthy (not degraded/missing).
+                    let check_md_healthy = |md_path: &str| -> Result<()> {
+                        let real = std::fs::canonicalize(md_path).map_err(|_| invalid(steer))?;
+                        let kname = real
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .ok_or_else(|| invalid(steer))?;
+                        let deg =
+                            std::fs::read_to_string(format!("/sys/block/{kname}/md/degraded"))
+                                .map_err(|_| invalid(steer))?;
+                        require(deg.trim() == "0", steer)?;
+                        Ok(())
+                    };
+                    for ps in &cur.parity_sets {
+                        for md_path in super::parity::all_tier_md_paths(id, ps) {
+                            check_md_healthy(&md_path)?;
+                        }
+                    }
+                    for fm in &cur.fast_mirrors {
+                        let md_path = super::ssd_tier::fast_mirror_md_path(id, &fm.home_id);
+                        check_md_healthy(&md_path)?;
+                    }
+                    // Check live disk inventory for missing or SMART-failing pool members (fail closed on gather error).
+                    let live_disks = crate::storage::inventory::gather(&self.state.durable())
+                        .map_err(|_| invalid(steer))?;
+                    for m in &cur.members {
+                        let found = live_disks.iter().find(|d| d.disk.id == m.disk.id);
+                        require(
+                            found.is_some_and(|d| {
+                                d.disk.health != enzimos_server_protocol::DiskHealth::Failing
+                            }),
+                            steer,
+                        )?;
+                    }
+                    Ok(())
+                };
+                if auto_grow && !keep_as_spare {
+                    check_autogrow_safety(&s, &layout)?;
+                }
                 let (op, step) = super::provision::allocation(self.kind, &plan["reservation"])?;
                 let j = s.begin_job(&base, &layout, op, &digest, vec![step])?;
                 if let Err(e) = s.run_allocation(&j, Some(&plan["reservation"])) {
@@ -1776,6 +1840,317 @@ impl Operation {
                 s.activate(id, false)?;
                 if let [super::jobs::Step::NewArea { area, .. }] = j.steps.as_slice() {
                     return Ok(json!({"pool":id, "area":area.fs_uuid}));
+                }
+                if auto_grow && !keep_as_spare {
+                    let post_layout = *s.verified_layout(id)?;
+                    check_autogrow_safety(&s, &post_layout)?;
+                    let mut member_alloc = std::collections::BTreeMap::new();
+                    for m in &post_layout.members {
+                        // Never silently skip unreadable/missing disks: treat any report failure as blocking!
+                        let (_, free) = super::provision::report(id, m).map_err(|_| {
+                            invalid(
+                                "A disk in this pool is unreadable or missing; use Replace instead of auto-growing folders",
+                            )
+                        })?;
+                        let space = super::placement::Space {
+                            free_extents: free,
+                            ..super::provision::blank_space(m)
+                        };
+                        let avail_ext = super::placement::available(&space)?;
+                        member_alloc.insert(
+                            m.records_guid.clone(),
+                            (
+                                detect_member_media(m),
+                                avail_ext.saturating_mul(super::placement::EXTENT),
+                            ),
+                        );
+                    }
+                    let budget = s.host_budget()?;
+                    let degraded_now = super::activation::degraded(&post_layout)
+                        || super::parity::reshape::pending_job(&s.journal, id)?.is_some();
+                    let ag_plan = super::preview::plan_autogrow_for_new_disk(
+                        &post_layout,
+                        &member_alloc,
+                        &budget,
+                        degraded_now,
+                        keep_as_spare,
+                    );
+                    if let super::preview::AutoGrowPlan::ExpandParity {
+                        home_id,
+                        tier_index,
+                        kind,
+                        members: selected,
+                        member_bytes,
+                        usable_gain_bytes,
+                    } = ag_plan
+                        && let Some(ps) = post_layout
+                            .parity_sets
+                            .iter()
+                            .find(|p| p.home_id == home_id)
+                            .cloned()
+                    {
+                        let mut ledger = s.admission_ledger()?;
+                        let journal_mib = ps
+                            .members
+                            .first()
+                            .map(|m| (m.journal_size >> 20) as u32)
+                            .unwrap_or(ledger.default_journal_mib);
+                        let expand_key = format!("{id}:{home_id}:expand-t{tier_index}");
+                        ledger.admit_slices(
+                            expand_key.clone(),
+                            super::ledger::MappingEntry {
+                                pool: id.to_owned(),
+                                home_id: home_id.clone(),
+                                role: super::ledger::MappingRole::Initialising,
+                                journal_mib,
+                                count: selected.len(),
+                            },
+                        )?;
+                        s.save_admission_ledger(&ledger)?;
+
+                        let ejob_path = format!("pools/{id}/parity-expand-job");
+                        let mut ejob = super::parity::ParityExpandJob {
+                            pool: id.to_owned(),
+                            home_id: home_id.clone(),
+                            tier_index,
+                            kind,
+                            members: selected.clone(),
+                            member_bytes,
+                            journal_mib,
+                            phase: super::parity::ParityExpandPhase::Provisioning,
+                            progress: std::collections::BTreeMap::new(),
+                            proved_members: Vec::new(),
+                            md_uuid: None,
+                            data_offset_sectors: None,
+                            devid: None,
+                        };
+                        s.journal.replace(&ejob_path, &Some(&ejob))?;
+                        pending_guard.arm(id);
+
+                        let journal_bytes = u64::from(journal_mib) << 20;
+                        let prep_res: Result<(String, u64)> = (|| {
+                            for guid in &selected {
+                                let m = post_layout
+                                    .members
+                                    .iter()
+                                    .find(|m| &m.records_guid == guid)
+                                    .ok_or_else(|| {
+                                        invalid("missing pool member during auto-grow")
+                                    })?;
+                                let existing = ejob.progress.get(guid).cloned();
+                                let pm = super::parity::span::provision_and_prove_tier_member(
+                                    id,
+                                    m,
+                                    &home_id,
+                                    tier_index,
+                                    member_bytes,
+                                    journal_bytes,
+                                    existing,
+                                    |prog| {
+                                        ejob.progress.insert(guid.clone(), prog.clone());
+                                        s.journal.replace(&ejob_path, &Some(&ejob))
+                                    },
+                                )?;
+                                ejob.proved_members.push(pm);
+                                s.journal.replace(&ejob_path, &Some(&ejob))?;
+                            }
+                            ejob.phase = super::parity::ParityExpandPhase::ArrayCreating;
+                            s.journal.replace(&ejob_path, &Some(&ejob))?;
+                            super::parity::span::create_extra_tier_array(id, &ejob)
+                        })();
+                        let (md_uuid, data_offset_sectors) = match prep_res {
+                            Ok(v) => v,
+                            Err(e) => {
+                                // Guarded rollback of pre-AddingDevice failure: clean up LVs and release ledger reservation.
+                                let _ = super::parity::span::cleanup_extra_tier_devices(
+                                    id,
+                                    &home_id,
+                                    tier_index,
+                                    &selected,
+                                    &post_layout.members,
+                                );
+                                if let Ok(mut l) = s.admission_ledger() {
+                                    l.release_slices(&expand_key);
+                                    let _ = s.save_admission_ledger(&l);
+                                }
+                                let _ = s
+                                    .journal
+                                    .replace(&ejob_path, &None::<super::parity::ParityExpandJob>);
+                                pending_guard.refresh_with(&s);
+                                return Err(e);
+                            }
+                        };
+                        ejob.md_uuid = Some(md_uuid.clone());
+                        ejob.data_offset_sectors = Some(data_offset_sectors);
+
+                        // Validate record budget BEFORE mutating Btrfs via `btrfs device add`!
+                        let mut precheck_next = post_layout.clone();
+                        if let Some(target) = precheck_next
+                            .parity_sets
+                            .iter_mut()
+                            .find(|p| p.home_id == home_id)
+                        {
+                            target.extra_tiers.push(super::records::ParityTier {
+                                tier_index,
+                                kind,
+                                md_uuid: md_uuid.clone(),
+                                devid: u64::from(tier_index) + 1,
+                                data_offset_sectors,
+                                chunk_bytes: match kind {
+                                    super::records::TierKind::Raid5Ppl => {
+                                        super::parity::RAID5_CHUNK_BYTES
+                                    }
+                                    super::records::TierKind::Raid1Mirror => 0,
+                                },
+                                member_bytes,
+                                state: super::records::ParitySetState::Ready,
+                                members: ejob.proved_members.clone(),
+                            });
+                        }
+                        let rollback_autogrow =
+                            |s: &mut Store,
+                             pending_guard: &mut PendingJobCacheGuard,
+                             members: &[super::records::Member]| {
+                                let _ = super::parity::span::cleanup_extra_tier_devices(
+                                    id, &home_id, tier_index, &selected, members,
+                                );
+                                if let Ok(mut l) = s.admission_ledger() {
+                                    l.release_slices(&expand_key);
+                                    let _ = s.save_admission_ledger(&l);
+                                }
+                                let _ = s
+                                    .journal
+                                    .replace(&ejob_path, &None::<super::parity::ParityExpandJob>);
+                                pending_guard.refresh_with(s);
+                            };
+                        if let Err(e) = super::policy::check_record_budget(&precheck_next, true) {
+                            rollback_autogrow(&mut s, &mut pending_guard, &post_layout.members);
+                            return Err(e);
+                        }
+
+                        // Close SMB writer admission FIRST before persisting AddingDevice;
+                        // on any fencing failure, roll back provisioned tier + ledger key + expand job.
+                        let mut cur_base = s
+                            .history(id)?
+                            .tip()
+                            .cloned()
+                            .unwrap_or_else(|| base.clone());
+                        let mut cur_layout = post_layout;
+                        if let Some(c) =
+                            super::writers::cohort::Cohort::lookup_home(id, &ps.fs_uuid)
+                        {
+                            let closed = match if let Some(turn) = priority.as_ref() {
+                                c.close_for_maintenance(turn)
+                            } else {
+                                c.close_admission()
+                            } {
+                                Ok(true) => Ok(()),
+                                Ok(false) => Err(invalid(
+                                    "parity writer still executing before auto-grow cutover",
+                                )),
+                                Err(e) => Err(e),
+                            };
+                            if let Err(e) = closed {
+                                rollback_autogrow(&mut s, &mut pending_guard, &cur_layout.members);
+                                return Err(e);
+                            }
+                            if let Err(e) = super::readiness::stop_area_folders(id, &ps.fs_uuid)
+                                .and_then(|()| {
+                                    super::readiness::detach_area_folders(&cur_layout, &ps.fs_uuid)
+                                })
+                                .and_then(|()| c.retire(&mut s))
+                            {
+                                rollback_autogrow(&mut s, &mut pending_guard, &cur_layout.members);
+                                return Err(e);
+                            }
+                            if let Some(tip) = s.history(id)?.tip().cloned() {
+                                cur_base = tip;
+                            }
+                            cur_layout = *s.verified_layout(id)?;
+                        }
+
+                        // Only persist AddingDevice AFTER writers are fenced and retired.
+                        ejob.phase = super::parity::ParityExpandPhase::AddingDevice;
+                        s.journal.replace(&ejob_path, &Some(&ejob))?;
+                        let mount_dir = super::parity::mount_path(id, &home_id);
+                        let new_md = super::parity::span::tier_md_path(id, &home_id, tier_index);
+                        let devid = super::parity::span::attach_tier_to_btrfs(
+                            &mount_dir,
+                            &new_md,
+                            &mut ejob,
+                            |j| s.journal.replace(&ejob_path, &Some(j)),
+                        )?;
+                        let new_tier = super::records::ParityTier {
+                            tier_index,
+                            kind,
+                            md_uuid: md_uuid.clone(),
+                            devid,
+                            data_offset_sectors,
+                            chunk_bytes: match kind {
+                                super::records::TierKind::Raid5Ppl => {
+                                    super::parity::RAID5_CHUNK_BYTES
+                                }
+                                super::records::TierKind::Raid1Mirror => 0,
+                            },
+                            member_bytes,
+                            state: super::records::ParitySetState::Ready,
+                            members: ejob.proved_members.clone(),
+                        };
+                        let mut next = cur_layout.clone();
+                        if let Some(target) =
+                            next.parity_sets.iter_mut().find(|p| p.home_id == home_id)
+                        {
+                            target.extra_tiers.push(new_tier);
+                        }
+                        super::policy::check_record_budget(&next, true)?;
+                        let disks = next
+                            .members
+                            .iter()
+                            .cloned()
+                            .map(RecordDisk::open)
+                            .collect::<Result<Vec<_>>>()?;
+                        let ag_digest = super::records::digest(
+                            format!("autogrow:{id}:{home_id}:t{tier_index}:{digest}").as_bytes(),
+                        );
+                        let r = s.commit(
+                            id,
+                            Some(&cur_base),
+                            enzimos_server_protocol::SmartOperation::SmartPoolGrow,
+                            &ag_digest,
+                            &next,
+                            &disks,
+                        )?;
+                        if !super::writers::cohort::Cohort::lookup_all(id).is_empty() {
+                            super::readiness::advance_writers(&cur_base, &r, &next)?;
+                            super::writers::cohort::Cohort::advance_pool_heads(id, &r);
+                        }
+                        if let Some(updated) =
+                            next.parity_sets.iter().find(|p| p.home_id == home_id)
+                        {
+                            super::parity::session::sync_tiers(&s.journal, id, updated)?;
+                            let mut l = s.admission_ledger()?;
+                            l.release_slices(&expand_key);
+                            let steady_key = format!("{id}:{home_id}:steady");
+                            if let Some(entry) = l.mappings.get_mut(&steady_key) {
+                                entry.count = updated.total_slice_count();
+                            }
+                            s.save_admission_ledger(&l)?;
+                        }
+                        s.journal
+                            .replace(&ejob_path, &None::<super::parity::ParityExpandJob>)?;
+                        pending_guard.refresh_with(&s);
+                        return Ok(json!({
+                            "pool": id,
+                            "autoGrown": {
+                                "homeId": home_id,
+                                "tierIndex": tier_index,
+                                "kind": kind,
+                                "members": selected,
+                                "usableGainBytes": usable_gain_bytes,
+                                "generation": r.generation,
+                            }
+                        }));
+                    }
                 }
                 return Ok(json!({"pool":id}));
             }

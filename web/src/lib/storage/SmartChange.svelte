@@ -81,6 +81,56 @@
     preset = $state<SmartPreset | null>(null),
     risk = $state(false),
     agree = $state(false);
+  let addChoice = $state<"autogrow" | "spare" | "attach">("autogrow");
+  const poolDegradedOrRecovering = $derived(
+    Boolean(
+      (i && i.health !== "ok") ||
+        (i?.paritySets ?? []).some(
+          (ps) => ps.state !== "ready" || (ps.extra_tiers ?? []).some((t) => t.state !== "ready"),
+        ) ||
+        (i?.fastMirrorStatus ?? []).some((fm) => fm.degraded || !fm.mounted) ||
+        disks.some(
+          (d) => i?.members.some((m) => m.disk.id === d.disk.id) && d.disk.health === "failing",
+        ) ||
+        (p && p.recovery.action && p.recovery.action !== "none"),
+    ),
+  );
+  const hasAutoParity = $derived(
+    Boolean(
+      (i?.paritySets ?? []).some(
+        (ps) =>
+          ps.state === "ready" &&
+          (ps.policy?.recipe?.p ?? 1) === 1 &&
+          (ps.policy?.scope?.mode ?? "auto") === "auto" &&
+          !(i?.cacheAttachments ?? []).some((c) => c.homeId === ps.home_id),
+      ),
+    ),
+  );
+  const attachableFolder = $derived.by(() => {
+    if (!i || hasAutoParity) return null;
+    for (const area of i.areas) {
+      if (area.preset !== "safe" && area.preset !== "superSafe" && area.preset !== "fast") continue;
+      const onArea = i.folders.filter((f) => f.area === area.id);
+      if (onArea.length === 1 && !onArea[0].retainedUntil) {
+        const binding = i.bindings.find((b) => b.fs_uuid === area.id);
+        if (binding) return { folder: onArea[0], area, legs: binding.legs };
+      }
+    }
+    return null;
+  });
+  $effect(() => {
+    if (kind === "add") {
+      if (poolDegradedOrRecovering) {
+        addChoice = "spare";
+      } else if (hasAutoParity) {
+        addChoice = "autogrow";
+      } else if (attachableFolder) {
+        addChoice = "attach";
+      } else {
+        addChoice = "spare";
+      }
+    }
+  });
   let area = $state(
     ["grow", "folder", "move"].includes(kind)
       ? (untrack(() => draft.area) ?? i?.areas.find((a) => a.id !== f?.area)?.id ?? "")
@@ -252,7 +302,15 @@
       case "folder":
         return area ? make("folder-create", { pool, area, name }) : undefined;
       case "add":
-        return disk?.disk.serial ? make("pool-disk-add", { pool, disk: disk.disk.id, confirm }) : undefined;
+        return disk?.disk.serial
+          ? make("pool-disk-add", {
+              pool,
+              disk: disk.disk.id,
+              confirm,
+              autoGrow: !poolDegradedOrRecovering && addChoice === "autogrow",
+              keepAsSpare: poolDegradedOrRecovering || addChoice === "spare",
+            })
+          : undefined;
       case "grow":
         return area ? make("pool-grow", { pool, area, bytes: amount }) : undefined;
       case "replace":
@@ -372,6 +430,36 @@
         /* Only the original operation can resolve an interrupted reply. */
       }
       await refresh(true);
+      if (
+        kind === "add" &&
+        !poolDegradedOrRecovering &&
+        addChoice === "attach" &&
+        attachableFolder &&
+        p &&
+        disk
+      ) {
+        const added = current?.inventory?.members.find(
+          (m) => m.disk.id === disk.disk.id || (disk.disk.serial && m.disk.serial === disk.disk.serial),
+        );
+        if (added && !attachableFolder.legs.includes(added.records_guid)) {
+          try {
+            const attachOp = await api.plan("smart-folder-device-change", {
+              pool: p.pool,
+              folder: attachableFolder.folder.id,
+              members: [...attachableFolder.legs, added.records_guid],
+              ...(attachableFolder.area.preset === "safe"
+                ? { targetCopies: 2 }
+                : attachableFolder.area.preset === "superSafe"
+                  ? { targetCopies: 3 }
+                  : {}),
+            });
+            await api.submit(attachOp.id, attachOp.planSha256);
+            await refresh(true);
+          } catch {
+            /* Disk is already enrolled; operator can retry attaching from folder settings. */
+          }
+        }
+      }
     } catch {
       invalid = true;
       agree = false;
@@ -472,6 +560,32 @@
             empty.filter((x) => selected.includes(x.disk.id)).reduce((n, x) => n + x.disk.sizeBytes, 0),
           )}. System, busy and unidentified disks are excluded. Review disks with existing data separately in Disks.
         </p>
+        {#if kind === "add" && disk}
+          {#if poolDegradedOrRecovering}
+            <p class="warning">
+              This pool has a degraded or missing disk or pending recovery. Auto-growing folders is blocked — add this disk as a spare and use Replace instead.
+            </p>
+          {:else if hasAutoParity || attachableFolder}
+            <fieldset>
+              <legend>What should happen with this disk?</legend>
+              {#if hasAutoParity}
+                <label class="choice">
+                  <input type="radio" name="addChoice" value="autogrow" bind:group={addChoice} />
+                  <span><strong>Grow Protected folders automatically</strong> · Builds a new protected group in the background while folders stay writable.</span>
+                </label>
+              {:else if attachableFolder}
+                <label class="choice">
+                  <input type="radio" name="addChoice" value="attach" bind:group={addChoice} />
+                  <span><strong>Grow {attachableFolder.folder.name} onto the new disk</strong> · Enrolls the disk so you can extend {attachableFolder.folder.name} onto it.</span>
+                </label>
+              {/if}
+              <label class="choice">
+                <input type="radio" name="addChoice" value="spare" bind:group={addChoice} />
+                <span><strong>Keep as spare</strong> · Reserve this disk for replacing a failed drive without allocating it yet.</span>
+              </label>
+            </fieldset>
+          {/if}
+        {/if}
       {/if}
       {#if (kind === "create" || (kind === "add" && disk) || (kind === "replace" && source && target)) && slices.tiers.length}
         <p>Layout limits before reserves, overhead and existing allocations · Up to {bytes(slices.paired)} with two copies or {bytes(slices.parity)} with single parity and mirrored pairs.</p>

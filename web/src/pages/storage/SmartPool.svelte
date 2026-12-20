@@ -299,7 +299,12 @@
       }
       return null;
     }
-    if (policy.recipe.kind === "copies" && policy.scope.mode === "auto") return null;
+    if (
+      (policy.recipe.kind === "copies" ||
+        (policy.recipe.kind === "stripe" && participatingMembers.length >= 2)) &&
+      policy.scope.mode === "auto"
+    )
+      return null;
     if (!matchingAreaId(policy, participatingMembers)) {
       return t("ui-smart-pool-no-existing-protection-area-matches-this-exact");
     }
@@ -457,14 +462,25 @@
           return;
         }
         const areaId = matchingAreaId(policy, previewRes.participatingMembers);
-        if (!areaId && policy.recipe.kind === "copies" && policy.scope.mode === "auto") {
+        if (
+          !areaId &&
+          (policy.recipe.kind === "copies" ||
+            (policy.recipe.kind === "stripe" && previewRes.participatingMembers.length >= 2)) &&
+          policy.scope.mode === "auto"
+        ) {
           // Reuse the reviewed area intent. A retry after interruption finds
           // this same area and never spends the remaining extents twice.
           if (i?.folders.some(f => f.name === folderLabel && !f.retainedUntil)) {
             throw new Error("Choose a different folder name. This name is already in use.");
           }
+          const preset =
+            policy.recipe.kind === "stripe"
+              ? "fast"
+              : policy.recipe.n === 3
+                ? "superSafe"
+                : "safe";
           const created = await runReviewedOp("smart-pool-area-create", {
-            pool: pool.pool, preset: policy.recipe.n === 3 ? "superSafe" : "safe",
+            pool: pool.pool, preset,
             members: previewRes.participatingMembers, bytes: 2 ** 30,
           }, (msg) => (message = msg));
           if (!created?.area || created.pool !== pool.pool) throw new Error("Check the new area before retrying.");
@@ -481,14 +497,17 @@
         return;
       }
       if (folder) {
-        if (policy.recipe.kind === "copies" && previewRes.change?.mode === "online") {
+        if (
+          (policy.recipe.kind === "copies" || policy.recipe.kind === "stripe") &&
+          previewRes.change?.mode === "online"
+        ) {
           const res = await runReviewedOp(
             "smart-folder-device-change",
             {
               pool: pool.pool,
               folder: folder.id,
               members: previewRes.participatingMembers,
-              targetCopies: policy.recipe.n,
+              ...(policy.recipe.kind === "copies" ? { targetCopies: policy.recipe.n } : {}),
             },
             (msg) => (message = msg),
           );

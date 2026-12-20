@@ -566,6 +566,18 @@
       {/if}
 
       {#if mode === "create" && policy.recipe.kind === "parity"}
+        <p class="parity-plain-hint">
+          {#if policy.recipe.p === 2}
+            <strong>Double parity — survives up to 2 disk failures.</strong>
+            Fixed double-parity set (no automatic spanning).
+          {:else if policy.scope.mode === "exact"}
+            <strong>Pinned single-parity set — survives 1 disk failure.</strong>
+            Pinned to the selected disks and will not auto-grow when new disks are added.
+          {:else}
+            <strong>One folder across the pool — grows automatically when you add disks.</strong>
+            If 1 disk fails, nothing is lost. Once spanning multiple groups, losing 2 disks in one group loses that group's files while other groups stay readable.
+          {/if}
+        </p>
         {#if showInitialSize || preview.automaticMemberBytes}
           <Switch bind:checked={useAvailable} label={showInitialSize ? "Use all matching free space" : "Create a new set with the remaining space"} />
         {/if}

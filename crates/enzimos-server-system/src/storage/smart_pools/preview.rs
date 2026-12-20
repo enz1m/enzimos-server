@@ -1143,6 +1143,168 @@ fn preview_change(
     }
 }
 
+/// Outcome of planning automatic growth when a new disk is added to a Smart Pool.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "outcome", rename_all = "camelCase")]
+pub enum AutoGrowPlan {
+    BlockedSteerToReplace {
+        reason: String,
+    },
+    KeepAsSpare,
+    ExpandParity {
+        home_id: String,
+        tier_index: u32,
+        kind: super::records::TierKind,
+        members: Vec<String>,
+        member_bytes: u64,
+        usable_gain_bytes: u64,
+    },
+    UnmatchedTail {
+        unmatched_bytes: u64,
+        reason: String,
+    },
+    NoEligibleHome,
+}
+
+/// Pure, deterministic planner for automatic growth of `Auto`-scoped single-parity
+/// homes when a new disk is added to a Smart Pool.
+///
+/// Safety rules:
+/// - Hard-blocked while ANY disk is degraded/missing/failing or a replace/recovery is pending.
+/// - Respects explicit `keep_as_spare`.
+/// - Skips `Exact`-scoped homes, RAID6 (`p >= 2`), non-Ready sets, and sets with an attached SSD cache.
+/// - Deterministic priority when several homes could take the new disk: smallest total protected
+///   capacity first, tie-broken by `home_id` ascending.
+pub fn plan_autogrow_for_new_disk(
+    layout: &super::records::Layout,
+    member_allocatable: &BTreeMap<String, (MediaKind, u64)>,
+    host: &HostBudget,
+    pool_degraded_or_recovering: bool,
+    keep_as_spare: bool,
+) -> AutoGrowPlan {
+    if pool_degraded_or_recovering
+        || layout.parity_sets.iter().any(|ps| {
+            ps.state != super::records::ParitySetState::Ready
+                || ps
+                    .extra_tiers
+                    .iter()
+                    .any(|t| t.state != super::records::ParitySetState::Ready)
+        })
+    {
+        return AutoGrowPlan::BlockedSteerToReplace {
+            reason: "A disk in this pool is degraded, missing, or pending recovery; use Replace instead of auto-growing folders.".into(),
+        };
+    }
+    if keep_as_spare {
+        return AutoGrowPlan::KeepAsSpare;
+    }
+
+    let mut candidates: Vec<&super::records::ParitySet> = layout
+        .parity_sets
+        .iter()
+        .filter(|ps| {
+            ps.supports_spanning()
+                && ps.state == super::records::ParitySetState::Ready
+                && matches!(ps.policy.scope, DiskScope::Auto)
+                && !layout
+                    .cache_attachments
+                    .iter()
+                    .any(|c| c.home_id == ps.home_id)
+        })
+        .collect();
+    if candidates.is_empty() {
+        return AutoGrowPlan::NoEligibleHome;
+    }
+    candidates.sort_by_key(|ps| {
+        let tier0 = ps
+            .member_bytes
+            .saturating_mul(ps.members.len().saturating_sub(1) as u64);
+        let extra: u64 = ps
+            .extra_tiers
+            .iter()
+            .map(|t| {
+                let mult = match t.kind {
+                    super::records::TierKind::Raid1Mirror => 1u64,
+                    super::records::TierKind::Raid5Ppl => t.members.len().saturating_sub(1) as u64,
+                };
+                t.member_bytes.saturating_mul(mult)
+            })
+            .fold(0u64, u64::saturating_add);
+        (tier0.saturating_add(extra), ps.home_id.clone())
+    });
+
+    let rem_slices = host.sellable_slices.saturating_sub(host.slices_in_use);
+    let min_tier_member: u64 = 256 << 20;
+
+    for ps in candidates {
+        let mut eligible: Vec<(String, u64)> = member_allocatable
+            .iter()
+            .filter(|(_, (media, bytes))| {
+                *bytes >= min_tier_member
+                    && match ps.policy.media {
+                        super::policy::MediaFilter::Any => true,
+                        super::policy::MediaFilter::HddOnly => *media == MediaKind::Hdd,
+                        super::policy::MediaFilter::SsdOnly => *media == MediaKind::Ssd,
+                    }
+            })
+            .map(|(g, (_, b))| (g.clone(), *b))
+            .collect();
+        // Prefer the disks with the most free space (tie-break deterministically by GUID).
+        eligible.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+        if eligible.len() < 2 {
+            let unmatched = eligible.first().map(|(_, b)| *b).unwrap_or(0);
+            if unmatched > 0 {
+                return AutoGrowPlan::UnmatchedTail {
+                    unmatched_bytes: unmatched,
+                    reason: "Only one disk has matching free space; add another disk to form a protected group.".into(),
+                };
+            }
+            continue;
+        }
+
+        // Choose the highest-capacity valid tier width (2..=6) that fits within host slice budget.
+        let max_width = eligible.len().min(6).min(rem_slices);
+        if max_width < 2 {
+            continue;
+        }
+        let mut best: Option<(super::records::TierKind, Vec<String>, u64, u64)> = None;
+        for w in 2..=max_width {
+            let slice = &eligible[..w];
+            let mbytes = super::parity_capacity::equal_member_bytes(slice.iter().map(|(_, b)| *b));
+            if mbytes < min_tier_member {
+                continue;
+            }
+            let kind = if w == 2 {
+                super::records::TierKind::Raid1Mirror
+            } else {
+                super::records::TierKind::Raid5Ppl
+            };
+            let usable = mbytes.saturating_mul((w - 1) as u64);
+            let better = best
+                .as_ref()
+                .is_none_or(|(_, _, _, best_usable)| usable > *best_usable);
+            if better {
+                let mut guids: Vec<String> = slice.iter().map(|(g, _)| g.clone()).collect();
+                guids.sort();
+                best = Some((kind, guids, mbytes, usable));
+            }
+        }
+        if let Some((kind, members, member_bytes, usable_gain_bytes)) = best {
+            return AutoGrowPlan::ExpandParity {
+                home_id: ps.home_id.clone(),
+                tier_index: ps.next_tier_index(),
+                kind,
+                members,
+                member_bytes,
+                usable_gain_bytes,
+            };
+        }
+    }
+
+    AutoGrowPlan::NoEligibleHome
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1566,5 +1728,110 @@ mod tests {
             (hdd_lv_a - FAST_MIRROR_RAID0_DATA_OFFSET_BYTES) * 2,
             aligned_a
         );
+    }
+
+    #[test]
+    fn autogrow_planner_handles_mixed_disks_degraded_block_spare_and_priority() {
+        use super::super::policy::{DiskScope, LayoutPolicy, MediaFilter, Recipe};
+        use super::super::records::{Layout, ParityMember, ParitySet, ParitySetState, TierKind};
+
+        let mk_pm = |n: u8| ParityMember {
+            member_guid: g(n),
+            lv_uuid: format!("lv-{n}"),
+            dm_uuid: format!("dm-{n}"),
+            provided_data_sectors: 1 << 20,
+            sector_size: 4096,
+            tag_size: 4,
+            journal_size: 8 << 20,
+            verified: true,
+        };
+        let mk_ps = |home_id: &str, member_bytes: u64, scope: DiskScope, p: u8| ParitySet {
+            home_id: home_id.into(),
+            md_uuid: format!("md-{home_id}"),
+            fs_uuid: format!("00000000-0000-0000-0000-{home_id:0>12}"),
+            data_offset_sectors: 4096,
+            chunk_bytes: 128 << 10,
+            member_bytes,
+            state: ParitySetState::Ready,
+            policy: LayoutPolicy {
+                recipe: Recipe::Parity { p },
+                scope,
+                media: MediaFilter::Any,
+                cache: None,
+            },
+            members: vec![mk_pm(1), mk_pm(2), mk_pm(3), mk_pm(4)],
+            extra_tiers: vec![],
+        };
+        let layout = Layout {
+            writers_active: None,
+            active_writer_homes: BTreeMap::new(),
+            name: "p".into(),
+            members: vec![],
+            retired: vec![],
+            areas: vec![],
+            parity_sets: vec![
+                mk_ps("home_b", 4u64 << 40, DiskScope::Auto, 1),
+                mk_ps("home_a", 2u64 << 40, DiskScope::Auto, 1),
+                mk_ps("home_r6", 1u64 << 40, DiskScope::Auto, 2),
+                mk_ps(
+                    "home_exact",
+                    1u64 << 40,
+                    DiskScope::Exact {
+                        members: BTreeSet::from([g(1), g(2), g(3), g(4)]),
+                    },
+                    1,
+                ),
+            ],
+            fast_mirrors: vec![],
+            cache_attachments: vec![],
+            folders: vec![],
+        };
+        let host = super::super::ledger::AdmissionLedger::default().budget();
+        let mut free = BTreeMap::new();
+        // 4 small disks full, 2 large 12 TiB disks with 7 TiB free each -> 2-disk Raid1Mirror!
+        free.insert(g(1), (MediaKind::Hdd, 0));
+        free.insert(g(2), (MediaKind::Hdd, 0));
+        free.insert(g(3), (MediaKind::Hdd, 0));
+        free.insert(g(4), (MediaKind::Hdd, 0));
+        free.insert(g(5), (MediaKind::Hdd, 7u64 << 40));
+        free.insert(g(6), (MediaKind::Hdd, 7u64 << 40));
+
+        // 1. Degraded / recovering pool is HARD-BLOCKED and steers to Replace.
+        assert!(matches!(
+            plan_autogrow_for_new_disk(&layout, &free, &host, true, false),
+            AutoGrowPlan::BlockedSteerToReplace { .. }
+        ));
+
+        // 2. Explicit Keep as spare never touches any home.
+        assert_eq!(
+            plan_autogrow_for_new_disk(&layout, &free, &host, false, true),
+            AutoGrowPlan::KeepAsSpare
+        );
+
+        // 3. Deterministic priority selects smallest Auto p=1 home (home_a) and forms Raid1Mirror on g(5)+g(6).
+        match plan_autogrow_for_new_disk(&layout, &free, &host, false, false) {
+            AutoGrowPlan::ExpandParity {
+                home_id,
+                tier_index,
+                kind,
+                members,
+                member_bytes,
+                ..
+            } => {
+                assert_eq!(home_id, "home_a");
+                assert_eq!(tier_index, 1);
+                assert_eq!(kind, TierKind::Raid1Mirror);
+                assert_eq!(members, vec![g(5), g(6)]);
+                assert_eq!(member_bytes, 7u64 << 40);
+            }
+            other => panic!("unexpected autogrow plan: {other:?}"),
+        }
+
+        // 4. Only 1 disk with free space (e.g. 4,4,8,8 + single 12 TB) -> UnmatchedTail.
+        free.insert(g(5), (MediaKind::Hdd, 0));
+        assert!(matches!(
+            plan_autogrow_for_new_disk(&layout, &free, &host, false, false),
+            AutoGrowPlan::UnmatchedTail { .. }
+        ));
     }
 }

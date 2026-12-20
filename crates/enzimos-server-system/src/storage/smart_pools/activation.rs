@@ -2379,11 +2379,25 @@ pub(super) fn option(dir: &str, key: &str) -> Result<bool> {
 }
 
 pub(super) fn degraded(layout: &Layout) -> bool {
-    layout.areas.iter().any(|a| {
-        a.legs
-            .iter()
-            .any(|leg| layout.retired.iter().any(|m| m.records_guid == *leg))
-    })
+    let is_retired = |guid: &str| layout.retired.iter().any(|m| m.records_guid == guid);
+    let area_degraded = layout
+        .areas
+        .iter()
+        .any(|a| a.legs.iter().any(|leg| is_retired(leg)));
+    let parity_degraded = layout.parity_sets.iter().any(|ps| {
+        ps.state != super::records::ParitySetState::Ready
+            || ps.members.iter().any(|m| is_retired(&m.member_guid))
+            || ps.extra_tiers.iter().any(|t| {
+                t.state != super::records::ParitySetState::Ready
+                    || t.members.iter().any(|m| is_retired(&m.member_guid))
+            })
+    });
+    let fm_degraded = layout.fast_mirrors.iter().any(|fm| {
+        fm.degraded_writer_epoch
+            || fm.ssd_side.iter().any(|g| is_retired(g))
+            || fm.hdd_side.iter().any(|g| is_retired(g))
+    });
+    area_degraded || parity_degraded || fm_degraded
 }
 
 pub(super) fn writable(pool: &str, l: &Layout) -> Result<()> {
