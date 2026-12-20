@@ -895,6 +895,9 @@ async fn a_configuration_backup_sets_up_a_new_server() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+    system.set("time-zone", json!({"timeZone":"UTC","timeZones":["UTC"]}));
+    let (_, settings) = send(&state, "GET", "/settings", None, &anna).await;
+    assert_eq!(settings["lastConfigBackupAt"], state.now());
     assert!(file.starts_with(b"ENZSCFG1") && !String::from_utf8_lossy(&file).contains("anna"));
     let data = data_encoding::BASE64.encode(&file);
 

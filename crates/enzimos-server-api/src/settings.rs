@@ -264,6 +264,11 @@ async fn read(State(state): State<AppState>, Admin(admin): Admin) -> Result<Json
         settings.boot_security = serde_json::from_value(boot).unwrap_or_default();
     }
     settings.locale = locale(&state, &admin.account.uid128).await?;
+    settings.last_config_backup_at = state
+        .store
+        .run(|conn| crate::store::setting(conn, "last-config-backup"))
+        .await?
+        .and_then(|v| v.parse().ok());
     Ok(Json(settings))
 }
 

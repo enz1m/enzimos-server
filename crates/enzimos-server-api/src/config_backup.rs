@@ -113,7 +113,7 @@ pub fn decrypt(passphrase: &str, data: &[u8]) -> Result<Vec<u8>> {
         .map_err(|_| unreadable())
 }
 
-fn hostname() -> String {
+pub(crate) fn hostname() -> String {
     std::fs::read_to_string("/proc/sys/kernel/hostname")
         .map(|h| h.trim().to_owned())
         .ok()
@@ -154,7 +154,7 @@ fn export_api(
         }));
     }
     let settings: Vec<Value> = conn
-        .prepare("SELECT key, value FROM settings ORDER BY key")?
+        .prepare("SELECT key, value FROM settings WHERE key NOT IN ('last-config-backup') ORDER BY key")?
         .query_map([], |r| {
             Ok(json!({ "key": r.get::<_, String>(0)?, "value": r.get::<_, String>(1)? }))
         })?
@@ -256,6 +256,12 @@ async fn download(
     crate::auth::confirm_password(&state, &admin, &client, req.current_password).await?;
     let file = export_file(&state, req.passphrase).await?;
     let now = state.now();
+    state
+        .store
+        .run(move |conn| {
+            crate::store::set_setting(conn, "last-config-backup", Some(&now.to_string()))
+        })
+        .await?;
     let server = hostname();
     audit(
         &state,
@@ -494,6 +500,9 @@ fn import_api(
     }
     for s in api["settings"].as_array().into_iter().flatten() {
         if let (Some(k), Some(v)) = (s["key"].as_str(), s["value"].as_str()) {
+            if k == "last-config-backup" {
+                continue;
+            }
             tx.execute(
                 "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
                 params![k, v],
