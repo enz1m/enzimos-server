@@ -193,6 +193,12 @@ impl Store {
         self.records.get(id)
     }
 
+    pub(crate) fn busy(&self) -> bool {
+        self.records
+            .values()
+            .any(|r| matches!(r.state, State::Running | State::Queued))
+    }
+
     pub(crate) fn smart_activity(&self) -> Option<Value> {
         self.records.values().filter(|r| {
             r.operation.starts_with("smart-pool-")

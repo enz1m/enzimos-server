@@ -41,6 +41,8 @@ use crate::operation::Refusal;
 use crate::provider::{ProgressFn, Provider, RunFuture};
 use crate::query::Query;
 
+pub mod reset;
+
 /// Update state rolls back with the system.
 pub const STATE: &str = "/var/lib/enzimos-server-system/update";
 /// The production archive key, for `gpgv`.

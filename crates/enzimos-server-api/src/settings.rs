@@ -17,6 +17,7 @@ use crate::system::Call;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/settings", get(read))
+        .route("/settings/factory-reset", post(factory_reset))
         .route("/settings/locale", put(set_locale))
         .route("/settings/ssh", post(ssh))
         .route("/sensors", get(crate::sensors::read))
@@ -125,6 +126,57 @@ async fn set_ups(
         "ups-set",
         client,
         outcome,
+    )
+    .await;
+    Ok(Json(result?))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResetRequest {
+    hostname: String,
+    password: String,
+    #[serde(default)]
+    apply: bool,
+}
+
+async fn factory_reset(
+    State(state): State<AppState>,
+    Admin(admin): Admin,
+    Client(client): Client,
+    Json(req): Json<ResetRequest>,
+) -> Result<Json<serde_json::Value>> {
+    let _guard = RENAME.lock().await;
+    let result = async {
+        crate::auth::confirm_password(&state, &admin, &client, req.password).await?;
+        if req.hostname != crate::config_backup::hostname() {
+            return Err(Error::bad_request(
+                "hostname-mismatch",
+                "Type the exact server name",
+            ));
+        }
+        state
+            .system
+            .call(Call::FactoryReset {
+                hostname: req.hostname,
+                apply: req.apply,
+            })
+            .await
+    }
+    .await;
+    if req.apply {
+        tracing::info!(actor=%admin.account.name,accepted=result.is_ok(),"factory reset request");
+    }
+    audit(
+        &state,
+        Some(admin.account.name),
+        if req.apply {
+            "factory-reset"
+        } else {
+            "factory-reset-preview"
+        },
+        client,
+        if result.is_ok() { "ok" } else { "refused" },
     )
     .await;
     Ok(Json(result?))

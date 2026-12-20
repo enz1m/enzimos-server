@@ -212,6 +212,12 @@ async fn main() -> ExitCode {
             }
         }
     }
+    if state_dir == std::path::Path::new("/var/lib/enzimos-server-system")
+        && let Err(e) = update::reset::finish()
+    {
+        tracing::error!(%e,"factory reset cleanup failed");
+        return ExitCode::FAILURE;
+    }
     let now = unix_now();
     let store = match Store::open(&state_dir.join("operations"), now) {
         Ok(store) => store,

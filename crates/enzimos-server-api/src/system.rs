@@ -76,6 +76,10 @@ pub enum Call {
     LockDisks {
         target: String,
     },
+    FactoryReset {
+        hostname: String,
+        apply: bool,
+    },
     TestUps,
     /// Forward credentials without putting them in an operation record.
     ConfigureUps {
@@ -199,6 +203,11 @@ const CODES: &[&str] = &[
     "ups-not-ready",
     "ups-unreachable",
     "ups-off",
+    "reset-unavailable",
+    "reset-failed",
+    "reset-pending",
+    "hostname-mismatch",
+    "server-busy",
     "backup-invalid",
     "ownership-conflict",
     "pool-conflict",
@@ -449,6 +458,9 @@ impl SystemClient for BusSystem {
                     action,
                     params,
                 } => proxy.files(&account, &action, &params.to_string()).await,
+                Call::FactoryReset { hostname, apply } => {
+                    proxy.factory_reset(&hostname, apply).await
+                }
                 Call::TestUps => proxy.test_ups().await,
                 Call::ConfigureUps { params } => proxy.configure_ups(&params.to_string()).await,
                 Call::ExportConfig => proxy.export_config().await,
@@ -555,6 +567,7 @@ impl SystemClient for FixedSystem {
             Call::UnlockDisks { .. } => "unlock-disks".into(),
             Call::LockDisks { .. } => "lock-disks".into(),
             Call::Files { action, .. } => format!("files-{action}"),
+            Call::FactoryReset { .. } => "factory-reset".into(),
             Call::TestUps => "test-ups".into(),
             Call::ConfigureUps { .. } => "configure-ups".into(),
             Call::ExportConfig => "export-config".into(),

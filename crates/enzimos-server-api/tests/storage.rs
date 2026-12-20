@@ -210,6 +210,17 @@ async fn operations_are_for_administrators_and_carry_the_actor() {
     )
     .await;
     let ben = auth_of(&reply);
+    for (method, path) in [
+        ("POST", "/settings/factory-reset"),
+        ("POST", "/settings/ups/test"),
+        ("PUT", "/updates/install-at"),
+        ("DELETE", "/updates/install-at"),
+    ] {
+        assert_eq!(
+            send(&state, method, path, Some(json!({})), &ben).await.0,
+            StatusCode::FORBIDDEN
+        );
+    }
     assert_eq!(
         send(
             &state,
@@ -761,6 +772,42 @@ async fn files_go_to_the_root_service_as_the_signed_in_account() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn reset_requires_both_confirmations_and_defaults_to_preview() {
+    let (state, system) = fixture();
+    let anna = admin(&state).await;
+    system.set("factory-reset", json!({"applied":false}));
+    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+    let path = "/settings/factory-reset";
+    for (name, password, status) in [
+        ("wrong.invalid", PASSWORD, StatusCode::BAD_REQUEST),
+        (host.trim(), "wrong", StatusCode::FORBIDDEN),
+        (host.trim(), PASSWORD, StatusCode::OK),
+    ] {
+        let (code, _) = send(
+            &state,
+            "POST",
+            path,
+            Some(json!({"hostname":name,"password":password})),
+            &anna,
+        )
+        .await;
+        assert_eq!(code, status);
+    }
+    assert_eq!(
+        system
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, Call::FactoryReset { .. }))
+            .count(),
+        1
+    );
+    assert!(system.calls().contains(&Call::FactoryReset {
+        hostname: host.trim().into(),
+        apply: false
+    }));
 }
 
 #[tokio::test]

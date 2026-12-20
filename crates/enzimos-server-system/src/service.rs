@@ -287,6 +287,9 @@ impl Service {
     ) -> Result<String, Error> {
         self.check_caller(&header, connection).await?;
         let mut store = self.store.lock().await;
+        if crate::update::reset::committed() {
+            return Err(Error::Refused("reset-pending: restarting".into()));
+        }
         let before = store.get(&request_id).map(|r| r.state);
         let record = store.submit(&request_id, &plan_sha256, (self.clock)())?;
         drop(store);
@@ -695,6 +698,29 @@ impl Service {
         Ok(out.to_string())
     }
 
+    async fn factory_reset(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        hostname: String,
+        apply: bool,
+    ) -> Result<String, Error> {
+        self.check_caller(&header, connection).await?;
+        let guard = self.store.clone().lock_owned().await;
+        if guard.busy() {
+            return Err(Error::Refused(
+                "server-busy: wait for running operations".into(),
+            ));
+        }
+        let result = tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            crate::update::reset::request(&hostname, apply)
+        })
+        .await
+        .map_err(|e| Error::Refused(format!("internal: {e}")))??;
+        Ok(result.to_string())
+    }
+
     async fn test_ups(
         &self,
         #[zbus(header)] header: zbus::message::Header<'_>,
@@ -956,6 +982,7 @@ pub trait ServerSystem {
     fn revoke_smart_account(&self, uid: &str) -> zbus::Result<()>;
     fn remove_share_user(&self, name: &str) -> zbus::Result<()>;
     fn set_time_zone(&self, zone: &str) -> zbus::Result<()>;
+    fn factory_reset(&self, hostname: &str, apply: bool) -> zbus::Result<String>;
     fn test_ups(&self) -> zbus::Result<String>;
     fn configure_ups(&self, params: &str) -> zbus::Result<String>;
     fn export_config(&self) -> zbus::Result<String>;
