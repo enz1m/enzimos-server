@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use enzimos_server_apps::catalogue::Entry;
+use enzimos_server_apps::policy::RESERVED_PORTS;
 use enzimos_server_apps::schema::{Access, GpuUse, Permissions, Protocol, StorageKind};
 use enzimos_server_apps::{App, Install, policy, render};
 use enzimos_server_protocol::{
@@ -38,8 +39,7 @@ use crate::storage::{POOL_ROOT, param_str, run, try_run};
 /// The account app files belong to; its group is the share group.
 pub const APPS_USER: &str = "enzimos-apps";
 const SHARE_GROUP: &str = "enzimos-shares";
-/// Ports the server itself uses.
-const RESERVED_PORTS: &[u16] = &[22, 53, 80, 443, 445, 5353, 8443];
+const MAX_APP_MEMORY_MB: u64 = 65_536;
 
 fn block<F: std::future::Future>(future: F) -> F::Output {
     tokio::runtime::Handle::current().block_on(future)
@@ -70,6 +70,10 @@ pub struct Installed {
     pub lan_network: Option<String>,
     pub web_port: Option<u16>,
     pub secrets: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env_overrides: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_mb: Option<u64>,
 }
 
 /// The apps feature: its state folder and the storage it builds on.
@@ -918,7 +922,7 @@ impl Provider for AppInstall {
             }
             _ => None,
         };
-        let taken = taken_ports(apps, id);
+        let mut taken = taken_ports(apps, id);
         for port in &app.network.lan_ports {
             if taken.contains(&port.port) || RESERVED_PORTS.contains(&port.port) {
                 return Err(Refusal(
@@ -933,6 +937,23 @@ impl Provider for AppInstall {
                 .as_ref()
                 .is_some_and(|h| h.service == service)
         };
+        let requested_port = params["webPort"]
+            .as_u64()
+            .and_then(|p| u16::try_from(p).ok());
+        let env_overrides: BTreeMap<String, String> =
+            serde_json::from_value(params["env"].clone()).unwrap_or_default();
+        let memory_mb = params["memoryMb"].as_u64();
+        policy::check_install_overrides(
+            &app,
+            requested_port,
+            &taken,
+            &env_overrides,
+            memory_mb,
+            MAX_APP_MEMORY_MB,
+        )
+        .map_err(|msg| Refusal("policy", msg))?;
+
+        taken.extend(app.network.lan_ports.iter().map(|p| p.port));
         let web_port = match &app.web {
             // On the host network the app's own port is the only one it has.
             Some(web) if on_host(&web.service) => {
@@ -944,7 +965,7 @@ impl Provider for AppInstall {
                 }
                 Some(web.port)
             }
-            Some(web) => Some(choose_port(web.port, &taken)),
+            Some(web) => Some(requested_port.unwrap_or_else(|| choose_port(web.port, &taken))),
             None => None,
         };
         Ok(json!({
@@ -968,6 +989,8 @@ impl Provider for AppInstall {
             "lanAddress": lan_address,
             "lanNetwork": lan_network,
             "webPort": web_port,
+            "env": env_overrides,
+            "memoryMb": memory_mb,
             "webUrl": web_url(&app, web_port),
             "lanPorts": permissions_view(&app.permissions(), Some(&app)).lan_ports,
             "images": app.services.values().map(|s| s.image.clone()).collect::<Vec<_>>(),
@@ -1177,6 +1200,8 @@ fn render_for(apps: &Apps, app: &App, installed: &Installed) -> Result<Value, Re
         } else {
             String::new()
         },
+        env_overrides: installed.env_overrides.clone(),
+        memory_mb: installed.memory_mb,
     };
     let compose = render(app, &install).map_err(|e| Refusal("policy", e))?;
     let allowed: Vec<String> = installed
@@ -1256,6 +1281,8 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
         lan_network,
         web_port: plan["webPort"].as_u64().and_then(|p| u16::try_from(p).ok()),
         secrets,
+        env_overrides: serde_json::from_value(plan["env"].clone()).unwrap_or_default(),
+        memory_mb: plan["memoryMb"].as_u64(),
     };
     progress("app-dataset");
     create_dataset(apps, pool, &installed.dataset, &installed.data_path)?;
@@ -1309,8 +1336,20 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
     )
 }
 
-/// Installs an app again from a settings backup: only the choices (pool,
-/// shares, GPU, web port) and secrets come from the backup. The template is
+fn check_restored_overrides(app: &App, backed: &Installed) -> Result<(), Refusal> {
+    policy::check_install_overrides(
+        app,
+        None,
+        &[],
+        &backed.env_overrides,
+        backed.memory_mb,
+        MAX_APP_MEMORY_MB,
+    )
+    .map_err(|msg| Refusal("backup-invalid", msg))
+}
+
+/// Installs an app again from a settings backup: only the choices,
+/// overrides and secrets come from the backup. The template is
 /// the catalogue's own, checked against the policy and rendered here like a
 /// new install; the app's data must already be on a restored pool. On
 /// failure the definitions go and the data stays.
@@ -1337,6 +1376,7 @@ pub fn reinstall(apps: &Apps, backed: &Installed) -> Result<Value, Refusal> {
     if !problems.is_empty() {
         return Err(Refusal("policy", problems.join("; ")));
     }
+    check_restored_overrides(&app, backed)?;
     let placement = place(apps, &app, &backed.pool, &backed.shares)?;
     if !crate::storage::mounted_exactly(&apps.storage, &placement.dataset, &placement.data_path) {
         return Err(Refusal(
@@ -1358,7 +1398,8 @@ pub fn reinstall(apps: &Apps, backed: &Installed) -> Result<Value, Refusal> {
             },
         );
     }
-    let taken = taken_ports(apps, &id);
+    let mut taken = taken_ports(apps, &id);
+    taken.extend(app.network.lan_ports.iter().map(|p| p.port));
     let on_host = |service: &str| {
         app.network
             .host
@@ -1421,6 +1462,8 @@ pub fn reinstall(apps: &Apps, backed: &Installed) -> Result<Value, Refusal> {
         lan_network,
         web_port,
         secrets,
+        env_overrides: backed.env_overrides.clone(),
+        memory_mb: backed.memory_mb,
     };
     let outcome = (|| {
         let uid = ids(APPS_USER, false)
@@ -2322,6 +2365,24 @@ mod tests {
     }
 
     #[test]
+    fn restore_rejects_protected_credentials_and_excess_memory() {
+        let app = enzimos_server_apps::parse(include_str!("../../../../catalogue/immich/app.toml"))
+            .unwrap();
+        let mut backed: Installed = serde_json::from_value(json!({
+            "id":"immich","name":"Immich","version":"1","sha256":"","pool":"tank",
+            "dataset":"tank/app-immich","dataPath":"","storage":{},"shares":{},
+            "gpu":false,"secrets":{},"envOverrides":{"DB_PASSWORD":"override"}
+        }))
+        .unwrap();
+        assert!(check_restored_overrides(&app, &backed).is_err());
+        backed.env_overrides.clear();
+        backed.memory_mb = Some(65_537);
+        assert!(check_restored_overrides(&app, &backed).is_err());
+        backed.memory_mb = Some(65_536);
+        assert!(check_restored_overrides(&app, &backed).is_ok());
+    }
+
+    #[test]
     fn ports() {
         assert_eq!(choose_port(8096, &[]), 8096);
         assert_eq!(choose_port(8096, &[8096]), 30000);
@@ -2501,6 +2562,7 @@ mod tests {
                 ai_url: String::new(),
                 ai_token: String::new(),
                 web_loopback: true,
+                ..Install::default()
             },
         )
         .unwrap();

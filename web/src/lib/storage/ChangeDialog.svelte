@@ -17,6 +17,7 @@
     reviewTitle,
     confirm,
     destructive = false,
+    size,
     confirmFor,
     done,
     form,
@@ -31,6 +32,7 @@
     /** The label of the button that runs the reviewed plan. */
     confirm: string;
     destructive?: boolean;
+    size?: "sm" | "md" | "lg";
     /** The confirm label for a particular plan, such as "Allow and update". */
     confirmFor?: (op: Operation) => string | undefined;
     /** The toast shown when it worked. */
@@ -138,7 +140,8 @@
   bind:open
   title={stage.kind === "review" || stage.kind === "running" ? (reviewTitle ?? title) : title}
   dismissible={!busy}
-  wide={stage.kind !== "form"}
+  wide={stage.kind !== "form" && !size}
+  {size}
 >
   <div class="content">
     {#if stage.kind === "review"}

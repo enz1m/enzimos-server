@@ -1,60 +1,92 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import ContainerTools from "./ContainerTools.svelte";
   import { usage, totals } from "./usage";
-  import WorkloadHomes, {type Home} from "../../lib/storage/WorkloadHomes.svelte";
-  let homes = $state<Home[]>([]);
+  import WorkloadHomes, { type Home } from "../../lib/storage/WorkloadHomes.svelte";
   import Backups from "./Backups.svelte";
   import type { Stack } from "./import";
-  let recovered = $state<{ stack: Stack; secrets: Record<string, Record<string,string>> }>();
   import CustomApps from "./CustomApps.svelte";
-  import { untrack } from "svelte";
-  import { api, screenshotUrl } from "../../lib/api/client";
+  import { api, screenshotUrl, type HistoryReply } from "../../lib/api/client";
   import type { AppDetails } from "../../lib/api/generated/AppDetails";
   import type { AppsOverview } from "../../lib/api/generated/AppsOverview";
   import type { CatalogueApp } from "../../lib/api/generated/CatalogueApp";
   import type { InstalledApp } from "../../lib/api/generated/InstalledApp";
   import type { StorageOverview } from "../../lib/api/generated/StorageOverview";
   import AppTile from "../../lib/apps/AppTile.svelte";
+  import {
+    extractAppSeries,
+    featuredApp,
+    filterCatalogue,
+    filterInstalled,
+    validateInstallOverrides,
+    type EnvRow,
+    type InstalledFilter,
+  } from "../../lib/apps/apps";
   import { describeExpansion, describePermissions } from "../../lib/apps/permissions";
   import { describe } from "../../lib/errors";
+  import { bytes } from "../../lib/format";
   import { t } from "../../lib/i18n";
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
-  import { Badge, Button, Dialog, PageHeader, Row, SearchField, Section, Segmented, SelectField, Switch, TextField } from "../../lib/ui";
+  import {
+    Badge,
+    Button,
+    Dialog,
+    Icon,
+    PageHeader,
+    Row,
+    SearchField,
+    Section,
+    SelectField,
+    Sparkline,
+    Switch,
+    TextField,
+    showToast,
+  } from "../../lib/ui";
 
   let {
+    mode = "installed",
     apps,
     storage,
     onchanged,
     loadDetails = api.appDetails,
     loadLogs = api.appLogs,
+    loadHistory = api.appHistory,
     loadRestore = api.restoreStatus,
     showRestoreFailure,
     show,
+    installId,
     manageId,
     onnavigate,
   }: {
+    mode?: "installed" | "store";
     apps: AppsOverview;
     storage: StorageOverview;
     onchanged: (refresh?: boolean) => void;
     loadDetails?: (id: string) => Promise<AppDetails>;
     loadLogs?: (id: string) => Promise<{ logs: string }>;
+    loadHistory?: (id: string, window?: string) => Promise<HistoryReply>;
+    loadRestore?: () => Promise<{ phase: string; apps: Record<string, string> } | null>;
+    showRestoreFailure?: string;
     /** Opens this catalogue app's details at once (screenshots). */
     show?: string;
-    /** Opens this installed app's dialog at once (screenshots). */
+    /** Opens this catalogue app's install dialog with Advanced expanded (screenshots). */
+    installId?: string;
+    /** Selects this installed app at once (screenshots). */
     manageId?: string;
-    /** Goes to another page, such as Pools. */
+    /** Goes to another page, such as Pools or App Store. */
     onnavigate?: (page: string) => void;
-    loadRestore?: () => Promise<{ phase: string; apps: Record<string, string> } | null>;
-    /** Opens this restored app's failure at once (screenshots). */
-    showRestoreFailure?: string;
   } = $props();
 
+  let homes = $state<Home[]>([]);
+  let recovered = $state<{ stack: Stack; secrets: Record<string, Record<string, string>> }>();
+  let subview = $state<"list" | "backups" | "custom">("list");
+
   const targets = $derived([
-    ...homes.filter(h => h.active).map(h => ({name:h.name, label:h.label})),
-    ...storage.pools.filter(p => p.kind !== "array").map(p => ({name:p.name, label:p.name})),
+    ...homes.filter((h) => h.active).map((h) => ({ name: h.name, label: h.label })),
+    ...storage.pools.filter((p) => p.kind !== "array").map((p) => ({ name: p.name, label: p.name })),
   ]);
 
-  // Apps a restored settings backup is still bringing back, or couldn't.
+  // Restoring apps from settings backup
   let restoring = $state<[string, string][]>([]);
   let restoreTimer: ReturnType<typeof setTimeout> | undefined;
   let restoreStopped = false;
@@ -65,11 +97,10 @@
     const wasWaiting = restoring.some(([, s]) => s === "queued");
     const first = restoring.length === 0;
     restoring = Object.entries(status?.apps ?? {}).filter(([, s]) => s !== "running");
-    if (first && restoring.length) view = "installed";
-    const shown = first && showRestoreFailure ? restoring.find(([id, s]) => id === showRestoreFailure && s !== "queued") : undefined;
-    if (shown) {
-      const name = apps.catalogue.find((a) => a.id === shown[0])?.name ?? shown[0];
-      failedApp = { id: shown[0], name, ...failure(shown[1]) };
+    const shownFail = first && showRestoreFailure ? restoring.find(([id, s]) => id === showRestoreFailure && s !== "queued") : undefined;
+    if (shownFail) {
+      const name = apps.catalogue.find((a) => a.id === shownFail[0])?.name ?? shownFail[0];
+      failedApp = { id: shownFail[0], name, ...failure(shownFail[1]) };
       failedOpen = true;
     }
     const waiting = restoring.some(([, s]) => s === "queued");
@@ -84,12 +115,10 @@
       clearTimeout(restoreTimer);
     };
   });
+
   const fromCatalogue = (id: string) => apps.catalogue.find((a) => a.id === id);
-  // A restored app shows here until it is in the list, also once installed
-  // by hand after a failure.
+  const installedIds = $derived(new Set(apps.installed.map((a) => a.id)));
   const coming = $derived(restoring.filter(([id]) => !installedIds.has(id)));
-  // `failed: CODE: details`: the code picks a short reason; the details
-  // are for whoever looks into it.
   const reasons: Record<string, string> = {
     "command-failed": "download",
     "pool-not-found": "pool",
@@ -102,38 +131,224 @@
     const rest = state.replace(/^failed: /, "");
     const coded = /^([a-z-]+): ([\s\S]*)$/.exec(rest);
     const code = coded ? coded[1] : "";
-    return { reason: t(`apps-restore-why-${reasons[code] ?? "other"}`), details: coded ? coded[2] : rest, pool: code === "pool-not-found" };
+    return {
+      reason: t(`apps-restore-why-${reasons[code] ?? "other"}`),
+      details: coded ? coded[2] : rest,
+      pool: code === "pool-not-found",
+    };
   }
   let failedApp = $state<{ id: string; name: string; reason: string; details: string; pool: boolean } | null>(null);
   let failedOpen = $state(false);
   let retryOpen = $state(false);
 
-  // Opens on the installed apps when there are any; chosen once.
-  let view = $state(untrack(() => (apps.installed.length ? "installed" : "store")));
-  let query = $state("");
-  let category = $state("all");
-  const installedIds = $derived(new Set(apps.installed.map((a) => a.id)));
-  const categoryLabel = (c: string) => t(`apps-category-${c}`);
-  const categories = $derived(
-    [...new Set(apps.catalogue.flatMap((a) => a.categories))].sort((a, b) => categoryLabel(a).localeCompare(categoryLabel(b))),
-  );
-  const matches = (a: CatalogueApp) =>
-    (category === "all" || a.categories.includes(category)) &&
-    (!query.trim() || `${a.name} ${a.summary} ${a.categories.map(categoryLabel).join(" ")}`.toLowerCase().includes(query.trim().toLowerCase()));
-  const shown = $derived(apps.catalogue.filter(matches));
+  // Installed workspace state (V1 Clean Tabbed Inspector)
+  let installedQuery = $state("");
+  let installedFilter = $state<InstalledFilter>("all");
+  const filteredInstalled = $derived(filterInstalled(apps.installed, installedQuery, installedFilter));
+  let selectedId = $state<string | null>(untrack(() => manageId ?? apps.installed[0]?.id ?? null));
+  const focusId = $derived(filteredInstalled.find((a) => a.id === selectedId)?.id ?? filteredInstalled[0]?.id);
+  let mobileDetailOpen = $state(untrack(() => Boolean(manageId)));
+  let activeTab = $state<"overview" | "logs" | "settings" | "backups">("overview");
+
+  $effect(() => {
+    if (manageId && apps.installed.some((a) => a.id === manageId)) {
+      selectedId = manageId;
+      mobileDetailOpen = true;
+    } else if (!selectedId || !apps.installed.some((a) => a.id === selectedId)) {
+      selectedId = apps.installed[0]?.id ?? null;
+      if (!selectedId) mobileDetailOpen = false;
+    }
+  });
+
+  const selected = $derived(apps.installed.find((a) => a.id === selectedId) ?? null);
   const statusTone = { running: "success", starting: "accent", unhealthy: "error", stopped: "neutral" } as const;
 
-  // Details and install.
+  function selectApp(id: string) {
+    subview = "list";
+    selectedId = id;
+    mobileDetailOpen = true;
+    activeTab = "overview";
+  }
+
+  function handleListKeydown(e: KeyboardEvent) {
+    if (!filteredInstalled.length) return;
+    const idx = filteredInstalled.findIndex((a) => a.id === selectedId);
+    const count = filteredInstalled.length;
+    let next: number;
+    switch (e.key) {
+      case "ArrowDown": next = (idx + 1) % count; break;
+      case "ArrowUp": next = idx <= 0 ? count - 1 : idx - 1; break;
+      case "Home": next = 0; break;
+      case "End": next = count - 1; break;
+      default: return;
+    }
+    e.preventDefault();
+    selectedId = filteredInstalled[next].id;
+    (e.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>('[role="option"]')[next].focus();
+  }
+
+  let historyWindow = $state<"24h" | "7d" | "30d">("24h");
+  let history = $state<HistoryReply>();
+  let historyLoading = $state(false);
+  let historyError = $state("");
+
+  $effect(() => {
+    if (mode !== "installed" || subview !== "list" || !selectedId || activeTab !== "overview") return;
+    const id = selectedId;
+    const win = historyWindow;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    history = undefined;
+    historyLoading = true;
+    historyError = "";
+    async function refresh() {
+      try {
+        const reply = await loadHistory(id, win);
+        if (!active) return;
+        history = reply;
+        historyError = "";
+      } catch (e) {
+        if (active) historyError = describe(e);
+      } finally {
+        if (active) {
+          historyLoading = false;
+          timer = setTimeout(refresh, 60_000);
+        }
+      }
+    }
+    void refresh();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  });
+
+  const activeSeries = $derived(extractAppSeries(history?.samples ?? []));
+
+  let logsText = $state("");
+  let logsLoading = $state(false);
+  let logsRequest = 0;
+  async function refreshLogs(id: string) {
+    const request = ++logsRequest;
+    logsLoading = true;
+    try {
+      const reply = await loadLogs(id);
+      if (request === logsRequest) logsText = reply.logs || t("apps-logs-empty");
+    } catch (e) {
+      if (request === logsRequest) logsText = describe(e);
+    } finally {
+      if (request === logsRequest) logsLoading = false;
+    }
+  }
+  $effect(() => {
+    if (mode !== "installed" || subview !== "list" || !selectedId || activeTab !== "logs") return;
+    logsText = "";
+    void refreshLogs(selectedId);
+    return () => { logsRequest++; };
+  });
+
+  // Inline settings tab state for selected installed app
+  let configureDetails = $state<AppDetails | null>(null);
+  let configureShares = $state<Record<string, string>>({});
+  let configureGpu = $state(false);
+  let configureCoral = $state(false);
+  let configureLan = $state("");
+  let configureConfirmOpen = $state(false);
+  let configureError = $state("");
+
+  $effect(() => {
+    if (mode !== "installed" || !selected || activeTab !== "settings") return;
+    const app = selected;
+    let active = true;
+    configureDetails = null;
+    configureError = "";
+    configureShares = Object.fromEntries(app.storage);
+    configureGpu = app.gpu;
+    configureCoral = app.coral ?? false;
+    configureLan = app.lanAddress ?? "";
+    loadDetails(app.id)
+      .then((d) => {
+        if (active) configureDetails = d;
+      })
+      .catch((e) => {
+        if (active) configureError = describe(e);
+      });
+    return () => {
+      active = false;
+    };
+  });
+
+  const configureStorage = $derived(configureDetails?.permissions.storage.filter((s) => s.kind === "share") ?? []);
+  function configureRequest() {
+    if (!selected || !configureDetails || configureStorage.some((s) => !configureShares[s.key])) return null;
+    return {
+      operation: "app-configure",
+      params: {
+        id: selected.id,
+        storage: configureShares,
+        gpu: configureGpu,
+        coral: configureCoral,
+        lanAddress: configureLan.trim(),
+      },
+    };
+  }
+
+  // Control / update / remove dialogs for selected installed app
+  let controlOpen = $state(false);
+  let action = $state("restart");
+  let updateOpen = $state(false);
+  let removeOpen = $state(false);
+  let keepData = $state(true);
+
+  function triggerControl(next: string) {
+    action = next;
+    controlOpen = true;
+  }
+
+  async function copyUrl(url: string) {
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast("success", "Copied URL to clipboard");
+    } catch {
+      showToast("info", url);
+    }
+  }
+
+  // Store state (B2 Visual Store Showcase)
+  let query = $state("");
+  let category = $state("all");
+  const categoryLabel = (c: string) => t(`apps-category-${c}`);
+  const categories = $derived(
+    [...new Set(apps.catalogue.flatMap((a) => a.categories))].sort((a, b) =>
+      categoryLabel(a).localeCompare(categoryLabel(b)),
+    ),
+  );
+  const shown = $derived(filterCatalogue(apps.catalogue, query, category, categoryLabel));
+  const spotlight = $derived(
+    !query.trim() && category === "all" ? featuredApp(apps.catalogue, installedIds) : null,
+  );
+  let brokenShots = $state<Record<string, boolean>>({});
+  function markShotBroken(id: string) {
+    if (!brokenShots[id]) brokenShots = { ...brokenShots, [id]: true };
+  }
+
+  // App details (Step 1) + Install with tidy Advanced settings (Step 2)
   let chosen = $state<CatalogueApp | null>(null);
   let details = $state<AppDetails | null>(null);
   let detailsError = $state("");
   let detailsOpen = $state(false);
   let installOpen = $state(false);
+  let advancedOpen = $state(false);
   let pool = $state("");
   let shareChoice = $state<Record<string, string>>({});
   let gpu = $state(false);
   let coral = $state(false);
   let lanAddress = $state("");
+  let webPort = $state<number | null>(null);
+  let memoryMb = $state<number | null>(null);
+  let envRows = $state<EnvRow[]>([]);
+  let viewing = $state<number | null>(null);
+  let viewerOpen = $state(false);
 
   async function openApp(app: CatalogueApp) {
     chosen = app;
@@ -146,24 +361,66 @@
       detailsError = describe(e);
     }
   }
+
   const shareStorage = $derived(details?.permissions.storage.filter((s) => s.kind === "share") ?? []);
   const sharesFor = (access: string) =>
-    storage.shares.filter((s) => access === "ro" || !s.readOnly).map((s) => ({ value: s.name, label: s.readOnly ? t("apps-share-read-only", { name: s.name }) : s.name }));
-  function startInstall() {
+    storage.shares
+      .filter((s) => access === "ro" || !s.readOnly)
+      .map((s) => ({
+        value: s.name,
+        label: s.readOnly ? t("apps-share-read-only", { name: s.name }) : s.name,
+      }));
+
+  const usedPorts = $derived(
+    apps.installed.map((a) => a.webPort).filter((p): p is number => typeof p === "number"),
+  );
+  const overrides = $derived(
+    validateInstallOverrides({
+      webPort: webPort ?? undefined,
+      lanPorts: details?.permissions.lanPorts,
+      memoryMb: memoryMb ?? undefined,
+      envRows,
+      usedPorts,
+    }),
+  );
+
+  function startInstall(expandAdvanced = false) {
     pool = targets[0]?.name ?? "";
     shareChoice = Object.fromEntries(shareStorage.map((s) => [s.key, sharesFor(s.access)[0]?.value ?? ""]));
     gpu = details?.permissions.gpu === "required" && !!details?.gpuAvailable;
     coral = details?.permissions.coral === "required" && !!details?.coralAvailable;
     lanAddress = "";
+    webPort = null;
+    memoryMb = null;
+    envRows = expandAdvanced ? [{ key: "TZ", value: "Europe/Dublin" }] : [];
+    advancedOpen = expandAdvanced;
     detailsOpen = false;
     installOpen = true;
   }
+
+  function addEnvRow() {
+    envRows = [...envRows, { key: "", value: "" }];
+  }
+  function removeEnvRow(idx: number) {
+    envRows = envRows.filter((_, i) => i !== idx);
+  }
+
   function installRequest() {
-    if (!chosen || !pool || shareStorage.some((s) => !shareChoice[s.key])) return null;
+    if (!chosen || !pool || shareStorage.some((s) => !shareChoice[s.key]) || !overrides.valid) return null;
     const lan = lanAddress.trim();
     return {
       operation: "app-install",
-      params: { id: chosen.id, pool, storage: shareChoice, gpu, coral, ...(lan ? { lanAddress: lan } : {}) },
+      params: {
+        id: chosen.id,
+        pool,
+        storage: shareChoice,
+        gpu,
+        coral,
+        ...(lan ? { lanAddress: lan } : {}),
+        ...(overrides.webPort !== undefined ? { webPort: overrides.webPort } : {}),
+        ...(overrides.memoryMb !== undefined ? { memoryMb: overrides.memoryMb } : {}),
+        ...(Object.keys(overrides.env).length ? { env: overrides.env } : {}),
+      },
     };
   }
 
@@ -173,183 +430,632 @@
   });
 
   $effect(() => {
-    const app = untrack(() => apps.installed.find((a) => a.id === manageId));
-    if (app) untrack(() => manage(app));
+    const app = untrack(() => apps.catalogue.find((a) => a.id === installId));
+    if (app) {
+      untrack(async () => {
+        chosen = app;
+        details = await loadDetails(app.id).catch(() => null);
+        startInstall(true);
+      });
+    }
   });
 
-  // Installed apps.
-  let managed = $state<InstalledApp | null>(null);
-  let manageOpen = $state(false);
-  let controlOpen = $state(false);
-  let action = $state("restart");
-  let updateOpen = $state(false);
-  let removeOpen = $state(false);
-  let keepData = $state(true);
-  let logsOpen = $state(false);
-  let logs = $state("");
-  // Settings of an installed app: its shares and GPU use.
-  let configureOpen = $state(false);
-  let configureDetails = $state<AppDetails | null>(null);
-  let configureShares = $state<Record<string, string>>({});
-  let configureCoral=$state(false);
-  let configureLan=$state("");
-  let configureGpu = $state(false);
-  async function startConfigure() {
-    if (!managed) return;
-    const app = managed;
-    manageOpen = false;
-    configureDetails = null;
-    configureShares = Object.fromEntries(app.storage);
-    configureGpu = app.gpu;
-    configureCoral=app.coral??false;
-    configureLan=app.lanAddress??"";
-    configureOpen = true;
-    try {
-      configureDetails = await loadDetails(app.id);
-    } catch (e) {
-      configureOpen = false;
-      logs = describe(e);
-    }
-  }
-  const configureStorage = $derived(configureDetails?.permissions.storage.filter((s) => s.kind === "share") ?? []);
-  function configureRequest() {
-    if (!managed || !configureDetails || configureStorage.some((s) => !configureShares[s.key])) return null;
-    return { operation: "app-configure", params: { id: managed.id, storage: configureShares, gpu: configureGpu, coral:configureCoral, lanAddress:configureLan.trim() } };
-  }
-  // A screenshot shown large.
-  let viewing = $state<number | null>(null);
-  let viewerOpen = $state(false);
-  function manage(app: InstalledApp) {
-    managed = app;
-    manageOpen = true;
-  }
-  function control(next: string) {
-    action = next;
-    manageOpen = false;
-    controlOpen = true;
-  }
-  async function showLogs() {
-    if (!managed) return;
-    logs = t("loading");
-    manageOpen = false;
-    logsOpen = true;
-    try {
-      logs = (await loadLogs(managed.id)).logs || t("apps-logs-empty");
-    } catch (e) {
-      logs = describe(e);
-    }
-  }
+  const liveCounts = $derived({
+    all: apps.installed.length,
+    running: apps.installed.filter((a) => a.status === "running").length,
+    updates: apps.installed.filter((a) => Boolean(a.update)).length,
+    issues: apps.installed.filter((a) => a.status === "unhealthy" || a.status === "stopped").length,
+  });
 </script>
 
-<PageHeader title={t("apps-title")} description={t("apps-description")}>
-  {#snippet actions()}
-    <Segmented
-      label={t("apps-title")}
-      bind:value={view}
-      options={[
-        { value: "store", label: t("apps-store") },
-        { value: "backups", label: t("app-backups") },
-        { value: "custom", label: t("ops-custom") },
-        { value: "installed", label: t("apps-installed", { count: apps.installed.length }) },
-      ]}
-    />
-  {/snippet}
-</PageHeader>
+{#if mode === "store"}
+  <PageHeader title={t("apps-store")} description="Browse curated self-hosted apps ready to run on your server.">
+    {#snippet actions()}
+      <Button icon="package" onclick={() => onnavigate?.("apps")}>
+        {t("apps-installed", { count: apps.installed.length })}
+      </Button>
+    {/snippet}
+  </PageHeader>
 
+  <WorkloadHomes onchange={(next) => (homes = next)} />
+  {#key homes.filter((h) => h.active).map((h) => h.name).join()}
+    {#if apps.catalogueProblem}
+      <Section><Row icon="triangle-alert" title={t("apps-catalogue-problem")} subtitle={apps.catalogueProblem} /></Section>
+    {/if}
+    {#if !targets.length && !homes.length}
+      <Section><Row icon="database" title={t("apps-need-pool")} subtitle={t("apps-need-pool-hint")} /></Section>
+    {/if}
 
-<WorkloadHomes onchange={(next) => homes = next} />
-{#key homes.filter(h => h.active).map(h => h.name).join()}
-{#if view === "backups"}
-  <Backups {homes} catalogue={apps.catalogue} {onnavigate} {onchanged} onreview={(definition) => { recovered = definition; view = "custom"; }} />
-{:else if view === "custom"}
-  <CustomApps {homes} {recovered} onconsume={() => (recovered = undefined)} />
-{:else if view === "store"}
-  {#if apps.catalogueProblem}
-    <Section><Row icon="triangle-alert" title={t("apps-catalogue-problem")} subtitle={apps.catalogueProblem} /></Section>
-  {/if}
-  <div class="filters">
-    <div class="search"><SearchField bind:value={query} placeholder={t("apps-search")} /></div>
-    <div class="chips" role="group" aria-label={t("apps-categories")}>
-      {#each ["all", ...categories] as c (c)}
-        <button type="button" class="chip" class:on={category === c} aria-pressed={category === c} onclick={() => (category = c)}>
-          {c === "all" ? t("apps-category-all") : categoryLabel(c)}
+    <div class="store-controls">
+      <div class="store-search"><SearchField bind:value={query} placeholder={t("apps-search")} /></div>
+      <div class="chips" role="group" aria-label={t("apps-categories")}>
+        {#each ["all", ...categories] as c (c)}
+          <button
+            type="button"
+            class="chip"
+            class:on={category === c}
+            aria-pressed={category === c}
+            onclick={() => (category = c)}
+          >
+            {c === "all" ? t("apps-category-all") : categoryLabel(c)}
+          </button>
+        {/each}
+      </div>
+    </div>
+
+    {#if spotlight}
+      <div class="spotlight">
+        <div class="spotlight-copy">
+          <span class="spotlight-eyebrow">Featured App</span>
+          <div class="spotlight-title">
+            <AppTile id={spotlight.id} name={spotlight.name} hasIcon={spotlight.hasIcon} size={48} />
+            <div>
+              <h2>{spotlight.name}</h2>
+              <p class="meta">{t("apps-version", { version: spotlight.version })} · {spotlight.license}</p>
+            </div>
+          </div>
+          <p class="spotlight-summary">{spotlight.summary}</p>
+          <div class="badges">
+            {#if installedIds.has(spotlight.id)}<Badge tone="success">{t("apps-badge-installed")}</Badge>{/if}
+            {#if spotlight.permissions.ai}<Badge>{t("apps-badge-ai")}</Badge>{/if}
+            {#if spotlight.permissions.gpu === "optional" || spotlight.permissions.gpu === "required"}<Badge>GPU</Badge>{/if}
+            {#each spotlight.categories as c (c)}<span class="category">{categoryLabel(c)}</span>{/each}
+          </div>
+          <div class="spotlight-actions">
+            <Button variant="primary" onclick={() => openApp(spotlight)}>
+              {installedIds.has(spotlight.id) ? t("apps-manage") : "View & Install"}
+            </Button>
+          </div>
+        </div>
+        <button type="button" class="spotlight-media" onclick={() => openApp(spotlight)} aria-label={spotlight.name}>
+          {#if !brokenShots[spotlight.id]}
+            <img src={screenshotUrl(spotlight.id, 0)} alt="" onerror={() => markShotBroken(spotlight.id)} />
+          {:else}
+            <div class="shot-fallback">
+              <AppTile id={spotlight.id} name={spotlight.name} hasIcon={spotlight.hasIcon} size={56} />
+            </div>
+          {/if}
+        </button>
+      </div>
+    {/if}
+
+    <div class="store-grid">
+      {#each shown as app (app.id)}
+        <button type="button" class="store-card" onclick={() => openApp(app)}>
+          <div class="store-thumb">
+            {#if !brokenShots[app.id]}
+              <img src={screenshotUrl(app.id, 0)} alt="" loading="lazy" onerror={() => markShotBroken(app.id)} />
+            {:else}
+              <div class="shot-fallback">
+                <AppTile id={app.id} name={app.name} hasIcon={app.hasIcon} size={44} />
+              </div>
+            {/if}
+            <div class="thumb-icon">
+              <AppTile id={app.id} name={app.name} hasIcon={app.hasIcon} size={36} />
+            </div>
+          </div>
+          <div class="store-body">
+            <div class="store-head">
+              <span class="name">{app.name}</span>
+              {#if installedIds.has(app.id)}<Badge tone="success">{t("apps-badge-installed")}</Badge>{/if}
+            </div>
+            <span class="summary">{app.summary}</span>
+            <span class="badges">
+              {#if app.permissions.ai}<Badge>{t("apps-badge-ai")}</Badge>{/if}
+              {#if app.permissions.gpu === "required"}<Badge>{t("apps-badge-gpu-required")}</Badge>{/if}
+              {#each app.categories as c (c)}<span class="category">{categoryLabel(c)}</span>{/each}
+            </span>
+          </div>
         </button>
       {/each}
     </div>
-  </div>
-  {#if !targets.length && !homes.length}
-    <Section><Row icon="database" title={t("apps-need-pool")} subtitle={t("apps-need-pool-hint")} /></Section>
-  {/if}
-  <div class="grid">
-    {#each shown as app (app.id)}
-      <button type="button" class="card" onclick={() => openApp(app)}>
-        <AppTile id={app.id} name={app.name} hasIcon={app.hasIcon} size={48} />
-        <span class="text">
-          <span class="name">{app.name}</span>
-          <span class="summary">{app.summary}</span>
-          <span class="badges">
-            {#if installedIds.has(app.id)}<Badge tone="success">{t("apps-badge-installed")}</Badge>{/if}
-            {#if app.permissions.ai}<Badge>{t("apps-badge-ai")}</Badge>{/if}
-            {#if app.permissions.gpu === "required"}<Badge>{t("apps-badge-gpu-required")}</Badge>{/if}
-            {#each app.categories as c (c)}<span class="category">{categoryLabel(c)}</span>{/each}
-          </span>
-        </span>
-      </button>
-    {/each}
-  </div>
-  {#if shown.length === 0 && apps.catalogue.length > 0}
-    <Section><Row icon="search" title={t("apps-no-match")} /></Section>
-  {/if}
-{:else}
-  {#if coming.length}
-    <Section title={t("apps-restore-section")}>
-    {#each coming as [id, state] (id)}
-      {@const known = fromCatalogue(id)}
-      {@const name = known?.name ?? id}
-      {#if state === "queued"}
-        <Row title={name} subtitle={t("apps-restore-queued")} chevron={false}>
-          {#snippet leading()}<AppTile {id} {name} hasIcon={known?.hasIcon ?? false} size={32} />{/snippet}
-          {#snippet trailing()}<Badge tone="warning">{t("apps-badge-restoring")}</Badge>{/snippet}
-        </Row>
-      {:else}
-        {@const why = failure(state)}
-        <Row
-          title={name}
-          subtitle={t("apps-restore-failed", { reason: why.reason })}
-          onclick={() => {
-            failedApp = { id, name, ...why };
-            failedOpen = true;
-          }}
-        >
-          {#snippet leading()}<AppTile {id} {name} hasIcon={known?.hasIcon ?? false} size={32} />{/snippet}
-          {#snippet trailing()}<Badge tone="error">{t("apps-badge-restore-failed")}</Badge>{/snippet}
-        </Row>
-      {/if}
-    {/each}
-    </Section>
-  {/if}
-  <Section>
-    {#if apps.installed.length === 0 && coming.length === 0}
-      <Row icon="package" title={t("apps-none-installed")} subtitle={t("apps-none-installed-hint")} />
+    {#if shown.length === 0 && apps.catalogue.length > 0}
+      <Section><Row icon="search" title={t("apps-no-match")} /></Section>
     {/if}
-    {#each apps.installed as app (app.id)}
-      <Row title={app.name} subtitle={[app.version,totals($usage,app.id)].filter(Boolean).join(" · ")} onclick={() => manage(app)}>
-        {#snippet leading()}<AppTile id={app.id} name={app.name} hasIcon={app.hasIcon} size={32} />{/snippet}
-        {#snippet trailing()}
-          {#if app.update}<Badge tone="accent">{t("apps-badge-update")}</Badge>{/if}
-          <Badge tone={statusTone[app.status as keyof typeof statusTone] ?? "neutral"}>{t(`apps-status-${app.status}`)}</Badge>
-        {/snippet}
-        {#snippet aside()}
-          {#if app.webUrl && app.status === "running"}
-            {@const url = app.webUrl}
-            <Button icon="external-link" onclick={() => window.open(url, "_blank", "noopener,noreferrer")}>{t("apps-open")}</Button>
+  {/key}
+{:else}
+  <!-- INSTALLED APPS: V1 Clean Tabbed Inspector (Master-Detail Split Workspace) -->
+  {#if subview !== "list"}
+    <div class="subview-wrap">
+      <div class="subview-bar">
+        <Button icon="chevron-left" onclick={() => (subview = "list")}>Back to Installed Apps</Button>
+      </div>
+      <WorkloadHomes onchange={(next) => (homes = next)} />
+      {#if subview === "backups"}
+        <Backups
+          {homes}
+          catalogue={apps.catalogue}
+          {onnavigate}
+          {onchanged}
+          onreview={(definition) => {
+            recovered = definition;
+            subview = "custom";
+          }}
+        />
+      {:else}
+        <CustomApps {homes} {recovered} onconsume={() => (recovered = undefined)} />
+      {/if}
+    </div>
+  {:else}
+    <div class="split-workspace" class:mobile-detail={mobileDetailOpen}>
+      <aside class="master-pane" aria-label="Installed apps list">
+        <div class="master-header">
+          <div class="master-title-row">
+            <div>
+              <h1 class="workspace-title">{t("apps-title")}</h1>
+              <p class="workspace-sub">{apps.installed.length} installed</p>
+            </div>
+            <Button variant="primary" icon="sparkles" onclick={() => onnavigate?.("app-store")}>
+              {t("apps-store")}
+            </Button>
+          </div>
+          <div class="master-links">
+            <button type="button" class="link-pill" onclick={() => (subview = "backups")}>{t("app-backups")}</button>
+            <button type="button" class="link-pill" onclick={() => (subview = "custom")}>{t("ops-custom")}</button>
+          </div>
+          <SearchField bind:value={installedQuery} placeholder="Filter installed apps" />
+          <div class="filter-pills" role="group" aria-label="Filter installed apps by status">
+            {#each [
+              { id: "all", label: `All (${liveCounts.all})` },
+              { id: "running", label: `Running (${liveCounts.running})` },
+              { id: "updates", label: `Updates (${liveCounts.updates})` },
+              { id: "issues", label: `Issues (${liveCounts.issues})` },
+            ] as pill (pill.id)}
+              <button
+                type="button"
+                class="filter-pill"
+                class:active={installedFilter === pill.id}
+                aria-pressed={installedFilter === pill.id}
+                onclick={() => (installedFilter = pill.id as InstalledFilter)}
+              >
+                {pill.label}
+              </button>
+            {/each}
+          </div>
+        </div>
+
+        <div class="master-scroll">
+          {#if coming.length}
+            <div class="restore-group">
+              <div class="group-label">{t("apps-restore-section")}</div>
+              {#each coming as [id, state] (id)}
+                {@const known = fromCatalogue(id)}
+                {@const name = known?.name ?? id}
+                {#if state === "queued"}
+                  <div class="app-row restoring">
+                    <AppTile {id} {name} hasIcon={known?.hasIcon ?? false} size={32} />
+                    <div class="row-copy">
+                      <span class="row-name">{name}</span>
+                      <span class="row-meta">{t("apps-restore-queued")}</span>
+                    </div>
+                    <Badge tone="warning">{t("apps-badge-restoring")}</Badge>
+                  </div>
+                {:else}
+                  {@const why = failure(state)}
+                  <button
+                    type="button"
+                    class="app-row"
+                    onclick={() => {
+                      failedApp = { id, name, ...why };
+                      failedOpen = true;
+                    }}
+                  >
+                    <AppTile {id} {name} hasIcon={known?.hasIcon ?? false} size={32} />
+                    <div class="row-copy">
+                      <span class="row-name">{name}</span>
+                      <span class="row-meta">{why.reason}</span>
+                    </div>
+                    <Badge tone="error">{t("apps-badge-restore-failed")}</Badge>
+                  </button>
+                {/if}
+              {/each}
+            </div>
           {/if}
-        {/snippet}
-      </Row>
-    {/each}
-  </Section>
+
+          {#if apps.installed.length === 0 && coming.length === 0}
+            <div class="empty-rail">
+              <Icon name="package" size={28} />
+              <p class="empty-title">{t("apps-none-installed")}</p>
+              <p class="meta">{t("apps-none-installed-hint")}</p>
+              <Button variant="primary" icon="sparkles" onclick={() => onnavigate?.("app-store")}>
+                Browse App Store
+              </Button>
+            </div>
+          {:else if filteredInstalled.length === 0}
+            <div class="empty-rail">
+              <p class="meta">No installed apps match this filter.</p>
+            </div>
+          {:else}
+            <div
+              class="app-list"
+              role="listbox"
+              aria-label="Installed apps"
+              tabindex="-1"
+              onkeydown={handleListKeydown}
+            >
+              {#each filteredInstalled as app (app.id)}
+                {@const isSelected = app.id === selectedId}
+                {@const liveUsage = totals($usage, app.id)}
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  tabindex={app.id === focusId ? 0 : -1}
+                  class="app-row"
+                  class:selected={isSelected}
+                  onclick={() => selectApp(app.id)}
+                >
+                  <AppTile id={app.id} name={app.name} hasIcon={app.hasIcon} size={36} />
+                  <div class="row-copy">
+                    <div class="row-top">
+                      <span class="row-name">{app.name}</span>
+                      <span class="status-dot status-{app.status}" aria-hidden="true"></span>
+                    </div>
+                    <span class="row-meta">
+                      {app.version}{#if liveUsage} · {liveUsage}{/if}
+                    </span>
+                    <div class="row-badges">
+                      <Badge tone={statusTone[app.status as keyof typeof statusTone] ?? "neutral"}>
+                        {t(`apps-status-${app.status}`)}
+                      </Badge>
+                      {#if app.update}<Badge tone="accent">{t("apps-badge-update")}</Badge>{/if}
+                    </div>
+                  </div>
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </div>
+      </aside>
+
+      <section class="detail-pane" aria-label="App details">
+        {#if selected}
+          <div class="mobile-back">
+            <Button icon="chevron-left" onclick={() => (mobileDetailOpen = false)}>All apps</Button>
+          </div>
+
+          <header class="detail-header">
+            <div class="detail-identity">
+              <AppTile id={selected.id} name={selected.name} hasIcon={selected.hasIcon} size={48} />
+              <div class="detail-heading">
+                <div class="detail-title-row">
+                  <h2>{selected.name}</h2>
+                  <Badge tone={statusTone[selected.status as keyof typeof statusTone] ?? "neutral"}>
+                    {t(`apps-status-${selected.status}`)}
+                  </Badge>
+                </div>
+                <p class="meta">v{selected.version} · {selected.dataset}</p>
+              </div>
+            </div>
+            <div class="detail-actions">
+              {#if selected.webUrl && selected.status === "running"}
+                {@const url = selected.webUrl}
+                <Button variant="primary" icon="external-link" onclick={() => window.open(url, "_blank", "noopener,noreferrer")}>
+                  {t("apps-open")}
+                </Button>
+              {/if}
+              {#if selected.status === "stopped"}
+                <Button icon="power" onclick={() => triggerControl("start")}>{t("apps-start")}</Button>
+              {:else}
+                <Button icon="refresh-cw" onclick={() => triggerControl("restart")}>{t("apps-restart")}</Button>
+                <Button icon="power" onclick={() => triggerControl("stop")}>{t("apps-stop")}</Button>
+              {/if}
+              <Button variant="destructive" icon="trash-2" onclick={() => { keepData = true; removeOpen = true; }}>
+                {t("apps-remove")}
+              </Button>
+            </div>
+          </header>
+
+          {#if selected.update}
+            <div class="update-banner">
+              <div class="update-copy">
+                <strong>{t("apps-update-to", { version: selected.update })}</strong>
+                <span class="meta">{t("apps-update-snapshot")}</span>
+                {#if selected.updateExpansions.length}
+                  <ul class="expansion-list">
+                    {#each selected.updateExpansions as x, i (i)}
+                      <li>{describeExpansion(x)}</li>
+                    {/each}
+                  </ul>
+                {/if}
+              </div>
+              <Button variant="primary" icon="download" onclick={() => (updateOpen = true)}>
+                {t("apps-update")}
+              </Button>
+            </div>
+          {/if}
+
+          <div class="tab-bar" role="tablist" aria-label="App inspector sections">
+            {#each [
+              { id: "overview", label: "Overview" },
+              { id: "logs", label: t("apps-logs") },
+              { id: "settings", label: t("apps-settings") },
+              { id: "backups", label: t("app-backups") },
+            ] as tab (tab.id)}
+              <button
+                type="button"
+                role="tab"
+                class="tab-btn"
+                class:active={activeTab === tab.id}
+                aria-selected={activeTab === tab.id}
+                onclick={() => (activeTab = tab.id as "overview" | "logs" | "settings" | "backups")}
+              >
+                {tab.label}
+              </button>
+            {/each}
+          </div>
+
+          <div class="detail-body">
+            {#if activeTab === "overview"}
+              <!-- Resource usage sparklines backed by B29 /api/v1/history -->
+              <div class="inspector-section">
+                <div class="section-head">
+                  <h3>Resource usage</h3>
+                  <div class="window-pills" role="group" aria-label="History window">
+                    {#each ["24h", "7d", "30d"] as w (w)}
+                      <button
+                        type="button"
+                        class="win-pill"
+                        class:active={historyWindow === w}
+                        aria-pressed={historyWindow === w}
+                        onclick={() => (historyWindow = w as "24h" | "7d" | "30d")}
+                      >
+                        {w}
+                      </button>
+                    {/each}
+                  </div>
+                </div>
+                {#if historyError}
+                  <p class="meta">{historyError}</p>
+                {:else}
+                  <div class="metrics-grid">
+                    <div class="metric-card">
+                      <div class="metric-top">
+                        <span class="metric-label"><Icon name="cpu" size={16} /> CPU</span>
+                        <strong class="metric-value">
+                          {activeSeries?.latestCpu !== null && activeSeries?.latestCpu !== undefined
+                            ? `${activeSeries.latestCpu.toFixed(1)}%`
+                            : historyLoading
+                              ? "…"
+                              : "—"}
+                        </strong>
+                      </div>
+                      <div class="metric-spark">
+                        {#if activeSeries && activeSeries.cpu.length > 1}
+                          <Sparkline values={activeSeries.cpu} max={Math.max(100, activeSeries.peakCpu ?? 100)} label="CPU history" />
+                        {:else}
+                          <span class="spark-empty">{historyLoading ? "Loading…" : "Collecting samples…"}</span>
+                        {/if}
+                      </div>
+                      <div class="metric-foot">
+                        <span>{historyWindow}</span>
+                        {#if activeSeries?.peakCpu !== null && activeSeries?.peakCpu !== undefined}
+                          <span>Peak {activeSeries.peakCpu.toFixed(1)}%</span>
+                        {/if}
+                      </div>
+                    </div>
+
+                    <div class="metric-card">
+                      <div class="metric-top">
+                        <span class="metric-label"><Icon name="memory-stick" size={16} /> Memory</span>
+                        <strong class="metric-value">
+                          {activeSeries?.latestRam !== null && activeSeries?.latestRam !== undefined
+                            ? bytes(activeSeries.latestRam)
+                            : historyLoading
+                              ? "…"
+                              : "—"}
+                        </strong>
+                      </div>
+                      <div class="metric-spark">
+                        {#if activeSeries && activeSeries.ram.length > 1}
+                          <Sparkline
+                            values={activeSeries.ram}
+                            max={Math.max(activeSeries.ramLimit ?? 0, activeSeries.peakRam ?? 1, 1)}
+                            label="Memory history"
+                          />
+                        {:else}
+                          <span class="spark-empty">{historyLoading ? "Loading…" : "Collecting samples…"}</span>
+                        {/if}
+                      </div>
+                      <div class="metric-foot">
+                        <span>{activeSeries?.ramLimit ? `Limit ${bytes(activeSeries.ramLimit)}` : historyWindow}</span>
+                        {#if activeSeries?.peakRam !== null && activeSeries?.peakRam !== undefined}
+                          <span>Peak {bytes(activeSeries.peakRam)}</span>
+                        {/if}
+                      </div>
+                    </div>
+
+                    <div class="metric-card">
+                      <div class="metric-top">
+                        <span class="metric-label"><Icon name="network" size={16} /> Network I/O</span>
+                        <strong class="metric-value">
+                          {activeSeries?.latestNet !== null && activeSeries?.latestNet !== undefined
+                            ? bytes(activeSeries.latestNet)
+                            : historyLoading
+                              ? "…"
+                              : "—"}
+                        </strong>
+                      </div>
+                      <div class="metric-spark">
+                        {#if activeSeries && activeSeries.net.length > 1}
+                          <Sparkline values={activeSeries.net} max={Math.max(activeSeries.peakNet ?? 1, 1)} label="Network I/O history" />
+                        {:else}
+                          <span class="spark-empty">{historyLoading ? "Loading…" : "No network samples yet"}</span>
+                        {/if}
+                      </div>
+                      <div class="metric-foot">
+                        <span>RX + TX</span>
+                        {#if activeSeries?.peakNet !== null && activeSeries?.peakNet !== undefined}
+                          <span>Peak {bytes(activeSeries.peakNet)}</span>
+                        {/if}
+                      </div>
+                    </div>
+
+                    <div class="metric-card">
+                      <div class="metric-top">
+                        <span class="metric-label"><Icon name="hard-drive" size={16} /> Disk I/O</span>
+                        <strong class="metric-value">
+                          {activeSeries?.latestDisk !== null && activeSeries?.latestDisk !== undefined
+                            ? bytes(activeSeries.latestDisk)
+                            : historyLoading
+                              ? "…"
+                              : "—"}
+                        </strong>
+                      </div>
+                      <div class="metric-spark">
+                        {#if activeSeries && activeSeries.disk.length > 1}
+                          <Sparkline values={activeSeries.disk} max={Math.max(activeSeries.peakDisk ?? 1, 1)} label="Disk I/O history" />
+                        {:else}
+                          <span class="spark-empty">{historyLoading ? "Loading…" : "No disk samples yet"}</span>
+                        {/if}
+                      </div>
+                      <div class="metric-foot">
+                        <span>Read + Write</span>
+                        {#if activeSeries?.peakDisk !== null && activeSeries?.peakDisk !== undefined}
+                          <span>Peak {bytes(activeSeries.peakDisk)}</span>
+                        {/if}
+                      </div>
+                    </div>
+                  </div>
+                {/if}
+              </div>
+
+              <!-- Web & Network -->
+              <div class="inspector-section">
+                <h3>Web &amp; Ports</h3>
+                <div class="kv-card">
+                  {#if selected.webUrl}
+                    <div class="kv-row">
+                      <span class="kv-key">Web UI</span>
+                      <span class="kv-val">
+                        <a href={selected.webUrl} target="_blank" rel="noopener noreferrer">{selected.webUrl}</a>
+                        <button type="button" class="copy-btn" onclick={() => copyUrl(selected.webUrl!)}>Copy</button>
+                      </span>
+                    </div>
+                  {/if}
+                  {#if selected.plainUrl}
+                    <div class="kv-row">
+                      <span class="kv-key">Direct port</span>
+                      <span class="kv-val mono">{selected.plainUrl}{selected.webPort ? ` (:${selected.webPort})` : ""}</span>
+                    </div>
+                  {/if}
+                  {#if selected.lanAddress}
+                    <div class="kv-row">
+                      <span class="kv-key">LAN address</span>
+                      <span class="kv-val mono">{selected.lanAddress}</span>
+                    </div>
+                  {/if}
+                </div>
+                <ContainerTools id={selected.id} />
+              </div>
+
+              <!-- Folders & Hardware -->
+              <div class="inspector-section">
+                <h3>Folders &amp; Hardware</h3>
+                <div class="kv-card">
+                  <div class="kv-row">
+                    <span class="kv-key">App data</span>
+                    <span class="kv-val mono">{selected.dataset}</span>
+                  </div>
+                  {#each selected.storage as [key, value] (key)}
+                    <div class="kv-row">
+                      <span class="kv-key">{key}</span>
+                      <span class="kv-val mono">{value}</span>
+                    </div>
+                  {/each}
+                  <div class="kv-row">
+                    <span class="kv-key">Hardware</span>
+                    <span class="kv-val">
+                      {#if selected.gpu}<Badge tone="accent">GPU acceleration</Badge>{/if}
+                      {#if selected.coral}<Badge tone="accent">Coral TPU</Badge>{/if}
+                      {#if !selected.gpu && !selected.coral}<span class="meta">Standard CPU container</span>{/if}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            {:else if activeTab === "logs"}
+              <div class="inspector-section">
+                <div class="section-head">
+                  <h3>Container logs</h3>
+                  <Button icon="refresh-cw" onclick={() => refreshLogs(selected.id)} disabled={logsLoading}>Refresh</Button>
+                </div>
+                <pre class="logs">{logsLoading && !logsText ? t("loading") : logsText}</pre>
+              </div>
+            {:else if activeTab === "settings"}
+              <div class="inspector-section">
+                <h3>App configuration</h3>
+                {#if configureError}
+                  <p class="error" role="alert">{configureError}</p>
+                {:else if !configureDetails}
+                  <p class="meta">{t("loading")}</p>
+                {:else}
+                  <div class="form">
+                    <p class="meta">{t("apps-settings-hint", { dataset: selected.dataset })}</p>
+                    {#each configureStorage as s (s.key)}
+                      {@const options = sharesFor(s.access)}
+                      <SelectField
+                        label={s.label}
+                        bind:value={configureShares[s.key]}
+                        {options}
+                        hint={t(s.access === "rw" ? "apps-share-rw" : "apps-share-ro")}
+                      />
+                    {/each}
+                    {#if configureDetails.permissions.gpu === "optional"}
+                      <div class="line">
+                        <span>{t("apps-gpu")}<span class="hint">{configureDetails.gpuAvailable ? t("apps-gpu-hint") : t("apps-gpu-none")}</span></span>
+                        <Switch label={t("apps-gpu")} bind:checked={configureGpu} disabled={!configureDetails.gpuAvailable} />
+                      </div>
+                    {/if}
+                    {#if configureDetails.permissions.coral === "optional"}
+                      <div class="line">
+                        <span>{t("apps-coral")}</span>
+                        <Switch label={t("apps-coral")} bind:checked={configureCoral} disabled={!configureDetails.coralAvailable && !configureCoral} />
+                      </div>
+                    {/if}
+                    {#if configureDetails.permissions.macvlan}
+                      <TextField label={t("apps-macvlan-address")} bind:value={configureLan} hint={t("apps-macvlan-hint")} />
+                    {/if}
+                    {#if configureStorage.length === 0 && configureDetails.permissions.gpu !== "optional" && configureDetails.permissions.coral !== "optional" && !configureDetails.permissions.macvlan}
+                      <p class="meta">{t("apps-settings-none")}</p>
+                    {:else}
+                      <div>
+                        <Button variant="primary" onclick={() => (configureConfirmOpen = true)}>
+                          {t("apps-settings-confirm")}
+                        </Button>
+                      </div>
+                    {/if}
+                  </div>
+                {/if}
+              </div>
+            {:else if activeTab === "backups"}
+              {#key selected.id}
+                <Backups
+                  source={`app:${selected.id}`}
+                  {homes}
+                  catalogue={apps.catalogue}
+                  {onnavigate}
+                  {onchanged}
+                  onreview={(definition) => {
+                    recovered = definition;
+                    subview = "custom";
+                  }}
+                />
+              {/key}
+            {/if}
+          </div>
+        {:else}
+          <div class="empty-detail">
+            <Icon name="package" size={32} />
+            <p class="empty-title">Select an installed app</p>
+            <p class="meta">Choose an app from the list to inspect its health, metrics, logs, and settings.</p>
+          </div>
+        {/if}
+      </section>
+    </div>
+  {/if}
 {/if}
 
+<!-- Step 1: App Page Dialog (Improved Current Vertical Concept) -->
 <Dialog bind:open={detailsOpen} title={chosen?.name ?? ""} wide>
   {#snippet heading()}
     {#if chosen}
@@ -370,7 +1076,15 @@
         {#if details.screenshots > 0}
           <div class="shots" role="group" aria-label={t("apps-screenshots")}>
             {#each Array.from({ length: details.screenshots }, (_, i) => i) as i (i)}
-              <button type="button" class="shot" onclick={() => { viewing = i; viewerOpen = true; }} aria-label={t("apps-screenshot-n", { n: i + 1, name: chosen.name })}>
+              <button
+                type="button"
+                class="shot"
+                onclick={() => {
+                  viewing = i;
+                  viewerOpen = true;
+                }}
+                aria-label={t("apps-screenshot-n", { n: i + 1, name: chosen.name })}
+              >
                 <img src={screenshotUrl(chosen.id, i)} alt="" loading="lazy" />
               </button>
             {/each}
@@ -380,8 +1094,12 @@
         <h3>{t("apps-it-may")}</h3>
         <ul>{#each describePermissions(details.permissions) as line, i (i)}<li>{line}</li>{/each}</ul>
         {#if chosen.manualMigrations}<p class="info">{t("apps-manual-migrations")}</p>{/if}
-        <p class="meta"><a href={details.homepage} target="_blank" rel="noopener noreferrer">{t("apps-homepage")}</a> · {t("apps-licence", { licence: chosen.license })}</p>
-        {#if !targets.length && !homes.length && !installedIds.has(chosen.id)}<p class="meta">{t("apps-need-pool-hint")}</p>{/if}
+        <p class="meta">
+          <a href={details.homepage} target="_blank" rel="noopener noreferrer">{t("apps-homepage")}</a> · {t("apps-licence", { licence: chosen.license })}
+        </p>
+        {#if !targets.length && !homes.length && !installedIds.has(chosen.id)}
+          <p class="meta">{t("apps-need-pool-hint")}</p>
+        {/if}
       {:else}
         <p class="meta">{t("loading")}</p>
       {/if}
@@ -390,91 +1108,206 @@
   {#snippet actions()}
     <Button onclick={() => (detailsOpen = false)}>{t("close")}</Button>
     {#if chosen && installedIds.has(chosen.id)}
-      {@const app = apps.installed.find((a) => a.id === chosen?.id)}
-      {#if app}<Button variant="primary" autofocus onclick={() => { detailsOpen = false; manage(app); }}>{t("apps-manage")}</Button>{/if}
+      <Button
+        variant="primary"
+        autofocus
+        onclick={() => {
+          detailsOpen = false;
+          if (chosen) selectApp(chosen.id);
+          onnavigate?.("apps");
+        }}
+      >
+        {t("apps-manage")}
+      </Button>
     {:else if chosen}
       {#if !targets.length && homes.length}
-        <Button onclick={() => { detailsOpen = false; window.scrollTo(0,0); }}>{t("workload-use")}</Button>
+        <Button onclick={() => { detailsOpen = false; window.scrollTo(0, 0); }}>{t("workload-use")}</Button>
       {:else if !targets.length}
         <Button variant="primary" autofocus onclick={() => { detailsOpen = false; onnavigate?.("pools"); }}>{t("apps-create-pool")}</Button>
       {:else}
-        <Button variant="primary" autofocus disabled={!details} onclick={startInstall}>{t("apps-install")}</Button>
+        <Button variant="primary" autofocus disabled={!details} onclick={() => startInstall(false)}>{t("apps-install")}</Button>
       {/if}
     {/if}
   {/snippet}
 </Dialog>
 
+<!-- Step 2: Install Dialog with Tidy Aligned Advanced Settings -->
 <ChangeDialog
   bind:open={installOpen}
+  size="lg"
   title={t("apps-install-title", { name: chosen?.name ?? "" })}
   reviewTitle={t("apps-install-review", { name: chosen?.name ?? "" })}
   confirm={t("apps-install")}
   done={t("apps-installed-toast", { name: chosen?.name ?? "" })}
   request={installRequest}
-  ondone={() => onchanged()}
+  ondone={() => {
+    onchanged();
+    onnavigate?.("apps");
+  }}
 >
   {#snippet form()}
-    <div class="form">
-      <SelectField label={t("apps-pool")} bind:value={pool} options={targets.map((p) => ({ value: p.name, label: p.label }))} hint={t("apps-pool-hint")} />
-      {#each shareStorage as s (s.key)}
-        {@const options = sharesFor(s.access)}
-        {#if options.length}
-          <SelectField label={s.label} bind:value={shareChoice[s.key]} {options} hint={t(s.access === "rw" ? "apps-share-rw" : "apps-share-ro")} />
-        {:else}
-          <p class="error">{t("apps-share-missing", { label: s.label })}</p>
+    <div class="install-form">
+      <div class="aligned-grid">
+        <label class="field-label" for="install-pool">
+          <span>{t("apps-pool")}</span>
+          <span class="hint">{t("apps-pool-hint")}</span>
+        </label>
+        <div class="field-control">
+          <select id="install-pool" class="grid-input" bind:value={pool}>
+            {#each targets as p (p.name)}
+              <option value={p.name}>{p.label}</option>
+            {/each}
+          </select>
+        </div>
+
+        {#each shareStorage as s (s.key)}
+          {@const options = sharesFor(s.access)}
+          <label class="field-label" for="install-share-{s.key}">
+            <span>{s.label}</span>
+            <span class="hint">{t(s.access === "rw" ? "apps-share-rw" : "apps-share-ro")}</span>
+          </label>
+          <div class="field-control">
+            {#if options.length}
+              <select id="install-share-{s.key}" class="grid-input" bind:value={shareChoice[s.key]}>
+                {#each options as opt (opt.value)}
+                  <option value={opt.value}>{opt.label}</option>
+                {/each}
+              </select>
+            {:else}
+              <p class="error">{t("apps-share-missing", { label: s.label })}</p>
+            {/if}
+          </div>
+        {/each}
+
+        {#if details && details.permissions.gpu === "optional"}
+          <div class="field-label">
+            <span>{t("apps-gpu")}</span>
+            <span class="hint">{details.gpuAvailable ? t("apps-gpu-hint") : t("apps-gpu-none")}</span>
+          </div>
+          <div class="field-control switch-cell">
+            <Switch label={t("apps-gpu")} bind:checked={gpu} disabled={!details.gpuAvailable} />
+          </div>
         {/if}
-      {/each}
-      {#if details && details.permissions.gpu === "optional"}
-        <div class="line">
-          <span>{t("apps-gpu")}<span class="hint">{details.gpuAvailable ? t("apps-gpu-hint") : t("apps-gpu-none")}</span></span>
-          <Switch label={t("apps-gpu")} bind:checked={gpu} disabled={!details.gpuAvailable} />
-        </div>
-      {/if}
-      {#if details && details.permissions.coral === "optional"}
-        <div class="line">
-          <span>{t("apps-coral")}<span class="hint">{details.coralAvailable ? t("apps-coral-hint") : t("apps-coral-none")}</span></span>
-          <Switch label={t("apps-coral")} bind:checked={coral} disabled={!details.coralAvailable} />
-        </div>
-      {/if}
-      {#if details && details.permissions.macvlan}
-        <TextField label={t("apps-macvlan-address")} bind:value={lanAddress} placeholder="192.168.1.50" hint={t("apps-macvlan-hint")} />
-      {/if}
+
+        {#if details && details.permissions.coral === "optional"}
+          <div class="field-label">
+            <span>{t("apps-coral")}</span>
+            <span class="hint">{details.coralAvailable ? t("apps-coral-hint") : t("apps-coral-none")}</span>
+          </div>
+          <div class="field-control switch-cell">
+            <Switch label={t("apps-coral")} bind:checked={coral} disabled={!details.coralAvailable} />
+          </div>
+        {/if}
+
+        {#if details && details.permissions.macvlan}
+          <label class="field-label" for="install-lan">
+            <span>{t("apps-macvlan-address")}</span>
+            <span class="hint">{t("apps-macvlan-hint")}</span>
+          </label>
+          <div class="field-control">
+            <input id="install-lan" class="grid-input" type="text" bind:value={lanAddress} placeholder="192.168.1.50" />
+          </div>
+        {/if}
+      </div>
+
+      <div class="advanced-box">
+        <button
+          type="button"
+          class="advanced-toggle"
+          aria-expanded={advancedOpen}
+          onclick={() => (advancedOpen = !advancedOpen)}
+        >
+          <span>
+            <strong>Advanced container settings</strong>
+            <span class="hint">Optional port, memory limit, and environment overrides</span>
+          </span>
+          <Icon name={advancedOpen ? "chevron-down" : "chevron-right"} size={16} />
+        </button>
+
+        {#if advancedOpen}
+          <div class="advanced-body">
+            <div class="aligned-grid">
+              <label class="field-label" for="adv-port">
+                <span>Web port</span>
+                <span class="hint">
+                  TCP port 1024–65535
+                </span>
+              </label>
+              <div class="field-control">
+                <input
+                  id="adv-port"
+                  class="grid-input mono"
+                  class:invalid={Boolean(overrides.portError)}
+                  type="number"
+                  min="1024"
+                  max="65535"
+                  bind:value={webPort}
+                  placeholder="Automatic"
+                />
+                {#if overrides.portError}<p class="field-error" role="alert">{overrides.portError}</p>{/if}
+              </div>
+
+              <label class="field-label" for="adv-memory">
+                <span>Memory limit (MiB)</span>
+                <span class="hint">Leave blank for default container limit</span>
+              </label>
+              <div class="field-control">
+                <input
+                  id="adv-memory"
+                  class="grid-input mono"
+                  class:invalid={Boolean(overrides.memoryError)}
+                  type="number"
+                  min="64"
+                  max="65536"
+                  bind:value={memoryMb}
+                  placeholder="e.g. 2048"
+                />
+                {#if overrides.memoryError}<p class="field-error" role="alert">{overrides.memoryError}</p>{/if}
+              </div>
+
+              <div class="field-label">
+                <span>Environment variables</span>
+                <span class="hint">Template secrets remain managed and masked</span>
+              </div>
+              <div class="field-control env-col">
+                {#each envRows as row, idx (idx)}
+                  <div class="env-row">
+                    <input
+                      class="grid-input mono"
+                      class:invalid={Boolean(overrides.envErrors[idx])}
+                      type="text"
+                      placeholder="KEY"
+                      aria-label="Environment variable name"
+                      bind:value={row.key}
+                    />
+                    <input
+                      class="grid-input mono"
+                      type="text"
+                      placeholder="Value"
+                      aria-label="Environment variable value"
+                      bind:value={row.value}
+                    />
+                    <button type="button" class="env-remove" onclick={() => removeEnvRow(idx)} aria-label="Remove variable">
+                      <Icon name="x" size={14} />
+                    </button>
+                  </div>
+                  {#if overrides.envErrors[idx]}
+                    <p class="field-error" role="alert">{overrides.envErrors[idx]}</p>
+                  {/if}
+                {/each}
+                <div>
+                  <Button icon="plus" onclick={addEnvRow}>Add variable</Button>
+                </div>
+              </div>
+            </div>
+          </div>
+        {/if}
+      </div>
     </div>
   {/snippet}
 </ChangeDialog>
 
-<Dialog bind:open={manageOpen} title={managed?.name ?? ""}>
-  {#if managed}
-    <div class="manage">
-      <ContainerTools id={managed.id}/>
-      <p class="meta">{t("apps-manage-meta", { version: managed.version, dataset: managed.dataset })}</p>
-      {#if managed.update}
-        <Row icon="download" title={t("apps-update-to", { version: managed.update })} subtitle={t("apps-update-snapshot")}>
-          {#snippet trailing()}<Button variant="primary" onclick={() => { manageOpen = false; updateOpen = true; }}>{t("apps-update")}</Button>{/snippet}
-        </Row>
-        {#if managed.updateExpansions.length}
-          <div class="info">
-            <span>{t("apps-update-expands")}</span>
-            <ul>{#each managed.updateExpansions as x, i (i)}<li>{describeExpansion(x)}</li>{/each}</ul>
-          </div>
-        {/if}
-      {/if}
-      <div class="buttons">
-        {#if managed.status === "stopped"}
-          <Button icon="power" onclick={() => control("start")}>{t("apps-start")}</Button>
-        {:else}
-          <Button icon="refresh-cw" onclick={() => control("restart")}>{t("apps-restart")}</Button>
-          <Button icon="power" onclick={() => control("stop")}>{t("apps-stop")}</Button>
-        {/if}
-        <Button icon="sliders-horizontal" onclick={startConfigure}>{t("apps-settings")}</Button>
-        <Button icon="scroll-text" onclick={showLogs}>{t("apps-logs")}</Button>
-        <Button variant="destructive" icon="trash-2" onclick={() => { keepData = true; manageOpen = false; removeOpen = true; }}>{t("apps-remove")}</Button>
-      </div>
-    </div>
-  {/if}
-  {#snippet actions()}<Button autofocus onclick={() => (manageOpen = false)}>{t("close")}</Button>{/snippet}
-</Dialog>
-
+<!-- Restore failure dialogs -->
 <Dialog bind:open={failedOpen} title={t("apps-restore-failed-title", { name: failedApp?.name ?? "" })}>
   {#if failedApp}
     <p>{t("apps-restore-failed-because", { name: failedApp.name, reason: failedApp.reason })}</p>
@@ -492,10 +1325,10 @@
       onclick={() => {
         failedOpen = false;
         retryOpen = true;
-      }}>{t("apps-restore-retry-ask")}</Button
-    >
+      }}>{t("apps-restore-retry-ask")}</Button>
   {/snippet}
 </Dialog>
+
 <ChangeDialog
   bind:open={retryOpen}
   title={t("apps-restore-retry-title", { name: failedApp?.name ?? "" })}
@@ -507,102 +1340,515 @@
     onchanged(true);
   }}
 />
+
 <ChangeDialog
   bind:open={controlOpen}
-  title={t(`apps-${action}-title`, { name: managed?.name ?? "" })}
+  title={t(`apps-${action}-title`, { name: selected?.name ?? "" })}
   confirm={t(`apps-${action}`)}
-  done={t(`apps-${action}-done`, { name: managed?.name ?? "" })}
-  request={() => (managed ? { operation: "app-control", params: { id: managed.id, action } } : null)}
+  done={t(`apps-${action}-done`, { name: selected?.name ?? "" })}
+  request={() => (selected ? { operation: "app-control", params: { id: selected.id, action } } : null)}
   ondone={() => onchanged()}
 />
+
 <ChangeDialog
   bind:open={updateOpen}
-  title={t("apps-update-title", { name: managed?.name ?? "" })}
+  title={t("apps-update-title", { name: selected?.name ?? "" })}
   confirm={t("apps-update")}
   confirmFor={(op) => ((op.plan.expansions as unknown[] | undefined)?.length ? t("apps-update-allow") : undefined)}
-  done={t("apps-updated", { name: managed?.name ?? "" })}
-  request={() => (managed ? { operation: "app-update", params: { id: managed.id, acceptPermissions: managed.updateExpansions.length > 0 } } : null)}
+  done={t("apps-updated", { name: selected?.name ?? "" })}
+  request={() =>
+    selected
+      ? { operation: "app-update", params: { id: selected.id, acceptPermissions: selected.updateExpansions.length > 0 } }
+      : null}
   ondone={() => onchanged(true)}
 />
+
 <ChangeDialog
   bind:open={removeOpen}
-  title={t("apps-remove-title", { name: managed?.name ?? "" })}
+  title={t("apps-remove-title", { name: selected?.name ?? "" })}
   confirm={t("apps-remove")}
   destructive
-  done={t("apps-removed", { name: managed?.name ?? "" })}
-  request={() => (managed ? { operation: "app-remove", params: { id: managed.id, keepData } } : null)}
+  done={t("apps-removed", { name: selected?.name ?? "" })}
+  request={() => (selected ? { operation: "app-remove", params: { id: selected.id, keepData } } : null)}
   ondone={() => onchanged()}
 >
   {#snippet form()}
     <div class="line">
-      <span>{t("apps-keep-data")}<span class="hint">{t("apps-keep-data-hint", { dataset: managed?.dataset ?? "" })}</span></span>
+      <span>{t("apps-keep-data")}<span class="hint">{t("apps-keep-data-hint", { dataset: selected?.dataset ?? "" })}</span></span>
       <Switch label={t("apps-keep-data")} bind:checked={keepData} />
     </div>
   {/snippet}
 </ChangeDialog>
 
 <ChangeDialog
-  bind:open={configureOpen}
-  title={t("apps-settings-title", { name: managed?.name ?? "" })}
+  bind:open={configureConfirmOpen}
+  title={t("apps-settings-title", { name: selected?.name ?? "" })}
   confirm={t("apps-settings-confirm")}
-  done={t("apps-settings-done", { name: managed?.name ?? "" })}
+  done={t("apps-settings-done", { name: selected?.name ?? "" })}
   request={configureRequest}
   ondone={() => onchanged()}
->
-  {#snippet form()}
-    <div class="form">
-      {#if !configureDetails}
-        <p class="meta">{t("loading")}</p>
-      {:else}
-        <p class="meta">{t("apps-settings-hint", { dataset: managed?.dataset ?? "" })}</p>
-        {#each configureStorage as s (s.key)}
-          {@const options = sharesFor(s.access)}
-          <SelectField label={s.label} bind:value={configureShares[s.key]} {options} hint={t(s.access === "rw" ? "apps-share-rw" : "apps-share-ro")} />
-        {/each}
-        {#if configureDetails.permissions.gpu === "optional"}
-          <div class="line">
-            <span>{t("apps-gpu")}<span class="hint">{configureDetails.gpuAvailable ? t("apps-gpu-hint") : t("apps-gpu-none")}</span></span>
-            <Switch label={t("apps-gpu")} bind:checked={configureGpu} disabled={!configureDetails.gpuAvailable} />
-          </div>
-        {/if}
-        {#if configureDetails.permissions.coral === "optional"}
-          <div class="line"><span>{t("apps-coral")}</span><Switch label={t("apps-coral")} bind:checked={configureCoral} disabled={!configureDetails.coralAvailable && !configureCoral} /></div>
-        {/if}
-        {#if configureDetails.permissions.macvlan}
-          <TextField label={t("apps-macvlan-address")} bind:value={configureLan} hint={t("apps-macvlan-hint")} />
-        {/if}
-        {#if configureStorage.length === 0 && configureDetails.permissions.gpu !== "optional" && configureDetails.permissions.coral !== "optional" && !configureDetails.permissions.macvlan}
-          <p class="meta">{t("apps-settings-none")}</p>
-        {/if}
-      {/if}
-    </div>
-  {/snippet}
-</ChangeDialog>
+/>
 
 <Dialog bind:open={viewerOpen} title={t("apps-screenshots")} wide>
   {#if chosen && viewing !== null}
-    <img class="large" src={screenshotUrl(chosen.id, viewing)} alt={t("apps-screenshot-n", { n: viewing + 1, name: chosen.name })} />
+    <img
+      class="large"
+      src={screenshotUrl(chosen.id, viewing)}
+      alt={t("apps-screenshot-n", { n: viewing + 1, name: chosen.name })}
+    />
   {/if}
   {#snippet actions()}
     {#if details && viewing !== null && details.screenshots > 1}
       {@const count = details.screenshots}
-      <Button icon="chevron-left" onclick={() => (viewing = ((viewing ?? 0) + count - 1) % count)}>{t("apps-screenshot-previous")}</Button>
-      <Button icon="chevron-right" onclick={() => (viewing = ((viewing ?? 0) + 1) % count)}>{t("apps-screenshot-next")}</Button>
+      <Button icon="chevron-left" onclick={() => (viewing = ((viewing ?? 0) + count - 1) % count)}>
+        {t("apps-screenshot-previous")}
+      </Button>
+      <Button icon="chevron-right" onclick={() => (viewing = ((viewing ?? 0) + 1) % count)}>
+        {t("apps-screenshot-next")}
+      </Button>
     {/if}
     <Button autofocus onclick={() => (viewerOpen = false)}>{t("close")}</Button>
   {/snippet}
 </Dialog>
 
-<Dialog bind:open={logsOpen} title={t("apps-logs-title", { name: managed?.name ?? "" })} wide>
-  <pre class="logs">{logs}</pre>
-  {#snippet actions()}<Button onclick={() => (logsOpen = false)}>{t("close")}</Button>{/snippet}
-</Dialog>
-
-{/key}
 <style>
-  .filters { display: flex; flex-direction: column; gap: var(--enz-space-5); }
-  .search { max-width: 420px; }
-  .chips { display: flex; flex-wrap: wrap; gap: var(--enz-space-3); }
+  /* --- Installed Apps: V1 Clean Tabbed Inspector (Master-Detail Split Workspace) --- */
+  .split-workspace {
+    display: grid;
+    grid-template-columns: 340px minmax(0, 1fr);
+    flex: 1;
+    min-height: 0;
+    height: 100%;
+    overflow: hidden;
+  }
+  .master-pane {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    border-inline-end: var(--enz-stroke-hairline) solid var(--enz-border);
+    background: var(--enz-surface-alt, var(--enz-surface));
+  }
+  .master-header {
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-4);
+    padding: var(--enz-space-7) var(--enz-space-6) var(--enz-space-5);
+    border-bottom: var(--enz-stroke-hairline) solid var(--enz-border);
+  }
+  .master-title-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--enz-space-3);
+  }
+  .workspace-title {
+    margin: 0;
+    font-size: var(--enz-text-title2);
+    font-weight: var(--enz-weight-semibold);
+  }
+  .workspace-sub {
+    margin: 2px 0 0;
+    font-size: var(--enz-text-label);
+    color: var(--enz-text-muted);
+  }
+  .master-links {
+    display: flex;
+    gap: var(--enz-space-2);
+  }
+  .link-pill {
+    border: var(--enz-stroke-hairline) solid var(--enz-border);
+    background: var(--enz-surface);
+    color: var(--enz-text-muted);
+    border-radius: var(--enz-shape-badge);
+    padding: 3px 10px;
+    font: inherit;
+    font-size: var(--enz-text-footnote);
+    cursor: pointer;
+  }
+  .link-pill:hover {
+    background: var(--enz-surface-hover);
+    color: var(--enz-text);
+  }
+  .filter-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--enz-space-2);
+  }
+  .filter-pill {
+    border: 0;
+    background: transparent;
+    color: var(--enz-text-muted);
+    border-radius: var(--enz-shape-badge);
+    padding: 4px 10px;
+    font: inherit;
+    font-size: var(--enz-text-footnote);
+    cursor: pointer;
+  }
+  .filter-pill:hover {
+    background: var(--enz-surface-hover);
+    color: var(--enz-text);
+  }
+  .filter-pill.active {
+    background: var(--enz-sidebar-selected-bg);
+    color: var(--enz-sidebar-selected-ink);
+    font-weight: var(--enz-weight-semibold);
+  }
+  .master-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: var(--enz-space-4);
+  }
+  .app-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-2);
+    outline: none;
+  }
+  .app-row {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--enz-space-4);
+    width: 100%;
+    padding: var(--enz-space-4);
+    border: var(--enz-stroke-hairline) solid transparent;
+    border-radius: var(--enz-shape-card);
+    background: transparent;
+    color: var(--enz-text);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+  .app-row:hover {
+    background: var(--enz-surface-hover);
+  }
+  .app-row.selected {
+    background: var(--enz-surface);
+    border-color: var(--enz-border);
+    box-shadow: var(--enz-elevation-1);
+  }
+  .row-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+    flex: 1;
+  }
+  .row-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--enz-space-2);
+  }
+  .row-name {
+    font-weight: var(--enz-weight-semibold);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .row-meta {
+    font-size: var(--enz-text-footnote);
+    color: var(--enz-text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .row-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--enz-space-2);
+    margin-top: 2px;
+  }
+  .status-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex: none;
+    background: var(--enz-text-muted);
+  }
+  .status-running { background: var(--enz-success, #22c55e); }
+  .status-unhealthy { background: var(--enz-error, #ef4444); }
+  .status-starting { background: var(--enz-accent); }
+  .restore-group {
+    margin-bottom: var(--enz-space-5);
+  }
+  .group-label {
+    font-size: var(--enz-text-footnote);
+    font-weight: var(--enz-weight-semibold);
+    color: var(--enz-text-muted);
+    padding: 0 var(--enz-space-3) var(--enz-space-2);
+  }
+  .empty-rail,
+  .empty-detail {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    gap: var(--enz-space-3);
+    padding: var(--enz-space-12) var(--enz-space-6);
+    color: var(--enz-text-muted);
+  }
+  .empty-title {
+    margin: 0;
+    color: var(--enz-text);
+    font-weight: var(--enz-weight-semibold);
+  }
+
+  /* Detail Inspector */
+  .detail-pane {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
+    padding: var(--enz-space-8) var(--enz-space-10) var(--enz-space-13);
+    gap: var(--enz-space-6);
+  }
+  .mobile-back {
+    display: none;
+  }
+  .detail-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--enz-space-5);
+  }
+  .detail-identity {
+    display: flex;
+    align-items: center;
+    gap: var(--enz-space-5);
+    min-width: 0;
+  }
+  .detail-heading {
+    min-width: 0;
+  }
+  .detail-title-row {
+    display: flex;
+    align-items: center;
+    gap: var(--enz-space-3);
+    flex-wrap: wrap;
+  }
+  .detail-title-row h2 {
+    margin: 0;
+    font-size: var(--enz-text-title2);
+    font-weight: var(--enz-weight-semibold);
+  }
+  .detail-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--enz-space-3);
+  }
+  .update-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--enz-space-5);
+    padding: var(--enz-space-5) var(--enz-space-6);
+    border-radius: var(--enz-shape-card);
+    background: var(--enz-sidebar-selected-bg);
+    color: var(--enz-text);
+  }
+  .update-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .expansion-list {
+    margin: 4px 0 0;
+    padding-inline-start: 18px;
+    font-size: var(--enz-text-footnote);
+  }
+  .tab-bar {
+    display: flex;
+    gap: var(--enz-space-6);
+    border-bottom: var(--enz-stroke-hairline) solid var(--enz-border);
+  }
+  .tab-btn {
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: var(--enz-text-muted);
+    padding: var(--enz-space-3) 2px var(--enz-space-4);
+    font: inherit;
+    font-weight: var(--enz-weight-medium, 500);
+    cursor: pointer;
+    margin-bottom: -1px;
+  }
+  .tab-btn:hover {
+    color: var(--enz-text);
+  }
+  .tab-btn.active {
+    color: var(--enz-accent);
+    border-bottom-color: var(--enz-accent);
+    font-weight: var(--enz-weight-semibold);
+  }
+  .detail-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-8);
+    max-width: 920px;
+  }
+  .inspector-section {
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-4);
+  }
+  .section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--enz-space-4);
+  }
+  .window-pills {
+    display: flex;
+    gap: 4px;
+    background: var(--enz-surface);
+    padding: 3px;
+    border-radius: var(--enz-shape-badge);
+    border: var(--enz-stroke-hairline) solid var(--enz-border);
+  }
+  .win-pill {
+    border: 0;
+    background: transparent;
+    color: var(--enz-text-muted);
+    font: inherit;
+    font-size: var(--enz-text-footnote);
+    padding: 2px 10px;
+    border-radius: var(--enz-shape-badge);
+    cursor: pointer;
+  }
+  .win-pill.active {
+    background: var(--enz-sidebar-selected-bg);
+    color: var(--enz-sidebar-selected-ink);
+    font-weight: var(--enz-weight-semibold);
+  }
+  .metrics-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: var(--enz-space-4);
+  }
+  .metric-card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-3);
+    padding: var(--enz-space-5);
+    border-radius: var(--enz-shape-card);
+    background: var(--enz-surface);
+    border: var(--enz-stroke-hairline) solid var(--enz-border);
+  }
+  .metric-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--enz-space-2);
+  }
+  .metric-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--enz-text-label);
+    color: var(--enz-text-muted);
+  }
+  .metric-value {
+    font-size: var(--enz-text-body);
+    font-weight: var(--enz-weight-semibold);
+    font-variant-numeric: tabular-nums;
+  }
+  .metric-spark {
+    min-height: 36px;
+    display: flex;
+    align-items: center;
+  }
+  .spark-empty {
+    font-size: var(--enz-text-footnote);
+    color: var(--enz-text-muted);
+  }
+  .metric-foot {
+    display: flex;
+    justify-content: space-between;
+    font-size: var(--enz-text-footnote);
+    color: var(--enz-text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .kv-card {
+    display: flex;
+    flex-direction: column;
+    border-radius: var(--enz-shape-card);
+    background: var(--enz-surface);
+    border: var(--enz-stroke-hairline) solid var(--enz-border);
+    overflow: hidden;
+  }
+  .kv-row {
+    display: grid;
+    grid-template-columns: 150px minmax(0, 1fr);
+    align-items: center;
+    gap: var(--enz-space-4);
+    padding: var(--enz-space-4) var(--enz-space-5);
+    border-bottom: var(--enz-stroke-hairline) solid var(--enz-border);
+  }
+  .kv-row:last-child {
+    border-bottom: 0;
+  }
+  .kv-key {
+    font-size: var(--enz-text-label);
+    color: var(--enz-text-muted);
+  }
+  .kv-val {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--enz-space-3);
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .kv-val a {
+    color: var(--enz-accent);
+    text-decoration: none;
+  }
+  .kv-val a:hover {
+    text-decoration: underline;
+  }
+  .copy-btn {
+    border: var(--enz-stroke-hairline) solid var(--enz-border);
+    background: transparent;
+    color: var(--enz-text-muted);
+    border-radius: var(--enz-shape-badge);
+    padding: 2px 8px;
+    font: inherit;
+    font-size: var(--enz-text-footnote);
+    cursor: pointer;
+  }
+  .copy-btn:hover {
+    background: var(--enz-surface-hover);
+    color: var(--enz-text);
+  }
+  .subview-wrap {
+    padding: var(--enz-space-6) var(--enz-space-10) var(--enz-space-13);
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-6);
+    overflow-y: auto;
+    flex: 1;
+  }
+  .subview-bar {
+    display: flex;
+  }
+
+  /* --- App Store: B2 Visual Store Showcase --- */
+  .store-controls {
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-5);
+  }
+  .store-search {
+    max-width: 440px;
+  }
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--enz-space-3);
+  }
   .chip {
     height: 30px;
     padding: 0 var(--enz-space-6);
@@ -615,57 +1861,310 @@
     cursor: pointer;
   }
   .chip:hover { background: var(--enz-surface-hover); }
-  .chip.on { border-color: transparent; background: var(--enz-sidebar-selected-bg); color: var(--enz-sidebar-selected-ink); font-weight: var(--enz-weight-semibold); }
+  .chip.on {
+    border-color: transparent;
+    background: var(--enz-sidebar-selected-bg);
+    color: var(--enz-sidebar-selected-ink);
+    font-weight: var(--enz-weight-semibold);
+  }
+  .spotlight {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(280px, 440px);
+    gap: var(--enz-space-7);
+    align-items: center;
+    padding: var(--enz-space-7);
+    border-radius: var(--enz-shape-dialog);
+    background: var(--enz-surface);
+    border: var(--enz-stroke-hairline) solid var(--enz-border);
+  }
+  .spotlight-copy {
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-4);
+  }
+  .spotlight-eyebrow {
+    font-size: var(--enz-text-footnote);
+    font-weight: var(--enz-weight-semibold);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--enz-accent);
+  }
+  .spotlight-title {
+    display: flex;
+    align-items: center;
+    gap: var(--enz-space-4);
+  }
+  .spotlight-title h2 {
+    margin: 0;
+    font-size: var(--enz-text-title2);
+    font-weight: var(--enz-weight-semibold);
+  }
+  .spotlight-summary {
+    margin: 0;
+    color: var(--enz-text-muted);
+    line-height: 1.5;
+  }
+  .spotlight-actions {
+    display: flex;
+    gap: var(--enz-space-3);
+    margin-top: var(--enz-space-2);
+  }
+  .spotlight-media {
+    padding: 0;
+    border: var(--enz-stroke-hairline) solid var(--enz-border);
+    border-radius: var(--enz-shape-card);
+    overflow: hidden;
+    aspect-ratio: 16 / 9;
+    background: var(--enz-surface-alt, var(--enz-surface));
+    cursor: pointer;
+  }
+  .spotlight-media img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .store-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: var(--enz-space-6);
+  }
+  .store-card {
+    display: flex;
+    flex-direction: column;
+    padding: 0;
+    border: var(--enz-stroke-hairline) solid var(--enz-border);
+    border-radius: var(--enz-shape-card);
+    background: var(--enz-surface);
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    overflow: hidden;
+    cursor: pointer;
+    transition: background var(--enz-motion-fast, 120ms) ease;
+  }
+  .store-card:hover {
+    background: var(--enz-surface-hover);
+  }
+  .store-card:focus-visible {
+    outline: var(--enz-stroke-focus-ring) solid var(--enz-focus-ring);
+  }
+  .store-thumb {
+    position: relative;
+    aspect-ratio: 16 / 9;
+    width: 100%;
+    background: linear-gradient(135deg, var(--enz-surface-alt, var(--enz-overlay-hover)), var(--enz-sidebar-selected-bg));
+    overflow: hidden;
+  }
+  .store-thumb img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .shot-fallback {
+    display: grid;
+    place-items: center;
+    width: 100%;
+    height: 100%;
+  }
+  .thumb-icon {
+    position: absolute;
+    left: var(--enz-space-4);
+    bottom: var(--enz-space-3);
+    border-radius: 10px;
+    box-shadow: var(--enz-elevation-2);
+  }
+  .store-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-2);
+    padding: var(--enz-space-5);
+    flex: 1;
+  }
+  .store-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--enz-space-2);
+  }
+  .name { font-weight: var(--enz-weight-semibold); }
+  .summary { color: var(--enz-text-muted); font-size: var(--enz-text-label); line-height: 1.4; }
+  .badges { display: flex; flex-wrap: wrap; gap: var(--enz-space-2); margin-top: auto; padding-top: var(--enz-space-2); }
   .category { font-size: var(--enz-text-label); color: var(--enz-text-muted); line-height: 20px; }
+
+  /* --- Tidy Aligned Install & Advanced Settings Form --- */
+  .install-form {
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-6);
+    color: var(--enz-text);
+  }
+  .aligned-grid {
+    display: grid;
+    grid-template-columns: 200px minmax(0, 1fr);
+    gap: var(--enz-space-5) var(--enz-space-6);
+    align-items: start;
+  }
+  .field-label {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding-top: 7px;
+    font-size: var(--enz-text-label);
+    font-weight: var(--enz-weight-medium, 500);
+    color: var(--enz-text);
+  }
+  .field-control {
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-2);
+    min-width: 0;
+  }
+  .switch-cell {
+    padding-top: 6px;
+    align-items: flex-start;
+  }
+  .grid-input {
+    width: 100%;
+    box-sizing: border-box;
+    height: 36px;
+    padding: 0 var(--enz-space-4);
+    border: var(--enz-stroke-hairline) solid var(--enz-field-border, var(--enz-border));
+    border-radius: var(--enz-shape-field, 8px);
+    background: var(--enz-field-bg, var(--enz-surface));
+    color: var(--enz-text);
+    font: inherit;
+    font-size: var(--enz-text-label);
+  }
+  .grid-input:focus {
+    outline: var(--enz-stroke-focus-ring) solid var(--enz-focus-ring);
+    outline-offset: -1px;
+  }
+  .grid-input.invalid {
+    border-color: var(--enz-error);
+  }
+  .field-error {
+    margin: 0;
+    font-size: var(--enz-text-footnote);
+    color: var(--enz-error);
+  }
+  .advanced-box {
+    border: var(--enz-stroke-hairline) solid var(--enz-border);
+    border-radius: var(--enz-shape-card);
+    overflow: hidden;
+    background: var(--enz-surface);
+  }
+  .advanced-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    padding: var(--enz-space-4) var(--enz-space-5);
+    border: 0;
+    background: transparent;
+    color: var(--enz-text);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+  .advanced-toggle:hover {
+    background: var(--enz-surface-hover);
+  }
+  .advanced-toggle > span {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .advanced-body {
+    padding: var(--enz-space-5);
+    border-top: var(--enz-stroke-hairline) solid var(--enz-border);
+  }
+  .env-col {
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-3);
+  }
+  .env-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) 32px;
+    gap: var(--enz-space-2);
+    align-items: center;
+  }
+  .env-remove {
+    display: inline-grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    border: var(--enz-stroke-hairline) solid var(--enz-border);
+    border-radius: var(--enz-shape-field, 8px);
+    background: transparent;
+    color: var(--enz-text-muted);
+    cursor: pointer;
+  }
+  .env-remove:hover {
+    color: var(--enz-error);
+    background: var(--enz-surface-hover);
+  }
+
+  /* Shared dialog / detail styles */
+  .mono { font-family: var(--enz-font-mono); }
   .shots { display: flex; gap: var(--enz-space-4); overflow-x: auto; scroll-snap-type: x mandatory; padding-bottom: var(--enz-space-2); }
   .shot { flex: none; padding: 0; border: 0; border-radius: var(--enz-shape-card); overflow: hidden; background: var(--enz-surface-alt); cursor: zoom-in; scroll-snap-align: start; }
   .shot:only-child { flex: 1; }
   .shot img { display: block; height: 220px; width: auto; max-width: 520px; object-fit: cover; }
   .shot:only-child img { width: 100%; max-width: none; height: auto; max-height: 360px; object-fit: contain; }
   .large { display: block; width: 100%; height: auto; max-height: 70vh; object-fit: contain; border-radius: var(--enz-shape-card); }
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: var(--enz-space-6); }
-  .card {
-    display: flex;
-    gap: var(--enz-space-5);
-    align-items: flex-start;
-    padding: var(--enz-space-6);
-    border: 0;
-    border-radius: var(--enz-shape-card);
-    background: var(--enz-surface);
-    color: inherit;
-    font: inherit;
-    text-align: start;
-    cursor: pointer;
-  }
-  .card:hover { background: var(--enz-surface-hover); }
-  .card:focus-visible { outline: var(--enz-stroke-focus-ring) solid var(--enz-focus-ring); }
-  .text { display: flex; flex-direction: column; gap: var(--enz-space-2); min-width: 0; }
-  .name { font-weight: var(--enz-weight-semibold); }
-  .summary { color: var(--enz-text-muted); font-size: var(--enz-text-label); }
-  .badges { display: flex; flex-wrap: wrap; gap: var(--enz-space-2); margin-top: var(--enz-space-1); }
   .details { display: flex; flex-direction: column; gap: var(--enz-space-5); color: var(--enz-text); }
   .details p { margin: 0; }
   .head { display: flex; gap: var(--enz-space-5); align-items: center; }
   .head h2 { margin: 0 0 var(--enz-space-1); font-size: var(--enz-text-title3); font-weight: var(--enz-weight-semibold); }
   .head .meta { margin: 0; }
-  .meta { color: var(--enz-text-muted); font-size: var(--enz-text-label); }
-  h3 { margin: 0; font-size: var(--enz-text-footnote); font-weight: var(--enz-weight-semibold); color: var(--enz-text-muted); }
+  .meta { color: var(--enz-text-muted); font-size: var(--enz-text-label); margin: 0; }
+  h3 { margin: 0; font-size: var(--enz-text-footnote); font-weight: var(--enz-weight-semibold); color: var(--enz-text-muted); text-transform: uppercase; letter-spacing: 0.03em; }
   ul { margin: 0; padding-inline-start: var(--enz-space-8); display: flex; flex-direction: column; gap: var(--enz-space-2); }
   .info { margin: 0; padding: var(--enz-space-4) var(--enz-space-5); border-radius: var(--enz-shape-row); background: var(--enz-overlay-hover); color: var(--enz-text); }
-  .info ul { margin: var(--enz-space-2) 0 0; }
   .details a { color: var(--enz-accent); }
   .form { display: flex; flex-direction: column; gap: var(--enz-space-6); color: var(--enz-text); }
   .line { display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-6); color: var(--enz-text); }
   .line > span { display: flex; flex-direction: column; gap: var(--enz-space-1); }
-  .hint { font-size: var(--enz-text-footnote); color: var(--enz-text-muted); }
+  .hint { font-size: var(--enz-text-footnote); color: var(--enz-text-muted); font-weight: 400; }
   .error { margin: 0; color: var(--enz-error); }
   .hint-line { margin: var(--enz-space-3) 0 0; color: var(--enz-text-muted); }
   .technical { margin-top: var(--enz-space-5); color: var(--enz-text-muted); }
   .technical summary { cursor: pointer; }
   .technical p { margin: var(--enz-space-3) 0 0; font-family: var(--enz-font-mono); font-size: var(--enz-text-label); overflow-wrap: anywhere; white-space: pre-wrap; }
-  .manage { display: flex; flex-direction: column; gap: var(--enz-space-5); color: var(--enz-text); }
-  .manage p { margin: 0; }
-  .manage :global(.row) { padding-inline: 0; }
-  .buttons { display: flex; flex-wrap: wrap; gap: var(--enz-space-3); }
-  .logs { margin: 0; max-height: 60vh; overflow: auto; padding: var(--enz-space-5); border-radius: var(--enz-shape-row); background: var(--enz-surface); color: var(--enz-text); font-size: var(--enz-text-label); white-space: pre-wrap; word-break: break-all; }
+  .logs { margin: 0; max-height: 55vh; overflow: auto; padding: var(--enz-space-5); border-radius: var(--enz-shape-row); background: var(--enz-surface); border: var(--enz-stroke-hairline) solid var(--enz-border); color: var(--enz-text); font-size: var(--enz-text-label); white-space: pre-wrap; word-break: break-all; }
+
+  @media (max-width: 860px) {
+    .split-workspace {
+      grid-template-columns: 1fr;
+    }
+    .split-workspace:not(.mobile-detail) .detail-pane {
+      display: none;
+    }
+    .split-workspace.mobile-detail .master-pane {
+      display: none;
+    }
+    .mobile-back {
+      display: flex;
+    }
+    .detail-pane {
+      padding: var(--enz-space-5) var(--enz-space-5) var(--enz-space-11);
+    }
+    .spotlight {
+      grid-template-columns: 1fr;
+    }
+    .aligned-grid {
+      grid-template-columns: 1fr;
+      gap: var(--enz-space-2);
+    }
+    .field-label {
+      padding-top: var(--enz-space-3);
+    }
+    .kv-row {
+      grid-template-columns: 1fr;
+      gap: 4px;
+    }
+  }
 </style>

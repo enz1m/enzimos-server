@@ -8,6 +8,7 @@
     actions,
     dismissible = true,
     wide = false,
+    size,
     heading,
   }: {
     open?: boolean;
@@ -18,6 +19,8 @@
     dismissible?: boolean;
     /** The medium width, for reviews with lists. */
     wide?: boolean;
+    /** Optional explicit width: sm (default), md (wide), or lg (740px). */
+    size?: "sm" | "md" | "lg";
     /** Replaces the plain title, such as with an app's tile beside it. */
     heading?: Snippet;
   } = $props();
@@ -36,7 +39,8 @@
 
 <dialog
   bind:this={element}
-  class:wide
+  class:wide={wide || size === "md"}
+  class:large={size === "lg"}
   onclose={() => (open = false)}
   oncancel={(e) => {
     if (!dismissible) e.preventDefault();
@@ -59,6 +63,7 @@
     box-shadow: var(--enz-elevation-4);
   }
   dialog.wide { width: min(var(--enz-dialog-width-md, 460px), calc(100vw - 32px)); }
+  dialog.large { width: min(740px, calc(100vw - 32px)); }
   .heading { margin: 0 0 var(--enz-space-6); }
   .heading :global(h2) { margin: 0; }
   dialog::backdrop { background: var(--enz-overlay); }

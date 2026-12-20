@@ -74,16 +74,36 @@ pub(crate) fn read(db: &Connection, resource: &str, now: i64, window: &str) -> R
 #[derive(serde::Deserialize)]
 pub struct Window {
     window: String,
+    #[serde(default)]
+    resource: Option<String>,
 }
+
+fn validate_resource(resource: Option<&str>) -> Result<String> {
+    match resource {
+        None | Some("system") => Ok("system".into()),
+        Some(r) => {
+            let ok = r.strip_prefix("app:").is_some_and(|id| {
+                !id.is_empty()
+                    && id.len() <= 32
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            });
+            if ok { Ok(r.into()) } else { Err(invalid()) }
+        }
+    }
+}
+
 pub async fn query(
     State(state): State<AppState>,
     _: Admin,
     Query(q): Query<Window>,
 ) -> Result<Json<Value>> {
+    let resource = validate_resource(q.resource.as_deref())?;
     let now = state.now();
     state
         .store
-        .run(move |db| read(db, "system", now, &q.window))
+        .run(move |db| read(db, &resource, now, &q.window))
         .await
         .map(Json)
 }
@@ -125,6 +145,55 @@ pub async fn hardware(
     }
     result.map(Json)
 }
+async fn save_apps(state: &AppState) {
+    let Ok(Value::Array(rows)) = state
+        .system
+        .call(Call::Query {
+            name: "app-usage".into(),
+            params: json!({}),
+        })
+        .await
+    else {
+        return;
+    };
+    let mut by_app: BTreeMap<String, Values> = BTreeMap::new();
+    for row in rows {
+        let Some(app) = row["app"].as_str() else {
+            continue;
+        };
+        let entry = by_app.entry(format!("app:{app}")).or_default();
+        for (field, metric) in [
+            ("cpuPercent", "CPU %"),
+            ("memoryBytes", "RAM B"),
+            ("memoryLimitBytes", "RAM capacity B"),
+            ("netRxBytes", "Net RX B"),
+            ("netTxBytes", "Net TX B"),
+            ("blockReadBytes", "Disk Read B"),
+            ("blockWriteBytes", "Disk Write B"),
+        ] {
+            if let Some(v) = row[field].as_f64() {
+                *entry.entry(metric.into()).or_default() += v;
+            }
+        }
+    }
+    if by_app.is_empty() {
+        return;
+    }
+    let now = state.now();
+    if let Err(e) = state
+        .store
+        .run(move |db| {
+            for (resource, values) in by_app {
+                record(db, &resource, now, values)?;
+            }
+            Ok(())
+        })
+        .await
+    {
+        tracing::warn!("app history sample: {e:?}");
+    }
+}
+
 async fn save(state: &AppState, v: Values) {
     let now = state.now();
     if let Err(e) = state
@@ -258,6 +327,7 @@ impl Collector {
                     }
                 }
                 save(&state, values).await;
+                save_apps(&state).await;
             });
         }
         self.count = 0;
@@ -314,5 +384,37 @@ mod tests {
             4
         );
         assert!(read(&db, "system", 0, "1y").is_err());
+    }
+
+    #[test]
+    fn app_history_resource_validation_and_query() {
+        assert_eq!(validate_resource(None).unwrap(), "system");
+        assert_eq!(validate_resource(Some("system")).unwrap(), "system");
+        assert_eq!(
+            validate_resource(Some("app:jellyfin")).unwrap(),
+            "app:jellyfin"
+        );
+        assert!(validate_resource(Some("app:")).is_err());
+        assert!(validate_resource(Some("app:Bad_Id")).is_err());
+        assert!(validate_resource(Some("other:jellyfin")).is_err());
+
+        let mut db = Connection::open_in_memory().unwrap();
+        let base = 2 * DAY;
+        for step in 0..6 {
+            record(
+                &mut db,
+                "app:jellyfin",
+                base + step * 300,
+                Values::from([
+                    ("CPU %".into(), 10.0 + step as f64),
+                    ("RAM B".into(), 1_000_000_000.0),
+                ]),
+            )
+            .unwrap();
+        }
+        let v = read(&db, "app:jellyfin", base + 6 * 300, "24h").unwrap();
+        let samples = v["samples"].as_array().unwrap();
+        assert!(!samples.is_empty());
+        assert_eq!(v["latest"]["RAM B"], 1_000_000_000.0);
     }
 }

@@ -47,6 +47,10 @@ pub struct Install {
     /// loopback when the administrator closed the plain web ports and the
     /// app is reached through its HTTPS name.
     pub web_loopback: bool,
+    /// Validated administrator environment overrides applied to the primary service.
+    pub env_overrides: BTreeMap<String, String>,
+    /// Optional administrator memory cap override (MiB) for the primary service.
+    pub memory_mb: Option<u64>,
 }
 
 fn app_ai(install: &Install) -> bool {
@@ -142,6 +146,17 @@ pub fn render(app: &App, install: &Install) -> Result<Value, String> {
         for (key, value) in &service.environment {
             environment.insert(key.clone(), substitute(value, install)?.into());
         }
+        let is_primary = app
+            .web
+            .as_ref()
+            .map(|w| w.service.as_str())
+            .or_else(|| app.services.keys().next().map(String::as_str))
+            == Some(name.as_str());
+        if is_primary {
+            for (key, value) in &install.env_overrides {
+                environment.insert(key.clone(), crate::custom::dollar(value).into());
+            }
+        }
         if !environment.is_empty() {
             s.insert("environment".into(), Value::Object(environment));
         }
@@ -230,7 +245,14 @@ pub fn render(app: &App, install: &Install) -> Result<Value, String> {
         if !devices.is_empty() {
             s.insert("devices".into(), Value::Array(devices));
         }
-        if let Some(mb) = service.memory_mb {
+        let mem = if is_primary {
+            install
+                .memory_mb
+                .or_else(|| service.memory_mb.map(u64::from))
+        } else {
+            service.memory_mb.map(u64::from)
+        };
+        if let Some(mb) = mem {
             s.insert("mem_limit".into(), format!("{mb}m").into());
         }
         if let Some(mb) = service.shm_mb {

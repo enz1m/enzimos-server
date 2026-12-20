@@ -2,7 +2,7 @@
 //! the server before installing; and what a rendered compose file may
 //! contain, checked by the server before running it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
@@ -447,6 +447,105 @@ pub fn check_rendered(app: &App, compose: &Value, allowed_paths: &[String]) -> V
     problems
 }
 
+/// Ports reserved by the host OS or server.
+pub const RESERVED_PORTS: &[u16] = &[22, 53, 80, 139, 443, 445, 2049, 5353, 8443];
+
+/// Environment variable names that may never be overridden by an install form
+/// because they affect dynamic linking, process identity, or container tooling.
+const FORBIDDEN_ENV_KEYS: &[&str] = &[
+    "PATH",
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "DOCKER_HOST",
+    "HOME",
+    "USER",
+    "UID",
+    "GID",
+    "PUID",
+    "PGID",
+    "AI_TOKEN",
+    "AI_URL",
+];
+
+fn valid_env_key(key: &str) -> bool {
+    let mut bytes = key.bytes();
+    matches!(bytes.next(), Some(b'A'..=b'Z'))
+        && key.len() <= 64
+        && bytes.all(|b| matches!(b, b'A'..=b'Z' | b'0'..=b'9' | b'_'))
+}
+
+/// Validates administrator-supplied install overrides (port, environment variables,
+/// memory cap) against sandbox policy rules so overrides cannot bypass isolation.
+pub fn check_install_overrides(
+    app: &App,
+    web_port: Option<u16>,
+    taken_ports: &[u16],
+    env_overrides: &BTreeMap<String, String>,
+    memory_mb: Option<u64>,
+    max_memory_mb: u64,
+) -> Result<(), String> {
+    if let Some(port) = web_port {
+        if port < 1024 {
+            return Err(format!("web port {port} must be 1024 or higher"));
+        }
+        if RESERVED_PORTS.contains(&port) {
+            return Err(format!("web port {port} is reserved by the server"));
+        }
+        if let Some(mapping) = app.network.lan_ports.iter().find(|p| p.port == port) {
+            return Err(format!(
+                "web port {port} is already mapped to {}",
+                mapping.purpose
+            ));
+        }
+        if taken_ports.contains(&port) {
+            return Err(format!("web port {port} is already in use by another app"));
+        }
+    }
+
+    if env_overrides.len() > 32 {
+        return Err("at most 32 environment overrides are allowed".into());
+    }
+
+    // Collect template-managed keys (secrets, service links, AI credentials) so
+    // overrides cannot clobber generated credentials or internal service wiring.
+    let mut protected_keys = BTreeSet::new();
+    for service in app.services.values() {
+        for (k, v) in &service.environment {
+            if v.contains("{{secret:") || v.contains("{{service:") || v.contains("{{ai_") {
+                protected_keys.insert(k.as_str());
+            }
+        }
+    }
+
+    for (key, value) in env_overrides {
+        if !valid_env_key(key) {
+            return Err(format!("invalid environment variable name '{key}'"));
+        }
+        if FORBIDDEN_ENV_KEYS.contains(&key.as_str()) {
+            return Err(format!("environment variable '{key}' cannot be overridden"));
+        }
+        if protected_keys.contains(key.as_str()) {
+            return Err(format!(
+                "environment variable '{key}' is managed by the app template"
+            ));
+        }
+        if value.len() > 2048 || value.bytes().any(|b| b == 0 || b == b'\n' || b == b'\r') {
+            return Err(format!("invalid value for environment variable '{key}'"));
+        }
+    }
+
+    if let Some(mb) = memory_mb {
+        let ceiling = max_memory_mb.max(64);
+        if mb < 64 || mb > ceiling {
+            return Err(format!(
+                "memory limit {mb} MB must be between 64 MB and {ceiling} MB"
+            ));
+        }
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -481,5 +580,57 @@ mod tests {
         assert!(placeholders("{{home}}").is_err());
         assert!(placeholders("{{secret:../x}}").is_err());
         assert!(placeholders("{{time_zone").is_err());
+    }
+
+    #[test]
+    fn web_port_cannot_replace_a_lan_mapping() {
+        let app = crate::parse(include_str!("../../../catalogue/gitea/app.toml")).unwrap();
+        let error = check_install_overrides(&app, Some(2222), &[], &BTreeMap::new(), None, 65536)
+            .unwrap_err();
+        assert!(error.contains("Git over SSH"));
+    }
+
+    #[test]
+    fn install_overrides_validation() {
+        let app = crate::parse(include_str!("../../../catalogue/immich/app.toml")).unwrap();
+        let good_env = BTreeMap::from([
+            ("IMMICH_LOG_LEVEL".to_owned(), "log".to_owned()),
+            ("TZ".to_owned(), "Europe/Dublin".to_owned()),
+        ]);
+        assert!(
+            check_install_overrides(&app, Some(2285), &[8096], &good_env, Some(4096), 16384)
+                .is_ok()
+        );
+
+        // Privileged or conflicting port rejected
+        assert!(
+            check_install_overrides(&app, Some(80), &[], &BTreeMap::new(), None, 16384).is_err()
+        );
+        for port in [5353, 8443] {
+            assert!(
+                check_install_overrides(&app, Some(port), &[], &BTreeMap::new(), None, 16384)
+                    .is_err()
+            );
+        }
+        assert!(
+            check_install_overrides(&app, Some(8096), &[8096], &BTreeMap::new(), None, 16384)
+                .is_err()
+        );
+
+        // Forbidden or template-managed secret env keys rejected
+        let bad_ld = BTreeMap::from([("LD_PRELOAD".to_owned(), "/tmp/x.so".to_owned())]);
+        assert!(check_install_overrides(&app, None, &[], &bad_ld, None, 16384).is_err());
+        let bad_secret = BTreeMap::from([("DB_PASSWORD".to_owned(), "override".to_owned())]);
+        assert!(check_install_overrides(&app, None, &[], &bad_secret, None, 16384).is_err());
+        let bad_newline = BTreeMap::from([("LOG_LEVEL".to_owned(), "info\nBAD=1".to_owned())]);
+        assert!(check_install_overrides(&app, None, &[], &bad_newline, None, 16384).is_err());
+
+        // Out-of-bounds memory cap rejected
+        assert!(
+            check_install_overrides(&app, None, &[], &BTreeMap::new(), Some(16), 16384).is_err()
+        );
+        assert!(
+            check_install_overrides(&app, None, &[], &BTreeMap::new(), Some(65536), 16384).is_err()
+        );
     }
 }

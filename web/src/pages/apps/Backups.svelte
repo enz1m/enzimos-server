@@ -18,8 +18,9 @@
   type Job = { id: string; item: string; phase: string; bytes: number; done: boolean };
   type Definition = { stack: Stack; secrets: Record<string,Record<string,string>> };
   type Plan = { operation: string; params: Record<string, unknown> };
-  let { homes = [], catalogue, onnavigate, onchanged, onreview }: {
+  let { homes = [], source, catalogue, onnavigate, onchanged, onreview }: {
     homes?: Home[];
+    source?: string;
     catalogue: { id: string; name: string }[];
     onnavigate?: (page: string) => void; onchanged: () => void; onreview: (definition: Definition) => void;
   } = $props();
@@ -71,7 +72,7 @@
   });
   async function load() {
     inventory = await send<Inventory>("list");
-    item ||= items[0] ?? "";
+    item ||= source ?? items[0] ?? "";
     target ||= inventory.targets[0] ?? "";
     pool ||= inventory.pools[0] ?? "";
   }
@@ -150,7 +151,7 @@
   <Section title={t("app-backup-title")} description={t("app-backup-description")}>
     <div class="form">
       <div class="grid">
-        <SelectField label={t("app-backup-source")} bind:value={item} options={sources(items)} />
+        <SelectField label={t("app-backup-source")} bind:value={item} options={sources(source ? [source] : items)} />
         <SelectField label={t("app-backup-target")} bind:value={target} options={names(inventory.targets)} />
       </div>
       {#if !inventory.targets.length}<p>{t("app-backup-no-target")}</p>{/if}
@@ -192,7 +193,7 @@
       <TextField label={t("app-backup-foreign-key")} bind:value={key} type="password" autocomplete="off" />
       {#if unreadable}<p>{t("app-backup-unreadable", {count: unreadable})}</p>{/if}
     </div>
-    {#each points as point (point.id)}
+    {#each points.filter(point => !source || point.item === source) as point (point.id)}
       <Row icon="archive" title={label(point.item)} subtitle={time(point.at) + " · " + t(point.scheduled ? "app-backup-automatic" : "app-backup-manual")}>
         {#snippet trailing()}<Button disabled={busy || active} onclick={() => review(point)}>{t("app-backup-restore")}</Button>{/snippet}
       </Row>

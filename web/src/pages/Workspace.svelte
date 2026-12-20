@@ -33,9 +33,11 @@
     loadApps = api.apps,
     loadAppDetails = api.appDetails,
     loadAppLogs = api.appLogs,
+    loadAppHistory = api.appHistory,
     loadRestore = api.restoreStatus,
     showRestoreFailure,
     showApp,
+    installApp,
     manageApp,
     openUser,
     openShare,
@@ -56,9 +58,11 @@
     loadApps?: (refresh?: boolean) => Promise<AppsOverview>;
     loadAppDetails?: (id: string) => Promise<AppDetails>;
     loadAppLogs?: (id: string) => Promise<{ logs: string }>;
+    loadAppHistory?: (id: string, window?: string) => Promise<import("../lib/api/client").HistoryReply>;
     loadRestore?: () => Promise<{ phase: string; apps: Record<string, string> } | null>;
     showRestoreFailure?: string;
     showApp?: string;
+    installApp?: string;
     manageApp?: string;
     openUser?: string;
     openShare?: string;
@@ -121,7 +125,7 @@
   });
   $effect(() => {
     // The first visit fetches the catalogue; later ones use the last one.
-    if (page === "apps") refreshApps(untrack(() => apps === null));
+    if (page === "apps" || page === "app-store") refreshApps(untrack(() => apps === null));
   });
 </script>
 
@@ -141,9 +145,9 @@
   <Users {account} admin {accounts} shares={storage?.shares ?? []} onchanged={() => { refresh(); onaccount?.(); }} open={openUser} />
 {:else if !storage}
   <p class="loading">{t("loading")}</p>
-{:else if page === "apps"}
+{:else if page === "apps" || page === "app-store"}
   {#if apps}
-    <Apps {apps} {storage} onchanged={(fresh) => { refresh(); refreshApps(fresh); }} loadDetails={loadAppDetails} loadLogs={loadAppLogs} {loadRestore} {showRestoreFailure} show={showApp} manageId={manageApp} {onnavigate} />
+    <Apps mode={page === "app-store" ? "store" : "installed"} {apps} {storage} onchanged={(fresh) => { refresh(); refreshApps(fresh); }} loadDetails={loadAppDetails} loadLogs={loadAppLogs} loadHistory={loadAppHistory} {loadRestore} {showRestoreFailure} show={showApp} installId={installApp} manageId={manageApp} {onnavigate} />
   {:else if appsError}
     <Section>
       <Row icon="triangle-alert" title={t("catalogue-unavailable")} subtitle={appsError}>

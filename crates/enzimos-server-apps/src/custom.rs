@@ -337,7 +337,7 @@ impl Stack {
     }
 }
 
-fn dollar(value: &str) -> String {
+pub(crate) fn dollar(value: &str) -> String {
     value.replace('$', "$$")
 }
 

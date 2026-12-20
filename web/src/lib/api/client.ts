@@ -112,7 +112,25 @@ export type Provider = {
   links: { subject: string; account: string }[];
 };
 
-export type AppSample = { app:string; service:string; container:string; cpuPercent:number|null; memoryBytes:number|null };
+export type AppSample = {
+  app: string;
+  service: string;
+  container: string;
+  cpuPercent: number | null;
+  memoryBytes: number | null;
+  memoryLimitBytes?: number | null;
+  netRxBytes?: number | null;
+  netTxBytes?: number | null;
+  blockReadBytes?: number | null;
+  blockWriteBytes?: number | null;
+};
+
+export type HistorySample = { at: number } & Record<string, number>;
+export type HistoryReply = {
+  window: string;
+  samples: HistorySample[];
+  latest: HistorySample | null;
+};
 
 // Both inventories take the same non-blocking lock on the server. A page
 // change can start both reads together, or overlap a previous page's read.
@@ -165,6 +183,8 @@ export const api = {
   smartSettings: () => request<SmartSettings>("GET", "/storage/smart-settings"),
   burnIns: () => request<BurnIn[]>("GET", "/storage/burn-ins"),
   appUsage: () => request<AppSample[]>("GET", "/apps/usage"),
+  appHistory: (id: string, window = "24h") =>
+    request<HistoryReply>("GET", `/history?window=${encodeURIComponent(window)}&resource=${encodeURIComponent("app:" + id)}`),
   runningApps: () => request<RunningApp[]>("GET", "/apps/running"),
   /** How the apps from a restored settings backup are coming back; null when none was restored. */
   restoreStatus: () => request<{ phase: string; apps: Record<string, string> } | null>("GET", "/settings/restore-status"),

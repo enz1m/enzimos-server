@@ -148,7 +148,7 @@
   const bootOff: BootSecurity = { ...bootOn, secureBoot: false, lockdown: "none" };
   // The screen is chosen once, from the address.
   const initial = untrack(() => screen);
-  let page = $state(["pools", "shares", "import", "snapshots", "users", "settings", "apps", "devices", "servers", "vms", "files", "notifications"].includes(initial) ? initial : "overview");
+  let page = $state(["pools", "shares", "import", "snapshots", "users", "settings", "apps", "app-store", "devices", "servers", "vms", "files", "notifications"].includes(initial) ? initial : "overview");
   // "account" and "share-…" show a member's view of their own account; "disks" the pools page's disks.
   const member = initial === "account" || initial.startsWith("share-");
   const diskScreens = ["disks", "disk-details", "disk-burn-in", "disk-erase", "erase-review"];
@@ -204,7 +204,23 @@
             : initial === "import-real"
               ? realImports()
               : plainStorage;
-  if (initial === "apps-store" || initial === "app-details" || initial === "app-manage" || initial === "apps-restored" || initial === "apps-restore-failed") page = "apps";
+  if (initial === "apps-store" || initial === "app-details" || initial === "app-install") page = "app-store";
+  if (initial === "app-manage" || initial === "apps-restored" || initial === "apps-restore-failed") page = "apps";
+  const demoAppHistory = async (id: string, win = "24h") => {
+    const base = now - 86400;
+    const seed = id === "jellyfin" ? 1 : id === "immich" ? 2 : id === "vaultwarden" ? 3 : 4;
+    const samples = Array.from({ length: 36 }, (_, i) => ({
+      at: base + i * 2400,
+      "CPU %": Number((seed * 4.5 + Math.sin(i * 0.45 + seed) * 6 + (i % 5 === 0 ? 9 : 2)).toFixed(1)),
+      "RAM B": Math.round((seed * 320 + 260 + Math.cos(i * 0.3) * 45) * 1024 * 1024),
+      "RAM capacity B": 4 * 1024 * 1024 * 1024,
+      "Net RX B": Math.round((seed * 18 + Math.abs(Math.sin(i * 0.5)) * 42) * 1024 * 1024),
+      "Net TX B": Math.round((seed * 6 + Math.abs(Math.cos(i * 0.4)) * 14) * 1024 * 1024),
+      "Disk Read B": Math.round((seed * 12 + (i % 7) * 8) * 1024 * 1024),
+      "Disk Write B": Math.round((seed * 4 + (i % 4) * 5) * 1024 * 1024),
+    }));
+    return { window: win, samples, latest: samples.at(-1) ?? null };
+  };
   if (initial === "user-dialog" || initial === "users-many") page = "users";
   if (initial === "nfs-share" || initial === "tm-share" || initial === "shares-many") page = "shares";
   const demoAccounts =
@@ -317,7 +333,7 @@
 {:else if screen === "code"}
   <Login server="tower" pendingToken="demo" onsignedin={() => {}} />
 {:else}
-  <AppShell flush={page === "shares" || (page === "users" && !member) || page === "pools"} wide={page === "overview" || page === "notifications"}>
+  <AppShell flush={page === "shares" || (page === "users" && !member) || page === "pools" || page === "apps"} wide={page === "overview" || page === "notifications"}>
     {#snippet sidebar()}
       <Sidebar title="tower" groups={navigation(!member)} bind:selected={page} />
     {/snippet}
@@ -382,7 +398,7 @@
         onnavigate={(next) => { poolTab = next === "disks" ? "disks" : "pools"; page = next === "disks" ? "pools" : next; }}
       />
     {:else}
-      <Workspace {page} account={demoAccounts[0]} {poolTab} {poolPreview} {diskPreview} server="tower" loadStorage={async () => demoStorage} loadAccounts={async () => demoAccounts} loadSnapshots={async () => snapshots} loadSettings={async () => ({ timeZone: "Europe/Dublin", timeZones: ["America/New_York", "Europe/Dublin", "UTC"], bootSecurity: initial === "settings-boot-off" ? bootOff : bootOn })} showApp={initial === "app-details" ? (new URLSearchParams(location.search).get("app") ?? "immich") : undefined} manageApp={initial === "app-manage" ? "jellyfin" : undefined} openUser={initial === "user-dialog" ? "ben" : undefined} openShare={initial === "nfs-share" ? "media" : initial === "tm-share" ? "photos" : undefined} loadApps={async () => (initial === "apps-store" || initial === "app-review" || initial === "app-details" ? { ...demoApps, installed: [] } : demoApps)} loadAppDetails={async (id) => { const found = demoApps.catalogue.find((a) => a.id === id); return found && id !== "immich" ? { id: found.id, name: found.name, version: found.version, description: found.summary, homepage: `https://${found.id}.org`, permissions: found.permissions, gpuAvailable: true, coralAvailable: false, screenshots: 0 } : immichDetails; }} loadAppLogs={async () => ({ logs: "" })} showRestoreFailure={initial === "apps-restore-failed" ? "navidrome" : undefined} loadRestore={async () => (initial === "apps-restored" || initial === "apps-restore-failed" ? { phase: "finished", apps: { audiobookshelf: "queued", navidrome: "failed: command-failed: docker compose pull: lookup ghcr.io: no such host", jellyfin: "running" } } : null)} />
+      <Workspace {page} account={demoAccounts[0]} {poolTab} {poolPreview} {diskPreview} server="tower" loadStorage={async () => demoStorage} loadAccounts={async () => demoAccounts} loadSnapshots={async () => snapshots} loadSettings={async () => ({ timeZone: "Europe/Dublin", timeZones: ["America/New_York", "Europe/Dublin", "UTC"], bootSecurity: initial === "settings-boot-off" ? bootOff : bootOn })} showApp={initial === "app-details" ? (new URLSearchParams(location.search).get("app") ?? "immich") : undefined} installApp={initial === "app-install" ? (new URLSearchParams(location.search).get("app") ?? "immich") : undefined} manageApp={initial === "app-manage" ? "jellyfin" : undefined} openUser={initial === "user-dialog" ? "ben" : undefined} openShare={initial === "nfs-share" ? "media" : initial === "tm-share" ? "photos" : undefined} loadApps={async () => (initial === "app-review" ? { ...demoApps, installed: [] } : demoApps)} loadAppDetails={async (id) => { const found = demoApps.catalogue.find((a) => a.id === id); return found && id !== "immich" ? { id: found.id, name: found.name, version: found.version, description: found.summary, homepage: `https://${found.id}.org`, permissions: found.permissions, webPort: 8080, gpuAvailable: true, coralAvailable: false, screenshots: 0 } : immichDetails; }} loadAppLogs={async (id) => ({ logs: `[2026-12-20 06:41:02] INFO ${id}: listening on port 8096\n[2026-12-20 06:44:18] INFO ${id}: library scan completed in 1.4s\n[2026-12-20 06:58:10] INFO ${id}: healthcheck ok (200)` })} loadAppHistory={demoAppHistory} showRestoreFailure={initial === "apps-restore-failed" ? "navidrome" : undefined} loadRestore={async () => (initial === "apps-restored" || initial === "apps-restore-failed" ? { phase: "finished", apps: { audiobookshelf: "queued", navidrome: "failed: command-failed: docker compose pull: lookup ghcr.io: no such host", jellyfin: "running" } } : null)} onnavigate={(next) => { page = next; }} />
     {/if}
   </AppShell>
   {#if initial === "pairing-code"}

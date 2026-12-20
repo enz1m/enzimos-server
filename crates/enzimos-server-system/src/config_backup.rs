@@ -1411,6 +1411,8 @@ mod tests {
             lan_network: None,
             web_port: None,
             secrets: BTreeMap::new(),
+            env_overrides: BTreeMap::new(),
+            memory_mb: None,
         };
         std::fs::write(
             apps_path(),

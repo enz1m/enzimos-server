@@ -136,16 +136,28 @@ pub struct Usage {
 }
 
 fn memory(value: &str) -> Option<u64> {
-    let n = value.find(|c: char| c.is_ascii_alphabetic())?;
-    let scale = match &value[n..] {
+    let trimmed = value.trim();
+    let n = trimmed.find(|c: char| c.is_ascii_alphabetic())?;
+    let scale = match &trimmed[n..] {
         "B" => 1.,
+        "kB" => 1_000.,
+        "MB" => 1_000_000.,
+        "GB" => 1_000_000_000.,
+        "TB" => 1_000_000_000_000.,
         "KiB" => 1024.,
         "MiB" => 1048576.,
         "GiB" => 1073741824.,
         "TiB" => 1099511627776.,
         _ => return None,
     };
-    Some((value[..n].parse::<f64>().ok()? * scale) as u64)
+    Some((trimmed[..n].parse::<f64>().ok()? * scale) as u64)
+}
+
+fn byte_pair(value: &str) -> (Option<u64>, Option<u64>) {
+    let mut parts = value.split('/');
+    let a = parts.next().and_then(memory);
+    let b = parts.next().and_then(memory);
+    (a, b)
 }
 impl Query for Usage {
     fn name(&self) -> &'static str {
@@ -173,23 +185,35 @@ impl Usage {
             "--no-stream",
             "--no-trunc",
             "--format",
-            "{{.ID}} {{.CPUPerc}} {{.MemUsage}}",
+            "{{.ID}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.NetIO}}\t{{.BlockIO}}",
         ];
         args.extend(live.iter().map(|c| c.id.as_str()));
         let output = docker_query(&args)?;
         let mut rows = vec![];
         for c in live {
-            let mut fields = output
+            let line = output
                 .lines()
                 .find(|l| l.starts_with(&c.id))
-                .unwrap_or_default()
-                .split_whitespace()
-                .skip(1);
-            let cpu = fields
+                .unwrap_or_default();
+            let mut cols = line.split('\t').skip(1);
+            let cpu = cols
                 .next()
-                .and_then(|s| s.trim_end_matches('%').parse::<f64>().ok());
-            let ram = fields.next().and_then(memory);
-            rows.push(json!({"app":c.app,"service":c.service,"container":c.id,"cpuPercent":cpu,"memoryBytes":ram}));
+                .and_then(|s| s.trim().trim_end_matches('%').parse::<f64>().ok());
+            let (ram, ram_limit) = cols.next().map(byte_pair).unwrap_or((None, None));
+            let (net_rx, net_tx) = cols.next().map(byte_pair).unwrap_or((None, None));
+            let (blk_read, blk_write) = cols.next().map(byte_pair).unwrap_or((None, None));
+            rows.push(json!({
+                "app": c.app,
+                "service": c.service,
+                "container": c.id,
+                "cpuPercent": cpu,
+                "memoryBytes": ram,
+                "memoryLimitBytes": ram_limit,
+                "netRxBytes": net_rx,
+                "netTxBytes": net_tx,
+                "blockReadBytes": blk_read,
+                "blockWriteBytes": blk_write,
+            }));
         }
         Ok(json!(rows))
     }
@@ -197,6 +221,11 @@ impl Usage {
 #[test]
 fn usage_units_and_shell_ids() {
     assert_eq!(memory("1.5MiB"), Some(1572864));
+    assert_eq!(memory("12.5MB"), Some(12500000));
+    assert_eq!(
+        byte_pair("512MiB / 4GiB"),
+        (Some(536870912), Some(4294967296))
+    );
     assert_eq!(memory("--"), None);
     assert!(!valid_id("--privileged"));
     assert!(!valid_id(&"x".repeat(64)));

@@ -25,6 +25,7 @@ fn install(gpu: bool) -> Install {
         web_loopback: false,
         ai_url: String::new(),
         ai_token: String::new(),
+        ..Install::default()
     }
 }
 
@@ -39,6 +40,19 @@ fn golden(name: &str, value: &serde_json::Value) {
     assert_eq!(
         text, expected,
         "{name} differs from {path}; rerun with UPDATE_GOLDEN=1 after review"
+    );
+}
+
+#[test]
+fn environment_overrides_are_literal_in_compose() {
+    let mut settings = install(false);
+    settings
+        .env_overrides
+        .insert("LABEL".into(), "$USER ${HOME}".into());
+    let compose = render(&parse(GALLERY).unwrap(), &settings).unwrap();
+    assert_eq!(
+        compose["services"]["server"]["environment"]["LABEL"],
+        "$$USER $${HOME}"
     );
 }
 
