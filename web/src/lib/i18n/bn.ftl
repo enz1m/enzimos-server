@@ -1218,6 +1218,8 @@ files-title = ফাইল
 files-description = শেয়ারের ফাইলগুলি আপনি খুলতে পারেন, যেমন আপনার কম্পিউটারগুলি নেটওয়ার্কে সেগুলি দেখতে পায়৷
 files-share = শেয়ার
 files-location = অবস্থান
+files-upload-folder = ফোল্ডার আপলোড করুন
+files-upload-failed = আপলোড করা যায়নি
 files-upload = আপলোড করুন
 files-new-folder = নতুন ফোল্ডার
 files-no-shares = এখনও খোলার জন্য কোন শেয়ার
@@ -1225,7 +1227,7 @@ files-no-shares-hint = একজন প্রশাসক আপনাকে শ
 files-read-only = আপনি { $share } থেকে দেখতে এবং ডাউনলোড করতে পারেন, কিন্তু পরিবর্তন করতে পারবেন না৷
 files-empty = এই ফোল্ডার খালি।
 files-empty-writable = এই ফোল্ডারটি খালি। এখানে ফাইল ড্রপ বা আপলোড ব্যবহার করুন.
-files-drop-hint = ফাইলগুলিকে এই ফোল্ডারে আপলোড করতে এখানে ড্রপ করুন৷
+files-drop-hint = আপলোড করতে এখানে ফাইল বা ফোল্ডার ছেড়ে দিন।
 files-name = নাম
 files-size = আকার
 files-modified = পরিবর্তিত
@@ -1235,6 +1237,7 @@ files-selected = { $count ->
     [one]1টি নির্বাচিত৷
    *[other]{ $count } নির্বাচিত
 }
+files-download-zip = ZIP ডাউনলোড করুন
 files-download = ডাউনলোড করুন
 files-rename = নাম পরিবর্তন করুন
 files-move = সরান

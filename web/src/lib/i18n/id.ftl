@@ -1218,6 +1218,8 @@ files-title = Berkas
 files-description = File-file yang dibagikan dapat Anda buka, saat komputer Anda melihatnya melalui jaringan.
 files-share = Berbagi
 files-location = Lokasi
+files-upload-folder = Unggah folder
+files-upload-failed = Gagal mengunggah
 files-upload = Unggah
 files-new-folder = Folder Baru
 files-no-shares = Belum ada bagian yang dibuka
@@ -1225,7 +1227,7 @@ files-no-shares-hint = Administrator memberi Anda akses pada halaman Berbagi.
 files-read-only = Anda dapat melihat dan mengunduh dari { $share }, tetapi tidak dapat mengubahnya.
 files-empty = Folder ini kosong.
 files-empty-writable = Folder ini kosong. Letakkan file di sini atau gunakan Unggah.
-files-drop-hint = Letakkan file di sini untuk mengunggahnya ke folder ini.
+files-drop-hint = Letakkan file atau folder di sini untuk mengunggahnya.
 files-name = Nama
 files-size = Ukuran
 files-modified = Dimodifikasi
@@ -1235,6 +1237,7 @@ files-selected = { $count ->
     [one]1 dipilih
    *[other]{ $count } dipilih
 }
+files-download-zip = Unduh ZIP
 files-download = Unduh
 files-rename = Ganti Nama
 files-move = Bergerak

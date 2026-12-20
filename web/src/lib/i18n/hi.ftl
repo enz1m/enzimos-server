@@ -1218,6 +1218,8 @@ files-title = फ़ाइलें
 files-description = शेयरों में फ़ाइलें आप खोल सकते हैं, क्योंकि आपके कंप्यूटर उन्हें नेटवर्क पर देखते हैं।
 files-share = साझा
 files-location = स्थान
+files-upload-folder = फ़ोल्डर अपलोड करें
+files-upload-failed = अपलोड नहीं हो सका
 files-upload = अपलोड करें
 files-new-folder = नया फ़ोल्डर
 files-no-shares = अभी खुलने के लिए कोई शेयर नहीं है
@@ -1225,7 +1227,7 @@ files-no-shares-hint = एक व्यवस्थापक आपको शे
 files-read-only = आप { $share } से देख और डाउनलोड कर सकते हैं, लेकिन इसे बदल नहीं सकते।
 files-empty = यह फ़ोल्डर खाली है।
 files-empty-writable = यह फ़ोल्डर खाली है। फ़ाइलें यहां छोड़ें या अपलोड का उपयोग करें।
-files-drop-hint = फ़ाइलों को इस फ़ोल्डर में अपलोड करने के लिए उन्हें यहां छोड़ें।
+files-drop-hint = अपलोड करने के लिए फ़ाइलें या फ़ोल्डर यहाँ छोड़ें।
 files-name = नाम
 files-size = आकार
 files-modified = संशोधित
@@ -1235,6 +1237,7 @@ files-selected = { $count ->
     [one]1 चयनित
    *[other]{ $count } चयनित
 }
+files-download-zip = ZIP डाउनलोड करें
 files-download = डाउनलोड करें
 files-rename = नाम बदलें
 files-move = कदम

@@ -1218,6 +1218,8 @@ files-title = ファイル
 files-description = 共有内のファイルは、ネットワーク経由でコンピュータに表示されるため、開くことができます。
 files-share = 共有
 files-location = 場所
+files-upload-folder = フォルダーをアップロード
+files-upload-failed = アップロードできませんでした
 files-upload = アップロード
 files-new-folder = 新しいフォルダー
 files-no-shares = まだオープンする株がありません
@@ -1225,7 +1227,7 @@ files-no-shares-hint = 管理者は、[共有] ページへのアクセスを許
 files-read-only = { $share } から表示およびダウンロードできますが、変更することはできません。
 files-empty = このフォルダーは空です。
 files-empty-writable = このフォルダーは空です。ここにファイルをドロップするか、アップロードを使用します。
-files-drop-hint = ファイルをこのフォルダーにアップロードするには、ここにファイルをドロップします。
+files-drop-hint = ファイルやフォルダーをここにドロップしてアップロードします。
 files-name = 名前
 files-size = サイズ
 files-modified = 修正済み
@@ -1235,6 +1237,7 @@ files-selected = { $count ->
     [one]1 件が選択されました
    *[other]{ $count } が選択されました
 }
+files-download-zip = ZIP をダウンロード
 files-download = ダウンロード
 files-rename = 名前を変更
 files-move = 動く

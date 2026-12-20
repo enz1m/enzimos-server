@@ -1218,6 +1218,8 @@ files-title = 文件
 files-description = 您可以打开共享中的文件，就像您的电脑通过网络看到它们一样。
 files-share = 共享
 files-location = 位置
+files-upload-folder = 上传文件夹
+files-upload-failed = 上传失败
 files-upload = 上传
 files-new-folder = 新建文件夹
 files-no-shares = 尚未开放股票
@@ -1225,7 +1227,7 @@ files-no-shares-hint = 管理员授予您访问“共享”页面的权限。
 files-read-only = 您可以从 { $share } 查看和下载，但不能更改它。
 files-empty = 此文件夹为空。
 files-empty-writable = 该文件夹是空的。将文件拖放到此处或使用“上传”。
-files-drop-hint = 将文件拖放到此处以将其上传到此文件夹。
+files-drop-hint = 将文件或文件夹拖放到此处即可上传。
 files-name = 名称
 files-size = 大小
 files-modified = 修改的
@@ -1235,6 +1237,7 @@ files-selected = { $count ->
     [one]已选择 1 个
    *[other]已选择 { $count }
 }
+files-download-zip = 下载 ZIP
 files-download = 下载
 files-rename = 重命名
 files-move = 移动

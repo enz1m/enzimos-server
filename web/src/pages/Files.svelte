@@ -4,6 +4,7 @@
   // every step against the person's access to the share.
   import { onMount, untrack } from "svelte";
   import { files as liveFiles, type FileEntry, type FileListing, type FileShare, type FileSnapshot } from "../lib/api/client";
+  import { dropped, picked, transfer } from "../lib/files/transfers";
   import { describe } from "../lib/errors";
   import { bytes, relativeTime } from "../lib/format";
   import { t } from "../lib/i18n";
@@ -108,10 +109,10 @@
     if (kind === "file") return download(e.name);
     show(e);
   }
-  function download(name: string) {
+  function download(name: string, folder = false) {
     const a = document.createElement("a");
-    a.href = api.url(share, join(path, name), { snapshot: snapshot?.name });
-    a.download = name;
+    a.href = folder ? api.archive(share, join(path, name), snapshot?.name) : api.url(share, join(path, name), { snapshot: snapshot?.name });
+    a.download = folder ? name + ".zip" : name;
     a.click();
   }
   const toggle = (name: string) => (selected = selected.includes(name) ? selected.filter((n) => n !== name) : [...selected, name]);
@@ -253,31 +254,41 @@
     return t("files-live-now", { details: [entry.kind === "file" ? bytes(live.size) : "", when(live.modified)].filter(Boolean).join(" · ") });
   }
 
-  // Uploads, one at a time, with progress.
-  type Upload = { name: string; done: number; failed?: string };
-  let uploads = $state<Upload[]>([]);
   let picker = $state<HTMLInputElement>();
+  let folderPicker = $state<HTMLInputElement>();
   let dragging = $state(false);
-  async function upload(list: FileList | File[]) {
-    const items = Array.from(list);
+  let uploading = $state(false);
+  let active = $state("");
+  let fraction = $state(0);
+  let failures = $state<{name:string; reason:string}[]>([]);
+
+  async function upload(source: FileList | DataTransfer) {
+    if (uploading || !writable) return;
     const into = { share, path };
-    uploads = [...uploads, ...items.map((f) => ({ name: f.name, done: 0 }))];
-    for (const file of items) {
-      const entry = uploads.find((u) => u.name === file.name && u.done === 0 && !u.failed);
-      try {
-        await api.upload(into.share, into.path, file, (d) => entry && (entry.done = d));
-        if (entry) entry.done = 1;
-      } catch (e) {
-        if (entry) entry.failed = describe(e);
-      }
+    uploading = true;
+    active = "";
+    fraction = 0;
+    failures = [];
+    try {
+      const items = "items" in source ? await dropped(source) : picked(source);
+      await transfer(api, into.share, into.path, items,
+        (name, done) => { active = name; fraction = done; },
+        (name, error) => failures.push({ name, reason: describe(error) }));
+    } catch (e) {
+      failures.push({name: t("files-upload"), reason: describe(e)});
+    } finally {
+      uploading = false;
+      if (into.share === share && into.path === path && !snapshot) await load();
     }
-    if (into.share === share && into.path === path) await load();
-    uploads = uploads.filter((u) => u.failed || u.done < 1);
+  }
+  function choose(input: HTMLInputElement) {
+    if (input.files?.length) void upload(input.files);
+    input.value = "";
   }
   function drop(event: DragEvent) {
     event.preventDefault();
     dragging = false;
-    if (writable && event.dataTransfer?.files.length) upload(event.dataTransfer.files);
+    if (event.dataTransfer?.files.length) void upload(event.dataTransfer);
   }
 
   // Screenshots: open a dialog at once.
@@ -302,8 +313,10 @@
     {/if}
     {#if writable}
       <Button size="lg" icon="folder-plus" onclick={() => start("mkdir")}>{t("files-new-folder")}</Button>
-      <Button variant="primary" size="lg" icon="upload" onclick={() => picker?.click()}>{t("files-upload")}</Button>
-      <input class="hidden" type="file" multiple bind:this={picker} onchange={(e) => { const f = e.currentTarget.files; if (f) upload(f); e.currentTarget.value = ""; }} />
+      <Button size="lg" icon="upload" disabled={uploading} onclick={() => folderPicker?.click()}>{t("files-upload-folder")}</Button>
+      <input class="hidden" type="file" webkitdirectory multiple bind:this={folderPicker} onchange={(e) => choose(e.currentTarget)} />
+      <Button variant="primary" size="lg" icon="upload" disabled={uploading} onclick={() => picker?.click()}>{t("files-upload")}</Button>
+      <input class="hidden" type="file" multiple bind:this={picker} onchange={(e) => choose(e.currentTarget)} />
     {/if}
   {/snippet}
 </PageHeader>
@@ -322,7 +335,10 @@
     <div class="tools">
       {#if selected.length}
         <span class="count">{t("files-selected", { count: selected.length })}</span>
-        {#if selected.length === 1 && listing?.entries.find((e) => e.name === selected[0])?.kind === "file"}
+        {@const kind = listing?.entries.find((e) => e.name === selected[0])?.kind}
+        {#if selected.length === 1 && kind === "folder"}
+          <Button icon="download" onclick={() => download(selected[0], true)}>{t("files-download-zip")}</Button>
+        {:else if selected.length === 1 && kind === "file"}
           <Button icon="download" onclick={() => download(selected[0])}>{t("files-download")}</Button>
         {/if}
         {#if snapshot && (current?.level === "write" || current?.restore)}
@@ -348,8 +364,17 @@
     <p class="note">{t("files-read-only", { share })}</p>
   {/if}
 
+  {#if uploading || failures.length}
+    <Section title={uploading ? t("files-uploads") : t("files-upload-failed")}>
+      {#if uploading}<Row icon="upload" title={active || t("loading")} subtitle={`${Math.floor(fraction * 100)}%`} />{/if}
+      {#each failures as failure}
+        <Row icon="triangle-alert" title={failure.name} subtitle={failure.reason} />
+      {/each}
+    </Section>
+  {/if}
+
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="list" class:dragging ondragover={(e) => { if (writable) { e.preventDefault(); dragging = true; } }} ondragleave={() => (dragging = false)} ondrop={drop}>
+  <div class="list" class:dragging ondragover={(e) => { e.preventDefault(); dragging = writable && !uploading; }} ondragleave={() => (dragging = false)} ondrop={drop}>
     {#if error}
       <p class="error" role="alert">{error}</p>
     {:else if !listing}
@@ -384,14 +409,6 @@
     {/if}
     {#if writable}<p class="drop-hint">{t("files-drop-hint")}</p>{/if}
   </div>
-
-  {#if uploads.length}
-    <Section title={t("files-uploads")}>
-      {#each uploads as u, i (i)}
-        <Row icon={u.failed ? "triangle-alert" : "upload"} title={u.name} subtitle={u.failed ?? `${Math.round(u.done * 100)}%`} />
-      {/each}
-    </Section>
-  {/if}
 {:else}
   <p class="muted">{t("loading")}</p>
 {/if}

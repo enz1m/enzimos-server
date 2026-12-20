@@ -1218,6 +1218,8 @@ files-title = Файлы
 files-description = Файлы в общих папках вы можете открывать, так как ваши компьютеры видят их по сети.
 files-share = Общая папка
 files-location = Расположение
+files-upload-folder = Загрузить папку
+files-upload-failed = Не удалось загрузить
 files-upload = Загрузить
 files-new-folder = Новая папка
 files-no-shares = Акций для открытия пока нет
@@ -1225,7 +1227,7 @@ files-no-shares-hint = Администратор предоставляет в�
 files-read-only = Вы можете просмотреть и скачать с { $share }, но не изменить его.
 files-empty = Эта папка пуста.
 files-empty-writable = Эта папка пуста. Перетащите сюда файлы или воспользуйтесь функцией «Загрузить».
-files-drop-hint = Перетащите сюда файлы, чтобы загрузить их в эту папку.
+files-drop-hint = Перетащите сюда файлы или папки для загрузки.
 files-name = Имя
 files-size = Размер
 files-modified = Модифицированный
@@ -1235,6 +1237,7 @@ files-selected = { $count ->
     [one]1 выбрано
    *[other]{ $count } выбрано
 }
+files-download-zip = Скачать ZIP
 files-download = Скачать
 files-rename = Переименовать
 files-move = Двигаться

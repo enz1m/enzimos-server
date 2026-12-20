@@ -1245,6 +1245,8 @@ files-title = Files
 files-description = The files in the shares you can open, as your computers see them over the network.
 files-share = Share
 files-location = Location
+files-upload-folder = Upload folder
+files-upload-failed = Could not upload
 files-upload = Upload
 files-new-folder = New folder
 files-no-shares = No shares to open yet
@@ -1252,7 +1254,7 @@ files-no-shares-hint = An administrator gives you access on the Shares page.
 files-read-only = You can view and download from { $share }, but not change it.
 files-empty = This folder is empty.
 files-empty-writable = This folder is empty. Drop files here or use Upload.
-files-drop-hint = Drop files here to upload them to this folder.
+files-drop-hint = Drop files or folders here to upload them.
 files-name = Name
 files-size = Size
 files-modified = Modified
@@ -1262,6 +1264,7 @@ files-selected = { $count ->
     [one] 1 selected
    *[other] { $count } selected
 }
+files-download-zip = Download ZIP
 files-download = Download
 files-rename = Rename
 files-move = Move

@@ -314,6 +314,8 @@ export const files = {
   restore: (share: string, snapshot: string, paths: string[]) => request<RestoreResult>("POST", `${at(share)}/restore`, { snapshot, paths, background: true }),
   cancelRestore: (share: string, job: string) => request<RestoreResult>("POST", `${at(share)}/restore-cancel`, { job }),
   restoreStatus: (share: string, job: string) => request<RestoreResult>("POST", `${at(share)}/restore-status`, { job }),
+  archive: (share: string, path: string, snapshot?: string) =>
+    `/api/v1${at(share)}/archive?${query({ path, snapshot })}`,
   /** The address of a file, to download or (inline) to show. */
   url: (share: string, path: string, opts: { snapshot?: string; inline?: boolean } = {}) =>
     `/api/v1${at(share)}/download?${query({ path, snapshot: opts.snapshot, inline: opts.inline ? "true" : undefined })}`,
