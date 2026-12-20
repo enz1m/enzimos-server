@@ -190,8 +190,8 @@ fn tracked() -> Result<BTreeSet<String>> {
     ids.extend(markers(".closing")?);
     Ok(ids)
 }
-fn reload() -> Result<()> {
-    let lock = runtime()?;
+fn rewrite_include() -> Result<bool> {
+    let _lock = runtime()?;
     let mut config = String::new();
     for id in active()? {
         let b = read(&id)?;
@@ -200,12 +200,13 @@ fn reload() -> Result<()> {
         }
     }
     replace(INCLUDE, config.as_bytes())?;
-    drop(lock);
+    Ok(!config.is_empty())
+}
+
+fn reload() -> Result<()> {
+    let has_exports = rewrite_include()?;
     let included = shares::apply_config(&StateFiles::system())?;
-    require(
-        config.is_empty() || included,
-        "Smart exports rejected by Samba",
-    )
+    require(!has_exports || included, "Smart exports rejected by Samba")
 }
 
 pub(super) fn publication(
@@ -437,7 +438,15 @@ pub fn withdraw(id: &str) -> Result<()> {
             File::open(&closing).map_err(unavailable)?,
         )
     };
-    reload()?;
+    // During poweroff a full share refresh would start discovery and Samba
+    // against their queued stop jobs. Still withdraw and drain every export.
+    if command("systemctl", &["show", "--property=SystemState", "--value"])
+        .is_ok_and(|state| state.trim() == "stopping")
+    {
+        rewrite_include()?;
+    } else {
+        reload()?;
+    }
     let mut confirmed = false;
     for _ in 0..50 {
         match command(
