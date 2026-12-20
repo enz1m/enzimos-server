@@ -772,7 +772,7 @@ pub fn held_for_network(c: &VmConfig, network_up: bool) -> Option<String> {
     })
 }
 
-/// Samples running VMs every two seconds while someone watches, and every
+/// Samples every ten seconds (two while watched), and every
 /// half minute gives back what VMs that stopped by themselves held.
 pub async fn sampler(vms: Vms) {
     let mut interval = tokio::time::interval(Duration::from_secs(2));
@@ -781,7 +781,7 @@ pub async fn sampler(vms: Vms) {
         interval.tick().await;
         ticks = ticks.wrapping_add(1);
         let watching = vms.stats.lock().expect("stats lock").watching();
-        if watching {
+        if watching || ticks.is_multiple_of(5) {
             let v = vms.clone();
             let _ = tokio::task::spawn_blocking(move || super::queries::sample(&v)).await;
         }

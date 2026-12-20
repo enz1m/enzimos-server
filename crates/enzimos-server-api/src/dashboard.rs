@@ -344,6 +344,11 @@ async fn check_workloads(state: &AppState) -> Result<()> {
     );
     let apps = apps.ok().and_then(|v| serde_json::from_value(v).ok());
     let vms = vms.ok().and_then(|v| serde_json::from_value(v).ok());
+    if let Some(overview) = &vms
+        && let Err(e) = crate::vms::record_metrics(state, overview).await
+    {
+        tracing::warn!(message=%e.message,"VM history collection failed");
+    }
     let mut present = std::collections::HashSet::new();
     for w in crate::vms::workload_list(apps.as_ref(), vms.as_ref()).items {
         let key = format!("{}:{}", w.kind, w.id);

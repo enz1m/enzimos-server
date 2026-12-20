@@ -20,12 +20,12 @@ use crate::operation::Refusal;
 use crate::query::Query;
 use crate::storage::{param_str, try_run};
 
-/// Samples kept per VM: five minutes at one every two seconds.
+/// Five minutes of samples at the fastest polling interval.
 const HISTORY: usize = 150;
-/// Sampling stops this long after the last request for figures.
+/// Duration of fast polling after a list or live graph request.
 const WATCH: Duration = Duration::from_secs(60);
 
-/// Live figures, sampled only while someone watches.
+/// Live figures and recent samples for the history collector.
 #[derive(Default)]
 pub struct StatsState {
     watched_until: Option<Instant>,
@@ -64,13 +64,15 @@ pub fn sample(vms: &Vms) {
     let now = Instant::now();
     let at = super::now();
     let mut state = vms.stats.lock().expect("stats lock");
+    state.previous.retain(|name, _| readings.contains_key(name));
+    state.history.retain(|name, _| readings.contains_key(name));
     for (name, reading) in readings {
         if let Some((then, before)) = state.previous.get(&name) {
             let seconds = now.duration_since(*then).as_secs_f64();
             let s = enzimos_server_vms::stats::sample(at, before, &reading, seconds);
             let history = state.history.entry(name.clone()).or_default();
             history.push_back(s);
-            while history.len() > HISTORY {
+            while history.len() > HISTORY || history.front().is_some_and(|s| at - s.at >= 300) {
                 history.pop_front();
             }
         }
@@ -249,7 +251,25 @@ fn summary(vms: &Vms, config: &VmConfig, paths: &VmPaths, state: VmState) -> VmS
         state
     };
     let running = matches!(state, VmState::Running | VmState::Paused);
+    let iso_attached = config.cdroms.iter().any(|d| !d.iso.is_empty());
+    let latest = running
+        .then(|| {
+            let stats = vms.stats.lock().expect("stats lock");
+            stats
+                .history
+                .get(&config.name)?
+                .back()
+                .filter(|s| super::now() - s.at <= 15)
+                .cloned()
+        })
+        .flatten();
     VmSummary {
+        cpu_percent: latest.as_ref().map(|s| s.cpu_percent),
+        memory_used_bytes: latest.map(|s| s.memory_used_bytes),
+        iso_attached: Some(iso_attached),
+        installing: Some(
+            state == VmState::Running && config.cdroms.first().is_some_and(|d| !d.iso.is_empty()),
+        ),
         name: config.name.clone(),
         description: config.description.clone(),
         os: config.os,
@@ -321,13 +341,41 @@ impl Query for VmsQuery {
         "vms"
     }
 
-    fn run(&self, _params: &Value) -> Result<Value, Refusal> {
+    fn run(&self, params: &Value) -> Result<Value, Refusal> {
+        if params["watch"] == true {
+            self.0.stats.lock().expect("stats lock").watched_until = Some(Instant::now() + WATCH);
+        }
         serde_json::to_value(overview(&self.0)).map_err(|e| Refusal("internal", e.to_string()))
     }
 }
 
 /// `vm`: `{name}`.
 pub struct VmQuery(pub Vms);
+
+fn uptime(name: &str) -> Option<u64> {
+    let pid = std::fs::read_to_string(format!("/run/libvirt/qemu/{name}.pid"))
+        .ok()?
+        .trim()
+        .parse::<u32>()
+        .ok()?;
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // Field 2 (comm) can contain spaces and parentheses. Field 22 is in clock ticks.
+    let ticks = stat
+        .rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(19)?
+        .parse::<u64>()
+        .ok()?;
+    let hz = nix::unistd::sysconf(nix::unistd::SysconfVar::CLK_TCK).ok()?? as u64;
+    let boot = std::fs::read_to_string("/proc/uptime")
+        .ok()?
+        .split('.')
+        .next()?
+        .parse::<u64>()
+        .ok()?;
+    boot.checked_sub(ticks.checked_div(hz)?)
+}
 
 impl Query for VmQuery {
     fn name(&self) -> &'static str {
@@ -353,6 +401,7 @@ impl Query for VmQuery {
                 .map(|r| r.1)
         };
         let details = VmDetails {
+            uptime_seconds: if running { uptime(name) } else { None },
             addresses: if running {
                 vms.addresses(name)
             } else {
@@ -393,6 +442,15 @@ impl Query for StatsQuery {
     }
 
     fn run(&self, params: &Value) -> Result<Value, Refusal> {
+        if params["latest"] == true {
+            let state = self.0.stats.lock().expect("stats lock");
+            let latest: BTreeMap<_, _> = state
+                .history
+                .iter()
+                .filter_map(|(name, h)| Some((name, h.back()?)))
+                .collect();
+            return serde_json::to_value(latest).map_err(|e| Refusal("internal", e.to_string()));
+        }
         let name = param_str(params, "name")?;
         let mut state = self.0.stats.lock().expect("stats lock");
         state.watched_until = Some(Instant::now() + WATCH);

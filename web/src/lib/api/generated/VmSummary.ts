@@ -14,4 +14,4 @@ addresses: Array<string>,
 /**
  * Passthrough devices, by name, for the list's badges.
  */
-passthrough: Array<string>, };
+passthrough: Array<string>, cpuPercent?: number, memoryUsedBytes?: number, isoAttached?: boolean, installing?: boolean, };

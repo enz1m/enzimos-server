@@ -1,4 +1,4 @@
-//! Minute means feed two bounded rollups. A resource can be a host or an app.
+//! Minute means feed two bounded rollups. A resource can be a host, app or VM.
 use crate::{
     AppState,
     auth::{Admin, Client, audit},
@@ -45,13 +45,14 @@ fn invalid() -> Error {
 }
 pub(crate) fn read(db: &Connection, resource: &str, now: i64, window: &str) -> Result<Value> {
     let (step, span) = match window {
+        "1h" => (300, 3600),
         "24h" => (300, DAY),
         "7d" => (3600, 7 * DAY),
         "30d" => (3600, 30 * DAY),
         _ => return Err(invalid()),
     };
     schema(db)?;
-    let width = span / 120;
+    let width = (span / 120).max(step);
     let mut stmt=db.prepare("SELECT at/?1*?1 AS bucket,metric,sum(total)/sum(n) FROM metric_history WHERE resource=?2 AND step=?3 AND at>=?4 AND at<=?5 GROUP BY bucket,metric ORDER BY bucket")?;
     let mut rows = stmt.query(params![
         width,

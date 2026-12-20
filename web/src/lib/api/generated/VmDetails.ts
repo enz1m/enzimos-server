@@ -26,4 +26,4 @@ startProblem?: string,
  * Something to act on now: a guest that may still be frozen after a
  * snapshot, an autostart held back.
  */
-attention?: string, };
+attention?: string, uptimeSeconds?: number, };

@@ -329,7 +329,7 @@ pub enum VmState {
     Unavailable,
 }
 
-vm_type! {
+vm_value! {
 /// One VM in the list.
 pub struct VmSummary {
     pub name: String,
@@ -348,6 +348,19 @@ pub struct VmSummary {
     pub addresses: Vec<String>,
     /// Passthrough devices, by name, for the list's badges.
     pub passthrough: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cpu_percent: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub memory_used_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub iso_attached: Option<bool>,
+    // The first drive holds installer media. The guest does not report setup progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub installing: Option<bool>,
 }
 }
 
@@ -436,6 +449,9 @@ pub struct VmDetails {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attention: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub uptime_seconds: Option<u64>,
 }
 }
 
@@ -677,7 +693,7 @@ pub struct IsoLibrary {
 }
 }
 
-vm_type! {
+vm_value! {
 /// `GET /api/v1/vms`.
 pub struct VmsOverview {
     pub kvm: bool,

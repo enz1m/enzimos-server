@@ -91,7 +91,7 @@ async fn query<T: serde::de::DeserializeOwned>(
 }
 
 async fn overview(State(state): State<AppState>, _admin: Admin) -> Result<Json<VmsOverview>> {
-    Ok(Json(query(&state, "vms", json!({})).await?))
+    Ok(Json(query(&state, "vms", json!({"watch":true})).await?))
 }
 
 async fn host(State(state): State<AppState>, _admin: Admin) -> Result<Json<VmHost>> {
@@ -107,15 +107,72 @@ async fn details(
     Ok(Json(query(&state, "vm", json!({ "name": name })).await?))
 }
 
+#[derive(Deserialize)]
+struct StatsRange {
+    #[serde(alias = "window")]
+    range: Option<String>,
+}
+
+pub async fn record_metrics(state: &AppState, overview: &VmsOverview) -> Result<()> {
+    let names: Vec<_> = overview
+        .vms
+        .iter()
+        .filter(|vm| vm.cpu_percent.is_some())
+        .map(|vm| vm.name.clone())
+        .collect();
+    if names.is_empty() {
+        return Ok(());
+    }
+    let mut latest: HashMap<String, Value> =
+        query(state, "vm-stats", json!({"latest":true})).await?;
+    let now = state.now();
+    state
+        .store
+        .run(move |db| {
+            for name in names {
+                let Some(Value::Object(mut sample)) = latest.remove(&name) else {
+                    continue;
+                };
+                let Some(at) = sample.remove("at").and_then(|v| v.as_i64()) else {
+                    continue;
+                };
+                if now - at > 15 {
+                    continue;
+                }
+                let values = sample
+                    .into_iter()
+                    .filter_map(|(k, v)| Some((k, v.as_f64()?)))
+                    .collect();
+                crate::history::record(db, &format!("vm:{name}"), at, values)?;
+            }
+            Ok(())
+        })
+        .await
+}
+
 async fn stats(
     State(state): State<AppState>,
     _admin: Admin,
     UrlPath(name): UrlPath<String>,
-) -> Result<Json<VmStats>> {
+    Query(q): Query<StatsRange>,
+) -> Result<Json<Value>> {
     name_ok(&name)?;
-    Ok(Json(
-        query(&state, "vm-stats", json!({ "name": name })).await?,
-    ))
+    if let Some(range) = q.range {
+        if !matches!(range.as_str(), "1h" | "24h" | "7d") {
+            return Err(Error::bad_request(
+                "request-invalid",
+                "Unknown VM history range.",
+            ));
+        }
+        let now = state.now();
+        return state
+            .store
+            .run(move |db| crate::history::read(db, &format!("vm:{name}"), now, &range))
+            .await
+            .map(Json);
+    }
+    let live: VmStats = query(&state, "vm-stats", json!({ "name": name })).await?;
+    Ok(Json(json!(live)))
 }
 
 #[derive(Deserialize)]
@@ -1825,6 +1882,48 @@ mod tests {
         drop(partial);
     }
 
+    #[tokio::test]
+    async fn vm_history_records_only_current_managed_samples() {
+        let (mut state, _) = AppState::for_tests(None);
+        let now = state.now();
+        state.system = crate::system::FixedSystem::default().with(
+            "vm-stats",
+            json!({
+                "alpha":{"at":now,"cpuPercent":17.5,"memoryUsedBytes":1024},
+                "beta":{"at":now-60,"cpuPercent":23},
+                "other":{"at":now,"cpuPercent":99}
+            }),
+        );
+        let summary = |name: &str| {
+            json!({
+                "name": name, "os": "linux", "state": "running", "description": "", "pool": "pool",
+                "vcpus": 1, "memoryBytes": 4096, "diskBytes": 0, "cpuPercent": 12,
+                "autostart": {"enabled": false, "order": 0, "delaySeconds": 0},
+                "template": false, "addresses": [], "passthrough": []
+            })
+        };
+        let overview = serde_json::from_value(
+            json!({"kvm":true,"vms":[summary("alpha"),summary("beta")],"jobs":[]}),
+        )
+        .unwrap();
+        record_metrics(&state, &overview).await.unwrap();
+        state
+            .store
+            .run(move |db| {
+                for range in ["1h", "24h", "7d"] {
+                    let v = crate::history::read(db, "vm:alpha", now, range)?;
+                    assert_eq!(v["latest"]["cpuPercent"], 17.5);
+                    assert_eq!(v["latest"]["memoryUsedBytes"], 1024.);
+                }
+                for key in ["vm:beta", "vm:other"] {
+                    assert!(crate::history::read(db, key, now, "1h")?["latest"].is_null());
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
     #[test]
     fn consoles_close_when_the_session_ends() {
         let (state, _) = AppState::for_tests(None);
@@ -1884,6 +1983,10 @@ mod tests {
             plain_web_ports: false,
         };
         let vm = |name: &str, state: VmState, template: bool| VmSummary {
+            cpu_percent: None,
+            memory_used_bytes: None,
+            installing: Some(false),
+            iso_attached: Some(false),
             name: name.into(),
             description: String::new(),
             os: VmOs::Linux,
