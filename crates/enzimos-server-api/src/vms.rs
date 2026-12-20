@@ -25,7 +25,7 @@ use enzimos_server_vms::names::{disk_format, valid_iso_name, valid_vm_name};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, Interest, unix::AsyncFd};
 use tokio_stream::StreamExt;
 
 use crate::AppState;
@@ -64,6 +64,7 @@ pub fn routes() -> Router<AppState> {
         .route("/vms/{name}/power", post(power))
         .route("/vms/{name}/console", post(console_ticket))
         .route("/vms/{name}/console/ws", get(console_socket))
+        .route("/vms/{name}/screenshot", get(screenshot))
         .route("/workloads", get(workloads))
 }
 
@@ -369,26 +370,44 @@ async fn session_allows_console(state: &AppState, token_hash: [u8; 32]) -> bool 
 
 #[derive(Deserialize)]
 struct TicketQuery {
+    #[serde(default)]
+    serial: bool,
     ticket: String,
 }
 
 static BUS: tokio::sync::OnceCell<zbus::Connection> = tokio::sync::OnceCell::const_new();
 
-async fn open_console(name: &str) -> Result<std::os::fd::OwnedFd> {
+async fn console_proxy() -> Result<enzimos_server_system::vms::console::ServerVmsProxy<'static>> {
     let connection = BUS
         .get_or_try_init(zbus::Connection::system)
         .await
         .map_err(|e| Error::internal(format_args!("system bus: {e}")))?;
-    let proxy = enzimos_server_system::vms::console::ServerVmsProxy::new(connection)
+    enzimos_server_system::vms::console::ServerVmsProxy::new(connection)
         .await
-        .map_err(|e| Error::internal(format_args!("system service: {e}")))?;
-    match proxy.open_console(name).await {
-        Ok(fd) => Ok(fd.into()),
+        .map_err(|e| Error::internal(format_args!("system service: {e}")))
+}
+
+fn console_result<T>(result: zbus::Result<T>) -> Result<T> {
+    match result {
+        Ok(value) => Ok(value),
         Err(zbus::Error::MethodError(n, Some(message), _)) if n.as_str().ends_with(".Refused") => {
             Err(crate::system::refusal(&message))
         }
         Err(e) => Err(Error::internal(format_args!("console: {e}"))),
     }
+}
+
+async fn screenshot(_admin: Admin, UrlPath(name): UrlPath<String>) -> Result<Response> {
+    name_ok(&name)?;
+    let png = console_result(console_proxy().await?.screenshot(&name).await)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, "private, no-store"),
+        ],
+        png,
+    )
+        .into_response())
 }
 
 async fn console_socket(
@@ -406,10 +425,22 @@ async fn console_socket(
     if !redeem(&q.ticket, &name, &signed_in.token_hash) {
         return Err(Error::forbidden("the console ticket is not valid"));
     }
-    let fd = open_console(&name).await?;
-    let std_stream = std::os::unix::net::UnixStream::from(fd);
-    std_stream.set_nonblocking(true).map_err(Error::internal)?;
-    let stream = tokio::net::UnixStream::from_std(std_stream).map_err(Error::internal)?;
+    let proxy = console_proxy().await?;
+    let (fd, upgrade) = if q.serial {
+        (
+            console_result(proxy.open_serial(&name).await)?,
+            upgrade.max_frame_size(65536).max_message_size(65536),
+        )
+    } else {
+        (console_result(proxy.open_console(&name).await)?, upgrade)
+    };
+    let fd: std::os::fd::OwnedFd = fd.into();
+    let file = std::fs::File::from(fd);
+    use nix::fcntl::{FcntlArg, OFlag, fcntl};
+    fcntl(&file, FcntlArg::F_SETFL(OFlag::O_NONBLOCK)).map_err(Error::internal)?;
+    // SAFETY: File owns the descriptor and relay only borrows it through shared references.
+    #[allow(unsafe_code)]
+    let stream = unsafe { AsyncFd::register(file) }.map_err(Error::internal)?;
     let token_hash = signed_in.token_hash;
     Ok(upgrade
         .protocols(["binary"])
@@ -420,15 +451,28 @@ async fn console_socket(
 /// How often an open console checks that its session may still use it.
 const CONSOLE_RECHECK: Duration = Duration::from_secs(5);
 
-/// Copies the VNC stream both ways until either side closes, or the
+async fn write_console(stream: &AsyncFd<std::fs::File>, mut bytes: &[u8]) -> std::io::Result<()> {
+    while !bytes.is_empty() {
+        let n = stream
+            .async_io(Interest::WRITABLE, |mut file| file.write(bytes))
+            .await?;
+        if n == 0 {
+            return Err(std::io::ErrorKind::WriteZero.into());
+        }
+        bytes = &bytes[n..];
+    }
+    Ok(())
+}
+
+/// Copies the console stream both ways until either side closes, or the
 /// session is signed out, expires or loses administrator rights.
 async fn relay(
     mut socket: WebSocket,
-    stream: tokio::net::UnixStream,
+    stream: AsyncFd<std::fs::File>,
     state: AppState,
     token_hash: [u8; 32],
 ) {
-    let (mut reader, mut writer) = stream.into_split();
+    use std::io::Read;
     let mut buffer = vec![0u8; 64 * 1024];
     let mut recheck = tokio::time::interval(CONSOLE_RECHECK);
     recheck.tick().await;
@@ -440,17 +484,19 @@ async fn relay(
                     break;
                 }
             }
-            read = reader.read(&mut buffer) => match read {
+            read = stream.async_io(Interest::READABLE, |mut file| file.read(&mut buffer)) => match read {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    if socket.send(Message::Binary(buffer[..n].to_vec().into())).await.is_err() {
+                    let send = socket.send(Message::Binary(buffer[..n].to_vec().into()));
+                    if !matches!(tokio::time::timeout(CONSOLE_RECHECK, send).await, Ok(Ok(()))) {
                         break;
                     }
                 }
             },
             message = socket.recv() => match message {
                 Some(Ok(Message::Binary(data))) => {
-                    if writer.write_all(&data).await.is_err() {
+                    let write = write_console(&stream, &data);
+                    if !matches!(tokio::time::timeout(CONSOLE_RECHECK, write).await, Ok(Ok(()))) {
                         break;
                     }
                 }
@@ -459,7 +505,7 @@ async fn relay(
             },
         }
     }
-    let _ = socket.send(Message::Close(None)).await;
+    let _ = tokio::time::timeout(CONSOLE_RECHECK, socket.send(Message::Close(None))).await;
 }
 
 // ---------------------------------------------------------------- library

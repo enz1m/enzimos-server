@@ -41,15 +41,12 @@ fn vnc_socket(vms: &Vms, name: &str) -> Result<String, Error> {
         .ok_or_else(|| Error::Refused(format!("vm-not-running: {name} is not running")))
 }
 
-#[zbus::interface(name = "dev.enzim.ServerSystem1.Vms")]
 impl Console {
-    /// A connected stream to the VM's VNC server.
-    async fn open_console(
+    async fn authorize(
         &self,
-        #[zbus(header)] header: zbus::message::Header<'_>,
-        #[zbus(connection)] connection: &zbus::Connection,
-        name: String,
-    ) -> Result<zbus::OwnedFd, Error> {
+        header: zbus::message::Header<'_>,
+        connection: &zbus::Connection,
+    ) -> Result<u32, Error> {
         let sender = header
             .sender()
             .ok_or_else(|| Error::AccessDenied("unknown caller".into()))?
@@ -65,6 +62,117 @@ impl Console {
                 "this caller may not open consoles".into(),
             ));
         }
+        Ok(uid)
+    }
+}
+
+fn failed(e: impl std::fmt::Display) -> Error {
+    Error::Refused(format!("vm-console-failed: {e}"))
+}
+
+fn serial_device(xml: &str, uuid: &str) -> Option<(u32, String)> {
+    let doc = roxmltree::Document::parse(xml).ok()?;
+    let domain = doc.root_element();
+    let id = domain.attribute("id")?.parse().ok()?;
+    let child = |tag: &str| domain.children().find(|n| n.has_tag_name(tag));
+    if child("uuid")?.text()? != uuid {
+        return None;
+    }
+    let serial = child("devices")?.children().find(|n| {
+        n.has_tag_name("serial")
+            && n.attribute("type") == Some("pty")
+            && n.children()
+                .any(|t| t.has_tag_name("target") && t.attribute("port") == Some("0"))
+    })?;
+    let path = serial
+        .children()
+        .find(|n| n.has_tag_name("source"))?
+        .attribute("path")?;
+    let number = path.strip_prefix("/dev/pts/")?;
+    if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((id, path.into()))
+}
+
+fn open_serial(name: &str, uuid: &str) -> Result<OwnedFd, Error> {
+    use nix::sys::termios::{self, SetArg};
+    use std::os::unix::fs::OpenOptionsExt;
+    let device = || {
+        let xml = virsh("vm-not-running", &["dumpxml", name]).map_err(failed)?;
+        serial_device(&xml, uuid).ok_or_else(|| failed("serial port unavailable"))
+    };
+    let before = device()?;
+    let tty = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOCTTY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&before.1)
+        .map_err(failed)?;
+    // A restart can recycle a PTY number between dumpxml and open.
+    if device()? != before {
+        return Err(failed("serial port changed"));
+    }
+    let mut mode = termios::tcgetattr(&tty).map_err(failed)?;
+    termios::cfmakeraw(&mut mode);
+    termios::tcsetattr(&tty, SetArg::TCSANOW, &mode).map_err(failed)?;
+    Ok(tty.into())
+}
+
+fn capture(name: &str) -> Result<Vec<u8>, Error> {
+    let dir = tempfile::tempdir().map_err(failed)?;
+    let path = dir.path().join("screen");
+    crate::storage::run(
+        "vm-console-failed",
+        "timeout",
+        &[
+            "-k",
+            "1",
+            "3",
+            "virsh",
+            "-c",
+            super::CONNECT,
+            "-q",
+            "screenshot",
+            name,
+            path.to_str().ok_or_else(|| failed("invalid path"))?,
+        ],
+    )
+    .map_err(failed)?;
+    thumbnail(&path)
+}
+
+fn thumbnail(path: &std::path::Path) -> Result<Vec<u8>, Error> {
+    if path.metadata().map_err(failed)?.len() > 64 << 20 {
+        return Err(failed("screen too large"));
+    }
+    let mut reader = image::ImageReader::open(path)
+        .map_err(failed)?
+        .with_guessed_format()
+        .map_err(failed)?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(96 << 20);
+    reader.limits(limits);
+    let frame = reader.decode().map_err(failed)?.thumbnail(384, 240);
+    let mut png = std::io::Cursor::new(Vec::new());
+    frame
+        .write_to(&mut png, image::ImageFormat::Png)
+        .map_err(failed)?;
+    Ok(png.into_inner())
+}
+
+#[zbus::interface(name = "dev.enzim.ServerSystem1.Vms")]
+impl Console {
+    /// A connected stream to the VM's VNC server.
+    async fn open_console(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        name: String,
+    ) -> Result<zbus::OwnedFd, Error> {
+        let uid = self.authorize(header, connection).await?;
         let vms = self.vms.clone();
         let stream = tokio::task::spawn_blocking(move || -> Result<UnixStream, Error> {
             let path = vnc_socket(&vms, &name)?;
@@ -76,6 +184,38 @@ impl Console {
         tracing::info!(uid, "opened a VM console");
         Ok(OwnedFd::from(stream).into())
     }
+
+    async fn open_serial(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        name: String,
+    ) -> Result<zbus::OwnedFd, Error> {
+        self.authorize(header, connection).await?;
+        let vms = self.vms.clone();
+        tokio::task::spawn_blocking(move || {
+            let (config, _) = vms.find(&name).map_err(|r| Error::Refused(r.to_string()))?;
+            open_serial(&name, &config.uuid).map(Into::into)
+        })
+        .await
+        .map_err(failed)?
+    }
+
+    async fn screenshot(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        name: String,
+    ) -> Result<Vec<u8>, Error> {
+        self.authorize(header, connection).await?;
+        let vms = self.vms.clone();
+        tokio::task::spawn_blocking(move || {
+            let (config, _) = vms.find(&name).map_err(|r| Error::Refused(r.to_string()))?;
+            cached_capture(&name, &config.uuid)
+        })
+        .await
+        .map_err(failed)?
+    }
 }
 
 /// Client side, for the API.
@@ -85,5 +225,79 @@ impl Console {
     default_path = "/dev/enzim/ServerSystem1"
 )]
 pub trait ServerVms {
+    fn open_serial(&self, name: &str) -> zbus::Result<zbus::OwnedFd>;
+    fn screenshot(&self, name: &str) -> zbus::Result<Vec<u8>>;
     fn open_console(&self, name: &str) -> zbus::Result<zbus::OwnedFd>;
+}
+
+fn cached_capture(name: &str, uuid: &str) -> Result<Vec<u8>, Error> {
+    use std::{
+        collections::HashMap,
+        sync::{LazyLock, Mutex},
+        time::{Duration, Instant},
+    };
+    struct Entry {
+        at: Instant,
+        png: Option<Vec<u8>>,
+    }
+    static CACHE: LazyLock<Mutex<HashMap<String, Entry>>> = LazyLock::new(Mutex::default);
+    static CAPTURES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let mut cache = CACHE.lock().expect("screenshot cache");
+    cache.retain(|_, entry| entry.at.elapsed() < Duration::from_secs(4));
+    let key = format!("{name}:{uuid}");
+    if let Some(entry) = cache.get(&key) {
+        return entry
+            .png
+            .clone()
+            .ok_or_else(|| failed("screen unavailable"));
+    }
+    if cache.len() >= 64 {
+        return Err(failed("too many captures"));
+    }
+    let _slot = CAPTURES.try_acquire().map_err(|_| failed("capture busy"))?;
+    cache.insert(
+        key.clone(),
+        Entry {
+            at: Instant::now(),
+            png: None,
+        },
+    );
+    drop(cache);
+    let png = capture(name)?;
+    if let Some(entry) = CACHE.lock().expect("screenshot cache").get_mut(&key) {
+        entry.png = Some(png.clone());
+    }
+    Ok(png)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_the_live_first_serial_pty_is_accepted() {
+        let xml = "<domain id='3'><uuid>abc</uuid><devices><channel type='pty'><source path='/dev/pts/9'/></channel><serial type='pty'><source path='/dev/pts/7'/><target port='0'/></serial></devices></domain>";
+        assert_eq!(serial_device(xml, "abc"), Some((3, "/dev/pts/7".into())));
+        assert!(serial_device(xml, "other").is_none());
+        for bad in [
+            xml.replace(" id='3'", ""),
+            xml.replace("port='0'", "port='1'"),
+            xml.replace("pts/7", "pts/../tty"),
+        ] {
+            assert!(serial_device(&bad, "abc").is_none());
+        }
+    }
+
+    #[test]
+    fn screendump_becomes_a_bounded_png() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(
+            file.path(),
+            [b"P6\n800 400\n255\n".as_slice(), &vec![42; 800 * 400 * 3]].concat(),
+        )
+        .unwrap();
+        let png = thumbnail(file.path()).unwrap();
+        assert_eq!(image::guess_format(&png).unwrap(), image::ImageFormat::Png);
+        let frame = image::load_from_memory(&png).unwrap();
+        assert_eq!((frame.width(), frame.height()), (384, 192));
+    }
 }
