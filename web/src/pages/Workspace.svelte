@@ -2,7 +2,7 @@
   import { untrack } from "svelte";
   // The administrator pages that need the storage overview or the account
   // list, loaded when shown and again after every change.
-  import { api } from "../lib/api/client";
+  import { api, ApiFailure } from "../lib/api/client";
   import type { Account } from "../lib/api/generated/Account";
   import type { Snapshot } from "../lib/api/generated/Snapshot";
   import type { StorageOverview } from "../lib/api/generated/StorageOverview";
@@ -89,17 +89,37 @@
     }
   }
 
-  async function refresh() {
-    error = "";
+  let generation = 0;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  function cancelRefresh() {
+    generation++;
+    clearTimeout(retry);
+  }
+
+  async function refresh(attempt = 0) {
+    cancelRefresh();
+    const request = generation;
     try {
-      [storage, accounts] = await Promise.all([loadStorage(), loadAccounts()]);
+      const result = await Promise.all([loadStorage(), loadAccounts()]);
+      if (request !== generation) return;
+      [storage, accounts] = result;
+      error = "";
     } catch (e) {
+      if (request !== generation) return;
+      // A Smart pool change briefly locks the inventory. Retry reads only.
+      if (e instanceof ApiFailure && e.code === "storage-state-unavailable" && attempt < 60) {
+        retry = setTimeout(() => refresh(attempt + 1), Math.min(500 * 2 ** attempt, 10000));
+        if (attempt < 3) return;
+      }
       error = describe(e);
     }
   }
   $effect(() => {
     if (page === "settings" || page === "system-devices" || page === "vms" || page.startsWith("vm:")) return;
     refresh();
+    return cancelRefresh;
+  });
+  $effect(() => {
     // The first visit fetches the catalogue; later ones use the last one.
     if (page === "apps") refreshApps(untrack(() => apps === null));
   });
@@ -114,7 +134,7 @@
 {:else if error && !storage}
   <Section>
     <Row icon="triangle-alert" title={t("storage-unavailable")} subtitle={error}>
-      {#snippet trailing()}<Button onclick={refresh}>{t("startup-retry")}</Button>{/snippet}
+      {#snippet trailing()}<Button onclick={() => refresh()}>{t("startup-retry")}</Button>{/snippet}
     </Row>
   </Section>
 {:else if page === "users"}
