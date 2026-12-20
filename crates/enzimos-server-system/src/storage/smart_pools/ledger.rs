@@ -509,9 +509,19 @@ impl AdmissionLedger {
     }
 
     /// Dynamic worst-case recovery reserve (Revision 3 §5):
-    /// max(4, worst_case_single_home_stack_mappings), reaching 8 for a 6-wide parity origin + 2-SSD mirrored cache.
+    /// max(4, worst_case_single_home_stack_mappings), accounting for multi-tier spanned parity homes
+    /// as well as parity + mirrored cache stacks.
     pub fn effective_recovery_reserve(&self) -> usize {
         let mut worst = RECOVERY_MAPPING_RESERVE;
+        let mut by_home: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+        for m in self.mappings.values() {
+            if m.role != MappingRole::TemporaryRecovery {
+                *by_home.entry((&m.pool, &m.home_id)).or_insert(0) += m.count;
+            }
+        }
+        for total in by_home.values() {
+            worst = worst.max(*total);
+        }
         for c in self.cache_attachments.values() {
             worst = worst.max(c.origin_integrity_mappings.min(6) + c.integrity_mappings);
         }
@@ -872,7 +882,7 @@ impl AdmissionLedger {
                     home_id: set.home_id.clone(),
                     role,
                     journal_mib: j_mib,
-                    count: set.members.len(),
+                    count: set.total_slice_count(),
                 },
             )?;
             let mut members: Vec<String> =
@@ -1385,12 +1395,40 @@ impl Store {
                                     home_id: set.home_id.clone(),
                                     role,
                                     journal_mib: j_mib,
-                                    count: change
-                                        .as_ref()
-                                        .map_or(set.members.len(), |job| job.reservation(set)),
+                                    count: change.as_ref().map_or(set.total_slice_count(), |job| {
+                                        job.reservation(set)
+                                    }),
                                 },
                             )?;
                             obs.push(ob);
+                        }
+                        let ejob_path = format!("pools/{pool}/parity-expand-job");
+                        if self.journal.exists(&ejob_path)?
+                            && let Some(ejob) =
+                                self.journal
+                                    .single::<Option<super::parity::ParityExpandJob>>(&ejob_path)?
+                        {
+                            let already = layout.parity_sets.iter().any(|ps| {
+                                ps.home_id == ejob.home_id
+                                    && ps
+                                        .extra_tiers
+                                        .iter()
+                                        .any(|t| t.tier_index == ejob.tier_index)
+                            });
+                            if !already {
+                                let key =
+                                    format!("{pool}:{}:expand-t{}", ejob.home_id, ejob.tier_index);
+                                parity_trial.admit_slices(
+                                    key,
+                                    MappingEntry {
+                                        pool: pool.clone(),
+                                        home_id: ejob.home_id.clone(),
+                                        role: MappingRole::Initialising,
+                                        journal_mib: ejob.journal_mib,
+                                        count: ejob.members.len(),
+                                    },
+                                )?;
+                            }
                         }
                         for fm in &layout.fast_mirrors {
                             let key = format!("{pool}:{}:fast-mirror", fm.home_id);
@@ -1655,23 +1693,25 @@ mod tests {
         std::fs::create_dir_all(&dm_dir).unwrap();
         std::fs::create_dir_all(&md_dir).unwrap();
 
-        // 12 steady 8 MiB slices on normal installation (explicitly set default_journal_mib = 8).
+        // 12 steady 8 MiB slices across three 4-wide homes (explicitly set default_journal_mib = 8).
         let mut ledger = AdmissionLedger {
             default_journal_mib: 8,
             ..Default::default()
         };
-        ledger
-            .admit_slices(
-                "p1:h1:steady".into(),
-                MappingEntry {
-                    pool: "p1".into(),
-                    home_id: "h1".into(),
-                    role: MappingRole::Open,
-                    journal_mib: 8,
-                    count: 12,
-                },
-            )
-            .unwrap();
+        for h in ["h1", "h2", "h3"] {
+            ledger
+                .admit_slices(
+                    format!("p1:{h}:steady"),
+                    MappingEntry {
+                        pool: "p1".into(),
+                        home_id: h.into(),
+                        role: MappingRole::Open,
+                        journal_mib: 8,
+                        count: 4,
+                    },
+                )
+                .unwrap();
+        }
 
         // Two 3-wide live rescue sessions (6 live ezr mappings) under /run.
         let rk1 = "rescpool:reschm11:rescue:sessaaaa".to_owned();
@@ -1734,6 +1774,7 @@ mod tests {
                     cache: None,
                 },
                 members: vec![mk_pm(1), mk_pm(2), mk_pm(3), mk_pm(4)],
+                extra_tiers: vec![],
             }],
         };
 
@@ -1816,20 +1857,22 @@ mod tests {
         std::fs::create_dir_all(&dm_dir).unwrap();
         std::fs::create_dir_all(&md_dir).unwrap();
 
-        // Start with 15 steady slices + 1 unrelated non-session TemporaryRecovery obligation.
+        // Start with 15 steady slices across four homes + 1 unrelated non-session TemporaryRecovery obligation.
         let mut persistent = AdmissionLedger::default();
-        persistent
-            .admit_slices(
-                "p1:h1:steady".into(),
-                MappingEntry {
-                    pool: "p1".into(),
-                    home_id: "h1".into(),
-                    role: MappingRole::Open,
-                    journal_mib: 8,
-                    count: 15,
-                },
-            )
-            .unwrap();
+        for (h, count) in [("h1", 4), ("h2", 4), ("h3", 4), ("h4", 3)] {
+            persistent
+                .admit_slices(
+                    format!("p1:{h}:steady"),
+                    MappingEntry {
+                        pool: "p1".into(),
+                        home_id: h.into(),
+                        role: MappingRole::Open,
+                        journal_mib: 8,
+                        count,
+                    },
+                )
+                .unwrap();
+        }
         persistent
             .admit_slices(
                 "p9:h9:rebuild-temp".into(),
@@ -1899,17 +1942,19 @@ mod tests {
             let live = reconcile_host_rescue_ledger_in(&base_dir, &dm_dir, &md_dir).unwrap();
             assert!(live.is_empty());
             let mut next = AdmissionLedger::default();
-            next.admit_slices(
-                "p1:h1:steady".into(),
-                MappingEntry {
-                    pool: "p1".into(),
-                    home_id: "h1".into(),
-                    role: MappingRole::Open,
-                    journal_mib: 8,
-                    count: 15,
-                },
-            )
-            .unwrap();
+            for (h, count) in [("h1", 4), ("h2", 4), ("h3", 4), ("h4", 3)] {
+                next.admit_slices(
+                    format!("p1:{h}:steady"),
+                    MappingEntry {
+                        pool: "p1".into(),
+                        home_id: h.into(),
+                        role: MappingRole::Open,
+                        journal_mib: 8,
+                        count,
+                    },
+                )
+                .unwrap();
+            }
             restore_non_session_temporary_obligations(&prev, &BTreeMap::new(), &mut next).unwrap();
             strip_rescue_sessions(&mut next);
             assert!(!next.mappings.contains_key(&dead_key));
@@ -1947,18 +1992,20 @@ mod tests {
         std::fs::create_dir_all(&md_dir).unwrap();
 
         let mut base = AdmissionLedger::default();
-        // 15 steady reservations (leaving 5 total slices under the 20-slice 8 MiB ceiling).
-        base.admit_slices(
-            "p1:h1:steady".into(),
-            MappingEntry {
-                pool: "p1".into(),
-                home_id: "h1".into(),
-                role: MappingRole::Open,
-                journal_mib: 8,
-                count: 15,
-            },
-        )
-        .unwrap();
+        // 15 steady reservations across four homes (leaving 5 total slices under the 20-slice 8 MiB ceiling).
+        for (h, count) in [("h1", 4), ("h2", 4), ("h3", 4), ("h4", 3)] {
+            base.admit_slices(
+                format!("p1:{h}:steady"),
+                MappingEntry {
+                    pool: "p1".into(),
+                    home_id: h.into(),
+                    role: MappingRole::Open,
+                    journal_mib: 8,
+                    count,
+                },
+            )
+            .unwrap();
+        }
 
         // Rescue 1 reserves BEFORE allocation; CLI is killed mid-open leaving live /dev/mapper/ezr-...
         let key1 = "poolaaaa:homebbbb:rescue:sess1111".to_owned();
@@ -2367,6 +2414,7 @@ mod tests {
                         verified: true,
                     })
                     .collect(),
+                extra_tiers: vec![],
             }],
             folders: vec![],
         };
@@ -2496,5 +2544,36 @@ mod tests {
         );
         assert!(closed.fast_mirrors.is_empty());
         assert_eq!(closed.steady_mappings(), 0);
+    }
+
+    #[test]
+    fn spanned_home_raises_effective_recovery_reserve_to_total_slices() {
+        let mut ledger = AdmissionLedger::default();
+        ledger
+            .admit_slices(
+                "p1:h1:tier0".into(),
+                MappingEntry {
+                    pool: "p1".into(),
+                    home_id: "h1".into(),
+                    role: MappingRole::Open,
+                    journal_mib: 8,
+                    count: 4,
+                },
+            )
+            .unwrap();
+        assert_eq!(ledger.effective_recovery_reserve(), 4);
+        ledger
+            .admit_slices(
+                "p1:h1:expand-t1".into(),
+                MappingEntry {
+                    pool: "p1".into(),
+                    home_id: "h1".into(),
+                    role: MappingRole::Open,
+                    journal_mib: 8,
+                    count: 3,
+                },
+            )
+            .unwrap();
+        assert_eq!(ledger.effective_recovery_reserve(), 7);
     }
 }

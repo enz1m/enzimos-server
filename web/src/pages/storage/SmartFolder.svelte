@@ -17,6 +17,17 @@
         ? t("ui-smart-pool-not-shared")
         : t("ui-smart-pool-sharing-unknown"),
   );
+  const paritySet = $derived(pool.inventory?.paritySets?.find((p) => p.fs_uuid === folder.area) ?? null);
+  const failureSummary = $derived.by(() => {
+    if (!paritySet) return null;
+    if (paritySet.policy?.recipe?.p === 2) {
+      return "Up to 2 disks fail: nothing lost (fixed double-parity set)";
+    }
+    const tiers = 1 + (paritySet.extra_tiers?.length ?? 0);
+    return tiers > 1
+      ? "1 disk fails: nothing lost · 2 disks in one group fail: that group's files lost, rest readable"
+      : "1 disk fails: nothing lost · 2 disks fail: this parity set's files are lost";
+  });
 </script>
 
 <Row
@@ -28,7 +39,7 @@
       " "+t("ui-smart-folder-kept-until")+" " +
       new Date(folder.retainedUntil * 1000).toLocaleDateString()
     : [t(layout.label), sharing, folder.snapshots + " "+t("ui-smart-folder-snapshots")].join(" · ")}
-  detail={checked == null ? t("ui-smart-pool-file-coverage-not-checked") : checked + " "+t("ui-smart-pool-files-outside-protection-checks")}
+  detail={failureSummary ?? (checked == null ? t("ui-smart-pool-file-coverage-not-checked") : checked + " "+t("ui-smart-pool-files-outside-protection-checks"))}
 >
   {#snippet trailing()}{#if !layout.readable}<Badge tone="warning">{t("ui-smart-pool-unavailable")}</Badge>{/if}{/snippet}
 </Row>

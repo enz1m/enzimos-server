@@ -390,6 +390,8 @@ impl Operation {
                             | "smart-cache-detach"
                             | "smart-fast-mirror-replace"
                             | "smart-parity-set-scrub"
+                            | "smart-parity-expand"
+                            | "smart-parity-evacuate"
                     ),
                 "maintenance deferred while editors are active",
             )?;
@@ -581,6 +583,7 @@ impl Operation {
                 member_bytes,
                 members: stub_members,
                 state: super::records::ParitySetState::Ready,
+                extra_tiers: vec![],
             });
             super::policy::check_record_budget(&projected, true)?;
         } else if self.kind == "smart-unsafe-folder-create" {
@@ -1196,6 +1199,7 @@ impl Operation {
                     member_bytes,
                     members: stub_members,
                     state: super::records::ParitySetState::Ready,
+                    extra_tiers: vec![],
                 });
                 projected.folders.push(super::records::Folder {
                     id: "00000000000000000000000000000000".into(),
@@ -1211,6 +1215,134 @@ impl Operation {
                 });
                 super::policy::check_record_budget(&projected, true)?;
             }
+        } else if self.kind == "smart-parity-expand" {
+            let home_id = params["homeId"]
+                .as_str()
+                .filter(|v| super::policy::valid_home_id(v))
+                .ok_or_else(|| invalid("missing or invalid homeId"))?;
+            let ps = layout
+                .parity_sets
+                .iter()
+                .find(|p| p.home_id == home_id)
+                .ok_or_else(|| invalid("unknown parity set"))?;
+            require(
+                ps.supports_spanning(),
+                "Spanning is supported for single-parity (1-disk) sets only; double-parity sets keep uniform 2-disk protection",
+            )?;
+            require(
+                ps.state == super::records::ParitySetState::Ready,
+                "parity set must be Ready before expanding",
+            )?;
+            require(
+                !layout
+                    .cache_attachments
+                    .iter()
+                    .any(|c| c.home_id == home_id),
+                "Cannot expand a parity set while an SSD cache is attached; detach the cache first",
+            )?;
+            require(
+                super::parity::reshape::pending_job(&s.journal, id)?.is_none(),
+                "Cannot expand a parity set while a parity reshape job is active",
+            )?;
+            let raw_members: Vec<String> =
+                serde_json::from_value(params["members"].clone()).map_err(invalid)?;
+            let selected = super::policy::validate_raw_members(&raw_members)?;
+            require(
+                (2..=6).contains(&selected.len()),
+                "spanned tier requires 2 disks (RAID1 mirror) or 3 to 6 disks (RAID5 parity)",
+            )?;
+            let mut available = Vec::with_capacity(selected.len());
+            for guid in &selected {
+                let m = layout
+                    .members
+                    .iter()
+                    .find(|m| &m.records_guid == guid)
+                    .ok_or_else(|| invalid("unknown pool member for spanned tier"))?;
+                let (_, free) = super::provision::report(id, m)?;
+                let space = super::placement::Space {
+                    free_extents: free,
+                    ..super::provision::blank_space(m)
+                };
+                available.push(super::placement::available(&space)? * super::placement::EXTENT);
+            }
+            let req_bytes = params["memberBytes"].as_u64().unwrap_or(0);
+            let member_bytes = if req_bytes == 0 {
+                super::parity_capacity::equal_member_bytes(available.iter().copied())
+            } else {
+                req_bytes
+            };
+            require(
+                ((256 << 20)..=super::preview::MAX_PARITY_MEMBER_BYTES).contains(&member_bytes)
+                    && member_bytes.is_multiple_of(super::placement::EXTENT),
+                "invalid spanned tier member size",
+            )?;
+            require(
+                available.iter().all(|&a| a >= member_bytes),
+                "not enough free space on one of the selected disks (after recovery reserve)",
+            )?;
+            let budget = s.host_budget()?;
+            let rem_slices = budget.sellable_slices.saturating_sub(budget.slices_in_use);
+            require(
+                rem_slices >= selected.len(),
+                &format!(
+                    "adding this tier requires {} integrity slices, but only {} remain within host cap",
+                    selected.len(),
+                    rem_slices
+                ),
+            )?;
+            let dir = super::parity::mount_path(id, home_id);
+            require(
+                super::linux::mounted(&dir, &ps.fs_uuid, 5)?,
+                "parity set must be mounted before expanding",
+            )?;
+        } else if self.kind == "smart-parity-evacuate" {
+            let home_id = params["homeId"]
+                .as_str()
+                .filter(|v| super::policy::valid_home_id(v))
+                .ok_or_else(|| invalid("missing or invalid homeId"))?;
+            let tier_index = params["tierIndex"]
+                .as_u64()
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or_else(|| invalid("missing tierIndex"))?;
+            require(
+                tier_index >= 1,
+                "Tier 0 is the primary tier and cannot be evacuated; only extra tiers (tier >= 1) can be removed",
+            )?;
+            let ps = layout
+                .parity_sets
+                .iter()
+                .find(|p| p.home_id == home_id)
+                .ok_or_else(|| invalid("unknown parity set"))?;
+            require(
+                ps.extra_tiers.iter().any(|t| t.tier_index == tier_index),
+                "unknown extra tier on parity set",
+            )?;
+            let dir = super::parity::mount_path(id, home_id);
+            require(
+                super::linux::mounted(&dir, &ps.fs_uuid, 5)?,
+                "parity set must be mounted before evacuating a tier",
+            )?;
+            let usage = super::linux::command("btrfs", &["device", "usage", "-b", &dir])?;
+            let parsed = super::parity::span::parse_device_usage_allocated(&usage)?;
+            let target_dev = super::parity::span::tier_md_path(id, home_id, tier_index);
+            let target_real = std::fs::canonicalize(&target_dev)
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or(target_dev);
+            let mut target_alloc = None;
+            let mut rem_unalloc = Vec::new();
+            for (dev, (alloc, unalloc)) in parsed {
+                let real = std::fs::canonicalize(&dev)
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or(dev);
+                if real == target_real {
+                    target_alloc = Some(alloc);
+                } else {
+                    rem_unalloc.push(unalloc);
+                }
+            }
+            let alloc = target_alloc
+                .ok_or_else(|| invalid("target tier device missing from btrfs device usage"))?;
+            super::parity::span::preflight_evacuate_space(alloc, &rem_unalloc)?;
         } else if self.kind == "smart-parity-set-reshape" {
             super::parity::reshape::plan(s, id, &layout, params, String::new())?;
         } else if self.kind == "smart-parity-set-scrub" {
@@ -3554,6 +3686,461 @@ impl Operation {
                     "generation": r.generation,
                 }));
             }
+            "smart-parity-expand" => {
+                let _lease = super::acquire_pool_lease(id, self.kind)?;
+                s.check_pool_admitted(id)?;
+                let home_id = params["homeId"]
+                    .as_str()
+                    .filter(|v| super::policy::valid_home_id(v))
+                    .ok_or_else(|| invalid("missing or invalid homeId"))?
+                    .to_owned();
+                let ps = layout
+                    .parity_sets
+                    .iter()
+                    .find(|p| p.home_id == home_id)
+                    .cloned()
+                    .ok_or_else(|| invalid("unknown parity set"))?;
+                require(
+                    ps.supports_spanning(),
+                    "Spanning is supported for single-parity (1-disk) sets only; double-parity sets keep uniform 2-disk protection",
+                )?;
+                require(
+                    ps.state == super::records::ParitySetState::Ready,
+                    "parity set must be Ready before expanding",
+                )?;
+                require(
+                    !layout
+                        .cache_attachments
+                        .iter()
+                        .any(|c| c.home_id == home_id),
+                    "Cannot expand a parity set while an SSD cache is attached; detach the cache first",
+                )?;
+                require(
+                    super::parity::reshape::pending_job(&s.journal, id)?.is_none(),
+                    "Cannot expand a parity set while a parity reshape job is active",
+                )?;
+                let raw_members: Vec<String> =
+                    serde_json::from_value(params["members"].clone()).map_err(invalid)?;
+                let selected: Vec<String> = super::policy::validate_raw_members(&raw_members)?
+                    .into_iter()
+                    .collect();
+                require(
+                    (2..=6).contains(&selected.len()),
+                    "spanned tier requires 2 disks (RAID1 mirror) or 3 to 6 disks (RAID5 parity)",
+                )?;
+                let kind = if selected.len() == 2 {
+                    super::records::TierKind::Raid1Mirror
+                } else {
+                    super::records::TierKind::Raid5Ppl
+                };
+                let mut available = Vec::with_capacity(selected.len());
+                for guid in &selected {
+                    let m = layout
+                        .members
+                        .iter()
+                        .find(|m| &m.records_guid == guid)
+                        .ok_or_else(|| invalid("unknown pool member for spanned tier"))?;
+                    let (_, free) = super::provision::report(id, m)?;
+                    let space = super::placement::Space {
+                        free_extents: free,
+                        ..super::provision::blank_space(m)
+                    };
+                    available.push(super::placement::available(&space)? * super::placement::EXTENT);
+                }
+                let req_bytes = params["memberBytes"].as_u64().unwrap_or(0);
+                let member_bytes = if req_bytes == 0 {
+                    super::parity_capacity::equal_member_bytes(available.iter().copied())
+                } else {
+                    req_bytes
+                };
+                require(
+                    ((256 << 20)..=super::preview::MAX_PARITY_MEMBER_BYTES).contains(&member_bytes)
+                        && member_bytes.is_multiple_of(super::placement::EXTENT),
+                    "invalid spanned tier member size",
+                )?;
+                require(
+                    available.iter().all(|&a| a >= member_bytes),
+                    "not enough free space on one of the selected disks (after recovery reserve)",
+                )?;
+                let tier_index = ps.next_tier_index();
+                let mut ledger = s.admission_ledger()?;
+                let journal_mib = ps
+                    .members
+                    .first()
+                    .map(|m| (m.journal_size >> 20) as u32)
+                    .unwrap_or(ledger.default_journal_mib);
+                let expand_key = format!("{id}:{home_id}:expand-t{tier_index}");
+                ledger.admit_slices(
+                    expand_key.clone(),
+                    super::ledger::MappingEntry {
+                        pool: id.to_owned(),
+                        home_id: home_id.clone(),
+                        role: super::ledger::MappingRole::Initialising,
+                        journal_mib,
+                        count: selected.len(),
+                    },
+                )?;
+                s.save_admission_ledger(&ledger)?;
+
+                let ejob_path = format!("pools/{id}/parity-expand-job");
+                let mut ejob = super::parity::ParityExpandJob {
+                    pool: id.to_owned(),
+                    home_id: home_id.clone(),
+                    tier_index,
+                    kind,
+                    members: selected.clone(),
+                    member_bytes,
+                    journal_mib,
+                    phase: super::parity::ParityExpandPhase::Provisioning,
+                    progress: std::collections::BTreeMap::new(),
+                    proved_members: Vec::new(),
+                    md_uuid: None,
+                    data_offset_sectors: None,
+                    devid: None,
+                };
+                s.journal.replace(&ejob_path, &Some(&ejob))?;
+                pending_guard.arm(id);
+
+                // Phase 1 & 2: Provision, zero-prove, and create md array with guarded rollback on failure.
+                let journal_bytes = u64::from(journal_mib) << 20;
+                let prep_res: Result<(String, u64)> = (|| {
+                    for guid in &selected {
+                        let m = layout
+                            .members
+                            .iter()
+                            .find(|m| &m.records_guid == guid)
+                            .ok_or_else(|| {
+                                invalid("missing pool member during tier provisioning")
+                            })?;
+                        let existing = ejob.progress.get(guid).cloned();
+                        let pm = super::parity::span::provision_and_prove_tier_member(
+                            id,
+                            m,
+                            &home_id,
+                            tier_index,
+                            member_bytes,
+                            journal_bytes,
+                            existing,
+                            |prog| {
+                                ejob.progress.insert(guid.clone(), prog.clone());
+                                s.journal.replace(&ejob_path, &Some(&ejob))
+                            },
+                        )?;
+                        ejob.proved_members.push(pm);
+                        s.journal.replace(&ejob_path, &Some(&ejob))?;
+                    }
+                    ejob.phase = super::parity::ParityExpandPhase::ArrayCreating;
+                    s.journal.replace(&ejob_path, &Some(&ejob))?;
+                    super::parity::span::create_extra_tier_array(id, &ejob)
+                })();
+                let (md_uuid, data_offset_sectors) = match prep_res {
+                    Ok(v) => v,
+                    Err(e) => {
+                        let _ = super::parity::span::cleanup_extra_tier_devices(
+                            id,
+                            &home_id,
+                            tier_index,
+                            &selected,
+                            &layout.members,
+                        );
+                        if let Ok(mut l) = s.admission_ledger() {
+                            l.release_slices(&expand_key);
+                            let _ = s.save_admission_ledger(&l);
+                        }
+                        let _ = s
+                            .journal
+                            .replace(&ejob_path, &None::<super::parity::ParityExpandJob>);
+                        pending_guard.refresh_with(&s);
+                        return Err(e);
+                    }
+                };
+                ejob.md_uuid = Some(md_uuid.clone());
+                ejob.data_offset_sectors = Some(data_offset_sectors);
+
+                // Validate record budget BEFORE mutating Btrfs via `btrfs device add`!
+                let mut precheck_next = layout.clone();
+                if let Some(target) = precheck_next
+                    .parity_sets
+                    .iter_mut()
+                    .find(|p| p.home_id == home_id)
+                {
+                    target.extra_tiers.push(super::records::ParityTier {
+                        tier_index,
+                        kind,
+                        md_uuid: md_uuid.clone(),
+                        devid: u64::from(tier_index) + 1,
+                        data_offset_sectors,
+                        chunk_bytes: match kind {
+                            super::records::TierKind::Raid5Ppl => super::parity::RAID5_CHUNK_BYTES,
+                            super::records::TierKind::Raid1Mirror => 0,
+                        },
+                        member_bytes,
+                        state: super::records::ParitySetState::Ready,
+                        members: ejob.proved_members.clone(),
+                    });
+                }
+                let rollback_expand =
+                    |s: &mut Store,
+                     pending_guard: &mut PendingJobCacheGuard,
+                     members: &[super::records::Member]| {
+                        let _ = super::parity::span::cleanup_extra_tier_devices(
+                            id, &home_id, tier_index, &selected, members,
+                        );
+                        if let Ok(mut l) = s.admission_ledger() {
+                            l.release_slices(&expand_key);
+                            let _ = s.save_admission_ledger(&l);
+                        }
+                        let _ = s
+                            .journal
+                            .replace(&ejob_path, &None::<super::parity::ParityExpandJob>);
+                        pending_guard.refresh_with(s);
+                    };
+                if let Err(e) = super::policy::check_record_budget(&precheck_next, true) {
+                    rollback_expand(&mut s, &mut pending_guard, &layout.members);
+                    return Err(e);
+                }
+
+                // Phase 3: Close SMB writer admission FIRST before persisting AddingDevice;
+                // on any fencing failure, roll back provisioned tier + ledger key + expand job.
+                let mut base = base;
+                let mut layout = layout;
+                if let Some(c) = super::writers::cohort::Cohort::lookup_home(id, &ps.fs_uuid) {
+                    let closed = match if let Some(turn) = priority.as_ref() {
+                        c.close_for_maintenance(turn)
+                    } else {
+                        c.close_admission()
+                    } {
+                        Ok(true) => Ok(()),
+                        Ok(false) => {
+                            Err(invalid("parity writer still executing before tier cutover"))
+                        }
+                        Err(e) => Err(e),
+                    };
+                    if let Err(e) = closed {
+                        rollback_expand(&mut s, &mut pending_guard, &layout.members);
+                        return Err(e);
+                    }
+                    if let Err(e) = super::readiness::stop_area_folders(id, &ps.fs_uuid)
+                        .and_then(|()| super::readiness::detach_area_folders(&layout, &ps.fs_uuid))
+                        .and_then(|()| c.retire(&mut s))
+                    {
+                        rollback_expand(&mut s, &mut pending_guard, &layout.members);
+                        return Err(e);
+                    }
+                    if let Some(tip) = s.history(id)?.tip().cloned() {
+                        base = tip;
+                    }
+                    layout = *s.verified_layout(id)?;
+                }
+
+                // Only persist AddingDevice AFTER writers are fenced and retired.
+                ejob.phase = super::parity::ParityExpandPhase::AddingDevice;
+                s.journal.replace(&ejob_path, &Some(&ejob))?;
+
+                let mount_dir = super::parity::mount_path(id, &home_id);
+                let new_md = super::parity::span::tier_md_path(id, &home_id, tier_index);
+                let devid = super::parity::span::attach_tier_to_btrfs(
+                    &mount_dir,
+                    &new_md,
+                    &mut ejob,
+                    |j| s.journal.replace(&ejob_path, &Some(j)),
+                )?;
+                let new_tier = super::records::ParityTier {
+                    tier_index,
+                    kind,
+                    md_uuid: md_uuid.clone(),
+                    devid,
+                    data_offset_sectors,
+                    chunk_bytes: match kind {
+                        super::records::TierKind::Raid5Ppl => super::parity::RAID5_CHUNK_BYTES,
+                        super::records::TierKind::Raid1Mirror => 0,
+                    },
+                    member_bytes,
+                    state: super::records::ParitySetState::Ready,
+                    members: ejob.proved_members.clone(),
+                };
+                let mut next = layout.clone();
+                if let Some(target) = next.parity_sets.iter_mut().find(|p| p.home_id == home_id) {
+                    target.extra_tiers.push(new_tier);
+                }
+                super::policy::check_record_budget(&next, true)?;
+                let disks = next
+                    .members
+                    .iter()
+                    .cloned()
+                    .map(RecordDisk::open)
+                    .collect::<Result<Vec<_>>>()?;
+                let r = s.commit(
+                    id,
+                    Some(&base),
+                    enzimos_server_protocol::SmartOperation::SmartPoolGrow,
+                    &digest,
+                    &next,
+                    &disks,
+                )?;
+                if !super::writers::cohort::Cohort::lookup_all(id).is_empty() {
+                    super::readiness::advance_writers(&base, &r, &next)?;
+                    super::writers::cohort::Cohort::advance_pool_heads(id, &r);
+                }
+                if let Some(updated) = next.parity_sets.iter().find(|p| p.home_id == home_id) {
+                    super::parity::session::sync_tiers(&s.journal, id, updated)?;
+                    let mut l = s.admission_ledger()?;
+                    l.release_slices(&expand_key);
+                    let steady_key = format!("{id}:{home_id}:steady");
+                    if let Some(entry) = l.mappings.get_mut(&steady_key) {
+                        entry.count = updated.total_slice_count();
+                    }
+                    s.save_admission_ledger(&l)?;
+                }
+                s.journal
+                    .replace(&ejob_path, &None::<super::parity::ParityExpandJob>)?;
+                pending_guard.refresh_with(&s);
+                return Ok(json!({
+                    "pool": id,
+                    "homeId": home_id,
+                    "tierIndex": tier_index,
+                    "mdUuid": md_uuid,
+                    "devid": devid,
+                    "members": selected,
+                    "generation": r.generation,
+                }));
+            }
+            "smart-parity-evacuate" => {
+                let _lease = super::acquire_pool_lease(id, self.kind)?;
+                s.check_pool_admitted(id)?;
+                let home_id = params["homeId"]
+                    .as_str()
+                    .filter(|v| super::policy::valid_home_id(v))
+                    .ok_or_else(|| invalid("missing or invalid homeId"))?
+                    .to_owned();
+                let tier_index = params["tierIndex"]
+                    .as_u64()
+                    .and_then(|v| u32::try_from(v).ok())
+                    .ok_or_else(|| invalid("missing tierIndex"))?;
+                require(
+                    tier_index >= 1,
+                    "Tier 0 is the primary tier and cannot be evacuated; only extra tiers (tier >= 1) can be removed",
+                )?;
+                let ps = layout
+                    .parity_sets
+                    .iter()
+                    .find(|p| p.home_id == home_id)
+                    .cloned()
+                    .ok_or_else(|| invalid("unknown parity set"))?;
+                let target_tier = ps
+                    .extra_tiers
+                    .iter()
+                    .find(|t| t.tier_index == tier_index)
+                    .cloned()
+                    .ok_or_else(|| invalid("unknown extra tier on parity set"))?;
+                let mount_dir = super::parity::mount_path(id, &home_id);
+                // Run ENOSPC preflight BEFORE fencing/retiring SMB shares or persisting the job.
+                super::parity::span::check_evacuate_preflight(id, &ps, tier_index, &mount_dir)?;
+
+                let mut base = base;
+                let mut layout = layout;
+                if let Some(c) = super::writers::cohort::Cohort::lookup_home(id, &ps.fs_uuid) {
+                    require(
+                        if let Some(turn) = priority.as_ref() {
+                            c.close_for_maintenance(turn)?
+                        } else {
+                            c.close_admission()?
+                        },
+                        "parity writer still executing before tier evacuation",
+                    )?;
+                    super::readiness::stop_area_folders(id, &ps.fs_uuid)?;
+                    super::readiness::detach_area_folders(&layout, &ps.fs_uuid)?;
+                    c.retire(&mut s)?;
+                    if let Some(tip) = s.history(id)?.tip().cloned() {
+                        base = tip;
+                    }
+                    layout = *s.verified_layout(id)?;
+                }
+                // Re-check ENOSPC preflight after fencing so no job is persisted if space changed mid-fence.
+                super::parity::span::check_evacuate_preflight(id, &ps, tier_index, &mount_dir)?;
+
+                let evjob_path = format!("pools/{id}/parity-evacuate-job");
+                let mut evjob = super::parity::ParityEvacuateJob {
+                    pool: id.to_owned(),
+                    home_id: home_id.clone(),
+                    tier_index,
+                    md_uuid: target_tier.md_uuid.clone(),
+                    devid: target_tier.devid,
+                    phase: super::parity::ParityEvacuatePhase::Preflight,
+                };
+                s.journal.replace(&evjob_path, &Some(&evjob))?;
+                pending_guard.arm(id);
+
+                if let Err(e) = super::parity::span::evacuate_extra_tier_from_btrfs(
+                    id,
+                    &ps,
+                    &mut evjob,
+                    &mount_dir,
+                    |j| s.journal.replace(&evjob_path, &Some(j)),
+                ) {
+                    if evjob.phase == super::parity::ParityEvacuatePhase::Preflight {
+                        let _ = s
+                            .journal
+                            .replace(&evjob_path, &None::<super::parity::ParityEvacuateJob>);
+                        pending_guard.refresh_with(&s);
+                    }
+                    return Err(e);
+                }
+                let mut next = layout.clone();
+                if let Some(target) = next.parity_sets.iter_mut().find(|p| p.home_id == home_id) {
+                    target.extra_tiers.retain(|t| t.tier_index != tier_index);
+                }
+                let disks = next
+                    .members
+                    .iter()
+                    .cloned()
+                    .map(RecordDisk::open)
+                    .collect::<Result<Vec<_>>>()?;
+                let r = s.commit(
+                    id,
+                    Some(&base),
+                    enzimos_server_protocol::SmartOperation::SmartPoolDiskRemove,
+                    &digest,
+                    &next,
+                    &disks,
+                )?;
+                if !super::writers::cohort::Cohort::lookup_all(id).is_empty() {
+                    super::readiness::advance_writers(&base, &r, &next)?;
+                    super::writers::cohort::Cohort::advance_pool_heads(id, &r);
+                }
+                if let Some(updated) = next.parity_sets.iter().find(|p| p.home_id == home_id) {
+                    super::parity::session::sync_tiers(&s.journal, id, updated)?;
+                    let mut l = s.admission_ledger()?;
+                    let steady_key = format!("{id}:{home_id}:steady");
+                    if let Some(entry) = l.mappings.get_mut(&steady_key) {
+                        entry.count = updated.total_slice_count();
+                    }
+                    s.save_admission_ledger(&l)?;
+                }
+                evjob.phase = super::parity::ParityEvacuatePhase::CleaningUp;
+                s.journal.replace(&evjob_path, &Some(&evjob))?;
+                let tier_guids: Vec<String> = target_tier
+                    .members
+                    .iter()
+                    .map(|m| m.member_guid.clone())
+                    .collect();
+                super::parity::span::cleanup_extra_tier_devices(
+                    id,
+                    &home_id,
+                    tier_index,
+                    &tier_guids,
+                    &next.members,
+                )?;
+                s.journal
+                    .replace(&evjob_path, &None::<super::parity::ParityEvacuateJob>)?;
+                pending_guard.refresh_with(&s);
+                return Ok(json!({
+                    "pool": id,
+                    "homeId": home_id,
+                    "tierIndex": tier_index,
+                    "generation": r.generation,
+                }));
+            }
             "smart-parity-set-reshape" => {
                 let _lease = super::acquire_pool_lease(id, self.kind)?;
                 let job = super::parity::reshape::plan(&s, id, &layout, params, digest)?;
@@ -4858,8 +5445,34 @@ fn inventory(
     } else {
         "ok"
     };
+    let active_expand_job = {
+        let ejob_path = format!("pools/{id}/parity-expand-job");
+        if s.journal.exists(&ejob_path).unwrap_or(false) {
+            s.journal
+                .single::<Option<super::parity::ParityExpandJob>>(&ejob_path)
+                .ok()
+                .flatten()
+                .map(|j| {
+                    let bytes_proved: u64 = j.progress.values().map(|p| p.next_offset).sum();
+                    let total_bytes = j.member_bytes.saturating_mul(j.members.len() as u64).max(1);
+                    let percent = ((bytes_proved.saturating_mul(100)) / total_bytes).min(100);
+                    json!({
+                        "homeId": j.home_id,
+                        "tierIndex": j.tier_index,
+                        "kind": j.kind,
+                        "phase": j.phase,
+                        "bytesProved": bytes_proved,
+                        "totalBytes": total_bytes,
+                        "percent": percent,
+                        "resumable": true,
+                    })
+                })
+        } else {
+            None
+        }
+    };
     Ok(
-        json!({"name":layout.name,"usedBytes":used_bytes,"members":layout.members,"retired":layout.retired,"bindings":layout.areas,"paritySets":layout.parity_sets,"writersActive":layout.has_active_writers(),"fastMirrors":layout.fast_mirrors,"fastMirrorStatus":fm_statuses,"fastMirrorHealth":fm_health,"cacheAttachments":layout.cache_attachments,"cacheStatus":cache_statuses,"cacheHealth":cache_health,"paritySetStatus":parity_statuses,"parityHealth":parity_health,"health":health,"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
+        json!({"name":layout.name,"usedBytes":used_bytes,"members":layout.members,"retired":layout.retired,"bindings":layout.areas,"paritySets":layout.parity_sets,"activeExpandJob":active_expand_job,"writersActive":layout.has_active_writers(),"fastMirrors":layout.fast_mirrors,"fastMirrorStatus":fm_statuses,"fastMirrorHealth":fm_health,"cacheAttachments":layout.cache_attachments,"cacheStatus":cache_statuses,"cacheHealth":cache_health,"paritySetStatus":parity_statuses,"parityHealth":parity_health,"health":health,"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
     )
 }
 
@@ -5533,6 +6146,8 @@ pub fn register(
         "smart-pool-schedule-set",
         "smart-pool-area-create",
         "smart-parity-set-create",
+        "smart-parity-expand",
+        "smart-parity-evacuate",
         "smart-parity-set-reshape",
         "smart-parity-set-scrub",
         "smart-parity-set-maintenance",

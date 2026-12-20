@@ -43,13 +43,37 @@ export type Folder = {
 import type { HostBudgetSummary, ParitySetStatus, RebuildSample } from "./layout";
 
 type Binding = { fs_uuid: string; legs: string[]; preset: SmartPreset };
+export type ParityTierRecord = {
+  tier_index: number;
+  kind: "raid5Ppl" | "raid1Mirror";
+  md_uuid: string;
+  devid: number;
+  member_bytes: number;
+  state: string;
+  members: { member_guid: string }[];
+};
 export type ParitySetRecord = {
   home_id: string;
   fs_uuid: string;
   md_uuid: string;
   member_bytes: number;
   state: string;
+  policy?: {
+    recipe?: { kind?: string; p?: number };
+    scope?: { mode?: string };
+  };
   members: { member_guid: string }[];
+  extra_tiers?: ParityTierRecord[];
+};
+export type ActiveExpandJob = {
+  homeId: string;
+  tierIndex: number;
+  kind: "raid5Ppl" | "raid1Mirror";
+  phase: string;
+  bytesProved: number;
+  totalBytes: number;
+  percent: number;
+  resumable: boolean;
 };
 export type FastMirrorStatus = {
   homeId: string;
@@ -94,6 +118,7 @@ type Inventory = {
   fastMirrors?: { fsUuid: string; homeId: string }[];
   writersActive?: boolean;
   paritySets?: ParitySetRecord[];
+  activeExpandJob?: ActiveExpandJob | null;
   parityHealth?: string;
   paritySetStatus?: ParitySetStatus[];
   fastMirrorHealth?: string;

@@ -161,6 +161,201 @@ pub fn parse_fixed_usage(usage_out: &str) -> Result<(u64, u64, u64)> {
     ))
 }
 
+/// Live btrfs space telemetry for a multi-tier spanned parity home (`-d single -m raid1`
+/// for >= 2 tiers, `-d single -m dup` for 1 tier).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpannedSpaceTelemetry {
+    pub free_data: u64,
+    pub free_metadata: u64,
+    pub global_reserve: u64,
+    pub tier_unallocated: Vec<u64>,
+    pub statfs_available: u64,
+    pub meta_chunk_size: u64,
+    pub meta_profile_raid1: bool,
+    pub data_dup_factor: u64,
+}
+
+/// Pure, fail-closed spanned-home capacity evaluator.
+///
+/// For >= 2 tiers, metadata is `RAID1` across distinct tiers: every metadata chunk needed
+/// to cover `meta_deficit` must fit on two distinct tiers simultaneously. Remaining unallocated
+/// space across all tiers then contributes to `Data,single` headroom.
+pub fn assess_spanned_space(t: SpannedSpaceTelemetry, charge: Charge) -> Result<Capacity> {
+    require(
+        !t.tier_unallocated.is_empty()
+            && (1..=3).contains(&t.data_dup_factor)
+            && (MIB..=1 << 30).contains(&t.meta_chunk_size)
+            && t.meta_chunk_size.is_multiple_of(64 << 10),
+        "unknown spanned-home btrfs allocation telemetry",
+    )?;
+    if t.tier_unallocated.len() >= 2 {
+        require(
+            t.meta_profile_raid1,
+            "spanned parity home with >= 2 tiers requires RAID1 metadata across tiers",
+        )?;
+    }
+    let meta_floor = 8 * MIB;
+    let (_free_meta_usable, meta_deficit) = metadata_budget(
+        t.free_metadata,
+        t.global_reserve,
+        meta_floor,
+        charge.metadata,
+    )?;
+    let mut rem = t.tier_unallocated;
+    if meta_deficit > 0 {
+        let chunks = backing(meta_deficit, t.meta_chunk_size)? / t.meta_chunk_size;
+        if rem.len() >= 2 {
+            for _ in 0..chunks {
+                rem.sort_unstable_by(|a, b| b.cmp(a));
+                if rem[0] < t.meta_chunk_size || rem[1] < t.meta_chunk_size {
+                    return Ok(Capacity::Full);
+                }
+                rem[0] -= t.meta_chunk_size;
+                rem[1] -= t.meta_chunk_size;
+            }
+        } else {
+            let need = chunks
+                .checked_mul(t.meta_chunk_size)
+                .and_then(|v| v.checked_mul(2))
+                .ok_or_else(|| invalid("spanned-home DUP metadata overflow"))?;
+            if rem[0] < need {
+                return Ok(Capacity::Full);
+            }
+            rem[0] -= need;
+        }
+    }
+    let remaining_unalloc: u64 = rem.into_iter().fold(0u64, u64::saturating_add);
+    let logical_unalloc_for_data = remaining_unalloc / t.data_dup_factor;
+    let data_slack = if charge.allocate { 8 * MIB } else { 0 };
+    let usable_data = t
+        .free_data
+        .saturating_add(logical_unalloc_for_data)
+        .min(t.statfs_available)
+        .saturating_sub(data_slack);
+    if charge.data > usable_data {
+        return Ok(Capacity::Full);
+    }
+    Ok(Capacity::Ready)
+}
+
+/// Parse per-device unallocated bytes from `btrfs device usage -b <mount_dir>`.
+pub fn parse_device_unallocated(usage_out: &str) -> Result<BTreeMap<String, u64>> {
+    let mut out = BTreeMap::new();
+    let mut current_dev: Option<String> = None;
+    for line in usage_out.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('/') && trimmed.contains(", ID:") {
+            let path = trimmed
+                .split(',')
+                .next()
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_owned();
+            current_dev = (!path.is_empty()).then_some(path);
+        } else if let Some(rest) = trimmed.strip_prefix("Unallocated:")
+            && let Some(dev) = current_dev.take()
+        {
+            let bytes = rest
+                .trim()
+                .trim_end_matches('B')
+                .trim()
+                .parse::<u64>()
+                .map_err(invalid)?;
+            out.insert(dev, bytes);
+        }
+    }
+    require(
+        !out.is_empty(),
+        "missing per-device unallocated bytes in btrfs device usage",
+    )?;
+    Ok(out)
+}
+
+/// Live spanned-home capacity check verifying mounted Btrfs devices match every committed
+/// tier of `ps` and requiring RAID1 metadata across >= 2 distinct tiers when spanned.
+pub fn assess_spanned_home(
+    pool: &str,
+    ps: &super::super::records::ParitySet,
+    mount_dir: &str,
+    charge: Charge,
+) -> Result<Capacity> {
+    let fs_uuid = &ps.fs_uuid;
+    let read = |key: &str| -> Result<u64> {
+        std::fs::read_to_string(format!("/sys/fs/btrfs/{fs_uuid}/allocation/{key}"))
+            .map_err(super::super::unavailable)?
+            .trim()
+            .parse()
+            .map_err(invalid)
+    };
+    let free = |kind: &str| -> Result<u64> {
+        let mut left = read(&format!("{kind}/total_bytes"))?;
+        for key in [
+            "bytes_used",
+            "bytes_reserved",
+            "bytes_may_use",
+            "bytes_pinned",
+            "bytes_readonly",
+        ] {
+            left = left
+                .checked_sub(read(&format!("{kind}/{key}"))?)
+                .ok_or_else(|| invalid("inconsistent spanned-home btrfs free space"))?;
+        }
+        Ok(left)
+    };
+    let out = super::super::linux::command("stat", &["-f", "-c", "%a %S", mount_dir])?;
+    let (blocks, size) = out
+        .trim()
+        .split_once(' ')
+        .ok_or_else(|| invalid("missing statfs"))?;
+    let statfs_available = blocks
+        .parse::<u64>()
+        .map_err(invalid)?
+        .checked_mul(size.parse().map_err(invalid)?)
+        .ok_or_else(|| invalid("statfs overflow"))?;
+    let fs_usage =
+        super::super::linux::command("btrfs", &["filesystem", "usage", "-b", mount_dir])?;
+    let (_agg_unalloc, _meta_dup, data_dup_factor) = parse_fixed_usage(&fs_usage)?;
+    let meta_profile_raid1 = fs_usage
+        .lines()
+        .any(|l| l.trim().starts_with("Metadata,RAID1:"))
+        && !fs_usage.lines().any(|l| {
+            l.trim().starts_with("Metadata,DUP:") || l.trim().starts_with("Metadata,single:")
+        });
+    let dev_usage = super::super::linux::command("btrfs", &["device", "usage", "-b", mount_dir])?;
+    let parsed = parse_device_unallocated(&dev_usage)?;
+    let mut expected_canonical = std::collections::BTreeSet::new();
+    for dev in super::super::parity::all_tier_md_paths(pool, ps) {
+        let real = std::fs::canonicalize(&dev)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or(dev);
+        expected_canonical.insert(real);
+    }
+    let mut observed_canonical = std::collections::BTreeSet::new();
+    let mut tier_unallocated = Vec::with_capacity(parsed.len());
+    for (dev, unalloc) in parsed {
+        let real = std::fs::canonicalize(&dev)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or(dev);
+        observed_canonical.insert(real);
+        tier_unallocated.push(unalloc);
+    }
+    require(
+        observed_canonical == expected_canonical,
+        "mounted spanned Btrfs devices do not match committed parity tiers",
+    )?;
+    let telemetry = SpannedSpaceTelemetry {
+        free_data: free("data")?,
+        free_metadata: free("metadata")?,
+        global_reserve: read("global_rsv_size")?,
+        tier_unallocated,
+        statfs_available,
+        meta_chunk_size: read("metadata/chunk_size")?,
+        meta_profile_raid1,
+        data_dup_factor,
+    };
+    assess_spanned_space(telemetry, charge)
+}
+
 /// Live fixed-size capacity check from the verified mount root (never reads raw bare LVs).
 pub fn assess_fixed_home(
     pool: &str,
@@ -267,6 +462,14 @@ pub fn assess(
                     && activation::option(&mount_dir, "rw")?,
                 "parity writer home not writable",
             )?;
+            let ps = layout
+                .parity_sets
+                .iter()
+                .find(|p| p.home_id == home_id)
+                .ok_or_else(|| invalid("missing parity set"))?;
+            if ps.is_spanned() {
+                return assess_spanned_home(pool, ps, &mount_dir, charge);
+            }
             return assess_fixed_home(pool, area, &mount_dir, charge);
         }
         Some(super::WriterHome::FastMirror { home_id, .. }) => {
@@ -865,4 +1068,58 @@ fn wide_chunk_allowance_scales_with_the_total_physical_size() {
     assert_eq!(measure(3), 3 << 30);
     assert_eq!(measure(4), 4 << 30);
     assert_eq!(measure(32), 10 << 30);
+}
+
+#[test]
+fn spanned_home_requires_raid1_metadata_across_two_distinct_tiers() {
+    let charge = Charge {
+        data: 64 * MIB,
+        metadata: 64 * MIB,
+        allocate: true,
+    };
+    // Multi-tier home without RAID1 metadata MUST fail closed.
+    let non_raid1 = SpannedSpaceTelemetry {
+        free_data: 0,
+        free_metadata: 0,
+        global_reserve: 16 * MIB,
+        tier_unallocated: vec![4 << 30, 4 << 30],
+        statfs_available: 8 << 30,
+        meta_chunk_size: 256 * MIB,
+        meta_profile_raid1: false,
+        data_dup_factor: 1,
+    };
+    assert!(assess_spanned_space(non_raid1, charge).is_err());
+
+    // Two tiers where Tier 0 has 4 GiB free and Tier 1 has only 128 MiB (< 256 MiB meta chunk)
+    // cannot place a RAID1 metadata chunk across 2 distinct tiers -> Capacity::Full!
+    let skewed = SpannedSpaceTelemetry {
+        free_data: 0,
+        free_metadata: 0,
+        global_reserve: 16 * MIB,
+        tier_unallocated: vec![4 << 30, 128 * MIB],
+        statfs_available: 4 << 30,
+        meta_chunk_size: 256 * MIB,
+        meta_profile_raid1: true,
+        data_dup_factor: 1,
+    };
+    assert!(matches!(
+        assess_spanned_space(skewed, charge).unwrap(),
+        Capacity::Full
+    ));
+
+    // When >= 2 distinct tiers each have >= meta_chunk_size unallocated, RAID1 metadata fits -> Ready.
+    let balanced = SpannedSpaceTelemetry {
+        free_data: 0,
+        free_metadata: 0,
+        global_reserve: 16 * MIB,
+        tier_unallocated: vec![4 << 30, 512 * MIB],
+        statfs_available: 4 << 30,
+        meta_chunk_size: 256 * MIB,
+        meta_profile_raid1: true,
+        data_dup_factor: 1,
+    };
+    assert!(matches!(
+        assess_spanned_space(balanced, charge).unwrap(),
+        Capacity::Ready
+    ));
 }

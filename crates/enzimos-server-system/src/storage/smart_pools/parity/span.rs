@@ -1,0 +1,1261 @@
+//! Multi-tier spanned parity engine (`smart-span`).
+//!
+//! A Spanned Protected Home is a single Btrfs filesystem over 1..N independent
+//! 1-disk-tolerant `md` tiers (Tier 0 = primary RAID5+PPL; extra tiers = RAID5+PPL
+//! on 3..=6 disks or RAID1+bitmap on 2 disks). Whenever a home has >= 2 tiers,
+//! Btrfs metadata and system chunks are maintained in `RAID1` across distinct tiers
+//! so losing an entire tier leaves all surviving tiers mountable `ro,degraded` for
+//! salvage.
+
+use super::super::linux::{command, lvm, mounted};
+use super::super::provision::vg;
+use super::super::records::{Member, ParityMember, ParitySet, ParityTier, TierKind};
+use super::super::{Result, invalid, require, unavailable};
+use super::{
+    COMPACT_JOURNAL_BYTES, DEFAULT_JOURNAL_BYTES, ExamineDecision, ZERO_PROOF_RANGE_BYTES,
+    ZeroProofProgress, check_sync, dm_name, md_device_path, mount_path, parity_lv_name,
+    pending_clean, verify_zero_odirect_ranged,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ParityExpandPhase {
+    Provisioning,
+    ArrayCreating,
+    AddingDevice,
+    ConvertingMetadata,
+    Committing,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ParityExpandJob {
+    pub pool: String,
+    pub home_id: String,
+    pub tier_index: u32,
+    pub kind: TierKind,
+    pub members: Vec<String>,
+    pub member_bytes: u64,
+    pub journal_mib: u32,
+    pub phase: ParityExpandPhase,
+    #[serde(default)]
+    pub progress: BTreeMap<String, ZeroProofProgress>,
+    #[serde(default)]
+    pub proved_members: Vec<ParityMember>,
+    #[serde(default)]
+    pub md_uuid: Option<String>,
+    #[serde(default)]
+    pub data_offset_sectors: Option<u64>,
+    #[serde(default)]
+    pub devid: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ParityEvacuatePhase {
+    Preflight,
+    ConvertingMetadata,
+    RemovingDevice,
+    Committing,
+    CleaningUp,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ParityEvacuateJob {
+    pub pool: String,
+    pub home_id: String,
+    pub tier_index: u32,
+    pub md_uuid: String,
+    pub devid: u64,
+    pub phase: ParityEvacuatePhase,
+}
+
+pub fn tier_md_path(pool: &str, home_id: &str, tier_index: u32) -> String {
+    if tier_index == 0 {
+        md_device_path(pool, home_id)
+    } else {
+        format!("{}-t{tier_index}", md_device_path(pool, home_id))
+    }
+}
+
+pub fn tier_lv_name(home_id: &str, tier_index: u32) -> String {
+    if tier_index == 0 {
+        parity_lv_name(home_id)
+    } else {
+        format!("{}t{tier_index}", parity_lv_name(home_id))
+    }
+}
+
+pub fn tier_lv_path(pool: &str, member: &Member, home_id: &str, tier_index: u32) -> String {
+    format!(
+        "/dev/{}/{}",
+        vg(pool, member),
+        tier_lv_name(home_id, tier_index)
+    )
+}
+
+pub fn tier_lv_tag(home_id: &str, tier_index: u32) -> String {
+    format!("ezp-t{tier_index}-{}", &home_id[..home_id.len().min(12)])
+}
+
+pub fn tier_dm_name(pool: &str, member_guid: &str, home_id: &str, tier_index: u32) -> String {
+    if tier_index == 0 {
+        dm_name(pool, member_guid, home_id)
+    } else {
+        format!("{}-t{tier_index}", dm_name(pool, member_guid, home_id))
+    }
+}
+
+pub fn all_tier_md_paths(pool: &str, set: &ParitySet) -> Vec<String> {
+    let mut paths = Vec::with_capacity(set.tier_count());
+    paths.push(tier_md_path(pool, &set.home_id, 0));
+    for t in &set.extra_tiers {
+        paths.push(tier_md_path(pool, &set.home_id, t.tier_index));
+    }
+    paths
+}
+
+pub fn tier_protection(kind: TierKind) -> &'static str {
+    match kind {
+        TierKind::Raid5Ppl => "ppl",
+        TierKind::Raid1Mirror => "bitmap",
+    }
+}
+
+/// Strict `mdadm --examine` parser that also accepts `raid1` + `Internal Bitmap` for 2-disk mirror tiers.
+pub fn parse_tier_member_examine(out: &str, kind: TierKind) -> Result<super::MemberExamine> {
+    let mut array_uuid = None;
+    let mut raid_devices = None;
+    let mut data_offset_sectors = None;
+    let mut device_role = None;
+    let mut events = None;
+    let mut state_clean = false;
+    let mut state_dirty = false;
+    let mut state_seen = false;
+    let mut array_state_raw: Option<String> = None;
+    let mut has_ppl = false;
+    let mut internal_bitmap = false;
+    let mut level = None;
+
+    for line in out.lines() {
+        let t = line.trim();
+        if let Some(v) = t.strip_prefix("Raid Level :") {
+            level = Some(v.trim());
+        } else if t.starts_with("Internal Bitmap :") {
+            internal_bitmap = true;
+        } else if let Some(v) = t.strip_prefix("Array UUID :") {
+            array_uuid = Some(v.trim().to_owned());
+        } else if let Some(v) = t.strip_prefix("Raid Devices :") {
+            raid_devices = v.trim().parse::<u32>().ok();
+        } else if let Some(v) = t.strip_prefix("Data Offset :") {
+            data_offset_sectors = v
+                .split_whitespace()
+                .next()
+                .and_then(|n| n.parse::<u64>().ok());
+        } else if let Some(v) = t.strip_prefix("Device Role :") {
+            device_role = v
+                .split_whitespace()
+                .last()
+                .and_then(|n| n.parse::<u32>().ok());
+        } else if let Some(v) = t.strip_prefix("Events :") {
+            events = v.trim().parse::<u64>().ok();
+        } else if let Some(v) = t.strip_prefix("State :") {
+            state_seen = true;
+            match v.trim() {
+                "clean" => state_clean = true,
+                "active" => state_dirty = true,
+                _ => return Err(invalid("unrecognized md member state")),
+            }
+        } else if let Some(v) = t.strip_prefix("Array State :") {
+            let s = v.split_whitespace().next().unwrap_or("");
+            array_state_raw = Some(s.to_owned());
+        } else if t.starts_with("PPL :")
+            || (t.starts_with("Consistency Policy :") && t.contains("ppl"))
+        {
+            has_ppl = true;
+        }
+    }
+
+    let raid_devices = raid_devices.ok_or_else(|| invalid("missing Raid Devices"))?;
+    let array_state = array_state_raw.ok_or_else(|| invalid("missing Array State"))?;
+    require(
+        array_state.len() == raid_devices as usize
+            && array_state.chars().all(|c| c == 'A' || c == '.'),
+        "malformed Array State in md examine header",
+    )?;
+    let array_degraded = array_state.contains('.');
+
+    let level_ok = match kind {
+        TierKind::Raid5Ppl => level == Some("raid5") && has_ppl && !internal_bitmap,
+        TierKind::Raid1Mirror => level == Some("raid1") && !has_ppl && internal_bitmap,
+    };
+    require(
+        state_seen && (state_clean ^ state_dirty) && level_ok,
+        "incomplete md header or wrong tier protection",
+    )?;
+    Ok(super::MemberExamine {
+        array_uuid: array_uuid.ok_or_else(|| invalid("missing Array UUID"))?,
+        raid_devices,
+        data_offset_sectors: data_offset_sectors.ok_or_else(|| invalid("missing Data Offset"))?,
+        device_role: device_role.ok_or_else(|| invalid("missing Device Role"))?,
+        events: events.ok_or_else(|| invalid("missing Events"))?,
+        state_clean,
+        state_dirty,
+        array_degraded,
+        has_ppl,
+    })
+}
+
+pub fn classify_tier_examine(
+    kind: TierKind,
+    expected_md_uuid: &str,
+    expected_offset: u64,
+    expected_width: u32,
+    member_outputs: &[&str],
+) -> ExamineDecision {
+    let min_width = match kind {
+        TierKind::Raid5Ppl => 3,
+        TierKind::Raid1Mirror => 2,
+    };
+    if member_outputs.is_empty() || expected_width < min_width {
+        return ExamineDecision::AmbiguousOffline;
+    }
+    let mut roles = BTreeSet::new();
+    let mut event_count: Option<u64> = None;
+    let mut any_dirty = false;
+    let mut any_degraded = member_outputs.len() < expected_width as usize;
+
+    for raw in member_outputs {
+        let Ok(m) = parse_tier_member_examine(raw, kind) else {
+            return ExamineDecision::AmbiguousOffline;
+        };
+        if m.array_uuid != expected_md_uuid
+            || m.data_offset_sectors != expected_offset
+            || m.raid_devices != expected_width
+            || m.device_role >= expected_width
+            || !roles.insert(m.device_role)
+        {
+            return ExamineDecision::AmbiguousOffline;
+        }
+        match event_count {
+            None => event_count = Some(m.events),
+            Some(ev) if ev != m.events => return ExamineDecision::AmbiguousOffline,
+            _ => {}
+        }
+        any_dirty |= m.state_dirty;
+        any_degraded |= m.array_degraded;
+    }
+
+    let missing = (expected_width as usize).saturating_sub(roles.len());
+    if missing > 1 {
+        return ExamineDecision::AmbiguousOffline;
+    }
+    match (any_dirty, any_degraded || missing == 1) {
+        (false, false) => ExamineDecision::CleanFullWidth,
+        (false, true) => ExamineDecision::CleanDegraded,
+        (true, false) => ExamineDecision::DirtyFullWidth,
+        (true, true) => ExamineDecision::DirtyDegradedOffline,
+    }
+}
+
+pub fn sample_tier_events(pool: &str, home_id: &str, tier: &ParityTier) -> Result<Vec<u64>> {
+    let dev =
+        std::fs::canonicalize(tier_md_path(pool, home_id, tier.tier_index)).map_err(unavailable)?;
+    let name = dev
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| invalid("invalid tier md name"))?;
+    let state = format!("/sys/block/{name}/md/array_state");
+    let settled = || match std::fs::read_to_string(&state).map_err(unavailable)?.trim() {
+        "clean" | "read-auto" | "readonly" => Ok(()),
+        "active" | "active-idle" | "write-pending" => Err(pending_clean()),
+        _ => Err(invalid("unexpected tier md state")),
+    };
+    settled()?;
+    let width = tier.members.len();
+    let mut counts = Vec::with_capacity(width);
+    let mut pending = false;
+    for slot in 0..width {
+        let mapper = tier_dm_name(
+            pool,
+            &tier.members[slot].member_guid,
+            home_id,
+            tier.tier_index,
+        );
+        let out = command("mdadm", &["--examine", &format!("/dev/mapper/{mapper}")])?;
+        let m = parse_tier_member_examine(&out, tier.kind)?;
+        require(
+            m.array_uuid == tier.md_uuid
+                && m.data_offset_sectors == tier.data_offset_sectors
+                && m.raid_devices as usize == width
+                && m.device_role as usize == slot
+                && !m.array_degraded,
+            "unexpected running tier parity member",
+        )?;
+        pending |= m.state_dirty;
+        counts.push(m.events);
+    }
+    if pending {
+        return Err(pending_clean());
+    }
+    require(
+        counts.windows(2).all(|pair| pair[0] == pair[1]),
+        "running tier member event counts differ",
+    )?;
+    settled()?;
+    Ok(counts)
+}
+
+pub fn tier_events(pool: &str, home_id: &str, tier: &ParityTier) -> Result<Vec<u64>> {
+    let start = Instant::now();
+    loop {
+        match sample_tier_events(pool, home_id, tier) {
+            Err(e) if super::pending(&e) && start.elapsed() < Duration::from_secs(3) => {
+                std::thread::sleep(Duration::from_millis(20))
+            }
+            result => return result,
+        }
+    }
+}
+
+pub fn all_extra_tier_events(pool: &str, set: &ParitySet) -> Result<BTreeMap<String, Vec<u64>>> {
+    let mut out = BTreeMap::new();
+    for tier in &set.extra_tiers {
+        out.insert(tier.md_uuid.clone(), tier_events(pool, &set.home_id, tier)?);
+    }
+    Ok(out)
+}
+
+pub fn sample_all_extra_tier_events(
+    pool: &str,
+    set: &ParitySet,
+) -> Result<BTreeMap<String, Vec<u64>>> {
+    let mut out = BTreeMap::new();
+    for tier in &set.extra_tiers {
+        out.insert(
+            tier.md_uuid.clone(),
+            sample_tier_events(pool, &set.home_id, tier)?,
+        );
+    }
+    Ok(out)
+}
+
+pub fn verify_tier_healthy(
+    pool: &str,
+    home_id: &str,
+    tier: &ParityTier,
+    examine: bool,
+    checking: bool,
+) -> Result<()> {
+    let dev = tier_md_path(pool, home_id, tier.tier_index);
+    let detail = command("mdadm", &["--detail", &dev])?;
+    let mut found_uuid = None;
+    let mut active_devices = None;
+    for line in detail.lines() {
+        let t = line.trim();
+        if let Some(v) = t.strip_prefix("UUID :") {
+            found_uuid = Some(v.trim().to_owned());
+        } else if let Some(v) = t.strip_prefix("Active Devices :") {
+            active_devices = v.trim().parse::<usize>().ok();
+        }
+    }
+    require(
+        found_uuid.as_deref() == Some(tier.md_uuid.as_str()),
+        "running tier md UUID mismatch",
+    )?;
+    let real = std::fs::canonicalize(&dev).map_err(unavailable)?;
+    let name = real
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| invalid("invalid tier md name"))?;
+    let degraded = std::fs::read_to_string(format!("/sys/block/{name}/md/degraded"))
+        .map_err(unavailable)?
+        .trim()
+        .parse::<u64>()
+        .map_err(invalid)?;
+    require(
+        degraded == 0 && active_devices == Some(tier.members.len()),
+        "spanned parity tier became degraded",
+    )?;
+    let field = |key: &str| {
+        std::fs::read_to_string(format!("/sys/block/{name}/md/{key}"))
+            .map(|s| s.trim().to_owned())
+            .map_err(unavailable)
+    };
+    check_sync(tier_protection(tier.kind), field, checking)?;
+    for pm in &tier.members {
+        let dm = tier_dm_name(pool, &pm.member_guid, home_id, tier.tier_index);
+        require(
+            super::super::guard::verify_dm_identity(&dm, Some(&pm.dm_uuid), None)?,
+            "tier dm-integrity mapping identity mismatch",
+        )?;
+        super::super::ssd_tier::verify_dm_integrity_zero_mismatches(&dm)?;
+    }
+    if examine {
+        tier_events(pool, home_id, tier)?;
+    }
+    Ok(())
+}
+
+/// Assemble a single extra tier (`tier_index >= 1`) without mounting Btrfs.
+/// Returns `Ok(true)` if degraded (RO required), `Ok(false)` if clean full-width,
+/// or `Err` if the tier cannot assemble (e.g., 2+ disks missing in this tier).
+pub fn assemble_extra_tier(
+    pool: &str,
+    home_id: &str,
+    tier: &ParityTier,
+    present_members: &[Member],
+    want_ro: bool,
+) -> Result<bool> {
+    let md_dev = tier_md_path(pool, home_id, tier.tier_index);
+    if Path::new(&md_dev).try_exists().map_err(unavailable)? {
+        if !want_ro && verify_tier_healthy(pool, home_id, tier, false, false).is_ok() {
+            return Ok(false);
+        }
+        return Ok(true);
+    }
+    let mut dm_paths = Vec::new();
+    let mut opened_names = Vec::new();
+    let close_opened = |names: &[String]| {
+        for n in names {
+            let _ = super::super::guard::verified_dm_close(n, None, None);
+        }
+    };
+    for pm in &tier.members {
+        let Some(member) = present_members
+            .iter()
+            .find(|m| m.records_guid == pm.member_guid)
+        else {
+            continue;
+        };
+        let lv = tier_lv_path(pool, member, home_id, tier.tier_index);
+        if !Path::new(&lv).try_exists().map_err(unavailable)? {
+            continue;
+        }
+        let actual_lv_uuid = lvm("lvs", &["--noheadings", "-o", "lv_uuid", &lv])?
+            .trim()
+            .to_owned();
+        if actual_lv_uuid != pm.lv_uuid {
+            close_opened(&opened_names);
+            return Err(invalid("tier member LV UUID mismatch"));
+        }
+        let name = tier_dm_name(pool, &pm.member_guid, home_id, tier.tier_index);
+        let mapper = format!("/dev/mapper/{name}");
+        if !Path::new(&mapper).try_exists().map_err(unavailable)? {
+            if let Err(e) = command(
+                "integritysetup",
+                &["open", "--buffer-sectors", "128", &lv, &name],
+            ) {
+                close_opened(&opened_names);
+                return Err(e);
+            }
+            opened_names.push(name.clone());
+        }
+        let actual_dm_uuid = command(
+            "dmsetup",
+            &["info", "-c", "--noheadings", "-o", "uuid", &name],
+        )?
+        .trim()
+        .to_owned();
+        if actual_dm_uuid != pm.dm_uuid {
+            close_opened(&opened_names);
+            return Err(invalid("tier member dm-integrity UUID mismatch"));
+        }
+        dm_paths.push(mapper);
+    }
+    if dm_paths.is_empty() {
+        return Err(invalid("no present members for extra parity tier"));
+    }
+    let mut per_member_out = Vec::with_capacity(dm_paths.len());
+    for p in &dm_paths {
+        match command("mdadm", &["--examine", p]) {
+            Ok(out) => per_member_out.push(out),
+            Err(_) => {
+                close_opened(&opened_names);
+                return Err(invalid("unreadable md header on extra parity tier"));
+            }
+        }
+    }
+    let refs: Vec<&str> = per_member_out.iter().map(String::as_str).collect();
+    let decision = classify_tier_examine(
+        tier.kind,
+        &tier.md_uuid,
+        tier.data_offset_sectors,
+        tier.members.len() as u32,
+        &refs,
+    );
+    match decision {
+        ExamineDecision::CleanFullWidth => {
+            let mut args: Vec<&str> = vec!["--assemble", &md_dev, "--uuid", &tier.md_uuid];
+            for p in &dm_paths {
+                args.push(p);
+            }
+            command("mdadm", &args)?;
+            let _ = command("btrfs", &["device", "scan", &md_dev]);
+            Ok(want_ro)
+        }
+        ExamineDecision::CleanDegraded => {
+            let mut args: Vec<&str> = vec!["--assemble", "--run", &md_dev, "--uuid", &tier.md_uuid];
+            for p in &dm_paths {
+                args.push(p);
+            }
+            command("mdadm", &args)?;
+            let _ = command("btrfs", &["device", "scan", &md_dev]);
+            Ok(true)
+        }
+        ExamineDecision::DirtyFullWidth => {
+            let mut args: Vec<&str> = vec!["--assemble", &md_dev, "--uuid", &tier.md_uuid];
+            for p in &dm_paths {
+                args.push(p);
+            }
+            command("mdadm", &args)?;
+            let _ = command("btrfs", &["device", "scan", &md_dev]);
+            Ok(true)
+        }
+        ExamineDecision::DirtyDegradedOffline | ExamineDecision::AmbiguousOffline => {
+            close_opened(&opened_names);
+            Err(invalid("extra parity tier failed examine gate"))
+        }
+    }
+}
+
+/// Attempt read-only degraded salvage mount when >= 1 tier of a spanned parity home
+/// is completely offline (e.g., 2 disks lost in one tier) while >= 1 other tier is online.
+/// Because metadata/system are `RAID1` across tiers, surviving tiers mount `ro,degraded,rescue=nologreplay`.
+pub fn mount_spanned_salvage(pool: &str, set: &ParitySet, online_dev: &str) -> Result<()> {
+    let dir = mount_path(pool, &set.home_id);
+    std::fs::create_dir_all(&dir).map_err(unavailable)?;
+    if mounted(&dir, &set.fs_uuid, 5)? {
+        let _ = command("mount", &["-o", "remount,ro", &dir]);
+        return Ok(());
+    }
+    command(
+        "mount",
+        &[
+            "-t",
+            "btrfs",
+            "-o",
+            "ro,degraded,rescue=nologreplay,nodev,nosuid,noexec",
+            online_dev,
+            &dir,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Attempt tier-independent read-only degraded salvage by assembling any surviving
+/// extra tiers (used when Tier 0 itself is offline, e.g., 2 disks dead in Tier 0).
+pub fn try_salvage_extra_tiers(
+    pool: &str,
+    set: &ParitySet,
+    present_members: &[Member],
+) -> Result<bool> {
+    if !set.is_spanned() {
+        return Ok(false);
+    }
+    let mut online_dev = None;
+    for tier in &set.extra_tiers {
+        if assemble_extra_tier(pool, &set.home_id, tier, present_members, true).is_ok() {
+            let md = tier_md_path(pool, &set.home_id, tier.tier_index);
+            let _ = command("btrfs", &["device", "scan", &md]);
+            online_dev.get_or_insert(md);
+        }
+    }
+    if let Some(dev) = online_dev {
+        mount_spanned_salvage(pool, set, &dev)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Open existing dm-integrity mappings for an interrupted expand job and assemble its md array
+/// WITHOUT ever falling back to `mdadm --create` on a possibly live tier.
+pub fn assemble_expand_tier_existing(
+    pool: &str,
+    job: &ParityExpandJob,
+    members: &[Member],
+) -> Result<(String, u64)> {
+    require(
+        !job.proved_members.is_empty(),
+        "cannot assemble expand tier with no proved members",
+    )?;
+    let md_dev = tier_md_path(pool, &job.home_id, job.tier_index);
+    let mut mappers = Vec::with_capacity(job.proved_members.len());
+    for pm in &job.proved_members {
+        let member = members
+            .iter()
+            .find(|m| m.records_guid == pm.member_guid)
+            .ok_or_else(|| invalid("missing member disk for expand tier assembly"))?;
+        let lv = tier_lv_path(pool, member, &job.home_id, job.tier_index);
+        let actual_lv_uuid = lvm("lvs", &["--noheadings", "-o", "lv_uuid", &lv])?
+            .trim()
+            .to_owned();
+        require(
+            actual_lv_uuid == pm.lv_uuid,
+            "expand tier LV UUID mismatch during pre-mount reconciliation",
+        )?;
+        let dm = tier_dm_name(pool, &pm.member_guid, &job.home_id, job.tier_index);
+        let mapper = format!("/dev/mapper/{dm}");
+        if !Path::new(&mapper).try_exists().map_err(unavailable)? {
+            command(
+                "integritysetup",
+                &["open", "--buffer-sectors", "128", &lv, &dm],
+            )?;
+        }
+        let actual_dm_uuid = command(
+            "dmsetup",
+            &["info", "-c", "--noheadings", "-o", "uuid", &dm],
+        )?
+        .trim()
+        .to_owned();
+        require(
+            actual_dm_uuid == pm.dm_uuid,
+            "expand tier dm-integrity UUID mismatch during pre-mount reconciliation",
+        )?;
+        mappers.push(mapper);
+    }
+    if !Path::new(&md_dev).try_exists().map_err(unavailable)? {
+        let mut args: Vec<&str> = vec!["--assemble", &md_dev];
+        if let Some(ref want_uuid) = job.md_uuid {
+            args.push("--uuid");
+            args.push(want_uuid);
+        }
+        for m in &mappers {
+            args.push(m);
+        }
+        command("mdadm", &args)?;
+    }
+    let detail = command("mdadm", &["--detail", "--export", &md_dev])?;
+    let _ = command("btrfs", &["device", "scan", &md_dev]);
+    let md_uuid = detail
+        .lines()
+        .find_map(|l| l.strip_prefix("MD_UUID="))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| unavailable("missing MD_UUID on assembled expand tier"))?
+        .to_owned();
+    if let Some(ref want) = job.md_uuid {
+        require(
+            want == &md_uuid,
+            "assembled expand tier md UUID does not match job",
+        )?;
+    }
+    let examine = command("mdadm", &["--examine", &mappers[0]])?;
+    let parsed = parse_tier_member_examine(&examine, job.kind)?;
+    Ok((md_uuid, parsed.data_offset_sectors))
+}
+
+/// Provision (or resume) a single member LV + dm-integrity + resumable O_DIRECT zero-proof
+/// for an extra tier (`tier_index >= 1`).
+#[allow(clippy::too_many_arguments)]
+pub fn provision_and_prove_tier_member(
+    pool: &str,
+    member: &Member,
+    home_id: &str,
+    tier_index: u32,
+    member_bytes: u64,
+    journal_bytes: u64,
+    existing_progress: Option<ZeroProofProgress>,
+    mut on_range: impl FnMut(&ZeroProofProgress) -> Result<()>,
+) -> Result<ParityMember> {
+    require(
+        tier_index >= 1,
+        "extra tier provisioning requires tier_index >= 1",
+    )?;
+    require(
+        journal_bytes == DEFAULT_JOURNAL_BYTES || journal_bytes == COMPACT_JOURNAL_BYTES,
+        "unsupported dm-integrity journal size",
+    )?;
+    let vg_name = vg(pool, member);
+    let lv_name = tier_lv_name(home_id, tier_index);
+    let lv_tag = tier_lv_tag(home_id, tier_index);
+    let lv_path = tier_lv_path(pool, member, home_id, tier_index);
+    let name = tier_dm_name(pool, &member.records_guid, home_id, tier_index);
+    let mapper = format!("/dev/mapper/{name}");
+
+    let lv_exists = Path::new(&lv_path).try_exists().map_err(unavailable)?;
+    let (adopt_lv, already_formatted) = if lv_exists {
+        let cur_uuid = lvm("lvs", &["--noheadings", "-o", "lv_uuid", &lv_path])?
+            .trim()
+            .to_owned();
+        let tags = lvm("lvs", &["--noheadings", "-o", "lv_tags", &lv_path])?;
+        let tag_matches = tags.split(',').any(|t| t.trim() == lv_tag);
+        let prog_matches = existing_progress
+            .as_ref()
+            .is_some_and(|p| p.lv_uuid == cur_uuid);
+        require(
+            tag_matches || prog_matches,
+            &format!("refusing to overwrite unexplained pre-existing tier LV '{lv_path}'"),
+        )?;
+        let formatted = existing_progress
+            .as_ref()
+            .is_some_and(|p| p.lv_uuid == cur_uuid && p.size_bytes > 0);
+        (true, formatted)
+    } else {
+        (false, false)
+    };
+    if !adopt_lv {
+        require(
+            !Path::new(&mapper).try_exists().map_err(unavailable)?,
+            &format!("refusing to close unexplained pre-existing tier mapper '{mapper}'"),
+        )?;
+        let lv_bytes = member_bytes.saturating_add(journal_bytes);
+        let size_arg = format!("{lv_bytes}B");
+        super::super::linux::mutate_pv(
+            member,
+            "lvcreate",
+            &[
+                "-y", "-W", "y", "-Z", "y", "--addtag", "enz_lv", "--addtag", &lv_tag, "-n",
+                &lv_name, "-L", &size_arg, &vg_name,
+            ],
+        )?;
+    }
+
+    let lv_uuid = lvm("lvs", &["--noheadings", "-o", "lv_uuid", &lv_path])?
+        .trim()
+        .to_owned();
+    if !already_formatted {
+        if Path::new(&mapper).try_exists().map_err(unavailable)? {
+            command("integritysetup", &["close", &name])?;
+        }
+        let j_str = journal_bytes.to_string();
+        command(
+            "integritysetup",
+            &[
+                "format",
+                "--batch-mode",
+                "--integrity",
+                "crc32c",
+                "--sector-size",
+                "4096",
+                "--journal-size",
+                &j_str,
+                &lv_path,
+            ],
+        )?;
+        command("blockdev", &["--flushbufs", &lv_path])?;
+    }
+    if !Path::new(&mapper).try_exists().map_err(unavailable)? {
+        command(
+            "integritysetup",
+            &["open", "--buffer-sectors", "128", &lv_path, &name],
+        )?;
+    }
+    let dm_uuid = command(
+        "dmsetup",
+        &["info", "-c", "--noheadings", "-o", "uuid", &name],
+    )?
+    .trim()
+    .to_owned();
+    let provided_data_sectors: u64 = command("blockdev", &["--getsz", &mapper])?
+        .trim()
+        .parse()
+        .map_err(invalid)?;
+
+    let mut progress = resolve_zero_proof_progress(
+        already_formatted,
+        &lv_uuid,
+        &dm_uuid,
+        provided_data_sectors.saturating_mul(512),
+        existing_progress,
+    );
+    if !progress.verified {
+        verify_zero_odirect_ranged(
+            &mapper,
+            &mut progress,
+            ZERO_PROOF_RANGE_BYTES,
+            &mut on_range,
+        )?;
+    }
+
+    Ok(ParityMember {
+        member_guid: member.records_guid.clone(),
+        lv_uuid,
+        dm_uuid,
+        provided_data_sectors,
+        sector_size: 4096,
+        tag_size: 4,
+        journal_size: journal_bytes,
+        verified: true,
+    })
+}
+
+/// Create the new tier's `md` array (`Raid5Ppl` or `Raid1Mirror`) after full zero-proof.
+pub fn create_extra_tier_array(pool: &str, job: &ParityExpandJob) -> Result<(String, u64)> {
+    let md_dev = tier_md_path(pool, &job.home_id, job.tier_index);
+    let mappers: Vec<String> = job
+        .proved_members
+        .iter()
+        .map(|pm| {
+            format!(
+                "/dev/mapper/{}",
+                tier_dm_name(pool, &pm.member_guid, &job.home_id, job.tier_index)
+            )
+        })
+        .collect();
+    if !Path::new(&md_dev).try_exists().map_err(unavailable)? {
+        let mut assembled = false;
+        if let Some(ref want_uuid) = job.md_uuid {
+            let mut args: Vec<&str> = vec!["--assemble", &md_dev, "--uuid", want_uuid];
+            for m in &mappers {
+                args.push(m);
+            }
+            if command("mdadm", &args).is_ok()
+                && Path::new(&md_dev).try_exists().map_err(unavailable)?
+            {
+                assembled = true;
+            }
+        }
+        if !assembled {
+            let n_str = mappers.len().to_string();
+            let mut args: Vec<String> = match job.kind {
+                TierKind::Raid5Ppl => vec![
+                    "--create".into(),
+                    md_dev.clone(),
+                    "--run".into(),
+                    "--metadata=1.2".into(),
+                    "--level=5".into(),
+                    format!("--raid-devices={n_str}"),
+                    "--chunk=128".into(),
+                    "--consistency-policy=ppl".into(),
+                    "--assume-clean".into(),
+                ],
+                TierKind::Raid1Mirror => vec![
+                    "--create".into(),
+                    md_dev.clone(),
+                    "--run".into(),
+                    "--metadata=1.2".into(),
+                    "--level=1".into(),
+                    "--raid-devices=2".into(),
+                    "--bitmap=internal".into(),
+                    "--assume-clean".into(),
+                ],
+            };
+            args.extend(mappers.iter().cloned());
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            command("mdadm", &refs)?;
+        }
+    }
+    let detail = command("mdadm", &["--detail", "--export", &md_dev])?;
+    let _ = command("btrfs", &["device", "scan", &md_dev]);
+    let md_uuid = detail
+        .lines()
+        .find_map(|l| l.strip_prefix("MD_UUID="))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| unavailable("missing MD_UUID on extra parity tier"))?
+        .to_owned();
+    let examine = command("mdadm", &["--examine", &mappers[0]])?;
+    let parsed = parse_tier_member_examine(&examine, job.kind)?;
+    Ok((md_uuid, parsed.data_offset_sectors))
+}
+
+/// Find the Btrfs `devid` assigned to `md_dev` inside `mount_dir` by parsing `btrfs device usage -b`.
+pub fn find_btrfs_devid(mount_dir: &str, md_dev: &str) -> Result<Option<u64>> {
+    let want = std::fs::canonicalize(md_dev)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| md_dev.to_owned());
+    let out = command("btrfs", &["device", "usage", "-b", mount_dir])?;
+    for line in out.lines() {
+        let t = line.trim();
+        if let Some((dev_part, rest)) = t.split_once(", ID:") {
+            let dev_path = dev_part.trim();
+            let real = std::fs::canonicalize(dev_path)
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| dev_path.to_owned());
+            if real == want {
+                let id_str = rest.split_whitespace().next().unwrap_or("");
+                if let Ok(devid) = id_str.parse::<u64>() {
+                    return Ok(Some(devid));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Verify that Btrfs metadata and system chunks are in `RAID1` (no `DUP` or `single` chunks left).
+pub fn verify_metadata_raid1(mount_dir: &str) -> Result<()> {
+    let out = command("btrfs", &["filesystem", "usage", "-b", mount_dir])?;
+    let has_meta_r1 = out.lines().any(|l| l.trim().starts_with("Metadata,RAID1:"));
+    let has_sys_r1 = out.lines().any(|l| l.trim().starts_with("System,RAID1:"));
+    let bad_meta = out.lines().any(|l| {
+        let t = l.trim();
+        t.starts_with("Metadata,DUP:")
+            || t.starts_with("Metadata,single:")
+            || t.starts_with("System,DUP:")
+            || t.starts_with("System,single:")
+    });
+    require(
+        has_meta_r1 && has_sys_r1 && !bad_meta,
+        "spanned parity filesystem metadata/system must be RAID1 across tiers",
+    )
+}
+
+/// Attach `md_dev` to the mounted spanning Btrfs filesystem, convert metadata & system to `RAID1`
+/// across tiers, sync, and return the assigned `devid`.
+pub fn attach_tier_to_btrfs(
+    mount_dir: &str,
+    md_dev: &str,
+    job: &mut ParityExpandJob,
+    mut on_job: impl FnMut(&ParityExpandJob) -> Result<()>,
+) -> Result<u64> {
+    let devid = match find_btrfs_devid(mount_dir, md_dev)? {
+        Some(existing) => existing,
+        None => {
+            command("btrfs", &["device", "add", "-f", md_dev, mount_dir])?;
+            command("btrfs", &["filesystem", "sync", mount_dir])?;
+            find_btrfs_devid(mount_dir, md_dev)?
+                .ok_or_else(|| unavailable("added tier device missing from btrfs device usage"))?
+        }
+    };
+    job.devid = Some(devid);
+    job.phase = ParityExpandPhase::ConvertingMetadata;
+    on_job(job)?;
+
+    // Ensure metadata and system chunks are mirrored across distinct tiers (RAID1).
+    if verify_metadata_raid1(mount_dir).is_err() {
+        command(
+            "btrfs",
+            &[
+                "balance",
+                "start",
+                "-mconvert=raid1",
+                "-sconvert=raid1",
+                "-f",
+                mount_dir,
+            ],
+        )?;
+        command("btrfs", &["filesystem", "sync", mount_dir])?;
+        verify_metadata_raid1(mount_dir)?;
+    }
+    job.phase = ParityExpandPhase::Committing;
+    on_job(job)?;
+    Ok(devid)
+}
+
+/// Parse per-device allocated (total - unallocated) and unallocated bytes from `btrfs device usage -b`.
+pub fn parse_device_usage_allocated(usage_out: &str) -> Result<BTreeMap<String, (u64, u64)>> {
+    let mut out = BTreeMap::new();
+    let mut cur_dev: Option<String> = None;
+    let mut cur_size: Option<u64> = None;
+    for line in usage_out.lines() {
+        let t = line.trim();
+        if t.starts_with('/') && t.contains(", ID:") {
+            cur_dev = t
+                .split(',')
+                .next()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            cur_size = None;
+        } else if let Some(rest) = t.strip_prefix("Device size:") {
+            cur_size = rest.trim().trim_end_matches('B').trim().parse::<u64>().ok();
+        } else if let Some(rest) = t.strip_prefix("Unallocated:")
+            && let (Some(dev), Some(size)) = (cur_dev.take(), cur_size.take())
+        {
+            let unalloc = rest
+                .trim()
+                .trim_end_matches('B')
+                .trim()
+                .parse::<u64>()
+                .map_err(invalid)?;
+            let alloc = size.saturating_sub(unalloc);
+            out.insert(dev, (alloc, unalloc));
+        }
+    }
+    require(!out.is_empty(), "empty btrfs device usage output")?;
+    Ok(out)
+}
+
+/// Pure ENOSPC preflight for evacuating an extra tier (`tier_index >= 1`).
+/// Ensures remaining tiers have enough unallocated space to absorb all allocated chunks
+/// of the target tier plus a 512 MiB safety margin (and >= 2 tiers with metadata headroom
+/// if remaining tiers >= 2).
+pub fn preflight_evacuate_space(
+    target_allocated: u64,
+    remaining_unallocated: &[u64],
+) -> Result<()> {
+    const SAFETY_RESERVE: u64 = 512 << 20;
+    require(
+        !remaining_unallocated.is_empty(),
+        "cannot evacuate the only remaining tier",
+    )?;
+    let total_rem: u64 = remaining_unallocated
+        .iter()
+        .copied()
+        .fold(0u64, u64::saturating_add);
+    require(
+        total_rem >= target_allocated.saturating_add(SAFETY_RESERVE),
+        "not enough free space on remaining tiers to evacuate this tier safely",
+    )?;
+    if remaining_unallocated.len() >= 2 {
+        let mut sorted = remaining_unallocated.to_vec();
+        sorted.sort_unstable_by(|a, b| b.cmp(a));
+        require(
+            sorted[1] >= (256 << 20),
+            "remaining tiers lack metadata RAID1 headroom on at least two tiers",
+        )?;
+    }
+    Ok(())
+}
+
+/// Reuse saved zero-proof progress ONLY when the LV was already formatted and its `lv_uuid` matches.
+/// If the LV was reformatted (or replaced with a different `lv_uuid`), start zero-proof fresh.
+pub(crate) fn resolve_zero_proof_progress(
+    already_formatted: bool,
+    lv_uuid: &str,
+    dm_uuid: &str,
+    size_bytes: u64,
+    existing_progress: Option<ZeroProofProgress>,
+) -> ZeroProofProgress {
+    existing_progress
+        .filter(|p| already_formatted && p.lv_uuid == lv_uuid)
+        .unwrap_or(ZeroProofProgress {
+            lv_uuid: lv_uuid.to_owned(),
+            dm_uuid: dm_uuid.to_owned(),
+            size_bytes,
+            next_offset: 0,
+            verified: false,
+        })
+}
+
+/// Run the ENOSPC preflight for evacuating an extra tier before fencing SMB writers or persisting a job.
+pub fn check_evacuate_preflight(
+    pool: &str,
+    set: &ParitySet,
+    tier_index: u32,
+    mount_dir: &str,
+) -> Result<()> {
+    require(
+        tier_index >= 1,
+        "Tier 0 is the primary tier and cannot be evacuated; only extra tiers (tier >= 1) can be removed",
+    )?;
+    let md_dev = tier_md_path(pool, &set.home_id, tier_index);
+    let usage = command("btrfs", &["device", "usage", "-b", mount_dir])?;
+    let parsed = parse_device_usage_allocated(&usage)?;
+    let target_real = std::fs::canonicalize(&md_dev)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| md_dev.clone());
+    let mut target_alloc = None;
+    let mut remaining_unalloc = Vec::new();
+    for (dev, (alloc, unalloc)) in parsed {
+        let real = std::fs::canonicalize(&dev)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or(dev);
+        if real == target_real {
+            target_alloc = Some(alloc);
+        } else {
+            remaining_unalloc.push(unalloc);
+        }
+    }
+    let target_allocated =
+        target_alloc.ok_or_else(|| unavailable("target tier device not present in btrfs"))?;
+    preflight_evacuate_space(target_allocated, &remaining_unalloc)
+}
+
+/// Evacuate an extra tier (`tier_index >= 1`) from a mounted spanned parity filesystem.
+/// Caller MUST hold the maintenance writer fence before calling.
+pub fn evacuate_extra_tier_from_btrfs(
+    pool: &str,
+    set: &ParitySet,
+    job: &mut ParityEvacuateJob,
+    mount_dir: &str,
+    mut on_job: impl FnMut(&ParityEvacuateJob) -> Result<()>,
+) -> Result<()> {
+    require(
+        job.tier_index >= 1,
+        "Tier 0 is the primary tier and cannot be evacuated; only extra tiers (tier >= 1) can be removed",
+    )?;
+    let md_dev = tier_md_path(pool, &set.home_id, job.tier_index);
+    let usage = command("btrfs", &["device", "usage", "-b", mount_dir])?;
+    let parsed = parse_device_usage_allocated(&usage)?;
+    let target_real = std::fs::canonicalize(&md_dev)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| md_dev.clone());
+    let mut target_alloc = None;
+    let mut remaining_unalloc = Vec::new();
+    for (dev, (alloc, unalloc)) in parsed {
+        let real = std::fs::canonicalize(&dev)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or(dev);
+        if real == target_real {
+            target_alloc = Some(alloc);
+        } else {
+            remaining_unalloc.push(unalloc);
+        }
+    }
+    if let Some(alloc) = target_alloc {
+        preflight_evacuate_space(alloc, &remaining_unalloc)?;
+        // If returning to a single tier (2 -> 1), convert metadata & system back to DUP before remove.
+        if remaining_unalloc.len() == 1 {
+            job.phase = ParityEvacuatePhase::ConvertingMetadata;
+            on_job(job)?;
+            command(
+                "btrfs",
+                &[
+                    "balance",
+                    "start",
+                    "-mconvert=dup",
+                    "-sconvert=dup",
+                    "-f",
+                    mount_dir,
+                ],
+            )?;
+            command("btrfs", &["filesystem", "sync", mount_dir])?;
+        }
+        job.phase = ParityEvacuatePhase::RemovingDevice;
+        on_job(job)?;
+        command("btrfs", &["device", "remove", &md_dev, mount_dir])?;
+        command("btrfs", &["filesystem", "sync", mount_dir])?;
+    }
+    job.phase = ParityEvacuatePhase::Committing;
+    on_job(job)?;
+    Ok(())
+}
+
+/// Tear down an already-removed (or aborted pre-add) extra tier's md array, dm-integrity mappings, and LVs.
+pub fn cleanup_extra_tier_devices(
+    pool: &str,
+    home_id: &str,
+    tier_index: u32,
+    member_guids: &[String],
+    members: &[Member],
+) -> Result<()> {
+    require(tier_index >= 1, "refusing to clean up primary Tier 0")?;
+    let md_dev = tier_md_path(pool, home_id, tier_index);
+    if Path::new(&md_dev).try_exists().map_err(unavailable)? {
+        let _ = command("mdadm", &["--stop", &md_dev]);
+    }
+    let lv_name = tier_lv_name(home_id, tier_index);
+    for g in member_guids {
+        let dm = tier_dm_name(pool, g, home_id, tier_index);
+        let mapper = format!("/dev/mapper/{dm}");
+        if Path::new(&mapper).try_exists().map_err(unavailable)? {
+            let _ = command("integritysetup", &["close", &dm]);
+        }
+        if let Some(m) = members.iter().find(|m| m.records_guid == *g) {
+            let lv_path = tier_lv_path(pool, m, home_id, tier_index);
+            if Path::new(&lv_path).try_exists().map_err(unavailable)? {
+                let _ = super::super::linux::mutate_pv(
+                    m,
+                    "lvremove",
+                    &["-y", "-f", &format!("{}/{lv_name}", vg(pool, m))],
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Verify all extra-tier dm-integrity mappings of a ParitySet are closed (used by ledger quarantine).
+pub fn verify_extra_tier_mappings_closed(pool: &str, set: &ParitySet) -> bool {
+    set.extra_tiers.iter().all(|t| {
+        t.members.iter().all(|pm| {
+            let dm = tier_dm_name(pool, &pm.member_guid, &set.home_id, t.tier_index);
+            !Path::new(&format!("/dev/mapper/{dm}")).exists()
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn raid1_mirror_tier_examine_accepts_clean_and_degraded_and_rejects_divergent() {
+        let make = |role: u32, events: u64, state: &str, astate: &str| {
+            format!(
+                "Raid Level : raid1\n\
+                 Array UUID : 11111111:22222222:33333333:44444444\n\
+                 Raid Devices : 2\n\
+                 Data Offset : 2048 sectors\n\
+                 Device Role : Active device {role}\n\
+                 Events : {events}\n\
+                 State : {state}\n\
+                 Array State : {astate}\n\
+                 Internal Bitmap : 8 sectors from superblock\n"
+            )
+        };
+        let a = make(0, 42, "clean", "AA");
+        let b = make(1, 42, "clean", "AA");
+        assert_eq!(
+            classify_tier_examine(
+                TierKind::Raid1Mirror,
+                "11111111:22222222:33333333:44444444",
+                2048,
+                2,
+                &[&a, &b]
+            ),
+            ExamineDecision::CleanFullWidth
+        );
+        // Single surviving mirror member -> CleanDegraded
+        let deg = make(0, 42, "clean", "A.");
+        assert_eq!(
+            classify_tier_examine(
+                TierKind::Raid1Mirror,
+                "11111111:22222222:33333333:44444444",
+                2048,
+                2,
+                &[&deg]
+            ),
+            ExamineDecision::CleanDegraded
+        );
+        // Divergent events -> AmbiguousOffline
+        let stale = make(1, 41, "clean", "AA");
+        assert_eq!(
+            classify_tier_examine(
+                TierKind::Raid1Mirror,
+                "11111111:22222222:33333333:44444444",
+                2048,
+                2,
+                &[&a, &stale]
+            ),
+            ExamineDecision::AmbiguousOffline
+        );
+    }
+
+    #[test]
+    fn evacuate_preflight_enforces_space_and_two_tier_metadata_headroom() {
+        assert!(preflight_evacuate_space(1 << 30, &[2 << 30]).is_ok());
+        assert!(preflight_evacuate_space(2 << 30, &[2 << 30]).is_err());
+        // 2 remaining tiers: second tier lacks 256 MiB metadata RAID1 headroom -> refused!
+        assert!(preflight_evacuate_space(1 << 30, &[4 << 30, 128 << 20]).is_err());
+        assert!(preflight_evacuate_space(1 << 30, &[4 << 30, 512 << 20]).is_ok());
+    }
+
+    #[test]
+    fn zero_proof_progress_only_reused_when_formatted_and_uuid_matches() {
+        let saved = ZeroProofProgress {
+            lv_uuid: "lv-old".into(),
+            dm_uuid: "dm-old".into(),
+            size_bytes: 1 << 30,
+            next_offset: 1 << 30,
+            verified: true,
+        };
+        // Tag-matched LV with different lv_uuid (reformatted) -> MUST start fresh!
+        let fresh =
+            resolve_zero_proof_progress(false, "lv-new", "dm-new", 1 << 30, Some(saved.clone()));
+        assert_eq!(fresh.lv_uuid, "lv-new");
+        assert_eq!(fresh.next_offset, 0);
+        assert!(!fresh.verified);
+
+        // Even if already_formatted=true, mismatched lv_uuid MUST start fresh!
+        let mismatch =
+            resolve_zero_proof_progress(true, "lv-new", "dm-new", 1 << 30, Some(saved.clone()));
+        assert_eq!(mismatch.lv_uuid, "lv-new");
+        assert_eq!(mismatch.next_offset, 0);
+        assert!(!mismatch.verified);
+
+        // Already formatted + matching lv_uuid -> reuse saved progress.
+        let reused = resolve_zero_proof_progress(true, "lv-old", "dm-old", 1 << 30, Some(saved));
+        assert_eq!(reused.lv_uuid, "lv-old");
+        assert_eq!(reused.next_offset, 1 << 30);
+        assert!(reused.verified);
+    }
+}

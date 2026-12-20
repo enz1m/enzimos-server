@@ -79,6 +79,24 @@ pub(in super::super) fn check_no_blocking_intent_jobs(store: &Store, pool: &str)
             "cannot admit writers while a parity create job is unsettled",
         )?;
     }
+    let pejob_path = format!("pools/{pool}/parity-expand-job");
+    if store.journal.exists(&pejob_path)? {
+        let pejob: Option<super::super::parity::ParityExpandJob> =
+            store.journal.single(&pejob_path)?;
+        require(
+            pejob.is_none(),
+            "cannot admit writers while a parity expand job is unsettled",
+        )?;
+    }
+    let pevjob_path = format!("pools/{pool}/parity-evacuate-job");
+    if store.journal.exists(&pevjob_path)? {
+        let pevjob: Option<super::super::parity::ParityEvacuateJob> =
+            store.journal.single(&pevjob_path)?;
+        require(
+            pevjob.is_none(),
+            "cannot admit writers while a parity evacuate job is unsettled",
+        )?;
+    }
     let djob_path = format!("pools/{pool}/device-change-job");
     if store.journal.exists(&djob_path)? {
         let djob: Option<super::super::live_change::DeviceChangeJob> =

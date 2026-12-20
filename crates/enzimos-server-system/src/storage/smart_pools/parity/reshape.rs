@@ -1067,6 +1067,7 @@ mod tests {
                     verified: true,
                 })
                 .collect(),
+            extra_tiers: vec![],
         };
         let mut layout = Layout {
             writers_active: None,

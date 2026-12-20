@@ -599,6 +599,374 @@ impl Store {
                     self.has_active_job(pool).unwrap_or(true),
                 );
             }
+            // Pre-mount reconciliation of an interrupted ParityExpandJob:
+            // If power cut occurred after `btrfs device add` but before Layout commit,
+            // assemble the new tier's md array BEFORE mounting Btrfs and roll forward cleanly!
+            let ejob_path = format!("pools/{pool}/parity-expand-job");
+            if self.journal.exists(&ejob_path)?
+                && let Some(mut ejob) = self
+                    .journal
+                    .single::<Option<super::parity::ParityExpandJob>>(&ejob_path)?
+            {
+                let committed = layout.parity_sets.iter().any(|ps| {
+                    ps.home_id == ejob.home_id
+                        && ps.extra_tiers.iter().any(|t| {
+                            t.tier_index == ejob.tier_index
+                                && ejob.md_uuid.as_deref().is_none_or(|u| u == t.md_uuid)
+                        })
+                });
+                if committed {
+                    tracing::info!(
+                        pool,
+                        home = %ejob.home_id,
+                        tier = ejob.tier_index,
+                        "rolling forward committed ParityExpandJob after crash before job clear"
+                    );
+                    let mut ledger = self.admission_ledger()?;
+                    let ekey = format!("{pool}:{}:expand-t{}", ejob.home_id, ejob.tier_index);
+                    if ledger.release_slices(&ekey) {
+                        let _ = self.save_admission_ledger(&ledger);
+                    }
+                    self.journal
+                        .replace(&ejob_path, &None::<super::parity::ParityExpandJob>)?;
+                } else if matches!(
+                    ejob.phase,
+                    super::parity::ParityExpandPhase::Provisioning
+                        | super::parity::ParityExpandPhase::ArrayCreating
+                ) {
+                    // Crash before AddingDevice: Btrfs is untouched. If no zero-proof progress
+                    // was recorded, clean up job-tagged LVs & release ledger key; otherwise
+                    // preserve the resumable job (or resume if all member disks are present).
+                    let no_progress = ejob.proved_members.is_empty()
+                        && ejob.progress.values().all(|p| p.next_offset == 0);
+                    if no_progress {
+                        tracing::warn!(
+                            pool,
+                            home = %ejob.home_id,
+                            tier = ejob.tier_index,
+                            "cleaning up aborted pre-proof ParityExpandJob"
+                        );
+                        let _ = super::parity::span::cleanup_extra_tier_devices(
+                            pool,
+                            &ejob.home_id,
+                            ejob.tier_index,
+                            &ejob.members,
+                            &layout.members,
+                        );
+                        let mut ledger = self.admission_ledger()?;
+                        let ekey = format!("{pool}:{}:expand-t{}", ejob.home_id, ejob.tier_index);
+                        if ledger.release_slices(&ekey) {
+                            let _ = self.save_admission_ledger(&ledger);
+                        }
+                        self.journal
+                            .replace(&ejob_path, &None::<super::parity::ParityExpandJob>)?;
+                    } else {
+                        tracing::info!(
+                            pool,
+                            home = %ejob.home_id,
+                            tier = ejob.tier_index,
+                            phase = ?ejob.phase,
+                            "preserving resumable ParityExpandJob across reboot"
+                        );
+                    }
+                } else if matches!(
+                    ejob.phase,
+                    super::parity::ParityExpandPhase::AddingDevice
+                        | super::parity::ParityExpandPhase::ConvertingMetadata
+                        | super::parity::ParityExpandPhase::Committing
+                ) {
+                    tracing::info!(
+                        pool,
+                        home = %ejob.home_id,
+                        tier = ejob.tier_index,
+                        phase = ?ejob.phase,
+                        "reconciling interrupted ParityExpandJob pre-mount"
+                    );
+                    if let Some(ps) = layout
+                        .parity_sets
+                        .iter()
+                        .find(|p| p.home_id == ejob.home_id)
+                        .cloned()
+                    {
+                        let roll: Result<Box<Layout>> = (|| {
+                            // Open existing dm-integrity mappings and assemble md ONLY — NEVER
+                            // fall back to mdadm --create on a possibly live tier!
+                            let (md_uuid, data_offset_sectors) =
+                                super::parity::span::assemble_expand_tier_existing(
+                                    pool,
+                                    &ejob,
+                                    &layout.members,
+                                )?;
+                            ejob.md_uuid = Some(md_uuid.clone());
+                            ejob.data_offset_sectors = Some(data_offset_sectors);
+                            let _ = super::parity::assemble_readonly(pool, &ps, &layout.members);
+                            let dir = super::parity::mount_path(pool, &ps.home_id);
+                            if super::linux::mounted(&dir, &ps.fs_uuid, 5)? {
+                                let _ = super::linux::command("mount", &["-o", "remount,rw", &dir]);
+                            } else {
+                                std::fs::create_dir_all(&dir).map_err(unavailable)?;
+                                let md0 = super::parity::md_device_path(pool, &ps.home_id);
+                                let _ = super::linux::command("btrfs", &["device", "scan", &md0]);
+                                super::linux::command(
+                                    "mount",
+                                    &["-t", "btrfs", "-o", "nodev,nosuid,noexec", &md0, &dir],
+                                )?;
+                            }
+                            let new_md = super::parity::span::tier_md_path(
+                                pool,
+                                &ps.home_id,
+                                ejob.tier_index,
+                            );
+                            let devid = super::parity::span::attach_tier_to_btrfs(
+                                &dir,
+                                &new_md,
+                                &mut ejob,
+                                |j| self.journal.replace(&ejob_path, &Some(j)),
+                            )?;
+                            let new_tier = super::records::ParityTier {
+                                tier_index: ejob.tier_index,
+                                kind: ejob.kind,
+                                md_uuid,
+                                devid,
+                                data_offset_sectors,
+                                chunk_bytes: match ejob.kind {
+                                    super::records::TierKind::Raid5Ppl => {
+                                        super::parity::RAID5_CHUNK_BYTES
+                                    }
+                                    super::records::TierKind::Raid1Mirror => 0,
+                                },
+                                member_bytes: ejob.member_bytes,
+                                state: super::records::ParitySetState::Ready,
+                                members: ejob.proved_members.clone(),
+                            };
+                            let mut next = layout.clone();
+                            if let Some(target) = next
+                                .parity_sets
+                                .iter_mut()
+                                .find(|p| p.home_id == ejob.home_id)
+                            {
+                                target.extra_tiers.push(new_tier);
+                            }
+                            let disks: Vec<super::media::RecordDisk> = next
+                                .members
+                                .iter()
+                                .cloned()
+                                .map(super::media::RecordDisk::open)
+                                .collect::<Result<Vec<_>>>()?;
+                            let tip = self.history(pool).ok().and_then(|h| h.tip().cloned());
+                            let digest = super::records::digest(
+                                format!(
+                                    "reconcile-parity-expand:{}:{}:t{}",
+                                    pool, ejob.home_id, ejob.tier_index
+                                )
+                                .as_bytes(),
+                            );
+                            self.commit_layout(
+                                pool,
+                                tip.as_ref(),
+                                enzimos_server_protocol::SmartOperation::SmartPoolGrow,
+                                &digest,
+                                &next,
+                                &disks,
+                            )?;
+                            if let Some(updated) =
+                                next.parity_sets.iter().find(|p| p.home_id == ejob.home_id)
+                            {
+                                let _ = super::parity::session::sync_tiers(
+                                    &self.journal,
+                                    pool,
+                                    updated,
+                                );
+                            }
+                            let mut ledger = self.admission_ledger()?;
+                            let ekey =
+                                format!("{pool}:{}:expand-t{}", ejob.home_id, ejob.tier_index);
+                            ledger.release_slices(&ekey);
+                            let steady_key = format!("{pool}:{}:steady", ejob.home_id);
+                            if let Some(updated) =
+                                next.parity_sets.iter().find(|p| p.home_id == ejob.home_id)
+                                && let Some(entry) = ledger.mappings.get_mut(&steady_key)
+                            {
+                                entry.count = updated.total_slice_count();
+                            }
+                            let _ = self.save_admission_ledger(&ledger);
+                            self.journal
+                                .replace(&ejob_path, &None::<super::parity::ParityExpandJob>)?;
+                            Ok(next)
+                        })();
+                        match roll {
+                            Ok(next) => {
+                                layout = next;
+                            }
+                            Err(e) => {
+                                tracing::warn!(
+                                    pool,
+                                    home = %ejob.home_id,
+                                    tier = ejob.tier_index,
+                                    error = %e,
+                                    "pre-mount ParityExpandJob reconciliation deferred"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            // Reconcile interrupted ParityEvacuateJob (both committed-before-cleanup AND
+            // removed-from-Btrfs-before-Layout-commit crash windows).
+            let evjob_path = format!("pools/{pool}/parity-evacuate-job");
+            if self.journal.exists(&evjob_path)?
+                && let Some(evjob) = self
+                    .journal
+                    .single::<Option<super::parity::ParityEvacuateJob>>(&evjob_path)?
+            {
+                let still_present = layout.parity_sets.iter().any(|ps| {
+                    ps.home_id == evjob.home_id
+                        && ps
+                            .extra_tiers
+                            .iter()
+                            .any(|t| t.tier_index == evjob.tier_index)
+                });
+                if !still_present {
+                    let all_guids: Vec<String> = layout
+                        .members
+                        .iter()
+                        .map(|m| m.records_guid.clone())
+                        .collect();
+                    let _ = super::parity::span::cleanup_extra_tier_devices(
+                        pool,
+                        &evjob.home_id,
+                        evjob.tier_index,
+                        &all_guids,
+                        &layout.members,
+                    );
+                    self.journal
+                        .replace(&evjob_path, &None::<super::parity::ParityEvacuateJob>)?;
+                } else if matches!(
+                    evjob.phase,
+                    super::parity::ParityEvacuatePhase::RemovingDevice
+                        | super::parity::ParityEvacuatePhase::Committing
+                ) && let Some(ps) = layout
+                    .parity_sets
+                    .iter()
+                    .find(|p| p.home_id == evjob.home_id)
+                    .cloned()
+                {
+                    let _ = super::parity::assemble_readonly(pool, &ps, &layout.members);
+                    let dir = super::parity::mount_path(pool, &ps.home_id);
+                    let tmd =
+                        super::parity::span::tier_md_path(pool, &ps.home_id, evjob.tier_index);
+                    if super::linux::mounted(&dir, &ps.fs_uuid, 5).unwrap_or(false) {
+                        match super::parity::span::find_btrfs_devid(&dir, &tmd) {
+                            Ok(None) => {
+                                tracing::info!(
+                                    pool,
+                                    home = %evjob.home_id,
+                                    tier = evjob.tier_index,
+                                    "rolling forward evacuated tier removed from Btrfs before Layout commit"
+                                );
+                                let mut next = layout.clone();
+                                let mut removed_guids = Vec::new();
+                                if let Some(target) = next
+                                    .parity_sets
+                                    .iter_mut()
+                                    .find(|p| p.home_id == evjob.home_id)
+                                {
+                                    if let Some(t) = target
+                                        .extra_tiers
+                                        .iter()
+                                        .find(|t| t.tier_index == evjob.tier_index)
+                                    {
+                                        removed_guids = t
+                                            .members
+                                            .iter()
+                                            .map(|m| m.member_guid.clone())
+                                            .collect();
+                                    }
+                                    target
+                                        .extra_tiers
+                                        .retain(|t| t.tier_index != evjob.tier_index);
+                                }
+                                if let Ok(disks) = next
+                                    .members
+                                    .iter()
+                                    .cloned()
+                                    .map(super::media::RecordDisk::open)
+                                    .collect::<Result<Vec<_>>>()
+                                {
+                                    let tip =
+                                        self.history(pool).ok().and_then(|h| h.tip().cloned());
+                                    let digest = super::records::digest(
+                                        format!(
+                                            "reconcile-parity-evacuate:{}:{}:t{}",
+                                            pool, evjob.home_id, evjob.tier_index
+                                        )
+                                        .as_bytes(),
+                                    );
+                                    if self
+                                        .commit_layout(
+                                            pool,
+                                            tip.as_ref(),
+                                            enzimos_server_protocol::SmartOperation::SmartPoolDiskRemove,
+                                            &digest,
+                                            &next,
+                                            &disks,
+                                        )
+                                        .is_ok()
+                                    {
+                                        if let Some(updated) = next
+                                            .parity_sets
+                                            .iter()
+                                            .find(|p| p.home_id == evjob.home_id)
+                                        {
+                                            let _ = super::parity::session::sync_tiers(
+                                                &self.journal,
+                                                pool,
+                                                updated,
+                                            );
+                                            if let Ok(mut ledger) = self.admission_ledger() {
+                                                let steady_key =
+                                                    format!("{pool}:{}:steady", evjob.home_id);
+                                                if let Some(entry) =
+                                                    ledger.mappings.get_mut(&steady_key)
+                                                {
+                                                    entry.count = updated.total_slice_count();
+                                                }
+                                                let _ = self.save_admission_ledger(&ledger);
+                                            }
+                                        }
+                                        let _ = super::parity::span::cleanup_extra_tier_devices(
+                                            pool,
+                                            &evjob.home_id,
+                                            evjob.tier_index,
+                                            &removed_guids,
+                                            &next.members,
+                                        );
+                                        let _ = self.journal.replace(
+                                            &evjob_path,
+                                            &None::<super::parity::ParityEvacuateJob>,
+                                        );
+                                        layout = next;
+                                    }
+                                }
+                            }
+                            Ok(Some(_)) => {
+                                // Tier is still present in Btrfs; keep evacuate job pending.
+                            }
+                            Err(e) => {
+                                // Fail closed: never treat a `btrfs device usage` error as "already removed".
+                                tracing::warn!(
+                                    pool,
+                                    home = %evjob.home_id,
+                                    tier = evjob.tier_index,
+                                    error = %e,
+                                    "btrfs device usage probe failed during evacuate reconcile; keeping job pending"
+                                );
+                                return Err(e);
+                            }
+                        }
+                    }
+                }
+            }
             // M-B3 Blocker 2: reconcile UnsafeCreateJob against decided layout!
             // Committed -> roll forward & keep dedicated-home admission; uncommitted -> guarded teardown via guard.rs.
             let ujob_path = format!("pools/{pool}/unsafe-create-job");

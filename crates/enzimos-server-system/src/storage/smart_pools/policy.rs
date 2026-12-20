@@ -552,7 +552,11 @@ pub fn validate_policy(
 /// members + retired + areas + parity_sets + leg/slot bindings + retained folders.
 pub fn physical_units(layout: &Layout) -> usize {
     let area_legs: usize = layout.areas.iter().map(|a| a.legs.len()).sum();
-    let parity_slots: usize = layout.parity_sets.iter().map(|s| s.members.len()).sum();
+    let parity_slots: usize = layout
+        .parity_sets
+        .iter()
+        .map(|s| s.total_slice_count() + s.extra_tiers.len())
+        .sum();
     let fm_legs: usize = layout
         .fast_mirrors
         .iter()

@@ -12,6 +12,8 @@ struct Session {
     verified: Option<u64>,
     open: bool,
     events: Vec<u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    tier_events: BTreeMap<String, Vec<u64>>,
     clean: bool,
 }
 
@@ -21,6 +23,12 @@ impl Session {
             && self.md_uuid == set.md_uuid
             && self.clean
             && self.events.len() == set.members.len()
+            && self.tier_events.len() == set.extra_tiers.len()
+            && set.extra_tiers.iter().all(|t| {
+                self.tier_events
+                    .get(&t.md_uuid)
+                    .is_some_and(|ev| ev.len() == t.members.len())
+            })
             && self.generation != 0
             && self.verified == Some(self.generation)
     }
@@ -33,6 +41,7 @@ struct State {
     admitted: Option<Session>,
     checking: bool,
     events: Vec<u64>,
+    tier_events: BTreeMap<String, Vec<u64>>,
     monitoring: bool,
     retry_incident: bool,
     retry_withdrawal: bool,
@@ -92,6 +101,7 @@ impl State {
             verified: verified.then_some(self.generation),
             open,
             events: self.events.clone(),
+            tier_events: self.tier_events.clone(),
             clean: verified,
         };
         j.replace(&path(pool, &set.home_id), &record)?;
@@ -155,6 +165,7 @@ impl State {
         self.generation = record.generation;
         if consumed && closed.as_ref() == Some(&record) && !record.open && record.proves(set) {
             self.events.clone_from(&record.events);
+            self.tier_events.clone_from(&record.tier_events);
             self.write(j, pool, set, true, true)?;
             return Ok(true);
         }
@@ -221,7 +232,8 @@ pub(in super::super) fn activate(
         }
         healthy(pool, set, false, false)?;
         require(
-            events(pool, set)? == s.events,
+            events(pool, set)? == s.events
+                && span::all_extra_tier_events(pool, set)? == s.tier_events,
             "md events changed during activation",
         )?;
         Ok(false)
@@ -278,7 +290,8 @@ pub(in super::super) fn validate<T>(
         )?;
         healthy(pool, set, false, false)?;
         require(
-            events(pool, set)? == s.events,
+            events(pool, set)? == s.events
+                && span::all_extra_tier_events(pool, set)? == s.tier_events,
             "md events changed since parity check",
         )?;
         check()
@@ -379,6 +392,7 @@ pub(in super::super) fn check(
         .is_ok_and(|proof| verify_scrub_completion(proof).is_ok())
     {
         s.events = events(pool, set)?;
+        s.tier_events = span::all_extra_tier_events(pool, set)?;
     }
     result
 }
@@ -412,7 +426,8 @@ pub(in super::super) fn finish<T>(
         check_source(pool, set, cache)?;
         healthy(pool, set, false, false)?;
         require(
-            s.events == events(pool, set)?,
+            s.events == events(pool, set)?
+                && s.tier_events == span::all_extra_tier_events(pool, set)?,
             "md events changed during filesystem scrub",
         )?;
         s.write(j, pool, set, true, true)?;
@@ -422,7 +437,8 @@ pub(in super::super) fn finish<T>(
         check_source(pool, set, cache)?;
         healthy(pool, set, false, false)?;
         require(
-            events(pool, set)? == s.events,
+            events(pool, set)? == s.events
+                && span::all_extra_tier_events(pool, set)? == s.tier_events,
             "md events changed during restore",
         )?;
         Ok(value)
@@ -514,7 +530,7 @@ pub(in super::super) fn observe_loss(
     for s in &mut guards {
         if let Some(set) = s.set.clone()
             && s.monitoring
-            && set.members.iter().any(|m| lost.contains(&m.member_guid))
+            && set.has_member_in(&lost)
         {
             result = s.incident(j, pool, &set).and(result);
         }
@@ -560,6 +576,10 @@ pub(in super::super) fn watch(j: Option<&Journal>) -> Result<()> {
                     Err(e) if pending(&e) => (),
                     sample => require(sample? == s.events, "parity events changed")?,
                 }
+                match span::sample_all_extra_tier_events(pool, &set) {
+                    Err(e) if pending(&e) => (),
+                    sample => require(sample? == s.tier_events, "spanned tier events changed")?,
+                }
                 let dir = mount_path(pool, &set.home_id);
                 if mounted(&dir, &set.fs_uuid, 5)? {
                     require(
@@ -603,7 +623,8 @@ pub(in super::super) fn shutdown(mount: IntentMount) -> Result<()> {
             freeze_mount_readonly(&pool, &set)?;
             healthy(&pool, &set, false, false)?;
             require(
-                events(&pool, &set)? == s.events,
+                events(&pool, &set)? == s.events
+                    && span::all_extra_tier_events(&pool, &set)? == s.tier_events,
                 "parity events changed before shutdown",
             )?;
             s.write(&j, &pool, &set, true, false)
@@ -613,6 +634,21 @@ pub(in super::super) fn shutdown(mount: IntentMount) -> Result<()> {
             return Err(e);
         }
         s.set = None;
+    }
+    Ok(())
+}
+
+/// Enroll a newly added tier (or drop an evacuated tier) in the active parity session
+/// at cutover BEFORE reopening SMB writers so the first SMB write after growth never freezes.
+pub(in super::super) fn sync_tiers(j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
+    let h = home(pool, &set.home_id);
+    let mut s = h.lock().map_err(unavailable)?;
+    s.set = Some(set.clone());
+    if s.admitted.is_some() {
+        healthy(pool, set, false, false)?;
+        s.events = events(pool, set)?;
+        s.tier_events = span::all_extra_tier_events(pool, set)?;
+        s.write(j, pool, set, true, true)?;
     }
     Ok(())
 }
@@ -636,6 +672,7 @@ mod tests {
             state: ParitySetState::Ready,
             policy: LayoutPolicy::from_template(PresetTemplate::Safe),
             members: vec![],
+            extra_tiers: vec![],
         };
         (dir, journal, set)
     }

@@ -705,6 +705,7 @@ pub(super) fn create_parity_set_on_linux(
         state: ParitySetState::Ready,
         policy,
         members,
+        extra_tiers: vec![],
     };
 
     let generation = session::begin(journal, pool, &set)?;
@@ -972,6 +973,11 @@ fn verify_running_md_geometry(
 
 pub(super) mod reshape;
 pub(super) mod session;
+pub(super) mod span;
+
+pub use span::{
+    ParityEvacuateJob, ParityEvacuatePhase, ParityExpandJob, ParityExpandPhase, all_tier_md_paths,
+};
 
 fn dual(set: &ParitySet) -> bool {
     matches!(set.policy.recipe, super::policy::Recipe::Parity { p: 2 })
@@ -1101,6 +1107,9 @@ fn healthy(pool: &str, set: &ParitySet, examine: bool, checking: bool) -> Result
             &set.home_id,
         ))?;
     }
+    for tier in &set.extra_tiers {
+        span::verify_tier_healthy(pool, &set.home_id, tier, examine, checking)?;
+    }
     if examine {
         events(pool, set)?;
     }
@@ -1115,11 +1124,17 @@ pub(super) fn validate_parity_for_smb(
 ) -> Result<String> {
     session::validate(&store.journal, pool, ps, || {
         require(
-            ps.state == ParitySetState::Ready,
-            "parity set is not Ready for SMB editing",
+            ps.state == ParitySetState::Ready
+                && ps
+                    .extra_tiers
+                    .iter()
+                    .all(|t| t.state == ParitySetState::Ready),
+            "parity set or spanned tier is not Ready for SMB editing",
         )?;
         store.check_parity_admitted(pool, &ps.home_id)?;
         let md_dev = md_device_path(pool, &ps.home_id);
+        let tier_devs = span::all_tier_md_paths(pool, ps);
+        let tier_refs: Vec<&str> = tier_devs.iter().map(String::as_str).collect();
         let mount_dir = mount_path(pool, &ps.home_id);
         match layout
             .cache_attachments
@@ -1132,6 +1147,10 @@ pub(super) fn validate_parity_for_smb(
                     super::ssd_tier::CacheOwnership::Attached { .. }
                 ) =>
             {
+                require(
+                    !ps.is_spanned(),
+                    "spanned parity home cannot operate with an attached SSD cache",
+                )?;
                 require(
                     super::linux::mounted(&mount_dir, &ps.fs_uuid, 5)?,
                     "cached parity root unmounted",
@@ -1147,8 +1166,7 @@ pub(super) fn validate_parity_for_smb(
                 require(
                     super::linux::mounted(&mount_dir, &ps.fs_uuid, 5)?
                         && super::readiness::verify_mount_backing_device_in_set(
-                            &mount_dir,
-                            &[md_dev.as_str()],
+                            &mount_dir, &tier_refs,
                         )?,
                     "bypassed parity root mount or backing device mismatch",
                 )?;
@@ -1158,8 +1176,7 @@ pub(super) fn validate_parity_for_smb(
                 require(
                     super::linux::mounted(&mount_dir, &ps.fs_uuid, 5)?
                         && super::readiness::verify_mount_backing_device_in_set(
-                            &mount_dir,
-                            &[md_dev.as_str()],
+                            &mount_dir, &tier_refs,
                         )?,
                     "bare parity root mount or backing device mismatch",
                 )?;
@@ -1298,6 +1315,12 @@ fn assemble_parity_set_ex(
     }
 
     if dm_paths.is_empty() {
+        if set.is_spanned()
+            && !skip_mount
+            && span::try_salvage_extra_tiers(pool, set, present_members)?
+        {
+            return Ok(true);
+        }
         return Err(invalid("no present parity members"));
     }
 
@@ -1310,10 +1333,22 @@ fn assemble_parity_set_ex(
             }
             Ok(_) => {
                 close_opened(&opened_names);
+                if set.is_spanned()
+                    && !skip_mount
+                    && span::try_salvage_extra_tiers(pool, set, present_members)?
+                {
+                    return Ok(true);
+                }
                 return Err(invalid("unexpected md member protection"));
             }
             Err(e) => {
                 close_opened(&opened_names);
+                if set.is_spanned()
+                    && !skip_mount
+                    && span::try_salvage_extra_tiers(pool, set, present_members)?
+                {
+                    return Ok(true);
+                }
                 return Err(e);
             }
         }
@@ -1328,6 +1363,14 @@ fn assemble_parity_set_ex(
     match decision {
         ExamineDecision::AmbiguousOffline | ExamineDecision::DirtyDegradedOffline => {
             close_opened(&opened_names);
+            // Tier-independent salvage: if Tier 0 lost >= 2 disks (e.g. both small disks dead),
+            // assemble surviving extra tiers and mount ro,degraded,rescue=nologreplay.
+            if set.is_spanned()
+                && !skip_mount
+                && span::try_salvage_extra_tiers(pool, set, present_members)?
+            {
+                return Ok(true);
+            }
             return Err(invalid(
                 "parity set is dirty-degraded or ambiguous; kept offline pending controlled maintenance",
             ));
@@ -1365,6 +1408,12 @@ fn assemble_parity_set_ex(
     }
     if let Err(e) = command("mdadm", &asm_args) {
         close_opened(&opened_names);
+        if set.is_spanned()
+            && !skip_mount
+            && span::try_salvage_extra_tiers(pool, set, present_members)?
+        {
+            return Ok(true);
+        }
         return Err(e);
     }
 
@@ -1390,11 +1439,37 @@ fn assemble_parity_set_ex(
         return Err(invalid("assembled parity filesystem UUID mismatch"));
     }
 
+    // Assemble extra tiers (if spanned) before mounting Btrfs so all devids are present.
+    // If >= 1 tier fails to assemble while >= 1 other tier is online, mount ro,degraded salvage!
+    let mut missing_tier = false;
+    for tier in &set.extra_tiers {
+        match span::assemble_extra_tier(pool, &set.home_id, tier, present_members, effective_ro) {
+            Ok(tier_ro) => {
+                effective_ro |= tier_ro;
+            }
+            Err(e) => {
+                tracing::warn!(
+                    pool,
+                    home = %set.home_id,
+                    tier = tier.tier_index,
+                    error = %e,
+                    "spanned parity tier offline; switching to read-only degraded salvage mount"
+                );
+                missing_tier = true;
+                effective_ro = true;
+            }
+        }
+    }
+
     if !effective_ro {
         healthy(pool, set, false, false)?;
         effective_ro = Some(events(pool, set)?.as_slice()) != proof;
     }
     if !skip_mount {
+        if missing_tier {
+            span::mount_spanned_salvage(pool, set, &md_dev)?;
+            return Ok(true);
+        }
         mount_root(&md_dev, &dir, effective_ro)?;
         // Re-check running degraded state immediately after writable mount (Row 2):
         // if a member dropped between examine and mount, withdraw rw immediately and propagate any withdrawal failure!
@@ -1699,7 +1774,13 @@ pub fn verify_parity_mappings_closed(pool: &str, set: &ParitySet) -> bool {
             return false;
         }
     }
-    true
+    for tier in &set.extra_tiers {
+        let tmd = span::tier_md_path(pool, &set.home_id, tier.tier_index);
+        if Path::new(&tmd).try_exists().unwrap_or(true) {
+            return false;
+        }
+    }
+    span::verify_extra_tier_mappings_closed(pool, set)
 }
 
 /// Withdraw mount, stop md array, and close every dm-integrity mapping for a quarantined
@@ -1736,6 +1817,7 @@ pub(super) struct RescueGuard {
     mount_dir: Option<String>,
     fs_uuid: Option<String>,
     md_dev: Option<String>,
+    extra_md_devs: Vec<String>,
     allowed_md_components: BTreeSet<String>,
     dm_snapshots_top: Vec<String>,
     integrity_devs: Vec<String>,
@@ -1753,6 +1835,7 @@ impl RescueGuard {
             mount_dir: None,
             fs_uuid: Some(fs_uuid),
             md_dev: None,
+            extra_md_devs: Vec::new(),
             allowed_md_components: BTreeSet::new(),
             dm_snapshots_top: Vec::new(),
             integrity_devs: Vec::new(),
@@ -1777,6 +1860,12 @@ impl RescueGuard {
             .is_err()
         {
             all_ok = false;
+        }
+        for extra_md in self.extra_md_devs.iter().rev() {
+            if super::guard::verified_md_stop(extra_md, None, &self.allowed_md_components).is_err()
+            {
+                all_ok = false;
+            }
         }
         if let Some(md) = &self.md_dev
             && super::guard::verified_md_stop(md, None, &self.allowed_md_components).is_err()
@@ -1848,7 +1937,7 @@ pub(super) fn rescue_parity_set(
         home_id: set.home_id.clone(),
         role: super::ledger::MappingRole::TemporaryRecovery,
         journal_mib: j_mib,
-        count: set.members.len(),
+        count: set.total_slice_count(),
     };
     // Blocker D: reconcile abandoned rescue sessions and RESERVE under the host lock
     // BEFORE the first allocation! RescueGuard immediately owns the reservation.
@@ -1964,6 +2053,111 @@ pub(super) fn rescue_parity_set(
     }
     command("mdadm", &args)?;
     guard.md_dev = Some(md_dev.clone());
+    let _ = command("btrfs", &["device", "scan", &md_dev]);
+    // Overlay every extra tier on spanned homes so multi-tier rescue mounts cleanly without touching originals.
+    for tier in &set.extra_tiers {
+        let tmd_dev = format!("/dev/md/ezr-{p8}-{h8}-{sess}-t{}", tier.tier_index);
+        let mut tmd_members = Vec::new();
+        for (idx, pm) in tier.members.iter().enumerate() {
+            let Some(m) = present_members
+                .iter()
+                .find(|m| m.records_guid == pm.member_guid)
+            else {
+                continue;
+            };
+            let lv = span::tier_lv_path(pool, m, &set.home_id, tier.tier_index);
+            if !Path::new(&lv).try_exists().map_err(unavailable)? {
+                continue;
+            }
+            require(
+                command("blockdev", &["--getro", &lv])?.trim() == "1",
+                "spanned parity rescue requires write-blocked original tier LVs",
+            )?;
+            let sz = command("blockdev", &["--getsz", &lv])?.trim().to_owned();
+            let sc = format!("{scratch_dir}/t{}-sc-{idx}.img", tier.tier_index);
+            command("truncate", &["-s", "64M", &sc])?;
+            guard.scratch_files.push(sc.clone());
+            let loop_dev = command("losetup", &["--find", "--show", &sc])?
+                .trim()
+                .to_owned();
+            guard.loop_devs.push(loop_dev.clone());
+            let ov = format!("ezr-{p8}-{h8}-{sess}-t{}-ov-{idx}", tier.tier_index);
+            command(
+                "dmsetup",
+                &[
+                    "create",
+                    &ov,
+                    "--table",
+                    &format!("0 {sz} snapshot {lv} {loop_dev} N 8"),
+                ],
+            )?;
+            guard.dm_snapshots_base.push(ov.clone());
+            let ir = format!("ezr-{p8}-{h8}-{sess}-t{}-ir-{idx}", tier.tier_index);
+            if recovered {
+                command(
+                    "integritysetup",
+                    &[
+                        "open",
+                        "--buffer-sectors",
+                        "128",
+                        &format!("/dev/mapper/{ov}"),
+                        &ir,
+                    ],
+                )?;
+                guard.integrity_devs.push(ir.clone());
+                guard.allowed_md_components.insert(ir.clone());
+                tmd_members.push(format!("/dev/mapper/{ir}"));
+            } else {
+                command(
+                    "integritysetup",
+                    &[
+                        "open",
+                        "--integrity-recovery-mode",
+                        &format!("/dev/mapper/{ov}"),
+                        &ir,
+                    ],
+                )?;
+                guard.integrity_devs.push(ir.clone());
+                let isz = command("blockdev", &["--getsz", &format!("/dev/mapper/{ir}")])?
+                    .trim()
+                    .to_owned();
+                let msc = format!("{scratch_dir}/t{}-msc-{idx}.img", tier.tier_index);
+                command("truncate", &["-s", "16M", &msc])?;
+                guard.scratch_files.push(msc.clone());
+                let mloop = command("losetup", &["--find", "--show", &msc])?
+                    .trim()
+                    .to_owned();
+                guard.loop_devs.push(mloop.clone());
+                let mov = format!("ezr-{p8}-{h8}-{sess}-t{}-mov-{idx}", tier.tier_index);
+                command(
+                    "dmsetup",
+                    &[
+                        "create",
+                        &mov,
+                        "--table",
+                        &format!("0 {isz} snapshot /dev/mapper/{ir} {mloop} N 8"),
+                    ],
+                )?;
+                guard.dm_snapshots_top.push(mov.clone());
+                guard.allowed_md_components.insert(mov.clone());
+                tmd_members.push(format!("/dev/mapper/{mov}"));
+            }
+        }
+        if !tmd_members.is_empty() {
+            let mut targs: Vec<&str> = if recovered {
+                vec!["--assemble", "--run", &tmd_dev]
+            } else {
+                vec!["--assemble", "--readonly", "--run", &tmd_dev]
+            };
+            for p in &tmd_members {
+                targs.push(p);
+            }
+            if command("mdadm", &targs).is_ok() {
+                guard.extra_md_devs.push(tmd_dev.clone());
+                let _ = command("btrfs", &["device", "scan", &tmd_dev]);
+            }
+        }
+    }
     let actual_fs = command("blkid", &["-s", "UUID", "-o", "value", &md_dev])?
         .trim()
         .to_owned();

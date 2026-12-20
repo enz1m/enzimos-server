@@ -777,6 +777,19 @@
   {/if}
 
   {#if activeTab === "overview"}
+    {#if i?.activeExpandJob}
+      <div class="callout info">
+        <Icon name="hard-drive" size={16} />
+        <div class="callout-body">
+          <strong>
+            Expanding Protected storage · Preparing Tier {i.activeExpandJob.tierIndex + 1} ({i.activeExpandJob.percent}%)
+          </strong>
+          <span>
+            Your folders remain writable over SMB · Safe to reboot (progress resumes automatically).
+          </span>
+        </div>
+      </div>
+    {/if}
     {#each recoveryBanners as b}
       <div class="callout" class:danger={b.tone === "danger"} class:warning={b.tone !== "danger"}>
         <Icon name="triangle-alert" size={16} />
@@ -866,6 +879,62 @@
           <div class="cap-headline">
             <strong>{bytes(totalRawBytes)}</strong>
             <span>raw across {i.members.length} {i.members.length === 1 ? "disk" : "disks"}</span>
+          </div>
+        {/if}
+        {#if i.paritySets?.length}
+          <div class="tier-list">
+            {#each i.paritySets as ps (ps.home_id)}
+              {@const parityDisks = ps.policy?.recipe?.p === 2 ? 2 : 1}
+              {@const isAuto = (ps.policy?.scope?.mode ?? "auto") === "auto"}
+              {@const hasCache = (i.cacheAttachments ?? []).some((c) => c.homeId === ps.home_id)}
+              {@const autoGrowEligible = parityDisks === 1 && isAuto && !hasCache}
+              {@const tier0Usable = ps.member_bytes * Math.max(1, ps.members.length - parityDisks)}
+              {@const extraUsable = (ps.extra_tiers ?? []).reduce((acc, t) => acc + t.member_bytes * (t.kind === "raid1Mirror" ? 1 : Math.max(1, t.members.length - 1)), 0)}
+              {@const totalProtected = tier0Usable + extraUsable}
+              {@const tierCount = 1 + (ps.extra_tiers?.length ?? 0)}
+              <details class="parity-tiers-drawer">
+                <summary class="tier-row">
+                  <span class="tier-icon"><Icon name="shield" size={15} /></span>
+                  <span class="tier-body">
+                    <strong>{parityDisks === 2 ? "Double parity" : "Protected parity"} · {bytes(totalProtected)}{tierCount > 1 ? ` across ${tierCount} groups` : ""}</strong>
+                    <small>
+                      {#if parityDisks === 2}
+                        Survives up to 2 disk failures · Fixed double-parity set (no automatic spanning)
+                      {:else if autoGrowEligible}
+                        One shared space across the pool — grows automatically when you add disks
+                      {:else}
+                        Fixed single-parity set{hasCache ? " (detach SSD cache before expanding)" : " (pinned disks)"}
+                      {/if}
+                    </small>
+                  </span>
+                  <Badge tone={ps.state === "ready" ? "neutral" : "warning"}>{ps.state}</Badge>
+                </summary>
+                <div class="parity-tiers-body">
+                  <div class="parity-tier-item">
+                    <strong>Group 1 ({ps.members.length}-disk {parityDisks === 2 ? "double parity" : "parity"})</strong>
+                    <span>{bytes(tier0Usable)} · {ps.state}</span>
+                  </div>
+                  {#each ps.extra_tiers ?? [] as tier (tier.tier_index)}
+                    {@const tUsable = tier.member_bytes * (tier.kind === "raid1Mirror" ? 1 : Math.max(1, tier.members.length - 1))}
+                    <div class="parity-tier-item">
+                      <strong>Group {tier.tier_index + 1} ({tier.kind === "raid1Mirror" ? "2-disk mirror" : `${tier.members.length}-disk parity`})</strong>
+                      <span>{bytes(tUsable)} · {tier.state}</span>
+                    </div>
+                  {/each}
+                  <p class="parity-failure-note">
+                    {#if parityDisks === 2}
+                      <strong>If up to 2 disks fail:</strong> nothing is lost — replace failed disks to rebuild.
+                    {:else if tierCount > 1}
+                      <strong>If 1 disk fails:</strong> nothing is lost — replace the disk to rebuild.
+                      <strong>If 2 disks in one group fail:</strong> files stored on that group are lost; files on all other groups stay readable read-only for salvage.
+                    {:else}
+                      <strong>If 1 disk fails:</strong> nothing is lost — replace the disk to rebuild.
+                      <strong>If 2 disks fail:</strong> files in this parity set are lost.
+                    {/if}
+                  </p>
+                </div>
+              </details>
+            {/each}
           </div>
         {/if}
         {#if i.areas.length}
@@ -1160,6 +1229,19 @@
         <div>
           <strong>{formatJobKind(i.activeIntentJob.kind)}</strong>
           <span>{i.activeIntentJob.progress}</span>
+        </div>
+      </div>
+    {/if}
+    {#if i?.activeExpandJob}
+      <div class="callout info">
+        <Icon name="hard-drive" size={16} />
+        <div class="callout-body">
+          <strong>
+            Expanding Protected storage · Preparing Tier {i.activeExpandJob.tierIndex + 1} ({i.activeExpandJob.percent}%)
+          </strong>
+          <span>
+            Your folders remain writable over SMB · Safe to reboot (progress resumes automatically).
+          </span>
         </div>
       </div>
     {/if}
@@ -1758,6 +1840,12 @@
   }
   fieldset { border: 1px solid var(--enz-border); border-radius: 10px; padding: 12px; }
   label { display: flex; gap: 8px; align-items: center; }
+
+  .parity-tiers-drawer { border: 1px solid var(--enz-border); border-radius: 10px; overflow: hidden; }
+  .parity-tiers-drawer summary { list-style: none; cursor: pointer; }
+  .parity-tiers-body { padding: 10px 14px 12px; border-top: 1px solid var(--enz-border); display: flex; flex-direction: column; gap: 6px; font-size: var(--enz-text-footnote); }
+  .parity-tier-item { display: flex; justify-content: space-between; gap: 12px; align-items: center; }
+  .parity-failure-note { margin: 6px 0 0; color: var(--enz-text-muted); line-height: 1.45; }
 
   @media (max-width: 640px) {
     .kv-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

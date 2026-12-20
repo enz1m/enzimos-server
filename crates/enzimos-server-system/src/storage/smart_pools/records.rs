@@ -137,6 +137,27 @@ pub struct ParityMember {
     pub verified: bool,
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum TierKind {
+    Raid5Ppl,
+    Raid1Mirror,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ParityTier {
+    pub tier_index: u32,
+    pub kind: TierKind,
+    pub md_uuid: String,
+    pub devid: u64,
+    pub data_offset_sectors: u64,
+    pub chunk_bytes: u64,
+    pub member_bytes: u64,
+    pub state: ParitySetState,
+    pub members: Vec<ParityMember>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ParitySet {
@@ -149,6 +170,56 @@ pub struct ParitySet {
     pub state: ParitySetState,
     pub policy: super::policy::LayoutPolicy,
     pub members: Vec<ParityMember>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_tiers: Vec<ParityTier>,
+}
+
+impl ParitySet {
+    pub fn is_spanned(&self) -> bool {
+        !self.extra_tiers.is_empty()
+    }
+
+    pub fn tier_count(&self) -> usize {
+        1 + self.extra_tiers.len()
+    }
+
+    pub fn total_slice_count(&self) -> usize {
+        self.members.len()
+            + self
+                .extra_tiers
+                .iter()
+                .map(|t| t.members.len())
+                .sum::<usize>()
+    }
+
+    pub fn supports_spanning(&self) -> bool {
+        matches!(self.policy.recipe, super::policy::Recipe::Parity { p: 1 })
+    }
+
+    pub fn next_tier_index(&self) -> u32 {
+        self.extra_tiers
+            .iter()
+            .map(|t| t.tier_index)
+            .max()
+            .unwrap_or(0)
+            + 1
+    }
+
+    pub fn has_member(&self, member_guid: &str) -> bool {
+        self.members.iter().any(|m| m.member_guid == member_guid)
+            || self
+                .extra_tiers
+                .iter()
+                .any(|t| t.members.iter().any(|m| m.member_guid == member_guid))
+    }
+
+    pub fn has_member_in(&self, lost: &[String]) -> bool {
+        self.members.iter().any(|m| lost.contains(&m.member_guid))
+            || self
+                .extra_tiers
+                .iter()
+                .any(|t| t.members.iter().any(|m| lost.contains(&m.member_guid)))
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -461,6 +532,60 @@ impl Layout {
                     seen_pm == pin_set,
                     "parity set Exact policy members must match parity members",
                 )?;
+            }
+            if !ps.extra_tiers.is_empty() {
+                require(
+                    ps.supports_spanning(),
+                    "spanning extra tiers is supported only for single-parity (p=1) sets",
+                )?;
+                let mut seen_tier_indices = BTreeSet::new();
+                let mut seen_devids = BTreeSet::from([1u64]);
+                for tier in &ps.extra_tiers {
+                    let valid_kind = match tier.kind {
+                        TierKind::Raid5Ppl => {
+                            (3..=6).contains(&tier.members.len())
+                                && tier.chunk_bytes == super::parity::RAID5_CHUNK_BYTES
+                        }
+                        TierKind::Raid1Mirror => tier.members.len() == 2 && tier.chunk_bytes == 0,
+                    };
+                    require(
+                        tier.tier_index >= 1
+                            && seen_tier_indices.insert(tier.tier_index)
+                            && tier.devid >= 2
+                            && seen_devids.insert(tier.devid)
+                            && !tier.md_uuid.is_empty()
+                            && parity_mds.insert(&tier.md_uuid)
+                            && tier.data_offset_sectors > 0
+                            && ((256 << 20)..=super::preview::MAX_PARITY_MEMBER_BYTES)
+                                .contains(&tier.member_bytes)
+                            && tier.member_bytes.is_multiple_of(super::placement::EXTENT)
+                            && valid_kind,
+                        "invalid spanned parity tier geometry",
+                    )?;
+                    let mut seen_tier_pm = BTreeSet::new();
+                    for pm in &tier.members {
+                        require(
+                            guid(&pm.member_guid)
+                                && seen_tier_pm.insert(&pm.member_guid)
+                                && (active_set.contains(&pm.member_guid)
+                                    || retired_set.contains(&pm.member_guid))
+                                && !pm.lv_uuid.is_empty()
+                                && parity_lv_uuids.insert(&pm.lv_uuid)
+                                && !pm.dm_uuid.is_empty()
+                                && parity_dm_uuids.insert(&pm.dm_uuid)
+                                && pm.provided_data_sectors > 0
+                                && pm.sector_size == 4096
+                                && pm.tag_size == 4
+                                && matches!(
+                                    pm.journal_size,
+                                    super::parity::COMPACT_JOURNAL_BYTES
+                                        | super::parity::DEFAULT_JOURNAL_BYTES
+                                )
+                                && (tier.state != ParitySetState::Ready || pm.verified),
+                            "invalid spanned parity tier member proof or geometry",
+                        )?;
+                    }
+                }
             }
         }
         let mut fm_homes = BTreeSet::new();

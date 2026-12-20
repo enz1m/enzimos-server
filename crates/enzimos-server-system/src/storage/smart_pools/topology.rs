@@ -912,6 +912,7 @@ mod parity_retirement_tests {
                     verified: true,
                 })
                 .collect(),
+                extra_tiers: vec![],
             }],
             folders: vec![],
         };
