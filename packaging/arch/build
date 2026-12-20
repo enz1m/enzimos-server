@@ -26,5 +26,5 @@ docker run --rm --network host \
     -v "$cache/cargo:/cache/cargo" -v "$cache/npm:/home/builder/.npm" \
     -e CARGO_HOME=/cache/cargo -e PATH=/home/builder/.cargo/bin:/usr/bin \
     -w /build "$image" \
-    bash -c 'makepkg --noconfirm --nodeps -f PKGDEST=/out 2>&1 | tail -40'
+    bash -o pipefail -c 'makepkg --noconfirm --nodeps -f PKGDEST=/out 2>&1 | tail -40'
 ls -l "$output"/*.pkg.tar.zst
