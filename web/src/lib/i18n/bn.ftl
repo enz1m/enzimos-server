@@ -3500,3 +3500,14 @@ ui-netbird-error-key = সেটআপ কী যাচাই করে আব�
 ui-netbird-error-login = সাইন ইনের মেয়াদ শেষ হয়েছে বা অনুরোধ প্রত্যাখ্যাত হয়েছে। আবার সাইন ইন করুন।
 ui-netbird-error-server = ব্যবস্থাপনার URL এবং নেটওয়ার্ক সংযোগ যাচাই করুন।
 ui-netbird-error-client = NetBird চালু করা যায়নি। ইনস্টলেশন যাচাই করুন।
+
+overview-tab-gpu = GPU
+ui-certificate-duckdns-token = DuckDNS টোকেন
+ui-certificate-duckdns-hint = .duckdns.org দিয়ে শেষ হওয়া একটি সাবডোমেইন ব্যবহার করুন।
+ui-certificate-porkbun-api-key = Porkbun API কী
+ui-certificate-porkbun-secret-key = Porkbun সিক্রেট API কী
+ui-certificate-porkbun-hint = প্রথমে Porkbun-এ ডোমেইনের জন্য API অ্যাক্সেস চালু করুন।
+ui-certificate-namecheap-api-user = Namecheap API ব্যবহারকারীর নাম
+ui-certificate-namecheap-api-key = Namecheap API কী
+ui-certificate-namecheap-hint = Namecheap API সেটিংসে এই সার্ভারের পাবলিক IP অনুমোদন করুন।
+ui-certificate-namecheap-ddns-password = Namecheap Dynamic DNS পাসওয়ার্ড

@@ -24,7 +24,7 @@ function formatBinaryBytes(n: number, digits = 1): string {
 }
 
 export type HistoryRange = "24h" | "7d" | "30d";
-export type TelemetryTab = "throughput" | "memory" | "disk";
+export type TelemetryTab = "throughput" | "memory" | "disk" | "gpu";
 
 export type HistorySample = { at: number } & Record<string, number>;
 
@@ -71,6 +71,18 @@ function sumMatchingKeys(sample: HistorySample, suffix: string): number {
     if (k.endsWith(suffix) && Number.isFinite(v)) total += v;
   }
   return total;
+}
+
+function maxMatchingKeys(sample: HistorySample, suffix: string): number {
+  let max = 0;
+  for (const [k, v] of Object.entries(sample)) {
+    if (k.endsWith(suffix) && Number.isFinite(v)) max = Math.max(max, v);
+  }
+  return max;
+}
+
+export function hasGpuTelemetry(samples: readonly HistorySample[]): boolean {
+  return samples.some((s) => Object.keys(s).some((k) => k.endsWith(" GPU %")));
 }
 
 export function extractChartSeries(
@@ -120,6 +132,23 @@ export function extractChartSeries(
       peakLabel: `Peak ${formatBinaryBytes(peakRam)}`,
       maxPrimary: total,
       maxSecondary: 1,
+      timestamps: hasHistory ? samples.map((s) => s.at) : [],
+    };
+  }
+
+  if (tab === "gpu") {
+    const gpu = hasHistory ? samples.map((s) => maxMatchingKeys(s, " GPU %")) : [0, 0];
+    const video = hasHistory ? samples.map((s) => maxMatchingKeys(s, " Video %")) : [];
+    const hasVideo = video.some((v) => v > 0);
+    const peakGpu = Math.max(0, ...gpu);
+    return {
+      primary: gpu,
+      secondary: hasVideo ? video : [],
+      primaryLabel: "GPU",
+      secondaryLabel: hasVideo ? "Video" : "",
+      peakLabel: `Peak ${Math.round(peakGpu)}%`,
+      maxPrimary: 100,
+      maxSecondary: 100,
       timestamps: hasHistory ? samples.map((s) => s.at) : [],
     };
   }

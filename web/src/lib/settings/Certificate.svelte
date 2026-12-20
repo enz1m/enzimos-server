@@ -16,18 +16,26 @@
   let secret = $state("");
   let nameserver = $state("");
   let keyName = $state("");
+  let ddnsSecret = $state("");
   let reuse = $state(false);
   let wildcard = $state(false);
   let ddns = $state(false);
   let accepted = $state(false);
   const methods = $derived([
     { value: "cloudflare", label: "Cloudflare DNS" },
+    { value: "duckdns", label: "DuckDNS" },
+    { value: "porkbun", label: "Porkbun DNS" },
+    { value: "namecheap", label: "Namecheap DNS" },
     { value: "rfc2136", label: t("ui-certificate-dynamic-dns-rfc-2136") },
     ...(status?.http ? [{ value: "http", label: t("ui-certificate-http-on-port-80") }] : []),
   ]);
   const pending = $derived(status?.busy || (status?.domain && !status.failed && (status.active !== status.domain || (status.wildcard && !status.wildcardActive))));
-  const ready = $derived(accepted && domain.trim() && email.trim() && (method === "http" || secret.trim()) &&
-    (method !== "rfc2136" || (nameserver.trim() && keyName.trim())));
+  const ready = $derived(
+    accepted && domain.trim() && email.trim() && (method === "http" || secret.trim()) &&
+    (method !== "rfc2136" || (nameserver.trim() && keyName.trim())) &&
+    ((method !== "porkbun" && method !== "namecheap") || keyName.trim()) &&
+    (method !== "namecheap" || !ddns || ddnsSecret.trim()),
+  );
 
   async function refresh() {
     try {
@@ -41,13 +49,13 @@
     const timer = setInterval(() => { if (!saving && !open) void refresh(); }, 10000);
     return () => clearInterval(timer);
   });
-  $effect(() => { if (!open) secret = ""; });
+  $effect(() => { if (!open) { secret = ""; ddnsSecret = ""; } });
 
   function configure(remove: boolean) {
     disable = remove;
     domain = status?.domain ?? "";
     method = methods.find(m => m.value === status?.method)?.value ?? "cloudflare";
-    email = secret = nameserver = keyName = error = "";
+    email = secret = nameserver = keyName = ddnsSecret = error = "";
     reuse = !!status?.domain && method !== "http";
     wildcard = !!status?.wildcard;
     ddns = !!status?.ddns;
@@ -62,7 +70,8 @@
         domain: domain.trim().toLowerCase(), email: email.trim(), method,
         secret: method === "http" ? "" : secret.trim(),
         nameserver: method === "rfc2136" ? nameserver.trim() : "",
-        keyName: method === "rfc2136" ? keyName.trim() : "",
+        keyName: method === "rfc2136" || method === "porkbun" || method === "namecheap" ? keyName.trim() : "",
+        ddnsSecret: method === "namecheap" && ddns ? ddnsSecret.trim() : "",
         acceptTerms: accepted, wildcard: method !== "http" && wildcard, ddns: method !== "http" && ddns,
       });
       open = false;
@@ -71,6 +80,7 @@
       error = describe(e);
     } finally {
       secret = "";
+      ddnsSecret = "";
       saving = false;
     }
   }
@@ -117,6 +127,20 @@
       {#if method === "cloudflare"}
         <TextField label={t("ui-certificate-cloudflare-api-token")} type="password" autocomplete="new-password" bind:value={secret}
           hint={t("ui-certificate-allow-zone-read-and-dns-edit")} />
+      {:else if method === "duckdns"}
+        <TextField label={t("ui-certificate-duckdns-token")} type="password" autocomplete="new-password" bind:value={secret}
+          hint={t("ui-certificate-duckdns-hint")} />
+      {:else if method === "porkbun"}
+        <TextField label={t("ui-certificate-porkbun-api-key")} bind:value={keyName} />
+        <TextField label={t("ui-certificate-porkbun-secret-key")} type="password" autocomplete="new-password" bind:value={secret}
+          hint={t("ui-certificate-porkbun-hint")} />
+      {:else if method === "namecheap"}
+        <TextField label={t("ui-certificate-namecheap-api-user")} bind:value={keyName} />
+        <TextField label={t("ui-certificate-namecheap-api-key")} type="password" autocomplete="new-password" bind:value={secret}
+          hint={t("ui-certificate-namecheap-hint")} />
+        {#if ddns}
+          <TextField label={t("ui-certificate-namecheap-ddns-password")} type="password" autocomplete="new-password" bind:value={ddnsSecret} />
+        {/if}
       {:else if method === "rfc2136"}
         <TextField label={t("ui-certificate-dns-update-server")} placeholder={t("ui-certificate-ns-example-com-53")} bind:value={nameserver} />
         <TextField label={t("ui-certificate-tsig-key-name")} placeholder={t("ui-certificate-acme-example-com")} bind:value={keyName} />

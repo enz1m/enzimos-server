@@ -3525,3 +3525,14 @@ ui-netbird-error-key = Check your setup key and try again.
 ui-netbird-error-login = Sign-in expired or was declined. Sign in again.
 ui-netbird-error-server = Check the management URL and network connection.
 ui-netbird-error-client = NetBird could not start. Check the installation.
+
+overview-tab-gpu = GPU
+ui-certificate-duckdns-token = DuckDNS token
+ui-certificate-duckdns-hint = Use a subdomain ending in .duckdns.org.
+ui-certificate-porkbun-api-key = Porkbun API key
+ui-certificate-porkbun-secret-key = Porkbun secret API key
+ui-certificate-porkbun-hint = Enable API access on the domain in Porkbun first.
+ui-certificate-namecheap-api-user = Namecheap API username
+ui-certificate-namecheap-api-key = Namecheap API key
+ui-certificate-namecheap-hint = Whitelist this server’s public IP in Namecheap API settings.
+ui-certificate-namecheap-ddns-password = Namecheap Dynamic DNS password

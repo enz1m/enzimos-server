@@ -3520,3 +3520,14 @@ ui-netbird-error-key = Проверьте ключ настройки и пов�
 ui-netbird-error-login = Время входа истекло или доступ отклонён. Войдите снова.
 ui-netbird-error-server = Проверьте URL сервера управления и подключение к сети.
 ui-netbird-error-client = Не удалось запустить NetBird. Проверьте установку.
+
+overview-tab-gpu = GPU
+ui-certificate-duckdns-token = Токен DuckDNS
+ui-certificate-duckdns-hint = Используйте поддомен, оканчивающийся на .duckdns.org.
+ui-certificate-porkbun-api-key = API-ключ Porkbun
+ui-certificate-porkbun-secret-key = Секретный API-ключ Porkbun
+ui-certificate-porkbun-hint = Сначала включите доступ к API для домена в Porkbun.
+ui-certificate-namecheap-api-user = Имя пользователя API Namecheap
+ui-certificate-namecheap-api-key = API-ключ Namecheap
+ui-certificate-namecheap-hint = Добавьте публичный IP сервера в белый список API Namecheap.
+ui-certificate-namecheap-ddns-password = Пароль Dynamic DNS Namecheap

@@ -172,7 +172,7 @@ export const api = {
   certificate: () => request<DashboardCertificate>("GET", "/settings/certificate"),
   setCertificate: (config: {
     domain: string; email: string; method: string; secret: string;
-    nameserver: string; keyName: string; acceptTerms: boolean; wildcard: boolean; ddns: boolean;
+    nameserver: string; keyName: string; ddnsSecret?: string; acceptTerms: boolean; wildcard: boolean; ddns: boolean;
   } | { domain: string; method: string; wildcard: boolean; ddns: boolean } | null) => request<void>("PUT", "/settings/certificate", config),
   mounts: <T>(action: string, params: object = {}) => request<T>("POST", "/storage/mounts", { ...params, action }),
   cloudBackup: <T>(action: string, params: object = {}) => request<T>("POST", "/settings/cloud-backup", { ...params, action }),

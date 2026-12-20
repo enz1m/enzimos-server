@@ -1,6 +1,7 @@
 //! Fixed hardware operations. Never include a keyfile or child diagnostics in replies.
 use serde_json::{Value, json};
 use std::{
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     io::Write,
     net::{IpAddr, UdpSocket},
@@ -354,6 +355,242 @@ fn reserve_scan(last: &mut Option<Instant>, now: Instant) -> Result<()> {
     Ok(())
 }
 
+#[derive(Default, Clone)]
+struct IntelEngineSample {
+    /// i915: accumulated busy nanoseconds per engine class (render, video, copy, etc.)
+    ns: BTreeMap<String, u64>,
+    /// xe: (busy cycles, total cycles) per engine class (rcs, vcs, vecs, bcs, ccs)
+    cycles: BTreeMap<String, (u64, u64)>,
+}
+
+#[derive(Default)]
+struct IntelState {
+    at: Option<Instant>,
+    /// Map of (pci_slot, client_id) -> per-engine counters from previous poll.
+    clients: HashMap<(String, String), IntelEngineSample>,
+}
+
+fn intel_drm_cards(drm_root: &Path) -> Vec<(String, String, String)> {
+    let mut cards = Vec::new();
+    for entry in fs::read_dir(drm_root).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name
+            .strip_prefix("card")
+            .is_some_and(|s| s.parse::<u32>().is_ok())
+        {
+            continue;
+        }
+        let dev = entry.path().join("device");
+        let vendor = fs::read_to_string(dev.join("vendor"))
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if vendor != "0x8086" {
+            continue;
+        }
+        let driver = fs::read_link(dev.join("driver"))
+            .ok()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_default();
+        if driver != "i915" && driver != "xe" {
+            continue;
+        }
+        let slot = fs::read_to_string(dev.join("uevent"))
+            .unwrap_or_default()
+            .lines()
+            .find_map(|l| l.strip_prefix("PCI_SLOT_NAME="))
+            .map(str::trim)
+            .map(str::to_owned)
+            .or_else(|| {
+                fs::canonicalize(&dev)
+                    .ok()
+                    .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            })
+            .unwrap_or_default();
+        if !slot.is_empty() {
+            cards.push((name, driver, slot));
+        }
+    }
+    cards.sort_by(|a, b| a.0.cmp(&b.0));
+    cards
+}
+
+fn parse_drm_fdinfo(text: &str) -> Option<(String, String, IntelEngineSample)> {
+    let mut driver = "";
+    let mut pdev = "";
+    let mut client_id = "";
+    let mut sample = IntelEngineSample::default();
+    let mut xe_busy: BTreeMap<String, u64> = BTreeMap::new();
+    let mut xe_total: BTreeMap<String, u64> = BTreeMap::new();
+
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        let k = k.trim();
+        let v = v.trim();
+        match k {
+            "drm-driver" => driver = v,
+            "drm-pdev" => pdev = v,
+            "drm-client-id" => client_id = v,
+            _ => {
+                if let Some(eng) = k.strip_prefix("drm-engine-") {
+                    if let Some(ns) = v
+                        .strip_suffix("ns")
+                        .and_then(|n| n.trim().parse::<u64>().ok())
+                    {
+                        sample.ns.insert(eng.to_owned(), ns);
+                    }
+                } else if let Some(eng) = k.strip_prefix("drm-cycles-") {
+                    if let Ok(c) = v.parse::<u64>() {
+                        xe_busy.insert(eng.to_owned(), c);
+                    }
+                } else if let Some(eng) = k.strip_prefix("drm-total-cycles-")
+                    && let Ok(c) = v.parse::<u64>()
+                {
+                    xe_total.insert(eng.to_owned(), c);
+                }
+            }
+        }
+    }
+    if (driver != "i915" && driver != "xe") || pdev.is_empty() || client_id.is_empty() {
+        return None;
+    }
+    for (eng, busy) in xe_busy {
+        if let Some(&total) = xe_total.get(&eng) {
+            sample.cycles.insert(eng, (busy, total));
+        }
+    }
+    if sample.ns.is_empty() && sample.cycles.is_empty() {
+        return None;
+    }
+    Some((pdev.to_owned(), client_id.to_owned(), sample))
+}
+
+fn scan_proc_drm_fdinfo(proc_root: &Path) -> HashMap<(String, String), IntelEngineSample> {
+    let mut clients = HashMap::new();
+    let mut seen = HashSet::new();
+    for proc_entry in fs::read_dir(proc_root).into_iter().flatten().flatten() {
+        let pid_name = proc_entry.file_name();
+        if !pid_name
+            .to_string_lossy()
+            .bytes()
+            .all(|b| b.is_ascii_digit())
+        {
+            continue;
+        }
+        let fdinfo_dir = proc_entry.path().join("fdinfo");
+        for fd_entry in fs::read_dir(fdinfo_dir).into_iter().flatten().flatten() {
+            let Ok(text) = fs::read_to_string(fd_entry.path()) else {
+                continue;
+            };
+            if !text.contains("drm-driver:") {
+                continue;
+            }
+            if let Some((pdev, cid, sample)) = parse_drm_fdinfo(&text) {
+                let key = (pdev, cid);
+                if seen.insert(key.clone()) {
+                    clients.insert(key, sample);
+                }
+            }
+        }
+    }
+    clients
+}
+
+fn intel_metrics_from(
+    cards: &[(String, String, String)],
+    prev: &mut IntelState,
+    current: HashMap<(String, String), IntelEngineSample>,
+    now: Instant,
+) -> Value {
+    let mut out = json!({});
+    let elapsed_ns = prev
+        .at
+        .map(|t| now.saturating_duration_since(t).as_nanos() as f64)
+        .filter(|&ns| ns > 0.0);
+
+    for (card, _driver, slot) in cards {
+        let mut engine_pct: BTreeMap<String, f64> = BTreeMap::new();
+        if let Some(dt_ns) = elapsed_ns {
+            for ((pdev, cid), cur) in &current {
+                if pdev != slot {
+                    continue;
+                }
+                let Some(old) = prev.clients.get(&(pdev.clone(), cid.clone())) else {
+                    continue;
+                };
+                for (eng, &ns) in &cur.ns {
+                    if let Some(&old_ns) = old.ns.get(eng)
+                        && ns >= old_ns
+                    {
+                        let pct = ((ns - old_ns) as f64 / dt_ns) * 100.0;
+                        *engine_pct.entry(eng.clone()).or_default() += pct;
+                    }
+                }
+                for (eng, &(busy, total)) in &cur.cycles {
+                    if let Some(&(old_busy, old_total)) = old.cycles.get(eng)
+                        && busy >= old_busy
+                        && total > old_total
+                    {
+                        let pct = ((busy - old_busy) as f64 / (total - old_total) as f64) * 100.0;
+                        *engine_pct.entry(eng.clone()).or_default() += pct;
+                    }
+                }
+            }
+        }
+        let overall = engine_pct
+            .values()
+            .copied()
+            .fold(0.0_f64, f64::max)
+            .clamp(0.0, 100.0);
+        let video = engine_pct
+            .iter()
+            .filter(|(k, _)| matches!(k.as_str(), "video" | "video-enhance" | "vcs" | "vecs"))
+            .map(|(_, &v)| v)
+            .fold(0.0_f64, f64::max)
+            .clamp(0.0, 100.0);
+        out[format!("Intel {card} GPU %")] = json!((overall * 10.0).round() / 10.0);
+        out[format!("Intel {card} Video %")] = json!((video * 10.0).round() / 10.0);
+    }
+    prev.at = Some(now);
+    prev.clients = current;
+    out
+}
+
+fn gpu_metrics() -> Value {
+    let mut values = json!({});
+    if Path::new("/proc/driver/nvidia/gpus").is_dir()
+        && let Ok(text) = run(
+            "/usr/bin/timeout",
+            &[
+                "3",
+                "/usr/bin/nvidia-smi",
+                "--query-gpu=index,utilization.gpu,memory.used,memory.total",
+                "--format=csv,noheader,nounits",
+            ],
+        )
+        && let Value::Object(map) = nvidia(&text)
+    {
+        for (k, v) in map {
+            values[k] = v;
+        }
+    }
+    let cards = intel_drm_cards(Path::new("/sys/class/drm"));
+    if !cards.is_empty() {
+        static INTEL: Mutex<Option<IntelState>> = Mutex::new(None);
+        let current = scan_proc_drm_fdinfo(Path::new("/proc"));
+        let mut guard = INTEL.lock().unwrap_or_else(|e| e.into_inner());
+        let state = guard.get_or_insert_with(IntelState::default);
+        if let Value::Object(map) = intel_metrics_from(&cards, state, current, Instant::now()) {
+            for (k, v) in map {
+                values[k] = v;
+            }
+        }
+    }
+    values
+}
+
 fn nvidia(text: &str) -> Value {
     let mut values = json!({});
     for row in text.lines() {
@@ -381,15 +618,7 @@ pub fn request(input: &str) -> Result<Value> {
     let paths = policies(Path::new(POLICY));
     match field("action")? {
         "gpu" => {
-            return Ok(nvidia(&run(
-                "/usr/bin/timeout",
-                &[
-                    "3",
-                    "/usr/bin/nvidia-smi",
-                    "--query-gpu=index,utilization.gpu,memory.used,memory.total",
-                    "--format=csv,noheader,nounits",
-                ],
-            )?));
+            return Ok(gpu_metrics());
         }
         "status" => {
             let (wifi, wired) = interfaces();
@@ -585,5 +814,39 @@ mod tests {
                 .iter()
                 .all(|p| get(p, "scaling_governor") == "performance")
         );
+    }
+
+    #[test]
+    fn intel_igpu_fdinfo_i915_and_xe_metrics() {
+        let cards = vec![
+            ("card0".into(), "i915".into(), "0000:00:02.0".into()),
+            ("card1".into(), "xe".into(), "0000:03:00.0".into()),
+        ];
+        let i915_t0 = "pos:\t0\ndrm-driver:\ti915\ndrm-pdev:\t0000:00:02.0\ndrm-client-id:\t7\ndrm-engine-render:\t1000000000 ns\ndrm-engine-video:\t2000000000 ns\n";
+        let i915_t1 = "pos:\t0\ndrm-driver:\ti915\ndrm-pdev:\t0000:00:02.0\ndrm-client-id:\t7\ndrm-engine-render:\t1250000000 ns\ndrm-engine-video:\t2600000000 ns\n";
+        let xe_t0 = "drm-driver:\txe\ndrm-pdev:\t0000:03:00.0\ndrm-client-id:\t12\ndrm-cycles-rcs:\t1000\ndrm-total-cycles-rcs:\t10000\ndrm-cycles-vcs:\t500\ndrm-total-cycles-vcs:\t10000\n";
+        let xe_t1 = "drm-driver:\txe\ndrm-pdev:\t0000:03:00.0\ndrm-client-id:\t12\ndrm-cycles-rcs:\t1400\ndrm-total-cycles-rcs:\t11000\ndrm-cycles-vcs:\t1300\ndrm-total-cycles-vcs:\t11000\n";
+
+        let mut state = IntelState::default();
+        let t0 = Instant::now();
+        let mut s0 = HashMap::new();
+        for text in [i915_t0, xe_t0] {
+            let (p, c, sample) = parse_drm_fdinfo(text).unwrap();
+            s0.insert((p, c), sample);
+        }
+        let first = intel_metrics_from(&cards, &mut state, s0, t0);
+        assert_eq!(first["Intel card0 GPU %"], 0.0);
+        assert_eq!(first["Intel card1 GPU %"], 0.0);
+
+        let mut s1 = HashMap::new();
+        for text in [i915_t1, xe_t1] {
+            let (p, c, sample) = parse_drm_fdinfo(text).unwrap();
+            s1.insert((p, c), sample);
+        }
+        let second = intel_metrics_from(&cards, &mut state, s1, t0 + Duration::from_secs(1));
+        assert_eq!(second["Intel card0 GPU %"], 60.0);
+        assert_eq!(second["Intel card0 Video %"], 60.0);
+        assert_eq!(second["Intel card1 GPU %"], 80.0);
+        assert_eq!(second["Intel card1 Video %"], 80.0);
     }
 }

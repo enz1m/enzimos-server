@@ -3500,3 +3500,14 @@ ui-netbird-error-key = 请检查设置密钥并重试。
 ui-netbird-error-login = 登录已过期或被拒绝，请重新登录。
 ui-netbird-error-server = 请检查管理服务器网址和网络连接。
 ui-netbird-error-client = 无法启动 NetBird，请检查安装。
+
+overview-tab-gpu = GPU
+ui-certificate-duckdns-token = DuckDNS 令牌
+ui-certificate-duckdns-hint = 请使用以 .duckdns.org 结尾的子域名。
+ui-certificate-porkbun-api-key = Porkbun API 密钥
+ui-certificate-porkbun-secret-key = Porkbun 私密 API 密钥
+ui-certificate-porkbun-hint = 请先在 Porkbun 中为该域名启用 API 访问。
+ui-certificate-namecheap-api-user = Namecheap API 用户名
+ui-certificate-namecheap-api-key = Namecheap API 密钥
+ui-certificate-namecheap-hint = 请在 Namecheap API 设置中将此服务器的公网 IP 加入白名单。
+ui-certificate-namecheap-ddns-password = Namecheap 动态 DNS 密码

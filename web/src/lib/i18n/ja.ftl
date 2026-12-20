@@ -3500,3 +3500,14 @@ ui-netbird-error-key = セットアップキーを確認して再試行してく
 ui-netbird-error-login = 認証が期限切れか拒否されました。再度ログインしてください。
 ui-netbird-error-server = 管理 URL とネットワーク接続を確認してください。
 ui-netbird-error-client = NetBird を起動できません。インストールを確認してください。
+
+overview-tab-gpu = GPU
+ui-certificate-duckdns-token = DuckDNS トークン
+ui-certificate-duckdns-hint = .duckdns.org で終わるサブドメインを使用してください。
+ui-certificate-porkbun-api-key = Porkbun API キー
+ui-certificate-porkbun-secret-key = Porkbun シークレット API キー
+ui-certificate-porkbun-hint = 先に Porkbun で対象ドメインの API アクセスを有効にしてください。
+ui-certificate-namecheap-api-user = Namecheap API ユーザー名
+ui-certificate-namecheap-api-key = Namecheap API キー
+ui-certificate-namecheap-hint = Namecheap の API 設定でこのサーバーの公開 IP を許可してください。
+ui-certificate-namecheap-ddns-password = Namecheap Dynamic DNS パスワード

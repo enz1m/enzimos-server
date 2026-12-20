@@ -18,6 +18,7 @@
     type CloudStatus,
     buildAreaPath,
     extractChartSeries,
+    hasGpuTelemetry,
     formatPoolLayout,
     shortDiskName,
     type HistoryRange,
@@ -234,6 +235,7 @@
   const storageSize = $derived(unlockedPools.reduce((sum, p) => sum + p.sizeBytes, 0));
 
   // Chart series & SVG paths.
+  const showGpuTab = $derived(admin && hasGpuTelemetry(historySamples));
   const chart = $derived(
     extractChartSeries(tab, historySamples, cpuHistory, networkHistory, stats?.memoryTotalBytes ?? 1),
   );
@@ -415,6 +417,18 @@
               onclick={() => (tab = "disk")}
             >
               {t("overview-tab-disk")}
+            </button>
+          {/if}
+          {#if showGpuTab}
+            <button
+              type="button"
+              role="tab"
+              class="tab-pill"
+              class:active={tab === "gpu"}
+              aria-selected={tab === "gpu"}
+              onclick={() => (tab = "gpu")}
+            >
+              {t("overview-tab-gpu")}
             </button>
           {/if}
         </div>

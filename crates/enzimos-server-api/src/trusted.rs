@@ -72,6 +72,8 @@ struct Config {
     nameserver: String,
     #[serde(default)]
     key_name: String,
+    #[serde(default)]
+    ddns_secret: String,
     accept_terms: bool,
     #[serde(default)]
     wildcard: bool,
@@ -114,10 +116,37 @@ impl Config {
                     && host.contains('.')
             })
             && self.secret.len() <= 1024
+            && self.ddns_secret.len() <= 1024
             && match self.method.as_str() {
                 "http" => !self.wildcard && !self.ddns && http && self.secret.is_empty(),
                 "cloudflare" => {
                     !self.secret.is_empty() && self.secret.bytes().all(|b| b.is_ascii_graphic())
+                }
+                "duckdns" => {
+                    self.domain.ends_with(".duckdns.org")
+                        && self
+                            .domain
+                            .strip_suffix(".duckdns.org")
+                            .is_some_and(|s| !s.is_empty() && !s.contains('.'))
+                        && !self.secret.is_empty()
+                        && self.secret.bytes().all(|b| b.is_ascii_graphic())
+                }
+                "porkbun" => {
+                    !self.key_name.is_empty()
+                        && self.key_name.len() <= 256
+                        && self.key_name.bytes().all(|b| b.is_ascii_graphic())
+                        && !self.secret.is_empty()
+                        && self.secret.bytes().all(|b| b.is_ascii_graphic())
+                }
+                "namecheap" => {
+                    !self.key_name.is_empty()
+                        && self.key_name.len() <= 128
+                        && self.key_name.bytes().all(|b| b.is_ascii_graphic())
+                        && !self.secret.is_empty()
+                        && self.secret.bytes().all(|b| b.is_ascii_graphic())
+                        && (!self.ddns
+                            || (!self.ddns_secret.is_empty()
+                                && self.ddns_secret.bytes().all(|b| b.is_ascii_graphic())))
                 }
                 "rfc2136" => {
                     dns_name(self.key_name.strip_suffix('.').unwrap_or(&self.key_name))
@@ -295,6 +324,20 @@ impl Service {
             "cloudflare" => {
                 cmd.args(["--dns", "cloudflare"])
                     .env("CF_DNS_API_TOKEN", &c.secret);
+            }
+            "duckdns" => {
+                cmd.args(["--dns", "duckdns"])
+                    .env("DUCKDNS_TOKEN", &c.secret);
+            }
+            "porkbun" => {
+                cmd.args(["--dns", "porkbun"])
+                    .env("PORKBUN_API_KEY", &c.key_name)
+                    .env("PORKBUN_SECRET_API_KEY", &c.secret);
+            }
+            "namecheap" => {
+                cmd.args(["--dns", "namecheap"])
+                    .env("NAMECHEAP_API_USER", &c.key_name)
+                    .env("NAMECHEAP_API_KEY", &c.secret);
             }
             "rfc2136" => {
                 cmd.args(["--dns", "dnsupdate"])
@@ -656,6 +699,7 @@ mod tests {
             secret: String::new(),
             nameserver: String::new(),
             key_name: String::new(),
+            ddns_secret: String::new(),
             accept_terms: true,
             wildcard: false,
             ddns: false,
@@ -977,5 +1021,53 @@ mod tests {
             assert!(b.verify(svc.roots.clone()).is_some());
             println!("DNS_OK {method}");
         }
+    }
+
+    #[test]
+    fn duckdns_porkbun_and_namecheap_configs_keep_secrets_out_of_argv() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = Service::new(dir.path().to_path_buf(), false);
+        let args_of = |c: &Config| -> Vec<String> {
+            svc.command(c)
+                .as_std()
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+
+        let mut duck = config();
+        duck.domain = "mybox.duckdns.org".into();
+        duck.method = "duckdns".into();
+        duck.secret = "duck-token-secret".into();
+        duck.ddns = true;
+        assert!(duck.valid(false));
+        let args = args_of(&duck);
+        assert!(args.iter().any(|a| a == "duckdns"));
+        assert!(!args.iter().any(|a| a.contains("duck-token-secret")));
+        duck.domain = "sub.mybox.duckdns.org".into();
+        assert!(!duck.valid(false));
+
+        let mut pb = config();
+        pb.method = "porkbun".into();
+        pb.key_name = "pk1_key".into();
+        pb.secret = "sk1_secret".into();
+        pb.ddns = true;
+        assert!(pb.valid(false));
+        let args = args_of(&pb);
+        assert!(args.iter().any(|a| a == "porkbun"));
+        assert!(!args.iter().any(|a| a.contains("sk1_secret")));
+
+        let mut nc = config();
+        nc.method = "namecheap".into();
+        nc.key_name = "ncuser".into();
+        nc.secret = "nc-api-secret".into();
+        nc.ddns = true;
+        assert!(!nc.valid(false));
+        nc.ddns_secret = "nc-ddns-pass".into();
+        assert!(nc.valid(false));
+        let args = args_of(&nc);
+        assert!(args.iter().any(|a| a == "namecheap"));
+        assert!(!args.iter().any(|a| a.contains("nc-api-secret")));
+        assert!(!args.iter().any(|a| a.contains("nc-ddns-pass")));
     }
 }

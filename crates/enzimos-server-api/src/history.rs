@@ -273,6 +273,21 @@ fn devices() -> (Values, Values) {
     }
     (io, gpu)
 }
+fn has_intel_gpu() -> bool {
+    fs::read_dir("/sys/class/drm")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|d| {
+            let name = d.file_name().to_string_lossy().into_owned();
+            name.strip_prefix("card")
+                .is_some_and(|s| s.parse::<u32>().is_ok())
+                && fs::read_to_string(d.path().join("device/vendor"))
+                    .ok()
+                    .is_some_and(|v| v.trim().eq_ignore_ascii_case("0x8086"))
+        })
+}
+
 impl Collector {
     pub async fn sample(&mut self, state: &AppState, s: &SystemStats) {
         self.count += 1;
@@ -314,7 +329,7 @@ impl Collector {
             let state = state.clone();
             // A slow driver must never stall live dashboard events.
             tokio::spawn(async move {
-                if std::path::Path::new("/proc/driver/nvidia/gpus").is_dir()
+                if (std::path::Path::new("/proc/driver/nvidia/gpus").is_dir() || has_intel_gpu())
                     && let Ok(Value::Object(gpu)) = state
                         .system
                         .call(Call::Hardware(CloudRequest(json!({"action":"gpu"}))))

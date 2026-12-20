@@ -3500,3 +3500,14 @@ ui-netbird-error-key = Periksa kunci penyiapan dan coba lagi.
 ui-netbird-error-login = Sesi masuk kedaluwarsa atau ditolak. Masuk lagi.
 ui-netbird-error-server = Periksa URL pengelolaan dan koneksi jaringan.
 ui-netbird-error-client = NetBird tidak dapat dimulai. Periksa instalasinya.
+
+overview-tab-gpu = GPU
+ui-certificate-duckdns-token = Token DuckDNS
+ui-certificate-duckdns-hint = Gunakan subdomain yang berakhiran .duckdns.org.
+ui-certificate-porkbun-api-key = Kunci API Porkbun
+ui-certificate-porkbun-secret-key = Kunci API rahasia Porkbun
+ui-certificate-porkbun-hint = Aktifkan akses API untuk domain di Porkbun terlebih dahulu.
+ui-certificate-namecheap-api-user = Nama pengguna API Namecheap
+ui-certificate-namecheap-api-key = Kunci API Namecheap
+ui-certificate-namecheap-hint = Masukkan IP publik server ini ke daftar izin API Namecheap.
+ui-certificate-namecheap-ddns-password = Kata sandi Dynamic DNS Namecheap
