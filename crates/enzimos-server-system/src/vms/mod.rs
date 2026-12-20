@@ -400,6 +400,11 @@ impl Vms {
     /// Checks the USB devices a VM is given against what is plugged in: a
     /// match must be unambiguous and must not be a drive the server uses.
     pub fn usb_problem(&self, usb: &[VmUsb]) -> Result<(), Refusal> {
+        // An unrelated inventory lock during boot must not block a VM
+        // that requests no USB devices.
+        if usb.is_empty() {
+            return Ok(());
+        }
         let plugged = host::usb_devices(&self.root);
         let uses = self.host_uses()?;
         for want in usb {
@@ -930,6 +935,15 @@ fn bound_at_boot(devices: &[PciDevice], states: &BTreeMap<String, VmState>) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_usb_passthrough_needs_no_host_inventory() {
+        let dir = tempfile::tempdir().unwrap();
+        let unavailable = dir.path().join("unavailable");
+        std::fs::write(&unavailable, b"").unwrap();
+        let vms = Vms::system(StateFiles::new(unavailable.clone(), unavailable));
+        assert!(vms.usb_problem(&[]).is_ok());
+    }
 
     #[test]
     fn every_addressed_interface_is_protected_whatever_its_name() {
