@@ -5,7 +5,7 @@ for cut in failed; do
  gsetup "$R" m1.sh m3wire.py m3wire.sh m3revoked.sh m3reopen.py m3reopen.sh m3epoch.sh dev.enzim.ServerSystem1.conf
  for f in discovery.tar enzimos-server-system enzimos-smart-vfs.pkg.tar.zst; do gpush "$R" "$ROOT/m3/wire/$f"; done
  gsh "$R" 'cat /proc/sys/kernel/random/boot_id' >"$RES/$cut.boot"
- grun "$R" m3wire.sh REOPEN=1 LOAD=32 EDIT=1 CUT="$cut" |tee "$RES/$cut.start" || { gsh "$R" 'tail -15 out/service.log 2>/dev/null || tail -15 /root/spf/out/service.log'; exit 1; }
+ grun "$R" m3wire.sh REAUTH=1 REOPEN=1 LOAD=32 EDIT=1 CUT="$cut" |tee "$RES/$cut.start" || { gsh "$R" 'tail -15 out/service.log 2>/dev/null || tail -15 /root/spf/out/service.log'; exit 1; }
  grep -q '^DURABLE ' "$RES/$cut.start"
  VM unplug "$R" a |jq -e 'all(.[];has("return"))'
  gsh "$R" "for i in {1..150}; do test ! -e /root/spf/out/wait-$cut-loss-record || exit 0; sleep .1; done; exit 1"

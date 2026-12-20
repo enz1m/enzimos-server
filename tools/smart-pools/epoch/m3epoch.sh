@@ -30,7 +30,8 @@ for i in {1..10}; do
 done
 echo 'PASS recovery blocked writes during verification'
 rm out/wait-writer-verify
-for i in {1..300}; do
+# A full load must finish scrubbing both replicas before writes resume.
+for i in {1..1800}; do
  if has_mode rw; then break; fi
  sleep .1
 done

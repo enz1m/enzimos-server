@@ -156,7 +156,7 @@ impl Binding {
             ));
         }
         format!(
-            "[sp-{}]\n\tpath = {}\n\tguest ok = no\n\tvalid users = {users}\n\tread only = yes\n\twide links = no\n\tfollow symlinks = no\n\tveto files = /.enzimos-restore-*/\n{edit}",
+            "[sp-{}]\n\tpath = {}\n\tguest ok = no\n\tvalid users = {users}\n\tread only = yes\n\tsmb3 unix extensions = no\n\twide links = no\n\tfollow symlinks = no\n\tveto files = /.enzimos-restore-*/\n{edit}",
             self.folder.id,
             target(&self.pool, &self.folder.name)
         )
@@ -1073,6 +1073,7 @@ fn runtime_share_is_bound_to_the_recorded_uid_and_folder() {
     b.validate(&id).unwrap();
     assert!(b.render().contains("valid users = anna\n"));
     assert!(b.render().contains("read only = yes"));
+    assert!(b.render().contains("smb3 unix extensions = no\n"));
     assert!(!b.render().contains("vfs objects"));
     assert!(b.render().contains("veto files = /.enzimos-restore-*/\n"));
     b.editors.push("anna".into());
@@ -1081,6 +1082,7 @@ fn runtime_share_is_bound_to_the_recorded_uid_and_folder() {
     for directive in [
         "vfs objects = enzim_smart",
         "write list = anna",
+        "smb3 unix extensions = no",
         "veto files = /.enzimos-restore-*/",
         "durable handles = yes",
         "strict sync = yes",

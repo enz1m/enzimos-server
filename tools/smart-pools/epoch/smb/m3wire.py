@@ -43,14 +43,16 @@ for i,name in enumerate(users):
  accounts[name]=pw
 uids={secrets.token_hex(16):name for name in users}
 if os.getenv('CLASSIC'):
- classic=pathlib.Path('/srv/classic')
- assert classic.is_mount() and sp.check_output(['findmnt','-rn','-o','FSTYPE','--mountpoint',str(classic)],text=True).strip()=='btrfs'
+ pool_root=pathlib.Path('/srv/pools/control')
+ assert pool_root.is_mount() and sp.check_output(['findmnt','-rn','-o','FSTYPE','--mountpoint',str(pool_root)],text=True).strip()=='btrfs'
+ classic=pool_root/'classic'
+ classic.mkdir()
  os.chown(classic,20000,-1)
  classic.chmod(0o770)
  state=pathlib.Path('/var/lib/enzimos-server-system/storage.json')
  state.parent.mkdir(exist_ok=True)
  with state.open('x') as out:
-  json.dump({'shares':[dict(name='classic',path=str(classic),source='classic',readOnly=False,access=[dict(user='alice',level='write')])]},out)
+  json.dump({'shares':[dict(name='classic',path=str(classic),source='control/classic',readOnly=False,access=[dict(user='alice',level='write')])]},out)
 if os.getenv('STOCK'):
  assert not pathlib.Path('smart-vfs-verified').exists()
  op('smart-folder-share',pool=p,folder=f,users=users,principals=uids)
@@ -105,7 +107,7 @@ if os.getenv('EXHAUST'):
 if os.getenv('LOAD'):
  print(sp.check_output(['btrfs','filesystem','show','--raw',str(src.parent)],text=True))
 def smb(name,cmd,deny=False):
- r=sp.run(['smbclient','//127.0.0.1/sp-'+f,'-U',name,'-m','SMB3','-c',cmd],capture_output=True,env=dict(os.environ,PASSWD=accounts[name]),timeout=95)
+ r=sp.run(['smbclient','//127.0.0.1/sp-'+f,'-U',name,'-m','SMB3',*(['-t','90'] if os.getenv('GROW') else []),'-c',cmd],capture_output=True,env=dict(os.environ,PASSWD=accounts[name]),timeout=95)
  print(name,cmd,r.returncode,(r.stdout+r.stderr).decode(errors='replace')[-240:])
  if deny:assert b'NT_STATUS_ACCESS_DENIED' in r.stdout+r.stderr or b'NT_STATUS_MEDIA_WRITE_PROTECTED' in r.stdout+r.stderr
  else:assert r.returncode==0 and b'NT_STATUS_' not in r.stdout+r.stderr
@@ -125,7 +127,22 @@ sp.run(['smbclient','//127.0.0.1/sp-'+f,'-U','alice','-m','SMB3','-Tx','album.ta
 assert (src/'recovered').stat().st_mode & 0o777 == 0o660
 smb('cora','get recovered restored')
 assert pathlib.Path('restored').read_bytes()==data
-smb('alice','del recovered')
+if os.getenv('REAUTH'):
+ enabled=sp.check_output(['testparm','-s','--section-name=sp-'+f,'--parameter-name=smb3 unix extensions'],text=True)
+ assert enabled.strip().lower()=='no',enabled
+ target=src/'recovered'
+ before=os.getxattr(target,'system.posix_acl_access')
+ for mode in ('0620','0600','0777'):
+  r=sp.run(['smbclient','//127.0.0.1/sp-'+f,'-U','alice','-m','SMB3','-c','posix;chmod '+mode+' recovered'],
+           capture_output=True,env=dict(os.environ,PASSWD=accounts['alice']),timeout=95)
+  assert r.returncode!=0 and b'posix' in (r.stdout+r.stderr).lower(),(r.stdout,r.stderr)
+  assert target.stat().st_mode & 0o777 == 0o660 and os.getxattr(target,'system.posix_acl_access')==before
+  smb('cora','get recovered read'+mode)
+  assert pathlib.Path('read'+mode).read_bytes()==data
+ pathlib.Path('original-acl').write_bytes(before)
+ print('PASS explicit permission changes refused and reader retained')
+else:
+ smb('alice','del recovered')
 smb('cora','put payload denied',True)
 assert not (src/'denied').exists()
 smb('alice','rename article report')
@@ -223,6 +240,7 @@ if os.getenv('ISOLATE'):
 
 if os.getenv("CONCURRENT"):
  if os.getenv("GROW"):
+  pathlib.Path('pause-extend').touch()
   before=legs()
   print("BEFORE",before)
   assert len(before)==2 and before[0]==before[1]>=1<<30
@@ -238,9 +256,18 @@ if os.getenv("CONCURRENT"):
   assert (src/f'file{i}').read_bytes()==buf
   print('CONCURRENT ACK',i,hashlib.sha256(buf).hexdigest())
  with concurrent.futures.ThreadPoolExecutor(4) as executor:
-  list(executor.map(write,range(4)))
+  writes=[executor.submit(write,i) for i in range(4)]
+  if os.getenv("GROW"):
+   # Force one extension only. Later queued clients use the normal watermark.
+   waiting=pathlib.Path('out/wait-extend')
+   for _ in range(600):
+    if waiting.exists():break
+    time.sleep(.1)
+   else:raise AssertionError('no active resize')
+   pathlib.Path('grow-on-write').unlink()
+   waiting.unlink()
+  for task in writes:task.result()
  if os.getenv("GROW"):
-  pathlib.Path('grow-on-write').unlink()
   print("AFTER",legs())
   assert legs()==[n+(512<<20) for n in before]
   print("PASS exact step on both legs with four active clients")

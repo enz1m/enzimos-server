@@ -29,8 +29,8 @@ if [[ ${CLASSIC:-} == 1 ]]; then
  test -b "$disk"
  test -z "$(wipefs -n --noheadings "$disk")"
  mkfs.btrfs -q "$disk"
- mkdir -m750 /srv/classic
- mount -o nodev,nosuid,noexec "$disk" /srv/classic
+ mkdir -p /srv/pools/control
+ mount -o nodev,nosuid,noexec "$disk" /srv/pools/control
 fi
 if [[ ${STOCK:-} != 1 && ${PRODUCTION:-} != 1 ]]; then touch smart-vfs-verified; fi
 exec env DRIVER=m3wire.py bash /root/spf/m1.sh

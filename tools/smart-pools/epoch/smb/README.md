@@ -40,6 +40,11 @@ root-only file outside the fetched evidence folder. Credentials expire
 with the guest. The workstation saves the attempt sources, boot IDs,
 guard diffs and console evidence.
 
+M1-M3Reauth also attempts to restrict and broaden the permissions on an
+archive member. Confirm the share disables SMB3 Unix extensions, the
+attempts fail, and the named reader can fetch the same bytes with the
+original ACL before and after the editors renew their grants.
+
 ## Growth controls
 
 M1-M3GrowQueue raises the early growth target by a single quantum during
@@ -129,7 +134,7 @@ qualify removal of power from volatile drive caches.
 ### Review fault cases
 
 Use the guarded M0 runner with the debug guest service and the separately
-packaged 4.25.3-3 filter. All injected markers live inside the disposable
+packaged 4.25.3-4 filter. All injected markers live inside the disposable
 guest. Keep the host guard snapshots and the per-attempt service log.
 
 - M1-M3Review advances only the guest clock by two days to make a one-day

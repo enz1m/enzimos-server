@@ -62,6 +62,10 @@ if os.getenv('REAUTH'):
  original=rights()
  result=op('smart-folder-share',pool=p,folder=f,users=list(uids.values()),principals=uids,editors=['alice','ben'])
  assert not result['readOnly'] and rights()==original and identity()==prior
+ recovered=target.with_name('recovered')
+ assert os.getxattr(recovered,'system.posix_acl_access')==pathlib.Path('original-acl').read_bytes()
+ smb('cora','get recovered after-renewal')
+ assert pathlib.Path('after-renewal').read_bytes()==pathlib.Path('restored').read_bytes()
  smb('ben','put payload renewed')
  smb('alice','get renewed checked')
  assert hashlib.sha256(pathlib.Path('checked').read_bytes()).hexdigest()==digest

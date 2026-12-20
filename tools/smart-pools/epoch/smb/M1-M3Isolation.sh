@@ -17,10 +17,23 @@ for cut in failed; do
  wait "$waitclient"
  tail -3 "$RES/$cut.start"
  gsh "$R" 'set -eu; cd /root/spf
+ # Worker termination precedes export withdrawal and the area remount.
+ isolated() {
+  grep -q "isolated outstanding Samba worker" out/service.log || return 1
+  test ! -e "/proc/$(cat out/stalled)" || return 1
+  ! compgen -G "/run/enzimos-server-system/smart/*.closing" >/dev/null || return 1
+  while read -r path; do
+   if findmnt -rn --mountpoint "$path" >/dev/null; then
+    findmnt -rn -o OPTIONS --mountpoint "$path" |grep -Eq "(^|,)ro(,|$)" || return 1
+   fi
+  done <out/roots
+  systemctl is-active --quiet smb.service
+ }
  for i in {1..60}; do
-  if grep -q "isolated outstanding Samba worker" out/service.log && test ! -e "/proc/$(cat out/stalled)" && ! compgen -G "/run/enzimos-server-system/smart/*.closing" >/dev/null; then break; fi
+  if isolated; then break; fi
   sleep 1
  done
+ isolated
  test ! -e "/proc/$(cat out/stalled)"
  test ! -e fail-folder-remount
  test ! -e fail-share-close

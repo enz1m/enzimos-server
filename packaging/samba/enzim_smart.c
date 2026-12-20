@@ -206,23 +206,20 @@ static int smart_times(vfs_handle_struct *h, files_struct *f, struct smb_file_ti
 {
     GUARDED(true, 0, SMB_VFS_NEXT_FNTIMES(h, f, ft));
 }
-/* Samba translates DOS attribute updates through the owning group's
- * permissions. Smart leaves that group empty and uses the POSIX mask for
- * named users. Keep an existing managed mask when only its read bit would
- * be lost. Never grant a bit that is absent on the pinned inode. */
-static int apply_mode(vfs_handle_struct *h, files_struct *f, mode_t mode)
+/* Smart shares do not store DOS attributes. Consume archive metadata here
+ * so Samba cannot fall back to translating the owning group's permissions
+ * into the mask for named users. A read-only request would change access. */
+static NTSTATUS smart_dos_attributes(vfs_handle_struct *h, files_struct *f, uint32_t attrs)
 {
-    struct stat st;
-    if (fstat(fsp_get_pathref_fd(f), &st) < 0) return -1;
-    mode_t managed = S_ISDIR(st.st_mode) ? 0770 : 0660;
-    if ((st.st_mode & 07777) == managed &&
-        (mode & 07777) == (managed & ~S_IRGRP)) return 0;
-    return SMB_VFS_NEXT_FCHMOD(h, f, mode);
+    if (attrs & FILE_ATTRIBUTE_READONLY) return NT_STATUS_ACCESS_DENIED;
+    return NT_STATUS_OK;
 }
 
+/* Only the grant service may change the managed ACL or its mask. */
 static int smart_chmod(vfs_handle_struct *h, files_struct *f, mode_t mode)
 {
-    GUARDED(true, 0, apply_mode(h, f, mode));
+    errno = EPERM;
+    return -1;
 }
 
 /* No unmetered preallocation, socket splice or server-side copy. */
@@ -315,6 +312,7 @@ static struct vfs_fn_pointers smart = {
     .pread_send_fn = read_send, .pread_recv_fn = io_recv,
     .linkat_fn = no_link, .symlinkat_fn = no_symlink, .mknodat_fn = no_node,
     .fsetxattr_fn = no_setxattr, .fremovexattr_fn = no_removexattr,
+    .fset_dos_attributes_fn = smart_dos_attributes,
     .fchown_fn = no_chown, .lchown_fn = no_lchown, .fset_nt_acl_fn = no_nt_acl,
     .sys_acl_set_fd_fn = no_acl, .sys_acl_delete_def_fd_fn = no_delete_acl,
     .openat_fn = smart_openat, .pwrite_fn = smart_pwrite, .pread_fn = smart_pread,
