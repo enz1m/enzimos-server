@@ -5,4 +5,4 @@ import type { Account } from "./Account";
  * `GET /api/v1/session`: the signed-in account and the CSRF token to send
  * in the `x-csrf-token` header on every change.
  */
-export type Session = { account: Account, csrfToken: string, };
+export type Session = { locale?: string, account: Account, csrfToken: string, };

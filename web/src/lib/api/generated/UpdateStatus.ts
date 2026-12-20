@@ -9,7 +9,7 @@ import type { UpdateSource } from "./UpdateSource";
 /**
  * `GET /api/v1/updates`.
  */
-export type UpdateStatus = { 
+export type UpdateStatus = { installAt?: number, 
 /**
  * False on servers installed before updates were possible (alpha-1 on
  * ext4): they are reinstalled instead.

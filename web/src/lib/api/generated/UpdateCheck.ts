@@ -5,7 +5,7 @@ import type { Release } from "./Release";
 /**
  * What the channel offered when it was last asked.
  */
-export type UpdateCheck = { 
+export type UpdateCheck = { sizeBytes?: number, 
 /**
  * Unix seconds.
  */

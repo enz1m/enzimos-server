@@ -4,7 +4,7 @@ import type { BootSecurity } from "./BootSecurity";
 /**
  * `GET /api/v1/settings`: server-wide settings for administrators.
  */
-export type ServerSettings = { 
+export type ServerSettings = { locale?: string, lastConfigBackupAt?: number, 
 /**
  * The IANA time zone snapshot schedules follow, such as `Europe/Dublin`.
  */
