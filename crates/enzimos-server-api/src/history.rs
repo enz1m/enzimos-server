@@ -90,12 +90,13 @@ pub async fn hardware(
     State(state): State<AppState>,
     Admin(admin): Admin,
     Client(client): Client,
+    local: Option<axum::Extension<crate::serve::LocalAddress>>,
     body: axum::body::Bytes,
 ) -> Result<Json<Value>> {
     if body.len() > 2048 {
         return Err(invalid());
     }
-    let v: Value = serde_json::from_slice(&body).map_err(|_| invalid())?;
+    let mut v: Value = serde_json::from_slice(&body).map_err(|_| invalid())?;
     let event = match v["action"].as_str() {
         Some("status") => None,
         Some("governor") => Some("cpu-governor"),
@@ -107,6 +108,9 @@ pub async fn hardware(
         Some("wifi-scan") => None,
         _ => return Err(invalid()),
     };
+    if matches!(event, Some("wifi-radio" | "wifi-disconnect")) {
+        v["management"] = json!({"local":local.map(|axum::Extension(addr)|addr.0),"peer":client});
+    }
     let result = state.system.call(Call::Hardware(CloudRequest(v))).await;
     if let Some(event) = event {
         audit(

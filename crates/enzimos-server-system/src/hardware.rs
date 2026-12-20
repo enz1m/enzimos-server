@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use std::{
     fs,
     io::Write,
-    net::UdpSocket,
+    net::{IpAddr, UdpSocket},
     path::{Path, PathBuf},
     process::Command,
     sync::Mutex,
@@ -191,6 +191,99 @@ fn interfaces() -> (Vec<String>, Vec<Value>) {
     }
     (wifi, wired)
 }
+const KEEP_WIFI: &str = "Wi-Fi may be needed for management. Connect through another active uplink before disconnecting.";
+
+fn independent_link(path: &Path, disconnect: Option<&str>, depth: u8) -> bool {
+    if depth == 0 || get(path, "carrier") != "1" {
+        return false;
+    }
+    if path.join("wireless").exists() || path.join("phy80211").exists() {
+        return disconnect
+            .is_some_and(|target| path.file_name().is_some_and(|name| name != target));
+    }
+    if path.join("device").exists() {
+        return true;
+    }
+    // A bridge, VLAN or bond can depend on the radio even when it owns the IP.
+    let Ok(entries) = fs::read_dir(path) else {
+        return false;
+    };
+    let mut found = false;
+    for entry in entries
+        .flatten()
+        .filter(|e| e.file_name().as_encoded_bytes().starts_with(b"lower_"))
+    {
+        let Ok(lower) = entry.path().canonicalize() else {
+            return false;
+        };
+        if !independent_link(&lower, disconnect, depth - 1) {
+            return false;
+        }
+        found = true;
+    }
+    found
+}
+
+fn safe_routes(
+    local: IpAddr,
+    route: &Value,
+    addresses: &[Value],
+    defaults: &[Value],
+    independent: impl Fn(&str) -> bool,
+) -> bool {
+    let Some(dev) = route["dev"].as_str() else {
+        return false;
+    };
+    independent(dev)
+        && addresses.iter().any(|a| {
+            a["ifname"] == dev
+                && a["addr_info"].as_array().is_some_and(|ips| {
+                    ips.iter().any(|ip| {
+                        ip["local"].as_str().and_then(|s| s.parse::<IpAddr>().ok()) == Some(local)
+                    })
+                })
+        })
+        && defaults
+            .iter()
+            .any(|r| r["dev"].as_str().is_some_and(&independent))
+}
+
+fn protect_management(input: &Value, disconnect: Option<&str>) -> Result<()> {
+    let addr = |key: &str| {
+        input["management"][key]
+            .as_str()
+            .and_then(|s| s.parse::<IpAddr>().ok())
+            .map(|ip| ip.to_canonical())
+            .ok_or(KEEP_WIFI)
+    };
+    let local = addr("local")?;
+    let peer = addr("peer")?;
+    let ip = |args: &[&str]| -> Result<Vec<Value>> {
+        serde_json::from_str(&run("ip", args).map_err(|_| KEEP_WIFI)?).map_err(|_| KEEP_WIFI)
+    };
+    let route = ip(&[
+        "-j",
+        "route",
+        "get",
+        &peer.to_string(),
+        "from",
+        &local.to_string(),
+    ])?;
+    let addresses = ip(&["-j", "address", "show"])?;
+    let mut defaults = ip(&["-j", "-4", "route", "show", "default"])?;
+    defaults.extend(ip(&["-j", "-6", "route", "show", "default"])?);
+    if !safe_routes(
+        local,
+        route.first().ok_or(KEEP_WIFI)?,
+        &addresses,
+        &defaults,
+        |dev| independent_link(&Path::new("/sys/class/net").join(dev), disconnect, 8),
+    ) {
+        return Err(KEEP_WIFI);
+    }
+    Ok(())
+}
+
 fn networks(list: &str) -> Vec<Value> {
     let mut rows = Vec::new();
     for line in list.lines() {
@@ -337,6 +430,9 @@ pub fn request(input: &str) -> Result<Value> {
         }
         "wifi-radio" => {
             let enabled = v["enabled"].as_bool().ok_or(INVALID)?;
+            if !enabled {
+                protect_management(&v, None)?;
+            }
             run(
                 "nmcli",
                 &["radio", "wifi", if enabled { "on" } else { "off" }],
@@ -354,6 +450,7 @@ pub fn request(input: &str) -> Result<Value> {
                     return Ok(json!({"networks":nearby(dev,true)?}));
                 }
                 "wifi-disconnect" => {
+                    protect_management(&v, Some(dev))?;
                     run("nmcli", &["-w", "10", "device", "disconnect", dev])?;
                 }
                 _ => connect(dev, field("ssid")?, field("password")?)?,
@@ -410,6 +507,24 @@ mod tests {
         let mut buf = [0; 128];
         let (len, _) = socket.recv_from(&mut buf).unwrap();
         assert_eq!(buf[..len], packet("02:01:02:03:04:05").unwrap());
+    }
+    #[test]
+    fn wifi_removal_needs_an_independent_management_path_and_uplink() {
+        let local = "192.0.2.2".parse().unwrap();
+        let safe = |route: &str, owner: &str, uplink: &str| {
+            safe_routes(
+                local,
+                &json!({"dev":route}),
+                &[json!({"ifname":owner,"addr_info":[{"local":"192.0.2.2"}]})],
+                &[json!({"dev":uplink})],
+                |dev| dev == "eth0",
+            )
+        };
+        assert!(safe("eth0", "eth0", "eth0"));
+        assert!(!safe("wlan0", "wlan0", "eth0"));
+        assert!(!safe("eth0", "wlan0", "eth0"));
+        assert!(!safe("eth0", "eth0", "wlan0"));
+        assert_eq!(protect_management(&json!({}), None), Err(KEEP_WIFI));
     }
     #[test]
     fn scan_limits_and_ssid_bytes() {

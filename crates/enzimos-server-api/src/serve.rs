@@ -38,6 +38,9 @@ pub struct PeerCertificate(pub Option<[u8; 32]>);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerName(pub Option<String>);
 
+#[derive(Clone, Copy)]
+pub(crate) struct LocalAddress(pub std::net::IpAddr);
+
 pub(crate) fn provider() -> Arc<CryptoProvider> {
     CryptoProvider::get_default()
         .cloned()
@@ -228,6 +231,10 @@ pub async fn serve(
         let app = app.clone();
         let watcher = graceful.watcher();
         tokio::spawn(async move {
+            let local = tcp
+                .local_addr()
+                .ok()
+                .map(|a| LocalAddress(a.ip().to_canonical()));
             let Ok(Ok(tls)) = tokio::time::timeout(HANDSHAKE, acceptor.accept(tcp)).await else {
                 return;
             };
@@ -242,6 +249,9 @@ pub async fn serve(
             let service = hyper::service::service_fn(
                 move |mut req: hyper::Request<hyper::body::Incoming>| {
                     req.extensions_mut().insert(ConnectInfo(addr));
+                    if let Some(local) = local {
+                        req.extensions_mut().insert(local);
+                    }
                     req.extensions_mut().insert(peer);
                     req.extensions_mut().insert(name.clone());
                     app.clone().oneshot(req.map(axum::body::Body::new))
