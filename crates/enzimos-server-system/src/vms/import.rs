@@ -114,6 +114,27 @@ pub(super) fn run(plan: &Value, config: &VmConfig, stage: &VmPaths) -> Result<()
         capacity,
     )
 }
+// Only the unpublished output changes owner. Restore it through the same
+// open descriptor on both success and failure, before the VM can be published.
+fn with_output(
+    path: &str,
+    uid: u32,
+    run: impl FnOnce() -> Result<(), Refusal>,
+) -> Result<(), Refusal> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, fchown};
+    let file = File::open(path).map_err(|_| invalid())?;
+    let old = file.metadata().map_err(|_| invalid())?;
+    let mode = |bits| file.set_permissions(std::fs::Permissions::from_mode(bits));
+    mode(0o600).map_err(|_| invalid())?;
+    let result = fchown(&file, Some(uid), None)
+        .map_err(|_| invalid())
+        .and_then(|_| run());
+    fchown(&file, Some(old.uid()), Some(old.gid()))
+        .and_then(|_| mode(old.mode() & 0o7777))
+        .map_err(|_| invalid())?;
+    result
+}
+
 fn convert(file: &File, format: &str, path: &str, out: &str, capacity: u64) -> Result<(), Refusal> {
     // Text extent descriptors can reference other files. Only accept binary sparse VMDKs.
     if format == "vmdk" {
@@ -125,6 +146,27 @@ fn convert(file: &File, format: &str, path: &str, out: &str, capacity: u64) -> R
         }
     }
 
+    let user = nix::unistd::User::from_name("enzimos-image")
+        .ok()
+        .flatten()
+        .filter(|u| !u.uid.is_root() && u.gid.as_raw() != 0)
+        .ok_or_else(invalid)?;
+    let uid = user.uid.to_string();
+    let gid = user.gid.to_string();
+    let drop_identity = [
+        "--",
+        "/setpriv",
+        "--no-new-privs",
+        "--clear-groups",
+        "--reuid",
+        &uid,
+        "--regid",
+        &gid,
+        "--bounding-set=-all",
+        "--inh-caps=-all",
+        "--ambient-caps=-all",
+        "/qemu-img",
+    ];
     let sandbox = |limit| {
         let mut c = supervised(limit, "/usr/bin/bwrap");
         c.stdin(file.try_clone().map_err(|_| invalid())?)
@@ -144,6 +186,17 @@ fn convert(file: &File, format: &str, path: &str, out: &str, capacity: u64) -> R
                 "--new-session",
                 "--cap-drop",
                 "ALL",
+                // Only setpriv needs these, before it drops the bounding
+                // set, supplementary groups and root identity.
+                "--cap-add",
+                "CAP_SETUID",
+                "--cap-add",
+                "CAP_SETGID",
+                "--cap-add",
+                "CAP_SETPCAP",
+                "--ro-bind",
+                "/usr/bin/setpriv",
+                "/setpriv",
                 "--ro-bind",
                 "/usr/lib",
                 "/usr/lib",
@@ -165,9 +218,7 @@ fn convert(file: &File, format: &str, path: &str, out: &str, capacity: u64) -> R
         Ok::<_, Refusal>(c)
     };
     let info = checked(
-        sandbox(INSPECT_LIMIT)?.args([
-            "--",
-            "/qemu-img",
+        sandbox(INSPECT_LIMIT)?.args(drop_identity).args([
             "info",
             "-f",
             format,
@@ -188,29 +239,53 @@ fn convert(file: &File, format: &str, path: &str, out: &str, capacity: u64) -> R
     } else {
         "--bind"
     };
-    checked(
-        sandbox(CONVERT_LIMIT)?.args([
-            bind,
-            path,
-            "/output",
-            "--",
-            "/qemu-img",
-            "convert",
-            "-n",
-            "-f",
-            format,
-            "-O",
-            out,
-            "/input",
-            "/output",
-        ]),
-        "conversion",
-    )?;
-    Ok(())
+    with_output(path, user.uid.as_raw(), || {
+        checked(
+            sandbox(CONVERT_LIMIT)?
+                .args([bind, path, "/output"])
+                .args(drop_identity)
+                .args([
+                    "convert", "-n", "-f", format, "-O", out, "/input", "/output",
+                ]),
+            "conversion",
+        )?;
+        Ok(())
+    })
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn failed_conversion_restores_output_permissions() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let path = tmp.path().to_str().unwrap();
+        tmp.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o640))
+            .unwrap();
+        let before = tmp.as_file().metadata().unwrap();
+        let uid = if before.uid() == 0 {
+            65534
+        } else {
+            before.uid()
+        };
+        let mut ran = false;
+        assert!(
+            with_output(path, uid, || {
+                let m = tmp.as_file().metadata().unwrap();
+                assert_eq!((m.uid(), m.mode() & 0o777), (uid, 0o600));
+                ran = true;
+                Err(invalid())
+            })
+            .is_err()
+        );
+        assert!(ran);
+        let after = tmp.as_file().metadata().unwrap();
+        assert_eq!(
+            (after.uid(), after.gid(), after.mode()),
+            (before.uid(), before.gid(), before.mode())
+        );
+    }
     #[test]
     fn input_size_limit() {
         let file = tempfile::tempfile().unwrap();

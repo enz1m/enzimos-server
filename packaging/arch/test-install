@@ -34,6 +34,7 @@ check "Smart Docker shutdown avoids circular wait" test ! -e "/tmp/smart/$order"
 check "Docker waits for its Smart mount" grep -Fx ConditionPathIsMountPoint=/srv/pools/smart-0123456789abcdef01234567 /tmp/smart/docker.service.d/50-enzimos-home.conf
 unlink /etc/docker/daemon.json
 check "sysusers" systemd-sysusers
+check "disk converter has a private identity" id enzimos-image
 check "tmpfiles" systemd-tmpfiles --create /usr/lib/tmpfiles.d/enzimos-server.conf
 check "account enzimos-server is in enzimos-console" bash -c "id -nG enzimos-server | grep -qw enzimos-console"
 check "share logins have their group" getent group enzimos-shares
