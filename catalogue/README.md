@@ -39,9 +39,11 @@ the pinned image.
 | Bazarr | original geometric mark | | GPL-3.0-only |
 | Frigate | original geometric mark | | MIT |
 | Gitea | original geometric mark | | MIT |
+| Gluetun | original geometric mark | | MIT |
 | Grafana | original geometric mark | | AGPL-3.0-only |
 | Homepage | original geometric mark | | GPL-3.0-only |
 | Jellyseerr | original geometric mark | | MIT |
+| Kopia | original geometric mark | | Apache-2.0 |
 | Linkding | original geometric mark | | MIT |
 | Mealie | original geometric mark | | MIT |
 | Nextcloud | original geometric mark | | AGPL-3.0-only |
@@ -52,6 +54,7 @@ the pinned image.
 | Prowlarr | original geometric mark | | GPL-3.0-only |
 | qBittorrent | original geometric mark | | GPL-2.0-or-later |
 | Radarr | original geometric mark | | GPL-3.0-only |
+| Scrypted | original geometric mark | | MIT |
 | Sonarr | original geometric mark | | GPL-3.0-only |
 | Stirling-PDF | original geometric mark | | MIT |
 

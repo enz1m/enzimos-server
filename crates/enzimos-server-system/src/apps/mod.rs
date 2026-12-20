@@ -25,7 +25,8 @@ use enzimos_server_apps::policy::RESERVED_PORTS;
 use enzimos_server_apps::schema::{Access, GpuUse, Permissions, Protocol, StorageKind};
 use enzimos_server_apps::{App, Install, policy, render};
 use enzimos_server_protocol::{
-    AppDetails, AppPermissions, AppStorage, AppsOverview, CatalogueApp, InstalledApp, PoolKind,
+    AppDetails, AppPermissions, AppStorage, AppUpdatePolicy, AppsOverview, CatalogueApp,
+    InstalledApp, PoolKind,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -74,6 +75,8 @@ pub struct Installed {
     pub env_overrides: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_mb: Option<u64>,
+    #[serde(default)]
+    pub update_policy: AppUpdatePolicy,
 }
 
 /// The apps feature: its state folder and the storage it builds on.
@@ -277,6 +280,7 @@ fn permissions_view(p: &Permissions, app: Option<&App>) -> AppPermissions {
         },
         host_network: p.host_network,
         macvlan: p.macvlan.then_some(true),
+        vpn_tunnel: p.vpn_tunnel.then_some(true),
         lan_ports: p
             .lan_ports
             .iter()
@@ -609,6 +613,7 @@ impl Query for AppsQuery {
                         })
                         .collect(),
                     manual_migrations: newer.is_some_and(|e| e.manual_migrations),
+                    update_policy: Some(installed.update_policy),
                     has_icon: entries
                         .iter()
                         .any(|e| e.id == installed.id && e.icon.is_some()),
@@ -996,6 +1001,7 @@ impl Provider for AppInstall {
             "images": app.services.values().map(|s| s.image.clone()).collect::<Vec<_>>(),
             "capabilities": app.permissions().capabilities,
             "hostNetwork": app.network.host.as_ref().map(|h| &h.reason),
+            "vpnTunnel": app.network.vpn_tunnel.as_ref().map(|v| &v.reason),
             "ai": app.integrations.ai,
             "stepIds": ["app-dataset", "app-pull", "app-start", "app-health"],
         }))
@@ -1283,6 +1289,7 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
         secrets,
         env_overrides: serde_json::from_value(plan["env"].clone()).unwrap_or_default(),
         memory_mb: plan["memoryMb"].as_u64(),
+        update_policy: AppUpdatePolicy::default(),
     };
     progress("app-dataset");
     create_dataset(apps, pool, &installed.dataset, &installed.data_path)?;
@@ -1464,6 +1471,7 @@ pub fn reinstall(apps: &Apps, backed: &Installed) -> Result<Value, Refusal> {
         secrets,
         env_overrides: backed.env_overrides.clone(),
         memory_mb: backed.memory_mb,
+        update_policy: backed.update_policy,
     };
     let outcome = (|| {
         let uid = ids(APPS_USER, false)
@@ -2140,6 +2148,340 @@ impl Provider for AppRemove {
     }
 }
 
+/// `app-update-policy`: `{id, policy: "off" | "notify" | "auto"}`.
+/// Sets whether scheduled checks notify or automatically apply updates for an
+/// installed app without restarting its containers.
+pub struct AppUpdatePolicySet(pub Apps);
+
+impl Provider for AppUpdatePolicySet {
+    fn name(&self) -> &'static str {
+        "app-update-policy"
+    }
+
+    fn plan(&self, params: &Value) -> Result<Value, Refusal> {
+        let id = param_str(params, "id")?;
+        let (installed, _) = self
+            .0
+            .read(id)
+            .ok_or_else(|| Refusal("not-found", format!("{id} is not installed")))?;
+        let policy: AppUpdatePolicy = serde_json::from_value(params["policy"].clone())
+            .map_err(|_| Refusal("request-invalid", "Choose off, notify or auto".into()))?;
+        Ok(json!({
+            "id": id,
+            "name": installed.name,
+            "from": installed.update_policy,
+            "to": policy,
+            "stepIds": ["app-update-policy"],
+        }))
+    }
+
+    fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
+        let apps = self.0.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let id = param_str(&plan, "id")?.to_owned();
+                let policy: AppUpdatePolicy = serde_json::from_value(plan["to"].clone())
+                    .map_err(|_| Refusal("plan-invalid", "invalid update policy".into()))?;
+                let (mut installed, _) = apps
+                    .read(&id)
+                    .ok_or_else(|| Refusal("not-found", format!("{id} is not installed")))?;
+                progress("app-update-policy");
+                installed.update_policy = policy;
+                write_private(
+                    &apps.dir(&id).join("install.json"),
+                    &serde_json::to_vec_pretty(&installed).expect("json"),
+                )?;
+                Ok(json!({ "id": id, "policy": policy }))
+            })
+            .await
+            .map_err(|e| Refusal("internal", e.to_string()))?
+        })
+    }
+}
+
+/// Copies an app's data directory into a freshly created destination dataset
+/// or subvolume, preserving ownership, permissions, timestamps, links and
+/// extended attributes.
+fn copy_app_data(from: &str, to: &str) -> Result<(), Refusal> {
+    let src = format!("{}/.", from.trim_end_matches('/'));
+    let dst = format!("{}/", to.trim_end_matches('/'));
+    run(
+        "copy-failed",
+        "cp",
+        &["-a", "--sparse=auto", "--", &src, &dst],
+    )
+    .map(drop)
+}
+
+fn dir_size_bytes(path: &Path) -> u64 {
+    let mut total = 0u64;
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let Ok(meta) = entry.path().symlink_metadata() else {
+                continue;
+            };
+            if meta.is_file() {
+                total = total.saturating_add(meta.len());
+            } else if meta.is_dir() {
+                stack.push(entry.path());
+            }
+        }
+    }
+    total
+}
+
+fn required_move_bytes(source_bytes: u64) -> u64 {
+    let margin = (source_bytes / 10).max(64 * 1024 * 1024);
+    source_bytes.saturating_add(margin)
+}
+
+fn check_move_space(from_path: &Path, target_pool: &str, to_path: &Path) -> Result<(), Refusal> {
+    let Some(target_root) = to_path.parent() else {
+        return Ok(());
+    };
+    if !from_path.exists() || !target_root.exists() {
+        return Ok(());
+    }
+    let src_bytes = dir_size_bytes(from_path);
+    let needed = required_move_bytes(src_bytes);
+    if let Ok(stat) = rustix::fs::statvfs(target_root) {
+        let avail = stat.f_bavail.saturating_mul(stat.f_frsize);
+        if avail < needed {
+            return Err(Refusal(
+                "insufficient-space",
+                format!(
+                    "{target_pool} has insufficient free space ({avail} B free, needs at least {needed} B)"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn protection_rank(layout: enzimos_server_protocol::PoolLayout) -> u8 {
+    use enzimos_server_protocol::PoolLayout;
+    match layout {
+        PoolLayout::Single | PoolLayout::Independent => 0,
+        PoolLayout::Snapraid => 1,
+        PoolLayout::Mirror | PoolLayout::Raidz1 => 2,
+        PoolLayout::Raidz2 => 3,
+    }
+}
+
+fn move_protection_warning(
+    from: Option<enzimos_server_protocol::PoolLayout>,
+    to: Option<enzimos_server_protocol::PoolLayout>,
+) -> Option<&'static str> {
+    let to_rank = protection_rank(to?);
+    if to_rank == 0 {
+        Some("unprotected")
+    } else if from.is_some_and(|f| to_rank < protection_rank(f)) {
+        Some("less-protected")
+    } else {
+        None
+    }
+}
+
+/// `app-move`: `{id, pool}`. Moves an installed app's own data dataset to
+/// another pool or active Smart Pool workload home. Stops the app during the
+/// copy, starts and health-checks on the new location, and rolls back to the
+/// original dataset on any failure before cleaning up the old dataset.
+pub struct AppMove(pub Apps);
+
+impl Provider for AppMove {
+    fn name(&self) -> &'static str {
+        "app-move"
+    }
+
+    fn plan(&self, params: &Value) -> Result<Value, Refusal> {
+        let apps = &self.0;
+        let id = param_str(params, "id")?;
+        let (installed, app) = apps
+            .read(id)
+            .ok_or_else(|| Refusal("not-found", format!("{id} is not installed")))?;
+        let target_pool = param_str(params, "pool")?;
+        if target_pool == installed.pool {
+            return Err(Refusal(
+                "unchanged",
+                format!("{} is already on {target_pool}", installed.name),
+            ));
+        }
+        let workloads = apps.storage.workloads();
+        let from_layout = workloads
+            .pools
+            .iter()
+            .find(|p| p.name == installed.pool)
+            .map(|p| p.layout);
+        let to_pool_info = workloads.pools.iter().find(|p| p.name == target_pool);
+        if to_pool_info.is_some_and(|p| p.kind == PoolKind::Array) {
+            return Err(array_refusal());
+        }
+        let placement = place(apps, &app, target_pool, &installed.shares)?;
+        boundary::check_allocation(&apps.storage, Path::new(&placement.data_path))?;
+        if Path::new(&placement.data_path).exists() {
+            return Err(Refusal(
+                "name-taken",
+                format!("{} already exists", placement.dataset),
+            ));
+        }
+        check_move_space(
+            Path::new(&installed.data_path),
+            target_pool,
+            Path::new(&placement.data_path),
+        )?;
+        let protection_warning =
+            move_protection_warning(from_layout, to_pool_info.map(|p| p.layout));
+        Ok(json!({
+            "id": id,
+            "name": installed.name,
+            "fromPool": installed.pool,
+            "toPool": target_pool,
+            "fromDataset": installed.dataset,
+            "toDataset": placement.dataset,
+            "fromPath": installed.data_path,
+            "toPath": placement.data_path,
+            "downtimeNotice": true,
+            "protectionWarning": protection_warning,
+            "stepIds": [
+                "app-stop",
+                "app-dataset",
+                "app-copy",
+                "app-start",
+                "app-health",
+                "app-cleanup",
+            ],
+        }))
+    }
+
+    fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
+        let apps = self.0.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || move_app(&apps, &plan, &progress))
+                .await
+                .map_err(|e| Refusal("internal", e.to_string()))?
+        })
+    }
+}
+
+fn move_app(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Refusal> {
+    let id = param_str(plan, "id")?.to_owned();
+    let target_pool = param_str(plan, "pool")
+        .or_else(|_| param_str(plan, "toPool"))?
+        .to_owned();
+    let (installed, app) = apps
+        .read(&id)
+        .ok_or_else(|| Refusal("not-found", format!("{id} is not installed")))?;
+    if Some(installed.pool.as_str()) != plan["fromPool"].as_str() {
+        return Err(Refusal(
+            "plan-stale",
+            "the app moved since the review".into(),
+        ));
+    }
+    let placement = place(apps, &app, &target_pool, &installed.shares)?;
+    if Some(placement.dataset.as_str()) != plan["toDataset"].as_str() {
+        return Err(Refusal(
+            "plan-stale",
+            "the storage changed since the review".into(),
+        ));
+    }
+    check_move_space(
+        Path::new(&installed.data_path),
+        &target_pool,
+        Path::new(&placement.data_path),
+    )?;
+    let dir = apps.dir(&id);
+    let template = std::fs::read(dir.join("app.toml"))
+        .map_err(|e| Refusal("state-read-failed", e.to_string()))?;
+    let previous = dir.join("previous");
+    private_dir(&previous)?;
+    for file in ["app.toml", "install.json", "compose.json"] {
+        std::fs::copy(dir.join(file), previous.join(file))
+            .map_err(|e| Refusal("state-write-failed", e.to_string()))?;
+    }
+    let file = apps.compose_file(&id);
+    let services: Vec<String> = app.services.keys().cloned().collect();
+    let mut next = installed.clone();
+    next.pool = target_pool.clone();
+    next.dataset = placement.dataset.clone();
+    next.data_path = placement.data_path.clone();
+    next.storage = placement.storage;
+
+    progress("app-stop");
+    runtime::compose(&id, &file, &["down", "--remove-orphans"])?;
+
+    let mut created = false;
+    let attempt = (|| {
+        progress("app-dataset");
+        create_dataset(apps, &target_pool, &next.dataset, &next.data_path)?;
+        created = true;
+        progress("app-copy");
+        copy_app_data(&installed.data_path, &next.data_path)?;
+        let compose = render_for(apps, &app, &next)?;
+        apps.save(&next, &template, &compose)?;
+        progress("app-start");
+        runtime::compose(&id, &file, &["up", "--detach", "--remove-orphans"])?;
+        progress("app-health");
+        runtime::wait_healthy(
+            &id,
+            &file,
+            &services,
+            Duration::from_secs(u64::from(app.health.timeout_seconds)),
+        )
+    })();
+
+    if let Err(failure) = attempt {
+        progress("app-rollback");
+        let _ = runtime::compose(&id, &file, &["down", "--remove-orphans"]);
+        for name in ["app.toml", "install.json", "compose.json"] {
+            let _ = std::fs::copy(previous.join(name), dir.join(name));
+        }
+        if created {
+            remove_dataset(apps, &target_pool, &next.dataset, &next.data_path);
+        }
+        let back = runtime::compose(&id, &file, &["up", "--detach", "--remove-orphans"])
+            .map(drop)
+            .and_then(|()| {
+                runtime::wait_healthy(
+                    &id,
+                    &file,
+                    &services,
+                    Duration::from_secs(u64::from(app.health.timeout_seconds)),
+                )
+            });
+        return match back {
+            Ok(()) => Err(Refusal(
+                "move-rolled-back",
+                format!(
+                    "Moving {} to {target_pool} failed ({}); it is running again on {}",
+                    installed.name, failure.1, installed.pool
+                ),
+            )),
+            Err(e) => Err(Refusal(
+                "move-rollback-failed",
+                format!(
+                    "Moving {} to {target_pool} failed ({}), and restarting on {} failed too: {}. The original dataset {} was not removed.",
+                    installed.name, failure.1, installed.pool, e.1, installed.dataset
+                ),
+            )),
+        };
+    }
+
+    progress("app-cleanup");
+    remove_dataset(
+        apps,
+        &installed.pool,
+        &installed.dataset,
+        &installed.data_path,
+    );
+    Ok(json!({
+        "moved": id,
+        "fromPool": installed.pool,
+        "toPool": target_pool,
+        "dataset": next.dataset,
+    }))
+}
+
 /// `app-control`: `{id, action: start | stop | restart}`.
 /// `apps-web-ports`: `{open}`. Opens or closes apps' plain web ports to the
 /// home network. Closed, each app is reached only through its HTTPS name;
@@ -2630,5 +2972,164 @@ mod tests {
             false,
         );
         assert_eq!(dup.unwrap_err().0, "network-invalid");
+    }
+
+    #[test]
+    fn copy_app_data_preserves_nested_files_dotfiles_and_empty_dirs() {
+        let root = tempfile::tempdir().unwrap();
+        let src = root.path().join("src");
+        let dst = root.path().join("dst");
+        std::fs::create_dir_all(src.join("db/sub")).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(src.join(".hidden"), b"secret").unwrap();
+        std::fs::write(src.join("db/sub/data.bin"), b"hello-world").unwrap();
+        std::os::unix::fs::symlink("data.bin", src.join("db/sub/link")).unwrap();
+
+        copy_app_data(src.to_str().unwrap(), dst.to_str().unwrap()).unwrap();
+        assert_eq!(std::fs::read(dst.join(".hidden")).unwrap(), b"secret");
+        assert_eq!(
+            std::fs::read(dst.join("db/sub/data.bin")).unwrap(),
+            b"hello-world"
+        );
+        assert!(
+            dst.join("db/sub/link")
+                .symlink_metadata()
+                .unwrap()
+                .is_symlink()
+        );
+
+        // Empty source directory copies cleanly.
+        let empty_src = root.path().join("empty_src");
+        let empty_dst = root.path().join("empty_dst");
+        std::fs::create_dir_all(&empty_src).unwrap();
+        std::fs::create_dir_all(&empty_dst).unwrap();
+        copy_app_data(empty_src.to_str().unwrap(), empty_dst.to_str().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn update_policy_and_move_plan_validation() {
+        use crate::storage::state::ManagedPool;
+        use enzimos_server_protocol::PoolLayout;
+
+        let dir = tempfile::tempdir().unwrap();
+        let storage = StateFiles::new(
+            dir.path().join("durable.json"),
+            dir.path().join("runtime.json"),
+        );
+        let pool =
+            |name: &str, kind: PoolKind, layout: PoolLayout, datasets: Vec<String>| ManagedPool {
+                name: name.into(),
+                kind,
+                layout,
+                disks: vec!["wwn-test".into()],
+                uuid: String::new(),
+                datasets,
+                array: None,
+                encrypted: false,
+                tpm_auto_unlock: false,
+                pool_guid: String::new(),
+                luks_members: Vec::new(),
+            };
+        storage
+            .update_durable(|d| {
+                d.pools.push(pool(
+                    "tank",
+                    PoolKind::Zfs,
+                    PoolLayout::Mirror,
+                    vec!["tank/app-uptime-kuma".into()],
+                ));
+                d.pools
+                    .push(pool("nvme", PoolKind::Btrfs, PoolLayout::Single, vec![]));
+                d.pools
+                    .push(pool("arr", PoolKind::Array, PoolLayout::Single, vec![]));
+                Ok(())
+            })
+            .unwrap();
+        let apps = Apps {
+            state: dir.path().join("apps"),
+            storage,
+        };
+        let toml_bytes = include_bytes!("../../../../catalogue/uptime-kuma/app.toml");
+        let app = enzimos_server_apps::parse(std::str::from_utf8(toml_bytes).unwrap()).unwrap();
+        let installed = Installed {
+            id: "uptime-kuma".into(),
+            name: app.name.clone(),
+            version: app.version.clone(),
+            sha256: "abc".into(),
+            pool: "tank".into(),
+            dataset: "tank/app-uptime-kuma".into(),
+            data_path: format!("{POOL_ROOT}/tank/app-uptime-kuma"),
+            storage: BTreeMap::from([(
+                "data".into(),
+                format!("{POOL_ROOT}/tank/app-uptime-kuma/data"),
+            )]),
+            shares: BTreeMap::new(),
+            gpu: false,
+            coral: false,
+            lan_address: None,
+            lan_network: None,
+            web_port: Some(3001),
+            secrets: BTreeMap::new(),
+            env_overrides: BTreeMap::new(),
+            memory_mb: None,
+            update_policy: AppUpdatePolicy::Off,
+        };
+        apps.save(&installed, toml_bytes, &json!({})).unwrap();
+
+        // AppUpdatePolicySet validates and persists without restarting containers.
+        let policy_op = AppUpdatePolicySet(apps.clone());
+        assert_eq!(
+            policy_op
+                .plan(&json!({ "id": "uptime-kuma", "policy": "bad" }))
+                .unwrap_err()
+                .0,
+            "request-invalid"
+        );
+        let plan = policy_op
+            .plan(&json!({ "id": "uptime-kuma", "policy": "auto" }))
+            .unwrap();
+        policy_op
+            .run(plan, std::sync::Arc::new(|_| {}))
+            .await
+            .expect("policy saved");
+        assert_eq!(
+            apps.read("uptime-kuma").unwrap().0.update_policy,
+            AppUpdatePolicy::Auto
+        );
+
+        // AppMove rejects same pool and array pool, accepts another pool with downtimeNotice.
+        let move_op = AppMove(apps.clone());
+        assert_eq!(
+            move_op
+                .plan(&json!({ "id": "uptime-kuma", "pool": "tank" }))
+                .unwrap_err()
+                .0,
+            "unchanged"
+        );
+        assert_eq!(
+            move_op
+                .plan(&json!({ "id": "uptime-kuma", "pool": "arr" }))
+                .unwrap_err()
+                .0,
+            "pool-unsupported"
+        );
+        let move_plan = move_op
+            .plan(&json!({ "id": "uptime-kuma", "pool": "nvme" }))
+            .unwrap();
+        assert_eq!(move_plan["fromPool"], "tank");
+        assert_eq!(move_plan["toPool"], "nvme");
+        assert_eq!(move_plan["toDataset"], "nvme/app-uptime-kuma");
+        assert_eq!(move_plan["downtimeNotice"], true);
+        assert_eq!(move_plan["protectionWarning"], "unprotected");
+        assert_eq!(
+            move_protection_warning(Some(PoolLayout::Raidz2), Some(PoolLayout::Mirror)),
+            Some("less-protected")
+        );
+        assert_eq!(
+            move_protection_warning(Some(PoolLayout::Mirror), Some(PoolLayout::Mirror)),
+            None
+        );
+        assert_eq!(required_move_bytes(0), 64 * 1024 * 1024);
+        assert_eq!(required_move_bytes(1000 * 1024 * 1024), 1100 * 1024 * 1024);
     }
 }

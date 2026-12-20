@@ -41,6 +41,7 @@
     if (lanPorts.length) out.push(t("permission-lan-ports", { ports: lanPorts.join(", ") }));
     if (capabilities.length) out.push(t("permission-capabilities", { capabilities: capabilities.join(", ") }));
     if (typeof plan.hostNetwork === "string") out.push(t("permission-host-network"));
+    if (typeof plan.vpnTunnel === "string") out.push(t("permission-vpn-tunnel"));
     if (plan.ai === true) out.push(t("permission-ai"));
     return out;
   });
@@ -229,6 +230,9 @@
   {#if typeof plan.hostNetwork === "string"}
     <p class="note warning"><Icon name="network" size={16} /><span>{t("plan-app-host-network", { reason: plan.hostNetwork })}</span></p>
   {/if}
+  {#if typeof plan.vpnTunnel === "string"}
+    <p class="note warning"><Icon name="shield" size={16} /><span>{t("plan-app-vpn-tunnel", { reason: plan.vpnTunnel })}</span></p>
+  {/if}
   {#if expansions.length}
     <div class="note warning">
       <Icon name="triangle-alert" size={16} />
@@ -238,8 +242,21 @@
   {#if plan.manualMigrations === true && typeof plan.to === "string"}
     <p class="note warning"><Icon name="info" size={16} /><span>{t("plan-app-migrations")}</span></p>
   {/if}
-  {#if typeof plan.from === "string" && typeof plan.to === "string"}
+  {#if plan.downtimeNotice === true}
+    <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-app-move-downtime")}</span></p>
+  {/if}
+  {#if plan.protectionWarning === "unprotected"}
+    <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-app-move-unprotected")}</span></p>
+  {:else if plan.protectionWarning === "less-protected"}
+    <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-app-move-less-protected")}</span></p>
+  {/if}
+  {#if typeof plan.fromDataset === "string" && typeof plan.toDataset === "string"}
+    <dl><dt>{t("plan-app-move-storage")}</dt><dd class="mono">{plan.fromDataset} → {plan.toDataset}</dd></dl>
+  {/if}
+  {#if typeof plan.from === "string" && typeof plan.to === "string" && typeof plan.dataset === "string"}
     <dl><dt>{t("plan-app-version")}</dt><dd>{plan.from} → {plan.to}</dd></dl>
+  {:else if typeof plan.from === "string" && typeof plan.to === "string"}
+    <dl><dt>{t("plan-app-update-policy")}</dt><dd>{plan.from} → {plan.to}</dd></dl>
   {:else if typeof plan.version === "string"}
     <dl><dt>{t("plan-app-version")}</dt><dd>{plan.version}</dd></dl>
   {/if}

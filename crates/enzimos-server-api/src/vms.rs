@@ -2020,6 +2020,7 @@ mod tests {
             update: None,
             update_expansions: vec![],
             manual_migrations: false,
+            update_policy: Default::default(),
             has_icon: true,
         };
         let apps = AppsOverview {

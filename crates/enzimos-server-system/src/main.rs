@@ -340,6 +340,8 @@ async fn main() -> ExitCode {
             apps.clone(),
         ))
         .with(apps::AppUpdate(apps.clone()))
+        .with(apps::AppUpdatePolicySet(apps.clone()))
+        .with(apps::AppMove(apps.clone()))
         .with(apps::AppConfigure(apps.clone()))
         .with(enzimos_server_system::power::SystemPower(apps.clone()))
         .with(apps::AppRemove(apps.clone()))

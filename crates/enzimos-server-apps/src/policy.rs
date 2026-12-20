@@ -242,6 +242,27 @@ pub fn check(app: &App) -> Vec<String> {
                 Err(e) => fail(format!("service {name}: {e}")),
             }
         }
+        for arg in service.command.iter().flatten() {
+            match placeholders(arg) {
+                Ok(found) => {
+                    for p in found {
+                        if (p == "ai_url" || p == "ai_token") && !app.integrations.ai {
+                            fail(format!(
+                                "service {name} command: {{{{{p}}}}} needs integrations.ai"
+                            ));
+                        }
+                        if let Some(other) = p.strip_prefix("service:")
+                            && !names.contains(other)
+                        {
+                            fail(format!(
+                                "service {name} command: {{{{{p}}}}} names no service"
+                            ));
+                        }
+                    }
+                }
+                Err(e) => fail(format!("service {name} command: {e}")),
+            }
+        }
         if service.gpu {
             gpu_used = true;
             if app.devices.gpu == GpuUse::None {
@@ -324,6 +345,20 @@ pub fn check(app: &App) -> Vec<String> {
             ));
         }
     }
+    if let Some(vpn) = &app.network.vpn_tunnel {
+        if !names.contains(vpn.service.as_str()) {
+            fail(format!("vpn_tunnel for unknown service {}", vpn.service));
+        }
+        if vpn.reason.trim().len() < 20 {
+            fail("vpn_tunnel needs a reason for reviewers".into());
+        }
+        if app.network.host.is_some() {
+            fail(format!(
+                "service {}: vpn_tunnel cannot be combined with host networking",
+                vpn.service
+            ));
+        }
+    }
     let mut ports = BTreeSet::new();
     if let Some(web) = &app.web {
         ports.insert((web.port, crate::schema::Protocol::Tcp));
@@ -379,10 +414,23 @@ pub fn check_rendered(app: &App, compose: &Value, allowed_paths: &[String]) -> V
         if service["cap_drop"] != serde_json::json!(["ALL"]) {
             problems.push(format!("{name}: must drop every capability"));
         }
+        let host = app
+            .network
+            .host
+            .as_ref()
+            .is_some_and(|h| &h.service == name);
+        let vpn_tunnel = !host
+            && app
+                .network
+                .vpn_tunnel
+                .as_ref()
+                .is_some_and(|v| &v.service == name);
         for cap in service["cap_add"].as_array().into_iter().flatten() {
-            if !cap.as_str().is_some_and(|c| {
-                declared.capabilities.iter().any(|d| d == c) && ALLOWED_CAPABILITIES.contains(&c)
-            }) {
+            let allowed = cap.as_str().is_some_and(|c| {
+                (declared.capabilities.iter().any(|d| d == c) && ALLOWED_CAPABILITIES.contains(&c))
+                    || (vpn_tunnel && c == "NET_ADMIN")
+            });
+            if !allowed {
                 problems.push(format!("{name}: capability {cap}"));
             }
         }
@@ -392,11 +440,6 @@ pub fn check_rendered(app: &App, compose: &Value, allowed_paths: &[String]) -> V
         {
             problems.push(format!("{name}: no-new-privileges is required"));
         }
-        let host = app
-            .network
-            .host
-            .as_ref()
-            .is_some_and(|h| &h.service == name);
         let macvlan = app
             .network
             .macvlan
@@ -439,7 +482,8 @@ pub fn check_rendered(app: &App, compose: &Value, allowed_paths: &[String]) -> V
                 && !s.contains("..")
                 && (s.starts_with("/dev/apex_")
                     || (s.starts_with("/dev/bus/usb/") && s.matches('/').count() >= 5));
-            if !(gpu_ok || coral_ok) {
+            let tun_ok = vpn_tunnel && s == "/dev/net/tun:/dev/net/tun";
+            if !(gpu_ok || coral_ok || tun_ok) {
                 problems.push(format!("{name}: device {device}"));
             }
         }
@@ -631,6 +675,57 @@ mod tests {
         );
         assert!(
             check_install_overrides(&app, None, &[], &BTreeMap::new(), Some(65536), 16384).is_err()
+        );
+    }
+
+    #[test]
+    fn vpn_tunnel_policy_enforces_isolation() {
+        let mut app = crate::parse(include_str!("../../../catalogue/gluetun/app.toml")).unwrap();
+        assert!(check(&app).is_empty());
+
+        // Combining vpn_tunnel with host networking is rejected.
+        app.network.host = Some(crate::schema::HostNetwork {
+            service: "server".into(),
+            reason: "Host networking should never be allowed alongside vpn_tunnel".into(),
+        });
+        assert!(
+            check(&app)
+                .iter()
+                .any(|p| p.contains("vpn_tunnel cannot be combined with host"))
+        );
+        app.network.host = None;
+
+        // Without vpn_tunnel declared, NET_ADMIN and /dev/net/tun are rejected in rendered compose.
+        let install = crate::render::Install {
+            project: "enzim-gluetun".into(),
+            time_zone: "UTC".into(),
+            uid: 20100,
+            gid: 961,
+            web_port: Some(8000),
+            storage: [("data".to_owned(), "/tank/apps/gluetun".to_owned())].into(),
+            ..Default::default()
+        };
+        let compose = crate::render::render(&app, &install).unwrap();
+        app.network.vpn_tunnel = None;
+        let problems = check_rendered(&app, &compose, &["/tank/apps/gluetun".to_owned()]);
+        assert!(problems.iter().any(|p| p.contains("NET_ADMIN")));
+        assert!(problems.iter().any(|p| p.contains("/dev/net/tun")));
+    }
+
+    #[test]
+    fn command_placeholders_are_checked_by_policy() {
+        let mut app = crate::parse(include_str!("../../../catalogue/kopia/app.toml")).unwrap();
+        app.services
+            .get_mut("server")
+            .unwrap()
+            .command
+            .as_mut()
+            .unwrap()
+            .push("--bad={{unknown_var}}".into());
+        assert!(
+            check(&app)
+                .iter()
+                .any(|p| p.contains("command:") && p.contains("unknown_var"))
         );
     }
 }

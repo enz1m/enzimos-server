@@ -255,6 +255,18 @@
   let configureLan = $state("");
   let configureConfirmOpen = $state(false);
   let configureError = $state("");
+  let updatePolicy = $state<"off" | "notify" | "auto">("off");
+  let policyOpen = $state(false);
+  let movePool = $state("");
+  let moveOpen = $state(false);
+
+  const selectedPool = $derived(selected ? selected.dataset.split("/")[0] ?? "" : "");
+  const moveTargets = $derived(targets.filter((target) => target.name !== selectedPool));
+  const updatePolicyOptions = $derived([
+    { value: "off", label: t("apps-auto-updates-off") },
+    { value: "notify", label: t("apps-auto-updates-notify") },
+    { value: "auto", label: t("apps-auto-updates-auto") },
+  ]);
 
   $effect(() => {
     if (mode !== "installed" || !selected || activeTab !== "settings") return;
@@ -266,6 +278,9 @@
     configureGpu = app.gpu;
     configureCoral = app.coral ?? false;
     configureLan = app.lanAddress ?? "";
+    updatePolicy = app.updatePolicy ?? "off";
+    const otherPools = targets.filter((target) => target.name !== (app.dataset.split("/")[0] ?? ""));
+    movePool = otherPools[0]?.name ?? "";
     loadDetails(app.id)
       .then((d) => {
         if (active) configureDetails = d;
@@ -1027,6 +1042,45 @@
                   </div>
                 {/if}
               </div>
+
+              <div class="inspector-section">
+                <h3>{t("apps-auto-updates")}</h3>
+                <div class="form">
+                  <SelectField
+                    label={t("apps-auto-updates")}
+                    bind:value={updatePolicy}
+                    options={updatePolicyOptions}
+                    hint={t("apps-auto-updates-hint")}
+                  />
+                  <div>
+                    <Button
+                      disabled={updatePolicy === (selected.updatePolicy ?? "off")}
+                      onclick={() => (policyOpen = true)}
+                    >
+                      {t("apps-auto-updates-save")}
+                    </Button>
+                  </div>
+                </div>
+              </div>
+
+              {#if moveTargets.length > 0}
+                <div class="inspector-section">
+                  <h3>{t("apps-move-heading")}</h3>
+                  <div class="form">
+                    <SelectField
+                      label={t("apps-move-target")}
+                      bind:value={movePool}
+                      options={moveTargets.map((target) => ({ value: target.name, label: target.label }))}
+                      hint={t("apps-move-hint")}
+                    />
+                    <div>
+                      <Button disabled={!movePool} onclick={() => (moveOpen = true)}>
+                        {t("apps-move-button")}
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              {/if}
             {:else if activeTab === "backups"}
               {#key selected.id}
                 <Backups
@@ -1387,6 +1441,24 @@
   done={t("apps-settings-done", { name: selected?.name ?? "" })}
   request={configureRequest}
   ondone={() => onchanged()}
+/>
+
+<ChangeDialog
+  bind:open={policyOpen}
+  title={t("apps-auto-updates-title", { name: selected?.name ?? "" })}
+  confirm={t("apps-auto-updates-save")}
+  done={t("apps-auto-updates-done", { name: selected?.name ?? "" })}
+  request={() => (selected ? { operation: "app-update-policy", params: { id: selected.id, policy: updatePolicy } } : null)}
+  ondone={() => onchanged()}
+/>
+
+<ChangeDialog
+  bind:open={moveOpen}
+  title={t("apps-move-title", { name: selected?.name ?? "" })}
+  confirm={t("apps-move-confirm")}
+  done={t("apps-move-done", { name: selected?.name ?? "" })}
+  request={() => (selected && movePool ? { operation: "app-move", params: { id: selected.id, pool: movePool } } : null)}
+  ondone={() => onchanged(true)}
 />
 
 <Dialog bind:open={viewerOpen} title={t("apps-screenshots")} wide>

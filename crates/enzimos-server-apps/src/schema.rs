@@ -127,6 +127,10 @@ pub struct Network {
     /// for local broadcast/mDNS/SSDP discovery without host networking.
     #[serde(default)]
     pub macvlan: Option<HostNetwork>,
+    /// Narrowly reviewed VPN tunnel access (`CAP_NET_ADMIN` + `/dev/net/tun`)
+    /// inside the container's own isolated network namespace (never host network).
+    #[serde(default)]
+    pub vpn_tunnel: Option<HostNetwork>,
     #[serde(default)]
     pub lan_ports: Vec<LanPort>,
 }
@@ -257,6 +261,8 @@ pub struct Permissions {
     pub host_network: bool,
     #[serde(default)]
     pub macvlan: bool,
+    #[serde(default)]
+    pub vpn_tunnel: bool,
     pub lan_ports: Vec<(u16, Protocol)>,
     pub capabilities: Vec<String>,
     pub ai: bool,
@@ -288,6 +294,7 @@ impl App {
             coral: self.devices.coral,
             host_network: self.network.host.is_some(),
             macvlan: self.network.macvlan.is_some(),
+            vpn_tunnel: self.network.vpn_tunnel.is_some(),
             lan_ports,
             capabilities,
             ai: self.integrations.ai,
@@ -342,6 +349,9 @@ impl Permissions {
         }
         if new.macvlan && !self.macvlan {
             add("macvlan", String::new());
+        }
+        if new.vpn_tunnel && !self.vpn_tunnel {
+            add("vpn-tunnel", String::new());
         }
         for port in &new.lan_ports {
             if !self.lan_ports.contains(port) {

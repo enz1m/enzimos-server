@@ -12,6 +12,7 @@ export function describePermissions(p: AppPermissions): string[] {
   if (p.coral && p.coral !== "none") out.push(t(`permission-coral-${p.coral}`));
   if (p.hostNetwork) out.push(t("permission-host-network"));
   if (p.macvlan) out.push(t("permission-macvlan"));
+  if (p.vpnTunnel) out.push(t("permission-vpn-tunnel"));
   if (p.lanPorts.length) out.push(t("permission-lan-ports", { ports: p.lanPorts.join(", ") }));
   for (const c of p.capabilities) out.push(capability(c));
   if (p.ai) out.push(t("permission-ai"));
@@ -40,6 +41,8 @@ export function describeExpansion(x: AppExpansion): string {
       return t("permission-host-network");
     case "macvlan":
       return t("permission-macvlan");
+    case "vpn-tunnel":
+      return t("permission-vpn-tunnel");
     case "port":
       return t("permission-lan-ports", { ports: x.value });
     case "capability":

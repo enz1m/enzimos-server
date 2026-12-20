@@ -117,7 +117,7 @@ pub fn secret_names(app: &App) -> Vec<String> {
     let mut names: Vec<String> = app
         .services
         .values()
-        .flat_map(|s| s.environment.values())
+        .flat_map(|s| s.environment.values().chain(s.command.iter().flatten()))
         .flat_map(|v| {
             v.split("{{secret:")
                 .skip(1)
@@ -136,6 +136,7 @@ pub fn secret_names(app: &App) -> Vec<String> {
 pub fn render(app: &App, install: &Install) -> Result<Value, String> {
     let host = app.network.host.as_ref().map(|h| h.service.as_str());
     let macvlan = app.network.macvlan.as_ref().map(|m| m.service.as_str());
+    let vpn_tunnel = app.network.vpn_tunnel.as_ref().map(|v| v.service.as_str());
     let mut lan_attached = false;
     let mut services = Map::new();
     for (name, service) in &app.services {
@@ -183,8 +184,15 @@ pub fn render(app: &App, install: &Install) -> Result<Value, String> {
             s.insert("volumes".into(), volumes.into());
         }
         s.insert("cap_drop".into(), json!(["ALL"]));
-        if !service.capabilities.is_empty() {
-            s.insert("cap_add".into(), json!(service.capabilities));
+        let mut caps = service.capabilities.clone();
+        if vpn_tunnel == Some(name.as_str())
+            && host != Some(name.as_str())
+            && !caps.iter().any(|c| c == "NET_ADMIN")
+        {
+            caps.push("NET_ADMIN".into());
+        }
+        if !caps.is_empty() {
+            s.insert("cap_add".into(), json!(caps));
         }
         s.insert("security_opt".into(), json!(["no-new-privileges:true"]));
         if service.read_only_root {
@@ -197,7 +205,11 @@ pub fn render(app: &App, install: &Install) -> Result<Value, String> {
             s.insert("user".into(), substitute(user, install)?.into());
         }
         if let Some(command) = &service.command {
-            s.insert("command".into(), json!(command));
+            let mut rendered = Vec::with_capacity(command.len());
+            for arg in command {
+                rendered.push(substitute(arg, install)?);
+            }
+            s.insert("command".into(), json!(rendered));
         }
         if let Some(entrypoint) = &service.entrypoint {
             s.insert("entrypoint".into(), json!(entrypoint));
@@ -241,6 +253,9 @@ pub fn render(app: &App, install: &Install) -> Result<Value, String> {
             for dev in &install.coral {
                 devices.push(Value::from(format!("{dev}:{dev}")));
             }
+        }
+        if vpn_tunnel == Some(name.as_str()) && host != Some(name.as_str()) {
+            devices.push(Value::from("/dev/net/tun:/dev/net/tun"));
         }
         if !devices.is_empty() {
             s.insert("devices".into(), Value::Array(devices));
@@ -357,5 +372,66 @@ mod tests {
             "20100:961"
         );
         assert!(substitute("{{secret:other}}", &install).is_err());
+    }
+
+    #[test]
+    fn command_secrets_are_substituted() {
+        let app = crate::parse(include_str!("../../../catalogue/kopia/app.toml")).unwrap();
+        assert_eq!(secret_names(&app), vec!["repo_password", "server_password"]);
+        let install = Install {
+            project: "enzim-kopia".into(),
+            time_zone: "UTC".into(),
+            uid: 20100,
+            gid: 961,
+            web_port: Some(51515),
+            storage: [
+                ("data".to_owned(), "/tank/apps/kopia/data".to_owned()),
+                ("repository".to_owned(), "/tank/apps/kopia/repo".to_owned()),
+                ("source".to_owned(), "/tank/shares/docs".to_owned()),
+            ]
+            .into(),
+            secrets: [
+                ("repo_password".to_owned(), "r3p0-pass".to_owned()),
+                ("server_password".to_owned(), "s3cr3t-pass".to_owned()),
+            ]
+            .into(),
+            ..Install::default()
+        };
+        let compose = render(&app, &install).unwrap();
+        let cmd = compose["services"]["server"]["command"]
+            .as_array()
+            .expect("command array");
+        assert!(
+            cmd.iter()
+                .any(|v| v.as_str() == Some("--server-password=s3cr3t-pass"))
+        );
+        assert!(
+            !cmd.iter()
+                .any(|v| v.as_str().is_some_and(|s| s.contains("{{secret:")))
+        );
+    }
+
+    #[test]
+    fn gluetun_renders_vpn_tunnel_without_host_network() {
+        let app = crate::parse(include_str!("../../../catalogue/gluetun/app.toml")).unwrap();
+        assert!(crate::policy::check(&app).is_empty());
+        let install = Install {
+            project: "enzim-gluetun".into(),
+            time_zone: "UTC".into(),
+            uid: 20100,
+            gid: 961,
+            web_port: Some(8000),
+            storage: [("data".to_owned(), "/tank/apps/gluetun".to_owned())].into(),
+            ..Install::default()
+        };
+        let compose = render(&app, &install).unwrap();
+        let server = &compose["services"]["server"];
+        assert!(server.get("network_mode").is_none());
+        assert_eq!(server["cap_add"], json!(["NET_ADMIN"]));
+        assert_eq!(server["devices"], json!(["/dev/net/tun:/dev/net/tun"]));
+        assert!(
+            crate::policy::check_rendered(&app, &compose, &["/tank/apps/gluetun".to_owned()])
+                .is_empty()
+        );
     }
 }

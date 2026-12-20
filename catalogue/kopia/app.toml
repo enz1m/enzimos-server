@@ -1,0 +1,40 @@
+id = "kopia"
+name = "Kopia"
+version = "0.22"
+summary = "Fast, encrypted, deduplicated backups to local or cloud storage"
+description = "Creates compressed, end-to-end encrypted snapshots of your shares to local repositories, S3, SFTP, Google Drive, OneDrive, or other cloud targets, with a web interface for schedules and file restore."
+categories = ["backup", "files"]
+license = "Apache-2.0"
+homepage = "https://kopia.io"
+
+[web]
+service = "server"
+port = 51515
+
+[storage.data]
+kind = "data"
+access = "rw"
+label = "Kopia configuration, cache and logs"
+
+[storage.source]
+kind = "share"
+access = "ro"
+label = "Folder to back up"
+
+[storage.repository]
+kind = "share"
+access = "rw"
+label = "Local repository storage"
+
+[services.server]
+image = "docker.io/kopia/kopia:latest@sha256:89fd95ee2942880ca00eae964266958a394421ddbdf69bca62e38afc55f5900e"
+user = "{{uid}}:{{gid}}"
+command = ["server", "start", "--insecure", "--address=0.0.0.0:51515", "--server-username=admin", "--server-password={{secret:server_password}}"]
+environment = { TZ = "{{time_zone}}", KOPIA_CONFIG_PATH = "/app/config/repository.config", KOPIA_CACHE_DIRECTORY = "/app/cache", KOPIA_LOG_DIR = "/app/logs", KOPIA_PASSWORD = "{{secret:repo_password}}" }
+mounts = [
+  { storage = "data", path = "config", target = "/app/config" },
+  { storage = "data", path = "cache", target = "/app/cache" },
+  { storage = "data", path = "logs", target = "/app/logs" },
+  { storage = "source", target = "/data", read_only = true },
+  { storage = "repository", target = "/repository" },
+]

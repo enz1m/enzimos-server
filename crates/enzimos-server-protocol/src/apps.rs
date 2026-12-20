@@ -33,6 +33,10 @@ pub struct AppPermissions {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub macvlan: Option<bool>,
+    /// Narrowly reviewed VPN tunnel (`CAP_NET_ADMIN` + `/dev/net/tun`) in its own namespace.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vpn_tunnel: Option<bool>,
     /// Ports reachable from the home network besides the web interface,
     /// such as `2284/udp`.
     pub lan_ports: Vec<String>,
@@ -93,6 +97,21 @@ pub struct AppExpansion {
     pub value: String,
 }
 
+/// How scheduled updates behave for an installed app.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "kebab-case")]
+pub enum AppUpdatePolicy {
+    /// Check only when the administrator asks.
+    #[default]
+    Off,
+    /// Post a notification when a newer version is available.
+    Notify,
+    /// Apply updates automatically when no new permissions or manual migrations
+    /// are needed, rolling back if the updated app does not become healthy.
+    Auto,
+}
+
 /// An installed app.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
@@ -133,6 +152,9 @@ pub struct InstalledApp {
     /// What the update would newly allow, which needs consent.
     pub update_expansions: Vec<AppExpansion>,
     pub manual_migrations: bool,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_policy: Option<AppUpdatePolicy>,
     pub has_icon: bool,
 }
 

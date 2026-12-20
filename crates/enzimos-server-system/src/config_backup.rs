@@ -1413,6 +1413,7 @@ mod tests {
             secrets: BTreeMap::new(),
             env_overrides: BTreeMap::new(),
             memory_mb: None,
+            update_policy: Default::default(),
         };
         std::fs::write(
             apps_path(),

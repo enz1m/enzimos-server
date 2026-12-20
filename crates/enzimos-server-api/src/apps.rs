@@ -1,18 +1,24 @@
 //! Apps: the catalogue, installed apps, their icons and logs. Changes go
 //! through the operations in `storage.rs` (`app-install`, ...).
 
+use std::time::Duration;
+
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use enzimos_server_protocol::{AppDetails, AppsOverview, RunningApp};
+use enzimos_server_protocol::{
+    AppDetails, AppUpdatePolicy, AppsOverview, NotificationLevel, RunningApp,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::AppState;
 use crate::auth::{Admin, SignedIn};
 use crate::error::{Error, Result};
+use crate::random;
+use crate::store;
 use crate::system::Call;
 
 pub fn routes() -> Router<AppState> {
@@ -200,4 +206,346 @@ async fn screenshot(
 
 async fn usage(State(state): State<AppState>, _admin: Admin) -> Result<Json<Value>> {
     Ok(Json(query(&state, "app-usage", json!({})).await?))
+}
+
+const APP_UPDATES_RAN_ON: &str = "app_updates_ran_on";
+const APP_UPDATES_ACTOR: &str = "automatic-app-updates";
+
+async fn local_date_hour(state: &AppState) -> Option<(String, u8)> {
+    let zone = state
+        .system
+        .query("time-zone")
+        .await
+        .ok()?
+        .get("timeZone")?
+        .as_str()?
+        .to_owned();
+    let tz = jiff::tz::TimeZone::get(&zone).ok()?;
+    let now = jiff::Timestamp::now().to_zoned(tz);
+    Some((now.strftime("%Y-%m-%d").to_string(), now.hour() as u8))
+}
+
+async fn wait_operation(state: &AppState, id: &str) -> std::result::Result<(), String> {
+    let poll = if cfg!(test) {
+        Duration::from_millis(10)
+    } else {
+        Duration::from_secs(5)
+    };
+    for _ in 0..360 {
+        if let Ok(record) = state.system.call(Call::Status { id: id.to_owned() }).await {
+            match record["state"].as_str() {
+                Some("completed" | "succeeded") => return Ok(()),
+                Some("failed") => {
+                    let reason = record["error"]
+                        .as_str()
+                        .or_else(|| record["error"]["message"].as_str())
+                        .or_else(|| record["error"]["code"].as_str())
+                        .unwrap_or("The update failed.");
+                    return Err(reason.to_owned());
+                }
+                _ => {}
+            }
+        }
+        tokio::time::sleep(poll).await;
+    }
+    Err("The update timed out.".into())
+}
+
+/// Evaluates scheduled updates for all installed apps once.
+pub(crate) async fn run_scheduled_updates(state: &AppState) {
+    let Ok(answer) = query(
+        state,
+        "apps",
+        json!({ "refresh": true, "dashboard": false }),
+    )
+    .await
+    else {
+        return;
+    };
+    let Ok(overview) = serde_json::from_value::<AppsOverview>(answer) else {
+        return;
+    };
+    for app in overview.installed {
+        let key = format!("app-update:{}", app.id);
+        let Some(next) = app.update.as_deref() else {
+            let _ = crate::inbox::clear(state, key).await;
+            continue;
+        };
+        match app.update_policy.unwrap_or_default() {
+            AppUpdatePolicy::Off => {}
+            AppUpdatePolicy::Notify => {
+                let _ = crate::dashboard::condition(
+                    state,
+                    "updates",
+                    &key,
+                    NotificationLevel::Info,
+                    format!("Update available for {}", app.name),
+                    format!(
+                        "{} {next} is available (currently {}). Open Apps to review and update.",
+                        app.name, app.version
+                    ),
+                )
+                .await;
+            }
+            AppUpdatePolicy::Auto => {
+                if !app.update_expansions.is_empty() || app.manual_migrations {
+                    let _ = crate::dashboard::condition(
+                        state,
+                        "updates",
+                        &key,
+                        NotificationLevel::Warning,
+                        format!("{} update needs review", app.name),
+                        format!(
+                            "{} {next} requires manual review (new permissions or migration) and was not applied automatically.",
+                            app.name
+                        ),
+                    )
+                    .await;
+                    continue;
+                }
+                let op_id: String = random::bytes::<16>()
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                let planned = state
+                    .system
+                    .call(Call::Plan {
+                        id: op_id.clone(),
+                        operation: "app-update".into(),
+                        params: json!({ "id": app.id, "acceptPermissions": false }),
+                        actor: APP_UPDATES_ACTOR.into(),
+                    })
+                    .await;
+                let outcome = match planned {
+                    Ok(record) => match record["planSha256"].as_str() {
+                        Some(digest) => match state
+                            .system
+                            .call(Call::Submit {
+                                id: op_id.clone(),
+                                plan_sha256: digest.to_owned(),
+                            })
+                            .await
+                        {
+                            Ok(_) => wait_operation(state, &op_id).await,
+                            Err(e) => Err(format!("Could not start update: {e:?}")),
+                        },
+                        None => Err("Incomplete update plan.".into()),
+                    },
+                    Err(e) => Err(format!("Could not plan update: {e:?}")),
+                };
+                match outcome {
+                    Ok(()) => {
+                        let _ = crate::inbox::clear(state, key).await;
+                        let _ = crate::dashboard::notify_about(
+                            state,
+                            "updates",
+                            NotificationLevel::Info,
+                            format!("{} updated to {next}", app.name),
+                            format!(
+                                "{} was updated automatically from {} to {next}.",
+                                app.name, app.version
+                            ),
+                        )
+                        .await;
+                    }
+                    Err(reason) => {
+                        let _ = crate::dashboard::condition(
+                            state,
+                            "updates",
+                            &key,
+                            NotificationLevel::Warning,
+                            format!("Automatic update failed for {}", app.name),
+                            reason,
+                        )
+                        .await;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Daily scheduled check for app updates (at 03:00 local time).
+pub fn spawn(state: AppState) {
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let mut interval = tokio::time::interval(Duration::from_secs(600));
+        loop {
+            interval.tick().await;
+            let Some((today, hour)) = local_date_hour(&state).await else {
+                continue;
+            };
+            if hour != 3 {
+                continue;
+            }
+            let ran = state
+                .store
+                .run(|conn| store::setting(conn, APP_UPDATES_RAN_ON))
+                .await
+                .ok()
+                .flatten();
+            if ran.as_deref() == Some(today.as_str()) {
+                continue;
+            }
+            let day = today.clone();
+            let _ = state
+                .store
+                .run(move |conn| store::set_setting(conn, APP_UPDATES_RAN_ON, Some(&day)))
+                .await;
+            run_scheduled_updates(&state).await;
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::system::{QueryFuture, SystemClient};
+    use enzimos_server_protocol::{AppExpansion, InstalledApp};
+
+    struct StubSystem {
+        overview: AppsOverview,
+        planned: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl SystemClient for StubSystem {
+        fn call<'a>(&'a self, call: Call) -> QueryFuture<'a> {
+            let result = match call {
+                Call::Query { name, .. } if name == "apps" => {
+                    Ok(serde_json::to_value(&self.overview).unwrap())
+                }
+                Call::Plan {
+                    id,
+                    operation,
+                    params,
+                    ..
+                } if operation == "app-update" => {
+                    self.planned
+                        .lock()
+                        .unwrap()
+                        .push(params["id"].as_str().unwrap().to_owned());
+                    Ok(json!({ "id": id, "planSha256": "abc123" }))
+                }
+                Call::Submit { .. } => Ok(json!({ "ok": true })),
+                Call::Status { id } => Ok(json!({ "id": id, "state": "completed" })),
+                _ => Ok(json!({})),
+            };
+            Box::pin(async move { result })
+        }
+    }
+
+    fn sample_app(
+        id: &str,
+        policy: AppUpdatePolicy,
+        update: Option<&str>,
+        expansions: Vec<AppExpansion>,
+        manual_migrations: bool,
+    ) -> InstalledApp {
+        InstalledApp {
+            id: id.into(),
+            name: id.to_uppercase(),
+            version: "1.0.0".into(),
+            status: "running".into(),
+            web_url: None,
+            web_port: None,
+            plain_url: None,
+            dataset: format!("tank/app-{id}"),
+            gpu: false,
+            coral: None,
+            lan_address: None,
+            storage: vec![],
+            update: update.map(str::to_owned),
+            update_expansions: expansions,
+            manual_migrations,
+            update_policy: Some(policy),
+            has_icon: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn scheduled_updates_respect_policy_and_safety_guards() {
+        let overview = AppsOverview {
+            catalogue: vec![],
+            catalogue_problem: None,
+            installed: vec![
+                sample_app(
+                    "off-app",
+                    AppUpdatePolicy::Off,
+                    Some("2.0.0"),
+                    vec![],
+                    false,
+                ),
+                sample_app(
+                    "notify-app",
+                    AppUpdatePolicy::Notify,
+                    Some("2.0.0"),
+                    vec![],
+                    false,
+                ),
+                sample_app(
+                    "guarded-app",
+                    AppUpdatePolicy::Auto,
+                    Some("2.0.0"),
+                    vec![AppExpansion {
+                        kind: "gpu".into(),
+                        value: "optional".into(),
+                    }],
+                    false,
+                ),
+                sample_app(
+                    "migration-app",
+                    AppUpdatePolicy::Auto,
+                    Some("2.0.0"),
+                    vec![],
+                    true,
+                ),
+                sample_app(
+                    "auto-app",
+                    AppUpdatePolicy::Auto,
+                    Some("2.0.0"),
+                    vec![],
+                    false,
+                ),
+            ],
+            plain_web_ports: false,
+        };
+        let planned = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let state = AppState::for_tests(None)
+            .0
+            .with_system(std::sync::Arc::new(StubSystem {
+                overview,
+                planned: planned.clone(),
+            }));
+        run_scheduled_updates(&state).await;
+
+        assert_eq!(*planned.lock().unwrap(), vec!["auto-app".to_owned()]);
+        let notifications = state
+            .store
+            .run(|db| store::notifications(db, 20))
+            .await
+            .unwrap();
+        assert!(
+            notifications
+                .iter()
+                .any(|n| n.title == "Update available for NOTIFY-APP")
+        );
+        assert!(!notifications.iter().any(|n| n.title.contains("OFF-APP")));
+        assert!(
+            crate::inbox::active(&state, "app-update:guarded-app")
+                .await
+                .unwrap()
+        );
+        assert!(
+            crate::inbox::active(&state, "app-update:migration-app")
+                .await
+                .unwrap()
+        );
+        assert!(
+            !crate::inbox::active(&state, "app-update:auto-app")
+                .await
+                .unwrap()
+        );
+        // Scheduler skips tick when time-zone cannot be read (no silent UTC fallback).
+        assert!(local_date_hour(&state).await.is_none());
+    }
 }

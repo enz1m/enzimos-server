@@ -18,6 +18,10 @@ coral?: string, hostNetwork: boolean,
  */
 macvlan?: boolean, 
 /**
+ * Narrowly reviewed VPN tunnel (`CAP_NET_ADMIN` + `/dev/net/tun`) in its own namespace.
+ */
+vpnTunnel?: boolean, 
+/**
  * Ports reachable from the home network besides the web interface,
  * such as `2284/udp`.
  */

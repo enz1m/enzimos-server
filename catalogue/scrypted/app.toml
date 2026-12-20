@@ -1,0 +1,42 @@
+id = "scrypted"
+name = "Scrypted"
+version = "0.143"
+summary = "Smart-home video integration and NVR for HomeKit, Google and Alexa"
+description = "Connects IP cameras to Apple HomeKit Secure Video, Google Home, Alexa, and local NVR recording with optional hardware video transcoding and Coral TPU object detection."
+categories = ["home", "security"]
+license = "MIT"
+homepage = "https://www.scrypted.app"
+
+[web]
+service = "server"
+port = 11080
+
+[storage.data]
+kind = "data"
+access = "rw"
+label = "Scrypted configuration and plugins"
+
+[storage.recordings]
+kind = "share"
+access = "rw"
+label = "NVR recordings"
+
+[devices]
+gpu = "optional"
+coral = "optional"
+
+[network.macvlan]
+service = "server"
+reason = "Optional dedicated LAN address for HomeKit, mDNS and local camera discovery without host networking."
+
+[services.server]
+image = "ghcr.io/koush/scrypted:latest@sha256:230d79ced6f2e850fe30f2153d44e1bf58ac387576c1d103c50ed5aac83de258"
+capabilities = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "KILL", "NET_BIND_SERVICE", "SETGID", "SETUID"]
+environment = { TZ = "{{time_zone}}" }
+mounts = [
+  { storage = "data", target = "/server/volume" },
+  { storage = "recordings", target = "/recs" },
+]
+gpu = true
+coral = true
+shm_mb = 256

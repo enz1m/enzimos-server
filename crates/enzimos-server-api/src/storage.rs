@@ -132,6 +132,8 @@ pub const OPERATIONS: &[&str] = &[
     "apps-web-ports",
     "app-install",
     "app-update",
+    "app-update-policy",
+    "app-move",
     "app-configure",
     "app-remove",
     "app-control",
