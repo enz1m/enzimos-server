@@ -85,6 +85,32 @@ pub struct Identity {
     pub addresses: Vec<IpAddr>,
 }
 
+pub(crate) fn leaf_names(
+    cert: &x509_parser::certificate::X509Certificate<'_>,
+) -> (Vec<String>, Vec<IpAddr>) {
+    let Ok(Some(san)) = cert.subject_alternative_name() else {
+        return Default::default();
+    };
+    let mut dns = Vec::new();
+    let mut ips = Vec::new();
+    for name in &san.value.general_names {
+        match name {
+            x509_parser::extensions::GeneralName::DNSName(n) => dns.push(n.to_string()),
+            x509_parser::extensions::GeneralName::IPAddress(bytes) => match bytes.len() {
+                4 => ips.push(IpAddr::from(
+                    <[u8; 4]>::try_from(*bytes).unwrap_or_default(),
+                )),
+                16 => ips.push(IpAddr::from(
+                    <[u8; 16]>::try_from(*bytes).unwrap_or_default(),
+                )),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    (dns, ips)
+}
+
 impl Identity {
     /// This machine's hostname and its private, non-link-local addresses.
     pub fn current() -> Self {
@@ -503,26 +529,7 @@ impl Pki {
         if not_after - now < Duration::days(RENEW_DAYS) {
             return false;
         }
-        let Ok(Some(san)) = cert.subject_alternative_name() else {
-            return false;
-        };
-        let mut dns = Vec::new();
-        let mut ips = Vec::new();
-        for name in &san.value.general_names {
-            match name {
-                x509_parser::extensions::GeneralName::DNSName(n) => dns.push(n.to_string()),
-                x509_parser::extensions::GeneralName::IPAddress(bytes) => match bytes.len() {
-                    4 => ips.push(IpAddr::from(
-                        <[u8; 4]>::try_from(*bytes).unwrap_or_default(),
-                    )),
-                    16 => ips.push(IpAddr::from(
-                        <[u8; 16]>::try_from(*bytes).unwrap_or_default(),
-                    )),
-                    _ => {}
-                },
-                _ => {}
-            }
-        }
+        let (mut dns, mut ips) = leaf_names(&cert);
         ips.sort();
         dns.sort();
         dns == names && ips == identity.all_addresses()
@@ -616,7 +623,7 @@ fn create_private_dir(dir: &Path) -> Result<()> {
 
 /// Writes through a temporary file and renames it into place, so a crash
 /// never leaves a half-written certificate or key.
-fn write_atomic(path: &Path, contents: &[u8], mode: u32) -> Result<()> {
+pub(crate) fn write_atomic(path: &Path, contents: &[u8], mode: u32) -> Result<()> {
     use std::io::Write;
     let tmp = path.with_extension("tmp");
     let mut options = std::fs::OpenOptions::new();

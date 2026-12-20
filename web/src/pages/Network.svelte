@@ -8,6 +8,7 @@
   import { describe } from "../lib/errors";
   import { t } from "../lib/i18n";
   import IpFields, { fromProfile, toRequest, type IpForm } from "../lib/network/IpFields.svelte";
+  import AppAccess from "../lib/network/AppAccess.svelte";
   import Vpn from "../lib/network/Vpn.svelte";
   import ChangeDialog from "../lib/storage/ChangeDialog.svelte";
   import { Badge, Button, Dialog, PageHeader, Row, Section, Select, Switch, TextField, showToast } from "../lib/ui";
@@ -255,11 +256,7 @@
 
   <Vpn {server} {...vpn} />
 
-  <Section title={t("net-tailscale-title")}>
-    <Row icon="key-round" title="Tailscale" subtitle={t("net-tailscale-hint")}>
-      {#snippet trailing()}<Button onclick={() => onnavigate?.("apps")}>{t("net-tailscale-open")}</Button>{/snippet}
-    </Row>
-  </Section>
+  <AppAccess {onnavigate} />
 {/if}
 
 <ChangeDialog

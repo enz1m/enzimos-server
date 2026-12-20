@@ -4,7 +4,7 @@
 # SOURCE_DIR is a checkout (generated files committed); OUTPUT_DIR receives
 # the packages. CACHE_DIR keeps Cargo and npm downloads between builds.
 # The container image needs base-devel, rustup with the pinned toolchain,
-# cmake, nodejs and npm, and a `builder` account with uid 1000.
+# cmake, Go, nodejs and npm, and a `builder` account with uid 1000.
 set -euo pipefail
 source_dir=$(realpath "${1:?usage: build SOURCE_DIR OUTPUT_DIR [CACHE_DIR]}")
 output=$(realpath -m "${2:?usage: build SOURCE_DIR OUTPUT_DIR [CACHE_DIR]}")

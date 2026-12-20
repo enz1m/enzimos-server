@@ -34,7 +34,10 @@ struct Reply {
 impl Server {
     fn new() -> Self {
         let (state, time) = AppState::for_tests(None);
-        Self { state, time }
+        Self {
+            state: state.with_identity("tower", "tower.local", 443),
+            time,
+        }
     }
 
     fn advance(&self, seconds: i64) {

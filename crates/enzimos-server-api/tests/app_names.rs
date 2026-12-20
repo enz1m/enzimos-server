@@ -47,7 +47,11 @@ async fn app() -> u16 {
                         .unwrap_or_default()
                         .trim()
                         .to_owned();
-                    let body = format!("app page for {host} over {proto}");
+                    let body = if request.starts_with("get /headers ") {
+                        request.to_string()
+                    } else {
+                        format!("app page for {host} over {proto}")
+                    };
                     let response = format!(
                         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: text/plain\r\nX-Frame-Options: SAMEORIGIN\r\nConnection: close\r\n\r\n{body}",
                         body.len()
@@ -79,21 +83,16 @@ async fn serves_an_app_under_its_own_name() {
             time::OffsetDateTime::now_utc(),
         )
         .unwrap();
-    certificates.set_names(HashMap::from([(
-        "tower-demo.local".to_owned(),
-        Arc::new(certified_key(&chain, &key).unwrap()),
-    )]));
-    let state = AppState::for_tests(None).0.with_pki(pki.clone());
-    state.app_names.set(HashMap::from([(
-        "tower-demo.local".to_owned(),
-        app().await,
-    )]));
+    let state = AppState::for_tests(None)
+        .0
+        .with_pki(pki.clone())
+        .with_certificates(certificates.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(enzimos_server_api::serve::serve(
         listener,
         config,
-        router(state),
+        router(state.clone()),
         std::future::pending(),
     ));
 
@@ -122,6 +121,52 @@ async fn serves_an_app_under_its_own_name() {
     .with_root_certificates(roots)
     .with_no_client_auth();
     let connector = tokio_rustls::TlsConnector::from(Arc::new(client));
+    // Before the first app inventory, only dashboard identities are routable.
+    let health = |sni: &'static str, host: &'static str| {
+        let connector = connector.clone();
+        async move {
+            let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let mut tls = connector
+                .connect(ServerName::try_from(sni).unwrap(), tcp)
+                .await
+                .unwrap();
+            tls.write_all(
+                format!("GET /api/v1/health HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n")
+                    .as_bytes(),
+            )
+            .await
+            .unwrap();
+            let mut response = String::new();
+            tls.read_to_string(&mut response).await.unwrap();
+            response
+        }
+    };
+    for host in [
+        "tower-demo.local",
+        "other.example",
+        "deep.app.example.com",
+        "192.168.10.11",
+    ] {
+        let response = health("localhost", host).await;
+        assert!(response.starts_with("HTTP/1.1 421"), "{response}");
+        assert!(response.ends_with("This address is not available on this server."));
+    }
+    for host in ["TOWER.local:443", "[::1]:443", "127.0.0.1"] {
+        assert!(health("localhost", host).await.starts_with("HTTP/1.1 200"));
+    }
+    certificates.set_names(HashMap::from([(
+        "tower-demo.local".to_owned(),
+        Arc::new(certified_key(&chain, &key).unwrap()),
+    )]));
+    state.app_names.set(HashMap::from([(
+        "tower-demo.local".to_owned(),
+        app().await,
+    )]));
+    assert!(
+        health("tower-demo.local", "localhost")
+            .await
+            .starts_with("HTTP/1.1 421")
+    );
     let connect = || async {
         let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
         // Verified against the CA for the app's own name.
@@ -130,6 +175,23 @@ async fn serves_an_app_under_its_own_name() {
             .await
             .unwrap()
     };
+
+    let mut tls = connect().await;
+    tls.write_all(b"GET /headers HTTP/1.1\r\nHost: tower-demo.local\r\nCookie: app=a=b; __Host-enzimos-session=secret1\r\nCookie: __Host-enzimos-session=secret2; __Host-enzimos-session-app=keep\r\nX-CSRF-Token: secret3\r\nAuthorization: Bearer app-token\r\nX-App: custom\r\nConnection: close\r\n\r\n").await.unwrap();
+    let mut response = String::new();
+    tls.read_to_string(&mut response).await.unwrap();
+    assert!(
+        !response.contains("secret") && !response.contains("x-csrf-token"),
+        "{response}"
+    );
+    for expected in [
+        "app=a=b",
+        "__host-enzimos-session-app=keep",
+        "authorization: bearer app-token",
+        "x-app: custom",
+    ] {
+        assert!(response.contains(expected), "{response}");
+    }
 
     let mut tls = connect().await;
     tls.write_all(b"GET / HTTP/1.1\r\nHost: tower-demo.local\r\nConnection: close\r\n\r\n")

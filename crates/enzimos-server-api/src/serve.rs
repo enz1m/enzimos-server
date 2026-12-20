@@ -58,26 +58,65 @@ pub fn certified_key(chain: &[u8], key: &[u8]) -> Result<CertifiedKey> {
     Ok(CertifiedKey::new(certs, signing))
 }
 
+// Update the private dashboard identities with the key, independently of
+// app discovery. Only exact leaf names count, never CA suffixes.
+#[derive(Debug)]
+struct Dashboard {
+    key: Arc<CertifiedKey>,
+    hosts: std::collections::HashSet<String>,
+}
+
+impl Dashboard {
+    fn new(key: CertifiedKey) -> Self {
+        let (names, ips) = key
+            .cert
+            .first()
+            .and_then(|der| x509_parser::parse_x509_certificate(der.as_ref()).ok())
+            .map(|(_, cert)| crate::tls::leaf_names(&cert))
+            .unwrap_or_default();
+        let hosts = names
+            .into_iter()
+            .map(|name| name.to_ascii_lowercase())
+            .chain(ips.into_iter().map(|ip| ip.to_string()))
+            .collect();
+        Self {
+            key: Arc::new(key),
+            hosts,
+        }
+    }
+}
+
 /// Picks the certificate by the requested name: an app's own name gets its
 /// certificate, everything else the server's.
 #[derive(Debug)]
 pub struct Certificates {
-    server: RwLock<Arc<CertifiedKey>>,
+    server: RwLock<Dashboard>,
     pub(crate) public: RwLock<Option<crate::trusted::Public>>,
+    pub(crate) apps: RwLock<crate::trusted::AppRoutes>,
     names: RwLock<HashMap<String, Arc<CertifiedKey>>>,
 }
 
 impl Certificates {
     pub fn new(server: CertifiedKey) -> Self {
         Self {
-            server: RwLock::new(Arc::new(server)),
+            server: RwLock::new(Dashboard::new(server)),
+            apps: RwLock::default(),
             names: RwLock::default(),
             public: RwLock::default(),
         }
     }
 
     pub fn set_server(&self, key: CertifiedKey) {
-        *self.server.write().expect("certificate lock") = Arc::new(key);
+        *self.server.write().expect("certificate lock") = Dashboard::new(key);
+    }
+
+    pub(crate) fn dashboard_host(&self, host: &str) -> bool {
+        self.server
+            .read()
+            .expect("certificate lock")
+            .hosts
+            .contains(host)
+            || crate::trusted::dashboard_host(self, host)
     }
 
     /// Replaces the certificates for named hosts.
@@ -104,7 +143,7 @@ impl ResolvesServerCert for Certificates {
         {
             return Some(key.clone());
         }
-        Some(self.server.read().expect("certificate lock").clone())
+        Some(self.server.read().expect("certificate lock").key.clone())
     }
 }
 
@@ -116,7 +155,7 @@ impl ResolvesServerCert for Browser {
         if let Some(name) = hello.server_name()
             && !self.0.has_name(&name.to_ascii_lowercase())
             && let Some(public) = self.0.public.read().expect("certificate lock").as_ref()
-            && let Some(key) = public.select(name, time::OffsetDateTime::now_utc().unix_timestamp())
+            && let Some(key) = public.browser_key(&self.0, name)
         {
             return Some(key);
         }

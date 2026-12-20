@@ -81,7 +81,16 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   }
 }
 
+export type RemoteApp = {
+  id: string; name: string; running: boolean; port: number; public: boolean; tailnet: boolean;
+};
+export type AppAccess = {
+  enabled: boolean; status: string | null; login: string | null; qr: string | null;
+  ip: string | null; domain: string | null; apps: RemoteApp[];
+};
 export type DashboardCertificate = {
+  wildcard: boolean; wildcardActive: boolean; ddns: boolean;
+  dns: { checked: number; address: string | null; failed: boolean };
   domain: string | null;
   active: string | null;
   expires: number | null;
@@ -111,11 +120,14 @@ export const api = {
   signInOptions: () => request<{ enabled: boolean }>("GET", "/auth/oidc"),
   ssh: <T>(action: string, params: object = {}) => request<T>("POST", "/settings/ssh", { ...params, action }),
   sensors: () => request<Sensor[]>("GET", "/sensors"),
+  appAccess: () => request<AppAccess>("GET", "/settings/app-access"),
+  changeAccess: (action: string, enabled: boolean, app?: string) =>
+    request<void>("POST", "/settings/app-access", { action, enabled, app }),
   certificate: () => request<DashboardCertificate>("GET", "/settings/certificate"),
   setCertificate: (config: {
     domain: string; email: string; method: string; secret: string;
-    nameserver: string; keyName: string; acceptTerms: boolean;
-  } | null) => request<void>("PUT", "/settings/certificate", config),
+    nameserver: string; keyName: string; acceptTerms: boolean; wildcard: boolean; ddns: boolean;
+  } | { domain: string; method: string; wildcard: boolean; ddns: boolean } | null) => request<void>("PUT", "/settings/certificate", config),
   mounts: <T>(action: string, params: object = {}) => request<T>("POST", "/storage/mounts", { ...params, action }),
   appBackup: <T>(action: string, params: object = {}) => request<T>("POST", "/apps/backup", { ...params, action }),
   automation: <T>(body: unknown) => request<T>("POST", "/automation", body),

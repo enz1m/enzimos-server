@@ -36,6 +36,9 @@ use tokio::{
     sync::{Mutex, Notify},
 };
 
+mod ddns;
+mod remote;
+
 const DIRECTORY: &str = "https://acme-v02.api.letsencrypt.org/directory";
 const DAY: i64 = 86400;
 fn now() -> i64 {
@@ -45,6 +48,7 @@ fn now() -> i64 {
 #[derive(Debug)]
 pub(crate) struct Public {
     name: String,
+    wildcard: bool,
     from: i64,
     until: i64,
     key: Arc<CertifiedKey>,
@@ -69,6 +73,10 @@ struct Config {
     #[serde(default)]
     key_name: String,
     accept_terms: bool,
+    #[serde(default)]
+    wildcard: bool,
+    #[serde(default)]
+    ddns: bool,
 }
 
 fn dns_name(s: &str) -> bool {
@@ -107,7 +115,7 @@ impl Config {
             })
             && self.secret.len() <= 1024
             && match self.method.as_str() {
-                "http" => http && self.secret.is_empty(),
+                "http" => !self.wildcard && !self.ddns && http && self.secret.is_empty(),
                 "cloudflare" => {
                     !self.secret.is_empty() && self.secret.bytes().all(|b| b.is_ascii_graphic())
                 }
@@ -132,6 +140,8 @@ impl Config {
 #[derive(Clone, Serialize, Deserialize)]
 struct Bundle {
     domain: String,
+    #[serde(default)]
+    wildcard: bool,
     chain: String,
     key: String,
 }
@@ -141,13 +151,28 @@ impl Bundle {
         key.keys_match().ok()?;
         let (leaf, rest) = key.cert.split_first()?;
         let name = ServerName::try_from(self.domain.as_str()).ok()?;
-        WebPkiServerVerifier::builder_with_provider(roots, serve::provider())
+        let verifier = WebPkiServerVerifier::builder_with_provider(roots, serve::provider())
             .build()
-            .ok()?
+            .ok()?;
+        verifier
             .verify_server_cert(leaf, rest, &name, &[], UnixTime::now())
             .ok()?;
         let (_, cert) = x509_parser::parse_x509_certificate(leaf.as_ref()).ok()?;
+        if self.wildcard {
+            let probe = ServerName::try_from(format!("probe.{}", self.domain)).ok()?;
+            verifier
+                .verify_server_cert(leaf, rest, &probe, &[], UnixTime::now())
+                .ok()?;
+            let expected = format!("*.{}", self.domain);
+            let alternatives = cert.subject_alternative_name().ok()??;
+            if !alternatives.value.general_names.iter().any(
+                |n| matches!(n, x509_parser::extensions::GeneralName::DNSName(v) if *v == expected),
+            ) {
+                return None;
+            }
+        }
         Some(Public {
+            wildcard: self.wildcard,
             name: self.domain.clone(),
             from: cert.validity().not_before.timestamp(),
             until: cert.validity().not_after.timestamp(),
@@ -165,6 +190,8 @@ struct Record {
     retry: i64,
     failed: bool,
     warned: u8,
+    #[serde(default)]
+    dns: ddns::Status,
 }
 pub(crate) struct Service {
     dir: PathBuf,
@@ -172,6 +199,7 @@ pub(crate) struct Service {
     roots: Arc<RootCertStore>,
     work: Mutex<()>,
     wake: Notify,
+    remote: Mutex<remote::Runtime>,
     #[cfg(test)]
     pebble: Option<PathBuf>,
 }
@@ -186,6 +214,7 @@ impl Service {
             )),
             work: Mutex::new(()),
             wake: Notify::new(),
+            remote: Mutex::default(),
             #[cfg(test)]
             pebble: None,
         }
@@ -244,10 +273,14 @@ impl Service {
                 "--domains",
                 &c.domain,
             ]);
+        if c.wildcard {
+            cmd.args(["--domains", &format!("*.{}", c.domain)]);
+        }
         let directory = DIRECTORY;
         #[cfg(test)]
         let directory = if let Some(ca) = &self.pebble {
-            cmd.env("LEGO_CA_CERTIFICATES", ca)
+            cmd.env("DNSUPDATE_SEQUENCE_INTERVAL", "1")
+                .env("LEGO_CA_CERTIFICATES", ca)
                 .env("SSL_CERT_FILE", ca)
                 .env("CLOUDFLARE_BASE_URL", "https://127.0.0.1:9443/client/v4");
             "https://localhost:14000/dir"
@@ -291,6 +324,7 @@ impl Service {
         let read = |ext: &str| fs::read_to_string(dir.join(format!("{}.{ext}", c.domain))).ok();
         Some(Bundle {
             domain: c.domain.clone(),
+            wildcard: c.wildcard,
             chain: read("crt")?,
             key: read("key")?,
         })
@@ -314,14 +348,16 @@ impl Service {
     async fn tick(&self, state: &AppState, at: i64) -> Result<()> {
         let _lock = self.work.lock().await;
         let mut r = self.load(&state.sealer)?;
+        self.update_dns(state, &mut r, at).await?;
         let Some(c) = r.config.as_ref() else {
             return Ok(());
         };
         let certs = state.certificates.as_ref().expect("TLS service");
+        certs.apps.write().expect("app routes").dashboard = Some(c.domain.clone());
         let mut public = r.active.as_ref().and_then(|b| b.verify(self.roots.clone()));
-        let renew = public
-            .as_ref()
-            .is_none_or(|p| p.name != c.domain || due(p.from, p.until, at));
+        let renew = public.as_ref().is_none_or(|p| {
+            p.name != c.domain || p.wildcard != c.wildcard || due(p.from, p.until, at)
+        });
         let expiry = public.as_ref().map(|p| p.until);
         *certs.public.write().expect("certificate lock") = public.take();
         if renew && at >= r.retry {
@@ -379,19 +415,21 @@ pub fn start(state: &mut AppState, dir: PathBuf, http: bool) {
     let svc = Arc::new(Service::new(dir, http));
     // Load the last good identity before accepting the first handshake.
     if let Ok(r) = svc.load(&state.sealer)
-        && let Some(b) = r.active
         && let Some(certs) = state.certificates.as_ref()
     {
-        *certs.public.write().expect("certificate lock") = b.verify(svc.roots.clone());
+        certs.apps.write().expect("app routes").dashboard = r.config.map(|c| c.domain);
+        *certs.public.write().expect("certificate lock") =
+            r.active.and_then(|b| b.verify(svc.roots.clone()));
     }
     state.trusted = Some(svc.clone());
+    remote::spawn(state.clone());
     let state = state.clone();
     tokio::spawn(async move {
         loop {
             if svc.tick(&state, now()).await.is_err() {
                 tracing::error!("dashboard certificate check failed")
             }
-            tokio::select! { _=svc.wake.notified()=>(),_=tokio::time::sleep(Duration::from_secs(1800))=>() }
+            tokio::select! { _=svc.wake.notified()=>(),_=tokio::time::sleep(Duration::from_secs(300))=>() }
         }
     });
 }
@@ -415,7 +453,9 @@ pub fn challenges(dir: &Path) -> Router {
     )
 }
 pub(crate) fn routes() -> Router<AppState> {
-    Router::new().route("/settings/certificate", get(read).put(update))
+    Router::new()
+        .route("/settings/certificate", get(read).put(update))
+        .merge(remote::routes())
 }
 fn service(state: &AppState) -> Result<&Service> {
     state
@@ -438,8 +478,39 @@ async fn read(State(state): State<AppState>, _: Admin) -> Result<Json<Value>> {
         .filter(|p| p.select(&p.name, now()).is_some());
     Ok(Json(
         json!({"domain":r.config.as_ref().map(|c|&c.domain),"method":r.config.as_ref().map(|c|&c.method),
+        "wildcard":r.config.as_ref().is_some_and(|c|c.wildcard),
+        "wildcardActive":active.is_some_and(|p|p.wildcard && r.config.as_ref().is_some_and(|c|c.wildcard && c.domain==p.name)),
+        "ddns":r.config.as_ref().is_some_and(|c|c.ddns),"dns":r.dns,
         "active":active.map(|p|&p.name),"expires":active.map(|p|p.until),"http":svc.http,"failed":r.failed,"busy":svc.work.try_lock().is_err(),"nextRetry":r.retry}),
     ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedDns {
+    domain: String,
+    method: String,
+    wildcard: bool,
+    ddns: bool,
+}
+impl SavedDns {
+    fn apply(self, record: &mut Record) -> Option<()> {
+        let c = record.config.as_mut()?;
+        if c.domain != self.domain || c.method != self.method || c.method == "http" {
+            return None;
+        }
+        if c.ddns != self.ddns {
+            record.dns = Default::default();
+        }
+        if c.wildcard != self.wildcard {
+            record.failed = false;
+            record.retry = 0;
+            record.warned = 0;
+        }
+        c.wildcard = self.wildcard;
+        c.ddns = self.ddns;
+        Some(())
+    }
 }
 
 async fn update(
@@ -459,21 +530,37 @@ async fn update(
     if body.len() > 4096 {
         return Err(bad());
     }
-    let config: Option<Config> = serde_json::from_slice(&body).map_err(|_| bad())?;
-    if config.as_ref().is_some_and(|c| !c.valid(svc.http)) {
-        return Err(bad());
-    }
     let lock = svc
         .work
         .try_lock()
         .map_err(|_| Error::bad_request("busy", "A certificate request is running."))?;
-    let mut r = Record::default();
-    let enabled = config.is_some();
-    if enabled {
-        r.active = svc.load(&state.sealer)?.active;
-        r.config = config;
+    let mut r = svc.load(&state.sealer)?;
+    if let Ok(options) = serde_json::from_slice::<SavedDns>(&body) {
+        options.apply(&mut r).ok_or_else(bad)?;
+    } else {
+        let config: Option<Config> = serde_json::from_slice(&body).map_err(|_| bad())?;
+        r = Record {
+            active: config.as_ref().and(r.active),
+            config,
+            ..Default::default()
+        };
     }
+    if r.config.as_ref().is_some_and(|c| !c.valid(svc.http)) {
+        return Err(bad());
+    }
+    let enabled = r.config.is_some();
+    let mut runtime = svc.remote.lock().await;
+    runtime.change_domain(&state, svc, r.config.as_ref())?;
     svc.save(&state.sealer, &r)?;
+    state
+        .certificates
+        .as_ref()
+        .expect("TLS service")
+        .apps
+        .write()
+        .expect("app routes")
+        .dashboard = r.config.as_ref().map(|c| c.domain.clone());
+    drop(runtime);
     if !enabled {
         *state
             .certificates
@@ -500,10 +587,61 @@ async fn update(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Default, Debug)]
+pub(crate) struct AppRoutes {
+    dashboard: Option<String>,
+    domains: std::collections::HashSet<String>,
+    ports: std::collections::HashMap<String, u16>,
+}
+impl Public {
+    pub(crate) fn browser_key(
+        &self,
+        certs: &serve::Certificates,
+        host: &str,
+    ) -> Option<Arc<CertifiedKey>> {
+        let host = host.to_ascii_lowercase();
+        if self.wildcard
+            && host
+                .split_once('.')
+                .is_some_and(|(_, parent)| parent == self.name)
+            && certs
+                .apps
+                .read()
+                .expect("app routes")
+                .ports
+                .contains_key(&host)
+        {
+            return self.select(&self.name, now());
+        }
+        self.select(&host, now())
+    }
+}
+
+// Keep the configured name available to pinned clients during private
+// certificate fallback. Reserved app domains can include retired names.
+pub(crate) fn dashboard_host(certs: &serve::Certificates, host: &str) -> bool {
+    certs.apps.read().expect("app routes").dashboard.as_deref() == Some(host)
+}
+
+pub(crate) fn app_port(certs: &serve::Certificates, host: &str) -> Option<Option<u16>> {
+    let public = certs.public.read().expect("certificate lock");
+    let routes = certs.apps.read().expect("app routes");
+    let (_, parent) = host.split_once('.')?;
+    if !routes.domains.contains(parent) && !public.as_ref().is_some_and(|p| p.name == parent) {
+        return None;
+    }
+    Some(
+        public
+            .as_ref()
+            .filter(|p| p.wildcard && p.name == parent && p.select(parent, now()).is_some())
+            .and_then(|_| routes.ports.get(host).copied()),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn config() -> Config {
+    pub(super) fn config() -> Config {
         Config {
             domain: "box.example.com".into(),
             email: "admin@example.com".into(),
@@ -512,7 +650,35 @@ mod tests {
             nameserver: String::new(),
             key_name: String::new(),
             accept_terms: true,
+            wildcard: false,
+            ddns: false,
         }
+    }
+    #[test]
+    fn dns_options_require_the_same_saved_provider_and_domain() {
+        let mut c = config();
+        c.wildcard = true;
+        assert!(!c.valid(true));
+        c.wildcard = false;
+        c.ddns = true;
+        assert!(!c.valid(true));
+        c.method = "cloudflare".into();
+        c.secret = "credential".into();
+        let mut r = Record {
+            config: Some(c),
+            ..Default::default()
+        };
+        let options = |domain: &str| SavedDns {
+            domain: domain.into(),
+            method: "cloudflare".into(),
+            wildcard: true,
+            ddns: true,
+        };
+        assert!(options("other.example.org").apply(&mut r).is_none());
+        options("box.example.com").apply(&mut r).unwrap();
+        let c = r.config.unwrap();
+        assert!(c.valid(false) && c.wildcard && c.ddns);
+        assert_eq!(c.secret, "credential");
     }
     #[test]
     fn only_a_single_public_hostname_and_configured_http() {
@@ -753,7 +919,54 @@ mod tests {
             c.secret = std::env::var(credential).unwrap();
             c.nameserver = "127.0.0.1:53".into();
             c.key_name = "acme.".into();
+            c.wildcard = true;
             let b = svc.issue(&c).await.expect("DNS-01 issuance");
+            let certs = &https.certificates;
+            *certs.public.write().unwrap() = b.verify(svc.roots.clone());
+            let host = format!("demo.{domain}");
+            let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = backend.local_addr().unwrap().port();
+            let web = Router::new().route("/api/v1/health", get(|| async { "app-response" }));
+            tokio::spawn(async move { axum::serve(backend, web).await.unwrap() });
+            assert!(
+                certs
+                    .public
+                    .read()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .browser_key(certs, &host)
+                    .is_none()
+            );
+            certs
+                .apps
+                .write()
+                .unwrap()
+                .ports
+                .insert(host.clone(), endpoint);
+            let request = |authority: String| {
+                let host = host.clone();
+                let connector = connector.clone();
+                async move {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                        .await
+                        .unwrap();
+                    let mut tls = connector
+                        .connect(ServerName::try_from(host).unwrap(), tcp)
+                        .await
+                        .unwrap();
+                    tls.write_all(format!("GET /api/v1/health HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+                    let mut out = String::new();
+                    let _ = tls.read_to_string(&mut out).await;
+                    out
+                }
+            };
+            assert!(request(host.clone()).await.contains("app-response"));
+            assert!(request(domain.into()).await.starts_with("HTTP/1.1 421"));
+            certs.apps.write().unwrap().ports.clear();
+            assert_eq!(app_port(certs, &host), Some(None));
+            println!("WILDCARD_PROXY_OK {method}");
             assert!(b.verify(svc.roots.clone()).is_some());
             println!("DNS_OK {method}");
         }

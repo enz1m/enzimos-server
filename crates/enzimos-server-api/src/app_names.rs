@@ -196,29 +196,122 @@ async fn announce(names: &AppNames, hosts: &HashMap<String, u16>) -> zbus::Resul
     Ok(())
 }
 
-/// The requested host name without a port, lowercase.
-fn requested_host(request: &Request) -> Option<String> {
-    let host = request.uri().host().map(str::to_owned).or_else(|| {
-        request
-            .headers()
-            .get(header::HOST)
-            .and_then(|h| h.to_str().ok())
-            .map(|h| {
-                h.rsplit_once(':')
-                    .filter(|(_, p)| p.parse::<u16>().is_ok())
-                    .map_or(h, |(n, _)| n)
-                    .to_owned()
-            })
-    })?;
-    Some(host.to_ascii_lowercase())
+fn authority(value: &axum::http::uri::Authority) -> Option<(String, u16)> {
+    let host = value.host();
+    let suffix = value.as_str().strip_prefix(host)?;
+    let port = if suffix.is_empty() {
+        443
+    } else {
+        suffix.strip_prefix(':')?.parse().ok()?
+    };
+    let name = if let Some(ip) = host.strip_prefix('[') {
+        ip.strip_suffix(']')?
+            .parse::<std::net::Ipv6Addr>()
+            .ok()?
+            .to_string()
+    } else {
+        host.to_ascii_lowercase()
+    };
+    (!name.is_empty()).then_some((name, port))
 }
 
-/// Sends requests for an app's name to the app; everything else goes on to
-/// the dashboard.
+// HTTP/2 :authority and absolute request targets must agree with any Host.
+fn requested_host(request: &Request) -> Option<String> {
+    let mut hosts = request.headers().get_all(header::HOST).iter();
+    let header = match hosts.next() {
+        Some(h) => Some(authority(&h.to_str().ok()?.parse().ok()?)?),
+        None => None,
+    };
+    if hosts.next().is_some() {
+        return None;
+    }
+    if let Some(uri) = request.uri().authority() {
+        let target = authority(uri)?;
+        if header.is_some_and(|h| h != target) {
+            return None;
+        }
+        return Some(target.0);
+    }
+    header.map(|h| h.0)
+}
+
 pub async fn route(State(state): State<AppState>, request: Request, next: Next) -> Response {
-    match requested_host(&request).and_then(|host| state.app_names.port(&host)) {
-        Some(port) => proxy(port, request).await,
-        None => next.run(request).await,
+    let refused = || {
+        (
+            StatusCode::MISDIRECTED_REQUEST,
+            "This address is not available on this server.",
+        )
+            .into_response()
+    };
+    let Some(host) = requested_host(&request) else {
+        // In-process callers may use a relative path without a transport.
+        if request.uri().authority().is_none()
+            && !request.headers().contains_key(header::HOST)
+            && request
+                .extensions()
+                .get::<crate::serve::ServerName>()
+                .is_none()
+            && request
+                .extensions()
+                .get::<ConnectInfo<std::net::SocketAddr>>()
+                .is_none()
+            && state.certificates.is_none()
+        {
+            return next.run(request).await;
+        }
+        return refused();
+    };
+    let sni = request
+        .extensions()
+        .get::<crate::serve::ServerName>()
+        .and_then(|s| s.0.as_deref());
+    if let Some(certs) = state.certificates.as_deref() {
+        let route = |h: &str| crate::trusted::app_port(certs, h);
+        let target = route(&host);
+        if target.is_some() || sni.and_then(route).is_some() {
+            if Some(host.as_str()) != sni
+                || request
+                    .extensions()
+                    .get::<crate::serve::PeerCertificate>()
+                    .is_some_and(|p| p.0.is_some())
+            {
+                return refused();
+            }
+            return match target.flatten() {
+                Some(port) => proxy(port, &host, request).await,
+                None => refused(),
+            };
+        }
+    }
+    match state.app_names.port(&host) {
+        Some(port) => {
+            // A public client must not bypass app grants by requesting a LAN alias.
+            if Some(host.as_str()) != sni
+                || !request
+                    .extensions()
+                    .get::<ConnectInfo<std::net::SocketAddr>>()
+                    .is_some_and(|c| crate::tls::is_private(c.0.ip().to_canonical()))
+            {
+                return refused();
+            }
+            proxy(port, &host, request).await
+        }
+        None => {
+            let dashboard = |name: &str| {
+                state
+                    .certificates
+                    .as_ref()
+                    .is_some_and(|c| c.dashboard_host(name))
+                    || matches!(name, "localhost" | "127.0.0.1" | "::1")
+                    || name.eq_ignore_ascii_case(&state.name())
+                    || name.eq_ignore_ascii_case(&state.reach().0)
+            };
+            // Pinned clients can use localhost SNI with a configured public Host.
+            if !dashboard(&host) || !sni.is_none_or(dashboard) {
+                return refused();
+            }
+            next.run(request).await
+        }
     }
 }
 
@@ -252,19 +345,53 @@ fn bad_gateway() -> Response {
         .into_response()
 }
 
-async fn proxy(port: u16, mut request: Request) -> Response {
+fn strip_dashboard_credentials(headers: &mut HeaderMap) {
+    headers.remove(enzimos_server_protocol::CSRF_HEADER);
+    let cookies: Vec<_> = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|field| {
+            let pairs = field
+                .as_bytes()
+                .split(|b| *b == b';')
+                .map(<[u8]>::trim_ascii)
+                .filter(|pair| {
+                    !pair.is_empty()
+                        && pair
+                            .split(|b| *b == b'=')
+                            .next()
+                            .unwrap_or_default()
+                            .trim_ascii()
+                            != crate::auth::COOKIE.as_bytes()
+                })
+                .collect::<Vec<_>>();
+            if pairs.is_empty() {
+                return None;
+            }
+            let mut value = HeaderValue::from_bytes(&pairs.join(&b"; "[..])).ok()?;
+            value.set_sensitive(true);
+            Some(value)
+        })
+        .collect();
+    headers.remove(header::COOKIE);
+    for value in cookies {
+        headers.append(header::COOKIE, value);
+    }
+}
+
+async fn proxy(port: u16, host: &str, mut request: Request) -> Response {
     let client = request
         .extensions()
         .get::<ConnectInfo<std::net::SocketAddr>>()
         .map(|c| c.0.ip().to_string());
-    let host = requested_host(&request).unwrap_or_default();
     let upgrading = request.headers().contains_key(header::UPGRADE);
     let client_upgrade = upgrading.then(|| hyper::upgrade::on(&mut request));
     let (mut parts, body) = request.into_parts();
+    strip_dashboard_credentials(&mut parts.headers);
     strip_hop_by_hop(&mut parts.headers, upgrading);
     parts.headers.insert(
         header::HOST,
-        HeaderValue::from_str(&host).unwrap_or(HeaderValue::from_static("localhost")),
+        HeaderValue::from_str(host).unwrap_or(HeaderValue::from_static("localhost")),
     );
     if let Some(client) = client.and_then(|c| HeaderValue::from_str(&c).ok()) {
         parts
@@ -275,7 +402,7 @@ async fn proxy(port: u16, mut request: Request) -> Response {
         HeaderName::from_static("x-forwarded-proto"),
         HeaderValue::from_static("https"),
     );
-    if let Ok(value) = HeaderValue::from_str(&host) {
+    if let Ok(value) = HeaderValue::from_str(host) {
         parts
             .headers
             .insert(HeaderName::from_static("x-forwarded-host"), value);
@@ -324,6 +451,31 @@ async fn proxy(port: u16, mut request: Request) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_ambiguous_authorities() {
+        let request = |hosts: &[&str]| {
+            let mut builder = axum::http::Request::builder().uri("https://tower.local/");
+            for h in hosts {
+                builder = builder.header(header::HOST, *h);
+            }
+            requested_host(&builder.body(Body::empty()).unwrap())
+        };
+        assert_eq!(request(&[]).as_deref(), Some("tower.local"));
+        assert_eq!(
+            request(&["Tower.local:443"]).as_deref(),
+            Some("tower.local")
+        );
+        for bad in [
+            "elsewhere.local",
+            "tower.local:444",
+            "tower.local:bad",
+            "user@tower.local",
+        ] {
+            assert_eq!(request(&[bad]), None);
+        }
+        assert_eq!(request(&["tower.local", "tower.local"]), None);
+    }
 
     #[test]
     fn hosts_from_addresses() {
