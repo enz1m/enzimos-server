@@ -30,7 +30,21 @@ struct Folder {
 }
 
 fn valid(name: &str) -> bool {
-    !matches!(name, "" | "." | "..") && !name.contains(['/', '\\', ':', '\0'])
+    !matches!(name, "" | "." | "..") && !name.contains(['/', '\0'])
+}
+
+// Escape the escape character too so different Linux names stay distinct.
+fn zip_name(path: &str) -> String {
+    let mut encoded = String::new();
+    for c in path.chars() {
+        if matches!(c, '%' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*') || c.is_ascii_control()
+        {
+            encoded.push_str(&format!("%{:02X}", c as u8));
+        } else {
+            encoded.push(c);
+        }
+    }
+    encoded
 }
 
 impl Folder {
@@ -45,12 +59,10 @@ impl Folder {
     }
 
     async fn response(self, path: String) -> Result<Response> {
-        let name = path
-            .rsplit('/')
-            .next()
-            .filter(|n| valid(n))
-            .ok_or_else(|| Error::bad_request("request-invalid", "Choose a folder"))?
-            .to_owned();
+        if !path.split('/').all(valid) {
+            return Err(Error::bad_request("request-invalid", "Choose a folder"));
+        }
+        let name = zip_name(path.rsplit('/').next().unwrap_or_default());
         let permit = DOWNLOADS.try_acquire().map_err(|_| Error::too_many(5))?;
         let first = self.page(&path, None).await?;
         let (tx, rx) = mpsc::channel(4);
@@ -96,7 +108,7 @@ impl Folder {
         let mut pending = vec![root.to_owned()];
         let mut first = Some(first);
         while let Some(folder) = pending.pop() {
-            zip.add_directory(&folder[prefix..], options)?;
+            zip.add_directory(zip_name(&folder[prefix..]), options)?;
             let mut cursor = None;
             loop {
                 if tx.is_closed() {
@@ -141,12 +153,13 @@ impl Folder {
                             ) {
                                 opts = opts.last_modified_time(date);
                             }
-                            zip.start_file(&path[prefix..], opts)?;
+                            zip.start_file(zip_name(&path[prefix..]), opts)?;
                             let mut file = std::fs::File::from(fd).take(size);
                             if io::copy(&mut file, &mut zip)? != size {
                                 return Err(io::ErrorKind::UnexpectedEof.into());
                             }
                         }
+                        Some("other") => continue,
                         _ => return Err(io::ErrorKind::InvalidData.into()),
                     }
                 }
@@ -209,9 +222,14 @@ mod tests {
                         Ok(json!({"entries":[{"kind":"file","name":"été.txt"}]}))
                     }
                     ("home/trip/empty", None) => Ok(json!({"entries":[]})),
-                    ("unsafe", None) => {
-                        Ok(json!({"entries":[{"kind":"file","name":"..\\escape"}]}))
-                    }
+                    ("a:b", None) => Ok(json!({"entries":[
+                        {"kind":"other","name":"link"},
+                        {"kind":"file","name":"x:y"},
+                        {"kind":"file","name":"x%3Ay"},
+                        {"kind":"file","name":"..\\escape"},
+                        {"kind":"other","name":"pipe"}
+                    ]})),
+                    ("unsafe", None) => Ok(json!({"entries":[{"kind":"file","name":"../escape"}]})),
                     ("changed", None) => Ok(json!({"entries":[{"kind":"file","name":"missing"}]})),
                     _ => Err(Error::forbidden("no access")),
                 }
@@ -231,7 +249,10 @@ mod tests {
                 if params["path"] == "changed/missing" {
                     return Err(Error::forbidden("access revoked"));
                 }
-                assert_eq!(params["path"], "home/trip/été.txt");
+                assert!(matches!(
+                    params["path"].as_str(),
+                    Some("home/trip/été.txt" | "a:b/x:y" | "a:b/x%3Ay" | "a:b/..\\escape")
+                ));
                 let mut file = tempfile::tempfile().unwrap();
                 file.write_all(b"holiday").unwrap();
                 std::io::Seek::rewind(&mut file).unwrap();
@@ -272,6 +293,26 @@ mod tests {
             .read_to_string(&mut text)
             .unwrap();
         assert_eq!(text, "holiday");
+    }
+
+    #[tokio::test]
+    async fn linux_names_stay_distinct_and_special_entries_are_skipped() {
+        let response = folder().response("a:b".into()).await.unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        assert_eq!(
+            zip.file_names()
+                .map(|name| name.unwrap())
+                .collect::<Vec<_>>(),
+            [
+                "a%3Ab/",
+                "a%3Ab/x%3Ay",
+                "a%3Ab/x%253Ay",
+                "a%3Ab/..%5Cescape"
+            ]
+        );
     }
 
     #[tokio::test]
