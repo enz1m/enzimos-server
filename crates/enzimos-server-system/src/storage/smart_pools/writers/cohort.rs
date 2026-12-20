@@ -731,15 +731,29 @@ impl Cohort {
             offline_generation(pool)? == observed,
             "loss during clean writer shutdown",
         )?;
-        let resume = if cohorts.len() == 1
-            && store.grant_epoch()? == cohorts[0].grant_epoch
-            && !closed_folders[0].1.is_empty()
+        let grant_epoch = store.grant_epoch()?;
+        let mut homes: BTreeMap<String, std::collections::BTreeSet<String>> = BTreeMap::new();
+        for (area, folders) in &closed_folders {
+            if !folders.is_empty() {
+                homes.entry(area.clone()).or_default().extend(folders.iter().cloned());
+            }
+        }
+        let resume = if !cohorts.is_empty()
+            && cohorts.iter().all(|c| c.grant_epoch == grant_epoch)
+            && !homes.is_empty()
         {
+            let (area, folders) = if homes.len() == 1 {
+                let (a, fs) = homes.iter().next().unwrap();
+                (a.clone(), fs.clone())
+            } else {
+                (String::new(), std::collections::BTreeSet::new())
+            };
             super::WriterResume::Clean {
                 revision: Box::new(closed),
-                area: closed_folders[0].0.clone(),
-                folders: closed_folders[0].1.clone(),
-                grant_epoch: cohorts[0].grant_epoch,
+                area,
+                folders,
+                homes,
+                grant_epoch,
             }
         } else {
             super::WriterResume::RenewalRequired {

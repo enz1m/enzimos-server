@@ -39,13 +39,31 @@ impl RenewalReason {
 pub enum WriterResume {
     Clean {
         revision: Box<Revision>,
+        #[serde(default)]
         area: String,
+        #[serde(default)]
         folders: BTreeSet<String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        homes: BTreeMap<String, BTreeSet<String>>,
         grant_epoch: u64,
     },
     RenewalRequired {
         reason: RenewalReason,
     },
+}
+
+fn clean_homes(
+    area: &str,
+    folders: &BTreeSet<String>,
+    homes: &BTreeMap<String, BTreeSet<String>>,
+) -> BTreeMap<String, BTreeSet<String>> {
+    if !homes.is_empty() {
+        homes.clone()
+    } else if !area.is_empty() {
+        BTreeMap::from([(area.to_owned(), folders.clone())])
+    } else {
+        BTreeMap::new()
+    }
 }
 
 fn resume_path(pool: &str) -> String {
@@ -1102,9 +1120,15 @@ impl Store {
                 revision: clean_rev,
                 area,
                 folders,
+                homes,
                 grant_epoch,
             }) => {
-                if *clean_rev != *revision || area != folder.area || !folders.contains(&folder.id) {
+                let allowed = clean_homes(&area, &folders, &homes);
+                if *clean_rev != *revision
+                    || !allowed
+                        .get(&folder.area)
+                        .is_some_and(|fs| fs.contains(&folder.id))
+                {
                     Some(RenewalReason::PoolChanged)
                 } else if self.grant_epoch().ok() != Some(grant_epoch) || !all_editors_issued {
                     Some(RenewalReason::AccessChanged)
@@ -1144,6 +1168,7 @@ impl Store {
             revision: clean_rev,
             area,
             folders,
+            homes,
             grant_epoch,
         }) = self.writer_resume(&pool)?
         else {
@@ -1161,99 +1186,135 @@ impl Store {
             record_renewal(&self.journal, &pool, RenewalReason::AccessChanged, false)?;
             return Ok((revision, layout));
         }
-        let Some(home) = layout.areas.iter().find(|a| a.fs_uuid == area) else {
-            record_renewal(&self.journal, &pool, RenewalReason::PoolChanged, false)?;
-            return Ok((revision, layout));
-        };
-        if !eligible(&layout, home) || folders.is_empty() {
+        let homes_map = clean_homes(&area, &folders, &homes);
+        if homes_map.is_empty() {
             record_renewal(&self.journal, &pool, RenewalReason::PoolChanged, false)?;
             return Ok((revision, layout));
         }
-        let mut live_folders = Vec::new();
-        for fid in &folders {
-            let Some(f) = layout
-                .folders
-                .iter()
-                .find(|f| f.id == *fid && f.retained_until.is_none() && f.area == area)
-            else {
+        let mut plan: Vec<(String, Vec<String>)> = Vec::with_capacity(homes_map.len());
+        for (home_area, fids) in &homes_map {
+            if !home_eligible(self, &pool, &layout, home_area) || fids.is_empty() {
                 record_renewal(&self.journal, &pool, RenewalReason::PoolChanged, false)?;
                 return Ok((revision, layout));
-            };
-            let edit_grants: Vec<_> = f.grants.iter().filter(|g| g.edit == Some(true)).collect();
-            if edit_grants.is_empty() {
-                record_renewal(&self.journal, &pool, RenewalReason::AccessChanged, false)?;
-                return Ok((revision, layout));
             }
-            for g in edit_grants {
-                let current = enabled
-                    .get(&g.account_uid)
-                    .map(|name| (g.account_uid.as_str(), name.as_str()));
-                if !self.permits(&f.id, g, current)? {
+            let mut live_folders = Vec::with_capacity(fids.len());
+            for fid in fids {
+                let Some(f) = layout
+                    .folders
+                    .iter()
+                    .find(|f| f.id == *fid && f.retained_until.is_none() && f.area == *home_area)
+                else {
+                    record_renewal(&self.journal, &pool, RenewalReason::PoolChanged, false)?;
+                    return Ok((revision, layout));
+                };
+                let edit_grants: Vec<_> =
+                    f.grants.iter().filter(|g| g.edit == Some(true)).collect();
+                if edit_grants.is_empty() {
                     record_renewal(&self.journal, &pool, RenewalReason::AccessChanged, false)?;
                     return Ok((revision, layout));
                 }
+                for g in edit_grants {
+                    let current = enabled
+                        .get(&g.account_uid)
+                        .map(|name| (g.account_uid.as_str(), name.as_str()));
+                    if !self.permits(&f.id, g, current)? {
+                        record_renewal(&self.journal, &pool, RenewalReason::AccessChanged, false)?;
+                        return Ok((revision, layout));
+                    }
+                }
+                live_folders.push(f.id.clone());
             }
-            live_folders.push(f.id.clone());
+            plan.push((home_area.clone(), live_folders));
         }
         let target = budget::Load::default().target()?;
-        let budget::Preparation::Ready(head) = self.prepare_writers(
-            &revision,
-            &area,
-            budget::Charge {
-                data: 0,
-                metadata: 4 << 20,
-                allocate: false,
-            },
-            target,
-            &Default::default(),
-        )?
-        else {
-            record_renewal(&self.journal, &pool, RenewalReason::PoolChanged, false)?;
-            return Ok((revision, layout));
-        };
-        let cohort = match self.begin_writers(&head, &area) {
-            Ok(c) => c,
-            Err(e) => {
-                tracing::warn!(%pool, %e, "automatic writer resume failed to open epoch");
-                record_renewal(&self.journal, &pool, RenewalReason::UncleanRestart, true)?;
-                return Ok((revision, layout));
-            }
-        };
-        let current_layout = match cohort.validate(self) {
-            Ok(l) => l,
-            Err(e) => {
-                tracing::warn!(%pool, %e, "automatic writer resume failed validation");
-                let _ = cohort.retire(self);
-                record_renewal(&self.journal, &pool, RenewalReason::UncleanRestart, true)?;
-                let super::Assembly::Ready { revision, layout } = self.reconcile(&pool)? else {
-                    return Err(e);
-                };
-                return Ok((revision, layout));
-            }
-        };
-        for fid in &live_folders {
-            let Some(f) = current_layout.folders.iter().find(|f| f.id == *fid) else {
-                let _ = cohort.retire(self);
+        let mut cur_rev = revision;
+        let mut cur_layout = layout;
+        let mut resumed_cohorts: Vec<std::sync::Arc<cohort::Cohort>> =
+            Vec::with_capacity(plan.len());
+        let mut total_folders = 0usize;
+        for (home_area, live_folders) in &plan {
+            let budget::Preparation::Ready(head) = self.prepare_writers(
+                &cur_rev,
+                home_area,
+                budget::Charge {
+                    data: 0,
+                    metadata: 4 << 20,
+                    allocate: false,
+                },
+                target,
+                &Default::default(),
+            )?
+            else {
+                for c in resumed_cohorts {
+                    let _ = c.retire(self);
+                }
                 record_renewal(&self.journal, &pool, RenewalReason::PoolChanged, false)?;
                 let super::Assembly::Ready { revision, layout } = self.reconcile(&pool)? else {
-                    return Err(invalid("folder missing during writer resume"));
+                    return Ok((cur_rev, cur_layout));
                 };
                 return Ok((revision, layout));
             };
-            if let Err(e) = cohort.prepare_folder(self, f) {
-                tracing::warn!(%pool, folder = %fid, %e, "automatic writer resume refused folder permissions");
-                let _ = cohort.retire(self);
-                record_renewal(&self.journal, &pool, RenewalReason::AccessChanged, false)?;
-                let super::Assembly::Ready { revision, layout } = self.reconcile(&pool)? else {
-                    return Err(e);
+            let cohort = match self.begin_writers(&head, home_area) {
+                Ok(c) => c,
+                Err(e) => {
+                    tracing::warn!(%pool, area = %home_area, %e, "automatic writer resume failed to open epoch");
+                    for c in resumed_cohorts {
+                        let _ = c.retire(self);
+                    }
+                    record_renewal(&self.journal, &pool, RenewalReason::UncleanRestart, true)?;
+                    let super::Assembly::Ready { revision, layout } = self.reconcile(&pool)? else {
+                        return Ok((cur_rev, cur_layout));
+                    };
+                    return Ok((revision, layout));
+                }
+            };
+            let current_layout = match cohort.validate(self) {
+                Ok(l) => l,
+                Err(e) => {
+                    tracing::warn!(%pool, area = %home_area, %e, "automatic writer resume failed validation");
+                    let _ = cohort.retire(self);
+                    for c in resumed_cohorts {
+                        let _ = c.retire(self);
+                    }
+                    record_renewal(&self.journal, &pool, RenewalReason::UncleanRestart, true)?;
+                    let super::Assembly::Ready { revision, layout } = self.reconcile(&pool)? else {
+                        return Err(e);
+                    };
+                    return Ok((revision, layout));
+                }
+            };
+            for fid in live_folders {
+                let Some(f) = current_layout.folders.iter().find(|f| f.id == *fid) else {
+                    let _ = cohort.retire(self);
+                    for c in resumed_cohorts {
+                        let _ = c.retire(self);
+                    }
+                    record_renewal(&self.journal, &pool, RenewalReason::PoolChanged, false)?;
+                    let super::Assembly::Ready { revision, layout } = self.reconcile(&pool)? else {
+                        return Err(invalid("folder missing during writer resume"));
+                    };
+                    return Ok((revision, layout));
                 };
-                return Ok((revision, layout));
+                if let Err(e) = cohort.prepare_folder(self, f) {
+                    tracing::warn!(%pool, folder = %fid, %e, "automatic writer resume refused folder permissions");
+                    let _ = cohort.retire(self);
+                    for c in resumed_cohorts {
+                        let _ = c.retire(self);
+                    }
+                    record_renewal(&self.journal, &pool, RenewalReason::AccessChanged, false)?;
+                    let super::Assembly::Ready { revision, layout } = self.reconcile(&pool)? else {
+                        return Err(e);
+                    };
+                    return Ok((revision, layout));
+                }
             }
+            cur_rev = cohort.head()?;
+            cur_layout = cohort.validate(self)?;
+            total_folders += live_folders.len();
+            resumed_cohorts.push(cohort);
         }
-        let resumed_head = cohort.head()?;
-        let resumed_layout = cohort.validate(self)?;
-        tracing::info!(%pool, folders = live_folders.len(), "resumed Smart SMB editing after clean restart");
-        Ok((resumed_head, resumed_layout))
+        tracing::info!(%pool, homes = resumed_cohorts.len(), folders = total_folders, "resumed Smart SMB editing after clean restart");
+        Ok((cur_rev, cur_layout))
     }
 }
 
@@ -1318,4 +1379,66 @@ pub(crate) fn cleanup_restore(
         });
     }
     Err(invalid("restore folder unavailable"))
+}
+
+#[test]
+fn writer_resume_clean_supports_multiple_homes_and_legacy_single_area() {
+    let rev = Revision {
+        pool: "pool-a".into(),
+        installation: "inst-1".into(),
+        generation: 7,
+        writer_epoch: 0,
+        grant_epoch: 3,
+        txid: "tx-7".into(),
+        parent: None,
+        digest: "a".repeat(64),
+        min_reader: 1,
+        min_writer: 1,
+    };
+    let legacy = serde_json::json!({
+        "state": "clean",
+        "revision": rev,
+        "area": "area-1",
+        "folders": ["f1", "f2"],
+        "grant_epoch": 3
+    });
+    let parsed: WriterResume = serde_json::from_value(legacy).unwrap();
+    let WriterResume::Clean {
+        area,
+        folders,
+        homes,
+        ..
+    } = parsed
+    else {
+        panic!("expected clean resume");
+    };
+    let map = clean_homes(&area, &folders, &homes);
+    assert_eq!(map.len(), 1);
+    assert!(map["area-1"].contains("f1"));
+    assert!(map["area-1"].contains("f2"));
+
+    let mut multi = BTreeMap::new();
+    multi.insert("area-4disk".into(), BTreeSet::from(["safe4".into()]));
+    multi.insert("area-3disk".into(), BTreeSet::from(["safe3".into()]));
+    multi.insert("area-2disk".into(), BTreeSet::from(["safe2".into()]));
+    multi.insert("fm-home".into(), BTreeSet::from(["fastapps".into()]));
+    let resume = WriterResume::Clean {
+        revision: Box::new(rev),
+        area: String::new(),
+        folders: BTreeSet::new(),
+        homes: multi.clone(),
+        grant_epoch: 5,
+    };
+    let roundtrip: WriterResume =
+        serde_json::from_str(&serde_json::to_string(&resume).unwrap()).unwrap();
+    let WriterResume::Clean {
+        area,
+        folders,
+        homes,
+        ..
+    } = roundtrip
+    else {
+        panic!("expected clean resume");
+    };
+    assert_eq!(clean_homes(&area, &folders, &homes), multi);
 }
