@@ -1,4 +1,6 @@
 <script lang="ts">
+  import LoadError from "./lib/LoadError.svelte";
+  import { pages, preload } from "./pages/routes";
   import {fixtureStorage} from "./demo-smart";
   import { untrack } from "svelte";
   import type { BootSecurity } from "./lib/api/generated/BootSecurity";
@@ -9,14 +11,9 @@
   import NotificationBell from "./lib/notifications/NotificationBell.svelte";
   import { createDemoNotificationsClient } from "./demo-notifications";
   import { AppShell, IconButton, Sidebar } from "./lib/ui";
-  import Login from "./pages/Login.svelte";
-  import Notifications from "./pages/Notifications.svelte";
-  import Overview, { type OverviewActivityItem } from "./pages/Overview.svelte";
+  import type { OverviewActivityItem } from "./pages/Overview.svelte";
   import type { HistoryRange, HistorySample } from "./lib/overview/telemetry";
-  import Setup from "./pages/Setup.svelte";
   import Workspace from "./pages/Workspace.svelte";
-  import Users from "./pages/Users.svelte";
-  import Files from "./pages/Files.svelte";
   import { demoFiles } from "./demo-files";
   import { agents as demoAgents } from "./demo-alerts";
   import { screenshotUrl } from "./lib/api/client";
@@ -28,10 +25,6 @@
   import { devices as demoDevices, linkPairing as demoLinkPairing, pairing as demoPairing } from "./demo-devices";
   import { rollbackPlan, unsupported, upToDate, updatePlan, updates as demoUpdates } from "./demo-updates";
   import { nearby as demoNearby, peers as demoPeers } from "./demo-servers";
-  import Servers from "./pages/Servers.svelte";
-  import Devices from "./pages/Devices.svelte";
-  import Settings from "./pages/Settings.svelte";
-  import Network from "./pages/Network.svelte";
   import {
     network as demoNetwork,
     networkAppAccess as demoNetworkAppAccess,
@@ -48,8 +41,6 @@
   import { demoSource } from "./demo-vms";
   import { makeBackupsDemo } from "./demo-backups";
   import { useSource } from "./lib/vms/source";
-  import Vms from "./pages/vms/Vms.svelte";
-  import SystemDevices from "./pages/vms/SystemDevices.svelte";
 
   let { screen }: { screen: string } = $props();
   const now = Math.floor(Date.now() / 1000);
@@ -345,22 +336,46 @@
 </script>
 
 {#if screen === "setup"}
-  <Setup code="4821-9930-1274" onsignedin={() => {}} />
+  {#await pages.setup()}
+    <p role="status">{t("loading")}</p>
+  {:then { default: Setup }}
+    <Setup code="4821-9930-1274" onsignedin={() => {}} />
+  {:catch}
+    <LoadError />
+  {/await}
 {:else if screen.startsWith("restore")}
-  <Setup
-    code="4821-9930-1274"
-    onsignedin={() => {}}
-    restoring
-    restorePreview={screen === "restore-check" ? { summary: restoreSummary } : screen === "restore-done" ? { summary: restoreSummary, report: restoreReport } : undefined}
-  />
+  {#await pages.setup()}
+    <p role="status">{t("loading")}</p>
+  {:then { default: Setup }}
+    <Setup
+      code="4821-9930-1274"
+      onsignedin={() => {}}
+      restoring
+      restorePreview={screen === "restore-check" ? { summary: restoreSummary } : screen === "restore-done" ? { summary: restoreSummary, report: restoreReport } : undefined}
+    />
+  {:catch}
+    <LoadError />
+  {/await}
 {:else if screen === "login"}
-  <Login server="tower" onsignedin={() => {}} />
+  {#await pages.login()}
+    <p role="status">{t("loading")}</p>
+  {:then { default: Login }}
+    <Login server="tower" onsignedin={() => {}} />
+  {:catch}
+    <LoadError />
+  {/await}
 {:else if screen === "code"}
-  <Login server="tower" pendingToken="demo" onsignedin={() => {}} />
+  {#await pages.login()}
+    <p role="status">{t("loading")}</p>
+  {:then { default: Login }}
+    <Login server="tower" pendingToken="demo" onsignedin={() => {}} />
+  {:catch}
+    <LoadError />
+  {/await}
 {:else}
   <AppShell route={page} flush={page === "shares" || (page === "users" && !member) || page === "pools" || page === "apps" || page === "vms" || page.startsWith("vm:") || page === "network" || page === "settings"} wide={page === "overview" || page === "notifications"}>
     {#snippet sidebar()}
-      <Sidebar title="tower" groups={navigation(!member)} bind:selected={page} />
+      <Sidebar {preload} title="tower" groups={navigation(!member)} bind:selected={page} />
     {/snippet}
     {#snippet trailing()}
       <NotificationBell
@@ -374,117 +389,177 @@
       <IconButton icon="log-out" label={t("sign-out")} />
     {/snippet}
     {#if page === "files"}
-      <Files api={demoFiles(screenshotUrl("immich", 0))} preview={initial === "files-preview" ? "preview" : initial === "files-snapshots" ? "snapshots" : initial === "files-delete" ? "delete" : undefined} />
+      {#await pages.files()}
+        <p role="status">{t("loading")}</p>
+      {:then { default: Files }}
+        <Files api={demoFiles(screenshotUrl("immich", 0))} preview={initial === "files-preview" ? "preview" : initial === "files-snapshots" ? "snapshots" : initial === "files-delete" ? "delete" : undefined} />
+      {:catch}
+        <LoadError />
+      {/await}
     {:else if member}
-      <Users account={{ ...accounts[1], sharePassword: initial !== "account" }} admin={false} onchanged={() => {}} preview={initial === "share-generated" ? "generated" : initial === "share-change" ? "change" : initial === "share-off" ? "off" : undefined} />
+      {#await pages.users()}
+        <p role="status">{t("loading")}</p>
+      {:then { default: Users }}
+        <Users account={{ ...accounts[1], sharePassword: initial !== "account" }} admin={false} onchanged={() => {}} preview={initial === "share-generated" ? "generated" : initial === "share-change" ? "change" : initial === "share-off" ? "off" : undefined} />
+      {:catch}
+        <LoadError />
+      {/await}
     {:else if page === "devices"}
-      <Devices admin server="tower" load={async () => (initial === "devices-setup" ? { ...demoDevices, backupsReady: false } : demoDevices)} loadStorage={async () => (initial === "devices-setup" ? storage : { ...storage, backups: "tank/backups" })} />
+      {#await pages.devices()}
+        <p role="status">{t("loading")}</p>
+      {:then { default: Devices }}
+        <Devices admin server="tower" load={async () => (initial === "devices-setup" ? { ...demoDevices, backupsReady: false } : demoDevices)} loadStorage={async () => (initial === "devices-setup" ? storage : { ...storage, backups: "tank/backups" })} />
+      {:catch}
+        <LoadError />
+      {/await}
     {:else if page === "servers"}
-      <Servers server="tower" load={async () => (initial === "servers-none" ? { ...demoPeers, peers: [] } : demoPeers)} loadNearby={async () => demoNearby} linkOpen={initial === "servers-link"} />
+      {#await pages.servers()}
+        <p role="status">{t("loading")}</p>
+      {:then { default: Servers }}
+        <Servers server="tower" load={async () => (initial === "servers-none" ? { ...demoPeers, peers: [] } : demoPeers)} loadNearby={async () => demoNearby} linkOpen={initial === "servers-link"} />
+      {:catch}
+        <LoadError />
+      {/await}
     {:else if page === "network"}
-      <Network
-        server="tower"
-        {stats}
-        load={async () => (initial === "network-pending" ? networkPending : demoNetwork)}
-        loadAppAccess={async () => demoNetworkAppAccess}
-        changeAccess={async () => {}}
-        setAppExposure={async () => {}}
-        loadCertificate={async () => demoNetworkCertificate}
-        saveCertificate={async () => {}}
-        loadHardware={async () => demoNetworkHardware}
-        changeHardware={async () => ({})}
-        loadTraffic={async () => demoNetworkTrafficHistory}
-        preview={initial === "network-address" ? "address" : initial === "network-bond" ? "bond" : initial === "network-rename" ? "rename" : initial === "network-renamed" ? "renamed" : initial === "network-share" ? "share" : undefined}
-        vpn={{
-          load: async () => (initial === "network-vpn-off" ? vpnOff : demoVpn),
-          addPeer: async () => vpnAdded,
-          preview: initial === "network-vpn-settings" ? { settings: true } : initial === "network-vpn-added" ? { added: vpnAdded } : undefined,
-        }}
-      />
+      {#await pages.network()}
+        <p role="status">{t("loading")}</p>
+      {:then { default: Network }}
+        <Network
+          server="tower"
+          {stats}
+          load={async () => (initial === "network-pending" ? networkPending : demoNetwork)}
+          loadAppAccess={async () => demoNetworkAppAccess}
+          changeAccess={async () => {}}
+          setAppExposure={async () => {}}
+          loadCertificate={async () => demoNetworkCertificate}
+          saveCertificate={async () => {}}
+          loadHardware={async () => demoNetworkHardware}
+          changeHardware={async () => ({})}
+          loadTraffic={async () => demoNetworkTrafficHistory}
+          preview={initial === "network-address" ? "address" : initial === "network-bond" ? "bond" : initial === "network-rename" ? "rename" : initial === "network-renamed" ? "renamed" : initial === "network-share" ? "share" : undefined}
+          vpn={{
+            load: async () => (initial === "network-vpn-off" ? vpnOff : demoVpn),
+            addPeer: async () => vpnAdded,
+            preview: initial === "network-vpn-settings" ? { settings: true } : initial === "network-vpn-added" ? { added: vpnAdded } : undefined,
+          }}
+        />
+      {:catch}
+        <LoadError />
+      {/await}
     {:else if page === "settings"}
-      <Settings
-        server="tower"
-        {stats}
-        load={async () => ({
-          timeZone: "Europe/Dublin",
-          timeZones: ["America/New_York", "Europe/Berlin", "Europe/Dublin", "UTC"],
-          bootSecurity: initial === "settings-boot-off" ? bootOff : bootOn,
-          lastConfigBackupAt: Math.floor(Date.now() / 1000) - 2 * 86400,
-          locale: "en",
-        })}
-        save={async () => {}}
-        saveLocale={async (locale) => ({ locale })}
-        renameServer={async (name) => ({ name, host: `${name}.local`, caPem: "-----BEGIN CERTIFICATE-----\nDEMO\n-----END CERTIFICATE-----\n" })}
-        loadApps={async () => ({ plainWebPorts: true })}
-        loadAi={async () => ({ available: true, models: ["qwen-32b", "whisper-base"] })}
-        loadHost={async () => demoSource().host()}
-        loadStorage={async () => storage}
-        loadUps={async () => (initial === "settings-ups-battery" ? upsOnBattery : initial === "settings-ups-testing" ? { ...demoUps, status: { ...demoUps.status!, testing: true } } : demoUps)}
-        saveUps={async (s) => ({ ...demoUps.settings, mode: s.mode as "off" | "usb" | "network", charge: s.charge, runtimeMinutes: s.runtimeMinutes, afterMinutes: s.afterMinutes, share: s.share, devices: s.devices })}
-        testUps={async () => ({ accepted: true })}
-        loadDevices={async () => demoDevices}
-        factoryResetPreview={async () => ({
-          erased: ["Accounts and sessions", "Notification channels", "Certificates and SSH keys", "Server settings"],
-          kept: ["Storage pool data and unlock keys", "Share definitions and app data"],
-          pools: ["tank"],
-          smartPools: ["tank"],
-          shares: ["media", "photos", "documents"],
-        })}
-        factoryResetApply={async () => ({ applied: true })}
-        updates={{
-          load: async () => ({
-            ...updateState,
-            lastCheck: updateState.lastCheck ? { ...updateState.lastCheck, sizeBytes: 318 * 1024 * 1024 } : undefined,
-          }),
-          check: async () => updateState,
-          saveSchedule: async (s) => s,
-          scheduleOnce: async (installAt) => ({ installAt }),
-          cancelOnce: async () => {},
-        }}
-        notifications={{ load: async () => demoAgents, preview: initial === "settings-agent" }}
-        powerSection={{ loadPower: async () => demoPower, preview: initial === "settings-ups", drives: initial === "settings-power" }}
-        configBackup={{ preview: initial === "settings-backup" }}
-        onnavigate={(next) => (page = next)}
-        initialTab={initial === "settings-reset" ? "backup" : initial === "settings-security" || initial === "settings-boot-off" ? "security" : initial === "settings-power" ? "power" : initial === "settings-alerts" || initial === "settings-add-agent" ? "alerts" : undefined}
-        initialSearch={initial === "settings-search" ? "reset" : ""}
-        initialArmReset={initial === "settings-reset"}
-        initialResetPreview={initial === "settings-reset" ? {
-          erased: ["Accounts and sessions", "Notification channels", "Certificates and SSH keys", "Server settings"],
-          kept: ["Storage pool data and unlock keys", "Share definitions and app data"],
-          pools: ["tank"],
-          smartPools: ["tank"],
-          shares: ["media", "photos", "documents"],
-        } : null}
-        initialAddAgent={initial === "settings-add-agent"}
-      />
+      {#await pages.settings()}
+        <p role="status">{t("loading")}</p>
+      {:then { default: Settings }}
+        <Settings
+          server="tower"
+          {stats}
+          load={async () => ({
+            timeZone: "Europe/Dublin",
+            timeZones: ["America/New_York", "Europe/Berlin", "Europe/Dublin", "UTC"],
+            bootSecurity: initial === "settings-boot-off" ? bootOff : bootOn,
+            lastConfigBackupAt: Math.floor(Date.now() / 1000) - 2 * 86400,
+            locale: "en",
+          })}
+          save={async () => {}}
+          saveLocale={async (locale) => ({ locale })}
+          renameServer={async (name) => ({ name, host: `${name}.local`, caPem: "-----BEGIN CERTIFICATE-----\nDEMO\n-----END CERTIFICATE-----\n" })}
+          loadApps={async () => ({ plainWebPorts: true })}
+          loadAi={async () => ({ available: true, models: ["qwen-32b", "whisper-base"] })}
+          loadHost={async () => demoSource().host()}
+          loadStorage={async () => storage}
+          loadUps={async () => (initial === "settings-ups-battery" ? upsOnBattery : initial === "settings-ups-testing" ? { ...demoUps, status: { ...demoUps.status!, testing: true } } : demoUps)}
+          saveUps={async (s) => ({ ...demoUps.settings, mode: s.mode as "off" | "usb" | "network", charge: s.charge, runtimeMinutes: s.runtimeMinutes, afterMinutes: s.afterMinutes, share: s.share, devices: s.devices })}
+          testUps={async () => ({ accepted: true })}
+          loadDevices={async () => demoDevices}
+          factoryResetPreview={async () => ({
+            erased: ["Accounts and sessions", "Notification channels", "Certificates and SSH keys", "Server settings"],
+            kept: ["Storage pool data and unlock keys", "Share definitions and app data"],
+            pools: ["tank"],
+            smartPools: ["tank"],
+            shares: ["media", "photos", "documents"],
+          })}
+          factoryResetApply={async () => ({ applied: true })}
+          updates={{
+            load: async () => ({
+              ...updateState,
+              lastCheck: updateState.lastCheck ? { ...updateState.lastCheck, sizeBytes: 318 * 1024 * 1024 } : undefined,
+            }),
+            check: async () => updateState,
+            saveSchedule: async (s) => s,
+            scheduleOnce: async (installAt) => ({ installAt }),
+            cancelOnce: async () => {},
+          }}
+          notifications={{ load: async () => demoAgents, preview: initial === "settings-agent" }}
+          powerSection={{ loadPower: async () => demoPower, preview: initial === "settings-ups", drives: initial === "settings-power" }}
+          configBackup={{ preview: initial === "settings-backup" }}
+          onnavigate={(next) => (page = next)}
+          initialTab={initial === "settings-reset" ? "backup" : initial === "settings-security" || initial === "settings-boot-off" ? "security" : initial === "settings-power" ? "power" : initial === "settings-alerts" || initial === "settings-add-agent" ? "alerts" : undefined}
+          initialSearch={initial === "settings-search" ? "reset" : ""}
+          initialArmReset={initial === "settings-reset"}
+          initialResetPreview={initial === "settings-reset" ? {
+            erased: ["Accounts and sessions", "Notification channels", "Certificates and SSH keys", "Server settings"],
+            kept: ["Storage pool data and unlock keys", "Share definitions and app data"],
+            pools: ["tank"],
+            smartPools: ["tank"],
+            shares: ["media", "photos", "documents"],
+          } : null}
+          initialAddAgent={initial === "settings-add-agent"}
+        />
+      {:catch}
+        <LoadError />
+      {/await}
     {:else if page === "vms" && vmScreen}
-      <Vms open={vmOpen} screen={vmTab} onnavigate={(next) => (page = next)} />
+      {#await pages.vms()}
+        <p role="status">{t("loading")}</p>
+      {:then { default: Vms }}
+        <Vms open={vmOpen} screen={vmTab} onnavigate={(next) => (page = next)} />
+      {:catch}
+        <LoadError />
+      {/await}
     {:else if page === "system-devices"}
-      <SystemDevices />
+      {#await pages["system-devices"]()}
+        <p role="status">{t("loading")}</p>
+      {:then { default: SystemDevices }}
+        <SystemDevices />
+      {:catch}
+        <LoadError />
+      {/await}
     {:else if page === "overview"}
-      <Overview
-        {stats}
-        {cpuHistory}
-        {networkHistory}
-        admin={!member}
-        loadDisks={async () => overviewDisks}
-        loadStorage={async () => overviewStorage}
-        loadApps={async () => demoApps.installed.map((a) => ({ id: a.id, name: a.name, status: a.status, webUrl: a.webUrl, hasIcon: a.hasIcon }))}
-        loadAppUsage={async () => demoAppUsage}
-        loadSensors={async () => demoSensors}
-        loadUps={async () => overviewUps}
-        loadHistory={async (w) => makeDemoHistory(w)}
-        appUpdates={demoAppUpdates}
-        activityOverride={demoActivity}
-        onnavigate={(next) => { poolTab = next === "disks" ? "disks" : "pools"; page = next === "disks" ? "pools" : next; }}
-      />
+      {#await pages.overview()}
+        <p role="status">{t("loading")}</p>
+      {:then { default: Overview }}
+        <Overview
+          {stats}
+          {cpuHistory}
+          {networkHistory}
+          admin={!member}
+          loadDisks={async () => overviewDisks}
+          loadStorage={async () => overviewStorage}
+          loadApps={async () => demoApps.installed.map((a) => ({ id: a.id, name: a.name, status: a.status, webUrl: a.webUrl, hasIcon: a.hasIcon }))}
+          loadAppUsage={async () => demoAppUsage}
+          loadSensors={async () => demoSensors}
+          loadUps={async () => overviewUps}
+          loadHistory={async (w) => makeDemoHistory(w)}
+          appUpdates={demoAppUpdates}
+          activityOverride={demoActivity}
+          onnavigate={(next) => { poolTab = next === "disks" ? "disks" : "pools"; page = next === "disks" ? "pools" : next; }}
+        />
+      {:catch}
+        <LoadError />
+      {/await}
     {:else if page === "notifications"}
-      <Notifications
-        refreshSignal={notifRefresh}
-        client={demoNotificationsClient}
-        onchanged={() => notifRefresh++}
-        onnavigate={(next) => { poolTab = next === "disks" ? "disks" : "pools"; page = next === "disks" ? "pools" : next; }}
-      />
+      {#await pages.notifications()}
+        <p role="status">{t("loading")}</p>
+      {:then { default: Notifications }}
+        <Notifications
+          refreshSignal={notifRefresh}
+          client={demoNotificationsClient}
+          onchanged={() => notifRefresh++}
+          onnavigate={(next) => { poolTab = next === "disks" ? "disks" : "pools"; page = next === "disks" ? "pools" : next; }}
+        />
+      {:catch}
+        <LoadError />
+      {/await}
     {:else}
       <Workspace {page} account={demoAccounts[0]} {poolTab} {poolPreview} {diskPreview} {backupsDemo} server="tower" loadStorage={async () => demoStorage} loadAccounts={async () => demoAccounts} loadSnapshots={async () => snapshots} loadSettings={async () => ({ timeZone: "Europe/Dublin", timeZones: ["America/New_York", "Europe/Dublin", "UTC"], bootSecurity: initial === "settings-boot-off" ? bootOff : bootOn })} showApp={initial === "app-details" ? (new URLSearchParams(location.search).get("app") ?? "immich") : undefined} installApp={initial === "app-install" ? (new URLSearchParams(location.search).get("app") ?? "immich") : undefined} manageApp={initial === "app-manage" ? "jellyfin" : undefined} openUser={initial === "user-dialog" ? "ben" : undefined} openShare={initial === "nfs-share" ? "media" : initial === "tm-share" ? "photos" : undefined} loadApps={async () => (initial === "app-review" ? { ...demoApps, installed: [] } : demoApps)} loadAppDetails={async (id) => { const found = demoApps.catalogue.find((a) => a.id === id); return found && id !== "immich" ? { id: found.id, name: found.name, version: found.version, description: found.summary, homepage: `https://${found.id}.org`, permissions: found.permissions, webPort: 8080, gpuAvailable: true, coralAvailable: false, screenshots: 0 } : immichDetails; }} loadAppLogs={async (id) => ({ logs: `[2026-12-20 06:41:02] INFO ${id}: listening on port 8096\n[2026-12-20 06:44:18] INFO ${id}: library scan completed in 1.4s\n[2026-12-20 06:58:10] INFO ${id}: healthcheck ok (200)` })} loadAppHistory={demoAppHistory} showRestoreFailure={initial === "apps-restore-failed" ? "navidrome" : undefined} loadRestore={async () => (initial === "apps-restored" || initial === "apps-restore-failed" ? { phase: "finished", apps: { audiobookshelf: "queued", navidrome: "failed: command-failed: docker compose pull: lookup ghcr.io: no such host", jellyfin: "running" } } : null)} onnavigate={(next) => { page = next; }} />
     {/if}

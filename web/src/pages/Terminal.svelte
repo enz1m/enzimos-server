@@ -3,7 +3,6 @@
   import { onMount } from "svelte";
   import { api } from "../lib/api/client";
   import { Button, Badge } from "../lib/ui";
-  import "@xterm/xterm/css/xterm.css";
   let { id, root, close }: { id: string; root: boolean; close: () => void } = $props();
   let host: HTMLDivElement;
   let error = $state("");
@@ -23,7 +22,7 @@
       end();
     }
     async function setup() {
-      const [{Terminal}, {FitAddon}] = await Promise.all([import("@xterm/xterm"), import("@xterm/addon-fit")]);
+      const { Terminal, FitAddon } = await import("../lib/xterm");
       if (ended) return;
       const term = new Terminal({ scrollback: 500, fontSize: 14, linkHandler: {activate() {}} });
       const fit = new FitAddon();

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import LoadError from "./lib/LoadError.svelte";
+  import { pages, preload } from "./pages/routes";
   import { onMount } from "svelte";
   import { api, setCsrfToken } from "./lib/api/client";
   import type { Session } from "./lib/api/generated/Session";
@@ -6,21 +8,10 @@
   import NotificationBell from "./lib/notifications/NotificationBell.svelte";
   import { setLocale, t } from "./lib/i18n";
   import { AppShell, AuthCard, Button, IconButton, Sidebar, Toasts, showToast, type SidebarGroup } from "./lib/ui";
-  import Access from "./lib/settings/Access.svelte";
-  import Login from "./pages/Login.svelte";
-  import Notifications from "./pages/Notifications.svelte";
-  import Overview from "./pages/Overview.svelte";
-  import Setup from "./pages/Setup.svelte";
   import Workspace from "./pages/Workspace.svelte";
-  import Users from "./pages/Users.svelte";
-  import Files from "./pages/Files.svelte";
   import { navigation } from "./lib/storage/navigation";
   import type { PendingPairing } from "./lib/api/generated/PendingPairing";
   import PairingCode from "./lib/devices/PairingCode.svelte";
-  import Devices from "./pages/Devices.svelte";
-  import Servers from "./pages/Servers.svelte";
-  import Network from "./pages/Network.svelte";
-  import Automation from "./pages/Automation.svelte";
 
   type View = { kind: "loading" } | { kind: "unreachable" } | { kind: "setup" } | { kind: "login" } | { kind: "app" };
   let view = $state<View>({ kind: "loading" });
@@ -74,6 +65,7 @@
   async function start() {
     view = { kind: "loading" };
     try {
+      preload(page);
       const health = await api.health();
       server = health.hostname;
       if (health.setupRequired) {
@@ -154,9 +146,21 @@
 </script>
 
 {#if view.kind === "setup"}
-  <Setup code={setupFromConsole} onsignedin={signedIn} onrestored={() => (view = { kind: "login" })} />
+  {#await pages.setup()}
+    <p class="center" role="status">{t("loading")}</p>
+  {:then { default: Setup }}
+    <Setup code={setupFromConsole} onsignedin={signedIn} onrestored={() => (view = { kind: "login" })} />
+  {:catch}
+    <LoadError />
+  {/await}
 {:else if view.kind === "login"}
-  <Login server={server || location.hostname} onsignedin={signedIn} />
+  {#await pages.login()}
+    <p class="center" role="status">{t("loading")}</p>
+  {:then { default: Login }}
+    <Login server={server || location.hostname} onsignedin={signedIn} />
+  {:catch}
+    <LoadError />
+  {/await}
 {:else if view.kind === "unreachable"}
   <AuthCard title={t("error-unreachable")} intro={t("startup-retry-hint")}>
     <Button variant="primary" onclick={start}>{t("startup-retry")}</Button>
@@ -165,29 +169,83 @@
   <p class="center" role="status">{t("loading")}</p>
 {:else if view.kind === "app" && session}
   <AppShell route={page} flush={page === "shares" || (page === "users" && admin) || page === "pools" || page === "apps" || page === "vms" || page.startsWith("vm:") || page === "network" || page === "settings"} wide={page === "overview" || page === "notifications"}>
-    {#snippet sidebar()}<Sidebar title={server || t("app-name")} {groups} bind:selected={page} />{/snippet}
+    {#snippet sidebar()}<Sidebar {preload} title={server || t("app-name")} {groups} bind:selected={page} />{/snippet}
     {#snippet trailing()}
       <NotificationBell onnavigate={go} refreshSignal={notifRefresh} onchanged={() => notifRefresh++} />
       <span class="account">{session?.account.name}</span>
       <IconButton icon="log-out" label={t("sign-out")} onclick={signOut} />
     {/snippet}
     {#if page === "overview"}
-      <Overview {stats} {cpuHistory} {networkHistory} {admin} onnavigate={go} />
+      {#await pages.overview()}
+        <p role="status">{t("loading")}</p>
+      {:then { default: Overview }}
+        <Overview {stats} {cpuHistory} {networkHistory} {admin} onnavigate={go} />
+      {:catch}
+        <LoadError />
+      {/await}
     {:else if page === "notifications"}
-      <Notifications refreshSignal={notifRefresh} onnavigate={go} onchanged={() => notifRefresh++} />
+      {#await pages.notifications()}
+        <p role="status">{t("loading")}</p>
+      {:then { default: Notifications }}
+        <Notifications refreshSignal={notifRefresh} onnavigate={go} onchanged={() => notifRefresh++} />
+      {:catch}
+        <LoadError />
+      {/await}
     {:else if page === "devices"}
-      <Devices admin={session.account.role === "admin"} {server} version={devicesVersion} />
+      {#await pages.devices()}
+        <p role="status">{t("loading")}</p>
+      {:then { default: Devices }}
+        <Devices admin={session.account.role === "admin"} {server} version={devicesVersion} />
+      {:catch}
+        <LoadError />
+      {/await}
     {:else if page === "automation" && admin}
-      <Automation />
+      {#await pages.automation()}
+        <p role="status">{t("loading")}</p>
+      {:then { default: Automation }}
+        <Automation />
+      {:catch}
+        <LoadError />
+      {/await}
     {:else if page === "network" && admin}
-      <Network {server} {stats} onnavigate={go} />
+      {#await pages.network()}
+        <p role="status">{t("loading")}</p>
+      {:then { default: Network }}
+        <Network {server} {stats} onnavigate={go} />
+      {:catch}
+        <LoadError />
+      {/await}
     {:else if page === "servers" && admin}
-      <Servers {server} version={devicesVersion} />
+      {#await pages.servers()}
+        <p role="status">{t("loading")}</p>
+      {:then { default: Servers }}
+        <Servers {server} version={devicesVersion} />
+      {:catch}
+        <LoadError />
+      {/await}
     {:else if page === "files"}
-      <Files initialShare={fileTarget?.share} initialSnapshot={fileTarget?.snapshot} />
+      {#await pages.files()}
+        <p role="status">{t("loading")}</p>
+      {:then { default: Files }}
+        <Files initialShare={fileTarget?.share} initialSnapshot={fileTarget?.snapshot} />
+      {:catch}
+        <LoadError />
+      {/await}
     {:else if page === "users" && !admin}
-      <Users account={session.account} admin={false} onchanged={refreshSession} />
-      <Access admin={false} />
+      {#await pages.users()}
+        <p role="status">{t("loading")}</p>
+      {:then { default: Users }}
+        <Users account={session.account} admin={false} onchanged={refreshSession} />
+      {:catch}
+        <LoadError />
+      {/await}
+      {#await import("./lib/settings/Access.svelte")}
+        <p role="status">{t("loading")}</p>
+      {:then { default: Access }}
+        <Access admin={false} />
+      {:catch}
+        <LoadError />
+      {/await}
     {:else if admin}
       <Workspace browse={(share,snapshot)=>{fileTarget={share,snapshot};go("files")}} {page} account={session.account} {server} {stats} onnavigate={go} onaccount={refreshSession} bind:poolTab />
     {/if}

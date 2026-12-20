@@ -6,8 +6,22 @@
   let {
     title,
     groups,
+    preload,
     selected = $bindable(),
-  }: { title: string; groups: SidebarGroup[]; selected: string } = $props();
+  }: { title: string; groups: SidebarGroup[]; selected: string; preload?: (page: string) => void } = $props();
+
+  $effect(() => {
+    const next = groups.flatMap((group) => group.items).find((item) => item.id !== selected);
+    if (!next || !preload || !window.requestIdleCallback) return;
+    let idle: number | undefined;
+    const delay = window.setTimeout(() => {
+      idle = window.requestIdleCallback(() => preload?.(next.id));
+    }, 1500);
+    return () => {
+      clearTimeout(delay);
+      if (idle !== undefined) window.cancelIdleCallback(idle);
+    };
+  });
 </script>
 
 <nav class="sidebar" aria-label={title}>
@@ -25,6 +39,8 @@
             type="button"
             class:selected={selected === item.id}
             aria-current={selected === item.id ? "page" : undefined}
+            onpointerenter={() => preload?.(item.id)}
+            onfocus={() => preload?.(item.id)}
             onclick={() => (selected = item.id)}
           >
             <Icon name={item.icon} size={16} />

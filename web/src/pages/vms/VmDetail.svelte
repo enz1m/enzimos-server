@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LoadError from "../../lib/LoadError.svelte";
   // Right-hand inspector for one virtual machine: header actions, underline
   // tabs, live resource sparklines, compact icon-prefixed overview cards,
   // interactive VNC console, hardware, snapshots, backups, settings and logs.
@@ -13,8 +14,6 @@
   import { t } from "../../lib/i18n";
   import { Badge, Button, Dialog, Icon, Row, Section, Select, showToast } from "../../lib/ui";
   import Backups from "../../lib/vms/Backups.svelte";
-  import Console from "../../lib/vms/Console.svelte";
-  import Graphs from "../../lib/vms/Graphs.svelte";
   import Hardware from "../../lib/vms/Hardware.svelte";
   import { stateLabel } from "../../lib/vms/labels";
   import Snapshots from "../../lib/vms/Snapshots.svelte";
@@ -366,12 +365,18 @@
 
   {#if tab === "overview"}
     {#if running}
-      <Graphs
-        {name}
-        {running}
-        vcpus={vcpuTotal}
-        balloon={details.config.memory.balloon}
-      />
+      {#await import("../../lib/vms/Graphs.svelte")}
+        <p class="loading" role="status">{t("loading")}</p>
+      {:then { default: Graphs }}
+        <Graphs
+          {name}
+          {running}
+          vcpus={vcpuTotal}
+          balloon={details.config.memory.balloon}
+        />
+      {:catch}
+        <LoadError />
+      {/await}
     {:else if !details.config.template}
       <div class="stopped-banner">
         <div class="stopped-copy">
@@ -520,7 +525,15 @@
       </section>
     </div>
   {:else if tab === "console"}
-    {#key `${details.state}:${consoleTransport}`}<Console {name} running={details.state === "running"} initialTransport={consoleTransport} />{/key}
+    {#key `${details.state}:${consoleTransport}`}
+      {#await import("../../lib/vms/Console.svelte")}
+        <p class="loading" role="status">{t("loading")}</p>
+      {:then { default: Console }}
+        <Console {name} running={details.state === "running"} initialTransport={consoleTransport} />
+      {:catch}
+        <LoadError />
+      {/await}
+    {/key}
   {:else if tab === "hardware"}
     <Hardware {details} {host} {library} onchanged={changed} />
   {:else if tab === "snapshots"}

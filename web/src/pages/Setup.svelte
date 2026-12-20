@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LoadError from "../lib/LoadError.svelte";
   import { USER_NAME } from "../lib/account/users";
   import { setupCode } from "../lib/account/setup";
   import { ApiFailure, api, type RestoreReport, type RestoreSummary } from "../lib/api/client";
@@ -7,7 +8,6 @@
   import { t } from "../lib/i18n";
   import { browserTimeZone, browserTimeZones, zoneLabel } from "../lib/timezones";
   import { AuthCard, Button, SelectField, TextField } from "../lib/ui";
-  import RestoreSetup from "./RestoreSetup.svelte";
 
   let {
     code: initialCode = "",
@@ -82,7 +82,13 @@
 </script>
 
 {#if restore}
-  <RestoreSetup bind:code oncancel={() => (restore = false)} {onrestored} preview={restorePreview} />
+  {#await import("./RestoreSetup.svelte")}
+    <p role="status">{t("loading")}</p>
+  {:then { default: RestoreSetup }}
+    <RestoreSetup bind:code oncancel={() => (restore = false)} {onrestored} preview={restorePreview} />
+  {:catch}
+    <LoadError />
+  {/await}
 {:else}
 <AuthCard title={t("setup-title")} intro={t("setup-intro")}>
   <form onsubmit={submit}>

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import LoadError from "../lib/LoadError.svelte";
+  import { pages, preload } from "./routes";
   import { untrack } from "svelte";
   // The administrator pages that need the storage overview or the account
   // list, loaded when shown and again after every change.
@@ -10,18 +12,10 @@
   import { describe } from "../lib/errors";
   import { t } from "../lib/i18n";
   import { Button, Row, Section } from "../lib/ui";
-  import Import from "./storage/Import.svelte";
-  import Pools from "./storage/Pools.svelte";
-  import Shares from "./storage/Shares.svelte";
-  import Backups, { type BackupsDemoData } from "./Backups.svelte";
-  import Settings from "./Settings.svelte";
-  import Apps from "./apps/Apps.svelte";
+  import type { BackupsDemoData } from "./Backups.svelte";
   import type { AppsOverview } from "../lib/api/generated/AppsOverview";
   import type { AppDetails } from "../lib/api/generated/AppDetails";
-  import Users from "./Users.svelte";
   import type { ServerSettings } from "../lib/api/generated/ServerSettings";
-  import Vms from "./vms/Vms.svelte";
-  import SystemDevices from "./vms/SystemDevices.svelte";
 
   let {
     page,
@@ -126,6 +120,7 @@
   }
   $effect(() => {
     if (page === "settings" || page === "system-devices" || page === "vms" || page.startsWith("vm:")) return;
+    preload(page);
     refresh();
     return cancelRefresh;
   });
@@ -136,11 +131,29 @@
 </script>
 
 {#if page === "settings"}
-  <Settings load={loadSettings} {server} {stats} {onnavigate} />
+  {#await pages.settings()}
+    <p class="loading" role="status">{t("loading")}</p>
+  {:then { default: Settings }}
+    <Settings load={loadSettings} {server} {stats} {onnavigate} />
+  {:catch}
+    <LoadError />
+  {/await}
 {:else if page === "vms" || page.startsWith("vm:")}
-  <Vms open={page.startsWith("vm:") ? page.slice(3) : undefined} {onnavigate} />
+  {#await pages.vms()}
+    <p class="loading" role="status">{t("loading")}</p>
+  {:then { default: Vms }}
+    <Vms open={page.startsWith("vm:") ? page.slice(3) : undefined} {onnavigate} />
+  {:catch}
+    <LoadError />
+  {/await}
 {:else if page === "system-devices"}
-  <SystemDevices />
+  {#await pages["system-devices"]()}
+    <p class="loading" role="status">{t("loading")}</p>
+  {:then { default: SystemDevices }}
+    <SystemDevices />
+  {:catch}
+    <LoadError />
+  {/await}
 {:else if error && !storage}
   <Section>
     <Row icon="triangle-alert" title={t("storage-unavailable")} subtitle={error}>
@@ -148,12 +161,24 @@
     </Row>
   </Section>
 {:else if page === "users"}
-  <Users {account} admin {accounts} shares={storage?.shares ?? []} onchanged={() => { refresh(); onaccount?.(); }} open={openUser} />
+  {#await pages.users()}
+    <p class="loading" role="status">{t("loading")}</p>
+  {:then { default: Users }}
+    <Users {account} admin {accounts} shares={storage?.shares ?? []} onchanged={() => { refresh(); onaccount?.(); }} open={openUser} />
+  {:catch}
+    <LoadError />
+  {/await}
 {:else if !storage}
   <p class="loading">{t("loading")}</p>
 {:else if page === "apps" || page === "app-store"}
   {#if apps}
-    <Apps mode={page === "app-store" ? "store" : "installed"} {apps} {storage} onchanged={(fresh) => { refresh(); refreshApps(fresh); }} loadDetails={loadAppDetails} loadLogs={loadAppLogs} loadHistory={loadAppHistory} {loadRestore} {showRestoreFailure} show={showApp} installId={installApp} manageId={manageApp} {onnavigate} />
+    {#await pages.apps()}
+      <p class="loading" role="status">{t("loading")}</p>
+    {:then { default: Apps }}
+      <Apps mode={page === "app-store" ? "store" : "installed"} {apps} {storage} onchanged={(fresh) => { refresh(); refreshApps(fresh); }} loadDetails={loadAppDetails} loadLogs={loadAppLogs} loadHistory={loadAppHistory} {loadRestore} {showRestoreFailure} show={showApp} installId={installApp} manageId={manageApp} {onnavigate} />
+    {:catch}
+      <LoadError />
+    {/await}
   {:else if appsError}
     <Section>
       <Row icon="triangle-alert" title={t("catalogue-unavailable")} subtitle={appsError}>
@@ -164,13 +189,37 @@
     <p class="loading">{t("loading")}</p>
   {/if}
 {:else if page === "pools"}
-  <Pools openShares={onnavigate ? () => onnavigate?.("shares") : undefined} {storage} {accounts} {loadStorage} onchanged={refresh} bind:tab={poolTab} preview={poolPreview} openDisk={diskPreview} />
+  {#await pages.pools()}
+    <p class="loading" role="status">{t("loading")}</p>
+  {:then { default: Pools }}
+    <Pools openShares={onnavigate ? () => onnavigate?.("shares") : undefined} {storage} {accounts} {loadStorage} onchanged={refresh} bind:tab={poolTab} preview={poolPreview} openDisk={diskPreview} />
+  {:catch}
+    <LoadError />
+  {/await}
 {:else if page === "shares"}
-  <Shares openPools={onnavigate?()=>{poolTab="pools";onnavigate?.("pools")}:undefined} {storage} {accounts} {server} onchanged={refresh} open={openShare} />
+  {#await pages.shares()}
+    <p class="loading" role="status">{t("loading")}</p>
+  {:then { default: Shares }}
+    <Shares openPools={onnavigate?()=>{poolTab="pools";onnavigate?.("pools")}:undefined} {storage} {accounts} {server} onchanged={refresh} open={openShare} />
+  {:catch}
+    <LoadError />
+  {/await}
 {:else if page === "import"}
-  <Import {storage} account={me} onchanged={refresh} />
+  {#await pages.import()}
+    <p class="loading" role="status">{t("loading")}</p>
+  {:then { default: Import }}
+    <Import {storage} account={me} onchanged={refresh} />
+  {:catch}
+    <LoadError />
+  {/await}
 {:else if page === "snapshots" || page === "backups"}
-  <Backups {browse} {storage} onchanged={refresh} {loadSnapshots} demoData={backupsDemo} />
+  {#await pages.snapshots()}
+    <p class="loading" role="status">{t("loading")}</p>
+  {:then { default: Backups }}
+    <Backups {browse} {storage} onchanged={refresh} {loadSnapshots} demoData={backupsDemo} />
+  {:catch}
+    <LoadError />
+  {/await}
 {/if}
 
 <style>

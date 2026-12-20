@@ -1,9 +1,10 @@
 <script lang="ts">
+  import LoadError from "../lib/LoadError.svelte";
   import { onMount, untrack } from "svelte";
   import { api, files, type FileEntry, type FileSnapshot, type SnapshotWithSize } from "../lib/api/client";
   import type { Peer } from "../lib/api/generated/Peer";
   import type { StorageOverview } from "../lib/api/generated/StorageOverview";
-  import ManageDialogs, { type CloudPreset, type ManageKind } from "../lib/backups/ManageDialogs.svelte";
+  import type { CloudPreset, ManageKind } from "../lib/backups/ManageDialogs.svelte";
   import {
     appDisplayName,
     buildTimeline,
@@ -23,10 +24,11 @@
     type ReplicationInventory,
     type SmartFolderSnapshots,
   } from "../lib/backups/model";
-  import RestoreDialog, { type RestoreTarget } from "../lib/backups/RestoreDialog.svelte";
+  import type { RestoreTarget } from "../lib/backups/RestoreDialog.svelte";
   import Timeline from "../lib/backups/Timeline.svelte";
   import { describe } from "../lib/errors";
   import { bytes } from "../lib/format";
+  import { t } from "../lib/i18n";
   import type { Source } from "../lib/settings/cloudRestore";
   import { status as parseSmartPools } from "../lib/storage/smart";
   import { Badge, Button, Icon, TextField, showToast } from "../lib/ui";
@@ -87,6 +89,13 @@
   let restoreTarget = $state<RestoreTarget | null>(null);
   let manageOpen = $state<ManageKind>(null);
   let cloudPreset = $state<CloudPreset | null>(null);
+  // Keep dialogs mounted after first use so native close and focus restoration run.
+  let restoreLoaded = $state(false);
+  let manageLoaded = $state(false);
+  $effect(() => {
+    if (restoreOpen) restoreLoaded = true;
+    if (manageOpen) manageLoaded = true;
+  });
 
   // Inline cloud credential fix state (uses update-credentials — no passwords needed!)
   let fixAccess = $state("");
@@ -852,47 +861,61 @@
   </div>
 </div>
 
-<!-- On-demand Restore Studio Dialog -->
-<RestoreDialog
-  bind:open={restoreOpen}
-  initial={restoreTarget}
-  {storage}
-  {datasetSnapshots}
-  {smartFolders}
-  {appInventory}
-  {appPoints}
-  {appNames}
-  {cloudStatus}
-  bind:cloudSnapshots
-  {cloudSources}
-  {replication}
-  {peers}
-  browseInFiles={browse}
-  onchanged={() => {
-    onchanged();
-    void loadAll();
-  }}
-  demoCloudEntries={demoData?.demoCloudEntries}
-  demoLocalEntries={demoData?.demoLocalEntries}
-/>
+{#if restoreLoaded}
+  {#await import("../lib/backups/RestoreDialog.svelte")}
+    <p role="status">{t("loading")}</p>
+  {:then { default: RestoreDialog }}
+    <RestoreDialog
+      bind:open={restoreOpen}
+      initial={restoreTarget}
+      {storage}
+      {datasetSnapshots}
+      {smartFolders}
+      {appInventory}
+      {appPoints}
+      {appNames}
+      {cloudStatus}
+      bind:cloudSnapshots
+      {cloudSources}
+      {replication}
+      {peers}
+      browseInFiles={browse}
+      onchanged={() => {
+        onchanged();
+        void loadAll();
+      }}
+      demoCloudEntries={demoData?.demoCloudEntries}
+      demoLocalEntries={demoData?.demoLocalEntries}
+    />
+  {:catch}
+    <LoadError />
+  {/await}
+{/if}
 
-<!-- Rarely-used schedule/config dialogs behind a click -->
-<ManageDialogs
-  bind:active={manageOpen}
-  {cloudPreset}
-  {storage}
-  {datasetSnapshots}
-  {smartFolders}
-  {cloudStatus}
-  {cloudSources}
-  {appInventory}
-  {appNames}
-  {peers}
-  onchanged={() => {
-    onchanged();
-    void loadAll();
-  }}
-/>
+{#if manageLoaded}
+  {#await import("../lib/backups/ManageDialogs.svelte")}
+    <p role="status">{t("loading")}</p>
+  {:then { default: ManageDialogs }}
+    <ManageDialogs
+      bind:active={manageOpen}
+      {cloudPreset}
+      {storage}
+      {datasetSnapshots}
+      {smartFolders}
+      {cloudStatus}
+      {cloudSources}
+      {appInventory}
+      {appNames}
+      {peers}
+      onchanged={() => {
+        onchanged();
+        void loadAll();
+      }}
+    />
+  {:catch}
+    <LoadError />
+  {/await}
+{/if}
 
 <style>
   .backups-page {

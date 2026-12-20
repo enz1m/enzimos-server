@@ -2,7 +2,6 @@
   // Interactive VM console: graphical VNC (noVNC) and raw serial port (xterm.js).
   // Both obtain a single-use ticket from POST /api/v1/vms/{name}/console and
   // connect over the dashboard's same-origin WebSocket relay.
-  import "@xterm/xterm/css/xterm.css";
   import { untrack } from "svelte";
   import { describe } from "../errors";
   import { t } from "../i18n";
@@ -82,10 +81,7 @@
     try {
       const { ticket } = await source.consoleTicket(name);
       if (seq !== connectSeq) return;
-      const [{ Terminal }, { FitAddon }] = await Promise.all([
-        import("@xterm/xterm"),
-        import("@xterm/addon-fit"),
-      ]);
+      const { Terminal, FitAddon } = await import("../xterm");
       if (seq !== connectSeq || !serialHost) return;
 
       serialHost.innerHTML = "";
