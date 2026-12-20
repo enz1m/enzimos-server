@@ -95,8 +95,8 @@ impl Journal {
         Ok(journal)
     }
 
-    /// Only the dispatcher can wait here, before granting a permit. It
-    /// holds neither the queue nor the gate. Short status reads must not
+    /// Dispatch and shutdown can wait here before taking any gate or home
+    /// mutex. Short status reads must not
     /// abort an in-progress client upload. Recheck the mount after waiting.
     pub(super) fn for_dispatch(mount: IntentMount) -> Result<Self> {
         let journal = Self::pin(mount, false)?;

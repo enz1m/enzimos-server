@@ -586,7 +586,9 @@ pub(in super::super) fn watch(j: Option<&Journal>) -> Result<()> {
 }
 
 pub(in super::super) fn shutdown(mount: IntentMount) -> Result<()> {
-    let j = Journal::open(mount)?;
+    // No home mutex is held here. Allow a short status read or withdrawal
+    // to finish, then revalidate the pinned mount before closing sessions.
+    let j = Journal::for_dispatch(mount)?;
     for ((pool, _), h) in snapshot() {
         let mut s = h.lock().map_err(unavailable)?;
         let Some(set) = s.set.clone() else { continue };
