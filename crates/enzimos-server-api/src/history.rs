@@ -102,6 +102,9 @@ pub async fn hardware(
         Some("send") => Some("wake-send"),
         Some("wol") => Some("wake-configure"),
         Some("wifi") => Some("wifi-connect"),
+        Some("wifi-radio") => Some("wifi-radio"),
+        Some("wifi-disconnect") => Some("wifi-disconnect"),
+        Some("wifi-scan") => None,
         _ => return Err(invalid()),
     };
     let result = state.system.call(Call::Hardware(CloudRequest(v))).await;

@@ -9,6 +9,8 @@ pub(super) fn routes() -> Router<AppState> {
 #[derive(Default, Serialize, Deserialize, Clone)]
 struct Policy {
     enabled: bool,
+    #[serde(default, rename = "controlUrl")]
+    control: Option<String>,
     public: BTreeMap<String, Grant>,
     tailnet: BTreeMap<String, Grant>,
 }
@@ -19,6 +21,16 @@ struct Grant {
     domain: String,
 }
 impl Policy {
+    fn dir(&self, svc: &Service) -> PathBuf {
+        use sha2::{Digest, Sha256};
+        match &self.control {
+            None => svc.dir.join("tailscale"),
+            Some(url) => svc.dir.join(format!(
+                "tailnet-{}",
+                &format!("{:x}", Sha256::digest(url.as_bytes()))[..32]
+            )),
+        }
+    }
     fn load(svc: &Service) -> Result<Self> {
         match fs::read(svc.dir.join("app-access.json")) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(Error::internal),
@@ -82,6 +94,7 @@ async fn inventory(state: &AppState) -> Result<Vec<App>> {
 #[derive(Default)]
 pub(super) struct Runtime {
     daemon: Option<Child>,
+    cached: Option<(std::time::Instant, Value)>,
     serving: BTreeMap<u16, Child>,
 }
 fn running(child: &mut Child) -> bool {
@@ -110,20 +123,83 @@ async fn status(dir: &Path) -> Option<Value> {
     .ok()?;
     serde_json::from_slice(&out.stdout).ok()
 }
-fn login_url(node: &Value) -> Option<&str> {
+const DEFAULT_CONTROL: &str = "https://login.tailscale.com";
+
+fn control_origin(raw: &str) -> Result<Option<String>> {
+    let bad = || {
+        Error::bad_request(
+            "request-invalid",
+            "Choose an HTTPS control server without credentials, path, query or fragment.",
+        )
+    };
+    let url = url::Url::parse(raw).map_err(|_| bad())?;
+    if !raw.starts_with("https://")
+        || raw.chars().any(|c| c.is_whitespace() || c == '\\')
+        || raw[8..]
+            .strip_suffix('/')
+            .unwrap_or(&raw[8..])
+            .contains(['/', '@'])
+        || !matches!(url.host(), Some(url::Host::Ipv4(_) | url::Host::Ipv6(_)))
+            && !url.domain().is_some_and(dns_name)
+        || url.port() == Some(0)
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(bad());
+    }
+    let origin = url.origin().ascii_serialization();
+    Ok((origin != DEFAULT_CONTROL).then_some(origin))
+}
+
+fn login_url<'a>(node: &'a Value, control: Option<&str>) -> Option<&'a str> {
     let raw = node["AuthURL"].as_str()?;
     let url = url::Url::parse(raw).ok()?;
-    #[cfg(test)]
-    if raw.starts_with("https://127.0.0.1:8080/register/") {
-        return Some(raw);
-    }
     (url.scheme() == "https"
-        && url.host_str() == Some("login.tailscale.com")
+        && url.origin().ascii_serialization() == control.unwrap_or(DEFAULT_CONTROL)
         && url.username().is_empty()
         && url.password().is_none())
     .then_some(raw)
 }
+
+fn peers(node: &Value) -> (usize, Vec<Value>) {
+    let Some(map) = node["Peer"].as_object() else {
+        return (0, vec![]);
+    };
+    let mut list = Vec::new();
+    for online in [true, false] {
+        for peer in map
+            .values()
+            .filter(|p| (p["Online"] == true) == online)
+            .take(12 - list.len())
+        {
+            let name = peer["HostName"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| peer["DNSName"].as_str())
+                .unwrap_or_default()
+                .trim_end_matches('.');
+            let seen = peer["LastSeen"]
+                .as_str()
+                .filter(|t| !t.starts_with("0001-"));
+            list.push(
+                json!({"name":name,"os":peer["OS"].as_str(),"online":online,"lastSeen":seen}),
+            );
+        }
+    }
+    (map.len(), list)
+}
+
 impl Runtime {
+    async fn cached_status(&mut self, dir: &Path) -> Value {
+        if let Some((at, node)) = &self.cached
+            && at.elapsed() < Duration::from_secs(5)
+        {
+            return node.clone();
+        }
+        let node = status(dir).await.unwrap_or_default();
+        self.cached = Some((std::time::Instant::now(), node.clone()));
+        node
+    }
     fn change_routes(
         state: &AppState,
         domain: Option<&str>,
@@ -162,7 +238,7 @@ impl Runtime {
         }
         Ok(())
     }
-    fn start(&mut self, dir: &Path) -> Result<()> {
+    fn start(&mut self, dir: &Path, control: Option<&str>) -> Result<()> {
         if self.daemon.as_mut().is_some_and(running) {
             return Ok(());
         }
@@ -175,16 +251,19 @@ impl Runtime {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        #[cfg(test)]
-        cmd.env("TS_CONTROL_URL", "https://127.0.0.1:8080");
+        self.cached = None;
+        if let Some(url) = control {
+            cmd.env("TS_CONTROL_URL", url);
+        }
         self.daemon = Some(cmd.spawn().map_err(Error::internal)?);
         Ok(())
     }
-    async fn connect(&mut self, dir: &Path) -> Result<()> {
+    async fn connect(&mut self, dir: &Path, control: Option<&str>) -> Result<()> {
         self.stop().await;
-        self.start(dir)
+        self.start(dir, control)
     }
     async fn stop(&mut self) {
+        self.cached = None;
         self.serving.clear();
         if let Some(mut child) = self.daemon.take() {
             let _ = child.kill().await;
@@ -203,15 +282,7 @@ impl Runtime {
         }
         for &port in ports {
             if let std::collections::btree_map::Entry::Vacant(slot) = self.serving.entry(port) {
-                let child = cli(dir)
-                    .args([
-                        "serve",
-                        "--yes",
-                        &format!("--tcp={port}"),
-                        &format!("tcp://127.0.0.1:{port}"),
-                    ])
-                    .spawn()
-                    .map_err(Error::internal)?;
+                let child = spawn_serve(dir, port)?;
                 slot.insert(child);
             }
         }
@@ -226,7 +297,7 @@ impl Runtime {
     ) -> Result<Value> {
         let c = svc.load(&state.sealer)?.config.filter(|c| c.wildcard);
         let domain = c.as_ref().map(|c| c.domain.as_str());
-        let dir = svc.dir.join("tailscale");
+        let dir = policy.dir(svc);
         let before = policy.public.len() + policy.tailnet.len();
         policy.public.retain(|id, g| {
             domain == Some(&g.domain)
@@ -254,11 +325,11 @@ impl Runtime {
                 "public": public, "tailnet": private
             }));
         }
-        Self::change_routes(state, domain, ports);
+
         let mut node = Value::Null;
         if policy.enabled {
-            self.start(&dir)?;
-            node = status(&dir).await.unwrap_or_default();
+            self.start(&dir, policy.control.as_deref())?;
+            node = self.cached_status(&dir).await;
             if node["BackendState"] != "Running" {
                 tail.clear()
             }
@@ -269,12 +340,15 @@ impl Runtime {
         if before != policy.public.len() + policy.tailnet.len() {
             policy.save(svc)?
         }
-        let login = login_url(&node);
+        Self::change_routes(state, domain, ports);
+        let login = login_url(&node, policy.control.as_deref());
+        let (count, peers) = peers(&node);
         let qr = login.and_then(|url| crate::auth::qr_svg(url).ok());
         Ok(json!({
             "apps": rows, "domain": domain, "enabled": policy.enabled,
             "status": node["BackendState"], "ip": node["TailscaleIPs"][0],
-            "login": login, "qr": qr
+            "login": login, "qr": qr,"peerCount":count,"peers":peers,
+            "controlUrl":policy.control.as_deref().unwrap_or(DEFAULT_CONTROL)
         }))
     }
 }
@@ -313,12 +387,78 @@ pub(super) fn spawn(state: AppState) {
 async fn read(State(state): State<AppState>, _: Admin) -> Result<Json<Value>> {
     reconcile(&state, true).await.map(Json)
 }
-#[derive(Deserialize)]
-struct Change {
-    action: String,
-    app: Option<String>,
-    enabled: bool,
+fn spawn_serve(dir: &Path, port: u16) -> Result<Child> {
+    cli(dir)
+        .args([
+            "serve",
+            "--yes",
+            &format!("--tcp={port}"),
+            &format!("tcp://127.0.0.1:{port}"),
+        ])
+        .spawn()
+        .map_err(Error::internal)
 }
+
+async fn ready(dir: &Path, port: u16, child: &mut Child) -> Result<()> {
+    let key = port.to_string();
+    let target = format!("127.0.0.1:{port}");
+    let wait = async {
+        while running(child) {
+            let out = cli(dir)
+                .args(["serve", "status", "--json"])
+                .stdout(Stdio::piped())
+                .output()
+                .await
+                .map_err(Error::internal)?;
+            if out.status.success()
+                && let Ok(v) = serde_json::from_slice::<Value>(&out.stdout)
+                && v["Foreground"].as_object().is_some_and(|sessions| {
+                    sessions
+                        .values()
+                        .any(|session| session["TCP"][&key]["TCPForward"] == target)
+                })
+            {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Err(Error::internal("tailnet listener failed"))
+    };
+    tokio::time::timeout(Duration::from_secs(4), wait)
+        .await
+        .map_err(|_| Error::internal("tailnet listener timeout"))?
+}
+
+#[derive(Deserialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Exposure {
+    Home,
+    Tailnet,
+    Public,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "lowercase")]
+enum Change {
+    Tailscale {
+        enabled: bool,
+        #[serde(rename = "controlUrl")]
+        control: Option<String>,
+    },
+    Exposure {
+        app: String,
+        exposure: Exposure,
+    },
+    Public {
+        app: String,
+        enabled: bool,
+    },
+    Tailnet {
+        app: String,
+        enabled: bool,
+    },
+}
+
 async fn update(
     State(state): State<AppState>,
     Admin(admin): Admin,
@@ -328,96 +468,132 @@ async fn update(
     let svc = service(&state)?;
     let mut runtime = svc.remote.lock().await;
     let mut policy = Policy::load(svc)?;
-    let dir = svc.dir.join("tailscale");
+    let dir = policy.dir(svc);
     let bad = || {
         Error::bad_request(
             "request-invalid",
             "Choose a running web app and enable its access method first.",
         )
     };
-    match change.action.as_str() {
-        "tailscale" => {
-            if change.enabled
-                && policy.enabled
-                && status(&dir)
-                    .await
-                    .is_some_and(|n| n["BackendState"] == "Running")
-            {
-                return Err(bad());
-            }
-            policy.enabled = change.enabled;
-            if !change.enabled {
+    let enabled = match change {
+        Change::Tailscale { enabled, control } => {
+            if enabled {
+                let origin = control
+                    .as_deref()
+                    .map(control_origin)
+                    .transpose()?
+                    .unwrap_or_else(|| policy.control.clone());
+                if policy.enabled
+                    && (origin != policy.control
+                        || status(&dir)
+                            .await
+                            .is_some_and(|n| n["BackendState"] == "Running"))
+                {
+                    return Err(bad());
+                }
+                policy.control = origin;
+                runtime
+                    .connect(&policy.dir(svc), policy.control.as_deref())
+                    .await?;
+            } else {
                 policy.tailnet.clear();
             }
+            policy.enabled = enabled;
+            if let Err(e) = policy.save(svc) {
+                if enabled {
+                    runtime.stop().await;
+                }
+                return Err(e);
+            }
+            if !enabled {
+                runtime.serving.clear();
+                let _ =
+                    tokio::time::timeout(Duration::from_secs(4), cli(&dir).arg("logout").status())
+                        .await;
+                runtime.stop().await;
+            }
+            enabled
         }
-        "public" | "tailnet" => {
-            let id = change.app.as_ref().ok_or_else(bad)?;
-            let public = change.action == "public";
-            let map = if public {
-                &mut policy.public
-            } else {
-                &mut policy.tailnet
+        action => {
+            let (id, public, tailnet) = match action {
+                Change::Exposure { app, exposure } => (
+                    app,
+                    Some(exposure == Exposure::Public),
+                    Some(exposure == Exposure::Tailnet),
+                ),
+                Change::Public { app, enabled } => (app, Some(enabled), None),
+                Change::Tailnet { app, enabled } => (app, None, Some(enabled)),
+                _ => unreachable!(),
             };
-            if change.enabled {
-                let domain = if public {
-                    svc.load(&state.sealer)?
-                        .config
-                        .filter(|c| c.wildcard)
-                        .ok_or_else(bad)?
-                        .domain
-                } else if policy.enabled
-                    && status(&dir)
-                        .await
-                        .is_some_and(|n| n["BackendState"] == "Running")
-                {
-                    String::new()
-                } else {
-                    return Err(bad());
-                };
+            let enabled = public == Some(true) || tailnet == Some(true);
+            let old_port = policy.tailnet.get(&id).map(|g| g.port);
+            if public == Some(false) {
+                policy.public.remove(&id);
+            }
+            if tailnet == Some(false) {
+                policy.tailnet.remove(&id);
+            }
+            let mut staged = None;
+            if enabled {
                 let app = inventory(&state)
                     .await?
                     .into_iter()
-                    .find(|a| a.id == *id && a.running)
+                    .find(|a| a.id == id && a.running)
                     .ok_or_else(bad)?;
-                map.insert(id.clone(), app.grant(&domain));
-            } else {
-                map.remove(id);
+                if public == Some(true) {
+                    let domain = svc
+                        .load(&state.sealer)?
+                        .config
+                        .filter(|c| c.wildcard)
+                        .ok_or_else(bad)?
+                        .domain;
+                    policy.public.insert(id.clone(), app.grant(&domain));
+                } else {
+                    if !policy.enabled
+                        || !status(&dir)
+                            .await
+                            .is_some_and(|n| n["BackendState"] == "Running")
+                    {
+                        return Err(bad());
+                    }
+                    if !runtime.serving.get_mut(&app.port).is_some_and(running) {
+                        let mut child = spawn_serve(&dir, app.port)?;
+                        ready(&dir, app.port, &mut child).await?;
+                        staged = Some((app.port, child));
+                    }
+                    policy.tailnet.insert(id.clone(), app.grant(""));
+                }
             }
+            // A staged foreground listener dies on drop if the single policy write fails.
+            policy.save(svc)?;
+            if let Some((port, child)) = staged {
+                runtime.serving.insert(port, child);
+            }
+            if let Some(port) = old_port
+                && !policy.tailnet.values().any(|g| g.port == port)
+            {
+                runtime.serving.remove(&port);
+            }
+            if public.is_some()
+                && let Some(certs) = state.certificates.as_ref()
+            {
+                let mut routes = certs.apps.write().expect("app routes");
+                routes
+                    .ports
+                    .retain(|name, _| !name.split_once('.').is_some_and(|(label, _)| label == id));
+                if let Some(g) = policy.public.get(&id) {
+                    routes.domains.insert(g.domain.clone());
+                    routes.ports.insert(format!("{id}.{}", g.domain), g.port);
+                }
+            }
+            enabled
         }
-        _ => return Err(bad()),
-    }
-    policy.save(svc)?;
-    if !change.enabled
-        && change.action == "public"
-        && let Some(certs) = state.certificates.as_ref()
-    {
-        let mut routes = certs.apps.write().expect("app routes");
-        routes.ports.retain(|name, _| {
-            name.split_once('.')
-                .is_some_and(|(id, _)| policy.public.contains_key(id))
-        });
-    }
-    if !change.enabled && change.action == "tailnet" {
-        runtime
-            .serving
-            .retain(|port, _| policy.tailnet.values().any(|g| g.port == *port));
-    }
-    if change.action == "tailscale" {
-        if change.enabled {
-            runtime.connect(&dir).await?
-        } else {
-            runtime.serving.clear();
-            let _ = tokio::time::timeout(Duration::from_secs(4), cli(&dir).arg("logout").status())
-                .await;
-            runtime.stop().await;
-        }
-    }
+    };
     drop(runtime);
-    let _ = reconcile(&state, true).await?;
     audit(
         &state,
         Some(admin.account.name),
-        if change.enabled {
+        if enabled {
             "app-access-enable"
         } else {
             "app-access-disable"
@@ -432,6 +608,44 @@ async fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn login_is_bound_to_the_selected_origin() {
+        for raw in [
+            "http://ctrl.example",
+            "https://user@ctrl.example",
+            "https://bad_host",
+            "https://ctrl.example/path",
+            "https://ctrl.example?key=secret",
+            "https://ctrl.example:0",
+            "https:///ctrl.example",
+        ] {
+            assert!(control_origin(raw).is_err());
+        }
+        let custom = control_origin("https://CTRL.example:8443/").unwrap();
+        let node = json!({"AuthURL":"https://ctrl.example:8443/register/a"});
+        assert!(login_url(&node, custom.as_deref()).is_some());
+        assert!(login_url(&node, None).is_none());
+        assert!(login_url(&node, Some("https://ctrl.example")).is_none());
+        assert_eq!(control_origin(DEFAULT_CONTROL).unwrap(), None);
+    }
+
+    #[test]
+    fn peer_summary_limits_fields_and_prioritizes_online_devices() {
+        let mut node = json!({"Peer":{}});
+        for i in 0..15 {
+            node["Peer"][i.to_string()] =
+                json!({"HostName":"away","Online":false,"LastSeen":"0001-01-01T00:00:00Z"});
+        }
+        node["Peer"]["z"] =
+            json!({"DNSName":"desk.example.","OS":"linux","Online":true,"Key":"private"});
+        let (count, rows) = peers(&node);
+        assert_eq!((count, rows.len()), (16, 12));
+        assert_eq!(
+            rows[0],
+            json!({"name":"desk.example","os":"linux","online":true,"lastSeen":null})
+        );
+        assert!(rows[1]["lastSeen"].is_null());
+    }
     #[tokio::test]
     async fn public_grants_require_admin_csrf_and_current_inventory() {
         use crate::{auth::COOKIE, store};
@@ -498,6 +712,35 @@ mod tests {
             Policy::load(&svc).unwrap().public["demo"].domain,
             "box.example.com"
         );
+        let expose = |mode: &str| {
+            let req = Request::post("/api/v1/settings/app-access")
+                .header("Cookie", format!("{COOKIE}=owner"))
+                .header("X-CSRF-Token", "csrf")
+                .header("Content-Type", "application/json")
+                .body(Body::from(
+                    json!({"action":"exposure","app":"demo","exposure":mode}).to_string(),
+                ))
+                .unwrap();
+            let router = crate::router(state.clone());
+            async move { router.oneshot(req).await.unwrap().status() }
+        };
+        assert_eq!(expose("tailnet").await, 400);
+        assert!(Policy::load(&svc).unwrap().public.contains_key("demo"));
+        let mut policy = Policy::load(&svc).unwrap();
+        policy
+            .tailnet
+            .insert("demo".into(), policy.public.remove("demo").unwrap());
+        policy.save(&svc).unwrap();
+        let blocked = svc.dir.join("app-access.tmp");
+        fs::create_dir(&blocked).unwrap();
+        assert_eq!(expose("public").await, 500);
+        assert!(Policy::load(&svc).unwrap().tailnet.contains_key("demo"));
+        fs::remove_dir(blocked).unwrap();
+        assert_eq!(expose("public").await, 204);
+        let policy = Policy::load(&svc).unwrap();
+        assert!(policy.public.contains_key("demo") && policy.tailnet.is_empty());
+        assert_eq!(expose("home").await, 204);
+        assert!(Policy::load(&svc).unwrap().public.is_empty());
         assert_eq!(change("owner", "csrf", "demo", false).await, 204);
         assert!(Policy::load(&svc).unwrap().public.is_empty());
         assert_eq!(change("owner", "csrf", "demo", true).await, 204);
@@ -522,7 +765,11 @@ mod tests {
             .unwrap();
         assert!(Policy::load(&svc).unwrap().tailnet.is_empty());
         assert!(
-            login_url(&json!({"AuthURL":"https://login.tailscale.com.evil.example/a"})).is_none()
+            login_url(
+                &json!({"AuthURL":"https://login.tailscale.com.evil.example/a"}),
+                None
+            )
+            .is_none()
         );
     }
     #[tokio::test]
@@ -531,7 +778,9 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let dir = d.path().join("ts");
         let mut rt = Runtime::default();
-        rt.connect(&dir).await.unwrap();
+        rt.connect(&dir, Some("https://127.0.0.1:8080"))
+            .await
+            .unwrap();
         async fn register(dir: &Path) -> Value {
             let wait = |expected: &'static str| {
                 let dir = dir.to_owned();
@@ -539,7 +788,8 @@ mod tests {
                     for _ in 0..80 {
                         if let Some(node) = status(&dir).await
                             && node["BackendState"] == expected
-                            && (expected != "NeedsLogin" || login_url(&node).is_some())
+                            && (expected != "NeedsLogin"
+                                || login_url(&node, Some("https://127.0.0.1:8080")).is_some())
                         {
                             return node;
                         }
@@ -549,7 +799,7 @@ mod tests {
                 }
             };
             let node = wait("NeedsLogin").await;
-            let url = login_url(&node).unwrap();
+            let url = login_url(&node, Some("https://127.0.0.1:8080")).unwrap();
             assert!(crate::auth::qr_svg(url).is_ok());
             let id = url.rsplit('/').next().unwrap();
             assert!(
@@ -579,7 +829,9 @@ mod tests {
         let ip = node["TailscaleIPs"][0].as_str().unwrap();
         let other = d.path().join("peer");
         let mut peer = Runtime::default();
-        peer.connect(&other).await.unwrap();
+        peer.connect(&other, Some("https://127.0.0.1:8080"))
+            .await
+            .unwrap();
         register(&other).await;
         let backend = tokio::net::TcpListener::bind("127.0.0.1:18443")
             .await

@@ -7,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::Mutex,
+    time::{Duration, Instant},
 };
 type Result<T> = std::result::Result<T, &'static str>;
 const POLICY: &str = "/sys/devices/system/cpu/cpufreq";
@@ -190,6 +191,76 @@ fn interfaces() -> (Vec<String>, Vec<Value>) {
     }
     (wifi, wired)
 }
+fn networks(list: &str) -> Vec<Value> {
+    let mut rows = Vec::new();
+    for line in list.lines() {
+        let mut fields = line.split(':');
+        let (Some(active), Some(hex), Some(signal), Some(security), None) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        ) else {
+            continue;
+        };
+        if hex.is_empty()
+            || hex.len() > 64
+            || !hex.bytes().all(|b| b.is_ascii_hexdigit())
+            || !hex.len().is_multiple_of(2)
+        {
+            continue;
+        }
+        let bytes = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect();
+        let (Ok(ssid), Ok(signal)) = (String::from_utf8(bytes), signal.parse::<u8>()) else {
+            continue;
+        };
+        if ssid.chars().any(char::is_control) || signal > 100 || security.len() > 64 {
+            continue;
+        }
+        rows.push(json!({"ssid":ssid,"signal":signal,"security":security,"connected":active=="*"}));
+    }
+    rows.sort_by_key(|r| std::cmp::Reverse((r["connected"] == true, r["signal"].as_u64())));
+    let mut seen = std::collections::HashSet::new();
+    rows.retain(|r| seen.insert(r["ssid"].as_str().unwrap().to_owned()));
+    rows.truncate(32);
+    rows
+}
+
+fn nearby(dev: &str, scan: bool) -> Result<Vec<Value>> {
+    let list = run(
+        "/usr/bin/timeout",
+        &[
+            "-k",
+            "1",
+            "10",
+            "/usr/bin/nmcli",
+            "-t",
+            "-f",
+            "IN-USE,SSID-HEX,SIGNAL,SECURITY",
+            "device",
+            "wifi",
+            "list",
+            "ifname",
+            dev,
+            "--rescan",
+            if scan { "yes" } else { "no" },
+        ],
+    )?;
+    Ok(networks(&list))
+}
+
+fn reserve_scan(last: &mut Option<Instant>, now: Instant) -> Result<()> {
+    if last.is_some_and(|t| now.duration_since(t) < Duration::from_secs(15)) {
+        return Err("Wait before scanning for Wi-Fi again.");
+    }
+    *last = Some(now);
+    Ok(())
+}
+
 fn nvidia(text: &str) -> Value {
     let mut values = json!({});
     for row in text.lines() {
@@ -229,8 +300,29 @@ pub fn request(input: &str) -> Result<Value> {
         }
         "status" => {
             let (wifi, wired) = interfaces();
+            let radio = if wifi.is_empty() {
+                None
+            } else {
+                run("nmcli", &["-t", "radio", "wifi"])
+                    .ok()
+                    .and_then(|s| match s.as_str() {
+                        "enabled" => Some(true),
+                        "disabled" => Some(false),
+                        _ => None,
+                    })
+            };
+            let adapters: Vec<_> = wifi
+                .iter()
+                .map(|dev| {
+                    let current = nearby(dev, false)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .find(|r| r["connected"] == true);
+                    json!({"device":dev,"enabled":radio,"ssid":current.map(|r|r["ssid"].clone())})
+                })
+                .collect();
             return Ok(
-                json!({"governors":choices(&paths),"governor":paths.first().map(|p|get(p,"scaling_governor")),"wifi":wifi,"wired":wired}),
+                json!({"governors":choices(&paths),"governor":paths.first().map(|p|get(p,"scaling_governor")),"wifi":wifi,"wifiAdapters":adapters,"wired":wired}),
             );
         }
         "governor" => apply(&paths, field("name")?, Some(Path::new(PREF)))?,
@@ -243,12 +335,29 @@ pub fn request(input: &str) -> Result<Value> {
                 })
                 .map_err(|_| "Wake packet could not be sent.")?;
         }
-        "wifi" => {
+        "wifi-radio" => {
+            let enabled = v["enabled"].as_bool().ok_or(INVALID)?;
+            run(
+                "nmcli",
+                &["radio", "wifi", if enabled { "on" } else { "off" }],
+            )?;
+        }
+        action @ ("wifi" | "wifi-scan" | "wifi-disconnect") => {
             let dev = field("device")?;
             if !interfaces().0.iter().any(|n| n == dev) {
                 return Err(INVALID);
             }
-            connect(dev, field("ssid")?, field("password")?)?;
+            match action {
+                "wifi-scan" => {
+                    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+                    reserve_scan(&mut LAST.lock().unwrap(), Instant::now())?;
+                    return Ok(json!({"networks":nearby(dev,true)?}));
+                }
+                "wifi-disconnect" => {
+                    run("nmcli", &["-w", "10", "device", "disconnect", dev])?;
+                }
+                _ => connect(dev, field("ssid")?, field("password")?)?,
+            }
         }
         "wol" => {
             let dev = field("device")?;
@@ -301,6 +410,24 @@ mod tests {
         let mut buf = [0; 128];
         let (len, _) = socket.recv_from(&mut buf).unwrap();
         assert_eq!(buf[..len], packet("02:01:02:03:04:05").unwrap());
+    }
+    #[test]
+    fn scan_limits_and_ssid_bytes() {
+        let mut list =
+            String::from("*:613A5C20:12:WPA2\n:613A5C20:98:WPA2\n:0A:20:WPA2\n::50:WPA2\n");
+        assert_eq!(
+            networks(&list),
+            [json!({"ssid":"a:\\ ","signal":12,"security":"WPA2","connected":true})]
+        );
+        for i in 65..110 {
+            list.push_str(&format!(":{i:02x}:50:WPA2\n"));
+        }
+        assert_eq!(networks(&list).len(), 32);
+        let mut last = None;
+        let now = Instant::now();
+        reserve_scan(&mut last, now).unwrap();
+        assert!(reserve_scan(&mut last, now).is_err());
+        reserve_scan(&mut last, now + Duration::from_secs(15)).unwrap();
     }
     #[test]
     fn hardware_controls() {
