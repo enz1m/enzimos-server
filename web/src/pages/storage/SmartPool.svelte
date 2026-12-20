@@ -87,7 +87,7 @@
   let message = $state(""),
     forecast = $state<{ profileAfterLoss: SmartArea; folders: string[] }[]>([]);
   let capacity = $state<
-    { capacity: PresetCapacity; writableEstimateKnown: boolean; witness?: { member: string; extents: number }[] }[]
+    { capacity: PresetCapacity; writableEstimateKnown: boolean; estimates?: Record<string, number | null>; witness?: { member: string; extents: number }[] }[]
   >([]);
   let heading = $state<HTMLElement>();
   let region = $state<HTMLElement>();
@@ -662,8 +662,9 @@
         : a.redundancy + " more disk failure" + (a.redundancy === 1 ? "" : "s") + " tolerated";
   const estimate = (a: SmartArea) => {
     const entry = capacity.find((x) => x.capacity.preset === a.preset);
-    return can && entry?.writableEstimateKnown
-      ? bytes(entry.capacity.aggregateFreeBytes)
+    const available = entry?.estimates?.[a.id];
+    return can && available != null
+      ? bytes(available)
       : blocked
         ? t("ui-smart-pool-writes-blocked")
         : t("ui-smart-pool-unknown");
@@ -860,7 +861,7 @@
                 <span class="tier-icon"><Icon name={a.preset === "fast" ? "zap" : "shield"} size={15} /></span>
                 <span class="tier-body">
                   <strong>{t("smart-" + a.preset)}</strong>
-                  <small>{tolerance(a)}</small>
+                  <small>{tolerance(a)} · {i.members.filter(m => i.bindings.find(b => b.fs_uuid === a.id)?.legs.includes(m.records_guid)).map(m => m.disk.serial || m.disk.id).join(", ")}</small>
                 </span>
                 <Badge tone={a.preset === "fast" || blocked ? "warning" : "neutral"}>{count} {count === 1 ? "folder" : "folders"}</Badge>
               </button>
@@ -1263,7 +1264,7 @@
       />
     {:else if panel === "change" && can}
       {#each ["add", "area", "grow", "replace", "remove", "scrub", "schedule", "audit", "destroy"] as kind}
-        {#if kind !== "area" || i?.areas.length !== 3}
+        {#if i}
           {@const why = reason(kind)}<Row
             title={labels[kind]}
             subtitle={why || hints[kind]}

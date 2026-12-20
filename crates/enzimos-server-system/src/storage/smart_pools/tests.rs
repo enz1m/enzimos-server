@@ -1386,3 +1386,52 @@ fn encrypted_survivors_unlock_without_authorizing_assembly() {
     assert_eq!(view(&disks).unwrap(), (layout.members.clone(), false));
     assert_eq!(store.history(&pool).unwrap().tip(), Some(&head));
 }
+
+#[test]
+fn mixed_size_tiers_use_only_the_reviewed_disks_and_keep_the_reserve() {
+    let (_, _, _, mut layout, _, _) = setup();
+    layout.members.extend([member(3), member(4)]);
+    let ids: Vec<_> = layout
+        .members
+        .iter()
+        .map(|m| m.records_guid.clone())
+        .collect();
+    layout.areas[0].legs = ids.clone();
+    let mut spaces: Vec<_> = ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| {
+            let bytes = if i < 2 {
+                4_000_000_000_000
+            } else {
+                8_000_000_000_000
+            };
+            placement::Space {
+                member: id.clone(),
+                disk_bytes: bytes,
+                free_extents: bytes / placement::EXTENT,
+                reserved_extents: 0,
+            }
+        })
+        .collect();
+    let safe = SmartPreset::Safe;
+    let first = placement::place(safe, &spaces, 7_800_000_000_000).unwrap();
+    assert_eq!(first.len(), 4);
+    for d in &mut spaces {
+        d.free_extents -= first[0].extents;
+    }
+    let tier = |members: &[String]| {
+        provision::place_area(&layout, safe, &spaces, Some(members), 3_800_000_000_000)
+    };
+    let tail = tier(&ids[2..]).unwrap();
+    assert_eq!(tail.len(), 2);
+    assert_eq!(tail[0].extents, tail[1].extents);
+    assert!(tier(&ids).is_err());
+    assert!(tier(&[ids[2].clone(), ids[2].clone()]).is_err());
+    assert!(tier(&[ids[2].clone(), member(5).records_guid]).is_err());
+    let mut larger = spaces[0].clone();
+    larger.disk_bytes = 12_000_000_000_000;
+    larger.free_extents = larger.disk_bytes / placement::EXTENT;
+    topology::fits(&larger, [first[0].extents * placement::EXTENT].into_iter()).unwrap();
+    assert!(placement::available(&larger).unwrap() > first[0].extents * 2);
+}

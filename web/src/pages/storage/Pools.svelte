@@ -250,7 +250,8 @@
               const { pool: poolId, preset, name } = continuation;
               continuation = undefined;
               const pool = items.find((p) => p.pool === poolId);
-              const area = pool?.inventory?.areas.find((a) => a.preset === preset);
+              const created = (op.result as { area?: string } | null)?.area;
+              const area = pool?.inventory?.areas.find((a) => a.id === created && a.preset === preset);
               if (op.state === "completed" && area && pool && writable(pool))
                 openSmart({ kind: "folder", pool, area: area.id, folderName: name });
             }

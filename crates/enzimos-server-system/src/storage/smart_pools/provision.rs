@@ -758,10 +758,10 @@ pub(super) fn reserve(
         );
     }
     let preset: SmartPreset = serde_json::from_value(p["preset"].clone()).map_err(invalid)?;
-    require(
-        !l.areas.iter().any(|a| a.preset == preset),
-        "preset already has a home",
-    )?;
+    let selected = p
+        .get("members")
+        .map(|v| serde_json::from_value::<Vec<String>>(v.clone()).map_err(invalid))
+        .transpose()?;
     let spaces = l
         .members
         .iter()
@@ -776,7 +776,67 @@ pub(super) fn reserve(
         .as_u64()
         .filter(|v| *v > 0)
         .ok_or_else(|| invalid("invalid area size"))?;
-    Ok(json!({"preset":preset,"legs":placement::place(preset,&spaces,bytes)?}))
+    let legs = place_area(l, preset, &spaces, selected.as_deref(), bytes)?;
+    let reservation = json!({"preset":preset,"legs":legs});
+    // Reserve room for the eventual bindings before saving any intent.
+    let (_, Step::NewArea { mut area, .. }) = allocation(kind, &reservation)? else {
+        return Err(invalid("invalid area reservation"));
+    };
+    for leg in legs {
+        area.devices.insert(
+            leg.member,
+            super::records::Device {
+                uuid: guid()?,
+                devid: u64::MAX,
+                bytes: leg.extents * EXTENT,
+            },
+        );
+    }
+    let mut projected = l.clone();
+    projected.areas.push(area);
+    super::policy::check_record_budget(&projected, true)?;
+    Ok(reservation)
+}
+
+pub(super) fn place_area(
+    l: &Layout,
+    preset: SmartPreset,
+    spaces: &[Space],
+    selected: Option<&[String]>,
+    bytes: u64,
+) -> Result<Vec<placement::Leg>> {
+    let repeated = l
+        .areas
+        .iter()
+        .any(|a| a.preset == preset && a.exclusive_folder.is_none());
+    require(
+        !repeated || (selected.is_some() && preset != SmartPreset::Fast),
+        "choose the disks for another mirrored area",
+    )?;
+    let candidates: Vec<_> = spaces
+        .iter()
+        .filter(|d| selected.is_none_or(|ids| ids.contains(&d.member)))
+        .cloned()
+        .collect();
+    require(
+        selected.is_none_or(|ids| ids.len() == candidates.len()),
+        "unknown or repeated member",
+    )?;
+    let legs = placement::place(preset, &candidates, bytes)?;
+    require(
+        selected.is_none() || legs.len() == candidates.len(),
+        "not enough space on all selected disks",
+    )?;
+    require(
+        !l.areas.iter().any(|a| {
+            a.preset == preset
+                && a.exclusive_folder.is_none()
+                && a.legs.len() == legs.len()
+                && legs.iter().all(|leg| a.legs.contains(&leg.member))
+        }),
+        "this area already exists, grow it instead",
+    )?;
+    Ok(legs)
 }
 pub(super) fn allocation(kind: &str, res: &Value) -> Result<(SmartOperation, Step)> {
     if kind == "smart-pool-disk-add" {

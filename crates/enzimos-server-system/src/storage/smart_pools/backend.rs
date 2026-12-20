@@ -1586,6 +1586,9 @@ impl Operation {
                     return Err(e);
                 }
                 s.activate(id, false)?;
+                if let [super::jobs::Step::NewArea { area, .. }] = j.steps.as_slice() {
+                    return Ok(json!({"pool":id, "area":area.fs_uuid}));
+                }
                 return Ok(json!({"pool":id}));
             }
             "smart-pool-reassign-owners"
@@ -4458,17 +4461,43 @@ impl Query for Forecast {
             let mut presets = Vec::new();
             for preset in [Safe, SuperSafe, Fast] {
                 // LV capacity cannot authorize a filesystem write.
-                let estimate = layout
+                let estimates = layout
                     .areas
                     .iter()
-                    .find(|a| a.preset == preset)
-                    .and_then(|a| super::growth::estimate(id, &layout, a).ok());
-                let (capacity, witness) = placement::capacity(preset, &disks, estimate)?;
+                    .filter(|a| a.preset == preset)
+                    .map(|a| {
+                        (
+                            a.fs_uuid.clone(),
+                            super::growth::estimate(id, &layout, a).ok(),
+                        )
+                    })
+                    .collect::<std::collections::BTreeMap<_, _>>();
+                let estimate = (!estimates.is_empty())
+                    .then(|| {
+                        estimates
+                            .values()
+                            .try_fold(0u64, |sum, value| sum.checked_add((*value)?))
+                    })
+                    .flatten();
+                let (mut capacity, witness) = placement::capacity(preset, &disks, estimate)?;
+                capacity.largest_home_bytes =
+                    estimates.values().flatten().copied().max().unwrap_or(0);
                 presets.push(
-                    json!({"capacity":capacity,"witness":witness,"writableEstimateKnown":estimate.is_some()}),
+                    json!({"capacity":capacity,"witness":witness,"estimates":estimates,"writableEstimateKnown":estimate.is_some()}),
                 );
             }
-            return Ok(json!({"revision":revision,"presets":presets}));
+            let available = disks
+                .iter()
+                .map(|d| {
+                    Ok((
+                        d.member.clone(),
+                        placement::available(d)? / placement::STEP
+                            * placement::STEP
+                            * placement::EXTENT,
+                    ))
+                })
+                .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
+            return Ok(json!({"revision":revision,"presets":presets,"available":available}));
         }
         let scrubbed =
             s.scrub_verified(revision.as_ref().ok_or_else(|| invalid("missing head"))?)?;

@@ -565,6 +565,8 @@ export function review(
       result.allocation.push({ disk, from: x.from, to: x.to, amount: x.to - x.from });
       result.total = count(result.total + x.to - x.from);
     }
+    if (kind === "smart-pool-area-create" && Array.isArray(q.members))
+      ensure(q.members.length === seen.size && q.members.every((id) => seen.has(id)));
     if (growth) {
       const legs = p!.inventory!.bindings.find((a) => a.fs_uuid === q.area)!.legs;
       ensure(legs.length === seen.size && legs.every((m) => seen.has(m)));
@@ -672,4 +674,33 @@ export function actionLabel(kind: string, p?: Pool) {
     return "Use " + n + " verified disk" + (n === 1 ? "" : "s") + (m ? " and leave " + m + " out" : "");
   }
   return labels[kind] ?? "Check recovery";
+}
+
+// Raw layout ceilings before reserves and filesystem overhead. Folder creation
+// reuses a parity set for the same members, so count its capped depth only once.
+// Match MAX_PARITY_MEMBER_BYTES and the whole-GiB size picker in LayoutBuilder.
+const GiB = 2 ** 30;
+const parityMemberLimit = 1024 * GiB;
+export function protectedSlices(sizes: number[]) {
+  const sorted = [...sizes].sort((a, b) => a - b);
+  let paired = 0, parity = 0, unmatched = 0, unusedByParity = 0;
+  const tiers = [];
+  for (let i = 0; i < sorted.length; i++) {
+    const depth = sorted[i] - (sorted[i - 1] ?? 0);
+    if (!depth) continue;
+    const width = sorted.length - i;
+    if (width === 1) unmatched = depth;
+    else {
+      paired += depth * width / 2;
+      if (width === 2) {
+        parity += depth; // A mirrored pair has no parity member limit.
+      } else {
+        const member = Math.min(Math.floor(depth / GiB) * GiB, parityMemberLimit);
+        parity += member * (width - 1);
+        unusedByParity += (depth - member) * width;
+      }
+      tiers.push({ width, depth });
+    }
+  }
+  return { paired, parity, unmatched, unusedByParity, tiers };
 }

@@ -88,7 +88,7 @@ pub fn place(p: SmartPreset, disks: &[Space], bytes: u64) -> Result<Vec<Leg>> {
     let max = legs.iter().filter(|l| l.extents >= STEP).count();
     let mut chosen = None;
     for count in (width..=max).rev() {
-        let per = bytes.div_ceil(EXTENT).div_ceil((count / width) as u64);
+        let per = (bytes.div_ceil(EXTENT) * width as u64).div_ceil(count as u64);
         let needed = (per + METADATA).div_ceil(STEP) * STEP;
         if legs[count - 1].extents >= needed {
             chosen = Some((count, needed));

@@ -10,6 +10,7 @@
   import { t } from "../i18n";
   import { describe } from "../errors";
   import {
+    protectedSlices,
     sourceRefusal,
     actionLabel,
     affected,
@@ -190,22 +191,31 @@
       originalUsers === JSON.stringify(accounts) &&
       (!p || recover || writable(p)),
   );
-  let estimates = $state<Partial<Record<SmartPreset, string>>>({});
+  let estimates = $state<Record<string, string>>({});
+  let free = $state<Record<string, number>>({});
+  const slices = $derived(protectedSlices(kind === "create"
+    ? empty.filter(d => selected.includes(d.disk.id)).map(d => d.disk.sizeBytes)
+    : [...(i?.members ?? []).filter(m => kind !== "replace" || m.records_guid !== source).map(m => m.disk.sizeBytes),
+       ...(kind === "add" && disk ? [disk.disk.sizeBytes] : [])]));
+  function disksFor(id: string) {
+    const legs = i?.bindings.find(b => b.fs_uuid === id)?.legs;
+    return i?.members.filter(m => legs?.includes(m.records_guid)).map(m => m.disk.serial || m.disk.id).join(", ");
+  }
   $effect(() => {
-    if (!p || kind !== "folder" || !available) return;
+    if (!p || !["folder", "area", "grow"].includes(kind) || !available) return;
     let active = true;
     void api
       .smartForecast("space", { pool: p.pool })
       .then((raw) => {
         const result = raw as {
           revision: Revision;
-          presets: { writableEstimateKnown: boolean; capacity: { preset: SmartPreset; aggregateFreeBytes: number } }[];
+          available: Record<string, number>; presets: { estimates: Record<string, number | null> }[];
         };
         if (!active || !same(result.revision, p.revision)) return;
-        for (const row of result.presets) {
-          if (row.writableEstimateKnown && Number.isSafeInteger(row.capacity.aggregateFreeBytes))
-            estimates[row.capacity.preset] = bytes(row.capacity.aggregateFreeBytes);
-        }
+        free = result.available ?? {};
+        for (const row of result.presets)
+          for (const [id, value] of Object.entries(row.estimates ?? {}))
+            if (value != null && Number.isSafeInteger(value)) estimates[id] = bytes(value);
       })
       .catch(() => {});
     return () => {
@@ -237,7 +247,8 @@
           ? make("pool-create", { name, disks: selected, preset, bytes: amount })
           : undefined;
       case "area":
-        return preset ? make("pool-area-create", { pool, preset, bytes: amount }) : undefined;
+        return preset && selected.length >= minimum[preset]
+          ? make("pool-area-create", { pool, preset, bytes: amount, members: selected }) : undefined;
       case "folder":
         return area ? make("folder-create", { pool, area, name }) : undefined;
       case "add":
@@ -462,17 +473,36 @@
           )}. System, busy and unidentified disks are excluded. Review disks with existing data separately in Disks.
         </p>
       {/if}
+      {#if (kind === "create" || (kind === "add" && disk) || (kind === "replace" && source && target)) && slices.tiers.length}
+        <p>Layout limits before reserves, overhead and existing allocations · Up to {bytes(slices.paired)} with two copies or {bytes(slices.parity)} with single parity and mirrored pairs.</p>
+        {#each slices.tiers as tier}<p>{tier.width} disks × {bytes(tier.depth)} each</p>{/each}
+        {#if slices.unusedByParity}
+          <p>Parity uses up to 1 TiB per disk for each distinct disk group. Folders on the same group share that limit. This leaves {bytes(slices.unusedByParity)} of raw space outside the parity sets.</p>
+        {/if}
+        {#if slices.unmatched}<p class="warning">{bytes(slices.unmatched)} has no partner at this depth. Add another disk to protect this space.</p>{/if}
+        <p>Only the reviewed allocation changes. To use the extra space, set up another Safe area on disks with free space.</p>
+      {/if}
+      {#if kind === "area" && i}
+        <fieldset><legend>Disks for this area</legend>
+          {#each i.members as m}
+            <label class="choice"><input type="checkbox" value={m.records_guid} bind:group={selected} />
+              {m.disk.serial || m.disk.id} · {free[m.records_guid] == null ? "Free space unknown" : bytes(free[m.records_guid]) + " available after reserves"}
+            </label>
+          {/each}
+        </fieldset>
+        <p>Choose the larger disks to mirror their remaining space. To use the same disks and protection, grow the existing area.</p>
+      {/if}
       {#if kind === "create" || kind === "area"}
         <fieldset>
           <legend>Protection for these folders</legend>
-          {#each presets.filter((k) => !i?.areas.some((a) => a.preset === k)) as key}
+          {#each presets.filter((k) => k !== "fast" || !i?.areas.some((a) => a.preset === k)) as key}
             <label class="choice" class:chosen={preset === key}>
               <input
                 type="radio"
                 name="preset"
                 value={key}
                 bind:group={preset}
-                disabled={(i?.members.length ?? selected.length) < minimum[key]}
+                disabled={selected.length < minimum[key]}
                 onchange={() => (risk = false)}
               />
               <span>
@@ -491,16 +521,16 @@
           {#each i?.areas.filter((a) => a.id !== f?.area) ?? [] as a}
             <label class="choice">
               <input type="radio" name="level" value={a.id} bind:group={area} onchange={() => (risk = false)} /><span>
-                <strong>{t("smart-" + a.preset)}</strong>{t("smart-" + a.preset + "-help")}
+                <strong>{t("smart-" + a.preset)} · {disksFor(a.id)}</strong>{t("smart-" + a.preset + "-help")}
                 {#if kind === "folder"}<span>
-                    Estimated space shared by these folders · {estimates[a.preset] ?? "Unknown"}
+                    Estimated space shared by these folders · {estimates[a.id] ?? "Unknown"}
                   </span>{/if}
               </span>
             </label>
           {:else}<p>First set up another level under Change pool.</p>{/each}
         </fieldset>
       {/if}
-      {#if kind === "folder" && i && i.areas.length < 3}
+      {#if kind === "folder" && i}
         <Button disabled={!available || invalid || busy} onclick={() => setup(name)}>Set up another protection level</Button>
       {/if}
       {#if capacity}
@@ -701,7 +731,7 @@
       {#if kind === "discard-fast"}<p class="danger">
           All Fast folders and snapshots listed below will be permanently lost. This cannot be undone.
         </p>{/if}
-      {#if kind === "add"}<p>This adds a spare. It does not grow existing folders.</p>{/if}
+      {#if kind === "add"}<p>The disk joins as a spare. Select it with another disk in a new protected area, or use it for replacement. Existing folders keep their current layout.</p>{/if}
       {#if p && i && (topology || f || ["destroy", "discard-fast"].includes(kind))}
         <strong>Affected folders and shares</strong>
         {#each affected(p, q) as item}<p>

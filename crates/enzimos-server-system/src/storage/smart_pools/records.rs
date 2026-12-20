@@ -348,7 +348,8 @@ impl Layout {
             require(
                 guid(&a.fs_uuid)
                     && areas.insert(&a.fs_uuid)
-                    && (a.exclusive_folder.is_some() || presets.insert(a.preset)),
+                    // Shared mirrors may cover different tiers of the same pool.
+                    && (a.exclusive_folder.is_some() || a.preset != SmartPreset::Fast || presets.insert(a.preset)),
                 "invalid or duplicate area",
             )?;
             let min = match a.preset {
