@@ -1007,6 +1007,17 @@ impl Store {
         // alive. Even a failed reconciliation must not reuse those exports.
         let observed = cohort::offline_generation(pool);
         let stopped = super::readiness::stop_pool(pool);
+        let h = self.history(pool)?;
+        if h.head.is_none()
+            && !h.destroyed
+            && h.origin.is_none()
+            && h.settled()
+            && self.journal.exists(&format!("pools/{pool}/geometry"))?
+        {
+            stopped?;
+            let (_, members) = self.initial_geometry(pool)?;
+            return super::crypto::open_members(&self.journal, pool, &members);
+        }
         self.activate(pool, false)?;
         stopped?;
         let observed = observed?;

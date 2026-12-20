@@ -555,6 +555,7 @@ pub(super) fn apply(j: &Job, step: &Step) -> Result<()> {
                 require(mounted(&root, id, 5)?, "administrative mount failed")?;
                 super::pause("repair");
             }
+            super::pause("before-replace");
             let replace = super::failpoint("repair")
                 .and_then(|_| command("btrfs", &["replace", "start", "-B", &devid, &lv, &root]));
             replace?;
@@ -580,7 +581,8 @@ impl Store {
         j: &Job,
         provider: &mut (impl Provider + Send),
     ) -> Result<()> {
-        if !j.degraded_repair() {
+        let encrypted = j.layout.members.iter().any(|m| m.luks.is_some());
+        if !j.degraded_repair() && !encrypted {
             return self.relocate(j, provider);
         }
         let pool = &j.pool;
@@ -588,6 +590,14 @@ impl Store {
             matches!(self.reconcile(pool)?,super::Assembly::Fenced(ref id) if id==&j.id),
             "unverified repair",
         )?;
+        if encrypted && self.history(pool)?.tip() == j.base.as_ref() {
+            let base = j
+                .base
+                .as_ref()
+                .ok_or_else(|| invalid("missing relocation base"))?;
+            super::jobs::verify_layout(base, &j.layout)?;
+            super::crypto::open_members(&self.journal, pool, &j.layout.members)?;
+        }
         let ids = j
             .steps
             .iter()
@@ -602,7 +612,8 @@ impl Store {
         let result = activation::isolated(pool, &ids, || self.relocate(j, provider));
         if result.is_ok() {
             self.after_repair(pool)?;
-        } else if self.history(pool)?.tip() == j.base.as_ref()
+        } else if j.degraded_repair()
+            && self.history(pool)?.tip() == j.base.as_ref()
             && let Err(e) = mount_maps(j, true)
         {
             tracing::warn!(%pool,%e,"repair remains offline");

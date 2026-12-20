@@ -52,6 +52,10 @@ pub(super) fn review(s: &Store, state: &StateFiles, p: &Value) -> Result<Value> 
     )?;
     let members: Vec<Member> = serde_json::from_value(p["members"].clone()).map_err(invalid)?;
     require((1..=32).contains(&members.len()), "invalid member count")?;
+    require(
+        members.iter().all(|m| m.luks.is_none()),
+        "encrypted imports require the original intent store",
+    )?;
     activation::check_inventory(&members)?;
     let h = if s.enrolled_pools()?.contains(&base.pool) {
         let h = s.history(&base.pool)?;

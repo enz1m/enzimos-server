@@ -303,6 +303,7 @@ pub(super) fn mutate_pv(m: &Member, program: &str, args: &[&str]) -> Result<()> 
 }
 pub(super) fn open_pv(m: &Member) -> Result<std::fs::File> {
     use std::os::unix::fs::FileTypeExt;
+    super::crypto::verify_mapper(m)?;
     let device = std::fs::File::open(pv(m)).map_err(unavailable)?;
     require(
         device
@@ -377,11 +378,14 @@ fn group(j: &Job, m: &Member) -> String {
     super::provision::vg(&j.pool, m)
 }
 pub(super) fn pv(m: &Member) -> String {
-    format!("/dev/disk/by-partuuid/{}", m.data_guid)
+    m.luks
+        .as_ref()
+        .map_or_else(|| super::crypto::raw(m), super::crypto::Container::path)
 }
 fn group_present(j: &Job, m: &Member) -> Result<bool> {
     let dev = pv(m);
-    erase::verify_partition(&dev, &m.disk.by_id, 2)?;
+    erase::verify_partition(&super::crypto::raw(m), &m.disk.by_id, 2)?;
+    super::crypto::verify_mapper(m)?;
     let out = lvm(
         "pvs",
         &[
@@ -657,6 +661,7 @@ impl Provider for Linux {
                     )?;
                     None
                 };
+                super::crypto::close(m)?;
                 erase::resume_wipe(&m.disk, [&m.records_guid, &m.data_guid], saved, |receipt| {
                     store.journal.replace(&path, receipt)
                 })?;

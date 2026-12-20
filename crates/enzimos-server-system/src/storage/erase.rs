@@ -1361,6 +1361,7 @@ pub(super) fn records_partition(
     disk: &PlannedDisk,
     records_guid: &str,
     data_guid: &str,
+    encrypted: bool,
     writable: bool,
 ) -> Result<File, Refusal> {
     super::burnin::guard([(disk.id.as_str(), disk.by_id.as_str())])?;
@@ -1406,7 +1407,11 @@ pub(super) fn records_partition(
             b,
             data_guid,
             "enzimos-pool",
-            "e6d6d379-f507-44c2-a23c-238f2a3df928",
+            if encrypted {
+                "ca7d7ccb-63ed-4c53-861c-1742536059cc"
+            } else {
+                "e6d6d379-f507-44c2-a23c-238f2a3df928"
+            },
         ),
     ] {
         let probe = super::run(

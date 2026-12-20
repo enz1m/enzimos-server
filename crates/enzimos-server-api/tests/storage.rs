@@ -1248,3 +1248,60 @@ async fn backup_control_and_key_export_require_admin_and_csrf() {
         StatusCode::OK
     );
 }
+
+#[tokio::test]
+async fn smart_encryption_binds_preparation_and_keeps_keys_out_of_operations() {
+    let (state, system) = fixture();
+    let anna = admin(&state).await;
+    system.set("plan", record("planned"));
+    let request = json!({"operation":"smart-pool-create","params":{"encrypted":true,"prepId":"confirmed","prepActor":"forged","prepSession":"forged"}});
+    assert_eq!(
+        send(&state, "POST", "/operations", Some(request), &anna)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    let params = system
+        .calls()
+        .into_iter()
+        .find_map(|call| match call {
+            Call::Plan { params, .. } => Some(params),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(params["prepActor"], "anna");
+    assert_ne!(params["prepSession"], "forged");
+    let id = "0123456789abcdef0123456789abcdef";
+    for (action, query, body) in [
+        (
+            "unlock",
+            "smart-pool-unlock",
+            json!({"secret":"fixture-only"}),
+        ),
+        (
+            "rotate-key",
+            "smart-pool-rotate-key",
+            json!({"recoveryKey":"fixture-only","prepId":"replacement"}),
+        ),
+    ] {
+        let url = format!("/storage/smart-pools/{id}/{action}");
+        system.set(query, json!({"generation":2}));
+        assert_eq!(
+            send(&state, "POST", &url, Some(body.clone()), &Auth::default())
+                .await
+                .0,
+            StatusCode::UNAUTHORIZED
+        );
+        let (status, response) = send(&state, "POST", &url, Some(body), &anna).await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+        assert!(system.calls().iter().any(|c|matches!(c,Call::Query{name,params:p} if name==query && p["pool"]==id && (action=="unlock" || p["prepSession"]==params["prepSession"]))));
+    }
+    assert_eq!(
+        system
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, Call::Plan { .. }))
+            .count(),
+        1
+    );
+}

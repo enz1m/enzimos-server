@@ -7,6 +7,7 @@ mod assembly;
 mod audit;
 pub mod backend;
 mod conversion;
+mod crypto;
 mod discard;
 mod folders;
 mod growth;

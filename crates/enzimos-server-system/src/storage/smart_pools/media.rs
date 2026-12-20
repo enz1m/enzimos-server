@@ -67,6 +67,7 @@ impl RecordDisk {
             &member.disk,
             &member.records_guid,
             &member.data_guid,
+            member.luks.is_some(),
             writable,
         )?;
         Ok(Self { member, file })

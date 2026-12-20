@@ -505,7 +505,7 @@ pub(in super::super) fn observe_loss(
         .iter()
         .filter(|m| {
             !Path::new(&m.disk.by_id).exists()
-                || !Path::new(&super::super::linux::pv(m)).exists()
+                || !Path::new(&super::super::crypto::raw(m)).exists()
                 || !Path::new(&format!("/dev/disk/by-partuuid/{}", m.records_guid)).exists()
         })
         .map(|m| m.records_guid.clone())

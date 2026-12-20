@@ -179,6 +179,14 @@ pub fn routes() -> Router<AppState> {
                 )
                 .route("/storage/pools/{name}/reseal-tpm", post(reseal_pool_tpm))
                 .route("/storage/pools/{name}/rotate-key", post(rotate_pool_key))
+                .route(
+                    "/storage/smart-pools/{name}/unlock",
+                    post(unlock_encrypted_pool),
+                )
+                .route(
+                    "/storage/smart-pools/{name}/rotate-key",
+                    post(rotate_pool_key),
+                )
                 .route("/storage/pools/recover-zfs", post(recover_zfs_pool))
                 .route(
                     "/storage/replication/restore-encrypted",
@@ -312,6 +320,7 @@ async fn unlock_encrypted_pool(
     State(state): State<AppState>,
     Admin(signed_in): Admin,
     Client(client): Client,
+    route: axum::extract::MatchedPath,
     Path(name): Path<String>,
     Json(req): Json<EncryptedUnlockRequest>,
 ) -> Result<Response> {
@@ -324,22 +333,21 @@ async fn unlock_encrypted_pool(
             "secret must be 1 to 512 bytes",
         ));
     }
+    let smart = route.as_str().contains("/smart-pools/");
+    let query = if smart {
+        "smart-pool-unlock"
+    } else {
+        "pool-unlock"
+    };
     let result = state
         .system
         .call(Call::Query {
-            name: "pool-unlock".into(),
-            params: json!({ "name": name, "secret": req.secret }),
+            name: query.into(),
+            params: json!({ (if smart {"pool"} else {"name"}): name, "secret": req.secret }),
         })
         .await;
     let outcome = if result.is_ok() { "ok" } else { "refused" };
-    audit(
-        &state,
-        Some(signed_in.account.name),
-        "pool-unlock",
-        client,
-        outcome,
-    )
-    .await;
+    audit(&state, Some(signed_in.account.name), query, client, outcome).await;
     Ok(no_store_json(result?))
 }
 
@@ -381,6 +389,7 @@ async fn reseal_pool_tpm(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RotateKeyRequest {
+    new_recovery_key: Option<String>,
     recovery_key: String,
     #[serde(default)]
     prep_id: Option<String>,
@@ -402,6 +411,7 @@ async fn rotate_pool_key(
     State(state): State<AppState>,
     Admin(signed_in): Admin,
     Client(client): Client,
+    route: axum::extract::MatchedPath,
     Path(name): Path<String>,
     Json(req): Json<RotateKeyRequest>,
 ) -> Result<Response> {
@@ -409,12 +419,19 @@ async fn rotate_pool_key(
         return Err(Error::bad_request("request-invalid", "not a pool name"));
     }
     let session_id = data_encoding::HEXLOWER.encode(&signed_in.token_hash);
+    let smart = route.as_str().contains("/smart-pools/");
+    let query = if smart {
+        "smart-pool-rotate-key"
+    } else {
+        "pool-rotate-key"
+    };
     let result = state
         .system
         .call(Call::Query {
-            name: "pool-rotate-key".into(),
+            name: query.into(),
             params: json!({
-                "name": name,
+                (if smart {"pool"} else {"name"}): name,
+                "newRecoveryKey":req.new_recovery_key,
                 "recoveryKey": req.recovery_key,
                 "prepId": req.prep_id,
                 "prepActor": signed_in.account.name,
@@ -427,14 +444,7 @@ async fn rotate_pool_key(
         })
         .await;
     let outcome = if result.is_ok() { "ok" } else { "refused" };
-    audit(
-        &state,
-        Some(signed_in.account.name),
-        "pool-rotate-key",
-        client,
-        outcome,
-    )
-    .await;
+    audit(&state, Some(signed_in.account.name), query, client, outcome).await;
     Ok(no_store_json(result?))
 }
 
@@ -734,13 +744,9 @@ async fn plan(
     if !req.params.is_object() {
         return Err(Error::bad_request("request-invalid", "params is an object"));
     }
-    if req.operation == "smart-pool-create" && req.params["encrypted"].as_bool() == Some(true) {
-        return Err(Error::bad_request(
-            "not-supported",
-            "encrypted Smart pools are not supported in Phase 1",
-        ));
-    }
-    if req.operation == "pool-create" && req.params["encrypted"].as_bool() == Some(true) {
+    if matches!(req.operation.as_str(), "smart-pool-create" | "pool-create")
+        && req.params["encrypted"].as_bool() == Some(true)
+    {
         let session_id = data_encoding::HEXLOWER.encode(&signed_in.token_hash);
         req.params["prepActor"] = json!(signed_in.account.name);
         req.params["prepSession"] = json!(session_id);

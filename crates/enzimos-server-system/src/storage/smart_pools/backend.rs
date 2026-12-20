@@ -138,6 +138,10 @@ impl Operation {
             return super::adoption::review(s, &self.state, params);
         }
         let id = pool(params)?;
+        require(
+            self.kind == "smart-pool-adjudicate" || !super::crypto::changing(&s.journal, id)?,
+            "finish key rotation before changing this pool",
+        )?;
         let h = s.history(id)?;
         if self.kind == "smart-pool-job-control"
             && matches!(
@@ -1373,6 +1377,9 @@ impl Operation {
         let mut plan = json!({"params":params,"revision":revision,"layout":layout,"operation":self.kind,"interrupted":interrupted});
         if owner {
             plan["lossEpoch"] = json!(s.loss_epoch(id)?);
+            if layout.members.iter().any(|m| m.luks.is_some()) {
+                plan["encryption"] = super::crypto::status(&s.journal, id, &layout.members)?;
+            }
         }
         Ok(plan)
     }
@@ -1394,10 +1401,6 @@ impl Operation {
             return super::adoption::perform(&mut s, plan);
         }
         if self.kind == "smart-pool-create" {
-            require(
-                plan["request"]["encrypted"].as_bool() != Some(true),
-                "encrypted Smart pools are not supported in Phase 1",
-            )?;
             require(
                 plan["installation"] == s.installation(),
                 "installation changed",
@@ -1475,6 +1478,9 @@ impl Operation {
                 return Ok(json!(s.scan(&base, &layout, crate::storage::now())?));
             }
             "smart-pool-adjudicate" => {
+                // Only the reviewed survivors participate. Keep the existing
+                // phase authoritative until the new membership is durable.
+                super::crypto::open_members(&s.journal, id, &layout.members)?;
                 let disks = layout
                     .members
                     .iter()
@@ -4265,10 +4271,6 @@ impl Provider for Operation {
             Store::review(self.mount.clone())?
         };
         if self.kind == "smart-pool-create" {
-            require(
-                params["encrypted"].as_bool() != Some(true),
-                "encrypted Smart pools are not supported in Phase 1",
-            )?;
             let req: Create = serde_json::from_value(params.clone()).map_err(invalid)?;
             s.check_new_name(&req.name)?;
             let mut plan = req.plan(&s, &self.state)?;
@@ -4975,6 +4977,18 @@ impl Query for Status {
                     "enrolled"
                 };
                 let mut value = json!({"pool":id,"recordState":state,"schedule":s.schedule(&id)?,"revision":h.tip(),"job":job.as_ref().map(|j|json!({"id":j.id,"kind":j.operation,"name":j.layout.name,"planSha256":j.plan_digest}))});
+                if let Some(head) = &h.head
+                    && head.required.iter().any(|m| m.luks.is_some())
+                {
+                    value["encryption"] = super::crypto::status(&s.journal, &id, &head.required)?;
+                    if value["encryption"]["locked"] == true && state == "enrolled" {
+                        // Missing/conflicting media or a loss incident needs
+                        // owner review even when no mapper survived the reboot.
+                        s.verified_layout(&id)?;
+                        value["recordState"] = json!("locked");
+                        return Ok(value);
+                    }
+                }
                 if let Some(j) = &job {
                     if j.operation == enzimos_server_protocol::SmartOperation::SmartPoolDestroy {
                         value["job"]["members"] = json!(j.layout.members);
@@ -5292,6 +5306,11 @@ pub fn register(
         });
     }
     let mut queries = queries
+        .with(super::crypto::Control(mount.clone(), "smart-pool-unlock"))
+        .with(super::crypto::Control(
+            mount.clone(),
+            "smart-pool-rotate-key",
+        ))
         .with(Status(mount.clone(), state.clone()))
         .with(LayoutPreviewQuery);
     for kind in [

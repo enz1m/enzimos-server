@@ -18,6 +18,24 @@ pub struct Create {
     pub disks: Vec<String>,
     pub preset: SmartPreset,
     pub bytes: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub encrypted: bool,
+    #[serde(
+        default,
+        rename = "tpmAutoUnlock",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub tpm_auto_unlock: bool,
+    #[serde(default, rename = "prepId", skip_serializing_if = "Option::is_none")]
+    pub prep_id: Option<String>,
+    #[serde(default, rename = "prepActor", skip_serializing_if = "Option::is_none")]
+    pub prep_actor: Option<String>,
+    #[serde(
+        default,
+        rename = "prepSession",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub prep_session: Option<String>,
 }
 
 pub(super) fn guid() -> Result<String> {
@@ -50,13 +68,39 @@ pub(super) fn blank_space(m: &Member) -> Space {
     Space {
         member: m.records_guid.clone(),
         disk_bytes: m.disk.size_bytes,
-        free_extents: m.disk.size_bytes.saturating_sub(80 << 20) / EXTENT,
+        free_extents: m
+            .disk
+            .size_bytes
+            .saturating_sub((80 << 20) + m.luks.as_ref().map_or(0, |c| c.offset_bytes))
+            / EXTENT,
         reserved_extents: 0,
     }
 }
 
 impl Create {
+    fn check_encryption(&self) -> Result<()> {
+        let binding = [&self.prep_id, &self.prep_actor, &self.prep_session];
+        if self.encrypted {
+            require(
+                binding
+                    .iter()
+                    .all(|x| x.as_ref().is_some_and(|s| !s.is_empty())),
+                "prepare and confirm a recovery key first",
+            )?;
+            crate::storage::encryption::check_secret_environment()?;
+            if self.tpm_auto_unlock {
+                crate::storage::encryption::tpm_seal_preconditions()?;
+            }
+        } else {
+            require(
+                !self.tpm_auto_unlock && binding.iter().all(|x| x.is_none()),
+                "encryption options require encrypted creation",
+            )?;
+        }
+        Ok(())
+    }
     pub fn plan(&self, store: &Store, state: &StateFiles) -> Result<Value> {
+        self.check_encryption()?;
         require(
             valid_name(&self.name) && (1..=32).contains(&self.disks.len()),
             "invalid pool or disk count",
@@ -79,6 +123,10 @@ impl Create {
                 disk,
                 records_guid: guid()?,
                 data_guid: guid()?,
+                luks: self
+                    .encrypted
+                    .then(super::crypto::Container::new)
+                    .transpose()?,
                 pv_uuid: lvm_id()?,
                 vg_uuid: lvm_id()?,
             };
@@ -126,9 +174,16 @@ fn gpt(m: &Member, sector: u64) -> Result<Vec<String>> {
         "-u".into(),
         format!("1:{}", m.records_guid),
         "-n".into(),
-        "2:0:0".into(),
+        // The last usable GPT sector on a 512-byte disk need not end at
+        // a 4 KiB boundary. Reserve the final MiB for the backup GPT.
+        if m.luks.is_some() {
+            let end = (m.disk.size_bytes / (1 << 20) - 1) * (1 << 20) / sector;
+            format!("2:0:{}", end - 1)
+        } else {
+            "2:0:0".into()
+        },
         "-t".into(),
-        "2:8e00".into(),
+        if m.luks.is_some() { "2:8309" } else { "2:8e00" }.into(),
         "-c".into(),
         "2:enzimos-pool".into(),
         "-u".into(),
@@ -140,6 +195,7 @@ pub(super) fn vg(pool: &str, m: &Member) -> String {
     format!("ez{pool}d{}", m.records_guid.replace('-', ""))
 }
 pub(super) fn report(pool: &str, m: &Member) -> Result<(String, u64)> {
+    super::crypto::verify_mapper(m)?;
     let out = lvm(
         "pvs",
         &[
@@ -171,10 +227,27 @@ pub(super) fn report(pool: &str, m: &Member) -> Result<(String, u64)> {
     Ok((fields[2].to_owned(), fields[5].parse().map_err(invalid)?))
 }
 
-fn init_member(pool: &str, m: &mut Member) -> Result<()> {
+fn init_member(
+    pool: &str,
+    m: &mut Member,
+    enrollment: Option<&super::crypto::Enrollment>,
+) -> Result<()> {
     let dev = pv(m);
     let name = vg(pool, m);
-    let _hold = erase::records_partition(&m.disk, &m.records_guid, &m.data_guid, false)?;
+    let _hold = erase::records_partition(
+        &m.disk,
+        &m.records_guid,
+        &m.data_guid,
+        m.luks.is_some(),
+        false,
+    )?;
+    require(
+        m.luks.is_some() == enrollment.is_some(),
+        "encryption plan changed",
+    )?;
+    if let Some(keys) = enrollment {
+        keys.format(m)?;
+    }
     command("lvmdevices", &["--devicesfile", DEVICES, "--adddev", &dev])?;
     super::linux::mutate_pv(
         m,
@@ -217,6 +290,7 @@ fn init_member(pool: &str, m: &mut Member) -> Result<()> {
 impl Store {
     pub fn provision(&mut self, state: &StateFiles, plan: &Value) -> Result<Revision> {
         let req: Create = serde_json::from_value(plan["request"].clone()).map_err(invalid)?;
+        req.check_encryption()?;
         let mut members: Vec<Member> =
             serde_json::from_value(plan["members"].clone()).map_err(invalid)?;
         let area: Area = serde_json::from_value(plan["area"].clone()).map_err(invalid)?;
@@ -247,7 +321,9 @@ impl Store {
             probe.vg_uuid = lvm_id()?;
             probe.validate()?;
             require(
-                m.vg_uuid.is_empty()
+                m.luks.is_some() == req.encrypted
+                    && m.luks.as_ref().is_none_or(|c| ids.insert(&c.uuid))
+                    && m.vg_uuid.is_empty()
                     && ids.insert(&m.records_guid)
                     && ids.insert(&m.data_guid)
                     && ids.insert(&m.pv_uuid),
@@ -280,7 +356,15 @@ impl Store {
             gpt(m, sector)?;
             sectors.push(sector);
         }
-        let pool = self.enroll(nonce()?, plan, None)?;
+        let pool = nonce()?;
+        let enrollment = req
+            .encrypted
+            .then(|| super::crypto::Enrollment::create(&pool, &plan["request"]))
+            .transpose()?;
+        let pool = self.enroll(pool, plan, None)?;
+        if let Some(keys) = &enrollment {
+            keys.persist(&self.journal, &pool)?;
+        }
         super::failpoint("enrolled")?;
         let mut changes = erase::Changes::default();
         let prepared = erase::erase_all(plan, &disks, &mut changes)?;
@@ -296,7 +380,7 @@ impl Store {
                     &opts.iter().map(String::as_str).collect::<Vec<_>>(),
                 )?;
                 command("udevadm", &["settle", "--timeout=15"])?;
-                init_member(&pool, m)?;
+                init_member(&pool, m, enrollment.as_ref())?;
                 // Newly partitioned free space may contain arbitrary data.
                 // Initialization is part of this single approved erase only.
                 let disk = RecordDisk::open(m.clone())?;
@@ -319,6 +403,7 @@ impl Store {
         layout.validate_geometry(self.installation())?;
         self.journal
             .replace(&format!("pools/{pool}/geometry"), &layout)?;
+        super::pause("initial-geometry");
         self.finish_provision(&pool)
     }
 
@@ -329,48 +414,63 @@ impl Store {
             && !self.journal.exists(&format!("pools/{pool}/formatted"))?)
     }
 
-    pub(super) fn discard_candidates(&self, pool: &str) -> Result<Layout> {
+    // Before the first decision the geometry and the approved provisioning
+    // request together identify the only containers we may open. A durable
+    // discard receipt transfers that member to the wipe protocol.
+    pub(super) fn initial_geometry(&self, pool: &str) -> Result<(Layout, Vec<Member>)> {
         let h = self.history(pool)?;
         require(
             h.settled()
                 && !h.destroyed
                 && h.tip().is_none()
                 && h.origin.is_none()
-                && self.pending_job(pool)?.is_none()
-                && self.partial_format(pool)?,
-            "not an interrupted initial format",
+                && self.pending_job(pool)?.is_none(),
+            "not an initial enrollment",
         )?;
         let layout: Layout = self.journal.single(&format!("pools/{pool}/geometry"))?;
         layout.validate_geometry(self.installation())?;
-        let [a] = layout.areas.as_slice() else {
-            return Err(invalid("unexpected initial areas"));
-        };
         let plan: Value = self.journal.single(&format!("pools/{pool}/provision"))?;
         let req: Create = serde_json::from_value(plan["request"].clone()).map_err(invalid)?;
         let original: Vec<Member> =
             serde_json::from_value(plan["members"].clone()).map_err(invalid)?;
-        let formatting: String = self.journal.single(&format!("pools/{pool}/formatting"))?;
         require(
             layout.name == req.name
-                && a.fs_uuid == formatting
+                && plan["area"] == json!(layout.areas.first())
+                && layout.areas.len() == 1
                 && original.len() == layout.members.len()
                 && layout.members.iter().zip(&original).all(|(m, o)| {
-                    m.disk == o.disk
-                        && m.records_guid == o.records_guid
-                        && m.data_guid == o.data_guid
-                        && m.pv_uuid == o.pv_uuid
+                    let mut expected = o.clone();
+                    expected.vg_uuid.clone_from(&m.vg_uuid);
+                    expected == *m && o.vg_uuid.is_empty() && m.luks.is_some() == req.encrypted
                 }),
             "creation identities changed",
         )?;
         super::activation::check_inventory(&layout.members)?;
+        let mut remaining = Vec::new();
         for m in &layout.members {
             if self
                 .journal
                 .exists(&format!("pools/{pool}/discard-{}", m.records_guid))?
             {
+                require(self.partial_format(pool)?, "unexpected discard receipt")?;
                 continue;
             }
             RecordDisk::preview(m.clone())?.check_new(&h)?;
+            remaining.push(m.clone());
+        }
+        Ok((layout, remaining))
+    }
+
+    pub(super) fn discard_candidates(&self, pool: &str) -> Result<Layout> {
+        require(
+            self.partial_format(pool)?,
+            "not an interrupted initial format",
+        )?;
+        let (layout, remaining) = self.initial_geometry(pool)?;
+        let a = &layout.areas[0];
+        let formatting: String = self.journal.single(&format!("pools/{pool}/formatting"))?;
+        require(a.fs_uuid == formatting, "initial format identity changed")?;
+        for m in &remaining {
             report(pool, m)?;
             let lvs = lvm(
                 "lvs",
@@ -410,6 +510,7 @@ impl Store {
                 RecordDisk::preview(m.clone())?.check_new(&self.history(pool)?)?;
                 None
             };
+            super::crypto::close(m)?;
             erase::resume_wipe(&m.disk, [&m.records_guid, &m.data_guid], saved, |receipt| {
                 self.journal.replace(&key, receipt)
             })?;
@@ -425,8 +526,12 @@ impl Store {
             "pool is not awaiting provisioning",
         )?;
         let plan: Value = self.journal.single(&format!("pools/{pool}/provision"))?;
-        let mut layout: Layout = self.journal.single(&format!("pools/{pool}/geometry"))?;
-        layout.validate_geometry(self.installation())?;
+        let (mut layout, remaining) = self.initial_geometry(pool)?;
+        super::crypto::open_members(&self.journal, pool, &remaining)?;
+        require(
+            !self.partial_format(pool)?,
+            "interrupted format requires reviewed discard",
+        )?;
         let [area] = layout.areas.as_slice() else {
             return Err(invalid("unexpected initial areas"));
         };
@@ -445,10 +550,6 @@ impl Store {
         for d in &disks {
             d.check_new(&h)?;
         }
-        require(
-            !self.partial_format(pool)?,
-            "interrupted format requires reviewed discard",
-        )?;
         ensure_area(pool, &layout, area, &legs, Some(self))?;
         layout.areas[0].devices = super::activation::probe(pool, &layout, area)?.bindings;
         self.commit(
@@ -476,6 +577,13 @@ fn geometry_uses_logical_sector_size() {
         );
         assert!(args.contains(&format!("1:{}", m.records_guid)));
         assert_eq!(args.last(), Some(&m.disk.by_id));
+        m.luks = Some(super::crypto::Container::new().unwrap());
+        let encrypted = gpt(&m, size).unwrap();
+        assert!(encrypted.contains(&"2:8309".to_string()));
+        assert!(encrypted.contains(&format!(
+            "2:0:{}",
+            (m.disk.size_bytes - (1 << 20)) / size - 1
+        )));
     }
 }
 
@@ -645,7 +753,9 @@ pub(super) fn reserve(
                 && !l.members.iter().any(|m| m.disk.id == id),
             "confirm the new disk serial",
         )?;
-        return Ok(json!({"disk":disks[0],"contents":erase::review(&disks)?,"erases":true}));
+        return Ok(
+            json!({"encrypted":l.members[0].luks.is_some(),"disk":disks[0],"contents":erase::review(&disks)?,"erases":true}),
+        );
     }
     let preset: SmartPreset = serde_json::from_value(p["preset"].clone()).map_err(invalid)?;
     require(
@@ -672,6 +782,9 @@ pub(super) fn allocation(kind: &str, res: &Value) -> Result<(SmartOperation, Ste
     if kind == "smart-pool-disk-add" {
         let member = Member {
             disk: serde_json::from_value(res["disk"].clone()).map_err(invalid)?,
+            luks: (res["encrypted"] == true)
+                .then(super::crypto::Container::new)
+                .transpose()?,
             records_guid: guid()?,
             data_guid: guid()?,
             pv_uuid: lvm_id()?,
@@ -756,6 +869,21 @@ impl Provider for Allocation<'_> {
                     .take()
                     .ok_or_else(|| invalid("erase cannot be retried"))?;
                 let mut m = (**member).clone();
+                require(
+                    m.luks.is_some() == j.layout.members[0].luks.is_some(),
+                    "incoming disk protection changed",
+                )?;
+                let keys = m
+                    .luks
+                    .is_some()
+                    .then(|| {
+                        super::crypto::Enrollment::existing(
+                            &store.journal,
+                            &j.pool,
+                            &j.layout.members,
+                        )
+                    })
+                    .transpose()?;
                 let sector = command("blockdev", &["--getss", &m.disk.by_id])?
                     .trim()
                     .parse()
@@ -773,7 +901,7 @@ impl Provider for Allocation<'_> {
                     )?;
                     command("udevadm", &["settle", "--timeout=15"])?;
                     super::pause("add-gpt");
-                    init_member(&j.pool, &mut m)?;
+                    init_member(&j.pool, &mut m, keys.as_ref())?;
                     let disk = RecordDisk::open(m)?;
                     disk.clear_slots(&disk.fingerprints()?)
                 })?;

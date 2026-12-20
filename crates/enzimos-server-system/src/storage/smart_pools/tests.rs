@@ -17,6 +17,7 @@ pub(super) fn member(i: usize) -> Member {
             size_bytes: 1 << 30,
         },
         records_guid: format!("00000000-0000-0000-0000-{i:012x}"),
+        luks: None,
         data_guid: format!("10000000-0000-0000-0000-{i:012x}"),
         pv_uuid: format!("ABCDEF-abcd-abcd-abcd-abcd-abcd-{i:06}"),
         vg_uuid: format!("BACDEF-abcd-abcd-abcd-abcd-abcd-{i:06}"),
@@ -1337,4 +1338,33 @@ fn closing_writers_needs_a_decision_and_recovers_both_legs() {
             assert_eq!(body, *layout);
         }
     }
+}
+
+#[test]
+fn encrypted_survivors_unlock_without_authorizing_assembly() {
+    let (_dir, mut store, pool, mut layout, _, _) = setup();
+    for m in &mut layout.members {
+        m.luks = Some(crypto::Container::new().unwrap());
+    }
+    let (disks, _files): (Vec<_>, Vec<_>) = layout.members.iter().map(disk).unzip();
+    let head = create(&mut store, &pool, &layout, &disks).unwrap();
+    let view = |ds: &[RecordDisk]| crypto::unlock_view(&store, &pool, &layout.members, ds);
+    assert!(view(&[]).is_err());
+    assert_eq!(view(&disks).unwrap(), (layout.members.clone(), true));
+    assert_eq!(
+        view(&disks[..1]).unwrap(),
+        (layout.members[..1].to_vec(), false)
+    );
+    store
+        .journal
+        .replace(
+            &format!("pools/{pool}/loss-epoch"),
+            &(
+                nonce().unwrap(),
+                vec![layout.members[1].records_guid.clone()],
+            ),
+        )
+        .unwrap();
+    assert_eq!(view(&disks).unwrap(), (layout.members.clone(), false));
+    assert_eq!(store.history(&pool).unwrap().tip(), Some(&head));
 }

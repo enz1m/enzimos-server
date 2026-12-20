@@ -47,12 +47,17 @@ pub struct Member {
     pub disk: PlannedDisk,
     pub records_guid: String,
     pub data_guid: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub luks: Option<super::crypto::Container>,
     pub pv_uuid: String,
     pub vg_uuid: String,
 }
 
 impl Member {
     pub(super) fn validate(&self) -> Result<()> {
+        if let Some(c) = &self.luks {
+            c.validate()?;
+        }
         let d = &self.disk;
         erase::stable_path(d)?;
         require(
@@ -305,6 +310,13 @@ impl Layout {
         let mut lvm = BTreeSet::new();
         for m in self.members.iter().chain(&self.retired) {
             m.validate()?;
+            require(
+                m.luks.is_some() == self.members[0].luks.is_some(),
+                "mixed encrypted and plaintext members",
+            )?;
+            if let Some(c) = &m.luks {
+                require(parts.insert(&c.uuid), "duplicate LUKS UUID")?;
+            }
             require(
                 parts.insert(&m.records_guid)
                     && parts.insert(&m.data_guid)

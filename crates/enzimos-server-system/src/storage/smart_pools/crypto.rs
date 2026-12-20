@@ -1,0 +1,868 @@
+//! Member encryption sits below every Smart PV, including cache and parity legs.
+//! Only wrapped keys cross the intent boundary. A rotation changes LUKS slots,
+//! never the volume keys or any of the higher-level filesystem identities.
+use super::{
+    Member, Result, Store, invalid, journal::Journal, linux::command, require, unavailable,
+};
+use crate::storage::{
+    encryption::{self as b18, LockedKey32, RecoveryEnvelope},
+    erase,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    sync::{LazyLock, Mutex},
+};
+
+const OFFSET: u64 = 16 << 20;
+const TOKEN: &str = "enzimos-smart-v1";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Container {
+    pub uuid: String,
+    pub offset_bytes: u64,
+}
+
+impl Container {
+    pub(super) fn new() -> Result<Self> {
+        Ok(Self {
+            uuid: super::provision::guid()?,
+            offset_bytes: OFFSET,
+        })
+    }
+    pub(super) fn validate(&self) -> Result<()> {
+        require(
+            super::records::guid(&self.uuid) && self.offset_bytes == OFFSET,
+            "invalid Smart LUKS2 geometry",
+        )
+    }
+    fn name(&self) -> String {
+        format!("ezcrypt-{}", self.uuid)
+    }
+    pub(super) fn path(&self) -> String {
+        format!("/dev/mapper/{}", self.name())
+    }
+}
+
+pub(super) fn raw(m: &Member) -> String {
+    format!("/dev/disk/by-partuuid/{}", m.data_guid)
+}
+fn container(m: &Member) -> Result<&Container> {
+    m.luks
+        .as_ref()
+        .ok_or_else(|| invalid("missing LUKS identity"))
+}
+fn header(m: &Member) -> Result<Value> {
+    let c = container(m)?;
+    c.validate()?;
+    let dev = raw(m);
+    erase::verify_partition(&dev, &m.disk.by_id, 2)?;
+    require(
+        command("cryptsetup", &["luksUUID", &dev])?.trim() == c.uuid,
+        "LUKS UUID changed",
+    )?;
+    let info: Value = serde_json::from_str(&command(
+        "cryptsetup",
+        &["luksDump", "--dump-json-metadata", &dev],
+    )?)
+    .map_err(invalid)?;
+    let segment = &info["segments"]["0"];
+    require(
+        info["segments"].as_object().is_some_and(|s| s.len() == 1)
+            && segment["type"] == "crypt"
+            && segment["offset"]
+                .as_str()
+                .and_then(|n| n.parse::<u64>().ok())
+                == Some(c.offset_bytes)
+            && segment["encryption"] == "aes-xts-plain64"
+            && segment["sector_size"] == 4096,
+        "unexpected LUKS2 data geometry",
+    )?;
+    Ok(info)
+}
+
+pub(super) fn verify_mapper(m: &Member) -> Result<()> {
+    let Some(c) = &m.luks else { return Ok(()) };
+    let partition = erase::verify_partition(&raw(m), &m.disk.by_id, 2)?;
+    erase::verify_mapper(&c.path(), &partition)?;
+    let uuid = command(
+        "dmsetup",
+        &["info", "-c", "--noheadings", "-o", "uuid", &c.path()],
+    )?;
+    require(
+        uuid.trim() == format!("CRYPT-LUKS2-{}-{}", c.uuid.replace('-', ""), c.name()),
+        "unexpected Smart crypt mapper",
+    )
+}
+pub(super) fn close(m: &Member) -> Result<()> {
+    if let Some(c) = &m.luks
+        && Path::new(&c.path()).try_exists().map_err(unavailable)?
+    {
+        verify_mapper(m)?;
+        command("cryptsetup", &["close", &c.name()])?;
+        require(
+            !Path::new(&c.path()).try_exists().map_err(unavailable)?,
+            "crypt mapper still open",
+        )?;
+    }
+    Ok(())
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Generation {
+    envelope: RecoveryEnvelope,
+    sealed: Option<String>,
+}
+
+fn ids(pool: &str) -> Result<(String, String)> {
+    require(crate::operation::valid_id(pool), "invalid Smart pool ID")?;
+    let (a, b) = pool.split_at(16);
+    Ok((
+        u64::from_str_radix(a, 16).map_err(invalid)?.to_string(),
+        u64::from_str_radix(b, 16).map_err(invalid)?.to_string(),
+    ))
+}
+fn credential_name(pool: &str, n: u64) -> String {
+    format!("smart-{pool}-{n}")
+}
+impl Generation {
+    fn number(&self) -> u64 {
+        self.envelope.key_generation
+    }
+    fn slot(&self) -> &'static str {
+        if self.number() % 2 == 1 { "0" } else { "1" }
+    }
+    fn create(pool: &str, n: u64, secret: &str, tpm: bool) -> Result<(Self, LockedKey32)> {
+        let (a, b) = ids(pool)?;
+        let key = b18::generate_raw_key()?;
+        let envelope = RecoveryEnvelope::wrap(&key, secret, &a, &b, n)?;
+        let sealed = tpm
+            .then(|| b18::seal_zfs_key_tpm(&credential_name(pool, n), &key))
+            .transpose()?;
+        let g = Self { envelope, sealed };
+        require(
+            *g.recover(pool, secret)? == *key,
+            "recovery envelope did not verify",
+        )?;
+        if tpm {
+            require(*g.tpm(pool)? == *key, "TPM verification failed")?;
+        }
+        Ok((g, key))
+    }
+    fn recover(&self, pool: &str, secret: &str) -> Result<LockedKey32> {
+        let (a, b) = ids(pool)?;
+        self.envelope.unwrap(secret, Some(&a), Some(&b))
+    }
+    fn tpm(&self, pool: &str) -> Result<LockedKey32> {
+        let blob = self
+            .sealed
+            .as_ref()
+            .ok_or_else(|| invalid("Smart pool locked. Supply its recovery key"))?;
+        b18::unseal_zfs_key_tpm(&credential_name(pool, self.number()), blob)
+    }
+    fn token(&self) -> Value {
+        json!({"type":TOKEN,"keyslots":[self.slot()],"envelope":self.envelope})
+    }
+    fn ensure_token(&self, m: &Member) -> Result<()> {
+        let dev = raw(m);
+        let token = self.token();
+        let slot = self.slot();
+        if header(m)?["tokens"][slot].is_null() {
+            b18::run_with_secret_bytes(
+                "cryptsetup",
+                &[
+                    "token",
+                    "import",
+                    "--token-id",
+                    slot,
+                    "--json-file",
+                    "-",
+                    &dev,
+                ],
+                &serde_json::to_vec(&token).map_err(invalid)?,
+            )?;
+        }
+        require(
+            header(m)?["tokens"][slot] == token,
+            "unexpected recovery token",
+        )
+    }
+    fn test(&self, m: &Member, key: &LockedKey32) -> Result<()> {
+        b18::run_with_secret_bytes(
+            "cryptsetup",
+            &[
+                "open",
+                "--test-passphrase",
+                "--key-slot",
+                self.slot(),
+                "--key-file",
+                "-",
+                &raw(m),
+            ],
+            key.as_slice(),
+        )?;
+        Ok(())
+    }
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Keys {
+    active: Generation,
+    pending: Option<Generation>,
+    retiring: bool,
+}
+fn path(pool: &str) -> String {
+    format!("pools/{pool}/encryption")
+}
+impl Keys {
+    fn current(&self) -> &Generation {
+        if self.retiring
+            && let Some(n) = &self.pending
+        {
+            n
+        } else {
+            &self.active
+        }
+    }
+    fn save(&self, j: &Journal, pool: &str) -> Result<()> {
+        j.replace(&path(pool), self)
+    }
+    fn load(j: &Journal, pool: &str) -> Result<Self> {
+        let k: Self = j.single(&path(pool))?;
+        let (a, b) = ids(pool)?;
+        for g in std::iter::once(&k.active).chain(k.pending.iter()) {
+            g.envelope.validate()?;
+            require(
+                g.envelope.source_pool_guid == a && g.envelope.encryption_root_guid == b,
+                "wrong Smart pool envelope",
+            )?;
+        }
+        require(
+            match &k.pending {
+                None => !k.retiring,
+                Some(n) => {
+                    k.active.number().checked_add(1) == Some(n.number())
+                        && n.sealed.is_some() == k.active.sealed.is_some()
+                }
+            },
+            "invalid rotation state",
+        )?;
+        Ok(k)
+    }
+}
+
+// A recovery-only pool can enroll another disk for ten minutes after
+// confirmation. The watcher drops expired locked pages even on idle hosts.
+struct Ticket {
+    generation: u64,
+    expires: std::time::Instant,
+    key: LockedKey32,
+}
+static MANUAL: LazyLock<Mutex<BTreeMap<String, Ticket>>> = LazyLock::new(Default::default);
+pub(super) fn expire() {
+    let now = std::time::Instant::now();
+    if let Ok(mut tickets) = MANUAL.lock() {
+        tickets.retain(|_, t| t.expires > now);
+    }
+}
+fn remember(pool: &str, g: &Generation, key: &LockedKey32) -> Result<()> {
+    let ticket = Ticket {
+        generation: g.number(),
+        expires: std::time::Instant::now() + std::time::Duration::from_secs(600),
+        key: LockedKey32::from_slice(key.as_slice())?,
+    };
+    MANUAL
+        .lock()
+        .map_err(unavailable)?
+        .insert(pool.into(), ticket);
+    Ok(())
+}
+fn credential(pool: &str, g: &Generation) -> Result<LockedKey32> {
+    if let Some(t) = MANUAL.lock().map_err(unavailable)?.get(pool)
+        && t.generation == g.number()
+        && t.expires > std::time::Instant::now()
+    {
+        return LockedKey32::from_slice(t.key.as_slice());
+    }
+    g.tpm(pool)
+}
+
+fn prepared(params: &Value) -> Result<b18::PendingSecret> {
+    let field = |k: &str| {
+        params[k]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| invalid("prepare and confirm a recovery key first"))
+    };
+    let p = b18::PENDING_SECRETS.consume(
+        field("prepId")?,
+        field("prepActor")?,
+        field("prepSession")?,
+    )?;
+    require(
+        p.passphrase.is_none(),
+        "Smart pools use recovery keys and optional TPM unlock only",
+    )?;
+    Ok(p)
+}
+
+pub(super) struct Enrollment(Generation, LockedKey32);
+impl Enrollment {
+    pub(super) fn create(pool: &str, params: &Value) -> Result<Self> {
+        b18::check_secret_environment()?;
+        let secret = prepared(params)?;
+        let (g, key) = Generation::create(
+            pool,
+            1,
+            &secret.recovery_key,
+            params["tpmAutoUnlock"] == true,
+        )?;
+        Ok(Self(g, key))
+    }
+    pub(super) fn persist(&self, j: &Journal, pool: &str) -> Result<()> {
+        Keys {
+            active: self.0.clone(),
+            pending: None,
+            retiring: false,
+        }
+        .save(j, pool)?;
+        if self.0.sealed.is_none() {
+            remember(pool, &self.0, &self.1)?;
+        }
+        Ok(())
+    }
+    pub(super) fn existing(j: &Journal, pool: &str, members: &[Member]) -> Result<Self> {
+        b18::check_secret_environment()?;
+        let state = Keys::load(j, pool)?;
+        require(
+            state.pending.is_none(),
+            "finish key rotation before adding a disk",
+        )?;
+        let key = credential(pool, &state.active)?;
+        for m in members {
+            verify_mapper(m)?;
+            header(m)?;
+            state.active.test(m, &key)?;
+        }
+        Ok(Self(state.active, key))
+    }
+    pub(super) fn format(&self, m: &Member) -> Result<()> {
+        let c = container(m)?;
+        c.validate()?;
+        let dev = raw(m);
+        erase::verify_partition(&dev, &m.disk.by_id, 2)?;
+        require(
+            !Path::new(&c.path()).try_exists().map_err(unavailable)?,
+            "crypt mapper already exists",
+        )?;
+        // The LUKS passphrase is uniformly random. B18 performs the human
+        // recovery key derivation separately when unwrapping the envelope.
+        b18::run_with_secret_bytes(
+            "cryptsetup",
+            &[
+                "luksFormat",
+                "--type",
+                "luks2",
+                "--batch-mode",
+                "--cipher",
+                "aes-xts-plain64",
+                "--key-size",
+                "512",
+                "--sector-size",
+                "4096",
+                "--offset",
+                "32768",
+                "--uuid",
+                &c.uuid,
+                "--key-slot",
+                self.0.slot(),
+                "--pbkdf",
+                "pbkdf2",
+                "--pbkdf-force-iterations",
+                "100000",
+                "--key-file",
+                "-",
+                &dev,
+            ],
+            self.1.as_slice(),
+        )?;
+        self.0.test(m, &self.1)?;
+        self.0.ensure_token(m)?;
+        open(m, &self.0, &self.1)
+    }
+}
+
+fn open(m: &Member, g: &Generation, key: &LockedKey32) -> Result<()> {
+    let c = container(m)?;
+    let info = header(m)?;
+    require(
+        info["tokens"][g.slot()] == g.token(),
+        "recovery envelope does not match member",
+    )?;
+    if !Path::new(&c.path()).try_exists().map_err(unavailable)? {
+        b18::run_with_secret_bytes(
+            "cryptsetup",
+            &[
+                "open",
+                "--type",
+                "luks2",
+                "--key-slot",
+                g.slot(),
+                "--key-file",
+                "-",
+                &raw(m),
+                &c.name(),
+            ],
+            key.as_slice(),
+        )?;
+    }
+    verify_mapper(m)
+}
+
+fn slots(info: &Value) -> Result<Vec<String>> {
+    let slots = info["keyslots"]
+        .as_object()
+        .ok_or_else(|| invalid("missing LUKS2 slots"))?;
+    require(
+        !slots.is_empty() && slots.keys().all(|s| matches!(s.as_str(), "0" | "1")),
+        "unexpected LUKS2 slots",
+    )?;
+    Ok(slots.keys().cloned().collect())
+}
+fn stage(
+    m: &Member,
+    old: &Generation,
+    next: &Generation,
+    old_key: &LockedKey32,
+    key: &LockedKey32,
+) -> Result<()> {
+    let info = header(m)?;
+    require(
+        info["tokens"][old.slot()] == old.token(),
+        "wrong active envelope",
+    )?;
+    old.test(m, old_key)?;
+    if !slots(&info)?.iter().any(|s| s == next.slot()) {
+        require(
+            info["tokens"][next.slot()].is_null(),
+            "occupied recovery token",
+        )?;
+        b18::run_with_memfd_key(
+            "cryptsetup",
+            &[
+                "luksAddKey",
+                "--batch-mode",
+                "--pbkdf",
+                "pbkdf2",
+                "--pbkdf-force-iterations",
+                "100000",
+                "--new-key-slot",
+                next.slot(),
+            ],
+            "--key-file",
+            &[&raw(m), "-"],
+            old_key.as_slice(),
+            Some(key.as_slice()),
+        )?;
+    }
+    next.test(m, key)?;
+    next.ensure_token(m)
+}
+
+fn retire(m: &Member, old: &Generation, next: &Generation, key: &LockedKey32) -> Result<()> {
+    let info = header(m)?;
+    require(
+        info["tokens"][next.slot()] == next.token(),
+        "new recovery envelope absent",
+    )?;
+    next.test(m, key)?;
+    if !info["tokens"][old.slot()].is_null() {
+        require(
+            info["tokens"][old.slot()] == old.token(),
+            "foreign recovery token",
+        )?;
+        command(
+            "cryptsetup",
+            &["token", "remove", "--token-id", old.slot(), &raw(m)],
+        )?;
+    }
+    if slots(&info)?.iter().any(|s| s == old.slot()) {
+        b18::run_with_secret_bytes(
+            "cryptsetup",
+            &[
+                "luksKillSlot",
+                "--batch-mode",
+                "--key-file",
+                "-",
+                &raw(m),
+                old.slot(),
+            ],
+            key.as_slice(),
+        )?;
+    }
+    let final_info = header(m)?;
+    require(
+        slots(&final_info)? == [next.slot()]
+            && final_info["tokens"][next.slot()] == next.token()
+            && final_info["tokens"][old.slot()].is_null(),
+        "old generation still present",
+    )?;
+    next.test(m, key)
+}
+
+impl Keys {
+    fn finish(
+        &mut self,
+        j: &Journal,
+        pool: &str,
+        members: &[Member],
+        old_key: Option<&LockedKey32>,
+        key: &LockedKey32,
+    ) -> Result<()> {
+        let next = self
+            .pending
+            .as_ref()
+            .ok_or_else(|| invalid("no pending rotation"))?;
+        if !self.retiring {
+            let old = old_key.ok_or_else(|| invalid("current recovery key required"))?;
+            for m in members {
+                stage(m, &self.active, next, old, key)?;
+                super::pause("smart-key-stage");
+            }
+            self.retiring = true;
+            self.save(j, pool)?;
+        }
+        // Verify the whole cohort before retiring even one old slot, including
+        // after restart with an untrusted or partially written member header.
+        for m in members {
+            require(
+                header(m)?["tokens"][next.slot()] == next.token(),
+                "missing staged envelope",
+            )?;
+            next.test(m, key)?;
+        }
+        for m in members {
+            retire(m, &self.active, next, key)?;
+            super::pause("smart-key-retire");
+        }
+        self.active = next.clone();
+        self.pending = None;
+        self.retiring = false;
+        self.save(j, pool)?;
+        MANUAL.lock().map_err(unavailable)?.remove(pool);
+        if self.active.sealed.is_none() {
+            remember(pool, &self.active, key)?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn changing(j: &Journal, pool: &str) -> Result<bool> {
+    Ok(j.exists(&path(pool))? && Keys::load(j, pool)?.pending.is_some())
+}
+pub(super) fn status(j: &Journal, pool: &str, members: &[Member]) -> Result<Value> {
+    if !members.first().is_some_and(|m| m.luks.is_some()) {
+        return Ok(Value::Null);
+    }
+    let k = Keys::load(j, pool)?;
+    Ok(
+        json!({"generation":k.current().number(),"tpmAutoUnlock":k.current().sealed.is_some(),"locked":members.iter().any(|m|verify_mapper(m).is_err()),"rotation":if k.retiring{"retiring"}else if k.pending.is_some(){"staging"}else{"idle"}}),
+    )
+}
+
+pub(super) fn activate(j: &Journal, pool: &str, members: &[Member]) -> Result<()> {
+    if !members.first().is_some_and(|m| m.luks.is_some()) {
+        return Ok(());
+    }
+    b18::check_secret_environment()?;
+    let mut keys = Keys::load(j, pool)?;
+    if let Some(next) = &keys.pending
+        && next.sealed.is_some()
+        && !j.rescue
+    {
+        // A recovery-key unlock must remain usable if TPM policy changed.
+        if let Ok(key) = next.tpm(pool) {
+            let old = if keys.retiring {
+                None
+            } else {
+                Some(keys.active.tpm(pool)?)
+            };
+            keys.finish(j, pool, members, old.as_ref(), &key)?;
+        }
+    }
+    open_verified(pool, members, keys.current())
+}
+
+// Opening containers is independent of normal activation. In particular a
+// tentative survivor list must never advance rotation or publish a filesystem.
+pub(super) fn open_members(j: &Journal, pool: &str, members: &[Member]) -> Result<()> {
+    if members.iter().all(|m| m.luks.is_none()) {
+        return Ok(());
+    }
+    b18::check_secret_environment()?;
+    let keys = Keys::load(j, pool)?;
+    open_verified(pool, members, keys.current())
+}
+
+fn open_verified(pool: &str, members: &[Member], generation: &Generation) -> Result<()> {
+    let mut opened = Vec::new();
+    let result = (|| {
+        let mut key = None;
+        for m in members {
+            let c = container(m)?;
+            if Path::new(&c.path()).try_exists().map_err(unavailable)? {
+                require(
+                    header(m)?["tokens"][generation.slot()] == generation.token(),
+                    "active mapper recovery token changed",
+                )?;
+                verify_mapper(m)?;
+                continue;
+            }
+            if key.is_none() {
+                key = Some(credential(pool, generation)?);
+            }
+            open(
+                m,
+                generation,
+                key.as_ref().ok_or_else(|| invalid("locked"))?,
+            )?;
+            opened.push(m);
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        for m in opened.into_iter().rev() {
+            let _ = close(m);
+        }
+    }
+    result
+}
+
+// A readable subset proves identities, never a membership change. A loss
+// marker also fences a fully reconnected set until the owner's decision.
+pub(super) fn unlock_view(
+    s: &Store,
+    pool: &str,
+    required: &[Member],
+    present: &[super::RecordDisk],
+) -> Result<(Vec<Member>, bool)> {
+    let (_, layout) = s.resolution(pool, present)?;
+    let complete = layout.members == required && s.check_loss(pool).is_ok();
+    Ok((layout.members, complete))
+}
+
+pub(super) struct Control(pub super::IntentMount, pub &'static str);
+impl crate::query::Query for Control {
+    fn name(&self) -> &'static str {
+        self.1
+    }
+    fn run(&self, p: &Value) -> Result<Value> {
+        b18::check_secret_environment()?;
+        let pool = p["pool"]
+            .as_str()
+            .filter(|s| crate::operation::valid_id(s))
+            .ok_or_else(|| invalid("invalid pool ID"))?;
+        let _lease = super::acquire_pool_lease(pool, self.1)?;
+        let mut s = Store::open(self.0.clone())?;
+        let mut keys = Keys::load(&s.journal, pool)?;
+        let field = |k: &str| {
+            p[k].as_str()
+                .filter(|v| !v.is_empty() && v.len() <= 512)
+                .ok_or_else(|| invalid("recovery key required"))
+        };
+        if self.1 == "smart-pool-unlock" {
+            let key = keys.current().recover(pool, field("secret")?)?;
+            let h = s.history(pool)?;
+            require(!h.destroyed, "pool destroyed")?;
+            let (members, activate) = if let Some(head) = &h.head {
+                super::activation::check_inventory(&head.required)?;
+                let mut present = Vec::new();
+                for m in &head.required {
+                    if Path::new(&m.disk.by_id).try_exists().map_err(unavailable)? {
+                        present.push(super::RecordDisk::preview(m.clone())?);
+                    }
+                }
+                unlock_view(&s, pool, &head.required, &present)?
+            } else {
+                (s.initial_geometry(pool)?.1, false)
+            };
+            require(!members.is_empty(), "no verified encrypted members")?;
+            for m in &members {
+                header(m)?;
+                keys.current().test(m, &key)?;
+            }
+            remember(pool, keys.current(), &key)?;
+            let result = if activate && members.iter().any(|m| verify_mapper(m).is_err()) {
+                s.activate_at_start(pool)
+            } else {
+                open_verified(pool, &members, keys.current())
+            };
+            if let Err(e) = result {
+                MANUAL.lock().map_err(unavailable)?.remove(pool);
+                return Err(e);
+            }
+        } else {
+            require(
+                p["retireTpm"] != true
+                    && p["retirePassphrase"] != true
+                    && p["currentPassphrase"].is_null()
+                    && p["rotateWrappingKey"] != false,
+                "Smart rotation changes the recovery credential and preserves the TPM policy",
+            )?;
+            let layout = s.verified_layout(pool)?;
+            require(
+                !s.has_active_job(pool)? && layout.active_writer_home_ids().is_empty(),
+                "close writers and finish pending jobs before rotation",
+            )?;
+            let members = &layout.members;
+            let current = field("recoveryKey")?;
+            let old = if keys.retiring {
+                None
+            } else {
+                Some(keys.active.recover(pool, current)?)
+            };
+            let key = if let Some(n) = &keys.pending {
+                require(
+                    p["prepId"].is_null(),
+                    "resume the existing key rotation first",
+                )?;
+                n.recover(
+                    pool,
+                    if keys.retiring {
+                        current
+                    } else {
+                        field("newRecoveryKey")?
+                    },
+                )?
+            } else {
+                for m in members {
+                    let info = header(m)?;
+                    require(
+                        slots(&info)? == [keys.active.slot()]
+                            && info["tokens"][keys.active.slot()] == keys.active.token(),
+                        "unexpected key state",
+                    )?;
+                    keys.active.test(
+                        m,
+                        old.as_ref()
+                            .ok_or_else(|| invalid("missing current credential"))?,
+                    )?;
+                }
+                let secret = prepared(p)?;
+                let n = keys
+                    .active
+                    .number()
+                    .checked_add(1)
+                    .ok_or_else(|| invalid("key generation overflow"))?;
+                let (next, key) = Generation::create(
+                    pool,
+                    n,
+                    &secret.recovery_key,
+                    keys.active.sealed.is_some(),
+                )?;
+                keys.pending = Some(next);
+                keys.save(&s.journal, pool)?;
+                key
+            };
+            keys.finish(&s.journal, pool, members, old.as_ref(), &key)?;
+        }
+        Ok(json!({"pool":pool,"generation":Keys::load(&s.journal,pool)?.current().number()}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{linux, provision, records, tests::member};
+    use super::*;
+
+    #[test]
+    fn encrypted_member_never_uses_partition_as_pv() {
+        let mut disk = member(1);
+        let plain = records::encode(&disk).unwrap();
+        assert!(!String::from_utf8_lossy(&plain).contains("luks"));
+        assert_eq!(records::decode::<Member>(&plain).unwrap(), disk);
+        assert_eq!(linux::pv(&disk), raw(&disk));
+        let extents = provision::blank_space(&disk).free_extents;
+        disk.luks = Some(Container::new().unwrap());
+        disk.validate().unwrap();
+        assert!(linux::pv(&disk).starts_with("/dev/mapper/ezcrypt-"));
+        assert_eq!(
+            extents - provision::blank_space(&disk).free_extents,
+            OFFSET / super::super::placement::EXTENT
+        );
+        disk.luks.as_mut().unwrap().offset_bytes -= 4096;
+        assert!(disk.validate().is_err());
+    }
+
+    #[test]
+    fn enrollment_requires_owner_confirmation_and_consumes_once() {
+        let (id, secret) = b18::PENDING_SECRETS
+            .prepare("owner", "smart-crypto-test", None)
+            .unwrap();
+        let mut params = json!({"prepId":id,"prepActor":"owner","prepSession":"smart-crypto-test"});
+        assert!(prepared(&params).is_err());
+        b18::PENDING_SECRETS
+            .confirm(&id, "owner", "smart-crypto-test", &secret[54..])
+            .unwrap();
+        params["prepActor"] = json!("another");
+        assert!(prepared(&params).is_err());
+        params["prepActor"] = json!("owner");
+        assert!(prepared(&params).is_ok());
+        assert!(prepared(&params).is_err());
+    }
+
+    #[test]
+    fn recovery_authority_switches_only_at_durable_retirement() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::fixture(dir.path(), true).unwrap();
+        let pool = store.new_pool().unwrap();
+        let first = b18::generate_recovery_key().unwrap();
+        let second = b18::generate_recovery_key().unwrap();
+        let (active, old) = Generation::create(&pool, 1, &first, false).unwrap();
+        let (next, new) = Generation::create(&pool, 2, &second, false).unwrap();
+        let other = store.new_pool().unwrap();
+        assert!(active.recover(&other, &first).is_err());
+        assert_ne!(active.slot(), next.slot());
+        let mut state = Keys {
+            active,
+            pending: Some(next),
+            retiring: false,
+        };
+        state.save(&store.journal, &pool).unwrap();
+        state.save(&store.journal, &other).unwrap();
+        assert!(Keys::load(&store.journal, &other).is_err());
+        assert!(changing(&store.journal, &pool).unwrap());
+        let staged = Keys::load(&store.journal, &pool).unwrap();
+        assert!(*staged.current().recover(&pool, &first).unwrap() == *old);
+        assert!(staged.current().recover(&pool, &second).is_err());
+        state.retiring = true;
+        state.save(&store.journal, &pool).unwrap();
+        let resumed = Keys::load(&store.journal, &pool).unwrap();
+        assert!(*resumed.current().recover(&pool, &second).unwrap() == *new);
+        assert!(resumed.current().recover(&pool, &first).is_err());
+        let encoded = serde_json::to_string(&resumed).unwrap();
+        assert!(!encoded.contains(first.as_str()) && !encoded.contains(second.as_str()));
+        state.pending = None;
+        state.save(&store.journal, &pool).unwrap();
+        assert!(Keys::load(&store.journal, &pool).is_err());
+    }
+
+    #[test]
+    fn unknown_luks_slots_stop_retirement() {
+        for value in [
+            json!({}),
+            json!({"keyslots":{}}),
+            json!({"keyslots":{"0":{},"2":{}}}),
+        ] {
+            assert!(slots(&value).is_err());
+        }
+        assert_eq!(
+            slots(&json!({"keyslots":{"0":{},"1":{}}})).unwrap(),
+            ["0", "1"]
+        );
+    }
+}

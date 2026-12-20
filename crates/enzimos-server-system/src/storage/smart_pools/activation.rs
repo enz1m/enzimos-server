@@ -22,7 +22,10 @@ fn inventory(text: &str, members: &[Member]) -> Result<()> {
         }
     }
     for m in members {
-        for id in [&m.records_guid, &m.data_guid, &m.pv_uuid] {
+        for id in [&m.records_guid, &m.data_guid, &m.pv_uuid]
+            .into_iter()
+            .chain(m.luks.iter().map(|c| &c.uuid))
+        {
             require(
                 ids.get(&id.to_ascii_lowercase())
                     .is_none_or(|paths| paths.len() == 1),
@@ -369,29 +372,34 @@ impl Store {
                     let (revision, layout) = self.resolution(pool, &disks)?;
                     if job.base.as_ref() == Some(&revision) {
                         use enzimos_server_protocol::SmartOperation::*;
-                        if matches!(job.operation, SmartPoolDiskReplace | SmartPoolDiskRejoin)
-                            && job.degraded_repair()
-                        {
-                            // Row 9 / Blocker D: withdraw any surviving rw parity mounts BEFORE early return!
+                        if matches!(
+                            job.operation,
+                            SmartPoolDiskReplace | SmartPoolDiskRemove | SmartPoolDiskRejoin
+                        ) {
+                            require(
+                                job.layout == layout,
+                                "relocation job does not match the decision",
+                            )?;
+                            super::readiness::stop_pool(pool)?;
+                            protect_areas(pool)?;
                             for set in &layout.parity_sets {
                                 super::parity::session::fence(&self.journal, pool, set)?;
                             }
-                            super::topology::mount_maps(&job, true)?;
+                            super::crypto::open_members(&self.journal, pool, &layout.members)?;
+                            if job.degraded_repair() {
+                                super::topology::mount_maps(&job, true)?;
+                            }
+                            // The old layout cannot authorize a normal mount.
+                            // Only the relocation worker may choose a device map.
                             return Ok(Vec::new());
                         }
-                        require(
-                            !matches!(
-                                job.operation,
-                                SmartPoolDiskReplace | SmartPoolDiskRemove | SmartPoolDiskRejoin
-                            ),
-                            "relocation must probe both possible device maps before mounting",
-                        )?;
                     }
                     Box::new(layout)
                 }
                 _ => return Err(invalid("pool is offline or fenced")),
             }
         };
+        super::crypto::activate(&self.journal, pool, &layout.members)?;
         if rescue {
             for m in &layout.members {
                 for dev in [&m.disk.by_id, &super::linux::pv(m)] {
@@ -1928,6 +1936,9 @@ pub(super) fn degraded(layout: &Layout) -> bool {
 }
 
 pub(super) fn writable(pool: &str, l: &Layout) -> Result<()> {
+    for m in &l.members {
+        super::crypto::verify_mapper(m)?;
+    }
     for a in &l.areas {
         let dir = path(pool, &a.fs_uuid);
         require(
@@ -2161,6 +2172,7 @@ pub(super) fn protect_areas(pool: &str) -> Result<()> {
 }
 
 pub fn watch(mount: super::IntentMount) -> Result<()> {
+    super::crypto::expire();
     let journal = super::journal::Journal::pin(mount, false);
     let mut result = super::parity::session::watch(journal.as_ref().ok());
     let j = journal?;
