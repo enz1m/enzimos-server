@@ -111,7 +111,7 @@
 {:else if error && !storage}
   <Section><Row icon="triangle-alert" title={t("storage-unavailable")} subtitle={error} /></Section>
 {:else if page === "users"}
-  <Users {account} admin {accounts} onchanged={() => { refresh(); onaccount?.(); }} open={openUser} />
+  <Users {account} admin {accounts} shares={storage?.shares ?? []} onchanged={() => { refresh(); onaccount?.(); }} open={openUser} />
 {:else if !storage}
   <p class="loading">{t("loading")}</p>
 {:else if page === "apps"}

@@ -139,7 +139,7 @@
 {:else if view.kind === "unreachable"}
   <p class="center">{t("error-unreachable")}</p>
 {:else if view.kind === "app" && session}
-  <AppShell flush={page === "shares"}>
+  <AppShell flush={page === "shares" || (page === "users" && admin)}>
     {#snippet sidebar()}<Sidebar title={server || t("app-name")} {groups} bind:selected={page} />{/snippet}
     {#snippet trailing()}
       <span class="account">{session?.account.name}</span>

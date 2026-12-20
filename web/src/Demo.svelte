@@ -114,10 +114,10 @@
               ? realImports()
               : new URLSearchParams(location.search).has("smart") ? fixtureStorage() : plainStorage;
   if (initial === "apps-store" || initial === "app-details" || initial === "app-manage" || initial === "apps-restored" || initial === "apps-restore-failed") page = "apps";
-  if (initial === "user-dialog") page = "users";
+  if (initial === "user-dialog" || initial === "users-many") page = "users";
   if (initial === "nfs-share" || initial === "tm-share" || initial === "shares-many") page = "shares";
   const demoAccounts =
-    initial === "shares-many"
+    initial === "shares-many" || initial === "users-many"
       ? [
           ...accounts,
           { name: "clara", role: "member" as const, totpEnabled: true, sharePassword: true, uid128: "00000000-0000-4000-8000-000000000003" },
@@ -126,7 +126,7 @@
         ]
       : accounts;
   const demoStorage =
-    initial === "shares-many"
+    initial === "shares-many" || initial === "users-many"
       ? {
           ...storage,
           pools: [
@@ -226,7 +226,7 @@
 {:else if screen === "code"}
   <Login server="tower" pendingToken="demo" onsignedin={() => {}} />
 {:else}
-  <AppShell flush={page === "shares"}>
+  <AppShell flush={page === "shares" || (page === "users" && !member)}>
     {#snippet sidebar()}
       <Sidebar title="tower" groups={navigation(!member)} bind:selected={page} />
     {/snippet}

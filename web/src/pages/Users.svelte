@@ -1,17 +1,42 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { api } from "../lib/api/client";
   import type { Account } from "../lib/api/generated/Account";
+  import type { Share } from "../lib/api/generated/Share";
   import { describe } from "../lib/errors";
   import { t } from "../lib/i18n";
   import OwnAccount from "../lib/account/OwnAccount.svelte";
+  import {
+    USER_NAME,
+    buildUserShareUpdate,
+    filterAccounts,
+    sortAccounts,
+    userNeedsSetup,
+    userShares,
+    type UserFilter,
+  } from "../lib/account/users";
+  import ChangeDialog from "../lib/storage/ChangeDialog.svelte";
   import SharePassword from "../lib/storage/SharePassword.svelte";
-  import { Badge, Button, Dialog, PageHeader, Row, Section, Segmented, TextField, showToast } from "../lib/ui";
+  import { accountAvatarUrl } from "../lib/storage/shares";
+  import {
+    Badge,
+    Button,
+    Dialog,
+    Icon,
+    PageHeader,
+    Row,
+    SearchField,
+    Segmented,
+    TextField,
+    UserAvatar,
+    showToast,
+  } from "../lib/ui";
 
-  // Everyone's own account on top; administrators also manage everyone.
   let {
     account,
     admin,
     accounts = [],
+    shares = [],
     onchanged,
     open: initiallyOpen,
     preview,
@@ -19,14 +44,39 @@
     account: Account;
     admin: boolean;
     accounts?: Account[];
+    shares?: Share[];
     onchanged: () => void;
     open?: string;
     preview?: "generated" | "change" | "off";
   } = $props();
+
   const me = $derived(account.name);
 
-  const NAME = /^[a-z][a-z0-9_-]{0,31}$/;
-  type Mode = { kind: "add" } | { kind: "user"; name: string } | { kind: "password"; name: string } | { kind: "remove"; name: string };
+  // Filter & master-detail selection
+  let query = $state("");
+  let filter = $state<UserFilter>("all");
+  let selectedName = $state<string | null>(null);
+  let mobileInspector = $state(false);
+
+  const ordered = $derived(sortAccounts(accounts, me));
+  const adminCount = $derived(ordered.filter((a) => a.role === "admin").length);
+  const setupCount = $derived(ordered.filter((a) => userNeedsSetup(a)).length);
+  const visibleAccounts = $derived(filterAccounts(ordered, query, filter));
+  const selected = $derived(
+    ordered.find((a) => a.name === selectedName) ?? visibleAccounts[0] ?? ordered[0] ?? account,
+  );
+
+  $effect(() => {
+    if (initiallyOpen && ordered.some((a) => a.name === initiallyOpen)) {
+      untrack(() => {
+        selectedName = initiallyOpen;
+        mobileInspector = true;
+      });
+    }
+  });
+
+  // Dialog state (create user, change password, remove user)
+  type Mode = { kind: "add" } | { kind: "password"; name: string } | { kind: "remove"; name: string };
   let mode = $state<Mode>({ kind: "add" });
   let open = $state(false);
   let name = $state("");
@@ -43,11 +93,11 @@
     error = "";
     open = true;
   }
-  $effect(() => {
-    if (initiallyOpen) start({ kind: "user", name: initiallyOpen });
-  });
-  const selected = $derived(mode.kind === "add" ? undefined : accounts.find((a) => a.name === (mode as { name: string }).name));
-  const valid = $derived(mode.kind === "remove" || (password.length >= 12 && (mode.kind === "password" || NAME.test(name))));
+
+  const valid = $derived(
+    mode.kind === "remove" || (password.length >= 12 && (mode.kind === "password" || USER_NAME.test(name))),
+  );
+
   async function confirm() {
     busy = true;
     error = "";
@@ -55,14 +105,17 @@
       if (mode.kind === "add") {
         await api.createAccount(name, password, role as Account["role"]);
         showToast("success", t("user-added", { name }));
+        selectedName = name;
         open = false;
       } else if (mode.kind === "password") {
         await api.setAccountPassword(mode.name, password);
         showToast("success", t("user-password-set", { name: mode.name }));
-        mode = { kind: "user", name: mode.name };
+        open = false;
       } else if (mode.kind === "remove") {
         await api.removeAccount(mode.name);
         showToast("success", t("user-removed", { name: mode.name }));
+        if (selectedName === mode.name) selectedName = null;
+        mobileInspector = false;
         open = false;
       }
       onchanged();
@@ -72,89 +125,479 @@
       busy = false;
     }
   }
-  const title = $derived(
+
+  const dialogTitle = $derived(
     mode.kind === "add"
       ? t("users-add")
-      : mode.kind === "user"
-        ? mode.name
-        : mode.kind === "password"
-          ? t("user-password-title", { name: mode.name })
-          : t("user-remove-title", { name: mode.name }),
+      : mode.kind === "password"
+        ? t("user-password-title", { name: mode.name })
+        : t("user-remove-title", { name: mode.name }),
   );
+
+  // Per-share access update via privileged ChangeDialog
+  let pendingShare = $state<{ share: Share; user: string; level: string } | null>(null);
+  let shareSaveOpen = $state(false);
+
+  function changeShareAccess(share: Share, user: string, nextLevel: string) {
+    const current = share.access.find((a) => a.user === user)?.level ?? "none";
+    if (current === nextLevel) return;
+    pendingShare = { share, user, level: nextLevel };
+    shareSaveOpen = true;
+  }
+
+  function selectUser(user: Account) {
+    selectedName = user.name;
+    mobileInspector = true;
+  }
+
+  function handleListKeydown(event: KeyboardEvent, index: number) {
+    if (visibleAccounts.length === 0) return;
+    let next = -1;
+    if (event.key === "ArrowDown") next = (index + 1) % visibleAccounts.length;
+    else if (event.key === "ArrowUp") next = (index - 1 + visibleAccounts.length) % visibleAccounts.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = visibleAccounts.length - 1;
+    if (next < 0) return;
+    event.preventDefault();
+    selectedName = visibleAccounts[next].name;
+    const list = (event.currentTarget as HTMLElement).parentElement;
+    (list?.children[next] as HTMLElement | undefined)?.focus();
+  }
+
+  const levelOptions = (readOnly: boolean) => [
+    { value: "none", label: t("access-none") },
+    { value: "read", label: t("access-read") },
+    ...(readOnly ? [] : [{ value: "write", label: t("access-write") }]),
+  ];
 </script>
 
-{#if admin}
-  <PageHeader title={t("users-title")} description={t("users-description")} />
-{:else}
+{#if !admin}
   <PageHeader title={t("account-title")} description={t("account-description")} />
-{/if}
+  <OwnAccount {account} {onchanged} {preview} titled={false} />
+{:else}
+  <div class="split" class:mobile-detail={mobileInspector}>
+    <aside class="list-pane" aria-label={t("users-title")}>
+      <div class="list-head">
+        <div class="list-title-row">
+          <h1>{t("users-title")}</h1>
+          <Button variant="primary" icon="user-plus" onclick={() => start({ kind: "add" })}>
+            {t("users-add")}
+          </Button>
+        </div>
 
-<OwnAccount {account} {onchanged} {preview} titled={admin} />
+        <SearchField bind:value={query} placeholder="Filter users…" />
 
-{#if admin}
-  <Section title={t("users-everyone")}>
-    {#snippet actions()}<Button variant="primary" icon="user-plus" onclick={() => start({ kind: "add" })}>{t("users-add")}</Button>{/snippet}
-    {#each accounts as other (other.name)}
-      <Row
-        icon="user"
-        title={other.name}
-        subtitle={[other.name === me ? t("user-you") : "", other.totpEnabled ? t("account-totp-short") : "", other.sharePassword ? "" : t("share-password-none-short")].filter(Boolean).join(" · ") || undefined}
-        onclick={() => start({ kind: "user", name: other.name })}
-      >
-        {#snippet trailing()}
-          <Badge tone={other.role === "admin" ? "accent" : "neutral"}>{t(`role-${other.role}`)}</Badge>
-        {/snippet}
-      </Row>
-    {/each}
-  </Section>
-{/if}
+        <div class="filters" role="group" aria-label="Filter users">
+          <button type="button" class="pill" class:active={filter === "all"} aria-pressed={filter === "all"} onclick={() => (filter = "all")}>
+            All · {ordered.length}
+          </button>
+          <button type="button" class="pill" class:active={filter === "admins"} aria-pressed={filter === "admins"} onclick={() => (filter = "admins")}>
+            {t("role-admin")} · {adminCount}
+          </button>
+          {#if setupCount > 0}
+            <button type="button" class="pill warn" class:active={filter === "needsSetup"} aria-pressed={filter === "needsSetup"} onclick={() => (filter = "needsSetup")}>
+              Needs setup · {setupCount}
+            </button>
+          {/if}
+        </div>
+      </div>
 
-<Dialog bind:open {title} wide={mode.kind === "user"}>
-  <div class="form">
-    {#if mode.kind === "user" && selected}
-      {@const who = selected.name}
-      <div class="rows">
-        <Row icon="lock" title={t("user-sign-in-password")} subtitle={t("user-sign-in-password-hint")}>
-          {#snippet trailing()}<Button onclick={() => { password = ""; error = ""; mode = { kind: "password", name: who }; }}>{t("user-change")}</Button>{/snippet}
-        </Row>
-        <SharePassword name={who} has={selected.sharePassword} self={who === me} {onchanged} />
-        {#if who !== me}
-          <Row icon="trash-2" title={t("user-remove")} subtitle={t("user-remove-body")}>
-            {#snippet trailing()}<Button variant="destructive" onclick={() => (mode = { kind: "remove", name: who })}>{t("user-remove")}</Button>{/snippet}
-          </Row>
+      <div class="items" role="listbox" aria-label={t("users-title")}>
+        {#if visibleAccounts.length === 0}
+          <div class="no-matches">No users match your filter.</div>
+        {:else}
+          {#each visibleAccounts as user, i (user.name)}
+            {@const isSel = selected.name === user.name}
+            {@const grants = userShares(user.name, shares)}
+            <button
+              type="button"
+              role="option"
+              aria-selected={isSel}
+              class="item"
+              class:selected={isSel}
+              onclick={() => selectUser(user)}
+              onkeydown={(e) => handleListKeydown(e, i)}
+            >
+              <UserAvatar name={user.name} src={accountAvatarUrl(user)} size={34} />
+
+              <span class="item-body">
+                <span class="item-top">
+                  <span class="item-name">{user.name}</span>
+                  {#if user.name === me}
+                    <span class="you-pill">{t("user-you")}</span>
+                  {/if}
+                </span>
+                <span class="item-sub">{t(`role-${user.role}`)}</span>
+              </span>
+
+              <span class="item-meta">
+                <span class="item-count">{grants.length} {grants.length === 1 ? "share" : "shares"}</span>
+                <span class="sec-icons" aria-label={`${user.totpEnabled ? "Two-step sign-in on" : "Two-step sign-in off"}, ${user.sharePassword ? "share password set" : "no share password"}`}>
+                  <span class="sec-ic" class:ok={user.totpEnabled}>
+                    <Icon name="shield-check" size={13} />
+                  </span>
+                  <span class="sec-ic" class:warn={!user.sharePassword}>
+                    <Icon name="key-round" size={13} />
+                  </span>
+                </span>
+              </span>
+            </button>
+          {/each}
         {/if}
       </div>
-    {:else if mode.kind === "remove"}
-      <p>{t("user-remove-body")}</p>
-    {:else if mode.kind === "add" || mode.kind === "password"}
-      {#if mode.kind === "add"}
-        <TextField label={t("user-name")} bind:value={name} autocomplete="off" hint={t("name-hint")} error={name && !NAME.test(name) ? t("name-invalid") : undefined} />
-        <div class="line">
-          <span>{t("user-role")}</span>
-          <Segmented label={t("user-role")} bind:value={role} options={[{ value: "member", label: t("role-member") }, { value: "admin", label: t("role-admin") }]} />
+    </aside>
+
+    <section class="inspector" aria-label={selected.name}>
+      <button type="button" class="mobile-back" onclick={() => (mobileInspector = false)}>
+        <Icon name="chevron-left" size={16} />
+        <span>{t("users-title")}</span>
+      </button>
+
+      <header class="profile-head">
+        <div class="profile-id">
+          <UserAvatar name={selected.name} src={accountAvatarUrl(selected)} size={52} />
+          <div>
+            <div class="profile-title-row">
+              <h2>{selected.name}</h2>
+              <Badge tone={selected.role === "admin" ? "accent" : "neutral"}>{t(`role-${selected.role}`)}</Badge>
+              {#if selected.totpEnabled}
+                <Badge tone="success">{t("account-totp-short")}</Badge>
+              {/if}
+              {#if selected.name === me}
+                <Badge>{t("user-you")}</Badge>
+              {/if}
+            </div>
+            <p class="profile-sub">
+              {selected.name === me ? t("account-signed-in") : selected.sharePassword ? t("share-password-set") : t("share-password-none")}
+            </p>
+          </div>
+        </div>
+        {#if selected.name !== me}
+          <Button variant="destructive" icon="trash-2" onclick={() => start({ kind: "remove", name: selected.name })}>
+            {t("user-remove")}
+          </Button>
+        {/if}
+      </header>
+
+      {#if !selected.sharePassword}
+        <div class="callout warning" role="status">
+          <Icon name="triangle-alert" size={16} />
+          <span>{selected.name === me ? t("share-password-none-self") : t("share-password-none")}</span>
         </div>
       {/if}
-      <TextField label={t("user-sign-in-password")} type="password" autocomplete="new-password" bind:value={password} hint={t("user-password-hint")} />
+
+      {#if selected.name === me}
+        <div class="own-wrap">
+          <OwnAccount {account} {onchanged} {preview} titled={false} />
+        </div>
+      {:else}
+        <div class="card">
+          <h3>Security &amp; credentials</h3>
+          <div class="rows">
+            <Row icon="lock" title={t("user-sign-in-password")} subtitle={t("user-sign-in-password-hint")}>
+              {#snippet trailing()}
+                <Button onclick={() => start({ kind: "password", name: selected.name })}>{t("user-change")}</Button>
+              {/snippet}
+            </Row>
+            <Row
+              icon="shield-check"
+              title={t("account-totp")}
+              subtitle={selected.totpEnabled ? t("account-totp-short") : "Off"}
+            >
+              {#snippet trailing()}
+                <Badge tone={selected.totpEnabled ? "success" : "neutral"}>
+                  {selected.totpEnabled ? "On" : "Off"}
+                </Badge>
+              {/snippet}
+            </Row>
+            <SharePassword name={selected.name} has={selected.sharePassword} self={false} {onchanged} />
+          </div>
+        </div>
+      {/if}
+
+      {#if shares.length > 0}
+        <div class="card">
+          <div class="card-head">
+            <h3>{t("shares-title")}</h3>
+            <span class="card-hint">Folder access for {selected.name}</span>
+          </div>
+          <div class="share-list">
+            {#each shares as share (share.name)}
+              {@const level = share.access.find((a) => a.user === selected.name)?.level ?? "none"}
+              <div class="share-row">
+                <div class="share-info">
+                  <Icon name={share.readOnly ? "folder-lock" : "share-2"} size={15} />
+                  <div>
+                    <strong>{share.name}</strong>
+                    <small>{share.source}{share.readOnly ? ` · ${t("share-read-only")}` : ""}</small>
+                  </div>
+                </div>
+                <div class="share-quick" role="group" aria-label={t("share-access-for", { user: `${selected.name} on ${share.name}` })}>
+                  {#each levelOptions(share.readOnly) as opt (opt.value)}
+                    <button
+                      type="button"
+                      class="mini-seg"
+                      class:active={level === opt.value}
+                      aria-pressed={level === opt.value}
+                      onclick={() => changeShareAccess(share, selected.name, opt.value)}
+                    >
+                      {opt.label}
+                    </button>
+                  {/each}
+                </div>
+              </div>
+            {/each}
+          </div>
+        </div>
+      {/if}
+    </section>
+  </div>
+{/if}
+
+<Dialog bind:open title={dialogTitle}>
+  <div class="form">
+    {#if mode.kind === "remove"}
+      <p>{t("user-remove-body")}</p>
+    {:else}
+      {#if mode.kind === "add"}
+        <TextField
+          label={t("user-name")}
+          bind:value={name}
+          autocomplete="off"
+          hint={t("name-hint")}
+          error={name && !USER_NAME.test(name) ? t("name-invalid") : undefined}
+        />
+        <div class="line">
+          <span>{t("user-role")}</span>
+          <Segmented
+            label={t("user-role")}
+            bind:value={role}
+            options={[
+              { value: "member", label: t("role-member") },
+              { value: "admin", label: t("role-admin") },
+            ]}
+          />
+        </div>
+      {/if}
+      <TextField
+        label={t("user-sign-in-password")}
+        type="password"
+        autocomplete="new-password"
+        bind:value={password}
+        hint={t("user-password-hint")}
+      />
     {/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
   </div>
   {#snippet actions()}
-    {#if mode.kind === "user"}
-      <Button autofocus onclick={() => (open = false)}>{t("close")}</Button>
-    {:else}
-      {@const back = mode.kind === "add" ? undefined : mode.name}
-      <Button autofocus onclick={() => (back ? (mode = { kind: "user", name: back }) : (open = false))}>{back ? t("change-back") : t("cancel")}</Button>
-      <Button variant={mode.kind === "remove" ? "destructive" : "primary"} disabled={!valid || busy} onclick={confirm}>
-        {mode.kind === "add" ? t("users-add") : mode.kind === "password" ? t("user-password-save") : t("user-remove")}
-      </Button>
-    {/if}
+    <Button autofocus onclick={() => (open = false)}>{t("cancel")}</Button>
+    <Button variant={mode.kind === "remove" ? "destructive" : "primary"} disabled={!valid || busy} onclick={confirm}>
+      {mode.kind === "add" ? t("users-add") : mode.kind === "password" ? t("user-password-save") : t("user-remove")}
+    </Button>
   {/snippet}
 </Dialog>
 
+<ChangeDialog
+  bind:open={shareSaveOpen}
+  title={pendingShare ? t("share-edit", { name: pendingShare.share.name }) : t("shares-title")}
+  confirm={t("share-save")}
+  done={pendingShare ? t("share-saved", { name: pendingShare.share.name }) : ""}
+  request={() => (pendingShare ? buildUserShareUpdate(pendingShare.share, pendingShare.user, pendingShare.level) : null)}
+  ondone={onchanged}
+/>
+
 <style>
-  .form { display: flex; flex-direction: column; gap: var(--enz-space-6); color: var(--enz-text); }
+  .split {
+    display: grid;
+    grid-template-columns: 368px minmax(0, 1fr);
+    flex: 1;
+    min-height: 0;
+    border-top: 1px solid var(--enz-border);
+  }
+  .list-pane {
+    display: flex;
+    flex-direction: column;
+    background: var(--enz-surface);
+    border-right: 1px solid var(--enz-border);
+    min-height: 0;
+  }
+  .list-head {
+    padding: var(--enz-space-8) var(--enz-space-8) var(--enz-space-6);
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-5);
+    border-bottom: 1px solid var(--enz-border);
+  }
+  .list-title-row { display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-4); }
+  .list-title-row h1 { margin: 0; font-size: var(--enz-text-large-title); font-weight: var(--enz-weight-extrabold); letter-spacing: -0.02em; }
+  .filters { display: flex; gap: var(--enz-space-2); flex-wrap: wrap; }
+  .pill {
+    border: 1px solid transparent;
+    border-radius: var(--enz-radius-full);
+    padding: 4px 10px;
+    font: inherit;
+    font-size: var(--enz-text-label);
+    font-weight: var(--enz-weight-medium);
+    background: var(--enz-background);
+    color: var(--enz-text-muted);
+    cursor: pointer;
+  }
+  .pill:hover { background: var(--enz-surface-hover); color: var(--enz-text); }
+  .pill.active { background: var(--enz-accent-soft); color: var(--enz-accent-ink-on-soft); }
+  .pill.warn { background: var(--enz-warning-soft); color: var(--enz-tone-warning-fg); }
+
+  .items { flex: 1; overflow-y: auto; padding: var(--enz-space-4); display: flex; flex-direction: column; gap: 3px; }
+  .no-matches { padding: var(--enz-space-10) var(--enz-space-6); text-align: center; color: var(--enz-text-muted); font-size: var(--enz-text-footnote); }
+
+  .item {
+    display: flex;
+    align-items: center;
+    gap: var(--enz-space-6);
+    width: 100%;
+    padding: 10px 12px;
+    border: 1px solid transparent;
+    border-radius: var(--enz-radius-lg);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+  .item:hover { background: var(--enz-overlay-hover); }
+  .item.selected {
+    background: var(--enz-sidebar-selected-bg);
+    border-color: color-mix(in srgb, var(--enz-accent) 28%, transparent);
+  }
+  .item-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .item-top { display: flex; align-items: center; gap: 6px; }
+  .item-name { font-weight: var(--enz-weight-semibold); font-size: 13.5px; color: var(--enz-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .you-pill {
+    font-size: 10px;
+    font-weight: var(--enz-weight-semibold);
+    padding: 1px 6px;
+    border-radius: var(--enz-radius-full);
+    border: 1px solid var(--enz-border);
+    color: var(--enz-text-muted);
+  }
+  .item-sub { font-size: var(--enz-text-label); color: var(--enz-text-muted); }
+  .item-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex: none; }
+  .item-count { font-size: var(--enz-text-label); color: var(--enz-text-muted); }
+  .sec-icons { display: inline-flex; gap: 5px; }
+  .sec-ic { color: var(--enz-text-subtle); display: inline-flex; }
+  .sec-ic.ok { color: var(--enz-tone-success-fg); }
+  .sec-ic.warn { color: var(--enz-tone-warning-fg); }
+
+  .inspector {
+    flex: 1;
+    min-width: 0;
+    overflow-y: auto;
+    padding: var(--enz-space-10) var(--enz-space-11) var(--enz-space-12);
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-8);
+    background: var(--enz-background);
+  }
+  .mobile-back {
+    display: none;
+    align-items: center;
+    gap: var(--enz-space-2);
+    align-self: flex-start;
+    padding: 4px 10px 4px 4px;
+    border: 0;
+    border-radius: var(--enz-radius-full);
+    background: transparent;
+    color: var(--enz-accent);
+    font: inherit;
+    font-weight: var(--enz-weight-medium);
+    cursor: pointer;
+  }
+  .profile-head { display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-6); flex-wrap: wrap; }
+  .profile-id { display: flex; align-items: center; gap: var(--enz-space-7); }
+  .profile-title-row { display: flex; align-items: center; gap: var(--enz-space-4); flex-wrap: wrap; }
+  .profile-title-row h2 { margin: 0; font-size: var(--enz-text-large-title); font-weight: var(--enz-weight-extrabold); letter-spacing: -0.02em; }
+  .profile-sub { margin: var(--enz-space-1) 0 0; font-size: var(--enz-text-footnote); color: var(--enz-text-muted); }
+
+  .callout {
+    display: flex;
+    align-items: center;
+    gap: var(--enz-space-4);
+    padding: var(--enz-space-5) var(--enz-space-6);
+    border-radius: var(--enz-radius-lg);
+    font-size: var(--enz-text-footnote);
+  }
+  .callout.warning { background: var(--enz-warning-soft); color: var(--enz-tone-warning-fg); }
+
+  .card {
+    background: var(--enz-surface);
+    border: 1px solid var(--enz-border);
+    border-radius: 14px;
+    padding: var(--enz-space-8) var(--enz-space-9);
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-5);
+  }
+  .card h3 { margin: 0; font-size: 14px; font-weight: var(--enz-weight-bold); }
+  .card-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--enz-space-4); flex-wrap: wrap; }
+  .card-hint { font-size: var(--enz-text-footnote); color: var(--enz-text-muted); }
   .rows { margin: 0 calc(var(--enz-space-5) * -1); }
+
+  .share-list { display: flex; flex-direction: column; gap: var(--enz-space-4); }
+  .share-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--enz-space-6);
+    padding-top: var(--enz-space-4);
+    border-top: 1px solid color-mix(in srgb, var(--enz-border) 65%, transparent);
+    flex-wrap: wrap;
+  }
+  .share-row:first-child { padding-top: 0; border-top: 0; }
+  .share-info { display: flex; align-items: center; gap: var(--enz-space-5); }
+  .share-info strong { display: block; font-size: var(--enz-text-body); }
+  .share-info small { font-size: var(--enz-text-label); color: var(--enz-text-muted); }
+
+  .share-quick {
+    display: inline-flex;
+    padding: 3px;
+    border-radius: var(--enz-radius-full);
+    background: var(--enz-surface-alt);
+    gap: 2px;
+  }
+  .mini-seg {
+    border: 0;
+    height: 28px;
+    padding: 0 12px;
+    border-radius: var(--enz-radius-full);
+    background: transparent;
+    color: var(--enz-text-muted);
+    font: inherit;
+    font-size: var(--enz-text-footnote);
+    font-weight: var(--enz-weight-medium);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .mini-seg:hover { color: var(--enz-text); }
+  .mini-seg.active {
+    background: var(--enz-button-bg);
+    color: var(--enz-text);
+    box-shadow: var(--enz-elevation-1);
+  }
+
+  .form { display: flex; flex-direction: column; gap: var(--enz-space-6); color: var(--enz-text); }
   .line { display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-6); }
   p { margin: 0; color: var(--enz-text-muted); }
   .error { color: var(--enz-error); }
+
+  @media (max-width: 1080px) {
+    .split { grid-template-columns: 320px minmax(0, 1fr); }
+    .inspector { padding: var(--enz-space-8); }
+  }
+  @media (max-width: 820px) {
+    .split { grid-template-columns: 1fr; }
+    .split:not(.mobile-detail) .inspector { display: none; }
+    .split.mobile-detail .list-pane { display: none; }
+    .list-pane { border-right: 0; }
+    .mobile-back { display: inline-flex; }
+    .inspector { padding: var(--enz-space-6) var(--enz-space-6) var(--enz-space-12); }
+  }
 </style>
