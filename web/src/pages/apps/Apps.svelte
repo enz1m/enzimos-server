@@ -1,4 +1,6 @@
 <script lang="ts">
+  import WorkloadHomes, {type Home} from "../../lib/storage/WorkloadHomes.svelte";
+  let homes = $state<Home[]>([]);
   import Backups from "./Backups.svelte";
   import type { Stack } from "./import";
   let recovered = $state<{ stack: Stack; secrets: Record<string, Record<string,string>> }>();
@@ -44,6 +46,11 @@
     /** Opens this restored app's failure at once (screenshots). */
     showRestoreFailure?: string;
   } = $props();
+
+  const targets = $derived([
+    ...homes.filter(h => h.active).map(h => ({name:h.name, label:h.label})),
+    ...storage.pools.filter(p => p.kind !== "array").map(p => ({name:p.name, label:p.name})),
+  ]);
 
   // Apps a restored settings backup is still bringing back, or couldn't.
   let restoring = $state<[string, string][]>([]);
@@ -141,7 +148,7 @@
   const sharesFor = (access: string) =>
     storage.shares.filter((s) => access === "ro" || !s.readOnly).map((s) => ({ value: s.name, label: s.readOnly ? t("apps-share-read-only", { name: s.name }) : s.name }));
   function startInstall() {
-    pool = storage.pools[0]?.name ?? "";
+    pool = targets[0]?.name ?? "";
     shareChoice = Object.fromEntries(shareStorage.map((s) => [s.key, sharesFor(s.access)[0]?.value ?? ""]));
     gpu = details?.permissions.gpu === "required" && !!details?.gpuAvailable;
     coral = details?.permissions.coral === "required" && !!details?.coralAvailable;
@@ -244,10 +251,12 @@
 </PageHeader>
 
 
+<WorkloadHomes onchange={(next) => homes = next} />
+{#key homes.filter(h => h.active).map(h => h.name).join()}
 {#if view === "backups"}
-  <Backups catalogue={apps.catalogue} {onnavigate} {onchanged} onreview={(definition) => { recovered = definition; view = "custom"; }} />
+  <Backups {homes} catalogue={apps.catalogue} {onnavigate} {onchanged} onreview={(definition) => { recovered = definition; view = "custom"; }} />
 {:else if view === "custom"}
-  <CustomApps {recovered} onconsume={() => (recovered = undefined)} />
+  <CustomApps {homes} {recovered} onconsume={() => (recovered = undefined)} />
 {:else if view === "store"}
   {#if apps.catalogueProblem}
     <Section><Row icon="triangle-alert" title={t("apps-catalogue-problem")} subtitle={apps.catalogueProblem} /></Section>
@@ -262,7 +271,7 @@
       {/each}
     </div>
   </div>
-  {#if storage.pools.length === 0}
+  {#if !targets.length && !homes.length}
     <Section><Row icon="database" title={t("apps-need-pool")} subtitle={t("apps-need-pool-hint")} /></Section>
   {/if}
   <div class="grid">
@@ -366,7 +375,7 @@
         <ul>{#each describePermissions(details.permissions) as line, i (i)}<li>{line}</li>{/each}</ul>
         {#if chosen.manualMigrations}<p class="info">{t("apps-manual-migrations")}</p>{/if}
         <p class="meta"><a href={details.homepage} target="_blank" rel="noopener noreferrer">{t("apps-homepage")}</a> · {t("apps-licence", { licence: chosen.license })}</p>
-        {#if storage.pools.length === 0 && !installedIds.has(chosen.id)}<p class="meta">{t("apps-need-pool-hint")}</p>{/if}
+        {#if !targets.length && !homes.length && !installedIds.has(chosen.id)}<p class="meta">{t("apps-need-pool-hint")}</p>{/if}
       {:else}
         <p class="meta">{t("loading")}</p>
       {/if}
@@ -378,7 +387,9 @@
       {@const app = apps.installed.find((a) => a.id === chosen?.id)}
       {#if app}<Button variant="primary" autofocus onclick={() => { detailsOpen = false; manage(app); }}>{t("apps-manage")}</Button>{/if}
     {:else if chosen}
-      {#if storage.pools.length === 0}
+      {#if !targets.length && homes.length}
+        <Button onclick={() => { detailsOpen = false; window.scrollTo(0,0); }}>{t("workload-use")}</Button>
+      {:else if !targets.length}
         <Button variant="primary" autofocus onclick={() => { detailsOpen = false; onnavigate?.("pools"); }}>{t("apps-create-pool")}</Button>
       {:else}
         <Button variant="primary" autofocus disabled={!details} onclick={startInstall}>{t("apps-install")}</Button>
@@ -398,7 +409,7 @@
 >
   {#snippet form()}
     <div class="form">
-      <SelectField label={t("apps-pool")} bind:value={pool} options={storage.pools.map((p) => ({ value: p.name, label: p.name }))} hint={t("apps-pool-hint")} />
+      <SelectField label={t("apps-pool")} bind:value={pool} options={targets.map((p) => ({ value: p.name, label: p.label }))} hint={t("apps-pool-hint")} />
       {#each shareStorage as s (s.key)}
         {@const options = sharesFor(s.access)}
         {#if options.length}
@@ -574,6 +585,7 @@
   {#snippet actions()}<Button onclick={() => (logsOpen = false)}>{t("close")}</Button>{/snippet}
 </Dialog>
 
+{/key}
 <style>
   .filters { display: flex; flex-direction: column; gap: var(--enz-space-5); }
   .search { max-width: 420px; }

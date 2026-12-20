@@ -1,0 +1,640 @@
+//! Workload mounts are capabilities of a live writer cohort. They never enter
+//! the disk manager's inventory and cannot be shared or adopted as ordinary pools.
+use super::{
+    Layout, Result, Store, activation, folders, invalid,
+    linux::{command, mounted},
+    records, require, unavailable,
+    writers::{self, cohort::Cohort},
+};
+use crate::storage::{
+    POOL_ROOT, inventory,
+    state::{ManagedPool, StateFiles},
+};
+use enzimos_server_protocol::{PoolKind, PoolLayout};
+use serde::Serialize;
+use std::{
+    collections::BTreeMap,
+    fs,
+    os::unix::fs::MetadataExt,
+    path::Path,
+    sync::{LazyLock, Mutex},
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Serialize)]
+struct Home {
+    pool: String,
+    area: String,
+    name: String,
+    label: String,
+    active: bool,
+    available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    withdrawal: Option<Withdrawal>,
+    #[serde(skip)]
+    root: String,
+}
+#[derive(Clone, Serialize)]
+struct Withdrawal {
+    reason: &'static str,
+    #[serde(skip)]
+    next: Instant,
+    #[serde(skip)]
+    attempts: u32,
+}
+impl Withdrawal {
+    fn new(reason: &'static str) -> Self {
+        Self {
+            reason,
+            next: Instant::now(),
+            attempts: 0,
+        }
+    }
+    fn retry(&mut self, reason: &'static str) {
+        self.reason = reason;
+        self.next = Instant::now() + Duration::from_secs((5u64 << self.attempts.min(4)).min(60));
+        self.attempts = self.attempts.saturating_add(1);
+    }
+}
+fn pending(name: &str) -> Option<Withdrawal> {
+    HOMES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(name)
+        .and_then(|h| h.withdrawal.clone())
+}
+fn update(name: &str, change: impl FnOnce(&mut Home)) {
+    if let Some(h) = HOMES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_mut(name)
+    {
+        change(h)
+    }
+}
+
+static HOMES: LazyLock<Mutex<BTreeMap<String, Home>>> = LazyLock::new(Default::default);
+fn workload_mount(line: &str) -> Option<&str> {
+    let (left, right) = line.split_once(" - ")?;
+    let mut fields = left.split_whitespace();
+    if fields.nth(3)? != "/.server-workloads" || !right.starts_with("btrfs ") {
+        return None;
+    }
+    let path = fields.next()?;
+    is_alias(path.strip_prefix(POOL_ROOT)?.strip_prefix('/')?).then_some(path)
+}
+pub(crate) fn is_alias(name: &str) -> bool {
+    name.strip_prefix("smart-")
+        .is_some_and(|suffix| suffix.len() == 24 && suffix.bytes().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// An unclean process exit loses the in-memory gate. The service stop hook
+/// drains only mounts with both the private Btrfs root and an exact alias.
+pub fn cleanup() -> Result<()> {
+    let mounts = fs::read_to_string("/proc/self/mountinfo").map_err(unavailable)?;
+    let mut result = Ok(());
+    for path in mounts.lines().filter_map(workload_mount) {
+        if let Err(e) = withdraw(path, false) {
+            result = Err(e)
+        }
+    }
+    result
+}
+fn alias(pool: &str, area: &str) -> String {
+    format!(
+        "smart-{}",
+        &records::digest(format!("{pool}/{area}").as_bytes())[..24]
+    )
+}
+
+fn homes(store: &Store, pool: &str, l: &Layout) -> Vec<Home> {
+    let mut result = Vec::new();
+    for area in l
+        .fast_mirrors
+        .iter()
+        .map(|m| &m.fs_uuid)
+        .chain(l.areas.iter().map(|a| &a.fs_uuid))
+    {
+        if !writers::home_eligible(store, pool, l, area) {
+            continue;
+        }
+        let kind = if l.fast_mirrors.iter().any(|m| m.fs_uuid == *area) {
+            "FastMirror"
+        } else if writers::home_has_attached_cache(l, area) {
+            "SSD cache"
+        } else if l.areas.iter().any(|a| {
+            a.fs_uuid == *area && !writers::is_unsafe_single_area(a) && a.exclusive_folder.is_none()
+        }) {
+            "Mirror"
+        } else {
+            continue;
+        };
+        let Ok(root) = writers::home_mount_path(pool, l, area) else {
+            continue;
+        };
+        result.push(Home {
+            pool: pool.into(),
+            area: area.clone(),
+            name: alias(pool, area),
+            label: format!("{} · {kind} · {}", l.name, &area[..8]),
+            root,
+            withdrawal: None,
+            active: false,
+            available: true,
+        });
+    }
+    result
+}
+fn directory(path: &str) -> Result<()> {
+    if !Path::new(path).try_exists().map_err(unavailable)? {
+        fs::create_dir(path).map_err(unavailable)?;
+    }
+    let m = fs::symlink_metadata(path).map_err(unavailable)?;
+    require(
+        m.is_dir() && m.uid() == 0 && m.mode() & 0o022 == 0,
+        "unsafe workload root",
+    )
+}
+impl Home {
+    fn dest(&self) -> String {
+        format!("{POOL_ROOT}/{}", self.name)
+    }
+    fn source(&self) -> String {
+        format!("{}/.server-workloads", self.root)
+    }
+    fn verified(&self) -> bool {
+        let d = self.dest();
+        mounted(&d, &self.area, 5).unwrap_or(false)
+            && activation::option(&d, "rw").unwrap_or(false)
+            && fs::symlink_metadata(&d).is_ok_and(|a| {
+                fs::symlink_metadata(self.source()).is_ok_and(|b| {
+                    a.is_dir() && b.is_dir() && a.dev() == b.dev() && a.ino() == b.ino()
+                })
+            })
+    }
+    fn publish(&self) -> Result<()> {
+        require(
+            mounted(&self.root, &self.area, 5)? && activation::option(&self.root, "rw")?,
+            "home not writable",
+        )?;
+        let src = self.source();
+        let dst = self.dest();
+        directory(&src)?;
+        let backups = format!("{src}/archives");
+        if folders::identity(&backups)?.is_none() {
+            command("btrfs", &["subvolume", "create", &backups])?;
+            command("chmod", &["0700", &backups])?;
+        }
+        directory(POOL_ROOT)?;
+        directory(&dst)?;
+        if !mounted(&dst, &self.area, 5)? {
+            require(
+                fs::read_dir(&dst).map_err(unavailable)?.next().is_none(),
+                "workload mount point occupied",
+            )?;
+            // Prevent Docker or a late task from falling through to the boot disk.
+            command("chattr", &["+i", &dst])?;
+            command("mount", &["-o", "bind,nodev,nosuid,exec", &src, &dst])?;
+        }
+        if !self.verified() {
+            let _ = command("umount", &[&dst]);
+            return Err(invalid("workload mount identity mismatch"));
+        }
+        Ok(())
+    }
+    fn managed(&self) -> ManagedPool {
+        ManagedPool {
+            name: self.name.clone(),
+            kind: PoolKind::Btrfs,
+            layout: PoolLayout::Single,
+            disks: vec![],
+            uuid: self.area.clone(),
+            datasets: vec![format!("{}/archives", self.name)],
+            array: None,
+            encrypted: false,
+            tpm_auto_unlock: false,
+            pool_guid: String::new(),
+            luks_members: vec![],
+        }
+    }
+}
+fn active() -> Vec<Home> {
+    HOMES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .filter(|h| h.active)
+        .cloned()
+        .collect()
+}
+
+const RESERVE: writers::budget::Charge = writers::budget::Charge {
+    data: 64 << 20,
+    metadata: 16 << 20,
+    allocate: true,
+};
+
+fn validate(store: &Store, home: &Home, cohort: &Cohort) -> Result<()> {
+    store.check_loss(&home.pool)?;
+    let layout = cohort.validate(store)?;
+    require(
+        writers::budget::assess(
+            &home.pool,
+            &layout,
+            &home.area,
+            RESERVE,
+            0,
+            &BTreeMap::new(),
+        )? == writers::Capacity::Ready,
+        "insufficient workload headroom",
+    )
+}
+
+/// Docker and QEMU do not send SMB permits. Recheck their backing devices,
+/// writer epoch and reserve independently of the member-loss watchdog.
+pub fn watch(mount: super::IntentMount) {
+    let retry: Vec<_> = HOMES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .filter(|h| {
+            h.withdrawal
+                .as_ref()
+                .is_some_and(|w| w.next <= Instant::now())
+        })
+        .cloned()
+        .collect();
+    for home in retry {
+        // Never block the independent loss observer or queue behind a backup
+        // while holding a gate or the storage transaction lock.
+        if let Ok(_change) = crate::apps::backup::CHANGE.try_lock()
+            && pending(&home.name).is_some()
+            && let Err(e) = drain(&home, mount.clone())
+        {
+            tracing::warn!(name=%home.name,%e,"Smart workload withdrawal pending");
+        }
+    }
+    if active().is_empty() {
+        return;
+    }
+    // Avoid racing a maintenance transaction. Its own admission gate handles
+    // withdrawal, and the loss watcher runs independently of the Store lock.
+    let Ok(store) = Store::open(mount) else {
+        return;
+    };
+    for home in active() {
+        let result = (|| {
+            require(home.verified(), "workload mount changed")?;
+            let cohort = Cohort::lookup_home(&home.pool, &home.area)
+                .ok_or_else(|| invalid("writer missing"))?;
+            validate(&store, &home, &cohort)
+        })();
+        if let Err(e) = result {
+            tracing::error!(name=%home.name,%e,"Smart workload fenced");
+            writers::cohort::fence_home(&home.pool, &home.area);
+        }
+    }
+}
+
+pub(crate) fn extend(pools: &mut Vec<ManagedPool>) {
+    for h in active() {
+        if !pools.iter().any(|p| p.name == h.name) && h.verified() {
+            pools.push(h.managed())
+        }
+    }
+}
+pub(crate) fn pause(name: &str) -> Result<()> {
+    let mount = inventory::SMART
+        .get()
+        .ok_or_else(|| invalid("Smart storage unavailable"))?;
+    let home = HOMES
+        .lock()
+        .map_err(|_| invalid("workload registry unavailable"))?
+        .get(name)
+        .cloned()
+        .ok_or_else(|| invalid("unknown home"))?;
+    require(
+        home.active || home.withdrawal.is_some(),
+        "workload home already paused",
+    )?;
+    crate::apps::backup::cancel_home(name);
+    let _change = crate::apps::backup::CHANGE.blocking_lock();
+    if let Err(e) = drain(&home, mount.clone())
+        && pending(name).is_none()
+    {
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn drain(home: &Home, mount: super::IntentMount) -> Result<()> {
+    let result = (|| {
+        if let Some(c) = Cohort::lookup_home(&home.pool, &home.area)
+            && (pending(&home.name).is_none() || !c.admitting())
+        {
+            require(c.close_admission()?, "writers still active")?;
+            super::readiness::stop_area_folders(&home.pool, &home.area)?;
+            let mut store = Store::open_wait(mount, Duration::from_secs(3))?;
+            store.check_loss(&home.pool)?;
+            c.retire_home(&mut store)?;
+        }
+        require(!attached(&home.dest())?, "workload mount still present")?;
+        Ok(())
+    })();
+    update(&home.name, |h| {
+        if result.is_ok() {
+            h.active = false;
+            h.withdrawal = None;
+        } else if let Some(w) = &mut h.withdrawal
+            && w.next <= Instant::now()
+        {
+            w.retry("verifying");
+        }
+    });
+    result
+}
+pub(crate) fn request(name: Option<&str>) -> Result<serde_json::Value> {
+    let Some(mount) = inventory::SMART.get() else {
+        return Ok(serde_json::json!([]));
+    };
+    let mut store = Store::open_wait(mount.clone(), Duration::from_secs(3))?;
+    let mut list = Vec::new();
+    for pool in store.enrolled_pools()? {
+        let Ok(layout) = store.verified_layout(&pool) else {
+            continue;
+        };
+        let choices = homes(&store, &pool, &layout);
+        if choices.is_empty() {
+            list.push(Home {
+                pool: pool.clone(),
+                area: String::new(),
+                root: String::new(),
+                name: pool.clone(),
+                label: layout.name.clone(),
+                available: false,
+                withdrawal: None,
+                active: false,
+            });
+        }
+        for mut h in choices {
+            h.withdrawal = pending(&h.name);
+            if h.withdrawal.is_some() {
+                h.available = false;
+            }
+            if name == Some(&h.name) {
+                require(
+                    h.withdrawal.is_none(),
+                    "Smart home is still withdrawing. Wait for verification",
+                )?;
+                require(
+                    !StateFiles::system()
+                        .durable_checked()?
+                        .pools
+                        .iter()
+                        .any(|p| p.name == h.name),
+                    "pool name collision",
+                )?;
+                store.check_pool_admitted(&pool)?;
+                store.check_loss(&pool)?;
+                let head = store
+                    .history(&pool)?
+                    .head
+                    .ok_or_else(|| invalid("missing head"))?
+                    .revision;
+                let existing = Cohort::lookup_home(&pool, &h.area);
+                let created = existing.is_none();
+                let cohort = match existing {
+                    Some(c) => c,
+                    None => {
+                        use writers::budget::Preparation;
+                        require(!super::pool_busy(&pool), "pool is busy")?;
+                        writers::cohort::check_no_blocking_intent_jobs(&store, &pool)?;
+                        let Preparation::Ready(head) =
+                            store.prepare_writers(&head, &h.area, RESERVE, 0, &BTreeMap::new())?
+                        else {
+                            return Err(invalid("insufficient workload headroom"));
+                        };
+                        store.begin_writers(&head, &h.area)?
+                    }
+                };
+                let published = validate(&store, &h, &cohort).and_then(|_| {
+                    cohort.attach_workloads(&h.name.clone(), || {
+                        h.publish()?;
+                        h.active = true;
+                        HOMES
+                            .lock()
+                            .map_err(|_| invalid("workload registry unavailable"))?
+                            .insert(h.name.clone(), h.clone());
+                        Ok(())
+                    })
+                });
+                if let Err(e) = published {
+                    if created {
+                        cohort.retire_home(&mut store)?;
+                    }
+                    return Err(e);
+                }
+                // The fence stops socket activation too. Only restore it after
+                // publication, when consumers can validate the data root.
+                if crate::apps::Apps::docker_root()
+                    .is_some_and(|p| p == format!("{}/docker", h.dest()))
+                {
+                    command("systemctl", &["start", "docker.socket"])?;
+                }
+                return Ok(serde_json::json!(h));
+            }
+            h.active = HOMES
+                .lock()
+                .is_ok_and(|map| map.get(&h.name).is_some_and(|v| v.active))
+                && h.verified();
+            list.push(h);
+        }
+    }
+    require(name.is_none(), "Smart home unavailable or fenced")?;
+    if let Ok(map) = HOMES.lock() {
+        for h in map.values() {
+            if !list.iter().any(|x| x.name == h.name) {
+                let mut old = h.clone();
+                old.active = false;
+                old.available = false;
+                list.push(old)
+            }
+        }
+    }
+    Ok(serde_json::json!(list))
+}
+
+/// Called before retiring a writer epoch, including unplanned loss. Never
+/// look up a cohort here as the registry and its gate may both be locked.
+pub(super) fn fence(name: &str) -> bool {
+    let mut home = None;
+    update(name, |h| {
+        h.active = false;
+        h.withdrawal
+            .get_or_insert_with(|| Withdrawal::new("closing"));
+        home = Some(h.clone());
+    });
+    let Some(home) = home else {
+        return true;
+    };
+    if home
+        .withdrawal
+        .as_ref()
+        .is_some_and(|w| w.next > Instant::now())
+    {
+        return false;
+    }
+    let backup = crate::apps::backup::cancel_home(name);
+    let result = withdraw(&home.dest(), backup);
+    if let Err(e) = result {
+        tracing::warn!(%name,%e,"Smart workload withdrawal pending");
+        update(name, |h| {
+            if let Some(w) = &mut h.withdrawal {
+                w.retry(if backup { "backup" } else { "busy" })
+            }
+        });
+        return false;
+    }
+    true
+}
+// A missed mount must not suppress the process sweep. Conversely, never
+// remount or unmount a different filesystem that replaced the binding.
+fn attachment(mounts: &str, dir: &str) -> Result<bool> {
+    let mut hits = mounts
+        .lines()
+        .filter(|line| line.split_whitespace().nth(4) == Some(dir));
+    let Some(line) = hits.next() else {
+        return Ok(false);
+    };
+    require(
+        hits.next().is_none() && workload_mount(line) == Some(dir),
+        "workload mount changed",
+    )?;
+    Ok(true)
+}
+fn attached(dir: &str) -> Result<bool> {
+    attachment(
+        &fs::read_to_string("/proc/self/mountinfo").map_err(unavailable)?,
+        dir,
+    )
+}
+
+fn withdraw(dir: &str, backup: bool) -> Result<()> {
+    let custom = crate::apps::custom::storage_guard();
+    let command = |program: &str, args: &[&str]| {
+        super::linux::command_timeout_detached(
+            &format!("{dir}-{program}-{}", super::nonce()?),
+            program,
+            args,
+            Duration::from_secs(20),
+        )
+    };
+
+    let virsh = |args: &[&str]| command("virsh", &[&["-c", "qemu:///system"][..], args].concat());
+    if let Ok(names) = virsh(&["list", "--name"]) {
+        for vm in names
+            .lines()
+            .filter(|v| enzimos_server_vms::names::valid_vm_name(v))
+        {
+            if virsh(&["domblklist", vm]).is_ok_and(|s| s.contains(&format!("{dir}/"))) {
+                virsh(&["destroy", vm])?;
+            }
+        }
+    }
+    if crate::apps::Apps::docker_root().is_some_and(|d| d == format!("{dir}/docker")) {
+        command("systemctl", &["stop", "docker.socket", "docker.service"])?;
+    } else if Path::new("/run/docker.sock").exists() {
+        let ids = command("docker", &["ps", "-q"])?;
+        for id in ids
+            .lines()
+            .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            if command("docker", &["inspect", "--format", "{{json .Mounts}}", id])?
+                .contains(&format!("{dir}/"))
+            {
+                command("docker", &["stop", "-t", "2", id])?;
+            }
+        }
+    }
+    require(!backup, "waiting for backup files to close")?;
+    let _custom = custom?;
+    if !attached(dir)? {
+        return Ok(());
+    }
+
+    if !activation::option(dir, "ro")? {
+        command("mount", &["-o", "remount,bind,ro", dir])?;
+    }
+    command("umount", &[dir])?;
+    require(!attached(dir)?, "workload mount still present")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn failed_withdrawals_back_off_and_remain_visible() {
+        let mut w = Withdrawal::new("closing");
+        for delay in [5, 10, 20, 40, 60, 60] {
+            let start = Instant::now();
+            w.retry("busy");
+            assert!(w.next >= start + Duration::from_secs(delay));
+            assert!(w.next <= Instant::now() + Duration::from_secs(delay));
+            assert_eq!(serde_json::json!(w), serde_json::json!({"reason":"busy"}));
+        }
+    }
+    #[test]
+    fn ordinary_names_are_not_workload_aliases() {
+        assert!(!is_alias("smart-photos"));
+        assert!(!is_alias(&format!("smart-{}", "x".repeat(24))));
+        assert!(is_alias(&alias("one", "home")));
+    }
+    #[test]
+    fn workload_identity_is_stable_and_bound_to_both_owners() {
+        let name = alias("pool", "area");
+        assert!(crate::storage::valid_name(&name));
+        assert_eq!(name, alias("pool", "area"));
+        assert_ne!(name, alias("other", "area"));
+        assert_ne!(name, alias("pool", "other"));
+        assert!(crate::storage::shares::valid_dataset(&format!(
+            "{name}/archives"
+        )));
+    }
+    #[test]
+    fn cleanup_requires_both_private_root_and_exact_alias() {
+        let dst = format!("{POOL_ROOT}/{}", alias("one", "home"));
+        let row = format!("50 49 0:200 /.server-workloads {dst} rw - btrfs /dev/md127 rw");
+        assert_eq!(workload_mount(&row), Some(dst.as_str()));
+        assert!(attachment(&row, &dst).unwrap());
+        assert!(!attachment("", &dst).unwrap());
+        assert!(attachment(&format!("{row}\n{row}"), &dst).is_err());
+        assert!(attachment(&row.replace("btrfs", "ext4"), &dst).is_err());
+        for invalid in [
+            row.replace("/.server-workloads", "/"),
+            row.replace("btrfs", "ext4"),
+            row.replace(&dst, &format!("{dst}/vms")),
+            row.replace(&dst, "/srv/pools/smart-photos"),
+            row.replace(&dst, "/srv/pools/data"),
+        ] {
+            assert_eq!(workload_mount(&invalid), None);
+        }
+    }
+    #[test]
+    fn projection_stays_private_and_never_admits_a_plain_directory() {
+        let home = Home {
+            pool: "pool".into(),
+            area: "area".into(),
+            name: alias("pool", "area"),
+            root: String::new(),
+            label: "example".into(),
+            withdrawal: None,
+            active: true,
+            available: true,
+        };
+        assert!(!home.verified());
+        let pool = home.managed();
+        assert_eq!(pool.kind, PoolKind::Btrfs);
+        assert!(pool.disks.is_empty());
+        assert_eq!(pool.datasets, [format!("{}/archives", home.name)]);
+    }
+}

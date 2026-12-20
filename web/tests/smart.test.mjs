@@ -191,3 +191,12 @@ test("renewal reasons explain why editing paused", () => {
     assert.match(renewalMessage(reason) ?? "", /Editing paused until renewed/);
   }
 });
+
+test("FastMirror history belongs to its recorded filesystem", () => {
+  const inventory = { ...pool.inventory, fastMirrors: [{ fsUuid: "fm" }],
+    folders: [{ id: "folder", area: "fm", name: "work", history: [{name:"saved",createdAt:100}] }] };
+  const read = () => status({ ...data, pools: [{ ...pool, inventory }] }).pools[0].inventory;
+  assert.equal(read().folders[0].history[0].name,"saved");
+  inventory.folders[0].area = "foreign";
+  assert.ok(!read());
+});

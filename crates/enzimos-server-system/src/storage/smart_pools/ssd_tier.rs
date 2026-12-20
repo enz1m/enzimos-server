@@ -2364,6 +2364,15 @@ pub(super) fn verify_fast_mirror_cutover(
     journal: &super::journal::Journal,
 ) -> Result<Option<FastMirrorAuthority>> {
     super::failpoint("fast-mirror-replace-before-cutover-verify")?;
+    verify_live_mirror(pool, fm, &job.side, journal)
+}
+
+fn verify_live_mirror(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    side: &str,
+    journal: &super::journal::Journal,
+) -> Result<Option<FastMirrorAuthority>> {
     let md_path = fast_mirror_md_path(pool, &fm.home_id);
     let mount_dir = fast_mirror_mount_path(pool, &fm.home_id);
     require(
@@ -2415,7 +2424,7 @@ pub(super) fn verify_fast_mirror_cutover(
         &sync_action,
         active_devices,
         failed_devices,
-        &job.side,
+        side,
         existing_auth.as_ref(),
     )?;
     let ssd_int = fast_mirror_integrity_name(pool, &fm.home_id, "ssd");
@@ -2519,6 +2528,34 @@ pub(super) fn assemble_fast_mirror_home(
         let _ = record_live_fast_mirror_authority(pool, fm, journal)?;
         let st = probe_fast_mirror_status(pool, fm, members);
         return Ok(st.degraded);
+    }
+    // A daemon restart can leave both integrity mappings and the exact md
+    // array assembled under a protected read-only mount. Opening a second
+    // integrity mapping would fail with EBUSY. Only resume a healthy pair
+    // with no outstanding survivor authority or replacement.
+    if super::linux::mounted(&mount_dir, &fm.fs_uuid, 5)? {
+        require(
+            super::activation::option(&mount_dir, "ro")?,
+            "unexpected FastMirror mount state",
+        )?;
+        require(
+            verify_live_mirror(pool, fm, "", journal)?.is_none(),
+            "FastMirror survivor requires recovery",
+        )?;
+        validate_fast_mirror_for_smb(pool, fm, journal)?;
+        super::linux::command(
+            "mount",
+            &["-o", "remount,rw,nodev,nosuid,noexec", &mount_dir],
+        )?;
+        require(
+            super::linux::mounted_rw_timeout(
+                &mount_dir,
+                &fm.fs_uuid,
+                std::time::Duration::from_secs(3),
+            )?,
+            "FastMirror remains offline",
+        )?;
+        return Ok(false);
     }
     let lv_name = fast_mirror_lv_name(&fm.home_id);
     let try_side = |side_guids: &BTreeSet<String>, side_tag: &str| -> Option<String> {

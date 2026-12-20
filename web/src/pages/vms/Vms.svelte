@@ -1,4 +1,6 @@
 <script lang="ts">
+  import WorkloadHomes, {type Home} from "../../lib/storage/WorkloadHomes.svelte";
+  let homes = $state<Home[]>([]);
   // Virtual machines: the list, one VM, a new VM, and the ISO library.
   import { onMount, untrack } from "svelte";
   import type { IsoLibrary } from "../../lib/api/generated/IsoLibrary";
@@ -93,6 +95,7 @@
   {/key}
 {:else if view.kind === "create"}
   <CreateVm
+    {homes}
     {host}
     {library}
     taken={overview.vms.map((v) => v.name)}
@@ -105,10 +108,11 @@
   <PageHeader title={t("vms-title")} description={section === "library" ? libraryLine : t("vms-description", { running, count: vms.length })}>
     {#snippet actions()}
       <Segmented label={t("vms-title")} bind:value={section} options={[{ value: "machines", label: t("vms-machines") }, { value: "library", label: t("vms-library") }]} />
-      {#if section === "machines"}<Button variant="primary" size="lg" icon="plus" disabled={!overview?.kvm} onclick={() => (view = { kind: "create" })}>{t("vms-new")}</Button>{/if}
+      {#if section === "machines"}<Button variant="primary" size="lg" icon="plus" disabled={!overview?.kvm || (!host?.pools.length && !!homes.length)} onclick={() => (view = { kind: "create" })}>{t("vms-new")}</Button>{/if}
     {/snippet}
   </PageHeader>
 
+  <WorkloadHomes onchange={(next) => { homes = next; refresh(); }} />
   {#if !overview.kvm}
     <p class="vm-note warning"><Icon name="triangle-alert" size={16} /><span><strong>{t("vms-no-kvm")}</strong><br />{overview.kvmProblem}</span></p>
   {/if}
@@ -134,7 +138,7 @@
     {/if}
     <Section title={t("vms-machines-heading")}>
       {#if vms.length === 0}
-        <Row icon="monitor" title={t("vms-none")} subtitle={host.pools.length ? t("vms-none-hint") : t("vms-need-pool")} />
+        <Row icon="monitor" title={t("vms-none")} subtitle={host.pools.length ? t("vms-none-hint") : homes.length ? t("workload-paused") : t("vms-need-pool")} />
       {/if}
       {#each vms as vm (vm.name)}
         <Row

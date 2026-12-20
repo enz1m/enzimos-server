@@ -132,6 +132,28 @@ impl Request {
     }
 }
 
+impl Request {
+    pub(super) fn restore(folder: &str, account: &str) -> Result<Self> {
+        require(
+            valid_id(folder) && shares::valid_user(account),
+            "invalid restore identity",
+        )?;
+        let passwd = command("getent", &["passwd", account])?;
+        let pdb = command("pdbedit", &["-L", "-v", "-u", account])?;
+        let (uid, sid) = parse_account(&passwd, &pdb, account)?;
+        Ok(Self {
+            folder: folder.into(),
+            uid,
+            sid,
+            session: u64::MAX,
+            data_write: true,
+            commands: 32,
+            edits: 32,
+            bytes: super::admission::MAX_PAYLOAD,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

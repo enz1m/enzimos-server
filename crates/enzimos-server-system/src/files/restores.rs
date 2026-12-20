@@ -16,7 +16,7 @@ pub(super) struct Job {
     source: String,
     snapshot: String,
     pub(super) paths: Vec<String>,
-    cancelled: AtomicBool,
+    cancelled: Arc<AtomicBool>,
     entries: AtomicU64,
     bytes: AtomicU64,
     files: AtomicU64,
@@ -35,7 +35,18 @@ impl Job {
     }
     pub(super) fn admit(&self, dir: &OwnedFd, size: u64) -> Result<(), Refusal> {
         self.check()?;
-        if self.entries.fetch_add(1, Relaxed) >= MAX_ENTRIES {
+        let index = self.entries.fetch_add(1, Relaxed);
+        if self.source.starts_with("smart:")
+            && (index >= 16
+                || size.saturating_add(self.bytes.load(Relaxed))
+                    > crate::storage::smart_pools::writers::admission::MAX_PAYLOAD as u64)
+        {
+            return Err(refuse(
+                "request-invalid",
+                "Smart restore allows 16 entries and 8 MiB per turn. Use SMB Previous Versions for larger copies.",
+            ));
+        }
+        if index >= MAX_ENTRIES {
             return Err(refuse("request-invalid", "restore exceeds 100,000 entries"));
         }
         if size > MAX_BYTES - self.bytes.load(Relaxed) {
@@ -138,31 +149,45 @@ pub(super) fn start(
     // Only the copy thread drops credentials. The supervisor must still read durable grants.
     let handle = std::thread::Builder::new()
         .spawn(move || {
-            let result = std::thread::scope(|scope| {
-                let supervisor = std::thread::current();
-                let progress = &worker;
-                let copy = std::thread::Builder::new()
-                    .spawn_scoped(scope, move || {
-                        let result = restore(live, from, who, progress);
-                        supervisor.unpark();
-                        result
-                    })
-                    .map_err(io)?;
-                while !copy.is_finished() {
-                    std::thread::park_timeout(Duration::from_millis(250));
-                    if !copy.is_finished()
-                        && !shares(&state, &account).iter().any(|s| {
-                            s.name == name
-                                && s.source == worker.source
-                                && s.level == ShareLevel::Write
+            let folder = live.share.history.as_ref().map(|(_, f)| f.clone());
+            let params = serde_json::json!({"uid":worker.uid});
+            let copy_job = || {
+                std::thread::scope(|scope| {
+                    let supervisor = std::thread::current();
+                    let progress = &worker;
+                    let copy = std::thread::Builder::new()
+                        .spawn_scoped(scope, move || {
+                            let result = restore(live, from, who, progress);
+                            supervisor.unpark();
+                            result
                         })
-                    {
-                        worker.cancelled.store(true, Relaxed);
+                        .map_err(io)?;
+                    while !copy.is_finished() {
+                        std::thread::park_timeout(Duration::from_millis(250));
+                        if !copy.is_finished()
+                            && !visible(&state, &account, &params).iter().any(|s| {
+                                s.name == name
+                                    && s.source == worker.source
+                                    && restorable(s, &worker.uid, &account)
+                            })
+                        {
+                            worker.cancelled.store(true, Relaxed);
+                        }
                     }
-                }
-                copy.join()
-                    .map_err(|_| refuse("internal", "restore stopped"))?
-            });
+                    copy.join()
+                        .map_err(|_| refuse("internal", "restore stopped"))?
+                })
+            };
+            let result = match folder {
+                Some(f) => readiness::restore(
+                    &f,
+                    &worker.uid,
+                    &account,
+                    worker.cancelled.clone(),
+                    copy_job,
+                ),
+                None => copy_job(),
+            };
             *worker.result.lock().unwrap() = Some((Instant::now(), result));
         })
         .map_err(io)?;
@@ -210,6 +235,18 @@ mod tests {
         );
         assert!(job.check().is_err());
     }
+    #[test]
+    fn smart_restore_turn_is_bounded_before_copy() {
+        let job = Job {
+            source: "smart:folder".into(),
+            ..Default::default()
+        };
+        let fd: OwnedFd = std::fs::File::open(".").unwrap().into();
+        assert!(job.admit(&fd, (8 << 20) + 1).is_err());
+        job.entries.store(16, Relaxed);
+        assert!(job.admit(&fd, 0).is_err());
+    }
+
     #[test]
     fn limits_are_cumulative() {
         let dir = open_root(".").unwrap();

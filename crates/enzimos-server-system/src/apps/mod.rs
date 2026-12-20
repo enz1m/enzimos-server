@@ -706,7 +706,7 @@ fn place(
     pool: &str,
     choices: &BTreeMap<String, String>,
 ) -> Result<Placement, Refusal> {
-    let durable = apps.storage.durable();
+    let durable = apps.storage.workloads();
     let runtime = apps.storage.runtime();
     let managed = durable
         .pools
@@ -793,7 +793,7 @@ impl Provider for AppInstall {
         let pool = param_str(params, "pool")?;
         if apps
             .storage
-            .durable()
+            .workloads()
             .pools
             .iter()
             .any(|p| p.name == pool && p.kind == PoolKind::Array)
@@ -926,7 +926,7 @@ impl Provider for AppInstall {
 
 fn create_dataset(apps: &Apps, pool: &str, dataset: &str, path: &str) -> Result<(), Refusal> {
     boundary::check_allocation(&apps.storage, Path::new(path))?;
-    let durable = apps.storage.durable();
+    let durable = apps.storage.workloads();
     let kind = durable
         .pools
         .iter()
@@ -1432,7 +1432,7 @@ fn docker_storage(apps: &Apps, pool: &str) -> Result<(), Refusal> {
 fn remove_dataset(apps: &Apps, pool: &str, dataset: &str, path: &str) {
     let kind = apps
         .storage
-        .durable()
+        .workloads()
         .pools
         .iter()
         .find(|p| p.name == pool)
@@ -1569,7 +1569,7 @@ fn update(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Ref
     }
     let kind = apps
         .storage
-        .durable()
+        .workloads()
         .pools
         .iter()
         .find(|p| p.name == installed.pool)
@@ -2063,6 +2063,23 @@ impl Provider for AppControl {
             tokio::task::spawn_blocking(move || {
                 let id = param_str(&plan, "id")?.to_owned();
                 let file = apps.compose_file(&id);
+                if plan["action"] != "stop" {
+                    let (installed, _) = apps
+                        .read(&id)
+                        .ok_or_else(|| Refusal("not-found", id.clone()))?;
+                    if !crate::storage::mounted_exactly(
+                        &apps.storage,
+                        &installed.dataset,
+                        &installed.data_path,
+                    ) {
+                        return Err(Refusal(
+                            "app-storage",
+                            "App storage is unavailable or paused".into(),
+                        ));
+                    }
+                    docker_storage(&apps, &installed.pool)?;
+                    runtime::ensure_docker()?;
+                }
                 match param_str(&plan, "action")? {
                     "start" => runtime::compose(&id, &file, &["up", "--detach"])?,
                     "stop" => runtime::compose(&id, &file, &["stop"])?,

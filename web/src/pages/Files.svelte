@@ -10,7 +10,7 @@
   import { Button, Dialog, Icon, PageHeader, Row, Section, Select, TextField, showToast } from "../lib/ui";
 
   type FilesApi = typeof liveFiles;
-  let { api = liveFiles, preview: initialPreview }: { api?: FilesApi; preview?: string } = $props();
+  let { api = liveFiles, preview: initialPreview, initialShare, initialSnapshot }: { api?: FilesApi; preview?: string; initialShare?: string; initialSnapshot?: FileSnapshot } = $props();
 
   let shares = $state<FileShare[] | null>(null);
   let share = $state("");
@@ -27,7 +27,14 @@
   onMount(async () => {
     try {
       shares = await api.shares();
-      if (shares.length) open(shares[0].name, "");
+      if (initialShare) {
+        shares = shares.filter(s => s.name === initialShare);
+        if (shares.length) {
+          share = initialShare;
+          snapshot = initialSnapshot ?? null;
+          await load();
+        }
+      } else if (shares.length) open(shares[0].name, "");
     } catch (e) {
       error = describe(e);
       shares = [];
@@ -318,7 +325,7 @@
         {#if selected.length === 1 && listing?.entries.find((e) => e.name === selected[0])?.kind === "file"}
           <Button icon="download" onclick={() => download(selected[0])}>{t("files-download")}</Button>
         {/if}
-        {#if snapshot && current?.level === "write"}
+        {#if snapshot && (current?.level === "write" || current?.restore)}
           <Button variant="primary" icon="rotate-ccw" onclick={() => start("restore")}>{t("files-restore")}</Button>
         {:else if writable}
           {#if selected.length === 1}<Button icon="pencil" onclick={() => start("rename")}>{t("files-rename")}</Button>{/if}

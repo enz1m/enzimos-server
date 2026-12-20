@@ -47,8 +47,15 @@ async fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            // Early in boot, before the services: after starting from the
-            // restore point, make it the system.
+            "--stop-smart-workloads" => {
+                return match enzimos_server_system::storage::smart_pools::workloads::cleanup() {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(e) => {
+                        tracing::error!(%e,"Smart workload withdrawal failed");
+                        ExitCode::FAILURE
+                    }
+                };
+            }
             "--vpn-docker" => {
                 return match enzimos_server_system::vpn::docker_started() {
                     Ok(()) => ExitCode::SUCCESS,
@@ -478,6 +485,21 @@ async fn main() -> ExitCode {
                     tracing::warn!(?result, "Smart loss fence needs attention");
                 }
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            }
+        });
+    }
+    if let Some(watch) = smart_mount.clone() {
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                let mount = watch.clone();
+                if let Err(e) = tokio::task::spawn_blocking(move || {
+                    enzimos_server_system::storage::smart_pools::workloads::watch(mount)
+                })
+                .await
+                {
+                    tracing::error!(%e,"Smart workload watchdog failed");
+                }
             }
         });
     }

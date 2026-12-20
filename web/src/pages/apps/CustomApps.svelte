@@ -1,9 +1,11 @@
 <script lang="ts">
+  import { homeLabel, type Home } from "../../lib/storage/WorkloadHomes.svelte";
   import { onMount } from "svelte";
   import { api } from "../../lib/api/client";
   import { Button, Badge, Section } from "../../lib/ui";
   import { parse, service, full, type Stack } from "./import";
-  let { recovered, onconsume }: {
+  let { homes = [], recovered, onconsume }: {
+    homes?: Home[];
     recovered?: { stack: Stack; secrets: Record<string,Record<string,string>> };
     onconsume?: () => void;
   } = $props();
@@ -189,7 +191,7 @@
 {:else}
   <div class="bar"><h2>{mode==="import"?"Import from a README":"Custom container"}</h2><Button onclick={()=>edit("list")}>Cancel</Button></div>
   <div class="line"><label>App name<input bind:value={draft.name} maxlength="80"/></label>
-    <label>Pool<select disabled={!!existing} bind:value={draft.pool}>{#each inventory.pools as p}<option>{p}</option>{/each}</select></label>
+    <label>Pool<select disabled={!!existing} bind:value={draft.pool}>{#each inventory.pools as p}<option value={p}>{homeLabel(homes,p)}</option>{/each}</select></label>
     <label>Data limit (GiB)<input type="number" min="1" max="4096" bind:value={draft.dataGib}/></label>
   </div>
   {#if mode==="import"}

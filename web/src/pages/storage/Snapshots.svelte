@@ -5,6 +5,8 @@
   import { relativeTime } from "../../lib/format";
   import { t } from "../../lib/i18n";
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
+  import SmartHistory from "../../lib/storage/SmartHistory.svelte";
+  let smartCount = $state(0);
   import { Badge, Button, PageHeader, Row, Section, Select, TextField } from "../../lib/ui";
 
   let {
@@ -56,9 +58,10 @@
 
 <PageHeader title={t("snapshots-title")} description={t("snapshots-description")} />
 
-{#if !dataset}
+<SmartHistory oncount={(count) => smartCount = count} />
+{#if !dataset && !smartCount}
   <Section><Row icon="history" title={t("snapshots-no-datasets")} /></Section>
-{:else}
+{:else if dataset}
   <Section title={t("snapshots-schedule")}>
     <Row icon="folder" title={t("snapshots-dataset")}>
       {#snippet trailing()}

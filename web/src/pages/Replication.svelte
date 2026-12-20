@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "../lib/i18n";
   import {onMount} from "svelte";
   import {api} from "../lib/api/client";
   import type {Peer} from "../lib/api/generated/Peer";
@@ -66,6 +67,7 @@
   {#if message}<p role="status">{message}</p>{/if}
   {#if mode==="list"}
     <p>Send snapshots of one dedicated ZFS filesystem to a linked server. The receiving owner chooses which recovery points to keep.</p>
+    <p>{t("workload-replication")}</p>
     <div class="line"><Button disabled={!peers.length||busy} onclick={()=>edit("source")}>Schedule a send</Button><Button disabled={!peers.length||busy} onclick={()=>edit("accept")}>Receive snapshots</Button></div>
     {#each data.jobs as j (j.id)}
       <article>

@@ -138,7 +138,7 @@ impl Vms {
     /// their kinds.
     pub fn pools(&self) -> Vec<(String, PoolKind)> {
         self.storage
-            .durable()
+            .workloads()
             .pools
             .into_iter()
             .filter(|p| holds_vms(p.kind))
@@ -149,7 +149,7 @@ impl Vms {
     pub fn pool_kind(&self, pool: &str) -> Result<PoolKind, Refusal> {
         let kind = self
             .storage
-            .durable()
+            .workloads()
             .pools
             .into_iter()
             .find(|p| p.name == pool)

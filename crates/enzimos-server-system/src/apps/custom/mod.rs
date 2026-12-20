@@ -487,9 +487,18 @@ pub fn request(actor: &str, session: &str, raw: &str) -> Result<Value> {
         "custom-list" => {
             let db = State::read()?;
             let storage = StateFiles::system()
-                .durable_checked()
+                .workloads_checked()
                 .map_err(|_| "Storage unavailable")?;
-            let apps:Vec<_>=db.apps.values().map(|r|json!({"id":r.plan.id,"revision":r.revision,"plan":visible(&r.plan),"status":r.status,"desired":r.desired,"snapshot":r.snapshot,"previousDefinition":r.prior.is_some()})).collect();
+            let apps: Vec<_> = db.apps.values().map(|r| {
+                let name = &r.plan.stack.pool;
+                let status = if crate::storage::smart_pools::workloads::is_alias(name)
+                    && !storage.pools.iter().any(|p| p.name == *name) {
+                    "Smart storage paused · Check the home before restarting"
+                } else {
+                    &r.status
+                };
+                json!({"id":r.plan.id,"revision":r.revision,"plan":visible(&r.plan),"status":status,"desired":r.desired,"snapshot":r.snapshot,"previousDefinition":r.prior.is_some()})
+            }).collect();
             Ok(
                 json!({"apps":apps,"enabled":lock()?.state.enabled(),"pools":storage.pools.iter().filter(|p|p.kind!=enzimos_server_protocol::PoolKind::Array).map(|p|&p.name).collect::<Vec<_>>(),"shares":storage.shares.iter().map(|s|&s.name).collect::<Vec<_>>() }),
             )
@@ -555,6 +564,19 @@ pub fn supervise() {
     let Ok(db) = State::read() else { return };
     for id in db.apps.keys().cloned().collect::<Vec<_>>() {
         let mut r = db.apps[&id].clone();
+        // An intentional storage pause is not a failed container launch.
+        // Leave cleanup and approval state untouched until the verified mount returns.
+        let pool = &r.plan.stack.pool;
+        if r.desired
+            && !r.cleanup_pending
+            && r.in_flight.is_none()
+            && crate::storage::smart_pools::workloads::is_alias(pool)
+            && !StateFiles::system()
+                .workloads_checked()
+                .is_ok_and(|s| s.pools.iter().any(|p| p.name == *pool))
+        {
+            continue;
+        }
         if r.cleanup_pending {
             // Docker can still be starting at the first boot reconciliation.
             // Never launch until removal is verified, even on a later pass.
@@ -736,11 +758,34 @@ pub(super) fn backup_items() -> Result<Vec<String>> {
         .collect())
 }
 
+pub(super) fn backup_pools() -> Result<std::collections::BTreeMap<String, String>> {
+    Ok(State::read()?
+        .apps
+        .into_iter()
+        .map(|(id, r)| (id, r.plan.stack.pool))
+        .collect())
+}
+pub(super) fn confirm_pool(selected: &str, installed: &str) -> Result<()> {
+    if selected.is_empty() || selected != installed {
+        return Err("Choose the installed custom stack’s storage home or review a new stack on the selected home".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn restore_requires_the_installed_stack_home() {
+    assert!(confirm_pool("first", "first").is_ok());
+    assert!(confirm_pool("other", "first").is_err());
+    assert!(confirm_pool("", "first").is_err());
+}
+
 // A backup never imports a review ticket, host paths or a Full Access grant.
 // Only a matching locally admitted stack may receive data.
 pub(super) fn with_backup<T>(
     id: &str,
     restore: Option<&Value>,
+    pool: &str,
+    fenced: &std::sync::atomic::AtomicBool,
     work: impl FnOnce(Value, &Path, &mut dyn FnMut(&mut bool) -> Result<()>) -> Result<T>,
 ) -> Result<T> {
     let _work = WORK.try_lock().map_err(|_| "App change in progress")?;
@@ -750,6 +795,7 @@ pub(super) fn with_backup<T>(
         .get(id)
         .ok_or("Review and install this custom stack first")?
         .clone();
+    confirm_pool(pool, &r.plan.stack.pool)?;
     if !r.prepared || r.in_flight.is_some() || r.cleanup_pending {
         return Err("Wait for the stack change to finish".into());
     }
@@ -769,6 +815,9 @@ pub(super) fn with_backup<T>(
     }
     let resume = |r: &mut Record| -> Result<()> {
         if r.desired {
+            if fenced.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err("Cancelled because stack storage was withdrawn".into());
+            }
             runtime::reconcile(r, &db)?;
             runtime::check_running(r)?;
             runtime::persist(&lock()?, r)?;

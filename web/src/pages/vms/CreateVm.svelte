@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { homeLabel, type Home } from "../../lib/storage/WorkloadHomes.svelte";
   // A new VM in five short steps, from a preset the server provides. The
   // last step reviews the root service's plan.
   import { untrack } from "svelte";
@@ -21,7 +22,8 @@
   const VIRTIO_WIN_NAME = "virtio-win.iso";
   const NAME = /^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
 
-  let { host, library, taken, onback, oncreated, onlibrary, preview }: {
+  let { homes = [], host, library, taken, onback, oncreated, onlibrary, preview }: {
+    homes?: Home[];
     host: VmHost;
     library: IsoLibrary | null;
     /** Names in use. */
@@ -171,7 +173,7 @@
     <div class="vm-form pad">
       <TextField label={t("vm-name")} bind:value={name} hint={t("vm-name-hint")} error={nameError} />
       {#if host.pools.length}
-        <SelectField label={t("vm-pool")} bind:value={pool} options={host.pools.map((p) => ({ value: p, label: p }))} hint={t("vm-pool-hint")} />
+        <SelectField label={t("vm-pool")} bind:value={pool} options={host.pools.map((p) => ({ value: p, label: homeLabel(homes,p) }))} hint={t("vm-pool-hint")} />
       {:else}
         <p class="vm-error">{t("vm-create-no-pool")}</p>
       {/if}

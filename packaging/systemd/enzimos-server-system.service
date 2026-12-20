@@ -12,6 +12,7 @@ MemoryDenyWriteExecute=yes
 Type=dbus
 BusName=dev.enzim.ServerSystem1
 ExecStart=/usr/lib/enzimos-server/enzimos-server-system --state-dir /var/lib/enzimos-server-system --allow-user enzimos-server
+ExecStopPost=/usr/lib/enzimos-server/enzimos-server-system --stop-smart-workloads
 StateDirectory=enzimos-server-system
 StateDirectoryMode=0700
 Restart=on-failure

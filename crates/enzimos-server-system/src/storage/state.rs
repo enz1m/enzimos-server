@@ -261,6 +261,16 @@ impl StateFiles {
         self.durable.with_file_name("mounts")
     }
 
+    pub(crate) fn workloads(&self) -> Durable {
+        let mut d = self.durable();
+        super::smart_pools::workloads::extend(&mut d.pools);
+        d
+    }
+    pub(crate) fn workloads_checked(&self) -> Result<Durable, Refusal> {
+        let mut d = self.durable_checked()?;
+        super::smart_pools::workloads::extend(&mut d.pools);
+        Ok(d)
+    }
     pub fn durable(&self) -> Durable {
         read(&self.durable)
     }

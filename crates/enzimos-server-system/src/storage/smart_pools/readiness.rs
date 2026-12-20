@@ -1419,3 +1419,30 @@ pub(super) fn protect_exports(pool: &str, detach: bool) -> Result<()> {
     }
     result
 }
+
+pub(crate) fn can_restore(f: &Folder, uid: &str, account: &str) -> bool {
+    let Ok(b) = read(&f.id) else { return false };
+    b.folder == *f
+        && b.users.get(uid).is_some_and(|u| u == account)
+        && b.editors.iter().any(|u| u == account)
+        && super::writers::cohort::Cohort::lookup_home(&b.pool_id, &f.area)
+            .is_some_and(|c| c.permits_folder(&f.id))
+}
+pub(crate) fn restore<T>(
+    f: &Folder,
+    uid: &str,
+    account: &str,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    copy: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let mount = super::super::inventory::SMART
+        .get()
+        .ok_or_else(|| invalid("Smart storage unavailable"))?;
+    let store = Store::open_wait(mount.clone(), std::time::Duration::from_secs(3))?;
+    let b = read(&f.id)?;
+    b.verify(&f.id)?;
+    require(can_restore(f, uid, account), "editor access required")?;
+    let cohort = super::writers::cohort::Cohort::lookup_home(&b.pool_id, &f.area)
+        .ok_or_else(|| invalid("writer fenced"))?;
+    cohort.restore(&store, &f.id, account, uid, cancelled, copy)
+}

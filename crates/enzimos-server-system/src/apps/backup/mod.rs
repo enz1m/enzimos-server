@@ -50,12 +50,44 @@ struct Point {
 struct Job {
     id: String,
     item: String,
-    cancelled: AtomicBool,
+    cancelled: Arc<AtomicBool>,
+    workload_pool: String,
+    archive_pool: String,
+    fenced: AtomicBool,
     bytes: AtomicU64,
     phase: Mutex<String>,
     done: AtomicBool,
 }
+// Do not wait on CHANGE from an involuntary fence. The job may need the
+// storage lock to exit. Its done flag is set only after its files are closed.
+pub(crate) fn cancel_home(name: &str) -> bool {
+    ACTIVE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|j| j.cancel_home(name))
+}
+
 impl Job {
+    fn cancel_home(&self, name: &str) -> bool {
+        if self.done.load(std::sync::atomic::Ordering::Acquire) || name.is_empty() {
+            return false;
+        }
+        if self.workload_pool == name {
+            self.fenced.store(true, Relaxed);
+        } else if self.archive_pool != name {
+            return false;
+        }
+        self.cancelled.store(true, Relaxed);
+        true
+    }
+    fn restart_allowed(&self) -> Result<()> {
+        if self.fenced.load(Relaxed) {
+            return Err("Cancelled because app storage was withdrawn".into());
+        }
+        Ok(())
+    }
+
     fn check(&self) -> Result<()> {
         if self.cancelled.load(Relaxed) {
             return Err("Cancelled".into());
@@ -124,7 +156,7 @@ fn key(apps: &Apps, provided: &str) -> Result<[u8; 32]> {
     }
 }
 fn datasets(apps: &Apps) -> Result<Vec<String>> {
-    let state = apps.storage.durable_checked().map_err(reason)?;
+    let state = apps.storage.workloads_checked().map_err(reason)?;
     let mut names = storage::mounts::destinations(&apps.storage);
     names.extend(
         state
@@ -298,10 +330,15 @@ fn verify_and_retain(
     target.0.sync_all()?;
     // Inventory reads only the header. Require the authenticated final
     // frame from the published file before spending a retention slot.
-    if let Err(error) = target
-        .reader(&job.id, key)
-        .and_then(|r| r.extract(std::io::sink(), &Job::default()))
-    {
+    if let Err(error) = target.reader(&job.id, key).and_then(|r| {
+        r.extract(
+            std::io::sink(),
+            &Job {
+                cancelled: job.cancelled.clone(),
+                ..Job::default()
+            },
+        )
+    }) {
         fs::remove_file(target.path(&job.id)?)?;
         target.0.sync_all()?;
         return Err(format!("Backup verification failed: {error}").into());
@@ -312,6 +349,7 @@ fn verify_and_retain(
             return Err("Backup was moved before verification".into());
         }
         for id in expired(&points, &job.item, policy) {
+            job.check()?;
             fs::remove_file(target.path(id)?)?;
         }
         target.0.sync_all()?;
@@ -335,6 +373,30 @@ fn items(apps: &Apps) -> Result<Vec<String>> {
     Ok(items)
 }
 fn launch(apps: Apps, request: Request, at: i64, policy: Option<Schedule>) -> Result<Value> {
+    let workload_pool = if request.action == "restore" {
+        if let Some(id) = request.item.strip_prefix("custom:") {
+            let target = if request.custom_id.is_empty() {
+                id
+            } else {
+                &request.custom_id
+            };
+            custom::confirm_pool(
+                &request.pool,
+                custom::backup_pools()?
+                    .get(target)
+                    .ok_or("Select an installed custom stack")?,
+            )?;
+        }
+        request.pool.clone()
+    } else if let Some(id) = request.item.strip_prefix("app:") {
+        apps.read(id).ok_or("App is no longer installed")?.0.pool
+    } else if let Some(id) = request.item.strip_prefix("custom:") {
+        custom::backup_pools()?
+            .remove(id)
+            .ok_or("Stack is no longer installed")?
+    } else {
+        String::new()
+    };
     let mut active = ACTIVE.lock().unwrap();
     if active.as_ref().is_some_and(|j| !j.done.load(Relaxed)) {
         return Err("Another backup or restore is running".into());
@@ -343,6 +405,8 @@ fn launch(apps: Apps, request: Request, at: i64, policy: Option<Schedule>) -> Re
     let job = Arc::new(Job {
         id,
         item: request.item.clone(),
+        workload_pool,
+        archive_pool: request.target.split('/').next().unwrap_or_default().into(),
         phase: Mutex::new("waiting".into()),
         ..Job::default()
     });
@@ -381,7 +445,7 @@ fn launch(apps: Apps, request: Request, at: i64, policy: Option<Schedule>) -> Re
         } else {
             "Cannot save job status"
         });
-        job.done.store(true, Relaxed);
+        job.done.store(true, std::sync::atomic::Ordering::Release);
         if saved.is_ok() && policy.is_some() {
             tick(&apps, crate::vms::now());
         }
@@ -407,11 +471,20 @@ pub(crate) fn request(apps: Apps, raw: &str) -> Result<Value> {
     let req: Request = serde_json::from_str(raw)?;
     let now = crate::vms::now();
     match req.action.as_str() {
+        "smart-homes" => Ok(storage::smart_pools::workloads::request(None).map_err(reason)?),
+        "smart-pause" if req.confirm => {
+            storage::smart_pools::workloads::pause(&req.pool).map_err(reason)?;
+            Ok(serde_json::json!({}))
+        }
+        "smart-admit" if req.confirm => {
+            let _guard = CHANGE.blocking_lock();
+            Ok(storage::smart_pools::workloads::request(Some(&req.pool)).map_err(reason)?)
+        }
         "list" => {
             let settings = settings(&apps)?;
             let pools: Vec<_> = apps
                 .storage
-                .durable_checked()
+                .workloads_checked()
                 .map_err(reason)?
                 .pools
                 .into_iter()
@@ -419,7 +492,7 @@ pub(crate) fn request(apps: Apps, raw: &str) -> Result<Value> {
                 .map(|p| p.name)
                 .collect();
             Ok(
-                json!({"items":items(&apps)?,"targets":datasets(&apps)?,"pools":pools,"settings":settings}),
+                json!({"customPools":custom::backup_pools()?,"items":items(&apps)?,"targets":datasets(&apps)?,"pools":pools,"settings":settings}),
             )
         }
         "status" => Ok(json!(ACTIVE.lock().unwrap().as_ref().map(|j| j.status()))),
@@ -667,4 +740,22 @@ mod tests {
         assert_eq!(key(&apps, &HEXLOWER.encode(&first)).unwrap(), first);
         assert_eq!(key(&apps, "").unwrap(), second);
     }
+}
+
+#[test]
+fn withdrawal_cancels_both_ends_but_suppresses_restart_only_on_the_source() {
+    let job = Job {
+        workload_pool: "source".into(),
+        archive_pool: "dest".into(),
+        ..Job::default()
+    };
+    assert!(!job.cancel_home("other"));
+    assert!(job.check().is_ok());
+    assert!(job.cancel_home("dest"));
+    assert!(job.check().is_err());
+    assert!(job.restart_allowed().is_ok());
+    assert!(job.cancel_home("source"));
+    assert!(job.restart_allowed().is_err());
+    job.done.store(true, Relaxed);
+    assert!(!job.cancel_home("source"));
 }

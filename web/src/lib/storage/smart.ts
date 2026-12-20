@@ -31,6 +31,7 @@ export type Folder = {
   retainedFrom: string | null;
   retainedUntil: number | null;
   snapshots: number;
+  history?: {name:string; createdAt:number}[];
   grants: SmartGrant[];
   previousVersions?: boolean;
   recordedGrants?: number;
@@ -86,6 +87,8 @@ type Inventory = {
   areas: SmartArea[];
   folders: Folder[];
   scrubVerified: boolean;
+  fastMirrors?: { fsUuid: string; homeId: string }[];
+  writersActive?: boolean;
   paritySets?: ParitySetRecord[];
   parityHealth?: string;
   paritySetStatus?: ParitySetStatus[];
@@ -310,7 +313,7 @@ export function status(raw: unknown): Status {
           ensure(
             f.name &&
               f.id &&
-              (i.areas.some((a) => a.id === f.area) || Boolean(i.paritySets?.some((ps) => ps.fs_uuid === f.area))) &&
+              (i.areas.some((a) => a.id === f.area) || Boolean(i.fastMirrors?.some(m => m.fsUuid === f.area)) || Boolean(i.paritySets?.some((ps) => ps.fs_uuid === f.area))) &&
               (f.publication == null || Array.isArray(f.publication)),
           );
         if (p.repair?.action === "replace" || p.repair?.action === "rejoin")

@@ -489,7 +489,8 @@ pub fn passive() -> Vec<enzimos_server_protocol::Disk> {
 /// Reads the system and classifies every disk.
 // Every destructive provider gathers again before execution. Classify
 // unresolved Smart members here, before either dashboard can select them.
-static SMART: std::sync::OnceLock<super::smart_pools::IntentMount> = std::sync::OnceLock::new();
+pub(super) static SMART: std::sync::OnceLock<super::smart_pools::IntentMount> =
+    std::sync::OnceLock::new();
 pub fn protect_smart(mount: super::smart_pools::IntentMount) {
     SMART.set(mount).expect("one intent mount per service");
 }

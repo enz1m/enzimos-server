@@ -264,6 +264,17 @@ pub(crate) fn stop_worker(pool: &str) -> Result<()> {
     Ok(())
 }
 impl Cohort {
+    pub(in super::super) fn attach_workloads(
+        &self,
+        name: &str,
+        publish: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let mut gate = self.gate.lock().map_err(|_| invalid("gate unavailable"))?;
+        require(gate.open_for_workloads(), "writer fenced")?;
+        publish()?;
+        gate.workload = Some(name.into());
+        Ok(())
+    }
     pub fn lookup(pool: &str) -> Option<Arc<Self>> {
         let pools = POOLS.lock().ok()?;
         pools
@@ -460,16 +471,19 @@ impl Cohort {
             .map_err(|_| unavailable("writer gate unavailable"))?
             .close_for_maintenance())
     }
+    pub(in super::super) fn admitting(&self) -> bool {
+        self.gate.lock().is_ok_and(|gate| gate.open_for_workloads())
+    }
     pub fn close_admission(&self) -> Result<bool> {
         let mut gate = self
             .gate
             .lock()
             .map_err(|_| unavailable("writer gate unavailable"))?;
-        if !gate.drained() {
+        if !gate.drained() && gate.open_for_workloads() {
             return Ok(false);
         }
         gate.fence();
-        Ok(true)
+        Ok(gate.drained())
     }
     /// Home-scoped cohort retirement: verifies ONLY this home's replicas before clearing ONLY
     /// this home's durable epoch when siblings remain active, preserving all sibling epochs & shares.
@@ -1098,6 +1112,59 @@ pub fn start(mount: IntentMount) -> Result<()> {
     WORKERS
         .set([dispatcher, listener])
         .map_err(|_| invalid("duplicate writer service"))
+}
+
+impl Cohort {
+    /// A bounded restore creates new names only. Hold the same exclusive
+    /// turn across the copy, the post-sync probe and the final grant check.
+    pub(in super::super) fn restore<T>(
+        &self,
+        store: &Store,
+        folder: &str,
+        account: &str,
+        uid: &str,
+        cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        copy: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let r = Request::restore(folder, account)?;
+        let binding = self.authorize(store, &r)?;
+        require(binding.0 == uid, "share account changed")?;
+        let layout = self.validate(store)?;
+        let charge = super::budget::reserve(&r, Some(0))?;
+        require(
+            super::budget::checked_assess(
+                store,
+                &self.revision.pool,
+                &layout,
+                &self.area,
+                charge,
+                0,
+                &BTreeMap::new(),
+            )? == super::Capacity::Ready,
+            "insufficient restore headroom",
+        )?;
+        let ticket = {
+            let mut gate = self.gate.lock().map_err(|_| invalid("gate unavailable"))?;
+            require(
+                gate.drained() && gate.permits_folder(folder),
+                "writer busy or fenced",
+            )?;
+            gate.enqueue(
+                u128::from_str_radix(folder, 16).map_err(invalid)?,
+                r.session,
+                r.bytes,
+            )
+            .map_err(|_| invalid("writer busy"))?;
+            let turn = gate.dispatch().ok_or_else(|| invalid("writer fenced"))?;
+            gate.restore_cancel = Some(cancelled);
+            turn
+        };
+        let copied = copy();
+        let same = self.authorize(store, &r).is_ok_and(|v| v == binding);
+        self.complete(store, ticket, || {})?;
+        require(same, "restore access changed")?;
+        copied
+    }
 }
 
 #[cfg(test)]

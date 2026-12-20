@@ -88,7 +88,7 @@ fn btrfs_device(source: &str) -> &str {
 /// subvolume as a real subvolume (no link) inside its pool's mount. Never a
 /// plain folder, and never on the system disk.
 pub fn mounted_exactly(state: &state::StateFiles, dataset: &str, path: &str) -> bool {
-    mounted_exactly_in(&state.durable().pools, dataset, path)
+    mounted_exactly_in(&state.workloads().pools, dataset, path)
 }
 
 /// True when `path` is an active mountpoint.

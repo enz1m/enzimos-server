@@ -25,7 +25,7 @@ fn command(program: &str, args: &[&str]) -> Result<String> {
 }
 fn pool(state: &StateFiles, name: &str) -> Result<(PoolKind, String)> {
     let durable = state
-        .durable_checked()
+        .workloads_checked()
         .map_err(|_| "Pool inventory unavailable")?;
     let p = durable
         .pools

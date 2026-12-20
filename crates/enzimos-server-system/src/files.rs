@@ -66,6 +66,13 @@ pub fn shares(state: &StateFiles, account: &str) -> Vec<Visible> {
         .collect()
 }
 
+fn restorable(share: &Visible, uid: &str, account: &str) -> bool {
+    match &share.history {
+        Some((_, f)) => readiness::can_restore(f, uid, account),
+        None => share.level == ShareLevel::Write,
+    }
+}
+
 fn visible(state: &StateFiles, account: &str, params: &Value) -> Vec<Visible> {
     let mut all = shares(state, account);
     if let Some(uid) = params["uid"].as_str()
@@ -342,7 +349,7 @@ pub fn handle(
                     let snapshots = s.history.is_some() || snapshot_root(state, &s, "x").is_ok();
                     json!({
                         "name": s.name, "level": s.level,
-                        "readOnly": s.read_only, "snapshots": snapshots
+                        "readOnly": s.read_only, "snapshots": snapshots, "restore":restorable(&s,params["uid"].as_str().unwrap_or_default(),account)
                     })
                 })
                 .collect::<Vec<_>>();
@@ -374,7 +381,14 @@ pub fn handle(
         "restore" | "restore-status" | "restore-cancel" => {
             let mut live_params = params.clone();
             live_params["snapshot"] = Value::Null;
-            let live = place(state, account, &live_params, true)?;
+            let live = place(state, account, &live_params, false)?;
+            if !restorable(
+                &live.share,
+                params["uid"].as_str().unwrap_or_default(),
+                account,
+            ) {
+                return Err(refuse("read-only", "editor access required"));
+            }
             if action != "restore" {
                 return restores::status(
                     param_str(params, "uid")?,

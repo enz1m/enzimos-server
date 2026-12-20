@@ -33,6 +33,7 @@ mod snapshots;
 pub mod ssd_tier;
 mod store;
 mod topology;
+pub mod workloads;
 pub mod writers;
 
 pub use assembly::{Assembly, MemberState};

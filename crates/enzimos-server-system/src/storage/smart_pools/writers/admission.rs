@@ -30,6 +30,8 @@ struct Share {
 
 #[derive(Default)]
 pub struct Gate {
+    pub(super) workload: Option<String>,
+    pub(super) restore_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     serial: u64,
     epoch: Option<String>,
     verified_folders: std::collections::BTreeSet<String>,
@@ -41,9 +43,16 @@ pub struct Gate {
 }
 
 impl Gate {
+    pub(super) fn open_for_workloads(&self) -> bool {
+        self.epoch.is_some()
+    }
     /// Only call after a fresh decision has been read from every member.
     pub fn open(&mut self, epoch: &str) -> Result<(), Refused> {
-        if self.epoch.is_some() || self.count != 0 || !crate::operation::valid_id(epoch) {
+        if self.epoch.is_some()
+            || self.workload.is_some()
+            || self.count != 0
+            || !crate::operation::valid_id(epoch)
+        {
             return Err(Refused::Invalid);
         }
         self.epoch = Some(epoch.to_owned());
@@ -131,6 +140,14 @@ impl Gate {
     /// executing request stays charged until completion or proven teardown.
     pub fn fence(&mut self) {
         self.epoch = None;
+        if let Some(cancelled) = self.restore_cancel.take() {
+            cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if let Some(name) = &self.workload
+            && super::super::workloads::fence(name)
+        {
+            self.workload = None;
+        }
         self.verified_folders.clear();
         self.order.clear();
         self.shares.clear();
@@ -165,11 +182,11 @@ impl Gate {
             return false;
         }
         self.fence();
-        true
+        self.drained()
     }
 
     pub fn drained(&self) -> bool {
-        self.count == 0
+        self.count == 0 && (self.epoch.is_some() || self.workload.is_none())
     }
 
     /// Called only after the outcome, sync and fresh budget are known.
@@ -192,6 +209,7 @@ impl Gate {
         self.count -= 1;
         self.bytes -= t.bytes;
         self.active = None;
+        self.restore_cancel = None;
         if self.epoch.as_deref() != Some(epoch) {
             self.fence();
             return Err(Refused::Closed);
@@ -290,4 +308,44 @@ fn permissions_are_positive_per_folder_and_expire_with_the_epoch() {
     gate.open(&"b".repeat(32)).unwrap();
     assert!(gate.verified(&epoch, "docs").is_err());
     assert!(!gate.permits_folder("docs"));
+}
+
+#[test]
+fn workload_access_expires_on_loss_and_clean_retirement() {
+    for loss in [true, false] {
+        let mut gate = Gate::default();
+        assert!(!gate.open_for_workloads());
+        gate.open("0123456789abcdef0123456789abcdef").unwrap();
+        gate.workload = Some("test-home".into());
+        if loss {
+            gate.fence()
+        } else {
+            assert!(gate.close_for_maintenance())
+        }
+        assert!(!gate.open_for_workloads());
+        assert!(gate.workload.is_none());
+    }
+}
+
+#[test]
+fn loss_cancels_the_copy_but_keeps_its_turn_charged_until_completion() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let mut gate = Gate::default();
+    let epoch = "a".repeat(32);
+    gate.open(&epoch).unwrap();
+    gate.enqueue(1, 1, MAX_PAYLOAD).unwrap();
+    let turn = gate.dispatch().unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    gate.restore_cancel = Some(cancel.clone());
+    gate.fence();
+    assert!(cancel.load(Ordering::Relaxed));
+    assert!(!gate.drained());
+    assert!(
+        gate.finish(turn, &epoch, || panic!("released a fenced write"))
+            .is_err()
+    );
+    assert!(gate.drained());
 }

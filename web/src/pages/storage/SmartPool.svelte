@@ -56,7 +56,7 @@
   const blocked = $derived(!writable(pool));
   const action = $derived(r.action === "adjudicate" && !ready(pool) ? "inspect" : r.action);
   const folders = $derived(i?.folders.filter((f) => !f.retainedUntil) ?? []);
-  const readable = $derived(folders.filter((f) => i?.areas.find((a) => a.id === f.area)?.readable).map((f) => f.name));
+  const readable = $derived(folders.filter((f) => i?.areas.find((a) => a.id === f.area)?.readable || i?.fastMirrorStatus?.some(m => m.fsUuid === f.area && m.mounted)).map((f) => f.name));
   const missing = $derived(i?.retired.filter((m) => i?.bindings.some((a) => a.legs.includes(m.records_guid))) ?? []);
   let panel = $state(""),
     open = $state(false),
@@ -1023,12 +1023,13 @@
       {@const binding = i?.bindings.find((b) => b.fs_uuid === folder?.area)}
       {@const paritySet = i?.paritySets?.find((ps) => ps.fs_uuid === folder?.area)}
       {@const parityStatus = paritySet ? i?.paritySetStatus?.find((s) => s.homeId === paritySet.home_id) : undefined}
-      {@const folderLayoutLabel = paritySet
+      {@const mirror = i?.fastMirrorStatus?.find(m => m.fsUuid === folder?.area)}
+      {@const folderLayoutLabel = mirror ? "FastMirror" : paritySet
         ? "Distributed parity"
         : area?.preset === "fast" && binding?.legs.length === 1
           ? "Unsafe"
           : t("smart-" + area?.preset)}
-      {@const folderReadable = paritySet
+      {@const folderReadable = mirror ? mirror.mounted : paritySet
         ? Boolean(parityStatus ? parityStatus.mounted : paritySet.state === "ready")
         : Boolean(area?.readable)}
       <p>{folderLayoutLabel} · {folder.snapshots} snapshots · {folderReadable ? "Readable" : "Unavailable"}</p>

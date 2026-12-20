@@ -90,19 +90,21 @@ fn mounted(apps: &Apps, pool: &str, id: &str) -> Result<String> {
     Ok(path)
 }
 
-fn pause(apps: &Apps, id: &str) -> Result<Vec<String>> {
+fn pause(apps: &Apps, id: &str, job: &Job) -> Result<Vec<String>> {
     let file = apps.compose_file(id);
     let list = runtime::compose(id, &file, &["ps", "--services", "--status", "running"])
         .map_err(|_| "Cannot check app state")?;
     let running: Vec<String> = list.lines().map(String::from).collect();
     if !running.is_empty() && runtime::compose(id, &file, &["stop"]).is_err() {
-        restart(apps, id, &running)?;
+        restart(apps, id, job, &running)?;
         return Err("Cannot stop all app services".into());
     }
     Ok(running)
 }
-fn restart(apps: &Apps, id: &str, running: &[String]) -> Result<()> {
+fn restart(apps: &Apps, id: &str, job: &Job, running: &[String]) -> Result<()> {
     if !running.is_empty() {
+        job.restart_allowed()?;
+        mounted(apps, &job.workload_pool, id)?;
         let mut args = vec!["start"];
         args.extend(running.iter().map(String::as_str));
         runtime::compose(id, &apps.compose_file(id), &args)
@@ -122,9 +124,13 @@ pub(super) fn capture(
             let (config, _) = Vms::system(apps.storage.clone()).find(id).map_err(reason)?;
             write(json!(config), None)
         }
-        "custom" => custom::with_backup(id, None, |config, path, _| {
-            write(config, Some(path)).map_err(|e| e.to_string())
-        })
+        "custom" => custom::with_backup(
+            id,
+            None,
+            &job.workload_pool,
+            &job.fenced,
+            |config, path, _| write(config, Some(path)).map_err(|e| e.to_string()),
+        )
         .map_err(Into::into),
         "app" => {
             let (installed, _) = apps
@@ -133,10 +139,10 @@ pub(super) fn capture(
                 .find(|(i, _)| i.id == id)
                 .ok_or("App is no longer installed")?;
             let path = mounted(apps, &installed.pool, id)?;
-            if path != installed.data_path {
+            if path != installed.data_path || installed.pool != job.workload_pool {
                 return Err("App data location changed".into());
             }
-            let running = pause(apps, id)?;
+            let running = pause(apps, id, job)?;
             let result = write(
                 json!({"installed":installed,
                     "uid":apps::ids(apps::APPS_USER,false),"gid":apps::ids(apps::SHARE_GROUP,true)
@@ -144,7 +150,7 @@ pub(super) fn capture(
                 Some(Path::new(&path)),
             );
             job.phase("restarting");
-            if let Err(restart) = restart(apps, id, &running) {
+            if let Err(restart) = restart(apps, id, job, &running) {
                 return match result {
                     Err(error) => Err(format!("{error}. Restart also failed: {restart}").into()),
                     Ok(()) => Err(restart),
@@ -266,30 +272,36 @@ pub(super) fn restore(
     if kind == "custom" {
         let config = reader.point.config.clone();
         let target = if custom_id.is_empty() { id } else { custom_id };
-        return custom::with_backup(target, Some(&config), |local, path, activate| {
-            let mut users = Vec::new();
-            for (name, uid) in local["users"]
-                .as_object()
-                .ok_or("Missing service identities")?
-            {
-                let old = config["users"][name]
-                    .as_u64()
-                    .and_then(|u| u32::try_from(u).ok())
-                    .ok_or("Invalid identity")?;
-                let new = uid.as_u64().ok_or("Missing identity")? as u32;
-                if old != new {
-                    if old < 700000 || new < 700000 {
-                        return Err("Incompatible service identity".into());
+        return custom::with_backup(
+            target,
+            Some(&config),
+            pool,
+            &job.fenced,
+            |local, path, activate| {
+                let mut users = Vec::new();
+                for (name, uid) in local["users"]
+                    .as_object()
+                    .ok_or("Missing service identities")?
+                {
+                    let old = config["users"][name]
+                        .as_u64()
+                        .and_then(|u| u32::try_from(u).ok())
+                        .ok_or("Invalid identity")?;
+                    let new = uid.as_u64().ok_or("Missing identity")? as u32;
+                    if old != new {
+                        if old < 700000 || new < 700000 {
+                            return Err("Incompatible service identity".into());
+                        }
+                        users.push(OwnerMap {
+                            uid: (old, new),
+                            gid: (old, new),
+                        });
                     }
-                    users.push(OwnerMap {
-                        uid: (old, new),
-                        gid: (old, new),
-                    });
                 }
-            }
-            replace(path, reader, job, &users, |safe| Ok(activate(safe)?))
-                .map_err(|e| e.to_string())
-        })
+                replace(path, reader, job, &users, |safe| Ok(activate(safe)?))
+                    .map_err(|e| e.to_string())
+            },
+        )
         .map_err(Into::into);
     }
     if kind != "app" || !storage::valid_name(id) || !storage::valid_name(pool) {
@@ -343,7 +355,7 @@ pub(super) fn restore(
             .map_err(reason)?;
     }
     let path = mounted(apps, pool, id)?;
-    let running = if fresh { vec![] } else { pause(apps, id)? };
+    let running = if fresh { vec![] } else { pause(apps, id, job)? };
     let previous = apps.state.join(format!("prior-{}", job.id));
     let result = replace(Path::new(&path), reader, job, &[owners], |_| {
         if !fresh {
@@ -363,6 +375,8 @@ pub(super) fn restore(
                 fs::rename(&previous, apps.dir(id))?;
             }
             if !running.is_empty() {
+                job.restart_allowed()?;
+                mounted(apps, pool, id)?;
                 runtime::compose(id, &apps.compose_file(id), &["up", "--detach"])
                     .map_err(|_| "Failed to restart the previous app")?;
             }

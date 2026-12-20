@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { homeLabel, type Home } from "../../lib/storage/WorkloadHomes.svelte";
   import { onMount } from "svelte";
   import { api } from "../../lib/api/client";
   import { describe } from "../../lib/errors";
@@ -10,14 +11,15 @@
 
   type Schedule = { target: string; daily: number; weekly: number; hour: number };
   type Last = { at: number; status: string };
-  type Inventory = { items: string[]; targets: string[]; pools: string[]; settings: {
+  type Inventory = { customPools: Record<string,string>; items: string[]; targets: string[]; pools: string[]; settings: {
     schedules: Record<string, Schedule>; last: Record<string, Last>;
   }};
   type Point = { id: string; item: string; at: number; scheduled: boolean };
   type Job = { id: string; item: string; phase: string; bytes: number; done: boolean };
   type Definition = { stack: Stack; secrets: Record<string,Record<string,string>> };
   type Plan = { operation: string; params: Record<string, unknown> };
-  let { catalogue, onnavigate, onchanged, onreview }: {
+  let { homes = [], catalogue, onnavigate, onchanged, onreview }: {
+    homes?: Home[];
     catalogue: { id: string; name: string }[];
     onnavigate?: (page: string) => void; onchanged: () => void; onreview: (definition: Definition) => void;
   } = $props();
@@ -27,6 +29,7 @@
   let target = $state("");
   let pool = $state("");
   let custom = $state("");
+  const installedPool = $derived(inventory?.customPools?.[custom.replace(/^custom:/, "")]);
   let hour = $state("2");
   let daily = $state("7");
   let weekly = $state("4");
@@ -34,6 +37,7 @@
   let points = $state<Point[]>([]);
   let unreadable = $state(0);
   let selected = $state<Point>();
+  const mismatched = $derived(selected?.item.startsWith("custom:") && (!installedPool || installedPool !== pool));
   let show = $state(false);
   let reviewing = $state(false);
   let plan = $state<Plan>();
@@ -48,7 +52,7 @@
     return t(kind === "vm" ? "app-backup-vm-name" : "app-backup-stack-name", { id });
   }
   const sources = (values: string[]) => values.map(value => ({ value, label: label(value) }));
-  const names = (values: string[]) => values.map(value => ({ value, label: value }));
+  const names = (values: string[]) => values.map(value => ({ value, label: homeLabel(homes,value) }));
   const time = (at: number) => new Date(at * 1000).toLocaleString();
   const phase = (value: string) => ["waiting", "copying", "stopping", "restoring", "activating", "restarting", "complete"].includes(value) ? t("app-backup-" + value) : value;
   const items = $derived([...new Set([...(inventory?.items ?? []), ...Object.keys(inventory?.settings.schedules ?? {})])]);
@@ -119,10 +123,12 @@
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   }
   function review(point: Point) {
-    selected = point; custom = point.item; show = true; error = "";
+    selected = point; custom = point.item;
+    if (point.item.startsWith("custom:") && installedPool && inventory?.pools.includes(installedPool)) pool = installedPool;
+    show = true; error = "";
   }
   async function restore(definition = false) {
-    if (!selected) return;
+    if (!selected || (!definition && mismatched)) return;
     const params = { item: selected.item, target, key, pool, id: selected.id, confirm: true };
     if (selected.item.startsWith("vm:")) {
       plan = await send<Plan>("definition", params);
@@ -202,13 +208,17 @@
     {#if selected.item.startsWith("custom:")}
       <p>{t("app-backup-custom")}</p>
       <SelectField label={t("app-backup-stack")} bind:value={custom} options={sources(inventory.items.filter(i => i.startsWith("custom:")))} />
-      <Button disabled={busy} onclick={() => run(() => restore(true))}>{t("app-backup-review-stack")}</Button>
+      {#if installedPool}
+        <p>{t("app-backup-bound", { home: homeLabel(homes,installedPool) })}</p>
+      {/if}
+      {#if mismatched}<p role="alert">{t("app-backup-mismatch")}</p>{/if}
+      <Button disabled={busy || !pool} onclick={() => run(() => restore(true))}>{t("app-backup-review-stack")}</Button>
     {/if}
     {#if error}<p role="alert">{error}</p>{/if}
   {/if}
   {#snippet actions()}
     <Button onclick={() => show = false}>{t("cancel")}</Button>
-    <Button variant="destructive" disabled={busy || !pool} onclick={() => run(() => restore())}>{t("app-backup-restore")}</Button>
+    <Button variant="destructive" disabled={busy || !pool || !!mismatched} onclick={() => run(() => restore())}>{t("app-backup-restore")}</Button>
   {/snippet}
 </Dialog>
 <ChangeDialog bind:open={reviewing} title={t("app-backup-vm-review")} confirm={t("app-backup-restore")} done={t("app-backup-vm-done")} request={() => plan ?? null} ondone={onchanged}/>

@@ -278,7 +278,7 @@ export const iconUrl = (id: string) => assets.icon(id);
 export const screenshotUrl = (id: string, index: number) => assets.screenshot(id, index);
 
 /** A share the signed-in person can open in the file browser. */
-export type FileShare = { name: string; level: "read" | "write"; readOnly: boolean; snapshots: boolean };
+export type FileShare = { restore?: boolean; name: string; level: "read" | "write"; readOnly: boolean; snapshots: boolean };
 type RestoreResult = { restored: string[] } | { job: string; bytes?: number; files?: number };
 export type FileEntry = { current?: { kind: string; size: number; modified: number } | null; name: string; kind: "folder" | "file" | "other"; size: number; modified: number };
 export type FileListing = { next?: string | null; share: string; path: string; writable: boolean; entries: FileEntry[] };
