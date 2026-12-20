@@ -40,7 +40,7 @@ package_enzimos-server() {
 
 package_enzimos-server-api() {
     pkgdesc='enzimOS Server web dashboard and HTTPS API'
-    depends=(gcc-libs glibc systemd)
+    depends=(gcc-libs glibc systemd 'lego>=5.5')
     cd "enzimos-server-$pkgver"
     install -Dm755 "$srcdir/target/release/enzimos-server-api" "$pkgdir/usr/lib/enzimos-server/enzimos-server-api"
     install -Dm755 "$srcdir/target/release/enzimos-server-cli" "$pkgdir/usr/bin/enzimos-server-cli"

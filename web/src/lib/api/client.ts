@@ -81,9 +81,25 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   }
 }
 
+export type DashboardCertificate = {
+  domain: string | null;
+  active: string | null;
+  expires: number | null;
+  http: boolean;
+  method: string | null;
+  failed: boolean;
+  busy: boolean;
+  nextRetry: number;
+};
+
 export const api = {
   ssh: <T>(action: string, params: object = {}) => request<T>("POST", "/settings/ssh", { ...params, action }),
   sensors: () => request<Sensor[]>("GET", "/sensors"),
+  certificate: () => request<DashboardCertificate>("GET", "/settings/certificate"),
+  setCertificate: (config: {
+    domain: string; email: string; method: string; secret: string;
+    nameserver: string; keyName: string; acceptTerms: boolean;
+  } | null) => request<void>("PUT", "/settings/certificate", config),
   mounts: <T>(action: string, params: object = {}) => request<T>("POST", "/storage/mounts", { ...params, action }),
   appBackup: <T>(action: string, params: object = {}) => request<T>("POST", "/apps/backup", { ...params, action }),
   automation: <T>(body: unknown) => request<T>("POST", "/automation", body),

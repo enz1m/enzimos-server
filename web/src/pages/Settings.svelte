@@ -8,6 +8,7 @@
   import { describe } from "../lib/errors";
   import { t } from "../lib/i18n";
   import ChangeDialog from "../lib/storage/ChangeDialog.svelte";
+  import Certificate from "../lib/settings/Certificate.svelte";
   import BootSecurity from "../lib/settings/BootSecurity.svelte";
   import Updates from "../lib/settings/Updates.svelte";
   import Notifications from "../lib/settings/Notifications.svelte";
@@ -152,6 +153,8 @@
     </Row>
   {/if}
 </Section>
+
+<Certificate />
 
 {#if showUpdates}<Updates {...updates} />{/if}
 

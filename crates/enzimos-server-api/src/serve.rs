@@ -38,7 +38,7 @@ pub struct PeerCertificate(pub Option<[u8; 32]>);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerName(pub Option<String>);
 
-fn provider() -> Arc<CryptoProvider> {
+pub(crate) fn provider() -> Arc<CryptoProvider> {
     CryptoProvider::get_default()
         .cloned()
         .unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
@@ -63,6 +63,7 @@ pub fn certified_key(chain: &[u8], key: &[u8]) -> Result<CertifiedKey> {
 #[derive(Debug)]
 pub struct Certificates {
     server: RwLock<Arc<CertifiedKey>>,
+    pub(crate) public: RwLock<Option<crate::trusted::Public>>,
     names: RwLock<HashMap<String, Arc<CertifiedKey>>>,
 }
 
@@ -71,6 +72,7 @@ impl Certificates {
         Self {
             server: RwLock::new(Arc::new(server)),
             names: RwLock::default(),
+            public: RwLock::default(),
         }
     }
 
@@ -106,6 +108,22 @@ impl ResolvesServerCert for Certificates {
     }
 }
 
+// Public certificates never change the private CA or the mTLS listener.
+#[derive(Debug)]
+struct Browser(Arc<Certificates>);
+impl ResolvesServerCert for Browser {
+    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        if let Some(name) = hello.server_name()
+            && !self.0.has_name(&name.to_ascii_lowercase())
+            && let Some(public) = self.0.public.read().expect("certificate lock").as_ref()
+            && let Some(key) = public.select(name, time::OffsetDateTime::now_utc().unix_timestamp())
+        {
+            return Some(key);
+        }
+        self.0.resolve(hello)
+    }
+}
+
 /// The browser port's TLS configuration: certificates by name, no client
 /// certificates.
 pub fn browser_config(certificates: Arc<Certificates>) -> Result<ServerConfig> {
@@ -113,7 +131,7 @@ pub fn browser_config(certificates: Arc<Certificates>) -> Result<ServerConfig> {
         .with_safe_default_protocol_versions()
         .map_err(|e| Error::internal(format_args!("TLS: {e}")))?
         .with_no_client_auth()
-        .with_cert_resolver(certificates);
+        .with_cert_resolver(Arc::new(Browser(certificates)));
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(config)
 }

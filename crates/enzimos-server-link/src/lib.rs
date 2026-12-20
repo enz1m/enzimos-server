@@ -193,7 +193,7 @@ pub async fn start_with(
     device_name: &str,
     server_pin: Option<&str>,
 ) -> Result<Pairing, Error> {
-    let tls: TlsInfo = Client::unverified(host, port)
+    let tls: TlsInfo = Client::discovery(host, port)
         .json("GET", "/api/v1/tls", None::<&()>)
         .await?;
     let ca_fingerprint = client::fingerprint(&tls.ca_pem)?;

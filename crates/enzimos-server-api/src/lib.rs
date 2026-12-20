@@ -26,6 +26,7 @@ pub mod storage;
 pub mod store;
 pub mod system;
 pub mod tls;
+pub mod trusted;
 pub mod updates;
 pub mod vms;
 pub mod vpn;
@@ -118,6 +119,7 @@ pub struct AppState {
     pub(crate) console_dir: Option<PathBuf>,
     pub(crate) pki: Option<Arc<tls::Pki>>,
     /// The certificates being served, swapped after a rename.
+    pub(crate) trusted: Option<Arc<trusted::Service>>,
     pub(crate) certificates: Option<Arc<serve::Certificates>>,
     /// Seals share passwords for paired devices.
     pub sealer: Arc<seal::Sealer>,
@@ -181,6 +183,7 @@ impl AppState {
             ui_dir: config.ui_dir.clone(),
             console_dir: config.console_dir.clone(),
             pki: None,
+            trusted: None,
             certificates: None,
             sealer: Arc::new(seal::Sealer::open(&config.state_dir.join("share-key"))?),
             pairings: Arc::default(),
@@ -214,6 +217,7 @@ impl AppState {
             ui_dir,
             console_dir: None,
             pki: None,
+            trusted: None,
             certificates: None,
             sealer: Arc::new(seal::Sealer::for_tests()),
             pairings: Arc::default(),
@@ -418,6 +422,7 @@ pub fn router(state: AppState) -> Router {
         .merge(accounts::routes())
         .merge(automation::routes())
         .merge(settings::routes())
+        .merge(trusted::routes())
         .merge(config_backup::routes())
         .merge(network::routes())
         .merge(vpn::routes())

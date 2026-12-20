@@ -263,13 +263,16 @@ async fn main() -> ExitCode {
         }
     });
 
+    let mut redirect_active = false;
+    let acme_dir = args.config.state_dir.join("acme");
     if let Some(redirect_addr) = args.redirect {
         let https_port = args.listen.port();
-        let app = axum::Router::new().fallback(move |uri: Uri, headers: axum::http::HeaderMap| {
-            redirect(https_port, uri, headers)
-        });
+        let app = enzimos_server_api::trusted::challenges(&acme_dir).fallback(
+            move |uri: Uri, headers: axum::http::HeaderMap| redirect(https_port, uri, headers),
+        );
         match tokio::net::TcpListener::bind(redirect_addr).await {
             Ok(listener) => {
+                redirect_active = true;
                 tokio::spawn(async move {
                     if let Err(e) = axum::serve(listener, app)
                         .with_graceful_shutdown(shutdown_signal())
@@ -282,6 +285,7 @@ async fn main() -> ExitCode {
             Err(e) => tracing::error!(%e, address = %redirect_addr, "cannot listen for HTTP"),
         }
     }
+    enzimos_server_api::trusted::start(&mut state, acme_dir, redirect_active);
     if let Some(address) = args.app_ai {
         match tokio::net::TcpListener::bind(address).await {
             Ok(listener) => {

@@ -108,9 +108,39 @@ pub struct Client {
     host: String,
     port: u16,
     config: Arc<ClientConfig>,
+    private_name: bool,
+}
+
+fn public_dns(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    host.contains('.')
+        && host.parse::<std::net::IpAddr>().is_err()
+        && ![".local", ".lan", ".home.arpa", ".internal"]
+            .iter()
+            .any(|suffix| host.ends_with(suffix))
 }
 
 impl Client {
+    /// A public address must authenticate the initial CA download before
+    /// password pairing. Never downgrade a failed public handshake.
+    pub(crate) fn discovery(host: &str, port: u16) -> Self {
+        if !public_dns(host) {
+            return Self::unverified(host, port);
+        }
+        let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let config = ClientConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .expect("default protocol versions")
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        Self {
+            host: host.to_owned(),
+            port,
+            config: Arc::new(config),
+            private_name: false,
+        }
+    }
+
     /// Unverified, for reading the CA before pairing only.
     pub fn unverified(host: &str, port: u16) -> Self {
         let config = ClientConfig::builder_with_provider(provider())
@@ -123,6 +153,7 @@ impl Client {
             host: host.to_owned(),
             port,
             config: Arc::new(config),
+            private_name: false,
         }
     }
 
@@ -162,6 +193,10 @@ impl Client {
         Ok(Self {
             host: host.to_owned(),
             port,
+            // A public DNS name routes TCP but cannot be certified by the
+            // constrained machine CA. Authenticate its existing localhost
+            // SAN against the PAKE-bound per-server root, never public roots.
+            private_name: public_dns(host) && crate::trust::check(ca_pem).is_ok(),
             config: Arc::new(config),
         })
     }
@@ -171,8 +206,12 @@ impl Client {
         &self,
     ) -> Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>, Error> {
         let tcp = self.tcp().await?;
-        let name = ServerName::try_from(self.host.clone())
-            .map_err(|_| Error::Protocol(format!("bad host name {}", self.host)))?;
+        let name = ServerName::try_from(if self.private_name {
+            "localhost".to_owned()
+        } else {
+            self.host.clone()
+        })
+        .map_err(|_| Error::Protocol(format!("bad host name {}", self.host)))?;
         let tls = tokio::time::timeout(
             CONNECT,
             tokio_rustls::TlsConnector::from(self.config.clone()).connect(name, tcp),
