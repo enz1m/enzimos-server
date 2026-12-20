@@ -1262,12 +1262,12 @@ files-rename = Rename
 files-move = Move
 files-delete = Delete
 files-restore = Restore
-files-snapshots = Earlier versions
+files-snapshots = Snapshots
 files-other-snapshot = Another time
 files-snapshots-title = Earlier versions of { $share }
-files-snapshots-hint = Snapshots keep the share as it was. Open one to look around and restore files from it.
+files-snapshots-hint = Open a snapshot to compare it with the current share. Anyone with write access can restore a copy.
 files-snapshots-none = No snapshots yet. Turn them on for this share's dataset on the Snapshots page.
-files-in-snapshot = You are looking at this share as it was on { $when }. It is read-only; select files and restore them.
+files-in-snapshot = Read-only snapshot from { $when }
 files-back-to-now = Back to now
 files-snapshot-manual = Taken by hand: { $name }
 files-uploads = Uploading
@@ -1303,7 +1303,7 @@ files-restore-title = { $count ->
     [one] Restore “{ $name }”?
    *[other] Restore { $count } items?
 }
-files-restore-body = They are copied back as they were on { $when }. Files with the same name now are kept; the restored copies get a number.
+files-restore-body = Copy the selection from { $when } to its original location. If a name is taken, the restored copy gets a number.
 files-restore-confirm = Restore
 files-restored = { $count ->
     [one] Restored
@@ -2464,3 +2464,14 @@ smart-fast = Fast
 smart-safe-help = Keeps two copies on different disks. With both copies healthy, files can survive one disk failing.
 smart-superSafe-help = Keeps three copies on different disks. With all copies healthy, files can survive two disks failing.
 smart-fast-help = No protection. One failed disk can cost you every Fast folder.
+
+share-previous-versions = Windows Previous Versions
+files-live-missing = Missing from the current share
+files-live-different = Different file type now
+files-live-folder = Same modification time
+files-live-same = Same size and modification time
+files-live-now = Now · { $details }
+files-restore-progress = Restoring… { $count } files copied · { $size }
+
+share-previous-help = Older versions keep the permissions they had at the time. Changing access to a file now may leave older copies readable over SMB.
+files-load-more = Load more

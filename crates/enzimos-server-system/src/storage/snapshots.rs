@@ -224,26 +224,61 @@ pub fn list_snapshots(durable: &Durable, dataset: &str) -> Vec<(String, i64)> {
             Some((short.to_owned(), created))
         })
         .collect(),
-        Some(PoolKind::Btrfs) => std::fs::read_dir(btrfs_snapshot_dir(dataset))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| {
-                let name = e.file_name().to_str()?.to_owned();
-                let created = parse_auto(&name).map(|(_, t)| t).or_else(|| {
-                    let modified = e.metadata().ok()?.modified().ok()?;
-                    Some(
-                        modified
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .ok()?
-                            .as_secs() as i64,
-                    )
-                })?;
-                Some((name, created))
-            })
-            .collect(),
+        Some(PoolKind::Btrfs) => btrfs_history(dataset),
         Some(PoolKind::Array) | None => Vec::new(),
     }
+}
+
+// A snapshot inherits the source directory mtime. Only the subvolume's
+// creation time distinguishes versions after edits inside an existing file.
+fn btrfs_history(dataset: &str) -> Vec<(String, i64)> {
+    let Some((pool, name)) = dataset.split_once('/') else {
+        return Vec::new();
+    };
+    let Ok(output) = std::process::Command::new("btrfs")
+        .args([
+            "subvolume",
+            "list",
+            "-s",
+            "-r",
+            &format!("{POOL_ROOT}/{pool}"),
+        ])
+        .env("LC_ALL", "C")
+        .env("TZ", "UTC")
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| btrfs_entry(line, name))
+        .collect()
+}
+
+fn btrfs_entry(line: &str, dataset: &str) -> Option<(String, i64)> {
+    let (_, tail) = line.strip_prefix("ID ")?.split_once(" otime ")?;
+    let (created, path) = tail.split_once(" path ")?;
+    let name = path
+        .strip_prefix(".snapshots/")?
+        .strip_prefix(dataset)?
+        .strip_prefix('/')?;
+    if name.starts_with('.') || crate::files::valid_name(name).is_err() {
+        return None;
+    }
+    let time = if let Some((_, time)) = parse_auto(name) {
+        time
+    } else {
+        jiff::civil::DateTime::strptime("%Y-%m-%d %H:%M:%S", created)
+            .ok()?
+            .to_zoned(TimeZone::UTC)
+            .ok()?
+            .timestamp()
+            .as_second()
+    };
+    Some((name.into(), time))
 }
 
 fn create_snapshot(kind: PoolKind, dataset: &str, name: &str) -> Result<(), Refusal> {
@@ -333,6 +368,11 @@ pub fn tick(state: &StateFiles, now: i64) -> Value {
             if let Err(e) = destroy_snapshot(kind, dataset, name) {
                 errors.push(e.to_string());
             }
+        }
+        if (!plan.create.is_empty() || !plan.destroy.is_empty())
+            && let Err(e) = super::shadow::sync(state)
+        {
+            errors.push(e.to_string());
         }
         if !errors.is_empty() {
             tracing::error!(dataset, ?errors, "snapshot schedule");
@@ -465,6 +505,7 @@ impl Provider for SnapshotCreate {
                 }
                 let kind = known_dataset(&state.durable(), &dataset)?;
                 create_snapshot(kind, &dataset, &name)?;
+                super::shadow::sync(&state)?;
                 Ok(json!({ "dataset": dataset, "snapshot": name }))
             })
             .await
@@ -778,4 +819,15 @@ mod tests {
         // 00:00 to 04:00 local spans five real hours on that day.
         assert_eq!(taken.len(), 5);
     }
+}
+
+#[test]
+fn previous_versions_use_the_subvolume_time_and_exact_dataset() {
+    let time = Timestamp::from_second(123456)
+        .unwrap()
+        .strftime("%Y-%m-%d %H:%M:%S");
+    let row = format!("ID 3 gen 5 cgen 4 top level 5 otime {time} path .snapshots/docs/earlier");
+    assert_eq!(btrfs_entry(&row, "docs"), Some(("earlier".into(), 123456)));
+    assert!(btrfs_entry(&row, "doc").is_none());
+    assert!(btrfs_entry(&format!("{row}/nested"), "docs").is_none());
 }

@@ -97,6 +97,7 @@
           accounts.some((a) => a.sharePassword && a.uid128 === g.accountUid && a.name === g.nameAtGrant),
       ) ?? [],
   );
+  let previousVersions = $state(f?.previousVersions ?? true);
   let users = $state(kind === "share" ? validGrants.map((g) => g.nameAtGrant) : []);
   let selectedEditors = $state<string[]>([]);
   const editors = $derived(f?.canEdit ? selectedEditors.filter((name) => users.includes(name)) : []);
@@ -281,7 +282,7 @@
       case "audit":
         return make("pool-" + kind, { pool });
       case "share":
-        return make("folder-share", { pool, folder, users, ...(editors.length ? { editors } : {}) });
+        return make("folder-share", { pool, folder, users, previousVersions, ...(editors.length ? { editors } : {}) });
       case "owners":
         return users.length === 1 && from && (f?.recordedGrants ?? f?.grants?.length) === 0
           ? make("pool-reassign-owners", { pool, folder, confirm, users, fromUid: Number(from) })
@@ -587,6 +588,10 @@
             </label>
           {:else}<p>No accounts with a share password.</p>{/each}
         </fieldset>
+        {#if kind === "share"}
+          <label class="choice"><input type="checkbox" bind:checked={previousVersions} />{t("share-previous-versions")}</label>
+          <p class="muted">{t("share-previous-help")}</p>
+        {/if}
         {#if kind === "share" && f?.canEdit}
           <fieldset>
             <legend>Allow editing</legend>

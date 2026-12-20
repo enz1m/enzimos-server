@@ -160,6 +160,8 @@ pub struct Snapshot {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Folder {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_versions: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub snapshots: Vec<Snapshot>,
     pub retained_from: Option<String>,

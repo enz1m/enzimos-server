@@ -775,6 +775,7 @@ mod tests {
         };
         // Fill with retained folders to hit exact 511, 512, 513 units
         let make_folder = |i: usize| super::super::Folder {
+            previous_versions: None,
             snapshots: vec![],
             retained_from: None,
             id: format!("{i:032x}"),

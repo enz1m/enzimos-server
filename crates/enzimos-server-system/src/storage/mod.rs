@@ -19,6 +19,7 @@ pub mod pool_crypto;
 pub mod pools;
 pub mod queries;
 pub mod replace;
+mod shadow;
 pub mod shares;
 pub mod smart;
 pub mod smart_pools;

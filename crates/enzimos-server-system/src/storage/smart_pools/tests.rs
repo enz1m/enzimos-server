@@ -698,6 +698,7 @@ fn folder_deletion_replays_once_and_restoration_never_resurrects_grants() {
         let id = nonce().unwrap();
         let grant = s.issue(&id, &nonce().unwrap(), "anna").unwrap();
         l.folders.push(Folder {
+            previous_versions: None,
             snapshots: vec![],
             retained_from: None,
             id: id.clone(),
@@ -809,6 +810,7 @@ fn adoption_advances_foreign_history_and_permanently_excludes_prior_grants() {
     let id = nonce().unwrap();
     let grant = old.issue(&id, &uid, "anna").unwrap();
     l.folders.push(Folder {
+        previous_versions: None,
         snapshots: vec![],
         id: id.clone(),
         name: "docs".into(),
@@ -887,6 +889,7 @@ fn snapshot_records_bind_unique_private_subvolumes_and_require_live_sources() {
         retained_until: None,
         subvolume_id: 257,
         subvolume_uuid: member(3).data_guid,
+        previous_versions: None,
         snapshots: vec![snap.clone()],
     });
     let args = serde_json::json!({"folder":folder,"confirm":"docs"});
@@ -972,6 +975,7 @@ fn purge_interruption_does_not_lock_out_owner_after_loss() {
         let (dir, mut s, p, mut l, d, _) = setup();
         let id = nonce().unwrap();
         l.folders.push(Folder {
+            previous_versions: None,
             snapshots: vec![],
             retained_from: None,
             id: id.clone(),

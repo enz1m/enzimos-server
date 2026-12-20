@@ -643,6 +643,7 @@ impl Operation {
                 subvolume_uuid: "00000000-0000-0000-0000-000000000001".into(),
                 retained_until: None,
                 retained_from: None,
+                previous_versions: None,
                 snapshots: Vec::new(),
                 grants: Vec::new(),
             });
@@ -1003,6 +1004,7 @@ impl Operation {
                     subvolume_uuid: "00000000-0000-0000-0000-000000000001".into(),
                     retained_until: None,
                     retained_from: None,
+                    previous_versions: None,
                     snapshots: Vec::new(),
                     grants: Vec::new(),
                 });
@@ -1091,6 +1093,7 @@ impl Operation {
                     subvolume_uuid: "00000000-0000-0000-0000-000000000001".into(),
                     retained_until: None,
                     retained_from: None,
+                    previous_versions: None,
                     snapshots: Vec::new(),
                     grants: Vec::new(),
                 });
@@ -1969,6 +1972,7 @@ impl Operation {
                         subvolume_uuid,
                         retained_until: None,
                         retained_from: None,
+                        previous_versions: None,
                         snapshots: Vec::new(),
                         grants: Vec::new(),
                     };
@@ -2189,6 +2193,7 @@ impl Operation {
                 let fs_uuid = prov.record.fs_uuid.clone();
                 next.fast_mirrors.push(prov.record);
                 next.folders.push(super::Folder {
+                    previous_versions: None,
                     snapshots: vec![],
                     retained_from: None,
                     id: folder_id.clone(),
@@ -3011,6 +3016,7 @@ impl Operation {
                         subvolume_uuid,
                         retained_until: None,
                         retained_from: None,
+                        previous_versions: None,
                         snapshots: Vec::new(),
                         grants: Vec::new(),
                     };
@@ -3232,6 +3238,7 @@ impl Operation {
                             subvolume_uuid,
                             retained_until: None,
                             retained_from: None,
+                            previous_versions: None,
                             snapshots: Vec::new(),
                             grants: Vec::new(),
                         };
@@ -4535,7 +4542,7 @@ fn inventory(
                 s.renewal_reason(id, revision, layout, f, published.as_ref(), &grants);
             json!({"id":f.id,"name":f.name,"area":f.area,"retainedUntil":f.retained_until,
                "retainedFrom":f.retained_from,"snapshots":f.snapshots.len(),"grants":grants,
-               "recordedGrants":f.grants.len(),"publication":published.as_ref().map(|p| &p.0),
+               "previousVersions":f.previous_versions.unwrap_or(true),"recordedGrants":f.grants.len(),"publication":published.as_ref().map(|p| &p.0),
                "editors":published.as_ref().map(|p| &p.1),"canEdit":can_edit,
                "renewalReason":renewal_reason})
         })

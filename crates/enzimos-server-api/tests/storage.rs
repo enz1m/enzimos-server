@@ -650,6 +650,64 @@ async fn files_go_to_the_root_service_as_the_signed_in_account() {
     let (status, _) = send(&state, "GET", "/files", None, &Auth::default()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
+    let (_, accounts) = send(&state, "GET", "/accounts", None, &anna).await;
+    let uid = &accounts[0]["uid128"];
+    assert!(uid.is_string());
+    system.set("files-restore-status", json!({"job":"pending","bytes":42}));
+    let (status, _) = send(
+        &state,
+        "POST",
+        "/files/photos/restore-status",
+        Some(json!({"uid":"other","job":"pending","share":"other"})),
+        &anna,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(system.calls().contains(&Call::Files {
+        account: "anna".into(),
+        action: "restore-status".into(),
+        params: json!({"share":"photos","uid":uid,"job":"pending"}),
+    }));
+    system.set("files-restore-cancel", json!({"job":"pending","bytes":42}));
+    let (status, _) = send(
+        &state,
+        "POST",
+        "/files/photos/restore-cancel",
+        Some(json!({"uid":"other","job":"pending","share":"other"})),
+        &anna,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(system.calls().contains(&Call::Files {
+        account: "anna".into(),
+        action: "restore-cancel".into(),
+        params: json!({"share":"photos","uid":uid,"job":"pending"}),
+    }));
+    system.set("files-list", json!({"entries":[],"next":null}));
+    let (status, _) = send(
+        &state,
+        "GET",
+        "/files/photos/list?cursor=fOld%20name&snapshot=first",
+        None,
+        &anna,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(system.calls().contains(&Call::Files{
+        account:"anna".into(),
+        action:"list".into(),
+        params:json!({"share":"photos","uid":uid,"path":"","snapshot":"first","cursor":"fOld name"}),
+    }));
+    let (status, _) = send(
+        &state,
+        "GET",
+        "/files/photos/snapshots",
+        None,
+        &Auth::default(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
     system.set("files-delete", json!({"deleted": 1}));
     let (status, _) = send(
         &state,
@@ -664,7 +722,7 @@ async fn files_go_to_the_root_service_as_the_signed_in_account() {
     assert!(system.calls().contains(&Call::Files {
         account: "anna".into(),
         action: "delete".into(),
-        params: json!({"paths": ["a.jpg"], "share": "photos"}),
+        params: json!({"paths": ["a.jpg"], "share": "photos","uid":uid}),
     }));
     let (status, _) = send(
         &state,

@@ -685,6 +685,7 @@ fn adopt(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Valu
             access: access.clone(),
             nfs: None,
             time_machine: None,
+            previous_versions: None,
             guest: None,
         });
     }

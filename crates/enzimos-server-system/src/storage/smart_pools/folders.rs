@@ -282,6 +282,7 @@ pub(super) fn changed(j: &Job, new: Option<(u64, String)>) -> Result<Layout> {
             let (subvolume_id, subvolume_uuid) =
                 new.ok_or_else(|| invalid("missing new folder"))?;
             l.folders.push(Folder {
+                previous_versions: None,
                 snapshots: vec![],
                 retained_from: None,
                 id: folder.clone(),

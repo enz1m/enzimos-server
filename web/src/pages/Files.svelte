@@ -34,16 +34,49 @@
     }
   });
 
+  let generation = 0;
   async function load() {
+    const request = ++generation;
+    selected = [];
+    listing = null;
+    error = "";
     try {
-      listing = await api.list(share, path, snapshot?.name);
-      selected = [];
+      const result = await api.list(share, path, snapshot?.name);
+      if (request !== generation) return;
+      listing = result;
       error = "";
     } catch (e) {
+      if (request !== generation) return;
       error = describe(e);
       listing = null;
     }
   }
+  function onVisible(node: HTMLElement, more: () => void) {
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) more();
+    }, { rootMargin: "200px" });
+    observer.observe(node);
+    return { destroy: () => observer.disconnect() };
+  }
+
+  let pendingPage: FileListing | null = null;
+  async function moreEntries() {
+    const page = listing;
+    if (!page?.next || pendingPage === page) return;
+    pendingPage = page;
+    try {
+      const result = await api.list(share, path, snapshot?.name, page.next);
+      if (page !== listing) return;
+      const seen = new Set(page.entries.map(e => e.name));
+      page.entries.push(...result.entries.filter(e => !seen.has(e.name)));
+      page.next = result.next;
+    } catch (e) {
+      if (page === listing) error = describe(e);
+    } finally {
+      if (pendingPage === page) pendingPage = null;
+    }
+  }
+
   function open(nextShare: string, nextPath: string) {
     if (nextShare !== share) snapshot = null;
     share = nextShare;
@@ -101,6 +134,7 @@
   let changeOpen = $state(false);
   let newName = $state("");
   let busy = $state(false);
+  let progress = $state("");
   let changeError = $state("");
   function start(next: Change) {
     change = next;
@@ -109,6 +143,19 @@
     if (next === "move") browse("");
     changeOpen = true;
   }
+  let activeRestore = $state<{ share: string; job: string } | null>(null);
+  async function cancel() {
+    if (!activeRestore) {
+      if (!busy) changeOpen = false;
+      return;
+    }
+    try {
+      await api.cancelRestore(activeRestore.share, activeRestore.job);
+    } catch (e) {
+      changeError = describe(e);
+    }
+  }
+
   async function confirm() {
     const c = change;
     if (!c) return;
@@ -121,8 +168,17 @@
       if (c === "delete") await api.remove(share, paths);
       if (c === "move") await api.move(share, paths, movePath);
       if (c === "restore" && snapshot) {
-        const { restored } = await api.restore(share, snapshot.name, paths);
+        const destination = share;
+        let result = await api.restore(destination, snapshot.name, paths);
+        while ("job" in result) {
+          activeRestore = { share: destination, job: result.job };
+          progress = t("files-restore-progress", { count: result.files ?? 0, size: bytes(result.bytes ?? 0) });
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          result = await api.restoreStatus(destination, result.job);
+        }
+        const { restored } = result;
         showToast("success", t("files-restored", { count: restored.length }), restored.join(", "));
+        if (share !== destination) return;
         snapshot = null;
       } else {
         showToast("success", t(`files-${c}-done`, { count: paths.length }));
@@ -132,6 +188,8 @@
     } catch (e) {
       changeError = describe(e);
     } finally {
+      activeRestore = null;
+      progress = "";
       busy = false;
     }
   }
@@ -140,11 +198,18 @@
   // Moving: a small folder browser inside the share.
   let movePath = $state("");
   let moveFolders = $state<string[]>([]);
-  async function browse(to: string) {
+  let moveCursor = $state<string | null>(null);
+  let moveRequest = 0;
+  async function browse(to: string, cursor?: string) {
+    const request = ++moveRequest;
+    moveCursor = null;
+    if (!cursor) moveFolders = [];
     movePath = to;
     try {
-      const l = await api.list(share, to);
-      moveFolders = l.entries.filter((e) => e.kind === "folder").map((e) => e.name);
+      const l = await api.list(share, to, undefined, cursor);
+      if (request !== moveRequest) return;
+      moveFolders.push(...l.entries.filter((e) => e.kind === "folder").map((e) => e.name));
+      if (l.entries.every(e => e.kind === "folder")) moveCursor = l.next ?? null;
     } catch (e) {
       changeError = describe(e);
     }
@@ -152,23 +217,34 @@
   const moveBlocked = $derived(selected.some((n) => movePath === join(path, n) || movePath.startsWith(join(path, n) + "/")) || movePath === path);
 
   // Snapshots.
-  let snapshots = $state<FileSnapshot[]>([]);
+  let snapshots = $state<FileSnapshot[] | null>(null);
+  let snapshotError = $state("");
   let snapshotsOpen = $state(false);
   async function chooseSnapshot() {
+    snapshots = null;
+    snapshotError = "";
     snapshotsOpen = true;
     try {
       snapshots = (await api.snapshots(share)).sort((a, b) => b.createdAt - a.createdAt);
     } catch (e) {
-      snapshots = [];
-      error = describe(e);
+      snapshotError = describe(e);
     }
   }
   function useSnapshot(s: FileSnapshot | null) {
     snapshot = s;
+    path = "";
     snapshotsOpen = false;
     load();
   }
   const when = (at: number) => new Date(at * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+  function comparison(entry: FileEntry) {
+    const live = entry.current;
+    if (!live) return t("files-live-missing");
+    if (live.kind !== entry.kind) return t("files-live-different");
+    if (live.modified === entry.modified && (entry.kind === "folder" || live.size === entry.size)) return t(entry.kind === "folder" ? "files-live-folder" : "files-live-same");
+    return t("files-live-now", { details: [entry.kind === "file" ? bytes(live.size) : "", when(live.modified)].filter(Boolean).join(" · ") });
+  }
 
   // Uploads, one at a time, with progress.
   type Upload = { name: string; done: number; failed?: string };
@@ -242,7 +318,7 @@
         {#if selected.length === 1 && listing?.entries.find((e) => e.name === selected[0])?.kind === "file"}
           <Button icon="download" onclick={() => download(selected[0])}>{t("files-download")}</Button>
         {/if}
-        {#if snapshot}
+        {#if snapshot && current?.level === "write"}
           <Button variant="primary" icon="rotate-ccw" onclick={() => start("restore")}>{t("files-restore")}</Button>
         {:else if writable}
           {#if selected.length === 1}<Button icon="pencil" onclick={() => start("rename")}>{t("files-rename")}</Button>{/if}
@@ -283,12 +359,21 @@
           <input type="checkbox" aria-label={t("files-select", { name: entry.name })} checked={selected.includes(entry.name)} onchange={() => toggle(entry.name)} />
           <button type="button" class="name" ondblclick={() => activate(entry)} onclick={() => (entry.kind === "folder" || kindOf(entry) !== "file" ? activate(entry) : toggle(entry.name))}>
             <span class="icon {kindOf(entry)}"><Icon name={iconOf[kindOf(entry)]} size={18} /></span>
-            <span class="label">{entry.name}</span>
+            <span class="label">{entry.name}
+              {#if snapshot}
+                <small class="muted">{comparison(entry)}</small>
+              {/if}
+            </span>
           </button>
           <span class="right muted">{entry.kind === "folder" ? "" : bytes(entry.size)}</span>
-          <span class="right muted">{relativeTime(entry.modified)}</span>
+          <span class="right muted" title={when(entry.modified)}>{snapshot ? when(entry.modified) : relativeTime(entry.modified)}</span>
         </div>
       {/each}
+    {/if}
+    {#if listing?.next && !error}
+      {#key listing.next}
+        <div use:onVisible={moreEntries}><Button onclick={moreEntries}>{t("files-load-more")}</Button></div>
+      {/key}
     {/if}
     {#if writable}<p class="drop-hint">{t("files-drop-hint")}</p>{/if}
   </div>
@@ -308,6 +393,7 @@
   {#if previewing}
     {@const url = api.url(share, join(path, previewing.name), { snapshot: snapshot?.name, inline: true })}
     {@const kind = kindOf(previewing)}
+    <p class="note">{bytes(previewing.size)} · {when(previewing.modified)}{snapshot ? " · " + comparison(previewing) : ""}</p>
     {#if kind === "image"}
       <img class="preview" src={url} alt={previewing.name} />
     {:else if kind === "video"}
@@ -325,7 +411,7 @@
   {/snippet}
 </Dialog>
 
-<Dialog bind:open={changeOpen} title={change ? t(`files-${change}-title`, { count: selected.length, name: selected[0] ?? "" }) : ""}>
+<Dialog bind:open={changeOpen} dismissible={!busy} title={change ? t(`files-${change}-title`, { count: selected.length, name: selected[0] ?? "" }) : ""}>
   <div class="form">
     {#if change === "mkdir" || change === "rename"}
       <TextField label={t("files-name")} bind:value={newName} autocomplete="off" />
@@ -349,12 +435,16 @@
         {:else}
           <p class="muted">{t("files-move-no-folders")}</p>
         {/each}
+        {#if moveCursor}
+          <Button onclick={() => browse(movePath, moveCursor!)}>{t("files-load-more")}</Button>
+        {/if}
       </div>
     {/if}
+    {#if progress}<p role="status">{progress}</p>{/if}
     {#if changeError}<p class="error" role="alert">{changeError}</p>{/if}
   </div>
   {#snippet actions()}
-    <Button autofocus onclick={() => (changeOpen = false)}>{t("cancel")}</Button>
+    <Button disabled={busy && !activeRestore} autofocus onclick={cancel}>{t("cancel")}</Button>
     <Button
       variant={change === "delete" ? "destructive" : "primary"}
       disabled={busy || ((change === "mkdir" || change === "rename") && !nameOk) || (change === "move" && moveBlocked)}
@@ -368,12 +458,18 @@
 <Dialog bind:open={snapshotsOpen} title={t("files-snapshots-title", { share })}>
   <p class="muted">{t("files-snapshots-hint")}</p>
   <div class="folders">
+    {#if snapshotError}
+      <p class="error" role="alert">{snapshotError}</p>
+    {:else if snapshots === null}
+      <p class="muted">{t("loading")}</p>
+    {:else}
     {#each snapshots as s (s.name)}
       {@const kind = /^auto-(hourly|daily|weekly|monthly)-/.exec(s.name)?.[1]}
       <Row icon="history" title={when(s.createdAt)} subtitle={`${relativeTime(s.createdAt)} · ${kind ? t(`snapshot-auto-${kind}`) : t("files-snapshot-manual", { name: s.name })}`} onclick={() => useSnapshot(s)} />
     {:else}
       <p class="muted">{t("files-snapshots-none")}</p>
     {/each}
+    {/if}
   </div>
   {#snippet actions()}<Button autofocus onclick={() => (snapshotsOpen = false)}>{t("close")}</Button>{/snippet}
 </Dialog>
@@ -398,9 +494,12 @@
   .entry:hover { background: var(--enz-overlay-hover); }
   .entry.on { background: var(--enz-sidebar-selected-bg); }
   .name { display: flex; align-items: center; gap: var(--enz-space-4); min-width: 0; padding: 0; border: 0; background: transparent; color: var(--enz-text); font: inherit; text-align: start; cursor: pointer; }
+  .label small { display: block; font-size: var(--enz-text-footnote); margin-top: 2px; text-overflow: ellipsis; overflow: hidden; }
+  .entry:has(small) { min-height: 60px; }
   .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .icon { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 8px; background: var(--enz-overlay-hover); color: var(--enz-text-muted); flex: none; }
   .icon.folder { color: var(--enz-accent); }
+  .entry:has(small) .right { white-space: normal; }
   .right { text-align: end; font-size: var(--enz-text-label); white-space: nowrap; }
   .muted { color: var(--enz-text-muted); }
   .list > .muted, .list > .error { margin: var(--enz-space-6) var(--enz-space-3); }

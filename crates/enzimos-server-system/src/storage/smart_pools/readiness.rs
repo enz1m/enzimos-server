@@ -19,6 +19,8 @@ pub const INCLUDE: &str = "/run/enzimos-server-system/smart/smb-smart.conf";
 #[serde(deny_unknown_fields)]
 struct Binding {
     #[serde(default)]
+    history_home: Option<String>,
+    #[serde(default)]
     pool_id: String,
     #[serde(default)]
     generation: u64,
@@ -120,9 +122,15 @@ impl Binding {
         )
     }
 
+    fn history_enabled(&self) -> bool {
+        self.history_home.is_some()
+            && self.folder.previous_versions.unwrap_or(true)
+            && !self.folder.snapshots.is_empty()
+    }
+
     fn render(&self) -> String {
         let users = self.users.values().cloned().collect::<Vec<_>>().join(" ");
-        let edit = if self.editors.is_empty() {
+        let mut edit = if self.editors.is_empty() {
             String::new()
         } else {
             format!(
@@ -131,6 +139,22 @@ impl Binding {
                 self.editors.join(" ")
             )
         };
+        if self.history_enabled() {
+            if self.editors.is_empty() {
+                edit.push_str("\tvfs objects = shadow_copy2\n");
+            } else {
+                edit = edit.replace(
+                    "vfs objects = enzim_smart\n",
+                    "vfs objects = enzim_smart shadow_copy2\n",
+                );
+            }
+            edit.push_str(&format!(
+                "\tshadow:snapdir = {}/{}\n\tshadow:mountpoint = {}\n\tshadow:fixinodes = yes\n",
+                HISTORY_ROOT,
+                self.folder.id,
+                target(&self.pool, &self.folder.name)
+            ));
+        }
         format!(
             "[sp-{}]\n\tpath = {}\n\tguest ok = no\n\tvalid users = {users}\n\tread only = yes\n\twide links = no\n\tfollow symlinks = no\n{edit}",
             self.folder.id,
@@ -212,6 +236,114 @@ pub(super) fn publication(
         "sharing configuration changed",
     )?;
     Ok((binding.users.into_values().collect(), binding.editors))
+}
+
+const HISTORY_ROOT: &str = "/run/enzimos-smart-history";
+
+// Smart exports prohibit following links. Bind only verified immutable subvolumes,
+// and drain SMB handles before unmounting them during withdrawal.
+fn publish_history(binding: &Binding) -> Result<()> {
+    let folder = &binding.folder;
+    detach_history(&folder.id)?;
+    if !binding.history_enabled() {
+        return Ok(());
+    }
+    let dir = format!("{HISTORY_ROOT}/{}", folder.id);
+    let home = binding
+        .history_home
+        .as_deref()
+        .ok_or_else(|| invalid("missing snapshot home"))?;
+    let entries = folder
+        .snapshots
+        .iter()
+        .map(|s| (s.id.clone(), s.created))
+        .collect();
+    for (stamp, id) in super::super::shadow::timestamps(entries) {
+        let path = history_root(home, folder, &id)?;
+        let dest = format!("{dir}/{stamp}");
+        std::fs::create_dir_all(&dest).map_err(unavailable)?;
+        command(
+            "mount",
+            &["-o", "bind,ro,nodev,nosuid,noexec", &path, &dest],
+        )?;
+        require(
+            super::activation::option(&dest, "ro")?
+                && super::folders::identity(&dest)? == super::folders::identity(&path)?,
+            "wrong snapshot mount",
+        )?;
+    }
+    Ok(())
+}
+
+fn detach_history(id: &str) -> Result<()> {
+    require(valid_id(id), "invalid folder")?;
+    let dir = format!("{HISTORY_ROOT}/{id}");
+    if !Path::new(&dir).try_exists().map_err(unavailable)? {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(&dir).map_err(unavailable)? {
+        let entry = entry.map_err(unavailable)?;
+        let path = entry.path();
+        let dest = path
+            .to_str()
+            .ok_or_else(|| invalid("invalid snapshot mount"))?;
+        require(
+            entry.file_name().to_string_lossy().starts_with("@GMT-")
+                && entry.file_type().map_err(unavailable)?.is_dir(),
+            "unexpected snapshot entry",
+        )?;
+        if super::super::mounted_at(dest) {
+            command("umount", &[dest])?;
+        }
+        std::fs::remove_dir(path).map_err(unavailable)?;
+    }
+    std::fs::remove_dir(dir).map_err(unavailable)
+}
+
+pub(crate) fn browser_shares(uid: &str, account: &str) -> Result<Vec<crate::files::Visible>> {
+    if !valid_id(uid) || !Path::new(ROOT).is_dir() {
+        return Ok(Vec::new());
+    }
+    let _lock = runtime()?;
+    let mut shares = Vec::new();
+    for id in active()? {
+        let binding = read(&id)?;
+        if binding.users.get(uid).map(String::as_str) != Some(account)
+            || binding.verify(&id).is_err()
+        {
+            continue;
+        }
+        let Some(home) = binding.history_home else {
+            continue;
+        };
+        let folder = binding.folder;
+        shares.push(crate::files::Visible {
+            name: format!("sp-{id}"),
+            path: target(&binding.pool, &folder.name),
+            source: format!("smart:{id}"),
+            level: enzimos_server_protocol::ShareLevel::Read,
+            read_only: true,
+            history: Some((home, folder)),
+        });
+    }
+    Ok(shares)
+}
+
+pub(crate) fn history_root(home: &str, folder: &Folder, snapshot: &str) -> Result<String> {
+    let entry = folder
+        .snapshots
+        .iter()
+        .find(|s| s.id == snapshot && valid_id(snapshot))
+        .ok_or_else(|| invalid("unknown folder snapshot"))?;
+    require(mounted(home, &folder.area, 5)?, "snapshot home unavailable")?;
+    let path = format!("{home}/.history-{snapshot}");
+    require(
+        super::folders::identity(&path)?
+            == Some((entry.subvolume_id, entry.subvolume_uuid.clone())),
+        "snapshot binding changed",
+    )?;
+    super::snapshots::immutable(&path)?;
+    Ok(path)
 }
 
 pub fn check(id: &str) -> Result<()> {
@@ -330,6 +462,7 @@ pub fn withdraw(id: &str) -> Result<()> {
                     == token.metadata().map_err(unavailable)?.ino(),
             "binding changed during withdrawal",
         )?;
+        detach_history(id)?;
         std::fs::remove_file(closing).map_err(unavailable)?;
     }
     Ok(())
@@ -685,6 +818,11 @@ impl Store {
             "published SMB export backing device mismatch",
         )?;
         let b = Binding {
+            history_home: Some(super::snapshots::home_root(
+                &revision.pool,
+                layout,
+                &f.area,
+            )?),
             pool_id: revision.pool.clone(),
             generation: revision.generation,
             pool: layout.name.clone(),
@@ -727,7 +865,10 @@ impl Store {
             "withdrawal in progress",
         )?;
         self.check_loss(&revision.pool)?;
-        replace(&ready, b"")?;
+        if let Err(e) = publish_history(&b).and_then(|_| replace(&ready, b"")) {
+            detach_history(id)?;
+            return Err(e);
+        }
         drop(_lock);
         // A failed reload may have reached some Samba workers. Never
         // take the unchanged binding fast path until withdrawal succeeds.
@@ -788,6 +929,11 @@ pub(super) fn validate(
     layout: &Layout,
     p: &serde_json::Value,
 ) -> Result<(String, BTreeMap<String, String>)> {
+    require(
+        p.get("previousVersions")
+            .is_none_or(serde_json::Value::is_boolean),
+        "invalid previous versions setting",
+    )?;
     let folder = layout
         .folders
         .iter()
@@ -862,6 +1008,9 @@ impl Store {
                 }
             }
         }
+        if let Some(enabled) = params["previousVersions"].as_bool() {
+            f.previous_versions = (!enabled).then_some(false);
+        }
         f.grants = self.replace_grants(folder, users, &editors)?;
         let r = self.commit(
             &base.pool,
@@ -881,6 +1030,7 @@ fn runtime_share_is_bound_to_the_recorded_uid_and_folder() {
     let id = super::nonce().unwrap();
     let uid = super::nonce().unwrap();
     let mut b = Binding {
+        history_home: None,
         editors: Vec::new(),
         pool_id: super::nonce().unwrap(),
         generation: 1,
@@ -888,6 +1038,7 @@ fn runtime_share_is_bound_to_the_recorded_uid_and_folder() {
         mount_id: 18,
         users: BTreeMap::from([(uid.clone(), "anna".into())]),
         folder: Folder {
+            previous_versions: None,
             snapshots: vec![],
             retained_from: None,
             id: id.clone(),
@@ -1109,6 +1260,7 @@ fn advance_writers_skips_read_only_bindings_and_keeps_strict_editor_check() {
     let other_pool = super::nonce().unwrap();
     let uid = super::nonce().unwrap();
     let mk = |pool: &str, generation: u64, editors: Vec<String>| Binding {
+        history_home: None,
         editors,
         pool_id: pool.into(),
         generation,
@@ -1116,6 +1268,7 @@ fn advance_writers_skips_read_only_bindings_and_keeps_strict_editor_check() {
         mount_id: 18,
         users: BTreeMap::from([(uid.clone(), "anna".into())]),
         folder: Folder {
+            previous_versions: None,
             snapshots: vec![],
             retained_from: None,
             id: super::nonce().unwrap(),

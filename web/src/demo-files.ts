@@ -28,7 +28,14 @@ export function demoFiles(photo: string): typeof files {
       { name: "photos", level: "write", readOnly: false, snapshots: true },
       { name: "media", level: "read", readOnly: false, snapshots: true },
     ],
-    list: async (share, path) => ({ share, path, writable: share === "photos", entries: tree[path] ?? [] }),
+    list: async (share, path, snapshot) => ({
+      share, path, writable: !snapshot && share === "photos",
+      entries: (tree[path] ?? []).map((entry) => !snapshot ? entry : {
+        ...entry,
+        current: entry.name === "Scans" ? null : entry.name === "packing list.txt"
+          ? { ...entry, modified: now - 3600, size: 2431 } : entry,
+      }),
+    }),
     snapshots: async () => [
       { name: "auto-daily-20261217-0000", createdAt: now - 14 * 3600 },
       { name: "auto-daily-20261216-0000", createdAt: now - 38 * 3600 },

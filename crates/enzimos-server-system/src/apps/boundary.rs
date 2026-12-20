@@ -52,6 +52,28 @@ fn distinct(a: &Path, b: &Path) -> Result<(), Refusal> {
     Ok(())
 }
 
+// Opening a ZFS snapshot automounts it beneath the dataset. Its read-only
+// flag is in the superblock options even when the mount options say rw.
+fn snapshot_mount(dataset: &str, relative: &Path, root: &str, line: &str) -> bool {
+    let Some(snapshot) = relative
+        .strip_prefix(".zfs/snapshot")
+        .ok()
+        .and_then(Path::to_str)
+    else {
+        return false;
+    };
+    if root != "/" || snapshot.is_empty() || snapshot.contains('/') {
+        return false;
+    }
+    let Some((_, info)) = line.split_once(" - zfs ") else {
+        return false;
+    };
+    let Some((source, options)) = info.split_once(' ') else {
+        return false;
+    };
+    source == format!("{dataset}@{snapshot}") && options.split(',').any(|option| option == "ro")
+}
+
 pub(crate) fn check_share(state: &StateFiles, path: &Path) -> Result<(File, (u64, u64)), Refusal> {
     let relative = path.strip_prefix(POOL_ROOT).map_err(|_| denied())?;
     let name = relative.to_str().ok_or_else(denied)?;
@@ -69,7 +91,10 @@ pub(crate) fn check_share(state: &StateFiles, path: &Path) -> Result<(File, (u64
             .replace("\\040", " ")
             .replace("\\134", "\\");
         let p = Path::new(&point);
-        if p.starts_with(path) {
+        if let Ok(relative) = p.strip_prefix(path) {
+            if snapshot_mount(name, relative, root, line) {
+                continue;
+            }
             // A direct ZFS dataset is a mount. A bind of another dataset,
             // a subdirectory or a mount nested below the grant is not.
             if p != path || root != "/" || !line.contains(&format!(" - zfs {name} ")) {
@@ -103,6 +128,33 @@ pub(super) fn check_allocation(state: &StateFiles, path: &Path) -> Result<(), Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_matching_read_only_snapshot_may_mount_below_a_share() {
+        let path = Path::new(".zfs/snapshot/earlier");
+        let line = "rw,relatime - zfs tank/docs@earlier ro,xattr";
+        assert!(snapshot_mount("tank/docs", path, "/", line));
+        assert!(!snapshot_mount("tank/other", path, "/", line));
+        assert!(!snapshot_mount("tank/docs", path, "/sub", line));
+        assert!(!snapshot_mount(
+            "tank/docs",
+            path,
+            "/",
+            &line.replace("ro,", "rw,")
+        ));
+        assert!(!snapshot_mount(
+            "tank/docs",
+            Path::new("other/earlier"),
+            "/",
+            line
+        ));
+        assert!(!snapshot_mount(
+            "tank/docs",
+            &path.join("nested"),
+            "/",
+            line
+        ));
+    }
+
     #[test]
     fn reservations_do_not_depend_on_the_share_name() {
         for name in [

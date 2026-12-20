@@ -32,6 +32,7 @@ export type Folder = {
   retainedUntil: number | null;
   snapshots: number;
   grants: SmartGrant[];
+  previousVersions?: boolean;
   recordedGrants?: number;
   publication: string[] | null;
   editors?: string[] | null;

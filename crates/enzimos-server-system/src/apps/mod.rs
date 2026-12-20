@@ -2166,6 +2166,7 @@ mod tests {
                     access: vec![],
                     nfs: None,
                     time_machine: None,
+                    previous_versions: None,
                     guest: None,
                 });
                 Ok(())

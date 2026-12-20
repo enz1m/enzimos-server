@@ -7,7 +7,7 @@ use super::manifest::manifest;
 use super::records::{Snapshot, digest};
 use super::{Folder, Layout, Result, activation, folders, invalid, require};
 
-fn home_root(pool: &str, layout: &Layout, area: &str) -> Result<String> {
+pub(super) fn home_root(pool: &str, layout: &Layout, area: &str) -> Result<String> {
     if layout.areas.iter().any(|a| a.fs_uuid == area) {
         Ok(activation::path(pool, area))
     } else if let Some(ps) = layout.parity_sets.iter().find(|ps| ps.fs_uuid == area) {
@@ -27,7 +27,7 @@ fn path(pool: &str, layout: &Layout, area: &str, id: &str) -> Result<String> {
     )?;
     Ok(format!("{root}/.history-{id}"))
 }
-fn immutable(p: &str) -> Result<()> {
+pub(super) fn immutable(p: &str) -> Result<()> {
     require(
         command("btrfs", &["property", "get", "-ts", p, "ro"])?.trim() == "ro=true",
         "snapshot is writable",

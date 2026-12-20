@@ -39,6 +39,7 @@
   let levels = $state<Record<string, string>>({});
   // What anyone on the network may do without a password.
   let anyone = $state("none");
+  let previousVersions = $state(true);
   let tmOn = $state(false);
   let tmLimit = $state("");
   const tmLimitOk = $derived(tmLimit.trim() === "" || (/^\d+$/.test(tmLimit.trim()) && Number(tmLimit) >= 10));
@@ -62,6 +63,7 @@
     dataset = share?.source ?? unshared[0] ?? "";
     levels = Object.fromEntries(accounts.map((a) => [a.name, share?.access.find((x) => x.user === a.name)?.level ?? "none"]));
     anyone = share?.guest ?? "none";
+    previousVersions = share?.previousVersions ?? true;
     tmOn = !!share?.timeMachine;
     tmLimit = share?.timeMachine?.maxBytes ? String(Math.round(Number(share.timeMachine.maxBytes) / 1e9)) : "";
     nfsOn = !!share?.nfs;
@@ -80,7 +82,7 @@
     if (tmOn && (!tmLimitOk || !Object.values(levels).includes("write"))) return null;
     const nfs = nfsOn ? { clients: clientList, readOnly: nfsReadOnly } : null;
     const timeMachine = tmOn ? { maxBytes: tmLimit.trim() ? Number(tmLimit) * 1e9 : null } : null;
-    return dataset ? { operation: "share-set", params: { name, dataset, access, nfs, timeMachine, guest } } : null;
+    return dataset ? { operation: "share-set", params: { name, dataset, access, nfs, timeMachine, previousVersions, guest } } : null;
   }
   const levelOptions = (readOnly: boolean) => [
     { value: "none", label: t("access-none") },
@@ -161,6 +163,8 @@
       </div>
       {#if !editing?.readOnly}
         <div class="nfs">
+          <div class="line"><span>{t("share-previous-versions")}</span><Switch label={t("share-previous-versions")} bind:checked={previousVersions} /></div>
+          <p class="muted">{t("share-previous-help")}</p>
           <div class="line"><span>{t("share-tm")}</span><Switch label={t("share-tm")} bind:checked={tmOn} /></div>
           {#if tmOn}
             <p class="hint-text">{t("share-tm-hint")}</p>

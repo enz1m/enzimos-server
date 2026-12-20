@@ -235,7 +235,7 @@ pub struct Plan {
 
 /// Checks a share from a backup and derives its path from its dataset.
 fn check_share(s: &ShareConfig, users: &[String]) -> Result<ShareConfig, Refusal> {
-    if !valid_name(&s.name) {
+    if !crate::storage::shares::valid_share_name(&s.name) {
         return Err(bad(format!("share {:?} has no valid name", s.name)));
     }
     if crate::apps::boundary::reserved(&s.source)
@@ -268,6 +268,7 @@ fn check_share(s: &ShareConfig, users: &[String]) -> Result<ShareConfig, Refusal
         access,
         nfs: shares::parse_nfs(&json!({ "nfs": s.nfs }))?,
         time_machine: shares::parse_time_machine(&json!({ "timeMachine": s.time_machine }))?,
+        previous_versions: s.previous_versions,
         guest: shares::parse_guest(&json!({ "guest": s.guest }))?,
     })
 }
@@ -1519,6 +1520,7 @@ mod tests {
                     access: vec![],
                     nfs: None,
                     time_machine: None,
+                    previous_versions: None,
                     guest: Some(enzimos_server_protocol::ShareLevel::Write),
                 });
                 Ok(())
@@ -1632,6 +1634,7 @@ mod tests {
             }],
             nfs: None,
             time_machine: None,
+            previous_versions: None,
             guest: None,
         }
     }

@@ -206,6 +206,7 @@ mod tests {
             access: vec![],
             nfs,
             time_machine: None,
+            previous_versions: None,
             guest: None,
         }
     }

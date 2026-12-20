@@ -38,6 +38,17 @@ pub fn valid_user(name: &str) -> bool {
     valid_name(name)
 }
 
+pub(super) fn reserved_section(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "global" | "homes" | "printers" | "print$" | "ipc$"
+    )
+}
+
+pub(crate) fn valid_share_name(name: &str) -> bool {
+    valid_name(name) && !reserved_section(name)
+}
+
 /// The whole `smb.conf` for these shares.
 pub fn render(shares: &[ShareConfig]) -> String {
     let mut out = String::from(
@@ -84,6 +95,9 @@ pub fn render(shares: &[ShareConfig]) -> String {
         );
     }
     for share in shares {
+        if !valid_share_name(&share.name) {
+            continue;
+        }
         // Anyone's access joins the lists as the guest account.
         let guest = share.guest.map(|level| ShareAccess {
             user: GUEST.into(),
@@ -130,6 +144,15 @@ pub fn render(shares: &[ShareConfig]) -> String {
             // system's owners, so reads go through root.
             out.push_str("\tforce user = root\n");
         } else {
+            if super::shadow::enabled(share) {
+                let apple = if shares.iter().any(|s| s.time_machine.is_some()) {
+                    "catia fruit streams_xattr "
+                } else {
+                    ""
+                };
+                out.push_str(&format!("\tvfs objects = {apple}shadow_copy2\n\tshadow:snapdir = {}/{}\n\tshadow:mountpoint = {}\n\tshadow:format = @GMT-%Y.%m.%d-%H.%M.%S\n\tshadow:localtime = no\n\tshadow:fixinodes = yes\n",
+                    super::shadow::ROOT, share.source, share.path));
+            }
             let writers = users(Some(ShareLevel::Write));
             if !writers.is_empty() {
                 out.push_str(&format!("\twrite list = {writers}\n"));
@@ -224,6 +247,12 @@ pub fn eligible_shares(state: &StateFiles) -> Result<Vec<ShareConfig>, Refusal> 
         out.push(share);
     }
     out.extend(runtime.imports.into_iter().flat_map(|i| i.shares));
+    if out.iter().any(|s| !valid_share_name(&s.name)) {
+        return Err(Refusal(
+            "request-invalid",
+            "invalid or reserved Samba section".into(),
+        ));
+    }
     Ok(out)
 }
 
@@ -240,6 +269,7 @@ pub fn sync_runtime_exports(state: &StateFiles) -> Result<(), Refusal> {
 /// Deliberately does NOT call `systemctl` so it never deadlocks boot ordering.
 pub fn sync_runtime_exports_at_boot(state: &StateFiles) -> Result<(), Refusal> {
     let shares = eligible_shares(state)?;
+    super::shadow::refresh(state, &shares)?;
     let full = render(&shares);
     let share_stanzas = match full.find("\n[") {
         Some(idx) => &full[idx + 1..],
@@ -269,6 +299,7 @@ pub(super) fn apply_config(state: &StateFiles) -> Result<bool, Refusal> {
         }
     }
     // Render share stanzas into tmpfs so reboot always starts with zero stale exports.
+    super::shadow::refresh(state, &shares)?;
     let full = render(&shares);
     let (global_part, share_stanzas) = match full.find("\n[") {
         Some(idx) => (&full[..=idx], &full[idx + 1..]),
@@ -509,10 +540,11 @@ impl Provider for ShareSet {
     fn plan(&self, params: &Value) -> Result<Value, Refusal> {
         let name = param_str(params, "name")?;
         crate::apps::custom::check_storage(None, Some(name))?;
-        if !valid_name(name) {
+        if !valid_share_name(name) {
             return Err(Refusal(
                 "request-invalid",
-                "share names are lowercase letters, digits, - and _".into(),
+                "avoid reserved Samba sections; share names are lowercase letters, digits, - and _"
+                    .into(),
             ));
         }
         let access = parse_access(params)?;
@@ -588,6 +620,11 @@ impl Provider for ShareSet {
             "access": access,
             "nfs": nfs,
             "timeMachine": time_machine,
+            "previousVersions": match params.get("previousVersions") {
+                Some(Value::Bool(value)) => *value,
+                None => durable.shares.iter().find(|s| s.name == name).and_then(|s| s.previous_versions).unwrap_or(true),
+                _ => return Err(Refusal("request-invalid", "previousVersions must be boolean".into())),
+            },
             "guest": guest,
             "replaces": durable.shares.iter().find(|s| s.name == name).map(|s| &s.source),
         }))
@@ -656,6 +693,7 @@ impl Provider for ShareSet {
                             access: access.clone(),
                             nfs: nfs.clone(),
                             time_machine: time_machine.clone(),
+                            previous_versions: plan["previousVersions"].as_bool(),
                             guest,
                         });
                         s.shares.sort_by(|a, b| a.name.cmp(&b.name));
@@ -781,6 +819,7 @@ pub fn list(state: &StateFiles) -> Vec<Share> {
             access: c.access,
             nfs: c.nfs,
             time_machine: c.time_machine,
+            previous_versions: c.previous_versions.unwrap_or(true),
             guest: c.guest,
         })
         .collect()
@@ -790,6 +829,14 @@ pub fn list(state: &StateFiles) -> Vec<Share> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn reserved_sections_never_render() {
+        for name in ["global", "homes", "Printers", "print$", "IPC$"] {
+            assert!(!valid_share_name(name));
+            assert_eq!(render(&[share(name, false, &[])]), render(&[]));
+        }
+    }
+
     fn share(name: &str, read_only: bool, access: &[(&str, ShareLevel)]) -> ShareConfig {
         ShareConfig {
             name: name.into(),
@@ -798,6 +845,7 @@ mod tests {
             read_only,
             nfs: None,
             time_machine: None,
+            previous_versions: None,
             guest: None,
             access: access
                 .iter()
@@ -807,6 +855,17 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn previous_versions_are_optional_and_keep_apple_extensions() {
+        let mut s = share("docs", false, &[("reader", ShareLevel::Read)]);
+        assert!(render(&[s.clone()]).contains("vfs objects = shadow_copy2"));
+        s.time_machine = Some(enzimos_server_protocol::TimeMachine { max_bytes: None });
+        assert!(render(&[s.clone()]).contains("catia fruit streams_xattr shadow_copy2"));
+        s.previous_versions = Some(false);
+        assert!(!render(&[s]).contains("shadow_copy2"));
+        assert!(!render(&[share("import", true, &[])]).contains("shadow_copy2"));
     }
 
     #[test]

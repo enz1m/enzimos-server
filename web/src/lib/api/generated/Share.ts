@@ -28,4 +28,4 @@ timeMachine: TimeMachine | null,
  * What anyone on the network may do without a password (SMB guest
  * access); none when everyone must sign in.
  */
-guest: ShareLevel | null, };
+guest: ShareLevel | null, previousVersions: boolean, };

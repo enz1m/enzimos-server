@@ -103,6 +103,8 @@ pub struct ShareConfig {
     pub nfs: Option<enzimos_server_protocol::NfsExport>,
     #[serde(default)]
     pub time_machine: Option<enzimos_server_protocol::TimeMachine>,
+    #[serde(default)]
+    pub previous_versions: Option<bool>,
     /// What anyone on the network may do without a password; none for no
     /// guest access.
     #[serde(default)]

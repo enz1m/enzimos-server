@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::state::{ActiveImport, Durable, Runtime, ShareConfig, StateFiles};
-use super::{IMPORT_ROOT, inventory, param_str, run, shares, try_run, valid_name};
+use super::{IMPORT_ROOT, inventory, param_str, run, shares, try_run};
 use crate::operation::Refusal;
 use crate::provider::{ProgressFn, Provider, RunFuture};
 
@@ -309,6 +309,9 @@ fn scan() -> Vec<ScannedPool> {
 /// The share name for an imported folder: sanitised, and distinct from the
 /// shares that exist.
 pub fn share_name(folder: &str, taken: &[String]) -> Option<String> {
+    if shares::reserved_section(folder) {
+        return None;
+    }
     let mut name: String = folder
         .to_lowercase()
         .chars()
@@ -325,7 +328,7 @@ pub fn share_name(folder: &str, taken: &[String]) -> Option<String> {
         name = format!("s-{name}");
     }
     name.truncate(28);
-    if !valid_name(&name) {
+    if !super::shares::valid_share_name(&name) {
         return None;
     }
     let mut candidate = name.clone();
@@ -680,6 +683,7 @@ fn import(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Val
                 access: access.clone(),
                 nfs: None,
                 time_machine: None,
+                previous_versions: None,
                 guest: None,
             });
         }
@@ -977,6 +981,9 @@ mod tests {
 
     #[test]
     fn share_names() {
+        for name in ["global", "Homes", "printers", "print$", "IPC$"] {
+            assert!(share_name(name, &[]).is_none());
+        }
         let taken = vec!["media".to_owned()];
         assert_eq!(share_name("Media", &taken).unwrap(), "media-2");
         assert_eq!(share_name("TV Shows", &taken).unwrap(), "tv-shows");

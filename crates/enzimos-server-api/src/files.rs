@@ -45,7 +45,13 @@ async fn files(state: &AppState, account: &str, action: &str, params: Value) -> 
 
 async fn shares(State(state): State<AppState>, me: SignedIn) -> Result<Json<Value>> {
     Ok(Json(
-        files(&state, &me.account.name, "shares", json!({})).await?,
+        files(
+            &state,
+            &me.account.name,
+            "shares",
+            json!({"uid":me.account.uid128}),
+        )
+        .await?,
     ))
 }
 
@@ -55,6 +61,7 @@ struct Where {
     path: String,
     #[serde(default)]
     snapshot: Option<String>,
+    cursor: Option<String>,
     /// Downloads: show it in the browser instead of saving it.
     #[serde(default)]
     inline: bool,
@@ -69,7 +76,7 @@ async fn list(
     Path(share): Path<String>,
     Query(at): Query<Where>,
 ) -> Result<Json<Value>> {
-    let params = json!({ "share": share, "path": at.path, "snapshot": at.snapshot });
+    let params = json!({ "uid":me.account.uid128, "share": share, "path": at.path, "snapshot": at.snapshot, "cursor":at.cursor });
     Ok(Json(files(&state, &me.account.name, "list", params).await?))
 }
 
@@ -78,7 +85,7 @@ async fn snapshots(
     me: SignedIn,
     Path(share): Path<String>,
 ) -> Result<Json<Value>> {
-    let params = json!({ "share": share });
+    let params = json!({ "uid":me.account.uid128, "share": share });
     Ok(Json(
         files(&state, &me.account.name, "snapshots", params).await?,
     ))
@@ -91,13 +98,24 @@ async fn change(
     Path((share, action)): Path<(String, String)>,
     Json(mut params): Json<Value>,
 ) -> Result<Json<Value>> {
-    if !["mkdir", "rename", "move", "delete", "restore"].contains(&action.as_str()) {
+    if ![
+        "mkdir",
+        "rename",
+        "move",
+        "delete",
+        "restore",
+        "restore-status",
+        "restore-cancel",
+    ]
+    .contains(&action.as_str())
+    {
         return Err(Error::bad_request("request-invalid", "unknown file action"));
     }
     if !params.is_object() {
         return Err(Error::bad_request("request-invalid", "a JSON object"));
     }
     params["share"] = json!(share);
+    params["uid"] = json!(me.account.uid128);
     Ok(Json(
         files(&state, &me.account.name, &action, params).await?,
     ))
@@ -188,7 +206,7 @@ async fn download(
     Query(at): Query<Where>,
     headers: HeaderMap,
 ) -> Result<Response> {
-    let params = json!({ "share": share, "path": at.path, "snapshot": at.snapshot });
+    let params = json!({ "uid":me.account.uid128, "share": share, "path": at.path, "snapshot": at.snapshot });
     let (fd, details) = state
         .system
         .open_file(&me.account.name, "read", params)

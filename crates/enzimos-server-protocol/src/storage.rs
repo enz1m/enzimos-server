@@ -381,6 +381,12 @@ pub struct Share {
     /// access); none when everyone must sign in.
     #[serde(default)]
     pub guest: Option<ShareLevel>,
+    #[serde(default = "previous_versions_default")]
+    pub previous_versions: bool,
+}
+
+fn previous_versions_default() -> bool {
+    true
 }
 
 /// A share's Time Machine settings.

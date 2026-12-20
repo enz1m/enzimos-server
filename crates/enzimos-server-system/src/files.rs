@@ -10,8 +10,7 @@
 //! leads outside it. New files and folders belong to the account and the
 //! share group, as Samba would make them.
 
-use std::os::fd::{AsRawFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
+use std::os::fd::OwnedFd;
 
 use nix::sys::stat::Mode;
 
@@ -20,6 +19,7 @@ use serde_json::{Value, json};
 
 use crate::operation::Refusal;
 use crate::storage::shares::GROUP;
+use crate::storage::smart_pools::{Folder, readiness};
 use crate::storage::state::StateFiles;
 use crate::storage::{POOL_ROOT, param_str};
 
@@ -31,12 +31,18 @@ pub struct Visible {
     pub source: String,
     pub level: ShareLevel,
     pub read_only: bool,
+    pub(crate) history: Option<(String, Folder)>,
+}
+
+impl Visible {
+    fn imported(&self) -> bool {
+        self.read_only && self.history.is_none() && !self.source.contains('/')
+    }
 }
 
 /// The shares `account` may open, with what it may do there.
 pub fn shares(state: &StateFiles, account: &str) -> Vec<Visible> {
-    let mut configs = state.durable().shares;
-    configs.extend(state.runtime().imports.into_iter().flat_map(|i| i.shares));
+    let configs = crate::storage::shares::eligible_shares(state).unwrap_or_default();
     configs
         .into_iter()
         .filter_map(|s| {
@@ -54,9 +60,20 @@ pub fn shares(state: &StateFiles, account: &str) -> Vec<Visible> {
                 source: s.source,
                 level,
                 read_only: s.read_only,
+                history: None,
             })
         })
         .collect()
+}
+
+fn visible(state: &StateFiles, account: &str, params: &Value) -> Vec<Visible> {
+    let mut all = shares(state, account);
+    if let Some(uid) = params["uid"].as_str()
+        && let Ok(smart) = readiness::browser_shares(uid, account)
+    {
+        all.extend(smart);
+    }
+    all
 }
 
 fn refuse(code: &'static str, detail: impl Into<String>) -> Refusal {
@@ -89,6 +106,8 @@ pub fn valid_name(name: &str) -> Result<(), Refusal> {
     if name.is_empty()
         || name == "."
         || name == ".."
+        || name.starts_with(STAGE)
+        || hidden(true, name)
         || name.len() > 255
         || name.contains(['/', '\0'])
     {
@@ -187,6 +206,7 @@ struct Place {
     share: Visible,
     root: OwnedFd,
     path: String,
+    live: Option<OwnedFd>,
 }
 
 /// The snapshot root of a share, if it has snapshots.
@@ -194,6 +214,9 @@ fn snapshot_root(state: &StateFiles, share: &Visible, snapshot: &str) -> Result<
     valid_name(snapshot)?;
     if snapshot.starts_with('.') {
         return Err(refuse("request-invalid", "not a snapshot"));
+    }
+    if let Some((home, folder)) = &share.history {
+        return readiness::history_root(home, folder, snapshot);
     }
     let kind = share
         .source
@@ -212,7 +235,7 @@ fn snapshot_root(state: &StateFiles, share: &Visible, snapshot: &str) -> Result<
 
 fn place(state: &StateFiles, account: &str, params: &Value, write: bool) -> Result<Place, Refusal> {
     let name = param_str(params, "share")?;
-    let share = shares(state, account)
+    let share = visible(state, account, params)
         .into_iter()
         .find(|s| s.name == name)
         .ok_or_else(|| refuse("not-found", format!("no share {name} you can open")))?;
@@ -225,10 +248,68 @@ fn place(state: &StateFiles, account: &str, params: &Value, write: bool) -> Resu
     }
     let path = components(params["path"].as_str().unwrap_or(""))?.join("/");
     let root = match snapshot {
-        Some(snap) => open_root(&snapshot_root(state, &share, snap)?)?,
+        Some(snap) => {
+            let path = snapshot_root(state, &share, snap)?;
+            if share.history.is_none()
+                && !crate::storage::snapshots::list_snapshots(&state.durable(), &share.source)
+                    .iter()
+                    .any(|(name, _)| name == snap)
+            {
+                return Err(refuse("not-found", "no such snapshot"));
+            }
+            open_root(&path)?
+        }
         None => open_root(&share.path)?,
     };
-    Ok(Place { share, root, path })
+    let live = snapshot.map(|_| open_root(&share.path)).transpose()?;
+    Ok(Place {
+        share,
+        root,
+        path,
+        live,
+    })
+}
+
+// Credential changes are confined to a disposable Linux thread, never a Tokio worker.
+fn as_caller<T: Send>(
+    account: &str,
+    p: &Place,
+    action: impl FnOnce() -> Result<T, Refusal> + Send,
+) -> Result<T, Refusal> {
+    // Imported disks have foreign ownership and a separate read-only policy.
+    if p.share.imported() {
+        return action();
+    }
+    let who = owner(account)?;
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .spawn_scoped(scope, move || {
+                drop_privileges(who)?;
+                if let Some(live) = &p.live {
+                    readable(live, &p.path)?;
+                }
+                action()
+            })
+            .map_err(io)?
+            .join()
+            .map_err(|_| refuse("internal", "reader stopped"))?
+    })
+}
+
+fn drop_privileges((uid, gid): (u32, u32)) -> Result<(), Refusal> {
+    use rustix::thread::{self, Gid, Uid};
+    thread::set_thread_groups(&[])
+        .and_then(|_| thread::set_thread_gid(Gid::from_raw(gid)))
+        .and_then(|_| thread::set_thread_uid(Uid::from_raw(uid)))
+        .map_err(|e| io(e.into()))
+}
+
+fn readable(dir: &OwnedFd, path: &str) -> Result<Option<libc::stat>, Refusal> {
+    match open_beneath(dir, path, libc::O_RDONLY | libc::O_NONBLOCK, 0) {
+        Ok(fd) => Ok(Some(fstat(&fd)?)),
+        Err(Refusal("not-found", _)) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 fn parent_and_name(path: &str) -> Result<(String, String), Refusal> {
@@ -254,19 +335,90 @@ pub fn handle(
     params: &Value,
 ) -> Result<Value, Refusal> {
     match action {
-        "shares" => Ok(json!(shares(state, account)
-            .into_iter()
-            .map(|s| json!({ "name": s.name, "level": s.level, "readOnly": s.read_only, "snapshots": snapshot_root(state, &s, "x").is_ok() }))
-            .collect::<Vec<_>>())),
-        "list" => list(&place(state, account, params, false)?),
+        "shares" => {
+            let entries = visible(state, account, params)
+                .into_iter()
+                .map(|s| {
+                    let snapshots = s.history.is_some() || snapshot_root(state, &s, "x").is_ok();
+                    json!({
+                        "name": s.name, "level": s.level,
+                        "readOnly": s.read_only, "snapshots": snapshots
+                    })
+                })
+                .collect::<Vec<_>>();
+            Ok(json!(entries))
+        }
+        "list" => {
+            let p = place(state, account, params, false)?;
+            as_caller(account, &p, || list(&p, params["cursor"].as_str()))
+        }
         "snapshots" => {
             let p = place(state, account, params, false)?;
+            if let Some((_, folder)) = p.share.history {
+                return Ok(json!(
+                    folder
+                        .snapshots
+                        .iter()
+                        .map(|s| json!({"name":s.id,"createdAt":s.created}))
+                        .collect::<Vec<_>>()
+                ));
+            }
             snapshot_root(state, &p.share, "x")?;
             let list = crate::storage::snapshots::list_snapshots(&state.durable(), &p.share.source);
-            Ok(json!(list.into_iter().map(|(name, at)| json!({ "name": name, "createdAt": at })).collect::<Vec<_>>()))
+            Ok(json!(
+                list.into_iter()
+                    .map(|(name, at)| json!({ "name": name, "createdAt": at }))
+                    .collect::<Vec<_>>()
+            ))
         }
-        "mkdir" => {
+        "restore" | "restore-status" | "restore-cancel" => {
+            let mut live_params = params.clone();
+            live_params["snapshot"] = Value::Null;
+            let live = place(state, account, &live_params, true)?;
+            if action != "restore" {
+                return restores::status(
+                    param_str(params, "uid")?,
+                    &live.share.source,
+                    param_str(params, "job")?,
+                    action == "restore-cancel",
+                );
+            }
+            valid_name(param_str(params, "snapshot")?)?;
+            let from = place(state, account, params, false)?;
+            if from.share.source != live.share.source {
+                return Err(refuse("not-found", "share changed"));
+            }
+            let paths = string_list(params, "paths")?
+                .into_iter()
+                .map(|p| components(&p).map(|v| v.join("/")))
+                .collect::<Result<Vec<_>, _>>()?;
+            let background = as_caller(account, &from, || {
+                let mut background = params["background"] == true || paths.len() > 1;
+                for path in &paths {
+                    parent_and_name(path)?;
+                    readable(&live.root, path)?;
+                    let st = readable(&from.root, path)?
+                        .ok_or_else(|| refuse("not-found", "missing snapshot entry"))?;
+                    background |= is_dir(&st) || st.st_size >= 64 * 1024 * 1024;
+                }
+                Ok(background)
+            })?;
+            restores::start(state, account, params, live, from, paths, background)
+        }
+        "mkdir" | "rename" | "move" | "delete" | "commit" | "discard" => {
             let p = place(state, account, params, true)?;
+            as_caller(account, &p, || mutate(account, &p, action, params))
+        }
+        _ => Err(refuse(
+            "request-invalid",
+            format!("unknown file action {action}"),
+        )),
+    }
+}
+
+fn mutate(account: &str, p: &Place, action: &str, params: &Value) -> Result<Value, Refusal> {
+    match action {
+        "mkdir" => {
             let name = param_str(params, "name")?;
             valid_name(name)?;
             let dir = open_beneath(&p.root, &p.path, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
@@ -276,16 +428,15 @@ pub fn handle(
             Ok(json!({ "made": name }))
         }
         "rename" => {
-            let p = place(state, account, params, true)?;
             let (parent, old) = parent_and_name(&p.path)?;
             let new = param_str(params, "name")?;
             valid_name(new)?;
             let dir = open_beneath(&p.root, &parent, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
+            readable(&dir, &old)?;
             rename(&dir, &old, &dir, new)?;
             Ok(json!({ "renamed": new }))
         }
         "move" => {
-            let p = place(state, account, params, true)?;
             let to = components(param_str(params, "to")?)?.join("/");
             let target = open_beneath(&p.root, &to, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
             let paths = string_list(params, "paths")?;
@@ -293,15 +444,18 @@ pub fn handle(
                 let (parent, name) = parent_and_name(path)?;
                 // A folder cannot go inside itself.
                 if to == *path || to.starts_with(&format!("{path}/")) {
-                    return Err(refuse("request-invalid", format!("{name} cannot go inside itself")));
+                    return Err(refuse(
+                        "request-invalid",
+                        format!("{name} cannot go inside itself"),
+                    ));
                 }
                 let dir = open_beneath(&p.root, &parent, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
+                readable(&dir, &name)?;
                 rename(&dir, &name, &target, &name)?;
             }
             Ok(json!({ "moved": paths.len() }))
         }
         "delete" => {
-            let p = place(state, account, params, true)?;
             let paths = string_list(params, "paths")?;
             for path in &paths {
                 let (parent, name) = parent_and_name(path)?;
@@ -310,28 +464,8 @@ pub fn handle(
             }
             Ok(json!({ "deleted": paths.len() }))
         }
-        "restore" => {
-            // Read from the snapshot, write into the live share.
-            param_str(params, "snapshot")?;
-            let mut live_params = params.clone();
-            live_params["snapshot"] = Value::Null;
-            let live = place(state, account, &live_params, true)?;
-            let from = place(state, account, params, false)?;
-            let who = owner(account)?;
-            let mut restored = Vec::new();
-            for path in string_list(params, "paths")? {
-                let (parent, name) = parent_and_name(&path)?;
-                let source_dir = open_beneath(&from.root, &parent, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
-                let target_dir = ensure_dirs(&live.root, &parent, who)?;
-                let free = free_name(&target_dir, &name)?;
-                copy(&source_dir, &name, &target_dir, &free, who)?;
-                restored.push(if parent.is_empty() { free } else { format!("{parent}/{free}") });
-            }
-            Ok(json!({ "restored": restored }))
-        }
         "commit" => {
             // An upload is written under a hidden name, then named.
-            let p = place(state, account, params, true)?;
             let temp = param_str(params, "temp")?;
             let name = param_str(params, "name")?;
             valid_name(name)?;
@@ -345,7 +479,6 @@ pub fn handle(
             Ok(json!({ "name": free }))
         }
         "discard" => {
-            let p = place(state, account, params, true)?;
             let temp = param_str(params, "temp")?;
             if !temp.starts_with(UPLOAD_PREFIX) {
                 return Err(refuse("request-invalid", "not an upload"));
@@ -355,10 +488,11 @@ pub fn handle(
             remove(&dir, temp)?;
             Ok(Value::Null)
         }
-        _ => Err(refuse("request-invalid", format!("unknown file action {action}"))),
+        _ => unreachable!(),
     }
 }
 
+const STAGE: &str = ".enzimos-restore-";
 const UPLOAD_PREFIX: &str = ".enzimos-upload-";
 
 /// Opens a file to download (`read`) or a new hidden file to upload into
@@ -376,12 +510,14 @@ pub fn open(
             let p = place(state, account, params, false)?;
             // Non-blocking, so a FIFO with no writer can't hold the open; anything
             // but a regular file is refused right after.
-            let fd = open_beneath(
-                &p.root,
-                &p.path,
-                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
-                0,
-            )?;
+            let fd = as_caller(account, &p, || {
+                open_beneath(
+                    &p.root,
+                    &p.path,
+                    libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+                    0,
+                )
+            })?;
             let st = fstat(&fd)?;
             if !is_file(&st) {
                 return Err(refuse("request-invalid", "only files can be opened"));
@@ -394,24 +530,26 @@ pub fn open(
         }
         "upload" => {
             let p = place(state, account, params, true)?;
-            let dir = open_beneath(&p.root, &p.path, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
-            let mut random = [0u8; 8];
-            getrandom(&mut random)?;
-            let temp = format!(
-                "{UPLOAD_PREFIX}{}",
-                random
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect::<String>()
-            );
-            let fd = open_beneath(
-                &dir,
-                &temp,
-                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW,
-                0o660,
-            )?;
-            chown_fd(&fd, owner(account)?, 0o660)?;
-            Ok((fd, json!({ "temp": temp })))
+            as_caller(account, &p, || {
+                let dir = open_beneath(&p.root, &p.path, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
+                let mut random = [0u8; 8];
+                getrandom(&mut random)?;
+                let temp = format!(
+                    "{UPLOAD_PREFIX}{}",
+                    random
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect::<String>()
+                );
+                let fd = open_beneath(
+                    &dir,
+                    &temp,
+                    libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW,
+                    0o660,
+                )?;
+                chown_fd(&fd, owner(account)?, 0o660)?;
+                Ok((fd, json!({ "temp": temp })))
+            })
         }
         _ => Err(refuse("request-invalid", "mode is read or upload")),
     }
@@ -436,15 +574,31 @@ fn string_list(params: &Value, key: &str) -> Result<Vec<String>, Refusal> {
     Ok(list)
 }
 
-fn list(p: &Place) -> Result<Value, Refusal> {
+fn list(p: &Place, cursor: Option<&str>) -> Result<Value, Refusal> {
     let dir = open_beneath(&p.root, &p.path, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
     let top = p.path.is_empty();
-    let read = std::fs::read_dir(format!("/proc/self/fd/{}", dir.as_raw_fd())).map_err(io)?;
-    let mut entries = Vec::new();
-    for entry in read.flatten() {
+
+    let read = rustix::fs::Dir::read_from(&dir).map_err(|e| io(e.into()))?;
+    const PAGE: usize = 128;
+    let key = |file: bool, name: &str| (file, name.to_lowercase(), name.to_owned());
+    let after = cursor
+        .map(|c| {
+            let (kind, name) = c
+                .split_at_checked(1)
+                .filter(|(k, n)| matches!(*k, "d" | "f") && !n.is_empty() && n.len() <= 255)
+                .ok_or_else(|| refuse("request-invalid", "invalid directory cursor"))?;
+            Ok::<_, Refusal>(key(kind == "f", name))
+        })
+        .transpose()?;
+    let mut entries = std::collections::BTreeMap::new();
+    for entry in read {
+        let entry = entry.map_err(|e| io(e.into()))?;
         let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        if hidden(top, name) || name.starts_with(UPLOAD_PREFIX) {
+        let Ok(name) = name.to_str() else { continue };
+        if matches!(name, "." | "..") {
+            continue;
+        }
+        if hidden(top, name) || name.starts_with(UPLOAD_PREFIX) || name.starts_with(STAGE) {
             continue;
         }
         let Ok(st) = stat_at(&dir, name) else {
@@ -457,22 +611,46 @@ fn list(p: &Place) -> Result<Value, Refusal> {
         } else {
             "other"
         };
-        entries.push(
-            json!({ "name": name, "kind": kind, "size": st.st_size, "modified": st.st_mtime }),
-        );
+        let sort = key(kind != "folder", name);
+        if after.as_ref().is_some_and(|a| sort <= *a)
+            || (entries.len() > PAGE && entries.last_key_value().is_some_and(|(k, _)| sort >= *k))
+        {
+            continue;
+        }
+        let mut item =
+            json!({ "name": name, "kind": kind, "size": st.st_size, "modified": st.st_mtime });
+        if !p.share.imported() && (kind == "other" || !matches!(readable(&dir, name), Ok(Some(_))))
+        {
+            continue;
+        }
+        if let Some(live) = &p.live {
+            let path = if top {
+                name.to_owned()
+            } else {
+                format!("{}/{name}", p.path)
+            };
+            let Ok(current) = readable(live, &path) else {
+                continue;
+            };
+            item["current"] = current
+                .map_or(Value::Null, |v| json!({"size":v.st_size,"modified":v.st_mtime,"kind":if is_dir(&v) {"folder"} else if is_file(&v) {"file"} else {"other"}}));
+        }
+        entries.insert(sort, item);
+        if entries.len() > PAGE + 1 {
+            entries.pop_last();
+        }
     }
-    entries.sort_by(|a, b| {
-        (
-            a["kind"] != "folder",
-            a["name"].as_str().map(str::to_lowercase),
-        )
-            .cmp(&(
-                b["kind"] != "folder",
-                b["name"].as_str().map(str::to_lowercase),
-            ))
-    });
+    let next = if entries.len() > PAGE {
+        entries.pop_last();
+        entries
+            .last_key_value()
+            .map(|((file, _, name), _)| format!("{}{name}", if *file { "f" } else { "d" }))
+    } else {
+        None
+    };
+    let entries: Vec<_> = entries.into_values().collect();
     Ok(
-        json!({ "share": p.share.name, "path": p.path, "writable": p.share.level == ShareLevel::Write, "entries": entries }),
+        json!({ "share": p.share.name, "path": p.path, "writable": p.live.is_none() && p.share.level == ShareLevel::Write, "entries": entries,"next":next }),
     )
 }
 
@@ -489,6 +667,9 @@ fn rename(from: &OwnedFd, old: &str, to: &OwnedFd, new: &str) -> Result<(), Refu
 
 /// Removes a file, a link or a whole folder, never following a link.
 fn remove(dir: &OwnedFd, name: &str) -> Result<(), Refusal> {
+    remove_tree(dir, name, false)
+}
+fn remove_tree(dir: &OwnedFd, name: &str, staged: bool) -> Result<(), Refusal> {
     let st = stat_at(dir, name)?;
     if is_dir(&st) {
         let child = open_beneath(
@@ -497,16 +678,25 @@ fn remove(dir: &OwnedFd, name: &str) -> Result<(), Refusal> {
             libc::O_DIRECTORY | libc::O_RDONLY | libc::O_NOFOLLOW,
             0,
         )?;
-        let names: Vec<String> = std::fs::read_dir(format!("/proc/self/fd/{}", child.as_raw_fd()))
-            .map_err(io)?
-            .flatten()
-            .filter_map(|e| e.file_name().to_str().map(String::from))
-            .collect();
-        for inner in names {
-            remove(&child, &inner)?;
+        if staged {
+            // A completed child may have already been sealed read-only.
+            nix::sys::stat::fchmod(&child, Mode::S_IRWXU).map_err(errno)?;
+        }
+        for entry in rustix::fs::Dir::read_from(&child).map_err(|e| io(e.into()))? {
+            let entry = entry.map_err(|e| io(e.into()))?;
+            let inner = entry
+                .file_name()
+                .to_str()
+                .map_err(|_| refuse("request-invalid", "invalid file name"))?;
+            if !matches!(inner, "." | "..") {
+                remove_tree(&child, inner, staged)?;
+            }
         }
         unlink_at(dir, name, true)?;
     } else {
+        if !staged && is_file(&st) {
+            readable(dir, name)?;
+        }
         unlink_at(dir, name, false)?;
     }
     Ok(())
@@ -531,28 +721,131 @@ fn free_name(dir: &OwnedFd, name: &str) -> Result<String, Refusal> {
 }
 
 /// Opens the folders of `path` in the live share, making missing ones.
-fn ensure_dirs(root: &OwnedFd, path: &str, who: (u32, u32)) -> Result<OwnedFd, Refusal> {
+fn ensure_dirs(root: &OwnedFd, source: &OwnedFd, path: &str) -> Result<OwnedFd, Refusal> {
     let mut dir = open_beneath(root, "", libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
+    let mut original = open_beneath(source, "", libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
     for part in components(path)? {
-        if stat_at(&dir, part).is_err() {
-            mkdir_at(&dir, part)?;
-            let made = open_beneath(&dir, part, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
-            chown_fd(&made, who, 0o2770)?;
+        original = open_beneath(&original, part, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
+        if let Err(Refusal("not-found", _)) = stat_at(&dir, part) {
+            mkdir_mode(&dir, part, fstat(&original)?.st_mode & 0o770)?;
         }
         dir = open_beneath(&dir, part, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
     }
     Ok(dir)
 }
 
-/// Copies a file or folder from a snapshot into the share, owned by `who`.
+fn mkdir_mode(dir: &OwnedFd, name: &str, mode: u32) -> Result<(), Refusal> {
+    nix::sys::stat::mkdirat(dir, name, Mode::from_bits_truncate(mode)).map_err(errno)
+}
+
+mod restores;
+
+fn restore(
+    live: Place,
+    from: Place,
+    who: (u32, u32),
+    job: &restores::Job,
+) -> Result<Value, Refusal> {
+    drop_privileges(who)?;
+    let mut restored = Vec::new();
+    for path in &job.paths {
+        match restore_one(&live, &from, path, job) {
+            Ok(name) => restored.push(name),
+            Err(mut e) => {
+                if !restored.is_empty() {
+                    e.1.push_str(&format!("; already restored {}", restored.join(", ")));
+                }
+                return Err(e);
+            }
+        }
+    }
+    Ok(json!({"restored":restored}))
+}
+
+fn restore_one(
+    live: &Place,
+    from: &Place,
+    path: &str,
+    job: &restores::Job,
+) -> Result<String, Refusal> {
+    job.check()?;
+    let (parent, name) = parent_and_name(path)?;
+    let source_dir = open_beneath(&from.root, &parent, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
+    let st = stat_at(&source_dir, &name)?;
+    if !is_file(&st) && !is_dir(&st) {
+        return Err(refuse(
+            "request-invalid",
+            "only files and folders can be restored",
+        ));
+    }
+    let target_dir = ensure_dirs(&live.root, &from.root, &parent)?;
+    let free = free_name(&target_dir, &name)?;
+    let existing = readable(&target_dir, &name)?
+        .filter(is_dir)
+        .map(|_| open_beneath(&target_dir, &name, libc::O_DIRECTORY | libc::O_RDONLY, 0))
+        .transpose()?;
+    publish(&target_dir, &free, |stage| {
+        copy(&source_dir, &name, stage, "item", job, existing.as_ref(), 0)?;
+        job.check()
+    })?;
+    Ok(if parent.is_empty() {
+        free
+    } else {
+        format!("{parent}/{free}")
+    })
+}
+
+// A private staging directory also keeps inherited default ACLs on the destination.
+// Never chmod a finished file to a broader mask than creation allowed.
+fn publish(
+    dir: &OwnedFd,
+    name: &str,
+    write: impl FnOnce(&OwnedFd) -> Result<(), Refusal>,
+) -> Result<(), Refusal> {
+    let mut nonce = [0; 16];
+    getrandom(&mut nonce)?;
+    let temp = format!("{STAGE}{}", data_encoding::HEXLOWER.encode(&nonce));
+    mkdir_mode(dir, &temp, 0o700)?;
+    let stage = open_beneath(dir, &temp, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
+    let st = fstat(&stage)?;
+    if st.st_uid != nix::unistd::geteuid().as_raw() || st.st_mode & 0o077 != 0 {
+        return Err(refuse(
+            "request-invalid",
+            "staging directory is not private",
+        ));
+    }
+    let result = (|| {
+        write(&stage)?;
+        nix::unistd::fsync(&stage).map_err(errno)?;
+        rename(&stage, "item", dir, name)
+    })();
+    // A writer can rename a sibling in the live directory. Clean up only
+    // through the pinned private directory, never recurse via its public name.
+    if result.is_err() && stat_at(&stage, "item").is_ok() {
+        remove_tree(&stage, "item", true)?;
+    }
+    if stat_at(dir, &temp).is_ok_and(|v| v.st_dev == st.st_dev && v.st_ino == st.st_ino) {
+        unlink_at(dir, &temp, true)?;
+    }
+    result?;
+    nix::unistd::fsync(dir).map_err(errno)
+}
+
 fn copy(
     from: &OwnedFd,
     name: &str,
     to: &OwnedFd,
     as_name: &str,
-    who: (u32, u32),
+    job: &restores::Job,
+    existing: Option<&OwnedFd>,
+    depth: usize,
 ) -> Result<(), Refusal> {
+    if depth > 128 {
+        return Err(refuse("request-invalid", "folder nesting too deep"));
+    }
+    job.check()?;
     let st = stat_at(from, name)?;
+    job.admit(to, if is_file(&st) { st.st_size as u64 } else { 0 })?;
     if is_dir(&st) {
         let source = open_beneath(
             from,
@@ -560,19 +853,42 @@ fn copy(
             libc::O_DIRECTORY | libc::O_RDONLY | libc::O_NOFOLLOW,
             0,
         )?;
-        mkdir_at(to, as_name)?;
+        mkdir_mode(to, as_name, 0o700 | (st.st_mode & 0o070))?;
         let target = open_beneath(to, as_name, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
-        chown_fd(&target, who, 0o2770)?;
-        let names: Vec<std::ffi::OsString> =
-            std::fs::read_dir(format!("/proc/self/fd/{}", source.as_raw_fd()))
-                .map_err(io)?
-                .flatten()
-                .map(|e| e.file_name())
-                .collect();
-        for inner in names {
-            let inner = String::from_utf8_lossy(inner.as_bytes()).into_owned();
-            copy(&source, &inner, &target, &inner, who)?;
+
+        for entry in rustix::fs::Dir::read_from(&source).map_err(|e| io(e.into()))? {
+            let entry = entry.map_err(|e| io(e.into()))?;
+            let inner = entry
+                .file_name()
+                .to_str()
+                .map_err(|_| refuse("request-invalid", "invalid file name"))?;
+            if matches!(inner, "." | "..") {
+                continue;
+            }
+            if hidden(true, inner) || inner.starts_with(UPLOAD_PREFIX) || inner.starts_with(STAGE) {
+                continue;
+            }
+            let child = if let Some(dir) = existing {
+                readable(dir, inner)?
+                    .filter(is_dir)
+                    .map(|_| open_beneath(dir, inner, libc::O_DIRECTORY | libc::O_RDONLY, 0))
+                    .transpose()?
+            } else {
+                None
+            };
+            copy(
+                &source,
+                inner,
+                &target,
+                inner,
+                job,
+                child.as_ref(),
+                depth + 1,
+            )?;
         }
+        let mode = fstat(&target)?.st_mode & st.st_mode & 0o770;
+        nix::sys::stat::fchmod(&target, Mode::from_bits_truncate(mode)).map_err(errno)?;
+        nix::unistd::fsync(&target).map_err(errno)?;
     } else if is_file(&st) {
         let mut source = std::fs::File::from(open_beneath(
             from,
@@ -584,12 +900,21 @@ fn copy(
             to,
             as_name,
             libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW,
-            0o660,
+            st.st_mode & 0o660,
         )?;
-        chown_fd(&fd, who, 0o660)?;
         let mut target = std::fs::File::from(fd);
-        std::io::copy(&mut source, &mut target).map_err(io)?;
+        use std::io::{Read, Write};
+        let mut buffer = vec![0; 1024 * 1024];
+        loop {
+            let n = source.read(&mut buffer).map_err(io)?;
+            if n == 0 {
+                break;
+            }
+            job.chunk(to, n as u64)?;
+            target.write_all(&buffer[..n]).map_err(io)?;
+        }
         target.sync_all().map_err(io)?;
+        job.copied();
     }
     // Links and devices are not restored.
     Ok(())
@@ -642,6 +967,26 @@ mod tests {
     }
 
     #[test]
+    fn failed_publish_removes_staging_and_keeps_a_racing_writer() {
+        let dir = temp();
+        let root = open_root(dir.path().to_str().unwrap()).unwrap();
+        for race in [false, true] {
+            let result = publish(&root, "item", |stage| {
+                let fd = open_beneath(stage, "item", libc::O_CREAT | libc::O_WRONLY, 0o600)?;
+                nix::unistd::write(&fd, b"partial").unwrap();
+                if !race {
+                    return Err(refuse("command-failed", "interrupted"));
+                }
+                std::fs::write(dir.path().join("item"), "winner").unwrap();
+                Ok(())
+            });
+            assert!(result.is_err());
+            assert_eq!(dir.path().read_dir().unwrap().count(), usize::from(race));
+        }
+        assert_eq!(std::fs::read(dir.path().join("item")).unwrap(), b"winner");
+    }
+
+    #[test]
     fn taken_names_get_a_number() {
         let dir = temp();
         std::fs::write(dir.path().join("report.pdf"), "x").unwrap();
@@ -650,5 +995,133 @@ mod tests {
         assert_eq!(free_name(&root, "report.pdf").unwrap(), "report (3).pdf");
         assert_eq!(free_name(&root, "new.txt").unwrap(), "new.txt");
         assert_eq!(free_name(&root, ".hidden").unwrap(), ".hidden");
+    }
+
+    #[test]
+    fn cursor_orders_folders_and_case_variants_across_pages() {
+        let dir = temp();
+        std::fs::create_dir(dir.path().join("z")).unwrap();
+        for n in 0..130 {
+            for prefix in ["A", "a"] {
+                std::fs::write(
+                    dir.path()
+                        .join(format!("{prefix}{n:03}{}", "x".repeat(220))),
+                    "",
+                )
+                .unwrap();
+            }
+        }
+        let view = Place {
+            root: open_root(dir.path().to_str().unwrap()).unwrap(),
+            live: None,
+            path: String::new(),
+            share: Visible {
+                name: "docs".into(),
+                source: "pool/docs".into(),
+                path: String::new(),
+                read_only: false,
+                level: ShareLevel::Read,
+                history: None,
+            },
+        };
+        let mut page = list(&view, None).unwrap();
+        let mut names = Vec::new();
+        loop {
+            assert!(page.to_string().len() < 65536);
+            names.extend(
+                page["entries"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|e| e["name"].as_str().unwrap().to_owned()),
+            );
+            let Some(cursor) = page["next"].as_str() else {
+                break;
+            };
+            page = list(&view, Some(cursor)).unwrap();
+        }
+        assert_eq!(names[0], "z");
+        assert_eq!(names.len(), 261);
+        assert!(
+            names[1..]
+                .windows(2)
+                .all(|n| (n[0].to_lowercase(), &n[0]) < (n[1].to_lowercase(), &n[1]))
+        );
+        assert!(list(&view, Some("bad")).is_err());
+    }
+
+    #[test]
+    fn history_uses_live_grants_and_refuses_locked_shares() {
+        let dir = temp();
+        let state = StateFiles::new(dir.path().join("storage"), dir.path().join("runtime"));
+        let root = dir.path().join("docs");
+        std::fs::create_dir_all(root.join(".zfs/snapshot/before")).unwrap();
+        std::fs::write(root.join(".zfs/snapshot/before/report"), "old").unwrap();
+        std::fs::write(root.join("report"), "current").unwrap();
+        state.update_durable(|d| {
+            d.pools.push(serde_json::from_value(json!({"name":"pool","kind":"zfs","layout":"single","disks":[]})).unwrap());
+            d.shares.push(serde_json::from_value(json!({"name":"docs","path":root,"source":"pool/docs","readOnly":false,"access":[{"user":"reader","level":"read"},{"user":"editor","level":"write"}]})).unwrap());
+            Ok(())
+        }).unwrap();
+        let params = json!({"share":"docs","snapshot":"before","paths":["report"]});
+        let file = json!({"share":"docs","snapshot":"before","path":"report"});
+        let mut view = place(&state, "reader", &json!({"share":"docs"}), false).unwrap();
+        // A managed share must never fall back to the service identity
+        // when a permitted account has no corresponding Unix login.
+        assert!(
+            open(
+                &state,
+                "reader",
+                "read",
+                &json!({"share":"docs","path":"report"})
+            )
+            .is_err()
+        );
+        assert!(
+            handle(
+                &state,
+                "editor",
+                "rename",
+                &json!({"share":"docs","path":"report","name":"moved"})
+            )
+            .is_err()
+        );
+        assert!(
+            handle(
+                &state,
+                "editor",
+                "mkdir",
+                &json!({"share":"docs","name":"hidden"})
+            )
+            .is_err()
+        );
+        assert!(open(&state, "editor", "upload", &json!({"share":"docs"})).is_err());
+        view.live = Some(view.root);
+        view.root = open_root(root.join(".zfs/snapshot/before").to_str().unwrap()).unwrap();
+        let listing = list(&view, None).unwrap();
+        assert_eq!(listing["entries"][0]["current"]["size"], 7);
+        assert_eq!(listing["writable"], false);
+        assert!(place(&state, "reader", &json!({"share":"docs"}), false).is_ok());
+        assert!(handle(&state, "reader", "restore", &params).is_err());
+        assert!(handle(&state, "editor", "delete", &params).is_err());
+        assert!(handle(&state, "stranger", "list", &params).is_err());
+        assert!(open(&state, "stranger", "read", &file).is_err());
+        assert!(
+            handle(
+                &state,
+                "editor",
+                "restore",
+                &json!({"share":"docs","snapshot":"","paths":["report"]})
+            )
+            .is_err()
+        );
+        state
+            .update_runtime(|r| {
+                r.locked_pools.insert("pool".into(), "locked".into());
+                Ok(())
+            })
+            .unwrap();
+        assert!(handle(&state, "editor", "snapshots", &params).is_err());
+        assert!(open(&state, "reader", "read", &file).is_err());
     }
 }

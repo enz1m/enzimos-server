@@ -231,8 +231,9 @@ export const screenshotUrl = (id: string, index: number) => assets.screenshot(id
 
 /** A share the signed-in person can open in the file browser. */
 export type FileShare = { name: string; level: "read" | "write"; readOnly: boolean; snapshots: boolean };
-export type FileEntry = { name: string; kind: "folder" | "file" | "other"; size: number; modified: number };
-export type FileListing = { share: string; path: string; writable: boolean; entries: FileEntry[] };
+type RestoreResult = { restored: string[] } | { job: string; bytes?: number; files?: number };
+export type FileEntry = { current?: { kind: string; size: number; modified: number } | null; name: string; kind: "folder" | "file" | "other"; size: number; modified: number };
+export type FileListing = { next?: string | null; share: string; path: string; writable: boolean; entries: FileEntry[] };
 export type FileSnapshot = { name: string; createdAt: number };
 
 const at = (share: string) => `/files/${encodeURIComponent(share)}`;
@@ -241,13 +242,15 @@ const query = (params: Record<string, string | undefined>) =>
 
 export const files = {
   shares: () => request<FileShare[]>("GET", "/files"),
-  list: (share: string, path: string, snapshot?: string) => request<FileListing>("GET", `${at(share)}/list?${query({ path, snapshot })}`),
+  list: (share: string, path: string, snapshot?: string, cursor?: string) => request<FileListing>("GET", `${at(share)}/list?${query({ path, snapshot, cursor })}`),
   snapshots: (share: string) => request<FileSnapshot[]>("GET", `${at(share)}/snapshots`),
   mkdir: (share: string, path: string, name: string) => request<unknown>("POST", `${at(share)}/mkdir`, { path, name }),
   rename: (share: string, path: string, name: string) => request<unknown>("POST", `${at(share)}/rename`, { path, name }),
   move: (share: string, paths: string[], to: string) => request<unknown>("POST", `${at(share)}/move`, { paths, to }),
   remove: (share: string, paths: string[]) => request<unknown>("POST", `${at(share)}/delete`, { paths }),
-  restore: (share: string, snapshot: string, paths: string[]) => request<{ restored: string[] }>("POST", `${at(share)}/restore`, { snapshot, paths }),
+  restore: (share: string, snapshot: string, paths: string[]) => request<RestoreResult>("POST", `${at(share)}/restore`, { snapshot, paths, background: true }),
+  cancelRestore: (share: string, job: string) => request<RestoreResult>("POST", `${at(share)}/restore-cancel`, { job }),
+  restoreStatus: (share: string, job: string) => request<RestoreResult>("POST", `${at(share)}/restore-status`, { job }),
   /** The address of a file, to download or (inline) to show. */
   url: (share: string, path: string, opts: { snapshot?: string; inline?: boolean } = {}) =>
     `/api/v1${at(share)}/download?${query({ path, snapshot: opts.snapshot, inline: opts.inline ? "true" : undefined })}`,

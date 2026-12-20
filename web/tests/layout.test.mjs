@@ -177,7 +177,7 @@ test("Blocker 5: uneven disk sizes [1 TB, 9 TB] compute truthful mirrored and st
   assert.equal(ssRes.usableBytes, 1e12);
 });
 
-test("M-C1: FastMirror (Super fast) works on mixed media only, WriteThrough on Parity/Single, WriteBack gated off", () => {
+test("Fast mirror needs mixed media and write-back needs mirrored cache", () => {
   // 1. Super fast on mixed media (3 HDD + 1 SSD) is valid and survives 1 disk failure
   const fastMirror = buildLayoutPolicy({
     preset: "superFast",
@@ -221,7 +221,6 @@ test("M-C1: FastMirror (Super fast) works on mixed media only, WriteThrough on P
   assert.equal(cacheCopiesRes.valid, false);
   assert.ok(cacheCopiesRes.refusals.some((r) => r.code === "cache-requires-single-origin"));
 
-  // 4. Stage D Cache is explicitly gated until M-C1b so it can never silently drop policy.cache
   const cacheOnParity = buildLayoutPolicy({
     preset: "custom",
     useParity: true,
@@ -236,17 +235,16 @@ test("M-C1: FastMirror (Super fast) works on mixed media only, WriteThrough on P
     disks: DISKS,
   });
   const cacheParityRes = computeLocalPreview({ disks: DISKS, policy: cacheOnParity, budget: BUDGET });
-  assert.equal(cacheParityRes.valid, false);
-  assert.ok(cacheParityRes.refusals.some((r) => r.code === "stage-d-m-c1b-pending"));
+  assert.equal(cacheParityRes.valid, true);
+  assert.deepEqual(cacheOnParity.cache, { members: [DISKS[3].memberGuid], mode: "writeThrough" });
 
-  // 5. WriteBack cache is gated off by default until bare-metal AC power-loss test passes
-  const wbPolicy = {
-    ...cacheOnParity,
-    cache: { members: [DISKS[3].memberGuid, "00000000-0000-4000-8000-000000000012"], mode: "writeBack" },
-  };
+  const wbPolicy = { ...cacheOnParity, cache: { ...cacheOnParity.cache, mode: "writeBack" } };
   const wbRes = computeLocalPreview({ disks: DISKS, policy: wbPolicy, budget: BUDGET });
   assert.equal(wbRes.valid, false);
-  assert.ok(wbRes.refusals.some((r) => r.code === "writeback-gated"));
+  assert.ok(wbRes.refusals.some((r) => r.code === "writeback-requires-mirrored-ssd"));
+  const second = { ...DISKS[3], memberGuid: "00000000-0000-4000-8000-000000000012", serial: "NV2" };
+  const mirrored = { ...wbPolicy, cache: { ...wbPolicy.cache, members: [DISKS[3].memberGuid, second.memberGuid] } };
+  assert.equal(computeLocalPreview({ disks: [...DISKS, second], policy: mirrored, budget: BUDGET }).valid, true);
 });
 
 test("Design #8: single-disk Unsafe in Auto mode uses 1 disk, not all disks", () => {
@@ -334,7 +332,6 @@ test("change layout preview reports before/after bytes, ETA, online/offline mode
   assert.equal(res.allocationPerTb.length, 3);
   assert.ok(res.change.estimatedSeconds && res.change.estimatedSeconds > 0);
 
-  // Design #2: moving to Super safe with NO existing editors still reports smbEditingSupported === false!
   const noEditors = { ...current, smbEditingActive: false };
   const targetSuperSafe = buildLayoutPolicy({
     preset: "superSafe",
@@ -346,7 +343,7 @@ test("change layout preview reports before/after bytes, ETA, online/offline mode
   });
   const ssNoEd = computeLocalPreview({ disks: DISKS, policy: targetSuperSafe, budget: BUDGET, currentFolder: noEditors });
   assert.ok(ssNoEd.change);
-  assert.equal(ssNoEd.change.smbEditingSupported, false);
+  assert.equal(ssNoEd.change.smbEditingSupported, true);
   assert.equal(ssNoEd.change.smbEditingBecomesReadonly, false);
 
   // Final Blocker 3: online disk removal must not promise immediate free space when cleanup can be deferred.
