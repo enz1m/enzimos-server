@@ -199,7 +199,7 @@ pub fn config_files(s: &Settings, share_on: &[String]) -> BTreeMap<&'static str,
         }
         files.insert("upsd.conf", format!("{header}{listen}"));
         let mut users = format!(
-            "{header}[{MONITOR_USER}]\n\tpassword = {}\n\tupsmon primary\n",
+            "{header}[{MONITOR_USER}]\n\tpassword = {}\n\tupsmon primary\n\tinstcmds = test.battery.start.quick\n",
             s.monitor_password
         );
         if s.share {
@@ -234,6 +234,64 @@ pub fn config_files(s: &Settings, share_on: &[String]) -> BTreeMap<&'static str,
     files
 }
 
+pub(crate) fn test_battery() -> Result<(), Refusal> {
+    use std::io::Write;
+    use std::process::Stdio;
+    const QUICK: &str = "test.battery.start.quick";
+    let s = Store::system().read();
+    let target = s
+        .target()
+        .ok_or_else(|| Refusal("ups-off", "Configure a UPS first".into()))?;
+    let vars = read_status(&target)
+        .ok_or_else(|| Refusal("ups-unreachable", "Cannot reach the UPS".into()))?;
+    if summary(&vars)["state"] != "mains" {
+        return Err(Refusal(
+            "ups-not-ready",
+            "The UPS must be idle and on mains power".into(),
+        ));
+    }
+    let unavailable = || {
+        Refusal(
+            "ups-test-unsupported",
+            "This UPS does not offer a quick battery test".into(),
+        )
+    };
+    let list = Command::new("timeout")
+        .args(["10", "upscmd", "-l", &target])
+        .output()
+        .map_err(|_| unavailable())?;
+    if !list.status.success()
+        || !String::from_utf8_lossy(&list.stdout)
+            .lines()
+            .any(|line| line.split_whitespace().next() == Some(QUICK))
+    {
+        return Err(unavailable());
+    }
+    let (user, password) = if s.mode == "usb" {
+        (MONITOR_USER, &s.monitor_password)
+    } else {
+        (s.user.as_str(), &s.password)
+    };
+    let failed = || {
+        Refusal(
+            "ups-test-failed",
+            "UPS refused the test or timed out. Check command permissions".into(),
+        )
+    };
+    let mut child = Command::new("timeout")
+        .args(["15", "upscmd", "-u", user, "-w", "-t", "10", &target, QUICK])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| failed())?;
+    let sent = writeln!(child.stdin.take().unwrap(), "{password}");
+    if !child.wait().map_err(|_| failed())?.success() || sent.is_err() {
+        return Err(failed());
+    }
+    Ok(())
+}
+
 /// The UPS's variables, from `upsc`.
 pub fn read_status(target: &str) -> Option<BTreeMap<String, String>> {
     // A UPS on the network that stops answering mustn't hold up the
@@ -266,6 +324,12 @@ pub fn summary(vars: &BTreeMap<String, String>) -> Value {
         } else {
             "battery"
         }
+    } else if flags.contains(&"TEST")
+        || vars
+            .get("ups.test.result")
+            .is_some_and(|v| v.to_ascii_lowercase().contains("in progress"))
+    {
+        "testing"
     } else if flags.contains(&"OL") {
         "mains"
     } else {
@@ -1413,6 +1477,19 @@ mod tests {
         assert!(watch.shutdown.is_none());
     }
 
+    #[test]
+    fn testing_does_not_mask_a_power_failure() {
+        let mut vars = BTreeMap::from([
+            ("ups.status".to_string(), "OL".to_string()),
+            (
+                "ups.test.result".to_string(),
+                "Test in progress".to_string(),
+            ),
+        ]);
+        assert_eq!(summary(&vars)["state"], "testing");
+        vars.insert("ups.status".into(), "OB LB".into());
+        assert_eq!(summary(&vars)["state"], "low");
+    }
     #[test]
     fn a_low_battery_at_the_end_of_the_grace_powers_off_at_once() {
         let s = Settings::default();

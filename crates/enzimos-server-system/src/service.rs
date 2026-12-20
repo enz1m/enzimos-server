@@ -695,6 +695,18 @@ impl Service {
         Ok(out.to_string())
     }
 
+    async fn test_ups(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+    ) -> Result<String, Error> {
+        self.check_caller(&header, connection).await?;
+        tokio::task::spawn_blocking(crate::ups::test_battery)
+            .await
+            .map_err(|e| Error::Refused(format!("internal: {e}")))??;
+        Ok(serde_json::json!({"accepted":true}).to_string())
+    }
+
     /// Changes the UPS settings. Not an operation: a network UPS's password
     /// must never be stored in an operation record.
     async fn configure_ups(
@@ -944,6 +956,7 @@ pub trait ServerSystem {
     fn revoke_smart_account(&self, uid: &str) -> zbus::Result<()>;
     fn remove_share_user(&self, name: &str) -> zbus::Result<()>;
     fn set_time_zone(&self, zone: &str) -> zbus::Result<()>;
+    fn test_ups(&self) -> zbus::Result<String>;
     fn configure_ups(&self, params: &str) -> zbus::Result<String>;
     fn export_config(&self) -> zbus::Result<String>;
     fn restore_config(&self, bundle: &str, code: &str, approve: &[&str]) -> zbus::Result<String>;

@@ -24,6 +24,7 @@ pub fn routes() -> Router<AppState> {
         .route("/settings/tpm", post(bind_tpm))
         .route("/settings/logs", get(logs))
         .route("/settings/diagnostics", get(diagnostics))
+        .route("/settings/ups/test", post(test_ups))
         .route("/settings/ups", get(ups).put(set_ups))
         .route("/settings/name", axum::routing::put(rename))
 }
@@ -124,6 +125,23 @@ async fn set_ups(
         "ups-set",
         client,
         outcome,
+    )
+    .await;
+    Ok(Json(result?))
+}
+
+async fn test_ups(
+    State(state): State<AppState>,
+    Admin(admin): Admin,
+    Client(client): Client,
+) -> Result<Json<serde_json::Value>> {
+    let result = state.system.call(Call::TestUps).await;
+    audit(
+        &state,
+        Some(admin.account.name),
+        "ups-test",
+        client,
+        if result.is_ok() { "ok" } else { "refused" },
     )
     .await;
     Ok(Json(result?))

@@ -834,6 +834,10 @@ async fn install_once_is_cancelable() {
 async fn ups_settings_go_straight_to_the_root_service() {
     let (state, system) = fixture();
     let anna = admin(&state).await;
+    system.set("test-ups", json!("refused:ups-test-unsupported: no test"));
+    let (code, body) = send(&state, "POST", "/settings/ups/test", None, &anna).await;
+    assert_eq!(code, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "ups-test-unsupported");
     system.set("ups", json!({"settings": {"mode": "off"}}));
     let (status, reply) = send(&state, "GET", "/settings/ups", None, &anna).await;
     assert_eq!(

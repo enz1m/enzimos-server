@@ -76,8 +76,8 @@ pub enum Call {
     LockDisks {
         target: String,
     },
-    /// Changes the UPS settings; the answer is the settings without the
-    /// UPS's password.
+    TestUps,
+    /// Forward credentials without putting them in an operation record.
     ConfigureUps {
         params: Value,
     },
@@ -194,6 +194,11 @@ const CODES: &[&str] = &[
     "request-id-reused",
     "timezone-failed",
     "ups-failed",
+    "ups-test-unsupported",
+    "ups-test-failed",
+    "ups-not-ready",
+    "ups-unreachable",
+    "ups-off",
     "backup-invalid",
     "ownership-conflict",
     "pool-conflict",
@@ -444,6 +449,7 @@ impl SystemClient for BusSystem {
                     action,
                     params,
                 } => proxy.files(&account, &action, &params.to_string()).await,
+                Call::TestUps => proxy.test_ups().await,
                 Call::ConfigureUps { params } => proxy.configure_ups(&params.to_string()).await,
                 Call::ExportConfig => proxy.export_config().await,
                 Call::RestoreConfig {
@@ -549,6 +555,7 @@ impl SystemClient for FixedSystem {
             Call::UnlockDisks { .. } => "unlock-disks".into(),
             Call::LockDisks { .. } => "lock-disks".into(),
             Call::Files { action, .. } => format!("files-{action}"),
+            Call::TestUps => "test-ups".into(),
             Call::ConfigureUps { .. } => "configure-ups".into(),
             Call::ExportConfig => "export-config".into(),
             Call::SetHostname { .. } => "set-hostname".into(),
