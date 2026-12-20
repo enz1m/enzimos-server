@@ -201,6 +201,12 @@ export const api = {
   restoreStatus: () => request<{ phase: string; apps: Record<string, string> } | null>("GET", "/settings/restore-status"),
   appLogs: (id: string, lines = 300) => request<{ logs: string }>("GET", `/apps/${encodeURIComponent(id)}/logs?lines=${lines}`),
   setTimeZone: (timeZone: string) => request<void>("PUT", "/settings/time-zone", { timeZone }),
+  setLocale: (locale: string) => request<{ locale: string }>("PUT", "/settings/locale", { locale }),
+  testUps: () => request<{ accepted: boolean }>("POST", "/settings/ups/test", {}),
+  factoryResetPreview: (hostname: string, password: string) =>
+    request<FactoryResetPreview>("POST", "/settings/factory-reset", { hostname, password, apply: false }),
+  factoryResetApply: (hostname: string, password: string) =>
+    request<FactoryResetResult>("POST", "/settings/factory-reset", { hostname, password, apply: true }),
   network: () => request<NetworkOverview>("GET", "/network"),
   keepNetwork: (id: string) => request<{ kept: string }>("POST", "/network/confirm", {id}),
   undoNetwork: (id: string) => request<{ undone: string }>("POST", "/network/undo", {id}),
@@ -292,6 +298,8 @@ export const api = {
   updates: () => request<UpdateStatus>("GET", "/updates"),
   checkUpdates: () => request<UpdateStatus>("POST", "/updates/check", {}),
   setUpdateSchedule: (schedule: UpdateSchedule) => request<UpdateSchedule>("PUT", "/updates/schedule", schedule),
+  scheduleUpdateOnce: (installAt: number) => request<{ installAt: number }>("PUT", "/updates/install-at", { installAt }),
+  cancelScheduledUpdate: () => request<void>("DELETE", "/updates/install-at"),
   replication: <T,>(body: unknown) => request<T>("POST", "/replication", body),
   peers: () => request<PeerList>("GET", "/peers"),
   nearbyServers: () => request<NearbyServer[]>("GET", "/peers/nearby"),
@@ -407,8 +415,16 @@ export type UpsRequest = {
 };
 export type UpsStatus = {
   state: "mains" | "battery" | "low" | "unknown" | "unreachable"; charge?: number | null; runtimeSeconds?: number | null; load?: number | null;
-  model?: string | null; replaceBattery?: boolean;
+  model?: string | null; replaceBattery?: boolean; testing?: boolean;
 };
+export type FactoryResetPreview = {
+  erased: string[];
+  kept: string[];
+  pools: string[];
+  smartPools?: string[];
+  shares: string[];
+};
+export type FactoryResetResult = { applied: boolean };
 export type UpsOverview = { settings: UpsSettings; status?: UpsStatus; shuttingDown?: string };
 export type PowerSettings = { button: string; spinDownMinutes: number; disks: Record<string, number> };
 export type PowerDisk = { id: string; name: string; model: string; sizeBytes: number; pool: string | null; minutes: number; own: boolean; asleep: boolean; refused: boolean };

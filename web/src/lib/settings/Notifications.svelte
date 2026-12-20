@@ -33,7 +33,23 @@
   const EVENTS = ["disks", "temperature", "smart", "burn-in", "pools", "checks", "power", "network", "apps", "automation", "replication", "vms", "updates", "backups", "devices", "system", "summary"];
   const DEFAULT_EVENTS = EVENTS.filter((e) => e !== "summary");
 
-  let { load = api.agents, preview }: { load?: () => Promise<NotificationAgent[]>; /** Opens the first agent at once (screenshots). */ preview?: boolean } = $props();
+  let {
+    load = api.agents,
+    preview,
+    previewAdd = false,
+    onopeninbox,
+    onchanged,
+  }: {
+    load?: () => Promise<NotificationAgent[]>;
+    /** Opens the first agent at once (screenshots). */
+    preview?: boolean;
+    /** Opens the Add notification channel dialog at once (screenshots). */
+    previewAdd?: boolean;
+    /** Navigates to the Notifications inbox page. */
+    onopeninbox?: () => void;
+    /** Notifies parent when configured agents change. */
+    onchanged?: (agents: NotificationAgent[]) => void;
+  } = $props();
   let agents = $state<NotificationAgent[] | null>(null);
   let summaryHour = $state("off");
   let error = $state("");
@@ -41,14 +57,17 @@
   async function refresh() {
     try {
       agents = await load();
+      onchanged?.(agents);
     } catch (e) {
       error = describe(e);
       agents = [];
+      onchanged?.([]);
     }
   }
   onMount(async () => {
     await refresh();
     if (preview && agents?.[1]) start(agents[1]);
+    else if (previewAdd) start(null);
     try {
       const s = await api.alertSettings();
       summaryHour = s.summaryHour === undefined ? "off" : String(s.summaryHour);
@@ -163,8 +182,11 @@
   }));
 </script>
 
-<Section title={t("alerts-title")} description={t("alerts-description")}>
-  {#snippet actions()}<Button icon="plus" onclick={() => start(null)}>{t("alerts-add")}</Button>{/snippet}
+<Section title={t("alerts-title")}>
+  {#snippet actions()}
+    {#if onopeninbox}<Button variant="ghost" icon="bell" onclick={onopeninbox}>{t("settings-open-inbox")}</Button>{/if}
+    <Button icon="plus" onclick={() => start(null)}>{t("alerts-add")}</Button>
+  {/snippet}
   {#if error}<Row icon="triangle-alert" title={t("alerts-unavailable")} subtitle={error} />{/if}
   {#if agents && agents.length === 0 && !error}
     <Row icon="bell" title={t("alerts-none")} subtitle={t("alerts-none-hint")} />

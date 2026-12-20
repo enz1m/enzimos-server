@@ -3,8 +3,8 @@
   import { api, setCsrfToken } from "./lib/api/client";
   import type { Session } from "./lib/api/generated/Session";
   import type { SystemStats } from "./lib/api/generated/SystemStats";
-  import { t } from "./lib/i18n";
   import NotificationBell from "./lib/notifications/NotificationBell.svelte";
+  import { setLocale, t } from "./lib/i18n";
   import { AppShell, AuthCard, Button, IconButton, Sidebar, Toasts, showToast, type SidebarGroup } from "./lib/ui";
   import Access from "./lib/settings/Access.svelte";
   import Login from "./pages/Login.svelte";
@@ -26,7 +26,9 @@
   let view = $state<View>({ kind: "loading" });
   let session = $state<Session | null>(null);
   let server = $state("");
-  let page = $state("overview");
+  let page = $state(
+    typeof location !== "undefined" && location.hash.startsWith("#settings") ? "settings" : "overview",
+  );
   let fileTarget = $state<{share:string;snapshot:import("./lib/api/client").FileSnapshot}>();
   $effect(()=>{if(page!=="files") fileTarget=undefined});
   let poolTab = $state("pools");
@@ -59,7 +61,14 @@
 
   onMount(() => {
     start();
-    return () => events?.close();
+    const onHash = () => {
+      if (location.hash.startsWith("#settings")) page = "settings";
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => {
+      events?.close();
+      window.removeEventListener("hashchange", onHash);
+    };
   });
 
   async function start() {
@@ -85,6 +94,14 @@
   function signedIn(s: Session) {
     session = s;
     setCsrfToken(s.csrfToken);
+    if (s.locale) {
+      try {
+        localStorage.setItem("enzimos-locale", s.locale);
+      } catch {
+        // Ignore storage errors.
+      }
+      void setLocale(s.locale);
+    }
     view = { kind: "app" };
     notifRefresh++;
     events?.close();
@@ -147,7 +164,7 @@
 {:else if view.kind === "loading"}
   <p class="center" role="status">{t("loading")}</p>
 {:else if view.kind === "app" && session}
-  <AppShell route={page} flush={page === "shares" || (page === "users" && admin) || page === "pools" || page === "apps" || page === "vms" || page.startsWith("vm:") || page === "network"} wide={page === "overview" || page === "notifications"}>
+  <AppShell route={page} flush={page === "shares" || (page === "users" && admin) || page === "pools" || page === "apps" || page === "vms" || page.startsWith("vm:") || page === "network" || page === "settings"} wide={page === "overview" || page === "notifications"}>
     {#snippet sidebar()}<Sidebar title={server || t("app-name")} {groups} bind:selected={page} />{/snippet}
     {#snippet trailing()}
       <NotificationBell onnavigate={go} refreshSignal={notifRefresh} onchanged={() => notifRefresh++} />
@@ -172,7 +189,7 @@
       <Users account={session.account} admin={false} onchanged={refreshSession} />
       <Access admin={false} />
     {:else if admin}
-      <Workspace browse={(share,snapshot)=>{fileTarget={share,snapshot};go("files")}} {page} account={session.account} {server} onnavigate={go} onaccount={refreshSession} bind:poolTab />
+      <Workspace browse={(share,snapshot)=>{fileTarget={share,snapshot};go("files")}} {page} account={session.account} {server} {stats} onnavigate={go} onaccount={refreshSession} bind:poolTab />
     {/if}
   </AppShell>
 {/if}

@@ -6,9 +6,17 @@
   import { t } from "../i18n";
   import { Button, Dialog, Row, TextField } from "../ui";
 
-  let { download = api.configBackup, preview = false }: { download?: typeof api.configBackup; preview?: boolean } = $props();
-  // svelte-ignore state_referenced_locally
-  let open = $state(preview);
+  let {
+    download = api.configBackup,
+    preview = false,
+    open = $bindable(preview),
+    ondownloaded,
+  }: {
+    download?: typeof api.configBackup;
+    preview?: boolean;
+    open?: boolean;
+    ondownloaded?: (filename: string) => void;
+  } = $props();
   let passphrase = $state("");
   let confirm = $state("");
   let password = $state("");
@@ -43,6 +51,7 @@
       a.click();
       URL.revokeObjectURL(a.href);
       done = name;
+      ondownloaded?.(name);
     } catch (e) {
       const message = describe(e);
       if (e instanceof ApiFailure && e.code === "wrong-password") errors = { password: message };

@@ -74,7 +74,7 @@
   }
 </script>
 
-<Section title={t("boot-title")} description={t("boot-description")}>
+<Section title={t("boot-title")}>
   <Row icon="shield" title={t("boot-secure")} subtitle={secure.text}>
     {#snippet trailing()}<Badge tone={secure.tone}>{secure.badge}</Badge>{/snippet}
   </Row>

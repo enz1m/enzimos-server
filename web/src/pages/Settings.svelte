@@ -1,36 +1,84 @@
 <script lang="ts">
-  import { Segmented } from "../lib/ui";
-  let category = $state("general");
   import { onMount, untrack } from "svelte";
-  import { api } from "../lib/api/client";
+  import {
+    api,
+    finished,
+    vmApi,
+    type FactoryResetPreview,
+    type FactoryResetResult,
+    type PowerOverview,
+    type SmartSettings,
+    type UpsOverview,
+  } from "../lib/api/client";
   import type { AiStatus } from "../lib/api/generated/AiStatus";
+  import type { DeviceList } from "../lib/api/generated/DeviceList";
   import type { NotificationAgent } from "../lib/api/generated/NotificationAgent";
-  import type { SmartSettings } from "../lib/api/client";
   import type { ServerSettings } from "../lib/api/generated/ServerSettings";
-  import { describe } from "../lib/errors";
-  import { t } from "../lib/i18n";
-  import ChangeDialog from "../lib/storage/ChangeDialog.svelte";
+  import type { StorageOverview } from "../lib/api/generated/StorageOverview";
+  import type { SystemStats } from "../lib/api/generated/SystemStats";
+  import type { UpdateSchedule } from "../lib/api/generated/UpdateSchedule";
+  import type { UpdateStatus } from "../lib/api/generated/UpdateStatus";
+  import type { VmHost } from "../lib/api/generated/VmHost";
+  import { describe, describeOperationError } from "../lib/errors";
+  import { bytes, relativeTime } from "../lib/format";
+  import { availableLocales, canonicalLocale, currentLocale, setLocale, t } from "../lib/i18n";
   import Access from "../lib/settings/Access.svelte";
-  import Certificate from "../lib/settings/Certificate.svelte";
-  import BootSecurity from "../lib/settings/BootSecurity.svelte";
-  import Updates from "../lib/settings/Updates.svelte";
-  import Notifications from "../lib/settings/Notifications.svelte";
-  import DiskChecks from "../lib/settings/DiskChecks.svelte";
-  import Power from "../lib/settings/Power.svelte";
   import AutomationAccess from "../lib/settings/AutomationAccess.svelte";
-  import SshAccess from "../lib/settings/SshAccess.svelte";
+  import BootSecurity from "../lib/settings/BootSecurity.svelte";
+  import Certificate from "../lib/settings/Certificate.svelte";
   import CloudBackup from "../lib/settings/CloudBackup.svelte";
   import ConfigBackup from "../lib/settings/ConfigBackup.svelte";
-  import type { UpdateStatus } from "../lib/api/generated/UpdateStatus";
+  import ContextRail from "../lib/settings/ContextRail.svelte";
+  import DiskChecks from "../lib/settings/DiskChecks.svelte";
+  import Notifications from "../lib/settings/Notifications.svelte";
+  import Power from "../lib/settings/Power.svelte";
+  import Sensors from "../lib/settings/Sensors.svelte";
+  import SshAccess from "../lib/settings/SshAccess.svelte";
+  import UpsDialog from "../lib/settings/UpsDialog.svelte";
+  import {
+    SETTINGS_TABS,
+    canStartUpsSelfTest,
+    computeTabBadges,
+    isUpdateAvailable,
+    localeDisplayName,
+    nextScheduledInstant,
+    parseSettingsTab,
+    searchSettings,
+    type SearchDisclosure,
+    type SettingsTab,
+  } from "../lib/settings/settings";
+  import ChangeDialog from "../lib/storage/ChangeDialog.svelte";
   import { zoneLabel } from "../lib/timezones";
-  import { Badge, Button, Dialog, PageHeader, Row, Section, Select, Switch, TextField, showToast } from "../lib/ui";
+  import {
+    Badge,
+    Button,
+    Dialog,
+    Icon,
+    Row,
+    Section,
+    Select,
+    Switch,
+    TextField,
+    showToast,
+  } from "../lib/ui";
 
   let {
     load = api.settings,
     save = api.setTimeZone,
+    saveLocale = api.setLocale,
+    renameServer = api.rename,
     loadApps = () => api.apps(false),
     loadAi = api.ai,
+    loadHost = vmApi.host,
+    loadStorage = api.storage,
+    loadUps = api.ups,
+    saveUps = api.setUps,
+    testUps = api.testUps,
+    loadDevices = api.devices,
+    factoryResetPreview = api.factoryResetPreview,
+    factoryResetApply = api.factoryResetApply,
     server = "",
+    stats = null,
     updates = {},
     showUpdates = true,
     loadLogs = api.logs,
@@ -38,49 +86,394 @@
     diskChecks = {},
     powerSection = {},
     configBackup = {},
+    onnavigate,
+    initialTab,
+    initialSearch = "",
+    initialArmReset = false,
+    initialResetPreview = null,
+    initialAddAgent = false,
   }: {
     load?: () => Promise<ServerSettings>;
     save?: (zone: string) => Promise<void>;
+    saveLocale?: (locale: string) => Promise<{ locale: string }>;
+    renameServer?: typeof api.rename;
     loadApps?: () => Promise<{ plainWebPorts: boolean }>;
     loadAi?: () => Promise<AiStatus>;
+    loadHost?: () => Promise<VmHost>;
+    loadStorage?: () => Promise<StorageOverview>;
+    loadUps?: () => Promise<UpsOverview>;
+    saveUps?: typeof api.setUps;
+    testUps?: () => Promise<{ accepted: boolean }>;
+    loadDevices?: () => Promise<DeviceList>;
+    factoryResetPreview?: (hostname: string, password: string) => Promise<FactoryResetPreview>;
+    factoryResetApply?: (hostname: string, password: string) => Promise<FactoryResetResult>;
     server?: string;
-    /** The Updates section's loaders (demo data). */
-    updates?: { load?: () => Promise<UpdateStatus>; check?: () => Promise<UpdateStatus> };
+    stats?: SystemStats | null;
+    updates?: {
+      load?: () => Promise<UpdateStatus>;
+      check?: () => Promise<UpdateStatus>;
+      saveSchedule?: (schedule: UpdateSchedule) => Promise<UpdateSchedule>;
+      scheduleOnce?: (installAt: number) => Promise<{ installAt: number }>;
+      cancelOnce?: () => Promise<void>;
+    };
     showUpdates?: boolean;
     loadLogs?: (source: string, opts?: { since?: string; search?: string }) => Promise<{ logs: string }>;
-    /** The Notifications section's loader (demo data). */
     notifications?: { load?: () => Promise<NotificationAgent[]>; preview?: boolean };
-    /** The Disk checks section's loader (demo data). */
     diskChecks?: { load?: () => Promise<SmartSettings> };
-    /** The Power section's loaders (demo data). */
     powerSection?: Record<string, unknown>;
-    /** The settings backup's download (demo). */
     configBackup?: Record<string, unknown>;
+    onnavigate?: (page: string) => void;
+    initialTab?: SettingsTab;
+    initialSearch?: string;
+    initialArmReset?: boolean;
+    initialResetPreview?: FactoryResetPreview | null;
+    initialAddAgent?: boolean;
   } = $props();
+
+  // Active tab & deep-link support.
+  function detectInitialTab(): SettingsTab {
+    if (initialTab) return initialTab;
+    if (typeof location !== "undefined") {
+      const fromQuery = parseSettingsTab(new URLSearchParams(location.search).get("tab"));
+      if (fromQuery) return fromQuery;
+      const hash = location.hash.replace(/^#/, "");
+      if (hash.startsWith("settings/")) {
+        const fromHash = parseSettingsTab(hash.slice("settings/".length));
+        if (fromHash) return fromHash;
+      }
+    }
+    return "system";
+  }
+
+  let activeTab = $state<SettingsTab>(untrack(detectInitialTab));
+  // svelte-ignore state_referenced_locally
+  let searchQuery = $state(initialSearch);
+  let searchInput = $state<HTMLInputElement | null>(null);
+  let highlightedAnchor = $state("");
+
+  // Core data loaded from real APIs.
   let settings = $state<ServerSettings | null>(null);
   let zone = $state("");
-  let error = $state("");
-  let plain = $state<boolean | null>(null);
+  let settingsError = $state("");
+  // svelte-ignore state_referenced_locally
+  let hostNameInput = $state(server || "");
+  // svelte-ignore state_referenced_locally
+  let activeServerName = $state(server || "");
+  let renaming = $state(false);
+  let renamed = $state<{ name: string; host: string; caPem: string } | null>(null);
+  let renamedOpen = $state(false);
+  const httpsPort = typeof location !== "undefined" && location.port && location.port !== "443" ? `:${location.port}` : "";
+  let localeTag = $state(currentLocale());
+  const locales = availableLocales();
+
+  let updateStatus = $state<UpdateStatus | null>(null);
+  let updateError = $state("");
+  let updateTimer: ReturnType<typeof setTimeout> | undefined;
+  let updateTime = $state("03:30");
+  let updating = $state(false);
+  let rollingBack = $state(false);
+  let notesOpen = $state(false);
+  let mirrorOpen = $state(false);
+  let mirrorUrl = $state("");
+
+  let agents = $state<NotificationAgent[] | null>(null);
+  let ups = $state<UpsOverview | null>(null);
+  let upsOpen = $state(false);
+  let upsTestBusy = $state(false);
+  let scheduleBusy = $state(false);
+  let powerSummary = $state<PowerOverview | null>(null);
+
+  let host = $state<VmHost | null>(null);
+  let storage = $state<StorageOverview | null>(null);
+  let plainPorts = $state<boolean | null>(null);
   let ai = $state<AiStatus | null>(null);
+
+  // Rarely-used detail disclosures.
+  let showServices = $state(false);
+  let showAccessDetails = $state(false);
+  let showSensors = $state(false);
+  let showCloudBackup = $state(false);
+
+  // Backup & Reset state.
+  let configBackupOpen = $state(false);
+  let lastConfigBackupAt = $state<number | null>(null);
+  // svelte-ignore state_referenced_locally
+  let resetArmed = $state(initialArmReset);
+  // svelte-ignore state_referenced_locally
+  let resetPreview = $state<FactoryResetPreview | null>(initialResetPreview);
+  let resetApplied = $state(false);
+  let resetBusy = $state(false);
+  let resetError = $state("");
+
+  // Power actions (restart/shutdown).
+  let powerAction = $state<"restart" | "shutdown">("restart");
+  let powerOpen = $state(false);
+
+  // Logs dialog.
+  const logSources = ["problems", "server", "storage", "shares", "network", "apps", "vms", "updates"];
+  let logSource = $state("problems");
+  let logSince = $state("boot");
+  let logSearch = $state("");
+  let logOutput = $state("");
+  let logsOpen = $state(false);
+
+  // Plain web ports toggle dialog.
+  let switchingPorts = $state(false);
+  let wantedPorts = $state(true);
+
+  // Pool scrub schedule saving.
+  let scrubBusy = $state<string | null>(null);
+
+  const loadUpdatesFn = $derived(updates.load ?? api.updates);
+  const checkUpdatesFn = $derived(updates.check ?? api.checkUpdates);
+  const saveScheduleFn = $derived(updates.saveSchedule ?? api.setUpdateSchedule);
+  const scheduleOnceFn = $derived(updates.scheduleOnce ?? api.scheduleUpdateOnce);
+  const cancelOnceFn = $derived(updates.cancelOnce ?? api.cancelScheduledUpdate);
+  const loadAgentsFn = $derived(notifications.load ?? api.agents);
+
+  const updateReady = $derived(isUpdateAvailable(updateStatus));
+  const offeredRelease = $derived(updateStatus?.lastCheck?.release ?? null);
+
+  const badges = $derived(
+    computeTabBadges({
+      updates: showUpdates ? updateStatus : null,
+      ups,
+      agents,
+      boot: settings?.bootSecurity,
+    }),
+  );
+
+  const searchResults = $derived(searchSettings(searchQuery, t));
+  const hwChip = $derived.by(() => {
+    const parts: string[] = [];
+    if (activeServerName) parts.push(activeServerName);
+    if (host?.cpuModel) {
+      const compact = host.cpuModel.replace(/\(R\)|\(TM\)|CPU|Processor|@\s*[\d.]+\s*GHz/gi, "").replace(/\s+/g, " ").trim();
+      if (compact) parts.push(compact);
+    }
+    const mem = stats?.memoryTotalBytes ?? host?.memoryTotalBytes;
+    if (mem) parts.push(bytes(mem));
+    return parts.join(" · ");
+  });
+
+  const times = Array.from(
+    { length: 48 },
+    (_, i) => `${String(Math.floor(i / 2)).padStart(2, "0")}:${i % 2 ? "30" : "00"}`,
+  );
+
+  const firstEnabledAgent = $derived((agents ?? []).find((a) => a.enabled) ?? (agents ?? [])[0] ?? null);
+
+  const tpmSummary = $derived.by(() => {
+    const b = settings?.bootSecurity;
+    if (!b) return null;
+    if (b.encryption && b.tpmUnlock === "sealed") {
+      return {
+        tone: "success" as const,
+        badge: t("boot-unlock-automatic"),
+        detail: [
+          "LUKS2",
+          b.secureBoot === true ? t("settings-secure-boot-on") : b.secureBoot === false ? t("settings-secure-boot-off") : "",
+          t("settings-sealed"),
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      };
+    }
+    if (b.encryption) {
+      return {
+        tone: "warning" as const,
+        badge: t("boot-unlock-recovery"),
+        detail: b.tpm ? t("boot-unlock-none") : t("boot-unlock-no-tpm"),
+      };
+    }
+    return {
+      tone: "neutral" as const,
+      badge: t("boot-not-encrypted"),
+      detail: t("boot-disk-plain"),
+    };
+  });
+
+  async function refreshUpdates() {
+    if (!showUpdates) return;
+    try {
+      updateStatus = await loadUpdatesFn();
+      updateError = "";
+      clearTimeout(updateTimer);
+      if (updateStatus.checking) updateTimer = setTimeout(refreshUpdates, 2000);
+    } catch (e) {
+      updateError = describe(e);
+    }
+  }
+
+  async function checkUpdatesNow() {
+    try {
+      updateStatus = await checkUpdatesFn();
+      clearTimeout(updateTimer);
+      updateTimer = setTimeout(refreshUpdates, 1500);
+    } catch (e) {
+      showToast("error", t("updates-check-failed"), describe(e));
+    }
+  }
+
+  async function saveUpdateSchedule(next: UpdateSchedule) {
+    try {
+      const saved = await saveScheduleFn(next);
+      if (updateStatus) updateStatus = { ...updateStatus, schedule: saved };
+    } catch (e) {
+      showToast("error", t("updates-schedule-failed"), describe(e));
+    }
+  }
+
+  async function scheduleUpdateTonight() {
+    scheduleBusy = true;
+    try {
+      const target = nextScheduledInstant(updateTime);
+      const saved = await scheduleOnceFn(target);
+      if (updateStatus) updateStatus = { ...updateStatus, installAt: saved.installAt };
+      showToast("success", t("settings-rail-install-tonight-saved", { time: updateTime }));
+    } catch (e) {
+      showToast("error", t("updates-schedule-failed"), describe(e));
+    } finally {
+      scheduleBusy = false;
+    }
+  }
+
+  async function cancelScheduledUpdate() {
+    scheduleBusy = true;
+    try {
+      await cancelOnceFn();
+      if (updateStatus) updateStatus = { ...updateStatus, installAt: undefined };
+      showToast("success", t("settings-rail-install-tonight-cancelled"));
+    } catch (e) {
+      showToast("error", describe(e));
+    } finally {
+      scheduleBusy = false;
+    }
+  }
+
+  async function refreshUps() {
+    try {
+      ups = await loadUps();
+    } catch {
+      // UPS may not be configured or supported.
+    }
+  }
+
+  async function startUpsSelfTest() {
+    upsTestBusy = true;
+    try {
+      await testUps();
+      showToast("success", t("settings-ups-test-started"));
+      await refreshUps();
+    } catch (e) {
+      showToast("error", t("settings-ups-test-failed"), describe(e));
+    } finally {
+      upsTestBusy = false;
+    }
+  }
 
   async function refreshApps() {
     try {
-      plain = (await loadApps()).plainWebPorts;
+      plainPorts = (await loadApps()).plainWebPorts;
     } catch {
-      plain = null;
+      plainPorts = null;
     }
   }
-  onMount(async () => {
-    refreshApps();
+
+  onMount(() => {
+    localeTag = currentLocale();
+
+    if (powerSection.preview) {
+      activeTab = "alerts";
+      upsOpen = true;
+    } else if (powerSection.drives) {
+      activeTab = "power";
+    } else if (notifications.preview || initialAddAgent) {
+      activeTab = "alerts";
+    } else if (configBackup.preview) {
+      activeTab = "backup";
+      configBackupOpen = true;
+    }
+
+    void refreshApps();
+    void refreshUpdates();
+    void refreshUps();
     loadAi().then((s) => (ai = s)).catch(() => {});
-    try {
-      settings = await load();
-      zone = settings.timeZone;
-    } catch (e) {
-      error = describe(e);
+    loadAgentsFn().then((list) => (agents = list)).catch(() => {});
+    loadHost().then((h) => (host = h)).catch(() => {});
+    loadStorage().then((s) => (storage = s)).catch(() => {});
+    load()
+      .then((s) => {
+        settings = s;
+        zone = s.timeZone;
+        if (s.lastConfigBackupAt != null) lastConfigBackupAt = s.lastConfigBackupAt;
+        if (s.locale) {
+          const canon = canonicalLocale(s.locale);
+          localeTag = canon;
+          try {
+            localStorage.setItem("enzimos-locale", canon);
+          } catch {
+            // Ignore storage errors.
+          }
+          void setLocale(canon);
+        }
+      })
+      .catch((e) => {
+        settingsError = describe(e);
+      });
+
+    const upsPoll = setInterval(refreshUps, 10_000);
+
+    function onHashChange() {
+      const hash = location.hash.replace(/^#/, "");
+      if (hash.startsWith("settings/")) {
+        const next = parseSettingsTab(hash.slice("settings/".length));
+        if (next) selectTab(next);
+      }
+    }
+    window.addEventListener("hashchange", onHashChange);
+
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") {
+          e.preventDefault();
+          searchInput?.focus();
+        }
+      } else if (e.key === "Escape" && searchQuery) {
+        searchQuery = "";
+        searchInput?.blur();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+
+    return () => {
+      clearTimeout(updateTimer);
+      clearInterval(upsPoll);
+      window.removeEventListener("hashchange", onHashChange);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  });
+
+  $effect(() => {
+    if (server && !activeServerName) {
+      activeServerName = server;
+      hostNameInput = server;
     }
   });
-  async function change(next: string) {
+
+  $effect(() => {
+    const s = updateStatus?.schedule;
+    if (s) untrack(() => (updateTime = s.time));
+  });
+
+  $effect(() => {
+    const chosen = updateTime;
+    const s = untrack(() => updateStatus?.schedule);
+    if (s && s.time !== chosen) untrack(() => saveUpdateSchedule({ enabled: s.enabled, time: chosen }));
+  });
+
+  async function changeZone(next: string) {
     if (!settings || next === settings.timeZone) return;
     try {
       await save(next);
@@ -92,160 +485,909 @@
     }
   }
   $effect(() => {
-    if (zone) change(zone);
+    if (zone) changeZone(zone);
   });
 
-  // Restarting and shutting down, reviewed like other changes.
-  let power = $state<"restart" | "shutdown">("restart");
-  let powerOpen = $state(false);
-  const askPower = (action: "restart" | "shutdown") => ((power = action), (powerOpen = true));
-
-  // Logs.
-  const sources = ["problems", "server", "storage", "shares", "network", "apps", "vms", "updates"];
-  let source = $state("problems");
-  let since = $state("boot");
-  let search = $state("");
-  let logs = $state("");
-  let logsOpen = $state(false);
-  async function showLogs() {
-    logs = t("loading");
-    logsOpen = true;
+  async function saveServerName() {
+    const trimmed = hostNameInput.trim().toLowerCase();
+    if (!trimmed || trimmed === activeServerName) return;
+    renaming = true;
     try {
-      logs = (await loadLogs(source, { since, search })).logs.trim() || t("settings-logs-empty");
+      const res = await renameServer(trimmed);
+      activeServerName = res.name;
+      hostNameInput = res.name;
+      renamed = res;
+      renamedOpen = true;
     } catch (e) {
-      logs = describe(e);
+      showToast("error", t("settings-server-name-failed"), describe(e));
+    } finally {
+      renaming = false;
     }
   }
+
+  function saveRenamedCa() {
+    if (!renamed) return;
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([renamed.caPem], { type: "application/x-pem-file" }));
+    a.download = `${renamed.name}-ca.pem`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }
+
+  async function changeLocale(next: string) {
+    const canon = canonicalLocale(next);
+    const previous = localeTag;
+    localeTag = canon;
+    try {
+      await saveLocale(canon);
+      try {
+        localStorage.setItem("enzimos-locale", canon);
+      } catch {
+        // Ignore storage errors.
+      }
+      await setLocale(canon);
+      showToast("success", t("settings-language-saved", { language: localeDisplayName(canon) }));
+    } catch (e) {
+      localeTag = previous;
+      showToast("error", describe(e));
+    }
+  }
+
+  async function testFirstAgent() {
+    if (!firstEnabledAgent) return;
+    try {
+      await api.testAgent(firstEnabledAgent.id);
+      showToast("success", t("alerts-test-sent", { name: firstEnabledAgent.name }));
+    } catch (e) {
+      showToast("error", t("alerts-test-failed", { name: firstEnabledAgent.name }), describe(e));
+    }
+  }
+
+  function selectTab(tab: SettingsTab) {
+    activeTab = tab;
+    if (tab !== "backup") {
+      resetArmed = false;
+      resetPreview = null;
+      resetError = "";
+    }
+  }
+
+  function jumpToSetting(tab: SettingsTab, anchor: string, armReset = false, expand?: SearchDisclosure) {
+    searchQuery = "";
+    activeTab = tab;
+    highlightedAnchor = anchor;
+    if (armReset) resetArmed = true;
+    if (expand === "services") showServices = true;
+    else if (expand === "access") showAccessDetails = true;
+    else if (expand === "sensors") showSensors = true;
+    else if (expand === "cloud") showCloudBackup = true;
+    setTimeout(() => {
+      document.getElementById(anchor)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 30);
+    setTimeout(() => {
+      if (highlightedAnchor === anchor) highlightedAnchor = "";
+    }, 2400);
+  }
+
+  function armFactoryReset() {
+    activeTab = "backup";
+    resetArmed = true;
+    resetPreview = null;
+    resetApplied = false;
+    resetError = "";
+    setTimeout(() => {
+      document.getElementById("safety-reset-rail")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }, 30);
+  }
+
+  async function previewFactoryReset(hostname: string, password: string) {
+    resetBusy = true;
+    resetError = "";
+    try {
+      resetPreview = await factoryResetPreview(hostname, password);
+    } catch (e) {
+      resetPreview = null;
+      resetError = describe(e);
+    } finally {
+      resetBusy = false;
+    }
+  }
+
+  async function executeFactoryReset(hostname: string, password: string) {
+    resetBusy = true;
+    resetError = "";
+    try {
+      const res = await factoryResetApply(hostname, password);
+      if (res.applied) {
+        resetApplied = true;
+        showToast("success", t("settings-reset-started"));
+      }
+    } catch (e) {
+      resetError = describe(e);
+    } finally {
+      resetBusy = false;
+    }
+  }
+
+  async function showLogs() {
+    logOutput = t("loading");
+    logsOpen = true;
+    try {
+      logOutput =
+        (await loadLogs(logSource, { since: logSince, search: logSearch })).logs.trim() ||
+        t("settings-logs-empty");
+    } catch (e) {
+      logOutput = describe(e);
+    }
+  }
+
   function downloadDiagnostics() {
     const a = document.createElement("a");
     a.href = "/api/v1/settings/diagnostics";
     a.download = "";
     a.click();
   }
+
   function saveLogs() {
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([logs], { type: "text/plain" }));
-    a.download = `${server || "server"}-${source}-logs.txt`;
+    a.href = URL.createObjectURL(new Blob([logOutput], { type: "text/plain" }));
+    a.download = `${activeServerName || "server"}-${logSource}-logs.txt`;
     a.click();
     URL.revokeObjectURL(a.href);
   }
 
-  // Opening or closing apps' plain web addresses restarts running apps, so
-  // it is reviewed like other changes.
-  let switching = $state(false);
-  let wanted = $state(true);
-  function toggle(next: boolean) {
-    wanted = next;
-    switching = true;
+  async function savePoolScrub(poolName: string, kind: string, schedule: string) {
+    const key = `${poolName}:${kind}`;
+    scrubBusy = key;
+    try {
+      const op = await api.plan("pool-check-set", { pool: poolName, kind, schedule });
+      const res = await finished(await api.submit(op.id, op.planSha256));
+      if (res.state === "completed") {
+        showToast("success", t("check-schedule-saved"));
+        storage = await loadStorage().catch(() => storage);
+      } else {
+        showToast("error", describeOperationError(res.error, res.result));
+      }
+    } catch (e) {
+      showToast("error", describe(e));
+    } finally {
+      scrubBusy = null;
+    }
   }
-  // Cancelled or done, the switch shows the server's state again.
+
   $effect(() => {
-    if (!switching) untrack(refreshApps);
+    if (!switchingPorts) untrack(refreshApps);
   });
+
+  const poolScrubs = $derived(
+    (storage?.pools ?? []).flatMap((pool) =>
+      (pool.checks ?? []).map((check) => ({ pool: pool.name, check })),
+    ),
+  );
 </script>
 
-<PageHeader title={t("settings-title")} description={t("settings-description")} />
+<div class="settings-scroll">
+  <div class="settings-page">
+    <header class="top-bar">
+      <div class="title-group">
+        <h1>{t("settings-title")}</h1>
+        {#if hwChip}
+          <span class="hw-pill">{hwChip}</span>
+        {/if}
+      </div>
 
-<div class="categories">
-  <Segmented label={t("settings-title")} bind:value={category} options={[
-    {value:"general",label:t("ops-general")},{value:"access",label:t("ops-access")},{value:"services",label:t("nav-apps")},{value:"maintenance",label:t("settings-maintenance")}
-  ]} />
+      <label class="search-box">
+        <Icon name="search" size={15} />
+        <input
+          bind:this={searchInput}
+          type="search"
+          bind:value={searchQuery}
+          placeholder={t("settings-search-placeholder")}
+          aria-label={t("settings-search-placeholder")}
+        />
+        {#if searchQuery}
+          <button
+            type="button"
+            class="clear-btn"
+            aria-label={t("settings-search-clear")}
+            onclick={() => (searchQuery = "")}
+          >
+            <Icon name="x" size={14} />
+          </button>
+        {:else}
+          <kbd>/</kbd>
+        {/if}
+      </label>
+    </header>
+
+    <div class="tab-bar" role="tablist" aria-label={t("settings-title")}>
+      {#each SETTINGS_TABS as tab (tab.id)}
+        <button
+          type="button"
+          role="tab"
+          class="tab"
+          class:active={activeTab === tab.id && !searchQuery}
+          aria-selected={activeTab === tab.id && !searchQuery}
+          onclick={() => {
+            searchQuery = "";
+            selectTab(tab.id);
+          }}
+        >
+          <Icon name={tab.icon} size={15} />
+          <span>{t(tab.labelKey)}</span>
+          {#if tab.id === "system" && badges.systemCount > 0}
+            <span class="tab-count">{badges.systemCount}</span>
+          {:else if tab.id === "alerts" && badges.alertsDot}
+            <span class="tab-dot" aria-label={t("settings-needs-attention")}></span>
+          {:else if tab.id === "security" && badges.securityDot}
+            <span class="tab-dot" aria-label={t("settings-needs-attention")}></span>
+          {/if}
+        </button>
+      {/each}
+    </div>
+
+    <div class="workspace">
+      <div class="main-col">
+        {#if searchQuery.trim()}
+          <Section title={t("settings-search-results", { count: searchResults.length })}>
+            {#if searchResults.length === 0}
+              <Row icon="search" title={t("settings-search-empty", { query: searchQuery.trim() })} />
+            {:else}
+              {#each searchResults as item (item.id)}
+                <Row
+                  icon={SETTINGS_TABS.find((tab) => tab.id === item.tab)?.icon ?? "settings"}
+                  title={t(item.titleKey)}
+                  subtitle={t(`settings-tab-${item.tab}`)}
+                  onclick={() => jumpToSetting(item.tab, item.anchor, !!item.armReset, item.expand)}
+                >
+                  {#snippet trailing()}
+                    <Button variant="ghost" onclick={() => jumpToSetting(item.tab, item.anchor, !!item.armReset, item.expand)}>
+                      {item.armReset ? t("settings-reset-review") : t("settings-jump")}
+                    </Button>
+                  {/snippet}
+                </Row>
+              {/each}
+            {/if}
+          </Section>
+        {:else if activeTab === "system"}
+          <div id="setting-identity" class:highlight={highlightedAnchor === "setting-identity"}>
+            <Section title={t("settings-identity-title")}>
+              {#if settingsError}
+                <Row icon="triangle-alert" title={t("settings-unavailable")} subtitle={settingsError} />
+              {/if}
+
+              <Row
+                icon="server"
+                title={t("settings-server-name")}
+                subtitle={activeServerName ? `${activeServerName}.local` : undefined}
+              >
+                {#snippet trailing()}
+                  <form
+                    class="control-row"
+                    onsubmit={(e) => {
+                      e.preventDefault();
+                      void saveServerName();
+                    }}
+                  >
+                    <input
+                      class="std-input"
+                      type="text"
+                      aria-label={t("settings-server-name")}
+                      bind:value={hostNameInput}
+                      autocomplete="off"
+                    />
+                    {#if hostNameInput.trim() && hostNameInput.trim() !== activeServerName}
+                      <Button type="submit" variant="primary" disabled={renaming}>{t("settings-save")}</Button>
+                    {/if}
+                  </form>
+                {/snippet}
+              </Row>
+
+              {#if settings}
+                <Row
+                  icon="clock"
+                  title={t("settings-time-zone")}
+                  subtitle={t("settings-time-zone-hint")}
+                >
+                  {#snippet trailing()}
+                    <div class="std-select">
+                      <Select
+                        label={t("settings-time-zone")}
+                        bind:value={zone}
+                        options={(settings?.timeZones ?? []).map((z) => ({ value: z, label: zoneLabel(z) }))}
+                      />
+                    </div>
+                  {/snippet}
+                </Row>
+              {/if}
+
+              <Row
+                icon="globe"
+                title={t("settings-language")}
+                subtitle={t("settings-language-hint")}
+              >
+                {#snippet trailing()}
+                  <div class="std-select">
+                    <Select
+                      label={t("settings-language")}
+                      value={localeTag}
+                      options={locales.map((code) => ({ value: code, label: localeDisplayName(code) }))}
+                      onchange={changeLocale}
+                    />
+                  </div>
+                {/snippet}
+              </Row>
+            </Section>
+          </div>
+
+          <Section title={t("settings-summary-title")}>
+            {#if tpmSummary}
+              <Row icon="key-round" title={t("boot-unlock")} subtitle={tpmSummary.detail}>
+                {#snippet trailing()}
+                  <Badge tone={tpmSummary.tone}>{tpmSummary.badge}</Badge>
+                  <Button onclick={() => selectTab("security")}>{t("settings-manage")}</Button>
+                {/snippet}
+              </Row>
+            {/if}
+
+            <Row
+              icon="bell"
+              title={firstEnabledAgent
+                ? `${t("alerts-title")} (${t(`alerts-kind-${firstEnabledAgent.kind}`)})`
+                : t("alerts-title")}
+              subtitle={firstEnabledAgent
+                ? [firstEnabledAgent.name, firstEnabledAgent.config?.server || firstEnabledAgent.config?.topic || ""].filter(Boolean).join(" · ")
+                : t("alerts-none-hint")}
+            >
+              {#snippet trailing()}
+                {#if firstEnabledAgent}
+                  <Button onclick={testFirstAgent}>{t("alerts-test")}</Button>
+                {/if}
+                <Button onclick={() => selectTab("alerts")}>{t("settings-configure")}</Button>
+              {/snippet}
+            </Row>
+
+            <Row
+              icon="zap"
+              title={t("settings-power-schedules")}
+              subtitle={powerSummary
+                ? t("settings-power-summary", {
+                    button: t(`power-button-${powerSummary.settings.button}`),
+                    drives: powerSummary.disks.length,
+                  })
+                : t("settings-power-schedules-hint")}
+            >
+              {#snippet trailing()}
+                <Button onclick={() => selectTab("power")}>{t("settings-configure")}</Button>
+              {/snippet}
+            </Row>
+          </Section>
+
+          {#if showUpdates}
+            <div id="setting-updates" class:highlight={highlightedAnchor === "setting-updates"}>
+              <Section title={t("settings-update-policy-title")}>
+                {#if updateError && !updateStatus}
+                  <Row icon="triangle-alert" title={t("updates-unavailable")} subtitle={updateError} />
+                {:else if updateStatus && !updateStatus.supported}
+                  <Row icon="triangle-alert" title={t("updates-unsupported")} subtitle={t("updates-unsupported-hint")}>
+                    {#snippet trailing()}<Badge tone="warning">{t("updates-reinstall-needed")}</Badge>{/snippet}
+                  </Row>
+                {:else if updateStatus}
+                  <Row
+                    icon="clock"
+                    title={t("updates-automatic")}
+                    subtitle={t(updateStatus.schedule.enabled ? "updates-automatic-hint-on" : "updates-automatic-hint-off")}
+                  >
+                    {#snippet trailing()}
+                      <span class="inline-pair">
+                        <Select
+                          label={t("updates-automatic-time")}
+                          bind:value={updateTime}
+                          disabled={!updateStatus?.schedule.enabled}
+                          options={times.map((v) => ({ value: v, label: v }))}
+                        />
+                        {#key updateStatus?.schedule.enabled}
+                          <Switch
+                            size="row"
+                            label={t("updates-automatic")}
+                            checked={updateStatus?.schedule.enabled ?? false}
+                            onchange={(on) => saveUpdateSchedule({ enabled: on, time: updateTime })}
+                          />
+                        {/key}
+                      </span>
+                    {/snippet}
+                  </Row>
+
+                  {#if updateStatus.restorePoint}
+                    <Row
+                      icon="history"
+                      title={t("updates-restore-point")}
+                      subtitle={updateStatus.restorePoint.before
+                        ? t("updates-restore-point-hint", {
+                            sequence: updateStatus.restorePoint.before.sequence,
+                            when: relativeTime(updateStatus.restorePoint.createdAt),
+                          })
+                        : t("updates-restore-point-hint-unknown", {
+                            when: relativeTime(updateStatus.restorePoint.createdAt),
+                          })}
+                    >
+                      {#snippet trailing()}
+                        <Button onclick={() => (rollingBack = true)}>{t("updates-roll-back")}</Button>
+                      {/snippet}
+                    </Row>
+                  {/if}
+
+                  <Row icon="globe" title={t("settings-update-mirror")} subtitle={updateStatus.source.url}>
+                    {#snippet trailing()}
+                      <Button
+                        onclick={() => {
+                          mirrorUrl = updateStatus?.source.url ?? "";
+                          mirrorOpen = true;
+                        }}
+                      >
+                        {t("settings-change-mirror")}
+                      </Button>
+                    {/snippet}
+                  </Row>
+                {:else}
+                  <Row icon="download" title={t("loading")} />
+                {/if}
+              </Section>
+            </div>
+          {/if}
+
+          {#if plainPorts !== null || ai}
+            <div id="setting-services" class:highlight={highlightedAnchor === "setting-services"}>
+              <button
+                type="button"
+                class="disclosure-btn"
+                aria-expanded={showServices}
+                onclick={() => (showServices = !showServices)}
+              >
+                <Icon name={showServices ? "chevron-down" : "chevron-right"} size={14} />
+                {t("settings-services-disclosure")}
+              </button>
+              {#if showServices}
+                <div class="disclosure-body">
+                  {#if plainPorts !== null}
+                    <Section title={t("settings-apps-title")}>
+                      <Row
+                        icon="globe"
+                        title={t("settings-plain-ports")}
+                        subtitle={t("settings-plain-ports-hint", { server: activeServerName || "server" })}
+                      >
+                        {#snippet trailing()}
+                          {#key plainPorts}
+                            <Switch
+                              size="row"
+                              label={t("settings-plain-ports")}
+                              checked={plainPorts ?? false}
+                              onchange={(next) => {
+                                wantedPorts = next;
+                                switchingPorts = true;
+                              }}
+                            />
+                          {/key}
+                        {/snippet}
+                      </Row>
+                    </Section>
+                  {/if}
+                  {#if ai}
+                    <Section title={t("settings-ai-title")}>
+                      {#if ai.available && ai.models.length}
+                        <Row
+                          icon="sparkles"
+                          title={t("settings-ai-ready")}
+                          subtitle={t("settings-ai-models", { models: ai.models.join(", ") })}
+                        >
+                          {#snippet trailing()}<Badge tone="success">{t("settings-ai-running")}</Badge>{/snippet}
+                        </Row>
+                      {:else if ai.available}
+                        <Row icon="sparkles" title={t("settings-ai-no-models")} subtitle={t("settings-ai-no-models-hint")} />
+                      {:else}
+                        <Row icon="sparkles" title={t("settings-ai-off")} subtitle={t("settings-ai-off-hint")}>
+                          {#snippet trailing()}<Badge tone="neutral">{t("settings-ai-stopped")}</Badge>{/snippet}
+                        </Row>
+                      {/if}
+                    </Section>
+                  {/if}
+                </div>
+              {/if}
+            </div>
+          {/if}
+        {:else if activeTab === "alerts"}
+          <div id="setting-alerts" class:highlight={highlightedAnchor === "setting-alerts"}>
+            <Notifications
+              {...notifications}
+              previewAdd={initialAddAgent}
+              onopeninbox={onnavigate ? () => onnavigate("notifications") : undefined}
+              onchanged={(next) => (agents = next)}
+            />
+          </div>
+
+          <div id="setting-ups" class:highlight={highlightedAnchor === "setting-ups"}>
+            <Section title={t("power-ups")}>
+              {#if ups}
+                <Row
+                  icon="battery-charging"
+                  title={ups.status?.model || t("power-ups")}
+                  subtitle={ups.settings.mode === "off"
+                    ? t("power-ups-off-hint")
+                    : t("settings-rail-ups-threshold", {
+                        charge: ups.settings.charge,
+                        minutes: ups.settings.runtimeMinutes,
+                      })}
+                >
+                  {#snippet trailing()}
+                    {#if ups?.status?.testing}
+                      <Badge tone="neutral">{t("settings-ups-testing")}</Badge>
+                    {/if}
+                    {#if ups?.settings.mode !== "off"}
+                      <Button
+                        disabled={!canStartUpsSelfTest(ups) || upsTestBusy}
+                        onclick={startUpsSelfTest}
+                      >
+                        {t("settings-ups-self-test")}
+                      </Button>
+                    {/if}
+                    <Button onclick={() => (upsOpen = true)}>
+                      {ups?.settings.mode === "off" ? t("power-ups-set-up") : t("power-ups-change")}
+                    </Button>
+                  {/snippet}
+                </Row>
+              {:else}
+                <Row icon="battery-charging" title={t("power-ups")} subtitle={t("power-ups-off-hint")} />
+              {/if}
+            </Section>
+          </div>
+        {:else if activeTab === "security"}
+          <div id="setting-boot" class:highlight={highlightedAnchor === "setting-boot"}>
+            {#if settings?.bootSecurity}
+              <BootSecurity
+                boot={settings.bootSecurity}
+                onchanged={() => load().then((s) => (settings = s)).catch(() => {})}
+              />
+            {:else}
+              <Section title={t("boot-title")}>
+                <Row icon="shield" title={t("loading")} />
+              </Section>
+            {/if}
+          </div>
+
+          <div id="setting-access" class:highlight={highlightedAnchor === "setting-access"}>
+            <SshAccess />
+            <div class="spacer-sm"></div>
+            <Certificate />
+            <div class="spacer-sm"></div>
+            <button
+              type="button"
+              class="disclosure-btn"
+              aria-expanded={showAccessDetails}
+              onclick={() => (showAccessDetails = !showAccessDetails)}
+            >
+              <Icon name={showAccessDetails ? "chevron-down" : "chevron-right"} size={14} />
+              {t("settings-access-advanced")}
+            </button>
+            {#if showAccessDetails}
+              <div class="disclosure-body">
+                <Access admin />
+                <AutomationAccess />
+              </div>
+            {/if}
+          </div>
+        {:else if activeTab === "power"}
+          <div id="setting-power" class:highlight={highlightedAnchor === "setting-power"}>
+            <Power
+              {...powerSection}
+              server={activeServerName}
+              showUps={false}
+              onPowerLoaded={(p) => (powerSummary = p)}
+            />
+          </div>
+
+          <div id="setting-smart" class:highlight={highlightedAnchor === "setting-smart"}>
+            <DiskChecks {...diskChecks} />
+
+            {#if poolScrubs.length > 0}
+              <div class="spacer-sm"></div>
+              <Section title={t("settings-scrub-schedules")}>
+                {#each poolScrubs as item (`${item.pool}:${item.check.kind}`)}
+                  <Row
+                    icon="database"
+                    title={`${item.pool} · ${t(`check-${item.check.kind}`)}`}
+                    subtitle={item.check.lastFinished
+                      ? t("settings-scrub-last", { when: relativeTime(item.check.lastFinished) })
+                      : t("settings-scrub-never")}
+                  >
+                    {#snippet trailing()}
+                      <Select
+                        label={`${item.pool} ${item.check.kind}`}
+                        value={item.check.schedule}
+                        disabled={scrubBusy === `${item.pool}:${item.check.kind}`}
+                        options={["daily", "weekly", "monthly", "off"].map((v) => ({
+                          value: v,
+                          label: t(`check-schedule-${v}`),
+                        }))}
+                        onchange={(v: string) => savePoolScrub(item.pool, item.check.kind, v)}
+                      />
+                    {/snippet}
+                  </Row>
+                {/each}
+              </Section>
+            {/if}
+
+            <div class="spacer-sm"></div>
+            <button
+              type="button"
+              class="disclosure-btn"
+              aria-expanded={showSensors}
+              onclick={() => (showSensors = !showSensors)}
+            >
+              <Icon name={showSensors ? "chevron-down" : "chevron-right"} size={14} />
+              {t("sensors-title")}
+            </button>
+            {#if showSensors}
+              <div class="disclosure-body">
+                <Sensors disks={storage?.disks.map((d) => d.disk) ?? null} />
+              </div>
+            {/if}
+          </div>
+        {:else}
+          <div id="setting-backup" class:highlight={highlightedAnchor === "setting-backup"}>
+            <Section title={t("settings-backup-card-title")}>
+              {#snippet actions()}
+                {#if lastConfigBackupAt !== null}
+                  <Badge tone="success">{t("settings-backup-saved-when", { when: relativeTime(lastConfigBackupAt) })}</Badge>
+                {/if}
+              {/snippet}
+              <ConfigBackup
+                {...configBackup}
+                bind:open={configBackupOpen}
+                ondownloaded={() => (lastConfigBackupAt = Math.floor(Date.now() / 1000))}
+              />
+              <Row icon="scroll-text" title={t("settings-logs")} subtitle={t("settings-logs-hint")}>
+                {#snippet trailing()}
+                  <Button onclick={showLogs}>{t("settings-logs-show")}</Button>
+                  <Button icon="download" onclick={downloadDiagnostics}>{t("settings-diagnostics-export")}</Button>
+                {/snippet}
+              </Row>
+            </Section>
+
+            <div class="spacer-sm"></div>
+            <button
+              type="button"
+              class="disclosure-btn"
+              aria-expanded={showCloudBackup}
+              onclick={() => (showCloudBackup = !showCloudBackup)}
+            >
+              <Icon name={showCloudBackup ? "chevron-down" : "chevron-right"} size={14} />
+              {t("settings-cloud-backup-disclosure")}
+            </button>
+            {#if showCloudBackup}
+              <div class="disclosure-body">
+                <CloudBackup />
+              </div>
+            {/if}
+          </div>
+
+          <div id="setting-power-actions" class:highlight={highlightedAnchor === "setting-power-actions"}>
+            <Section title={t("settings-power-actions")}>
+              <Row icon="refresh-cw" title={t("settings-power-actions-row")} subtitle={t("settings-power-actions-hint")}>
+                {#snippet trailing()}
+                  <Button
+                    onclick={() => {
+                      powerAction = "restart";
+                      powerOpen = true;
+                    }}
+                  >
+                    {t("settings-restart-button")}
+                  </Button>
+                  <Button
+                    variant="destructive"
+                    onclick={() => {
+                      powerAction = "shutdown";
+                      powerOpen = true;
+                    }}
+                  >
+                    {t("settings-shutdown-button")}
+                  </Button>
+                {/snippet}
+              </Row>
+            </Section>
+          </div>
+
+          <div
+            id="setting-factory-reset"
+            class="danger-card"
+            class:highlight={highlightedAnchor === "setting-factory-reset"}
+          >
+            <header class="danger-head">
+              <h3>{t("settings-factory-reset")}</h3>
+              {#if resetArmed}
+                <Badge tone="error">{t("settings-reset-confirm-rail")}</Badge>
+              {/if}
+            </header>
+            <div class="danger-row">
+              <span class="danger-icon"><Icon name="triangle-alert" size={16} /></span>
+              <div class="danger-copy">
+                <strong>{t("settings-factory-reset-row")}</strong>
+                <span>{t("settings-factory-reset-hint")}</span>
+              </div>
+              <div class="danger-action">
+                {#if resetArmed}
+                  <Badge tone="error">{t("settings-reset-armed")}</Badge>
+                {:else}
+                  <Button variant="destructive" onclick={armFactoryReset}>
+                    {t("settings-factory-reset-button")}
+                  </Button>
+                {/if}
+              </div>
+            </div>
+          </div>
+        {/if}
+      </div>
+
+      <div class="rail-col" class:armed={resetArmed}>
+        <ContextRail
+          server={activeServerName || server || "server"}
+          updates={showUpdates ? updateStatus : null}
+          {ups}
+          boot={settings?.bootSecurity}
+          {stats}
+          {host}
+          pools={storage?.pools ?? []}
+          diskCount={storage?.disks.length ?? 0}
+          {lastConfigBackupAt}
+          {resetArmed}
+          {resetPreview}
+          {resetApplied}
+          {resetBusy}
+          {resetError}
+          {upsTestBusy}
+          {scheduleBusy}
+          overnightTime={updateTime}
+          onInstallUpdate={() => (updating = true)}
+          onScheduleUpdateOnce={scheduleUpdateTonight}
+          onCancelScheduledUpdate={cancelScheduledUpdate}
+          onShowUpdateNotes={() => (notesOpen = true)}
+          onCheckUpdates={checkUpdatesNow}
+          onTestUps={startUpsSelfTest}
+          onConfigureUps={() => (upsOpen = true)}
+          onDownloadBackup={() => (configBackupOpen = true)}
+          onCancelReset={() => {
+            resetArmed = false;
+            resetPreview = null;
+            resetError = "";
+          }}
+          onPreviewReset={previewFactoryReset}
+          onInvalidateResetPreview={() => (resetPreview = null)}
+          onConfirmReset={executeFactoryReset}
+        />
+      </div>
+    </div>
+  </div>
 </div>
-{#if category==="general"}
-<Section>
-  {#if error}
-    <Row icon="triangle-alert" title={t("settings-unavailable")} subtitle={error} />
-  {:else if settings}
-    <Row icon="clock" title={t("settings-time-zone")} subtitle={t("settings-time-zone-hint")}>
-      {#snippet trailing()}
-        <Select label={t("settings-time-zone")} bind:value={zone} options={settings!.timeZones.map((z) => ({ value: z, label: zoneLabel(z) }))} />
-      {/snippet}
-    </Row>
-  {/if}
-</Section>
 
-
-
-{#if showUpdates}<Updates {...updates} />{/if}
-
-<Notifications {...notifications} />
-
-<Power {...powerSection} {server} />
-
-<DiskChecks {...diskChecks} />
-
-{:else if category==="access"}
-<Access admin />
-<Certificate />
-<SshAccess />
-<AutomationAccess />
-{#if settings?.bootSecurity}
-  <BootSecurity boot={settings.bootSecurity} onchanged={() => load().then((s) => (settings = s)).catch(() => {})} />
+{#if ups}
+  <UpsDialog
+    bind:open={upsOpen}
+    overview={ups}
+    {loadDevices}
+    save={saveUps}
+    server={activeServerName || server}
+    onsaved={refreshUps}
+  />
 {/if}
 
-{:else if category==="services"}
-{#if plain !== null}
-  <Section title={t("settings-apps-title")}>
-    <Row icon="globe" title={t("settings-plain-ports")} subtitle={t("settings-plain-ports-hint", { server: server || "server" })}>
-      {#snippet trailing()}{#key plain}<Switch size="row" label={t("settings-plain-ports")} checked={plain!} onchange={toggle} />{/key}{/snippet}
-    </Row>
-  </Section>
-{/if}
-
-{#if ai}
-  <Section title={t("settings-ai-title")}>
-    {#if ai.available && ai.models.length}
-      <Row icon="sparkles" title={t("settings-ai-ready")} subtitle={t("settings-ai-models", { models: ai.models.join(", ") })}>
-        {#snippet trailing()}<Badge tone="success">{t("settings-ai-running")}</Badge>{/snippet}
-      </Row>
-    {:else if ai.available}
-      <Row icon="sparkles" title={t("settings-ai-no-models")} subtitle={t("settings-ai-no-models-hint")} />
-    {:else}
-      <Row icon="sparkles" title={t("settings-ai-off")} subtitle={t("settings-ai-off-hint")}>
-        {#snippet trailing()}<Badge tone="neutral">{t("settings-ai-stopped")}</Badge>{/snippet}
-      </Row>
-    {/if}
-  </Section>
-{/if}
-
-{:else}
-<CloudBackup />
-<Section title={t("settings-maintenance")} description={t("settings-maintenance-description")}>
-  <Row icon="scroll-text" title={t("settings-logs")} subtitle={t("settings-logs-hint")}>
-    {#snippet trailing()}
-      <Select label={t("settings-logs-source")} bind:value={source} options={sources.map((value) => ({ value, label: t(`settings-logs-${value}`) }))} />
-      <Button onclick={showLogs}>{t("settings-logs-show")}</Button>
-    {/snippet}
-  </Row>
-  <ConfigBackup {...configBackup} />
-  <Row icon="archive" title={t("settings-diagnostics")} subtitle={t("settings-diagnostics-hint")}>
-    {#snippet trailing()}<Button icon="download" onclick={downloadDiagnostics}>{t("settings-diagnostics-download")}</Button>{/snippet}
-  </Row>
-  <Row icon="refresh-cw" title={t("settings-restart")} subtitle={t("settings-restart-hint")}>
-    {#snippet trailing()}<Button onclick={() => askPower("restart")}>{t("settings-restart-button")}</Button>{/snippet}
-  </Row>
-  <Row icon="power" title={t("settings-shutdown")} subtitle={t("settings-shutdown-hint")}>
-    {#snippet trailing()}<Button variant="destructive" onclick={() => askPower("shutdown")}>{t("settings-shutdown-button")}</Button>{/snippet}
-  </Row>
-</Section>
-
-{/if}
 <ChangeDialog
-  bind:open={powerOpen}
-  title={t(`settings-${power}-title`, { server: server || "server" })}
-  confirm={t(`settings-${power}-button`)}
-  destructive={power === "shutdown"}
-  done={t(`settings-${power}-done`)}
-  request={() => ({ operation: "system-power", params: { action: power } })}
+  bind:open={updating}
+  title={t("updates-install-title", { sequence: offeredRelease?.sequence ?? 0 })}
+  confirm={t("updates-install-confirm")}
+  done={t("updates-installed")}
+  request={() => (offeredRelease ? { operation: "system-update", params: { sequence: offeredRelease.sequence } } : null)}
+  ondone={refreshUpdates}
 />
 
-<Dialog bind:open={logsOpen} title={t(`settings-logs-${source}`)} wide>
-  <div class="log-tools">
-    <Select label={t("settings-logs-source")} bind:value={source} options={sources.map((value) => ({ value, label: t(`settings-logs-${value}`) }))} onchange={showLogs} />
-    <Select label={t("settings-logs-since")} bind:value={since} options={["hour", "day", "boot", "week", "all"].map((value) => ({ value, label: t(`settings-logs-since-${value}`) }))} onchange={showLogs} />
-    <form class="search" onsubmit={(e) => { e.preventDefault(); showLogs(); }}><TextField label={t("settings-logs-search")} bind:value={search} placeholder={t("settings-logs-search-hint")} /></form>
+<ChangeDialog
+  bind:open={rollingBack}
+  title={t("updates-roll-back-title")}
+  confirm={t("updates-roll-back-confirm")}
+  destructive
+  done={t("updates-rolling-back")}
+  request={() => ({ operation: "system-rollback", params: {} })}
+  ondone={refreshUpdates}
+/>
+
+<ChangeDialog
+  bind:open={mirrorOpen}
+  title={t("settings-update-mirror")}
+  confirm={t("settings-save")}
+  done={t("settings-update-mirror-saved")}
+  request={() => ({ operation: "update-source", params: mirrorUrl.trim() ? { url: mirrorUrl.trim() } : {} })}
+  ondone={refreshUpdates}
+>
+  {#snippet form()}
+    <TextField label={t("settings-update-mirror-url")} type="url" bind:value={mirrorUrl} />
+    <p class="dialog-hint">{t("settings-update-mirror-hint")}</p>
+  {/snippet}
+</ChangeDialog>
+
+<Dialog
+  bind:open={notesOpen}
+  title={offeredRelease
+    ? t("settings-rail-update-ready", { sequence: offeredRelease.sequence })
+    : t("updates-title")}
+  wide
+>
+  <div class="notes-body">
+    {#if updateStatus?.lastCheck?.summary}
+      <p>{updateStatus.lastCheck.summary}</p>
+    {/if}
+    {#if updateStatus?.lastCheck?.changes.length}
+      <ul class="pkg-list">
+        {#each updateStatus.lastCheck.changes as change (change.name)}
+          <li>
+            <strong>{change.name}</strong>
+            <span class="mono">{change.from ?? "new"} → {change.to ?? "removed"}</span>
+          </li>
+        {/each}
+      </ul>
+    {/if}
   </div>
-  <pre class="logs">{logs}</pre>
+  {#snippet actions()}
+    <Button onclick={() => (notesOpen = false)}>{t("close")}</Button>
+    {#if updateReady}
+      <Button
+        variant="primary"
+        icon="download"
+        onclick={() => {
+          notesOpen = false;
+          updating = true;
+        }}
+      >
+        {t("settings-rail-install-restart")}
+      </Button>
+    {/if}
+  {/snippet}
+</Dialog>
+
+<ChangeDialog
+  bind:open={powerOpen}
+  title={t(`settings-${powerAction}-title`, { server: activeServerName || "server" })}
+  confirm={t(`settings-${powerAction}-button`)}
+  destructive={powerAction === "shutdown"}
+  done={t(`settings-${powerAction}-done`)}
+  request={() => ({ operation: "system-power", params: { action: powerAction } })}
+/>
+
+<Dialog bind:open={logsOpen} title={t(`settings-logs-${logSource}`)} wide>
+  <div class="log-tools">
+    <Select
+      label={t("settings-logs-source")}
+      bind:value={logSource}
+      options={logSources.map((value) => ({ value, label: t(`settings-logs-${value}`) }))}
+      onchange={showLogs}
+    />
+    <Select
+      label={t("settings-logs-since")}
+      bind:value={logSince}
+      options={["hour", "day", "boot", "week", "all"].map((value) => ({
+        value,
+        label: t(`settings-logs-since-${value}`),
+      }))}
+      onchange={showLogs}
+    />
+    <form
+      class="log-search"
+      onsubmit={(e) => {
+        e.preventDefault();
+        showLogs();
+      }}
+    >
+      <TextField label={t("settings-logs-search")} bind:value={logSearch} placeholder={t("settings-logs-search-hint")} />
+    </form>
+  </div>
+  <pre class="logs">{logOutput}</pre>
   {#snippet actions()}
     <Button icon="download" onclick={saveLogs}>{t("settings-logs-save")}</Button>
     <Button onclick={showLogs}>{t("settings-logs-refresh")}</Button>
@@ -253,18 +1395,434 @@
   {/snippet}
 </Dialog>
 
+<Dialog bind:open={renamedOpen} title={renamed ? t("net-renamed-title", { name: renamed.name }) : t("net-rename-title")}>
+  {#if renamed}
+    <div class="notes-body">
+      <p>{t("net-renamed-body", { host: renamed.host })}</p>
+      <p class="dialog-hint">{t("net-renamed-ca")}</p>
+      <div>
+        <Button icon="download" onclick={saveRenamedCa}>{t("net-renamed-download")}</Button>
+      </div>
+    </div>
+  {/if}
+  {#snippet actions()}
+    <Button onclick={() => (renamedOpen = false)}>{t("close")}</Button>
+    {#if renamed}
+      <Button variant="primary" autofocus onclick={() => (location.href = `https://${renamed!.host}${httpsPort}/`)}>
+        {t("net-renamed-open", { host: renamed.host })}
+      </Button>
+    {/if}
+  {/snippet}
+</Dialog>
+
 <ChangeDialog
-  bind:open={switching}
-  title={wanted ? t("settings-plain-ports-open-title") : t("settings-plain-ports-close-title")}
-  confirm={wanted ? t("settings-plain-ports-open") : t("settings-plain-ports-close")}
-  done={wanted ? t("settings-plain-ports-opened") : t("settings-plain-ports-closed")}
-  request={() => ({ operation: "apps-web-ports", params: { open: wanted } })}
+  bind:open={switchingPorts}
+  title={wantedPorts ? t("settings-plain-ports-open-title") : t("settings-plain-ports-close-title")}
+  confirm={wantedPorts ? t("settings-plain-ports-open") : t("settings-plain-ports-close")}
+  done={wantedPorts ? t("settings-plain-ports-opened") : t("settings-plain-ports-closed")}
+  request={() => ({ operation: "apps-web-ports", params: { open: wantedPorts } })}
   ondone={refreshApps}
 />
 
 <style>
- .categories { overflow:auto; flex:none; }
-  .log-tools { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--enz-space-6); margin-bottom: var(--enz-space-5); }
-  .log-tools .search { flex: 1; min-width: 220px; }
-  .logs { margin: 0; max-height: 65vh; overflow: auto; padding: var(--enz-space-5); border-radius: var(--enz-shape-row); background: var(--enz-surface-alt); color: var(--enz-text); font-family: var(--enz-font-mono); font-size: var(--enz-text-footnote); white-space: pre-wrap; word-break: break-all; }
+  .settings-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+  }
+  .settings-page {
+    max-width: 1180px;
+    margin: 0 auto;
+    padding: var(--enz-space-7) var(--enz-space-10) var(--enz-space-15);
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-7);
+  }
+  .top-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--enz-space-6);
+    flex-wrap: wrap;
+  }
+  .title-group {
+    display: flex;
+    align-items: center;
+    gap: var(--enz-space-4);
+    flex-wrap: wrap;
+  }
+  .title-group h1 {
+    margin: 0;
+    font-size: var(--enz-text-large-title);
+    font-weight: var(--enz-weight-bold);
+    letter-spacing: -0.02em;
+    color: var(--enz-text);
+  }
+  .hw-pill {
+    padding: 3px var(--enz-space-4);
+    border-radius: var(--enz-shape-badge);
+    background: var(--enz-surface-alt);
+    color: var(--enz-text-muted);
+    font-family: var(--enz-font-mono);
+    font-size: var(--enz-text-label);
+    font-weight: var(--enz-weight-medium);
+  }
+  .search-box {
+    display: flex;
+    align-items: center;
+    gap: var(--enz-space-3);
+    width: 280px;
+    height: 36px;
+    padding: 0 var(--enz-space-5);
+    border: var(--enz-stroke-hairline) solid var(--enz-border);
+    border-radius: var(--enz-shape-search-field);
+    background: var(--enz-surface);
+    color: var(--enz-text-muted);
+  }
+  .search-box:focus-within {
+    border-color: var(--enz-accent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--enz-accent) 20%, transparent);
+  }
+  .search-box input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    background: transparent;
+    color: var(--enz-text);
+    font: inherit;
+    font-size: var(--enz-text-body);
+    outline: none;
+  }
+  .search-box kbd {
+    padding: 1px 6px;
+    border: var(--enz-stroke-hairline) solid var(--enz-border);
+    border-radius: var(--enz-shape-key);
+    background: var(--enz-background);
+    font-family: var(--enz-font-mono);
+    font-size: var(--enz-text-caption);
+    color: var(--enz-text-muted);
+  }
+  .clear-btn {
+    border: 0;
+    padding: 2px;
+    background: none;
+    color: var(--enz-text-muted);
+    display: inline-flex;
+    cursor: pointer;
+    border-radius: var(--enz-radius-full);
+  }
+  .clear-btn:hover {
+    color: var(--enz-text);
+    background: var(--enz-surface-hover);
+  }
+
+  .tab-bar {
+    display: flex;
+    align-items: center;
+    gap: var(--enz-space-2);
+    border-bottom: var(--enz-stroke-hairline) solid var(--enz-border);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .tab-bar::-webkit-scrollbar {
+    display: none;
+  }
+  .tab {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--enz-space-3);
+    padding: var(--enz-space-4) var(--enz-space-6);
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: none;
+    color: var(--enz-text-muted);
+    font: inherit;
+    font-size: var(--enz-text-body);
+    font-weight: var(--enz-weight-medium);
+    white-space: nowrap;
+    cursor: pointer;
+    transition: color var(--enz-motion-fast) ease, border-color var(--enz-motion-fast) ease;
+  }
+  .tab:hover {
+    color: var(--enz-text);
+  }
+  .tab.active {
+    color: var(--enz-accent);
+    border-bottom-color: var(--enz-accent);
+    font-weight: var(--enz-weight-semibold);
+  }
+  .tab-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: var(--enz-radius-full);
+    background: var(--enz-accent-soft);
+    color: var(--enz-accent);
+    font-size: var(--enz-text-caption);
+    font-weight: var(--enz-weight-bold);
+  }
+  .tab-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: var(--enz-radius-full);
+    background: var(--enz-warning);
+  }
+
+  .workspace {
+    display: grid;
+    grid-template-columns: minmax(0, 1.72fr) minmax(300px, 1fr);
+    gap: var(--enz-space-8);
+    align-items: start;
+  }
+  .main-col {
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-7);
+    min-width: 0;
+  }
+  .rail-col {
+    position: sticky;
+    top: var(--enz-space-6);
+    min-width: 0;
+  }
+
+  .control-row {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--enz-space-3);
+  }
+  .std-input {
+    width: 232px;
+    height: var(--enz-field-height);
+    padding: 0 var(--enz-space-4);
+    border: var(--enz-stroke-hairline) solid var(--enz-field-border);
+    border-radius: var(--enz-shape-field);
+    background: var(--enz-field);
+    color: var(--enz-text);
+    font: inherit;
+    font-size: var(--enz-text-body);
+  }
+  .std-input:focus {
+    outline: none;
+    border-color: var(--enz-accent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--enz-accent) 20%, transparent);
+  }
+  .std-select {
+    width: 232px;
+    height: var(--enz-field-height);
+    display: flex;
+    align-items: center;
+    padding: 0 var(--enz-space-3);
+    border: var(--enz-stroke-hairline) solid var(--enz-field-border);
+    border-radius: var(--enz-shape-field);
+    background: var(--enz-field);
+  }
+  .std-select :global(.select) {
+    width: 100%;
+    display: flex;
+    justify-content: space-between;
+  }
+  .std-select :global(select) {
+    width: 100%;
+    text-align: start;
+  }
+  .inline-pair {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--enz-space-4);
+  }
+
+  .disclosure-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--enz-space-2);
+    padding: var(--enz-space-3) var(--enz-space-4);
+    border: 0;
+    border-radius: var(--enz-shape-row);
+    background: none;
+    color: var(--enz-text-muted);
+    font: inherit;
+    font-size: var(--enz-text-footnote);
+    font-weight: var(--enz-weight-semibold);
+    cursor: pointer;
+  }
+  .disclosure-btn:hover {
+    background: var(--enz-surface-hover);
+    color: var(--enz-text);
+  }
+  .disclosure-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-6);
+    margin-top: var(--enz-space-4);
+  }
+  .spacer-sm {
+    height: var(--enz-space-5);
+  }
+
+  .danger-card {
+    background: var(--enz-surface);
+    border: var(--enz-stroke-hairline) solid color-mix(in srgb, var(--enz-danger) 42%, var(--enz-border));
+    border-radius: var(--enz-shape-card);
+    overflow: hidden;
+  }
+  .danger-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--enz-space-4);
+    padding: var(--enz-space-5) var(--enz-space-7);
+    border-bottom: var(--enz-stroke-hairline) solid color-mix(in srgb, var(--enz-danger) 20%, var(--enz-border));
+    background: color-mix(in srgb, var(--enz-danger-soft) 30%, var(--enz-surface));
+  }
+  .danger-head h3 {
+    margin: 0;
+    font-size: var(--enz-text-section);
+    font-weight: var(--enz-weight-semibold);
+    color: var(--enz-danger);
+  }
+  .danger-row {
+    display: flex;
+    align-items: center;
+    gap: var(--enz-space-5);
+    padding: var(--enz-space-6) var(--enz-space-7);
+  }
+  .danger-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: var(--enz-shape-row);
+    background: var(--enz-danger-soft);
+    color: var(--enz-danger);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+  }
+  .danger-copy {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-1);
+  }
+  .danger-copy strong {
+    font-size: var(--enz-text-body);
+    color: var(--enz-text);
+  }
+  .danger-copy span {
+    font-size: var(--enz-text-footnote);
+    color: var(--enz-text-muted);
+  }
+  .danger-action {
+    flex: none;
+  }
+
+  .highlight {
+    border-radius: var(--enz-shape-card);
+    box-shadow: 0 0 0 2px var(--enz-accent);
+  }
+
+  .dialog-hint {
+    margin: var(--enz-space-3) 0 0;
+    font-size: var(--enz-text-footnote);
+    color: var(--enz-text-muted);
+  }
+  .notes-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-5);
+  }
+  .notes-body p {
+    margin: 0;
+    color: var(--enz-text);
+  }
+  .pkg-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    border: var(--enz-stroke-hairline) solid var(--enz-border);
+    border-radius: var(--enz-shape-row);
+    max-height: 45vh;
+    overflow: auto;
+  }
+  .pkg-list li {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--enz-space-4);
+    padding: var(--enz-space-3) var(--enz-space-5);
+    border-bottom: var(--enz-stroke-hairline) solid var(--enz-border);
+    font-size: var(--enz-text-footnote);
+  }
+  .pkg-list li:last-child {
+    border-bottom: 0;
+  }
+  .mono {
+    font-family: var(--enz-font-mono);
+    color: var(--enz-text-muted);
+  }
+
+  .log-tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: var(--enz-space-6);
+    margin-bottom: var(--enz-space-5);
+  }
+  .log-search {
+    flex: 1;
+    min-width: 220px;
+  }
+  .logs {
+    margin: 0;
+    max-height: 65vh;
+    overflow: auto;
+    padding: var(--enz-space-5);
+    border-radius: var(--enz-shape-row);
+    background: var(--enz-surface-alt);
+    color: var(--enz-text);
+    font-family: var(--enz-font-mono);
+    font-size: var(--enz-text-footnote);
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+
+  @media (max-width: 980px) {
+    .workspace {
+      grid-template-columns: 1fr;
+    }
+    .rail-col {
+      position: static;
+    }
+    .rail-col.armed {
+      order: -1;
+    }
+  }
+  @media (max-width: 720px) {
+    .settings-page {
+      padding: var(--enz-space-4) var(--enz-space-6) var(--enz-space-12);
+      gap: var(--enz-space-5);
+    }
+    .top-bar {
+      flex-direction: column;
+      align-items: stretch;
+      gap: var(--enz-space-4);
+    }
+    .search-box {
+      width: 100%;
+    }
+    .std-input,
+    .std-select {
+      width: 100%;
+    }
+    .control-row {
+      width: 100%;
+    }
+    .danger-row {
+      flex-wrap: wrap;
+    }
+  }
 </style>

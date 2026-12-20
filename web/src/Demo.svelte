@@ -43,7 +43,7 @@
     vpnAdded,
     vpnOff,
   } from "./demo-network";
-  import { restoreReport, restoreSummary } from "./demo-power";
+  import { power as demoPower, restoreReport, restoreSummary, ups as demoUps, upsOnBattery } from "./demo-power";
   import PairingCode from "./lib/devices/PairingCode.svelte";
   import { demoSource } from "./demo-vms";
   import { makeBackupsDemo } from "./demo-backups";
@@ -80,7 +80,7 @@
     { id: "fan0", chip: "nct6775", label: "Chassis fan", kind: "fan", value: 1120, unit: "RPM", warning: null, critical: null, level: "ok" },
     { id: "pwr0", chip: "ups", label: "AC draw", kind: "power", value: 62, unit: "W", warning: null, critical: null, level: "ok" },
   ];
-  const demoUps: UpsStatus = { state: "mains", charge: 100, runtimeSeconds: 2520, load: 14, model: "APC Back-UPS 900" };
+  const overviewUps: UpsStatus = { state: "mains", charge: 100, runtimeSeconds: 2520, load: 14, model: "APC Back-UPS 900" };
   const demoAppUsage = [
     { app: "jellyfin", service: "jellyfin", container: "jellyfin", cpuPercent: 8.4, memoryBytes: 1_288_490_188 },
     { app: "immich", service: "server", container: "immich-server", cpuPercent: 14.2, memoryBytes: 2_791_728_742 },
@@ -358,7 +358,7 @@
 {:else if screen === "code"}
   <Login server="tower" pendingToken="demo" onsignedin={() => {}} />
 {:else}
-  <AppShell flush={page === "shares" || (page === "users" && !member) || page === "pools" || page === "apps" || page === "vms" || page.startsWith("vm:") || page === "network"} wide={page === "overview" || page === "notifications"}>
+  <AppShell route={page} flush={page === "shares" || (page === "users" && !member) || page === "pools" || page === "apps" || page === "vms" || page.startsWith("vm:") || page === "network" || page === "settings"} wide={page === "overview" || page === "notifications"}>
     {#snippet sidebar()}
       <Sidebar title="tower" groups={navigation(!member)} bind:selected={page} />
     {/snippet}
@@ -402,7 +402,61 @@
         }}
       />
     {:else if page === "settings"}
-      <Settings server="tower" load={async () => ({ timeZone: "Europe/Dublin", timeZones: ["America/New_York", "Europe/Dublin", "UTC"], bootSecurity: initial === "settings-boot-off" ? bootOff : bootOn })} save={async () => {}} loadApps={async () => ({ plainWebPorts: true })} loadAi={async () => ({ available: true, models: ["qwen-32b", "whisper-base"] })} updates={{ load: async () => updateState, check: async () => updateState }} notifications={{ load: async () => demoAgents, preview: initial === "settings-agent" }} powerSection={{ preview: initial === "settings-ups", drives: initial === "settings-power" }} configBackup={{ preview: initial === "settings-backup" }} />
+      <Settings
+        server="tower"
+        {stats}
+        load={async () => ({
+          timeZone: "Europe/Dublin",
+          timeZones: ["America/New_York", "Europe/Berlin", "Europe/Dublin", "UTC"],
+          bootSecurity: initial === "settings-boot-off" ? bootOff : bootOn,
+          lastConfigBackupAt: Math.floor(Date.now() / 1000) - 2 * 86400,
+          locale: "en",
+        })}
+        save={async () => {}}
+        saveLocale={async (locale) => ({ locale })}
+        renameServer={async (name) => ({ name, host: `${name}.local`, caPem: "-----BEGIN CERTIFICATE-----\nDEMO\n-----END CERTIFICATE-----\n" })}
+        loadApps={async () => ({ plainWebPorts: true })}
+        loadAi={async () => ({ available: true, models: ["qwen-32b", "whisper-base"] })}
+        loadHost={async () => demoSource().host()}
+        loadStorage={async () => storage}
+        loadUps={async () => (initial === "settings-ups-battery" ? upsOnBattery : initial === "settings-ups-testing" ? { ...demoUps, status: { ...demoUps.status!, testing: true } } : demoUps)}
+        saveUps={async (s) => ({ ...demoUps.settings, mode: s.mode as "off" | "usb" | "network", charge: s.charge, runtimeMinutes: s.runtimeMinutes, afterMinutes: s.afterMinutes, share: s.share, devices: s.devices })}
+        testUps={async () => ({ accepted: true })}
+        loadDevices={async () => demoDevices}
+        factoryResetPreview={async () => ({
+          erased: ["Accounts and sessions", "Notification channels", "Certificates and SSH keys", "Server settings"],
+          kept: ["Storage pool data and unlock keys", "Share definitions and app data"],
+          pools: ["tank"],
+          smartPools: ["tank"],
+          shares: ["media", "photos", "documents"],
+        })}
+        factoryResetApply={async () => ({ applied: true })}
+        updates={{
+          load: async () => ({
+            ...updateState,
+            lastCheck: updateState.lastCheck ? { ...updateState.lastCheck, sizeBytes: 318 * 1024 * 1024 } : undefined,
+          }),
+          check: async () => updateState,
+          saveSchedule: async (s) => s,
+          scheduleOnce: async (installAt) => ({ installAt }),
+          cancelOnce: async () => {},
+        }}
+        notifications={{ load: async () => demoAgents, preview: initial === "settings-agent" }}
+        powerSection={{ loadPower: async () => demoPower, preview: initial === "settings-ups", drives: initial === "settings-power" }}
+        configBackup={{ preview: initial === "settings-backup" }}
+        onnavigate={(next) => (page = next)}
+        initialTab={initial === "settings-reset" ? "backup" : initial === "settings-security" || initial === "settings-boot-off" ? "security" : initial === "settings-power" ? "power" : initial === "settings-alerts" || initial === "settings-add-agent" ? "alerts" : undefined}
+        initialSearch={initial === "settings-search" ? "reset" : ""}
+        initialArmReset={initial === "settings-reset"}
+        initialResetPreview={initial === "settings-reset" ? {
+          erased: ["Accounts and sessions", "Notification channels", "Certificates and SSH keys", "Server settings"],
+          kept: ["Storage pool data and unlock keys", "Share definitions and app data"],
+          pools: ["tank"],
+          smartPools: ["tank"],
+          shares: ["media", "photos", "documents"],
+        } : null}
+        initialAddAgent={initial === "settings-add-agent"}
+      />
     {:else if page === "vms" && vmScreen}
       <Vms open={vmOpen} screen={vmTab} onnavigate={(next) => (page = next)} />
     {:else if page === "system-devices"}
@@ -418,7 +472,7 @@
         loadApps={async () => demoApps.installed.map((a) => ({ id: a.id, name: a.name, status: a.status, webUrl: a.webUrl, hasIcon: a.hasIcon }))}
         loadAppUsage={async () => demoAppUsage}
         loadSensors={async () => demoSensors}
-        loadUps={async () => demoUps}
+        loadUps={async () => overviewUps}
         loadHistory={async (w) => makeDemoHistory(w)}
         appUpdates={demoAppUpdates}
         activityOverride={demoActivity}

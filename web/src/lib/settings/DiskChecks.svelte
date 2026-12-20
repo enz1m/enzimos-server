@@ -50,7 +50,7 @@
   }
 </script>
 
-<Section title={t("disk-checks-title")} description={t("disk-checks-description")}>
+<Section title={t("disk-checks-title")}>
   {#if error}
     <Row icon="triangle-alert" title={t("disk-checks-unavailable")} subtitle={error} />
   {:else if settings}

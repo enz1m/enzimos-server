@@ -19,6 +19,8 @@
     server = "",
     preview = false,
     drives = false,
+    showUps = true,
+    onPowerLoaded,
   }: {
     loadUps?: () => Promise<UpsOverview>;
     loadPower?: () => Promise<PowerOverview>;
@@ -29,6 +31,9 @@
     preview?: boolean;
     /** Shows the per-drive list at once (demo). */
     drives?: boolean;
+    /** Shows the UPS row and dialog inside this section. */
+    showUps?: boolean;
+    onPowerLoaded?: (power: PowerOverview) => void;
   } = $props();
 
   let ups = $state<UpsOverview | null>(null);
@@ -47,16 +52,18 @@
     }
   }
   onMount(async () => {
-    refreshUps();
+    if (showUps) refreshUps();
     try {
       power = await loadPower();
       saved = JSON.stringify(power.settings);
+      onPowerLoaded?.(power);
     } catch (e) {
       error = describe(e);
     }
   });
   // The UPS's state follows the server's own checks.
   $effect(() => {
+    if (!showUps) return;
     const timer = setInterval(refreshUps, 10_000);
     return () => clearInterval(timer);
   });
@@ -118,11 +125,11 @@
   }
 </script>
 
-<Section title={t("power-title")} description={t("power-description")}>
+<Section title={t("power-title")}>
   {#if error}
     <Row icon="triangle-alert" title={t("power-unavailable")} subtitle={error} />
   {/if}
-  {#if ups}
+  {#if showUps && ups}
     <Row icon="battery-charging" title={t("power-ups")} subtitle={upsSubtitle(ups)}>
       {#snippet trailing()}
         {#if needsAttention(ups!)}<Badge tone={upsTone(ups!)}>{upsBadge(ups!)}</Badge>{/if}
@@ -177,7 +184,7 @@
 
 <Hardware />
 
-{#if ups}
+{#if showUps && ups}
   <UpsDialog bind:open={upsOpen} overview={ups} {loadDevices} save={saveUps} {server} onsaved={refreshUps} />
 {/if}
 

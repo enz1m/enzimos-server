@@ -6,6 +6,7 @@
   import type { Account } from "../lib/api/generated/Account";
   import type { Snapshot } from "../lib/api/generated/Snapshot";
   import type { StorageOverview } from "../lib/api/generated/StorageOverview";
+  import type { SystemStats } from "../lib/api/generated/SystemStats";
   import { describe } from "../lib/errors";
   import { t } from "../lib/i18n";
   import { Button, Row, Section } from "../lib/ui";
@@ -26,6 +27,7 @@
     page,
     account,
     server,
+    stats = null,
     loadStorage = api.storage,
     loadAccounts = api.accounts,
     loadSnapshots = api.snapshots, browse,
@@ -51,6 +53,7 @@
     page: string;
     account: Account;
     server: string;
+    stats?: SystemStats | null;
     loadStorage?: () => Promise<StorageOverview>;
     loadAccounts?: () => Promise<Account[]>;
     browse?: (share: string, snapshot: FileSnapshot) => void;
@@ -133,7 +136,7 @@
 </script>
 
 {#if page === "settings"}
-  <Settings load={loadSettings} {server} />
+  <Settings load={loadSettings} {server} {stats} {onnavigate} />
 {:else if page === "vms" || page.startsWith("vm:")}
   <Vms open={page.startsWith("vm:") ? page.slice(3) : undefined} {onnavigate} />
 {:else if page === "system-devices"}
