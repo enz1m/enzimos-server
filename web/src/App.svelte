@@ -30,10 +30,10 @@
   let fileTarget = $state<{share:string;snapshot:import("./lib/api/client").FileSnapshot}>();
   $effect(()=>{if(page!=="files") fileTarget=undefined});
   let poolTab = $state("pools");
-  // Links between pages; "disks" is the pools page's disks.
+  // Links between pages; "disks" is the pools page's disks, "backups" opens the unified backups page.
   function go(next: string) {
     poolTab = next === "disks" ? "disks" : "pools";
-    page = next === "disks" ? "pools" : next;
+    page = next === "disks" ? "pools" : next === "backups" ? "snapshots" : next;
   }
   let stats = $state<SystemStats | null>(null);
   let cpuHistory = $state<number[]>([]);

@@ -1,0 +1,251 @@
+import type { BackupsDemoData } from "./pages/Backups.svelte";
+import { dayKey, type CloudHistoryEntry } from "./lib/backups/model";
+
+const DAY = 86400;
+
+/** Realistic home server backup fixture exercising multi-day history, sizes, and credential repair. */
+export function makeBackupsDemo(variant: "default" | "day" | "restore" | "fix" = "default"): BackupsDemoData {
+  const today = new Date();
+  today.setHours(10, 0, 0, 0);
+  const nowSec = Math.floor(today.getTime() / 1000);
+
+  const dayOffset = (d: number, hour: number, minute: number) => {
+    const dt = new Date(today.getTime());
+    dt.setDate(dt.getDate() - d);
+    dt.setHours(hour, minute, 0, 0);
+    return Math.floor(dt.getTime() / 1000);
+  };
+
+  // Local snapshots across 10 days with referencedBytes
+  const photoSnaps = [];
+  const docSnaps = [];
+  for (let d = 0; d < 10; d++) {
+    const hours = d === 0 ? [10, 9, 8, 7, 6] : [22, 16, 10, 4];
+    for (const h of hours) {
+      const ts = dayOffset(d, h, 0);
+      photoSnaps.push({
+        dataset: "tank/photos",
+        name: `auto-hourly-${d}-${h}`,
+        createdAt: ts,
+        automatic: true,
+        referencedBytes: 412_000_000_000 + d * 1_200_000_000,
+      });
+    }
+    docSnaps.push({
+      dataset: "tank/media",
+      name: `auto-daily-${d}`,
+      createdAt: dayOffset(d, 3, 0),
+      automatic: true,
+      referencedBytes: 1_840_000_000_000,
+    });
+  }
+
+  // App Vault points across 10 days with archive byte sizes & multi-day history
+  const appPoints = [];
+  const apps = [
+    { item: "app:immich", bytes: 42_600_000_000 },
+    { item: "app:nextcloud", bytes: 18_400_000_000 },
+    { item: "app:home-assistant", bytes: 1_900_000_000 },
+  ];
+  const appHistories: Record<string, { at: number; action: "backup"; result: "success" }[]> = {};
+  for (const a of apps) appHistories[a.item] = [];
+
+  for (let d = 0; d < 10; d++) {
+    for (let i = 0; i < apps.length; i++) {
+      const at = dayOffset(d, 3, 1 + i * 4);
+      appPoints.push({
+        id: `pt-${d}-${i}`,
+        item: apps[i].item,
+        at,
+        scheduled: true,
+        bytes: apps[i].bytes,
+        target: "tank/app-backups",
+      });
+      appHistories[apps[i].item].push({ at, action: "backup", result: "success" });
+    }
+  }
+
+  // Cloud snapshots + multi-day history (Today failed with expired key 401; days 1..9 succeeded with bytesAdded)
+  const cloudSnapshots = [];
+  const cloudHistory: CloudHistoryEntry[] = [
+    {
+      startedAt: dayOffset(0, 3, 30),
+      endedAt: dayOffset(0, 3, 30) + 6,
+      result: "failed" as const,
+      bytesAdded: null,
+      error: "Key expired (401): application key rejected by Backblaze B2",
+    },
+  ];
+  for (let d = 1; d < 10; d++) {
+    const ts = dayOffset(d, 3, 30);
+    cloudSnapshots.push({
+      id: `b2snap0${d}a9c4e1`,
+      time: new Date(ts * 1000).toISOString(),
+      host: "tower",
+    });
+    cloudHistory.push({
+      startedAt: ts,
+      endedAt: ts + 420,
+      result: "success" as const,
+      bytesAdded: 1_450_000_000 + d * 210_000_000,
+      error: null,
+    });
+  }
+
+  // Replication outgoing history + incoming verified points
+  const replHistory = [];
+  const replicaPoints = [];
+  for (let d = 0; d < 10; d++) {
+    const at = dayOffset(d, 4, 18);
+    replHistory.push({
+      at,
+      result: "success" as const,
+      bytes: 2_300_000_000 + d * 180_000_000,
+      error: null,
+    });
+    replicaPoints.push({
+      id: `rp-${d}`,
+      created: at,
+      guid: `guid-cabin-${d}`,
+    });
+  }
+
+  const yesterdayKey = dayKey((nowSec - DAY) * 1000);
+  const todayKey = dayKey(nowSec * 1000);
+
+  return {
+    nowSec,
+    datasetSnapshots: {
+      "tank/photos": photoSnaps,
+      "tank/media": docSnaps,
+    },
+    smartFolders: [],
+    appInventory: {
+      customPools: {},
+      items: apps.map((a) => a.item),
+      targets: ["tank/app-backups"],
+      pools: ["tank"],
+      settings: {
+        schedules: {
+          "app:immich": { target: "tank/app-backups", daily: 7, weekly: 4, hour: 3 },
+          "app:nextcloud": { target: "tank/app-backups", daily: 7, weekly: 4, hour: 3 },
+          "app:home-assistant": { target: "tank/app-backups", daily: 7, weekly: 4, hour: 3 },
+        },
+        last: {
+          "app:immich": { at: dayOffset(0, 3, 1), status: "complete", history: appHistories["app:immich"] },
+          "app:nextcloud": { at: dayOffset(0, 3, 5), status: "complete", history: appHistories["app:nextcloud"] },
+          "app:home-assistant": {
+            at: dayOffset(0, 3, 9),
+            status: "complete",
+            history: appHistories["app:home-assistant"],
+          },
+        },
+      },
+    },
+    appPoints,
+    appNames: {
+      immich: "Immich",
+      nextcloud: "Nextcloud",
+      "home-assistant": "Home Assistant",
+    },
+    cloudStatus: {
+      plan: {
+        kind: "s3",
+        endpoint: "https://s3.us-west-004.backblazeb2.com/home-tower-vault",
+        region: "us-west-004",
+        policy: {
+          sources: ["config", "share:photos", "share:media", "app:immich"],
+          keep: 14,
+          limit: 0,
+          hour: 3,
+        },
+      },
+      last: dayOffset(1, 3, 30),
+      due: dayOffset(-1, 3, 0),
+      repositoryBytes: 1_120_000_000_000,
+      history: cloudHistory,
+      job: {
+        id: "cloud-job-fail",
+        action: "backup",
+        done: true,
+        bytes: 0,
+        total: 0,
+        phase: "error",
+        error: "Key expired (401): application key rejected by Backblaze B2",
+      },
+    },
+    cloudSnapshots,
+    cloudSources: [
+      { id: "share:photos", path: "/srv/pools/tank/photos", writable: true },
+      { id: "share:media", path: "/srv/pools/tank/media", writable: true },
+      { id: "app:immich", path: "/srv/pools/tank/apps/immich", writable: false },
+    ],
+    replication: {
+      jobs: [
+        {
+          id: "repl-cabin-1",
+          peer: "peer-cabin",
+          source: { dataset: "tank/photos", raw: true },
+          enabled: true,
+          status: "Up to date",
+          cron: "18 4 * * *",
+          zone: "UTC",
+          lastSuccess: dayOffset(0, 4, 18),
+          nextRun: dayOffset(-1, 4, 18),
+          missed: null,
+          pinned: 14,
+          retiring: 0,
+          fencePending: false,
+          history: replHistory,
+        },
+      ],
+      targets: [
+        {
+          id: "target-cabin-1",
+          peer: "peer-cabin",
+          pool: "tank",
+          dataset: "cabin/documents",
+          quota: 256 * 1024 ** 3,
+          points: replicaPoints,
+          enabled: true,
+          raw: true,
+          partial: false,
+          expires: null,
+          cleanup: false,
+        },
+      ],
+    },
+    peers: [
+      {
+        id: "peer-cabin",
+        name: "cabin-nas",
+        host: "cabin-nas.local",
+        port: 8443,
+        linkedBy: "anna",
+        linkedAt: nowSec - 30 * DAY,
+        lastSeen: nowSec - 120,
+        state: "online",
+      } as BackupsDemoData["peers"][number],
+    ],
+    selectedDayKey: variant === "day" || variant === "restore" ? yesterdayKey : todayKey,
+    openRestore:
+      variant === "restore"
+        ? {
+            kind: "cloud",
+            cloudSnapshotId: cloudSnapshots[0].id,
+            dayLabel: "Yesterday",
+          }
+        : null,
+    openFixExpanded: variant === "fix",
+    demoLocalEntries: [
+      { name: "Summer-Trip", kind: "folder", size: 0, modified: nowSec - 4 * DAY },
+      { name: "Family-Videos", kind: "folder", size: 0, modified: nowSec - 12 * DAY },
+      { name: "Album-Index.pdf", kind: "file", size: 4_300_000, modified: nowSec - 2 * DAY },
+    ],
+    demoCloudEntries: [
+      { path: "/srv/pools/tank/photos/Summer-Trip", type: "dir", size: 0 },
+      { path: "/srv/pools/tank/photos/Family-Videos", type: "dir", size: 0 },
+      { path: "/srv/pools/tank/photos/Album-Index.pdf", type: "file", size: 4_300_000 },
+    ],
+  };
+}

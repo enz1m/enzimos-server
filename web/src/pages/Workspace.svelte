@@ -2,7 +2,7 @@
   import { untrack } from "svelte";
   // The administrator pages that need the storage overview or the account
   // list, loaded when shown and again after every change.
-  import { api, ApiFailure } from "../lib/api/client";
+  import { api, ApiFailure, type FileSnapshot } from "../lib/api/client";
   import type { Account } from "../lib/api/generated/Account";
   import type { Snapshot } from "../lib/api/generated/Snapshot";
   import type { StorageOverview } from "../lib/api/generated/StorageOverview";
@@ -12,7 +12,7 @@
   import Import from "./storage/Import.svelte";
   import Pools from "./storage/Pools.svelte";
   import Shares from "./storage/Shares.svelte";
-  import Snapshots from "./storage/Snapshots.svelte";
+  import Backups, { type BackupsDemoData } from "./Backups.svelte";
   import Settings from "./Settings.svelte";
   import Apps from "./apps/Apps.svelte";
   import type { AppsOverview } from "../lib/api/generated/AppsOverview";
@@ -46,13 +46,14 @@
     poolTab = $bindable("pools"),
     poolPreview,
     diskPreview,
+    backupsDemo,
   }: {
     page: string;
     account: Account;
     server: string;
     loadStorage?: () => Promise<StorageOverview>;
     loadAccounts?: () => Promise<Account[]>;
-    browse?: (share:string,snapshot:Snapshot)=>void;
+    browse?: (share: string, snapshot: FileSnapshot) => void;
     loadSnapshots?: (dataset: string) => Promise<Snapshot[]>;
     loadSettings?: () => Promise<ServerSettings>;
     loadApps?: (refresh?: boolean) => Promise<AppsOverview>;
@@ -75,6 +76,8 @@
     poolPreview?: string;
     /** Opens a disk's details at once (screenshots). */
     diskPreview?: string;
+    /** Optional fixture data for screenshots/demo mode. */
+    backupsDemo?: BackupsDemoData;
   } = $props();
   const me = $derived(account.name);
 
@@ -163,8 +166,8 @@
   <Shares openPools={onnavigate?()=>{poolTab="pools";onnavigate?.("pools")}:undefined} {storage} {accounts} {server} onchanged={refresh} open={openShare} />
 {:else if page === "import"}
   <Import {storage} account={me} onchanged={refresh} />
-{:else if page === "snapshots"}
-  <Snapshots {browse} {storage} onchanged={refresh} {loadSnapshots} />
+{:else if page === "snapshots" || page === "backups"}
+  <Backups {browse} {storage} onchanged={refresh} {loadSnapshots} demoData={backupsDemo} />
 {/if}
 
 <style>

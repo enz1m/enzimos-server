@@ -1,0 +1,888 @@
+import type { SnapshotWithSize } from "../api/client";
+import type { Peer } from "../api/generated/Peer";
+import type { StorageOverview } from "../api/generated/StorageOverview";
+import type { Source } from "../settings/cloudRestore";
+import type { Folder } from "../storage/smart";
+
+function formatBytes(n: number): string {
+  if (n < 1000) return `${n} B`;
+  const units = ["KB", "MB", "GB", "TB", "PB"];
+  let v = n;
+  let i = -1;
+  while (v >= 1000 && i < units.length - 1) {
+    v /= 1000;
+    i++;
+  }
+  return `${v >= 10 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
+}
+
+export type RunResult = "success" | "failed" | "cancelled";
+
+export type CloudPolicy = {
+  sources: string[];
+  limit: number;
+  keep: number;
+  hour: number | null;
+};
+
+export type CloudSnapshot = {
+  id: string;
+  time: string;
+  host: string;
+};
+
+export type CloudEntry = {
+  path: string;
+  type: "file" | "dir";
+  size: number;
+};
+
+export type CloudJob = {
+  id: string;
+  action: string;
+  done: boolean;
+  bytes: number;
+  total: number;
+  phase: string;
+  error?: string;
+  data?: CloudSnapshot[] | CloudEntry[] | { restored: string };
+};
+
+export type CloudHistoryEntry = {
+  startedAt: number;
+  endedAt: number;
+  result: RunResult;
+  bytesAdded: number | null;
+  error: string | null;
+};
+
+export type CloudStatus = {
+  plan?: { kind: string; endpoint: string; region?: string; policy: CloudPolicy };
+  last?: number;
+  due?: number;
+  job?: CloudJob;
+  history?: CloudHistoryEntry[];
+  repositoryBytes?: number | null;
+};
+
+export type AppBackupSchedule = {
+  target: string;
+  daily: number;
+  weekly: number;
+  hour: number;
+};
+
+export type AppBackupHistoryEntry = {
+  at: number;
+  action: "backup" | "restore";
+  result: RunResult;
+};
+
+export type AppBackupLast = {
+  at: number;
+  status: string;
+  history?: AppBackupHistoryEntry[];
+};
+
+export type AppBackupInventory = {
+  customPools: Record<string, string>;
+  items: string[];
+  targets: string[];
+  pools: string[];
+  settings: {
+    schedules: Record<string, AppBackupSchedule>;
+    last: Record<string, AppBackupLast>;
+  };
+};
+
+export type AppBackupPoint = {
+  id: string;
+  item: string;
+  at: number;
+  scheduled: boolean;
+  bytes?: number | null;
+  /** Target dataset this archive lives on (attached when loading across all targets). */
+  target?: string;
+};
+
+export type AppBackupJob = {
+  id: string;
+  item: string;
+  phase: string;
+  bytes: number;
+  done: boolean;
+};
+
+export type ReplicationRef = { id: string; peer: string };
+
+export type ReplicationHistoryEntry = {
+  at: number;
+  result: RunResult;
+  bytes: number | null;
+  error: string | null;
+};
+
+export type ReplicationJob = ReplicationRef & {
+  source: { dataset: string; raw: boolean };
+  enabled: boolean;
+  status: string;
+  cron: string;
+  zone: string;
+  lastSuccess: number | null;
+  nextRun: number;
+  missed: number | null;
+  pinned: number;
+  retiring: number;
+  fencePending: boolean;
+  history?: ReplicationHistoryEntry[];
+};
+
+export type ReplicationPoint = { id: string; created: number; guid: string };
+
+export type ReplicationTarget = ReplicationRef & {
+  pool: string;
+  dataset: string;
+  quota: number;
+  points: ReplicationPoint[];
+  enabled: boolean;
+  raw: boolean;
+  partial: boolean;
+  expires: number | null;
+  cleanup: boolean;
+};
+
+export type ReplicationInventory = {
+  jobs: ReplicationJob[];
+  targets: ReplicationTarget[];
+};
+
+export type SmartFolderSnapshots = {
+  pool: string;
+  folder: Folder;
+  share: string;
+  label: string;
+  busy: boolean;
+  accessible: boolean;
+};
+
+export type DestinationKind = "snapshots" | "apps" | "replication" | "cloud";
+
+export type DayEntry = {
+  id: string;
+  kind: DestinationKind;
+  destinationLabel: string;
+  title: string;
+  detail: string;
+  at: number;
+  status: "ok" | "failed";
+  count: number;
+  restorable: boolean;
+  sizeBytes?: number | null;
+  /** Optional identifiers used to pre-select the restore dialog. */
+  dataset?: string;
+  share?: string;
+  snapshotName?: string;
+  appPointId?: string;
+  appTarget?: string;
+  cloudSnapshotId?: string;
+  replicationTargetId?: string;
+  replicationPointId?: string;
+};
+
+export type TimelineDay = {
+  /** YYYY-MM-DD in local time. */
+  key: string;
+  /** Midnight local epoch ms. */
+  startMs: number;
+  label: string;
+  shortLabel: string;
+  isToday: boolean;
+  layers: Record<DestinationKind, "none" | "ok" | "failed">;
+  entries: DayEntry[];
+  hasFailure: boolean;
+  totalPoints: number;
+};
+
+export type BackupsInput = {
+  nowSec: number;
+  days?: number;
+  storage: StorageOverview | null;
+  datasetSnapshots: Record<string, SnapshotWithSize[]>;
+  smartFolders: SmartFolderSnapshots[];
+  appInventory: AppBackupInventory | null;
+  appPoints: AppBackupPoint[];
+  appNames: Record<string, string>;
+  cloudStatus: CloudStatus | null;
+  cloudSnapshots: CloudSnapshot[];
+  cloudSources: Source[];
+  replication: ReplicationInventory | null;
+  peers: Peer[];
+  loadErrors?: Partial<Record<DestinationKind, string>>;
+};
+
+export type HealthSummary = {
+  healthy: number;
+  issues: number;
+  total: number;
+  cloudFailed: boolean;
+  cloudAuthError: boolean;
+  cloudErrorMessage: string;
+  failedAppItems: string[];
+  failedReplicationJobs: ReplicationJob[];
+};
+
+/** Returns YYYY-MM-DD in local timezone. */
+export function dayKey(ms: number): string {
+  const d = new Date(ms);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+export function formatShortTime(epochSec: number): string {
+  return new Date(epochSec * 1000).toLocaleTimeString(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+}
+
+function sizeSuffix(n?: number | null): string {
+  return n !== null && n !== undefined ? ` · ${formatBytes(n)}` : "";
+}
+
+export function formatDayLabel(ms: number, todayKey: string): { label: string; shortLabel: string; isToday: boolean } {
+  const key = dayKey(ms);
+  if (key === todayKey) {
+    return { label: "Today", shortLabel: "Today", isToday: true };
+  }
+  const d = new Date(ms);
+  const shortLabel = d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  const label = d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+  return { label, shortLabel, isToday: false };
+}
+
+/** Converts a 5-field cron expression into a calm human-readable schedule. */
+export function describeCron(cron: string): string {
+  const parts = cron.trim().split(/\s+/);
+  if (parts.length !== 5) return cron;
+  const [min, hour, dom, mon, dow] = parts;
+  const pad = (n: string) => n.padStart(2, "0");
+  if (/^\d+$/.test(min) && hour === "*" && dom === "*" && mon === "*" && dow === "*") {
+    return min === "0" ? "Hourly" : `Hourly at :${pad(min)}`;
+  }
+  if (/^\d+$/.test(min) && /^\d+$/.test(hour) && dom === "*" && mon === "*" && dow === "*") {
+    return `Daily ${pad(hour)}:${pad(min)}`;
+  }
+  if (/^\d+$/.test(min) && /^\d+$/.test(hour) && dom === "*" && mon === "*" && /^[0-7]$/.test(dow)) {
+    const names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    return `Weekly ${names[Number(dow)]} ${pad(hour)}:${pad(min)}`;
+  }
+  return cron;
+}
+
+/** Classifies whether a cloud backup error looks like an expired/invalid key or auth failure. */
+export function isCloudAuthError(error?: string | null): boolean {
+  if (!error) return false;
+  return /\b(401|403|unauthorized|forbidden|invalidaccesskeyid|signaturedoesnotmatch|expired|auth|credential|access denied|permission denied|application key|publickey)\b/i.test(
+    error,
+  );
+}
+
+/** Extracts a short provider label from a cloud endpoint URL. */
+export function cloudProviderLabel(plan?: { kind: string; endpoint: string }): string {
+  if (!plan) return "Cloud backup";
+  if (plan.kind === "sftp") return "SFTP backup";
+  const ep = plan.endpoint.toLowerCase();
+  if (ep.includes("backblazeb2") || ep.startsWith("b2:") || ep.includes("b2.")) return "Backblaze B2";
+  if (ep.includes("r2.cloudflarestorage")) return "Cloudflare R2";
+  if (ep.includes("amazonaws.com") || ep.startsWith("s3:")) return "Amazon S3";
+  if (ep.includes("wasabisys")) return "Wasabi";
+  return "S3 backup";
+}
+
+export function appDisplayName(item: string, appNames: Record<string, string>): string {
+  const [kind, id] = item.split(":");
+  if (kind === "app") return appNames[id] ?? id;
+  if (kind === "vm") return `${id} (VM)`;
+  return id || item;
+}
+
+/** Detects failed or interrupted replication jobs from structured history or status text. */
+export function isReplicationJobFailing(job: ReplicationJob): boolean {
+  if (!job.enabled) return false;
+  const latestRun = job.history?.[0];
+  if (latestRun) {
+    if (latestRun.result === "failed") return true;
+    if (latestRun.result === "success") return false;
+  }
+  const s = job.status.toLowerCase();
+  return (
+    s.includes("interrupted") ||
+    s.includes("fail") ||
+    s.includes("error") ||
+    s.includes("refused") ||
+    s.includes("denied") ||
+    s.includes("unreachable") ||
+    s.includes("stalled")
+  );
+}
+
+export function computeHealth(input: BackupsInput): HealthSummary {
+  const errs = input.loadErrors ?? {};
+
+  const hasDatasets =
+    (input.storage?.pools.filter((p) => p.kind !== "array").flatMap((p) => p.datasets).length ?? 0) > 0 ||
+    input.smartFolders.length > 0;
+
+  const hasAppSchedules =
+    Object.keys(input.appInventory?.settings.schedules ?? {}).length > 0 || input.appPoints.length > 0;
+
+  const hasReplication =
+    (input.replication?.jobs.length ?? 0) > 0 || (input.replication?.targets.length ?? 0) > 0;
+
+  const hasCloud = !!input.cloudStatus?.plan;
+
+  const latestCloudRun = input.cloudStatus?.history?.[0];
+  const jobError = input.cloudStatus?.job?.done ? (input.cloudStatus.job.error ?? "") : "";
+  const cloudErrorMessage =
+    jobError && jobError !== "Cancelled"
+      ? jobError
+      : latestCloudRun?.result === "failed"
+        ? (latestCloudRun.error ?? "Cloud backup failed")
+        : "";
+  const cloudFailed = hasCloud && !!cloudErrorMessage;
+  const cloudAuthError = cloudFailed && isCloudAuthError(cloudErrorMessage);
+
+  const failedAppItems = Object.entries(input.appInventory?.settings.last ?? {})
+    .filter(([, last]) => {
+      const latestBackup = last.history?.find((h) => h.action === "backup");
+      if (latestBackup) return latestBackup.result === "failed";
+      return !!last.status && last.status !== "complete";
+    })
+    .map(([item]) => item);
+
+  const failedReplicationJobs = (input.replication?.jobs ?? []).filter(isReplicationJobFailing);
+
+  let healthy = 0;
+  let issues = 0;
+
+  if (errs.snapshots) issues++;
+  else if (hasDatasets) healthy++;
+
+  if (errs.apps) issues++;
+  else if (hasAppSchedules) {
+    if (failedAppItems.length > 0) issues++;
+    else healthy++;
+  }
+
+  if (errs.replication) issues++;
+  else if (hasReplication) {
+    if (failedReplicationJobs.length > 0) issues++;
+    else healthy++;
+  }
+
+  if (errs.cloud) issues++;
+  else if (hasCloud) {
+    if (cloudFailed) issues++;
+    else healthy++;
+  }
+
+  return {
+    healthy,
+    issues,
+    total: healthy + issues,
+    cloudFailed,
+    cloudAuthError,
+    cloudErrorMessage,
+    failedAppItems,
+    failedReplicationJobs,
+  };
+}
+
+/**
+ * Builds the chronological recovery timeline across the last `days` days (oldest → newest).
+ */
+export function buildTimeline(input: BackupsInput): TimelineDay[] {
+  const count = input.days ?? 10;
+  const nowMs = input.nowSec * 1000;
+  const today = new Date(nowMs);
+  today.setHours(0, 0, 0, 0);
+  const todayKey = dayKey(today.getTime());
+
+  const dayMap = new Map<string, TimelineDay>();
+  const ordered: TimelineDay[] = [];
+
+  for (let i = count - 1; i >= 0; i--) {
+    const d = new Date(today.getTime());
+    d.setDate(d.getDate() - i);
+    const startMs = d.getTime();
+    const key = dayKey(startMs);
+    const { label, shortLabel, isToday } = formatDayLabel(startMs, todayKey);
+    const item: TimelineDay = {
+      key,
+      startMs,
+      label,
+      shortLabel,
+      isToday,
+      layers: { snapshots: "none", apps: "none", replication: "none", cloud: "none" },
+      entries: [],
+      hasFailure: false,
+      totalPoints: 0,
+    };
+    dayMap.set(key, item);
+    ordered.push(item);
+  }
+
+  const shareByDataset = new Map<string, string>();
+  for (const s of input.storage?.shares ?? []) {
+    if (s.source) shareByDataset.set(s.source, s.name);
+  }
+
+  // 1. Local dataset snapshots — grouped by dataset per day
+  for (const [dataset, snaps] of Object.entries(input.datasetSnapshots)) {
+    const perDay = new Map<string, SnapshotWithSize[]>();
+    for (const snap of snaps) {
+      const k = dayKey(snap.createdAt * 1000);
+      if (!dayMap.has(k)) continue;
+      const list = perDay.get(k) ?? [];
+      list.push(snap);
+      perDay.set(k, list);
+    }
+    const shareName = shareByDataset.get(dataset);
+    const displayName = shareName ?? dataset.split("/").pop() ?? dataset;
+    for (const [k, list] of perDay) {
+      list.sort((a, b) => b.createdAt - a.createdAt);
+      const latest = list[0];
+      const day = dayMap.get(k)!;
+      day.layers.snapshots = "ok";
+      day.totalPoints += list.length;
+      const refSize = latest.referencedBytes ?? null;
+      day.entries.push({
+        id: `snap:${dataset}:${k}`,
+        kind: "snapshots",
+        destinationLabel: "Local snapshots",
+        title: displayName,
+        detail:
+          (list.length > 1
+            ? `${list.length} snapshots · latest ${formatShortTime(latest.createdAt)}`
+            : `${latest.automatic ? "Automatic" : "Manual"} snapshot · ${formatShortTime(latest.createdAt)}`) +
+          sizeSuffix(refSize),
+        at: latest.createdAt,
+        status: "ok",
+        count: list.length,
+        restorable: !!shareName,
+        sizeBytes: refSize,
+        dataset,
+        share: shareName,
+        snapshotName: latest.name,
+      });
+    }
+  }
+
+  // 1b. Smart pool folder snapshots
+  for (const sf of input.smartFolders) {
+    const perDay = new Map<string, { name: string; createdAt: number }[]>();
+    for (const snap of sf.folder.history ?? []) {
+      const k = dayKey(snap.createdAt * 1000);
+      if (!dayMap.has(k)) continue;
+      const list = perDay.get(k) ?? [];
+      list.push(snap);
+      perDay.set(k, list);
+    }
+    for (const [k, list] of perDay) {
+      list.sort((a, b) => b.createdAt - a.createdAt);
+      const latest = list[0];
+      const day = dayMap.get(k)!;
+      day.layers.snapshots = "ok";
+      day.totalPoints += list.length;
+      day.entries.push({
+        id: `smart:${sf.folder.id}:${k}`,
+        kind: "snapshots",
+        destinationLabel: "Local snapshots",
+        title: sf.folder.name,
+        detail:
+          list.length > 1
+            ? `${list.length} snapshots · latest ${formatShortTime(latest.createdAt)}`
+            : `Smart folder snapshot · ${formatShortTime(latest.createdAt)}`,
+        at: latest.createdAt,
+        status: "ok",
+        count: list.length,
+        restorable: sf.accessible,
+        share: sf.share,
+        snapshotName: latest.name,
+      });
+    }
+  }
+
+  // 2. App Vault archive points (with archive sizes)
+  const appsPerDay = new Map<string, Map<string, AppBackupPoint[]>>();
+  for (const pt of input.appPoints) {
+    const k = dayKey(pt.at * 1000);
+    if (!dayMap.has(k)) continue;
+    let byItem = appsPerDay.get(k);
+    if (!byItem) {
+      byItem = new Map();
+      appsPerDay.set(k, byItem);
+    }
+    const list = byItem.get(pt.item) ?? [];
+    list.push(pt);
+    byItem.set(pt.item, list);
+  }
+  for (const [k, byItem] of appsPerDay) {
+    const day = dayMap.get(k)!;
+    if (day.layers.apps !== "failed") day.layers.apps = "ok";
+    for (const [item, list] of byItem) {
+      list.sort((a, b) => b.at - a.at);
+      const latest = list[0];
+      day.totalPoints += list.length;
+      day.entries.push({
+        id: `app:${item}:${k}`,
+        kind: "apps",
+        destinationLabel: "App Vault",
+        title: appDisplayName(item, input.appNames),
+        detail:
+          (list.length > 1
+            ? `${list.length} archives · latest ${formatShortTime(latest.at)}`
+            : `${latest.scheduled ? "Scheduled" : "Manual"} archive · ${formatShortTime(latest.at)}`) +
+          sizeSuffix(latest.bytes),
+        at: latest.at,
+        status: "ok",
+        count: list.length,
+        restorable: true,
+        sizeBytes: latest.bytes ?? null,
+        appPointId: latest.id,
+        appTarget: latest.target,
+      });
+    }
+  }
+
+  // 2b. App Vault multi-day run history (failures + backup attempts without surviving archives)
+  for (const [item, last] of Object.entries(input.appInventory?.settings.last ?? {})) {
+    const runs = last.history ?? [];
+    if (runs.length > 0) {
+      const seenFailDay = new Set<string>();
+      for (const run of runs) {
+        if (run.action !== "backup" || run.result === "cancelled") continue;
+        const k = dayKey(run.at * 1000);
+        const day = dayMap.get(k);
+        if (!day) continue;
+        if (run.result === "failed") {
+          if (seenFailDay.has(k)) continue;
+          seenFailDay.add(k);
+          day.layers.apps = "failed";
+          day.hasFailure = true;
+          day.entries.push({
+            id: `app-fail:${item}:${k}`,
+            kind: "apps",
+            destinationLabel: "App Vault",
+            title: appDisplayName(item, input.appNames),
+            detail: `Backup failed · ${formatShortTime(run.at)}`,
+            at: run.at,
+            status: "failed",
+            count: 1,
+            restorable: false,
+          });
+        }
+      }
+    } else if (last.status && last.status !== "complete") {
+      const k = dayKey(last.at * 1000);
+      const day = dayMap.get(k);
+      if (day) {
+        day.layers.apps = "failed";
+        day.hasFailure = true;
+        day.entries.push({
+          id: `app-fail:${item}:${k}`,
+          kind: "apps",
+          destinationLabel: "App Vault",
+          title: appDisplayName(item, input.appNames),
+          detail: `Backup failed (${last.status}) · ${formatShortTime(last.at)}`,
+          at: last.at,
+          status: "failed",
+          count: 1,
+          restorable: false,
+        });
+      }
+    }
+  }
+
+  // 3. Replication (outgoing multi-day job history + incoming targets)
+  const peerName = (id: string) => input.peers.find((p) => p.id === id)?.name ?? "Linked server";
+  for (const job of input.replication?.jobs ?? []) {
+    const runs = job.history ?? [];
+    if (runs.length > 0) {
+      const byDay = new Map<string, ReplicationHistoryEntry[]>();
+      for (const run of runs) {
+        if (run.result === "cancelled") continue;
+        const k = dayKey(run.at * 1000);
+        if (!dayMap.has(k)) continue;
+        const list = byDay.get(k) ?? [];
+        list.push(run);
+        byDay.set(k, list);
+      }
+      for (const [k, list] of byDay) {
+        list.sort((a, b) => b.at - a.at);
+        const latest = list[0];
+        const day = dayMap.get(k)!;
+        const dsTitle = job.source.dataset.split("/").pop() ?? job.source.dataset;
+        if (latest.result === "failed") {
+          day.layers.replication = "failed";
+          day.hasFailure = true;
+          day.entries.push({
+            id: `repl-fail:${job.id}:${k}`,
+            kind: "replication",
+            destinationLabel: `${peerName(job.peer)} (Replica)`,
+            title: dsTitle,
+            detail: `${latest.error || "Replication failed"} · ${formatShortTime(latest.at)}`,
+            at: latest.at,
+            status: "failed",
+            count: 1,
+            restorable: false,
+          });
+        } else {
+          if (day.layers.replication !== "failed") day.layers.replication = "ok";
+          day.totalPoints += list.filter((r) => r.result === "success").length;
+          day.entries.push({
+            id: `repl-job:${job.id}:${k}`,
+            kind: "replication",
+            destinationLabel: `${peerName(job.peer)} (Replica)`,
+            title: dsTitle,
+            detail: `Synced to ${peerName(job.peer)} · ${formatShortTime(latest.at)}${sizeSuffix(latest.bytes)}`,
+            at: latest.at,
+            status: "ok",
+            count: list.length,
+            restorable: false,
+            sizeBytes: latest.bytes,
+          });
+        }
+      }
+    } else {
+      if (job.lastSuccess) {
+        const k = dayKey(job.lastSuccess * 1000);
+        const day = dayMap.get(k);
+        if (day) {
+          if (day.layers.replication !== "failed") day.layers.replication = "ok";
+          day.totalPoints += 1;
+          day.entries.push({
+            id: `repl-job:${job.id}:${k}`,
+            kind: "replication",
+            destinationLabel: `${peerName(job.peer)} (Replica)`,
+            title: job.source.dataset.split("/").pop() ?? job.source.dataset,
+            detail: `Synced to ${peerName(job.peer)} · ${formatShortTime(job.lastSuccess)}`,
+            at: job.lastSuccess,
+            status: "ok",
+            count: 1,
+            restorable: false,
+          });
+        }
+      }
+      if (isReplicationJobFailing(job)) {
+        const failAt = job.missed ?? input.nowSec;
+        const k = dayKey(failAt * 1000);
+        const day = dayMap.get(k) ?? ordered[ordered.length - 1];
+        if (day) {
+          day.layers.replication = "failed";
+          day.hasFailure = true;
+          day.entries.push({
+            id: `repl-fail:${job.id}:${day.key}`,
+            kind: "replication",
+            destinationLabel: `${peerName(job.peer)} (Replica)`,
+            title: job.source.dataset.split("/").pop() ?? job.source.dataset,
+            detail: job.status,
+            at: failAt,
+            status: "failed",
+            count: 1,
+            restorable: false,
+          });
+        }
+      }
+    }
+  }
+  for (const target of input.replication?.targets ?? []) {
+    const perDay = new Map<string, ReplicationPoint[]>();
+    for (const pt of target.points) {
+      const k = dayKey(pt.created * 1000);
+      if (!dayMap.has(k)) continue;
+      const list = perDay.get(k) ?? [];
+      list.push(pt);
+      perDay.set(k, list);
+    }
+    for (const [k, list] of perDay) {
+      list.sort((a, b) => b.created - a.created);
+      const latest = list[0];
+      const day = dayMap.get(k)!;
+      if (day.layers.replication !== "failed") day.layers.replication = "ok";
+      day.totalPoints += list.length;
+      day.entries.push({
+        id: `repl-target:${target.id}:${k}`,
+        kind: "replication",
+        destinationLabel: `${peerName(target.peer)} (Incoming)`,
+        title: target.dataset.split("/").pop() ?? target.dataset,
+        detail: `${list.length} verified ${list.length === 1 ? "point" : "points"} · ${formatShortTime(latest.created)}`,
+        at: latest.created,
+        status: "ok",
+        count: list.length,
+        restorable: true,
+        replicationTargetId: target.id,
+        replicationPointId: latest.id,
+      });
+    }
+  }
+
+  // 4. Cloud backup: prefer structured multi-day history[], enriched with loaded cloudSnapshots
+  const cloudLabel = cloudProviderLabel(input.cloudStatus?.plan);
+  const sourceLabels = (input.cloudStatus?.plan?.policy.sources ?? []).map((id) => {
+    if (id === "config") return "Settings";
+    if (id.startsWith("share:")) return id.slice(6);
+    if (id.startsWith("app:")) return input.appNames[id.slice(4)] ?? id.slice(4);
+    if (id.startsWith("smart:")) {
+      const src = input.cloudSources.find((s) => s.id === id);
+      return src ? src.path.split("/").pop() || src.path : id.slice(6);
+    }
+    return id;
+  });
+  const sourceSummary =
+    sourceLabels.length > 0
+      ? sourceLabels.slice(0, 3).join(", ") + (sourceLabels.length > 3 ? ` +${sourceLabels.length - 3}` : "")
+      : "Encrypted backup";
+
+  const cloudSnapByDay = new Map<string, CloudSnapshot>();
+  for (const snap of input.cloudSnapshots) {
+    const ms = Date.parse(snap.time);
+    if (Number.isNaN(ms)) continue;
+    const k = dayKey(ms);
+    if (!cloudSnapByDay.has(k)) cloudSnapByDay.set(k, snap);
+  }
+
+  const cloudHistory = input.cloudStatus?.history ?? [];
+  if (input.cloudStatus?.plan && cloudHistory.length > 0) {
+    const byDay = new Map<string, CloudHistoryEntry[]>();
+    for (const run of cloudHistory) {
+      if (run.result === "cancelled") continue;
+      const k = dayKey(run.endedAt * 1000);
+      if (!dayMap.has(k)) continue;
+      const list = byDay.get(k) ?? [];
+      list.push(run);
+      byDay.set(k, list);
+    }
+    for (const [k, list] of byDay) {
+      list.sort((a, b) => b.endedAt - a.endedAt);
+      const latest = list[0];
+      const day = dayMap.get(k)!;
+      if (latest.result === "failed") {
+        day.layers.cloud = "failed";
+        day.hasFailure = true;
+        day.entries.unshift({
+          id: `cloud-fail:${k}`,
+          kind: "cloud",
+          destinationLabel: cloudLabel,
+          title: `${cloudLabel} backup failed`,
+          detail: `${latest.error || "Off-site backup failed"} · ${formatShortTime(latest.endedAt)}`,
+          at: latest.endedAt,
+          status: "failed",
+          count: 1,
+          restorable: false,
+        });
+      } else {
+        day.layers.cloud = "ok";
+        day.totalPoints += list.filter((r) => r.result === "success").length;
+        const added = latest.bytesAdded !== null && latest.bytesAdded !== undefined ? ` · +${formatBytes(latest.bytesAdded)}` : "";
+        day.entries.push({
+          id: `cloud:${k}`,
+          kind: "cloud",
+          destinationLabel: cloudLabel,
+          title: sourceSummary,
+          detail: `Encrypted off-site backup · ${formatShortTime(latest.endedAt)}${added}`,
+          at: latest.endedAt,
+          status: "ok",
+          count: list.length,
+          restorable: true,
+          sizeBytes: latest.bytesAdded,
+          cloudSnapshotId: cloudSnapByDay.get(k)?.id,
+        });
+      }
+    }
+  } else if (input.cloudStatus?.plan) {
+    // Fallback if history[] is empty (e.g. fresh upgrade before first run)
+    for (const [k, snap] of cloudSnapByDay) {
+      const day = dayMap.get(k);
+      if (!day) continue;
+      const atSec = Math.floor(Date.parse(snap.time) / 1000);
+      day.layers.cloud = "ok";
+      day.totalPoints += 1;
+      day.entries.push({
+        id: `cloud:${k}`,
+        kind: "cloud",
+        destinationLabel: cloudLabel,
+        title: sourceSummary,
+        detail: `Encrypted off-site snapshot · ${formatShortTime(atSec)}`,
+        at: atSec,
+        status: "ok",
+        count: 1,
+        restorable: true,
+        cloudSnapshotId: snap.id,
+      });
+    }
+    if (input.cloudStatus.last) {
+      const k = dayKey(input.cloudStatus.last * 1000);
+      const day = dayMap.get(k);
+      if (day && day.layers.cloud === "none") {
+        day.layers.cloud = "ok";
+        day.totalPoints += 1;
+        day.entries.push({
+          id: `cloud-last:${k}`,
+          kind: "cloud",
+          destinationLabel: cloudLabel,
+          title: sourceSummary,
+          detail: `Encrypted off-site backup · ${formatShortTime(input.cloudStatus.last)}`,
+          at: input.cloudStatus.last,
+          status: "ok",
+          count: 1,
+          restorable: true,
+        });
+      }
+    }
+    const cloudErr = input.cloudStatus.job?.done ? input.cloudStatus.job.error : undefined;
+    if (cloudErr && cloudErr !== "Cancelled") {
+      const targetDay = ordered[ordered.length - 1];
+      if (targetDay) {
+        targetDay.layers.cloud = "failed";
+        targetDay.hasFailure = true;
+        targetDay.entries.unshift({
+          id: `cloud-fail:${targetDay.key}`,
+          kind: "cloud",
+          destinationLabel: cloudLabel,
+          title: `${cloudLabel} backup failed`,
+          detail: cloudErr,
+          at: input.nowSec,
+          status: "failed",
+          count: 1,
+          restorable: false,
+        });
+      }
+    }
+  }
+
+  // Sort entries within each day: failures first, then most recent
+  for (const day of ordered) {
+    day.entries.sort((a, b) => {
+      if (a.status !== b.status) return a.status === "failed" ? -1 : 1;
+      return b.at - a.at;
+    });
+  }
+
+  return ordered;
+}
+
+/** Picks the best initial day on load: latest day with a failure or latest day with data, else Today. */
+export function defaultSelectedDayKey(days: TimelineDay[]): string {
+  if (!days.length) return "";
+  for (let i = days.length - 1; i >= 0; i--) {
+    if (days[i].hasFailure) return days[i].key;
+  }
+  for (let i = days.length - 1; i >= 0; i--) {
+    if (days[i].totalPoints > 0) return days[i].key;
+  }
+  return days[days.length - 1].key;
+}

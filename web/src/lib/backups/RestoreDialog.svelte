@@ -1,0 +1,1175 @@
+<script lang="ts">
+  import { untrack } from "svelte";
+  import { api, files, type FileEntry, type FileSnapshot, type SnapshotWithSize } from "../api/client";
+  import type { Peer } from "../api/generated/Peer";
+  import type { StorageOverview } from "../api/generated/StorageOverview";
+  import { describe } from "../errors";
+  import { bytes } from "../format";
+  import { restoreChoices, type Source } from "../settings/cloudRestore";
+  import ChangeDialog from "../storage/ChangeDialog.svelte";
+  import { Badge, Button, Dialog, Icon, Segmented, SelectField, TextField, showToast } from "../ui";
+  import {
+    appDisplayName,
+    cloudProviderLabel,
+    type AppBackupInventory,
+    type AppBackupPoint,
+    type CloudEntry,
+    type CloudSnapshot,
+    type CloudStatus,
+    type DestinationKind,
+    type ReplicationInventory,
+    type SmartFolderSnapshots,
+  } from "./model";
+
+  export type RestoreTarget = {
+    kind?: DestinationKind;
+    share?: string;
+    snapshotName?: string;
+    cloudSnapshotId?: string;
+    appPointId?: string;
+    appTarget?: string;
+    replicationTargetId?: string;
+    replicationPointId?: string;
+    dayLabel?: string;
+  };
+
+  let {
+    open = $bindable(false),
+    initial = null,
+    storage,
+    datasetSnapshots,
+    smartFolders,
+    appInventory,
+    appPoints,
+    appNames,
+    cloudStatus,
+    cloudSnapshots = $bindable<CloudSnapshot[]>([]),
+    cloudSources,
+    replication,
+    peers,
+    browseInFiles,
+    onchanged,
+    demoCloudEntries,
+    demoLocalEntries,
+  }: {
+    open: boolean;
+    initial?: RestoreTarget | null;
+    storage: StorageOverview | null;
+    datasetSnapshots: Record<string, SnapshotWithSize[]>;
+    smartFolders: SmartFolderSnapshots[];
+    appInventory: AppBackupInventory | null;
+    appPoints: AppBackupPoint[];
+    appNames: Record<string, string>;
+    cloudStatus: CloudStatus | null;
+    cloudSnapshots?: CloudSnapshot[];
+    cloudSources: Source[];
+    replication: ReplicationInventory | null;
+    peers: Peer[];
+    browseInFiles?: (share: string, snapshot: FileSnapshot) => void;
+    onchanged?: () => void;
+    /** Optional fixture entries for Demo/screenshot mode. */
+    demoCloudEntries?: CloudEntry[];
+    demoLocalEntries?: FileEntry[];
+  } = $props();
+
+  let tab = $state<DestinationKind>("snapshots");
+  let busy = $state(false);
+  let error = $state("");
+  let notice = $state("");
+
+  // --- 1. Local snapshots browser state ---
+  type ShareOption = { value: string; label: string; snapshots: FileSnapshot[] };
+  const shareOptions = $derived.by<ShareOption[]>(() => {
+    const list: ShareOption[] = [];
+    for (const s of storage?.shares ?? []) {
+      const snaps = (datasetSnapshots[s.source] ?? []).map((sn) => ({
+        name: sn.name,
+        createdAt: sn.createdAt,
+      }));
+      if (snaps.length) {
+        list.push({ value: s.name, label: s.name, snapshots: snaps });
+      }
+    }
+    for (const sf of smartFolders) {
+      if (sf.accessible && (sf.folder.history?.length ?? 0) > 0) {
+        list.push({
+          value: sf.share,
+          label: sf.folder.name,
+          snapshots: [...(sf.folder.history ?? [])].reverse(),
+        });
+      }
+    }
+    return list;
+  });
+
+  let localShare = $state("");
+  let localSnap = $state("");
+  let localPath = $state("");
+  let localEntries = $state<FileEntry[]>([]);
+  let localNextCursor = $state<string | null>(null);
+  let localSelected = $state<string[]>([]);
+  let localLoading = $state(false);
+  let localLoadingMore = $state(false);
+  let localReqId = 0;
+
+  let localRestoreJob = $state<{ share: string; id: string; bytes?: number; files?: number } | null>(null);
+
+  const currentShareOption = $derived(shareOptions.find((s) => s.value === localShare));
+  const localSnapOptions = $derived(
+    (currentShareOption?.snapshots ?? []).map((s) => ({
+      value: s.name,
+      label: new Date(s.createdAt * 1000).toLocaleString(undefined, {
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      }),
+    })),
+  );
+
+  async function loadLocalDir(share: string, snap: string, path: string, cursor?: string) {
+    const req = ++localReqId;
+    if (!cursor) {
+      localSelected = [];
+      localNextCursor = null;
+    }
+    if (!share || !snap) {
+      localEntries = [];
+      localLoading = false;
+      localLoadingMore = false;
+      return;
+    }
+    if (demoLocalEntries) {
+      localEntries = demoLocalEntries;
+      localNextCursor = null;
+      return;
+    }
+    if (cursor) localLoadingMore = true;
+    else {
+      localLoading = true;
+      localEntries = [];
+    }
+    error = "";
+    try {
+      const listing = await files.list(share, path, snap, cursor);
+      if (req !== localReqId) return;
+      localEntries = cursor ? [...localEntries, ...listing.entries] : listing.entries;
+      localNextCursor = listing.next ?? null;
+    } catch (e) {
+      if (req !== localReqId) return;
+      error = describe(e);
+      if (!cursor) localEntries = [];
+    } finally {
+      if (req === localReqId) {
+        localLoading = false;
+        localLoadingMore = false;
+      }
+    }
+  }
+
+  async function restoreLocalSelected() {
+    if (!localShare || !localSnap || !localSelected.length || localLoading) return;
+    busy = true;
+    error = "";
+    notice = "";
+    const share = localShare;
+    const paths = localSelected.map((name) => (localPath ? `${localPath}/${name}` : name));
+    try {
+      const res = await files.restore(share, localSnap, paths);
+      localSelected = [];
+      if ("restored" in res) {
+        notice = `Restored ${res.restored.length} ${res.restored.length === 1 ? "item" : "items"}.`;
+        showToast("success", notice);
+        onchanged?.();
+      } else if ("job" in res) {
+        localRestoreJob = { share, id: res.job, bytes: res.bytes, files: res.files };
+        while (open && localRestoreJob && localRestoreJob.id === res.job) {
+          await new Promise((r) => setTimeout(r, 800));
+          const st = await files.restoreStatus(share, res.job);
+          if ("restored" in st) {
+            localRestoreJob = null;
+            notice = `Restored ${st.restored.length} ${st.restored.length === 1 ? "item" : "items"}.`;
+            showToast("success", notice);
+            onchanged?.();
+            break;
+          }
+          localRestoreJob = { share, id: res.job, bytes: st.bytes, files: st.files };
+          if (st.error) {
+            localRestoreJob = null;
+            error = st.error;
+            break;
+          }
+          if (st.done) {
+            localRestoreJob = null;
+            notice = `Restored ${paths.length} ${paths.length === 1 ? "item" : "items"}.`;
+            showToast("success", notice);
+            onchanged?.();
+            break;
+          }
+        }
+      }
+    } catch (e) {
+      localRestoreJob = null;
+      error = describe(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function cancelLocalRestore() {
+    if (!localRestoreJob) return;
+    const current = localRestoreJob;
+    try {
+      await files.cancelRestore(current.share, current.id);
+      localRestoreJob = null;
+      notice = "Restore cancelled.";
+    } catch (e) {
+      error = describe(e);
+    }
+  }
+
+  function toggleLocalSelect(name: string) {
+    if (localSelected.includes(name)) localSelected = localSelected.filter((n) => n !== name);
+    else localSelected = [...localSelected, name];
+  }
+
+  // --- 2. Cloud backup browser & folder/file restore state ---
+  let cloudSnapId = $state("");
+  let cloudFolder = $state("/");
+  let cloudEntries = $state<CloudEntry[]>([]);
+  let cloudChosenPath = $state("");
+  let cloudDest = $state("");
+  let cloudName = $state("");
+  let cloudLoading = $state(false);
+  let loadedCloudKey = "";
+
+  const cloudRestoringFolder = $derived(!!cloudChosenPath && cloudChosenPath === cloudFolder);
+  const cloudChoices = $derived(restoreChoices(cloudChosenPath, cloudSources, cloudRestoringFolder));
+  const cloudInvalidFolder = $derived(
+    cloudRestoringFolder && (!cloudName.trim() || cloudName.includes("/") || cloudName === "." || cloudName === ".."),
+  );
+  const cloudSamePath = $derived(
+    !cloudRestoringFolder && cloudSources.some((s) => s.id === cloudDest && s.path + "/" + cloudName === cloudChosenPath),
+  );
+
+  async function waitForCloudJob(initialStatus: CloudStatus): Promise<{ status: CloudStatus; completed: boolean }> {
+    let cur = initialStatus;
+    while (cur.job && !cur.job.done) {
+      if (!open) return { status: cur, completed: false };
+      await new Promise((r) => setTimeout(r, 1000));
+      cur = await api.cloudBackup<CloudStatus>("status");
+    }
+    return { status: cur, completed: !!cur.job?.done };
+  }
+
+  async function fetchCloudSnapshots() {
+    if (!cloudStatus?.plan || cloudLoading) return;
+    if (demoCloudEntries && cloudSnapshots.length) return;
+    cloudLoading = true;
+    error = "";
+    try {
+      const { status: st, completed } = await waitForCloudJob(await api.cloudBackup<CloudStatus>("snapshots"));
+      if (!completed) return;
+      if (st.job?.error) {
+        error = st.job.error;
+      } else if (Array.isArray(st.job?.data)) {
+        cloudSnapshots = st.job.data as CloudSnapshot[];
+        if (!cloudSnapId && cloudSnapshots.length) {
+          cloudSnapId = cloudSnapshots[0].id;
+          void browseCloud(cloudSnapId, "/");
+        }
+      }
+    } catch (e) {
+      error = describe(e);
+    } finally {
+      cloudLoading = false;
+    }
+  }
+
+  async function browseCloud(id: string, path: string, force = false) {
+    const key = `${id}:${path}`;
+    if (!force && loadedCloudKey === key) return;
+    loadedCloudKey = key;
+    cloudSnapId = id;
+    cloudFolder = path;
+    cloudChosenPath = "";
+    if (demoCloudEntries) {
+      cloudEntries = demoCloudEntries;
+      return;
+    }
+    cloudLoading = true;
+    error = "";
+    try {
+      const { status: st, completed } = await waitForCloudJob(
+        await api.cloudBackup<CloudStatus>("browse", { snapshot: id, path }),
+      );
+      if (!completed) return;
+      if (st.job?.error) {
+        error = st.job.error;
+        cloudEntries = [];
+        loadedCloudKey = "";
+      } else if (Array.isArray(st.job?.data)) {
+        cloudEntries = st.job.data as CloudEntry[];
+      }
+    } catch (e) {
+      error = describe(e);
+      cloudEntries = [];
+      loadedCloudKey = "";
+    } finally {
+      cloudLoading = false;
+    }
+  }
+
+  function chooseCloudItem(path: string) {
+    cloudChosenPath = path;
+    const isFolder = path === cloudFolder;
+    const c = restoreChoices(path, cloudSources, isFolder);
+    cloudDest = c.destination;
+    cloudName = c.name;
+  }
+
+  async function runCloudRestore() {
+    if (!cloudSnapId || !cloudChosenPath || !cloudDest) return;
+    busy = true;
+    error = "";
+    notice = "";
+    try {
+      const { status: st, completed } = await waitForCloudJob(
+        await api.cloudBackup<CloudStatus>("restore", {
+          snapshot: cloudSnapId,
+          path: cloudChosenPath,
+          destination: cloudDest,
+          name: cloudName,
+          folder: cloudRestoringFolder,
+        }),
+      );
+      if (!completed) {
+        notice = "Cloud restore is still running in the background.";
+      } else if (st.job?.error) {
+        error = st.job.error;
+      } else {
+        const restored = (st.job?.data as { restored?: string } | undefined)?.restored ?? cloudName;
+        notice = `Recovered to ${restored}`;
+        showToast("success", notice);
+        cloudChosenPath = "";
+        onchanged?.();
+      }
+    } catch (e) {
+      error = describe(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  let appPointId = $state("");
+  let appTargetPool = $state("");
+  let foreignTarget = $state("");
+  let foreignKey = $state("");
+  let foreignPoints = $state<AppBackupPoint[] | null>(null);
+  let foreignUnreadable = $state(0);
+  let foreignLoading = $state(false);
+  let showForeignKey = $state(false);
+  let vmPlan = $state<{ operation: string; params: Record<string, unknown> } | null>(null);
+  let vmReviewOpen = $state(false);
+  let foreignReqId = 0;
+
+  const visibleAppPoints = $derived(foreignPoints !== null ? foreignPoints : appPoints);
+  const selectedAppPoint = $derived(visibleAppPoints.find((p) => p.id === appPointId) ?? visibleAppPoints[0]);
+
+  async function loadForeignArchives(targetDataset: string, key: string) {
+    const req = ++foreignReqId;
+    const trimmed = key.trim();
+    if (!trimmed) {
+      foreignPoints = null;
+      foreignUnreadable = 0;
+      return;
+    }
+    if (trimmed.length !== 64 || !targetDataset) {
+      foreignPoints = [];
+      foreignUnreadable = 0;
+      return;
+    }
+    foreignLoading = true;
+    error = "";
+    try {
+      const res = await api.appBackup<{ points: AppBackupPoint[]; unreadable: number }>("archives", {
+        target: targetDataset,
+        key: trimmed,
+      });
+      if (req !== foreignReqId) return;
+      foreignPoints = res.points.map((p) => ({ ...p, target: targetDataset }));
+      foreignUnreadable = res.unreadable;
+      appPointId = foreignPoints[0]?.id ?? "";
+    } catch (e) {
+      if (req !== foreignReqId) return;
+      error = describe(e);
+      foreignPoints = [];
+    } finally {
+      if (req === foreignReqId) foreignLoading = false;
+    }
+  }
+
+  async function restoreAppPoint() {
+    if (!selectedAppPoint || !appTargetPool) return;
+    const targetDataset = selectedAppPoint.target ?? foreignTarget ?? appInventory?.targets[0] ?? "";
+    if (!targetDataset) return;
+    busy = true;
+    error = "";
+    notice = "";
+    try {
+      const params = {
+        item: selectedAppPoint.item,
+        target: targetDataset,
+        key: foreignKey.trim(),
+        pool: appTargetPool,
+        id: selectedAppPoint.id,
+        confirm: true,
+      };
+      if (selectedAppPoint.item.startsWith("vm:")) {
+        vmPlan = await api.appBackup<{ operation: string; params: Record<string, unknown> }>("definition", params);
+        vmReviewOpen = true;
+      } else {
+        await api.appBackup("restore", {
+          ...params,
+          custom_id: selectedAppPoint.item.replace(/^custom:/, ""),
+        });
+        notice = `Restoring ${appDisplayName(selectedAppPoint.item, appNames)}…`;
+        showToast("success", notice);
+        onchanged?.();
+      }
+    } catch (e) {
+      error = describe(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  const sortedReplicaPoints = $derived.by(() => {
+    const rows: {
+      targetId: string;
+      peer: string;
+      dataset: string;
+      pointId: string;
+      created: number;
+      guid: string;
+      highlighted: boolean;
+    }[] = [];
+    for (const target of replication?.targets ?? []) {
+      for (const pt of target.points) {
+        const highlighted =
+          !!initial?.replicationTargetId &&
+          target.id === initial.replicationTargetId &&
+          (!initial.replicationPointId || pt.id === initial.replicationPointId);
+        rows.push({
+          targetId: target.id,
+          peer: target.peer,
+          dataset: target.dataset,
+          pointId: pt.id,
+          created: pt.created,
+          guid: pt.guid,
+          highlighted,
+        });
+      }
+    }
+    rows.sort((a, b) => {
+      if (a.highlighted !== b.highlighted) return a.highlighted ? -1 : 1;
+      return b.created - a.created;
+    });
+    return rows;
+  });
+
+  const peerName = (id: string) => peers.find((p) => p.id === id)?.name ?? "Linked server";
+
+  async function cloneReplicaPoint(targetId: string, peer: string, pointId: string, guid: string) {
+    busy = true;
+    error = "";
+    notice = "";
+    try {
+      const out = await api.replication<{ clone?: string } | null>({
+        action: "clone",
+        id: targetId,
+        peer,
+        point: pointId,
+        guid,
+        confirmed: false,
+      });
+      notice = out?.clone ? `Created isolated clone ${out.clone}.` : "Created isolated clone.";
+      showToast("success", notice);
+      onchanged?.();
+    } catch (e) {
+      error = describe(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  // Build available tabs (App Vault shown whenever targets exist so foreign keys work)
+  const tabs = $derived.by(() => {
+    const items: { value: DestinationKind; label: string }[] = [];
+    items.push({ value: "snapshots", label: "Snapshots" });
+    if (cloudStatus?.plan) items.push({ value: "cloud", label: cloudProviderLabel(cloudStatus.plan) });
+    if (appPoints.length || appInventory?.targets.length) items.push({ value: "apps", label: "App Vault" });
+    if (sortedReplicaPoints.length) items.push({ value: "replication", label: "Replica" });
+    return items;
+  });
+
+  let prevTab = "";
+  let prevLocalShare = "";
+  let prevLocalSnap = "";
+  let prevCloudSnapId = "";
+
+  $effect(() => {
+    if (!open) {
+      loadedCloudKey = "";
+      localRestoreJob = null;
+      return;
+    }
+    untrack(() => {
+      error = "";
+      notice = "";
+      loadedCloudKey = "";
+      const initKind = initial?.kind ?? "snapshots";
+      tab = tabs.some((t) => t.value === initKind) ? initKind : (tabs[0]?.value ?? "snapshots");
+      prevTab = tab;
+
+      localShare = initial?.share ?? shareOptions[0]?.value ?? "";
+      const opt = shareOptions.find((s) => s.value === localShare);
+      localSnap = initial?.snapshotName ?? opt?.snapshots[0]?.name ?? "";
+      localPath = "";
+      localSelected = [];
+      prevLocalShare = localShare;
+      prevLocalSnap = localSnap;
+
+      cloudSnapId = initial?.cloudSnapshotId ?? cloudSnapshots[0]?.id ?? "";
+      cloudFolder = "/";
+      cloudChosenPath = "";
+      prevCloudSnapId = cloudSnapId;
+
+      appPointId = initial?.appPointId ?? appPoints[0]?.id ?? "";
+      appTargetPool = appInventory?.pools[0] ?? "";
+      foreignTarget = initial?.appTarget ?? appInventory?.targets[0] ?? "";
+      foreignKey = "";
+      foreignPoints = null;
+      foreignUnreadable = 0;
+      showForeignKey = appPoints.length === 0;
+
+      if (tab === "snapshots" && localShare && localSnap) {
+        void loadLocalDir(localShare, localSnap, "");
+      } else if (tab === "cloud") {
+        if (cloudSnapId) void browseCloud(cloudSnapId, "/", true);
+        else void fetchCloudSnapshots();
+      }
+    });
+  });
+
+  $effect(() => {
+    if (!open) return;
+    if (tab !== prevTab) {
+      prevTab = tab;
+      error = "";
+      notice = "";
+      if (tab === "snapshots" && localShare && localSnap && !localEntries.length) {
+        void loadLocalDir(localShare, localSnap, localPath);
+      } else if (tab === "cloud") {
+        if (cloudSnapId) void browseCloud(cloudSnapId, cloudFolder);
+        else if (!cloudSnapshots.length) void fetchCloudSnapshots();
+      }
+    }
+  });
+
+  $effect(() => {
+    if (!open || tab !== "snapshots") return;
+    if (localShare && localShare !== prevLocalShare) {
+      prevLocalShare = localShare;
+      const opt = shareOptions.find((s) => s.value === localShare);
+      if (opt && !opt.snapshots.some((s) => s.name === localSnap)) {
+        localSnap = opt.snapshots[0]?.name ?? "";
+        prevLocalSnap = localSnap;
+      }
+      localPath = "";
+      if (localSnap) void loadLocalDir(localShare, localSnap, "");
+    }
+  });
+
+  $effect(() => {
+    if (!open || tab !== "snapshots") return;
+    if (localSnap && localSnap !== prevLocalSnap) {
+      prevLocalSnap = localSnap;
+      localPath = "";
+      if (localShare) void loadLocalDir(localShare, localSnap, "");
+    }
+  });
+
+  $effect(() => {
+    if (!open || tab !== "cloud") return;
+    if (cloudSnapId && cloudSnapId !== prevCloudSnapId) {
+      prevCloudSnapId = cloudSnapId;
+      void browseCloud(cloudSnapId, "/");
+    }
+  });
+
+  $effect(() => {
+    if (!open || tab !== "apps") return;
+    void loadForeignArchives(foreignTarget, foreignKey);
+  });
+
+  function leaf(path: string): string {
+    return path.slice(path.lastIndexOf("/") + 1) || "/";
+  }
+</script>
+
+<Dialog bind:open title={initial?.dayLabel ? `Restore from ${initial.dayLabel}` : "Restore files or apps"} wide>
+  <div class="restore-body">
+    {#if tabs.length > 1}
+      <div class="tab-scroll">
+        <Segmented label="Restore source" bind:value={tab} options={tabs} />
+      </div>
+    {/if}
+
+    {#if error}<p class="alert" role="alert">{error}</p>{/if}
+    {#if notice}<p class="notice" role="status">{notice}</p>{/if}
+
+    <!-- TAB 1: LOCAL SNAPSHOTS -->
+    {#if tab === "snapshots"}
+      {#if localRestoreJob}
+        <div class="job-progress" role="status">
+          <span>
+            Restoring… {localRestoreJob.files ? `${localRestoreJob.files} files · ` : ""}{localRestoreJob.bytes ? bytes(localRestoreJob.bytes) : ""}
+          </span>
+          <Button onclick={cancelLocalRestore}>Cancel</Button>
+        </div>
+      {/if}
+      {#if !shareOptions.length}
+        <p class="empty">No local share snapshots are available yet.</p>
+      {:else}
+        <div class="picker-row">
+          <SelectField
+            label="Share"
+            bind:value={localShare}
+            options={shareOptions.map((s) => ({ value: s.value, label: s.label }))}
+          />
+          <SelectField
+            label="Recovery point"
+            bind:value={localSnap}
+            options={localSnapOptions}
+          />
+        </div>
+
+        <div class="browser-box">
+          <div class="browser-bar">
+            <span class="crumb">
+              {#if localPath}
+                <button
+                  type="button"
+                  class="crumb-up"
+                  disabled={localLoading}
+                  onclick={() => {
+                    const up = localPath.includes("/") ? localPath.slice(0, localPath.lastIndexOf("/")) : "";
+                    localPath = up;
+                    void loadLocalDir(localShare, localSnap, up);
+                  }}
+                >
+                  <Icon name="chevron-left" size={14} /> Up
+                </button>
+              {/if}
+              <span>/{localShare}{localPath ? "/" + localPath : ""}</span>
+            </span>
+            {#if browseInFiles && currentShareOption && localSnap}
+              {@const found = currentShareOption.snapshots.find((s) => s.name === localSnap)}
+              {#if found}
+                <Button
+                  variant="ghost"
+                  onclick={() => {
+                    open = false;
+                    browseInFiles?.(localShare, found);
+                  }}>Open in Files</Button
+                >
+              {/if}
+            {/if}
+          </div>
+
+          {#if localLoading}
+            <p class="browser-empty">Loading folder…</p>
+          {:else if !localEntries.length}
+            <p class="browser-empty">This folder is empty.</p>
+          {:else}
+            <div class="entry-list">
+              {#each localEntries as entry (entry.name)}
+                {@const checked = localSelected.includes(entry.name)}
+                <div class="entry-row" class:selected={checked}>
+                  <label class="entry-check">
+                    <input type="checkbox" {checked} onchange={() => toggleLocalSelect(entry.name)} />
+                    <Icon name={entry.kind === "folder" ? "folder" : "file"} size={16} />
+                    <span class="entry-name">{entry.name}</span>
+                  </label>
+                  <span class="entry-meta">
+                    {entry.kind === "folder" ? "Folder" : bytes(entry.size)}
+                  </span>
+                  {#if entry.kind === "folder"}
+                    <Button
+                      variant="ghost"
+                      disabled={localLoading}
+                      onclick={() => {
+                        localPath = localPath ? `${localPath}/${entry.name}` : entry.name;
+                        void loadLocalDir(localShare, localSnap, localPath);
+                      }}>Open</Button
+                    >
+                  {/if}
+                </div>
+              {/each}
+              {#if localNextCursor}
+                <div class="load-more">
+                  <Button
+                    disabled={localLoadingMore}
+                    onclick={() => loadLocalDir(localShare, localSnap, localPath, localNextCursor ?? undefined)}
+                  >
+                    {localLoadingMore ? "Loading…" : "Load more items"}
+                  </Button>
+                </div>
+              {/if}
+            </div>
+          {/if}
+        </div>
+      {/if}
+
+    <!-- TAB 2: CLOUD BACKUP (FILE + FOLDER RESTORE) -->
+    {:else if tab === "cloud"}
+      {#if !cloudStatus?.plan}
+        <p class="empty">No off-site cloud backup is connected.</p>
+      {:else}
+        <div class="picker-row">
+          <SelectField
+            label="Cloud snapshot"
+            bind:value={cloudSnapId}
+            options={cloudSnapshots.map((s) => ({
+              value: s.id,
+              label: `${new Date(s.time).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false })} · ${s.id.slice(0, 8)}`,
+            }))}
+          />
+          <div class="picker-btn">
+            <Button disabled={cloudLoading || busy} onclick={fetchCloudSnapshots}>Refresh points</Button>
+          </div>
+        </div>
+
+        {#if cloudSnapId}
+          <div class="browser-box">
+            <div class="browser-bar">
+              <span class="crumb">
+                {#if cloudFolder !== "/"}
+                  <button
+                    type="button"
+                    class="crumb-up"
+                    disabled={cloudLoading}
+                    onclick={() => {
+                      const up = cloudFolder.slice(0, cloudFolder.lastIndexOf("/")) || "/";
+                      void browseCloud(cloudSnapId, up);
+                    }}
+                  >
+                    <Icon name="chevron-left" size={14} /> Up
+                  </button>
+                {/if}
+                <span>{cloudFolder}</span>
+              </span>
+              {#if cloudFolder !== "/"}
+                <Button disabled={cloudLoading || busy} onclick={() => chooseCloudItem(cloudFolder)}>
+                  Restore this folder
+                </Button>
+              {/if}
+            </div>
+
+            {#if cloudLoading}
+              <p class="browser-empty">Loading cloud snapshot…</p>
+            {:else if !cloudEntries.length}
+              <p class="browser-empty">No entries in this folder.</p>
+            {:else}
+              <div class="entry-list">
+                {#each cloudEntries as entry (entry.path)}
+                  {@const picked = cloudChosenPath === entry.path}
+                  <div class="entry-row" class:selected={picked}>
+                    <div class="entry-check">
+                      <Icon name={entry.type === "dir" ? "folder" : "file"} size={16} />
+                      <span class="entry-name">{leaf(entry.path)}</span>
+                    </div>
+                    <span class="entry-meta">{entry.type === "dir" ? "Folder" : bytes(entry.size || 0)}</span>
+                    {#if entry.type === "dir"}
+                      <Button variant="ghost" disabled={cloudLoading} onclick={() => browseCloud(cloudSnapId, entry.path)}>
+                        Open
+                      </Button>
+                    {:else}
+                      <Button variant={picked ? "primary" : "default"} disabled={busy} onclick={() => chooseCloudItem(entry.path)}>
+                        {picked ? "Selected" : "Select"}
+                      </Button>
+                    {/if}
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          </div>
+
+          {#if cloudChosenPath}
+            <div class="dest-box">
+              <div class="dest-title">
+                Restore {cloudRestoringFolder ? "folder" : "file"} <code>{leaf(cloudChosenPath)}</code>
+              </div>
+              {#if cloudChoices.options.length}
+                <div class="picker-row">
+                  <SelectField label="Destination share" bind:value={cloudDest} options={cloudChoices.options} />
+                  {#if cloudDest && cloudDest !== "original"}
+                    <TextField
+                      label={cloudRestoringFolder ? "New folder name" : "Recovered file path"}
+                      bind:value={cloudName}
+                      error={cloudInvalidFolder
+                        ? "Enter a folder name without slashes."
+                        : cloudSamePath
+                          ? "Choose Original location to use this path."
+                          : undefined}
+                    />
+                  {/if}
+                </div>
+              {:else}
+                <p class="empty">Mount a writable share to recover this {cloudRestoringFolder ? "folder" : "file"}.</p>
+              {/if}
+            </div>
+          {/if}
+        {:else if !cloudLoading}
+          <p class="empty">Click “Refresh points” to load snapshots from {cloudProviderLabel(cloudStatus.plan)}.</p>
+        {/if}
+      {/if}
+
+    <!-- TAB 3: APP VAULT -->
+    {:else if tab === "apps"}
+      {#if foreignLoading}
+        <p class="empty">Loading encrypted archives…</p>
+      {:else if !visibleAppPoints.length}
+        <p class="empty">
+          {foreignKey.trim()
+            ? "No readable archives matched that recovery key."
+            : "No local-key app or VM archives found. Enter a recovery key below to open archives from another server."}
+        </p>
+      {:else}
+        <div class="picker-row">
+          <SelectField
+            label="Archive"
+            bind:value={appPointId}
+            options={visibleAppPoints.map((p) => {
+              const size = p.bytes !== null && p.bytes !== undefined ? ` · ${bytes(p.bytes)}` : "";
+              const when = new Date(p.at * 1000).toLocaleString(undefined, {
+                month: "short",
+                day: "numeric",
+                hour: "2-digit",
+                minute: "2-digit",
+                hour12: false,
+              });
+              return { value: p.id, label: `${appDisplayName(p.item, appNames)} · ${when}${size}` };
+            })}
+          />
+          <SelectField
+            label="Target pool"
+            bind:value={appTargetPool}
+            options={(appInventory?.pools ?? []).map((p) => ({ value: p, label: p }))}
+          />
+        </div>
+      {/if}
+
+      <details class="advanced" bind:open={showForeignKey}>
+        <summary>Restore from another server’s recovery key</summary>
+        <div class="advanced-body">
+          {#if (appInventory?.targets.length ?? 0) > 1}
+            <SelectField
+              label="Archive dataset"
+              bind:value={foreignTarget}
+              options={(appInventory?.targets ?? []).map((t) => ({ value: t, label: t }))}
+            />
+          {/if}
+          <TextField
+            label="64-character recovery key"
+            type="password"
+            autocomplete="off"
+            bind:value={foreignKey}
+            hint={foreignUnreadable ? `${foreignUnreadable} archives could not be opened with this key.` : undefined}
+          />
+        </div>
+      </details>
+
+    <!-- TAB 4: INCOMING REPLICA -->
+    {:else if tab === "replication"}
+      {#if !sortedReplicaPoints.length}
+        <p class="empty">No incoming replicated recovery points on this server.</p>
+      {:else}
+        <div class="entry-list boxed">
+          {#each sortedReplicaPoints as row (row.targetId + ":" + row.pointId)}
+            <div class="entry-row" class:selected={row.highlighted}>
+              <div class="entry-check">
+                <Icon name="server" size={16} />
+                <div>
+                  <div class="entry-name">
+                    {peerName(row.peer)} · {row.dataset}
+                    {#if row.highlighted}<Badge tone="accent">Selected day</Badge>{/if}
+                  </div>
+                  <div class="entry-sub">
+                    {new Date(row.created * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false })}
+                  </div>
+                </div>
+              </div>
+              <Button disabled={busy} onclick={() => cloneReplicaPoint(row.targetId, row.peer, row.pointId, row.guid)}>
+                Create isolated clone
+              </Button>
+            </div>
+          {/each}
+        </div>
+      {/if}
+    {/if}
+  </div>
+
+  {#snippet actions()}
+    <Button onclick={() => (open = false)}>Close</Button>
+    {#if tab === "snapshots"}
+      <Button
+        variant="primary"
+        disabled={busy || localLoading || !localSelected.length}
+        onclick={restoreLocalSelected}
+      >
+        Restore selected{localSelected.length ? ` (${localSelected.length})` : ""}
+      </Button>
+    {:else if tab === "cloud" && cloudChosenPath}
+      <Button
+        variant="primary"
+        disabled={busy || !cloudDest || cloudInvalidFolder || cloudSamePath || (cloudDest !== "original" && !cloudName)}
+        onclick={runCloudRestore}
+      >
+        {cloudRestoringFolder ? "Restore folder" : "Restore file"}
+      </Button>
+    {:else if tab === "apps" && selectedAppPoint}
+      <Button variant="destructive" disabled={busy || !appTargetPool} onclick={restoreAppPoint}>
+        Restore app
+      </Button>
+    {/if}
+  {/snippet}
+</Dialog>
+
+<ChangeDialog
+  bind:open={vmReviewOpen}
+  title="Review VM restore"
+  confirm="Restore VM"
+  done="VM restored."
+  request={() => vmPlan}
+  ondone={() => onchanged?.()}
+/>
+
+<style>
+  .restore-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-6);
+    min-width: 0;
+  }
+
+  .tab-scroll {
+    overflow-x: auto;
+    max-width: 100%;
+    padding-bottom: 2px;
+  }
+
+  .job-progress {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 12px;
+    border-radius: var(--enz-radius-md);
+    background: var(--enz-accent-soft);
+    font-size: var(--enz-text-footnote);
+  }
+
+  .picker-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+    gap: var(--enz-space-5);
+    align-items: end;
+  }
+
+  .picker-btn {
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .browser-box {
+    border: 1px solid var(--enz-border);
+    border-radius: var(--enz-shape-card);
+    overflow: hidden;
+    background: var(--enz-background);
+  }
+
+  .browser-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--enz-space-4);
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--enz-border);
+    background: var(--enz-surface);
+    font-size: var(--enz-text-footnote);
+    font-weight: var(--enz-weight-semibold);
+  }
+
+  .crumb {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .crumb-up {
+    appearance: none;
+    border: 1px solid var(--enz-border);
+    background: var(--enz-button-bg);
+    color: var(--enz-text);
+    border-radius: var(--enz-shape-button);
+    padding: 2px 8px;
+    font: inherit;
+    font-size: var(--enz-text-label);
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    cursor: pointer;
+  }
+
+  .entry-list {
+    max-height: 250px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .entry-list.boxed {
+    border: 1px solid var(--enz-border);
+    border-radius: var(--enz-shape-card);
+  }
+
+  .entry-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--enz-space-4);
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--enz-border);
+    background: var(--enz-surface);
+    min-height: 44px;
+  }
+
+  .entry-row:last-child {
+    border-bottom: 0;
+  }
+
+  .entry-row.selected {
+    background: var(--enz-accent-soft);
+  }
+
+  .entry-check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1;
+    cursor: pointer;
+  }
+
+  .entry-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: var(--enz-weight-medium);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .entry-sub {
+    font-size: var(--enz-text-footnote);
+    color: var(--enz-text-muted);
+  }
+
+  .entry-meta {
+    font-size: var(--enz-text-footnote);
+    color: var(--enz-text-muted);
+    white-space: nowrap;
+  }
+
+  .load-more {
+    display: flex;
+    justify-content: center;
+    padding: 10px;
+    background: var(--enz-surface);
+  }
+
+  .dest-box {
+    border: 1px solid var(--enz-border);
+    border-radius: var(--enz-shape-card);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-4);
+    background: var(--enz-surface-elevated);
+  }
+
+  .dest-title {
+    font-size: var(--enz-text-body);
+    font-weight: var(--enz-weight-semibold);
+  }
+
+  .dest-title code {
+    font-family: var(--enz-font-mono);
+    font-size: var(--enz-text-footnote);
+  }
+
+  .advanced {
+    border: 1px solid var(--enz-border);
+    border-radius: var(--enz-shape-card);
+    padding: 8px 12px;
+    font-size: var(--enz-text-footnote);
+    color: var(--enz-text-muted);
+  }
+
+  .advanced summary {
+    cursor: pointer;
+    font-weight: var(--enz-weight-medium);
+    color: var(--enz-text);
+  }
+
+  .advanced-body {
+    margin-top: 10px;
+    display: grid;
+    gap: var(--enz-space-4);
+  }
+
+  .browser-empty,
+  .empty {
+    margin: 0;
+    padding: 18px 12px;
+    text-align: center;
+    color: var(--enz-text-muted);
+    font-size: var(--enz-text-footnote);
+  }
+
+  .alert {
+    margin: 0;
+    padding: 8px 12px;
+    border-radius: var(--enz-radius-md);
+    background: var(--enz-danger-soft);
+    color: var(--enz-tone-error-fg);
+    font-size: var(--enz-text-footnote);
+  }
+
+  .notice {
+    margin: 0;
+    padding: 8px 12px;
+    border-radius: var(--enz-radius-md);
+    background: var(--enz-success-soft);
+    color: var(--enz-tone-success-fg);
+    font-size: var(--enz-text-footnote);
+  }
+</style>

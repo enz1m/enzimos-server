@@ -257,7 +257,8 @@ export const api = {
     params: Record<string, unknown>,
   ) => request<unknown>("POST", "/storage/smart-pools/" + kind, params),
   storage: () => inventory<StorageOverview>("/storage"),
-  snapshots: (dataset: string) => request<Snapshot[]>("GET", `/storage/snapshots?dataset=${encodeURIComponent(dataset)}`),
+  snapshots: (dataset: string) => request<SnapshotWithSize[]>("GET", `/storage/snapshots?dataset=${encodeURIComponent(dataset)}`),
+  allSnapshots: () => request<SnapshotWithSize[]>("GET", "/storage/snapshots"),
   plan: (operation: string, params: Record<string, unknown>) => request<Operation>("POST", "/operations", { operation, params }),
   submit: (id: string, planSha256: string) => request<Operation>("POST", `/operations/${id}/submit`, { planSha256 }),
   operation: (id: string) => request<Operation>("GET", `/operations/${id}`),
@@ -313,8 +314,11 @@ export const iconUrl = (id: string) => assets.icon(id);
 export const screenshotUrl = (id: string, index: number) => assets.screenshot(id, index);
 
 /** A share the signed-in person can open in the file browser. */
+export type SnapshotWithSize = Snapshot & { referencedBytes?: number | null };
 export type FileShare = { restore?: boolean; name: string; level: "read" | "write"; readOnly: boolean; snapshots: boolean };
-type RestoreResult = { restored: string[] } | { job: string; bytes?: number; files?: number };
+export type RestoreResult =
+  | { restored: string[] }
+  | { job: string; bytes?: number; files?: number; done?: boolean; error?: string; status?: string };
 export type FileEntry = { current?: { kind: string; size: number; modified: number } | null; name: string; kind: "folder" | "file" | "other"; size: number; modified: number };
 export type FileListing = { next?: string | null; share: string; path: string; writable: boolean; entries: FileEntry[] };
 export type FileSnapshot = { name: string; createdAt: number };

@@ -1,0 +1,772 @@
+<script lang="ts">
+  import { untrack } from "svelte";
+  import { api, type SnapshotWithSize } from "../api/client";
+  import type { Peer } from "../api/generated/Peer";
+  import type { StorageOverview } from "../api/generated/StorageOverview";
+  import { describe } from "../errors";
+  import { bytes } from "../format";
+  import type { Source } from "../settings/cloudRestore";
+  import ChangeDialog from "../storage/ChangeDialog.svelte";
+  import DatasetActions from "../storage/DatasetActions.svelte";
+  import Replication from "../../pages/Replication.svelte";
+  import { Button, Dialog, SelectField, TextField, showToast } from "../ui";
+  import {
+    appDisplayName,
+    cloudProviderLabel,
+    type AppBackupInventory,
+    type CloudPolicy,
+    type CloudStatus,
+    type SmartFolderSnapshots,
+  } from "./model";
+
+  export type ManageKind = null | "cloud" | "snapshots" | "apps" | "replication";
+  export type CloudPreset = "b2" | "r2" | "s3" | "sftp";
+
+  let {
+    active = $bindable<ManageKind>(null),
+    cloudPreset = null,
+    storage,
+    datasetSnapshots = {},
+    smartFolders,
+    cloudStatus,
+    cloudSources,
+    appInventory,
+    appNames,
+    peers,
+    onchanged,
+  }: {
+    active: ManageKind;
+    cloudPreset?: CloudPreset | null;
+    storage: StorageOverview | null;
+    datasetSnapshots?: Record<string, SnapshotWithSize[]>;
+    smartFolders: SmartFolderSnapshots[];
+    cloudStatus: CloudStatus | null;
+    cloudSources: Source[];
+    appInventory: AppBackupInventory | null;
+    appNames: Record<string, string>;
+    peers: Peer[];
+    onchanged: () => void;
+  } = $props();
+
+  let busy = $state(false);
+  let error = $state("");
+  let notice = $state("");
+
+  // --- Cloud Backup state ---
+  let cKind = $state("s3");
+  let cEndpoint = $state("");
+  let cRegion = $state("");
+  let cAccess = $state("");
+  let cSecret = $state("");
+  let cHostKey = $state("");
+  let cPassword = $state("");
+  let cConfirmPassword = $state("");
+  let cCurrentPassword = $state("");
+  let cSelected = $state<string[]>(["config"]);
+  let cKeep = $state("14");
+  let cLimit = $state("0");
+  let cHour = $state("3");
+  let cDisconnecting = $state(false);
+
+  const cloudHours = [
+    { value: "off", label: "Manual only" },
+    ...Array.from({ length: 24 }, (_, h) => ({ value: String(h), label: `${String(h).padStart(2, "0")}:00 UTC` })),
+  ];
+
+  function buildCloudPolicy(): CloudPolicy {
+    return {
+      sources: cSelected,
+      keep: Number(cKeep) || 14,
+      limit: Number(cLimit) || 0,
+      hour: cHour === "off" ? null : Number(cHour),
+    };
+  }
+
+  async function cloudSend(action: string, params: object = {}) {
+    if (busy) return;
+    busy = true;
+    error = "";
+    notice = "";
+    try {
+      await api.cloudBackup(action, params);
+      if (action === "policy") notice = "Backup plan saved.";
+      else if (action === "backup") notice = "Cloud backup started.";
+      else if (action === "check") notice = "Verification started.";
+      else if (action === "disconnect") {
+        cDisconnecting = false;
+        notice = "Repository disconnected.";
+      } else if (action === "init" || action === "connect") {
+        notice = "Connecting to repository…";
+      }
+      if (notice) showToast("success", notice);
+      onchanged();
+      if (["disconnect", "init", "connect"].includes(action)) {
+        cCurrentPassword = cSecret = cPassword = cConfirmPassword = "";
+        active = null;
+      }
+    } catch (e) {
+      error = describe(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  // --- Local Snapshots state ---
+  const KINDS = ["hourly", "daily", "weekly", "monthly"] as const;
+  const datasets = $derived(storage?.pools.filter((p) => p.kind !== "array").flatMap((p) => p.datasets) ?? []);
+  let snapDataset = $state("");
+  let keep = $state<Record<string, string>>({ hourly: "24", daily: "14", weekly: "4", monthly: "0" });
+  let policyReviewOpen = $state(false);
+  let takeSnapName = $state("");
+  let takeReviewOpen = $state(false);
+  let smartSnapTarget = $state<SmartFolderSnapshots | null>(null);
+  let smartSnapConfirm = $state("");
+  let smartReviewOpen = $state(false);
+
+  const snapCounts = $derived(Object.fromEntries(KINDS.map((k) => [k, Number(keep[k])])));
+  const snapCountsOk = $derived(KINDS.every((k) => Number.isInteger(snapCounts[k]) && snapCounts[k] >= 0 && snapCounts[k] <= 1000));
+  const SNAP_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
+
+  function syncDatasetPolicy(name: string) {
+    const ds = datasets.find((d) => d.name === name);
+    const p = ds?.snapshotPolicy;
+    keep = Object.fromEntries(KINDS.map((k) => [k, String(p?.[k] ?? 0)]));
+  }
+
+  // --- App Vault state ---
+  let appItem = $state("");
+  let appTarget = $state("");
+  let appHour = $state("3");
+  let appDaily = $state("7");
+  let appWeekly = $state("4");
+  const appHours = Array.from({ length: 24 }, (_, h) => ({
+    value: String(h),
+    label: `${String(h).padStart(2, "0")}:00 UTC`,
+  }));
+  const allAppItems = $derived([
+    ...new Set([...(appInventory?.items ?? []), ...Object.keys(appInventory?.settings.schedules ?? {})]),
+  ]);
+
+  function syncAppSchedule(item: string) {
+    const sc = appInventory?.settings.schedules[item];
+    appTarget = sc?.target ?? appInventory?.targets[0] ?? "";
+    appHour = String(sc?.hour ?? 3);
+    appDaily = String(sc?.daily ?? 7);
+    appWeekly = String(sc?.weekly ?? 4);
+  }
+
+  async function saveAppSchedule(enable: boolean) {
+    if (busy || !appItem) return;
+    busy = true;
+    error = "";
+    try {
+      await api.appBackup("schedule", {
+        item: appItem,
+        schedule: enable ? { target: appTarget, daily: Number(appDaily), weekly: Number(appWeekly), hour: Number(appHour) } : null,
+      });
+      showToast("success", enable ? "App backup schedule saved." : "App backup schedule disabled.");
+      onchanged();
+    } catch (e) {
+      error = describe(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function runAppBackupNow() {
+    if (busy || !appItem || !appTarget) return;
+    busy = true;
+    error = "";
+    try {
+      await api.appBackup("backup", { item: appItem, target: appTarget });
+      showToast("success", `Started backup for ${appDisplayName(appItem, appNames)}.`);
+      onchanged();
+    } catch (e) {
+      error = describe(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function downloadAppKey() {
+    if (busy) return;
+    busy = true;
+    error = "";
+    try {
+      const reply = await api.appBackup<{ key: string }>("key");
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(new Blob([reply.key + "\n"], { type: "text/plain" }));
+      link.download = "enzimos-app-backup-key.txt";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    } catch (e) {
+      error = describe(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  // Initialize dialog fields when opened
+  $effect(() => {
+    const kind = active;
+    if (!kind) return;
+    untrack(() => {
+      error = "";
+      notice = "";
+      cDisconnecting = false;
+      if (kind === "cloud") {
+        if (cloudStatus?.plan) {
+          cKind = cloudStatus.plan.kind;
+          cEndpoint = cloudStatus.plan.endpoint;
+          cRegion = cloudStatus.plan.region ?? "";
+          cSelected = [...cloudStatus.plan.policy.sources];
+          cKeep = String(cloudStatus.plan.policy.keep);
+          cLimit = String(cloudStatus.plan.policy.limit);
+          cHour = String(cloudStatus.plan.policy.hour ?? "off");
+        } else {
+          cKind = cloudPreset === "sftp" ? "sftp" : "s3";
+          cEndpoint =
+            cloudPreset === "b2"
+              ? "https://s3.us-west-004.backblazeb2.com/my-bucket/server"
+              : cloudPreset === "r2"
+                ? "https://<account-id>.r2.cloudflarestorage.com/my-bucket/server"
+                : cloudPreset === "sftp"
+                  ? "sftp://backup.example.com:22/srv/backups/server"
+                  : "";
+          cRegion = "";
+          cAccess = cSecret = cHostKey = cPassword = cConfirmPassword = cCurrentPassword = "";
+          cSelected = ["config"];
+          cKeep = "14";
+          cLimit = "0";
+          cHour = "3";
+        }
+      } else if (kind === "snapshots") {
+        snapDataset = datasets[0]?.name ?? "";
+        if (snapDataset) syncDatasetPolicy(snapDataset);
+        takeSnapName = "";
+      } else if (kind === "apps") {
+        appItem = allAppItems[0] ?? "";
+        if (appItem) syncAppSchedule(appItem);
+      }
+    });
+  });
+
+  let cloudOpen = $state(false);
+  let snapshotsOpen = $state(false);
+  let appsOpen = $state(false);
+  let replOpen = $state(false);
+
+  $effect(() => {
+    cloudOpen = active === "cloud";
+    snapshotsOpen = active === "snapshots";
+    appsOpen = active === "apps";
+    replOpen = active === "replication";
+  });
+
+  $effect(() => {
+    if (active === "cloud" && !cloudOpen) active = null;
+  });
+  $effect(() => {
+    if (active === "snapshots" && !snapshotsOpen) active = null;
+  });
+  $effect(() => {
+    if (active === "apps" && !appsOpen) active = null;
+  });
+  $effect(() => {
+    if (active === "replication" && !replOpen) active = null;
+  });
+  $effect(() => {
+    if (active === "snapshots" && snapDataset) {
+      syncDatasetPolicy(snapDataset);
+    }
+  });
+  $effect(() => {
+    if (active === "apps" && appItem) {
+      syncAppSchedule(appItem);
+    }
+  });
+</script>
+
+<!-- 1. CLOUD BACKUP DIALOG -->
+<Dialog
+  bind:open={cloudOpen}
+  title={cloudStatus?.plan ? `Manage ${cloudProviderLabel(cloudStatus.plan)}` : "Connect off-site backup"}
+  wide
+>
+  <div class="dlg-body">
+    {#if error}<p class="alert" role="alert">{error}</p>{/if}
+
+    {#if !cloudStatus?.plan}
+      <div class="grid">
+        <SelectField
+          label="Protocol"
+          bind:value={cKind}
+          options={[
+            { value: "s3", label: "S3-compatible (B2, R2, S3, MinIO)" },
+            { value: "sftp", label: "SFTP server" },
+          ]}
+        />
+        <TextField
+          label="Repository URL"
+          bind:value={cEndpoint}
+          placeholder={cKind === "s3" ? "https://s3.example.com/bucket/server" : "sftp://host:22/path"}
+        />
+        {#if cKind === "s3"}
+          <TextField label="Region (optional)" bind:value={cRegion} />
+          <TextField label="Access key ID" bind:value={cAccess} />
+          <TextField label="Secret access key" type="password" autocomplete="off" bind:value={cSecret} />
+        {:else}
+          <TextField label="SSH username" bind:value={cAccess} />
+          <TextField label="Host public key" placeholder="ssh-ed25519 …" bind:value={cHostKey} />
+          <label class="textarea-field">
+            <span>Dedicated private key (without passphrase)</span>
+            <textarea rows="4" bind:value={cSecret} spellcheck="false" autocomplete="off"></textarea>
+          </label>
+        {/if}
+        <TextField label="Repository password (12+ chars)" type="password" autocomplete="new-password" bind:value={cPassword} />
+        <TextField label="Repeat password (for new repo)" type="password" autocomplete="new-password" bind:value={cConfirmPassword} />
+        <TextField label="Dashboard password" type="password" autocomplete="current-password" bind:value={cCurrentPassword} />
+      </div>
+    {:else}
+      <div class="endpoint-pill">{cloudStatus.plan.endpoint}</div>
+      <div class="section-label">Protected sources</div>
+      <div class="checks">
+        <label class="check-item"><input type="checkbox" value="config" bind:group={cSelected} /> Encrypted server settings</label>
+        {#each cloudSources as src (src.id)}
+          <label class="check-item">
+            <input type="checkbox" value={src.id} bind:group={cSelected} />
+            {src.id.startsWith("smart:")
+              ? `Smart · ${src.path}`
+              : src.id.replace("share:", "Share · ").replace("app:", "App · ")}
+          </label>
+        {/each}
+      </div>
+
+      <div class="grid three">
+        <SelectField label="Daily schedule" bind:value={cHour} options={cloudHours} />
+        <TextField label="Keep snapshots" inputmode="numeric" bind:value={cKeep} />
+        <TextField label="Bandwidth cap (KiB/s, 0 = none)" inputmode="numeric" bind:value={cLimit} />
+      </div>
+
+      <div class="row-actions">
+        <Button disabled={busy} onclick={() => cloudSend("check")}>Verify repository</Button>
+        <Button variant="ghost" disabled={busy} onclick={() => { cDisconnecting = !cDisconnecting; cCurrentPassword = ""; }}>
+          {cDisconnecting ? "Cancel disconnect" : "Disconnect…"}
+        </Button>
+      </div>
+
+      {#if cDisconnecting}
+        <div class="danger-box">
+          <TextField
+            label="Dashboard password to disconnect"
+            type="password"
+            autocomplete="current-password"
+            bind:value={cCurrentPassword}
+            hint="Removes local credentials only. Remote snapshots remain intact."
+          />
+          <div>
+            <Button variant="destructive" disabled={busy || !cCurrentPassword} onclick={() => cloudSend("disconnect", { currentPassword: cCurrentPassword })}>
+              Disconnect repository
+            </Button>
+          </div>
+        </div>
+      {/if}
+    {/if}
+  </div>
+
+  {#snippet actions()}
+    <Button onclick={() => (active = null)}>Close</Button>
+    {#if !cloudStatus?.plan}
+      <Button
+        disabled={busy || cPassword.length < 12 || !cCurrentPassword || !cEndpoint}
+        onclick={() =>
+          cloudSend("connect", {
+            currentPassword: cCurrentPassword,
+            plan: {
+              kind: cKind,
+              endpoint: cEndpoint,
+              region: cRegion,
+              access: cAccess,
+              secret: cSecret,
+              hostKey: cHostKey,
+              password: cPassword,
+              ...buildCloudPolicy(),
+            },
+          })}
+      >
+        Connect existing
+      </Button>
+      <Button
+        variant="primary"
+        disabled={busy || cPassword.length < 12 || cConfirmPassword !== cPassword || !cCurrentPassword || !cEndpoint}
+        onclick={() =>
+          cloudSend("init", {
+            currentPassword: cCurrentPassword,
+            plan: {
+              kind: cKind,
+              endpoint: cEndpoint,
+              region: cRegion,
+              access: cAccess,
+              secret: cSecret,
+              hostKey: cHostKey,
+              password: cPassword,
+              ...buildCloudPolicy(),
+            },
+          })}
+      >
+        Create repository
+      </Button>
+    {:else}
+      <Button variant="primary" disabled={busy || !cSelected.length} onclick={() => cloudSend("policy", { policy: buildCloudPolicy() })}>
+        Save plan
+      </Button>
+    {/if}
+  {/snippet}
+</Dialog>
+
+<!-- 2. LOCAL SNAPSHOTS DIALOG -->
+<Dialog bind:open={snapshotsOpen} title="Local snapshots & schedules" wide>
+  <div class="dlg-body">
+    {#if datasets.length}
+      <SelectField
+        label="Dataset"
+        bind:value={snapDataset}
+        options={datasets.map((d) => ({ value: d.name, label: d.name }))}
+      />
+      <div class="grid">
+        {#each KINDS as kind (kind)}
+          <TextField
+            type="number"
+            label={`Keep ${kind}`}
+            bind:value={keep[kind]}
+          />
+        {/each}
+      </div>
+      <div class="row-actions">
+        <Button variant="primary" disabled={!snapCountsOk} onclick={() => (policyReviewOpen = true)}>
+          Save schedule
+        </Button>
+      </div>
+
+      <div class="divider"></div>
+      <div class="section-label">Take manual snapshot</div>
+      <div class="inline-field">
+        <TextField label="Snapshot name" placeholder="before-upgrade" bind:value={takeSnapName} />
+        <Button
+          disabled={!SNAP_NAME.test(takeSnapName) || takeSnapName.startsWith("auto-")}
+          onclick={() => (takeReviewOpen = true)}
+        >
+          Take snapshot
+        </Button>
+      </div>
+
+      {#if (datasetSnapshots[snapDataset] ?? []).length}
+        <div class="divider"></div>
+        <div class="section-label">Snapshots ({(datasetSnapshots[snapDataset] ?? []).length})</div>
+        <div class="snap-list">
+          {#each (datasetSnapshots[snapDataset] ?? []).slice(0, 30) as snap (snap.name)}
+            <div class="snap-row">
+              <div class="snap-info">
+                <span class="snap-name">{snap.name}</span>
+                <span class="snap-sub">
+                  {new Date(snap.createdAt * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}
+                  {#if snap.referencedBytes !== null && snap.referencedBytes !== undefined}
+                    · {bytes(snap.referencedBytes)}
+                  {/if}
+                </span>
+              </div>
+              <DatasetActions dataset={snapDataset} snapshot={snap.name} zfs={false} {onchanged} />
+            </div>
+          {/each}
+        </div>
+      {/if}
+    {/if}
+
+    {#if smartFolders.length}
+      {#if datasets.length}<div class="divider"></div>{/if}
+      <div class="section-label">Smart pool folders</div>
+      {#each smartFolders as sf (sf.folder.id)}
+        <div class="smart-row">
+          <span>{sf.label} ({sf.folder.snapshots} snapshots)</span>
+          <Button
+            disabled={sf.busy || sf.folder.snapshots >= 256}
+            onclick={() => {
+              smartSnapTarget = sf;
+              smartSnapConfirm = "";
+              smartReviewOpen = true;
+            }}
+          >
+            Take snapshot
+          </Button>
+        </div>
+      {/each}
+    {/if}
+
+    {#if !datasets.length && !smartFolders.length}
+      <p class="muted">No snapshot-capable datasets or Smart folders found.</p>
+    {/if}
+  </div>
+  {#snippet actions()}
+    <Button onclick={() => (active = null)}>Close</Button>
+  {/snippet}
+</Dialog>
+
+<ChangeDialog
+  bind:open={policyReviewOpen}
+  title={`Update snapshot schedule for ${snapDataset}`}
+  confirm="Save schedule"
+  done="Snapshot schedule saved."
+  request={() => (snapCountsOk && snapDataset ? { operation: "snapshot-policy-set", params: { dataset: snapDataset, policy: snapCounts } } : null)}
+  ondone={onchanged}
+/>
+
+<ChangeDialog
+  bind:open={takeReviewOpen}
+  title="Take snapshot"
+  confirm="Create snapshot"
+  done={`Snapshot ${takeSnapName} created.`}
+  request={() =>
+    SNAP_NAME.test(takeSnapName) && !takeSnapName.startsWith("auto-") && snapDataset
+      ? { operation: "snapshot-create", params: { dataset: snapDataset, name: takeSnapName } }
+      : null}
+  ondone={() => {
+    takeSnapName = "";
+    onchanged();
+  }}
+/>
+
+<ChangeDialog
+  bind:open={smartReviewOpen}
+  title="Take Smart folder snapshot"
+  confirm="Create snapshot"
+  done="Smart folder snapshot created."
+  request={() =>
+    smartSnapTarget && smartSnapConfirm === smartSnapTarget.folder.name
+      ? { operation: "smart-folder-snapshot", params: { pool: smartSnapTarget.pool, folder: smartSnapTarget.folder.id, confirm: smartSnapConfirm } }
+      : null}
+  ondone={onchanged}
+>
+  {#snippet form()}
+    <TextField label="Type folder name to confirm" hint={smartSnapTarget?.folder.name} bind:value={smartSnapConfirm} />
+  {/snippet}
+</ChangeDialog>
+
+<!-- 3. APP VAULT DIALOG -->
+<Dialog bind:open={appsOpen} title="App Vault schedules" wide>
+  <div class="dlg-body">
+    {#if error}<p class="alert" role="alert">{error}</p>{/if}
+    {#if allAppItems.length}
+      <div class="grid">
+        <SelectField
+          label="App or VM"
+          bind:value={appItem}
+          options={allAppItems.map((i) => ({ value: i, label: appDisplayName(i, appNames) }))}
+        />
+        <SelectField
+          label="Backup target"
+          bind:value={appTarget}
+          options={(appInventory?.targets ?? []).map((t) => ({ value: t, label: t }))}
+        />
+      </div>
+      <div class="grid three">
+        <SelectField label="Daily time" bind:value={appHour} options={appHours} />
+        <TextField label="Keep daily" type="number" bind:value={appDaily} />
+        <TextField label="Keep weekly" type="number" bind:value={appWeekly} />
+      </div>
+      <div class="row-actions">
+        <Button variant="primary" disabled={busy || !appTarget} onclick={() => saveAppSchedule(true)}>Save schedule</Button>
+        <Button disabled={busy || !appTarget} onclick={runAppBackupNow}>Back up now</Button>
+        {#if appInventory?.settings.schedules[appItem]}
+          <Button variant="ghost" disabled={busy} onclick={() => saveAppSchedule(false)}>Disable</Button>
+        {/if}
+      </div>
+      <div class="divider"></div>
+      <div class="row-actions">
+        <Button icon="download" disabled={busy} onclick={downloadAppKey}>Download recovery key</Button>
+      </div>
+    {:else}
+      <p class="muted">No apps or VMs are available for backup yet.</p>
+    {/if}
+  </div>
+  {#snippet actions()}
+    <Button onclick={() => (active = null)}>Close</Button>
+  {/snippet}
+</Dialog>
+
+<!-- 4. REPLICATION DIALOG -->
+<Dialog bind:open={replOpen} title="Server replication" wide>
+  <div class="dlg-body">
+    <Replication {peers} />
+  </div>
+  {#snippet actions()}
+    <Button onclick={() => { active = null; onchanged(); }}>Close</Button>
+  {/snippet}
+</Dialog>
+
+<style>
+  .dlg-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-6);
+  }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+    gap: var(--enz-space-5);
+  }
+
+  .grid.three {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+  }
+
+  .endpoint-pill {
+    font-family: var(--enz-font-mono);
+    font-size: var(--enz-text-footnote);
+    padding: 8px 12px;
+    border-radius: var(--enz-radius-md);
+    background: var(--enz-background);
+    border: 1px solid var(--enz-border);
+    overflow-wrap: anywhere;
+  }
+
+  .section-label {
+    font-size: var(--enz-text-footnote);
+    font-weight: var(--enz-weight-semibold);
+    color: var(--enz-text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+
+  .checks {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+    gap: 8px 12px;
+  }
+
+  .check-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: var(--enz-text-body);
+    color: var(--enz-text);
+    cursor: pointer;
+  }
+
+  .row-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--enz-space-4);
+    align-items: center;
+  }
+
+  .inline-field {
+    display: flex;
+    align-items: flex-end;
+    gap: var(--enz-space-4);
+  }
+
+  .inline-field > :global(:first-child) {
+    flex: 1;
+  }
+
+  .smart-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--enz-space-4);
+    padding: 8px 0;
+    border-bottom: 1px solid var(--enz-border);
+  }
+
+  .divider {
+    height: 1px;
+    background: var(--enz-border);
+  }
+
+  .danger-box {
+    padding: 12px;
+    border-radius: var(--enz-shape-card);
+    border: 1px solid color-mix(in srgb, var(--enz-danger) 40%, var(--enz-border));
+    background: var(--enz-danger-soft);
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-4);
+  }
+
+  .alert {
+    margin: 0;
+    padding: 8px 12px;
+    border-radius: var(--enz-radius-md);
+    background: var(--enz-danger-soft);
+    color: var(--enz-tone-error-fg);
+    font-size: var(--enz-text-footnote);
+  }
+
+  .muted {
+    margin: 0;
+    color: var(--enz-text-muted);
+    font-size: var(--enz-text-footnote);
+  }
+
+  .textarea-field {
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-2);
+    grid-column: 1 / -1;
+    font-size: var(--enz-text-footnote);
+    font-weight: var(--enz-weight-medium);
+    color: var(--enz-text-muted);
+  }
+
+  .textarea-field textarea {
+    width: 100%;
+    padding: 8px 10px;
+    border: 1px solid var(--enz-field-border);
+    border-radius: var(--enz-shape-field);
+    background: var(--enz-field);
+    color: var(--enz-text);
+    font-family: var(--enz-font-mono);
+    font-size: var(--enz-text-footnote);
+    resize: vertical;
+  }
+
+  .snap-list {
+    max-height: 220px;
+    overflow-y: auto;
+    border: 1px solid var(--enz-border);
+    border-radius: var(--enz-shape-card);
+  }
+
+  .snap-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--enz-border);
+  }
+
+  .snap-row:last-child {
+    border-bottom: 0;
+  }
+
+  .snap-info {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .snap-name {
+    font-size: var(--enz-text-body);
+    font-weight: var(--enz-weight-medium);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .snap-sub {
+    font-size: var(--enz-text-label);
+    color: var(--enz-text-muted);
+  }
+</style>
