@@ -21,6 +21,11 @@ ALTER TABLE notifications ADD COLUMN category TEXT NOT NULL DEFAULT 'system';
 ALTER TABLE notifications ADD COLUMN condition TEXT;
 ALTER TABLE notifications ADD COLUMN updated INTEGER;
 ALTER TABLE notifications ADD COLUMN critical INTEGER NOT NULL DEFAULT 0;
+UPDATE notifications SET critical=1 WHERE level='error';
+-- Recheck legacy samples once. Known pools must still report an unavailable state.
+DELETE FROM disk_health WHERE disk_id NOT GLOB 'pool:*';
+UPDATE disk_health SET health='online' WHERE disk_id GLOB 'pool:*';
+DELETE FROM settings WHERE key GLOB 'temperature:*' OR key GLOB 'replication:*';
 CREATE UNIQUE INDEX active_condition ON notifications(condition) WHERE condition IS NOT NULL;
 CREATE TABLE notification_state (
     account INTEGER REFERENCES accounts(id) ON DELETE CASCADE,
@@ -137,6 +142,45 @@ fn resolve(db: &Connection, key: &str, now: i64) -> Result<()> {
 pub(crate) async fn clear(state: &AppState, key: String) -> Result<()> {
     let now = state.now();
     state.store.run(move |db| resolve(db, &key, now)).await
+}
+
+pub(crate) async fn active(state: &AppState, key: &str) -> Result<bool> {
+    let lookup = key.to_owned();
+    state
+        .store
+        .run(move |db| {
+            Ok(db
+                .prepare("SELECT 1 FROM notifications WHERE condition=?")?
+                .exists([lookup])?)
+        })
+        .await
+}
+
+pub(crate) async fn reconcile_workloads(
+    state: &AppState,
+    apps: bool,
+    vms: bool,
+    present: std::collections::HashSet<String>,
+) -> Result<()> {
+    let now = state.now();
+    state
+        .store
+        .run(move |db| {
+            let mut stmt = db.prepare(
+                "SELECT condition FROM notifications
+            WHERE (?1 AND condition GLOB 'app:*') OR (?2 AND condition GLOB 'vm:*')",
+            )?;
+            let keys = stmt
+                .query_map([apps, vms], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for key in keys {
+                if !present.contains(&key) {
+                    resolve(db, &key, now)?;
+                }
+            }
+            Ok(())
+        })
+        .await
 }
 
 fn counts(db: &Connection, user: &SignedIn, now: i64) -> Result<Value> {

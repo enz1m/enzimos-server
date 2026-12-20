@@ -175,6 +175,7 @@ impl Service {
     async fn finish(&self, state: &AppState, r: &mut Record, job: Value) -> Result<()> {
         let now = state.now();
         let pending = r.pending.take();
+        let key = format!("cloud:{}", job["action"].as_str().ok_or_else(invalid)?);
         if job["error"].is_null() {
             if let Some(plan) = pending {
                 r.due = plan.policy.next(now);
@@ -187,17 +188,19 @@ impl Service {
                 crate::dashboard::condition(
                     state,
                     "backups",
-                    "cloud",
+                    &key,
                     NotificationLevel::Success,
                     "Cloud backup completed".into(),
                     "The off-site recovery point is ready.".into(),
                 )
                 .await?;
+            } else {
+                crate::inbox::clear(state, key).await?;
             }
         } else if job["error"] != "Cancelled" {
             warn(
                 state,
-                "cloud",
+                &key,
                 "Cloud backup job failed. Open Settings to check the repository and job status.",
             )
             .await?;
@@ -278,14 +281,17 @@ pub fn start(state: &mut AppState, dir: PathBuf) {
     state.cloud = Some(svc.clone());
     let state = state.clone();
     tokio::spawn(async move {
-        let mut warned = false;
+        let mut warned = crate::inbox::active(&state, "cloud:scheduler")
+            .await
+            .unwrap_or(false);
         loop {
             let seconds = match svc.tick(&state).await {
                 Ok(active) => {
                     if warned {
-                        let _ = crate::inbox::clear(&state, "cloud:scheduler".into()).await;
+                        warned = crate::inbox::clear(&state, "cloud:scheduler".into())
+                            .await
+                            .is_err();
                     }
-                    warned = false;
                     if active { 2 } else { 15 }
                 }
                 Err(_) => {
@@ -521,6 +527,53 @@ mod tests {
             2
         );
     }
+    #[tokio::test]
+    async fn successful_jobs_clear_only_their_own_incident() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(&dir);
+        let state = AppState::for_tests(None).0;
+        let mut record = Record::default();
+        for action in ["backup", "restore"] {
+            svc.finish(
+                &state,
+                &mut record,
+                json!({"action":action,"done":true,"error":"failed"}),
+            )
+            .await
+            .unwrap();
+        }
+        assert!(crate::inbox::active(&state, "cloud:restore").await.unwrap());
+        svc.finish(&state, &mut record, json!({"action":"restore","done":true}))
+            .await
+            .unwrap();
+        assert!(!crate::inbox::active(&state, "cloud:restore").await.unwrap());
+        assert!(crate::inbox::active(&state, "cloud:backup").await.unwrap());
+        svc.finish(&state, &mut record, json!({"action":"backup","done":true}))
+            .await
+            .unwrap();
+        assert!(!crate::inbox::active(&state, "cloud:backup").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn healthy_scheduler_start_resolves_a_persisted_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = AppState::for_tests(None).0;
+        warn(&state, "cloud:scheduler", "Unavailable")
+            .await
+            .unwrap();
+        start(&mut state, dir.path().to_owned());
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while crate::inbox::active(&state, "cloud:scheduler")
+                .await
+                .unwrap()
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
     #[tokio::test]
     async fn cancelled_restore_finishes_without_a_failure_alert() {
         let dir = tempfile::tempdir().unwrap();

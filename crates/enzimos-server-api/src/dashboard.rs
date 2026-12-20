@@ -305,15 +305,7 @@ async fn observe(
     problem: Option<&str>,
     level: NotificationLevel,
 ) -> Result<()> {
-    let lookup = key.to_owned();
-    let active = state
-        .store
-        .run(move |db| {
-            Ok(db
-                .prepare("SELECT 1 FROM notifications WHERE condition=?")?
-                .exists([lookup])?)
-        })
-        .await?;
+    let active = crate::inbox::active(state, key).await?;
     if active == problem.is_some() {
         return Ok(());
     }
@@ -352,7 +344,10 @@ async fn check_workloads(state: &AppState) -> Result<()> {
     );
     let apps = apps.ok().and_then(|v| serde_json::from_value(v).ok());
     let vms = vms.ok().and_then(|v| serde_json::from_value(v).ok());
+    let mut present = std::collections::HashSet::new();
     for w in crate::vms::workload_list(apps.as_ref(), vms.as_ref()).items {
+        let key = format!("{}:{}", w.kind, w.id);
+        present.insert(key.clone());
         let event = if w.kind == "app" { "apps" } else { "vms" };
         let problem = match w.status.as_str() {
             "unhealthy" => Some("Unhealthy"),
@@ -364,13 +359,14 @@ async fn check_workloads(state: &AppState) -> Result<()> {
         observe(
             state,
             event,
-            &format!("{}:{}", w.kind, w.id),
+            &key,
             &w.name,
             problem,
             NotificationLevel::Error,
         )
         .await?;
     }
+    crate::inbox::reconcile_workloads(state, apps.is_some(), vms.is_some(), present).await?;
     if let Ok(serde_json::Value::Object(results)) = backups {
         for (item, result) in results {
             let Some(at) = result["at"].as_i64() else {
@@ -895,6 +891,36 @@ pub fn spawn_background(state: AppState) {
 mod tests {
     use super::*;
     use enzimos_server_protocol::{PoolKind, PoolLayout};
+
+    #[tokio::test]
+    async fn missing_workloads_resolve_only_after_their_inventory_succeeds() {
+        use serde_json::json;
+        let system = crate::system::FixedSystem::default().with(
+            "apps",
+            json!({
+                "installed":[],"catalogue":[],"plainWebPorts":false
+            }),
+        );
+        let state = AppState::for_tests(None).0.with_system(system.clone());
+        for (event, key) in [("apps", "app:photos"), ("vms", "vm:storage")] {
+            condition(
+                &state,
+                event,
+                key,
+                NotificationLevel::Error,
+                "Failed".into(),
+                String::new(),
+            )
+            .await
+            .unwrap();
+        }
+        check_workloads(&state).await.unwrap();
+        assert!(!crate::inbox::active(&state, "app:photos").await.unwrap());
+        assert!(crate::inbox::active(&state, "vm:storage").await.unwrap());
+        system.set("vms", json!({"kvm":true,"vms":[],"jobs":[]}));
+        check_workloads(&state).await.unwrap();
+        assert!(!crate::inbox::active(&state, "vm:storage").await.unwrap());
+    }
 
     #[tokio::test]
     async fn backup_results_raise_once_and_recover_without_copying_job_errors() {

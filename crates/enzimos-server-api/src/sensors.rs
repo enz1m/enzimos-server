@@ -224,7 +224,7 @@ async fn check(
         {
             continue;
         }
-        if level != previous && (level != "warning" || previous == "ok") {
+        if level != previous {
             let (severity, status) = match level {
                 "critical" => (NotificationLevel::Error, "critical"),
                 "warning" => (NotificationLevel::Warning, "needs attention"),
@@ -320,7 +320,7 @@ mod tests {
         );
     }
 
-    async fn mixed_limits(steps: &[(i32, i32, usize)], first: NotificationLevel) {
+    async fn mixed_limits(steps: &[(i32, i32, usize, NotificationLevel)]) {
         let dir = tempfile::tempdir().unwrap();
         let chip = dir.path().join("hwmon0");
         fs::create_dir(&chip).unwrap();
@@ -337,7 +337,7 @@ mod tests {
         }
         let state = AppState::for_tests(None).0;
         let mut pending = BTreeMap::new();
-        for &(a, b, count) in steps {
+        for &(a, b, count, expected) in steps {
             fs::write(chip.join("temp1_input"), (a * 1000).to_string()).unwrap();
             fs::write(chip.join("temp2_input"), (b * 1000).to_string()).unwrap();
             for _ in 0..2 {
@@ -350,7 +350,18 @@ mod tests {
                 .unwrap();
             assert_eq!(notes.len(), count, "channel readings {a}, {b}");
             if let Some(trigger) = notes.last() {
-                assert_eq!(trigger.level, first);
+                assert_eq!(trigger.level, expected);
+                let pinned = state
+                    .store
+                    .run(|db| {
+                        let mut stmt = db.prepare(
+                            "SELECT 1 FROM notifications WHERE critical AND condition IS NOT NULL",
+                        )?;
+                        Ok(stmt.exists([])?)
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(pinned, expected == NotificationLevel::Error && count == 1);
                 assert!(trigger.title.contains("Lower limit"));
             }
             if count == 2 {
@@ -362,37 +373,33 @@ mod tests {
 
     #[tokio::test]
     async fn mixed_limits_do_not_repeat_a_critical_incident() {
-        mixed_limits(
-            &[
-                (85, 80, 1),
-                (83, 80, 1),
-                (83, 91, 1),
-                (85, 91, 1),
-                (83, 91, 1),
-                (85, 91, 1),
-                (81, 86, 1),
-                (66, 86, 2),
-                (65, 80, 2),
-            ],
-            NotificationLevel::Error,
-        )
+        use NotificationLevel::{Error, Warning};
+        mixed_limits(&[
+            (85, 80, 1, Error),
+            (83, 80, 1, Error),
+            (83, 91, 1, Error),
+            (85, 91, 1, Error),
+            (83, 91, 1, Error),
+            (85, 91, 1, Error),
+            (81, 86, 1, Warning),
+            (66, 86, 2, Warning),
+            (65, 80, 2, Warning),
+        ])
         .await;
     }
 
     #[tokio::test]
     async fn hotter_normal_channel_cannot_clear_a_warning() {
-        mixed_limits(
-            &[
-                (65, 80, 0),
-                (71, 80, 1),
-                (69, 80, 1),
-                (71, 80, 1),
-                (67, 80, 1),
-                (66, 80, 2),
-                (65, 80, 2),
-            ],
-            NotificationLevel::Warning,
-        )
+        use NotificationLevel::Warning;
+        mixed_limits(&[
+            (65, 80, 0, Warning),
+            (71, 80, 1, Warning),
+            (69, 80, 1, Warning),
+            (71, 80, 1, Warning),
+            (67, 80, 1, Warning),
+            (66, 80, 2, Warning),
+            (65, 80, 2, Warning),
+        ])
         .await;
     }
 }

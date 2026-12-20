@@ -942,6 +942,51 @@ mod tests {
         assert_eq!(second.len(), 32);
     }
 
+    #[tokio::test]
+    async fn migration_preserves_error_history_and_rechecks_existing_faults() {
+        use crate::{AppState, dashboard, system::FixedSystem};
+        use serde_json::json;
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(&format!(
+            "{SCHEMA}{SCHEMA_2}{SCHEMA_3} PRAGMA user_version=3;
+            INSERT INTO notifications(at,level,title,body) VALUES(1,'error','Failed','');"
+        ))
+        .unwrap();
+        set_disk_health(&db, "pool:data", "degraded", "").unwrap();
+        set_disk_health(&db, "disk1", "failing", "").unwrap();
+        set_setting(&db, "temperature:disk1", Some("critical")).unwrap();
+        let system = FixedSystem::default().with(
+            "storage",
+            json!({
+                "disks":[],"shares":[],"imports":[],
+                "pools":[{"name":"data","kind":"zfs","layout":"mirror","health":"degraded",
+                          "sizeBytes":1,"usedBytes":0,"path":"","disks":[],"datasets":[]}]
+            }),
+        );
+        let mut state = AppState::for_tests(None).0.with_system(system);
+        state.store = Store::init(db).unwrap();
+        for _ in 0..2 {
+            dashboard::check_pools(&state).await.unwrap();
+        }
+        state
+            .store
+            .run(|db| {
+                assert_eq!(disk_health(db, "disk1")?, None);
+                assert_eq!(setting(db, "temperature:disk1")?, None);
+                let mut rows =
+                    db.prepare("SELECT critical,condition FROM notifications ORDER BY id")?;
+                let items = rows
+                    .query_map([], |r| {
+                        Ok((r.get::<_, bool>(0)?, r.get::<_, Option<String>>(1)?))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                assert_eq!(items, [(true, None), (true, Some("pool:data".into()))]);
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
     /// A fresh setup interrupted after the first schema can finish.
     #[test]
     fn migrates_schema_1() {
