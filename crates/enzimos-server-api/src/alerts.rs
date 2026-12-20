@@ -1302,28 +1302,17 @@ pub fn spawn_summary(state: AppState) {
                 continue;
             }
             let body = summary(&state).await;
-            let message = Message {
-                server: crate::hostname(),
-                event: "summary".into(),
-                level: NotificationLevel::Info,
-                title: "Daily summary".into(),
+            if crate::dashboard::notify_about(
+                &state,
+                "summary",
+                NotificationLevel::Info,
+                "Daily summary".into(),
                 body,
-                at: state.now(),
-            };
-            let sealer = state.sealer.clone();
-            let Ok(agents) = state.store.run(move |c| all(c, &sealer)).await else {
-                continue;
-            };
-            for agent in agents
-                .into_iter()
-                .filter(|a| a.takes("summary", NotificationLevel::Info))
+            )
+            .await
+            .is_err()
             {
-                let id = agent.id;
-                let error = deliver(agent, message.clone()).await.err();
-                let _ = state
-                    .store
-                    .run(move |conn| record_result(conn, id, error.as_deref()))
-                    .await;
+                continue;
             }
             let _ = state
                 .store

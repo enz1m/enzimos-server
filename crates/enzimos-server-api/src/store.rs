@@ -11,7 +11,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::{Error, Result};
 
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 
 const SCHEMA: &str = "
 CREATE TABLE accounts (
@@ -220,7 +220,7 @@ impl Store {
         let upgrade_3 = format!(
             "{SCHEMA_3} INSERT INTO settings (key, value) VALUES ('{CLEAR_SHARE_LOGINS}', '1');"
         );
-        let steps: [(i64, &str); 8] = [
+        let steps: [(i64, &str); 9] = [
             (1, SCHEMA),
             (2, SCHEMA_2),
             (3, &upgrade_3),
@@ -232,6 +232,7 @@ impl Store {
                 "CREATE TRIGGER immutable_uid BEFORE UPDATE OF uid128 ON accounts BEGIN SELECT RAISE(ABORT, 'immutable account identity'); END;",
             ),
             (8, crate::auth::ACCESS_SCHEMA),
+            (9, crate::inbox::SCHEMA),
         ];
         for (to, sql) in steps {
             if version < to {
@@ -821,7 +822,7 @@ pub fn audit_actions(conn: &Connection) -> Result<Vec<(String, String)>> {
 
 use enzimos_server_protocol::{Notification, NotificationLevel};
 
-fn level_name(level: NotificationLevel) -> &'static str {
+pub(crate) fn level_name(level: NotificationLevel) -> &'static str {
     match level {
         NotificationLevel::Info => "info",
         NotificationLevel::Success => "success",
@@ -830,7 +831,7 @@ fn level_name(level: NotificationLevel) -> &'static str {
     }
 }
 
-fn level_from(name: &str) -> NotificationLevel {
+pub(crate) fn level_from(name: &str) -> NotificationLevel {
     match name {
         "success" => NotificationLevel::Success,
         "warning" => NotificationLevel::Warning,
@@ -855,8 +856,11 @@ pub fn insert_notification(
     )?;
     let id = conn.last_insert_rowid();
     conn.execute(
-        "DELETE FROM notifications WHERE id <= ?1",
-        [id - NOTIFICATIONS_KEPT],
+        "DELETE FROM notifications WHERE id IN (
+            SELECT id FROM notifications WHERE id != ?1
+            ORDER BY (condition IS NOT NULL AND critical) DESC, condition IS NOT NULL DESC, id DESC LIMIT -1 OFFSET ?2
+        )",
+        params![id,NOTIFICATIONS_KEPT-1],
     )?;
     Ok(Notification {
         id,
@@ -884,12 +888,6 @@ pub fn notifications(conn: &Connection, limit: i64) -> Result<Vec<Notification>>
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
-}
-
-/// Marks notifications up to and including `up_to` as read.
-pub fn mark_read(conn: &Connection, up_to: i64) -> Result<()> {
-    conn.execute("UPDATE notifications SET read = 1 WHERE id <= ?1", [up_to])?;
-    Ok(())
 }
 
 /// The health last recorded for a disk, and its notes.

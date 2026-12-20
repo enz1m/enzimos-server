@@ -286,9 +286,10 @@ async fn notices(state: &AppState) -> Result<()> {
             j["source"]["dataset"].as_str().unwrap_or_default()
         );
         if !success || old.is_some() {
-            crate::dashboard::notify_about(
+            crate::dashboard::condition(
                 state,
-                "system",
+                "replication",
+                &key,
                 if success {
                     NotificationLevel::Success
                 } else {

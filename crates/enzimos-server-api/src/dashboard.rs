@@ -5,7 +5,7 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use axum::extract::State;
-use axum::http::StatusCode;
+
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -13,7 +13,7 @@ use enzimos_server_protocol::{
     Disk, DiskHealth, Notification, NotificationLevel, Pool, PoolCheck, StorageOverview,
     SystemStats,
 };
-use serde::Deserialize;
+
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::{Stream, StreamExt};
 
@@ -55,13 +55,11 @@ pub fn routes() -> Router<AppState> {
         .route("/history", get(crate::history::query))
         .route("/settings/hardware", post(crate::history::hardware))
         .route("/events", get(events))
-        .route("/notifications", get(list_notifications))
-        .route("/notifications/read", post(read_notifications))
+        .merge(crate::inbox::routes())
         .route("/disks", get(disks))
 }
 
-/// `GET /api/v1/events`: `stats` and `notification` events for signed-in
-/// users; pairing codes for the account that is pairing and for
+/// `GET /api/v1/events`: stats for signed-in users, notifications for administrators, pairing codes for the account that is pairing and for
 /// administrators; `devices` when the device list changes.
 async fn events(
     State(state): State<AppState>,
@@ -75,7 +73,7 @@ async fn events(
     let stream = first.chain(live).filter_map(move |update| {
         let event = match update {
             Update::Stats(stats) => Event::default().event("stats").json_data(stats),
-            Update::Notification(n) => Event::default().event("notification").json_data(n),
+            Update::Notification(n) if admin => Event::default().event("notification").json_data(n),
             Update::Pairing(p) if admin || p.account == account => {
                 Event::default().event("pairing").json_data(p)
             }
@@ -88,36 +86,6 @@ async fn events(
     Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
 }
 
-async fn list_notifications(
-    State(state): State<AppState>,
-    _signed_in: SignedIn,
-) -> Result<Json<Vec<Notification>>> {
-    Ok(Json(
-        state
-            .store
-            .run(|conn| store::notifications(conn, 100))
-            .await?,
-    ))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ReadRequest {
-    up_to: i64,
-}
-
-async fn read_notifications(
-    State(state): State<AppState>,
-    _signed_in: SignedIn,
-    Json(req): Json<ReadRequest>,
-) -> Result<StatusCode> {
-    state
-        .store
-        .run(move |conn| store::mark_read(conn, req.up_to))
-        .await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
 async fn disks(State(state): State<AppState>, _signed_in: SignedIn) -> Result<Json<Vec<Disk>>> {
     Ok(Json(fetch_disks(&state).await?))
 }
@@ -127,8 +95,7 @@ async fn fetch_disks(state: &AppState) -> Result<Vec<Disk>> {
     serde_json::from_value(answer).map_err(Error::internal)
 }
 
-/// Records a notification about the system and pushes it to everyone
-/// watching.
+/// Records a system notification for administrators.
 pub async fn notify(
     state: &AppState,
     level: NotificationLevel,
@@ -139,7 +106,7 @@ pub async fn notify(
 }
 
 /// Records a notification about `event` (one of the protocol's `EVENTS`),
-/// pushes it to everyone watching and hands it to the notification agents.
+/// broadcasts it to administrators and hands it to the notification agents.
 pub async fn notify_about(
     state: &AppState,
     event: &str,
@@ -147,10 +114,35 @@ pub async fn notify_about(
     title: String,
     body: String,
 ) -> Result<Notification> {
+    publish(state, event, None, level, title, body).await
+}
+
+pub(crate) async fn condition(
+    state: &AppState,
+    event: &str,
+    key: &str,
+    level: NotificationLevel,
+    title: String,
+    body: String,
+) -> Result<Notification> {
+    publish(state, event, Some(key.to_owned()), level, title, body).await
+}
+
+async fn publish(
+    state: &AppState,
+    event: &str,
+    key: Option<String>,
+    level: NotificationLevel,
+    title: String,
+    body: String,
+) -> Result<Notification> {
     let at = state.now();
+    let kind = event.to_owned();
     let notification = state
         .store
-        .run(move |conn| store::insert_notification(conn, at, level, &title, &body))
+        .run(move |conn| {
+            crate::inbox::record(conn, at, &kind, key.as_deref(), level, &title, &body)
+        })
         .await?;
     // No receivers is fine: nobody is watching the dashboard right now.
     let _: std::result::Result<usize, _> = state
@@ -246,7 +238,12 @@ fn spawn_ups_watch(state: AppState) {
             if let Some((level, title, body)) =
                 ups_message(&before, &now, ups["status"]["charge"].as_f64())
             {
-                let _ = notify_about(&state, "power", level, title, body).await;
+                let _ = condition(&state, "power", "ups:battery", level, title, body).await;
+            } else if now == "mains" && before != "mains" {
+                let _ = crate::inbox::clear(&state, "ups:battery".into()).await;
+            }
+            if now == "mains" && before != "mains" {
+                let _ = crate::inbox::clear(&state, "ups:shutdown".into()).await;
             }
             before = now;
             // One announcement per shutdown, with the root service's own
@@ -266,9 +263,10 @@ fn spawn_ups_watch(state: AppState) {
                 } else {
                     format!("In {left} seconds")
                 };
-                let _ = notify_about(
+                let _ = condition(
                     &state,
                     "power",
+                    "ups:shutdown",
                     NotificationLevel::Error,
                     "The server is shutting down on UPS battery".into(),
                     format!("{when}: {reason}. Paired computers on the same UPS shut down too."),
@@ -281,9 +279,10 @@ fn spawn_ups_watch(state: AppState) {
             let cancelled = ups["cancelledAt"].as_i64();
             if cancelled.is_some() && cancelled != last_cancel && told.is_some() {
                 told = None;
-                let _ = notify_about(
+                let _ = condition(
                     &state,
                     "power",
+                    "ups:shutdown",
                     NotificationLevel::Success,
                     "Shutdown called off".into(),
                     "The power came back before the server shut down.".into(),
@@ -296,6 +295,125 @@ fn spawn_ups_watch(state: AppState) {
             last_cancel = cancelled;
         }
     });
+}
+
+async fn observe(
+    state: &AppState,
+    event: &str,
+    key: &str,
+    name: &str,
+    problem: Option<&str>,
+    level: NotificationLevel,
+) -> Result<()> {
+    let lookup = key.to_owned();
+    let active = state
+        .store
+        .run(move |db| {
+            Ok(db
+                .prepare("SELECT 1 FROM notifications WHERE condition=?")?
+                .exists([lookup])?)
+        })
+        .await?;
+    if active == problem.is_some() {
+        return Ok(());
+    }
+    let (severity, title, body) = match problem {
+        Some(reason) => (
+            level,
+            format!("{name} · {reason}"),
+            format!("Check the status of {name}."),
+        ),
+        None => (
+            NotificationLevel::Success,
+            format!(
+                "{name} · {}",
+                if event == "pools" {
+                    "Activity ended"
+                } else {
+                    "Recovered"
+                }
+            ),
+            format!("{name} is no longer reporting a problem."),
+        ),
+    };
+    condition(state, event, key, severity, title, body).await?;
+    Ok(())
+}
+
+async fn check_workloads(state: &AppState) -> Result<()> {
+    use crate::system::Call;
+    use serde_json::json;
+    let (apps, vms, backups) = tokio::join!(
+        crate::apps::query(state, "apps", json!({"dashboard":true,"refresh":false})),
+        state.system.query("vms"),
+        state
+            .system
+            .call(Call::AppBackup(json!({"action":"results"})))
+    );
+    let apps = apps.ok().and_then(|v| serde_json::from_value(v).ok());
+    let vms = vms.ok().and_then(|v| serde_json::from_value(v).ok());
+    for w in crate::vms::workload_list(apps.as_ref(), vms.as_ref()).items {
+        let event = if w.kind == "app" { "apps" } else { "vms" };
+        let problem = match w.status.as_str() {
+            "unhealthy" => Some("Unhealthy"),
+            "crashed" => Some("Crashed"),
+            "unavailable" => Some("Unavailable"),
+            "running" | "stopped" | "paused" => None,
+            _ => continue,
+        };
+        observe(
+            state,
+            event,
+            &format!("{}:{}", w.kind, w.id),
+            &w.name,
+            problem,
+            NotificationLevel::Error,
+        )
+        .await?;
+    }
+    if let Ok(serde_json::Value::Object(results)) = backups {
+        for (item, result) in results {
+            let Some(at) = result["at"].as_i64() else {
+                continue;
+            };
+            let key = format!("backup:{item}");
+            let lookup = key.clone();
+            let stamp = at.to_string();
+            if state
+                .store
+                .run(move |db| store::setting(db, &lookup))
+                .await?
+                .as_ref()
+                == Some(&stamp)
+            {
+                continue;
+            }
+            let action = if result["action"] == "restore" {
+                "Restore"
+            } else {
+                "Backup"
+            };
+            let (level, status) = match result["status"].as_str() {
+                Some("complete") => (NotificationLevel::Success, "completed"),
+                Some("Cancelled") | None => continue,
+                _ => (NotificationLevel::Error, "failed"),
+            };
+            condition(
+                state,
+                "backups",
+                &key,
+                level,
+                format!("{action} of {item} {status}"),
+                "Open Backups to review the job details.".into(),
+            )
+            .await?;
+            state
+                .store
+                .run(move |db| store::set_setting(db, &key, Some(&stamp)))
+                .await?;
+        }
+    }
+    Ok(())
 }
 
 fn unix_now() -> i64 {
@@ -354,7 +472,15 @@ async fn check_burn_ins(state: &AppState) {
             .store
             .run(move |conn| store::set_setting(conn, &key, Some("1")))
             .await;
-        let _ = notify_about(state, "burn-in", level, title, detail).await;
+        let _ = condition(
+            state,
+            "burn-in",
+            &format!("burn-in:{disk}"),
+            level,
+            title,
+            detail,
+        )
+        .await;
     }
 }
 
@@ -386,17 +512,18 @@ async fn check_temperatures(state: &AppState, disks: &[Disk]) {
         let label = format!("{} ({})", disk.model, disk.name);
         let message = match level {
             "critical" => Some((NotificationLevel::Error, format!("Disk {label} is too hot: {celsius} °C"), "Check the fans and the air flow now; heat this high shortens a disk's life and can make it fail.".to_owned())),
-            "warning" if previous == "ok" => Some((NotificationLevel::Warning, format!("Disk {label} is warm: {celsius} °C"), "Check that the case fans run and nothing blocks the air.".to_owned())),
+            "warning" => Some((NotificationLevel::Warning, format!("Disk {label} is warm: {celsius} °C"), "Check that the case fans run and nothing blocks the air.".to_owned())),
             "ok" => Some((NotificationLevel::Success, format!("Disk {label} has cooled down"), format!("It is at {celsius} °C again."))),
             _ => None,
         };
         let stored = level.to_owned();
+        let incident = key.clone();
         let _ = state
             .store
             .run(move |conn| store::set_setting(conn, &key, Some(&stored)))
             .await;
         if let Some((level, title, body)) = message {
-            let _ = notify_about(state, "temperature", level, title, body).await;
+            let _ = condition(state, "temperature", &incident, level, title, body).await;
         }
     }
 }
@@ -431,14 +558,47 @@ pub async fn check_disks(state: &AppState) -> Result<()> {
     let disks = fetch_disks(state).await?;
     crate::history::temperatures(state, &disks).await;
     check_temperatures(state, &disks).await;
-    let inventory = if disks
-        .iter()
-        .any(|d| matches!(d.health, DiskHealth::Attention | DiskHealth::Failing))
-    {
-        state.system.query("smart-pool-status").await.ok()
-    } else {
-        None
-    };
+    let inventory = state.system.query("smart-pool-status").await.ok();
+    if let Some(pools) = inventory.as_ref().and_then(|v| v["pools"].as_array()) {
+        for pool in pools {
+            let inv = &pool["inventory"];
+            let Some(name) = inv["name"].as_str() else {
+                continue;
+            };
+            let mirrors = inv["fastMirrorStatus"].as_array().into_iter().flatten();
+            let rebuilding = mirrors.clone().any(|m| m["rebuilding"] == true);
+            let degraded = inv["degraded"] == true
+                || inv["quarantined"] == true
+                || inv["frozen"] == true
+                || mirrors
+                    .clone()
+                    .any(|m| m["degraded"] == true || m["mounted"] == false)
+                || inv["cacheStatus"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|c| c["degraded"] == true || c["fenced"] == true || c["bypassed"] == true);
+            let label = format!("Smart pool {name}");
+            observe(
+                state,
+                "pools",
+                &format!("smart:{name}"),
+                &label,
+                degraded.then_some("Needs attention"),
+                NotificationLevel::Error,
+            )
+            .await?;
+            observe(
+                state,
+                "pools",
+                &format!("rebuild:smart:{name}"),
+                &label,
+                rebuilding.then_some("Mirror rebuilding"),
+                NotificationLevel::Info,
+            )
+            .await?;
+        }
+    }
     for disk in disks {
         // A disk spun down since the service started has no report yet.
         if disk.asleep && disk.health == DiskHealth::Unknown {
@@ -509,7 +669,7 @@ pub async fn check_disks(state: &AppState) -> Result<()> {
             _ => None,
         };
         if let Some((level, title, body)) = message {
-            notify_about(state, "disks", level, title, body).await?;
+            condition(state, "disks", &format!("disk:{id}"), level, title, body).await?;
         }
         let (h, n) = (health.to_owned(), notes.clone());
         state
@@ -615,7 +775,7 @@ pub async fn check_pools(state: &AppState) -> Result<()> {
         let previous_health = previous.as_ref().map(|(h, _)| h.as_str());
         if previous_health != Some(pool.health.as_str()) {
             if let Some((level, title, body)) = pool_health_message(previous_health, pool) {
-                notify_about(state, "pools", level, title, body).await?;
+                condition(state, "pools", &key, level, title, body).await?;
             }
             let health = pool.health.clone();
             state
@@ -623,6 +783,15 @@ pub async fn check_pools(state: &AppState) -> Result<()> {
                 .run(move |conn| store::set_disk_health(conn, &key, &health, ""))
                 .await?;
         }
+        observe(
+            state,
+            "pools",
+            &format!("rebuild:{}", pool.name),
+            &format!("Pool {}", pool.name),
+            pool.activity.as_deref(),
+            NotificationLevel::Info,
+        )
+        .await?;
         for check in &pool.checks {
             let Some(finished) = check.last_finished else {
                 continue;
@@ -638,7 +807,9 @@ pub async fn check_pools(state: &AppState) -> Result<()> {
                 continue;
             }
             if let Some((level, title, body)) = check_message(&pool.name, check) {
-                notify_about(state, "checks", level, title, body).await?;
+                condition(state, "checks", &key, level, title, body).await?;
+            } else {
+                crate::inbox::clear(state, key.clone()).await?;
             }
             let result = check.last_result.clone().unwrap_or_default();
             state
@@ -664,6 +835,9 @@ pub fn spawn_background(state: AppState) {
         loop {
             interval.tick().await;
             check_burn_ins(&burn_in_state).await;
+            if let Err(e) = check_workloads(&burn_in_state).await {
+                tracing::warn!(message=%e.message,"workload check failed");
+            }
         }
     });
     let stats_state = state.clone();
@@ -721,6 +895,40 @@ pub fn spawn_background(state: AppState) {
 mod tests {
     use super::*;
     use enzimos_server_protocol::{PoolKind, PoolLayout};
+
+    #[tokio::test]
+    async fn backup_results_raise_once_and_recover_without_copying_job_errors() {
+        let system = crate::system::FixedSystem::default().with(
+            "app-backup",
+            serde_json::json!({
+                "photos":{"at":1,"action":"backup","status":"private error"}
+            }),
+        );
+        let state = AppState::for_tests(None).0.with_system(system.clone());
+        check_workloads(&state).await.unwrap();
+        check_workloads(&state).await.unwrap();
+        system.set(
+            "app-backup",
+            serde_json::json!({"photos":{"at":2,"action":"backup","status":"complete"}}),
+        );
+        check_workloads(&state).await.unwrap();
+        state
+            .store
+            .run(|db| {
+                let notes = store::notifications(db, 10)?;
+                assert_eq!(notes.len(), 2);
+                assert_eq!(notes[0].level, NotificationLevel::Success);
+                assert_eq!(notes[1].level, NotificationLevel::Error);
+                assert!(!notes[1].body.contains("private error"));
+                assert!(
+                    !db.prepare("SELECT 1 FROM notifications WHERE condition IS NOT NULL")?
+                        .exists([])?
+                );
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
 
     #[test]
     fn cache_alert_uses_current_member_identity() {

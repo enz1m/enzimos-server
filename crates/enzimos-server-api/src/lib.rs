@@ -14,6 +14,7 @@ pub mod devices;
 pub mod error;
 pub mod files;
 mod history;
+mod inbox;
 pub mod network;
 pub mod peers;
 mod random;

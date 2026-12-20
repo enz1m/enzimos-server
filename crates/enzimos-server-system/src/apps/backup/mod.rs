@@ -480,6 +480,7 @@ pub(crate) fn request(apps: Apps, raw: &str) -> Result<Value> {
             let _guard = CHANGE.blocking_lock();
             Ok(storage::smart_pools::workloads::request(Some(&req.pool)).map_err(reason)?)
         }
+        "results" => Ok(json!(settings(&apps)?.last)),
         "list" => {
             let settings = settings(&apps)?;
             let pools: Vec<_> = apps

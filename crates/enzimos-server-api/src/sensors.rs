@@ -250,7 +250,7 @@ async fn check(
                     ),
                 )
             };
-            dashboard::notify_about(state, event, severity, title, body).await?;
+            dashboard::condition(state, event, &key, severity, title, body).await?;
         }
         let notes = serde_json::to_string(&history).map_err(crate::error::Error::internal)?;
         state

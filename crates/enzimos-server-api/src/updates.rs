@@ -159,7 +159,7 @@ async fn notify_outcome(state: &AppState) {
     }
     set(state, NOTIFIED, outcome.at.to_string()).await;
     let (level, title, body) = message(&outcome);
-    let _ = crate::dashboard::notify_about(state, "updates", level, title, body).await;
+    let _ = crate::dashboard::condition(state, "updates", "update", level, title, body).await;
 }
 
 /// The local date and `HH:MM` in the server's time zone.

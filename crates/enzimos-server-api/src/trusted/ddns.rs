@@ -161,8 +161,11 @@ impl Service {
         result: Option<Ipv4Addr>,
     ) -> Result<()> {
         if result.is_none() && !r.dns.failed {
-            crate::dashboard::notify(state,NotificationLevel::Warning,"Dynamic DNS".into(),
+            crate::dashboard::condition(state,"system","ddns",NotificationLevel::Warning,"Dynamic DNS".into(),
             "Could not check or update the public IPv4 address. Check connectivity and A record permissions. Retrying automatically.".into()).await?;
+        }
+        if r.dns.failed && result.is_some() {
+            crate::inbox::clear(state, "ddns".into()).await?;
         }
         r.dns.failed = result.is_none();
         r.dns.address = result.or(r.dns.address);

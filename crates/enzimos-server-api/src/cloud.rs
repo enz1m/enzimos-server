@@ -184,10 +184,20 @@ impl Service {
             }
             if job["action"] == "backup" {
                 r.last = Some(now);
+                crate::dashboard::condition(
+                    state,
+                    "backups",
+                    "cloud",
+                    NotificationLevel::Success,
+                    "Cloud backup completed".into(),
+                    "The off-site recovery point is ready.".into(),
+                )
+                .await?;
             }
         } else if job["error"] != "Cancelled" {
             warn(
                 state,
+                "cloud",
                 "Cloud backup job failed. Open Settings to check the repository and job status.",
             )
             .await?;
@@ -202,6 +212,7 @@ impl Service {
         if r.due.is_some_and(|at| now >= at + 3600) && !r.missed {
             warn(
                 state,
+                "cloud:missed",
                 "A scheduled cloud backup was missed. The server will catch up when available.",
             )
             .await?;
@@ -240,15 +251,18 @@ impl Service {
         if !r.busy() && r.due.is_some_and(|at| now >= at) {
             r.due = r.plan.as_ref().and_then(|p| p.policy.next(now));
             r.missed = false;
+            crate::inbox::clear(state, "cloud:missed".into()).await?;
             self.begin(state, &mut r, "backup", &Value::Null, Trigger::Scheduler)
                 .await?;
         }
         Ok(r.busy())
     }
 }
-async fn warn(state: &AppState, body: &str) -> Result<()> {
-    crate::dashboard::notify(
+async fn warn(state: &AppState, key: &str, body: &str) -> Result<()> {
+    crate::dashboard::condition(
         state,
+        "backups",
+        key,
         NotificationLevel::Error,
         "Off-site backup".into(),
         body.into(),
@@ -268,12 +282,15 @@ pub fn start(state: &mut AppState, dir: PathBuf) {
         loop {
             let seconds = match svc.tick(&state).await {
                 Ok(active) => {
+                    if warned {
+                        let _ = crate::inbox::clear(&state, "cloud:scheduler".into()).await;
+                    }
                     warned = false;
                     if active { 2 } else { 15 }
                 }
                 Err(_) => {
                     if !warned {
-                        warned=warn(&state,"Cloud backup scheduler unavailable. Check storage and system services.").await.is_ok();
+                        warned=warn(&state,"cloud:scheduler","Cloud backup scheduler unavailable. Check storage and system services.").await.is_ok();
                     }
                     60
                 }

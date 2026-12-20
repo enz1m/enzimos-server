@@ -120,7 +120,9 @@ async fn the_watcher_notifies_once_per_change() {
         json!([disk("wwn-1", "attention", &["14 reallocated sectors"])]),
     );
     check_disks(&state).await.unwrap();
-    assert_eq!(count(&state).await.len(), 2, "a worsening counter is news");
+    let updated = count(&state).await;
+    assert_eq!(updated.len(), 1);
+    assert!(updated[0].body.contains("14 reallocated sectors"));
 
     system.set(
         "disks",
@@ -267,7 +269,151 @@ async fn cache_inventory_flapping_does_not_repeat_a_wear_alert() {
                 .await
                 .unwrap()
                 .len(),
-            2
+            1
         );
     }
+}
+
+async fn mark(state: &AppState, session: &(String, String), path: &str) -> StatusCode {
+    router(state.clone())
+        .oneshot(
+            Request::post(format!("/api/v1/notifications/{path}"))
+                .header(header::COOKIE, &session.0)
+                .header("x-csrf-token", &session.1)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .status()
+}
+
+#[tokio::test]
+async fn inbox_pins_active_disks_and_reopens_a_dismissed_escalation() {
+    let system = FixedSystem::default().with(
+        "disks",
+        json!([disk("wwn-1", "attention", &["2 unstable sectors"])]),
+    );
+    let state = AppState::for_tests(None).0.with_system(system.clone());
+    let session = signed_in(&state).await;
+    let cookie = Some(session.0.as_str());
+    check_disks(&state).await.unwrap();
+    notify(&state, NotificationLevel::Info, "Routine".into(), "".into())
+        .await
+        .unwrap();
+    let summary = "/api/v1/notifications/summary";
+    let (_, page) = get(&state, "/api/v1/notifications?state=active&limit=1", cookie).await;
+    assert_eq!(page["unread"], 2);
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    let note = &page["items"][0];
+    assert_eq!(note["severity"], "critical");
+    assert_eq!(note["pinned"], true);
+    assert_eq!(note["category"], "disks");
+    let id = note["id"].as_str().unwrap();
+    assert_eq!(
+        mark(&state, &session, &format!("{id}/dismiss")).await,
+        StatusCode::NO_CONTENT
+    );
+    check_disks(&state).await.unwrap();
+    assert_eq!(
+        get(&state, summary, cookie).await.1,
+        json!({"unread":1,"pinned":0})
+    );
+    system.set(
+        "disks",
+        json!([disk("wwn-1", "failing", &["SMART failure"])]),
+    );
+    check_disks(&state).await.unwrap();
+    assert_eq!(
+        get(&state, summary, cookie).await.1,
+        json!({"unread":2,"pinned":1})
+    );
+    assert_eq!(
+        mark(&state, &session, &format!("{id}/read")).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        get(&state, summary, cookie).await.1,
+        json!({"unread":1,"pinned":1})
+    );
+    system.set("disks", json!([disk("wwn-1", "good", &[])]));
+    check_disks(&state).await.unwrap();
+    assert_eq!(
+        mark(&state, &session, "read-all").await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        get(&state, summary, cookie).await.1,
+        json!({"unread":0,"pinned":0})
+    );
+}
+
+#[tokio::test]
+async fn inbox_uses_session_permissions_for_lists_counts_and_writes() {
+    use enzimos_server_api::{dashboard::notify_about, store};
+    use enzimos_server_protocol::Role;
+    use sha2::{Digest, Sha256};
+    let state = AppState::for_tests(None).0;
+    let admin = signed_in(&state).await;
+    let now = state.now();
+    state
+        .store
+        .run(move |db| {
+            let id = store::insert_account(db, "viewer", Role::Admin, "", now)?;
+            store::insert_session(
+                db,
+                &Sha256::digest(b"viewer").into(),
+                id,
+                "token",
+                now,
+                "local",
+            )?;
+            db.execute(
+                "UPDATE sessions SET oidc_role='member' WHERE account_id=?",
+                [id],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let member = (format!("{COOKIE}=viewer"), "token".to_string());
+    let private = notify(&state, NotificationLevel::Info, "Private".into(), "".into())
+        .await
+        .unwrap();
+    notify_about(
+        &state,
+        "apps",
+        NotificationLevel::Info,
+        "App".into(),
+        "".into(),
+    )
+    .await
+    .unwrap();
+    let (_, page) = get(&state, "/api/v1/notifications?state=all", Some(&member.0)).await;
+    assert_eq!(page["unread"], 1);
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        mark(&state, &member, &format!("{}/dismiss", private.id)).await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        mark(&state, &member, "read-all").await,
+        StatusCode::NO_CONTENT
+    );
+    let summary = "/api/v1/notifications/summary";
+    assert_eq!(get(&state, summary, Some(&member.0)).await.1["unread"], 0);
+    assert_eq!(get(&state, summary, Some(&admin.0)).await.1["unread"], 2);
+    assert_eq!(
+        get(&state, "/api/v1/activity", Some(&member.0)).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        get(&state, "/api/v1/activity?limit=1", Some(&admin.0))
+            .await
+            .1
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 }

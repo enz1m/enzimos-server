@@ -367,6 +367,7 @@ impl Service {
             self.save(&state.sealer, &r)?;
             let bundle = self.issue(c).await;
             if let Some(next) = bundle.as_ref().and_then(|b| b.verify(self.roots.clone())) {
+                let _ = crate::inbox::clear(state, "certificate".into()).await;
                 r.active = bundle;
                 r.failed = false;
                 r.warned = 0;
@@ -393,8 +394,10 @@ impl Service {
                     "Certificate issuance failed. Check DNS credentials or public HTTP reachability. Automatic retries are enabled."
                 }
             };
-            crate::dashboard::notify(
+            crate::dashboard::condition(
                 state,
+                "system",
+                "certificate",
                 if level >= 3 {
                     NotificationLevel::Error
                 } else {
