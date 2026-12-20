@@ -142,6 +142,7 @@ impl Operation {
             self.kind == "smart-pool-adjudicate" || !super::crypto::changing(&s.journal, id)?,
             "finish key rotation before changing this pool",
         )?;
+        let mut automatic_member_bytes = None;
         let h = s.history(id)?;
         let replacement = super::cache_replace::pending(s, id)?;
         if let Some(job) = &replacement
@@ -755,7 +756,7 @@ impl Operation {
             }
             let side_bytes = params["sideBytes"].as_u64().unwrap_or(512 << 20);
             require(
-                ((256 << 20)..=super::preview::MAX_PARITY_MEMBER_BYTES).contains(&side_bytes)
+                ((256 << 20)..=super::preview::MAX_FAST_MIRROR_SIDE_BYTES).contains(&side_bytes)
                     && side_bytes.is_multiple_of(super::placement::EXTENT),
                 "FastMirror sideBytes must be an extent-aligned size between 256 MiB and 1,024 GiB",
             )?;
@@ -1044,18 +1045,24 @@ impl Operation {
                         .join("; "),
                 ));
             }
-            let matching = layout.parity_sets.iter().find(|ps| {
-                ps.state == super::records::ParitySetState::Ready
-                    && ps
-                        .members
-                        .iter()
-                        .map(|pm| pm.member_guid.clone())
-                        .collect::<BTreeSet<_>>()
-                        == members
+            let matching = layout.parity_sets.iter().rev().find(|ps| {
+                ps.members
+                    .iter()
+                    .map(|pm| pm.member_guid.clone())
+                    .collect::<BTreeSet<_>>()
+                    == members
             });
-            let mut projected = layout.clone();
             if let Some(ps) = matching {
+                require(
+                    ps.state == super::records::ParitySetState::Ready,
+                    "recover the existing parity set first",
+                )?;
                 super::parity::session::writable(&s.journal, id, ps)?;
+            }
+            let automatic = params["useAvailable"] == true
+                || (matching.is_none() && params.get("memberBytes").is_none());
+            let mut projected = layout.clone();
+            if let Some(ps) = matching.filter(|_| !automatic) {
                 projected.folders.push(super::records::Folder {
                     id: "00000000000000000000000000000000".into(),
                     name: fname.to_owned(),
@@ -1070,16 +1077,8 @@ impl Operation {
                 });
                 super::policy::check_record_budget(&projected, true)?;
             } else {
-                let member_bytes = params["memberBytes"]
-                    .as_u64()
-                    .ok_or_else(|| invalid("missing memberBytes for new parity set"))?;
                 let journal_mib = parse_journal_mib(params)?;
-                require(
-                    ((256 << 20)..=super::preview::MAX_PARITY_MEMBER_BYTES).contains(&member_bytes)
-                        && member_bytes.is_multiple_of(super::placement::EXTENT),
-                    "invalid parity member size",
-                )?;
-                let extents = member_bytes / super::placement::EXTENT;
+                let mut available = Vec::new();
                 for guid in &members {
                     let m = layout
                         .members
@@ -1091,11 +1090,32 @@ impl Operation {
                         free_extents: free,
                         ..super::provision::blank_space(m)
                     };
-                    require(
-                        extents <= super::placement::available(&space)?,
-                        "not enough free space on one of the selected disks (after recovery reserve)",
-                    )?;
+                    available.push(super::placement::available(&space)? * super::placement::EXTENT);
                 }
+                let member_bytes = if automatic {
+                    require(
+                        params.get("memberBytes").is_none(),
+                        "choose automatic or fixed size",
+                    )?;
+                    let bytes =
+                        super::parity_capacity::equal_member_bytes(available.iter().copied());
+                    require(bytes > 0, "not enough free space for another parity set")?;
+                    automatic_member_bytes = Some(bytes);
+                    bytes
+                } else {
+                    params["memberBytes"]
+                        .as_u64()
+                        .ok_or_else(|| invalid("missing memberBytes for new parity set"))?
+                };
+                require(
+                    ((256 << 20)..=super::preview::MAX_PARITY_MEMBER_BYTES).contains(&member_bytes)
+                        && member_bytes.is_multiple_of(super::placement::EXTENT),
+                    "invalid parity member size",
+                )?;
+                require(
+                    available.iter().all(|free| *free >= member_bytes),
+                    "not enough free space on one of the selected disks (after recovery reserve)",
+                )?;
                 let budget = s.host_budget()?;
                 require(
                     members.len() <= budget.slices_available,
@@ -1413,6 +1433,10 @@ impl Operation {
             )?;
         }
         let mut plan = json!({"params":params,"revision":revision,"layout":layout,"operation":self.kind,"interrupted":interrupted});
+        if let Some(bytes) = automatic_member_bytes {
+            // Re-review before execution must produce exactly the same geometry.
+            plan["automaticMemberBytes"] = json!(bytes);
+        }
         if owner {
             if let Some(job) = replacement {
                 job.review_loss(&revision, &layout)?;
@@ -2200,7 +2224,8 @@ impl Operation {
                 let hdd_side = super::policy::validate_raw_members(&raw_hdd)?;
                 let side_bytes = params["sideBytes"].as_u64().unwrap_or(512 << 20);
                 require(
-                    ((256 << 20)..=super::preview::MAX_PARITY_MEMBER_BYTES).contains(&side_bytes)
+                    ((256 << 20)..=super::preview::MAX_FAST_MIRROR_SIDE_BYTES)
+                        .contains(&side_bytes)
                         && side_bytes.is_multiple_of(super::placement::EXTENT),
                     "FastMirror sideBytes must be an extent-aligned size between 256 MiB and 1,024 GiB",
                 )?;
@@ -3089,8 +3114,10 @@ impl Operation {
                 let matching = layout
                     .parity_sets
                     .iter()
+                    .rev()
                     .find(|ps| {
-                        ps.state == super::records::ParitySetState::Ready
+                        params["useAvailable"] != true
+                            && ps.state == super::records::ParitySetState::Ready
                             && ps
                                 .members
                                 .iter()
@@ -3256,8 +3283,9 @@ impl Operation {
                 }
 
                 // Path B: create a new parity set + the named folder atomically in ONE commit.
-                let member_bytes = params["memberBytes"]
+                let member_bytes = plan["automaticMemberBytes"]
                     .as_u64()
+                    .or_else(|| params["memberBytes"].as_u64())
                     .ok_or_else(|| invalid("missing memberBytes"))?;
                 let journal_mib = parse_journal_mib(params)?;
                 let journal_bytes = u64::from(journal_mib) << 20;
@@ -5301,11 +5329,9 @@ impl Query for LayoutPreviewQuery {
                 let allocated = area_used.saturating_add(parity_used);
                 let free_extents = cached_extents.get(&m.records_guid).copied();
                 let effective_free_extents = free_extents.unwrap_or_else(|| {
-                    m.disk
-                        .size_bytes
-                        .saturating_sub(80 << 20)
-                        .saturating_sub(allocated)
-                        / super::placement::EXTENT
+                    super::provision::blank_space(m)
+                        .free_extents
+                        .saturating_sub(allocated.div_ceil(super::placement::EXTENT))
                 });
                 let space = super::placement::Space {
                     free_extents: effective_free_extents,
@@ -5566,22 +5592,22 @@ fn preview_enforces_parity_and_unsafe_requested_size_limits() {
         media: MediaFilter::Any,
         cache: None,
     };
-    // 1,024 GiB is allowed on 2 TiB free disks
+    // A single set may span more than one TiB per member.
     let ok = preview(
         &snap,
         &host,
         &PreviewOp::CreateFolder,
         &parity,
-        1024u64 << 30,
+        1025u64 << 30,
     );
     assert!(ok.valid, "{:?}", ok.refusals);
-    // 1,025 GiB exceeds parity member ceiling (1,024 GiB)
+    assert_eq!(ok.automatic_member_bytes, Some(2u64 << 40));
     let too_big = preview(
         &snap,
         &host,
         &PreviewOp::CreateFolder,
         &parity,
-        1025u64 << 30,
+        16385u64 << 30,
     );
     assert!(!too_big.valid);
     assert!(

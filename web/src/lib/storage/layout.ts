@@ -129,6 +129,7 @@ export interface LayoutPreviewResult {
   participatingMembers: string[];
   allocationPerTb: DiskAllocation[];
   usableBytes: number | null;
+  automaticMemberBytes?: number | null;
   capacityApproximate: boolean;
   freeExtentWitness: FreeExtentWitness[];
   failuresTolerated: number;
@@ -799,4 +800,11 @@ export function buildRecoveryBanners(opts: {
     }
   }
   return banners;
+}
+
+// Reuse an existing set when no whole GiB remains or the user chose to share it.
+export function parityFolderAllocation(existing: boolean, automatic: boolean, available: number, size?: number | null) {
+  if (automatic && available > 0) return { useAvailable: true };
+  if (existing) return {};
+  return size ? { memberBytes: size } : null;
 }

@@ -68,6 +68,7 @@
       folderName: string,
       preview: LayoutPreviewResult,
       initialSizeBytes?: number | null,
+      automaticParity?: boolean,
     ) => Promise<void> | void;
     onCancel?: () => void;
     onCalibrate?: () => Promise<void> | void;
@@ -98,6 +99,7 @@
   let ackRisk = $state(false);
   let calibrating = $state(false);
   let initialSizeGib = $state("16");
+  let useAvailable = $state(true);
   let cacheMode = $state<"writeThrough" | "writeBack">("writeThrough");
 
   const hasFastMirrorRole = $derived(
@@ -123,6 +125,7 @@
     }),
   );
 
+  const automatic = $derived(mode === "create" && policy.recipe.kind === "parity" && useAvailable);
   const isUnchanged = $derived(
     mode === "change" && currentFolder != null && policiesEqual(policy, currentFolder.policy),
   );
@@ -145,7 +148,7 @@
   // Bind server preview strictly to current policy & requested allocation size; clear stale response immediately on change.
   $effect(() => {
     const reqPolicy = policy;
-    const reqBytes = showInitialSize && initialSizeBytes != null && initialSizeBytes > 0 ? initialSizeBytes : 0;
+    const reqBytes = !automatic && showInitialSize && initialSizeBytes != null && initialSizeBytes > 0 ? initialSizeBytes : 0;
     const seq = ++previewSeq;
     serverPreview = null;
     previewState = "loading";
@@ -200,6 +203,7 @@
     return policy.recipe.kind === "single" || policy.recipe.kind === "parity";
   });
   const parsedSizeGib = $derived.by(() => {
+    if (automatic) return (preview.automaticMemberBytes ?? 0) / 2 ** 30;
     const raw = initialSizeGib.trim();
     if (!/^\d+$/.test(raw)) return null;
     const n = Number(raw);
@@ -208,15 +212,16 @@
   const initialSizeBytes = $derived(
     showInitialSize && parsedSizeGib != null ? parsedSizeGib * 1024 * 1024 * 1024 : null,
   );
-  const maxSizeGib = $derived(policy.recipe.kind === "parity" ? 1024 : 16384);
+  const maxSizeGib = 16384;
   const sizeError = $derived.by(() => {
     if (!showInitialSize) return "";
+    if (automatic && !parsedSizeGib) return "At least 1 GiB must be free on each disk after reserves.";
     if (parsedSizeGib == null || parsedSizeGib < 1) {
       return "Enter a whole number of GiB (at least 1 GiB).";
     }
     if (parsedSizeGib > maxSizeGib) {
       return policy.recipe.kind === "parity"
-        ? "Initial size per disk cannot exceed 1,024 GiB for distributed parity."
+        ? "Initial size per disk cannot exceed 16,384 GiB for distributed parity."
         : "Initial folder size cannot exceed 16,384 GiB.";
     }
     const members = preview.participatingMembers;
@@ -545,7 +550,20 @@
         </div>
       {/if}
 
-      {#if showInitialSize}
+      {#if mode === "create" && policy.recipe.kind === "parity"}
+        {#if showInitialSize || preview.automaticMemberBytes}
+          <Switch bind:checked={useAvailable} label={showInitialSize ? "Use all matching free space" : "Create a new set with the remaining space"} />
+        {/if}
+        {#if automatic && preview.automaticMemberBytes}
+          <p>New parity set · {bytes(preview.automaticMemberBytes)} per disk after reserves. Larger sets can take hours or days to prepare and rebuild. The server verifies free space again before starting.</p>
+        {:else if !showInitialSize}
+          <p>This folder will share the existing parity set and its remaining space.</p>
+        {/if}
+      {/if}
+      {#if mode === "create" && policy.scope.mode === "auto" && policy.recipe.kind === "copies"}
+        <p>Uses an existing matching area or creates one on the selected disks. The area grows as you write.</p>
+      {/if}
+      {#if showInitialSize && !automatic}
         <div class="group">
           <TextField
             label={policy.recipe.kind === "parity" ? "Initial size per disk (GiB)" : "Initial folder size (GiB)"}
@@ -554,8 +572,8 @@
             placeholder="16"
             hint={policy.recipe.kind === "parity"
               ? preview.valid && preview.participatingMembers.length >= 3 && parsedSizeGib != null && parsedSizeGib >= 1
-                ? `${parsedSizeGib} GiB per disk · ${parsedSizeGib * (preview.participatingMembers.length - 1)} GiB before filesystem and integrity overhead (${preview.participatingMembers.length} disks, 1 disk's worth of distributed parity; max 1,024 GiB per disk).`
-                : "Allocates this size on each chosen disk (1–1,024 GiB per disk; needs at least 3 disks)."
+                ? `${parsedSizeGib} GiB per disk · ${parsedSizeGib * (preview.participatingMembers.length - 1)} GiB before filesystem and integrity overhead (${preview.participatingMembers.length} disks, 1 disk's worth of distributed parity; max 16,384 GiB per disk).`
+                : "Allocates this size on each chosen disk (1–16,384 GiB per disk; needs at least 3 disks)."
               : "Allocates a dedicated single-disk area of this size on the chosen disk (1–16,384 GiB)."}
             error={sizeError || undefined}
           />
@@ -594,7 +612,9 @@
         <div class="stats">
           <div class="stat">
             <span class="stat-label">Layout capacity</span>
-            <strong>{preview.usableBytes != null ? bytes(preview.usableBytes) : "Unknown"}</strong>
+            <strong>{mode === "create" && policy.recipe.kind === "parity" && !showInitialSize && !(automatic && preview.automaticMemberBytes)
+              ? "Shared with existing folders"
+              : preview.usableBytes != null ? bytes(preview.usableBytes) : "Unknown"}</strong>
             <span class="muted">
               {preview.capacityApproximate ? "Approximate — free space not yet checked" : showInitialSize && initialSizeBytes != null && !sizeError ? "Verified fit · free space checked" : "Free space checked"}
               {#if preview.capacityApproximate && onCalibrate && canCalibrate}
@@ -802,7 +822,7 @@
           <p class="muted">
             <strong>Disks:</strong> {combinedBars.map((b) => b.label).join(", ")}
           </p>
-          {#if showInitialSize && parsedSizeGib != null && parsedSizeGib >= 1}
+          {#if (showInitialSize || automatic) && parsedSizeGib != null && parsedSizeGib >= 1}
             <p class="muted">
               <strong>Initial allocation:</strong>
               {policy.recipe.kind === "parity"
@@ -813,7 +833,7 @@
           {#if policy.recipe.kind === "parity"}
             <div class="alert info">
               <Icon name="info" size={16} />
-              <span>Network editing starts after the server verifies parity and checks the filesystem.</span>
+              <span>Network editing starts after the server verifies parity and checks the filesystem. New sets can take hours or days to prepare.</span>
             </div>
           {:else if policy.recipe.kind === "single"}
             <div class="alert info">
@@ -838,7 +858,7 @@
         <Button
           variant="primary"
           disabled={!canProceed || submitting || (losesProtectionOrEdit && !ackRisk)}
-          onclick={() => onSubmit(policy, folderName.trim(), serverPreview!, initialSizeBytes)}
+          onclick={() => onSubmit(policy, folderName.trim(), serverPreview!, initialSizeBytes, automatic)}
         >
           {submitting ? "Submitting…" : mode === "create" ? "Create folder" : "Apply layout"}
         </Button>

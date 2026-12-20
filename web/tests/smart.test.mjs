@@ -211,21 +211,21 @@ test("FastMirror folders use their mount status even outside the area list", () 
   }
 });
 
-test("mixed disk preview caps one parity set and mirrors the larger pair", () => {
-  const tb = 1e12, tib = 2 ** 40;
+test("mixed disk preview uses the common depth and mirrors the larger pair", () => {
+  const tb = 1e12, member = 3725 * 2 ** 30;
   const plan = protectedSlices([8, 4, 8, 4].map(n => n * tb));
   assert.deepEqual(plan.tiers, [{width: 4, depth: 4 * tb}, {width: 2, depth: 4 * tb}]);
   assert.equal(plan.paired, 12 * tb);
-  assert.equal(plan.parity, 3 * tib + 4 * tb);
-  assert.equal(plan.unusedByParity, 4 * (4 * tb - tib));
+  assert.equal(plan.parity, 3 * member + 4 * tb);
+  assert.equal(plan.unusedByParity, 4 * (4 * tb - member));
   assert.equal(plan.unmatched, 0);
 });
 
-test("adding 12 TB to four 4 TB disks separates the cap from the unmatched tail", () => {
-  const tb = 1e12, tib = 2 ** 40;
+test("adding 12 TB to four 4 TB disks separates rounding from the unmatched tail", () => {
+  const tb = 1e12, member = 3725 * 2 ** 30;
   const plan = protectedSlices([4, 4, 4, 4, 12].map(n => n * tb));
   assert.equal(plan.paired, 10 * tb);
-  assert.equal(plan.parity, 4 * tib);
-  assert.equal(plan.unusedByParity, 5 * (4 * tb - tib));
+  assert.equal(plan.parity, 4 * member);
+  assert.equal(plan.unusedByParity, 5 * (4 * tb - member));
   assert.equal(plan.unmatched, 8 * tb);
 });

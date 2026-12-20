@@ -11,12 +11,10 @@ use super::policy::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Decimal 1 TB (10^12 B) for the owner's per-1-TB allocation graph, distinct
-/// from the 1 TiB (2^40 B) parity member size cap.
-pub const DECIMAL_TB: u64 = 1_000_000_000_000;
+pub use super::parity_capacity::MAX_PARITY_MEMBER_BYTES;
 
-/// Default maximum fixed-size parity member (1 TiB = 1,024 GiB).
-pub const MAX_PARITY_MEMBER_BYTES: u64 = 1u64 << 40;
+pub const DECIMAL_TB: u64 = 1_000_000_000_000;
+pub const MAX_FAST_MIRROR_SIDE_BYTES: u64 = 1 << 40;
 
 /// Maximum initial size for an Unsafe single-disk folder (16 TiB = 16,384 GiB).
 pub const MAX_UNSAFE_BYTES: u64 = 16u64 << 40;
@@ -162,6 +160,7 @@ pub struct LayoutPreview {
     pub participating_members: Vec<String>,
     pub allocation_per_tb: Vec<DiskAllocation>,
     pub usable_bytes: u64,
+    pub automatic_member_bytes: Option<u64>,
     pub capacity_approximate: bool,
     #[serde(default)]
     pub free_extent_witness: Vec<FreeExtentWitness>,
@@ -310,6 +309,22 @@ pub fn preview(
                         .cmp(&a.allocatable_bytes)
                         .then_with(|| a.member_guid.cmp(&b.member_guid))
                 });
+                // When a wide set has consumed the smaller disks, use the
+                // next independent group. Never shrink an explicit selection.
+                if matches!(op, PreviewOp::CreateFolder) {
+                    let step = match policy.recipe {
+                        Recipe::Copies { .. } => super::placement::STEP * super::placement::EXTENT,
+                        Recipe::Parity { .. } => 1 << 30,
+                        _ => 0,
+                    };
+                    let usable = eligible
+                        .iter()
+                        .take_while(|d| d.allocatable_bytes >= step)
+                        .count();
+                    if usable >= policy.min_legs() {
+                        eligible.truncate(usable);
+                    }
+                }
                 eligible.truncate(policy.max_legs());
                 (eligible, BTreeSet::new(), BTreeSet::new())
             }
@@ -429,7 +444,7 @@ pub fn preview(
                 if !((256 << 20)..=MAX_PARITY_MEMBER_BYTES).contains(&requested_bytes) {
                     refusals.push(PolicyRefusal {
                         code: "parity-member-size".into(),
-                        message: "Initial size per disk must be between 1 GiB and 1,024 GiB for distributed parity.".into(),
+                        message: "Initial size per disk must be between 1 GiB and 16,384 GiB for distributed parity.".into(),
                     });
                 } else if chosen.iter().any(|d| d.allocatable_bytes < requested_bytes) {
                     refusals.push(PolicyRefusal {
@@ -466,6 +481,9 @@ pub fn preview(
 
     // Per-1-TB (decimal 10^12 B) modeled allocation & usable capacity
     let k = chosen.len() as u64;
+    let automatic_member_bytes = matches!(policy.recipe, Recipe::Parity { .. }).then(|| {
+        super::parity_capacity::equal_member_bytes(chosen.iter().map(|d| d.allocatable_bytes))
+    });
     let (per_tb_each, usable_bytes) = if chosen.is_empty() {
         (0, 0)
     } else {
@@ -494,7 +512,11 @@ pub fn preview(
                 let min_leg = chosen
                     .iter()
                     .map(|d| {
-                        let capped = d.allocatable_bytes.min(MAX_PARITY_MEMBER_BYTES);
+                        let capped = d.allocatable_bytes.min(if requested_bytes == 0 {
+                            automatic_member_bytes.unwrap_or(0)
+                        } else {
+                            requested_bytes.min(MAX_PARITY_MEMBER_BYTES)
+                        });
                         let after_j =
                             capped.saturating_sub(journal_overhead.saturating_add(4 << 20));
                         after_j.saturating_mul(96) / 100
@@ -703,6 +725,7 @@ pub fn preview(
         participating_members: chosen.iter().map(|d| d.member_guid.clone()).collect(),
         allocation_per_tb,
         usable_bytes,
+        automatic_member_bytes,
         capacity_approximate,
         free_extent_witness,
         failures_tolerated,
@@ -1059,6 +1082,46 @@ mod tests {
             physical_units_cap: 512,
             has_pending_allocations: false,
         }
+    }
+
+    #[test]
+    fn automatic_parity_uses_the_common_depth_then_safe_uses_the_pair() {
+        let host = AdmissionLedger::default().budget();
+        let mut s = snap();
+        for d in &mut s.active_members[2..] {
+            d.size_bytes = 8 * DECIMAL_TB;
+            d.allocatable_bytes += 4 * DECIMAL_TB;
+        }
+        let mut policy = LayoutPolicy::from_template(PresetTemplate::Safe);
+        policy.recipe = Recipe::Parity { p: 1 };
+        let wide = preview(&s, &host, &PreviewOp::CreateFolder, &policy, 0);
+        let member = wide.automatic_member_bytes.unwrap();
+        assert_eq!(member, ((3 * DECIMAL_TB) >> 30) << 30);
+        assert!(wide.valid && member > (1 << 40));
+        let overhead = (u64::from(host.default_journal_mib) + 4) << 20;
+        assert_eq!(wide.usable_bytes, (member - overhead) * 96 / 100 * 3);
+        for disk in &mut s.active_members {
+            disk.allocatable_bytes -= member;
+        }
+        let mut three = s.clone();
+        three.active_members[1].allocatable_bytes = DECIMAL_TB;
+        assert_eq!(
+            preview(&three, &host, &PreviewOp::CreateFolder, &policy, 0).participating_members,
+            vec![g(3), g(4), g(2)]
+        );
+        policy.recipe = Recipe::Copies { n: 2 };
+        let pair = preview(&s, &host, &PreviewOp::CreateFolder, &policy, 0);
+        assert!(pair.valid);
+        assert_eq!(pair.participating_members, vec![g(3), g(4)]);
+        policy.scope = DiskScope::Exact {
+            members: (1..=4).map(g).collect(),
+        };
+        assert_eq!(
+            preview(&s, &host, &PreviewOp::CreateFolder, &policy, 0)
+                .participating_members
+                .len(),
+            4
+        );
     }
 
     #[test]

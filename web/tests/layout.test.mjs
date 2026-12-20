@@ -7,6 +7,7 @@ import {
   buildRecoveryBanners,
   computeLocalPreview,
   formatJobKind,
+  parityFolderAllocation,
   formatParityShare,
   policiesEqual,
   presetFromPolicy,
@@ -386,4 +387,14 @@ test("recovery banners lead with file access, include affected folders, and map 
   assert.ok(banners.some((b) => b.title.includes("frozen") && b.affectedFolders?.includes("archives")));
   assert.ok(banners.some((b) => b.title.includes("offline pending recovery") && b.body.includes("cannot be opened")));
   assert.ok(banners.some((b) => b.title.includes("Full disk check required") && b.actionKind === "scrub"));
+});
+
+test("parity defaults to the free depth and can use space beyond an older set", () => {
+  const available = 3671 * 2 ** 30;
+  assert.deepEqual(parityFolderAllocation(false, true, available, available), { useAvailable: true });
+  assert.deepEqual(parityFolderAllocation(true, true, available, null), { useAvailable: true });
+  assert.deepEqual(parityFolderAllocation(true, false, available, null), {});
+  assert.deepEqual(parityFolderAllocation(true, true, 0, null), {});
+  assert.deepEqual(parityFolderAllocation(false, false, available, 2 ** 40), { memberBytes: 2 ** 40 });
+  assert.equal(parityFolderAllocation(false, true, 0, null), null);
 });

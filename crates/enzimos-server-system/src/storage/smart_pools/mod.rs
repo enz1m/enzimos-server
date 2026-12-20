@@ -23,6 +23,7 @@ mod manifest;
 mod media;
 mod overlay;
 pub mod parity;
+mod parity_capacity;
 pub mod placement;
 pub mod policy;
 pub mod preview;

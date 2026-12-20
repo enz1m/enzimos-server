@@ -15,6 +15,7 @@
   import {
     buildRecoveryBanners,
     formatJobKind,
+    parityFolderAllocation,
     type DiskInfo,
     type HostBudgetSummary,
     type LayoutPolicySpec,
@@ -267,7 +268,7 @@
     if (!i?.paritySets?.length) return null;
     const wantSet = new Set(participatingMembers);
     if (wantSet.size < 3) return null;
-    for (const ps of i.paritySets) {
+    for (const ps of [...i.paritySets].reverse()) {
       if (ps.state !== "ready") continue;
       const status = i.paritySetStatus?.find((s) => s.homeId === ps.home_id);
       if (status && (!status.writable || status.unresolvedScrub)) continue;
@@ -298,6 +299,7 @@
       }
       return null;
     }
+    if (policy.recipe.kind === "copies" && policy.scope.mode === "auto") return null;
     if (!matchingAreaId(policy, participatingMembers)) {
       return t("ui-smart-pool-no-existing-protection-area-matches-this-exact");
     }
@@ -308,6 +310,7 @@
     folderLabel: string,
     previewRes: LayoutPreviewResult,
     initialSizeBytes?: number | null,
+    automaticParity = false,
   ) {
     if (layoutSubmitting) return;
     layoutSubmitting = true;
@@ -378,7 +381,8 @@
         }
         if (policy.recipe.kind === "parity") {
           const existing = matchingReadyParitySet(previewRes.participatingMembers);
-          if (!existing && !initialSizeBytes) {
+          const allocation = parityFolderAllocation(!!existing, automaticParity, previewRes.automaticMemberBytes ?? 0, initialSizeBytes);
+          if (!allocation) {
             message = t("ui-smart-pool-enter-an-initial-per-disk-size-to");
             return;
           }
@@ -388,7 +392,7 @@
               pool: pool.pool,
               name: folderLabel,
               members: previewRes.participatingMembers,
-              ...(existing ? {} : { memberBytes: initialSizeBytes }),
+              ...allocation,
             },
             (msg) => (message = msg),
           );
@@ -452,7 +456,25 @@
           open = false;
           return;
         }
-        const areaId = matchingAreaId(policy, previewRes.participatingMembers)!;
+        const areaId = matchingAreaId(policy, previewRes.participatingMembers);
+        if (!areaId && policy.recipe.kind === "copies" && policy.scope.mode === "auto") {
+          // Reuse the reviewed area intent. A retry after interruption finds
+          // this same area and never spends the remaining extents twice.
+          if (i?.folders.some(f => f.name === folderLabel && !f.retainedUntil)) {
+            throw new Error("Choose a different folder name. This name is already in use.");
+          }
+          const created = await runReviewedOp("smart-pool-area-create", {
+            pool: pool.pool, preset: policy.recipe.n === 3 ? "superSafe" : "safe",
+            members: previewRes.participatingMembers, bytes: 2 ** 30,
+          }, (msg) => (message = msg));
+          if (!created?.area || created.pool !== pool.pool) throw new Error("Check the new area before retrying.");
+          await runReviewedOp("smart-folder-create", {
+            pool: pool.pool, area: created.area, name: folderLabel,
+          }, (msg) => (message = msg));
+          open = false;
+          return;
+        }
+        if (!areaId) throw new Error(t("ui-smart-pool-no-existing-protection-area-matches-this-exact"));
         open = false;
         await tick();
         change({ kind: "folder", pool, folderName: folderLabel, area: areaId });

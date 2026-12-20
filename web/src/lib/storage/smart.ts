@@ -677,10 +677,10 @@ export function actionLabel(kind: string, p?: Pool) {
 }
 
 // Raw layout ceilings before reserves and filesystem overhead. Folder creation
-// reuses a parity set for the same members, so count its capped depth only once.
+// uses the common whole-GiB depth for a new set after checking live space.
 // Match MAX_PARITY_MEMBER_BYTES and the whole-GiB size picker in LayoutBuilder.
 const GiB = 2 ** 30;
-const parityMemberLimit = 1024 * GiB;
+const parityMemberLimit = 16384 * GiB;
 export function protectedSlices(sizes: number[]) {
   const sorted = [...sizes].sort((a, b) => a - b);
   let paired = 0, parity = 0, unmatched = 0, unusedByParity = 0;

@@ -477,10 +477,10 @@
         <p>Layout limits before reserves, overhead and existing allocations · Up to {bytes(slices.paired)} with two copies or {bytes(slices.parity)} with single parity and mirrored pairs.</p>
         {#each slices.tiers as tier}<p>{tier.width} disks × {bytes(tier.depth)} each</p>{/each}
         {#if slices.unusedByParity}
-          <p>Parity uses up to 1 TiB per disk for each distinct disk group. Folders on the same group share that limit. This leaves {bytes(slices.unusedByParity)} of raw space outside the parity sets.</p>
+          <p>Each parity set uses equal whole GiB per disk, up to 16 TiB each. Rounding and the size limit leave {bytes(slices.unusedByParity)} of raw space outside the parity sets.</p>
         {/if}
         {#if slices.unmatched}<p class="warning">{bytes(slices.unmatched)} has no partner at this depth. Add another disk to protect this space.</p>{/if}
-        <p>Only the reviewed allocation changes. To use the extra space, set up another Safe area on disks with free space.</p>
+        <p>New distributed parity folders use matching free space by default. If two larger disks have space left, create a Safe folder without parity to mirror it.</p>
       {/if}
       {#if kind === "area" && i}
         <fieldset><legend>Disks for this area</legend>
