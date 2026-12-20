@@ -1110,6 +1110,8 @@ mod tests {
     fn cursor_orders_folders_and_case_variants_across_pages() {
         let dir = temp();
         std::fs::create_dir(dir.path().join("z")).unwrap();
+        std::fs::create_dir(dir.path().join(".enzimos-restore-hidden")).unwrap();
+        assert!(components("z/.enzimos-restore-hidden/item").is_err());
         for n in 0..130 {
             for prefix in ["A", "a"] {
                 std::fs::write(

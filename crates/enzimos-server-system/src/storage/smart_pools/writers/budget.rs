@@ -804,3 +804,51 @@ Metadata,DUP: Size:33554432B, Used:262144B (0.78%)
     let unknown_meta = format!("{sample}Metadata,RAID1C4: Size:33554432B, Used:0B (0.00%)\n");
     assert!(parse_fixed_usage(&unknown_meta).is_err());
 }
+
+// Cleanup only unlinks pinned entries. It cannot allocate file data, but
+// displaced extents still need metadata paths, just as for an SMB unlink.
+pub(super) fn deletion(entries: usize, displaced: u64) -> Result<Charge> {
+    require((1..=8).contains(&entries), "invalid cleanup batch")?;
+    let metadata = displaced
+        .checked_mul(64 << 10)
+        .and_then(|v| v.checked_add(4 * MIB * entries as u64))
+        .ok_or_else(|| invalid("cleanup metadata overflow"))?;
+    Ok(Charge {
+        data: 0,
+        metadata,
+        allocate: false,
+    })
+}
+
+#[test]
+fn cleanup_needs_metadata_but_no_free_data_chunk() {
+    let charge = deletion(1, 2).unwrap();
+    let space = FixedSpaceTelemetry {
+        free_data: 0,
+        free_metadata: 64 * MIB,
+        global_reserve: 8 * MIB,
+        unallocated_bytes: 0,
+        statfs_available: 0,
+        meta_chunk_size: 64 * MIB,
+        meta_dup_factor: 1,
+        data_dup_factor: 1,
+    };
+    assert!(matches!(
+        assess_fixed_space(space, charge).unwrap(),
+        Capacity::Ready
+    ));
+    assert!(matches!(
+        assess_fixed_space(
+            space,
+            Charge {
+                data: 8 * MIB,
+                allocate: true,
+                ..charge
+            }
+        )
+        .unwrap(),
+        Capacity::Full
+    ));
+    assert!(deletion(1, u64::MAX).is_err());
+    assert!(deletion(9, 0).is_err());
+}

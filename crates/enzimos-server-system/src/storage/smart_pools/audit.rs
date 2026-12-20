@@ -66,7 +66,11 @@ fn walk(
 fn root(pool: &str, f: &super::Folder) -> Result<File> {
     root_in_layout(pool, None, f)
 }
-fn root_in_layout(pool: &str, layout: Option<&super::Layout>, f: &super::Folder) -> Result<File> {
+pub(super) fn root_in_layout(
+    pool: &str,
+    layout: Option<&super::Layout>,
+    f: &super::Folder,
+) -> Result<File> {
     let path = if let Some(ps) =
         layout.and_then(|l| l.parity_sets.iter().find(|ps| ps.fs_uuid == f.area))
     {

@@ -1173,6 +1173,52 @@ impl Cohort {
     }
 }
 
+// A journaled rollback is service maintenance. It shares the active
+// writer's fence and completion checks without requiring a live SMB grant.
+pub(in super::super) fn cleanup_turn<T>(
+    store: &Store,
+    pool: &str,
+    layout: &Layout,
+    folder: &super::super::Folder,
+    action: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    check_no_blocking_intent_jobs(store, pool)?;
+    if let Some(cohort) = Cohort::lookup_home(pool, &folder.area) {
+        cohort.validate(store)?;
+        let ticket = {
+            let mut gate = cohort
+                .gate
+                .lock()
+                .map_err(|_| invalid("gate unavailable"))?;
+            require(
+                gate.drained() && gate.open_for_workloads(),
+                "writer busy or fenced",
+            )?;
+            gate.enqueue(
+                u128::from_str_radix(&folder.id, 16).map_err(invalid)?,
+                u64::MAX,
+                0,
+            )
+            .map_err(|_| invalid("writer busy"))?;
+            gate.dispatch().ok_or_else(|| invalid("writer fenced"))?
+        };
+        let result = action();
+        cohort.complete(store, ticket, || {})?;
+        return result;
+    }
+    // Before exports resume, Store serializes maintenance on the private
+    // mount. Never reuse an outstanding epoch without its live gate.
+    require(
+        layout.writer_epoch_for(&folder.area).is_none(),
+        "writer fenced",
+    )?;
+    let root = super::home_mount_path(pool, layout, &folder.area)?;
+    let result = action();
+    command("btrfs", &["filesystem", "sync", &root])?;
+    store.check_loss(pool)?;
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

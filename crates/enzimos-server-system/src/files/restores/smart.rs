@@ -34,6 +34,7 @@ pub(super) fn restore(
         let mut record = Record::new(&target, &item);
         let journal = state.restore_journal().join(&item.temp);
         record.save(&journal)?;
+        item.log = Some(File::create_new(journal.with_extension("items")).map_err(io)?);
         let result = target.editor(
             |root, ()| {
                 if smart_file::identity(&root)? != smart_file::identity(&live.root)? {
@@ -57,11 +58,11 @@ pub(super) fn restore(
         // discard the journal if the pool is fenced or no longer available.
         item.stack.clear();
         if result.is_err()
-            && let Err(e) = record.clean(&target, Some(&item.parent))
+            && let Err(e) = record.clean(&journal)
         {
             tracing::warn!(reason=%e.1,"Smart restore cleanup deferred");
         } else {
-            let _ = std::fs::remove_file(journal);
+            cleanup::forget(&journal);
         }
         result
     })
@@ -83,6 +84,7 @@ struct Item {
     parent: OwnedFd,
     temp: String,
     stage: Option<OwnedFd>,
+    log: Option<File>,
     missing: Vec<(String, u32)>,
     source: OwnedFd,
     name: String,
@@ -123,6 +125,7 @@ impl Item {
             parent,
             temp: format!("{STAGE}{}", data_encoding::HEXLOWER.encode(&nonce)),
             stage: None,
+            log: None,
             missing,
             source,
             name,
@@ -176,6 +179,7 @@ impl Item {
                 index: 0,
             });
         }
+        let log = self.log.as_mut().ok_or_else(changed)?;
         let mut bytes = MAX_PAYLOAD;
         for _ in 0..BATCH {
             job.check()?;
@@ -192,7 +196,7 @@ impl Item {
                         &self.missing[index].0
                     };
                     if let Some((_, mode)) = self.missing.get(index) {
-                        let child = create_dir(&out, dest, *mode)?;
+                        let child = create_dir(&out, dest, *mode, log)?;
                         self.stack
                             .push(Work::Seal(child.try_clone().map_err(io)?, *mode));
                         self.stack.push(Work::Begin {
@@ -202,7 +206,7 @@ impl Item {
                     } else {
                         let existing = self.missing.is_empty().then_some(&parent);
                         self.stack.push(
-                            start(&self.source, &self.name, &out, dest, existing, job)?
+                            start(&self.source, &self.name, &out, dest, existing, job, log)?
                                 .ok_or_else(|| {
                                     refuse(
                                         "request-invalid",
@@ -235,7 +239,7 @@ impl Item {
                     {
                         None
                     } else {
-                        start(&source, name, &out, name, existing.as_ref(), job)?
+                        start(&source, name, &out, name, existing.as_ref(), job, log)?
                     };
                     self.stack.push(Work::Visit {
                         source,
@@ -312,9 +316,11 @@ enum Work {
     },
 }
 
-fn create_dir(parent: &OwnedFd, name: &str, mode: u32) -> Result<OwnedFd, Refusal> {
+fn create_dir(parent: &OwnedFd, name: &str, mode: u32, log: &mut File) -> Result<OwnedFd, Refusal> {
     mkdir_mode(parent, name, 0o700 | (mode & 0o070))?;
-    open_beneath(parent, name, DIR, 0)
+    let dir = open_beneath(parent, name, DIR, 0)?;
+    cleanup::remember(log, parent, &dir)?;
+    Ok(dir)
 }
 
 fn start(
@@ -324,6 +330,7 @@ fn start(
     dest: &str,
     existing: Option<&OwnedFd>,
     job: &Job,
+    log: &mut File,
 ) -> Result<Option<Work>, Refusal> {
     let st = stat_at(from, name)?;
     let current = existing.map(|fd| readable(fd, name)).transpose()?.flatten();
@@ -337,6 +344,7 @@ fn start(
             libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
             st.st_mode & 0o660,
         )?;
+        cleanup::remember(log, out, &fd)?;
         Ok(Some(Work::Copy {
             source: source.into(),
             output: fd.into(),
@@ -353,7 +361,7 @@ fn start(
         Ok(Some(Work::Visit {
             source,
             entries,
-            out: create_dir(out, dest, st.st_mode)?,
+            out: create_dir(out, dest, st.st_mode, log)?,
             existing,
             mode: st.st_mode,
         }))

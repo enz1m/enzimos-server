@@ -1271,3 +1271,58 @@ fn renewal_reason_priority_preserves_quarantine_and_loss() {
     assert!(RenewalReason::UncleanRestart.rank() > RenewalReason::AccessChanged.rank());
     assert!(RenewalReason::AccessChanged.rank() > RenewalReason::PoolChanged.rank());
 }
+
+/// Resolve a cleanup record through durable membership, independent of
+/// whether the share is still exported or the original login still exists.
+pub(crate) fn cleanup_restore(
+    id: &str,
+    volume: &str,
+    clean: impl FnOnce(std::os::fd::OwnedFd, &dyn Fn(&[&std::fs::File]) -> Result<()>) -> Result<bool>,
+) -> Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let mount = super::super::inventory::SMART
+        .get()
+        .ok_or_else(|| invalid("Smart storage unavailable"))?;
+    let store = Store::open_wait(mount.clone(), std::time::Duration::from_secs(3))?;
+    for pool in store.enrolled_pools()? {
+        let Ok(layout) = store.verified_layout(&pool) else {
+            continue;
+        };
+        let Some(folder) = layout
+            .folders
+            .iter()
+            .find(|f| f.id == id && f.subvolume_uuid == volume && f.retained_until.is_none())
+        else {
+            continue;
+        };
+        return cohort::cleanup_turn(&store, &pool, &layout, folder, || {
+            let root = super::audit::root_in_layout(&pool, Some(&layout), folder)?;
+            let admit = |entries: &[&std::fs::File]| {
+                let mut displaced = entries.len() as u64;
+                for file in entries {
+                    let info = file.metadata().map_err(super::unavailable)?;
+                    if info.is_file() {
+                        displaced = displaced
+                            .checked_add(extents::paths(file, info.ino())?)
+                            .ok_or_else(|| invalid("cleanup extent overflow"))?;
+                    }
+                }
+                let charge = budget::deletion(entries.len(), displaced)?;
+                require(
+                    budget::checked_assess(
+                        &store,
+                        &pool,
+                        &layout,
+                        &folder.area,
+                        charge,
+                        0,
+                        &BTreeMap::new(),
+                    )? == Capacity::Ready,
+                    "insufficient cleanup metadata",
+                )
+            };
+            clean(root.into(), &admit)
+        });
+    }
+    Err(invalid("restore folder unavailable"))
+}
