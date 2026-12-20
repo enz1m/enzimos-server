@@ -739,7 +739,7 @@ impl Cohort {
             }
         }
         let resume = if !cohorts.is_empty()
-            && cohorts.iter().all(|c| c.grant_epoch == grant_epoch)
+            && cohorts.iter().all(|c| c.grant_epoch <= grant_epoch)
             && !homes.is_empty()
         {
             let (area, folders) = if homes.len() == 1 {
