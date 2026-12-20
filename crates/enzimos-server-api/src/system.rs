@@ -19,6 +19,7 @@ pub enum Call {
     Ssh(Value),
     Mounts(MountRequest),
     AppBackup(Value),
+    CloudBackup(CloudRequest),
     Replication {
         scope: String,
         identity: String,
@@ -368,6 +369,7 @@ impl SystemClient for BusSystem {
             let answer = match call {
                 Call::Ssh(request) => proxy.ssh(&request.to_string()).await,
                 Call::Mounts(request) => proxy.mounts(&request.0.to_string()).await,
+                Call::CloudBackup(request) => proxy.cloud_backup(&request.0.to_string()).await,
                 Call::AppBackup(request) => proxy.app_backup(&request.to_string()).await,
                 Call::Replication {
                     scope,
@@ -525,6 +527,7 @@ impl SystemClient for FixedSystem {
         let key = match &call {
             Call::Ssh(_) => "ssh".into(),
             Call::Mounts(_) => "mounts".into(),
+            Call::CloudBackup(_) => "cloud-backup".into(),
             Call::AppBackup(_) => "app-backup".into(),
             Call::Replication { .. } => "replication".into(),
             Call::Automation { .. } => "automation".into(),
@@ -594,5 +597,13 @@ pub struct MountRequest(pub Value);
 impl std::fmt::Debug for MountRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("[private mount request]")
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub struct CloudRequest(pub(crate) Value);
+impl std::fmt::Debug for CloudRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[private cloud backup request]")
     }
 }

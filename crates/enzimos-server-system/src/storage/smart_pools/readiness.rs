@@ -346,6 +346,20 @@ pub(crate) fn history_root(home: &str, folder: &Folder, snapshot: &str) -> Resul
     Ok(path)
 }
 
+/// Only currently published, identity-checked mounts are readable by backup.
+pub(crate) fn backup_sources() -> Result<Vec<(Folder, String)>> {
+    let _lock = runtime()?;
+    let mut paths = Vec::new();
+    for id in active()? {
+        let binding = read(&id)?;
+        if binding.verify(&id).is_ok() {
+            let path = target(&binding.pool, &binding.folder.name);
+            paths.push((binding.folder, path));
+        }
+    }
+    Ok(paths)
+}
+
 pub fn check(id: &str) -> Result<()> {
     let _lock = runtime()?;
     read(id)?.verify(id)

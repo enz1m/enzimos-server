@@ -207,22 +207,7 @@ async fn restore_status(State(state): State<AppState>, _admin: Admin) -> Result<
     Ok(Json(state.system.query("restore-status").await?))
 }
 
-/// `POST /api/v1/settings/config-backup`: the encrypted backup file. Asks
-/// for the administrator's password again, since the file holds every
-/// account's sign-in.
-async fn download(
-    State(state): State<AppState>,
-    Admin(admin): Admin,
-    Client(client): Client,
-    Json(req): Json<DownloadRequest>,
-) -> Result<Response> {
-    if req.passphrase.chars().count() < MIN_PASSPHRASE {
-        return Err(Error::bad_request(
-            "passphrase-short",
-            "use a passphrase of at least 12 characters",
-        ));
-    }
-    crate::auth::confirm_password(&state, &admin, &client, req.current_password).await?;
+pub(crate) async fn export_file(state: &AppState, passphrase: String) -> Result<Vec<u8>> {
     let system: Value = state.system.call(Call::ExportConfig).await?;
     let sealer = state.sealer.clone();
     let api = state
@@ -239,7 +224,6 @@ async fn download(
         "api": api,
         "system": system,
     });
-    let passphrase = req.passphrase;
     let file =
         tokio::task::spawn_blocking(move || encrypt(&passphrase, bundle.to_string().as_bytes()))
             .await
@@ -251,6 +235,28 @@ async fn download(
             "the settings are larger than a backup can restore",
         ));
     }
+    Ok(file)
+}
+
+/// `POST /api/v1/settings/config-backup`: the encrypted backup file. Asks
+/// for the administrator's password again, since the file holds every
+/// account's sign-in.
+async fn download(
+    State(state): State<AppState>,
+    Admin(admin): Admin,
+    Client(client): Client,
+    Json(req): Json<DownloadRequest>,
+) -> Result<Response> {
+    if req.passphrase.chars().count() < MIN_PASSPHRASE {
+        return Err(Error::bad_request(
+            "passphrase-short",
+            "use a passphrase of at least 12 characters",
+        ));
+    }
+    crate::auth::confirm_password(&state, &admin, &client, req.current_password).await?;
+    let file = export_file(&state, req.passphrase).await?;
+    let now = state.now();
+    let server = hostname();
     audit(
         &state,
         Some(admin.account.name),

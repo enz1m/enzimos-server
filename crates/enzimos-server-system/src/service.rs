@@ -358,6 +358,22 @@ impl Service {
     }
 
     /// Backup keys never enter the operation store.
+    async fn cloud_backup(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        request: String,
+    ) -> Result<String, Error> {
+        self.check_caller(&header, connection).await?;
+        let (_, apps) = self.backup_parts()?;
+        tokio::task::spawn_blocking(move || crate::cloud::request(apps, &request))
+            .await
+            .map_err(|_| Error::Refused("internal: backup unavailable".into()))?
+            .map(|v| v.to_string())
+            .map_err(|e| Error::Refused(format!("request-invalid: {e}")))
+    }
+
+    /// Backup keys never enter the operation store.
     async fn app_backup(
         &self,
         #[zbus(header)] header: zbus::message::Header<'_>,
@@ -886,6 +902,7 @@ pub trait ServerSystem {
     fn cancel(&self, request_id: &str) -> zbus::Result<String>;
     fn ssh(&self, request: &str) -> zbus::Result<String>;
     fn mounts(&self, request: &str) -> zbus::Result<String>;
+    fn cloud_backup(&self, request: &str) -> zbus::Result<String>;
     fn app_backup(&self, request: &str) -> zbus::Result<String>;
     fn replication(&self, scope: &str, identity: &str, request: &str) -> zbus::Result<String>;
     fn automation(&self, actor: &str, session: &str, request: &str) -> zbus::Result<String>;

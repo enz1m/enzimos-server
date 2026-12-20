@@ -1,0 +1,861 @@
+//! One bounded restic worker. Only the local inventory can supply filesystem
+//! roots. Never return backend output or command errors containing secrets.
+use crate::{apps::Apps, safe_fs, storage};
+use rustix::{
+    fs::{self, AtFlags, Mode, OFlags},
+    process::{Pid, Signal, kill_process_group},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::os::unix::fs::PermissionsExt;
+use std::{
+    fs::File,
+    io::{BufRead, BufReader, Read, Write},
+    os::unix::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+    },
+    time::{Duration, Instant},
+};
+type Result<T> = std::result::Result<T, &'static str>;
+const INVALID: &str = "Check the repository, credentials and backup options.";
+const FAILED: &str =
+    "Restic failed. Check connectivity, repository password, permissions and available space.";
+const UNAVAILABLE: &str = "A selected location is unavailable or no longer mounted.";
+const DEST: &str =
+    "Choose a writable location and a new filename. Existing files are never replaced.";
+const TAG: &str = "enzimos-cloud";
+const CONFIG: &str = "settings.enzimos-backup";
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Plan {
+    kind: String,
+    endpoint: String,
+    region: String,
+    access: String,
+    secret: String,
+    host_key: String,
+    password: String,
+    sources: Vec<String>,
+    keep: u16,
+    limit: u32,
+    series: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Request {
+    action: String,
+    id: String,
+    plan: Plan,
+    config: String,
+    resume: bool,
+    account: String,
+    uid: String,
+    snapshot: String,
+    path: String,
+    destination: String,
+    name: String,
+}
+
+struct Source {
+    id: String,
+    path: PathBuf,
+    writable: bool,
+    smart: Option<storage::smart_pools::Folder>,
+}
+fn inventory(apps: &Apps, req: &Request) -> Result<Vec<Source>> {
+    let mut sources = Vec::new();
+    let state = &apps.storage;
+    let pools = state.workloads_checked().map_err(|_| UNAVAILABLE)?;
+    for s in pools.shares {
+        if storage::mounted_exactly_in(&pools.pools, &s.source, &s.path) {
+            sources.push(Source {
+                id: format!("share:{}", s.name),
+                path: s.path.into(),
+                writable: !s.read_only,
+                smart: None,
+            });
+        }
+    }
+    for (app, _) in apps.installed() {
+        if storage::mounted_exactly_in(&pools.pools, &app.dataset, &app.data_path) {
+            sources.push(Source {
+                id: format!("app:{}", app.id),
+                path: app.data_path.into(),
+                writable: true,
+                smart: None,
+            });
+        }
+    }
+    for (folder, path) in
+        storage::smart_pools::readiness::backup_sources().map_err(|_| UNAVAILABLE)?
+    {
+        sources.push(Source {
+            id: format!("smart:{}", folder.id),
+            path: path.into(),
+            writable: storage::smart_pools::readiness::can_restore(&folder, &req.uid, &req.account),
+            smart: Some(folder),
+        });
+    }
+    Ok(sources)
+}
+
+#[derive(Default)]
+struct Job {
+    id: String,
+    action: String,
+    cancel: Arc<AtomicBool>,
+    bytes: AtomicU64,
+    total: AtomicU64,
+    phase: Mutex<String>,
+    homes: Mutex<Vec<String>>,
+    result: Mutex<Option<Result<Value>>>,
+}
+static ACTIVE: Mutex<Option<Arc<Job>>> = Mutex::new(None);
+/// The workload watcher must be able to drain an active transfer before
+/// retiring a Smart app mount, even while the remote peer is stalled.
+pub(crate) fn cancel_home(name: &str) -> bool {
+    let active = ACTIVE.lock().unwrap();
+    if let Some(job) = active.as_ref()
+        && job.result.lock().unwrap().is_none()
+        && job.homes.lock().unwrap().iter().any(|home| home == name)
+    {
+        job.cancel.store(true, Relaxed);
+        return true;
+    }
+    false
+}
+
+impl Job {
+    fn status(&self) -> Value {
+        let result = self.result.lock().unwrap();
+        json!({"id":self.id,"action":self.action,"bytes":self.bytes.load(Relaxed),"total":self.total.load(Relaxed),
+            "phase":*self.phase.lock().unwrap(),"done":result.is_some(),
+            "error":result.as_ref().and_then(|r|r.as_ref().err()),"data":result.as_ref().and_then(|r|r.as_ref().ok())})
+    }
+    fn check(&self) -> Result<()> {
+        if self.cancel.load(Relaxed) {
+            Err("Cancelled")
+        } else {
+            Ok(())
+        }
+    }
+}
+pub(crate) fn request(apps: Apps, raw: &str) -> Result<Value> {
+    let req: Request = serde_json::from_str(raw).map_err(|_| INVALID)?;
+    if req.action == "sources" {
+        return Ok(Value::Array(
+            inventory(&apps, &req)?
+                .iter()
+                .map(|s| json!({"id":s.id,"path":s.path,"writable":s.writable}))
+                .collect(),
+        ));
+    }
+    let mut active = ACTIVE.lock().unwrap();
+    if matches!(req.action.as_str(), "status" | "cancel") {
+        let Some(job) = active.as_ref().filter(|j| j.id == req.id) else {
+            return Ok(Value::Null);
+        };
+        if req.action == "cancel" {
+            job.cancel.store(true, Relaxed);
+        }
+        return Ok(job.status());
+    }
+    if active
+        .as_ref()
+        .is_some_and(|j| j.result.lock().unwrap().is_none())
+    {
+        return Err("Another cloud job is running.");
+    }
+    let job = Arc::new(Job {
+        id: req.id.clone(),
+        action: req.action.clone(),
+        ..Job::default()
+    });
+    let status = job.status();
+    *active = Some(job.clone());
+    std::thread::spawn(move || {
+        let result = (|| {
+            let sources = if matches!(req.action.as_str(), "backup" | "restore") {
+                inventory(&apps, &req)?
+            } else {
+                vec![]
+            };
+            for s in &sources {
+                if s.id.starts_with("app:")
+                    && (req.plan.sources.contains(&s.id) && req.action == "backup"
+                        || req.action == "restore"
+                            && req.destination == "original"
+                            && Path::new(&req.path).starts_with(&s.path))
+                    && let Ok(rel) = s.path.strip_prefix(storage::POOL_ROOT)
+                    && let Some(home) = rel.iter().next().and_then(|v| v.to_str())
+                {
+                    job.homes.lock().unwrap().push(home.into());
+                }
+            }
+            run(&job, &req, &sources)
+        })();
+        *job.result.lock().unwrap() = Some(result);
+    });
+    Ok(status)
+}
+
+fn token(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('-')
+        && s.len() <= 255
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+fn repository(p: &Plan, dir: &Path) -> Result<Command> {
+    if p.password.chars().count() < 12
+        || p.password.trim() != p.password
+        || p.password.contains(['\n', '\r', '\0'])
+        || !(1..=3650).contains(&p.keep)
+        || p.limit > 1_000_000
+        || p.secret.is_empty()
+        || p.access.is_empty()
+        || !token(&p.series)
+        || p.sources.len() > 256
+    {
+        return Err(INVALID);
+    }
+    let mut cmd = Command::new("/usr/bin/restic");
+    cmd.env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", dir)
+        .env("RESTIC_PASSWORD", &p.password)
+        .env("RESTIC_PROGRESS_FPS", "1")
+        .current_dir(dir)
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .args([
+            "--no-cache",
+            "--limit-upload",
+            &p.limit.to_string(),
+            "--limit-download",
+            &p.limit.to_string(),
+        ]);
+    let u = url::Url::parse(&p.endpoint).map_err(|_| INVALID)?;
+    if u.host_str().is_none()
+        || u.query().is_some()
+        || u.fragment().is_some()
+        || u.password().is_some()
+        || !u.username().is_empty()
+        || u.path().trim_matches('/').is_empty()
+        || p.endpoint.contains(['\n', '\r', '\0', '@'])
+    {
+        return Err(INVALID);
+    }
+    match p.kind.as_str() {
+        "s3" if u.scheme() == "https" => {
+            cmd.env("RESTIC_REPOSITORY", format!("s3:{u}"))
+                .env("AWS_ACCESS_KEY_ID", &p.access)
+                .env("AWS_SECRET_ACCESS_KEY", &p.secret);
+            if !p.region.is_empty() {
+                if !token(&p.region) {
+                    return Err(INVALID);
+                }
+                cmd.env("AWS_DEFAULT_REGION", &p.region);
+            }
+        }
+        "sftp" if u.scheme() == "sftp" && token(&p.access) => {
+            let host = u.host_str().ok_or(INVALID)?;
+            if !token(host)
+                || p.host_key.contains(['\r', '\n'])
+                || !p.host_key.starts_with("ssh-ed25519 ")
+            {
+                return Err(INVALID);
+            }
+            let port = u.port().unwrap_or(22);
+            let host_line = if port == 22 {
+                host.into()
+            } else {
+                format!("[{host}]:{port}")
+            };
+            std::fs::write(dir.join("identity"), format!("{}\n", p.secret.trim()))
+                .map_err(|_| FAILED)?;
+            std::fs::set_permissions(dir.join("identity"), std::fs::Permissions::from_mode(0o600))
+                .map_err(|_| FAILED)?;
+            std::fs::write(
+                dir.join("known_hosts"),
+                format!("{host_line} {}\n", p.host_key),
+            )
+            .map_err(|_| FAILED)?;
+            cmd.env("RESTIC_REPOSITORY",format!("sftp://{}@{}:{}/{}",p.access,host,port,u.path()))
+                .args(["-o","sftp.args=-F /dev/null -oBatchMode=yes -oIdentitiesOnly=yes -oStrictHostKeyChecking=yes -oGlobalKnownHostsFile=/dev/null -oUserKnownHostsFile=known_hosts -oConnectTimeout=20 -i identity"]);
+        }
+        _ => return Err(INVALID),
+    }
+    Ok(cmd)
+}
+
+fn execute(
+    job: &Job,
+    mut cmd: Command,
+    phase: &str,
+    mut file: Option<&mut File>,
+) -> Result<Vec<u8>> {
+    job.check()?;
+    *job.phase.lock().unwrap() = phase.into();
+    let mut child = cmd.spawn().map_err(|_| "Cannot start restic.")?;
+    let out = child.stdout.take().ok_or(FAILED)?;
+    let start = Instant::now();
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(|| {
+            let mut input = BufReader::new(out);
+            let mut data = Vec::new();
+            if let Some(target) = file.as_mut() {
+                let mut buf = vec![0; 128 * 1024];
+                loop {
+                    let n = input.read(&mut buf).map_err(|_| FAILED)?;
+                    if n == 0 {
+                        break;
+                    }
+                    if job.bytes.load(Relaxed).saturating_add(n as u64) > job.total.load(Relaxed) {
+                        return Err(FAILED);
+                    }
+                    target.write_all(&buf[..n]).map_err(|_| DEST)?;
+                    job.bytes.fetch_add(n as u64, Relaxed);
+                }
+            } else if phase == "backup" {
+                for line in input.lines() {
+                    let line = line.map_err(|_| FAILED)?;
+                    if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                        if let Some(n) = v["bytes_done"]
+                            .as_u64()
+                            .or_else(|| v["total_bytes_processed"].as_u64())
+                        {
+                            job.bytes.store(n, Relaxed)
+                        }
+                        if let Some(n) = v["total_bytes"].as_u64() {
+                            job.total.store(n, Relaxed)
+                        }
+                    }
+                }
+            } else if matches!(phase, "snapshots" | "browse") {
+                input
+                    .take(16 * 1024 * 1024 + 1)
+                    .read_to_end(&mut data)
+                    .map_err(|_| FAILED)?;
+                if data.len() > 16 * 1024 * 1024 {
+                    return Err("Directory or snapshot list too large.");
+                }
+            } else {
+                std::io::copy(&mut input, &mut std::io::sink()).map_err(|_| FAILED)?;
+            }
+            Ok(data)
+        });
+        let timeout = if matches!(phase, "init" | "connect" | "browse" | "snapshots") {
+            300
+        } else {
+            7 * 86400
+        };
+        let mut stop = None;
+        let status = loop {
+            if let Some(status) = child.try_wait().map_err(|_| FAILED)? {
+                break status;
+            }
+            if (job.cancel.load(Relaxed) || start.elapsed().as_secs() > timeout)
+                && let Some(pid) = Pid::from_raw(child.id() as i32)
+            {
+                let elapsed = stop.get_or_insert_with(Instant::now).elapsed();
+                let _ = kill_process_group(
+                    pid,
+                    if elapsed.as_secs() < 5 {
+                        Signal::INT
+                    } else {
+                        Signal::KILL
+                    },
+                );
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        let data = reader.join().map_err(|_| FAILED)??;
+        job.check()?;
+        if !status.success() {
+            return Err(if status.code() == Some(12) {
+                "Repository password rejected."
+            } else {
+                FAILED
+            });
+        }
+        Ok(data)
+    })
+}
+
+fn directory(path: &str) -> bool {
+    path == "/"
+        || (path.starts_with('/')
+            && path[1..]
+                .split('/')
+                .all(|c| !matches!(c, "" | "." | "..") && !c.contains('\0')))
+}
+fn listing(job: &Job, p: &Plan, dir: &Path, snapshot: &str, path: &str) -> Result<Vec<Value>> {
+    if snapshot.len() != 64 || !snapshot.bytes().all(|b| b.is_ascii_hexdigit()) || !directory(path)
+    {
+        return Err(INVALID);
+    }
+    let mut cmd = repository(p, dir)?;
+    cmd.args(["--json", "ls", snapshot, path]);
+    let bytes = execute(job, cmd, "browse", None)?;
+    let mut rows = Vec::new();
+    for line in bytes.lines() {
+        let v: Value = serde_json::from_str(&line.map_err(|_| FAILED)?).map_err(|_| FAILED)?;
+        if let Some(child) = v["path"].as_str()
+            && Path::new(child).parent() == Some(Path::new(path))
+            && directory(child)
+            && matches!(v["type"].as_str(), Some("dir" | "file"))
+        {
+            rows.push(json!({"path":child,"type":v["type"],"size":v["size"]}));
+        }
+    }
+    Ok(rows)
+}
+
+fn restore(job: &Job, r: &Request, dir: &Path, sources: &[Source]) -> Result<Value> {
+    let path = Path::new(&r.path);
+    let parent = path.parent().and_then(Path::to_str).ok_or(INVALID)?;
+    let item = listing(job, &r.plan, dir, &r.snapshot, parent)?
+        .into_iter()
+        .find(|row| row["path"] == r.path && row["type"] == "file")
+        .ok_or(INVALID)?;
+    let size = item["size"].as_u64().unwrap_or(0);
+    job.total.store(size, Relaxed);
+    let (source, rel) = if r.destination == "original" {
+        sources
+            .iter()
+            .filter(|s| s.writable)
+            .find_map(|s| path.strip_prefix(&s.path).ok().map(|rel| (s, rel)))
+            .ok_or(DEST)?
+    } else {
+        let source = sources
+            .iter()
+            .find(|s| {
+                s.writable
+                    && s.id == r.destination
+                    && (s.id.starts_with("share:") || s.smart.is_some())
+            })
+            .ok_or(DEST)?;
+        if !directory(&format!("/{}", r.name)) {
+            return Err(DEST);
+        }
+        if source.path.join(&r.name) == path {
+            return Err("Choose Original location explicitly to restore to this path.");
+        }
+        (source, Path::new(&r.name))
+    };
+    let root = &source.path;
+    let mut cmd = repository(&r.plan, dir)?;
+    cmd.args(["dump", &r.snapshot, &r.path]);
+    if let Some(folder) = &source.smart {
+        if size > storage::smart_pools::writers::admission::MAX_PAYLOAD as u64 {
+            return Err("Smart restore allows 8 MiB. Choose a classic share for larger files.");
+        }
+        let mut staging = tempfile::tempfile_in(dir).map_err(|_| DEST)?;
+        execute(job, cmd, "restore", Some(&mut staging))?;
+        if job.bytes.load(Relaxed) != size {
+            return Err(FAILED);
+        }
+        job.check()?;
+        crate::files::cloud_restore(
+            folder,
+            &r.uid,
+            &r.account,
+            root.to_str().ok_or(DEST)?,
+            rel.to_str().ok_or(DEST)?,
+            job.cancel.clone(),
+            staging,
+        )
+        .map_err(
+            |_| "Smart restore requires editor access, an existing folder and a new filename.",
+        )?;
+        return Ok(json!({"restored":root.join(rel)}));
+    }
+    let name = rel.file_name().ok_or(DEST)?;
+    let base = safe_fs::open_dir(root).map_err(|_| DEST)?;
+    let folder = safe_fs::ensure_dirs(&base, rel.parent().ok_or(DEST)?, 0o770).map_err(|_| DEST)?;
+    let info = fs::fstat(&folder).map_err(|_| DEST)?;
+    let fd = fs::openat(
+        &folder,
+        ".",
+        OFlags::TMPFILE | OFlags::WRONLY | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )
+    .map_err(|_| DEST)?;
+    let mut out = File::from(fd);
+    execute(job, cmd, "restore", Some(&mut out))?;
+    if job.bytes.load(Relaxed) != size {
+        return Err(FAILED);
+    }
+    let fd = out.into();
+    safe_fs::own(&fd, info.st_uid, info.st_gid, 0o660).map_err(|_| DEST)?;
+    fs::fsync(&fd).map_err(|_| DEST)?;
+    job.check()?;
+    fs::linkat(&fd, "", &folder, name, AtFlags::EMPTY_PATH).map_err(|_| DEST)?;
+    fs::fsync(&folder).map_err(|_| DEST)?;
+    Ok(json!({"restored":root.join(rel)}))
+}
+
+// Group by logical sources, not restic paths. The encrypted settings
+// file lives in a different temporary directory on every run. Restrict
+// forget to this exact selection so older selections and untagged legacy
+// snapshots cannot lose their last recovery point.
+fn retention_tags(sources: &[String]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut ids: Vec<_> = sources.iter().collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let mut hash = Sha256::new();
+    for id in ids {
+        hash.update((id.len() as u64).to_be_bytes());
+        hash.update(id.as_bytes());
+    }
+    format!(
+        "{TAG},sources-{}",
+        data_encoding::HEXLOWER.encode(&hash.finalize())
+    )
+}
+
+fn run(job: &Job, r: &Request, sources: &[Source]) -> Result<Value> {
+    let dir = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .prefix("cloud-")
+        .tempdir_in("/run")
+        .map_err(|_| FAILED)?;
+    let dir = dir.path();
+    let p = &r.plan;
+    let mut cmd = repository(p, dir)?;
+    match r.action.as_str() {
+        "init" | "connect" | "check" => {
+            match r.action.as_str() {
+                "connect" => cmd.args(["cat", "config"]),
+                "check" => cmd.args(["check", "--read-data"]),
+                _ => cmd.arg("init"),
+            };
+            execute(job, cmd, &r.action, None)?;
+        }
+        "backup" => {
+            if p.sources.is_empty() {
+                return Err(INVALID);
+            }
+            if r.resume {
+                // Remove only locks restic identifies as stale after a crash.
+                let mut unlock = repository(p, dir)?;
+                unlock.arg("unlock");
+                execute(job, unlock, "reconnecting", None)?;
+            }
+            let tags = retention_tags(&p.sources);
+            cmd.args([
+                "--json",
+                "backup",
+                "--one-file-system",
+                "--tag",
+                &tags,
+                "--host",
+                &p.series,
+                "--",
+            ]);
+            // Pin selected roots while restic walks them. A disappeared
+            // mount must not turn an empty directory into the last backup.
+            let mut pinned = Vec::new();
+            for id in &p.sources {
+                if id == "config" {
+                    let data = data_encoding::BASE64
+                        .decode(r.config.as_bytes())
+                        .map_err(|_| INVALID)?;
+                    if !data.starts_with(b"ENZSCFG1") {
+                        return Err(INVALID);
+                    }
+                    std::fs::write(dir.join(CONFIG), data).map_err(|_| FAILED)?;
+                    cmd.arg(CONFIG);
+                } else {
+                    let source = sources.iter().find(|s| s.id == *id).ok_or(UNAVAILABLE)?;
+                    pinned.push((
+                        &source.path,
+                        safe_fs::open_dir(&source.path).map_err(|_| UNAVAILABLE)?,
+                    ));
+                    cmd.arg(&source.path);
+                }
+            }
+            execute(job, cmd, "backup", None)?;
+            for (path, fd) in pinned {
+                let before = fs::fstat(fd).map_err(|_| UNAVAILABLE)?;
+                let after = fs::fstat(safe_fs::open_dir(path).map_err(|_| UNAVAILABLE)?)
+                    .map_err(|_| UNAVAILABLE)?;
+                if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino) {
+                    return Err(UNAVAILABLE);
+                }
+            }
+            let mut forget = repository(p, dir)?;
+            forget.args([
+                "forget",
+                "--host",
+                &p.series,
+                "--tag",
+                &tags,
+                "--group-by",
+                "host",
+                "--keep-last",
+                &p.keep.to_string(),
+                "--prune",
+            ]);
+            execute(job, forget, "retention", None)?;
+        }
+        "snapshots" => {
+            cmd.args(["--json", "snapshots", "--tag", TAG]);
+            let rows: Vec<Value> = serde_json::from_slice(&execute(job, cmd, "snapshots", None)?)
+                .map_err(|_| FAILED)?;
+            return Ok(Value::Array(
+                rows.into_iter()
+                    .rev()
+                    .map(|v| json!({"id":v["id"],"time":v["time"],"host":v["hostname"]}))
+                    .collect(),
+            ));
+        }
+        "browse" => return Ok(Value::Array(listing(job, p, dir, &r.snapshot, &r.path)?)),
+        "restore" => return restore(job, r, dir, sources),
+        _ => return Err(INVALID),
+    }
+    Ok(Value::Null)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn example() -> Plan {
+        Plan {
+            kind: "s3".into(),
+            access: "backupowner".into(),
+            secret: "backup-fixture-password".into(),
+            password: "fixture repository password".into(),
+            series: "server-one".into(),
+            endpoint: "https://10.27.0.2:9000/bucket/archive".into(),
+            region: "us-east-1".into(),
+            keep: 1,
+            sources: vec!["share:Docs".into(), "config".into()],
+            ..Plan::default()
+        }
+    }
+    #[test]
+    fn rejects_local_repositories_and_unsafe_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = example();
+        for bad in [
+            "http://bucket/path",
+            "sftp://host/path",
+            "https://u:pw@host/b",
+            "https://host/",
+            "/etc",
+            "rest:https://example/a",
+            "https://host/b?credential=abc",
+        ] {
+            p.endpoint = bad.into();
+            assert!(repository(&p, dir.path()).is_err());
+        }
+        for path in ["../etc", "//bad", "/foo/../x", "/./x", "relative", "/bad/"] {
+            assert!(!directory(path));
+        }
+        assert!(directory("/a/b c"));
+    }
+    #[test]
+    fn sftp_pins_the_host_and_never_uses_an_arbitrary_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = example();
+        p.kind = "sftp".into();
+        p.endpoint = "sftp://archive.example:2222/backups".into();
+        assert!(repository(&p, dir.path()).is_err());
+        p.host_key = "ssh-ed25519 test".into();
+        let cmd = repository(&p, dir.path()).unwrap();
+        assert!(
+            cmd.get_args()
+                .any(|a| a.to_string_lossy().contains("StrictHostKeyChecking=yes"))
+        );
+        assert!(
+            !cmd.get_args()
+                .any(|a| a.to_string_lossy().contains(&p.secret))
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("known_hosts")).unwrap(),
+            "[archive.example]:2222 ssh-ed25519 test\n"
+        );
+        p.access = "-oProxyCommand=bad".into();
+        assert!(repository(&p, dir.path()).is_err());
+    }
+
+    #[test]
+    fn retention_is_scoped_to_the_selection_regardless_of_order() {
+        let docs = String::from("share:Docs");
+        let settings = String::from("config");
+        let both = retention_tags(&[docs.clone(), settings.clone()]);
+        assert_eq!(both, retention_tags(&[settings, docs.clone()]));
+        assert_ne!(both, retention_tags(&[docs]));
+    }
+
+    #[test]
+    #[ignore = "needs an isolated HTTPS object store and restic"]
+    fn minio() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("Docs");
+        std::fs::create_dir(&path).unwrap();
+        let file = path.join("note");
+        std::fs::write(&file, b"first").unwrap();
+        let photos = root.path().join("Photos");
+        std::fs::create_dir(&photos).unwrap();
+        let image = photos.join("image");
+        std::fs::write(&image, b"only copy").unwrap();
+        let sources = [
+            Source {
+                id: "share:Photos".into(),
+                path: photos,
+                writable: true,
+                smart: None,
+            },
+            Source {
+                id: "share:Docs".into(),
+                path: path.clone(),
+                writable: true,
+                smart: None,
+            },
+        ];
+        let mut req = Request {
+            plan: example(),
+            config: data_encoding::BASE64.encode(b"ENZSCFG1fixture"),
+            ..Request::default()
+        };
+        let call = |action: &str, r: &mut Request| {
+            r.action = action.into();
+            run(&Job::default(), r, &sources)
+        };
+        req.plan.sources.push("share:Photos".into());
+        call("init", &mut req).unwrap();
+        call("connect", &mut req).unwrap();
+        req.plan.password.push('x');
+        assert!(call("connect", &mut req).is_err());
+        req.plan.password.pop();
+        eprintln!("PASSWORD_REFUSAL_OK");
+        call("backup", &mut req).unwrap();
+        let before = call("snapshots", &mut req).unwrap();
+        assert_eq!(before.as_array().unwrap().len(), 1);
+        let mut payload = vec![0; 4 * 1024 * 1024];
+        getrandom::fill(&mut payload).unwrap();
+        std::fs::write(&file, &payload).unwrap();
+        req.plan.limit = 128;
+        req.action = "backup".into();
+        let job = Job::default();
+        std::thread::scope(|s| {
+            let worker = s.spawn(|| run(&job, &req, &sources));
+            std::thread::sleep(Duration::from_secs(4));
+            assert_eq!(*job.phase.lock().unwrap(), "backup");
+            job.cancel.store(true, Relaxed);
+            assert_eq!(worker.join().unwrap(), Err("Cancelled"));
+        });
+        // A killed process leaves a lock, unlike an orderly cancellation.
+        let temp = tempfile::tempdir().unwrap();
+        let mut cmd = repository(&req.plan, temp.path()).unwrap();
+        let mut child = cmd.arg("backup").arg(&path).spawn().unwrap();
+        std::thread::sleep(Duration::from_secs(4));
+        assert!(child.try_wait().unwrap().is_none());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        req.resume = true;
+        req.plan.limit = 0;
+        assert_eq!(before, call("snapshots", &mut req).unwrap());
+        call("backup", &mut req).unwrap();
+        let after = call("snapshots", &mut req).unwrap();
+        assert_eq!(after.as_array().unwrap().len(), 1);
+        assert_ne!(before, after);
+        eprintln!("RETRY_AND_RETENTION_OK");
+        call("check", &mut req).unwrap();
+        req.snapshot = after[0]["id"].as_str().unwrap().into();
+        req.path = "/".into();
+        assert!(
+            call("browse", &mut req)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["path"] == format!("/{CONFIG}"))
+        );
+        req.path = file.to_str().unwrap().into();
+        req.destination = "original".into();
+        std::fs::write(&file, b"existing").unwrap();
+        assert_eq!(call("restore", &mut req), Err(DEST));
+        assert_eq!(std::fs::read(&file).unwrap(), b"existing");
+        req.destination = "share:Docs".into();
+        req.name = "recovered/note".into();
+        call("restore", &mut req).unwrap();
+        assert_eq!(std::fs::read(path.join(&req.name)).unwrap(), payload);
+        std::os::unix::fs::symlink(root.path(), path.join("link")).unwrap();
+        req.name = "link/escape".into();
+        assert_eq!(call("restore", &mut req), Err(DEST));
+        assert!(!root.path().join("escape").exists());
+        std::fs::remove_file(&file).unwrap();
+        req.name = "note".into();
+        assert!(call("restore", &mut req).is_err());
+        assert!(!file.exists());
+        req.destination = "original".into();
+        call("restore", &mut req).unwrap();
+        assert_eq!(std::fs::read(file).unwrap(), payload);
+        eprintln!("CHECK_BROWSE_RESTORE_NO_CLOBBER_OK");
+
+        // With keep-last one, replacing Docs must not retire Photos.
+        req.plan.sources.retain(|id| id != "share:Photos");
+        req.resume = false;
+        std::fs::remove_file(&image).unwrap();
+        call("backup", &mut req).unwrap();
+        let retained = call("snapshots", &mut req).unwrap();
+        assert_eq!(retained.as_array().unwrap().len(), 2);
+        assert!(
+            retained
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["id"] == req.snapshot)
+        );
+        req.path = image.to_str().unwrap().into();
+        req.destination = "share:Docs".into();
+        req.name = "recovered/image".into();
+        call("restore", &mut req).unwrap();
+        assert_eq!(std::fs::read(path.join(&req.name)).unwrap(), b"only copy");
+        eprintln!("DESELECTED_SOURCE_RECOVERY_OK");
+    }
+
+    #[test]
+    #[ignore = "requires an isolated SSH file server"]
+    fn sftp_transfer() {
+        let mut plan = example();
+        plan.kind = "sftp".into();
+        plan.endpoint = "sftp://10.27.0.2:2222/archive".into();
+        plan.access = "root".into();
+        plan.host_key = std::fs::read_to_string("/server.pub")
+            .unwrap()
+            .trim()
+            .into();
+        plan.secret = std::fs::read_to_string("/client").unwrap();
+        plan.sources = vec!["config".into()];
+        let mut r = Request {
+            plan,
+            config: data_encoding::BASE64.encode(b"ENZSCFG1fixture"),
+            ..Request::default()
+        };
+        for action in ["init", "backup", "check"] {
+            r.action = action.into();
+            run(&Job::default(), &r, &[]).unwrap();
+        }
+        r.action = "connect".into();
+        r.plan.host_key = std::fs::read_to_string("/client.pub")
+            .unwrap()
+            .trim()
+            .into();
+        assert!(run(&Job::default(), &r, &[]).is_err());
+        eprintln!("SFTP_AND_PIN_REFUSAL_OK");
+    }
+}

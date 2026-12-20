@@ -129,6 +129,7 @@ export const api = {
     nameserver: string; keyName: string; acceptTerms: boolean; wildcard: boolean; ddns: boolean;
   } | { domain: string; method: string; wildcard: boolean; ddns: boolean } | null) => request<void>("PUT", "/settings/certificate", config),
   mounts: <T>(action: string, params: object = {}) => request<T>("POST", "/storage/mounts", { ...params, action }),
+  cloudBackup: <T>(action: string, params: object = {}) => request<T>("POST", "/settings/cloud-backup", { ...params, action }),
   appBackup: <T>(action: string, params: object = {}) => request<T>("POST", "/apps/backup", { ...params, action }),
   automation: <T>(body: unknown) => request<T>("POST", "/automation", body),
   health: () => request<Health>("GET", "/health"),

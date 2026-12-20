@@ -285,6 +285,7 @@ async fn main() -> ExitCode {
             Err(e) => tracing::error!(%e, address = %redirect_addr, "cannot listen for HTTP"),
         }
     }
+    enzimos_server_api::cloud::start(&mut state, args.config.state_dir.join("cloud"));
     enzimos_server_api::trusted::start(&mut state, acme_dir, redirect_active);
     if let Some(address) = args.app_ai {
         match tokio::net::TcpListener::bind(address).await {

@@ -317,6 +317,7 @@ pub(crate) fn pause(name: &str) -> Result<()> {
         home.active || home.withdrawal.is_some(),
         "workload home already paused",
     )?;
+    crate::cloud::cancel_home(name);
     crate::apps::backup::cancel_home(name);
     let _change = crate::apps::backup::CHANGE.blocking_lock();
     if let Err(e) = drain(&home, mount.clone())
@@ -484,7 +485,7 @@ pub(super) fn fence(name: &str) -> bool {
     {
         return false;
     }
-    let backup = crate::apps::backup::cancel_home(name);
+    let backup = crate::apps::backup::cancel_home(name) | crate::cloud::cancel_home(name);
     let result = withdraw(&home.dest(), backup);
     if let Err(e) = result {
         tracing::warn!(%name,%e,"Smart workload withdrawal pending");

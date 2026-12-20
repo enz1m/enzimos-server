@@ -17,6 +17,7 @@
   import Power from "../lib/settings/Power.svelte";
   import AutomationAccess from "../lib/settings/AutomationAccess.svelte";
   import SshAccess from "../lib/settings/SshAccess.svelte";
+  import CloudBackup from "../lib/settings/CloudBackup.svelte";
   import ConfigBackup from "../lib/settings/ConfigBackup.svelte";
   import type { UpdateStatus } from "../lib/api/generated/UpdateStatus";
   import { zoneLabel } from "../lib/timezones";
@@ -197,6 +198,7 @@
 
 <SshAccess />
 <AutomationAccess />
+<CloudBackup />
 <Section title={t("settings-maintenance")} description={t("settings-maintenance-description")}>
   <Row icon="scroll-text" title={t("settings-logs")} subtitle={t("settings-logs-hint")}>
     {#snippet trailing()}

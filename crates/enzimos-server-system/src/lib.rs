@@ -12,6 +12,7 @@
 pub mod apps;
 pub mod automation;
 pub mod boot;
+mod cloud;
 pub mod config_backup;
 pub mod diagnostics;
 pub mod files;

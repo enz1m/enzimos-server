@@ -7,6 +7,7 @@ pub mod app_names;
 pub mod apps;
 pub mod auth;
 mod automation;
+pub mod cloud;
 pub mod config_backup;
 pub mod dashboard;
 pub mod devices;
@@ -121,6 +122,7 @@ pub struct AppState {
     pub(crate) console_dir: Option<PathBuf>,
     pub(crate) pki: Option<Arc<tls::Pki>>,
     /// The certificates being served, swapped after a rename.
+    pub(crate) cloud: Option<Arc<cloud::Service>>,
     pub(crate) trusted: Option<Arc<trusted::Service>>,
     pub(crate) certificates: Option<Arc<serve::Certificates>>,
     /// Seals share passwords for paired devices.
@@ -187,6 +189,7 @@ impl AppState {
             ui_dir: config.ui_dir.clone(),
             console_dir: config.console_dir.clone(),
             pki: None,
+            cloud: None,
             trusted: None,
             certificates: None,
             sealer: Arc::new(seal::Sealer::open(&config.state_dir.join("share-key"))?),
@@ -223,6 +226,7 @@ impl AppState {
             ui_dir,
             console_dir: None,
             pki: None,
+            cloud: None,
             trusted: None,
             certificates: None,
             sealer: Arc::new(seal::Sealer::for_tests()),
@@ -428,6 +432,7 @@ pub fn router(state: AppState) -> Router {
         .merge(accounts::routes())
         .merge(automation::routes())
         .merge(settings::routes())
+        .merge(cloud::routes())
         .merge(trusted::routes())
         .merge(config_backup::routes())
         .merge(network::routes())
