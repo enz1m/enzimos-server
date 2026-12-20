@@ -27,4 +27,5 @@ docker run --rm --network host \
     -e CARGO_HOME=/cache/cargo -e PATH=/home/builder/.cargo/bin:/usr/bin \
     -w /build "$image" \
     bash -o pipefail -c 'makepkg --noconfirm --nodeps -f PKGDEST=/out 2>&1 | tail -40'
+"$source_dir/packaging/samba/build" "$output"
 ls -l "$output"/*.pkg.tar.zst

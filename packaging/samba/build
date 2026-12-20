@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Build the VFS module and stage its unmodified Arch dependencies together.
+set -euo pipefail
+here=$(dirname "$(realpath "$0")")
+mkdir -p "${1:?usage: build OUTPUT_DIR}"
+docker run --rm -v "$here:/recipe:ro" -v "$(realpath "$1"):/out" -w /build \
+    archlinux:base bash /recipe/build-in-container

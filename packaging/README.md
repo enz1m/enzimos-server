@@ -40,16 +40,22 @@ of the same OpenZFS release provides. The preset enables
 imports only the pools this server created (they are in its cache file),
 never a pool from another system that happens to be connected.
 
-Build the [Smart VFS package](samba/README.md) against the channel’s
-pinned stock Samba headers. Include its package archive in the same output
-directory before test-install or ISO assembly. The server system package
-requires that module. The Samba packages must come unchanged from Arch.
-
-Build the other packages in an Arch container:
+Build the server packages, including the [Smart VFS module](samba/README.md),
+with the Arch builder image described in `arch/build` and Docker access to
+`archlinux:base`. Use a fresh output directory.
 
 ```sh
 packaging/arch/build . out/
 ```
+
+The build pins **samba and smbclient to 2:4.25.3-1**. It downloads both
+packages and their Arch signatures from the Arch Linux Archive, verifies
+them and builds the matching VFS module in a disposable container. No
+preconfigured Samba tree or local package cache is required. Keep the two
+`.pkg.tar.zst.sig` files with the packages when staging `out/` for
+`arch/test-install`, `iso/build repo` and `update/make-channel`. The ISO and
+channel repositories carry the stock packages with their original Arch
+signatures so a newer mirror version cannot replace the pinned ABI.
 
 `/run/enzimos-server-console` is readable only by the API account and the
 `enzimos-console` group. The API copies its CA certificate there and, until

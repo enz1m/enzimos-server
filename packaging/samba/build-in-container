@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+set -euo pipefail
+version=4.25.3
+release=2:$version-1
+pacman -Syu --needed --noconfirm base-devel acl dateutils dbus docbook-xsl glusterfs gnutls \
+    jansson krb5 libbsd libcap libcups libldap libnsl libtirpc liburing pam perl-json \
+    perl-parse-yapp pkgconf popt python python-dnspython python-markdown readline \
+    rpcsvc-proto systemd talloc tdb tevent
+pacman-key --init
+pacman-key --populate archlinux
+export SAMBA_ROOT=/stock SAMBA_SRC=/build/samba-$version
+mkdir "$SAMBA_ROOT"
+for name in samba smbclient; do
+    file=$name-$release-x86_64.pkg.tar.zst
+    url=https://archive.archlinux.org/packages/s/$name/${file//:/%3A}
+    curl -fsSL --retry 3 "$url" -o "$file"
+    curl -fsSL --retry 3 "$url.sig" -o "$file.sig"
+    pacman-key --verify "$file.sig" "$file"
+    [[ $(pacman -Qp "$file") == "$name $release" ]]
+    bsdtar -xf "$file" -C "$SAMBA_ROOT"
+done
+curl -fsSL --retry 3 "https://download.samba.org/pub/samba/stable/samba-$version.tar.gz" -o samba.tar.gz
+echo 'c16093f019b82c36b18e261d7719e6ccb3a9cbe4c86da3c94f2474f7629f0f34  samba.tar.gz' | sha256sum -c -
+mkdir module
+cp /recipe/{PKGBUILD,*.c} module/
+useradd -m builder
+chown builder /build module
+runuser -u builder -- bash -euo pipefail <<'BUILD'
+tar -xf samba.tar.gz
+cd "$SAMBA_SRC"
+export PATH=/usr/bin/vendor_perl:$PATH
+export JOBS=6
+_samba4_idmap_modules=idmap_ad,idmap_rid,idmap_adex,idmap_hash,idmap_tdb2
+_samba4_pdb_modules=pdb_tdbsam,pdb_ldap,pdb_ads,pdb_smbpasswd,pdb_wbc_sam,pdb_samba4
+_samba4_auth_modules=auth_unix,auth_wbc,auth_server,auth_netlogond,auth_script,auth_samba4
+./configure --enable-fhs \
+    --prefix=/usr \
+    --sysconfdir=/etc \
+    --sbindir=/usr/bin \
+    --libdir=/usr/lib \
+    --libexecdir=/usr/lib/samba \
+    --localstatedir=/var \
+    --with-configdir=/etc/samba \
+    --with-lockdir=/var/cache/samba \
+    --with-sockets-dir=/run/samba \
+    --with-piddir=/run \
+    --with-ads \
+    --with-ldap \
+    --with-winbind \
+    --with-acl-support \
+    --with-systemd \
+    --systemd-install-services \
+    --with-pam \
+    --with-pammodulesdir=/usr/lib/security \
+    --private-libraries='!ldb' \
+    --bundled-libraries='!tdb,!talloc,!pytalloc-util,!tevent,!popt,!pyldb-util' \
+    --with-shared-modules="${_samba4_idmap_modules},${_samba4_pdb_modules},${_samba4_auth_modules},vfs_io_uring" \
+    --disable-rpath-install \
+    --with-profiling-data
+PYTHONHASHSEED=1 ./buildtools/bin/waf build --targets=smbd/smbd -j "$JOBS"
+cd /build/module
+makepkg --nodeps --noconfirm
+BUILD
+cp module/*.pkg.tar.zst ./*.pkg.tar.zst{,.sig} /out/

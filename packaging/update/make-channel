@@ -21,7 +21,10 @@ repo=$out/server/$channel/$sequence/x86_64
 mkdir -p "$repo" "$out/server/channel"
 [[ -z $(ls -A "$repo") ]] || { echo "$repo is not empty" >&2; exit 1; }
 for f in "$packages"/*.pkg.tar.zst; do
-    case $(basename "$f") in enzimos-server-link-*) continue ;; esac
+    case $(basename "$f") in
+        enzimos-server-link-*) continue ;;
+        samba-[0-9]*|smbclient-[0-9]*) cp "$f" "$f.sig" "$repo/"; continue ;;
+    esac
     cp "$f" "$repo/"
     basename "$f" >>"$repo/unsigned.txt"
 done
