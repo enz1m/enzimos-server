@@ -158,6 +158,16 @@ impl Gate {
         (folders, self.drained())
     }
 
+    // With dispatcher priority held, no new permit can be issued. Drop
+    // queued requests only. Never invalidate a permit already in flight.
+    pub(super) fn close_for_maintenance(&mut self) -> bool {
+        if self.active.is_some() {
+            return false;
+        }
+        self.fence();
+        true
+    }
+
     pub fn drained(&self) -> bool {
         self.count == 0
     }
@@ -195,6 +205,20 @@ impl Gate {
 mod tests {
     use super::*;
     const E: &str = "0123456789abcdef0123456789abcdef";
+    #[test]
+    fn maintenance_refuses_active_permits_and_invalidates_only_unstarted_work() {
+        let mut g = Gate::default();
+        g.open(E).unwrap();
+        g.enqueue(1, 1, 4096).unwrap();
+        let active = g.dispatch().unwrap();
+        g.enqueue(1, 2, 4096).unwrap();
+        assert!(!g.close_for_maintenance());
+        assert!(g.live(active, E));
+        g.finish(active, E, || {}).unwrap();
+        assert!(g.close_for_maintenance());
+        assert!(g.dispatch().is_none() && g.drained());
+        assert_eq!(g.enqueue(1, 3, 4096), Err(Refused::Closed));
+    }
     #[test]
     fn charge_includes_executing_request_and_zero_byte_namespace_work() {
         let mut g = Gate::default();

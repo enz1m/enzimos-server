@@ -143,6 +143,28 @@ impl Operation {
             "finish key rotation before changing this pool",
         )?;
         let h = s.history(id)?;
+        let replacement = super::cache_replace::pending(s, id)?;
+        if let Some(job) = &replacement
+            && self.kind != "smart-pool-adjudicate"
+        {
+            require(
+                self.kind == "smart-pool-job-control"
+                    && matches!(
+                        params["action"].as_str(),
+                        Some("resume-cache-replace" | "abort-cache-replace")
+                    )
+                    && !super::pool_busy(id),
+                "resume the pending cache replacement first",
+            )?;
+            if params["action"] == "abort-cache-replace" {
+                let l = s.verified_layout(id)?;
+                require(
+                    h.tip().is_some_and(|r| job.original(r, &l)),
+                    "cache already replaced",
+                )?;
+            }
+            return Ok(json!({"params":params,"revision":h.tip(),"cacheReplacement":job}));
+        }
         if self.kind == "smart-pool-job-control"
             && matches!(
                 params["action"].as_str(),
@@ -363,6 +385,7 @@ impl Operation {
                             | "smart-pool-schedule-set"
                             | "smart-pool-audit"
                             | "smart-cache-attach"
+                            | "smart-cache-replace"
                             | "smart-cache-detach"
                             | "smart-fast-mirror-replace"
                             | "smart-parity-set-scrub"
@@ -829,6 +852,13 @@ impl Operation {
                 )?;
             }
             super::ssd_tier::verify_degraded_fast_mirror_for_replace(id, fm, side)?;
+        } else if self.kind == "smart-cache-replace" {
+            s.check_pool_admitted(id)?;
+            require(!s.has_active_job(id)?, "pool has pending maintenance")?;
+            let spec = super::cache_replace::review(id, &layout, params)?;
+            return Ok(
+                json!({"params":params,"revision":revision,"layout":layout,"replacement":spec}),
+            );
         } else if self.kind == "smart-cache-attach" {
             s.check_pool_admitted(id)?;
             require(
@@ -839,7 +869,14 @@ impl Operation {
                 .as_str()
                 .filter(|v| super::policy::valid_home_id(v))
                 .ok_or_else(|| invalid("invalid cache origin homeId"))?;
-            let _ = super::ssd_tier::resolve_cache_origin(id, home_id, &layout)?;
+            let (_, origin, _) = super::ssd_tier::resolve_cache_origin(id, home_id, &layout)?;
+            require(
+                !layout
+                    .cache_attachments
+                    .iter()
+                    .any(|c| c.origin_uuid == origin),
+                "origin already cached",
+            )?;
             if let Some(ps) = layout.parity_sets.iter().find(|p| p.home_id == home_id) {
                 s.check_parity_admitted(id, home_id)?;
                 require(
@@ -875,6 +912,7 @@ impl Operation {
                     "Write-back SSD cache strictly requires 2 mirrored SSDs",
                 )?;
             }
+            super::cache_replace::check_free(&layout, &origin, &ssds)?;
             for g in &ssds {
                 let m = layout
                     .members
@@ -1376,6 +1414,10 @@ impl Operation {
         }
         let mut plan = json!({"params":params,"revision":revision,"layout":layout,"operation":self.kind,"interrupted":interrupted});
         if owner {
+            if let Some(job) = replacement {
+                job.review_loss(&revision, &layout)?;
+                plan["cacheReplacement"] = json!(job);
+            }
             plan["lossEpoch"] = json!(s.loss_epoch(id)?);
             if layout.members.iter().any(|m| m.luks.is_some()) {
                 plan["encryption"] = super::crypto::status(&s.journal, id, &layout.members)?;
@@ -1416,6 +1458,33 @@ impl Operation {
         let id = pool(params)?;
         require(self.review(&s, params)? == *plan, "reviewed plan changed")?;
         if self.kind == "smart-pool-job-control" {
+            if matches!(
+                params["action"].as_str(),
+                Some("resume-cache-replace" | "abort-cache-replace")
+            ) {
+                let _lease = super::acquire_pool_lease(id, self.kind)?;
+                pending_guard.arm(id);
+                let abort = params["action"] == "abort-cache-replace";
+                let job = super::cache_replace::pending(&s, id)?
+                    .ok_or_else(|| invalid("missing replacement"))?;
+                if abort {
+                    job.cancel(&s, id)?;
+                }
+                s.activate(id, false)?;
+                require(
+                    super::cache_replace::pending(&s, id)?.is_none(),
+                    "replacement still pending",
+                )?;
+                let job: super::cache_replace::Job =
+                    serde_json::from_value(plan["cacheReplacement"].clone()).map_err(invalid)?;
+                let l = s.verified_layout(id)?;
+                let original = s.history(id)?.tip().is_some_and(|r| job.original(r, &l));
+                require(
+                    original == abort,
+                    "Cache replacement failed. The original attachment was retained.",
+                )?;
+                return Ok(json!({"pool":id}));
+            }
             if matches!(
                 params["action"].as_str(),
                 Some("resume-reshape" | "cancel-reshape")
@@ -1487,6 +1556,10 @@ impl Operation {
                     .cloned()
                     .map(RecordDisk::open)
                     .collect::<Result<Vec<_>>>()?;
+                if let Some(job) = super::cache_replace::pending(&s, id)? {
+                    pending_guard.arm(id);
+                    job.adjudicate(&s, &base, &layout)?;
+                }
                 let decided = s.commit_layout(
                     id,
                     Some(&base),
@@ -2718,7 +2791,7 @@ impl Operation {
                     "generation": r.generation,
                 }));
             }
-            "smart-cache-detach" => {
+            "smart-cache-detach" | "smart-cache-replace" => {
                 let _lease = super::acquire_pool_lease(id, self.kind)?;
                 s.check_pool_admitted(id)?;
                 let home_id = params["homeId"]
@@ -2738,10 +2811,25 @@ impl Operation {
                 let mut layout = layout;
                 if let Some(c) = super::writers::cohort::Cohort::lookup_home(id, &origin_uuid) {
                     require(
-                        c.close_admission()?,
-                        "cached writer still executing before cache detach",
+                        if let Some(turn) = priority.as_ref() {
+                            c.close_for_maintenance(turn)?
+                        } else {
+                            c.close_admission()?
+                        },
+                        "cached writer still executing before cache maintenance",
                     )?;
-                    super::readiness::stop_area_folders(id, &origin_uuid)?;
+                    if self.kind == "smart-cache-replace" {
+                        drop(s);
+                        drop(priority.take());
+                        super::readiness::stop_area_folders(id, &origin_uuid)?;
+                        s = Store::for_dispatch(self.mount.clone())?;
+                        require(
+                            s.history(id)?.tip() == Some(&base),
+                            "cache decision changed during withdrawal",
+                        )?;
+                    } else {
+                        super::readiness::stop_area_folders(id, &origin_uuid)?;
+                    }
                     super::readiness::detach_area_folders(&layout, &origin_uuid)?;
                     c.retire(&mut s)?;
                     let super::Assembly::Ready {
@@ -2750,7 +2838,7 @@ impl Operation {
                     } = s.reconcile(id)?
                     else {
                         return Err(invalid(
-                            "cached writer retirement incomplete before cache detach",
+                            "cached writer retirement incomplete before cache maintenance",
                         ));
                     };
                     base = revision;
@@ -2758,6 +2846,16 @@ impl Operation {
                 } else {
                     super::readiness::stop_area_folders(id, &origin_uuid)?;
                     super::readiness::detach_area_folders(&layout, &origin_uuid)?;
+                }
+                if self.kind == "smart-cache-replace" {
+                    let spec = super::cache_replace::review(id, &layout, params)?;
+                    require(
+                        json!(spec) == plan["replacement"],
+                        "cache replacement changed",
+                    )?;
+                    pending_guard.arm(id);
+                    drop(priority);
+                    return super::cache_replace::start(s, &self.mount, base, layout, spec, digest);
                 }
                 let cdjob_path = format!("pools/{id}/cache-detach-job");
                 let mut cdjob = super::ssd_tier::CacheDetachJob {
@@ -4842,6 +4940,11 @@ fn guidance(v: &Value) -> Value {
         action
     };
     let (reason, prerequisite, effect) = match action {
+        "resume-cache-replace" => (
+            "Cache SSD replacement stopped.",
+            "Keep both SSDs connected and unlock encrypted members.",
+            "Verify the recorded cache and finish the replacement. The old disk remains in the pool.",
+        ),
         "adjudicate" => (
             "Member identities need review.",
             "Take the pool offline and deactivate excluded disks.",
@@ -4977,6 +5080,16 @@ impl Query for Status {
                     "enrolled"
                 };
                 let mut value = json!({"pool":id,"recordState":state,"schedule":s.schedule(&id)?,"revision":h.tip(),"job":job.as_ref().map(|j|json!({"id":j.id,"kind":j.operation,"name":j.layout.name,"planSha256":j.plan_digest}))});
+                if let Some(replacement) = super::cache_replace::pending(&s, &id)? {
+                    if h.settled() {
+                        let l = s.verified_layout(&id)?;
+                        value["canAbortCacheReplacement"] =
+                            json!(h.tip().is_some_and(|r| replacement.original(r, &l)));
+                    }
+                    value["cacheReplacement"] = json!(replacement);
+                    value["nextAction"] = json!("resume-cache-replace");
+                    value["recordState"] = json!("fenced");
+                }
                 if let Some(head) = &h.head
                     && head.required.iter().any(|m| m.luks.is_some())
                 {
@@ -4988,6 +5101,9 @@ impl Query for Status {
                         value["recordState"] = json!("locked");
                         return Ok(value);
                     }
+                }
+                if value["cacheReplacement"].is_object() {
+                    return Ok(value);
                 }
                 if let Some(j) = &job {
                     if j.operation == enzimos_server_protocol::SmartOperation::SmartPoolDestroy {
@@ -5241,7 +5357,7 @@ impl Query for LayoutPreviewQuery {
     }
 }
 
-fn detect_member_media(m: &super::Member) -> super::preview::MediaKind {
+pub(super) fn detect_member_media(m: &super::Member) -> super::preview::MediaKind {
     std::fs::canonicalize(&m.disk.by_id)
         .ok()
         .and_then(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()))
@@ -5271,6 +5387,7 @@ pub fn register(
         "smart-fast-mirror-folder-create",
         "smart-fast-mirror-replace",
         "smart-cache-attach",
+        "smart-cache-replace",
         "smart-cache-detach",
         "smart-folder-snapshot",
         "smart-folder-delete",

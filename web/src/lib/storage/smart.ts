@@ -93,6 +93,7 @@ type Inventory = {
   fastMirrorStatus?: FastMirrorStatus[];
   cacheHealth?: string;
   cacheStatus?: CacheRuntimeStatus[];
+  cacheAttachments?: { homeId: string; originUuid: string; cacheMembers: string[] }[];
   quarantinedReason?: string | null;
   parityQuarantinedReason?: string | null;
   activeIntentJob?: { kind: string; progress: string } | null;
@@ -109,6 +110,7 @@ export type Decision = {
 export type Pool = {
   pool: string;
   recordState: string;
+  canAbortCacheReplacement?: boolean;
   revision: Revision | null;
   inventory?: Inventory;
   decision?: Decision;
@@ -262,6 +264,7 @@ export function status(raw: unknown): Status {
           "finish-provision",
           "discard-provision",
           "resume",
+          "resume-cache-replace",
           "cancel",
         ].includes(r.action),
       );

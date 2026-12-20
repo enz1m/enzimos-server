@@ -410,6 +410,13 @@ impl Store {
                 }
             }
         }
+        if let Some(job) = super::cache_replace::pending(self, pool)? {
+            require(
+                !rescue && !recovered,
+                "cache replacement requires normal recovery",
+            )?;
+            super::cache_replace::before_scan(self, pool, &layout, &job)?;
+        }
         // Resolve any surviving SUSPENDED dm-cache target BEFORE lvm/report/vgchange scans block devices,
         // independently of job presence! Every path MUST end in a verified CleanHandoff + removal or FAIL CLOSED (fence).
         if !rescue {
@@ -532,6 +539,9 @@ impl Store {
             args.push(&group);
             lvm("vgchange", &args)?;
             report(pool, m)?;
+        }
+        if let Some(job) = super::cache_replace::pending(self, pool)? {
+            super::cache_replace::finish(self, pool, &mut layout, job)?;
         }
         if let Some(job) = super::parity::reshape::pending_job(&self.journal, pool)? {
             require(

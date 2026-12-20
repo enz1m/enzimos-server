@@ -150,6 +150,10 @@
       );
     }
     if (op.state !== "completed") {
+      if (operation === "smart-cache-replace" || params.action === "resume-cache-replace" || params.action === "abort-cache-replace") {
+        const detail = (op.result as { detail?: unknown } | null)?.detail;
+        if (typeof detail === "string" && detail) throw new Error(detail);
+      }
       throw new Error(op.error || `${operation} ended in state '${op.state}' (operation ${opId}).`);
     }
     return op.result && typeof op.result === "object" ? (op.result as Record<string, unknown>) : null;
@@ -580,6 +584,24 @@
       poolNotice = e instanceof Error ? e.message : String(e);
     }
   }
+  const cacheDisks = $derived(new Set(i?.cacheAttachments?.flatMap((a) => a.cacheMembers)));
+  let spares = $state<Record<string, string>>({});
+  async function replaceCache(homeId?: string, member?: string, abort = false) {
+    if (!enabled || layoutSubmitting) return;
+    layoutSubmitting = true;
+    try {
+      const job = member && homeId
+        ? runReviewedOp("smart-cache-replace", { pool: pool.pool, homeId, member, target: spares[member] })
+        : runReviewedOp("smart-pool-job-control", { pool: pool.pool, action: abort ? "abort-cache-replace" : "resume-cache-replace" });
+      await job;
+      spares = {};
+      poolNotice = abort ? "Replacement cancelled. The original cache was retained." : "Cache maintenance completed. The old SSD is still a pool member.";
+    } catch (e) {
+      poolNotice = e instanceof Error ? e.message : String(e);
+    } finally {
+      layoutSubmitting = false;
+    }
+  }
   async function detachSsdCache(ca: { homeId: string }) {
     try {
       await runReviewedOp("smart-cache-detach", {
@@ -622,6 +644,35 @@
         : "Unknown";
   };
 </script>
+
+{#snippet cacheControls(homeId: string)}
+  {@const attachment = i?.cacheAttachments?.find((a) => a.homeId === homeId)}
+  {#if attachment}
+    {@const owners = folders.filter((f) => f.area === attachment.originUuid).map((f) => f.name)}
+    <details class="cache-controls">
+      <summary>Replace cache SSD · {owners.join(", ") || homeId}</summary>
+      <p>Access pauses while the cache is copied and verified. Keep both disks connected. The old disk stays in the pool.</p>
+      {#each attachment.cacheMembers as member (member)}
+        {@const current = diskInfos.find((d) => d.memberGuid === member)}
+        {@const candidates = diskInfos.filter((d) => d.media === "ssd" && !cacheDisks.has(d.memberGuid)
+          && !i?.bindings.some((b) => b.fs_uuid === attachment.originUuid && b.legs.includes(d.memberGuid)))}
+        <div class="cache-swap">
+          <label>
+            Replace {current?.model} · {current?.serial || member}
+            <select bind:value={spares[member]} disabled={!can || layoutSubmitting}>
+              <option value="">{candidates.length ? "Choose an SSD" : "Add another SSD to the pool first"}</option>
+              {#each candidates as d (d.memberGuid)}
+                <option value={d.memberGuid}>{d.model} · {d.serial || d.memberGuid}</option>
+              {/each}
+            </select>
+          </label>
+          <button class="recovery" disabled={!can || layoutSubmitting || !candidates.some((d) => d.memberGuid === spares[member])}
+            onclick={() => replaceCache(homeId, member)}>Replace SSD</button>
+        </div>
+      {/each}
+    </details>
+  {/if}
+{/snippet}
 
 <div class="smart" bind:this={region}>
   <header>
@@ -719,6 +770,7 @@
             <strong>
               SSD cache active ({ca.mode === "writeBack" ? "Write-back" : "Write-through"}).
             </strong>
+            {@render cacheControls(ca.homeId)}
             <div>Mounted and healthy{ca.nrDirty != null ? ` · ${ca.nrDirty} dirty blocks` : ""}.</div>
           </div>
           <button class="recovery" disabled={layoutSubmitting} onclick={() => detachSsdCache(ca)}>
@@ -739,9 +791,12 @@
           {#if readable.length}<div>Can open locally · {readable.join(", ")}</div>{/if}
           {#if pool.decision && !ready(pool)}<div>Reconnect missing disks and check the pool at the console.</div>{/if}
         </div>
-        <button class="recovery" aria-describedby={id + "-warning"} disabled={!enabled} onclick={() => begin(action)}>
-          {action === "adjudicate" ? "Review surviving disks" : actionLabel(action, pool)}<span class="sr"> for {name}</span>
+        <button class="recovery" aria-describedby={id + "-warning"} disabled={!enabled || layoutSubmitting} onclick={() => action === "resume-cache-replace" ? replaceCache() : begin(action)}>
+          {action === "resume-cache-replace" ? "Resume cache replacement" : action === "adjudicate" ? "Review surviving disks" : actionLabel(action, pool)}<span class="sr"> for {name}</span>
         </button>
+        {#if action === "resume-cache-replace" && pool.canAbortCacheReplacement}
+          <button class="recovery" disabled={!enabled || layoutSubmitting} onclick={() => replaceCache(undefined, undefined, true)}>Cancel replacement and restore original cache</button>
+        {/if}
       </div>
     {/if}
     {#each i?.areas ?? [] as a (a.id)}
@@ -863,6 +918,7 @@
             <strong>
               SSD cache active ({ca.mode === "writeBack" ? "Write-back" : "Write-through"}).
             </strong>
+            {@render cacheControls(ca.homeId)}
             <div>Mounted and healthy{ca.nrDirty != null ? ` · ${ca.nrDirty} dirty blocks` : ""}.</div>
           </div>
           <button class="recovery" disabled={layoutSubmitting} onclick={() => detachSsdCache(ca)}>
@@ -1102,6 +1158,11 @@
 />
 
 <style>
+  .cache-controls { margin-block: 0.5rem; }
+  .cache-controls summary { cursor: pointer; }
+  .cache-swap { display: flex; flex-wrap: wrap; align-items: end; gap: 0.75rem; margin-block: 0.75rem; }
+  .cache-swap label { display: grid; min-width: 0; gap: 0.4rem; }
+  .cache-swap select { max-width: 100%; padding: 0.45rem; }
   .intent-progress {
     display: flex;
     align-items: center;

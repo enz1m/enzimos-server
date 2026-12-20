@@ -81,7 +81,7 @@ impl Priority {
 }
 
 pub(in super::super) fn policy(kind: &str) -> Result<Option<Lease<'static>>> {
-    (kind == "smart-folder-share")
+    matches!(kind, "smart-folder-share" | "smart-cache-replace")
         .then(|| PRIORITY.policy(Duration::from_secs(10)))
         .transpose()
 }

@@ -399,22 +399,56 @@ async fn check_temperatures(state: &AppState, disks: &[Disk]) {
     }
 }
 
+// Only label current cache legs. Never infer ownership from a model or a
+// transient Linux device name. If inventory is unavailable, still alert.
+fn cache_owner(status: &serde_json::Value, disk_id: &str) -> Option<String> {
+    status["pools"].as_array()?.iter().find_map(|pool| {
+        let inv = &pool["inventory"];
+        let member = inv["members"]
+            .as_array()?
+            .iter()
+            .find(|m| m["disk"]["id"] == disk_id)?;
+        let guid = member["records_guid"].as_str()?;
+        let cache = inv["cacheAttachments"].as_array()?.iter().find(|c| {
+            c["cacheMembers"]
+                .as_array()
+                .is_some_and(|ids| ids.iter().any(|id| id == guid))
+        })?;
+        Some(format!(
+            "Cache SSD for {} (home {})",
+            inv["name"].as_str()?,
+            cache["homeId"].as_str()?
+        ))
+    })
+}
+
 /// Compares each disk with the health last recorded and notifies about
 /// changes worth acting on. A disk seen for the first time is recorded
 /// quietly unless it already needs attention.
 pub async fn check_disks(state: &AppState) -> Result<()> {
     let disks = fetch_disks(state).await?;
     check_temperatures(state, &disks).await;
+    let inventory = if disks
+        .iter()
+        .any(|d| matches!(d.health, DiskHealth::Attention | DiskHealth::Failing))
+    {
+        state.system.query("smart-pool-status").await.ok()
+    } else {
+        None
+    };
     for disk in disks {
         // A disk spun down since the service started has no report yet.
         if disk.asleep && disk.health == DiskHealth::Unknown {
             continue;
         }
+        let owner = inventory.as_ref().and_then(|v| cache_owner(v, &disk.id));
         let (id, health, notes) = (
             disk.id.clone(),
             health_name(disk.health),
             disk.health_notes.join("; "),
         );
+        // Ownership is optional display context. Only raw SMART readings
+        // belong in the per-device comparison and persisted snapshot.
         let lookup = id.clone();
         let previous = state
             .store
@@ -427,6 +461,21 @@ pub async fn check_disks(state: &AppState) -> Result<()> {
         }
         let label = format!("{} ({})", disk.model, disk.name);
         let message = match disk.health {
+            DiskHealth::Failing | DiskHealth::Attention if owner.is_some() => {
+                let (level, reason) = if disk.health == DiskHealth::Failing {
+                    (NotificationLevel::Error, "is failing")
+                } else {
+                    (NotificationLevel::Warning, "needs attention")
+                };
+                Some((
+                    level,
+                    format!("Cache SSD {label} {reason}"),
+                    format!(
+                        "{}. {notes}. Back up the pool and replace the cache leg while it remains readable. Keep the SSD connected until it is separately retired from the pool.",
+                        owner.as_deref().unwrap_or_default()
+                    ),
+                ))
+            }
             DiskHealth::Failing => Some((
                 NotificationLevel::Error,
                 format!("Disk {label} is failing"),
@@ -666,6 +715,19 @@ pub fn spawn_background(state: AppState) {
 mod tests {
     use super::*;
     use enzimos_server_protocol::{PoolKind, PoolLayout};
+
+    #[test]
+    fn cache_alert_uses_current_member_identity() {
+        let v = serde_json::json!({"pools":[{"inventory":{"name":"media","members":[
+            {"disk":{"id":"ssd"},"records_guid":"new"},{"disk":{"id":"retired"},"records_guid":"old"}],
+            "cacheAttachments":[{"homeId":"documents","cacheMembers":["new"]}]}}]});
+        assert_eq!(
+            cache_owner(&v, "ssd").as_deref(),
+            Some("Cache SSD for media (home documents)")
+        );
+        assert_eq!(cache_owner(&v, "retired"), None);
+        assert_eq!(cache_owner(&serde_json::Value::Null, "ssd"), None);
+    }
 
     #[test]
     fn ups_changes_worth_telling() {

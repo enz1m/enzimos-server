@@ -2,7 +2,7 @@
 //!
 //! Tracks both dm-integrity parity slices (open, promised, initializing,
 //! replacement, and reserved recovery/overlay mappings) and dedicated per-folder
-//! btrfs homes against the 300 MiB host-wide RAM envelope (plan §19.3, B-07).
+//! btrfs homes against a 300 MiB base envelope plus bounded additional cache peaks (plan §19.3, B-07).
 
 use super::{Result, Store, require};
 use serde::{Deserialize, Serialize};
@@ -446,7 +446,40 @@ fn default_active_caches_max() -> usize {
     super::policy::MAX_ACTIVE_CACHES_PER_HOST
 }
 
+// Keep the original non-cache ceiling. Only an additional active cache
+// earns its own transient peak plus margin, and the total extended budget
+// may never exceed one eighth of physical memory. Missing data adds nothing.
+fn cache_budget(count: usize, mem_mib: u64) -> u64 {
+    let extra = count
+        .min(super::policy::MAX_ACTIVE_CACHES_PER_HOST)
+        .saturating_sub(1) as u64;
+    let peaks = (extra * RAM_PER_ACTIVE_CACHE_PEAK_MIB * 115).div_ceil(100);
+    HOST_RAM_BUDGET_MIB + peaks.min((mem_mib / 8).saturating_sub(HOST_RAM_BUDGET_MIB))
+}
+
+pub(super) fn host_ram_limit(count: usize) -> u64 {
+    if count < 2 {
+        return HOST_RAM_BUDGET_MIB;
+    }
+    let total = std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|s| {
+            s.lines().find_map(|line| {
+                line.strip_prefix("MemTotal:")?
+                    .split_whitespace()
+                    .next()?
+                    .parse::<u64>()
+                    .ok()
+            })
+        })
+        .unwrap_or(0);
+    cache_budget(count, total / 1024)
+}
 impl AdmissionLedger {
+    fn ram_limit(&self) -> u64 {
+        host_ram_limit(self.cache_attachments.len())
+    }
+
     pub fn max_total_mappings(&self) -> usize {
         if self.default_journal_mib <= 4 {
             MAX_INTEGRITY_MAPPINGS_4M
@@ -603,26 +636,35 @@ impl AdmissionLedger {
             dedicated_homes_used: self.dedicated_homes.len(),
             dedicated_homes_max: MAX_DEDICATED_HOMES,
             estimated_ram_mib: self.projected_ram_mib(0, self.default_journal_mib, 0),
-            ram_budget_mib: HOST_RAM_BUDGET_MIB,
+            ram_budget_mib: self.ram_limit(),
             active_caches_used: self.cache_attachments.len(),
             active_caches_max: super::policy::MAX_ACTIVE_CACHES_PER_HOST,
         }
     }
 
     /// Admit a Stage D dm-cache attachment under width-derived integrity mapping,
-    /// active-cache concurrency, block-count, dynamic recovery reserve, and 300 MiB RAM caps.
+    /// active-cache concurrency, block-count, dynamic recovery reserve, and host RAM caps.
     pub fn admit_cache(&mut self, key: String, charge: CacheAttachmentCharge) -> Result<()> {
         require(
             !self.accounting_incomplete,
             "host storage accounting incomplete; refusing new SSD cache admission",
         )?;
         require(
-            !self.cache_attachments.contains_key(&key),
-            "duplicate SSD cache admission",
+            charge.pool.is_ascii()
+                && charge.home_id.is_ascii()
+                && key == format!("{}:{}:cache", charge.pool, charge.home_id)
+                && !self.cache_attachments.contains_key(&key)
+                && self.cache_attachments.values().all(|other| {
+                    other.pool.is_ascii()
+                        && other.home_id.is_ascii()
+                        && super::ssd_tier::cache_dm_name(&other.pool, &other.home_id)
+                            != super::ssd_tier::cache_dm_name(&charge.pool, &charge.home_id)
+                }),
+            "duplicate SSD cache owner or kernel name",
         )?;
         require(
             self.cache_attachments.len() < super::policy::MAX_ACTIVE_CACHES_PER_HOST,
-            "host active SSD cache limit reached (at most 1 active cache per server)",
+            "host active SSD cache limit reached",
         )?;
         require(
             charge.cache_blocks > 0
@@ -630,8 +672,8 @@ impl AdmissionLedger {
             "SSD cache block count exceeds host ceiling",
         )?;
         require(
-            (1..=2).contains(&charge.width),
-            "SSD cache width must be 1 or 2 disks",
+            (1..=2).contains(&charge.width) && (!charge.writeback || charge.width == 2),
+            "SSD cache requires one or two disks and WriteBack requires two",
         )?;
         require(
             charge.journal_mib == 4 || charge.journal_mib == 8,
@@ -653,11 +695,10 @@ impl AdmissionLedger {
             "SSD cache integrity mappings exceed host mapping ceiling after recovery reserve",
         )?;
         let ram = trial.projected_ram_mib(0, charge.journal_mib, 0);
+        let limit = trial.ram_limit();
         require(
-            ram <= HOST_RAM_BUDGET_MIB,
-            &format!(
-                "SSD cache projected peak RAM ({ram} MiB) exceeds host budget ({HOST_RAM_BUDGET_MIB} MiB)"
-            ),
+            ram <= limit,
+            &format!("SSD cache projected peak RAM ({ram} MiB) exceeds host budget ({limit} MiB)"),
         )?;
         self.cache_attachments.insert(key, charge);
         Ok(())
@@ -697,10 +738,11 @@ impl AdmissionLedger {
             "Fast mirror integrity mappings exceed host mapping ceiling after recovery reserve",
         )?;
         let ram = trial.projected_ram_mib(0, charge.journal_mib, 0);
+        let limit = trial.ram_limit();
         require(
-            ram <= HOST_RAM_BUDGET_MIB,
+            ram <= limit,
             &format!(
-                "Fast mirror projected peak RAM ({ram} MiB) exceeds host budget ({HOST_RAM_BUDGET_MIB} MiB)"
+                "Fast mirror projected peak RAM ({ram} MiB) exceeds host budget ({limit} MiB)"
             ),
         )?;
         *self = trial;
@@ -708,7 +750,7 @@ impl AdmissionLedger {
     }
 
     /// Admit steady-state or recovery parity slices (always preserving RECOVERY_MAPPING_RESERVE
-    /// for steady-state requests and enforcing the 300 MiB RAM budget on every role).
+    /// for steady-state requests and enforcing the host RAM budget on every role).
     pub fn admit_slices(&mut self, key: String, entry: MappingEntry) -> Result<()> {
         require(entry.count > 0, "empty slice reservation")?;
         require(
@@ -749,11 +791,10 @@ impl AdmissionLedger {
         let mut trial = self.clone();
         trial.mappings.insert(key.clone(), entry.clone());
         let ram = trial.projected_ram_mib(0, trial.default_journal_mib, 0);
+        let limit = trial.ram_limit();
         require(
-            ram <= HOST_RAM_BUDGET_MIB,
-            &format!(
-                "host storage memory budget exceeded ({ram} MiB projected > {HOST_RAM_BUDGET_MIB} MiB cap)"
-            ),
+            ram <= limit,
+            &format!("host storage memory budget exceeded ({ram} MiB projected > {limit} MiB cap)"),
         )?;
         self.mappings.insert(key, entry);
         Ok(())
@@ -775,11 +816,10 @@ impl AdmissionLedger {
             ),
         )?;
         let ram = self.projected_ram_mib(0, self.default_journal_mib, 1);
+        let limit = self.ram_limit();
         require(
-            ram <= HOST_RAM_BUDGET_MIB,
-            &format!(
-                "host storage memory budget exceeded ({ram} MiB projected > {HOST_RAM_BUDGET_MIB} MiB cap)"
-            ),
+            ram <= limit,
+            &format!("host storage memory budget exceeded ({ram} MiB projected > {limit} MiB cap)"),
         )?;
         self.dedicated_homes.insert(entry.home_id.clone(), entry);
         Ok(())
@@ -2006,6 +2046,42 @@ mod tests {
                 .is_err()
         );
         let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn cache_set_admission_is_host_wide_and_collision_safe() {
+        assert_eq!(cache_budget(1, 8192), 300);
+        assert_eq!(cache_budget(2, 8192), 438);
+        assert_eq!(cache_budget(2, 0), 300);
+        assert_eq!(cache_budget(4, 4096), 512);
+        assert_eq!(cache_budget(5, 8192), 714);
+        let mut ledger = AdmissionLedger {
+            default_journal_mib: 8,
+            ..Default::default()
+        };
+        let add = |l: &mut AdmissionLedger, p: &str, h: &str| {
+            l.admit_cache(
+                format!("{p}:{h}:cache"),
+                CacheAttachmentCharge {
+                    pool: p.into(),
+                    home_id: h.into(),
+                    width: 1,
+                    integrity_mappings: 0,
+                    cache_blocks: 256,
+                    journal_mib: 8,
+                    origin_integrity_mappings: 0,
+                    writeback: false,
+                },
+            )
+        };
+        add(&mut ledger, "aaaaaaaa1", "bbbbbbbb1").unwrap();
+        assert!(add(&mut ledger, "aaaaaaaa2", "bbbbbbbb2").is_err());
+        assert!(add(&mut ledger, "aaaaaaaa1", "bbbbbbbb1").is_err());
+        add(&mut ledger, "aaaaaaaa1", "cccccccc2").unwrap();
+        add(&mut ledger, "dddddddd1", "bbbbbbbb1").unwrap();
+        add(&mut ledger, "eeeeeeee1", "bbbbbbbb1").unwrap();
+        assert!(add(&mut ledger, "ffffffff1", "bbbbbbbb1").is_err());
+        assert_eq!(ledger.budget().active_caches_used, 4);
     }
 
     #[test]

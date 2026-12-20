@@ -88,6 +88,10 @@ pub(in super::super) fn check_no_blocking_intent_jobs(store: &Store, pool: &str)
             "cannot admit writers while a device change job is unsettled",
         )?;
     }
+    require(
+        super::super::cache_replace::pending(store, pool)?.is_none(),
+        "cache replacement pending",
+    )?;
     let cajob_path = format!("pools/{pool}/cache-attach-job");
     if store.journal.exists(&cajob_path)? {
         let cajob: Option<super::super::ssd_tier::CacheAttachJob> =
@@ -446,6 +450,16 @@ impl Cohort {
     }
     /// Atomically fence new admission ONLY when no writes are currently executing (Blocker A).
     /// When a write is in flight, returns `Ok(false)` WITHOUT stranding the gate fenced.
+    pub(in super::super) fn close_for_maintenance(
+        &self,
+        _lease: &super::priority::Lease<'_>,
+    ) -> Result<bool> {
+        Ok(self
+            .gate
+            .lock()
+            .map_err(|_| unavailable("writer gate unavailable"))?
+            .close_for_maintenance())
+    }
     pub fn close_admission(&self) -> Result<bool> {
         let mut gate = self
             .gate

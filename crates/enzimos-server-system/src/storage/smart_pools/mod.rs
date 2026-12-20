@@ -6,6 +6,7 @@ mod adoption;
 mod assembly;
 mod audit;
 pub mod backend;
+mod cache_replace;
 mod conversion;
 mod crypto;
 mod discard;

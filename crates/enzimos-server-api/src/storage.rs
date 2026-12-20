@@ -70,6 +70,7 @@ pub const OPERATIONS: &[&str] = &[
     "smart-fast-mirror-folder-create",
     "smart-fast-mirror-replace",
     "smart-cache-attach",
+    "smart-cache-replace",
     "smart-cache-detach",
     "smart-folder-snapshot",
     "smart-folder-delete",

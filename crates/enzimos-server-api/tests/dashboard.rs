@@ -228,3 +228,46 @@ async fn the_event_stream_carries_stats_and_notifications() {
         "{text}"
     );
 }
+
+#[tokio::test]
+async fn cache_inventory_flapping_does_not_repeat_a_wear_alert() {
+    let inventory = json!({"pools":[{"inventory":{"name":"media","members":[
+        {"disk":{"id":"ssd"},"records_guid":"new"}],
+        "cacheAttachments":[{"homeId":"documents","cacheMembers":["new"]}]}}]});
+    for available in [true, false] {
+        let system =
+            FixedSystem::default().with("disks", json!([disk("ssd", "attention", &["95% used"])]));
+        let state = AppState::for_tests(None)
+            .0
+            .with_system(system.clone() as Arc<_>);
+        for present in [available, true, false, true] {
+            system.set(
+                "smart-pool-status",
+                if present {
+                    inventory.clone()
+                } else {
+                    json!(null)
+                },
+            );
+            check_disks(&state).await.unwrap();
+        }
+        let list = state
+            .store
+            .run(|c| enzimos_server_api::store::notifications(c, 100))
+            .await
+            .unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].body.contains("home documents"), available);
+        system.set("disks", json!([disk("ssd", "attention", &["96% used"])]));
+        check_disks(&state).await.unwrap();
+        assert_eq!(
+            state
+                .store
+                .run(|c| enzimos_server_api::store::notifications(c, 100))
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+}

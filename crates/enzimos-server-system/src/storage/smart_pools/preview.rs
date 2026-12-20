@@ -376,7 +376,7 @@ pub fn preview(
             refusals.push(PolicyRefusal {
                 code: "active-cache-cap".into(),
                 message: format!(
-                    "This server supports at most {} active SSD cache attachment ({} already in use)",
+                    "This server supports at most {} active SSD cache attachments ({} already in use)",
                     host.active_caches_max, host.active_caches_used
                 ),
             });
@@ -385,12 +385,13 @@ pub fn preview(
         let cache_ram_with_margin = super::ledger::RAM_PER_ACTIVE_CACHE_PEAK_MIB
             .saturating_mul(115)
             .div_ceil(100);
-        if host.estimated_ram_mib.saturating_add(cache_ram_with_margin) > host.ram_budget_mib {
+        let limit = super::ledger::host_ram_limit(host.active_caches_used.saturating_add(1));
+        if host.estimated_ram_mib.saturating_add(cache_ram_with_margin) > limit {
             refusals.push(PolicyRefusal {
                 code: "host-ram-budget-exceeded".into(),
                 message: format!(
                     "Adding an SSD cache exceeds the {} MiB host storage memory budget (current {} MiB)",
-                    host.ram_budget_mib, host.estimated_ram_mib
+                    limit, host.estimated_ram_mib
                 ),
             });
         }

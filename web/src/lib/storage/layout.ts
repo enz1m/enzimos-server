@@ -470,7 +470,7 @@ export function computeLocalPreview(input: {
     if (budget && (budget.activeCachesUsed ?? 0) >= (budget.activeCachesMax ?? 1)) {
       refusals.push({
         code: "active-cache-cap",
-        message: `This server supports at most ${budget.activeCachesMax ?? 1} active SSD cache attachment.`,
+        message: `Active SSD cache limit reached (${budget.activeCachesMax ?? 1}).`,
       });
     }
     warnings.push(

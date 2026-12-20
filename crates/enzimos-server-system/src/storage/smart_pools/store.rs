@@ -928,6 +928,9 @@ impl Store {
                 Err(_) => return Ok(true),
             }
         }
+        if super::cache_replace::pending(self, pool)?.is_some() {
+            return Ok(true);
+        }
         let ca_path = format!("pools/{pool}/cache-attach-job");
         if self.journal.exists(&ca_path)? {
             match self
