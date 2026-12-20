@@ -3206,3 +3206,96 @@ ui-app-access-connect-tailscale = Connect Tailscale
 ui-app-access-disconnect-tailscale = Disconnect Tailscale
 ui-app-access-stop-sharing = Stop sharing
 ui-shares-anyone-arg1-arg2 = Anyone ({ $arg1 }), { $arg2 }
+
+# Dashboard redesign & notifications inbox
+overview-online-pill = Online · { $uptime }
+overview-range-label = History range
+overview-telemetry-tabs = Telemetry view
+overview-tab-throughput = Throughput & CPU
+overview-tab-memory = Memory
+overview-tab-disk = Disk I/O
+overview-kpi-cpu-cores = CPU ({ $count ->
+    [one] 1 core
+   *[other] { $count } cores
+})
+overview-kpi-network = Network RX / TX
+overview-kpi-storage = Storage used
+overview-bays-title = Drive bays & thermals
+overview-bays-subtitle = SMART health & live bay temperatures
+overview-bays-count = { $count ->
+    [one] 1 disk
+   *[other] { $count } disks
+}
+overview-bay-sleep = Sleep
+overview-thermal-cpu = CPU package
+overview-thermal-fan = Chassis fan
+overview-thermal-ups = UPS
+overview-pools-and-disks = Pools & { $count ->
+    [one] 1 disk
+   *[other] { $count } disks
+}
+overview-pool-encrypted = Encrypted { $kind }
+overview-of-total = of { $total }
+overview-pool-unlock = Unlock
+overview-pool-scrub-running = Scrub running
+overview-pool-scrub-ok = Scrub passed { $when }
+overview-pool-scrub-failed = Scrub failed { $when }
+overview-backups-activity = Backups & activity
+overview-activity-empty = No recent backup or maintenance activity.
+overview-activity-cloud-ok = Cloud backup completed
+overview-activity-cloud-failed = Cloud backup needs attention
+overview-activity-uploaded = { $size } uploaded
+overview-activity-update-available = Update { $version } available
+overview-activity-update-current = Update { $version } installed
+overview-activity-update-ready = Ready to install
+overview-activity-up-to-date = System up to date
+overview-activity-drives = { $healthy } of { $total } drives healthy
+overview-activity-peak-temp = Peak drive temp { $temp } °C
+overview-workloads-title = Active workloads
+overview-workloads-all = Apps & VMs
+overview-workloads-empty = No apps or virtual machines yet.
+overview-app-open-short = Open
+overview-app-start-short = Start
+overview-app-restart = Restart
+overview-vm-job = { $kind } { $pct }%
+
+notifications-unread-count = { $count ->
+    [one] 1 unread notification
+   *[other] { $count } unread notifications
+}
+notifications-unread-badge = { $count } unread
+notifications-pinned-heading = Pinned · Needs attention
+notifications-pinned-count = { $count } pinned
+notifications-pinned-tag = Pinned
+notifications-recent-heading = Recent
+notifications-dismiss = Dismiss { $title }
+notifications-dismiss-short = Dismiss
+notifications-dismissed-tag = Dismissed
+notifications-see-all = See all notifications
+notifications-all-clear = You're all caught up
+notifications-page-subtitle = Alerts, hardware health warnings, and recent server events grouped by category.
+notifications-filter-state = Notification state
+notifications-filter-active = Active
+notifications-filter-all = All
+notifications-filter-severity = Filter by severity
+notifications-severity-all = All
+notifications-severity-critical = Critical
+notifications-severity-warning = Warning
+notifications-severity-info = Info
+notifications-showing-count = { $count ->
+    [one] Showing 1 notification
+   *[other] Showing { $count } notifications
+}
+notifications-mark-one-read = Mark read
+notifications-cat-disks = Disks & SMART
+notifications-cat-storage = Storage pools
+notifications-cat-backups = Backups
+notifications-cat-apps = Apps
+notifications-cat-vms = Virtual machines
+notifications-cat-network = Network
+notifications-cat-security = Security
+notifications-cat-updates = Updates
+notifications-cat-power = Power & UPS
+notifications-cat-system = System
+overview-pool-other = Other
+overview-disks-failed = Could not read disk health.

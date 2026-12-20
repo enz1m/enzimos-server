@@ -3197,3 +3197,100 @@ ui-app-access-connect-tailscale = Подключить Tailscale
 ui-app-access-disconnect-tailscale = Отключить Tailscale
 ui-app-access-stop-sharing = Прекратить делиться
 ui-shares-anyone-arg1-arg2 = Любой ({ $arg1 }), { $arg2 }
+
+# Dashboard redesign & notifications inbox
+overview-online-pill = В сети · { $uptime }
+overview-range-label = Период истории
+overview-telemetry-tabs = Вид графика
+overview-tab-throughput = Пропускная способность и ЦП
+overview-tab-memory = Память
+overview-tab-disk = Дисковый ввод-вывод
+overview-kpi-cpu-cores = { $count ->
+    [one] ЦП ({ $count } ядро)
+    [few] ЦП ({ $count } ядра)
+   *[other] ЦП ({ $count } ядер)
+}
+overview-kpi-network = Сеть, приём / передача
+overview-kpi-storage = Занято на дисках
+overview-bays-title = Дисковые отсеки и температура
+overview-bays-subtitle = Состояние по SMART и текущая температура дисков
+overview-bays-count = { $count ->
+    [one] { $count } диск
+    [few] { $count } диска
+   *[other] { $count } дисков
+}
+overview-bay-sleep = Сон
+overview-thermal-cpu = Корпус ЦП
+overview-thermal-fan = Вентилятор корпуса
+overview-thermal-ups = ИБП
+overview-pools-and-disks = { $count ->
+    [one] Пулы и { $count } диск
+    [few] Пулы и { $count } диска
+   *[other] Пулы и { $count } дисков
+}
+overview-pool-encrypted = { $kind } с шифрованием
+overview-of-total = из { $total }
+overview-pool-unlock = Разблокировать
+overview-pool-scrub-running = Идёт проверка целостности
+overview-pool-scrub-ok = Проверка пройдена · { $when }
+overview-pool-scrub-failed = Ошибка проверки · { $when }
+overview-backups-activity = Резервные копии и события
+overview-activity-empty = В последнее время резервное копирование и обслуживание не выполнялись.
+overview-activity-cloud-ok = Копирование в облако завершено
+overview-activity-cloud-failed = Проверьте резервное копирование в облако
+overview-activity-uploaded = Отправлено { $size }
+overview-activity-update-available = Доступно обновление { $version }
+overview-activity-update-current = Установлено обновление { $version }
+overview-activity-update-ready = Готово к установке
+overview-activity-up-to-date = Система обновлена
+overview-activity-drives = Исправно дисков — { $healthy } из { $total }
+overview-activity-peak-temp = Максимальная температура дисков { $temp } °C
+overview-workloads-title = Активные задачи
+overview-workloads-all = Приложения и ВМ
+overview-workloads-empty = Приложений и виртуальных машин пока нет.
+overview-app-open-short = Открыть
+overview-app-start-short = Запустить
+overview-app-restart = Перезапустить
+overview-vm-job = { $kind } · { $pct }%
+notifications-unread-count = { $count ->
+    [one] { $count } непрочитанное уведомление
+    [few] { $count } непрочитанных уведомления
+   *[other] { $count } непрочитанных уведомлений
+}
+notifications-unread-badge = Не прочитано: { $count }
+notifications-pinned-heading = Закреплены · Требуют внимания
+notifications-pinned-count = Закреплено: { $count }
+notifications-pinned-tag = Закреплено
+notifications-recent-heading = Недавние
+notifications-dismiss = Скрыть «{ $title }»
+notifications-dismiss-short = Скрыть
+notifications-dismissed-tag = Скрыто
+notifications-see-all = Все уведомления
+notifications-all-clear = Вы просмотрели все уведомления
+notifications-page-subtitle = Оповещения, предупреждения о состоянии оборудования и недавние события сервера по категориям.
+notifications-filter-state = Состояние уведомления
+notifications-filter-active = Активные
+notifications-filter-all = Все
+notifications-filter-severity = Фильтр по важности
+notifications-severity-all = Все
+notifications-severity-critical = Критические
+notifications-severity-warning = Предупреждения
+notifications-severity-info = Информация
+notifications-showing-count = { $count ->
+    [one] Показано { $count } уведомление
+    [few] Показано { $count } уведомления
+   *[other] Показано { $count } уведомлений
+}
+notifications-mark-one-read = Отметить как прочитанное
+notifications-cat-disks = Диски и SMART
+notifications-cat-storage = Пулы хранения
+notifications-cat-backups = Резервные копии
+notifications-cat-apps = Приложения
+notifications-cat-vms = Виртуальные машины
+notifications-cat-network = Сеть
+notifications-cat-security = Безопасность
+notifications-cat-updates = Обновления
+notifications-cat-power = Питание и ИБП
+notifications-cat-system = Система
+overview-pool-other = Прочее
+overview-disks-failed = Не удалось получить данные о состоянии дисков.

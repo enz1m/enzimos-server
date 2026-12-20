@@ -1,0 +1,196 @@
+const UNITS = ["B", "KB", "MB", "GB", "TB", "PB"];
+const BINARY_UNITS = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+
+function formatBytes(n: number, digits = 1): string {
+  let value = n;
+  let unit = 0;
+  while (value >= 1000 && unit < UNITS.length - 1) {
+    value /= 1000;
+    unit++;
+  }
+  const shown = unit === 0 || value >= 100 ? Math.round(value).toString() : value.toFixed(digits).replace(/\.0$/, "");
+  return `${shown} ${UNITS[unit]}`;
+}
+
+function formatBinaryBytes(n: number, digits = 1): string {
+  let value = n;
+  let unit = 0;
+  while (value >= 1024 && unit < BINARY_UNITS.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  const shown = unit === 0 || value >= 100 ? Math.round(value).toString() : value.toFixed(digits).replace(/\.0$/, "");
+  return `${shown} ${BINARY_UNITS[unit]}`;
+}
+
+export type HistoryRange = "24h" | "7d" | "30d";
+export type TelemetryTab = "throughput" | "memory" | "disk";
+
+export type HistorySample = { at: number } & Record<string, number>;
+
+export type ChartSeries = {
+  primary: number[];
+  secondary: number[];
+  primaryLabel: string;
+  secondaryLabel: string;
+  peakLabel: string;
+  maxPrimary: number;
+  maxSecondary: number;
+  timestamps: number[];
+};
+
+/** Builds normalized SVG polyline and area polygon coordinates for a series. */
+export function buildAreaPath(
+  values: readonly number[],
+  width: number,
+  height: number,
+  maxValue: number,
+  padTop = 10,
+  padBottom = 8,
+): { line: string; area: string } {
+  if (values.length === 0) return { line: "", area: "" };
+  const safeMax = Math.max(maxValue, 1e-6);
+  const usableHeight = Math.max(1, height - padTop - padBottom);
+  const pts = values.map((v, i) => {
+    const x = values.length === 1 ? width / 2 : (i / (values.length - 1)) * width;
+    const ratio = Math.min(1, Math.max(0, v / safeMax));
+    const y = padTop + (1 - ratio) * usableHeight;
+    return [Number(x.toFixed(1)), Number(y.toFixed(1))] as const;
+  });
+  const line = pts.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x},${y}`).join(" ");
+  const firstX = pts[0][0];
+  const lastX = pts[pts.length - 1][0];
+  const baseline = height;
+  const area = `${line} L${lastX},${baseline} L${firstX},${baseline} Z`;
+  return { line, area };
+}
+
+function sumMatchingKeys(sample: HistorySample, suffix: string): number {
+  let total = 0;
+  for (const [k, v] of Object.entries(sample)) {
+    if (k.endsWith(suffix) && Number.isFinite(v)) total += v;
+  }
+  return total;
+}
+
+export function extractChartSeries(
+  tab: TelemetryTab,
+  samples: readonly HistorySample[],
+  liveCpu: readonly number[],
+  liveNetRx: readonly number[],
+  memoryTotalBytes: number,
+): ChartSeries {
+  const hasHistory = samples.length >= 2;
+
+  if (tab === "throughput") {
+    const rx = hasHistory
+      ? samples.map((s) => s["Receive B/s"] ?? 0)
+      : liveNetRx.length >= 2
+        ? [...liveNetRx]
+        : [0, 0];
+    const cpu = hasHistory
+      ? samples.map((s) => s["CPU %"] ?? 0)
+      : liveCpu.length >= 2
+        ? [...liveCpu]
+        : [0, 0];
+    const peakRx = Math.max(0, ...rx);
+    return {
+      primary: rx,
+      secondary: cpu,
+      primaryLabel: "Network RX",
+      secondaryLabel: "CPU",
+      peakLabel: `Peak ↓ ${formatBytes(peakRx)}/s`,
+      maxPrimary: Math.max(1, peakRx * 1.15),
+      maxSecondary: 100,
+      timestamps: hasHistory ? samples.map((s) => s.at) : [],
+    };
+  }
+
+  if (tab === "memory") {
+    const ram = hasHistory
+      ? samples.map((s) => s["RAM B"] ?? 0)
+      : [0, 0];
+    const peakRam = Math.max(0, ...ram);
+    const total = Math.max(memoryTotalBytes, peakRam, 1);
+    return {
+      primary: ram,
+      secondary: [],
+      primaryLabel: "Memory used",
+      secondaryLabel: "",
+      peakLabel: `Peak ${formatBinaryBytes(peakRam)}`,
+      maxPrimary: total,
+      maxSecondary: 1,
+      timestamps: hasHistory ? samples.map((s) => s.at) : [],
+    };
+  }
+
+  // Disk I/O tab: sum `<dev> read B/s` and `<dev> write B/s`
+  const reads = hasHistory ? samples.map((s) => sumMatchingKeys(s, " read B/s")) : [0, 0];
+  const writes = hasHistory ? samples.map((s) => sumMatchingKeys(s, " write B/s")) : [0, 0];
+  const peakIo = Math.max(0, ...reads, ...writes);
+  return {
+    primary: reads,
+    secondary: writes,
+    primaryLabel: "Disk read",
+    secondaryLabel: "Disk write",
+    peakLabel: `Peak ${formatBytes(peakIo)}/s`,
+    maxPrimary: Math.max(1, peakIo * 1.15),
+    maxSecondary: Math.max(1, peakIo * 1.15),
+    timestamps: hasHistory ? samples.map((s) => s.at) : [],
+  };
+}
+
+/** Shortens kernel disk names for bay tiles (`nvme0n1` -> `nvme0`). */
+export function shortDiskName(name: string): string {
+  return name.replace(/n\d+$/, "");
+}
+
+export function formatPoolLayout(kind: string, layout: string): string {
+  if (kind === "zfs") {
+    if (layout === "mirror") return "ZFS Mirror";
+    if (layout === "raidz1") return "ZFS RAIDZ1";
+    if (layout === "raidz2") return "ZFS RAIDZ2";
+    if (layout === "stripe") return "ZFS Stripe";
+    return "ZFS";
+  }
+  if (kind === "smart") return "Smart Pool";
+  if (kind === "array") return "Unraid Array";
+  if (kind === "btrfs") return "Btrfs";
+  return kind.toUpperCase();
+}
+
+export type CloudStatus = {
+  last?: number | null;
+  job?: { action: string; done: boolean; error?: string | null } | null;
+};
+
+export function backupResult({ last, job }: CloudStatus) {
+  // Only successful backups advance last, even when a newer job failed.
+  if (job?.action === "backup" && job.done && job.error && job.error !== "Cancelled") {
+    return { ok: false, at: null };
+  }
+  return typeof last === "number" ? { ok: true, at: last } : null;
+}
+
+export function prioritySensor<T extends { kind: string; level: "ok" | "warning" | "critical"; value: number }>(
+  sensors: T[], kind: string,
+): T | undefined {
+  const rank = { ok: 0, warning: 1, critical: 2 };
+  return sensors.filter((s) => s.kind === kind)
+    .sort((a, b) => rank[b.level] - rank[a.level] || b.value - a.value)[0];
+}
+
+export function poolBreakdown(pool: {
+  datasets: { name: string; usedBytes: number }[];
+  usedBytes: number;
+  sizeBytes: number;
+}, other: string) {
+  if (!pool.sizeBytes || !pool.usedBytes) return [];
+  const top = pool.datasets.filter((d) => d.usedBytes > 0)
+    .sort((a, b) => b.usedBytes - a.usedBytes).slice(0, 4);
+  const total = top.reduce((sum, d) => sum + d.usedBytes, 0);
+  const parts = top.map((d) => ({ label: d.name.replace(/^[^/]*\//, ""), bytes: d.usedBytes }));
+  if (total < pool.usedBytes) parts.push({ label: other, bytes: pool.usedBytes - total });
+  const filled = Math.min(100, 100 * pool.usedBytes / pool.sizeBytes);
+  return parts.map((part) => ({ ...part, pct: filled * part.bytes / Math.max(total, pool.usedBytes) }));
+}

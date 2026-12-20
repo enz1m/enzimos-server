@@ -12,8 +12,9 @@
     center,
     trailing,
     flush = false,
+    wide = false,
     children,
-  }: { sidebar: Snippet; route?: string; leading?: Snippet; center?: Snippet; trailing?: Snippet; flush?: boolean; children: Snippet } = $props();
+  }: { sidebar: Snippet; route?: string; leading?: Snippet; center?: Snippet; trailing?: Snippet; flush?: boolean; wide?: boolean; children: Snippet } = $props();
   let drawerOpen = $state(false);
   $effect(()=>{void route; drawerOpen=false});
 </script>
@@ -31,7 +32,7 @@
       <div class="end">{#if trailing}{@render trailing()}{/if}</div>
     </div>
     <div class="scroller" class:flush>
-      <div class="content" class:flush>{@render children()}</div>
+      <div class="content" class:flush class:wide>{@render children()}</div>
     </div>
   </div>
 </div>
@@ -62,6 +63,11 @@
     gap: var(--enz-space-12);
     max-width: 920px;
     padding: var(--enz-space-6) var(--enz-space-10) var(--enz-space-15);
+  }
+  .content.wide {
+    max-width: 1360px;
+    gap: var(--enz-space-8);
+    padding: var(--enz-space-4) var(--enz-space-10) var(--enz-space-13);
   }
   .content.flush {
     max-width: none;

@@ -3,12 +3,16 @@
   import { untrack } from "svelte";
   import type { BootSecurity } from "./lib/api/generated/BootSecurity";
   import type { Disk } from "./lib/api/generated/Disk";
-  import type { Notification } from "./lib/api/generated/Notification";
   import type { SystemStats } from "./lib/api/generated/SystemStats";
+  import type { Sensor, UpsStatus } from "./lib/api/client";
   import { t } from "./lib/i18n";
+  import NotificationBell from "./lib/notifications/NotificationBell.svelte";
+  import { createDemoNotificationsClient } from "./demo-notifications";
   import { AppShell, IconButton, Sidebar } from "./lib/ui";
   import Login from "./pages/Login.svelte";
-  import Overview from "./pages/Overview.svelte";
+  import Notifications from "./pages/Notifications.svelte";
+  import Overview, { type OverviewActivityItem } from "./pages/Overview.svelte";
+  import type { HistoryRange, HistorySample } from "./lib/overview/telemetry";
   import Setup from "./pages/Setup.svelte";
   import Workspace from "./pages/Workspace.svelte";
   import Users from "./pages/Users.svelte";
@@ -50,23 +54,101 @@
   };
   const networkHistory = [12, 18, 30, 41, 38, 22, 15, 9, 14, 26, 44, 41, 39, 36, 41, 33, 20, 12, 9, 7, 16, 28, 35, 40, 41].map((m) => m * 1_000_000);
   const cpuHistory = [5, 6, 4, 9, 12, 8, 7, 6, 18, 24, 15, 9, 7, 6, 5, 8, 11, 7, 6, 7, 5, 4, 6, 9, 7];
-  const disks: Disk[] = [
+  const overviewDisks: Disk[] = [
     { name: "nvme0n1", id: "1", model: "Samsung SSD 980 PRO 1TB", serial: "S5", sizeBytes: 1_000_204_886_016, rotational: false, transport: "nvme", health: "good", healthNotes: [], temperatureCelsius: 41, asleep: false },
     { name: "sda", id: "2", model: "WDC WD80EFZZ", serial: "WD", sizeBytes: 8_001_563_222_016, rotational: true, transport: "sata", health: "good", healthNotes: [], temperatureCelsius: 33, asleep: false },
     { name: "sdb", id: "3", model: "ST8000VN004", serial: "ZA", sizeBytes: 8_001_563_222_016, rotational: true, transport: "sata", health: "good", healthNotes: [], temperatureCelsius: 35, asleep: false },
     { name: "sdc", id: "4", model: "WDC WD40EFRX", serial: "WC", sizeBytes: 4_000_787_030_016, rotational: true, transport: "sata", health: "attention", healthNotes: ["12 bad sectors replaced"], temperatureCelsius: 38, asleep: false },
     { name: "sdd", id: "5", model: "USB disk", serial: "", sizeBytes: 64_023_257_088, rotational: false, transport: "usb", health: "unknown", healthNotes: ["no SMART data"], asleep: false },
   ];
-  const notifications: Notification[] = [
-    { id: 3, at: now - 600, level: "warning", title: "Disk WDC WD40EFRX (sdc) needs attention", body: "12 bad sectors replaced. Your data is still readable: back up and plan a replacement.", read: false },
-    { id: 2, at: now - 7200, level: "success", title: "Update 0.1.0 installed", body: "", read: true },
-    { id: 1, at: now - 90000, level: "info", title: "Administrator anna created", body: "", read: true },
+  const demoNotificationsClient = createDemoNotificationsClient();
+  let notifRefresh = $state(0);
+
+  const demoSensors: Sensor[] = [
+    { id: "cpu0", chip: "coretemp", label: "Package id 0", kind: "cpu", value: 41, unit: "°C", warning: 80, critical: 95, level: "ok" },
+    { id: "fan0", chip: "nct6775", label: "Chassis fan", kind: "fan", value: 1120, unit: "RPM", warning: null, critical: null, level: "ok" },
+    { id: "pwr0", chip: "ups", label: "AC draw", kind: "power", value: 62, unit: "W", warning: null, critical: null, level: "ok" },
   ];
+  const demoUps: UpsStatus = { state: "mains", charge: 100, runtimeSeconds: 2520, load: 14, model: "APC Back-UPS 900" };
+  const demoAppUsage = [
+    { app: "jellyfin", service: "jellyfin", container: "jellyfin", cpuPercent: 8.4, memoryBytes: 1_288_490_188 },
+    { app: "immich", service: "server", container: "immich-server", cpuPercent: 14.2, memoryBytes: 2_791_728_742 },
+    { app: "vaultwarden", service: "vaultwarden", container: "vaultwarden", cpuPercent: 0.3, memoryBytes: 92_274_688 },
+  ];
+  const demoAppUpdates: Record<string, string> = { jellyfin: "12.4" };
+  const demoActivity: OverviewActivityItem[] = [
+    { id: "cloud", icon: "upload", tone: "success", title: "Cloud backup completed", detail: "Backblaze B2 · 14.2 GB uploaded · 2 hours ago", route: "snapshots" },
+    { id: "update", icon: "circle-check", tone: "success", title: "Update 0.9.4 installed", detail: "System up to date · 2 hours ago", route: "settings" },
+    { id: "drives", icon: "shield", tone: "info", title: "4 of 5 drives healthy", detail: "Peak drive temp 41 °C · UPS 62 W", route: "disks" },
+  ];
+  function makeDemoHistory(w: HistoryRange): HistorySample[] {
+    const count = 25;
+    const step = w === "24h" ? 3600 : w === "7d" ? 7 * 3600 : 30 * 3600;
+    const rxSeries = [19, 28, 38, 46, 42, 24, 18, 15, 31, 48, 45, 41, 36, 44, 34, 21, 14, 12, 18, 29, 39, 43, 44, 42, 41];
+    const cpuSeries = [7, 10, 8, 17, 22, 14, 12, 9, 21, 30, 24, 17, 13, 18, 22, 15, 11, 9, 15, 21, 16, 12, 11, 13, 9];
+    return rxSeries.map((rx, i) => ({
+      at: now - (count - 1 - i) * step,
+      "Receive B/s": rx * 1_000_000,
+      "Transmit B/s": Math.round(rx * 0.18) * 1_000_000,
+      "CPU %": cpuSeries[i],
+      "RAM B": (10.6 + (cpuSeries[i] / 30) * 1.4) * 1024 ** 3,
+      "sda read B/s": rx * 650_000,
+      "sda write B/s": cpuSeries[i] * 320_000,
+    }));
+  }
+  const overviewStorage = {
+    ...plainStorage,
+    pools: [
+      {
+        ...plainStorage.pools[0],
+        sizeBytes: 8_000_000_000_000,
+        usedBytes: 4_800_000_000_000,
+        datasets: [
+          { name: "tank/Media", path: "/srv/pools/tank/media", usedBytes: 1_920_000_000_000, snapshotPolicy: { hourly: 0, daily: 7, weekly: 4, monthly: 6 } },
+          { name: "tank/Apps & VMs", path: "/srv/pools/tank/apps", usedBytes: 1_500_000_000_000, snapshotPolicy: { hourly: 0, daily: 7, weekly: 4, monthly: 6 } },
+          { name: "tank/Backups", path: "/srv/pools/tank/backups", usedBytes: 680_000_000_000, snapshotPolicy: { hourly: 0, daily: 7, weekly: 4, monthly: 6 } },
+          { name: "tank/Photos", path: "/srv/pools/tank/photos", usedBytes: 384_000_000_000, snapshotPolicy: { hourly: 24, daily: 30, weekly: 8, monthly: 12 } },
+        ],
+      },
+      {
+        name: "fast",
+        kind: "btrfs" as const,
+        layout: "mirror" as const,
+        health: "online",
+        parity: null,
+        checks: [],
+        replaceable: [],
+        sizeBytes: 1_000_000_000_000,
+        usedBytes: 340_000_000_000,
+        path: "/srv/pools/fast",
+        disks: ["1"],
+        vdevs: [],
+        datasets: [],
+      },
+      {
+        name: "vault",
+        kind: "zfs" as const,
+        layout: "mirror" as const,
+        health: "locked",
+        parity: null,
+        checks: [],
+        replaceable: [],
+        sizeBytes: 4_000_000_000_000,
+        usedBytes: 0,
+        path: "/srv/pools/vault",
+        disks: [],
+        vdevs: [],
+        datasets: [],
+        encrypted: true,
+        locked: true,
+      },
+    ],
+  };
   const bootOn: BootSecurity = { secureBoot: true, lockdown: "integrity", encryption: "luks2", tpm: true, tpmUnlock: "sealed", recoveryKey: true, ownerCertificateSha1: "89:67:01:80:56:0C:EC:DD:C0:16:A3:E4:D4:B1:B9:F9:54:8C:30:9A" };
   const bootOff: BootSecurity = { ...bootOn, secureBoot: false, lockdown: "none" };
   // The screen is chosen once, from the address.
   const initial = untrack(() => screen);
-  let page = $state(["pools", "shares", "import", "snapshots", "users", "settings", "apps", "devices", "servers", "vms", "files"].includes(initial) ? initial : "overview");
+  let page = $state(["pools", "shares", "import", "snapshots", "users", "settings", "apps", "devices", "servers", "vms", "files", "notifications"].includes(initial) ? initial : "overview");
   // "account" and "share-…" show a member's view of their own account; "disks" the pools page's disks.
   const member = initial === "account" || initial.startsWith("share-");
   const diskScreens = ["disks", "disk-details", "disk-burn-in", "disk-erase", "erase-review"];
@@ -226,11 +308,18 @@
 {:else if screen === "code"}
   <Login server="tower" pendingToken="demo" onsignedin={() => {}} />
 {:else}
-  <AppShell flush={page === "shares" || (page === "users" && !member)}>
+  <AppShell flush={page === "shares" || (page === "users" && !member)} wide={page === "overview" || page === "notifications"}>
     {#snippet sidebar()}
       <Sidebar title="tower" groups={navigation(!member)} bind:selected={page} />
     {/snippet}
     {#snippet trailing()}
+      <NotificationBell
+        client={demoNotificationsClient}
+        initialOpen={initial === "overview-bell"}
+        refreshSignal={notifRefresh}
+        onchanged={() => notifRefresh++}
+        onnavigate={(next) => { poolTab = next === "disks" ? "disks" : "pools"; page = next === "disks" ? "pools" : next; }}
+      />
       <span class="account">{member ? accounts[1].name : "anna"}</span>
       <IconButton icon="log-out" label={t("sign-out")} />
     {/snippet}
@@ -260,7 +349,29 @@
     {:else if page === "system-devices"}
       <SystemDevices />
     {:else if page === "overview"}
-      <Overview {stats} {cpuHistory} {networkHistory} {notifications} onread={() => {}} admin={!member} loadDisks={async () => storage.disks.map((d) => d.disk)} loadStorage={async () => storage} loadApps={async () => demoApps.installed.map((a) => ({ id: a.id, name: a.name, status: a.status, webUrl: a.webUrl, hasIcon: a.hasIcon }))} onnavigate={(next) => { poolTab = next === "disks" ? "disks" : "pools"; page = next === "disks" ? "pools" : next; }} />
+      <Overview
+        {stats}
+        {cpuHistory}
+        {networkHistory}
+        admin={!member}
+        loadDisks={async () => overviewDisks}
+        loadStorage={async () => overviewStorage}
+        loadApps={async () => demoApps.installed.map((a) => ({ id: a.id, name: a.name, status: a.status, webUrl: a.webUrl, hasIcon: a.hasIcon }))}
+        loadAppUsage={async () => demoAppUsage}
+        loadSensors={async () => demoSensors}
+        loadUps={async () => demoUps}
+        loadHistory={async (w) => makeDemoHistory(w)}
+        appUpdates={demoAppUpdates}
+        activityOverride={demoActivity}
+        onnavigate={(next) => { poolTab = next === "disks" ? "disks" : "pools"; page = next === "disks" ? "pools" : next; }}
+      />
+    {:else if page === "notifications"}
+      <Notifications
+        refreshSignal={notifRefresh}
+        client={demoNotificationsClient}
+        onchanged={() => notifRefresh++}
+        onnavigate={(next) => { poolTab = next === "disks" ? "disks" : "pools"; page = next === "disks" ? "pools" : next; }}
+      />
     {:else}
       <Workspace {page} account={demoAccounts[0]} {poolTab} {poolPreview} {diskPreview} server="tower" loadStorage={async () => demoStorage} loadAccounts={async () => demoAccounts} loadSnapshots={async () => snapshots} loadSettings={async () => ({ timeZone: "Europe/Dublin", timeZones: ["America/New_York", "Europe/Dublin", "UTC"], bootSecurity: initial === "settings-boot-off" ? bootOff : bootOn })} showApp={initial === "app-details" ? (new URLSearchParams(location.search).get("app") ?? "immich") : undefined} manageApp={initial === "app-manage" ? "jellyfin" : undefined} openUser={initial === "user-dialog" ? "ben" : undefined} openShare={initial === "nfs-share" ? "media" : initial === "tm-share" ? "photos" : undefined} loadApps={async () => (initial === "apps-store" || initial === "app-review" || initial === "app-details" ? { ...demoApps, installed: [] } : demoApps)} loadAppDetails={async (id) => { const found = demoApps.catalogue.find((a) => a.id === id); return found && id !== "immich" ? { id: found.id, name: found.name, version: found.version, description: found.summary, homepage: `https://${found.id}.org`, permissions: found.permissions, gpuAvailable: true, coralAvailable: false, screenshots: 0 } : immichDetails; }} loadAppLogs={async () => ({ logs: "" })} showRestoreFailure={initial === "apps-restore-failed" ? "navidrome" : undefined} loadRestore={async () => (initial === "apps-restored" || initial === "apps-restore-failed" ? { phase: "finished", apps: { audiobookshelf: "queued", navidrome: "failed: command-failed: docker compose pull: lookup ghcr.io: no such host", jellyfin: "running" } } : null)} />
     {/if}

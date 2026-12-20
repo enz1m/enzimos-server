@@ -1,68 +1,224 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { api } from "../lib/api/client";
+  import { api, request, type AppSample, type Sensor, type UpsStatus } from "../lib/api/client";
   import type { Disk } from "../lib/api/generated/Disk";
-  import type { Notification } from "../lib/api/generated/Notification";
+  import type { Pool } from "../lib/api/generated/Pool";
   import type { RunningApp } from "../lib/api/generated/RunningApp";
   import type { StorageOverview } from "../lib/api/generated/StorageOverview";
   import type { SystemStats } from "../lib/api/generated/SystemStats";
+  import type { UpdateStatus } from "../lib/api/generated/UpdateStatus";
+  import type { VmsOverview } from "../lib/api/generated/VmsOverview";
   import AppTile from "../lib/apps/AppTile.svelte";
-  import { binaryBytes, bytes, relativeTime, uptime } from "../lib/format";
+  import { binaryBytes, bytes, duration, relativeTime } from "../lib/format";
   import { t } from "../lib/i18n";
+  import {
+    backupResult,
+    prioritySensor,
+    poolBreakdown,
+    type CloudStatus,
+    buildAreaPath,
+    extractChartSeries,
+    formatPoolLayout,
+    shortDiskName,
+    type HistoryRange,
+    type HistorySample,
+    type TelemetryTab,
+  } from "../lib/overview/telemetry";
   import ChangeDialog from "../lib/storage/ChangeDialog.svelte";
-  import { Badge, Button, IconButton, Meter, PageHeader, Row, Section, Sparkline, Stat } from "../lib/ui";
-  import Workloads from "../lib/vms/Workloads.svelte";
-  import History from "../lib/settings/History.svelte";
-  import Sensors from "../lib/settings/Sensors.svelte";
+  import { Badge, Button, Icon, Segmented } from "../lib/ui";
+  import { stateLabel, stateTone } from "../lib/vms/labels";
+  import { source as vmSource } from "../lib/vms/source";
+
+  export type ActivityEntry = {
+    at: number;
+    actor: string | null;
+    action: string;
+    outcome: string;
+  };
+
+  export type OverviewActivityItem = {
+    id: string;
+    icon: string;
+    tone: "success" | "warning" | "error" | "info";
+    title: string;
+    detail: string;
+    route?: string;
+  };
 
   let {
     stats,
     cpuHistory,
     networkHistory,
-    notifications,
-    onread,
     admin = false,
     loadDisks = api.disks,
     loadApps = api.runningApps,
+    loadAppUsage = api.appUsage,
     loadStorage = api.storage,
+    loadSensors = api.sensors,
+    loadUps = async () => (await api.ups()).status,
+    loadHistory = (w: HistoryRange) => request<{ samples: HistorySample[] }>("GET", `/history?window=${w}`).then((r) => r.samples),
+    loadVms = () => vmSource.overview(),
+    loadUpdates = api.updates,
+    loadCloudStatus = () => api.cloudBackup<CloudStatus>("status"),
+    loadActivity = () => request<ActivityEntry[]>("GET", "/activity?limit=5"),
+    appUpdates,
+    activityOverride,
     onnavigate,
   }: {
     stats: SystemStats | null;
     cpuHistory: number[];
     /** Received bytes per second, newest last. */
     networkHistory: number[];
-    notifications: Notification[];
-    onread: () => void;
-    /** Administrators also see pools and disks and can start and stop apps. */
     admin?: boolean;
     loadDisks?: () => Promise<Disk[]>;
     loadApps?: () => Promise<RunningApp[]>;
+    loadAppUsage?: () => Promise<AppSample[]>;
     loadStorage?: () => Promise<StorageOverview>;
-    /** Goes to another page: `apps`, `pools` or `disks`. */
+    loadSensors?: () => Promise<Sensor[]>;
+    loadUps?: () => Promise<UpsStatus | undefined>;
+    loadHistory?: (window: HistoryRange) => Promise<HistorySample[]>;
+    loadVms?: () => Promise<VmsOverview>;
+    loadUpdates?: () => Promise<UpdateStatus>;
+    loadCloudStatus?: () => Promise<CloudStatus>;
+    loadActivity?: () => Promise<ActivityEntry[]>;
+    /** Optional map of app id -> available update version string. */
+    appUpdates?: Record<string, string>;
+    /** Optional prebuilt activity items (used in demo mode). */
+    activityOverride?: OverviewActivityItem[];
     onnavigate?: (page: string) => void;
   } = $props();
 
+  let range = $state<HistoryRange>("24h");
+  let tab = $state<TelemetryTab>("throughput");
+
+  // Lazy history cache per window (5-minute TTL) so switching tabs or ranges stays instant.
+  const historyCache = new Map<HistoryRange, { at: number; samples: HistorySample[] }>();
+  let historySamples = $state<HistorySample[]>([]);
+  let historyLoading = $state(false);
+
   let disks = $state<Disk[] | null>(null);
-  let disksFailed = $state(false);
   let apps = $state<RunningApp[] | null>(null);
+  let installedUpdates = $state<Record<string, string>>({});
+  let diskFailed = $state(false);
+  let usageMap = $state<Record<string, { cpu: number; mem: number }>>({});
   let storage = $state<StorageOverview | null>(null);
+  let sensors = $state<Sensor[]>([]);
+  let ups = $state<UpsStatus | undefined>(undefined);
+  let vmsOverview = $state<VmsOverview | null>(null);
+  let updateStatus = $state<UpdateStatus | null>(null);
+  let cloudLastRun = $state<ReturnType<typeof backupResult>>(null);
+  let recentActivity = $state<ActivityEntry[]>([]);
+
+  async function fetchHistory(w: HistoryRange, force = false) {
+    const cached = historyCache.get(w);
+    if (!force && cached && Date.now() - cached.at < 5 * 60_000) {
+      historySamples = cached.samples;
+      return;
+    }
+    historyLoading = true;
+    try {
+      const samples = await loadHistory(w);
+      historyCache.set(w, { at: Date.now(), samples });
+      if (range === w) historySamples = samples;
+    } catch {
+      if (range === w) historySamples = [];
+    } finally {
+      if (range === w) historyLoading = false;
+    }
+  }
+
+  function aggregateUsage(samples: AppSample[]): Record<string, { cpu: number; mem: number }> {
+    const out: Record<string, { cpu: number; mem: number }> = {};
+    for (const s of samples) {
+      const prev = out[s.app] ?? { cpu: 0, mem: 0 };
+      out[s.app] = {
+        cpu: prev.cpu + (s.cpuPercent ?? 0),
+        mem: prev.mem + (s.memoryBytes ?? 0),
+      };
+    }
+    return out;
+  }
+
+  let sampling = false;
+  async function refreshUsage() {
+    if (sampling) return;
+    sampling = true;
+    try {
+      usageMap = aggregateUsage(await loadAppUsage());
+    } catch {
+      usageMap = {};
+    } finally {
+      sampling = false;
+    }
+  }
+
+  async function refreshDisks() {
+    try {
+      disks = await loadDisks();
+      diskFailed = false;
+    } catch {
+      disks = null;
+      diskFailed = true;
+    }
+  }
 
   function loadAll() {
     loadApps().then((a) => (apps = a)).catch(() => (apps = []));
     if (admin) {
-      loadDisks().then((d) => (disks = d)).catch(() => (disksFailed = true));
+      void refreshDisks();
+      if (!appUpdates) {
+        api.apps().then(({ installed }) => {
+          installedUpdates = Object.fromEntries(installed.flatMap((a) => a.update ? [[a.id, a.update]] : []));
+        }).catch(() => (installedUpdates = {}));
+      }
       loadStorage().then((s) => (storage = s)).catch(() => {});
+      void refreshUsage();
+      loadSensors().then((s) => (sensors = s)).catch(() => {});
+      loadUps().then((u) => (ups = u)).catch(() => {});
+      loadVms().then((v) => (vmsOverview = v)).catch(() => {});
+      loadUpdates().then((u) => (updateStatus = u)).catch(() => {});
+      if (!activityOverride) {
+        loadCloudStatus()
+          .then((status) => (cloudLastRun = backupResult(status)))
+          .catch(() => (cloudLastRun = null));
+        loadActivity()
+          .then((rows) => (recentActivity = Array.isArray(rows) ? rows.slice(0, 3) : []))
+          .catch(() => {});
+      }
     }
   }
+
   onMount(() => {
     loadAll();
+    if (admin) {
+      void fetchHistory(range);
+    }
     if (!admin) return;
-    const timer = setInterval(() => {
-      loadDisks().then(rows => { disks = rows; disksFailed = false; }).catch(() => { disks = null; disksFailed = true; });
-    }, 15 * 60 * 1000);
-    return () => clearInterval(timer);
+    const usageTimer = setInterval(refreshUsage, 15_000);
+    const sensorTimer = setInterval(() => {
+      loadSensors().then((s) => (sensors = s)).catch(() => {});
+      loadUps().then((u) => (ups = u)).catch(() => {});
+    }, 60_000);
+    const diskTimer = setInterval(() => {
+      void refreshDisks();
+    }, 15 * 60_000);
+    const historyTimer = setInterval(() => {
+      void fetchHistory(range, true);
+    }, 5 * 60_000);
+    return () => {
+      clearInterval(usageTimer);
+      clearInterval(sensorTimer);
+      clearInterval(diskTimer);
+      clearInterval(historyTimer);
+    };
   });
 
+  $effect(() => {
+    const w = range;
+    if (admin) void fetchHistory(w);
+  });
+
+  // Live metrics derived from SSE `stats`.
   const memoryUsed = $derived(stats ? stats.memoryTotalBytes - stats.memoryAvailableBytes : 0);
   const network = $derived(
     (stats?.network ?? []).reduce(
@@ -70,191 +226,1147 @@
       { down: 0, up: 0 },
     ),
   );
-  // Pools that report their size: locked ones do not.
-  const pools = $derived((storage?.pools ?? []).filter((p) => p.health !== "locked"));
-  const storageUsed = $derived(pools.reduce((sum, p) => sum + p.usedBytes, 0));
-  const storageSize = $derived(pools.reduce((sum, p) => sum + p.sizeBytes, 0));
-  const poolTone = (health: string) => (health === "online" ? "success" : health === "degraded" ? "warning" : health === "locked" ? "neutral" : "error");
-  const statusTone = { running: "success", starting: "accent", unhealthy: "error", stopped: "neutral" } as const;
-  const healthTone = { good: "success", attention: "warning", failing: "error", unknown: "neutral" } as const;
-  const levelIcon = { info: "info", success: "circle-check", warning: "triangle-alert", error: "triangle-alert" } as const;
-  const unread = $derived(notifications.filter((n) => !n.read).length);
-  const troubled = $derived((disks ?? []).filter((d) => d.health === "attention" || d.health === "failing"));
-  const healthy = $derived((disks ?? []).filter((d) => d.health === "good").length);
+  const primaryNic = $derived(stats?.network?.[0]?.name ?? "");
 
-  // Starting and stopping an app, reviewed like every change.
+  // Storage totals across unlocked pools.
+  const unlockedPools = $derived((storage?.pools ?? []).filter((p) => p.health !== "locked" && !p.locked));
+  const storageUsed = $derived(unlockedPools.reduce((sum, p) => sum + p.usedBytes, 0));
+  const storageSize = $derived(unlockedPools.reduce((sum, p) => sum + p.sizeBytes, 0));
+
+  // Chart series & SVG paths.
+  const chart = $derived(
+    extractChartSeries(tab, historySamples, cpuHistory, networkHistory, stats?.memoryTotalBytes ?? 1),
+  );
+  const CHART_W = 640;
+  const CHART_H = 148;
+  const primaryPath = $derived(buildAreaPath(chart.primary, CHART_W, CHART_H, chart.maxPrimary));
+  const secondaryPath = $derived(
+    chart.secondary.length >= 2 ? buildAreaPath(chart.secondary, CHART_W, CHART_H, chart.maxSecondary) : null,
+  );
+
+  const cpuSensor = $derived(prioritySensor(sensors, "cpu"));
+  const fanSensor = $derived(prioritySensor(sensors, "fan"));
+  const powerSensor = $derived(prioritySensor(sensors, "power"));
+
+
+  // Disk health & peak temperature.
+  const healthyDiskCount = $derived((disks ?? []).filter((d) => d.health === "good").length);
+  const peakDiskTemp = $derived(
+    (disks ?? []).reduce((m, d) => (d.temperatureCelsius != null && d.temperatureCelsius > m ? d.temperatureCelsius : m), 0),
+  );
+
+  const SEGMENT_COLORS = ["#1565ef", "#6366f1", "#10b981", "#f59e0b", "#8490a3"];
+
+  function scrubSummary(pool: Pool): string {
+    const check = pool.checks?.[0];
+    if (!check) return "";
+    if (check.running) return t("overview-pool-scrub-running");
+    if (check.lastFinished) {
+      const when = relativeTime(check.lastFinished);
+      if (check.lastResult === "failed") return t("overview-pool-scrub-failed", { when });
+      return t("overview-pool-scrub-ok", { when });
+    }
+    return "";
+  }
+
+  // Active Workloads: apps + non-template VMs (Concept 4).
+  const vmList = $derived((vmsOverview?.vms ?? []).filter((v) => !v.template));
+  const vmJobs = $derived(
+    Object.fromEntries((vmsOverview?.jobs ?? []).filter((j) => j.state === "running").map((j) => [j.vm, j])),
+  );
+
+  // Backups & Activity items (Concept 1).
+  const activityItems = $derived.by<OverviewActivityItem[]>(() => {
+    if (activityOverride) return activityOverride;
+    const list: OverviewActivityItem[] = [];
+    if (cloudLastRun) {
+      list.push({
+        id: "cloud-backup",
+        icon: cloudLastRun.ok ? "upload" : "triangle-alert",
+        tone: cloudLastRun.ok ? "success" : "warning",
+        title: cloudLastRun.ok ? t("overview-activity-cloud-ok") : t("overview-activity-cloud-failed"),
+        detail: cloudLastRun.at == null ? "" : relativeTime(cloudLastRun.at),
+        route: "snapshots",
+      });
+    }
+    if (updateStatus) {
+      const offered = updateStatus.lastCheck?.changes.length ? updateStatus.lastCheck.release : undefined;
+      const hasUpdate = Boolean(offered);
+      const formatRel = (r?: { channel: string; sequence: number }) => (r ? `${r.channel} #${r.sequence}` : "");
+      list.push({
+        id: "system-update",
+        icon: hasUpdate ? "download" : "circle-check",
+        tone: hasUpdate ? "info" : "success",
+        title: hasUpdate
+          ? t("overview-activity-update-available", { version: formatRel(offered) })
+          : t("overview-activity-update-current", { version: formatRel(updateStatus.installed) }),
+        detail: hasUpdate ? t("overview-activity-update-ready") : t("overview-activity-up-to-date"),
+        route: "settings",
+      });
+    }
+    if (disks && disks.length > 0) {
+      const allHealthy = healthyDiskCount === disks.length;
+      const details = [
+        peakDiskTemp > 0 ? t("overview-activity-peak-temp", { temp: peakDiskTemp }) : "",
+        ups ? `${ups.model || "UPS"} ${ups.charge != null ? `${ups.charge}%` : ""}`.trim() : "",
+      ].filter(Boolean);
+      list.push({
+        id: "drive-health",
+        icon: allHealthy ? "shield-check" : "shield",
+        tone: allHealthy ? "success" : "info",
+        title: t("overview-activity-drives", { healthy: healthyDiskCount, total: disks.length }),
+        detail: details.join(" · "),
+        route: "disks",
+      });
+    }
+    if (list.length < 3 && recentActivity.length > 0) {
+      for (const entry of recentActivity.slice(0, 3 - list.length)) {
+        const ok = entry.outcome === "ok" || entry.outcome === "success";
+        list.push({
+          id: `audit-${entry.at}-${entry.action}`,
+          icon: ok ? "history" : "triangle-alert",
+          tone: ok ? "info" : "warning",
+          title: entry.action.replace(/[-_]/g, " "),
+          detail: [entry.actor, relativeTime(entry.at)].filter(Boolean).join(" · "),
+          route: "notifications",
+        });
+      }
+    }
+    return list;
+  });
+
+  // App start/stop/restart reviewed via ChangeDialog.
   let controlled = $state<RunningApp | null>(null);
-  let action = $state("start");
+  let controlAction = $state("start");
   let controlOpen = $state(false);
-  function control(app: RunningApp, next: string) {
+  function controlApp(app: RunningApp, next: string) {
     controlled = app;
-    action = next;
+    controlAction = next;
     controlOpen = true;
   }
-  const open = (url: string) => window.open(url, "_blank", "noopener,noreferrer");
+  const openExternal = (url: string) => window.open(url, "_blank", "noopener,noreferrer");
+
+  const rangeOptions = [
+    { value: "24h", label: "24h" },
+    { value: "7d", label: "7d" },
+    { value: "30d", label: "30d" },
+  ];
+
+  const poolTone = (health: string) =>
+    health === "online" ? "success" : health === "degraded" ? "warning" : health === "locked" ? "neutral" : "error";
 </script>
 
-<PageHeader
-  title={t("overview-title")}
-  description={stats ? t("overview-subtitle", { server: stats.hostname, uptime: uptime(stats.uptimeSeconds) }) : ""}
-/>
-
-<div class="stats">
-  <Stat
-    label={t("stat-cpu")}
-    value={stats ? `${Math.round(stats.cpuPercent)}%` : "–"}
-    detail={stats ? t("stat-cpu-detail", { count: stats.cpuCount, load: stats.load[0].toFixed(2) }) : ""}
-  >
-    <Sparkline values={cpuHistory} label={t("stat-cpu")} />
-  </Stat>
-  <Stat
-    label={t("stat-memory")}
-    value={stats ? `${Math.round((memoryUsed / stats.memoryTotalBytes) * 100)}%` : "–"}
-    detail={stats ? t("stat-memory-detail", { used: binaryBytes(memoryUsed), total: binaryBytes(stats.memoryTotalBytes) }) : ""}
-  >
-    <Meter label={t("stat-memory")} value={memoryUsed} max={stats?.memoryTotalBytes ?? 1} />
-  </Stat>
-  <Stat
-    label={t("stat-network")}
-    value={stats ? t("stat-network-value", { down: bytes(network.down) }) : "–"}
-    detail={stats ? t("stat-network-detail", { up: bytes(network.up) }) : ""}
-  >
-    <Sparkline values={networkHistory} max={Math.max(1, ...networkHistory)} label={t("stat-network")} />
-  </Stat>
-  {#if admin}
-    <Stat
-      label={t("stat-storage")}
-      value={storageSize ? `${Math.round((storageUsed / storageSize) * 100)}%` : "–"}
-      detail={storageSize ? t("stat-storage-detail", { used: bytes(storageUsed), size: bytes(storageSize), count: pools.length }) : t("stat-storage-none")}
-    >
-      <Meter label={t("stat-storage")} value={storageUsed} max={Math.max(storageSize, 1)} />
-    </Stat>
+{#snippet sensorWarning(sensor: Sensor | undefined)}
+  {#if sensor && sensor.level !== "ok"}
+    <Badge tone={sensor.level === "critical" ? "error" : "warning"}>{t(`notifications-severity-${sensor.level}`)}</Badge>
   {/if}
-</div>
+{/snippet}
 
-{#if admin}<History /><Sensors {disks} />{/if}
+<div class="dashboard">
+  <!-- Top Bar (Concept 4) -->
+  <header class="dash-head">
+    <div class="head-id">
+      <h1>{stats?.hostname ?? t("overview-title")}</h1>
+      {#if stats}
+        <span class="online-pill">
+          {t("overview-online-pill", { uptime: duration(stats.uptimeSeconds) })}
+        </span>
+      {/if}
+    </div>
+    {#if admin}
+      <div class="head-range">
+        <Segmented label={t("overview-range-label")} options={rangeOptions} bind:value={range} />
+      </div>
+    {/if}
+  </header>
 
-{#if apps && apps.length}
-  <Section title={t("overview-apps")}>
-    {#snippet actions()}
-      {#if admin}<Button variant="ghost" onclick={() => onnavigate?.("apps")}>{t("overview-apps-all")}</Button>{/if}
-    {/snippet}
-    <div class="apps">
-      {#each apps as app (app.id)}
-        <div class="app">
-          <AppTile id={app.id} name={app.name} hasIcon={app.hasIcon} size={40} />
-          <div class="app-text">
-            <span class="app-name">{app.name}</span>
-            <Badge tone={statusTone[app.status as keyof typeof statusTone] ?? "neutral"}>{t(`apps-status-${app.status}`)}</Badge>
-          </div>
-          <div class="app-actions">
-            {#if admin}
-              {#if app.status === "stopped"}
-                <IconButton icon="play" label={t("overview-app-start", { name: app.name })} onclick={() => control(app, "start")} />
-              {:else}
-                <IconButton icon="circle-stop" label={t("overview-app-stop", { name: app.name })} onclick={() => control(app, "stop")} />
-              {/if}
-            {/if}
-            {#if app.webUrl && app.status === "running"}
-              {@const url = app.webUrl}
-              <IconButton icon="external-link" label={t("overview-app-open", { name: app.name })} onclick={() => open(url)} />
-            {:else}
-              <span class="slot" aria-hidden="true"></span>
-            {/if}
+  <!-- Row 1: Hardware Monitor (Concept 4: 8-col chart + 4-col Drive Bays & Thermals) -->
+  <div class="hw-grid" class:single={!admin}>
+    <section class="card chart-card">
+      <div class="chart-head">
+        <div class="chart-tabs" role="tablist" aria-label={t("overview-telemetry-tabs")}>
+          <button
+            type="button"
+            role="tab"
+            class="tab-pill"
+            class:active={tab === "throughput"}
+            aria-selected={tab === "throughput"}
+            onclick={() => (tab = "throughput")}
+          >
+            {t("overview-tab-throughput")}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="tab-pill"
+            class:active={tab === "memory"}
+            aria-selected={tab === "memory"}
+            onclick={() => (tab = "memory")}
+          >
+            {t("overview-tab-memory")}
+          </button>
+          {#if admin}
+            <button
+              type="button"
+              role="tab"
+              class="tab-pill"
+              class:active={tab === "disk"}
+              aria-selected={tab === "disk"}
+              onclick={() => (tab = "disk")}
+            >
+              {t("overview-tab-disk")}
+            </button>
+          {/if}
+        </div>
+        <span class="chart-meta">
+          {#if tab === "throughput" && primaryNic}
+            {primaryNic} · {chart.peakLabel}
+          {:else}
+            {chart.peakLabel}
+          {/if}
+        </span>
+      </div>
+
+      <div class="chart-stage" class:loading={historyLoading}>
+        <svg viewBox="0 0 {CHART_W} {CHART_H}" preserveAspectRatio="none" role="img" aria-label={chart.primaryLabel}>
+          <defs>
+            <linearGradient id="enz-grad-primary" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="var(--enz-accent)" stop-opacity="0.24" />
+              <stop offset="100%" stop-color="var(--enz-accent)" stop-opacity="0.01" />
+            </linearGradient>
+            <linearGradient id="enz-grad-secondary" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="var(--enz-success)" stop-opacity="0.18" />
+              <stop offset="100%" stop-color="var(--enz-success)" stop-opacity="0.01" />
+            </linearGradient>
+          </defs>
+
+          <!-- Subtle horizontal hairlines -->
+          <line x1="0" y1="36" x2={CHART_W} y2="36" class="grid-line" />
+          <line x1="0" y1="74" x2={CHART_W} y2="74" class="grid-line" />
+          <line x1="0" y1="112" x2={CHART_W} y2="112" class="grid-line" />
+
+          {#if secondaryPath}
+            <path d={secondaryPath.area} fill="url(#enz-grad-secondary)" />
+            <path d={secondaryPath.line} fill="none" stroke="var(--enz-success)" stroke-width="1.8" vector-effect="non-scaling-stroke" />
+          {/if}
+          {#if primaryPath.line}
+            <path d={primaryPath.area} fill="url(#enz-grad-primary)" />
+            <path d={primaryPath.line} fill="none" stroke="var(--enz-accent)" stroke-width="2" vector-effect="non-scaling-stroke" />
+          {/if}
+        </svg>
+      </div>
+
+      <!-- 4-metric KPI strip -->
+      <div class="kpi-strip" class:cols-3={!admin}>
+        <div class="kpi">
+          <span class="kpi-label">
+            {stats ? t("overview-kpi-cpu-cores", { count: stats.cpuCount }) : t("stat-cpu")}
+          </span>
+          <div class="kpi-val">
+            <strong class="tone-success">{stats ? `${Math.round(stats.cpuPercent)}%` : "–"}</strong>
+            {#if stats}<span class="kpi-sub">load {stats.load[0].toFixed(2)}</span>{/if}
           </div>
         </div>
-      {/each}
-    </div>
-  </Section>
-{/if}
 
-{#if admin}
-  <Workloads vmsOnly {onnavigate} />
-{/if}
+        <div class="kpi">
+          <span class="kpi-label">{t("stat-memory")}</span>
+          <div class="kpi-val">
+            <strong>{stats ? binaryBytes(memoryUsed) : "–"}</strong>
+            {#if stats}<span class="kpi-sub">/ {binaryBytes(stats.memoryTotalBytes, 0)}</span>{/if}
+          </div>
+        </div>
 
-{#if admin && storage}
-  <Section title={t("overview-pools")}>
-    {#snippet actions()}<Button variant="ghost" onclick={() => onnavigate?.("pools")}>{t("overview-pools-all")}</Button>{/snippet}
-    {#if storage.pools.length === 0}
-      <Row icon="database" title={t("pools-none")} />
-    {/if}
-    {#each storage.pools as pool (pool.name)}
-      <div class="pool">
-        <Row icon="database" title={pool.name} subtitle={pool.health === "locked" ? t("pool-size-locked") : t("overview-pool-free", { free: bytes(Math.max(pool.sizeBytes - pool.usedBytes, 0)), size: bytes(pool.sizeBytes) })}>
-          {#snippet trailing()}<Badge tone={poolTone(pool.health)}>{t(`health-pool-${pool.health}`)}</Badge>{/snippet}
-        </Row>
-        {#if pool.health !== "locked"}<div class="meter"><Meter label={pool.name} value={pool.usedBytes} max={Math.max(pool.sizeBytes, 1)} /></div>{/if}
+        <div class="kpi">
+          <span class="kpi-label">{t("overview-kpi-network")}</span>
+          <div class="kpi-val">
+            <strong class="tone-accent">{stats ? bytes(network.down) : "–"}</strong>
+            {#if stats}<span class="kpi-sub">/ {bytes(network.up)}/s</span>{/if}
+          </div>
+        </div>
+
+        {#if admin}
+          <div class="kpi">
+            <span class="kpi-label">{t("overview-kpi-storage")}</span>
+            <div class="kpi-val">
+              <strong>{storageSize ? bytes(storageUsed) : "–"}</strong>
+              {#if storageSize}<span class="kpi-sub">/ {bytes(storageSize)}</span>{/if}
+            </div>
+          </div>
+        {/if}
       </div>
-    {/each}
-  </Section>
-{/if}
+    </section>
 
-{#if admin}
-  <Section title={t("disks-title")}>
-    {#snippet actions()}<Button variant="ghost" onclick={() => onnavigate?.("disks")}>{t("overview-disks-all")}</Button>{/snippet}
-    {#if disksFailed}
-      <Row icon="triangle-alert" title={t("disks-unavailable")} />
-    {:else if disks && disks.length === 0}
-      <Row icon="hard-drive" title={t("disks-empty")} />
-    {:else if disks}
-      <Row icon="hard-drive" title={t("overview-disks-summary", { count: disks.length, healthy })} subtitle={troubled.length ? undefined : t("overview-disks-fine")} />
-      {#each troubled as disk (disk.id)}
-        <Row icon="triangle-alert" title={disk.model || disk.name} subtitle={[disk.name, ...disk.healthNotes].join(" · ")}>
-          {#snippet trailing()}<Badge tone={healthTone[disk.health]}>{t(`health-${disk.health}`)}</Badge>{/snippet}
-        </Row>
-      {/each}
+    {#if admin}
+      <section class="card bays-card">
+        <div class="card-head">
+          <div>
+            <h2>{t("overview-bays-title")}</h2>
+            <p class="card-sub">{t("overview-bays-subtitle")}</p>
+          </div>
+          {#if disks}
+            <button type="button" class="link-btn" onclick={() => onnavigate?.("disks")}>
+              {t("overview-bays-count", { count: disks.length })}
+            </button>
+          {/if}
+        </div>
+
+        {#if diskFailed}
+          <p role="alert" class="tone-warning">{t("overview-disks-failed")}</p>
+        {:else if disks === null}
+          <p class="empty-inline">{t("loading")}</p>
+        {:else if disks.length > 0}
+          <div class="bay-grid">
+            {#each disks as disk (disk.id)}
+              <button
+                type="button"
+                class="bay-tile"
+                class:attention={disk.health === "attention"}
+                class:failing={disk.health === "failing"}
+                onclick={() => onnavigate?.("disks")}
+                title={[disk.model || disk.name, ...disk.healthNotes].join(" · ")}
+              >
+                <span class="bay-name">{shortDiskName(disk.name)}</span>
+                <span class="bay-size">{bytes(disk.sizeBytes, 0)}</span>
+                <span
+                  class="bay-temp"
+                  class:good={disk.health === "good" && disk.temperatureCelsius != null}
+                  class:attention={disk.health === "attention"}
+                  class:failing={disk.health === "failing"}
+                >
+                  {#if disk.temperatureCelsius != null}
+                    {disk.temperatureCelsius}°{#if disk.health === "attention" || disk.health === "failing"} !{/if}
+                  {:else if disk.asleep}
+                    {t("overview-bay-sleep")}
+                  {:else}
+                    {disk.transport.toUpperCase()}
+                  {/if}
+                </span>
+              </button>
+            {/each}
+          </div>
+        {:else}
+          <p class="empty-inline">{t("disks-empty")}</p>
+        {/if}
+
+        <div class="thermal-rows">
+          <div class="thermal-row">
+            <span class="thermal-label">{t("overview-thermal-cpu")}</span>
+            <strong class="thermal-val">
+              {cpuSensor ? `${Math.round(cpuSensor.value)} ${cpuSensor.unit}` : "–"}
+            </strong>
+            {@render sensorWarning(cpuSensor)}
+          </div>
+          <div class="thermal-row">
+            <span class="thermal-label">{t("overview-thermal-fan")}</span>
+            <strong class="thermal-val">
+              {fanSensor ? `${Math.round(fanSensor.value).toLocaleString()} ${fanSensor.unit}` : "–"}
+            </strong>
+            {@render sensorWarning(fanSensor)}
+          </div>
+          <div class="thermal-row">
+            <span class="thermal-label">{ups?.model || t("overview-thermal-ups")}</span>
+            {#if ups}
+              <strong class="thermal-val" class:tone-success={ups.state === "mains"} class:tone-warning={ups.state !== "mains"}>
+                {[
+                  t(`power-ups-badge-${ups.state}`),
+                  ups.charge != null ? `${ups.charge}%` : "",
+                  powerSensor ? `${Math.round(powerSensor.value)} ${powerSensor.unit}` : "",
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </strong>
+            {:else if powerSensor}
+              <strong class="thermal-val">{Math.round(powerSensor.value)} {powerSensor.unit}</strong>
+            {:else}
+              <strong class="thermal-val muted">–</strong>
+            {/if}
+            {@render sensorWarning(powerSensor)}
+          </div>
+        </div>
+      </section>
     {/if}
-  </Section>
-{/if}
+  </div>
 
-<Section title={t("notifications-title")}>
-  {#if notifications.length === 0}
-    <Row icon="bell" title={t("notifications-empty")} />
-  {:else}
-    {#each notifications.slice(0, 8) as n (n.id)}
-      <div class="notification {n.level}" class:unread={!n.read}>
-        <Row icon={levelIcon[n.level]} title={n.title} subtitle={n.body || undefined}>
-          {#snippet trailing()}
-            <span class="when">{relativeTime(n.at)}</span>
-            {#if !n.read}<span class="dot"></span><span class="visually-hidden">{t("notification-unread")}</span>{/if}
-          {/snippet}
-        </Row>
+  <!-- Row 2: Storage Pools + Backups & Activity (Concept 1) | Active Workloads (Concept 4) -->
+  <div class="work-grid" class:single={!admin}>
+    {#if admin}
+      <div class="left-stack">
+        <!-- Storage Pools (Concept 1) -->
+        <section class="card pools-card">
+          <div class="card-head">
+            <h2>{t("overview-pools")}</h2>
+            <button type="button" class="link-btn" onclick={() => onnavigate?.("pools")}>
+              {disks ? t("overview-pools-and-disks", { count: disks.length }) : t("overview-pools-all")} ›
+            </button>
+          </div>
+
+          {#if !storage || storage.pools.length === 0}
+            <p class="empty-inline">{t("pools-none")}</p>
+          {:else}
+            <div class="pool-list">
+              {#each storage.pools as pool (pool.name)}
+                {@const isLocked = pool.health === "locked" || Boolean(pool.locked)}
+                {@const segs = isLocked ? [] : poolBreakdown(pool, t("overview-pool-other"))}
+                {@const scrub = scrubSummary(pool)}
+                <div class="pool-item">
+                  <div class="pool-top">
+                    <div class="pool-id">
+                      <span class="pool-icon">
+                        <Icon name={isLocked ? "lock" : pool.kind === "btrfs" ? "zap" : "database"} size={15} />
+                      </span>
+                      <span class="pool-name">{pool.name}</span>
+                      <span class="pool-layout">
+                        {isLocked ? t("overview-pool-encrypted", { kind: formatPoolLayout(pool.kind, pool.layout) }) : formatPoolLayout(pool.kind, pool.layout)}
+                      </span>
+                      {#if isLocked && pool.sizeBytes > 0}
+                        <span class="pool-layout">· {bytes(pool.sizeBytes)}</span>
+                      {/if}
+                    </div>
+                    <div class="pool-right">
+                      {#if !isLocked}
+                        <span class="pool-usage">
+                          <strong>{bytes(pool.usedBytes)}</strong>
+                          <span class="muted">{t("overview-of-total", { total: bytes(pool.sizeBytes) })}</span>
+                        </span>
+                        <Badge tone={poolTone(pool.health)}>{t(`health-pool-${pool.health}`)}</Badge>
+                      {:else}
+                        <Badge tone="neutral">{t("health-pool-locked")}</Badge>
+                        <Button onclick={() => onnavigate?.("pools")}>
+                          {t("overview-pool-unlock")}
+                        </Button>
+                      {/if}
+                    </div>
+                  </div>
+
+                  {#if !isLocked}
+                    <div class="seg-track" role="img" aria-label="{pool.name} usage">
+                      {#each segs as seg, i}
+                        <span
+                          class="seg-bar"
+                          style:width="{seg.pct}%"
+                          style:background={SEGMENT_COLORS[i]}
+                          title="{seg.label}: {bytes(seg.bytes)}"
+                        ></span>
+                      {/each}
+                    </div>
+
+                    {#if segs.length > 0 || scrub}
+                      <div class="pool-foot">
+                        <div class="seg-legend">
+                          {#each segs as seg, i}
+                            <span class="legend-item">
+                              <span class="legend-dot" style:background={SEGMENT_COLORS[i]}></span>
+                              <span>{seg.label} {bytes(seg.bytes)}</span>
+                            </span>
+                          {/each}
+                        </div>
+                        {#if scrub}
+                          <span class="scrub-note">{scrub}</span>
+                        {/if}
+                      </div>
+                    {/if}
+                  {/if}
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </section>
+
+        <!-- Backups & Activity (Concept 1) -->
+        <section class="card activity-card">
+          <div class="card-head">
+            <h2>{t("overview-backups-activity")}</h2>
+            <button type="button" class="link-btn" onclick={() => onnavigate?.("snapshots")}>
+              {t("nav-snapshots")} ›
+            </button>
+          </div>
+
+          {#if activityItems.length === 0}
+            <p class="empty-inline">{t("overview-activity-empty")}</p>
+          {:else}
+            <div class="activity-list">
+              {#each activityItems as item (item.id)}
+                <button
+                  type="button"
+                  class="activity-row"
+                  onclick={() => item.route && onnavigate?.(item.route)}
+                >
+                  <span class="act-icon {item.tone}">
+                    <Icon name={item.icon} size={15} />
+                  </span>
+                  <div class="act-copy">
+                    <span class="act-title">{item.title}</span>
+                    {#if item.detail}
+                      <span class="act-detail">{item.detail}</span>
+                    {/if}
+                  </div>
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </section>
       </div>
-    {/each}
-    {#if unread > 0}
-      <div class="more"><Button variant="ghost" icon="check-check" onclick={onread}>{t("notifications-mark-read")}</Button></div>
     {/if}
-  {/if}
-</Section>
+
+    <!-- Active Workloads: Unified Apps & VMs (Concept 4) -->
+    <section class="card workloads-card">
+      <div class="card-head">
+        <h2>{t("overview-workloads-title")}</h2>
+        {#if admin}
+          <button type="button" class="link-btn" onclick={() => onnavigate?.("apps")}>
+            {t("overview-workloads-all")} ›
+          </button>
+        {/if}
+      </div>
+
+      {#if (!apps || apps.length === 0) && vmList.length === 0}
+        <p class="empty-inline">{t("overview-workloads-empty")}</p>
+      {:else}
+        <div class="workload-list">
+          {#each apps ?? [] as app (app.id)}
+            {@const u = usageMap[app.id]}
+            {@const updateVer = (appUpdates ?? installedUpdates)[app.id]}
+            <div class="wl-row">
+              <div class="wl-left">
+                <AppTile id={app.id} name={app.name} hasIcon={app.hasIcon} size={32} />
+                <div class="wl-name-wrap">
+                  <span class="wl-name">{app.name}</span>
+                  {#if updateVer}
+                    <span class="ver-pill">{updateVer}</span>
+                  {/if}
+                </div>
+              </div>
+
+              <div class="wl-right">
+                {#if app.status === "unhealthy"}
+                  <Badge tone="error">{t("apps-status-unhealthy")}</Badge>
+                {:else if app.status === "stopped"}
+                  <Badge tone="neutral">{t("apps-status-stopped")}</Badge>
+                {:else if app.status === "starting"}
+                  <Badge tone="neutral">{t("apps-status-starting")}</Badge>
+                {:else if u && (u.cpu > 0 || u.mem > 0)}
+                  <span class="wl-metric">{u.cpu.toFixed(1)}% · {binaryBytes(u.mem)}</span>
+                {:else}
+                  <Badge tone="success">{t("apps-status-running")}</Badge>
+                {/if}
+
+                {#if app.status === "unhealthy" && admin}
+                  <Button onclick={() => controlApp(app, "restart")}>
+                    {t("overview-app-restart")}
+                  </Button>
+                {:else if app.status === "stopped" && admin}
+                  <Button onclick={() => controlApp(app, "start")}>
+                    {t("overview-app-start-short")}
+                  </Button>
+                {:else if app.webUrl && app.status === "running"}
+                  {@const url = app.webUrl}
+                  <Button onclick={() => openExternal(url)}>
+                    {t("overview-app-open-short")}
+                  </Button>
+                {/if}
+              </div>
+            </div>
+          {/each}
+
+          {#if admin}
+            {#each vmList as vm (vm.name)}
+              {@const job = vmJobs[vm.name]}
+              <div
+                class="wl-row clickable"
+                role="button"
+                tabindex="0"
+                onclick={() => onnavigate?.(`vm:${vm.name}`)}
+                onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onnavigate?.(`vm:${vm.name}`); } }}
+              >
+                <div class="wl-left">
+                  <span class="vm-tile"><Icon name="monitor" size={16} /></span>
+                  <div class="wl-name-wrap">
+                    <span class="wl-name">{vm.name}</span>
+                    <span class="vm-tag">
+                      VM{#if vm.passthrough.length} · {vm.passthrough[0]}{/if}
+                    </span>
+                  </div>
+                </div>
+
+                <div class="wl-right">
+                  {#if job}
+                    <Badge tone="accent">
+                      {t("overview-vm-job", { kind: job.kind, pct: Math.round(job.permille / 10) })}
+                    </Badge>
+                  {:else}
+                    <span class="wl-metric">{vm.vcpus} vCPU · {binaryBytes(vm.memoryBytes, 0)}</span>
+                  {/if}
+                  <Badge tone={stateTone[vm.state as keyof typeof stateTone] ?? "neutral"}>
+                    {stateLabel(vm.state)}
+                  </Badge>
+                </div>
+              </div>
+            {/each}
+          {/if}
+        </div>
+      {/if}
+    </section>
+  </div>
+</div>
 
 <ChangeDialog
   bind:open={controlOpen}
-  title={t(`apps-${action}-title`, { name: controlled?.name ?? "" })}
-  confirm={t(`apps-${action}`)}
-  done={t(`apps-${action}-done`, { name: controlled?.name ?? "" })}
-  request={() => (controlled ? { operation: "app-control", params: { id: controlled.id, action } } : null)}
+  title={t(`apps-${controlAction}-title`, { name: controlled?.name ?? "" })}
+  confirm={t(`apps-${controlAction}`)}
+  done={t(`apps-${controlAction}-done`, { name: controlled?.name ?? "" })}
+  request={() => (controlled ? { operation: "app-control", params: { id: controlled.id, action: controlAction } } : null)}
   ondone={loadAll}
 />
 
 <style>
-  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: var(--enz-space-6); }
-  @media (max-width: 720px) {
-    .stats { grid-template-columns: 1fr 1fr; gap: var(--enz-space-4); }
+  .dashboard {
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-7);
+    width: 100%;
   }
-  .apps { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: var(--enz-space-2); padding: var(--enz-space-3); }
-  .app { display: flex; align-items: center; gap: var(--enz-space-5); min-width: 0; padding: var(--enz-space-4) var(--enz-space-5); border-radius: var(--enz-shape-row); }
-  .app:hover { background: var(--enz-overlay-hover); }
-  .app-text { display: flex; flex-direction: column; align-items: flex-start; gap: var(--enz-space-1); flex: 1; min-width: 0; }
-  .app-name { font-weight: var(--enz-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
-  .app-actions { display: flex; gap: var(--enz-space-1); }
-  .slot { width: 32px; }
-  .meter { padding: 0 var(--enz-space-5) var(--enz-space-3) calc(var(--enz-space-5) * 2 + 24px); }
-  .when { font-size: var(--enz-text-label); white-space: nowrap; }
-  .unread :global(.title) { font-weight: var(--enz-weight-semibold); }
-  .warning :global(.leading) { color: var(--enz-tone-warning-fg); }
-  .error :global(.leading) { color: var(--enz-tone-error-fg); }
-  .success :global(.leading) { color: var(--enz-tone-success-fg); }
-  .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--enz-accent); }
-  .more { display: flex; justify-content: flex-end; padding: var(--enz-space-2) var(--enz-space-3); }
+
+  /* Header */
+  .dash-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--enz-space-4);
+  }
+  .head-id {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--enz-space-4);
+  }
+  h1 {
+    margin: 0;
+    font-size: var(--enz-text-title1);
+    font-weight: var(--enz-weight-bold);
+    letter-spacing: -0.025em;
+    line-height: 1.15;
+  }
+  .online-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 10px;
+    border-radius: var(--enz-radius-full);
+    background: var(--enz-success-soft);
+    color: var(--enz-tone-success-fg);
+    font-size: var(--enz-text-footnote);
+    font-weight: var(--enz-weight-semibold);
+  }
+
+  /* Shared bento card */
+  .card {
+    background: var(--enz-surface);
+    border: var(--enz-stroke-hairline) solid var(--enz-border);
+    border-radius: var(--enz-shape-card);
+    padding: var(--enz-space-7);
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-5);
+    min-width: 0;
+    box-shadow: var(--enz-elevation-1);
+  }
+  .card-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--enz-space-4);
+  }
+  .card-head h2 {
+    margin: 0;
+    font-size: var(--enz-text-section);
+    font-weight: var(--enz-weight-semibold);
+    letter-spacing: -0.01em;
+  }
+  .card-sub {
+    margin: 2px 0 0;
+    font-size: var(--enz-text-footnote);
+    color: var(--enz-text-muted);
+  }
+  .link-btn {
+    border: 0;
+    background: transparent;
+    color: var(--enz-accent);
+    font-size: var(--enz-text-footnote);
+    font-weight: var(--enz-weight-medium);
+    cursor: pointer;
+    padding: 2px 4px;
+    border-radius: var(--enz-radius-sm);
+    white-space: nowrap;
+  }
+  .link-btn:hover {
+    background: var(--enz-overlay-hover);
+  }
+
+  /* Row 1: Hardware Monitor Bento */
+  .hw-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.85fr) minmax(300px, 1fr);
+    gap: var(--enz-space-6);
+  }
+  .hw-grid.single {
+    grid-template-columns: 1fr;
+  }
+
+  .chart-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--enz-space-3);
+  }
+  .chart-tabs {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--enz-space-2);
+  }
+  .tab-pill {
+    border: 0;
+    background: transparent;
+    color: var(--enz-text-muted);
+    font-size: var(--enz-text-footnote);
+    font-weight: var(--enz-weight-medium);
+    padding: 5px 11px;
+    border-radius: var(--enz-radius-md);
+    cursor: pointer;
+    transition: background var(--enz-motion-fast) ease, color var(--enz-motion-fast) ease;
+  }
+  .tab-pill:hover {
+    background: var(--enz-overlay-hover);
+    color: var(--enz-text);
+  }
+  .tab-pill.active {
+    background: var(--enz-accent-soft);
+    color: var(--enz-accent-ink-on-soft);
+    font-weight: var(--enz-weight-semibold);
+  }
+  .chart-meta {
+    font-size: var(--enz-text-footnote);
+    color: var(--enz-text-muted);
+    white-space: nowrap;
+  }
+
+  .chart-stage {
+    width: 100%;
+    height: 148px;
+    transition: opacity var(--enz-motion-fast) ease;
+  }
+  .chart-stage.loading {
+    opacity: 0.6;
+  }
+  .chart-stage svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+  .grid-line {
+    stroke: var(--enz-border);
+    stroke-width: 1;
+    stroke-opacity: 0.55;
+    vector-effect: non-scaling-stroke;
+  }
+
+  .kpi-strip {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--enz-space-5);
+    padding-top: var(--enz-space-5);
+    border-top: var(--enz-stroke-hairline) solid var(--enz-border);
+  }
+  .kpi-strip.cols-3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .kpi {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .kpi-label {
+    font-size: var(--enz-text-label);
+    color: var(--enz-text-muted);
+  }
+  .kpi-val {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: var(--enz-space-2);
+    font-size: var(--enz-text-section);
+  }
+  .kpi-val strong {
+    font-weight: var(--enz-weight-bold);
+    letter-spacing: -0.015em;
+  }
+  .kpi-sub {
+    font-size: var(--enz-text-footnote);
+    color: var(--enz-text-muted);
+  }
+  .tone-success { color: var(--enz-tone-success-fg); }
+  .tone-accent { color: var(--enz-accent); }
+  .tone-warning { color: var(--enz-tone-warning-fg); }
+  .muted { color: var(--enz-text-muted); }
+
+  /* Drive Bays & Thermals */
+  .bay-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(60px, 1fr));
+    gap: var(--enz-space-3);
+  }
+  .bay-tile {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    padding: var(--enz-space-4) var(--enz-space-2);
+    border-radius: var(--enz-radius-lg);
+    border: var(--enz-stroke-hairline) solid var(--enz-border);
+    background: var(--enz-background);
+    color: var(--enz-text);
+    cursor: pointer;
+    transition: border-color var(--enz-motion-fast) ease, background var(--enz-motion-fast) ease;
+  }
+  .bay-tile:hover {
+    border-color: var(--enz-border-strong);
+    background: var(--enz-surface-hover);
+  }
+  .bay-tile.attention {
+    background: var(--enz-warning-soft);
+    border-color: var(--enz-warning);
+  }
+  .bay-tile.failing {
+    background: var(--enz-danger-soft);
+    border-color: var(--enz-danger);
+  }
+  .bay-name {
+    font-size: var(--enz-text-footnote);
+    font-weight: var(--enz-weight-semibold);
+  }
+  .bay-size {
+    font-size: var(--enz-text-label);
+    color: var(--enz-text-muted);
+  }
+  .bay-temp {
+    font-size: var(--enz-text-footnote);
+    font-weight: var(--enz-weight-semibold);
+    color: var(--enz-text-muted);
+  }
+  .bay-temp.good { color: var(--enz-tone-success-fg); }
+  .bay-temp.attention { color: var(--enz-tone-warning-fg); }
+  .bay-temp.failing { color: var(--enz-tone-error-fg); }
+
+  .thermal-rows {
+    display: flex;
+    flex-direction: column;
+    margin-top: auto;
+  }
+  .thermal-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--enz-space-4);
+    padding: var(--enz-space-3) 0;
+    border-top: var(--enz-stroke-hairline) solid var(--enz-border);
+    font-size: var(--enz-text-body);
+  }
+  .thermal-label {
+    color: var(--enz-text-muted);
+  }
+  .thermal-val {
+    font-weight: var(--enz-weight-semibold);
+    text-align: right;
+  }
+
+  /* Row 2: Pools + Activity | Workloads */
+  .work-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.32fr) minmax(0, 1fr);
+    gap: var(--enz-space-6);
+    align-items: start;
+  }
+  .work-grid.single {
+    grid-template-columns: 1fr;
+  }
+  .left-stack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-6);
+    min-width: 0;
+  }
+
+  /* Storage Pools (Concept 1) */
+  .pool-list {
+    display: flex;
+    flex-direction: column;
+  }
+  .pool-item {
+    display: flex;
+    flex-direction: column;
+    gap: var(--enz-space-3);
+    padding: var(--enz-space-5) 0;
+    border-top: var(--enz-stroke-hairline) solid var(--enz-border);
+  }
+  .pool-item:first-child {
+    border-top: 0;
+    padding-top: 0;
+  }
+  .pool-item:last-child {
+    padding-bottom: 0;
+  }
+  .pool-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--enz-space-3);
+  }
+  .pool-id {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--enz-space-2);
+    min-width: 0;
+  }
+  .pool-icon {
+    color: var(--enz-text-muted);
+    display: inline-flex;
+  }
+  .pool-name {
+    font-weight: var(--enz-weight-semibold);
+    font-size: var(--enz-text-body);
+  }
+  .pool-layout {
+    font-size: var(--enz-text-footnote);
+    color: var(--enz-text-muted);
+  }
+  .pool-right {
+    display: flex;
+    align-items: center;
+    gap: var(--enz-space-3);
+  }
+  .pool-usage {
+    font-size: var(--enz-text-footnote);
+    white-space: nowrap;
+  }
+
+  .seg-track {
+    display: flex;
+    height: 7px;
+    border-radius: var(--enz-radius-full);
+    background: var(--enz-meter-track);
+    overflow: hidden;
+  }
+  .seg-bar {
+    height: 100%;
+    border-radius: var(--enz-radius-full);
+  }
+  .pool-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--enz-space-3);
+    font-size: var(--enz-text-label);
+    color: var(--enz-text-muted);
+  }
+  .seg-legend {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--enz-space-4);
+  }
+  .legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .legend-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 2px;
+    flex: none;
+  }
+  .scrub-note {
+    white-space: nowrap;
+  }
+
+  /* Backups & Activity (Concept 1) */
+  .activity-list {
+    display: flex;
+    flex-direction: column;
+  }
+  .activity-row {
+    display: flex;
+    align-items: center;
+    gap: var(--enz-space-4);
+    padding: var(--enz-space-4) var(--enz-space-2);
+    border: 0;
+    border-top: var(--enz-stroke-hairline) solid var(--enz-border);
+    background: transparent;
+    color: var(--enz-text);
+    text-align: left;
+    cursor: pointer;
+    border-radius: var(--enz-radius-md);
+    transition: background var(--enz-motion-fast) ease;
+  }
+  .activity-row:first-child {
+    border-top: 0;
+  }
+  .activity-row:hover {
+    background: var(--enz-overlay-hover);
+  }
+  .act-icon {
+    flex: none;
+    width: 30px;
+    height: 30px;
+    border-radius: var(--enz-radius-full);
+    display: grid;
+    place-items: center;
+  }
+  .act-icon.success {
+    background: var(--enz-success-soft);
+    color: var(--enz-tone-success-fg);
+  }
+  .act-icon.warning {
+    background: var(--enz-warning-soft);
+    color: var(--enz-tone-warning-fg);
+  }
+  .act-icon.error {
+    background: var(--enz-danger-soft);
+    color: var(--enz-tone-error-fg);
+  }
+  .act-icon.info {
+    background: var(--enz-accent-soft);
+    color: var(--enz-accent-ink-on-soft);
+  }
+  .act-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+  }
+  .act-title {
+    font-size: var(--enz-text-body);
+    font-weight: var(--enz-weight-semibold);
+  }
+  .act-detail {
+    font-size: var(--enz-text-footnote);
+    color: var(--enz-text-muted);
+  }
+
+  /* Active Workloads (Concept 4) */
+  .workload-list {
+    display: flex;
+    flex-direction: column;
+  }
+  .wl-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--enz-space-4);
+    padding: var(--enz-space-4) var(--enz-space-2);
+    border-top: var(--enz-stroke-hairline) solid var(--enz-border);
+    border-radius: var(--enz-radius-md);
+  }
+  .wl-row:first-child {
+    border-top: 0;
+    padding-top: var(--enz-space-1);
+  }
+  .wl-row:last-child {
+    padding-bottom: var(--enz-space-1);
+  }
+  .wl-row.clickable {
+    cursor: pointer;
+    transition: background var(--enz-motion-fast) ease;
+  }
+  .wl-row.clickable:hover {
+    background: var(--enz-overlay-hover);
+  }
+  .wl-left {
+    display: flex;
+    align-items: center;
+    gap: var(--enz-space-4);
+    min-width: 0;
+  }
+  .wl-name-wrap {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--enz-space-2);
+    min-width: 0;
+  }
+  .wl-name {
+    font-weight: var(--enz-weight-semibold);
+    font-size: var(--enz-text-body);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .ver-pill {
+    padding: 1px 7px;
+    border-radius: var(--enz-radius-full);
+    background: var(--enz-accent-soft);
+    color: var(--enz-accent-ink-on-soft);
+    font-size: var(--enz-text-label);
+    font-weight: var(--enz-weight-semibold);
+  }
+  .vm-tile {
+    flex: none;
+    width: 32px;
+    height: 32px;
+    border-radius: var(--enz-radius-md);
+    background: var(--enz-background);
+    border: var(--enz-stroke-hairline) solid var(--enz-border);
+    display: grid;
+    place-items: center;
+    color: var(--enz-text-muted);
+  }
+  .vm-tag {
+    font-size: var(--enz-text-footnote);
+    color: var(--enz-text-muted);
+  }
+  .wl-right {
+    display: flex;
+    align-items: center;
+    gap: var(--enz-space-3);
+    flex: none;
+  }
+  .wl-metric {
+    font-size: var(--enz-text-footnote);
+    color: var(--enz-text-muted);
+    white-space: nowrap;
+  }
+  .empty-inline {
+    margin: 0;
+    color: var(--enz-text-muted);
+    font-size: var(--enz-text-body);
+  }
+
+  /* Responsive breakpoints */
+  @media (max-width: 1120px) {
+    .hw-grid,
+    .work-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+  @media (max-width: 720px) {
+    .card {
+      padding: var(--enz-space-6);
+    }
+    .kpi-strip,
+    .kpi-strip.cols-3 {
+      grid-template-columns: 1fr 1fr;
+      gap: var(--enz-space-4);
+    }
+    .wl-row {
+      flex-wrap: wrap;
+    }
+    .wl-right {
+      margin-left: auto;
+    }
+  }
 </style>

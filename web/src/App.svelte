@@ -1,13 +1,14 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { api, setCsrfToken } from "./lib/api/client";
-  import type { Notification } from "./lib/api/generated/Notification";
   import type { Session } from "./lib/api/generated/Session";
   import type { SystemStats } from "./lib/api/generated/SystemStats";
   import { t } from "./lib/i18n";
+  import NotificationBell from "./lib/notifications/NotificationBell.svelte";
   import { AppShell, AuthCard, Button, IconButton, Sidebar, Toasts, showToast, type SidebarGroup } from "./lib/ui";
   import Access from "./lib/settings/Access.svelte";
   import Login from "./pages/Login.svelte";
+  import Notifications from "./pages/Notifications.svelte";
   import Overview from "./pages/Overview.svelte";
   import Setup from "./pages/Setup.svelte";
   import Workspace from "./pages/Workspace.svelte";
@@ -37,7 +38,7 @@
   let stats = $state<SystemStats | null>(null);
   let cpuHistory = $state<number[]>([]);
   let networkHistory = $state<number[]>([]);
-  let notifications = $state<Notification[]>([]);
+  let notifRefresh = $state(0);
   let events: EventSource | null = null;
   // Codes computers are waiting for, newest first.
   let pairings = $state<PendingPairing[]>([]);
@@ -85,7 +86,7 @@
     session = s;
     setCsrfToken(s.csrfToken);
     view = { kind: "app" };
-    api.notifications().then((n) => (notifications = n)).catch(() => {});
+    notifRefresh++;
     events?.close();
     events = new EventSource("/api/v1/events");
     events.addEventListener("stats", (e) => {
@@ -106,10 +107,16 @@
     });
     events.addEventListener("devices", () => devicesVersion++);
     events.addEventListener("notification", (e) => {
-      const n: Notification = JSON.parse((e as MessageEvent).data);
-      notifications = [n, ...notifications];
-      const tone = n.level === "error" ? "error" : n.level;
-      showToast(tone, n.title, n.body);
+      const n = JSON.parse((e as MessageEvent).data) as { level?: string; severity?: string; title?: string; body?: string };
+      notifRefresh++;
+      const tone = n.severity === "critical" || n.level === "error"
+        ? "error"
+        : n.severity === "warning" || n.level === "warning"
+          ? "warning"
+          : n.level === "success"
+            ? "success"
+            : "info";
+      if (n.title) showToast(tone, n.title, n.body ?? "");
     });
   }
 
@@ -122,13 +129,6 @@
       setCsrfToken("");
       view = { kind: "login" };
     }
-  }
-
-  async function markRead() {
-    const newest = notifications[0]?.id;
-    if (newest === undefined) return;
-    await api.markRead(newest);
-    notifications = notifications.map((n) => ({ ...n, read: true }));
   }
 
   const admin = $derived(session?.account.role === "admin");
@@ -147,14 +147,17 @@
 {:else if view.kind === "loading"}
   <p class="center" role="status">{t("loading")}</p>
 {:else if view.kind === "app" && session}
-  <AppShell route={page} flush={page === "shares" || (page === "users" && admin)}>
+  <AppShell route={page} flush={page === "shares" || (page === "users" && admin)} wide={page === "overview" || page === "notifications"}>
     {#snippet sidebar()}<Sidebar title={server || t("app-name")} {groups} bind:selected={page} />{/snippet}
     {#snippet trailing()}
+      <NotificationBell onnavigate={go} refreshSignal={notifRefresh} onchanged={() => notifRefresh++} />
       <span class="account">{session?.account.name}</span>
       <IconButton icon="log-out" label={t("sign-out")} onclick={signOut} />
     {/snippet}
     {#if page === "overview"}
-      <Overview {stats} {cpuHistory} {networkHistory} {notifications} onread={markRead} {admin} onnavigate={go} />
+      <Overview {stats} {cpuHistory} {networkHistory} {admin} onnavigate={go} />
+    {:else if page === "notifications"}
+      <Notifications refreshSignal={notifRefresh} onnavigate={go} onchanged={() => notifRefresh++} />
     {:else if page === "devices"}
       <Devices admin={session.account.role === "admin"} {server} version={devicesVersion} />
     {:else if page === "automation" && admin}
