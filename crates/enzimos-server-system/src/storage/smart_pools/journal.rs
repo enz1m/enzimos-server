@@ -84,6 +84,18 @@ pub(super) struct Journal {
     pub(super) rescue: bool,
 }
 
+#[cfg(test)]
+impl Drop for Journal {
+    fn drop(&mut self) {
+        // A parallel test can fork just before a fixture restart. Its child
+        // keeps the lock until exec unless the fixture owner unlocks it.
+        // Staging journals share the descriptor and must leave the lock alone.
+        if self.mount.is_none() && self.staging.is_none() {
+            self.root.unlock().expect("unlock fixture journal");
+        }
+    }
+}
+
 impl Journal {
     pub fn open(mount: IntentMount) -> Result<Self> {
         Self::open_mode(mount, false)
@@ -680,6 +692,31 @@ fn lock_journal(root: &File, budget: std::time::Duration) -> Result<()> {
             Err(error) => return Err(unavailable(error)),
         }
     }
+}
+
+#[test]
+fn fixture_restart_releases_the_lock_even_with_an_inherited_descriptor() {
+    let dir = tempfile::tempdir().unwrap();
+    let owner = Journal::fixture(dir.path());
+    owner.initialize().unwrap();
+    drop(owner.stage("pool").unwrap());
+    let pending = File::open(dir.path()).unwrap();
+    assert!(matches!(
+        pending.try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+
+    // A duplicate refers to the same open file description as a forked child's fd.
+    let inherited = owner.root.try_clone().unwrap();
+    drop(owner);
+    let restarted = Journal::fixture(dir.path());
+    drop(inherited);
+    assert!(matches!(
+        pending.try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    drop(restarted);
+    pending.try_lock().unwrap();
 }
 
 #[test]
