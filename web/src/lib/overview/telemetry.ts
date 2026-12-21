@@ -223,3 +223,31 @@ export function poolBreakdown(pool: {
   const filled = Math.min(100, 100 * pool.usedBytes / pool.sizeBytes);
   return parts.map((part) => ({ ...part, pct: filled * part.bytes / Math.max(total, pool.usedBytes) }));
 }
+
+export function smartUsage(pools: { inventory?: { usedBytes?: number | null } }[]): number | null {
+  let total: number | null = null;
+  for (const pool of pools) {
+    const used = pool.inventory?.usedBytes;
+    if (used != null) total = (total ?? 0) + used;
+  }
+  return total;
+}
+
+export function watchSmartPools<T extends { activity?: unknown }>(
+  load: () => Promise<T>,
+  update: (data: T | null) => void,
+) {
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout>;
+  async function refresh() {
+    const data = await load().catch(() => null);
+    if (stopped) return;
+    update(data);
+    if (!data || data.activity) timer = setTimeout(refresh, data ? 2000 : 15000);
+  }
+  void refresh();
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+  };
+}

@@ -7,6 +7,8 @@ import {
   sortNotifications,
 } from "../src/lib/notifications/types.ts";
 import {
+  smartUsage,
+  watchSmartPools,
   backupResult,
   poolBreakdown,
   prioritySensor,
@@ -225,4 +227,26 @@ test("a stopped fan outranks a faster healthy fan", () => {
   ];
   assert.equal(prioritySensor(sensors, "fan").value, 0);
   assert.equal(prioritySensor(sensors, "power"), undefined);
+});
+
+test("Smart Pool usage distinguishes missing readings from empty pools", () => {
+  assert.equal(smartUsage([{}, { inventory: { usedBytes: null } }]), null);
+  assert.equal(smartUsage([{ inventory: { usedBytes: 0 } }]), 0);
+  assert.equal(smartUsage([{ inventory: { usedBytes: 7 } }, {}, { inventory: { usedBytes: 9 } }]), 16);
+});
+
+test("busy Smart Pool snapshots are retried until inventory returns", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const busy = { activity: { id: "job" }, pools: [] };
+  const full = { pools: ["home"] };
+  const results = [busy, busy, full];
+  const seen = [];
+  const stop = watchSmartPools(async () => results.shift(), data => seen.push(data));
+  for (let i = 0; i < 4; i++) {
+    await Promise.resolve();
+    await Promise.resolve();
+    t.mock.timers.tick(2000);
+  }
+  stop();
+  assert.deepEqual(seen, [busy, busy, full]);
 });

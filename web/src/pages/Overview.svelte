@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { displayedPoolHealth } from "../lib/storage/pools";
-  import { status as parseSmartPools, writable as smartWritable, type Pool as SmartPool } from "../lib/storage/smart";
+  import { displayedPoolHealth, smartNeedsAttention } from "../lib/storage/pools";
+  import { nameOf, status, type Pool as SmartPool } from "../lib/storage/smart";
+  import { smartUsage, watchSmartPools } from "../lib/overview/telemetry";
   import { onMount } from "svelte";
   import { api, request, type AppSample, type Sensor, type UpsStatus } from "../lib/api/client";
   import type { Disk } from "../lib/api/generated/Disk";
@@ -105,8 +106,9 @@
   let installedUpdates = $state<Record<string, string>>({});
   let diskFailed = $state(false);
   let usageMap = $state<Record<string, { cpu: number; mem: number }>>({});
+  let smartBusy = $state(false);
+  let smartPools = $state<SmartPool[] | null>(null);
   let storage = $state<StorageOverview | null>(null);
-  let smartPools = $state<SmartPool[]>([]);
   let sensors = $state<Sensor[]>([]);
   let ups = $state<UpsStatus | undefined>(undefined);
   let vmsOverview = $state<VmsOverview | null>(null);
@@ -182,7 +184,6 @@
         }).catch(() => (installedUpdates = {}));
       }
       loadStorage().then((s) => (storage = s)).catch(() => {});
-      api.smartPools().then((raw) => (smartPools = parseSmartPools(raw).pools)).catch(() => (smartPools = []));
       void refreshUsage();
       loadSensors().then((s) => (sensors = s)).catch(() => {});
       loadUps().then((u) => (ups = u)).catch(() => {});
@@ -205,6 +206,10 @@
       void fetchHistory(range);
     }
     if (!admin) return;
+    const stopPools = watchSmartPools(async () => status(await api.smartPools()), (data) => {
+      smartBusy = Boolean(data?.activity);
+      if (!smartBusy) smartPools = data?.pools.filter((p) => p.recordState !== "destroyed" || p.job) ?? null;
+    });
     const usageTimer = setInterval(refreshUsage, 15_000);
     const refreshActivity = () => {
       nowTick = Date.now();
@@ -229,6 +234,7 @@
       void fetchHistory(range, true);
     }, 5 * 60_000);
     return () => {
+      stopPools();
       clearInterval(usageTimer);
       clearInterval(sensorTimer);
       clearInterval(diskTimer);
@@ -253,7 +259,8 @@
 
   // Storage totals across unlocked pools.
   const unlockedPools = $derived((storage?.pools ?? []).filter((p) => p.health !== "locked" && !p.locked));
-  const storageUsed = $derived(unlockedPools.reduce((sum, p) => sum + p.usedBytes, 0));
+  const smartUsed = $derived(smartUsage(smartPools ?? []));
+  const storageUsed = $derived(unlockedPools.reduce((sum, p) => sum + p.usedBytes, smartUsed ?? 0));
   const storageSize = $derived(unlockedPools.reduce((sum, p) => sum + p.sizeBytes, 0));
 
   // Chart series & SVG paths.
@@ -525,8 +532,8 @@
           <div class="kpi">
             <span class="kpi-label">{t("overview-kpi-storage")}</span>
             <div class="kpi-val">
-              <strong>{storageSize ? bytes(storageUsed) : "–"}</strong>
-              {#if storageSize}<span class="kpi-sub">/ {bytes(storageSize)}</span>{/if}
+              <strong>{storageSize || smartUsed != null ? bytes(storageUsed) : "–"}</strong>
+              {#if storageSize && !smartPools?.length}<span class="kpi-sub">/ {bytes(storageSize)}</span>{/if}
             </div>
           </div>
         {/if}
@@ -637,25 +644,28 @@
             </button>
           </div>
 
-          {#if (!storage || storage.pools.length === 0) && smartPools.length === 0}
+          {#if smartBusy}<p class="empty-inline">{t("loading")}</p>{/if}
+          {#if !storage?.pools.length && !smartPools?.length && (!storage || !smartPools)}
+            {#if !smartBusy}<p class="empty-inline">—</p>{/if}
+          {:else if !storage?.pools.length && !smartPools?.length}
             <p class="empty-inline">{t("pools-none")}</p>
           {:else}
             <div class="pool-list">
-              {#each smartPools as sp (sp.pool)}
-                {@const ok = smartWritable(sp)}
+              {#each smartPools ?? [] as item (item.pool)}
+                {@const attention = smartNeedsAttention(item)}
                 <div class="pool-item">
                   <div class="pool-top">
                     <div class="pool-id">
-                      <span class="pool-icon">
-                        <Icon name="layers" size={15} />
-                      </span>
-                      <span class="pool-name">{sp.inventory?.name ?? sp.decision?.review?.confirm ?? sp.pool}</span>
+                      <Icon name="layers" size={15} />
+                      <span class="pool-name">{nameOf(item)}</span>
+                      <span class="pool-layout">{t("ui-smart-pool-smart-pool")}</span>
                     </div>
-                    <Badge tone={ok ? "success" : "warning"}>{ok ? t("health-healthy") : t("overview-smart-pool-attention")}</Badge>
+                    <div class="pool-right">
+                      {#if item.inventory?.usedBytes != null}<strong>{bytes(item.inventory.usedBytes)}</strong>{/if}
+                      <Badge tone={attention ? "warning" : "success"}>{t(attention ? "health-attention" : "health-pool-online")}</Badge>
+                    </div>
                   </div>
-                  {#if !ok && sp.recovery.reason}
-                    <p class="empty-inline">{sp.recovery.reason}</p>
-                  {/if}
+                  {#if attention && item.recovery.reason}<p class="empty-inline">{item.recovery.reason}</p>{/if}
                 </div>
               {/each}
               {#each storage?.pools ?? [] as pool (pool.name)}
