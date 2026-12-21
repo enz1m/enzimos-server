@@ -27,6 +27,7 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
   let runs = $state<Run[]>([]);
   let busy = $state(false);
   let error = $state("");
+  let terminalError = $state("");
   let code = $state("");
   let pending = $state("");
   let challenge = $state("");
@@ -69,6 +70,7 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
     if (busy) return;
     busy = true;
     error = "";
+    terminalError = "";
     try {
       const res = await api.automation<{id:string;selected?:string}>({
         action, id: runId ?? saved?.id ?? "", generation:saved?.generation ?? "",
@@ -80,11 +82,15 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
       else if (action === "delete") {select(); await refresh();}
       else if (action === "run" || action === "stop") await history();
       else await refresh(res.selected);
-    } catch (e) { pending = ""; error = describe(e) || t("ui-automation-request-failed"); }
+    } catch (e) { pending = ""; const msg = describe(e) || t("ui-automation-request-failed"); if (action === "terminal-open") terminalError = msg; else error = msg; }
     finally { code = ""; busy = false; }
   }
   async function review(action:string) {
-    code = error = "";
+    code = error = terminalError = "";
+    if (action === "terminal-open" && terminalMode === "root" && !library.enabled) {
+      terminalError = t("ui-automation-full-access-is-off-press-alt");
+      return;
+    }
     pending = action;
     challenge = "";
     if (!needsCode) return;
@@ -94,7 +100,9 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
       challenge = result.challenge;
     } catch (e) {
       pending = "";
-      error = e instanceof Error ? e.message : t("ui-automation-cannot-request-approval");
+      const msg = describe(e) || t("ui-automation-cannot-request-approval");
+      if (action === "terminal-open") terminalError = msg;
+      else error = msg;
     } finally { busy = false; }
   }
 </script>
@@ -127,10 +135,15 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
   <Section title={t("ui-automation-terminal")}>
     <Row icon="monitor" title={t("ui-automation-interactive-bash")} subtitle={t("ui-automation-no-transcripts-closes-after-10-minutes")}>
       {#snippet trailing()}
-      <select aria-label={t("ui-automation-terminal-mode")} disabled={!!pending || busy} bind:value={terminalMode}><option value="sandbox">{t("ui-automation-sandbox")}</option><option value="root" disabled={!library.enabled}>{t("ui-automation-full-access-root")}</option></select>
+      <select aria-label={t("ui-automation-terminal-mode")} disabled={!!pending || busy} bind:value={terminalMode} onchange={() => (terminalError = "")}><option value="sandbox">{t("ui-automation-sandbox")}</option><option value="root">{t("ui-automation-full-access-root")}</option></select>
       <Button disabled={busy || !!pending} onclick={() => terminalMode === "root" ? review("terminal-open") : act("terminal-open")}>{t("ui-automation-open-terminal")}</Button>
       {/snippet}
     </Row>
+    {#if terminalMode === "root" && !library.enabled}
+      <p class="terminal-note" role="alert">{t("ui-automation-full-access-is-off-press-alt")}</p>
+    {:else if terminalError}
+      <p class="terminal-note" role="alert">{terminalError}</p>
+    {/if}
   </Section>
 {/if}
 <Section title={t("ui-automation-scripts")} description={library.enabled ? t("ui-automation-full-access-is-available-new-scripts") : t("ui-automation-full-access-is-off-press-alt")}>
@@ -190,5 +203,6 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
   small {color:var(--enz-text-muted)}
   [role=alert], .field-error {color:var(--enz-error)}
   input[aria-invalid="true"] {border-color:var(--enz-error)}
+  .terminal-note {margin:0;padding:0 var(--enz-space-7) var(--enz-space-5)}
   summary {cursor:pointer}
 </style>
