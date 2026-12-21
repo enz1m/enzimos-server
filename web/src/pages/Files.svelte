@@ -4,11 +4,12 @@
   // every step against the person's access to the share.
   import { onMount, untrack } from "svelte";
   import { api as serverApi, files as liveFiles, type FileEntry, type FileListing, type FileShare, type FileSnapshot } from "../lib/api/client";
+  import { matchingEntries } from "../lib/files/filter";
   import { dropped, picked, transfer } from "../lib/files/transfers";
   import { describe } from "../lib/errors";
   import { bytes, relativeTime } from "../lib/format";
   import { t } from "../lib/i18n";
-  import { Button, Dialog, Icon, PageHeader, Row, Section, Select, TextField, showToast } from "../lib/ui";
+  import { Button, Dialog, Icon, PageHeader, Row, Section, SearchField, Select, TextField, showToast } from "../lib/ui";
 
   type FilesApi = typeof liveFiles;
   let { api = liveFiles, preview: initialPreview, initialShare, initialSnapshot }: { api?: FilesApi; preview?: string; initialShare?: string; initialSnapshot?: FileSnapshot } = $props();
@@ -18,6 +19,8 @@
   let path = $state("");
   let snapshot = $state<FileSnapshot | null>(null);
   let listing = $state<FileListing | null>(null);
+  let query = $state("");
+  const visible = $derived(matchingEntries(listing?.entries ?? [], query));
   let selected = $state<string[]>([]);
   let error = $state("");
   const current = $derived(shares?.find((s) => s.name === share));
@@ -89,6 +92,7 @@
 
   function open(nextShare: string, nextPath: string) {
     if (nextShare !== share) snapshot = null;
+    query = "";
     share = nextShare;
     path = nextPath;
     load();
@@ -118,7 +122,7 @@
     a.click();
   }
   const toggle = (name: string) => (selected = selected.includes(name) ? selected.filter((n) => n !== name) : [...selected, name]);
-  const allSelected = $derived(!!listing && listing.entries.length > 0 && selected.length === listing.entries.length);
+  const allSelected = $derived(visible.length > 0 && selected.length === visible.length);
 
   // Preview.
   let previewing = $state<FileEntry | null>(null);
@@ -376,20 +380,24 @@
     </Section>
   {/if}
 
+  <SearchField placeholder="Filter this folder…" bind:value={() => query, (value) => { query = value; selected = []; }} />
+
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="list" class:dragging ondragover={(e) => { e.preventDefault(); dragging = writable && !uploading; }} ondragleave={() => (dragging = false)} ondrop={drop}>
     {#if error}
       <p class="error" role="alert">{error}</p>
     {:else if !listing}
       <p class="muted">{t("loading")}</p>
+    {:else if query.trim() && !visible.length}
+      <p class="muted" role="status">{listing.next ? t("loading") : "No matching files or folders."}</p>
     {:else if listing.entries.length === 0}
       <p class="muted">{writable ? t("files-empty-writable") : t("files-empty")}</p>
     {:else}
       <div class="head" role="row">
-        <input type="checkbox" aria-label={t("files-select-all")} checked={allSelected} onchange={() => (selected = allSelected ? [] : listing!.entries.map((e) => e.name))} />
+        <input type="checkbox" aria-label={t("files-select-all")} checked={allSelected} onchange={() => (selected = allSelected ? [] : visible.map((e) => e.name))} />
         <span>{t("files-name")}</span><span class="right">{t("files-size")}</span><span class="right">{t("files-modified")}</span>
       </div>
-      {#each listing.entries as entry (entry.name)}
+      {#each visible as entry (entry.name)}
         <div class="entry" class:on={selected.includes(entry.name)} role="row">
           <input type="checkbox" aria-label={t("files-select", { name: entry.name })} checked={selected.includes(entry.name)} onchange={() => toggle(entry.name)} />
           <button type="button" class="name" ondblclick={() => activate(entry)} onclick={() => (entry.kind === "folder" || kindOf(entry) !== "file" ? activate(entry) : toggle(entry.name))}>
