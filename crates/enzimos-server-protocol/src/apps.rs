@@ -88,6 +88,10 @@ pub struct AppDetails {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coral_available: Option<bool>,
+    /// Pools that already hold a preserved dataset for this app from an earlier removal.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing_data_pools: Option<Vec<String>>,
     /// How many screenshots `/api/v1/apps/{id}/screenshots/{n}` has.
     #[serde(default)]
     pub screenshots: u32,

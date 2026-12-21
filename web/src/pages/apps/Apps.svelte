@@ -430,6 +430,9 @@
   let gpu = $state(false);
   let coral = $state(false);
   let lanAddress = $state("");
+  let existingData = $state<"reuse" | "fresh">("reuse");
+  let confirmFresh = $state(false);
+  const hasExistingData = $derived(Boolean(details?.existingDataPools?.includes(pool)));
   let installDraft = $state<AdvancedDraft>(emptyAdvancedDraft());
   let viewing = $state<number | null>(null);
   let viewerOpen = $state(false);
@@ -491,6 +494,8 @@
     gpu = details?.permissions.gpu === "required" && !!details?.gpuAvailable;
     coral = details?.permissions.coral === "required" && !!details?.coralAvailable;
     lanAddress = "";
+    existingData = "reuse";
+    confirmFresh = false;
     installDraft = emptyAdvancedDraft();
     if (expandAdvanced) {
       installDraft.envRows = [{ key: "TZ", value: "Europe/Dublin" }];
@@ -502,6 +507,7 @@
 
   function installRequest() {
     if (!chosen || !pool || shareStorage.some((s) => !shareChoice[s.key]) || !installValidation.valid) return null;
+    if (hasExistingData && existingData === "fresh" && !confirmFresh) return null;
     const lan = lanAddress.trim();
     const existingNames = new Set(storage.shares.map((s) => s.name.toLowerCase()));
     const neededCreates = new Set<string>();
@@ -524,6 +530,7 @@
         gpu,
         coral,
         ...(lan ? { lanAddress: lan } : {}),
+        ...(hasExistingData ? { existingData } : {}),
         ...(Object.keys(adv).length ? { advanced: adv } : {}),
       },
     };
@@ -1339,6 +1346,25 @@
           </div>
           <div class="field-control">
             <span class="pool-summary mono">{targets[0].label}</span>
+          </div>
+        {/if}
+
+        {#if hasExistingData}
+          <label class="field-label" for="install-existing-data">
+            <span>{t("apps-existing-data-label")}</span>
+            <span class="hint">{t("apps-existing-data-hint")}</span>
+          </label>
+          <div class="field-control">
+            <select id="install-existing-data" class="grid-input" bind:value={existingData} onchange={() => (confirmFresh = false)}>
+              <option value="reuse">{t("apps-existing-data-reuse")}</option>
+              <option value="fresh">{t("apps-existing-data-fresh")}</option>
+            </select>
+            {#if existingData === "fresh"}
+              <label class="existing-confirm">
+                <input type="checkbox" bind:checked={confirmFresh} />
+                <span>{t("apps-existing-data-fresh-confirm")}</span>
+              </label>
+            {/if}
           </div>
         {/if}
 
@@ -2301,4 +2327,5 @@
       gap: 4px;
     }
   }
+  .existing-confirm { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: var(--enz-text-footnote); color: var(--enz-error); }
 </style>

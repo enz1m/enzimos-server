@@ -1101,6 +1101,16 @@ impl Query for DetailsQuery {
             web_port: app.web.as_ref().map(|w| w.port),
             gpu_available: gpu_available(),
             coral_available: Some(!detect_coral_devices().is_empty()),
+            existing_data_pools: Some(
+                self.0
+                    .storage
+                    .workloads()
+                    .pools
+                    .iter()
+                    .filter(|p| Path::new(&format!("{POOL_ROOT}/{}/app-{}", p.name, app.id)).exists())
+                    .map(|p| p.name.clone())
+                    .collect(),
+            ),
             default_image: primary_image,
             nvidia_available: Some(nvidia_available()),
             allowed_capabilities: Some(
@@ -1480,7 +1490,15 @@ impl Provider for AppInstall {
             "hostNetwork": app.network.host.as_ref().map(|h| &h.reason),
             "vpnTunnel": app.network.vpn_tunnel.as_ref().map(|v| &v.reason),
             "ai": app.integrations.ai,
-            "stepIds": ["app-dataset", "app-pull", "app-start", "app-health"],
+            "existingData": if Path::new(&placement.data_path).exists() {
+                json!(parse_existing_data_mode(params))
+            } else {
+                Value::Null
+            },
+            "stepIds": install_step_ids(
+                Path::new(&placement.data_path).exists(),
+                parse_existing_data_mode(params),
+            ),
         }))
     }
 
@@ -1491,6 +1509,23 @@ impl Provider for AppInstall {
                 .await
                 .map_err(|e| Refusal("internal", e.to_string()))?
         })
+    }
+}
+
+fn parse_existing_data_mode(params: &Value) -> &'static str {
+    match params["existingData"].as_str() {
+        Some("fresh") => "fresh",
+        _ => "reuse",
+    }
+}
+
+fn install_step_ids(has_existing: bool, mode: &str) -> Vec<&'static str> {
+    if !has_existing {
+        vec!["app-dataset", "app-pull", "app-start", "app-health"]
+    } else if mode == "fresh" {
+        vec!["app-reset-data", "app-dataset", "app-pull", "app-start", "app-health"]
+    } else {
+        vec!["app-reuse-data", "app-pull", "app-start", "app-health"]
     }
 }
 
@@ -1801,18 +1836,38 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
         update_policy: AppUpdatePolicy::default(),
         advanced,
     };
-    progress("app-dataset");
-    create_dataset(apps, pool, &installed.dataset, &installed.data_path)?;
+    let existing_mode = plan["existingData"].as_str();
+    let reused_existing = existing_mode == Some("reuse") && Path::new(&installed.data_path).exists();
+    if reused_existing {
+        progress("app-reuse-data");
+        let _ = apps.storage.update_durable(|s| {
+            if let Some(p) = s.pools.iter_mut().find(|p| p.name == pool)
+                && !p.datasets.iter().any(|d| d == &installed.dataset)
+            {
+                p.datasets.push(installed.dataset.clone());
+            }
+            Ok(())
+        });
+    } else {
+        if existing_mode == Some("fresh") && Path::new(&installed.data_path).exists() {
+            progress("app-reset-data");
+            remove_dataset(apps, pool, &installed.dataset, &installed.data_path);
+        }
+        progress("app-dataset");
+        create_dataset(apps, pool, &installed.dataset, &installed.data_path)?;
+    }
     let undo = |apps: &Apps, installed: &Installed| {
         let file = apps.compose_file(&installed.id);
         runtime::cleanup_project(&installed.id, &file);
         let _ = std::fs::remove_dir_all(apps.dir(&installed.id));
-        remove_dataset(
-            apps,
-            &installed.pool,
-            &installed.dataset,
-            &installed.data_path,
-        );
+        if !reused_existing {
+            remove_dataset(
+                apps,
+                &installed.pool,
+                &installed.dataset,
+                &installed.data_path,
+            );
+        }
     };
     let outcome = (|| {
         let uid = ids(APPS_USER, false)
@@ -3334,6 +3389,24 @@ mod tests {
         assert!(check_restored_overrides(&app, &backed).is_err());
         backed.memory_mb = Some(65_536);
         assert!(check_restored_overrides(&app, &backed).is_ok());
+    }
+
+    #[test]
+    fn reinstall_existing_data_modes_select_expected_steps() {
+        assert_eq!(
+            install_step_ids(false, "reuse"),
+            vec!["app-dataset", "app-pull", "app-start", "app-health"]
+        );
+        assert_eq!(
+            install_step_ids(true, "reuse"),
+            vec!["app-reuse-data", "app-pull", "app-start", "app-health"]
+        );
+        assert_eq!(
+            install_step_ids(true, "fresh"),
+            vec!["app-reset-data", "app-dataset", "app-pull", "app-start", "app-health"]
+        );
+        assert_eq!(parse_existing_data_mode(&json!({})), "reuse");
+        assert_eq!(parse_existing_data_mode(&json!({"existingData": "fresh"})), "fresh");
     }
 
     #[test]

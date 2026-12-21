@@ -16,7 +16,7 @@ gpuAvailable: boolean,
 /**
  * The server has a Google Coral USB or PCIe TPU attached.
  */
-coralAvailable?: boolean, 
+coralAvailable?: boolean, existingDataPools?: Array<string>, 
 /**
  * How many screenshots `/api/v1/apps/{id}/screenshots/{n}` has.
  */
