@@ -116,13 +116,14 @@
 
   async function run(op: Operation) {
     if(invalidated||recorded!==guard)return;
+    const doneMessage = done;
     reconnecting = "";
     stage = { kind: "running", step: "" };
     try {
       const result = await submitAndFollow(op);
       if (result.state === "completed") {
         open = false;
-        showToast("success", done);
+        showToast("success", doneMessage);
         ondone?.(result);
         return;
       }
