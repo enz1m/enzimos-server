@@ -65,8 +65,8 @@ stat-network-detail = ↑ { $up }/dtk terkirim
 stat-uptime = Berlari untuk
 stat-storage = Penyimpanan
 stat-storage-detail = { $used } dari { $size } masuk{ $count ->
-    [one]satu kolam
-   *[other]{ $count } kolam
+    [one]satu pool
+   *[other]{ $count } pool
 }
 stat-storage-none = Belum ada pool
 overview-apps = Aplikasi
@@ -2743,7 +2743,7 @@ ui-automation-each-code-works-once-wait-for = Setiap kode hanya berfungsi sekali
 ui-automation-confirm = Konfirmasi
 ui-automation-terminal = Terminal
 ui-automation-interactive-bash = Bash Interaktif
-ui-automation-no-transcripts-closes-after-10-minutes = Tidak ada transkripsi. tutup setelah 10 menit tanpa masukan atau satu jam total.
+ui-automation-no-transcripts-closes-after-10-minutes = Tidak ada transkripsi. Tutup setelah 10 menit tanpa masukan atau satu jam total.
 ui-automation-terminal-mode = Mod terminal
 ui-automation-scripts = Skrip
 ui-automation-full-access-is-available-new-scripts = Akses penuh tersedia. Skrip baru menggunakan Sandbox.
