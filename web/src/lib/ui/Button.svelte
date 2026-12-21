@@ -64,4 +64,7 @@
   .lg { height: var(--enz-control-height); padding: 0 var(--enz-space-8); }
   .destructive { color: var(--enz-destructive-ink-on-button); }
   .button:disabled { opacity: var(--enz-opacity-disabled); cursor: default; pointer-events: none; }
+  @media (pointer: coarse), (max-width: 720px) {
+    .button { min-height: 36px; }
+  }
 </style>

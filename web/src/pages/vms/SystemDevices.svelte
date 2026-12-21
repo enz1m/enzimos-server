@@ -279,4 +279,8 @@
   .advanced summary { cursor: pointer; width: fit-content; color: var(--enz-text-muted); font-weight: var(--enz-weight-semibold); padding: var(--enz-space-2); border-radius: var(--enz-shape-row); }
   .advanced summary:focus-visible { outline: var(--enz-stroke-focus-ring) solid var(--enz-focus-ring); }
   .advanced[open] summary { margin-bottom: var(--enz-space-5); }
+  .vm-check input[type="checkbox"] { width: 18px; height: 18px; flex: none; }
+  @media (pointer: coarse), (max-width: 720px) {
+    .vm-check input[type="checkbox"] { width: 24px; height: 24px; }
+  }
 </style>

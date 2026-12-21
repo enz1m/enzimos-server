@@ -45,4 +45,7 @@
   .invalid input { border-color: var(--enz-error); }
   .error { font-size: var(--enz-text-footnote); color: var(--enz-error); }
   .hint { font-size: var(--enz-text-footnote); color: var(--enz-text-muted); }
+  @media (pointer: coarse), (max-width: 720px) {
+    input { min-height: 36px; }
+  }
 </style>
