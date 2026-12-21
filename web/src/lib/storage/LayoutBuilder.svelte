@@ -22,6 +22,7 @@
     type LayoutPolicySpec,
     type LayoutPreviewResult,
     type PresetKey,
+    formatInitialAllocation,
   } from "./layout";
 
   let {
@@ -860,9 +861,7 @@
           {#if (showInitialSize || automatic) && parsedSizeGib != null && parsedSizeGib >= 1}
             <p class="muted">
               <strong>Initial allocation:</strong>
-              {policy.recipe.kind === "parity"
-                ? `${parsedSizeGib} GiB per disk · ${parsedSizeGib * Math.max(1, preview.participatingMembers.length - 1)} GiB before filesystem and integrity overhead`
-                : `${parsedSizeGib} GiB on 1 disk`}
+              {formatInitialAllocation(policy.recipe, parsedSizeGib, preview.participatingMembers.length)}
             </p>
           {/if}
           {#if policy.recipe.kind === "parity"}

@@ -1,0 +1,22 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { formatInitialAllocation } from "../src/lib/storage/layout.ts";
+
+describe("formatInitialAllocation", () => {
+  it("reports the participating disk count for FastMirror", () => {
+    assert.equal(
+      formatInitialAllocation({ kind: "fastMirror", ssd_side: ["a"], hdd_side: ["b"] }, 91, 2),
+      "91 GiB on 2 disks",
+    );
+  });
+
+  it("reports single disk for single recipe and multi-disk for copies, stripe, and parity", () => {
+    assert.equal(formatInitialAllocation({ kind: "single" }, 50, 1), "50 GiB on 1 disk");
+    assert.equal(formatInitialAllocation({ kind: "copies", n: 2 }, 100, 2), "100 GiB on 2 disks");
+    assert.equal(formatInitialAllocation({ kind: "stripe" }, 200, 3), "200 GiB across 3 disks");
+    assert.equal(
+      formatInitialAllocation({ kind: "parity", p: 1 }, 100, 4),
+      "100 GiB per disk · 300 GiB before filesystem and integrity overhead",
+    );
+  });
+});

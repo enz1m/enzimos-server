@@ -808,3 +808,22 @@ export function parityFolderAllocation(existing: boolean, automatic: boolean, av
   if (existing) return {};
   return size ? { memberBytes: size } : null;
 }
+
+/** Formats the initial allocation summary for the folder creation review step. */
+export function formatInitialAllocation(
+  recipe: RecipeSpec,
+  sizeGib: number,
+  diskCount: number,
+): string {
+  const count = Math.max(1, diskCount);
+  if (recipe.kind === "parity") {
+    return `${sizeGib} GiB per disk · ${sizeGib * Math.max(1, count - 1)} GiB before filesystem and integrity overhead`;
+  }
+  if (recipe.kind === "single") {
+    return `${sizeGib} GiB on 1 disk`;
+  }
+  if (recipe.kind === "stripe") {
+    return `${sizeGib} GiB across ${count} disk${count === 1 ? "" : "s"}`;
+  }
+  return `${sizeGib} GiB on ${count} disk${count === 1 ? "" : "s"}`;
+}
