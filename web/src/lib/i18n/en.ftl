@@ -4016,3 +4016,4 @@ apps-delete-data-hint = { $dataset } and its files will be permanently deleted.
 not-found-title = Page not found
 not-found-description = This address does not match a page on this server.
 not-found-action = Go to Overview
+error-channel-unreachable = Could not reach the update channel. Check your internet connection or try again later.

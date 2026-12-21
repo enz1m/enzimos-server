@@ -10,6 +10,7 @@ const KNOWN = new Set([
   "forbidden",
   "already-set-up",
   "unreachable",
+  "channel-unreachable",
 ]);
 
 /** A sentence for the person, from an API failure or anything else thrown. */
@@ -31,5 +32,6 @@ export function describeOperationError(error: string | undefined, result?: unkno
   if (typeof detail === "string" && detail.trim()) return detail.trim();
   if (!error) return t("error-generic", { code: "unknown" });
   const [code, ...rest] = error.split(": ");
+  if (KNOWN.has(code)) return t(`error-${code}`);
   return rest.length ? rest.join(": ") : t("error-generic", { code });
 }

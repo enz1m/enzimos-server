@@ -3985,3 +3985,4 @@ apps-delete-data-hint = { $dataset } এবং এর ফাইলগুলো �
 not-found-title = পৃষ্ঠা পাওয়া যায়নি
 not-found-description = এই ঠিকানাটি এই সার্ভারের কোনো পৃষ্ঠার সাথে মেলে না।
 not-found-action = সারসংক্ষেপে যান
+error-channel-unreachable = আপডেট চ্যানেলে সংযোগ করা যায়নি। আপনার ইন্টারনেট সংযোগ পরীক্ষা করুন বা পরে আবার চেষ্টা করুন।

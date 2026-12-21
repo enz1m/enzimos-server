@@ -3985,3 +3985,4 @@ apps-delete-data-hint = { $dataset } dan berkasnya akan dihapus permanen.
 not-found-title = Halaman tidak ditemukan
 not-found-description = Alamat ini tidak cocok dengan halaman mana pun di server ini.
 not-found-action = Buka Ringkasan
+error-channel-unreachable = Tidak dapat menjangkau saluran pembaruan. Periksa koneksi internet Anda atau coba lagi nanti.

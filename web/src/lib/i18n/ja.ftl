@@ -3985,3 +3985,4 @@ apps-delete-data-hint = { $dataset } とそのファイルは完全に削除さ�
 not-found-title = ページが見つかりません
 not-found-description = このアドレスはこのサーバー上のページと一致しません。
 not-found-action = 概要へ移動
+error-channel-unreachable = 更新チャンネルに接続できませんでした。インターネット接続を確認するか、後でもう一度お試しください。

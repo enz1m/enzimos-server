@@ -3985,3 +3985,4 @@ apps-delete-data-hint = { $dataset } 及其文件将被永久删除。
 not-found-title = 未找到页面
 not-found-description = 此地址不对应此服务器上的任何页面。
 not-found-action = 前往概览
+error-channel-unreachable = 无法连接到更新通道。请检查网络连接或稍后再试。

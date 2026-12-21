@@ -3985,3 +3985,4 @@ apps-delete-data-hint = { $dataset } और उसकी फ़ाइलें �
 not-found-title = पृष्ठ नहीं मिला
 not-found-description = यह पता इस सर्वर के किसी पृष्ठ से मेल नहीं खाता।
 not-found-action = अवलोकन पर जाएं
+error-channel-unreachable = अपडेट चैनल तक नहीं पहुँचा जा सका। अपना इंटरनेट कनेक्शन जाँचें या बाद में पुनः प्रयास करें।
