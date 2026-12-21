@@ -306,6 +306,7 @@ pub async fn route(State(state): State<AppState>, request: Request, next: Next) 
                     || matches!(name, "localhost" | "127.0.0.1" | "::1")
                     || name.eq_ignore_ascii_case(&state.name())
                     || name.eq_ignore_ascii_case(&state.reach().0)
+                    || is_local_interface_ip(name)
             };
             // Pinned clients can use localhost SNI with a configured public Host.
             if !dashboard(&host) || !sni.is_none_or(dashboard) {
@@ -490,5 +491,81 @@ mod tests {
         );
         assert_eq!(host_of("http://tower.local:8096"), None);
         assert_eq!(host_of("https://example.com"), None);
+    }
+}
+
+const INTERFACE_CACHE_TTL: Duration = Duration::from_secs(5);
+const INTERFACE_MISS_REFRESH: Duration = Duration::from_secs(1);
+
+fn collect_interface_ips(interfaces: impl IntoIterator<Item = (String, IpAddr)>) -> std::collections::HashSet<IpAddr> {
+    interfaces
+        .into_iter()
+        .filter(|(name, ip)| !crate::tls::is_virtual_bridge(name) && !ip.is_unspecified())
+        .map(|(_, ip)| ip.to_canonical())
+        .collect()
+}
+
+fn current_interface_ips() -> std::collections::HashSet<IpAddr> {
+    collect_interface_ips(
+        if_addrs::get_if_addrs()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|i| { let ip = i.ip(); (i.name, ip) }),
+    )
+}
+
+fn parse_host_ip(host: &str) -> Option<IpAddr> {
+    let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
+    trimmed.parse::<IpAddr>().ok().map(|ip| ip.to_canonical())
+}
+
+/// Returns whether `host` is an IP address currently assigned to any non-virtual
+/// local network interface, refreshing automatically when addresses change.
+pub(crate) fn is_local_interface_ip(host: &str) -> bool {
+    let Some(ip) = parse_host_ip(host) else {
+        return false;
+    };
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<(std::time::Instant, std::collections::HashSet<IpAddr>)>> = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new((std::time::Instant::now(), current_interface_ips())));
+    let mut guard = cache.lock().expect("interface ip cache lock");
+    let age = guard.0.elapsed();
+    if age < INTERFACE_CACHE_TTL && guard.1.contains(&ip) {
+        return true;
+    }
+    if age >= INTERFACE_MISS_REFRESH {
+        guard.1 = current_interface_ips();
+        guard.0 = std::time::Instant::now();
+    }
+    guard.1.contains(&ip)
+}
+
+#[cfg(test)]
+mod interface_allowlist_tests {
+    use super::*;
+
+    #[test]
+    fn collects_secondary_nic_ips_and_excludes_virtual_bridges_and_unspecified() {
+        let ips = collect_interface_ips([
+            ("enp0s3".into(), "10.0.2.15".parse().unwrap()),
+            ("enp0s4u3".into(), "192.168.77.2".parse().unwrap()),
+            ("docker0".into(), "172.17.0.1".parse().unwrap()),
+            ("virbr0".into(), "192.168.122.1".parse().unwrap()),
+            ("eth1".into(), "0.0.0.0".parse().unwrap()),
+            ("eth2".into(), "fd00::77".parse().unwrap()),
+        ]);
+        assert!(ips.contains(&"10.0.2.15".parse::<IpAddr>().unwrap()));
+        assert!(ips.contains(&"192.168.77.2".parse::<IpAddr>().unwrap()));
+        assert!(ips.contains(&"fd00::77".parse::<IpAddr>().unwrap()));
+        assert!(!ips.contains(&"172.17.0.1".parse::<IpAddr>().unwrap()));
+        assert!(!ips.contains(&"192.168.122.1".parse::<IpAddr>().unwrap()));
+        assert!(!ips.contains(&"0.0.0.0".parse::<IpAddr>().unwrap()));
+    }
+
+    #[test]
+    fn local_loopback_is_accepted_and_foreign_ip_is_rejected() {
+        assert!(is_local_interface_ip("127.0.0.1"));
+        assert!(!is_local_interface_ip("203.0.113.99"));
+        assert!(!is_local_interface_ip("evil.example.com"));
+        assert_eq!(parse_host_ip("[fd00::77]"), Some("fd00::77".parse().unwrap()));
     }
 }
