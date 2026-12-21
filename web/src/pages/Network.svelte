@@ -1701,7 +1701,7 @@
     border: 0;
     background: transparent;
     padding: 0;
-    color: var(--enz-accent);
+    color: var(--enz-accent-ink-on-soft);
     font: inherit;
     font-size: var(--enz-text-label);
     font-weight: var(--enz-weight-medium);
