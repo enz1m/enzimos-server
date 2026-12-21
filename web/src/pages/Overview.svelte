@@ -112,6 +112,11 @@
   let updateStatus = $state<UpdateStatus | null>(null);
   let cloudLastRun = $state<ReturnType<typeof backupResult>>(null);
   let recentActivity = $state<ActivityEntry[]>([]);
+  let nowTick = $state(Date.now());
+  function fmtRelative(at: number): string {
+    void nowTick;
+    return relativeTime(at);
+  }
 
   async function fetchHistory(w: HistoryRange, force = false) {
     const cached = historyCache.get(w);
@@ -200,9 +205,21 @@
     }
     if (!admin) return;
     const usageTimer = setInterval(refreshUsage, 15_000);
+    const refreshActivity = () => {
+      nowTick = Date.now();
+      if (!activityOverride) {
+        loadCloudStatus()
+          .then((status) => (cloudLastRun = backupResult(status)))
+          .catch(() => (cloudLastRun = null));
+        loadActivity()
+          .then((rows) => (recentActivity = Array.isArray(rows) ? rows.slice(0, 3) : []))
+          .catch(() => {});
+      }
+    };
     const sensorTimer = setInterval(() => {
       loadSensors().then((s) => (sensors = s)).catch(() => {});
       loadUps().then((u) => (ups = u)).catch(() => {});
+      refreshActivity();
     }, 60_000);
     const diskTimer = setInterval(() => {
       void refreshDisks();
@@ -268,7 +285,7 @@
     if (!check) return "";
     if (check.running) return t("overview-pool-scrub-running");
     if (check.lastFinished) {
-      const when = relativeTime(check.lastFinished);
+      const when = fmtRelative(check.lastFinished);
       if (check.lastResult === "failed") return t("overview-pool-scrub-failed", { when });
       return t("overview-pool-scrub-ok", { when });
     }
@@ -291,7 +308,7 @@
         icon: cloudLastRun.ok ? "upload" : "triangle-alert",
         tone: cloudLastRun.ok ? "success" : "warning",
         title: cloudLastRun.ok ? t("overview-activity-cloud-ok") : t("overview-activity-cloud-failed"),
-        detail: cloudLastRun.at == null ? "" : relativeTime(cloudLastRun.at),
+        detail: cloudLastRun.at == null ? "" : fmtRelative(cloudLastRun.at),
         route: "snapshots",
       });
     }
@@ -333,7 +350,7 @@
           icon: ok ? "history" : "triangle-alert",
           tone: ok ? "info" : "warning",
           title: entry.action.replace(/[-_]/g, " "),
-          detail: [entry.actor, relativeTime(entry.at)].filter(Boolean).join(" · "),
+          detail: [entry.actor, fmtRelative(entry.at)].filter(Boolean).join(" · "),
           route: "notifications",
         });
       }
