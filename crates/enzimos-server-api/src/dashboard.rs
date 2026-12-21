@@ -1554,6 +1554,7 @@ pub fn spawn_background(state: AppState) {
     crate::replication::spawn(state.clone());
     crate::alerts::spawn_summary(state.clone());
     spawn_ups_watch(state.clone());
+    spawn_automation_watch(state.clone());
     crate::sensors::spawn(state.clone());
     // A finished burn-in is told within a minute.
     let burn_in_state = state.clone();
@@ -1921,5 +1922,161 @@ mod tests {
 
         let destroyed = json!({"pool": "pool-1", "recordState": "destroyed"});
         assert!(assess_smart_pool(&destroyed).is_none());
+    }
+}
+
+const AUTOMATION_REPEAT_THRESHOLD: u64 = 5;
+const AUTOMATION_REPEAT_COOLDOWN_SECS: i64 = 3600;
+
+#[derive(Default)]
+struct ScriptFailureState {
+    notified_first: bool,
+    last_notified_at: i64,
+    last_notified_run_id: String,
+}
+
+#[derive(Default)]
+struct AutomationFailureTracker {
+    scripts: std::collections::HashMap<String, ScriptFailureState>,
+}
+
+enum AutomationAlert {
+    Clear,
+    Notify(NotificationLevel, String, String),
+}
+
+impl AutomationFailureTracker {
+    fn observe(
+        &mut self,
+        id: &str,
+        name: &str,
+        consecutive: u64,
+        latest_run_id: Option<&str>,
+        latest_status: Option<&str>,
+        now: i64,
+    ) -> Option<AutomationAlert> {
+        if consecutive == 0 {
+            if self.scripts.remove(id).is_some() {
+                return Some(AutomationAlert::Clear);
+            }
+            return None;
+        }
+        let run_id = latest_run_id?;
+        let status = latest_status.unwrap_or("failed");
+        let entry = self.scripts.entry(id.to_owned()).or_default();
+        if entry.last_notified_run_id == run_id {
+            return None;
+        }
+        if !entry.notified_first {
+            entry.notified_first = true;
+            entry.last_notified_at = now;
+            entry.last_notified_run_id = run_id.to_owned();
+            return Some(AutomationAlert::Notify(
+                NotificationLevel::Warning,
+                format!("Scheduled script {name} failed"),
+                format!("The scheduled run ended with {status}. Open Automation to inspect its log."),
+            ));
+        }
+        if consecutive >= AUTOMATION_REPEAT_THRESHOLD
+            && now.saturating_sub(entry.last_notified_at) >= AUTOMATION_REPEAT_COOLDOWN_SECS
+        {
+            entry.last_notified_at = now;
+            entry.last_notified_run_id = run_id.to_owned();
+            return Some(AutomationAlert::Notify(
+                NotificationLevel::Error,
+                format!("Scheduled script {name} keeps failing"),
+                format!(
+                    "The scheduled script has failed {consecutive} times in a row (latest: {status}). Open Automation to inspect or disarm it."
+                ),
+            ));
+        }
+        None
+    }
+}
+
+fn spawn_automation_watch(state: AppState) {
+    tokio::spawn(async move {
+        let mut tracker = AutomationFailureTracker::default();
+        let mut interval = tokio::time::interval(Duration::from_secs(30));
+        loop {
+            interval.tick().await;
+            let Ok(reply) = state.system.query("automation-failures").await else {
+                continue;
+            };
+            let Some(scripts) = reply["scripts"].as_array() else {
+                continue;
+            };
+            let now = state.now();
+            for item in scripts {
+                let Some(id) = item["id"].as_str() else {
+                    continue;
+                };
+                let name = item["name"].as_str().unwrap_or(id);
+                let consecutive = item["consecutiveFailures"].as_u64().unwrap_or(0);
+                let latest_run_id = item["latestRunId"].as_str();
+                let latest_status = item["latestStatus"].as_str();
+                let key = format!("automation:fail:{id}");
+                match tracker.observe(id, name, consecutive, latest_run_id, latest_status, now) {
+                    Some(AutomationAlert::Clear) => {
+                        let _ = crate::inbox::clear(&state, key).await;
+                    }
+                    Some(AutomationAlert::Notify(level, title, body)) => {
+                        let _ = condition(&state, "automation", &key, level, title, body).await;
+                    }
+                    None => {}
+                }
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod automation_failure_notify_tests {
+    use super::*;
+
+    #[test]
+    fn notifies_on_first_failure_and_again_after_threshold_and_cooldown() {
+        let mut tracker = AutomationFailureTracker::default();
+
+        // 1st failure notifies with Warning.
+        match tracker.observe("s1", "nightly", 1, Some("r1"), Some("exit 42"), 1_000) {
+            Some(AutomationAlert::Notify(NotificationLevel::Warning, title, body)) => {
+                assert!(title.contains("nightly"));
+                assert!(body.contains("exit 42"));
+            }
+            _ => panic!("expected warning on first failure"),
+        }
+
+        // Duplicate poll of same run is suppressed.
+        assert!(tracker.observe("s1", "nightly", 1, Some("r1"), Some("exit 42"), 1_030).is_none());
+
+        // Failures 2..4 are suppressed.
+        assert!(tracker.observe("s1", "nightly", 2, Some("r2"), Some("exit 42"), 1_120).is_none());
+        assert!(tracker.observe("s1", "nightly", 4, Some("r4"), Some("exit 42"), 1_360).is_none());
+
+        // 5th failure within cooldown is suppressed.
+        assert!(tracker.observe("s1", "nightly", 5, Some("r5"), Some("exit 42"), 2_000).is_none());
+
+        // 6th failure after 1h cooldown notifies with Error.
+        match tracker.observe("s1", "nightly", 6, Some("r6"), Some("exit 42"), 5_000) {
+            Some(AutomationAlert::Notify(NotificationLevel::Error, title, body)) => {
+                assert!(title.contains("keeps failing"));
+                assert!(body.contains("6 times in a row"));
+            }
+            _ => panic!("expected error after threshold and cooldown"),
+        }
+
+        // Same run ID after another cooldown is still suppressed.
+        assert!(tracker.observe("s1", "nightly", 6, Some("r6"), Some("exit 42"), 9_000).is_none());
+
+        // Success clears and resets tracker so a later failure notifies again.
+        assert!(matches!(
+            tracker.observe("s1", "nightly", 0, Some("r7"), Some("exit 0"), 9_100),
+            Some(AutomationAlert::Clear)
+        ));
+        assert!(matches!(
+            tracker.observe("s1", "nightly", 1, Some("r8"), Some("exit 1"), 9_200),
+            Some(AutomationAlert::Notify(NotificationLevel::Warning, _, _))
+        ));
     }
 }

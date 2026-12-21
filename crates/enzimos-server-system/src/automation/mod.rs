@@ -243,3 +243,49 @@ pub(crate) fn approve_app(
         serde_json::from_value(json!({"action":"custom-apply","challenge":challenge,"code":code}))?;
     grants::check(guard, &request, actor, session, revision)
 }
+
+pub struct FailuresQuery;
+
+fn summarize_scheduled_failures(library: &Library, runs: &[runner::Run]) -> Value {
+    let mut items = Vec::new();
+    for script in library.scripts.values() {
+        let mut consecutive: u64 = 0;
+        let mut latest_id: Option<&str> = None;
+        let mut latest_status: Option<&str> = None;
+        let mut latest_started: i64 = 0;
+        for run in runs.iter().filter(|r| r.script == script.id && r.trigger == "cron") {
+            if run.status == "running" {
+                continue;
+            }
+            if latest_id.is_none() {
+                latest_id = Some(&run.id);
+                latest_status = Some(&run.status);
+                latest_started = run.started;
+            }
+            if run.status == "exit 0" {
+                break;
+            }
+            consecutive += 1;
+        }
+        items.push(json!({
+            "id": script.id,
+            "name": script.draft.name,
+            "consecutiveFailures": consecutive,
+            "latestRunId": latest_id,
+            "latestStatus": latest_status,
+            "latestStarted": latest_started,
+        }));
+    }
+    json!({ "scripts": items })
+}
+
+impl crate::query::Query for FailuresQuery {
+    fn name(&self) -> &'static str {
+        "automation-failures"
+    }
+    fn run(&self, _params: &Value) -> std::result::Result<Value, crate::operation::Refusal> {
+        let library = Library::load().unwrap_or_default();
+        let history = runner::History::load().unwrap_or_default();
+        Ok(summarize_scheduled_failures(&library, &history.runs))
+    }
+}

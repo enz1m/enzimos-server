@@ -415,6 +415,7 @@ async fn main() -> ExitCode {
                 .with(enzimos_server_system::network::NetworkQuery)
                 .with(enzimos_server_system::network::BridgesQuery)
                 .with(enzimos_server_system::vpn::VpnQuery)
+                .with(enzimos_server_system::automation::FailuresQuery)
                 .with(enzimos_server_system::ups::StatusQuery(
                     std::sync::Arc::new(enzimos_server_system::ups::Store::system()),
                 ))
