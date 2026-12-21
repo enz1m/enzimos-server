@@ -67,6 +67,10 @@ impl Gate {
         Ok(())
     }
 
+    pub(super) fn unverify(&mut self, folder: &str) {
+        self.verified_folders.remove(folder);
+    }
+
     pub(super) fn permits_folder(&self, folder: &str) -> bool {
         self.epoch.is_some() && self.verified_folders.contains(folder)
     }

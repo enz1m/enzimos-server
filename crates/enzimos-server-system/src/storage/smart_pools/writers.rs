@@ -530,7 +530,11 @@ impl Store {
 
     /// The caller holds exclusive admission. Do not dispatch even a CREATE
     /// disposition until this returns a fresh, fully witnessed revision.
-    pub fn open_writer_epoch(&mut self, base: &Revision, area: &str) -> Result<Revision> {
+    pub fn open_writer_epoch(
+        &mut self,
+        base: &Revision,
+        area: &str,
+    ) -> Result<(Revision, Option<CarriedClean>)> {
         let layout = self.verified_layout(&base.pool)?;
         super::jobs::verify_layout(base, &layout)?;
         require(
@@ -588,9 +592,10 @@ impl Store {
         }
         // Only carry a clean-close marker forward across this epoch open if its
         // revision matches `base` exactly; otherwise fail closed to
-        // RenewalRequired. Keep every home (including `area`, which may host
-        // both a workload and writable SMB folders) until maybe_resume_writers
-        // finishes preparing its SMB folders.
+        // RenewalRequired. Leave RenewalRequired on disk here and return the
+        // carried Clean payload to begin_writers, which writes Clean{next_rev}
+        // only after validation, unchanged_home, advance_writers and registry
+        // insertion all succeed.
         let carried_clean =
             carry_clean_resume_for_epoch_open(self.writer_resume(&base.pool)?, base);
         record_renewal(
@@ -604,19 +609,7 @@ impl Store {
         let next_rev = self.persist_epoch_update(base, &layout, move |next| {
             next.set_writer_home(area_owned, epoch);
         })?;
-        if let Some((homes, grant_epoch)) = carried_clean {
-            self.record_writer_resume(
-                &base.pool,
-                &WriterResume::Clean {
-                    revision: Box::new(next_rev.clone()),
-                    area: String::new(),
-                    folders: BTreeSet::new(),
-                    homes,
-                    grant_epoch,
-                },
-            )?;
-        }
-        Ok(next_rev)
+        Ok((next_rev, carried_clean))
     }
 
     /// Home-scoped writer epoch closure: verifies `area`'s replicas offline (sync, remount ro,
@@ -1367,29 +1360,25 @@ impl Store {
             }
             validated.push((cohort, live_folders.clone(), current_layout));
         }
-        // Phase B: prepare SMB folders on all validated cohorts.
-        let mut total_folders = 0usize;
-        for (cohort, live_folders, current_layout) in &validated {
-            for fid in live_folders {
-                let f = current_layout
-                    .folders
-                    .iter()
-                    .find(|f| f.id == *fid)
-                    .ok_or_else(|| invalid("folder missing during writer resume"))?;
-                if let Err(e) = cohort.prepare_folder(self, f) {
-                    tracing::warn!(%pool, folder = %fid, %e, "automatic writer resume refused folder permissions");
-                    for c in newly_opened_cohorts {
-                        let _ = c.retire(self);
-                    }
-                    record_renewal(&self.journal, &pool, RenewalReason::AccessChanged, false)?;
-                    let super::Assembly::Ready { revision, layout } = self.reconcile(&pool)? else {
-                        return Err(e);
-                    };
-                    return Ok((revision, layout));
-                }
+        // Phase B: prepare SMB folders on all validated cohorts. Track every
+        // prepared (cohort, fid) pair so any failure unverifies folders already
+        // added to existing (non-retired) workload cohorts before retiring
+        // newly opened cohorts.
+        let total_folders = match prepare_resume_folders(
+            self,
+            &pool,
+            &validated,
+            &newly_opened_cohorts,
+            |store, cohort, f| cohort.prepare_folder(store, f),
+        ) {
+            Ok(n) => n,
+            Err(e) => {
+                let super::Assembly::Ready { revision, layout } = self.reconcile(&pool)? else {
+                    return Err(e);
+                };
+                return Ok((revision, layout));
             }
-            total_folders += live_folders.len();
-        }
+        };
         // Phase C: remove resumed homes from Clean only after their SMB folders are prepared.
         self.consume_clean_resume_homes(&pool, &cur_rev, homes_map.keys())?;
         tracing::info!(%pool, homes = plan.len(), folders = total_folders, "resumed Smart SMB editing after clean restart");
@@ -1410,6 +1399,42 @@ impl Store {
         }
         Ok(())
     }
+}
+
+pub(super) type CarriedClean = (BTreeMap<String, BTreeSet<String>>, u64);
+
+fn prepare_resume_folders(
+    store: &mut Store,
+    pool: &str,
+    validated: &[(std::sync::Arc<cohort::Cohort>, Vec<String>, Box<Layout>)],
+    newly_opened_cohorts: &[std::sync::Arc<cohort::Cohort>],
+    mut prepare_one: impl FnMut(&Store, &cohort::Cohort, &super::Folder) -> Result<()>,
+) -> Result<usize> {
+    let mut prepared: Vec<(std::sync::Arc<cohort::Cohort>, String)> = Vec::new();
+    let mut total_folders = 0usize;
+    for (cohort, live_folders, current_layout) in validated {
+        for fid in live_folders {
+            let f = current_layout
+                .folders
+                .iter()
+                .find(|f| f.id == *fid)
+                .ok_or_else(|| invalid("folder missing during writer resume"))?;
+            if let Err(e) = prepare_one(store, cohort, f) {
+                tracing::warn!(%pool, folder = %fid, %e, "automatic writer resume refused folder permissions");
+                for (c, pfid) in &prepared {
+                    c.unprepare_folder(pfid);
+                }
+                for c in newly_opened_cohorts {
+                    let _ = c.retire(store);
+                }
+                record_renewal(&store.journal, pool, RenewalReason::AccessChanged, false)?;
+                return Err(e);
+            }
+            prepared.push((cohort.clone(), fid.clone()));
+        }
+        total_folders += live_folders.len();
+    }
+    Ok(total_folders)
 }
 
 fn carry_clean_resume_for_epoch_open(
@@ -1782,4 +1807,142 @@ fn clean_resume_tracks_separate_homes_and_shared_workload_smb_home() {
     // After maybe_resume_writers prepares smb-shared on the existing cohort, consuming clears Clean.
     let resumed_shared = ["home-shared".to_owned()];
     assert!(consume_clean_homes(Some(after_shared_workload_open), &g1, &resumed_shared).is_none());
+}
+
+#[test]
+fn phase_b_rollback_unverifies_folders_on_existing_workload_cohort() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::fixture(dir.path(), true).unwrap();
+    let pool = store.new_pool().unwrap();
+    let area = "10000000-0000-0000-0000-000000000001";
+    let rev = Revision {
+        pool: pool.clone(),
+        installation: store.installation().to_owned(),
+        generation: 12,
+        writer_epoch: 12,
+        grant_epoch: 3,
+        txid: "tx-12".into(),
+        parent: None,
+        digest: "d".repeat(64),
+        min_reader: 1,
+        min_writer: 1,
+    };
+    let existing = cohort::register_test_live(rev, area, "0123456789abcdef0123456789abcdef");
+    let mk_folder = |id: &str, name: &str| super::Folder {
+        id: id.into(),
+        name: name.into(),
+        area: area.into(),
+        subvolume_id: 256,
+        subvolume_uuid: "20000000-0000-0000-0000-000000000001".into(),
+        grants: vec![],
+        retained_until: None,
+        retained_from: None,
+        snapshots: vec![],
+        previous_versions: None,
+    };
+    let layout = Box::new(Layout {
+        name: "smart".into(),
+        members: vec![],
+        areas: vec![],
+        folders: vec![mk_folder("f1", "first"), mk_folder("f2", "second")],
+        writers_active: Some((area.into(), "0123456789abcdef0123456789abcdef".into())),
+        active_writer_homes: BTreeMap::from([(
+            area.into(),
+            "0123456789abcdef0123456789abcdef".into(),
+        )]),
+        retired: vec![],
+        parity_sets: vec![],
+        fast_mirrors: vec![],
+        cache_attachments: vec![],
+    });
+    let validated = vec![(existing.clone(), vec!["f1".into(), "f2".into()], layout)];
+    let res = prepare_resume_folders(
+        &mut store,
+        &pool,
+        &validated,
+        &[],
+        |_store, cohort, f| {
+            if f.id == "f1" {
+                cohort::test_verify_folder(cohort, &f.id);
+                assert!(cohort.permits_folder("f1"));
+                Ok(())
+            } else {
+                Err(invalid("acl mismatch"))
+            }
+        },
+    );
+    assert!(res.is_err());
+    // Existing workload cohort was NOT retired, so Phase B rollback MUST have
+    // unverified f1 to prevent refresh_shares from publishing it read-write.
+    assert!(!existing.permits_folder("f1"));
+    assert!(matches!(
+        store.writer_resume(&pool).unwrap(),
+        Some(WriterResume::RenewalRequired {
+            reason: RenewalReason::AccessChanged,
+            ..
+        })
+    ));
+    cohort::fence(&pool);
+}
+
+#[test]
+fn begin_writers_failure_leaves_renewal_required_and_does_not_write_clean() {
+    let (_dir, mut store, pool, mut layout, disks, _files) = super::tests::setup();
+    let area = "10000000-0000-0000-0000-0000000000aa".to_owned();
+    let plan_a = "a".repeat(64);
+    let plan_b = "b".repeat(64);
+    let rev_g = store
+        .commit_layout(
+            &pool,
+            None,
+            enzimos_server_protocol::SmartOperation::SmartPoolCreate,
+            &plan_a,
+            &layout,
+            &disks,
+        )
+        .unwrap();
+    let mut homes = BTreeMap::new();
+    homes.insert("home-b".into(), BTreeSet::from(["folder-b".into()]));
+    store
+        .record_writer_resume(
+            &pool,
+            &WriterResume::Clean {
+                revision: Box::new(rev_g.clone()),
+                area: String::new(),
+                folders: BTreeSet::new(),
+                homes,
+                grant_epoch: rev_g.grant_epoch,
+            },
+        )
+        .unwrap();
+
+    // Exercise real begin_writers_inner where open_writer_epoch records
+    // RenewalRequired{UncleanRestart}, commits an active epoch at rev_g1, and
+    // returns (rev_g1, Some(carried)), and then cohort.validate fails.
+    let res = cohort::test_begin_writers_with_open(&mut store, &rev_g, &area, |s, base, a| {
+        let carried = carry_clean_resume_for_epoch_open(s.writer_resume(&base.pool)?, base);
+        assert!(carried.is_some());
+        record_renewal(&s.journal, &base.pool, RenewalReason::UncleanRestart, false)?;
+        layout.set_writer_home(a.to_owned(), "0123456789abcdef0123456789abcdef".into());
+        let next_rev = s.commit_layout(
+            &base.pool,
+            Some(base),
+            enzimos_server_protocol::SmartOperation::SmartPoolImport,
+            &plan_b,
+            &layout,
+            &disks,
+        )?;
+        Ok((next_rev, carried))
+    });
+    assert!(res.is_err(), "cohort.validate should fail on unmounted fixture");
+    assert!(
+        matches!(
+            store.writer_resume(&pool).unwrap(),
+            Some(WriterResume::RenewalRequired {
+                reason: RenewalReason::UncleanRestart,
+                ..
+            })
+        ),
+        "failed begin_writers must leave RenewalRequired on disk, never Clean{{next_rev}}"
+    );
 }

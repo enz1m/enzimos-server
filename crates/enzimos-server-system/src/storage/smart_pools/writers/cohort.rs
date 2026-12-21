@@ -178,9 +178,11 @@ pub(crate) fn fence_home(pool: &str, area: &str) {
 }
 
 #[cfg(test)]
-pub(super) fn register_test_live(revision: Revision, area: &str, epoch: &str) {
+pub(super) fn register_test_live(revision: Revision, area: &str, epoch: &str) -> Arc<Cohort> {
     let pool = revision.pool.clone();
     let grant_epoch = revision.grant_epoch;
+    let mut gate = Gate::default();
+    let _ = gate.open(epoch);
     let cohort = Arc::new(Cohort {
         head: Mutex::new(revision.clone()),
         revision,
@@ -188,11 +190,36 @@ pub(super) fn register_test_live(revision: Revision, area: &str, epoch: &str) {
         area: area.to_owned(),
         epoch: epoch.to_owned(),
         grant_epoch,
-        gate: Mutex::new(Gate::default()),
+        gate: Mutex::new(gate),
         worker: Mutex::new(None),
     });
     let mut reg = POOLS.lock().unwrap_or_else(|e| e.into_inner());
-    reg.active.insert((pool, area.to_owned()), cohort);
+    reg.active.insert((pool, area.to_owned()), cohort.clone());
+    cohort
+}
+
+#[cfg(test)]
+pub(super) fn test_verify_folder(cohort: &Cohort, folder: &str) {
+    cohort
+        .gate
+        .lock()
+        .unwrap()
+        .verified(&cohort.epoch, folder)
+        .unwrap();
+}
+
+#[cfg(test)]
+pub(super) fn test_begin_writers_with_open(
+    store: &mut Store,
+    base: &Revision,
+    area: &str,
+    open_epoch: impl FnOnce(
+        &mut Store,
+        &Revision,
+        &str,
+    ) -> Result<(Revision, Option<super::CarriedClean>)>,
+) -> Result<Arc<Cohort>> {
+    store.begin_writers_inner(base, area, open_epoch)
 }
 
 /// Keep the in-memory loss observation effective across an offline scrub,
@@ -214,6 +241,21 @@ pub(super) fn offline_generation(pool: &str) -> Result<u64> {
 impl Store {
     /// Store is already exclusive and no worker may run while opening.
     pub fn begin_writers(&mut self, base: &Revision, area: &str) -> Result<Arc<Cohort>> {
+        self.begin_writers_inner(base, area, |store, base, area| {
+            store.open_writer_epoch(base, area)
+        })
+    }
+
+    fn begin_writers_inner(
+        &mut self,
+        base: &Revision,
+        area: &str,
+        open_epoch: impl FnOnce(
+            &mut Self,
+            &Revision,
+            &str,
+        ) -> Result<(Revision, Option<super::CarriedClean>)>,
+    ) -> Result<Arc<Cohort>> {
         require(
             !super::super::pool_busy(&base.pool),
             "pool is owned by an active storage operation",
@@ -234,7 +276,7 @@ impl Store {
             )?;
             pools.home_version(&base.pool, area)
         };
-        let revision = self.open_writer_epoch(base, area)?;
+        let (revision, carried_clean) = open_epoch(self, base, area)?;
         let grant_epoch = self.grant_epoch()?;
         let layout = self.verified_layout(&base.pool)?;
         super::super::jobs::verify_layout(&revision, &layout)?;
@@ -258,27 +300,44 @@ impl Store {
         // A loss observed while opening must also invalidate the pending
         // gate, even if its incident write fails and both paths return.
         cohort.validate(self)?;
-        let mut pools = POOLS
-            .lock()
-            .map_err(|_| unavailable("writer registry unavailable"))?;
-        require(
-            pools.unchanged_home(&base.pool, area, before),
-            "writer opening interrupted by loss",
-        )?;
-        // Advance sibling cohorts' heads & live SMB bindings to the new pool revision before publishing this cohort.
-        if pools.active.keys().any(|(p, _)| p == &base.pool) {
-            super::super::readiness::advance_writers(base, &revision, &layout)?;
-        }
-        for ((p, _), sibling) in &pools.active {
-            if p == &base.pool
-                && let Ok(mut h) = sibling.head.lock()
-            {
-                *h = revision.clone();
+        {
+            let mut pools = POOLS
+                .lock()
+                .map_err(|_| unavailable("writer registry unavailable"))?;
+            require(
+                pools.unchanged_home(&base.pool, area, before),
+                "writer opening interrupted by loss",
+            )?;
+            // Advance sibling cohorts' heads & live SMB bindings to the new pool revision before publishing this cohort.
+            if pools.active.keys().any(|(p, _)| p == &base.pool) {
+                super::super::readiness::advance_writers(base, &revision, &layout)?;
             }
+            for ((p, _), sibling) in &pools.active {
+                if p == &base.pool
+                    && let Ok(mut h) = sibling.head.lock()
+                {
+                    *h = revision.clone();
+                }
+            }
+            pools
+                .active
+                .insert((base.pool.clone(), area.to_owned()), cohort.clone());
         }
-        pools
-            .active
-            .insert((base.pool.clone(), area.to_owned()), cohort.clone());
+        // Only write Clean{next_rev} after validation, unchanged_home,
+        // advance_writers and registry insertion all succeed; any earlier
+        // failure leaves RenewalRequired{UncleanRestart} on disk.
+        if let Some((homes, clean_grant)) = carried_clean {
+            self.record_writer_resume(
+                &base.pool,
+                &super::WriterResume::Clean {
+                    revision: Box::new(revision),
+                    area: String::new(),
+                    folders: std::collections::BTreeSet::new(),
+                    homes,
+                    grant_epoch: clean_grant,
+                },
+            )?;
+        }
         Ok(cohort)
     }
 }
@@ -366,6 +425,11 @@ impl Cohort {
             .map_err(|_| unavailable("writer gate unavailable"))?
             .verified(&self.epoch, &folder.id)
             .map_err(|_| invalid("writer setup interrupted"))
+    }
+    pub(in super::super) fn unprepare_folder(&self, folder: &str) {
+        if let Ok(mut gate) = self.gate.lock() {
+            gate.unverify(folder);
+        }
     }
     pub(in super::super) fn permits_folder(&self, folder: &str) -> bool {
         self.gate
