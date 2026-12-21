@@ -7,6 +7,7 @@
   import { describeExpansion } from "../apps/permissions";
   import { Icon } from "../ui";
   import VmPlan from "../vms/VmPlan.svelte";
+  import { classifyPlanChanges } from "./planChanges";
 
   type PlanDisk = { id?: string; model: string; serial: string; sizeBytes: number; filesystem?: string };
   // The serial, and the WWN or namespace id when the disk has one: two
@@ -47,8 +48,9 @@
   });
   const lanPorts = $derived((plan.lanPorts as string[] | undefined) ?? []);
   // A system update or a return to the restore point.
-  type Change = { name: string; from?: string; to: string };
-  const changes = $derived(Array.isArray(plan.changes) ? (plan.changes as Change[]) : null);
+  const classifiedChanges = $derived(classifyPlanChanges(plan));
+  const changes = $derived(classifiedChanges.packageChanges);
+  const textChanges = $derived(classifiedChanges.textChanges);
   const stoppedApps = $derived((Array.isArray(plan.apps) && !isApp ? (plan.apps as string[]) : []));
   type Release = { sequence: number; released: string };
   const point = $derived(plan.restorePoint as { createdAt: number; before?: Release } | undefined);
@@ -121,6 +123,11 @@
     </dl>
   {/if}
   {#if plan.vm}<VmPlan {plan} />{/if}
+  {#if textChanges.length && !plan.vm}
+    <ul class="allowed">
+      {#each textChanges as item, i (i)}<li>{item}</li>{/each}
+    </ul>
+  {/if}
   {#if changes}
     <dl><dt>{t("plan-update-released")}</dt><dd>{day(String(plan.released ?? ""))}</dd></dl>
     {#if typeof plan.summary === "string" && plan.summary}<p class="hint">{plan.summary}</p>{/if}

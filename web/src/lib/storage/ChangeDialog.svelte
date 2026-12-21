@@ -145,7 +145,12 @@
 >
   <div class="content">
     {#if stage.kind === "review"}
-      <PlanReview plan={stage.op.plan} />
+      <svelte:boundary>
+        <PlanReview plan={stage.op.plan} />
+        {#snippet failed(err)}
+          <p class="error" role="alert">{describe(err)}</p>
+        {/snippet}
+      </svelte:boundary>
       {#if invalidated}<p role="alert">Disk ownership changed. Go back and review the disks again.</p>{/if}
     {:else if stage.kind === "running"}
       <p class="status" role="status" aria-live="polite">{reconnecting || (stage.step ? t(`step-${stage.step}`) : t("change-running"))}</p>
