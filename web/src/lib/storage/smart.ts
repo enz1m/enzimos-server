@@ -149,7 +149,14 @@ export function folderLayout(inventory: Inventory | null | undefined, id: string
   };
 }
 
+export function recoveryFolders(pool: Pool) {
+  const decision = pool.decision;
+  if (!decision || !same(decision.revision, pool.revision) || !Array.isArray(decision.folders)) return null;
+  return decision.folders;
+}
+
 export type Decision = {
+  folders?: { id: string; name: string; affected: boolean }[] | null;
   expected: { expected: Member; state: string }[];
   verified: string[];
   retired: Member[];

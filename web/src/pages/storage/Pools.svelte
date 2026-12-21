@@ -16,6 +16,7 @@
     protect,
     stable,
     nameOf,
+    recoveryFolders,
     type Status,
     type Draft,
     type Pool as SmartPoolEntry,
@@ -896,7 +897,7 @@
           {@const rawBytes = verifiedMembers.reduce((n, m) => n + m.disk.sizeBytes, 0)}
           {@const usedBytes = item.inventory?.usedBytes ?? null}
           {@const pct = usedBytes != null && rawBytes > 0 ? Math.min(100, Math.round((usedBytes / rawBytes) * 100)) : null}
-          {@const folderCount = item.inventory?.folders.filter((f) => !f.retainedUntil).length ?? 0}
+          {@const folderCount = item.inventory?.folders.filter((f) => !f.retainedUntil).length ?? recoveryFolders(item)?.length}
           <button
             type="button"
             class="pool-card"
@@ -928,7 +929,7 @@
             {/if}
             <div class="pool-card-foot">
               <span>{usedBytes != null ? `${bytes(usedBytes)} / ${bytes(rawBytes)}` : `${bytes(rawBytes)} raw`}</span>
-              <span>{folderCount} {folderCount === 1 ? "folder" : "folders"}</span>
+              {#if folderCount != null}<span>{folderCount} {folderCount === 1 ? "folder" : "folders"}</span>{/if}
             </div>
           </button>
         {/each}

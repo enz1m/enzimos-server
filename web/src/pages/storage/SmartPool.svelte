@@ -29,6 +29,7 @@
     ensure,
     labels,
     nameOf,
+    recoveryFolders,
     ready,
     renewalMessage,
     review,
@@ -78,6 +79,8 @@
     r = $derived(pool.recovery);
   const can = $derived(enabled && writable(pool));
   const blocked = $derived(!writable(pool));
+  const recorded = $derived(recoveryFolders(pool));
+  const needsRestart = $derived(r.action === "adjudicate" && pool.decision?.review && !pool.decision.offlineReady);
   const action = $derived(r.action === "adjudicate" && !ready(pool) ? "inspect" : r.action);
   const folders = $derived(i?.folders.filter((f) => !f.retainedUntil) ?? []);
   const readable = $derived(folders.filter((f) => i?.areas.find((a) => a.id === f.area)?.readable || i?.fastMirrorStatus?.some(m => m.fsUuid === f.area && m.mounted)).map((f) => f.name));
@@ -786,7 +789,7 @@
       Disks &amp; SMART {#if i}<span class="tab-count">{i.members.length + missing.length}</span>{/if}
     </button>
     <button type="button" role="tab" aria-selected={activeTab === "folders"} class:active={activeTab === "folders"} onclick={() => (activeTab = "folders")}>
-      Folders <span class="tab-count">{folders.length}</span>
+      Folders <span class="tab-count">{i ? folders.length : recorded?.length ?? "—"}</span>
     </button>
     <button type="button" role="tab" aria-selected={activeTab === "details"} class:active={activeTab === "details"} onclick={() => (activeTab = "details")}>
       Details &amp; Checks
@@ -865,7 +868,9 @@
             {r.reason} {r.prerequisite}
           </span>
           {#if readable.length}<span class="banner-meta">{t("ui-smart-pool-can-open-locally")} {readable.join(", ")}</span>{/if}
-          {#if pool.decision && !ready(pool)}<span class="banner-meta">{t("ui-smart-pool-reconnect-missing-disks-and-check-the")}</span>{/if}
+          {#if needsRestart}
+            <span class="banner-meta">Reconnect the missing disk if possible. Otherwise, stop workloads and restart the server from Settings. Return here to review surviving disks before resuming access.</span>
+          {:else if pool.decision && !ready(pool)}<span class="banner-meta">{t("ui-smart-pool-reconnect-missing-disks-and-check-the")}</span>{/if}
         </div>
         <div class="callout-actions">
           <Button size="md" variant="primary" disabled={!enabled || layoutSubmitting} onclick={() => action === "resume-cache-replace" ? replaceCache() : begin(action)}>
@@ -1073,6 +1078,20 @@
         {/if}
       </div>
     {/if}
+  {:else if activeTab === "disks" && !i && pool.decision}
+    <div class="card">
+      {#each pool.decision.expected as row}
+        <Row title={row.expected.disk.serial || row.expected.disk.id} subtitle={row.state} />
+      {/each}
+    </div>
+  {:else if activeTab === "folders" && !i}
+    <div class="card">
+      <h3>Recorded folders</h3>
+      <p>{t("ui-smart-pool-access-paused")}</p>
+      {#each recorded ?? [] as entry}
+        <Row title={entry.name} subtitle={entry.affected ? t("health-attention") : undefined} />
+      {/each}
+    </div>
   {:else if activeTab === "disks" && i}
     <div class="card">
       <div class="card-head-row">

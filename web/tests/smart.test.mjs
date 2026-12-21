@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { protectedSlices, folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, resolved, writable, renewalMessage } from "../src/lib/storage/smart.ts";
+import { recoveryFolders, protectedSlices, folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, resolved, writable, renewalMessage } from "../src/lib/storage/smart.ts";
 const members = ["a", "b", "c"].map((id) => ({
   records_guid: id,
   disk: { id, byId: "/dev/disk/by-id/" + id, serial: "duplicate", sizeBytes: 2 ** 40, model: "Disk" },
@@ -240,4 +240,12 @@ test("folder creation binds the reviewed area and name to the pool revision", ()
   op.plan.params = params;
   op.plan.revision = { ...revision, generation: 9 };
   assert.throws(check);
+});
+
+test("paused pools expose only the folder history for the selected revision", () => {
+  const folders = [{ id: "one", name: "family", affected: true }];
+  const paused = { ...pool, inventory: undefined, decision: { revision, folders } };
+  assert.deepEqual(recoveryFolders(paused), folders);
+  assert.equal(recoveryFolders({ ...paused, revision: { ...revision, generation: 9 } }), null);
+  assert.equal(recoveryFolders(pool), null);
 });
