@@ -88,15 +88,24 @@
     error = "";
     notice = "";
     try {
-      await api.cloudBackup(action, params);
-      if (action === "policy") notice = "Backup plan saved.";
+      let st = await api.cloudBackup<CloudStatus>(action, params);
+      if (action === "init" || action === "connect") {
+        while (st?.job && !st.job.done) {
+          if (active !== "cloud") return;
+          await new Promise((r) => setTimeout(r, 1000));
+          st = await api.cloudBackup<CloudStatus>("status");
+        }
+        if (st?.job?.error) {
+          error = st.job.error;
+          return;
+        }
+        notice = action === "init" ? "Repository created." : "Connected to repository.";
+      } else if (action === "policy") notice = "Backup plan saved.";
       else if (action === "backup") notice = "Cloud backup started.";
       else if (action === "check") notice = "Verification started.";
       else if (action === "disconnect") {
         cDisconnecting = false;
         notice = "Repository disconnected.";
-      } else if (action === "init" || action === "connect") {
-        notice = "Connecting to repository…";
       }
       if (notice) showToast("success", notice);
       onchanged();
