@@ -92,6 +92,7 @@
   let restoreTarget = $state<RestoreTarget | null>(null);
   let manageOpen = $state<ManageKind>(null);
   let cloudPreset = $state<CloudPreset | null>(null);
+  let cloudMode = $state<"manage" | "add">("manage");
   // Keep dialogs mounted after first use so native close and focus restoration run.
   let restoreLoaded = $state(false);
   let manageLoaded = $state(false);
@@ -381,8 +382,15 @@
     restoreOpen = true;
   }
 
-  function openAddCloud(preset: CloudPreset) {
+  function openAddCloud(preset: CloudPreset | null) {
+    cloudMode = "add";
     cloudPreset = preset;
+    manageOpen = "cloud";
+  }
+
+  function openManageCloud() {
+    cloudMode = cloudStatus?.plan ? "manage" : "add";
+    cloudPreset = null;
     manageOpen = "cloud";
   }
 
@@ -536,7 +544,7 @@
     </div>
     <div class="head-actions">
       <Button icon="refresh-cw" disabled={runningAll || loading} onclick={runAllNow}>Run all now</Button>
-      <Button variant="primary" icon="plus" onclick={() => { cloudPreset = null; manageOpen = "cloud"; }}>
+      <Button variant="primary" icon="plus" onclick={() => openAddCloud(null)}>
         Add destination
       </Button>
     </div>
@@ -726,7 +734,7 @@
             <div class="fail-actions">
               <Button variant="destructive" disabled={fixBusy} onclick={retryCloudNow}>Retry backup</Button>
               <Button onclick={() => { fixExpanded = true; }}>Update key</Button>
-              <Button variant="ghost" onclick={() => (manageOpen = "cloud")}>Manage</Button>
+              <Button variant="ghost" onclick={openManageCloud}>Manage</Button>
             </div>
           {/if}
 
@@ -736,7 +744,7 @@
 
       <!-- Cloud Backup card (when healthy or not yet set up) -->
       {#if !health.cloudFailed}
-        <button type="button" class="dest-card clickable" onclick={() => (manageOpen = "cloud")}>
+        <button type="button" class="dest-card clickable" onclick={openManageCloud}>
           <div class="dest-top">
             <span class="dest-badge-icon cloud"><Icon name="archive" size={18} /></span>
             <div class="dest-meta">
@@ -903,6 +911,7 @@
         restoreOpen = true;
       }}
       {cloudPreset}
+      {cloudMode}
       {storage}
       {datasetSnapshots}
       {smartFolders}

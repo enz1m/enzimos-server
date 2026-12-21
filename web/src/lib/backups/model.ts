@@ -57,6 +57,7 @@ export type CloudHistoryEntry = {
 };
 
 export type CloudStatus = {
+  id?: string;
   plan?: { kind: string; endpoint: string; region?: string; policy: CloudPolicy };
   last?: number;
   due?: number;

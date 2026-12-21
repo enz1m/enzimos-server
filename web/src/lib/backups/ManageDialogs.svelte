@@ -27,6 +27,7 @@
   let {
     active = $bindable<ManageKind>(null),
     cloudPreset = null,
+    cloudMode = "manage",
     storage,
     datasetSnapshots = {},
     smartFolders,
@@ -41,6 +42,7 @@
   }: {
     active: ManageKind;
     cloudPreset?: CloudPreset | null;
+    cloudMode?: "manage" | "add";
     storage: StorageOverview | null;
     datasetSnapshots?: Record<string, SnapshotWithSize[]>;
     smartFolders: SmartFolderSnapshots[];
@@ -115,10 +117,11 @@
     try {
       let st = await api.cloudBackup<CloudStatus>(action, params);
       if (action === "init" || action === "connect") {
+        const destId = st?.id;
         while (st?.job && !st.job.done) {
           if (active !== "cloud") return;
           await new Promise((r) => setTimeout(r, 1000));
-          st = await api.cloudBackup<CloudStatus>("status");
+          st = await api.cloudBackup<CloudStatus>("status", destId ? { destinationId: destId } : {});
         }
         if (st?.job?.error) {
           error = st.job.error;
@@ -249,7 +252,7 @@
       notice = "";
       cDisconnecting = false;
       if (kind === "cloud") {
-        if (cloudStatus?.plan) {
+        if (cloudStatus?.plan && cloudMode !== "add") {
           cKind = cloudStatus.plan.kind;
           cEndpoint = cloudStatus.plan.endpoint;
           cRegion = cloudStatus.plan.region ?? "";
@@ -319,18 +322,35 @@
       syncAppSchedule(appItem);
     }
   });
+
+  const addingCloud = $derived(cloudMode === "add" || !cloudStatus?.plan);
+  const presetTitles: Record<CloudPreset, string> = {
+    r2: "Add Cloudflare R2 backup",
+    s3: "Add Amazon S3 backup",
+    b2: "Add Backblaze B2 backup",
+    sftp: "Add SFTP backup",
+  };
+  const cloudDialogTitle = $derived(
+    addingCloud
+      ? cloudPreset
+        ? presetTitles[cloudPreset]
+        : cloudStatus?.plan
+          ? "Add off-site backup"
+          : "Connect off-site backup"
+      : `Manage ${cloudProviderLabel(cloudStatus!.plan!)}`,
+  );
 </script>
 
 <!-- 1. CLOUD BACKUP DIALOG -->
 <Dialog
   bind:open={cloudOpen}
-  title={cloudStatus?.plan ? `Manage ${cloudProviderLabel(cloudStatus.plan)}` : "Connect off-site backup"}
+  title={cloudDialogTitle}
   wide
 >
   <div class="dlg-body">
     {#if error}<p class="alert" role="alert">{error}</p>{/if}
 
-    {#if !cloudStatus?.plan}
+    {#if addingCloud}
       <div class="grid">
         <SelectField
           label="Protocol"
@@ -361,7 +381,7 @@
         <TextField label="Repeat password (for new repo)" type="password" autocomplete="new-password" error={cConfirmError} bind:value={cConfirmPassword} />
         <TextField label="Dashboard password" type="password" autocomplete="current-password" bind:value={cCurrentPassword} />
       </div>
-    {:else}
+    {:else if cloudStatus?.plan}
       <div class="endpoint-pill">{cloudStatus.plan.endpoint}</div>
       <div class="section-label">Protected sources</div>
       <div class="checks">
@@ -410,11 +430,12 @@
 
   {#snippet actions()}
     <Button onclick={() => (active = null)}>Close</Button>
-    {#if !cloudStatus?.plan}
+    {#if addingCloud}
       <Button
         disabled={busy || cPassword.length < 12 || !cCurrentPassword || !cEndpoint}
         onclick={() =>
           cloudSend("connect", {
+            ...(cloudStatus?.plan ? { addDestination: true } : {}),
             currentPassword: cCurrentPassword,
             plan: {
               kind: cKind,
@@ -435,6 +456,7 @@
         disabled={busy || cPassword.length < 12 || cConfirmPassword !== cPassword || !cCurrentPassword || !cEndpoint}
         onclick={() =>
           cloudSend("init", {
+            ...(cloudStatus?.plan ? { addDestination: true } : {}),
             currentPassword: cCurrentPassword,
             plan: {
               kind: cKind,
