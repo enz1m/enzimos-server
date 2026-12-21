@@ -257,3 +257,29 @@ test("canStartUpsSelfTest requires enabled UPS on mains power and not already te
   assert.equal(canStartUpsSelfTest({ ...base, status: { ...base.status, state: "battery" } }), false);
   assert.equal(canStartUpsSelfTest({ ...base, settings: { ...base.settings, mode: "off" } }), false);
 });
+
+import { AGENT_FIELDS, AGENT_KINDS, buildAgentConfig } from "../src/lib/settings/notifications.ts";
+
+test("buildAgentConfig initializes every field for all notification service kinds", () => {
+  for (const kind of AGENT_KINDS) {
+    const cfg = buildAgentConfig(kind);
+    const expectedKeys = AGENT_FIELDS[kind].map((f) => f.key);
+    assert.deepEqual(Object.keys(cfg), expectedKeys);
+    for (const f of AGENT_FIELDS[kind]) {
+      assert.equal(typeof cfg[f.key], "string");
+      if (f.options) {
+        assert.equal(cfg[f.key], f.options[0]);
+      } else {
+        assert.equal(cfg[f.key], "");
+      }
+    }
+  }
+
+  const saved = buildAgentConfig("webhook", { url: "https://example.com/hook" });
+  assert.deepEqual(saved, { url: "https://example.com/hook", secret: "" });
+
+  const smtp = buildAgentConfig("smtp", { host: "mail.example.com", security: "tls" });
+  assert.equal(smtp.host, "mail.example.com");
+  assert.equal(smtp.security, "tls");
+  assert.equal(smtp.password, "");
+});

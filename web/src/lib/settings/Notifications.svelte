@@ -8,28 +8,7 @@
   import { describe } from "../errors";
   import { t } from "../i18n";
   import { Badge, Button, Dialog, Row, Section, Select, Switch, TextField, showToast } from "../ui";
-
-  type Field = { key: string; secret?: boolean; optional?: boolean; options?: string[]; placeholder?: string };
-  const FIELDS: Record<string, Field[]> = {
-    smtp: [
-      { key: "host", placeholder: "smtp.example.com" },
-      { key: "port", optional: true, placeholder: "587" },
-      { key: "security", options: ["starttls", "tls", "none"] },
-      { key: "user", optional: true },
-      { key: "password", secret: true, optional: true },
-      { key: "from", placeholder: "server@example.com" },
-      { key: "to", placeholder: "you@example.com" },
-    ],
-    ntfy: [{ key: "server", placeholder: "https://ntfy.sh" }, { key: "topic" }, { key: "token", secret: true, optional: true }],
-    gotify: [{ key: "server", placeholder: "https://gotify.example.com" }, { key: "token", secret: true }],
-    pushover: [{ key: "user", secret: true }, { key: "token", secret: true }],
-    discord: [{ key: "url", secret: true, placeholder: "https://discord.com/api/webhooks/…" }],
-    telegram: [{ key: "token", secret: true, placeholder: "123456:ABC…" }, { key: "chat" }],
-    slack: [{ key: "url", secret: true, placeholder: "https://hooks.slack.com/services/…" }],
-    webhook: [{ key: "url", placeholder: "https://example.com/hook" }, { key: "secret", secret: true, optional: true }],
-  };
-  const KINDS = Object.keys(FIELDS);
-  const LAN_KINDS = new Set(["smtp", "ntfy", "gotify", "webhook"]);
+  import { AGENT_FIELDS as FIELDS, AGENT_KINDS as KINDS, LAN_AGENT_KINDS as LAN_KINDS, buildAgentConfig } from "./notifications";
   const EVENTS = ["disks", "temperature", "smart", "burn-in", "pools", "checks", "power", "network", "apps", "automation", "replication", "vms", "updates", "backups", "devices", "system", "summary"];
   const DEFAULT_EVENTS = EVENTS.filter((e) => e !== "summary");
 
@@ -94,7 +73,7 @@
   let allowLocalNetwork = $state(false);
   let level = $state<NotificationLevel>("warning");
   let events = $state<string[]>([]);
-  let config = $state<Record<string, string>>(Object.fromEntries(FIELDS.ntfy.map((f) => [f.key, ""])));
+  let config = $state<Record<string, string>>(buildAgentConfig("ntfy"));
   let busy = $state(false);
   let formError = $state("");
   function start(agent: NotificationAgent | null) {
@@ -105,19 +84,18 @@
     allowLocalNetwork = agent?.allowLocalNetwork ?? false;
     level = agent?.minLevel ?? "warning";
     events = agent ? [...agent.events] : [...DEFAULT_EVENTS];
-    config = Object.fromEntries((FIELDS[kind] ?? []).map((f) => [f.key, (agent?.config?.[f.key] as string | undefined) ?? (f.options ? f.options[0] : "")]));
+    config = buildAgentConfig(kind, agent?.config);
     formError = "";
     open = true;
   }
+  function selectKind(next: string) {
+    kind = next;
+    config = buildAgentConfig(next);
+    if (!LAN_KINDS.has(next)) allowLocalNetwork = false;
+    formError = "";
+  }
   const fields = $derived(FIELDS[kind] ?? []);
   const supportsLan = $derived(LAN_KINDS.has(kind));
-  // Every field of the chosen kind has a value to bind to.
-  $effect(() => {
-    for (const f of fields) {
-      if (config[f.key] === undefined) config[f.key] = f.options ? f.options[0] : "";
-    }
-    if (!supportsLan) allowLocalNetwork = false;
-  });
   const missing = $derived(
     fields.some((f) => !f.optional && !f.secret && !(config[f.key] ?? "").trim()) ||
       fields.some((f) => f.secret && !f.optional && !(config[f.key] ?? "").trim() && !editing?.secretsSet.includes(f.key)),
@@ -138,7 +116,7 @@
     try {
       const saved = editing ? await api.changeAgent(editing.id, request) : await api.addAgent(request);
       editing = saved;
-      config = { ...saved.config } as Record<string, string>;
+      config = buildAgentConfig(kind, saved.config);
       if (thenTest) {
         await api.testAgent(saved.id);
         showToast("success", t("alerts-test-sent", { name: saved.name }));
@@ -214,7 +192,7 @@
 <Dialog bind:open title={editing ? t("alerts-change", { name: editing.name }) : t("alerts-add")} wide>
   <div class="form">
     {#if !editing}
-      <div class="line"><span>{t("alerts-kind")}</span><Select label={t("alerts-kind")} bind:value={kind} options={KINDS.map((k) => ({ value: k, label: t(`alerts-kind-${k}`) }))} /></div>
+      <div class="line"><span>{t("alerts-kind")}</span><Select label={t("alerts-kind")} value={kind} onchange={selectKind} options={KINDS.map((k) => ({ value: k, label: t(`alerts-kind-${k}`) }))} /></div>
     {/if}
     <p class="hint">{t(`alerts-kind-${kind}-hint`)}</p>
     <TextField label={t("alerts-name")} bind:value={name} placeholder={t(`alerts-kind-${kind}`)} />
