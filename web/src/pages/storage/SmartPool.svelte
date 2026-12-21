@@ -31,6 +31,7 @@
     nameOf,
     ready,
     renewalMessage,
+    review,
     same,
     writable,
     type Draft,
@@ -145,6 +146,9 @@
     const planned = await api.plan(operation, params);
     if (!planned?.id || !planned?.planSha256) {
       throw new Error(t("ui-smart-pool-server-did-not-return-a-valid-operation"));
+    }
+    if (operation === "smart-folder-create" && pool.inventory?.areas.some((a) => a.id === params.area)) {
+      review(planned, { operation, params }, pool, storageDisks);
     }
     const opId = planned.id;
     onProgress?.(t("ui-smart-pool-queued-operation-arg1", {arg1: String(opId.slice(0, 8))}));
@@ -491,9 +495,10 @@
           return;
         }
         if (!areaId) throw new Error(t("ui-smart-pool-no-existing-protection-area-matches-this-exact"));
+        await runReviewedOp("smart-folder-create", {
+          pool: pool.pool, area: areaId, name: folderLabel,
+        }, (msg) => (message = msg));
         open = false;
-        await tick();
-        change({ kind: "folder", pool, folderName: folderLabel, area: areaId });
         return;
       }
       if (folder) {

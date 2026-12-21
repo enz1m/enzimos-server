@@ -229,3 +229,15 @@ test("adding 12 TB to four 4 TB disks separates rounding from the unmatched tail
   assert.equal(plan.unusedByParity, 5 * (4 * tb - member));
   assert.equal(plan.unmatched, 8 * tb);
 });
+
+test("folder creation binds the reviewed area and name to the pool revision", () => {
+  const params = { pool: pool.pool, area: "s", name: "family" };
+  const op = operation("smart-folder-create", { revision, params });
+  const check = () => review(op, { operation: op.operation, params }, pool, disks);
+  assert.doesNotThrow(check);
+  op.plan.params = { ...params, area: "other" };
+  assert.throws(check);
+  op.plan.params = params;
+  op.plan.revision = { ...revision, generation: 9 };
+  assert.throws(check);
+});
