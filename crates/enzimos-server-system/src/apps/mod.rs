@@ -1059,6 +1059,7 @@ impl Query for AppsQuery {
                     categories: e.categories.clone(),
                     license: e.license.clone(),
                     has_icon: e.icon.is_some(),
+                    screenshots: Some(self.0.client().screenshots(e).len() as u32),
                     manual_migrations: e.manual_migrations,
                     permissions: permissions_view(&e.permissions, None),
                 })

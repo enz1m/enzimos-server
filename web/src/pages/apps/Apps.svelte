@@ -591,7 +591,7 @@
           </div>
         </div>
         <button type="button" class="spotlight-media" onclick={() => openApp(spotlight)} aria-label={spotlight.name}>
-          {#if !brokenShots[spotlight.id]}
+          {#if (spotlight.screenshots ?? 0) > 0 && !brokenShots[spotlight.id]}
             <img src={screenshotUrl(spotlight.id, 0)} alt="" onerror={() => markShotBroken(spotlight.id)} />
           {:else}
             <div class="shot-fallback">
@@ -606,7 +606,7 @@
       {#each shown as app (app.id)}
         <button type="button" class="store-card" onclick={() => openApp(app)}>
           <div class="store-thumb">
-            {#if !brokenShots[app.id]}
+            {#if (app.screenshots ?? 0) > 0 && !brokenShots[app.id]}
               <img src={screenshotUrl(app.id, 0)} alt="" loading="lazy" onerror={() => markShotBroken(app.id)} />
             {:else}
               <div class="shot-fallback">

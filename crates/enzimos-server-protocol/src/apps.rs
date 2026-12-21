@@ -60,6 +60,9 @@ pub struct CatalogueApp {
     pub categories: Vec<String>,
     pub license: String,
     pub has_icon: bool,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screenshots: Option<u32>,
     pub manual_migrations: bool,
     pub permissions: AppPermissions,
 }

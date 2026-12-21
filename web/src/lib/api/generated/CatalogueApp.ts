@@ -4,4 +4,4 @@ import type { AppPermissions } from "./AppPermissions";
 /**
  * An app in the catalogue.
  */
-export type CatalogueApp = { id: string, name: string, version: string, summary: string, categories: Array<string>, license: string, hasIcon: boolean, manualMigrations: boolean, permissions: AppPermissions, };
+export type CatalogueApp = { id: string, name: string, version: string, summary: string, categories: Array<string>, license: string, hasIcon: boolean, screenshots?: number, manualMigrations: boolean, permissions: AppPermissions, };
