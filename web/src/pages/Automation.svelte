@@ -2,6 +2,7 @@
   import { t } from "../lib/i18n";
   import { onMount } from "svelte";
   import { api } from "../lib/api/client";
+  import { browserTimeZones, zoneLabel } from "../lib/timezones";
   import { Badge, Button, PageHeader, Row, Section } from "../lib/ui";
   import Terminal from "./Terminal.svelte";
 
@@ -30,6 +31,7 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
   let terminal = $state<{id:string;root:boolean}>();
   let terminalMode = $state<Mode>("sandbox");
   let root = $derived(draft.mode === "root");
+  let timeZones = $derived([...new Set([library.zone, draft.zone, ...browserTimeZones()].filter(Boolean))].sort((a, b) => a.localeCompare(b)));
   let changed = $derived(!saved || JSON.stringify(draft) !== JSON.stringify(saved.draft));
   let needsCode = $derived(pending === "terminal-open" ? terminalMode === "root" : root && ["run","arm"].includes(pending));
 
@@ -138,7 +140,7 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
     <div class="buttons">
       <label>{t("ui-automation-name")}<input bind:value={draft.name} maxlength="100" /></label>
       <label>{t("ui-automation-mode")}<select bind:value={draft.mode}><option value="sandbox">{t("ui-automation-sandbox")}</option><option value="root" disabled={!library.enabled}>{t("ui-automation-full-access-root")}</option></select></label>
-      <Badge tone={root ? "warning" : "neutral"}>{root ? t("ui-automation-full-access-root") : t("ui-automation-sandbox")}</Badge>
+      {#if root}<Badge tone="warning">{t("ui-automation-full-access-root")}</Badge>{/if}
       {#if saved}<Badge tone={saved.armed ? "success" : "neutral"}>{saved.armed ? t("ui-automation-armed-2") : t("ui-automation-disarmed")}</Badge>{/if}
     </div>
     {#if draft.source === report}<small>{t("ui-automation-example-output-media-87-no-output")}</small>{/if}
@@ -146,7 +148,7 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
     <label>{t("ui-automation-bash-source")}<textarea rows="9" spellcheck="false" bind:value={draft.source}></textarea></label>
     <div class="buttons">
       <label>{t("ui-automation-cron-schedule-optional")}<input placeholder="0 2 * * *" bind:value={draft.cron} /></label>
-      <label>{t("ui-automation-time-zone")}<input bind:value={draft.zone} /></label>
+      <label>{t("ui-automation-time-zone")}<select bind:value={draft.zone}>{#each timeZones as z (z)}<option value={z}>{zoneLabel(z)}</option>{/each}</select></label>
     </div>
     {#if saved && !changed && draft.cron}
       <small>{saved.next ? (saved.armed ? t("ui-automation-next-run") : t("ui-automation-next-if-armed")) + " · " + saved.next.replace("T"," ") + " " + draft.zone : t("ui-automation-no-matching-time-in-eight-years")}</small>
