@@ -1566,7 +1566,7 @@ impl Store {
             let mut active_tip = self.history(pool).ok().and_then(|h| h.tip().cloned());
             let fmjob_path = format!("pools/{pool}/fast-mirror-create-job");
             if self.journal.exists(&fmjob_path)?
-                && let Some(mut fmjob) = self
+                && let Some(fmjob) = self
                     .journal
                     .single::<Option<super::ssd_tier::FastMirrorCreateJob>>(&fmjob_path)?
             {
@@ -1583,89 +1583,12 @@ impl Store {
                     self.journal
                         .replace(&fmjob_path, &None::<super::ssd_tier::FastMirrorCreateJob>)?;
                 } else {
-                    let all_present = fmjob
-                        .ssd_side
-                        .iter()
-                        .chain(fmjob.hdd_side.iter())
-                        .all(|g| active_layout.members.iter().any(|m| &m.records_guid == g));
-                    if all_present {
-                        tracing::info!(
-                            pool,
-                            home = %fmjob.home_id,
-                            phase = ?fmjob.phase,
-                            "resuming in-progress FastMirrorCreateJob at boot"
-                        );
-                        match super::ssd_tier::provision_fast_mirror_home(
-                            pool,
-                            &mut fmjob,
-                            &active_layout.members,
-                            |j| self.journal.replace(&fmjob_path, &Some(j)),
-                        ) {
-                            Ok(prov) => {
-                                let mut next = active_layout.clone();
-                                let fs_uuid = prov.record.fs_uuid.clone();
-                                next.fast_mirrors.push(prov.record);
-                                next.folders.push(super::Folder {
-                                    previous_versions: None,
-                                    snapshots: vec![],
-                                    retained_from: None,
-                                    id: fmjob.folder_id.clone(),
-                                    name: fmjob.folder_name.clone(),
-                                    area: fs_uuid,
-                                    subvolume_id: prov.subvolume_id,
-                                    subvolume_uuid: prov.subvolume_uuid,
-                                    grants: vec![],
-                                    retained_until: None,
-                                });
-                                let disks_res: Result<Vec<super::media::RecordDisk>> = next
-                                    .members
-                                    .iter()
-                                    .cloned()
-                                    .map(super::media::RecordDisk::open)
-                                    .collect();
-                                if let Ok(disks) = disks_res {
-                                    let resume_digest = super::records::digest(
-                                        format!("resume-fm-create:{}:{}", pool, fmjob.home_id)
-                                            .as_bytes(),
-                                    );
-                                    if let Ok(r) = self.commit_layout(
-                                        pool,
-                                        active_tip.as_ref(),
-                                        enzimos_server_protocol::SmartOperation::SmartFolderCreate,
-                                        &resume_digest,
-                                        &next,
-                                        &disks,
-                                    ) {
-                                        active_layout = next;
-                                        active_tip = Some(r);
-                                        self.journal.replace(
-                                            &fmjob_path,
-                                            &None::<super::ssd_tier::FastMirrorCreateJob>,
-                                        )?;
-                                        tracing::info!(
-                                            pool,
-                                            home = %fmjob.home_id,
-                                            "resumed and committed FastMirrorCreateJob at boot"
-                                        );
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                tracing::warn!(
-                                    pool,
-                                    home = %fmjob.home_id,
-                                    error = %e,
-                                    "failed to resume FastMirrorCreateJob at boot; preserving job for retry"
-                                );
-                            }
-                        }
-                    } else {
-                        tracing::warn!(
-                            pool,
-                            home = %fmjob.home_id,
-                            "deferring FastMirrorCreateJob resume until all member disks are present"
-                        );
-                    }
+                    tracing::info!(
+                        pool,
+                        home = %fmjob.home_id,
+                        phase = ?fmjob.phase,
+                        "deferring uncommitted FastMirrorCreateJob resume to background task"
+                    );
                 }
             }
             // M-C1b (Blockers #2, #3, #4, #5, #6): reconcile cache jobs & orphaned ledger charges
@@ -2650,6 +2573,252 @@ pub fn watch(mount: super::IntentMount) -> Result<()> {
     result
 }
 
+/// Runs `provision` for a FastMirror create job after dropping `store` and `priority`,
+/// persisting job progress through short-lived `open_store` handles while `_lease`
+/// keeps mutations on `pool` serialized.
+pub(super) fn run_unlocked_fast_mirror_provision<S, P, T, F>(
+    store: S,
+    priority: P,
+    mut open_store: impl FnMut() -> Result<super::journal::Journal>,
+    fmjob_path: &str,
+    job: &mut super::ssd_tier::FastMirrorCreateJob,
+    mut on_phase: impl FnMut(&super::ssd_tier::FastMirrorCreatePhase),
+    provision: F,
+) -> Result<T>
+where
+    F: FnOnce(
+        &mut super::ssd_tier::FastMirrorCreateJob,
+        &mut dyn FnMut(&super::ssd_tier::FastMirrorCreateJob) -> Result<()>,
+    ) -> Result<T>,
+{
+    drop(store);
+    drop(priority);
+    let mut persist = |j: &super::ssd_tier::FastMirrorCreateJob| -> Result<()> {
+        on_phase(&j.phase);
+        let journal = open_store()?;
+        journal.replace(fmjob_path, &Some(j))?;
+        Ok(())
+    };
+    provision(job, &mut persist)
+}
+
+/// Resumes any uncommitted `FastMirrorCreateJob` after startup without holding
+/// the `Store` flock across device provisioning. Returns `true` when at least one
+/// job remains pending and should be retried later.
+pub fn resume_pending_fast_mirror_jobs(mount: super::IntentMount) -> bool {
+    let wait_dur = std::time::Duration::from_secs(5);
+    let mut has_remaining = false;
+    let pending: Vec<(
+        String,
+        super::ssd_tier::FastMirrorCreateJob,
+        Layout,
+        Option<super::records::Revision>,
+    )> = {
+        let Ok(s) = Store::open_wait(mount.clone(), wait_dur) else {
+            return true;
+        };
+        let Ok(pools) = s.enrolled_pools() else {
+            return false;
+        };
+        let mut out = Vec::new();
+        for pool in pools {
+            let fmjob_path = format!("pools/{pool}/fast-mirror-create-job");
+            let Ok(true) = s.journal.exists(&fmjob_path) else {
+                continue;
+            };
+            let Ok(Some(fmjob)) = s
+                .journal
+                .single::<Option<super::ssd_tier::FastMirrorCreateJob>>(&fmjob_path)
+            else {
+                continue;
+            };
+            let Ok(layout) = s.verified_layout(&pool) else {
+                has_remaining = true;
+                continue;
+            };
+            if layout.fast_mirrors.iter().any(|f| f.home_id == fmjob.home_id) {
+                let _ = s
+                    .journal
+                    .replace(&fmjob_path, &None::<super::ssd_tier::FastMirrorCreateJob>);
+                super::store::set_cached_pool_pending_job(
+                    &pool,
+                    s.has_active_job(&pool).unwrap_or(false),
+                );
+                continue;
+            }
+            if let Err(e) = s.check_pool_admitted(&pool) {
+                tracing::warn!(
+                    pool = %pool,
+                    home = %fmjob.home_id,
+                    error = %e,
+                    "skipping FastMirrorCreateJob resume on quarantined pool"
+                );
+                continue;
+            }
+            let all_present = fmjob
+                .ssd_side
+                .iter()
+                .chain(fmjob.hdd_side.iter())
+                .all(|g| layout.members.iter().any(|m| &m.records_guid == g));
+            if !all_present {
+                tracing::warn!(
+                    pool = %pool,
+                    home = %fmjob.home_id,
+                    "deferring FastMirrorCreateJob resume until all member disks are present"
+                );
+                has_remaining = true;
+                continue;
+            }
+            let tip = s.history(&pool).ok().and_then(|h| h.tip().cloned());
+            out.push((pool, fmjob, *layout, tip));
+        }
+        out
+    };
+
+    for (pool, mut fmjob, layout, base_tip) in pending {
+        let Ok(_lease) = super::acquire_pool_lease(&pool, "smart-fast-mirror-folder-create") else {
+            tracing::warn!(
+                pool = %pool,
+                home = %fmjob.home_id,
+                "skipping FastMirrorCreateJob resume while pool lease is held"
+            );
+            has_remaining = true;
+            continue;
+        };
+        let admitted_store = match Store::open_wait(mount.clone(), wait_dur) {
+            Ok(st) => {
+                if let Err(e) = st.check_pool_admitted(&pool) {
+                    tracing::warn!(
+                        pool = %pool,
+                        home = %fmjob.home_id,
+                        error = %e,
+                        "skipping FastMirrorCreateJob resume on quarantined pool"
+                    );
+                    continue;
+                }
+                st
+            }
+            Err(_) => {
+                has_remaining = true;
+                continue;
+            }
+        };
+        let fmjob_path = format!("pools/{pool}/fast-mirror-create-job");
+        tracing::info!(
+            pool = %pool,
+            home = %fmjob.home_id,
+            phase = ?fmjob.phase,
+            "resuming in-progress FastMirrorCreateJob in background"
+        );
+        let mount_clone = mount.clone();
+        let prov_res = run_unlocked_fast_mirror_provision(
+            admitted_store,
+            (),
+            || Ok(Store::open_wait(mount_clone.clone(), wait_dur)?.journal),
+            &fmjob_path,
+            &mut fmjob,
+            |_| {},
+            |job, on_job| {
+                super::ssd_tier::provision_fast_mirror_home(&pool, job, &layout.members, on_job)
+            },
+        );
+        match prov_res {
+            Ok(prov) => {
+                let Ok(mut s) = Store::open_wait(mount.clone(), wait_dur) else {
+                    tracing::warn!(
+                        pool = %pool,
+                        home = %fmjob.home_id,
+                        "Store unavailable to commit resumed FastMirrorCreateJob"
+                    );
+                    has_remaining = true;
+                    continue;
+                };
+                if let Err(e) = s.check_pool_admitted(&pool) {
+                    tracing::warn!(
+                        pool = %pool,
+                        home = %fmjob.home_id,
+                        error = %e,
+                        "pool quarantined before committing resumed FastMirrorCreateJob"
+                    );
+                    continue;
+                }
+                let live_tip = s.history(&pool).ok().and_then(|h| h.tip().cloned());
+                if live_tip != base_tip {
+                    tracing::warn!(
+                        pool = %pool,
+                        home = %fmjob.home_id,
+                        "pool layout changed during FastMirrorCreateJob resume; preserving job"
+                    );
+                    has_remaining = true;
+                    continue;
+                }
+                let mut next = layout.clone();
+                let fs_uuid = prov.record.fs_uuid.clone();
+                next.fast_mirrors.push(prov.record);
+                next.folders.push(super::Folder {
+                    previous_versions: None,
+                    snapshots: vec![],
+                    retained_from: None,
+                    id: fmjob.folder_id.clone(),
+                    name: fmjob.folder_name.clone(),
+                    area: fs_uuid,
+                    subvolume_id: prov.subvolume_id,
+                    subvolume_uuid: prov.subvolume_uuid,
+                    grants: vec![],
+                    retained_until: None,
+                });
+                let disks_res: Result<Vec<super::media::RecordDisk>> = next
+                    .members
+                    .iter()
+                    .cloned()
+                    .map(super::media::RecordDisk::open)
+                    .collect();
+                if let Ok(disks) = disks_res {
+                    let resume_digest = super::records::digest(
+                        format!("resume-fm-create:{}:{}", pool, fmjob.home_id).as_bytes(),
+                    );
+                    if let Ok(_r) = s.commit_layout(
+                        &pool,
+                        live_tip.as_ref(),
+                        enzimos_server_protocol::SmartOperation::SmartFolderCreate,
+                        &resume_digest,
+                        &next,
+                        &disks,
+                    ) {
+                        let _ = s.journal.replace(
+                            &fmjob_path,
+                            &None::<super::ssd_tier::FastMirrorCreateJob>,
+                        );
+                        super::store::set_cached_pool_pending_job(
+                            &pool,
+                            s.has_active_job(&pool).unwrap_or(false),
+                        );
+                        tracing::info!(
+                            pool = %pool,
+                            home = %fmjob.home_id,
+                            "resumed and committed FastMirrorCreateJob"
+                        );
+                    } else {
+                        has_remaining = true;
+                    }
+                } else {
+                    has_remaining = true;
+                }
+            }
+            Err(e) => {
+                tracing::warn!(
+                    pool = %pool,
+                    home = %fmjob.home_id,
+                    error = %e,
+                    "failed to resume FastMirrorCreateJob; preserving job for retry"
+                );
+                has_remaining = true;
+            }
+        }
+    }
+    has_remaining
+}
+
 /// Blocker B: verify that the pool's current decided layout is the EXACT decision
 /// produced by `djob` (exact `decision_txid` when recorded, or exact child of `base_txid`
 /// with matching area, target policy, target legs, and exclusive folder owner).
@@ -2973,5 +3142,90 @@ mod tests {
         let bad = vec!["not-a-guid".to_owned()];
         journal.replace(&path, &(&id, &bad)).unwrap();
         assert!(outstanding(&journal, pool).is_err());
+    }
+
+    #[test]
+    fn fast_mirror_unlocked_provision_does_not_block_concurrent_journal_readers() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = "p_fm_lock";
+        let initial = super::super::journal::Journal::fixture(dir.path());
+        initial.initialize().unwrap();
+        std::fs::create_dir_all(dir.path().join(format!("pools/{pool}"))).unwrap();
+        let fmjob_path = format!("pools/{pool}/fast-mirror-create-job");
+        let mut job = super::super::ssd_tier::FastMirrorCreateJob {
+            pool: pool.into(),
+            home_id: "h1".into(),
+            folder_id: "f1".into(),
+            folder_name: "fast".into(),
+            ssd_side: vec!["ssd-1".into()],
+            hdd_side: vec!["hdd-1".into()],
+            side_bytes: 1u64 << 30,
+            journal_mib: 8,
+            lv_tag: "ezfm-h1".into(),
+            phase: super::super::ssd_tier::FastMirrorCreatePhase::Allocating,
+            md_uuid: None,
+            fs_uuid: None,
+            exported_sectors: None,
+            subvolume_id: None,
+            subvolume_uuid: None,
+            ssd_progress: None,
+            hdd_progress: None,
+            decided: false,
+        };
+        initial.replace(&fmjob_path, &Some(&job)).unwrap();
+        let _lease = super::super::acquire_pool_lease(pool, "smart-fast-mirror-folder-create")
+            .unwrap();
+        assert!(
+            std::fs::File::open(dir.path())
+                .unwrap()
+                .try_lock()
+                .is_err()
+        );
+
+        let dir_path = dir.path().to_path_buf();
+        let mut seen_phases = Vec::new();
+        run_unlocked_fast_mirror_provision(
+            initial,
+            (),
+            || Ok(super::super::journal::Journal::fixture(&dir_path)),
+            &fmjob_path,
+            &mut job,
+            |phase| seen_phases.push(phase.clone()),
+            |j, on_job| {
+                // Concurrent pool mutation stays serialized by the pool lease.
+                assert!(
+                    super::super::acquire_pool_lease(pool, "smart-fast-mirror-folder-create")
+                        .is_err()
+                );
+                // Concurrent journal reader succeeds while provisioning is mid-flight.
+                let reader_dir = dir_path.clone();
+                let reader = std::thread::spawn(move || {
+                    let rj = super::super::journal::Journal::fixture(&reader_dir);
+                    rj.single::<Option<super::super::ssd_tier::FastMirrorCreateJob>>(&format!(
+                        "pools/{pool}/fast-mirror-create-job"
+                    ))
+                    .unwrap()
+                });
+                assert!(reader.join().unwrap().is_some());
+
+                // Progress update reacquires and releases the journal without deadlocking.
+                j.phase = super::super::ssd_tier::FastMirrorCreatePhase::Formatting;
+                on_job(j)?;
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        assert_eq!(
+            seen_phases,
+            vec![super::super::ssd_tier::FastMirrorCreatePhase::Formatting]
+        );
+        let final_j = super::super::journal::Journal::fixture(dir.path());
+        let loaded: Option<super::super::ssd_tier::FastMirrorCreateJob> =
+            final_j.single(&fmjob_path).unwrap();
+        assert_eq!(
+            loaded.unwrap().phase,
+            super::super::ssd_tier::FastMirrorCreatePhase::Formatting
+        );
     }
 }

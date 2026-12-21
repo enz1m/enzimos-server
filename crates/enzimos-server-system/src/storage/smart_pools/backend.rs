@@ -2869,39 +2869,89 @@ impl Operation {
                 s.journal.replace(&fmjob_path, &Some(&fmjob))?;
                 pending_guard.arm(id);
 
-                let prov_res: Result<super::ssd_tier::ProvisionedFastMirror> = (|| {
-                    let p = super::ssd_tier::provision_fast_mirror_home(
-                        id,
+                // Release Store and priority before provisioning so Storage queries
+                // and maintenance remain responsive while holding the pool lease.
+                let members_snapshot = layout.members.clone();
+                let mount_clone = self.mount.clone();
+                let wait_dur = std::time::Duration::from_secs(5);
+
+                let prov_res: Result<super::ssd_tier::ProvisionedFastMirror> =
+                    super::activation::run_unlocked_fast_mirror_provision(
+                        s,
+                        priority,
+                        || Ok(Store::open_wait(mount_clone.clone(), wait_dur)?.journal),
+                        &fmjob_path,
                         &mut fmjob,
-                        &layout.members,
-                        |j| s.journal.replace(&fmjob_path, &Some(j)),
-                    )?;
-                    super::failpoint("fast-mirror-before-commit")?;
-                    Ok(p)
-                })();
+                        |phase| {
+                            let step = match phase {
+                                super::ssd_tier::FastMirrorCreatePhase::Allocating => {
+                                    "allocating-fast-mirror"
+                                }
+                                super::ssd_tier::FastMirrorCreatePhase::Formatting => {
+                                    "formatting-fast-mirror"
+                                }
+                                super::ssd_tier::FastMirrorCreatePhase::Verifying => {
+                                    "verifying-fast-mirror"
+                                }
+                                super::ssd_tier::FastMirrorCreatePhase::Assembling => {
+                                    "assembling-fast-mirror"
+                                }
+                                super::ssd_tier::FastMirrorCreatePhase::Committing => {
+                                    "committing-fast-mirror"
+                                }
+                            };
+                            progress(step);
+                        },
+                        |job, on_job| {
+                            let p = super::ssd_tier::provision_fast_mirror_home(
+                                id,
+                                job,
+                                &members_snapshot,
+                                on_job,
+                            )?;
+                            super::failpoint("fast-mirror-before-commit")?;
+                            Ok(p)
+                        },
+                    );
                 let prov = match prov_res {
                     Ok(p) => p,
                     Err(e) => {
                         if super::ssd_tier::teardown_aborted_fast_mirror(id, &fmjob, &layout)
                             .is_ok()
+                            && let Ok(mut st) = Store::open_wait(mount_clone, wait_dur)
                         {
-                            let _ = s.journal.replace(
+                            let _ = st.journal.replace(
                                 &fmjob_path,
                                 &None::<super::ssd_tier::FastMirrorCreateJob>,
                             );
-                            if let Ok(mut l) = s.admission_ledger() {
+                            if let Ok(mut l) = st.admission_ledger() {
                                 l.fast_mirrors.remove(&charge_key);
                                 l.dedicated_homes.remove(&home_id);
-                                let _ = s.save_admission_ledger(&l);
+                                let _ = st.save_admission_ledger(&l);
                             }
+                            pending_guard.refresh_with(&st);
                         }
-                        super::store::set_cached_pool_pending_job(
-                            id,
-                            s.has_active_job(id).unwrap_or(true),
-                        );
                         return Err(e);
                     }
                 };
+
+                let mut s = Store::open_wait(self.mount.clone(), wait_dur)?;
+                let live_h = s.history(id)?;
+                if live_h.tip() != Some(&base) {
+                    if super::ssd_tier::teardown_aborted_fast_mirror(id, &fmjob, &layout).is_ok() {
+                        let _ = s.journal.replace(
+                            &fmjob_path,
+                            &None::<super::ssd_tier::FastMirrorCreateJob>,
+                        );
+                        if let Ok(mut l) = s.admission_ledger() {
+                            l.fast_mirrors.remove(&charge_key);
+                            l.dedicated_homes.remove(&home_id);
+                            let _ = s.save_admission_ledger(&l);
+                        }
+                    }
+                    pending_guard.refresh_with(&s);
+                    return Err(invalid("pool layout changed during FastMirror creation"));
+                }
 
                 let mut next = layout.clone();
                 let fs_uuid = prov.record.fs_uuid.clone();
@@ -2957,20 +3007,14 @@ impl Operation {
                                 }
                             }
                         }
-                        super::store::set_cached_pool_pending_job(
-                            id,
-                            s.has_active_job(id).unwrap_or(true),
-                        );
+                        pending_guard.refresh_with(&s);
                         return Err(e);
                     }
                 };
                 fmjob.decided = true;
                 s.journal
                     .replace(&fmjob_path, &None::<super::ssd_tier::FastMirrorCreateJob>)?;
-                super::store::set_cached_pool_pending_job(
-                    id,
-                    s.has_active_job(id).unwrap_or(false),
-                );
+                pending_guard.refresh_with(&s);
                 return Ok(json!({
                     "pool": id,
                     "homeId": home_id,

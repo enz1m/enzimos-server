@@ -928,8 +928,9 @@ pub fn build_dm_cache_table(
     ))
 }
 
-/// Build `mdadm --create` arguments for a Stage C FastMirror set (creation only — `--assume-clean`
-/// is permitted ONLY after equal exported data ranges and full O_DIRECT zero-proof on both sides).
+/// Build `mdadm --create` arguments for a Stage C FastMirror set.
+/// `--assume-clean` is included only when `zero_proven` is true; otherwise
+/// `md` performs the initial mirror sync in the background.
 pub fn build_fast_mirror_create_args(
     md_dev: &str,
     ssd_integrity_dev: &str,
@@ -939,16 +940,12 @@ pub fn build_fast_mirror_create_args(
     zero_proven: bool,
 ) -> Result<Vec<String>> {
     require(
-        zero_proven,
-        "FastMirror creation requires full O_DIRECT zero-proof on both sides",
-    )?;
-    require(
         ssd_exported_sectors > 0 && ssd_exported_sectors == hdd_exported_sectors,
         &format!(
             "FastMirror sides must have equal exported data ranges (ssd={ssd_exported_sectors}, hdd={hdd_exported_sectors})"
         ),
     )?;
-    Ok(vec![
+    let mut args = vec![
         "--create".into(),
         md_dev.into(),
         "--run".into(),
@@ -956,11 +953,14 @@ pub fn build_fast_mirror_create_args(
         "--level=1".into(),
         "--raid-devices=2".into(),
         "--bitmap=internal".into(),
-        "--assume-clean".into(),
-        ssd_integrity_dev.into(),
-        "--write-mostly".into(),
-        hdd_integrity_dev.into(),
-    ])
+    ];
+    if zero_proven {
+        args.push("--assume-clean".into());
+    }
+    args.push(ssd_integrity_dev.into());
+    args.push("--write-mostly".into());
+    args.push(hdd_integrity_dev.into());
+    Ok(args)
 }
 
 /// Build `mdadm --manage --add` arguments for a Stage C FastMirror replacement rebuild.
@@ -1248,6 +1248,7 @@ pub fn provision_fast_mirror_home(
                 &[
                     "format",
                     "--batch-mode",
+                    "--no-wipe",
                     "--integrity",
                     "crc32c",
                     "--sector-size",
@@ -1262,7 +1263,14 @@ pub fn provision_fast_mirror_home(
         if !Path::new(map_path).try_exists().map_err(unavailable)? {
             super::linux::command(
                 "integritysetup",
-                &["open", "--buffer-sectors", "128", backing, name],
+                &[
+                    "open",
+                    "--integrity-recalculate",
+                    "--buffer-sectors",
+                    "128",
+                    backing,
+                    name,
+                ],
             )?;
         }
         if !already_formatted {
@@ -1289,60 +1297,6 @@ pub fn provision_fast_mirror_home(
         on_job(job)?;
     }
 
-    if job.phase == FastMirrorCreatePhase::Formatting {
-        job.phase = FastMirrorCreatePhase::Verifying;
-        on_job(job)?;
-    }
-
-    // Resumable 1 GiB-chunk O_DIRECT zero-proof on both sides.
-    let mut ssd_prog = job
-        .ssd_progress
-        .clone()
-        .unwrap_or(super::parity::ZeroProofProgress {
-            lv_uuid: ssd_backing.clone(),
-            dm_uuid: ssd_int.clone(),
-            size_bytes: 0,
-            next_offset: 0,
-            verified: false,
-        });
-    if !ssd_prog.verified {
-        super::parity::verify_zero_odirect_ranged(
-            &ssd_map,
-            &mut ssd_prog,
-            super::parity::ZERO_PROOF_RANGE_BYTES,
-            |p| {
-                job.ssd_progress = Some(p.clone());
-                on_job(job)
-            },
-        )?;
-        job.ssd_progress = Some(ssd_prog.clone());
-        on_job(job)?;
-    }
-
-    let mut hdd_prog = job
-        .hdd_progress
-        .clone()
-        .unwrap_or(super::parity::ZeroProofProgress {
-            lv_uuid: hdd_backing.clone(),
-            dm_uuid: hdd_int.clone(),
-            size_bytes: 0,
-            next_offset: 0,
-            verified: false,
-        });
-    if !hdd_prog.verified {
-        super::parity::verify_zero_odirect_ranged(
-            &hdd_map,
-            &mut hdd_prog,
-            super::parity::ZERO_PROOF_RANGE_BYTES,
-            |p| {
-                job.hdd_progress = Some(p.clone());
-                on_job(job)
-            },
-        )?;
-        job.hdd_progress = Some(hdd_prog.clone());
-        on_job(job)?;
-    }
-
     let ssd_sectors: u64 = super::linux::command("blockdev", &["--getsz", &ssd_map])?
         .trim()
         .parse()
@@ -1357,13 +1311,19 @@ pub fn provision_fast_mirror_home(
             "FastMirror sides must have equal exported data ranges (ssd={ssd_sectors}, hdd={hdd_sectors})"
         ),
     )?;
-    if job.exported_sectors != Some(ssd_sectors) || job.phase == FastMirrorCreatePhase::Verifying {
+    if job.exported_sectors != Some(ssd_sectors)
+        || matches!(
+            job.phase,
+            FastMirrorCreatePhase::Formatting | FastMirrorCreatePhase::Verifying
+        )
+    {
         job.exported_sectors = Some(ssd_sectors);
         job.phase = FastMirrorCreatePhase::Assembling;
         on_job(job)?;
     }
 
     // Create (or assemble on resume) md RAID1 with --write-mostly on HDD side, --bitmap=internal, write_behind=0.
+    // Without --assume-clean, md performs initial mirror sync in the kernel background alongside dm-integrity recalculation.
     let md_path = fast_mirror_md_path(pool, &job.home_id);
     if !Path::new(&md_path).try_exists().map_err(unavailable)? {
         let mut assembled = false;
@@ -1386,7 +1346,7 @@ pub fn provision_fast_mirror_home(
                 &hdd_map,
                 ssd_sectors,
                 hdd_sectors,
-                true,
+                false,
             )?;
             let md_refs: Vec<&str> = md_args.iter().map(String::as_str).collect();
             super::linux::command("mdadm", &md_refs)?;
@@ -1657,6 +1617,7 @@ pub fn evaluate_p12_authority(
     hdd_retired: bool,
 ) -> P12Verdict {
     let clean_state = |s: &str| s.to_ascii_lowercase().contains("clean");
+    let active_state = |s: &str| s.to_ascii_lowercase().contains("active");
     let full_active = |a: &str| {
         let lower = a.to_ascii_lowercase();
         lower == "aa" || lower == "rr"
@@ -1701,7 +1662,9 @@ pub fn evaluate_p12_authority(
                     ),
                 };
             }
-            if !clean_state(&s.state) || !clean_state(&h.state) {
+            let both_clean = clean_state(&s.state) && clean_state(&h.state);
+            let both_active = active_state(&s.state) && active_state(&h.state);
+            if !both_clean && !both_active {
                 return P12Verdict::Ambiguous {
                     reason: format!(
                         "FastMirror P-12 unclean state on return (ssd='{}', hdd='{}'); keeping offline for read-only overlay inspection",
@@ -2897,7 +2860,14 @@ pub(super) fn assemble_fast_mirror_home(
             if !Path::new(&map).try_exists().unwrap_or(false) {
                 super::linux::command(
                     "integritysetup",
-                    &["open", "--buffer-sectors", "128", backing, name],
+                    &[
+                        "open",
+                        "--integrity-recalculate",
+                        "--buffer-sectors",
+                        "128",
+                        backing,
+                        name,
+                    ],
                 )?;
             }
             assembled_maps.push(map);
@@ -3132,6 +3102,7 @@ pub(super) fn resume_fast_mirror_replace_job(
             "integritysetup",
             &[
                 "open",
+                "--integrity-recalculate",
                 "--buffer-sectors",
                 "128",
                 &surv_backing,
@@ -3176,7 +3147,14 @@ pub(super) fn resume_fast_mirror_replace_job(
     if !Path::new(&map).try_exists().unwrap_or(false) {
         super::linux::command(
             "integritysetup",
-            &["open", "--buffer-sectors", "128", &backing, &int_name],
+            &[
+                "open",
+                "--integrity-recalculate",
+                "--buffer-sectors",
+                "128",
+                &backing,
+                &int_name,
+            ],
         )?;
     }
 
@@ -5251,6 +5229,18 @@ mod tests {
         assert!(create.iter().any(|a| a == "--assume-clean"));
         assert!(create.iter().any(|a| a == "--write-mostly"));
 
+        let create_bg = build_fast_mirror_create_args(
+            "/dev/md/fm0",
+            "/dev/mapper/fms",
+            "/dev/mapper/fmh",
+            100_000,
+            100_000,
+            false,
+        )
+        .unwrap();
+        assert!(!create_bg.iter().any(|a| a == "--assume-clean"));
+        assert!(create_bg.iter().any(|a| a == "--write-mostly"));
+
         // Mismatched side lengths refused at creation
         assert!(
             build_fast_mirror_create_args(
@@ -5349,12 +5339,18 @@ mod tests {
             P12Verdict::DegradedSingleSide { side: "ssd".into() }
         );
 
-        // 7. Unclean state on return -> Ambiguous (offline for overlay inspection).
+        // 7. Unclean state mismatch on return -> Ambiguous (offline for overlay inspection).
+        // Matching active state on both legs with equal events (e.g. reboot during background resync) -> HealthyMatch.
         let dirty = sample(42, "active", "AA");
         assert!(matches!(
             evaluate_p12_authority(Some(&dirty), Some(&h1), uuid, None, false, false),
             P12Verdict::Ambiguous { .. }
         ));
+        let active_h = sample(42, "active", "AA");
+        assert_eq!(
+            evaluate_p12_authority(Some(&dirty), Some(&active_h), uuid, None, false, false),
+            P12Verdict::HealthyMatch
+        );
 
         // 8. Blocker #2: authority superseded once fenced_peer_members are replaced in committed layout!
         let replaced_fm = FastMirrorRecord {

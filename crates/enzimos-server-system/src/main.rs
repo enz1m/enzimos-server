@@ -489,6 +489,22 @@ async fn main() -> ExitCode {
         }
     };
     tracing::info!("serving {BUS_NAME}");
+    if let Some(mount) = smart_mount.clone() {
+        tokio::spawn(async move {
+            loop {
+                let m = mount.clone();
+                let pending = tokio::task::spawn_blocking(move || {
+                    enzimos_server_system::storage::smart_pools::activation::resume_pending_fast_mirror_jobs(m)
+                })
+                .await
+                .unwrap_or(false);
+                if !pending {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            }
+        });
+    }
     if state_dir == std::path::Path::new("/var/lib/enzimos-server-system") {
         tokio::task::spawn_blocking(|| {
             if let Err(e) = enzimos_server_system::ssh::reconcile() {
