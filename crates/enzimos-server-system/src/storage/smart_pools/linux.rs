@@ -411,6 +411,41 @@ fn group_present(j: &Job, m: &Member) -> Result<bool> {
     )?;
     Ok(true)
 }
+fn expected_member_lvs(layout: &super::Layout, member_guid: &str) -> BTreeSet<String> {
+    let mut expected = layout
+        .areas
+        .iter()
+        .filter(|a| a.legs.iter().any(|g| g == member_guid))
+        .map(|a| format!("a{}", a.fs_uuid))
+        .collect::<BTreeSet<_>>();
+    for ps in &layout.parity_sets {
+        if ps.members.iter().any(|pm| pm.member_guid == member_guid) {
+            expected.insert(super::parity::parity_lv_name(&ps.home_id));
+        }
+        for tier in &ps.extra_tiers {
+            if tier.members.iter().any(|pm| pm.member_guid == member_guid) {
+                expected.insert(super::parity::span::tier_lv_name(
+                    &ps.home_id,
+                    tier.tier_index,
+                ));
+            }
+        }
+    }
+    for fm in &layout.fast_mirrors {
+        if fm.ssd_side.iter().any(|g| g == member_guid)
+            || fm.hdd_side.iter().any(|g| g == member_guid)
+        {
+            expected.insert(super::ssd_tier::fast_mirror_lv_name(&fm.home_id));
+        }
+    }
+    for ca in &layout.cache_attachments {
+        if ca.cache_members.iter().any(|g| g == member_guid) {
+            expected.insert(super::ssd_tier::cache_lv_name(&ca.home_id));
+        }
+    }
+    expected
+}
+
 fn check_lvs(j: &Job, m: &Member) -> Result<()> {
     let out = lvm(
         "lvs",
@@ -424,28 +459,7 @@ fn check_lvs(j: &Job, m: &Member) -> Result<()> {
             &group(j, m),
         ],
     )?;
-    let mut expected = j
-        .layout
-        .areas
-        .iter()
-        .filter(|a| a.legs.contains(&m.records_guid))
-        .map(|a| format!("a{}", a.fs_uuid))
-        .collect::<BTreeSet<_>>();
-    for ps in &j.layout.parity_sets {
-        if ps.members.iter().any(|pm| pm.member_guid == m.records_guid) {
-            expected.insert(super::parity::parity_lv_name(&ps.home_id));
-        }
-    }
-    for fm in &j.layout.fast_mirrors {
-        if fm.ssd_side.contains(&m.records_guid) || fm.hdd_side.contains(&m.records_guid) {
-            expected.insert(super::ssd_tier::fast_mirror_lv_name(&fm.home_id));
-        }
-    }
-    for ca in &j.layout.cache_attachments {
-        if ca.cache_members.contains(&m.records_guid) {
-            expected.insert(super::ssd_tier::cache_lv_name(&ca.home_id));
-        }
-    }
+    let expected = expected_member_lvs(&j.layout, &m.records_guid);
     let mut actual = BTreeSet::new();
     for row in out.lines() {
         let f = row.split('|').map(str::trim).collect::<Vec<_>>();
@@ -1001,5 +1015,66 @@ pub(super) mod fixture {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn expected_member_lvs_includes_spanned_parity_extra_tiers() {
+        use super::super::policy::{DiskScope, LayoutPolicy, MediaFilter, Recipe};
+        use super::super::records::{ParityMember, ParitySet, ParitySetState, ParityTier, TierKind};
+        let pm = |guid: &str| ParityMember {
+            member_guid: guid.into(),
+            lv_uuid: format!("lv-{guid}"),
+            dm_uuid: format!("dm-{guid}"),
+            provided_data_sectors: 1024,
+            sector_size: 4096,
+            tag_size: 4,
+            journal_size: 0,
+            verified: true,
+        };
+        let layout = super::super::Layout {
+            name: "smart".into(),
+            members: vec![],
+            areas: vec![],
+            folders: vec![],
+            writers_active: None,
+            active_writer_homes: Default::default(),
+            retired: vec![],
+            parity_sets: vec![ParitySet {
+                home_id: "home01".into(),
+                fs_uuid: "10000000-0000-0000-0000-000000000009".into(),
+                md_uuid: "00000000:00000000:00000000:00000001".into(),
+                data_offset_sectors: 4096,
+                chunk_bytes: 131072,
+                member_bytes: 512 << 20,
+                state: ParitySetState::Ready,
+                policy: LayoutPolicy {
+                    recipe: Recipe::Parity { p: 1 },
+                    media: MediaFilter::Any,
+                    scope: DiskScope::Auto,
+                    cache: None,
+                },
+                members: vec![pm("m1"), pm("m2"), pm("m3"), pm("m4")],
+                extra_tiers: vec![ParityTier {
+                    tier_index: 1,
+                    kind: TierKind::Raid1Mirror,
+                    md_uuid: "00000000:00000000:00000000:00000002".into(),
+                    devid: 2,
+                    data_offset_sectors: 4096,
+                    chunk_bytes: 0,
+                    member_bytes: 2048 << 20,
+                    state: ParitySetState::Ready,
+                    members: vec![pm("m3"), pm("m4")],
+                }],
+            }],
+            fast_mirrors: vec![],
+            cache_attachments: vec![],
+        };
+        let m1_lvs = super::expected_member_lvs(&layout, "m1");
+        assert!(m1_lvs.contains(&super::super::parity::parity_lv_name("home01")));
+        assert!(!m1_lvs.contains(&super::super::parity::span::tier_lv_name("home01", 1)));
+
+        let m3_lvs = super::expected_member_lvs(&layout, "m3");
+        assert!(m3_lvs.contains(&super::super::parity::parity_lv_name("home01")));
+        assert!(m3_lvs.contains(&super::super::parity::span::tier_lv_name("home01", 1)));
     }
 }

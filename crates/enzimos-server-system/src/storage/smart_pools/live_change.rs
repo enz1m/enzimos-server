@@ -532,6 +532,16 @@ pub fn is_lv_referenced(
         {
             return true;
         }
+        for tier in &ps.extra_tiers {
+            if super::parity::span::tier_lv_name(&ps.home_id, tier.tier_index) == entry.lv_name
+                && tier
+                    .members
+                    .iter()
+                    .any(|pm| pm.member_guid == entry.disk_guid || pm.lv_uuid == entry.lv_uuid)
+            {
+                return true;
+            }
+        }
     }
     for fm in &layout.fast_mirrors {
         if super::ssd_tier::fast_mirror_lv_name(&fm.home_id) == entry.lv_name
