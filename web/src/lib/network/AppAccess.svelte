@@ -37,6 +37,7 @@
   let targetApp = $state<RemoteApp | null>(null);
   let targetMode = $state<AppExposureMode>("home");
   let failedIcons = $state<Record<string, boolean>>({});
+  let modeHint = $state<Record<string, string>>({});
 
   const connected = $derived(current?.status === "Running");
 
@@ -55,12 +56,19 @@
       return;
     }
     if (mode === "tailscale" && !connected) {
+      modeHint = { ...modeHint, [item.id]: t("net-app-access-tailscale-off") };
       onmanagetailscale?.();
       return;
     }
     if (mode === "netbird" && current?.netbird?.status !== "Running") {
+      modeHint = { ...modeHint, [item.id]: t("net-app-access-netbird-off") };
       onmanagenetbird?.();
       return;
+    }
+    if (modeHint[item.id]) {
+      const next = { ...modeHint };
+      delete next[item.id];
+      modeHint = next;
     }
     targetApp = item;
     targetMode = mode;
@@ -205,6 +213,9 @@
               Public HTTPS
             </button>
           </div>
+          {#if modeHint[item.id]}
+            <p class="mode-hint" role="status">{modeHint[item.id]}</p>
+          {/if}
         </div>
       {/each}
     </div>
@@ -441,12 +452,17 @@
       width: 100%;
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 4px;
+      border-radius: 12px;
+      padding: 4px;
     }
     .mode-group button {
       padding: 0 var(--enz-space-2);
       text-align: center;
       font-size: var(--enz-text-label);
-      height: 28px;
+      min-height: 36px;
+      border-radius: 8px;
     }
   }
+  .mode-hint { margin: 4px 0 0; font-size: var(--enz-text-footnote); color: var(--enz-text-muted); flex-basis: 100%; }
 </style>

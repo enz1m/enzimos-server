@@ -108,17 +108,17 @@ fn main() -> io::Result<()> {
         [flag] if flag == "--local-menu" && input == std::fs::metadata("/dev/tty2")?.rdev() => {
             loop {
                 clear();
-                let status = match Guard::open() {
-                    Ok(g) if g.state.enabled() => "On",
-                    Ok(_) => "Off",
-                    Err(_) => "Off (storage unavailable)",
+                let (enabled, status) = match Guard::open() {
+                    Ok(g) if g.state.enabled() => (true, "On"),
+                    Ok(_) => (false, "Off"),
+                    Err(_) => (false, "Off (storage unavailable)"),
                 };
-                println!(
-                    "enzimOS Server · Full access · {status}\n\n1  Enable and enroll full access\n2  Rotate authenticator\n3  Disable full access\n\nAlt+F1 returns to the dashboard."
-                );
+                println!("{}", format_local_menu(enabled, status));
                 print!("Choice: ");
                 let Ok(choice) = line(15_000) else { continue };
-                if let Err(e) = action(&choice) {
+                if !enabled && matches!(choice.trim(), "2" | "3") {
+                    println!("Full access is off.");
+                } else if let Err(e) = action(&choice) {
                     println!("{e}")
                 }
                 std::thread::sleep(std::time::Duration::from_secs(3));
@@ -127,5 +127,36 @@ fn main() -> io::Result<()> {
         _ => Err(io::Error::other(
             "usage: enzimos-server full-access enable|rotate|disable",
         )),
+    }
+}
+
+
+fn format_local_menu(enabled: bool, status: &str) -> String {
+    if enabled {
+        format!(
+            "enzimOS Server · Full access · {status}\n\n1  Enable and enroll full access\n2  Rotate authenticator\n3  Disable full access\n\nAlt+F1 returns to the dashboard."
+        )
+    } else {
+        format!(
+            "enzimOS Server · Full access · {status}\n\n1  Enable and enroll full access\n\nAlt+F1 returns to the dashboard."
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_local_menu;
+
+    #[test]
+    fn local_menu_hides_rotate_and_disable_when_off() {
+        let off = format_local_menu(false, "Off");
+        assert!(off.contains("1  Enable and enroll full access"));
+        assert!(!off.contains("Rotate authenticator"));
+        assert!(!off.contains("Disable full access"));
+
+        let on = format_local_menu(true, "On");
+        assert!(on.contains("1  Enable and enroll full access"));
+        assert!(on.contains("2  Rotate authenticator"));
+        assert!(on.contains("3  Disable full access"));
     }
 }

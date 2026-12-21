@@ -3988,3 +3988,7 @@ not-found-action = সারসংক্ষেপে যান
 error-channel-unreachable = আপডেট চ্যানেলে সংযোগ করা যায়নি। আপনার ইন্টারনেট সংযোগ পরীক্ষা করুন বা পরে আবার চেষ্টা করুন।
 overview-smart-pool-attention = মনোযোগ প্রয়োজন
 devices-backups-smart-pool-attention = ডিভাইস ব্যাকআপ সংরক্ষণ করার আগে আপনার স্মার্ট পুলে মনোযোগ দেওয়া প্রয়োজন। প্রথমে পুল পরীক্ষা করুন।
+login-kiosk-lan-hint = Open from another device at { $url }
+login-kiosk-alt-f2-hint = Press Alt+F2 on this server for the local Full Access menu.
+net-app-access-tailscale-off = Turn on Tailscale first to share apps over your tailnet.
+net-app-access-netbird-off = Turn on NetBird first to share apps over NetBird.

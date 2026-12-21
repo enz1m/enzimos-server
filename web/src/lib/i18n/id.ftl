@@ -3988,3 +3988,7 @@ not-found-action = Buka Ringkasan
 error-channel-unreachable = Tidak dapat menjangkau saluran pembaruan. Periksa koneksi internet Anda atau coba lagi nanti.
 overview-smart-pool-attention = Perlu perhatian
 devices-backups-smart-pool-attention = Smart Pool perlu perhatian sebelum dapat menyimpan cadangan perangkat. Periksa Pool terlebih dahulu.
+login-kiosk-lan-hint = Open from another device at { $url }
+login-kiosk-alt-f2-hint = Press Alt+F2 on this server for the local Full Access menu.
+net-app-access-tailscale-off = Turn on Tailscale first to share apps over your tailnet.
+net-app-access-netbird-off = Turn on NetBird first to share apps over NetBird.

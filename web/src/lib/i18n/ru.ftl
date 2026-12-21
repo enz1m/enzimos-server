@@ -4008,3 +4008,7 @@ not-found-action = Перейти к обзору
 error-channel-unreachable = Не удалось подключиться к каналу обновлений. Проверьте подключение к интернету или попробуйте позже.
 overview-smart-pool-attention = Требует внимания
 devices-backups-smart-pool-attention = Смарт-пулу требуется внимание, прежде чем он сможет хранить резервные копии устройств. Сначала проверьте раздел «Пулы».
+login-kiosk-lan-hint = Open from another device at { $url }
+login-kiosk-alt-f2-hint = Press Alt+F2 on this server for the local Full Access menu.
+net-app-access-tailscale-off = Turn on Tailscale first to share apps over your tailnet.
+net-app-access-netbird-off = Turn on NetBird first to share apps over NetBird.

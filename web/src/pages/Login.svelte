@@ -24,6 +24,8 @@
     void api.signInOptions().then(v => sso = v.enabled).catch(() => {});
   });
   let busy = $state(false);
+  const isLocalConsole = typeof location !== "undefined" && (location.hostname === "127.0.0.1" || location.hostname === "localhost");
+  const lanUrl = $derived(server ? `https://${server}.local` : "");
 
   async function run(step: () => Promise<void>) {
     error = "";
@@ -67,6 +69,12 @@
       <TextField label={t("login-password")} type="password" bind:value={password} autocomplete="current-password" />
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       <div class="actions"><Button type="submit" variant="primary" size="lg" disabled={busy}>{t("login-submit")}</Button></div>
+      {#if isLocalConsole}
+        <div class="kiosk-hint">
+          {#if lanUrl}<p>{t("login-kiosk-lan-hint", { url: lanUrl })}</p>{/if}
+          <p>{t("login-kiosk-alt-f2-hint")}</p>
+        </div>
+      {/if}
     </form>
   </AuthCard>
 {:else}
@@ -87,4 +95,6 @@
   .local { text-align: center; color: var(--enz-text-muted); font-size: var(--enz-text-footnote); }
   .error { margin: 0; color: var(--enz-error); }
   .actions { display: flex; justify-content: flex-end; gap: var(--enz-space-4); margin-top: var(--enz-space-2); }
+  .kiosk-hint { margin-top: var(--enz-space-2); padding-top: var(--enz-space-4); border-top: 1px solid var(--enz-border); color: var(--enz-text-muted); font-size: var(--enz-text-footnote); display: flex; flex-direction: column; gap: 4px; }
+  .kiosk-hint p { margin: 0; }
 </style>

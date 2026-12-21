@@ -3988,3 +3988,7 @@ not-found-action = 概要へ移動
 error-channel-unreachable = 更新チャンネルに接続できませんでした。インターネット接続を確認するか、後でもう一度お試しください。
 overview-smart-pool-attention = 要確認
 devices-backups-smart-pool-attention = デバイスバックアップを保存する前に、スマートプールの確認が必要です。まずプールを確認してください。
+login-kiosk-lan-hint = Open from another device at { $url }
+login-kiosk-alt-f2-hint = Press Alt+F2 on this server for the local Full Access menu.
+net-app-access-tailscale-off = Turn on Tailscale first to share apps over your tailnet.
+net-app-access-netbird-off = Turn on NetBird first to share apps over NetBird.

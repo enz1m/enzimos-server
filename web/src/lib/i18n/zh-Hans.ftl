@@ -3988,3 +3988,7 @@ not-found-action = 前往概览
 error-channel-unreachable = 无法连接到更新通道。请检查网络连接或稍后再试。
 overview-smart-pool-attention = 需要注意
 devices-backups-smart-pool-attention = 智能存储池需要先处理异常，才能用于存放设备备份。请先查看存储池。
+login-kiosk-lan-hint = Open from another device at { $url }
+login-kiosk-alt-f2-hint = Press Alt+F2 on this server for the local Full Access menu.
+net-app-access-tailscale-off = Turn on Tailscale first to share apps over your tailnet.
+net-app-access-netbird-off = Turn on NetBird first to share apps over NetBird.
