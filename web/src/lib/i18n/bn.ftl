@@ -3981,3 +3981,4 @@ devices-sys-iommu-off-hint = IOMMU বন্ধ আছে, তাই PCI ডি�
 vm-hw-usb-still-available = পৃথক USB ডিভাইস এখনও পাস-থ্রু করা যাবে।
 vm-usb-duplicate-port-hint = একাধিক ডিভাইস ID { $id } ভাগ করে; এই এন্ট্রিটি পোর্ট { $port } দ্বারা মিলানো হয়েছে।
 net-primary-gateway-required = সার্ভারের ডিফল্ট রুট বজায় রাখতে প্রাথমিক ইন্টারফেসে গেটওয়ে প্রয়োজন।
+apps-delete-data-hint = { $dataset } এবং এর ফাইলগুলো স্থায়ীভাবে মুছে ফেলা হবে।

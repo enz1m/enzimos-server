@@ -3981,3 +3981,4 @@ devices-sys-iommu-off-hint = IOMMU 已关闭，因此无法将 PCI 设备直通�
 vm-hw-usb-still-available = 仍可直通单个 USB 设备。
 vm-usb-duplicate-port-hint = 多个设备共用 ID { $id }；此条目按端口 { $port } 匹配。
 net-primary-gateway-required = 主网络接口需要设置网关，以便服务器保留默认路由。
+apps-delete-data-hint = { $dataset } 及其文件将被永久删除。

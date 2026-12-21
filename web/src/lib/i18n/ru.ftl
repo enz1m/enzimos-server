@@ -4001,3 +4001,4 @@ devices-sys-iommu-off-hint = IOMMU отключён, поэтому устрой
 vm-hw-usb-still-available = Отдельные USB-устройства по-прежнему можно пробросить.
 vm-usb-duplicate-port-hint = Несколько устройств имеют общий ID { $id }; эта запись сопоставляется по порту { $port }.
 net-primary-gateway-required = Для основного интерфейса требуется шлюз, чтобы сервер сохранил маршрут по умолчанию.
+apps-delete-data-hint = { $dataset } и его файлы будут удалены безвозвратно.

@@ -4012,3 +4012,4 @@ devices-sys-iommu-off-hint = The IOMMU is off, so PCI devices cannot be given to
 vm-hw-usb-still-available = Individual USB devices can still be passed through.
 vm-usb-duplicate-port-hint = Multiple devices share ID { $id }; this entry is matched by port { $port }.
 net-primary-gateway-required = Gateway is required on the primary interface so the server keeps its default route.
+apps-delete-data-hint = { $dataset } and its files will be permanently deleted.

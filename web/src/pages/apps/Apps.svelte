@@ -758,7 +758,7 @@
             >
               {#each filteredInstalled as app (app.id)}
                 {@const isSelected = app.id === selectedId}
-                {@const liveUsage = totals($usage, app.id)}
+                {@const liveUsage = app.status === "stopped" ? "" : totals($usage, app.id)}
                 <button
                   type="button"
                   role="option"
@@ -896,11 +896,13 @@
                       <div class="metric-top">
                         <span class="metric-label"><Icon name="cpu" size={16} /> CPU</span>
                         <strong class="metric-value">
-                          {activeSeries?.latestCpu !== null && activeSeries?.latestCpu !== undefined
-                            ? `${activeSeries.latestCpu.toFixed(1)}%`
-                            : historyLoading
-                              ? "…"
-                              : "—"}
+                          {selected.status === "stopped"
+                            ? "—"
+                            : activeSeries?.latestCpu !== null && activeSeries?.latestCpu !== undefined
+                              ? `${activeSeries.latestCpu.toFixed(1)}%`
+                              : historyLoading
+                                ? "…"
+                                : "—"}
                         </strong>
                       </div>
                       <div class="metric-spark">
@@ -922,11 +924,13 @@
                       <div class="metric-top">
                         <span class="metric-label"><Icon name="memory-stick" size={16} /> Memory</span>
                         <strong class="metric-value">
-                          {activeSeries?.latestRam !== null && activeSeries?.latestRam !== undefined
-                            ? bytes(activeSeries.latestRam)
-                            : historyLoading
-                              ? "…"
-                              : "—"}
+                          {selected.status === "stopped"
+                            ? "—"
+                            : activeSeries?.latestRam !== null && activeSeries?.latestRam !== undefined
+                              ? bytes(activeSeries.latestRam)
+                              : historyLoading
+                                ? "…"
+                                : "—"}
                         </strong>
                       </div>
                       <div class="metric-spark">
@@ -952,11 +956,13 @@
                       <div class="metric-top">
                         <span class="metric-label"><Icon name="network" size={16} /> Network I/O</span>
                         <strong class="metric-value">
-                          {activeSeries?.latestNet !== null && activeSeries?.latestNet !== undefined
-                            ? bytes(activeSeries.latestNet)
-                            : historyLoading
-                              ? "…"
-                              : "—"}
+                          {selected.status === "stopped"
+                            ? "—"
+                            : activeSeries?.latestNet !== null && activeSeries?.latestNet !== undefined
+                              ? bytes(activeSeries.latestNet)
+                              : historyLoading
+                                ? "…"
+                                : "—"}
                         </strong>
                       </div>
                       <div class="metric-spark">
@@ -1462,7 +1468,7 @@
 >
   {#snippet form()}
     <div class="line">
-      <span>{t("apps-keep-data")}<span class="hint">{t("apps-keep-data-hint", { dataset: selected?.dataset ?? "" })}</span></span>
+      <span>{t("apps-keep-data")}<span class="hint">{t(keepData ? "apps-keep-data-hint" : "apps-delete-data-hint", { dataset: selected?.dataset ?? "" })}</span></span>
       <Switch label={t("apps-keep-data")} bind:checked={keepData} />
     </div>
   {/snippet}
