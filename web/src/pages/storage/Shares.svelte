@@ -13,6 +13,7 @@
     accountAvatarUrl,
     buildShareRequest,
     draftFromShare,
+    shareableDataset,
     filterShares,
     isShareDirty,
     nfsClientsValid,
@@ -69,7 +70,7 @@
     }
   });
 
-  const datasets = $derived(storage.pools.flatMap((p) => p.datasets.map((d) => d.name)));
+  const datasets = $derived(storage.pools.flatMap((p) => p.datasets.map((d) => d.name).filter(shareableDataset)));
   const unshared = $derived(datasets.filter((d) => !storage.shares.some((s) => s.source === d)));
 
   // Filter & selection state

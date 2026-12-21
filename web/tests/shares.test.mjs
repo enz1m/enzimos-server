@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  shareableDataset,
   accountInitials,
   accountAvatarUrl,
   stackedAccessUsers,
@@ -10,6 +11,11 @@ import {
   buildShareRequest,
   shareUsedBytes,
 } from "../src/lib/storage/shares.ts";
+
+test("share candidates exclude private workload trees", () => {
+  const names = ["tank/app-gotify", "tank/app-gotify/data", "tank/docker", "tank/vms", "tank/vm-library", "tank/vm-backups", "tank/photos", "tank/photos/app-album"];
+  assert.deepEqual(names.filter(shareableDataset), ["tank/photos", "tank/photos/app-album"]);
+});
 
 const ACCOUNTS = [
   { name: "anna", role: "admin", totpEnabled: true, sharePassword: true, uid128: "u1", avatarUrl: "/api/v1/accounts/anna/avatar" },
