@@ -4,6 +4,7 @@
   import { usage, totals } from "./usage";
   import WorkloadHomes, { type Home } from "../../lib/storage/WorkloadHomes.svelte";
   import Backups from "./Backups.svelte";
+  import AdvancedDockerSettings from "./AdvancedDockerSettings.svelte";
   import type { Stack } from "./import";
   import CustomApps from "./CustomApps.svelte";
   import { api, screenshotUrl, type HistoryReply } from "../../lib/api/client";
@@ -14,12 +15,15 @@
   import type { StorageOverview } from "../../lib/api/generated/StorageOverview";
   import AppTile from "../../lib/apps/AppTile.svelte";
   import {
+    advancedConfigToDraft,
+    emptyAdvancedDraft,
     extractAppSeries,
     featuredApp,
     filterCatalogue,
     filterInstalled,
-    validateInstallOverrides,
-    type EnvRow,
+    suggestShareForStorage,
+    validateAdvancedDraft,
+    type AdvancedDraft,
     type InstalledFilter,
   } from "../../lib/apps/apps";
   import { describeExpansion, describePermissions } from "../../lib/apps/permissions";
@@ -253,6 +257,8 @@
   let configureGpu = $state(false);
   let configureCoral = $state(false);
   let configureLan = $state("");
+  let configureAdvancedOpen = $state(false);
+  let configureDraft = $state<AdvancedDraft>(emptyAdvancedDraft());
   let configureConfirmOpen = $state(false);
   let configureError = $state("");
   let updatePolicy = $state<"off" | "notify" | "auto">("off");
@@ -278,6 +284,8 @@
     configureGpu = app.gpu;
     configureCoral = app.coral ?? false;
     configureLan = app.lanAddress ?? "";
+    configureDraft = advancedConfigToDraft(app.advanced);
+    configureAdvancedOpen = Boolean(app.advanced && Object.keys(app.advanced).length > 0);
     updatePolicy = app.updatePolicy ?? "off";
     const otherPools = targets.filter((target) => target.name !== (app.dataset.split("/")[0] ?? ""));
     movePool = otherPools[0]?.name ?? "";
@@ -294,8 +302,31 @@
   });
 
   const configureStorage = $derived(configureDetails?.permissions.storage.filter((s) => s.kind === "share") ?? []);
+  const configureUsedPorts = $derived(
+    apps.installed
+      .filter((a) => a.id !== selected?.id)
+      .map((a) => a.webPort)
+      .filter((p): p is number => typeof p === "number"),
+  );
+  const configureValidation = $derived(
+    validateAdvancedDraft(configureDraft, {
+      lanPorts: configureDetails?.permissions.lanPorts,
+      usedPorts: configureUsedPorts,
+      hostNetworkAllowed: configureDetails?.permissions.hostNetwork,
+      macvlanAllowed: configureDetails?.permissions.macvlan,
+      vpnApps: configureDetails?.vpnApps,
+      tr: t,
+    }),
+  );
   function configureRequest() {
-    if (!selected || !configureDetails || configureStorage.some((s) => !configureShares[s.key])) return null;
+    if (
+      !selected ||
+      !configureDetails ||
+      configureStorage.some((s) => !configureShares[s.key]) ||
+      !configureValidation.valid
+    ) {
+      return null;
+    }
     return {
       operation: "app-configure",
       params: {
@@ -304,6 +335,7 @@
         gpu: configureGpu,
         coral: configureCoral,
         lanAddress: configureLan.trim(),
+        advanced: configureValidation.config,
       },
     };
   }
@@ -356,12 +388,11 @@
   let advancedOpen = $state(false);
   let pool = $state("");
   let shareChoice = $state<Record<string, string>>({});
+  let createShares = $state<string[]>([]);
   let gpu = $state(false);
   let coral = $state(false);
   let lanAddress = $state("");
-  let webPort = $state<number | null>(null);
-  let memoryMb = $state<number | null>(null);
-  let envRows = $state<EnvRow[]>([]);
+  let installDraft = $state<AdvancedDraft>(emptyAdvancedDraft());
   let viewing = $state<number | null>(null);
   let viewerOpen = $state(false);
 
@@ -378,63 +409,84 @@
   }
 
   const shareStorage = $derived(details?.permissions.storage.filter((s) => s.kind === "share") ?? []);
-  const sharesFor = (access: string) =>
-    storage.shares
+  const sharesFor = (access: string, suggested?: string) => {
+    const existing = storage.shares
       .filter((s) => access === "ro" || !s.readOnly)
       .map((s) => ({
         value: s.name,
         label: s.readOnly ? t("apps-share-read-only", { name: s.name }) : s.name,
       }));
+    if (suggested && !storage.shares.some((s) => s.name.toLowerCase() === suggested.toLowerCase())) {
+      return [
+        { value: suggested, label: t("apps-create-share-option", { name: suggested }) },
+        ...existing,
+      ];
+    }
+    return existing;
+  };
 
   const usedPorts = $derived(
     apps.installed.map((a) => a.webPort).filter((p): p is number => typeof p === "number"),
   );
-  const overrides = $derived(
-    validateInstallOverrides({
-      webPort: webPort ?? undefined,
+  const installValidation = $derived(
+    validateAdvancedDraft(installDraft, {
       lanPorts: details?.permissions.lanPorts,
-      memoryMb: memoryMb ?? undefined,
-      envRows,
       usedPorts,
+      hostNetworkAllowed: details?.permissions.hostNetwork,
+      macvlanAllowed: details?.permissions.macvlan,
+      vpnApps: details?.vpnApps,
+      tr: t,
     }),
   );
 
   function startInstall(expandAdvanced = false) {
     pool = targets[0]?.name ?? "";
-    shareChoice = Object.fromEntries(shareStorage.map((s) => [s.key, sharesFor(s.access)[0]?.value ?? ""]));
+    const toCreate = new Set<string>();
+    const choices: Record<string, string> = {};
+    for (const s of shareStorage) {
+      const match = suggestShareForStorage(s, storage.shares);
+      choices[s.key] = match.value;
+      if (match.create) toCreate.add(match.create);
+    }
+    shareChoice = choices;
+    createShares = [...toCreate];
     gpu = details?.permissions.gpu === "required" && !!details?.gpuAvailable;
     coral = details?.permissions.coral === "required" && !!details?.coralAvailable;
     lanAddress = "";
-    webPort = null;
-    memoryMb = null;
-    envRows = expandAdvanced ? [{ key: "TZ", value: "Europe/Dublin" }] : [];
+    installDraft = emptyAdvancedDraft();
+    if (expandAdvanced) {
+      installDraft.envRows = [{ key: "TZ", value: "Europe/Dublin" }];
+    }
     advancedOpen = expandAdvanced;
     detailsOpen = false;
     installOpen = true;
   }
 
-  function addEnvRow() {
-    envRows = [...envRows, { key: "", value: "" }];
-  }
-  function removeEnvRow(idx: number) {
-    envRows = envRows.filter((_, i) => i !== idx);
-  }
-
   function installRequest() {
-    if (!chosen || !pool || shareStorage.some((s) => !shareChoice[s.key]) || !overrides.valid) return null;
+    if (!chosen || !pool || shareStorage.some((s) => !shareChoice[s.key]) || !installValidation.valid) return null;
     const lan = lanAddress.trim();
+    const existingNames = new Set(storage.shares.map((s) => s.name.toLowerCase()));
+    const neededCreates = new Set<string>();
+    for (const name of Object.values(shareChoice)) {
+      if (name && !existingNames.has(name.toLowerCase())) neededCreates.add(name);
+    }
+    for (const m of installValidation.config.extraMounts ?? []) {
+      if (m.sourceKind === "share" && m.source && !existingNames.has(m.source.toLowerCase())) {
+        neededCreates.add(m.source);
+      }
+    }
+    const adv = installValidation.config;
     return {
       operation: "app-install",
       params: {
         id: chosen.id,
         pool,
         storage: shareChoice,
+        ...(neededCreates.size ? { createShares: [...neededCreates] } : {}),
         gpu,
         coral,
         ...(lan ? { lanAddress: lan } : {}),
-        ...(overrides.webPort !== undefined ? { webPort: overrides.webPort } : {}),
-        ...(overrides.memoryMb !== undefined ? { memoryMb: overrides.memoryMb } : {}),
-        ...(Object.keys(overrides.env).length ? { env: overrides.env } : {}),
+        ...(Object.keys(adv).length ? { advanced: adv } : {}),
       },
     };
   }
@@ -1030,15 +1082,37 @@
                     {#if configureDetails.permissions.macvlan}
                       <TextField label={t("apps-macvlan-address")} bind:value={configureLan} hint={t("apps-macvlan-hint")} />
                     {/if}
-                    {#if configureStorage.length === 0 && configureDetails.permissions.gpu !== "optional" && configureDetails.permissions.coral !== "optional" && !configureDetails.permissions.macvlan}
-                      <p class="meta">{t("apps-settings-none")}</p>
-                    {:else}
-                      <div>
-                        <Button variant="primary" onclick={() => (configureConfirmOpen = true)}>
-                          {t("apps-settings-confirm")}
-                        </Button>
-                      </div>
-                    {/if}
+
+                    <div class="advanced-box">
+                      <button
+                        type="button"
+                        class="advanced-toggle"
+                        aria-expanded={configureAdvancedOpen}
+                        onclick={() => (configureAdvancedOpen = !configureAdvancedOpen)}
+                      >
+                        <span>
+                          <strong>{t("apps-advanced-title")}</strong>
+                          <span class="hint">{t("apps-advanced-subtitle")}</span>
+                        </span>
+                        <Icon name={configureAdvancedOpen ? "chevron-down" : "chevron-right"} size={16} />
+                      </button>
+                      {#if configureAdvancedOpen}
+                        <div class="advanced-body">
+                          <AdvancedDockerSettings
+                            bind:draft={configureDraft}
+                            details={configureDetails}
+                            shares={storage.shares}
+                            validation={configureValidation}
+                          />
+                        </div>
+                      {/if}
+                    </div>
+
+                    <div>
+                      <Button variant="primary" disabled={!configureValidation.valid} onclick={() => (configureConfirmOpen = true)}>
+                        {t("apps-settings-confirm")}
+                      </Button>
+                    </div>
                   </div>
                 {/if}
               </div>
@@ -1202,20 +1276,30 @@
   {#snippet form()}
     <div class="install-form">
       <div class="aligned-grid">
-        <label class="field-label" for="install-pool">
-          <span>{t("apps-pool")}</span>
-          <span class="hint">{t("apps-pool-hint")}</span>
-        </label>
-        <div class="field-control">
-          <select id="install-pool" class="grid-input" bind:value={pool}>
-            {#each targets as p (p.name)}
-              <option value={p.name}>{p.label}</option>
-            {/each}
-          </select>
-        </div>
+        {#if targets.length > 1}
+          <label class="field-label" for="install-pool">
+            <span>{t("apps-pool")}</span>
+            <span class="hint">{t("apps-pool-hint")}</span>
+          </label>
+          <div class="field-control">
+            <select id="install-pool" class="grid-input" bind:value={pool}>
+              {#each targets as p (p.name)}
+                <option value={p.name}>{p.label}</option>
+              {/each}
+            </select>
+          </div>
+        {:else if targets.length === 1}
+          <div class="field-label">
+            <span>{t("apps-pool")}</span>
+            <span class="hint">{t("apps-pool-hint")}</span>
+          </div>
+          <div class="field-control">
+            <span class="pool-summary mono">{targets[0].label}</span>
+          </div>
+        {/if}
 
         {#each shareStorage as s (s.key)}
-          {@const options = sharesFor(s.access)}
+          {@const options = sharesFor(s.access, s.suggestedShare)}
           <label class="field-label" for="install-share-{s.key}">
             <span>{s.label}</span>
             <span class="hint">{t(s.access === "rw" ? "apps-share-rw" : "apps-share-ro")}</span>
@@ -1272,88 +1356,22 @@
           onclick={() => (advancedOpen = !advancedOpen)}
         >
           <span>
-            <strong>Advanced container settings</strong>
-            <span class="hint">Optional port, memory limit, and environment overrides</span>
+            <strong>{t("apps-advanced-title")}</strong>
+            <span class="hint">{t("apps-advanced-subtitle")}</span>
           </span>
           <Icon name={advancedOpen ? "chevron-down" : "chevron-right"} size={16} />
         </button>
 
         {#if advancedOpen}
           <div class="advanced-body">
-            <div class="aligned-grid">
-              <label class="field-label" for="adv-port">
-                <span>Web port</span>
-                <span class="hint">
-                  TCP port 1024–65535
-                </span>
-              </label>
-              <div class="field-control">
-                <input
-                  id="adv-port"
-                  class="grid-input mono"
-                  class:invalid={Boolean(overrides.portError)}
-                  type="number"
-                  min="1024"
-                  max="65535"
-                  bind:value={webPort}
-                  placeholder="Automatic"
-                />
-                {#if overrides.portError}<p class="field-error" role="alert">{overrides.portError}</p>{/if}
-              </div>
-
-              <label class="field-label" for="adv-memory">
-                <span>Memory limit (MiB)</span>
-                <span class="hint">Leave blank for default container limit</span>
-              </label>
-              <div class="field-control">
-                <input
-                  id="adv-memory"
-                  class="grid-input mono"
-                  class:invalid={Boolean(overrides.memoryError)}
-                  type="number"
-                  min="64"
-                  max="65536"
-                  bind:value={memoryMb}
-                  placeholder="e.g. 2048"
-                />
-                {#if overrides.memoryError}<p class="field-error" role="alert">{overrides.memoryError}</p>{/if}
-              </div>
-
-              <div class="field-label">
-                <span>Environment variables</span>
-                <span class="hint">Template secrets remain managed and masked</span>
-              </div>
-              <div class="field-control env-col">
-                {#each envRows as row, idx (idx)}
-                  <div class="env-row">
-                    <input
-                      class="grid-input mono"
-                      class:invalid={Boolean(overrides.envErrors[idx])}
-                      type="text"
-                      placeholder="KEY"
-                      aria-label="Environment variable name"
-                      bind:value={row.key}
-                    />
-                    <input
-                      class="grid-input mono"
-                      type="text"
-                      placeholder="Value"
-                      aria-label="Environment variable value"
-                      bind:value={row.value}
-                    />
-                    <button type="button" class="env-remove" onclick={() => removeEnvRow(idx)} aria-label="Remove variable">
-                      <Icon name="x" size={14} />
-                    </button>
-                  </div>
-                  {#if overrides.envErrors[idx]}
-                    <p class="field-error" role="alert">{overrides.envErrors[idx]}</p>
-                  {/if}
-                {/each}
-                <div>
-                  <Button icon="plus" onclick={addEnvRow}>Add variable</Button>
-                </div>
-              </div>
-            </div>
+            <AdvancedDockerSettings
+              bind:draft={installDraft}
+              {details}
+              shares={storage.shares}
+              validation={installValidation}
+              bind:createShares
+              allowCreateShares={true}
+            />
           </div>
         {/if}
       </div>

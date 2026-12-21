@@ -15,11 +15,13 @@ port = 7878
 kind = "share"
 access = "rw"
 label = "Downloads folder"
+suggested_share = "downloads"
 
 [storage.media]
 kind = "share"
 access = "rw"
 label = "Movies library folder"
+suggested_share = "movies"
 
 [storage.data]
 kind = "data"

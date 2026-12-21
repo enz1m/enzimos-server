@@ -1,10 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  advancedConfigToDraft,
+  emptyAdvancedDraft,
   extractAppSeries,
   featuredApp,
   filterCatalogue,
   filterInstalled,
+  suggestShareForStorage,
+  validateAdvancedDraft,
   validateInstallOverrides,
 } from "../src/lib/apps/apps.ts";
 
@@ -105,4 +109,59 @@ test("extractAppSeries extracts CPU, RAM, Net, and Disk sparkline series", () =>
   assert.equal(series.ramLimit, 4_000_000_000);
   assert.deepEqual(series.net, [1500, 4000]);
   assert.deepEqual(series.disk, [3000, 6000]);
+});
+
+test("suggestShareForStorage matches existing shares or suggests one-click creation", () => {
+  const shares = [
+    { name: "downloads", path: "/srv/enzimos/tank/downloads", source: "tank/downloads", readOnly: false, access: [], recycleDays: 0 },
+    { name: "archive", path: "/srv/enzimos/tank/archive", source: "tank/archive", readOnly: true, access: [], recycleDays: 0 },
+  ];
+  assert.deepEqual(
+    suggestShareForStorage({ key: "downloads", kind: "share", access: "rw", label: "Downloads", suggestedShare: "downloads" }, shares),
+    { value: "downloads" },
+  );
+  assert.deepEqual(
+    suggestShareForStorage({ key: "media", kind: "share", access: "rw", label: "Movies", suggestedShare: "movies" }, shares),
+    { value: "movies", create: "movies" },
+  );
+});
+
+test("validateAdvancedDraft validates Docker overrides and enforces policy", () => {
+  const draft = emptyAdvancedDraft();
+  draft.webPort = 7879;
+  draft.cpus = "2.5";
+  draft.memoryMb = 2048;
+  draft.restartPolicy = "always";
+  draft.uid = 1000;
+  draft.gid = 1000;
+  draft.extraMounts = [{ sourceKind: "share", source: "movies", subpath: "", target: "/movies", readOnly: false }];
+  draft.ports = [{ hostPort: "6889", containerPort: "6881", protocol: "tcp", bind: "lan" }];
+  draft.labelRows = [{ key: "com.example.role", value: "media" }];
+  draft.image = "lscr.io/linuxserver/radarr:5.15.1";
+  const ok = validateAdvancedDraft(draft, { usedPorts: [8080], hostNetworkAllowed: false, vpnApps: ["gluetun"] });
+  assert.equal(ok.valid, true, ok.errors.join("; "));
+  assert.equal(ok.config.cpuMillicores, 2500);
+  assert.equal(ok.config.restartPolicy, "always");
+  assert.deepEqual(ok.config.labels, { "com.example.role": "media" });
+
+  // Round-trip draft conversion
+  const round = advancedConfigToDraft(ok.config);
+  assert.equal(round.webPort, 7879);
+  assert.equal(round.cpus, "2.5");
+  assert.equal(round.extraMounts[0].target, "/movies");
+
+  // Policy refusals including interpolation escape and webPort/ports collision
+  const bad = emptyAdvancedDraft();
+  bad.networkMode = "host";
+  bad.uid = 0;
+  bad.extraDevices = ["/dev/sda"];
+  bad.extraMounts = [{ sourceKind: "share", source: "movies", subpath: "${A:-..}", target: "/${X:-etc}", readOnly: true }];
+  bad.webPort = 7879;
+  bad.ports = [{ hostPort: "7879", containerPort: "9000", protocol: "tcp", bind: "lan" }];
+  const res = validateAdvancedDraft(bad, { usedPorts: [], hostNetworkAllowed: false });
+  assert.equal(res.valid, false);
+  assert.ok(res.errors.some((e) => e.includes("Host networking")));
+  assert.ok(res.errors.some((e) => e.includes("PUID")));
+  assert.ok(res.errors.some((e) => e.includes("/dev/sda")));
+  assert.ok(res.errors.some((e) => e.includes("conflicts with the app's web port")));
 });

@@ -21,6 +21,7 @@ label = "Uploaded photos and database"
 kind = "share"
 access = "ro"
 label = "Existing photos folder"
+suggested_share = "photos"
 
 [devices]
 gpu = "optional"

@@ -59,6 +59,19 @@ pub fn open_dir(path: &Path) -> io::Result<OwnedFd> {
     )?)
 }
 
+/// Opens an existing relative directory `rel` beneath `base` without following
+/// any symlink or magic link, refusing non-directories and escapes.
+pub fn open_dir_beneath(base: &OwnedFd, rel: &Path) -> io::Result<OwnedFd> {
+    let parts = names(rel)?;
+    let mut current =
+        nix::fcntl::openat2(base, ".", how(OFlag::O_DIRECTORY | OFlag::O_RDONLY, 0))?;
+    for name in parts {
+        current =
+            nix::fcntl::openat2(&current, name, how(OFlag::O_DIRECTORY | OFlag::O_RDONLY, 0))?;
+    }
+    Ok(current)
+}
+
 /// The folder `rel` beneath `base`, made where missing (with `mode`), each
 /// step opened without following a symlink.
 pub fn ensure_dirs(base: &OwnedFd, rel: &Path, mode: u32) -> io::Result<OwnedFd> {

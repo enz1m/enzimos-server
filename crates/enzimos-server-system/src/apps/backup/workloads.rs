@@ -341,7 +341,7 @@ pub(super) fn restore(
         ),
     };
     let (template, _) = apps::block(apps.client().app(&entry)).map_err(reason)?;
-    let placement = apps::place(apps, &template, pool, &installed.shares).map_err(reason)?;
+    let placement = apps::place(apps, &template, pool, &installed.shares, &[]).map_err(reason)?;
     let current = apps.read(id);
     if current.as_ref().is_some_and(|(i, _)| i.pool != pool) {
         return Err("Use the existing installation’s pool".into());

@@ -14,6 +14,10 @@ pub struct AppStorage {
     /// `ro` or `rw`.
     pub access: String,
     pub label: String,
+    /// Suggested shared media folder role (e.g. `downloads`, `movies`, `tv`, `music`, `photos`, `media`).
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_share: Option<String>,
 }
 
 /// What an app may use, for review.
@@ -84,6 +88,26 @@ pub struct AppDetails {
     /// How many screenshots `/api/v1/apps/{id}/screenshots/{n}` has.
     #[serde(default)]
     pub screenshots: u32,
+    /// Primary service's default container image from the template.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_image: Option<String>,
+    /// Whether an NVIDIA GPU device is present on the host.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nvidia_available: Option<bool>,
+    /// Linux capabilities allowed by security policy for advanced overrides.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_capabilities: Option<Vec<String>>,
+    /// Installed VPN-tunnel apps (e.g. `gluetun`) available for container network routing.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vpn_apps: Option<Vec<String>>,
+    /// Mounted external disks under `/srv/enzimos-mounts` available for extra mounts.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_mounts: Option<Vec<String>>,
 }
 
 /// One thing an update would newly allow.
@@ -156,6 +180,10 @@ pub struct InstalledApp {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_policy: Option<AppUpdatePolicy>,
     pub has_icon: bool,
+    /// Current advanced Docker container overrides, if any.
+    #[ts(optional, type = "Record<string, unknown>")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advanced: Option<serde_json::Value>,
 }
 
 /// `GET /api/v1/apps`.

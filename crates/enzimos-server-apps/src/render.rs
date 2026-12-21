@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value, json};
 
+use crate::overrides::{AdvancedConfig, NetworkModeOverride, PortBind, ResolvedMount};
 use crate::schema::{App, Protocol};
 
 /// Optional attachment to an existing `enzimos-lan` macvlan network.
@@ -51,6 +52,12 @@ pub struct Install {
     pub env_overrides: BTreeMap<String, String>,
     /// Optional administrator memory cap override (MiB) for the primary service.
     pub memory_mb: Option<u64>,
+    /// Validated, host-resolved extra mounts for the primary service.
+    pub extra_mounts: Vec<ResolvedMount>,
+    /// Resolved Docker container name when routing through a VPN-tunnel app (`container:<name>`).
+    pub vpn_container: Option<String>,
+    /// Full advanced container overrides applied to the primary service.
+    pub advanced: AdvancedConfig,
 }
 
 fn app_ai(install: &Install) -> bool {
@@ -141,20 +148,41 @@ pub fn render(app: &App, install: &Install) -> Result<Value, String> {
     let mut services = Map::new();
     for (name, service) in &app.services {
         let mut s = Map::new();
-        s.insert("image".into(), service.image.clone().into());
-        s.insert("restart".into(), "unless-stopped".into());
-        let mut environment = Map::new();
-        for (key, value) in &service.environment {
-            environment.insert(key.clone(), substitute(value, install)?.into());
-        }
         let is_primary = app
             .web
             .as_ref()
             .map(|w| w.service.as_str())
             .or_else(|| app.services.keys().next().map(String::as_str))
             == Some(name.as_str());
+        let image = if is_primary {
+            install
+                .advanced
+                .image
+                .clone()
+                .unwrap_or_else(|| service.image.clone())
+        } else {
+            service.image.clone()
+        };
+        s.insert("image".into(), image.into());
+        let restart = if is_primary {
+            install
+                .advanced
+                .restart_policy
+                .unwrap_or_default()
+                .as_compose_str()
+        } else {
+            "unless-stopped"
+        };
+        s.insert("restart".into(), restart.into());
+        let mut environment = Map::new();
+        for (key, value) in &service.environment {
+            environment.insert(key.clone(), substitute(value, install)?.into());
+        }
         if is_primary {
             for (key, value) in &install.env_overrides {
+                environment.insert(key.clone(), crate::custom::dollar(value).into());
+            }
+            for (key, value) in &install.advanced.env {
                 environment.insert(key.clone(), crate::custom::dollar(value).into());
             }
         }
@@ -180,6 +208,17 @@ pub fn render(app: &App, install: &Install) -> Result<Value, String> {
                 "bind": { "create_host_path": false },
             }));
         }
+        if is_primary {
+            for extra in &install.extra_mounts {
+                volumes.push(json!({
+                    "type": "bind",
+                    "source": crate::custom::dollar(&extra.host_path),
+                    "target": crate::custom::dollar(&extra.target),
+                    "read_only": extra.read_only,
+                    "bind": { "create_host_path": false },
+                }));
+            }
+        }
         if !volumes.is_empty() {
             s.insert("volumes".into(), volumes.into());
         }
@@ -190,6 +229,13 @@ pub fn render(app: &App, install: &Install) -> Result<Value, String> {
             && !caps.iter().any(|c| c == "NET_ADMIN")
         {
             caps.push("NET_ADMIN".into());
+        }
+        if is_primary {
+            for cap in &install.advanced.extra_capabilities {
+                if !caps.iter().any(|c| c == cap) {
+                    caps.push(cap.clone());
+                }
+            }
         }
         if !caps.is_empty() {
             s.insert("cap_add".into(), json!(caps));
@@ -203,12 +249,43 @@ pub fn render(app: &App, install: &Install) -> Result<Value, String> {
         }
         if let Some(user) = &service.user {
             s.insert("user".into(), substitute(user, install)?.into());
+        } else if is_primary
+            && (install.advanced.uid.is_some()
+                || install.advanced.gid.is_some()
+                || install.advanced.image.is_some()
+                || install.advanced.command.is_some()
+                || !install.advanced.extra_args.is_empty())
+            && !service
+                .environment
+                .values()
+                .any(|v| v.contains("{{uid}}") || v.contains("{{gid}}"))
+        {
+            s.insert(
+                "user".into(),
+                format!("{}:{}", install.uid, install.gid).into(),
+            );
         }
-        if let Some(command) = &service.command {
+        if is_primary && let Some(cmd) = &install.advanced.command {
+            let rendered: Vec<String> = cmd.iter().map(|a| crate::custom::dollar(a)).collect();
+            s.insert("command".into(), json!(rendered));
+        } else if let Some(command) = &service.command {
             let mut rendered = Vec::with_capacity(command.len());
             for arg in command {
                 rendered.push(substitute(arg, install)?);
             }
+            if is_primary {
+                for arg in &install.advanced.extra_args {
+                    rendered.push(crate::custom::dollar(arg));
+                }
+            }
+            s.insert("command".into(), json!(rendered));
+        } else if is_primary && !install.advanced.extra_args.is_empty() {
+            let rendered: Vec<String> = install
+                .advanced
+                .extra_args
+                .iter()
+                .map(|a| crate::custom::dollar(a))
+                .collect();
             s.insert("command".into(), json!(rendered));
         }
         if let Some(entrypoint) = &service.entrypoint {
@@ -230,7 +307,34 @@ pub fn render(app: &App, install: &Install) -> Result<Value, String> {
             }
             s.insert("depends_on".into(), Value::Object(depends));
         }
-        if let Some(health) = &service.healthcheck {
+        if is_primary && let Some(hc) = &install.advanced.healthcheck {
+            if hc.disabled {
+                s.insert("healthcheck".into(), json!({ "disable": true }));
+            } else {
+                let test = hc
+                    .test
+                    .as_ref()
+                    .map(|args| {
+                        args.iter()
+                            .map(|a| crate::custom::dollar(a))
+                            .collect::<Vec<_>>()
+                    })
+                    .or_else(|| service.healthcheck.as_ref().map(|h| h.test.clone()));
+                if let Some(test) = test {
+                    let base = service.healthcheck.as_ref();
+                    s.insert(
+                        "healthcheck".into(),
+                        json!({
+                            "test": test,
+                            "interval": seconds(hc.interval_seconds.unwrap_or_else(|| base.map_or(30, |b| b.interval_seconds))),
+                            "timeout": seconds(hc.timeout_seconds.unwrap_or_else(|| base.map_or(10, |b| b.timeout_seconds))),
+                            "retries": hc.retries.unwrap_or_else(|| base.map_or(5, |b| b.retries)),
+                            "start_period": seconds(hc.start_period_seconds.unwrap_or_else(|| base.map_or(0, |b| b.start_period_seconds))),
+                        }),
+                    );
+                }
+            }
+        } else if let Some(health) = &service.healthcheck {
             s.insert(
                 "healthcheck".into(),
                 json!({
@@ -257,12 +361,39 @@ pub fn render(app: &App, install: &Install) -> Result<Value, String> {
         if vpn_tunnel == Some(name.as_str()) && host != Some(name.as_str()) {
             devices.push(Value::from("/dev/net/tun:/dev/net/tun"));
         }
+        if is_primary {
+            for dev in &install.advanced.extra_devices {
+                let escaped = crate::custom::dollar(dev);
+                let entry = Value::from(format!("{escaped}:{escaped}"));
+                if !devices.contains(&entry) {
+                    devices.push(entry);
+                }
+            }
+            if install.advanced.nvidia_gpu {
+                s.insert(
+                    "deploy".into(),
+                    json!({
+                        "resources": {
+                            "reservations": {
+                                "devices": [{
+                                    "driver": "nvidia",
+                                    "count": "all",
+                                    "capabilities": ["gpu"]
+                                }]
+                            }
+                        }
+                    }),
+                );
+            }
+        }
         if !devices.is_empty() {
             s.insert("devices".into(), Value::Array(devices));
         }
         let mem = if is_primary {
             install
+                .advanced
                 .memory_mb
+                .or(install.memory_mb)
                 .or_else(|| service.memory_mb.map(u64::from))
         } else {
             service.memory_mb.map(u64::from)
@@ -270,10 +401,23 @@ pub fn render(app: &App, install: &Install) -> Result<Value, String> {
         if let Some(mb) = mem {
             s.insert("mem_limit".into(), format!("{mb}m").into());
         }
-        if let Some(mb) = service.shm_mb {
+        if is_primary && let Some(millicores) = install.advanced.cpu_millicores {
+            s.insert("cpus".into(), json!(f64::from(millicores) / 1000.0));
+        }
+        let shm = if is_primary {
+            install.advanced.shm_mb.or(service.shm_mb)
+        } else {
+            service.shm_mb
+        };
+        if let Some(mb) = shm {
             s.insert("shm_size".into(), format!("{mb}m").into());
         }
-        s.insert("pids_limit".into(), 4096.into());
+        let pids = if is_primary {
+            install.advanced.pids_limit.unwrap_or(4096)
+        } else {
+            4096
+        };
+        s.insert("pids_limit".into(), pids.into());
         if app.integrations.ai
             && host != Some(name.as_str())
             && service
@@ -292,25 +436,76 @@ pub fn render(app: &App, install: &Install) -> Result<Value, String> {
             "logging".into(),
             json!({ "driver": "local", "options": { "max-size": "10m", "max-file": "3" } }),
         );
-        s.insert(
-            "labels".into(),
-            json!({ "dev.enzim.server.app": app.id, "dev.enzim.server.version": app.version }),
+        let mut labels = Map::new();
+        labels.insert("dev.enzim.server.app".into(), app.id.clone().into());
+        labels.insert(
+            "dev.enzim.server.version".into(),
+            app.version.clone().into(),
         );
+        if is_primary {
+            for (k, v) in &install.advanced.labels {
+                labels.insert(k.clone(), crate::custom::dollar(v).into());
+            }
+        }
+        s.insert("labels".into(), Value::Object(labels));
         let mut ports = Vec::new();
+        let web_loopback = if is_primary {
+            install
+                .advanced
+                .web_loopback
+                .unwrap_or(install.web_loopback)
+        } else {
+            install.web_loopback
+        };
         if let (Some(web), Some(published)) = (&app.web, install.web_port)
             && &web.service == name
         {
-            ports.push(port(
-                web.port,
-                published,
-                Protocol::Tcp,
-                install.web_loopback,
-            ));
+            ports.push(port(web.port, published, Protocol::Tcp, web_loopback));
         }
         for lan in app.network.lan_ports.iter().filter(|p| &p.service == name) {
-            ports.push(port(lan.port, lan.port, lan.protocol, false));
+            if is_primary
+                && let Some(ov) = install
+                    .advanced
+                    .ports
+                    .iter()
+                    .find(|p| p.container_port == lan.port && p.protocol == lan.protocol)
+            {
+                ports.push(port(
+                    ov.container_port,
+                    ov.host_port,
+                    ov.protocol,
+                    ov.bind == PortBind::Loopback,
+                ));
+            } else {
+                ports.push(port(lan.port, lan.port, lan.protocol, false));
+            }
         }
-        if host == Some(name.as_str()) {
+        if is_primary {
+            for extra in &install.advanced.ports {
+                let already_lan = app.network.lan_ports.iter().any(|p| {
+                    &p.service == name
+                        && p.port == extra.container_port
+                        && p.protocol == extra.protocol
+                });
+                if !already_lan {
+                    ports.push(port(
+                        extra.container_port,
+                        extra.host_port,
+                        extra.protocol,
+                        extra.bind == PortBind::Loopback,
+                    ));
+                }
+            }
+        }
+        let use_vpn_container = is_primary
+            && install.advanced.network_mode == Some(NetworkModeOverride::VpnContainer)
+            && install.vpn_container.is_some();
+        let use_host = host == Some(name.as_str())
+            && (!is_primary || install.advanced.network_mode != Some(NetworkModeOverride::Bridge));
+        if use_vpn_container {
+            let target = install.vpn_container.as_deref().unwrap_or_default();
+            s.insert("network_mode".into(), format!("container:{target}").into());
+        } else if use_host {
             // On the host network the app's ports are the host's.
             s.insert("network_mode".into(), "host".into());
         } else if macvlan == Some(name.as_str())
@@ -432,6 +627,139 @@ mod tests {
         assert!(
             crate::policy::check_rendered(&app, &compose, &["/tank/apps/gluetun".to_owned()])
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn advanced_overrides_render_and_pass_policy() {
+        use crate::overrides::{
+            ExtraMount, HealthcheckOverride, MountSourceKind, PortMapping, RestartPolicy,
+        };
+        let app = crate::parse(include_str!("../../../catalogue/qbittorrent/app.toml")).unwrap();
+        let advanced = AdvancedConfig {
+            env: BTreeMap::from([("UMASK".into(), "002".into())]),
+            web_port: None,
+            web_loopback: None,
+            ports: vec![PortMapping {
+                host_port: 6889,
+                container_port: 6881,
+                protocol: Protocol::Tcp,
+                bind: PortBind::Lan,
+            }],
+            extra_mounts: vec![ExtraMount {
+                source_kind: MountSourceKind::Share,
+                source: "movies".into(),
+                subpath: None,
+                target: "/movies".into(),
+                read_only: false,
+            }],
+            network_mode: Some(NetworkModeOverride::Bridge),
+            vpn_app: None,
+            memory_mb: Some(2048),
+            cpu_millicores: Some(2000),
+            shm_mb: Some(128),
+            pids_limit: Some(512),
+            restart_policy: Some(RestartPolicy::Always),
+            uid: Some(1000),
+            gid: Some(1000),
+            nvidia_gpu: true,
+            extra_devices: vec!["/dev/dri/renderD128".into()],
+            extra_capabilities: vec!["NET_BIND_SERVICE".into()],
+            labels: BTreeMap::from([("com.example.role".into(), "downloader".into())]),
+            healthcheck: Some(HealthcheckOverride {
+                disabled: false,
+                test: Some(vec!["CMD".into(), "true".into()]),
+                interval_seconds: Some(15),
+                timeout_seconds: Some(5),
+                retries: Some(3),
+                start_period_seconds: Some(10),
+            }),
+            image: Some("lscr.io/linuxserver/qbittorrent:5.0.0".into()),
+            command: None,
+            extra_args: vec!["--confirm-legal-notice".into()],
+        };
+        let install = Install {
+            project: "enzimos-app-qbittorrent".into(),
+            time_zone: "UTC".into(),
+            uid: 1000,
+            gid: 1000,
+            web_port: Some(8080),
+            storage: [
+                (
+                    "data".to_owned(),
+                    "/srv/enzimos/tank/app-qbittorrent/data".to_owned(),
+                ),
+                (
+                    "downloads".to_owned(),
+                    "/srv/enzimos/tank/downloads".to_owned(),
+                ),
+            ]
+            .into(),
+            extra_mounts: vec![ResolvedMount {
+                host_path: "/srv/enzimos/tank/movies".into(),
+                target: "/movies".into(),
+                read_only: false,
+            }],
+            advanced: advanced.clone(),
+            ..Install::default()
+        };
+        let compose = render(&app, &install).unwrap();
+        let server = &compose["services"]["server"];
+        assert_eq!(server["image"], "lscr.io/linuxserver/qbittorrent:5.0.0");
+        assert_eq!(server["restart"], "always");
+        assert_eq!(server["mem_limit"], "2048m");
+        assert_eq!(server["cpus"], json!(2.0));
+        assert_eq!(server["shm_size"], "128m");
+        assert_eq!(server["pids_limit"], json!(512));
+        assert_eq!(server["environment"]["UMASK"], "002");
+        assert_eq!(server["labels"]["com.example.role"], "downloader");
+        assert_eq!(server["command"], json!(["--confirm-legal-notice"]));
+        assert!(server["deploy"]["resources"]["reservations"]["devices"].is_array());
+        assert!(
+            server["volumes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["target"] == "/movies")
+        );
+        let allowed = vec![
+            "/srv/enzimos/tank/app-qbittorrent/data".to_owned(),
+            "/srv/enzimos/tank/downloads".to_owned(),
+            "/srv/enzimos/tank/movies".to_owned(),
+        ];
+        assert!(
+            crate::policy::check_rendered_with_overrides(&app, &compose, &allowed, &advanced, None)
+                .is_empty()
+        );
+
+        // VPN container network mode
+        let vpn_adv = AdvancedConfig {
+            network_mode: Some(NetworkModeOverride::VpnContainer),
+            vpn_app: Some("gluetun".into()),
+            ..Default::default()
+        };
+        let vpn_install = Install {
+            web_port: None,
+            vpn_container: Some("enzimos-app-gluetun-server-1".into()),
+            advanced: vpn_adv.clone(),
+            ..install
+        };
+        let vpn_compose = render(&app, &vpn_install).unwrap();
+        let vpn_server = &vpn_compose["services"]["server"];
+        assert_eq!(
+            vpn_server["network_mode"],
+            "container:enzimos-app-gluetun-server-1"
+        );
+        assert!(vpn_server.get("ports").is_none());
+        assert!(
+            crate::policy::check_rendered_with_overrides(
+                &app,
+                &vpn_compose,
+                &allowed,
+                &vpn_adv,
+                Some("enzimos-app-gluetun-server-1")
+            )
+            .is_empty()
         );
     }
 }

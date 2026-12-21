@@ -21,9 +21,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use enzimos_server_apps::catalogue::Entry;
-use enzimos_server_apps::policy::RESERVED_PORTS;
+use enzimos_server_apps::policy::{ALLOWED_CAPABILITIES, RESERVED_PORTS};
 use enzimos_server_apps::schema::{Access, GpuUse, Permissions, Protocol, StorageKind};
-use enzimos_server_apps::{App, Install, policy, render};
+use enzimos_server_apps::{
+    AdvancedConfig, App, ExtraMount, Install, MEDIA_FOLDER_ROLES, MountSourceKind,
+    NetworkModeOverride, ResolvedMount, policy, render,
+};
 use enzimos_server_protocol::{
     AppDetails, AppPermissions, AppStorage, AppUpdatePolicy, AppsOverview, CatalogueApp,
     InstalledApp, PoolKind,
@@ -77,6 +80,23 @@ pub struct Installed {
     pub memory_mb: Option<u64>,
     #[serde(default)]
     pub update_policy: AppUpdatePolicy,
+    #[serde(default, skip_serializing_if = "AdvancedConfig::is_empty")]
+    pub advanced: AdvancedConfig,
+}
+
+impl Installed {
+    /// Returns the effective [`AdvancedConfig`], merging legacy top-level
+    /// `env_overrides` and `memory_mb` fields when present.
+    pub fn effective_advanced(&self) -> AdvancedConfig {
+        let mut adv = self.advanced.clone();
+        if adv.env.is_empty() && !self.env_overrides.is_empty() {
+            adv.env = self.env_overrides.clone();
+        }
+        if adv.memory_mb.is_none() && self.memory_mb.is_some() {
+            adv.memory_mb = self.memory_mb;
+        }
+        adv
+    }
 }
 
 /// The apps feature: its state folder and the storage it builds on.
@@ -145,7 +165,11 @@ impl Apps {
                     bound == name
                         && (new_path.is_none()
                             || app.storage.get(key).map(String::as_str) != new_path)
-                })
+                }) || app
+                    .advanced
+                    .extra_mounts
+                    .iter()
+                    .any(|m| m.source_kind == MountSourceKind::Share && m.source == name)
             });
             if changes_share
                 || dataset.is_some_and(|root| {
@@ -265,6 +289,9 @@ fn permissions_view(p: &Permissions, app: Option<&App>) -> AppPermissions {
                     .and_then(|a| a.storage.get(key))
                     .map(|s| s.label.clone())
                     .unwrap_or_else(|| key.clone()),
+                suggested_share: app
+                    .and_then(|a| a.storage.get(key))
+                    .and_then(|s| s.suggested_share.clone()),
             })
             .collect(),
         gpu: match p.gpu {
@@ -486,6 +513,399 @@ fn gpu_available() -> bool {
         .any(|e| e.file_name().to_string_lossy().starts_with("renderD"))
 }
 
+fn nvidia_available() -> bool {
+    Path::new("/dev/nvidiactl").exists()
+}
+
+fn available_vpn_apps(apps: &Apps) -> Vec<String> {
+    apps.installed()
+        .into_iter()
+        .filter(|(_, app)| app.network.vpn_tunnel.is_some())
+        .map(|(inst, _)| inst.id)
+        .collect()
+}
+
+fn resolve_vpn_container(apps: &Apps, vpn_app: &str) -> Result<String, Refusal> {
+    let (_, app) = apps.read(vpn_app).ok_or_else(|| {
+        Refusal(
+            "not-found",
+            format!("VPN tunnel app '{vpn_app}' is not installed"),
+        )
+    })?;
+    let vpn = app.network.vpn_tunnel.as_ref().ok_or_else(|| {
+        Refusal(
+            "policy",
+            format!("app '{vpn_app}' is not a VPN tunnel container"),
+        )
+    })?;
+    Ok(format!("{}-{}-1", runtime::project(vpn_app), vpn.service))
+}
+
+fn list_external_mounts() -> Vec<String> {
+    const MOUNTS_ROOT: &str = "/srv/enzimos-mounts";
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(MOUNTS_ROOT)
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        if entry.path().is_dir() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.starts_with('.') {
+                out.push(name);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+fn parse_advanced(params: &Value) -> Result<AdvancedConfig, Refusal> {
+    let mut adv: AdvancedConfig = if params.get("advanced").is_some_and(|v| !v.is_null()) {
+        serde_json::from_value(params["advanced"].clone())
+            .map_err(|e| Refusal("request-invalid", format!("invalid advanced settings: {e}")))?
+    } else {
+        AdvancedConfig::default()
+    };
+    if adv.web_port.is_none()
+        && let Some(p) = params["webPort"]
+            .as_u64()
+            .and_then(|p| u16::try_from(p).ok())
+    {
+        adv.web_port = Some(p);
+    }
+    if adv.memory_mb.is_none()
+        && let Some(m) = params["memoryMb"].as_u64()
+    {
+        adv.memory_mb = Some(m);
+    }
+    if adv.env.is_empty()
+        && let Ok(env) = serde_json::from_value::<BTreeMap<String, String>>(params["env"].clone())
+    {
+        adv.env = env;
+    }
+    Ok(adv)
+}
+
+fn parse_create_shares(params: &Value) -> Result<Vec<String>, Refusal> {
+    let names: Vec<String> = if params.get("createShares").is_some_and(|v| !v.is_null()) {
+        serde_json::from_value(params["createShares"].clone())
+            .map_err(|e| Refusal("request-invalid", format!("invalid createShares: {e}")))?
+    } else {
+        Vec::new()
+    };
+    for name in &names {
+        if !crate::storage::valid_name(name) || !MEDIA_FOLDER_ROLES.contains(&name.as_str()) {
+            return Err(Refusal(
+                "policy",
+                format!(
+                    "share '{name}' cannot be auto-created; only standard media folders ({}) may be auto-created",
+                    MEDIA_FOLDER_ROLES.join(", ")
+                ),
+            ));
+        }
+    }
+    Ok(names)
+}
+
+fn validate_create_shares(apps: &Apps, pool: &str, names: &[String]) -> Result<(), Refusal> {
+    let durable = apps.storage.workloads();
+    for name in names {
+        if !MEDIA_FOLDER_ROLES.contains(&name.as_str()) {
+            return Err(Refusal(
+                "policy",
+                format!("share '{name}' is not a standard media folder"),
+            ));
+        }
+        let dataset = format!("{pool}/{name}");
+        if boundary::reserved(&dataset) {
+            return Err(Refusal(
+                "app-storage",
+                format!("dataset '{dataset}' is reserved and cannot be used as a share"),
+            ));
+        }
+        apps.storage.require_unlocked(&dataset)?;
+        if durable.shares.iter().any(|s| s.name == *name) {
+            continue;
+        }
+        let path = format!("{POOL_ROOT}/{dataset}");
+        if Path::new(&path).exists() {
+            return Err(Refusal(
+                "name-taken",
+                format!("'{path}' already exists and is not a registered share"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+const STAGED_ENV_TTL: Duration = Duration::from_secs(900);
+
+fn sweep_staged_env(dir: &Path, ttl: Duration) {
+    let now = std::time::SystemTime::now();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        let Ok(modified) = meta.modified() else { continue };
+        if now.duration_since(modified).is_ok_and(|age| age >= ttl) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn discard_staged_env(apps: &Apps, plan: &Value) {
+    let Some(token) = plan["envToken"].as_str().filter(|s| !s.is_empty()) else {
+        return;
+    };
+    if token.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        let _ = std::fs::remove_file(apps.state.join("staged-env").join(token));
+    }
+}
+
+fn stage_env_secrets(
+    apps: &Apps,
+    env: &BTreeMap<String, String>,
+) -> Result<Option<String>, Refusal> {
+    let dir = apps.state.join("staged-env");
+    sweep_staged_env(&dir, STAGED_ENV_TTL);
+    if env.is_empty() {
+        return Ok(None);
+    }
+    private_dir(&dir)?;
+    let token = random_secret()?;
+    let bytes = serde_json::to_vec(env).map_err(|e| Refusal("internal", e.to_string()))?;
+    write_private(&dir.join(&token), &bytes)?;
+    Ok(Some(token))
+}
+
+fn take_staged_env(apps: &Apps, plan: &Value) -> Result<BTreeMap<String, String>, Refusal> {
+    let dir = apps.state.join("staged-env");
+    sweep_staged_env(&dir, STAGED_ENV_TTL);
+    let Some(token) = plan["envToken"].as_str().filter(|s| !s.is_empty()) else {
+        return Ok(BTreeMap::new());
+    };
+    if !token.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err(Refusal("plan-invalid", "invalid envToken".into()));
+    }
+    let path = dir.join(token);
+    let bytes = std::fs::read(&path)
+        .map_err(|_| Refusal("plan-expired", "staged environment values expired; review again".into()))?;
+    let _ = std::fs::remove_file(&path);
+    serde_json::from_slice(&bytes).map_err(|e| Refusal("plan-invalid", e.to_string()))
+}
+
+fn advanced_hash(adv: &AdvancedConfig) -> String {
+    use sha2::Digest;
+    let bytes = serde_json::to_vec(adv).unwrap_or_default();
+    sha2::Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Resolves extra mounts (shares, Smart Pool folders, external disks) to
+/// validated host paths without ever granting access outside the chosen folder
+/// or following symlinks.
+fn resolve_extra_mounts(
+    apps: &Apps,
+    mounts: &[ExtraMount],
+    create_shares: &[String],
+    pool: Option<&str>,
+    create_subpaths: bool,
+) -> Result<Vec<ResolvedMount>, Refusal> {
+    if mounts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let durable = apps.storage.workloads();
+    let runtime = apps.storage.runtime();
+    let mut resolved = Vec::with_capacity(mounts.len());
+    for m in mounts {
+        let mut planned_new_share = false;
+        let (base_path, base_ro) = match m.source_kind {
+            MountSourceKind::Share => {
+                let durable_share = durable.shares.iter().find(|s| s.name == m.source);
+                let imported = runtime
+                    .imports
+                    .iter()
+                    .flat_map(|i| &i.shares)
+                    .find(|s| s.name == m.source);
+                match (durable_share, imported) {
+                    (Some(s), _) => (s.path.clone(), s.read_only),
+                    (None, Some(s)) => (s.path.clone(), true),
+                    (None, None)
+                        if create_shares.iter().any(|c| c == &m.source)
+                            && let Some(p) = pool =>
+                    {
+                        planned_new_share = true;
+                        (format!("{POOL_ROOT}/{p}/{}", m.source), false)
+                    }
+                    _ => {
+                        return Err(Refusal(
+                            "not-found",
+                            format!("no share named '{}'", m.source),
+                        ));
+                    }
+                }
+            }
+            MountSourceKind::External => {
+                let root = Path::new("/srv/enzimos-mounts");
+                let root_fd = crate::safe_fs::open_dir(root).map_err(|_| {
+                    Refusal(
+                        "not-found",
+                        format!("external mount '{}' is not mounted", m.source),
+                    )
+                })?;
+                let _ = crate::safe_fs::open_dir_beneath(&root_fd, Path::new(&m.source)).map_err(
+                    |_| {
+                        Refusal(
+                            "policy",
+                            format!(
+                                "external mount '{}' is not a valid mounted directory",
+                                m.source
+                            ),
+                        )
+                    },
+                )?;
+                (root.join(&m.source).to_string_lossy().into_owned(), false)
+            }
+        };
+        if base_ro && !m.read_only {
+            return Err(Refusal(
+                "read-only",
+                format!(
+                    "'{}' is read-only and cannot be mounted read-write",
+                    m.source
+                ),
+            ));
+        }
+        let host_path = if planned_new_share {
+            match m.subpath.as_deref().filter(|s| !s.is_empty()) {
+                Some(sub) => format!("{base_path}/{sub}"),
+                None => base_path,
+            }
+        } else {
+            let base = Path::new(&base_path);
+            let base_fd = crate::safe_fs::open_dir(base).map_err(|e| {
+                Refusal(
+                    "policy",
+                    format!("cannot safely open mount root '{}': {e}", m.source),
+                )
+            })?;
+            match m.subpath.as_deref().filter(|s| !s.is_empty()) {
+                Some(sub) => {
+                    let rel = Path::new(sub);
+                    if create_subpaths && !m.read_only {
+                        crate::safe_fs::ensure_dirs(&base_fd, rel, 0o2770).map_err(|e| {
+                            Refusal(
+                                "policy",
+                                format!("mount subfolder '{}/{sub}' rejected: {e}", m.source),
+                            )
+                        })?;
+                    } else {
+                        match crate::safe_fs::open_dir_beneath(&base_fd, rel) {
+                            Ok(_) => {}
+                            Err(e)
+                                if e.kind() == std::io::ErrorKind::NotFound
+                                    && !m.read_only
+                                    && !create_subpaths => {}
+                            Err(e) => {
+                                return Err(Refusal(
+                                    "policy",
+                                    format!(
+                                        "mount subfolder '{}/{sub}' is not a valid directory (symlinks are refused): {e}",
+                                        m.source
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                    format!("{base_path}/{sub}")
+                }
+                None => base_path,
+            }
+        };
+        resolved.push(ResolvedMount {
+            host_path,
+            target: m.target.clone(),
+            read_only: m.read_only || base_ro,
+        });
+    }
+    Ok(resolved)
+}
+
+/// Ensures a writable shared folder (such as `downloads`, `movies`, `tv`) has
+/// shared `enzimos-shares` group ownership, setgid (`2770`), and default POSIX
+/// group ACLs (when `setfacl` is available) so multiple apps can read/write each
+/// other's files without granting world access or access outside the folder.
+fn prepare_shared_permissions(path: &Path, gid: u32) -> Result<(), Refusal> {
+    if !path.is_dir() {
+        return Ok(());
+    }
+    let fd = crate::safe_fs::open_dir(path)
+        .map_err(|e| Refusal("command-failed", format!("{}: {e}", path.display())))?;
+    let _ = nix::unistd::fchown(&fd, None, Some(nix::unistd::Gid::from_raw(gid)));
+    let _ = nix::sys::stat::fchmod(&fd, nix::sys::stat::Mode::from_bits_truncate(0o2770));
+    // Best-effort POSIX default ACL so newly created files/subfolders inherit group rwX.
+    if let Some(p) = path.to_str() {
+        let spec = format!("g:{gid}:rwX,d:g:{gid}:rwX");
+        let _ = try_run("setfacl", &["-m", &spec, p]);
+    }
+    Ok(())
+}
+
+/// Creates a shared media folder on `pool` and registers it in durable `shares`
+/// if it does not already exist. Refuses reserved datasets and pre-existing
+/// non-share directories.
+fn ensure_media_share(apps: &Apps, pool: &str, name: &str) -> Result<String, Refusal> {
+    if !crate::storage::valid_name(name) || !MEDIA_FOLDER_ROLES.contains(&name) {
+        return Err(Refusal(
+            "policy",
+            format!("share '{name}' is not a standard media folder"),
+        ));
+    }
+    let dataset = format!("{pool}/{name}");
+    if boundary::reserved(&dataset) {
+        return Err(Refusal(
+            "app-storage",
+            format!("dataset '{dataset}' is reserved"),
+        ));
+    }
+    apps.storage.require_unlocked(&dataset)?;
+    let durable = apps.storage.workloads();
+    if let Some(existing) = durable.shares.iter().find(|s| s.name == name) {
+        return Ok(existing.path.clone());
+    }
+    let path = format!("{POOL_ROOT}/{dataset}");
+    if Path::new(&path).exists() {
+        return Err(Refusal(
+            "name-taken",
+            format!("'{path}' already exists and is not a registered share"),
+        ));
+    }
+    create_dataset(apps, pool, &dataset, &path)?;
+    boundary::check_share(&apps.storage, Path::new(&path))?;
+    let gid = ids(SHARE_GROUP, true)
+        .ok_or_else(|| Refusal("internal", format!("no {SHARE_GROUP} group")))?;
+    prepare_shared_permissions(Path::new(&path), gid)?;
+    apps.storage.update_durable(|s| {
+        if !s.shares.iter().any(|sh| sh.name == name) {
+            s.shares.push(crate::storage::state::ShareConfig {
+                name: name.to_owned(),
+                path: path.clone(),
+                source: dataset.clone(),
+                read_only: false,
+                access: Vec::new(),
+                nfs: None,
+                time_machine: None,
+                previous_versions: None,
+                recycle_days: 0,
+                guest: None,
+            });
+        }
+        Ok(())
+    })?;
+    Ok(path)
+}
+
 fn ids(name: &str, group: bool) -> Option<u32> {
     if group {
         nix::unistd::Group::from_name(name)
@@ -617,6 +1037,14 @@ impl Query for AppsQuery {
                     has_icon: entries
                         .iter()
                         .any(|e| e.id == installed.id && e.icon.is_some()),
+                    advanced: {
+                        let adv = installed.effective_advanced().redacted();
+                        if adv.is_empty() {
+                            None
+                        } else {
+                            serde_json::to_value(&adv).ok()
+                        }
+                    },
                 }
             })
             .collect();
@@ -655,6 +1083,12 @@ impl Query for DetailsQuery {
         let entry = self.0.entry(param_str(params, "id")?)?;
         let client = self.0.client();
         let (app, _) = block(client.app(&entry))?;
+        let primary_image = app
+            .web
+            .as_ref()
+            .and_then(|w| app.services.get(&w.service))
+            .or_else(|| app.services.values().next())
+            .map(|s| s.image.clone());
         let details = AppDetails {
             screenshots: client.screenshots(&entry).len() as u32,
             id: app.id.clone(),
@@ -666,6 +1100,16 @@ impl Query for DetailsQuery {
             web_port: app.web.as_ref().map(|w| w.port),
             gpu_available: gpu_available(),
             coral_available: Some(!detect_coral_devices().is_empty()),
+            default_image: primary_image,
+            nvidia_available: Some(nvidia_available()),
+            allowed_capabilities: Some(
+                ALLOWED_CAPABILITIES
+                    .iter()
+                    .map(|s| (*s).to_owned())
+                    .collect(),
+            ),
+            vpn_apps: Some(available_vpn_apps(&self.0)),
+            external_mounts: Some(list_external_mounts()),
         };
         serde_json::to_value(details).map_err(|e| Refusal("internal", e.to_string()))
     }
@@ -778,6 +1222,7 @@ fn place(
     app: &App,
     pool: &str,
     choices: &BTreeMap<String, String>,
+    create_shares: &[String],
 ) -> Result<Placement, Refusal> {
     let durable = apps.storage.workloads();
     let runtime = apps.storage.runtime();
@@ -811,6 +1256,9 @@ fn place(
                 let (path, read_only) = match (durable_share, imported) {
                     (Some(s), _) => (s.path.clone(), s.read_only),
                     (None, Some(s)) => (s.path.clone(), true),
+                    (None, None) if create_shares.iter().any(|c| c == name) => {
+                        (format!("{POOL_ROOT}/{pool}/{name}"), false)
+                    }
                     _ => return Err(Refusal("not-found", format!("no share named {name}"))),
                 };
                 if read_only && declared.access == Access::Rw {
@@ -838,6 +1286,7 @@ fn taken_ports(apps: &Apps, except: &str) -> Vec<u16> {
         if installed.id != except {
             taken.extend(installed.web_port);
             taken.extend(app.network.lan_ports.iter().map(|p| p.port));
+            taken.extend(installed.advanced.ports.iter().map(|p| p.host_port));
         }
     }
     taken
@@ -875,7 +1324,9 @@ impl Provider for AppInstall {
         }
         let choices: BTreeMap<String, String> =
             serde_json::from_value(params["storage"].clone()).unwrap_or_default();
-        let placement = place(apps, &app, pool, &choices)?;
+        let create_shares = parse_create_shares(params)?;
+        validate_create_shares(apps, pool, &create_shares)?;
+        let placement = place(apps, &app, pool, &choices, &create_shares)?;
         let want_gpu = params["gpu"] == true;
         let gpu = match app.devices.gpu {
             GpuUse::None => false,
@@ -942,36 +1393,49 @@ impl Provider for AppInstall {
                 .as_ref()
                 .is_some_and(|h| h.service == service)
         };
-        let requested_port = params["webPort"]
-            .as_u64()
-            .and_then(|p| u16::try_from(p).ok());
-        let env_overrides: BTreeMap<String, String> =
-            serde_json::from_value(params["env"].clone()).unwrap_or_default();
-        let memory_mb = params["memoryMb"].as_u64();
-        policy::check_install_overrides(
-            &app,
-            requested_port,
-            &taken,
-            &env_overrides,
-            memory_mb,
-            MAX_APP_MEMORY_MB,
-        )
-        .map_err(|msg| Refusal("policy", msg))?;
+        let advanced = parse_advanced(params)?;
+        let vpn_apps = available_vpn_apps(apps);
+        policy::check_advanced_config(&app, &advanced, &taken, MAX_APP_MEMORY_MB, &vpn_apps)
+            .map_err(|msg| Refusal("policy", msg))?;
+        let _extra_mounts = resolve_extra_mounts(
+            apps,
+            &advanced.extra_mounts,
+            &create_shares,
+            Some(pool),
+            false,
+        )?;
+        if advanced.network_mode == Some(NetworkModeOverride::VpnContainer)
+            && let Some(vpn_app) = &advanced.vpn_app
+        {
+            let _ = resolve_vpn_container(apps, vpn_app)?;
+        }
+        let requested_port = advanced.web_port;
+        let env_keys: Vec<String> = advanced.env.keys().cloned().collect();
+        let env_token = stage_env_secrets(apps, &advanced.env)?;
+        let redacted_advanced = advanced.redacted();
+        let memory_mb = advanced.memory_mb;
 
         taken.extend(app.network.lan_ports.iter().map(|p| p.port));
-        let web_port = match &app.web {
-            // On the host network the app's own port is the only one it has.
-            Some(web) if on_host(&web.service) => {
-                if taken.contains(&web.port) || RESERVED_PORTS.contains(&web.port) {
-                    return Err(Refusal(
-                        "port-taken",
-                        format!("port {} is in use", web.port),
-                    ));
+        let web_port = if advanced.network_mode == Some(NetworkModeOverride::VpnContainer) {
+            None
+        } else {
+            match &app.web {
+                // On the host network the app's own port is the only one it has.
+                Some(web)
+                    if on_host(&web.service)
+                        && advanced.network_mode != Some(NetworkModeOverride::Bridge) =>
+                {
+                    if taken.contains(&web.port) || RESERVED_PORTS.contains(&web.port) {
+                        return Err(Refusal(
+                            "port-taken",
+                            format!("port {} is in use", web.port),
+                        ));
+                    }
+                    Some(web.port)
                 }
-                Some(web.port)
+                Some(web) => Some(requested_port.unwrap_or_else(|| choose_port(web.port, &taken))),
+                None => None,
             }
-            Some(web) => Some(requested_port.unwrap_or_else(|| choose_port(web.port, &taken))),
-            None => None,
         };
         Ok(json!({
             "id": app.id,
@@ -989,13 +1453,16 @@ impl Provider for AppInstall {
                 "hostPath": placement.storage.get(k),
             })).collect::<Vec<_>>(),
             "choices": choices,
+            "createShares": create_shares,
             "gpu": gpu,
             "coral": coral,
             "lanAddress": lan_address,
             "lanNetwork": lan_network,
             "webPort": web_port,
-            "env": env_overrides,
+            "envKeys": env_keys,
+            "envToken": env_token,
             "memoryMb": memory_mb,
+            "advanced": if redacted_advanced.is_empty() { Value::Null } else { serde_json::to_value(&redacted_advanced).unwrap_or(Value::Null) },
             "webUrl": web_url(&app, web_port),
             "lanPorts": permissions_view(&app.permissions(), Some(&app)).lan_ports,
             "images": app.services.values().map(|s| s.image.clone()).collect::<Vec<_>>(),
@@ -1086,7 +1553,7 @@ fn prepare_folders(app: &App, installed: &Installed, uid: u32, gid: u32) -> Resu
                 .strip_prefix(share)
                 .unwrap_or(Path::new("."));
             let base = crate::safe_fs::open_dir(share).map_err(|e| fail(&folder, e))?;
-            crate::safe_fs::ensure_dirs(&base, rel, 0o2775).map_err(|e| fail(&folder, e))?;
+            crate::safe_fs::ensure_dirs(&base, rel, 0o2770).map_err(|e| fail(&folder, e))?;
         }
     }
     Ok(())
@@ -1159,10 +1626,21 @@ fn resolve_optional_hardware(mode: GpuUse, requested: bool, available: bool) -> 
 }
 
 fn render_for(apps: &Apps, app: &App, installed: &Installed) -> Result<Value, Refusal> {
-    let uid = ids(APPS_USER, false)
+    let default_uid = ids(APPS_USER, false)
         .ok_or_else(|| Refusal("internal", format!("no {APPS_USER} account")))?;
-    let gid = ids(SHARE_GROUP, true)
+    let default_gid = ids(SHARE_GROUP, true)
         .ok_or_else(|| Refusal("internal", format!("no {SHARE_GROUP} group")))?;
+    let advanced = installed.effective_advanced();
+    let uid = advanced.uid.unwrap_or(default_uid);
+    let gid = advanced.gid.unwrap_or(default_gid);
+    let extra_mounts = resolve_extra_mounts(apps, &advanced.extra_mounts, &[], None, true)?;
+    let vpn_container = if advanced.network_mode == Some(NetworkModeOverride::VpnContainer)
+        && let Some(vpn_app) = &advanced.vpn_app
+    {
+        Some(resolve_vpn_container(apps, vpn_app)?)
+    } else {
+        None
+    };
     let install = Install {
         project: runtime::project(&installed.id),
         time_zone: crate::timezone::name(),
@@ -1208,6 +1686,9 @@ fn render_for(apps: &Apps, app: &App, installed: &Installed) -> Result<Value, Re
         },
         env_overrides: installed.env_overrides.clone(),
         memory_mb: installed.memory_mb,
+        extra_mounts: extra_mounts.clone(),
+        vpn_container: vpn_container.clone(),
+        advanced: advanced.clone(),
     };
     let compose = render(app, &install).map_err(|e| Refusal("policy", e))?;
     let allowed: Vec<String> = installed
@@ -1215,8 +1696,15 @@ fn render_for(apps: &Apps, app: &App, installed: &Installed) -> Result<Value, Re
         .values()
         .cloned()
         .chain([installed.data_path.clone()])
+        .chain(extra_mounts.iter().map(|m| m.host_path.clone()))
         .collect();
-    let problems = policy::check_rendered(app, &compose, &allowed);
+    let problems = policy::check_rendered_with_overrides(
+        app,
+        &compose,
+        &allowed,
+        &advanced,
+        vpn_container.as_deref(),
+    );
     if !problems.is_empty() {
         return Err(Refusal("policy", problems.join("; ")));
     }
@@ -1235,6 +1723,7 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
     progress("checking");
     let entry = apps.entry(&id)?;
     if Some(entry.sha256.as_str()) != plan["sha256"].as_str() {
+        discard_staged_env(apps, plan);
         return Err(Refusal(
             "plan-stale",
             "the catalogue changed since the review".into(),
@@ -1244,8 +1733,13 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
     let pool = param_str(plan, "pool")?;
     let choices: BTreeMap<String, String> =
         serde_json::from_value(plan["choices"].clone()).unwrap_or_default();
-    let placement = place(apps, &app, pool, &choices)?;
+    let create_shares = parse_create_shares(plan)?;
+    for share_name in &create_shares {
+        ensure_media_share(apps, pool, share_name)?;
+    }
+    let placement = place(apps, &app, pool, &choices, &[])?;
     if Some(placement.dataset.as_str()) != plan["dataset"].as_str() {
+        discard_staged_env(apps, plan);
         return Err(Refusal(
             "plan-stale",
             "the storage changed since the review".into(),
@@ -1271,6 +1765,11 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
         }
         _ => None,
     };
+    let mut advanced = parse_advanced(plan)?;
+    let staged_env = take_staged_env(apps, plan)?;
+    if !staged_env.is_empty() {
+        advanced.env = staged_env;
+    }
     let installed = Installed {
         id: id.clone(),
         name: app.name.clone(),
@@ -1287,9 +1786,10 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
         lan_network,
         web_port: plan["webPort"].as_u64().and_then(|p| u16::try_from(p).ok()),
         secrets,
-        env_overrides: serde_json::from_value(plan["env"].clone()).unwrap_or_default(),
-        memory_mb: plan["memoryMb"].as_u64(),
+        env_overrides: advanced.env.clone(),
+        memory_mb: advanced.memory_mb,
         update_policy: AppUpdatePolicy::default(),
+        advanced,
     };
     progress("app-dataset");
     create_dataset(apps, pool, &installed.dataset, &installed.data_path)?;
@@ -1311,7 +1811,17 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
             .ok_or_else(|| Refusal("internal", format!("no {APPS_USER} account")))?;
         let gid = ids(SHARE_GROUP, true)
             .ok_or_else(|| Refusal("internal", format!("no {SHARE_GROUP} group")))?;
-        prepare_folders(&app, &installed, uid, gid)?;
+        let eff_uid = installed.advanced.uid.unwrap_or(uid);
+        let eff_gid = installed.advanced.gid.unwrap_or(gid);
+        prepare_folders(&app, &installed, eff_uid, eff_gid)?;
+        for (key, declared) in &app.storage {
+            if declared.kind == StorageKind::Share
+                && declared.access == Access::Rw
+                && let Some(path) = installed.storage.get(key)
+            {
+                let _ = prepare_shared_permissions(Path::new(path), gid);
+            }
+        }
         let compose = render_for(apps, &app, &installed)?;
         apps.save(&installed, &template, &compose)?;
         docker_storage(apps, pool)?;
@@ -1344,15 +1854,8 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
 }
 
 fn check_restored_overrides(app: &App, backed: &Installed) -> Result<(), Refusal> {
-    policy::check_install_overrides(
-        app,
-        None,
-        &[],
-        &backed.env_overrides,
-        backed.memory_mb,
-        MAX_APP_MEMORY_MB,
-    )
-    .map_err(|msg| Refusal("backup-invalid", msg))
+    policy::check_advanced_config(app, &backed.effective_advanced(), &[], MAX_APP_MEMORY_MB, &[])
+        .map_err(|msg| Refusal("backup-invalid", msg))
 }
 
 /// Installs an app again from a settings backup: only the choices,
@@ -1384,7 +1887,7 @@ pub fn reinstall(apps: &Apps, backed: &Installed) -> Result<Value, Refusal> {
         return Err(Refusal("policy", problems.join("; ")));
     }
     check_restored_overrides(&app, backed)?;
-    let placement = place(apps, &app, &backed.pool, &backed.shares)?;
+    let placement = place(apps, &app, &backed.pool, &backed.shares, &[])?;
     if !crate::storage::mounted_exactly(&apps.storage, &placement.dataset, &placement.data_path) {
         return Err(Refusal(
             "pool-not-found",
@@ -1472,13 +1975,24 @@ pub fn reinstall(apps: &Apps, backed: &Installed) -> Result<Value, Refusal> {
         env_overrides: backed.env_overrides.clone(),
         memory_mb: backed.memory_mb,
         update_policy: backed.update_policy,
+        advanced: backed.effective_advanced(),
     };
     let outcome = (|| {
         let uid = ids(APPS_USER, false)
             .ok_or_else(|| Refusal("internal", format!("no {APPS_USER} account")))?;
         let gid = ids(SHARE_GROUP, true)
             .ok_or_else(|| Refusal("internal", format!("no {SHARE_GROUP} group")))?;
-        prepare_folders(&app, &installed, uid, gid)?;
+        let eff_uid = installed.advanced.uid.unwrap_or(uid);
+        let eff_gid = installed.advanced.gid.unwrap_or(gid);
+        prepare_folders(&app, &installed, eff_uid, eff_gid)?;
+        for (key, declared) in &app.storage {
+            if declared.kind == StorageKind::Share
+                && declared.access == Access::Rw
+                && let Some(path) = installed.storage.get(key)
+            {
+                let _ = prepare_shared_permissions(Path::new(path), gid);
+            }
+        }
         let compose = render_for(apps, &app, &installed)?;
         apps.save(&installed, &template, &compose)?;
         docker_storage(apps, &installed.pool)?;
@@ -1706,6 +2220,7 @@ fn update(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Ref
     progress("checking");
     let entry = apps.entry(&id)?;
     if Some(entry.sha256.as_str()) != plan["sha256"].as_str() {
+        discard_staged_env(apps, plan);
         return Err(Refusal(
             "plan-stale",
             "the catalogue changed since the review".into(),
@@ -1785,8 +2300,14 @@ fn update(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Ref
     let services: Vec<String> = new.services.keys().cloned().collect();
     let attempt = (|| {
         let compose = render_for(apps, &new, &next)?;
-        let uid = ids(APPS_USER, false).unwrap_or(0);
-        let gid = ids(SHARE_GROUP, true).unwrap_or(0);
+        let uid = next
+            .advanced
+            .uid
+            .unwrap_or_else(|| ids(APPS_USER, false).unwrap_or(0));
+        let gid = next
+            .advanced
+            .gid
+            .unwrap_or_else(|| ids(SHARE_GROUP, true).unwrap_or(0));
         prepare_folders(&new, &next, uid, gid)?;
         progress("app-pull");
         // Pull with the new file before stopping anything.
@@ -1891,7 +2412,7 @@ fn configured(
         .ok_or_else(|| Refusal("not-found", format!("{id} is not installed")))?;
     let choices: BTreeMap<String, String> =
         serde_json::from_value(params["storage"].clone()).unwrap_or_default();
-    let placement = place(apps, &app, &installed.pool, &choices)?;
+    let placement = place(apps, &app, &installed.pool, &choices, &[])?;
     let gpu = match app.devices.gpu {
         GpuUse::None => false,
         GpuUse::Optional => params["gpu"] == true && gpu_available(),
@@ -1960,13 +2481,44 @@ impl Provider for AppConfigure {
         let id = param_str(params, "id")?;
         let (installed, app, placement, gpu) = configured(&self.0, id, params)?;
         let (coral, lan, network) = device_choices(&self.0, &installed, &app, params, false)?;
+        let old_advanced = installed.effective_advanced();
+        let mut next_advanced = if params.get("advanced").is_some_and(|v| !v.is_null()) {
+            parse_advanced(params)?
+        } else {
+            old_advanced.clone()
+        };
+        // Preserve existing secret values when the write-only UI sends an empty
+        // string for a key that is already configured on the app.
+        for (k, v) in &mut next_advanced.env {
+            if v.is_empty()
+                && let Some(existing) = old_advanced.env.get(k)
+            {
+                *v = existing.clone();
+            }
+        }
+        let taken = taken_ports(&self.0, id);
+        let vpn_apps = available_vpn_apps(&self.0);
+        policy::check_advanced_config(&app, &next_advanced, &taken, MAX_APP_MEMORY_MB, &vpn_apps)
+            .map_err(|msg| Refusal("policy", msg))?;
+        let _extra_mounts =
+            resolve_extra_mounts(&self.0, &next_advanced.extra_mounts, &[], None, false)?;
+        if next_advanced.network_mode == Some(NetworkModeOverride::VpnContainer)
+            && let Some(vpn_app) = &next_advanced.vpn_app
+        {
+            let _ = resolve_vpn_container(&self.0, vpn_app)?;
+        }
+        let diff = old_advanced.diff(&next_advanced);
         if placement.shares == installed.shares
             && gpu == installed.gpu
             && coral == installed.coral
             && lan == installed.lan_address
+            && next_advanced == old_advanced
         {
             return Err(Refusal("unchanged", "nothing to change".into()));
         }
+        let env_token = stage_env_secrets(&self.0, &next_advanced.env)?;
+        let redacted_next = next_advanced.redacted();
+        let prev_adv_hash = advanced_hash(&old_advanced);
         let changes: Vec<Value> = app
             .storage
             .iter()
@@ -1988,6 +2540,10 @@ impl Provider for AppConfigure {
             "coral":{"from":installed.coral,"to":coral},
             "lanAddress":{"from":installed.lan_address,"to":lan},
             "lanNetwork":network,
+            "advanced": serde_json::to_value(&redacted_next).unwrap_or(Value::Null),
+            "envToken": env_token,
+            "previousAdvancedHash": prev_adv_hash,
+            "diff": diff,
             "dataset": installed.dataset,
             "stepIds": ["app-configure", "app-start", "app-health"],
         }))
@@ -2008,6 +2564,7 @@ fn configure(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, 
     let params = json!({ "storage": plan["choices"], "gpu": plan["gpu"]["to"],"coral":plan["coral"]["to"],"lanAddress":plan["lanAddress"]["to"].as_str().unwrap_or_default() });
     let (installed, app, placement, gpu) = configured(apps, &id, &params)?;
     if gpu != (plan["gpu"]["to"] == true) {
+        discard_staged_env(apps, plan);
         return Err(Refusal(
             "plan-stale",
             "the GPU changed since the review".into(),
@@ -2019,7 +2576,17 @@ fn configure(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, 
         || json!(installed.lan_address) != plan["lanAddress"]["from"]
         || json!(coral) != plan["coral"]["to"]
     {
+        discard_staged_env(apps, plan);
         return Err(Refusal("plan-stale", "Hardware or network changed".into()));
+    }
+    if let Some(expected_hash) = plan["previousAdvancedHash"].as_str()
+        && advanced_hash(&installed.effective_advanced()) != expected_hash
+    {
+        discard_staged_env(apps, plan);
+        return Err(Refusal(
+            "plan-stale",
+            "App settings changed since the review".into(),
+        ));
     }
     progress("app-configure");
     let dir = apps.dir(&id);
@@ -2031,6 +2598,15 @@ fn configure(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, 
         std::fs::copy(dir.join(file), previous.join(file))
             .map_err(|e| Refusal("state-write-failed", e.to_string()))?;
     }
+    let mut next_advanced = if plan.get("advanced").is_some_and(|v| !v.is_null()) {
+        parse_advanced(plan)?
+    } else {
+        installed.effective_advanced()
+    };
+    let staged_env = take_staged_env(apps, plan)?;
+    if !staged_env.is_empty() {
+        next_advanced.env = staged_env;
+    }
     let mut next = installed.clone();
     next.storage = placement.storage;
     next.shares = placement.shares;
@@ -2038,12 +2614,31 @@ fn configure(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, 
     next.coral = coral;
     next.lan_address = lan;
     next.lan_network = network;
+    if next_advanced.network_mode == Some(NetworkModeOverride::VpnContainer) {
+        next.web_port = None;
+    } else if let Some(wp) = next_advanced.web_port {
+        next.web_port = Some(wp);
+    } else if next.web_port.is_none()
+        && let Some(web) = &app.web
+    {
+        let taken = taken_ports(apps, &id);
+        next.web_port = Some(choose_port(web.port, &taken));
+    }
+    next.env_overrides = next_advanced.env.clone();
+    next.memory_mb = next_advanced.memory_mb;
+    next.advanced = next_advanced;
     let file = apps.compose_file(&id);
     let services: Vec<String> = app.services.keys().cloned().collect();
     let attempt = (|| {
         let compose = render_for(apps, &app, &next)?;
-        let uid = ids(APPS_USER, false).unwrap_or(0);
-        let gid = ids(SHARE_GROUP, true).unwrap_or(0);
+        let uid = next
+            .advanced
+            .uid
+            .unwrap_or_else(|| ids(APPS_USER, false).unwrap_or(0));
+        let gid = next
+            .advanced
+            .gid
+            .unwrap_or_else(|| ids(SHARE_GROUP, true).unwrap_or(0));
         prepare_folders(&app, &next, uid, gid)?;
         apps.save(&next, &template, &compose)?;
         progress("app-start");
@@ -2057,13 +2652,24 @@ fn configure(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, 
         )
     })();
     let Err(failure) = attempt else {
+        sync_firewall(apps);
         return Ok(json!({ "configured": id }));
     };
-    // Back to the settings it had; its data was never touched.
+    // Back to the settings and folder ownership it had; its data was never touched.
+    let old_uid = installed
+        .effective_advanced()
+        .uid
+        .unwrap_or_else(|| ids(APPS_USER, false).unwrap_or(0));
+    let old_gid = installed
+        .effective_advanced()
+        .gid
+        .unwrap_or_else(|| ids(SHARE_GROUP, true).unwrap_or(0));
+    let _ = prepare_folders(&app, &installed, old_uid, old_gid);
     for name in ["app.toml", "install.json", "compose.json"] {
         let _ = std::fs::copy(previous.join(name), dir.join(name));
     }
     let _ = runtime::compose(&id, &file, &["up", "--detach", "--remove-orphans"]);
+    sync_firewall(apps);
     Err(Refusal(
         "configure-rolled-back",
         format!(
@@ -2317,7 +2923,7 @@ impl Provider for AppMove {
         if to_pool_info.is_some_and(|p| p.kind == PoolKind::Array) {
             return Err(array_refusal());
         }
-        let placement = place(apps, &app, target_pool, &installed.shares)?;
+        let placement = place(apps, &app, target_pool, &installed.shares, &[])?;
         boundary::check_allocation(&apps.storage, Path::new(&placement.data_path))?;
         if Path::new(&placement.data_path).exists() {
             return Err(Refusal(
@@ -2378,7 +2984,7 @@ fn move_app(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, R
             "the app moved since the review".into(),
         ));
     }
-    let placement = place(apps, &app, &target_pool, &installed.shares)?;
+    let placement = place(apps, &app, &target_pool, &installed.shares, &[])?;
     if Some(placement.dataset.as_str()) != plan["toDataset"].as_str() {
         return Err(Refusal(
             "plan-stale",
@@ -2883,7 +3489,8 @@ mod tests {
         .unwrap();
         let frigate = enzimos_server_apps::parse(&frigate_toml).unwrap();
         let choices = BTreeMap::from([("recordings".into(), "fast-recordings".into())]);
-        let placement = place(&apps, &frigate, "tank", &choices).expect("bind FastMirror share");
+        let placement =
+            place(&apps, &frigate, "tank", &choices, &[]).expect("bind FastMirror share");
         assert_eq!(placement.storage["recordings"], fm_path);
         assert_eq!(placement.shares["recordings"], "fast-recordings");
 
@@ -2923,7 +3530,7 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        let err = place(&apps, &frigate, "tank", &choices)
+        let err = place(&apps, &frigate, "tank", &choices, &[])
             .err()
             .expect("read-only FastMirror share refused for rw app");
         assert_eq!(err.0, "read-only");
@@ -3073,6 +3680,7 @@ mod tests {
             env_overrides: BTreeMap::new(),
             memory_mb: None,
             update_policy: AppUpdatePolicy::Off,
+            advanced: AdvancedConfig::default(),
         };
         apps.save(&installed, toml_bytes, &json!({})).unwrap();
 
@@ -3131,5 +3739,155 @@ mod tests {
         );
         assert_eq!(required_move_bytes(0), 64 * 1024 * 1024);
         assert_eq!(required_move_bytes(1000 * 1024 * 1024), 1100 * 1024 * 1024);
+    }
+
+    #[test]
+    fn extra_mount_refuses_symlinks_in_read_only_and_writable_shares() {
+        let dir = tempfile::tempdir().unwrap();
+        let share_root = dir.path().join("movies");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&share_root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(share_root.join("real")).unwrap();
+        std::os::unix::fs::symlink(&outside, share_root.join("escape")).unwrap();
+
+        let storage = StateFiles::new(dir.path().join("durable.json"), dir.path().join("runtime.json"));
+        storage
+            .update_durable(|s| {
+                s.shares.push(crate::storage::state::ShareConfig {
+                    name: "movies".into(),
+                    path: share_root.to_string_lossy().into_owned(),
+                    source: "tank/movies".into(),
+                    read_only: false,
+                    access: Vec::new(),
+                    nfs: None,
+                    time_machine: None,
+                    previous_versions: None,
+                    recycle_days: 0,
+                    guest: None,
+                });
+                Ok(())
+            })
+            .unwrap();
+        let apps = Apps {
+            state: dir.path().join("apps"),
+            storage,
+        };
+
+        // Valid real subdirectory passes (both ro and rw).
+        let ok_mount = ExtraMount {
+            source_kind: MountSourceKind::Share,
+            source: "movies".into(),
+            subpath: Some("real".into()),
+            target: "/real".into(),
+            read_only: true,
+        };
+        assert!(resolve_extra_mounts(&apps, &[ok_mount], &[], None, false).is_ok());
+
+        // Symlink inside share refused even for read-only mounts.
+        for ro in [true, false] {
+            let sym_mount = ExtraMount {
+                source_kind: MountSourceKind::Share,
+                source: "movies".into(),
+                subpath: Some("escape".into()),
+                target: "/escape".into(),
+                read_only: ro,
+            };
+            let err = resolve_extra_mounts(&apps, &[sym_mount], &[], None, !ro).unwrap_err();
+            assert_eq!(err.0, "policy", "ro={ro} err={err:?}");
+        }
+    }
+
+    #[test]
+    fn create_shares_rejects_reserved_datasets_and_non_media_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = StateFiles::new(dir.path().join("durable.json"), dir.path().join("runtime.json"));
+        let apps = Apps {
+            state: dir.path().join("apps"),
+            storage,
+        };
+        for bad in ["app-immich", "docker", "etc", "custom-evil"] {
+            assert!(parse_create_shares(&json!({ "createShares": [bad] })).is_err());
+            assert!(ensure_media_share(&apps, "tank", bad).is_err());
+        }
+        assert!(parse_create_shares(&json!({ "createShares": ["downloads", "movies"] })).is_ok());
+    }
+
+    #[test]
+    fn malicious_backup_restore_advanced_overrides_are_rejected() {
+        let radarr =
+            enzimos_server_apps::parse(include_str!("../../../../catalogue/radarr/app.toml"))
+                .unwrap();
+        let mk = |advanced: AdvancedConfig| Installed {
+            id: "radarr".into(),
+            name: "Radarr".into(),
+            version: "1".into(),
+            sha256: "abc".into(),
+            pool: "tank".into(),
+            dataset: "tank/app-radarr".into(),
+            data_path: "/srv/pools/tank/app-radarr".into(),
+            storage: BTreeMap::new(),
+            shares: BTreeMap::new(),
+            gpu: false,
+            coral: false,
+            lan_address: None,
+            lan_network: None,
+            web_port: Some(7878),
+            secrets: BTreeMap::new(),
+            env_overrides: BTreeMap::new(),
+            memory_mb: None,
+            update_policy: AppUpdatePolicy::Off,
+            advanced,
+        };
+
+        // Root UID rejected on restore
+        assert!(check_restored_overrides(&radarr, &mk(AdvancedConfig { uid: Some(0), ..Default::default() })).is_err());
+        // SYS_ADMIN rejected on restore
+        assert!(check_restored_overrides(&radarr, &mk(AdvancedConfig { extra_capabilities: vec!["SYS_ADMIN".into()], ..Default::default() })).is_err());
+        // Image swap rejected on restore
+        assert!(check_restored_overrides(&radarr, &mk(AdvancedConfig { image: Some("docker.io/library/alpine:3.20".into()), ..Default::default() })).is_err());
+        // Compose interpolation subpath rejected on restore
+        assert!(check_restored_overrides(&radarr, &mk(AdvancedConfig {
+            extra_mounts: vec![ExtraMount {
+                source_kind: MountSourceKind::Share,
+                source: "movies".into(),
+                subpath: Some("${A:-..}".into()),
+                target: "/movies".into(),
+                read_only: true,
+            }],
+            ..Default::default()
+        })).is_err());
+    }
+
+    #[test]
+    fn staged_env_secrets_are_redacted_from_plans_and_consumed_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let apps = Apps {
+            state: dir.path().join("apps"),
+            storage: StateFiles::new(dir.path().join("durable.json"), dir.path().join("runtime.json")),
+        };
+        let env = BTreeMap::from([("VPN_PASS".into(), "super-secret-value".into())]);
+        let token = stage_env_secrets(&apps, &env).unwrap().unwrap();
+        let plan = json!({ "envToken": token });
+        assert!(!plan.to_string().contains("super-secret-value"));
+        let consumed = take_staged_env(&apps, &plan).unwrap();
+        assert_eq!(consumed, env);
+        // Second read fails because staged file was removed on consume.
+        assert!(take_staged_env(&apps, &plan).is_err());
+
+        // discard_staged_env removes staged file immediately (e.g. on plan-stale).
+        let token2 = stage_env_secrets(&apps, &env).unwrap().unwrap();
+        let plan2 = json!({ "envToken": token2 });
+        let staged_path2 = apps.state.join("staged-env").join(&token2);
+        assert!(staged_path2.exists());
+        discard_staged_env(&apps, &plan2);
+        assert!(!staged_path2.exists());
+
+        // sweep_staged_env removes expired entries.
+        let token3 = stage_env_secrets(&apps, &env).unwrap().unwrap();
+        let staged_path3 = apps.state.join("staged-env").join(&token3);
+        assert!(staged_path3.exists());
+        sweep_staged_env(&apps.state.join("staged-env"), Duration::ZERO);
+        assert!(!staged_path3.exists());
     }
 }

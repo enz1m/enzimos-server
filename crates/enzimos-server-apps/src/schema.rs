@@ -78,6 +78,10 @@ pub struct Storage {
     pub access: Access,
     /// What the administrator is asked for, such as "Photos folder".
     pub label: String,
+    /// Optional suggested shared folder role (e.g. `downloads`, `movies`, `tv`, `music`, `photos`, `media`)
+    /// so the installer can auto-suggest or one-click create the matching shared folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_share: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

@@ -20,6 +20,7 @@ label = "Settings and database"
 kind = "share"
 access = "rw"
 label = "Downloads folder"
+suggested_share = "downloads"
 
 [services.server]
 image = "lscr.io/linuxserver/nzbget:latest@sha256:e9e77ee1f651ed67d1b05dac6dbbac0e07ef59d0fde0a18b82f11ca5475bcd47"

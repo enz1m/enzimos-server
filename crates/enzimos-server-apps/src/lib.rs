@@ -9,10 +9,15 @@
 
 pub mod catalogue;
 pub mod custom;
+pub mod overrides;
 pub mod policy;
 pub mod render;
 pub mod schema;
 
+pub use overrides::{
+    AdvancedConfig, ConfigDiff, ExtraMount, HealthcheckOverride, MEDIA_FOLDER_ROLES,
+    MountSourceKind, NetworkModeOverride, PortBind, PortMapping, ResolvedMount, RestartPolicy,
+};
 pub use render::{Install, render};
 pub use schema::App;
 

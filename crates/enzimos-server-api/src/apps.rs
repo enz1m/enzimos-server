@@ -459,6 +459,7 @@ mod tests {
             manual_migrations,
             update_policy: Some(policy),
             has_icon: true,
+            advanced: None,
         }
     }
 

@@ -2107,6 +2107,7 @@ mod tests {
             manual_migrations: false,
             update_policy: Default::default(),
             has_icon: true,
+            advanced: None,
         };
         let apps = AppsOverview {
             catalogue: vec![],

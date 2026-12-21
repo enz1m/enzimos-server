@@ -1414,6 +1414,7 @@ mod tests {
             env_overrides: BTreeMap::new(),
             memory_mb: None,
             update_policy: Default::default(),
+            advanced: Default::default(),
         };
         std::fs::write(
             apps_path(),

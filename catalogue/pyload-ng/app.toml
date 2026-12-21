@@ -20,6 +20,7 @@ label = "Settings and database"
 kind = "share"
 access = "rw"
 label = "Downloads folder"
+suggested_share = "downloads"
 
 [services.server]
 image = "lscr.io/linuxserver/pyload-ng:latest@sha256:a93162d1e940368e26cee820b56281dbf21fda1052c58932fdd155fc7cbe4cde"

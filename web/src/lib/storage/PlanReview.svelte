@@ -62,11 +62,16 @@
   const removedDisks = $derived((plan.removedDisks as PlanDisk[] | undefined) ?? []);
   const coral=$derived(plan.coral as {from:boolean;to:boolean}|undefined);
   const lan=$derived(plan.lanAddress as {from:string|null;to:string|null}|undefined);
+  type ConfigDiff = { field: string; from: string; to: string };
+  const configDiff = $derived(Array.isArray(plan.diff) ? (plan.diff as ConfigDiff[]) : []);
+  const createShares = $derived(Array.isArray(plan.createShares) ? (plan.createShares as string[]) : []);
+  const diffLabel = (field: string) => t(`apps-diff-${field}`);
   const configureLines = $derived([
     ...(coral && coral.from!==coral.to ? [t("apps-coral")+" · "+t(coral.to?"ops-on":"ops-off")] : []),
     ...(lan && lan.from!==lan.to ? [t("apps-macvlan-address")+" · "+(lan.from??"–")+" → "+(lan.to??"–")] : []),
     ...shareChanges.map((c) => t("plan-app-share-change", { label: c.label, from: c.from ?? "–", to: c.to ?? "–" })),
     ...(gpu && gpu.from !== gpu.to ? [t(gpu.to ? "plan-app-gpu-on" : "plan-app-gpu-off")] : []),
+    ...configDiff.map((d) => `${diffLabel(d.field)}: ${d.from} → ${d.to}`),
   ]);
 </script>
 
@@ -262,6 +267,9 @@
   {/if}
   {#if typeof plan.webUrl === "string"}
     <dl><dt>{t("plan-app-web")}</dt><dd>{plan.webUrl}</dd></dl>
+  {/if}
+  {#if createShares.length}
+    <p class="note safe"><Icon name="folder-plus" size={16} /><span>{t("plan-app-create-shares", { shares: createShares.join(", ") })}</span></p>
   {/if}
   {#if configureLines.length}
     <h3>{t("plan-app-changes")}</h3>

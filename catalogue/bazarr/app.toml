@@ -15,6 +15,7 @@ port = 6767
 kind = "share"
 access = "rw"
 label = "Media folder"
+suggested_share = "media"
 
 [storage.data]
 kind = "data"

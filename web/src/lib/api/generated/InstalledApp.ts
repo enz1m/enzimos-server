@@ -37,4 +37,8 @@ update?: string,
 /**
  * What the update would newly allow, which needs consent.
  */
-updateExpansions: Array<AppExpansion>, manualMigrations: boolean, updatePolicy?: AppUpdatePolicy, hasIcon: boolean, };
+updateExpansions: Array<AppExpansion>, manualMigrations: boolean, updatePolicy?: AppUpdatePolicy, hasIcon: boolean, 
+/**
+ * Current advanced Docker container overrides, if any.
+ */
+advanced?: Record<string, unknown>, };

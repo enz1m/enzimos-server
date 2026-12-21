@@ -15,11 +15,13 @@ port = 8989
 kind = "share"
 access = "rw"
 label = "Downloads folder"
+suggested_share = "downloads"
 
 [storage.media]
 kind = "share"
 access = "rw"
 label = "TV library folder"
+suggested_share = "tv"
 
 [storage.data]
 kind = "data"

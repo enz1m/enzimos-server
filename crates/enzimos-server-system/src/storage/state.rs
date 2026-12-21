@@ -288,7 +288,7 @@ impl StateFiles {
         read_checked(&self.durable)
     }
 
-    pub(super) fn require_unlocked(&self, dataset: &str) -> Result<(), Refusal> {
+    pub(crate) fn require_unlocked(&self, dataset: &str) -> Result<(), Refusal> {
         let pool = dataset.split('/').next().unwrap_or_default();
         if read_checked::<Runtime>(&self.runtime)?
             .locked_pools

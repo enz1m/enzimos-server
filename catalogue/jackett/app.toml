@@ -20,6 +20,7 @@ label = "Settings and database"
 kind = "share"
 access = "rw"
 label = "Downloads folder"
+suggested_share = "downloads"
 
 [services.server]
 image = "lscr.io/linuxserver/jackett:latest@sha256:3ded5bff72ccb20efb1759a4ec2784efb8d86ae7d23a6884a859ea0f84e76756"

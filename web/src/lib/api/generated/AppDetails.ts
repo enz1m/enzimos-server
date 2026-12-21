@@ -20,4 +20,24 @@ coralAvailable?: boolean,
 /**
  * How many screenshots `/api/v1/apps/{id}/screenshots/{n}` has.
  */
-screenshots: number, };
+screenshots: number, 
+/**
+ * Primary service's default container image from the template.
+ */
+defaultImage?: string, 
+/**
+ * Whether an NVIDIA GPU device is present on the host.
+ */
+nvidiaAvailable?: boolean, 
+/**
+ * Linux capabilities allowed by security policy for advanced overrides.
+ */
+allowedCapabilities?: Array<string>, 
+/**
+ * Installed VPN-tunnel apps (e.g. `gluetun`) available for container network routing.
+ */
+vpnApps?: Array<string>, 
+/**
+ * Mounted external disks under `/srv/enzimos-mounts` available for extra mounts.
+ */
+externalMounts?: Array<string>, };

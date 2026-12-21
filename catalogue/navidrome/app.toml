@@ -15,6 +15,7 @@ port = 4533
 kind = "share"
 access = "ro"
 label = "Music folder"
+suggested_share = "music"
 
 [storage.data]
 kind = "data"

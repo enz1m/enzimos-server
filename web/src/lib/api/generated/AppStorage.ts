@@ -11,4 +11,8 @@ kind: string,
 /**
  * `ro` or `rw`.
  */
-access: string, label: string, };
+access: string, label: string, 
+/**
+ * Suggested shared media folder role (e.g. `downloads`, `movies`, `tv`, `music`, `photos`, `media`).
+ */
+suggestedShare?: string, };

@@ -20,11 +20,13 @@ label = "Settings and database"
 kind = "share"
 access = "rw"
 label = "Downloads folder"
+suggested_share = "downloads"
 
 [storage.music]
 kind = "share"
 access = "rw"
 label = "Music library"
+suggested_share = "music"
 
 [services.server]
 image = "lscr.io/linuxserver/lidarr:latest@sha256:840da67c4cb3994238e3d05002851a0ff8f311eb0a37e622720b1e909ee987c9"
