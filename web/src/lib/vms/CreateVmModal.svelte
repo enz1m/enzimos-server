@@ -295,7 +295,7 @@
   const summaryText = $derived.by(() => {
     if (fromTemplate) return t("vm-create-summary-template", { template: fromTemplate });
     const parts = [
-      sizeNum > 0 && pool ? `${sizeNum} GiB on ${pool}` : "",
+      sizeNum > 0 && pool ? `${sizeNum} GiB on ${homeLabel(homes, pool)}` : "",
       t(`vm-firmware-${firmware}`),
       needsDisk && diskImage ? t("vm-create-summary-import") : "",
     ].filter(Boolean);

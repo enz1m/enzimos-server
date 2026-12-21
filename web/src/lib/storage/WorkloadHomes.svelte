@@ -50,7 +50,7 @@
 {#if homes.length}
   <Section title={t("workload-homes")} description={t("workload-hint")}>
     {#each homes as home (home.name)}
-      <Row icon="database" title={home.label} subtitle={home.withdrawal ? t("workload-drain-" + home.withdrawal.reason) : home.active ? home.name : t(home.available ? "workload-paused" : "workload-unavailable")}>
+      <Row icon="database" title={home.label} subtitle={home.withdrawal ? t("workload-drain-" + home.withdrawal.reason) : home.active ? t("workload-active-subtitle") : t(home.available ? "workload-paused" : "workload-unavailable")}>
         {#snippet trailing()}
           {#if home.withdrawal}<Badge>{t("workload-withdrawing")}</Badge>
           {:else if home.active}<Badge tone="success">{t("workload-ready")}</Badge><Button disabled={!!pending} onclick={() => enable(home)}>{t("workload-stop")}</Button>

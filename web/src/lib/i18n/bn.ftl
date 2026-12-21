@@ -4003,3 +4003,4 @@ apps-existing-data-hint = Kept from an earlier removal on this pool.
 apps-existing-data-reuse = Use existing data
 apps-existing-data-fresh = Start fresh (delete previous data)
 apps-existing-data-fresh-confirm = Permanently delete the previous data before installing
+workload-active-subtitle = Writable for apps and virtual machines.
