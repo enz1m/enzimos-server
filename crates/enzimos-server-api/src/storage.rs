@@ -919,7 +919,7 @@ fn spawn_app_install_watcher(state: AppState, id: String) {
                     let body = format_install_failure_body(&op);
                     let at = state.now();
                     let k = key.clone();
-                    if let Ok(notification) = state
+                    if let Ok((notification, _)) = state
                         .store
                         .run(move |conn| {
                             crate::inbox::record(
