@@ -177,6 +177,24 @@ pub(crate) fn fence_home(pool: &str, area: &str) {
         .invalidate_home(pool, area);
 }
 
+#[cfg(test)]
+pub(super) fn register_test_live(revision: Revision, area: &str, epoch: &str) {
+    let pool = revision.pool.clone();
+    let grant_epoch = revision.grant_epoch;
+    let cohort = Arc::new(Cohort {
+        head: Mutex::new(revision.clone()),
+        revision,
+        load: Mutex::new(super::budget::Load::default()),
+        area: area.to_owned(),
+        epoch: epoch.to_owned(),
+        grant_epoch,
+        gate: Mutex::new(Gate::default()),
+        worker: Mutex::new(None),
+    });
+    let mut reg = POOLS.lock().unwrap_or_else(|e| e.into_inner());
+    reg.active.insert((pool, area.to_owned()), cohort);
+}
+
 /// Keep the in-memory loss observation effective across an offline scrub,
 /// even if both paths return and the incident journal could not be written.
 pub(super) fn offline_generation(pool: &str) -> Result<u64> {

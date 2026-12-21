@@ -973,4 +973,93 @@ stripe 1 devid 2 offset 3145728
         drop(lease_b);
         assert!(!super::super::pool_busy("pool-b"));
     }
+
+    #[test]
+    fn is_lv_referenced_returns_true_for_spanned_parity_extra_tiers() {
+        use super::super::policy::{DiskScope, LayoutPolicy, MediaFilter, Recipe};
+        use super::super::records::{
+            ParityMember, ParitySet, ParitySetState, ParityTier, TierKind,
+        };
+        let m1 = super::super::tests::member(1);
+        let m2 = super::super::tests::member(2);
+        let m3 = super::super::tests::member(3);
+        let m4 = super::super::tests::member(4);
+        let pm = |m: &super::super::Member, tag: &str| ParityMember {
+            member_guid: m.records_guid.clone(),
+            lv_uuid: format!("lv-{tag}"),
+            dm_uuid: format!("dm-{tag}"),
+            provided_data_sectors: 1024,
+            sector_size: 4096,
+            tag_size: 4,
+            journal_size: 0,
+            verified: true,
+        };
+        let layout = super::super::Layout {
+            writers_active: None,
+            active_writer_homes: Default::default(),
+            name: "p".into(),
+            members: vec![m1.clone(), m2.clone(), m3.clone(), m4.clone()],
+            retired: vec![],
+            areas: vec![],
+            parity_sets: vec![ParitySet {
+                home_id: "home01".into(),
+                fs_uuid: "00000000-0000-0000-0000-0000000000bb".into(),
+                md_uuid: "00000000:00000000:00000000:00000001".into(),
+                data_offset_sectors: 4096,
+                chunk_bytes: 131072,
+                member_bytes: 512 << 20,
+                state: ParitySetState::Ready,
+                policy: LayoutPolicy {
+                    recipe: Recipe::Parity { p: 1 },
+                    media: MediaFilter::Any,
+                    scope: DiskScope::Auto,
+                    cache: None,
+                },
+                members: vec![
+                    pm(&m1, "t0-1"),
+                    pm(&m2, "t0-2"),
+                    pm(&m3, "t0-3"),
+                    pm(&m4, "t0-4"),
+                ],
+                extra_tiers: vec![ParityTier {
+                    tier_index: 1,
+                    kind: TierKind::Raid1Mirror,
+                    md_uuid: "00000000:00000000:00000000:00000002".into(),
+                    devid: 2,
+                    data_offset_sectors: 4096,
+                    chunk_bytes: 0,
+                    member_bytes: 2048 << 20,
+                    state: ParitySetState::Ready,
+                    members: vec![pm(&m3, "t1-3"), pm(&m4, "t1-4")],
+                }],
+            }],
+            fast_mirrors: vec![],
+            cache_attachments: vec![],
+            folders: vec![],
+        };
+        let tier1_lv = super::super::parity::span::tier_lv_name("home01", 1);
+        let tier1_m3 = ReclaimEntry {
+            disk_guid: m3.records_guid.clone(),
+            vg_name: "vg3".into(),
+            lv_name: tier1_lv.clone(),
+            lv_uuid: "other-uuid".into(),
+        };
+        assert!(is_lv_referenced(&layout, None, &tier1_m3));
+
+        let tier1_by_uuid = ReclaimEntry {
+            disk_guid: "unrelated-disk".into(),
+            vg_name: "vg4".into(),
+            lv_name: tier1_lv.clone(),
+            lv_uuid: "lv-t1-4".into(),
+        };
+        assert!(is_lv_referenced(&layout, None, &tier1_by_uuid));
+
+        let tier1_non_member = ReclaimEntry {
+            disk_guid: m1.records_guid.clone(),
+            vg_name: "vg1".into(),
+            lv_name: tier1_lv,
+            lv_uuid: "unrelated-uuid".into(),
+        };
+        assert!(!is_lv_referenced(&layout, None, &tier1_non_member));
+    }
 }

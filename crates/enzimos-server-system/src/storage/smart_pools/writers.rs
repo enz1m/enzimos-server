@@ -586,49 +586,37 @@ impl Store {
             }
             None => return Err(invalid("missing writer home")),
         }
-        // Clear this home from any prior clean-close marker before opening a
-        // live epoch; if other homes still await boot resume, preserve their
-        // clean-close entries until they open (a crash still fails closed via
-        // dirty `layout.writers_active`).
-        let mut remaining = match self.writer_resume(&base.pool)? {
-            Some(WriterResume::Clean {
-                revision: clean_rev,
-                area: clean_area,
-                folders: clean_folders,
-                homes: clean_map,
-                grant_epoch: clean_grant,
-            }) => {
-                let mut m = clean_homes(&clean_area, &clean_folders, &clean_map);
-                m.remove(area);
-                if m.is_empty() {
-                    None
-                } else {
-                    Some(WriterResume::Clean {
-                        revision: clean_rev,
-                        area: String::new(),
-                        folders: BTreeSet::new(),
-                        homes: m,
-                        grant_epoch: clean_grant,
-                    })
-                }
-            }
-            _ => None,
-        };
-        if let Some(keep) = remaining.take() {
-            self.record_writer_resume(&base.pool, &keep)?;
-        } else {
-            record_renewal(
-                &self.journal,
-                &base.pool,
-                RenewalReason::UncleanRestart,
-                false,
-            )?;
-        }
+        // Only carry a clean-close marker forward across this epoch open if its
+        // revision matches `base` exactly; otherwise fail closed to
+        // RenewalRequired. Keep every home (including `area`, which may host
+        // both a workload and writable SMB folders) until maybe_resume_writers
+        // finishes preparing its SMB folders.
+        let carried_clean =
+            carry_clean_resume_for_epoch_open(self.writer_resume(&base.pool)?, base);
+        record_renewal(
+            &self.journal,
+            &base.pool,
+            RenewalReason::UncleanRestart,
+            false,
+        )?;
         let epoch = super::nonce()?;
         let area_owned = area.to_owned();
-        self.persist_epoch_update(base, &layout, move |next| {
+        let next_rev = self.persist_epoch_update(base, &layout, move |next| {
             next.set_writer_home(area_owned, epoch);
-        })
+        })?;
+        if let Some((homes, grant_epoch)) = carried_clean {
+            self.record_writer_resume(
+                &base.pool,
+                &WriterResume::Clean {
+                    revision: Box::new(next_rev.clone()),
+                    area: String::new(),
+                    folders: BTreeSet::new(),
+                    homes,
+                    grant_epoch,
+                },
+            )?;
+        }
+        Ok(next_rev)
     }
 
     /// Home-scoped writer epoch closure: verifies `area`'s replicas offline (sync, remount ro,
@@ -1187,8 +1175,23 @@ impl Store {
         layout: Box<Layout>,
         enabled: &BTreeMap<String, String>,
     ) -> Result<(Revision, Box<Layout>)> {
+        self.maybe_resume_writers_with_editing(
+            revision,
+            layout,
+            enabled,
+            super::readiness::editing_available(),
+        )
+    }
+
+    fn maybe_resume_writers_with_editing(
+        &mut self,
+        revision: Revision,
+        layout: Box<Layout>,
+        enabled: &BTreeMap<String, String>,
+        editing_available: bool,
+    ) -> Result<(Revision, Box<Layout>)> {
         let pool = revision.pool.clone();
-        if !super::readiness::editing_available() {
+        if !editing_available {
             return Ok((revision, layout));
         }
         let has_live_cohort = cohort::Cohort::lookup(&pool).is_some();
@@ -1209,15 +1212,7 @@ impl Store {
             record_renewal(&self.journal, &pool, RenewalReason::MemberLoss, true)?;
             return Ok((revision, layout));
         }
-        let rev_ok = if has_live_cohort {
-            clean_rev.pool == revision.pool
-                && clean_rev.installation == revision.installation
-                && revision.generation >= clean_rev.generation
-                && clean_rev.grant_epoch == revision.grant_epoch
-        } else {
-            *clean_rev == revision
-        };
-        if !rev_ok {
+        if *clean_rev != revision {
             record_renewal(&self.journal, &pool, RenewalReason::PoolChanged, false)?;
             return Ok((revision, layout));
         }
@@ -1271,14 +1266,18 @@ impl Store {
             plan.push((home_area.clone(), live_folders));
         }
         if plan.is_empty() {
+            self.consume_clean_resume_homes(&pool, &revision, homes_map.keys())?;
             return Ok((revision, layout));
         }
         let target = budget::Load::default().target()?;
         let mut cur_rev = revision;
         let mut cur_layout = layout;
-        let mut resumed_cohorts: Vec<std::sync::Arc<cohort::Cohort>> =
+        let mut newly_opened_cohorts: Vec<std::sync::Arc<cohort::Cohort>> =
             Vec::with_capacity(plan.len());
-        let mut total_folders = 0usize;
+        let mut validated: Vec<(std::sync::Arc<cohort::Cohort>, Vec<String>, Box<Layout>)> =
+            Vec::with_capacity(plan.len());
+        // Phase A: open and validate every cohort before preparing any folder,
+        // so a failure partway through never leaves existing cohorts half-prepared.
         for (home_area, live_folders) in &plan {
             let (cohort, newly_opened) =
                 if let Some(existing) = cohort::Cohort::lookup_home(&pool, home_area) {
@@ -1296,7 +1295,7 @@ impl Store {
                         &Default::default(),
                     )?
                     else {
-                        for c in resumed_cohorts {
+                        for c in newly_opened_cohorts {
                             let _ = c.retire(self);
                         }
                         record_renewal(&self.journal, &pool, RenewalReason::PoolChanged, false)?;
@@ -1310,7 +1309,7 @@ impl Store {
                         Ok(c) => (c, true),
                         Err(e) => {
                             tracing::warn!(%pool, area = %home_area, %e, "automatic writer resume failed to open epoch");
-                            for c in resumed_cohorts {
+                            for c in newly_opened_cohorts {
                                 let _ = c.retire(self);
                             }
                             record_renewal(
@@ -1335,7 +1334,7 @@ impl Store {
                     if newly_opened {
                         let _ = cohort.retire(self);
                     }
-                    for c in resumed_cohorts {
+                    for c in newly_opened_cohorts {
                         let _ = c.retire(self);
                     }
                     record_renewal(&self.journal, &pool, RenewalReason::UncleanRestart, true)?;
@@ -1345,26 +1344,41 @@ impl Store {
                     return Ok((revision, layout));
                 }
             };
-            for fid in live_folders {
-                let Some(f) = current_layout.folders.iter().find(|f| f.id == *fid) else {
-                    if newly_opened {
-                        let _ = cohort.retire(self);
-                    }
-                    for c in resumed_cohorts {
-                        let _ = c.retire(self);
-                    }
-                    record_renewal(&self.journal, &pool, RenewalReason::PoolChanged, false)?;
-                    let super::Assembly::Ready { revision, layout } = self.reconcile(&pool)? else {
-                        return Err(invalid("folder missing during writer resume"));
-                    };
-                    return Ok((revision, layout));
+            if live_folders
+                .iter()
+                .any(|fid| !current_layout.folders.iter().any(|f| f.id == *fid))
+            {
+                if newly_opened {
+                    let _ = cohort.retire(self);
+                }
+                for c in newly_opened_cohorts {
+                    let _ = c.retire(self);
+                }
+                record_renewal(&self.journal, &pool, RenewalReason::PoolChanged, false)?;
+                let super::Assembly::Ready { revision, layout } = self.reconcile(&pool)? else {
+                    return Err(invalid("folder missing during writer resume"));
                 };
+                return Ok((revision, layout));
+            }
+            cur_rev = cohort.head()?;
+            cur_layout = current_layout.clone();
+            if newly_opened {
+                newly_opened_cohorts.push(cohort.clone());
+            }
+            validated.push((cohort, live_folders.clone(), current_layout));
+        }
+        // Phase B: prepare SMB folders on all validated cohorts.
+        let mut total_folders = 0usize;
+        for (cohort, live_folders, current_layout) in &validated {
+            for fid in live_folders {
+                let f = current_layout
+                    .folders
+                    .iter()
+                    .find(|f| f.id == *fid)
+                    .ok_or_else(|| invalid("folder missing during writer resume"))?;
                 if let Err(e) = cohort.prepare_folder(self, f) {
                     tracing::warn!(%pool, folder = %fid, %e, "automatic writer resume refused folder permissions");
-                    if newly_opened {
-                        let _ = cohort.retire(self);
-                    }
-                    for c in resumed_cohorts {
+                    for c in newly_opened_cohorts {
                         let _ = c.retire(self);
                     }
                     record_renewal(&self.journal, &pool, RenewalReason::AccessChanged, false)?;
@@ -1374,15 +1388,83 @@ impl Store {
                     return Ok((revision, layout));
                 }
             }
-            cur_rev = cohort.head()?;
-            cur_layout = cohort.validate(self)?;
             total_folders += live_folders.len();
-            if newly_opened {
-                resumed_cohorts.push(cohort);
-            }
         }
+        // Phase C: remove resumed homes from Clean only after their SMB folders are prepared.
+        self.consume_clean_resume_homes(&pool, &cur_rev, homes_map.keys())?;
         tracing::info!(%pool, homes = plan.len(), folders = total_folders, "resumed Smart SMB editing after clean restart");
         Ok((cur_rev, cur_layout))
+    }
+
+    fn consume_clean_resume_homes<'a>(
+        &self,
+        pool: &str,
+        cur_rev: &Revision,
+        resumed: impl IntoIterator<Item = &'a String>,
+    ) -> Result<()> {
+        let next = consume_clean_homes(self.writer_resume(pool)?, cur_rev, resumed);
+        if let Some(keep) = next {
+            self.record_writer_resume(pool, &keep)?;
+        } else {
+            record_renewal(&self.journal, pool, RenewalReason::UncleanRestart, false)?;
+        }
+        Ok(())
+    }
+}
+
+fn carry_clean_resume_for_epoch_open(
+    current: Option<WriterResume>,
+    base: &Revision,
+) -> Option<(BTreeMap<String, BTreeSet<String>>, u64)> {
+    let Some(WriterResume::Clean {
+        revision: clean_rev,
+        area,
+        folders,
+        homes,
+        grant_epoch,
+    }) = current
+    else {
+        return None;
+    };
+    if *clean_rev != *base {
+        return None;
+    }
+    let map = clean_homes(&area, &folders, &homes);
+    if map.is_empty() {
+        return None;
+    }
+    Some((map, grant_epoch))
+}
+
+fn consume_clean_homes<'a>(
+    current: Option<WriterResume>,
+    cur_rev: &Revision,
+    resumed: impl IntoIterator<Item = &'a String>,
+) -> Option<WriterResume> {
+    let Some(WriterResume::Clean {
+        area,
+        folders,
+        homes,
+        grant_epoch,
+        ..
+    }) = current
+    else {
+        return None;
+    };
+    let mut map = clean_homes(&area, &folders, &homes);
+    for home in resumed {
+        map.remove(home);
+    }
+    if map.is_empty() {
+        None
+    } else {
+        Some(WriterResume::Clean {
+            revision: Box::new(cur_rev.clone()),
+            area: String::new(),
+            folders: BTreeSet::new(),
+            homes: map,
+            grant_epoch,
+        })
     }
 }
 
@@ -1509,4 +1591,195 @@ fn writer_resume_clean_supports_multiple_homes_and_legacy_single_area() {
         panic!("expected clean resume");
     };
     assert_eq!(clean_homes(&area, &folders, &homes), multi);
+}
+
+#[test]
+fn clean_resume_carry_rejects_stale_revision_and_advances_on_match() {
+    let rev = |generation: u64, digest_char: &str| Revision {
+        pool: "pool-carry".into(),
+        installation: "inst-1".into(),
+        generation,
+        writer_epoch: generation,
+        grant_epoch: 3,
+        txid: format!("tx-{generation}"),
+        parent: None,
+        digest: digest_char.repeat(64),
+        min_reader: 1,
+        min_writer: 1,
+    };
+    let rev_g = rev(10, "a");
+    let rev_g1 = rev(11, "b");
+    let rev_g3 = rev(13, "c");
+
+    let mut homes = BTreeMap::new();
+    homes.insert("home-a".into(), BTreeSet::from(["folder-a".into()]));
+    homes.insert("home-b".into(), BTreeSet::from(["folder-b".into()]));
+    let clean_at_g = WriterResume::Clean {
+        revision: Box::new(rev_g.clone()),
+        area: String::new(),
+        folders: BTreeSet::new(),
+        homes: homes.clone(),
+        grant_epoch: 3,
+    };
+
+    // Stale clean_rev (G != G+3, e.g. after disk pull/adjudicate/repair or pool change) MUST be rejected.
+    assert!(carry_clean_resume_for_epoch_open(Some(clean_at_g.clone()), &rev_g3).is_none());
+
+    // Exact match (clean_rev == base) carries ALL homes (including home-a itself) and advances to G+1.
+    let carried = carry_clean_resume_for_epoch_open(Some(clean_at_g), &rev_g)
+        .expect("matching base revision should carry Clean forward");
+    assert_eq!(carried, (homes.clone(), 3));
+    let advanced = WriterResume::Clean {
+        revision: Box::new(rev_g1.clone()),
+        area: String::new(),
+        folders: BTreeSet::new(),
+        homes: carried.0,
+        grant_epoch: carried.1,
+    };
+    assert!(carry_clean_resume_for_epoch_open(Some(advanced.clone()), &rev_g).is_none());
+    assert!(carry_clean_resume_for_epoch_open(Some(advanced), &rev_g1).is_some());
+}
+
+#[test]
+fn maybe_resume_writers_fails_closed_on_revision_mismatch_even_with_live_cohort() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::fixture(dir.path(), true).unwrap();
+    let pool = store.new_pool().unwrap();
+    let rev_g = Revision {
+        pool: pool.clone(),
+        installation: store.installation().to_owned(),
+        generation: 10,
+        writer_epoch: 10,
+        grant_epoch: 3,
+        txid: "tx-10".into(),
+        parent: None,
+        digest: "a".repeat(64),
+        min_reader: 1,
+        min_writer: 1,
+    };
+    let rev_g3 = Revision {
+        generation: 13,
+        writer_epoch: 13,
+        txid: "tx-13".into(),
+        digest: "b".repeat(64),
+        ..rev_g.clone()
+    };
+    let mut homes = BTreeMap::new();
+    homes.insert("home-b".into(), BTreeSet::from(["folder-b".into()]));
+    store
+        .record_writer_resume(
+            &pool,
+            &WriterResume::Clean {
+                revision: Box::new(rev_g),
+                area: String::new(),
+                folders: BTreeSet::new(),
+                homes,
+                grant_epoch: 3,
+            },
+        )
+        .unwrap();
+
+    // Register a live sibling cohort on home-a at G+3 (same grant_epoch = 3).
+    cohort::register_test_live(rev_g3.clone(), "home-a", "ep-live");
+    let layout = Layout {
+        name: "smart".into(),
+        members: vec![],
+        areas: vec![],
+        folders: vec![],
+        writers_active: Some(("home-a".into(), "ep-live".into())),
+        active_writer_homes: BTreeMap::from([("home-a".into(), "ep-live".into())]),
+        retired: vec![],
+        parity_sets: vec![],
+        fast_mirrors: vec![],
+        cache_attachments: vec![],
+    };
+    let enabled = BTreeMap::new();
+    let (out_rev, _) = store
+        .maybe_resume_writers_with_editing(rev_g3.clone(), Box::new(layout), &enabled, true)
+        .unwrap();
+    cohort::fence(&pool);
+
+    assert_eq!(out_rev, rev_g3);
+    assert!(matches!(
+        store.writer_resume(&pool).unwrap(),
+        Some(WriterResume::RenewalRequired {
+            reason: RenewalReason::PoolChanged,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn clean_resume_tracks_separate_homes_and_shared_workload_smb_home() {
+    let rev = |generation: u64, ch: &str| Revision {
+        pool: "pool-homes".into(),
+        installation: "inst-1".into(),
+        generation,
+        writer_epoch: generation,
+        grant_epoch: 4,
+        txid: format!("tx-{generation}"),
+        parent: None,
+        digest: ch.repeat(64),
+        min_reader: 1,
+        min_writer: 1,
+    };
+    let g0 = rev(20, "a");
+    let g1 = rev(21, "b");
+    let g2 = rev(22, "c");
+
+    // Case 1: separate homes — home-a (workload) opens at g0->g1, home-b (SMB) remains Clean at g1.
+    let clean_sep = WriterResume::Clean {
+        revision: Box::new(g0.clone()),
+        area: String::new(),
+        folders: BTreeSet::new(),
+        homes: BTreeMap::from([("home-b".into(), BTreeSet::from(["smb-b".into()]))]),
+        grant_epoch: 4,
+    };
+    let (carried_sep, ge) = carry_clean_resume_for_epoch_open(Some(clean_sep), &g0).unwrap();
+    let after_workload_open = WriterResume::Clean {
+        revision: Box::new(g1.clone()),
+        area: String::new(),
+        folders: BTreeSet::new(),
+        homes: carried_sep,
+        grant_epoch: ge,
+    };
+    // Opening home-b at g1->g2 carries home-b until prepare_folder finishes, then consume clears it.
+    let (carried_smb, ge) =
+        carry_clean_resume_for_epoch_open(Some(after_workload_open), &g1).unwrap();
+    assert!(carried_smb.contains_key("home-b"));
+    let after_smb_open = WriterResume::Clean {
+        revision: Box::new(g2.clone()),
+        area: String::new(),
+        folders: BTreeSet::new(),
+        homes: carried_smb,
+        grant_epoch: ge,
+    };
+    let resumed_sep = ["home-b".to_owned()];
+    assert!(consume_clean_homes(Some(after_smb_open), &g2, &resumed_sep).is_none());
+
+    // Case 2: shared home — home-shared hosts BOTH a workload and a writable SMB folder.
+    // Opening home-shared for the workload at g0->g1 MUST keep home-shared in Clean at g1
+    // until maybe_resume_writers prepares its SMB folder and consumes it.
+    let clean_shared = WriterResume::Clean {
+        revision: Box::new(g0.clone()),
+        area: String::new(),
+        folders: BTreeSet::new(),
+        homes: BTreeMap::from([("home-shared".into(), BTreeSet::from(["smb-shared".into()]))]),
+        grant_epoch: 4,
+    };
+    let (carried_shared, ge) = carry_clean_resume_for_epoch_open(Some(clean_shared), &g0).unwrap();
+    assert!(
+        carried_shared.contains_key("home-shared"),
+        "shared workload+SMB home must remain in Clean until maybe_resume_writers prepares its SMB folders"
+    );
+    let after_shared_workload_open = WriterResume::Clean {
+        revision: Box::new(g1.clone()),
+        area: String::new(),
+        folders: BTreeSet::new(),
+        homes: carried_shared,
+        grant_epoch: ge,
+    };
+    // After maybe_resume_writers prepares smb-shared on the existing cohort, consuming clears Clean.
+    let resumed_shared = ["home-shared".to_owned()];
+    assert!(consume_clean_homes(Some(after_shared_workload_open), &g1, &resumed_shared).is_none());
 }
