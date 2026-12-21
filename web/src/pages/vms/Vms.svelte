@@ -252,7 +252,7 @@
         </div>
       {/if}
 
-      <div class="vm-list" role="listbox" aria-label={t("vms-machines-heading")}>
+      <div class="vm-list" role={visibleVms.length > 0 ? "listbox" : undefined} aria-label={visibleVms.length > 0 ? t("vms-machines-heading") : undefined}>
         {#if visibleVms.length === 0}
           <div class="list-empty">
             <p>{allVms.length === 0 ? t("vms-none") : t("vms-no-matches")}</p>
