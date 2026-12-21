@@ -717,9 +717,17 @@ pub fn zpool_user(
             continue;
         }
         if token.starts_with('/') {
-            let name = resolve(token).ok_or_else(|| format!("{token} of {pool} can't be found"))?;
-            if names.contains(&name) {
-                return Ok(Some((pool, name)));
+            if let Some(name) = resolve(token) {
+                if names.contains(&name) {
+                    return Ok(Some((pool, name)));
+                }
+            } else if let Some(link) = token.strip_prefix(BY_ID) {
+                let link = link.split("-part").next().unwrap_or(link);
+                if ours.iter().any(|o| o == link) {
+                    return Ok(Some((pool, link.to_owned())));
+                }
+            } else {
+                return Err(format!("{token} of {pool} can't be found"));
             }
         } else if !token.is_empty() && token.chars().all(|c| c.is_ascii_digit()) {
             // A device ZFS can't find, listed by its GUID: "was PATH".
@@ -1632,9 +1640,25 @@ mod tests {
             zpool_user(degraded, &names, &["wwn-0xBB".to_owned()], resolve).unwrap(),
             None
         );
+        // A hot-removed member still listed by its absent by-id path,
+        // including before ZFS transitions its state out of ONLINE.
+        for state in ["REMOVED", "UNAVAIL", "FAULTED", "OFFLINE", "ONLINE"] {
+            let pulled = format!(
+                "  pool: tank\nconfig:\n\n\tNAME  STATE\n\ttank  DEGRADED\n\t  mirror-0  DEGRADED\n\t    /dev/sdz1  ONLINE\n\t    /dev/disk/by-id/wwn-0xAA-part1  {state}  0 0 0\n\nerrors: No known data errors\n"
+            );
+            assert_eq!(
+                zpool_user(&pulled, &names, &["wwn-0xBB".to_owned()], resolve).unwrap(),
+                None
+            );
+            assert_eq!(
+                zpool_user(&pulled, &names, &ours, resolve).unwrap(),
+                Some(("tank".to_owned(), "wwn-0xAA".to_owned()))
+            );
+        }
         for unreadable in [
             "garbage\n",
             "  pool: tank\nconfig:\n\t/dev/gone1  ONLINE\n",
+            "  pool: tank\nconfig:\n\t/dev/gone1  REMOVED\n",
             "  pool: tank\nconfig:\n\t1234  UNAVAIL\n",
             "  pool: tank\nconfig:\n\t1234  UNAVAIL  was /dev/sdq1\n",
             "  pool: tank\nconfig:\n\tsomething-new  ONLINE\n",
