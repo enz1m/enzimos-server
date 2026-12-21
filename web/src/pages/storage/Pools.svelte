@@ -889,7 +889,10 @@
           {@const key = `smart:${item.pool}`}
           {@const rb = smartRebuildInfo(item)}
           {@const isBlocked = !writable(item)}
-          {@const rawBytes = (item.inventory?.members ?? []).reduce((n, m) => n + m.disk.sizeBytes, 0)}
+          {@const verifiedMembers = item.inventory?.members?.length
+            ? item.inventory.members
+            : (item.decision?.expected ?? []).filter((r) => item.decision?.verified.includes(r.expected.records_guid)).map((r) => r.expected)}
+          {@const rawBytes = verifiedMembers.reduce((n, m) => n + m.disk.sizeBytes, 0)}
           {@const usedBytes = item.inventory?.usedBytes ?? null}
           {@const pct = usedBytes != null && rawBytes > 0 ? Math.min(100, Math.round((usedBytes / rawBytes) * 100)) : null}
           {@const folderCount = item.inventory?.folders.filter((f) => !f.retainedUntil).length ?? 0}
@@ -915,7 +918,7 @@
               {/if}
             </div>
             <div class="pool-card-sub">
-              Smart Pool · {item.inventory?.members.length ?? 0} disks
+              Smart Pool · {verifiedMembers.length} disks
             </div>
             {#if pct != null}
               <div class="mini-bar" aria-hidden="true">
