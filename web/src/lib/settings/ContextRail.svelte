@@ -5,7 +5,7 @@
   import type { SystemStats } from "../api/generated/SystemStats";
   import type { UpdateStatus } from "../api/generated/UpdateStatus";
   import type { VmHost } from "../api/generated/VmHost";
-  import { bytes, relativeTime } from "../format";
+  import { binaryBytes, bytes, relativeTime } from "../format";
   import { t } from "../i18n";
   import { Badge, Button, Icon, TextField } from "../ui";
   import {
@@ -459,7 +459,7 @@
               <span class="muted"> ({cpuCores}c)</span>
             {/if}
             {#if memBytes}
-              {#if cpuLabel}{" · "}{/if}<strong>{bytes(memBytes)}</strong>
+              {#if cpuLabel}{" · "}{/if}<strong>{binaryBytes(memBytes)}</strong>
             {/if}
           </p>
         {/if}

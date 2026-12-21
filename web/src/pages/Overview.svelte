@@ -490,7 +490,7 @@
           <span class="kpi-label">{t("stat-memory")}</span>
           <div class="kpi-val">
             <strong>{stats ? binaryBytes(memoryUsed) : "–"}</strong>
-            {#if stats}<span class="kpi-sub">/ {binaryBytes(stats.memoryTotalBytes, 0)}</span>{/if}
+            {#if stats}<span class="kpi-sub">/ {binaryBytes(stats.memoryTotalBytes)}</span>{/if}
           </div>
         </div>
 
