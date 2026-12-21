@@ -218,7 +218,7 @@
         live = items
           .map(
             (p) =>
-              (p.inventory?.name ?? p.pool) +
+              (p.inventory?.name ?? p.decision?.review?.confirm ?? p.pool) +
               " · " +
               (writable(p) ? t("ui-smart-pool-writable") : t("ui-pools-changes-blocked") + " " + p.recovery.reason),
           )
