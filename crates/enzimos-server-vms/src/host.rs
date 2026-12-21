@@ -4,7 +4,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use enzimos_server_protocol::{HostCpu, HostInterface, IommuGroup, PciDevice, PciKind, UsbDevice};
+use enzimos_server_protocol::{
+    HostCpu, HostInterface, IommuGroup, PciDevice, PciKind, SriovVfConfig, UsbDevice,
+};
 
 fn read(path: impl AsRef<Path>) -> Option<String> {
     std::fs::read_to_string(path)
@@ -390,9 +392,12 @@ pub fn pci_devices(
             if kind == PciKind::Bridge {
                 host_use = None;
             }
-            if host_use.is_none() && read(base.join("boot_vga")).as_deref() == Some("1") {
+            let boot_vga = read(base.join("boot_vga")).as_deref() == Some("1");
+            if host_use.is_none() && boot_vga {
                 host_use = Some("shows the server's own screen".into());
             }
+            let physfn = link_name(base.join("physfn"))
+                .filter(|a| crate::names::valid_pci_address(a));
             PciDevice {
                 vendor: names.vendor(&vendor_id),
                 name: names.device(&vendor_id, &device_id),
@@ -403,10 +408,34 @@ pub fn pci_devices(
                 iommu_group: link_name(base.join("iommu_group")).and_then(|g| g.parse().ok()),
                 host_use,
                 used_by: Vec::new(),
+                boot_vga,
+                physfn,
+                sharing: None,
                 address,
             }
         })
         .collect())
+}
+
+/// Populates `sharing` (Intel SR-IOV, Intel GVT-g, NVIDIA vGPU, AMD MxGPU)
+/// on every physical GPU in `devices`.
+pub fn attach_gpu_sharing(
+    root: &Path,
+    devices: &mut [PciDevice],
+    configured_sriov: &[SriovVfConfig],
+) {
+    let mut vf_map: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for d in devices.iter() {
+        if let Some(pf) = &d.physfn {
+            vf_map.entry(pf.clone()).or_default().push(d.address.clone());
+        }
+    }
+    for vfs in vf_map.values_mut() {
+        vfs.sort();
+    }
+    for d in devices.iter_mut() {
+        d.sharing = crate::gpu::detect_gpu_sharing(root, d, configured_sriov, &vf_map);
+    }
 }
 
 /// USB devices, without hubs.
@@ -431,6 +460,15 @@ pub fn usb_devices(root: &Path) -> Vec<UsbDevice> {
                 .flatten()
                 .collect::<Vec<_>>()
                 .join(" ");
+            let serial = read(base.join("serial")).unwrap_or_default();
+            let bus = read(base.join("busnum"))
+                .and_then(|v| v.parse::<u32>().ok())
+                .unwrap_or(0);
+            let device = read(base.join("devnum"))
+                .and_then(|v| v.parse::<u32>().ok())
+                .unwrap_or(0);
+            let speed = read(base.join("speed")).unwrap_or_default();
+            let driver = link_name(base.join("driver")).unwrap_or_default();
             Some(UsbDevice {
                 name: if name.is_empty() {
                     format!("{vendor_id}:{product_id}")
@@ -440,7 +478,14 @@ pub fn usb_devices(root: &Path) -> Vec<UsbDevice> {
                 vendor_id,
                 product_id,
                 port,
+                serial,
+                bus,
+                device,
+                speed,
+                driver,
+                host_use: None,
                 used_by: Vec::new(),
+                live_vm: None,
             })
         })
         .collect()

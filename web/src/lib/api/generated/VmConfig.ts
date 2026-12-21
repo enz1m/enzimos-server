@@ -5,6 +5,8 @@ import type { VmCdrom } from "./VmCdrom";
 import type { VmCpu } from "./VmCpu";
 import type { VmDisk } from "./VmDisk";
 import type { VmFirmware } from "./VmFirmware";
+import type { VmGraphics } from "./VmGraphics";
+import type { VmMdev } from "./VmMdev";
 import type { VmMemory } from "./VmMemory";
 import type { VmNetwork } from "./VmNetwork";
 import type { VmOs } from "./VmOs";
@@ -31,7 +33,7 @@ pool: string, firmware: VmFirmware,
 /**
  * An emulated TPM 2.0 (swtpm), kept with the VM's disks.
  */
-tpm: boolean, cpu: VmCpu, memory: VmMemory, disks: Array<VmDisk>, cdroms: Array<VmCdrom>, networks: Array<VmNetwork>, pci: Array<VmPci>, usb: Array<VmUsb>, sharedFolders: Array<VmSharedFolder>, autostart: VmAutostart, 
+tpm: boolean, cpu: VmCpu, memory: VmMemory, disks: Array<VmDisk>, cdroms: Array<VmCdrom>, networks: Array<VmNetwork>, pci: Array<VmPci>, mdev: Array<VmMdev>, usb: Array<VmUsb>, graphics: VmGraphics, sharedFolders: Array<VmSharedFolder>, autostart: VmAutostart, 
 /**
  * Templates cannot start; new VMs are cloned from them.
  */

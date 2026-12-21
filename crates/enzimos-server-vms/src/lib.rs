@@ -13,6 +13,7 @@
 pub mod backup;
 pub mod bootopts;
 pub mod domain;
+pub mod gpu;
 pub mod host;
 pub mod layout;
 pub mod names;
@@ -21,6 +22,7 @@ pub mod passthrough;
 pub mod presets;
 pub mod schedule;
 pub mod stats;
+pub mod usb;
 pub mod validate;
 
 /// A refusal with a stable code, as the root service reports it.

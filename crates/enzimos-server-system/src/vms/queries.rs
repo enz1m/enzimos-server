@@ -457,6 +457,11 @@ impl Query for VmQuery {
                 .err()
                 .map(|r| r.1)
         };
+        let live_usb = if running {
+            vms.usb_sessions.attachments_for(&config.name)
+        } else {
+            Vec::new()
+        };
         let details = VmDetails {
             uptime_seconds: if running { uptime(name) } else { None },
             addresses: addresses(vms, &config, state),
@@ -468,6 +473,7 @@ impl Query for VmQuery {
             attention: super::attention(&config.name),
             state,
             config,
+            live_usb,
         };
         serde_json::to_value(details).map_err(|e| Refusal("internal", e.to_string()))
     }

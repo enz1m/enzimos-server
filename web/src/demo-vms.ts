@@ -34,7 +34,9 @@ const win11: VmConfig = {
     { address: "0000:02:00.0", vendorId: "10de", deviceId: "2504", name: "GeForce RTX 3060", rom: "rtx3060.rom", romSha256: "" },
     { address: "0000:02:00.1", vendorId: "10de", deviceId: "228e", name: "GA106 High Definition Audio Controller", rom: "", romSha256: "" },
   ],
-  usb: [{ vendorId: "046d", productId: "c52b", name: "Logitech USB Receiver" }],
+  mdev: [],
+  usb: [{ vendorId: "046d", productId: "c52b", name: "Logitech USB Receiver", serial: "", port: "1-4" }],
+  graphics: { accel3d: false, vulkan: false, renderNode: "" },
   sharedFolders: [{ share: "media", tag: "media", readOnly: true }],
   autostart: { enabled: true, order: 20, delaySeconds: 30 },
   template: false,
@@ -76,9 +78,12 @@ export const vmDetails: VmDetails = {
   diskUsage: [{ disk: "disk0", usedBytes: 182_000_000_000 }],
   clones: [],
   uptimeSeconds: 3 * 86400 + 11 * 3600,
+  liveUsb: [
+    { vendorId: "046d", productId: "c52b", name: "Logitech USB Receiver", serial: "", port: "1-4", bus: 1, device: 4, persistent: true, connected: true, autoReconnect: true },
+  ],
 };
 
-const pci = (address: string, vendorId: string, deviceId: string, vendor: string, name: string, kind: PciDevice["kind"], driver: string, iommuGroup: number, extra: Partial<PciDevice> = {}): PciDevice => ({ address, vendorId, deviceId, vendor, name, kind, driver, iommuGroup, usedBy: [], ...extra });
+const pci = (address: string, vendorId: string, deviceId: string, vendor: string, name: string, kind: PciDevice["kind"], driver: string, iommuGroup: number, extra: Partial<PciDevice> = {}): PciDevice => ({ address, vendorId, deviceId, vendor, name, kind, driver, iommuGroup, usedBy: [], bootVga: false, ...extra });
 
 export const vmHost: VmHost = {
   kvm: true,
@@ -95,7 +100,23 @@ export const vmHost: VmHost = {
     { name: "enp4s0", kind: "ethernet", up: false, defaultRoute: false },
   ],
   pci: [
-    pci("0000:00:02.0", "8086", "4680", "Intel Corporation", "AlderLake-S GT1", "gpu", "i915", 0, { hostUse: "shows the server's own screen" }),
+    pci("0000:00:02.0", "8086", "4680", "Intel Corporation", "AlderLake-S GT1", "gpu", "i915", 0, {
+      hostUse: "shows the server's own screen",
+      bootVga: true,
+      sharing: {
+        kind: "intelSriov",
+        family: "Intel Alder Lake (Gen12)",
+        totalVfs: 7,
+        activeVfs: 2,
+        configuredVfs: 2,
+        ready: true,
+        note: "2 of 7 virtual GPUs active. Assign one per VM while the server keeps its own display.",
+        mdevTypes: [],
+        vfAddresses: ["0000:00:02.1", "0000:00:02.2"],
+      },
+    }),
+    pci("0000:00:02.1", "8086", "4680", "Intel Corporation", "AlderLake-S GT1 (VF #1)", "gpu", "vfio-pci", 20, { physfn: "0000:00:02.0", usedBy: ["debian-lab"] }),
+    pci("0000:00:02.2", "8086", "4680", "Intel Corporation", "AlderLake-S GT1 (VF #2)", "gpu", "vfio-pci", 21, { physfn: "0000:00:02.0" }),
     pci("0000:00:14.0", "8086", "7ae0", "Intel Corporation", "Alder Lake-S PCH USB 3.2 xHCI", "usb", "xhci_hcd", 5),
     pci("0000:00:17.0", "8086", "7ae2", "Intel Corporation", "Alder Lake-S PCH SATA Controller", "storage", "ahci", 6, { hostUse: "holds a pool disk (sda)" }),
     pci("0000:01:00.0", "144d", "a80a", "Samsung Electronics", "NVMe SSD Controller PM9A1/980PRO", "storage", "nvme", 11, { hostUse: "holds the system disk (nvme0n1)" }),
@@ -105,20 +126,29 @@ export const vmHost: VmHost = {
     pci("0000:04:00.0", "8086", "15f3", "Intel Corporation", "Ethernet Controller I225-V", "network", "igc", 14),
     pci("0000:05:00.0", "1912", "0015", "Renesas Technology", "uPD720202 USB 3.0 Host Controller", "usb", "xhci_hcd", 15),
   ],
-  iommuGroups: [0, 5, 6, 11, 12, 13, 14, 15].map((id) => ({ id, devices: [] })),
+  iommuGroups: [0, 5, 6, 11, 12, 13, 14, 15, 20, 21].map((id) => ({ id, devices: [] })),
   usb: [
-    { vendorId: "046d", productId: "c52b", name: "Logitech USB Receiver", port: "1-4", usedBy: ["win11"] },
-    { vendorId: "10c4", productId: "ea60", name: "ITead Sonoff Zigbee 3.0 USB Dongle Plus", port: "1-6", usedBy: ["home-assistant"] },
-    { vendorId: "0781", productId: "5583", name: "SanDisk Ultra Fit", port: "2-1", usedBy: [] },
+    { vendorId: "046d", productId: "c52b", name: "Logitech USB Receiver", port: "1-4", serial: "", bus: 1, device: 4, speed: "12", driver: "usbfs", usedBy: ["win11"], liveVm: "win11" },
+    { vendorId: "10c4", productId: "ea60", name: "ITead Sonoff Zigbee 3.0 USB Dongle Plus", port: "1-6", serial: "SONOFF-Z3-9941", bus: 1, device: 6, speed: "12", driver: "usbfs", usedBy: ["home-assistant"], liveVm: "home-assistant" },
+    { vendorId: "1050", productId: "0407", name: "Yubico YubiKey 5 NFC", port: "1-8", serial: "24810922", bus: 1, device: 9, speed: "12", driver: "usbfs", usedBy: [], liveVm: "home-assistant" },
+    { vendorId: "0781", productId: "5583", name: "SanDisk Ultra Fit", port: "2-1", serial: "4C5300011805", bus: 2, device: 3, speed: "5000", driver: "usb-storage", usedBy: [] },
   ],
+  graphics: {
+    accel3dAvailable: true,
+    venusAvailable: true,
+    defaultRenderNode: "/dev/dri/renderD128",
+    renderNodes: [
+      { path: "/dev/dri/renderD128", pciAddress: "0000:00:02.0", name: "AlderLake-S GT1", driver: "i915", hardware: true, virgl: true, venus: true },
+    ],
+  },
   disks: [
     { diskId: "wwn-0x5000c500a1b2c3d4", byId: "/dev/disk/by-id/wwn-0x5000c500a1b2c3d4", model: "WD Blue SN580 2TB", serial: "23411K801234", sizeBytes: 2_000_398_934_016, contents: "ntfs \"Games\"", usedBy: ["win11"] },
   ],
   pools: ["tank", "fast", "backup"],
   shares: ["media", "photos", "documents"],
   boot: {
-    configured: { vfio: ["0000:02:00.0", "0000:02:00.1"], isolatedCpus: [4, 5, 6, 7, 14, 15, 16, 17], acsOverride: false, iommu: true },
-    active: { vfio: ["0000:02:00.0", "0000:02:00.1"], isolatedCpus: [4, 5, 6, 7], acsOverride: false, iommu: true },
+    configured: { vfio: ["0000:02:00.0", "0000:02:00.1"], isolatedCpus: [4, 5, 6, 7, 14, 15, 16, 17], acsOverride: false, iommu: true, sriovVfs: [{ address: "0000:00:02.0", numVfs: 2, driver: "i915" }], gvtg: false },
+    active: { vfio: ["0000:02:00.0", "0000:02:00.1"], isolatedCpus: [4, 5, 6, 7], acsOverride: false, iommu: true, sriovVfs: [{ address: "0000:00:02.0", numVfs: 2, driver: "i915" }], gvtg: false },
     restartNeeded: true,
     acsOverrideSupported: false,
   },
@@ -180,7 +210,9 @@ const homeAssistant: VmConfig = {
   cdroms: [],
   networks: [{ mode: { kind: "lan", interface: "enp3s0" }, mac: "52:54:00:1a:2b:3c", model: "virtio" }],
   pci: [],
-  usb: [{ vendorId: "10c4", productId: "ea60", name: "ITead Sonoff Zigbee 3.0 USB Dongle Plus" }],
+  mdev: [],
+  usb: [{ vendorId: "10c4", productId: "ea60", name: "ITead Sonoff Zigbee 3.0 USB Dongle Plus", serial: "SONOFF-Z3-9941", port: "1-6" }],
+  graphics: { accel3d: false, vulkan: false, renderNode: "" },
   sharedFolders: [],
   autostart: { enabled: true, order: 10, delaySeconds: 60 },
   template: false,
@@ -203,7 +235,9 @@ const debianDev: VmConfig = {
   cdroms: [{ iso: "debian-13.2.0-amd64-netinst.iso", sha256: "", transfer: "" }],
   networks: [{ mode: { kind: "nat" }, mac: "52:54:00:9a:8b:7c", model: "virtio" }],
   pci: [],
+  mdev: [],
   usb: [],
+  graphics: { accel3d: true, vulkan: true, renderNode: "" },
   sharedFolders: [],
   autostart: { enabled: false, order: 10, delaySeconds: 0 },
   template: false,
@@ -226,6 +260,10 @@ const detailsByName: Record<string, VmDetails> = {
     diskUsage: [{ disk: "disk0", usedBytes: 9_200_000_000 }],
     clones: [],
     uptimeSeconds: 18 * 86400 + 4 * 3600,
+    liveUsb: [
+      { vendorId: "10c4", productId: "ea60", name: "ITead Sonoff Zigbee 3.0 USB Dongle Plus", serial: "SONOFF-Z3-9941", port: "1-6", bus: 1, device: 6, persistent: true, connected: true, autoReconnect: true },
+      { vendorId: "1050", productId: "0407", name: "Yubico YubiKey 5 NFC", serial: "24810922", port: "1-8", bus: 1, device: 9, persistent: false, connected: true, autoReconnect: true },
+    ],
   },
   win11: vmDetails,
   "debian-lab": {
@@ -237,6 +275,7 @@ const detailsByName: Record<string, VmDetails> = {
     diskUsage: [{ disk: "disk0", usedBytes: 3_400_000_000 }],
     clones: [],
     uptimeSeconds: 14 * 60,
+    liveUsb: [],
   },
   "debian-dev": {
     config: debianDev,
@@ -246,6 +285,7 @@ const detailsByName: Record<string, VmDetails> = {
     backups: [],
     diskUsage: [{ disk: "disk0", usedBytes: 21_000_000_000 }],
     clones: [],
+    liveUsb: [],
   },
 };
 
@@ -303,6 +343,8 @@ export function demoSource(options: { noKvm?: boolean; noLibrary?: boolean } = {
     screenshotUrl: (name) => demoPreviewSvg(name),
     logs: async () => ({ logs: "2031-04-16 09:12:03.402+0000: starting up libvirt version: 12.10.0, qemu version: 11.1.4\n-name guest=win11,debug-threads=on\n2031-04-16 09:12:04.118+0000: Domain id=3 is tainted: host-cpu\n" }),
     power: async () => done,
+    usbAttach: async () => done,
+    usbDetach: async () => done,
     consoleTicket: async () => ({ ticket: "demo" }),
     library: async () => (options.noLibrary ? { freeBytes: 0, images: [], roms: [], transfers: [] } : isoLibrary),
     download: async () => {},

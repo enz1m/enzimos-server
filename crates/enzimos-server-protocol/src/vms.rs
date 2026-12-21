@@ -214,12 +214,59 @@ pub struct VmPci {
 }
 
 vm_type! {
-/// A USB device given to the VM, matched by its IDs.
+/// 3D graphics acceleration for the VM's virtual display.
+#[derive(Default)]
+pub struct VmGraphics {
+    /// Use virtio-gpu with VirGL 3D acceleration via egl-headless. The
+    /// browser VNC console stays active.
+    #[serde(default)]
+    pub accel3d: bool,
+    /// Also enable Venus (Vulkan) on top of virtio-gpu when the host stack
+    /// supports it. Requires shared guest memory (`memfd`) and `blob='on'`.
+    #[serde(default)]
+    pub vulkan: bool,
+    /// Explicit DRM render node (for example `/dev/dri/renderD128`); empty
+    /// auto-detects the best usable hardware render node on the host.
+    #[serde(default)]
+    pub render_node: String,
+}
+}
+
+vm_type! {
+/// A mediated virtual GPU (Intel GVT-g or NVIDIA vGPU) assigned to a VM.
+pub struct VmMdev {
+    /// Parent physical GPU PCI address (`0000:00:02.0`).
+    pub parent_address: String,
+    /// Mediated device type name (`i915-GVTg_V5_4`, `nvidia-256`, ...).
+    pub type_name: String,
+    /// Stable UUID of the mediated device instance; generated when empty.
+    #[serde(default)]
+    pub uuid: String,
+    /// Friendly label for display.
+    #[serde(default)]
+    pub name: String,
+    /// Expose the mediated GPU's framebuffer to the VM console (`display='on'`).
+    #[serde(default)]
+    pub display: bool,
+}
+}
+
+vm_type! {
+/// A USB device given to the VM, matched by its vendor/product IDs and
+/// optionally disambiguated by serial number or physical port path.
 pub struct VmUsb {
     /// Four hex digits each.
     pub vendor_id: String,
     pub product_id: String,
     pub name: String,
+    /// USB serial number when the device reports one; identifies the exact
+    /// device across ports.
+    #[serde(default)]
+    pub serial: String,
+    /// Physical sysfs port path (`1-4`, `1-4.2`); disambiguates identical
+    /// devices that have no serial number.
+    #[serde(default)]
+    pub port: String,
 }
 }
 
@@ -292,7 +339,11 @@ pub struct VmConfig {
     #[serde(default)]
     pub pci: Vec<VmPci>,
     #[serde(default)]
+    pub mdev: Vec<VmMdev>,
+    #[serde(default)]
     pub usb: Vec<VmUsb>,
+    #[serde(default)]
+    pub graphics: VmGraphics,
     #[serde(default)]
     pub shared_folders: Vec<VmSharedFolder>,
     pub autostart: VmAutostart,
@@ -452,6 +503,35 @@ pub struct VmDetails {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub uptime_seconds: Option<u64>,
+    /// USB devices currently tracked for this running VM (both persistent and
+    /// live hot-plugged for this run only).
+    #[serde(default)]
+    pub live_usb: Vec<VmUsbAttachment>,
+}
+}
+
+vm_type! {
+/// A USB device tracked for a running VM session (live or persistent).
+pub struct VmUsbAttachment {
+    pub vendor_id: String,
+    pub product_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub serial: String,
+    #[serde(default)]
+    pub port: String,
+    #[serde(default)]
+    pub bus: u32,
+    #[serde(default)]
+    pub device: u32,
+    /// True if stored in the VM's persistent config; false if live-attached
+    /// for this run only (forgotten when the VM stops).
+    pub persistent: bool,
+    /// True while plugged in and attached; false when unplugged and waiting
+    /// for automatic reconnection during this run.
+    pub connected: bool,
+    /// Re-attach automatically if the same device disconnects and returns.
+    pub auto_reconnect: bool,
 }
 }
 
@@ -487,6 +567,57 @@ pub enum PciKind {
     Other,
 }
 
+/// Virtual GPU sharing mechanism supported by a physical GPU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub enum GpuSharingKind {
+    /// Intel Gen12+ / Xe SR-IOV virtual functions.
+    IntelSriov,
+    /// Legacy Intel Gen8–Gen9.5 GVT-g mediated devices.
+    IntelGvtg,
+    /// NVIDIA vGPU mediated devices (when host driver exposes them).
+    NvidiaVgpu,
+    /// AMD MxGPU SR-IOV virtual functions (when host driver exposes them).
+    AmdSriov,
+}
+
+vm_type! {
+/// A mediated device profile exposed under `mdev_supported_types`.
+pub struct MdevType {
+    pub name: String,
+    pub description: String,
+    pub available: u32,
+    pub device_api: String,
+}
+}
+
+vm_type! {
+/// Virtual GPU sharing status for a physical GPU.
+pub struct GpuSharingInfo {
+    pub kind: GpuSharingKind,
+    /// Human-friendly GPU family name (e.g. `Intel Alder Lake (Gen12)`).
+    pub family: String,
+    /// Maximum virtual functions supported (0 for mdev-only GPUs).
+    pub total_vfs: u32,
+    /// Virtual functions active right now in sysfs (`sriov_numvfs`).
+    pub active_vfs: u32,
+    /// Virtual functions configured in boot options.
+    pub configured_vfs: u32,
+    /// True when VFs or mediated types are ready to assign now; false when
+    /// boot parameters and a restart are needed first.
+    pub ready: bool,
+    /// Plain-language status or next step.
+    pub note: String,
+    /// Available mediated device profiles (GVT-g or NVIDIA vGPU).
+    #[serde(default)]
+    pub mdev_types: Vec<MdevType>,
+    /// PCI addresses of active VFs belonging to this physical GPU.
+    #[serde(default)]
+    pub vf_addresses: Vec<String>,
+}
+}
+
 vm_type! {
 pub struct PciDevice {
     pub address: String,
@@ -507,6 +638,17 @@ pub struct PciDevice {
     pub host_use: Option<String>,
     /// VMs configured to use it.
     pub used_by: Vec<String>,
+    /// True when this GPU is the host's primary boot display (`boot_vga=1`).
+    #[serde(default)]
+    pub boot_vga: bool,
+    /// For an SR-IOV Virtual Function, the PCI address of its parent PF.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub physfn: Option<String>,
+    /// Virtual GPU sharing capability (SR-IOV or mediated devices), if any.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharing: Option<GpuSharingInfo>,
 }
 }
 
@@ -525,7 +667,68 @@ pub struct UsbDevice {
     pub name: String,
     /// `bus-port`, such as `1-4`.
     pub port: String,
+    /// USB serial number, if reported by the device.
+    #[serde(default)]
+    pub serial: String,
+    /// Current USB bus number (`busnum`).
+    #[serde(default)]
+    pub bus: u32,
+    /// Current USB device address on the bus (`devnum`).
+    #[serde(default)]
+    pub device: u32,
+    /// Link speed in Mbps (`12`, `480`, `5000`, `10000`), if known.
+    #[serde(default)]
+    pub speed: String,
+    /// Active kernel driver on the host, if any.
+    #[serde(default)]
+    pub driver: String,
+    /// Why the server itself needs this USB device, if it does (network
+    /// uplink, system or pool disk).
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_use: Option<String>,
+    /// VMs persistently configured to use it.
     pub used_by: Vec<String>,
+    /// Running VM that currently has this device attached (live or persistent).
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_vm: Option<String>,
+}
+}
+
+vm_type! {
+/// A DRM render node on the host (`/dev/dri/renderD128`).
+pub struct HostRenderNode {
+    pub path: String,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pci_address: Option<String>,
+    pub name: String,
+    pub driver: String,
+    /// True for a real hardware GPU render node; false for software/vgem.
+    pub hardware: bool,
+    pub virgl: bool,
+    pub venus: bool,
+}
+}
+
+vm_type! {
+/// Host 3D graphics (VirGL / Venus) capabilities for VMs.
+#[derive(Default)]
+pub struct HostGraphics {
+    pub accel3d_available: bool,
+    pub venus_available: bool,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub venus_problem: Option<String>,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_render_node: Option<String>,
+    #[serde(default)]
+    pub render_nodes: Vec<HostRenderNode>,
 }
 }
 
@@ -588,11 +791,27 @@ pub struct VmHost {
     pub iommu_groups: Vec<IommuGroup>,
     pub usb: Vec<UsbDevice>,
     pub disks: Vec<PassthroughDisk>,
+    /// 3D acceleration (VirGL / Venus) capabilities on this host.
+    #[serde(default)]
+    pub graphics: HostGraphics,
     /// Pools VMs can live on.
     pub pools: Vec<String>,
     /// Shares a VM can mount.
     pub shares: Vec<String>,
     pub boot: BootOptionsStatus,
+}
+}
+
+vm_type! {
+/// Persistent SR-IOV virtual function configuration for one physical GPU.
+pub struct SriovVfConfig {
+    /// Physical function PCI address (`0000:00:02.0`).
+    pub address: String,
+    /// Number of virtual functions to create at boot (0 disables sharing).
+    pub num_vfs: u32,
+    /// Host driver (`i915`, `xe`, `amdgpu`, ...).
+    #[serde(default)]
+    pub driver: String,
 }
 }
 
@@ -612,6 +831,12 @@ pub struct BootOptions {
     pub acs_override: bool,
     /// `intel_iommu=on iommu=pt` (Intel) or `iommu=pt` (AMD).
     pub iommu: bool,
+    /// Physical GPUs configured to create SR-IOV virtual functions at boot.
+    #[serde(default)]
+    pub sriov_vfs: Vec<SriovVfConfig>,
+    /// Enable legacy Intel GVT-g (`i915.enable_gvt=1`) for Gen8–Gen9.5 iGPUs.
+    #[serde(default)]
+    pub gvtg: bool,
 }
 }
 

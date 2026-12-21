@@ -16,12 +16,15 @@ export function pciGroups(host: VmHost): { id: number | null; devices: PciDevice
 const slot = (address: string) => address.slice(0, address.lastIndexOf("."));
 
 /** The devices that must move together with `address`: its IOMMU group and
- * the other functions of the same card. */
+ * the other functions of the same card (excluding SR-IOV VFs and their parent PF). */
 export function companions(host: VmHost, address: string): string[] {
   const device = host.pci.find((d) => d.address === address);
   if (!device) return [address];
   const together = host.pci.filter(
-    (d) => d.kind !== "bridge" && ((device.iommuGroup !== undefined && d.iommuGroup === device.iommuGroup) || slot(d.address) === slot(address)),
+    (d) =>
+      d.kind !== "bridge" &&
+      ((device.iommuGroup !== undefined && d.iommuGroup === device.iommuGroup) ||
+        (!device.physfn && !d.physfn && slot(d.address) === slot(address))),
   );
   return [...new Set([address, ...together.map((d) => d.address)])].sort();
 }

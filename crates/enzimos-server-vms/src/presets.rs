@@ -116,7 +116,9 @@ pub fn preset(os: VmOs, name: &str, pool: &str, install_iso: &str, library: &[St
             model: nic,
         }],
         pci: Vec::new(),
+        mdev: Vec::new(),
         usb: Vec::new(),
+        graphics: enzimos_server_protocol::VmGraphics::default(),
         shared_folders: Vec::new(),
         autostart: VmAutostart {
             enabled: false,

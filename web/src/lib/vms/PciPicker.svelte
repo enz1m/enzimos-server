@@ -37,8 +37,14 @@
         <label class="vm-check" class:disabled={off}>
           <input type="checkbox" disabled={off} checked={selected.includes(d.address)} onchange={(e) => toggle(d.address, e.currentTarget.checked)} />
           <span class="text">
-            <span>{d.name} <Badge>{t(`pci-kind-${d.kind}`)}</Badge></span>
-            <span class="vm-hint">{d.vendor} · {d.address} · {d.driver || t("pci-no-driver")}</span>
+            <span>
+              {d.name} <Badge>{t(`pci-kind-${d.kind}`)}</Badge>
+              {#if d.physfn} <Badge tone="accent">{t("vm-gpu-vf-badge")}</Badge>{/if}
+            </span>
+            <span class="vm-hint">
+              {d.vendor} · {d.address} · {d.driver || t("pci-no-driver")}
+              {#if d.physfn} · {t("vm-gpu-vf-of", { parent: d.physfn })}{/if}
+            </span>
             {#if d.hostUse}<span class="warn"><Icon name="triangle-alert" size={14} />{t("pci-host-use", { use: d.hostUse })}</span>{/if}
             {#if d.usedBy.filter((v) => v !== vm).length}<span class="vm-hint">{t("vm-used-by", { vms: d.usedBy.filter((v) => v !== vm).join(", ") })}</span>{/if}
           </span>

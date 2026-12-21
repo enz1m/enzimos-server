@@ -375,6 +375,8 @@ async fn main() -> ExitCode {
         .with(vms::ops::VmBackupDelete(vms.clone()))
         .with(vms::ops::VmLibrarySetup(vms.clone()))
         .with(vms::ops::VmBootOptions(vms.clone()))
+        .with(vms::ops::VmUsbAttach(vms.clone()))
+        .with(vms::ops::VmUsbDetach(vms.clone()))
         .with(vms::ops::VmImport(vms.clone()))
         .with(vms::ops::VmMediaDelete(vms.clone()));
     let console = vms::console::Console::new(vms.clone(), allowed.clone());

@@ -120,10 +120,17 @@ pub fn plan(
         if let Some(why) = &device.host_use {
             if why.contains("screen") && device.kind == PciKind::Gpu {
                 out.console_loss = true;
-                out.warnings.push(format!(
-                    "{} shows the server's own screen. While {vm} runs, the server's screen stays dark; use the dashboard from another device.",
-                    device.name
-                ));
+                if crate::gpu::is_only_display_gpu(device, devices) {
+                    out.warnings.push(format!(
+                        "{} is the server's only display GPU. While {vm} runs, the physical screen stays dark; consider 3D acceleration or GPU sharing (SR-IOV) to keep the console working.",
+                        device.name
+                    ));
+                } else {
+                    out.warnings.push(format!(
+                        "{} shows the server's own screen. While {vm} runs, the server's screen stays dark; use the dashboard from another device.",
+                        device.name
+                    ));
+                }
             } else if address == because {
                 return Err(problem(
                     "passthrough-refused",
@@ -150,9 +157,14 @@ pub fn plan(
         for member in &group.devices {
             queue.push((member.clone(), because.clone()));
         }
-        for d in devices {
-            if slot(&d.address) == slot(&address) {
-                queue.push((d.address.clone(), because.clone()));
+        // SR-IOV virtual functions live in their own IOMMU groups and share a
+        // PCI slot with their parent PF and sibling VFs; never pull the PF or
+        // sibling VFs along when passing through a single VF (or vice versa).
+        if device.physfn.is_none() {
+            for d in devices {
+                if d.physfn.is_none() && slot(&d.address) == slot(&address) {
+                    queue.push((d.address.clone(), because.clone()));
+                }
             }
         }
     }
@@ -372,5 +384,36 @@ mod tests {
                 .0,
             "device-missing"
         );
+    }
+
+    #[test]
+    fn sriov_vf_does_not_pull_parent_pf_or_cause_console_loss() {
+        let (mut devices, groups) = host();
+        let mut groups = groups.unwrap();
+        // Add an SR-IOV VF on the same PCI slot (0000:00:02.1) in its own IOMMU group 20.
+        devices.push(PciDevice {
+            address: "0000:00:02.1".into(),
+            vendor_id: "8086".into(),
+            device_id: "4692".into(),
+            vendor: "Intel Corporation".into(),
+            name: "AlderLake-S GT1 VF".into(),
+            kind: PciKind::Gpu,
+            driver: "vfio-pci".into(),
+            iommu_group: Some(20),
+            host_use: None,
+            used_by: vec![],
+            boot_vga: false,
+            physfn: Some("0000:00:02.0".into()),
+            sharing: None,
+        });
+        groups.push(IommuGroup {
+            id: 20,
+            devices: vec!["0000:00:02.1".into()],
+        });
+        let p = plan("linux-vm", &["0000:00:02.1".into()], &devices, &Ok(groups)).unwrap();
+        assert_eq!(p.devices.len(), 1);
+        assert_eq!(p.devices[0].address, "0000:00:02.1");
+        assert!(p.added.is_empty());
+        assert!(!p.console_loss);
     }
 }

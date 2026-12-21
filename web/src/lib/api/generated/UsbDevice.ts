@@ -4,4 +4,37 @@ export type UsbDevice = { vendorId: string, productId: string, name: string,
 /**
  * `bus-port`, such as `1-4`.
  */
-port: string, usedBy: Array<string>, };
+port: string, 
+/**
+ * USB serial number, if reported by the device.
+ */
+serial: string, 
+/**
+ * Current USB bus number (`busnum`).
+ */
+bus: number, 
+/**
+ * Current USB device address on the bus (`devnum`).
+ */
+device: number, 
+/**
+ * Link speed in Mbps (`12`, `480`, `5000`, `10000`), if known.
+ */
+speed: string, 
+/**
+ * Active kernel driver on the host, if any.
+ */
+driver: string, 
+/**
+ * Why the server itself needs this USB device, if it does (network
+ * uplink, system or pool disk).
+ */
+hostUse?: string, 
+/**
+ * VMs persistently configured to use it.
+ */
+usedBy: Array<string>, 
+/**
+ * Running VM that currently has this device attached (live or persistent).
+ */
+liveVm?: string, };

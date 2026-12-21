@@ -13,6 +13,7 @@ pub mod media;
 pub mod ops;
 pub mod queries;
 pub mod trust;
+pub mod usb_hotplug;
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -121,6 +122,8 @@ pub struct Vms {
     lock: Arc<Mutex<()>>,
     /// Reserved names and per-VM locks, shared by every worker.
     pub(crate) guards: Arc<guard::Guards>,
+    /// Live USB hot-plug & auto-reconnect session tracker.
+    pub(crate) usb_sessions: Arc<usb_hotplug::UsbHotplug>,
 }
 
 impl Vms {
@@ -132,6 +135,7 @@ impl Vms {
             stats: Arc::default(),
             lock: Arc::default(),
             guards: Arc::default(),
+            usb_sessions: Arc::default(),
         }
     }
 
@@ -387,6 +391,11 @@ impl Vms {
                         format!("cannot tell which devices the server needs: {e}"),
                     )
                 })?;
+        let sriov_rules =
+            std::fs::read_to_string(self.root.join(bootopts::SRIOV_UDEV_RULES.trim_start_matches('/')))
+                .unwrap_or_default();
+        let configured_sriov = bootopts::parse_sriov_udev_rules(&sriov_rules);
+        host::attach_gpu_sharing(&self.root, &mut devices, &configured_sriov);
         for d in &mut devices {
             d.used_by = configs
                 .iter()
@@ -398,8 +407,9 @@ impl Vms {
     }
 
     /// Checks the USB devices a VM is given against what is plugged in: a
-    /// match must be unambiguous and must not be a drive the server uses.
-    pub fn usb_problem(&self, usb: &[VmUsb]) -> Result<(), Refusal> {
+    /// match must be unambiguous, must not be a drive or NIC the server uses,
+    /// and must not be live-attached to another running VM.
+    pub fn usb_problem(&self, vm: &str, usb: &[VmUsb]) -> Result<(), Refusal> {
         // An unrelated inventory lock during boot must not block a VM
         // that requests no USB devices.
         if usb.is_empty() {
@@ -408,15 +418,16 @@ impl Vms {
         let plugged = host::usb_devices(&self.root);
         let uses = self.host_uses()?;
         for want in usb {
+            let matcher = enzimos_server_vms::usb::UsbMatcher::from_config(want);
             let matches: Vec<&UsbDevice> = plugged
                 .iter()
-                .filter(|d| d.vendor_id == want.vendor_id && d.product_id == want.product_id)
+                .filter(|d| matcher.matches(d))
                 .collect();
             if matches.len() > 1 {
                 return Err(Refusal(
                     "usb-ambiguous",
                     format!(
-                        "{} devices match {} ({}:{}); unplug the others first",
+                        "{} devices match {} ({}:{}); select a specific port or unplug the others first",
                         matches.len(),
                         want.name,
                         want.vendor_id,
@@ -425,54 +436,68 @@ impl Vms {
                 ));
             }
             for d in matches {
-                // A USB network adapter the server is reached through.
-                let carried: Vec<String> = uses
-                    .uplinks
-                    .iter()
-                    .flat_map(|u| host::lower_devices(&self.root, u))
-                    .collect();
-                if let Some(iface) = host::usb_interfaces(&self.root, &d.port)
-                    .into_iter()
-                    .find(|i| carried.contains(i))
-                {
+                if let Some(why) = self.usb_host_use(d, &uses) {
                     return Err(Refusal(
                         "passthrough-refused",
+                        format!("{} cannot be given to a VM: {why}", want.name),
+                    ));
+                }
+                if let Some(owner) = self.usb_sessions.owner_of(d)
+                    && owner != vm
+                {
+                    return Err(Refusal(
+                        "device-busy",
                         format!(
-                            "{} cannot be given to a VM: it carries the server's network ({iface})",
+                            "{} is currently attached to running VM {owner}",
                             want.name
                         ),
                     ));
-                }
-                for disk in host::usb_disks(&self.root, &d.port) {
-                    let host_disk =
-                        uses.system_disks.contains(&disk) || uses.pool_disks.contains(&disk);
-                    if let Some(why) = host_disk
-                        .then(|| format!("{disk} is a system or pool disk"))
-                        .or_else(|| guard::disk_in_use(&disk))
-                    {
-                        return Err(Refusal(
-                            "passthrough-refused",
-                            format!("{} cannot be given to a VM: {why}", want.name),
-                        ));
-                    }
                 }
             }
         }
         Ok(())
     }
 
+    fn usb_host_use(&self, d: &UsbDevice, uses: &HostUses) -> Option<String> {
+        let carried: Vec<String> = uses
+            .uplinks
+            .iter()
+            .flat_map(|u| host::lower_devices(&self.root, u))
+            .collect();
+        if let Some(iface) = host::usb_interfaces(&self.root, &d.port)
+            .into_iter()
+            .find(|i| carried.contains(i))
+        {
+            return Some(format!("it carries the server's network ({iface})"));
+        }
+        for disk in host::usb_disks(&self.root, &d.port) {
+            let host_disk =
+                uses.system_disks.contains(&disk) || uses.pool_disks.contains(&disk);
+            if let Some(why) = host_disk
+                .then(|| format!("{disk} is a system or pool disk"))
+                .or_else(|| guard::disk_in_use(&disk))
+            {
+                return Some(why);
+            }
+        }
+        None
+    }
+
     pub fn usb_devices(&self, configs: &[(VmConfig, VmPaths)]) -> Vec<UsbDevice> {
         let mut devices = host::usb_devices(&self.root);
+        let uses = self.host_uses().unwrap_or_default();
         for d in &mut devices {
+            d.host_use = self.usb_host_use(d, &uses);
             d.used_by = configs
                 .iter()
                 .filter(|(c, _)| {
-                    c.usb
-                        .iter()
-                        .any(|u| u.vendor_id == d.vendor_id && u.product_id == d.product_id)
+                    c.usb.iter().any(|u| {
+                        enzimos_server_vms::usb::UsbMatcher::from_config(u).matches(d)
+                    })
                 })
                 .map(|(c, _)| c.name.clone())
                 .collect();
+            d.live_vm = self.usb_sessions.owner_of(d);
         }
         devices
     }
@@ -504,15 +529,33 @@ impl Vms {
         };
         let mut configured = bootopts::parse_cmdline(&read(bootopts::CMDLINE));
         configured.vfio = bootopts::parse_udev_rules(&read(bootopts::UDEV_RULES));
+        configured.sriov_vfs = bootopts::parse_sriov_udev_rules(&read(bootopts::SRIOV_UDEV_RULES));
         let mut active = bootopts::parse_cmdline(&read("/proc/cmdline"));
         active.vfio = bound_at_boot(devices, &self.states());
+        active.sriov_vfs = devices
+            .iter()
+            .filter_map(|d| {
+                let s = d.sharing.as_ref()?;
+                (s.active_vfs > 0).then(|| enzimos_server_protocol::SriovVfConfig {
+                    address: d.address.clone(),
+                    num_vfs: s.active_vfs,
+                    driver: d.driver.clone(),
+                })
+            })
+            .collect();
         let release = read("/proc/sys/kernel/osrelease");
         let same = |a: &BootOptions, b: &BootOptions| {
             let mut x = a.vfio.clone();
             let mut y = b.vfio.clone();
             x.sort();
             y.sort();
+            let mut sx: Vec<_> = a.sriov_vfs.iter().map(|s| (&s.address, s.num_vfs)).collect();
+            let mut sy: Vec<_> = b.sriov_vfs.iter().map(|s| (&s.address, s.num_vfs)).collect();
+            sx.sort();
+            sy.sort();
             x == y
+                && sx == sy
+                && a.gvtg == b.gvtg
                 && a.isolated_cpus == b.isolated_cpus
                 && a.acs_override == b.acs_override
                 && a.iommu == b.iommu
@@ -544,6 +587,7 @@ impl Vms {
             .unwrap_or_default()
         });
         let boot = self.boot_status(&pci);
+        let graphics = enzimos_server_vms::gpu::host_graphics(&self.root, &pci);
         VmHost {
             kvm: kvm.available,
             kvm_problem: kvm.problem,
@@ -560,6 +604,7 @@ impl Vms {
             interfaces: host::interfaces(&self.root),
             usb: self.usb_devices(&configs),
             disks: self.passthrough_disks(&configs),
+            graphics,
             pools: self.pools().into_iter().map(|(n, _)| n).collect(),
             shares: self.share_paths().into_iter().map(|(n, _)| n).collect(),
             pci,
@@ -579,12 +624,42 @@ impl Vms {
     /// Writes the libvirt domain for `config`.
     pub fn define(&self, config: &VmConfig, paths: &VmPaths) -> Result<(), Refusal> {
         let shares = self.share_paths();
+        let needs_egl = config.graphics.accel3d || config.mdev.iter().any(|m| m.display);
+        let auto_render_node = if needs_egl && config.graphics.render_node.is_empty() {
+            let pci = host::pci_devices(
+                &self.root,
+                &HostUses::default(),
+                &PciNames::load(&self.root),
+            )
+            .unwrap_or_default();
+            enzimos_server_vms::gpu::host_graphics(&self.root, &pci).default_render_node
+        } else {
+            None
+        };
+        let plugged = host::usb_devices(&self.root);
+        let usb_resolved: Vec<Option<(u32, u32)>> = config
+            .usb
+            .iter()
+            .map(|u| {
+                // Use explicit bus/device addressing when disambiguating by serial or port.
+                if u.serial.is_empty() && u.port.is_empty() {
+                    return None;
+                }
+                let m = enzimos_server_vms::usb::UsbMatcher::from_config(u);
+                plugged
+                    .iter()
+                    .find(|d| m.matches(d) && d.bus > 0 && d.device > 0)
+                    .map(|d| (d.bus, d.device))
+            })
+            .collect();
         let xml = domain::render(
             config,
             &domain::Inputs {
                 paths,
                 library: LIBRARY_PATH,
                 share_paths: &shares,
+                render_node: auto_render_node.as_deref(),
+                usb_resolved: &usb_resolved,
             },
         );
         std::fs::create_dir_all(RUNTIME_DIR)
@@ -919,10 +994,12 @@ fn holds_vms(kind: PoolKind) -> bool {
 
 /// Devices bound to vfio-pci at boot: on vfio-pci without a running VM
 /// holding them (libvirt binds the devices of running VMs itself).
+/// SR-IOV virtual functions (`physfn.is_some()`) are bound to vfio-pci by the
+/// SR-IOV udev rule, not by `BootOptions.vfio`, so they are excluded here.
 fn bound_at_boot(devices: &[PciDevice], states: &BTreeMap<String, VmState>) -> Vec<String> {
     devices
         .iter()
-        .filter(|d| d.driver == "vfio-pci")
+        .filter(|d| d.driver == "vfio-pci" && d.physfn.is_none())
         .filter(|d| {
             !d.used_by
                 .iter()
@@ -942,7 +1019,7 @@ mod tests {
         let unavailable = dir.path().join("unavailable");
         std::fs::write(&unavailable, b"").unwrap();
         let vms = Vms::system(StateFiles::new(unavailable.clone(), unavailable));
-        assert!(vms.usb_problem(&[]).is_ok());
+        assert!(vms.usb_problem("vm1", &[]).is_ok());
     }
 
     #[test]
@@ -990,19 +1067,25 @@ mod tests {
             iommu_group: None,
             host_use: None,
             used_by: used_by.iter().map(|s| s.to_string()).collect(),
+            boot_vga: false,
+            physfn: None,
+            sharing: None,
         };
+        let mut vf = device("0000:00:02.1", "vfio-pci", &[]);
+        vf.physfn = Some("0000:00:02.0".into());
         let devices = [
             device("0000:01:00.0", "vfio-pci", &[]),
             device("0000:02:00.0", "vfio-pci", &["win11"]),
             device("0000:03:00.0", "vfio-pci", &["linux"]),
             device("0000:04:00.0", "nouveau", &[]),
+            vf,
         ];
         let states = BTreeMap::from([
             ("win11".to_string(), VmState::Running),
             ("linux".to_string(), VmState::Stopped),
         ]);
         // A binding removed from the configuration still shows as active, so
-        // the restart it needs stays visible.
+        // the restart it needs stays visible. Idle SR-IOV VFs are excluded.
         assert_eq!(
             bound_at_boot(&devices, &states),
             ["0000:01:00.0", "0000:03:00.0"]

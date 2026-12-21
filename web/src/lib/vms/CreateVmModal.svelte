@@ -267,7 +267,7 @@
       if (passthroughUsb) {
         const dev = freeUsb.find((u) => `${u.vendorId}:${u.productId}:${u.port}` === passthroughUsb);
         if (dev) {
-          c.usb = [{ vendorId: dev.vendorId, productId: dev.productId, name: dev.name }];
+          c.usb = [{ vendorId: dev.vendorId, productId: dev.productId, name: dev.name, serial: dev.serial, port: dev.port }];
         }
       }
 

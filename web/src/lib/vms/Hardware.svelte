@@ -2,7 +2,9 @@
   // A VM's hardware. Every change is planned as `vm-update` with the whole
   // new configuration, so the review shows exactly what changes.
   import { untrack } from "svelte";
+  import { finished } from "../api/client";
   import type { IsoLibrary } from "../api/generated/IsoLibrary";
+  import type { UsbDevice } from "../api/generated/UsbDevice";
   import type { VmConfig } from "../api/generated/VmConfig";
   import type { VmDetails } from "../api/generated/VmDetails";
   import type { VmDiskBus } from "../api/generated/VmDiskBus";
@@ -10,30 +12,34 @@
   import type { VmHost } from "../api/generated/VmHost";
   import type { VmImageFormat } from "../api/generated/VmImageFormat";
   import type { VmNicModel } from "../api/generated/VmNicModel";
+  import type { VmUsbAttachment } from "../api/generated/VmUsbAttachment";
+  import { describe, describeOperationError } from "../errors";
   import { binaryBytes } from "../format";
   import { t } from "../i18n";
   import ChangeDialog from "../storage/ChangeDialog.svelte";
-  import { Badge, Button, Icon, Row, Section, SelectField, Switch, TextField } from "../ui";
+  import { Badge, Button, Dialog, Icon, Row, Section, SelectField, Switch, TextField, showToast } from "../ui";
   import { GIB } from "./labels";
   import PciPicker from "./PciPicker.svelte";
+  import { source } from "./source";
   import "./vms.css";
 
   let { details, host, library, onchanged }: { details: VmDetails; host: VmHost; library: IsoLibrary | null; onchanged: () => void } = $props();
   const config = $derived(details.config);
   const stopped = $derived(details.state === "stopped" || details.state === "crashed");
+  const running = $derived(details.state === "running");
 
   type Kind =
-    | "cpu" | "memory" | "firmware" | "disk-add" | "disk-resize" | "disk-remove" | "cdrom" | "cdrom-add" | "cdrom-remove"
-    | "nic" | "nic-remove" | "pci" | "usb" | "folder-add" | "folder-remove";
+    | "cpu" | "memory" | "firmware" | "graphics" | "disk-add" | "disk-resize" | "disk-remove" | "cdrom" | "cdrom-add" | "cdrom-remove"
+    | "nic" | "nic-remove" | "pci" | "mdev" | "usb" | "folder-add" | "folder-remove";
   let kind = $state<Kind>("cpu");
   let open = $state(false);
   let index = $state(0);
   let draft = $state<VmConfig>(untrack(() => structuredClone($state.snapshot(details.config))));
   // Text fields of the open form.
   // Every key the forms bind, so a closed dialog's form has values too.
-  const blank = { sockets: "", cores: "", threads: "", max: "", current: "", firmware: "", size: "", bus: "", format: "", diskKind: "", physical: "", iso: "", mode: "", iface: "", bridge: "", mac: "", model: "", share: "", tag: "" };
+  const blank = { sockets: "", cores: "", threads: "", max: "", current: "", firmware: "", renderNode: "", size: "", bus: "", format: "", diskKind: "", physical: "", iso: "", mode: "", iface: "", bridge: "", mac: "", model: "", share: "", tag: "", mdevChoice: "" };
   let f = $state<Record<string, string>>({ ...blank });
-  let flags = $state<Record<string, boolean>>({ balloon: false, hugepages: false, tpm: false, readOnly: true });
+  let flags = $state<Record<string, boolean>>({ balloon: false, hugepages: false, tpm: false, readOnly: true, accel3d: false, vulkan: false, mdevDisplay: true });
   let pinning = $state<number[]>([]);
   let pci = $state<string[]>([]);
   // Confirmed that the server's own screen goes dark while the VM runs.
@@ -41,6 +47,75 @@
   const takesScreen = $derived(pci.some((a) => !!host.pci.find((d) => d.address === a && d.kind === "gpu" && d.hostUse?.includes("screen"))));
   let roms = $state<Record<string, string>>({});
   let usb = $state<string[]>([]);
+
+  // Live USB hot-plug dialog state (when VM is running).
+  let liveUsbOpen = $state(false);
+  let liveUsbBusy = $state("");
+
+  const usbKey = (u: { vendorId: string; productId: string; serial: string; port: string }) =>
+    `${u.vendorId}:${u.productId}:${u.serial || u.port}`;
+  const hardwareNodes = $derived(host.graphics.renderNodes.filter((n) => n.hardware));
+  const mdevProfiles = $derived(
+    host.pci.flatMap((d) =>
+      (d.sharing?.mdevTypes ?? []).map((m) => ({
+        key: `${d.address}|${m.name}`,
+        parentAddress: d.address,
+        parentName: d.name,
+        typeName: m.name,
+        description: m.description,
+        available: m.available,
+      })),
+    ),
+  );
+
+  async function liveAttachUsb(dev: UsbDevice) {
+    liveUsbBusy = dev.port;
+    try {
+      const op = await finished(
+        await source.usbAttach(config.name, {
+          vendorId: dev.vendorId,
+          productId: dev.productId,
+          serial: dev.serial,
+          port: dev.port,
+        }),
+      );
+      if (op.state === "completed") {
+        showToast("success", t("vm-usb-live-attached", { name: dev.name }));
+        liveUsbOpen = false;
+        onchanged();
+      } else {
+        showToast("error", t("vm-usb-live-failed"), describeOperationError(op.error, op.result));
+      }
+    } catch (e) {
+      showToast("error", t("vm-usb-live-failed"), describe(e));
+    } finally {
+      liveUsbBusy = "";
+    }
+  }
+
+  async function liveDetachUsb(att: VmUsbAttachment) {
+    liveUsbBusy = usbKey(att);
+    try {
+      const op = await finished(
+        await source.usbDetach(config.name, {
+          vendorId: att.vendorId,
+          productId: att.productId,
+          serial: att.serial,
+          port: att.port,
+        }),
+      );
+      if (op.state === "completed") {
+        showToast("success", t("vm-usb-live-detached", { name: att.name }));
+        onchanged();
+      } else {
+        showToast("error", t("vm-usb-live-failed"), describeOperationError(op.error, op.result));
+      }
+    } catch (e) {
+      showToast("error", t("vm-usb-live-failed"), describe(e));
+    } finally {
+      liveUsbBusy = "";
+    }
+  }
 
   const noForm: Kind[] = ["disk-remove", "cdrom-remove", "nic-remove", "folder-remove", "cdrom-add"];
   const liveKinds: Kind[] = ["cdrom", "memory"];
@@ -59,6 +134,7 @@
       max: String(c.memory.maxBytes / GIB),
       current: String(c.memory.currentBytes / GIB),
       firmware: c.firmware,
+      renderNode: c.graphics.renderNode,
       size: next === "disk-resize" && disk?.source.kind === "volume" ? String(disk.source.sizeBytes / GIB) : "32",
       bus: "virtio",
       format: "raw",
@@ -72,13 +148,14 @@
       model: nic?.model ?? "virtio",
       share: host.shares[0] ?? "",
       tag: host.shares[0] ?? "",
+      mdevChoice: c.mdev[0] ? `${c.mdev[0].parentAddress}|${c.mdev[0].typeName}` : "",
     };
-    flags = { balloon: c.memory.balloon, hugepages: c.memory.hugepages, tpm: c.tpm, readOnly: true };
+    flags = { balloon: c.memory.balloon, hugepages: c.memory.hugepages, tpm: c.tpm, readOnly: true, accel3d: c.graphics.accel3d, vulkan: c.graphics.vulkan, mdevDisplay: c.mdev[0]?.display ?? true };
     pinning = [...c.cpu.pinning];
     pci = c.pci.map((p) => p.address);
     consoleOk = c.consoleLossAccepted;
     roms = Object.fromEntries(c.pci.map((p) => [p.address, p.rom]));
-    usb = c.usb.map((u) => `${u.vendorId}:${u.productId}`);
+    usb = c.usb.map((u) => usbKey(u));
     if (next === "cdrom-add") draft.cdroms.push({ iso: "", sha256: "", transfer: "" });
     if (next === "cdrom-remove") draft.cdroms.splice(i, 1);
     if (next === "disk-remove") draft.disks.splice(i, 1);
@@ -120,6 +197,29 @@
         c.firmware = f.firmware as VmFirmware;
         c.tpm = flags.tpm;
         break;
+      case "graphics":
+        c.graphics = {
+          accel3d: flags.accel3d,
+          vulkan: flags.accel3d && flags.vulkan,
+          renderNode: flags.accel3d ? f.renderNode : "",
+        };
+        break;
+      case "mdev":
+        if (!f.mdevChoice) {
+          c.mdev = [];
+        } else {
+          const prof = mdevProfiles.find((p) => p.key === f.mdevChoice);
+          if (!prof) return null;
+          const prev = c.mdev.find((m) => m.parentAddress === prof.parentAddress && m.typeName === prof.typeName);
+          c.mdev = [{
+            parentAddress: prof.parentAddress,
+            typeName: prof.typeName,
+            uuid: prev?.uuid ?? "",
+            name: `${prof.parentName} (${prof.typeName})`,
+            display: flags.mdevDisplay,
+          }];
+        }
+        break;
       case "disk-add": {
         if (f.diskKind === "physical") {
           const d = host.disks.find((x) => x.diskId === f.physical);
@@ -158,10 +258,15 @@
         c.consoleLossAccepted = takesScreen && consoleOk;
         break;
       case "usb":
-        c.usb = usb.map((id) => {
-          const [vendorId, productId] = id.split(":");
-          const d = host.usb.find((u) => u.vendorId === vendorId && u.productId === productId) ?? config.usb.find((u) => `${u.vendorId}:${u.productId}` === id);
-          return { vendorId, productId, name: d?.name ?? id };
+        c.usb = usb.map((k) => {
+          const d = host.usb.find((u) => usbKey(u) === k);
+          if (d) {
+            return { vendorId: d.vendorId, productId: d.productId, name: d.name, serial: d.serial, port: d.port };
+          }
+          const prev = config.usb.find((u) => usbKey(u) === k);
+          if (prev) return prev;
+          const [vendorId, productId] = k.split(":");
+          return { vendorId, productId, name: `${vendorId}:${productId}`, serial: "", port: "" };
         });
         break;
       case "folder-add":
@@ -173,10 +278,10 @@
   }
 
   const titles: Record<Kind, string> = {
-    cpu: "vm-hw-cpu-title", memory: "vm-hw-memory-title", firmware: "vm-hw-firmware-title", "disk-add": "vm-hw-disk-add",
-    "disk-resize": "vm-hw-disk-resize", "disk-remove": "vm-hw-disk-remove", cdrom: "vm-hw-cdrom-title", "cdrom-add": "vm-hw-cdrom-add",
-    "cdrom-remove": "vm-hw-cdrom-remove", nic: "vm-hw-nic-title", "nic-remove": "vm-hw-nic-remove", pci: "vm-hw-pci-title",
-    usb: "vm-hw-usb-title", "folder-add": "vm-hw-folder-add", "folder-remove": "vm-hw-folder-remove",
+    cpu: "vm-hw-cpu-title", memory: "vm-hw-memory-title", firmware: "vm-hw-firmware-title", graphics: "vm-hw-graphics-title",
+    "disk-add": "vm-hw-disk-add", "disk-resize": "vm-hw-disk-resize", "disk-remove": "vm-hw-disk-remove", cdrom: "vm-hw-cdrom-title",
+    "cdrom-add": "vm-hw-cdrom-add", "cdrom-remove": "vm-hw-cdrom-remove", nic: "vm-hw-nic-title", "nic-remove": "vm-hw-nic-remove",
+    pci: "vm-hw-pci-title", mdev: "vm-hw-mdev-title", usb: "vm-hw-usb-title", "folder-add": "vm-hw-folder-add", "folder-remove": "vm-hw-folder-remove",
   };
   const busOptions = [
     { value: "virtio", label: t("vm-bus-virtio") },
@@ -208,6 +313,18 @@
   </Row>
   <Row icon="shield" title={t(`vm-firmware-${config.firmware}`)} subtitle={config.tpm ? t("vm-hw-tpm-on") : t("vm-hw-tpm-off")}>
     {#snippet trailing()}{#if editable("firmware")}<Button onclick={() => edit("firmware")}>{t("vm-change")}</Button>{/if}{/snippet}
+  </Row>
+  <Row
+    icon="monitor"
+    title={config.graphics.accel3d ? (config.graphics.vulkan ? t("vm-hw-3d-venus") : t("vm-hw-3d-virgl")) : t("vm-hw-3d-off")}
+    subtitle={config.graphics.accel3d
+      ? (config.graphics.renderNode || host.graphics.defaultRenderNode || t("vm-hw-3d-auto"))
+      : (host.graphics.accel3dAvailable ? t("vm-hw-3d-ready", { node: host.graphics.defaultRenderNode ?? "" }) : (host.graphics.problem ?? t("vm-hw-3d-unavailable")))}
+  >
+    {#snippet trailing()}
+      {#if config.graphics.accel3d}<Badge tone="accent">{config.graphics.vulkan ? "VirGL + Vulkan" : "VirGL"}</Badge>{/if}
+      {#if editable("graphics")}<Button disabled={!host.graphics.accel3dAvailable && !config.graphics.accel3d} onclick={() => edit("graphics")}>{t("vm-change")}</Button>{/if}
+    {/snippet}
   </Row>
 </Section>
 
@@ -254,15 +371,54 @@
 
 <Section title={t("vm-hw-passthrough-title")} description={host.iommu ? undefined : host.iommuProblem}>
   {#each config.pci as dev (dev.address)}
-    <Row icon="cpu" title={dev.name} subtitle={[dev.address, dev.rom ? t("vm-hw-rom", { rom: dev.rom }) : ""].filter(Boolean).join(" · ")} />
+    {@const hostDev = host.pci.find((d) => d.address === dev.address)}
+    <Row icon="cpu" title={dev.name} subtitle={[dev.address, hostDev?.physfn ? t("vm-gpu-vf-of", { parent: hostDev.physfn }) : "", dev.rom ? t("vm-hw-rom", { rom: dev.rom }) : ""].filter(Boolean).join(" · ")}>
+      {#snippet trailing()}
+        {#if hostDev?.physfn}<Badge tone="accent">{t("vm-gpu-vf-badge")}</Badge>{/if}
+      {/snippet}
+    </Row>
   {/each}
-  {#each config.usb as dev (dev.vendorId + dev.productId)}
-    <Row icon="usb" title={dev.name} subtitle={`USB ${dev.vendorId}:${dev.productId}`} />
+  {#each config.mdev as dev (dev.uuid || dev.typeName)}
+    <Row icon="cpu" title={dev.name || dev.typeName} subtitle={`${dev.parentAddress} · ${dev.typeName}`}>
+      {#snippet trailing()}<Badge tone="accent">{t("vm-gpu-mdev-badge")}</Badge>{/snippet}
+    </Row>
   {/each}
-  {#if config.pci.length === 0 && config.usb.length === 0}<Row icon="cpu" title={t("vm-hw-no-passthrough")} />{/if}
+  {#if running && details.liveUsb.length > 0}
+    {#each details.liveUsb as dev (usbKey(dev))}
+      <Row
+        icon="usb"
+        title={dev.name}
+        subtitle={[`USB ${dev.vendorId}:${dev.productId}`, dev.serial ? t("vm-usb-serial", { serial: dev.serial }) : dev.port ? t("vm-usb-port", { port: dev.port }) : ""].filter(Boolean).join(" · ")}
+      >
+        {#snippet trailing()}
+          <Badge tone={dev.connected ? "success" : "warning"}>{dev.connected ? t("vm-usb-state-connected") : t("vm-usb-state-reconnecting")}</Badge>
+          <Badge tone={dev.persistent ? "neutral" : "accent"}>{dev.persistent ? t("vm-usb-permanent") : t("vm-usb-this-run")}</Badge>
+          <Button variant="ghost" disabled={liveUsbBusy === usbKey(dev)} onclick={() => liveDetachUsb(dev)}>{t("vm-usb-detach")}</Button>
+        {/snippet}
+      </Row>
+    {/each}
+  {:else}
+    {#each config.usb as dev (usbKey(dev))}
+      <Row
+        icon="usb"
+        title={dev.name}
+        subtitle={[`USB ${dev.vendorId}:${dev.productId}`, dev.serial ? t("vm-usb-serial", { serial: dev.serial }) : dev.port ? t("vm-usb-port", { port: dev.port }) : ""].filter(Boolean).join(" · ")}
+      >
+        {#snippet trailing()}<Badge>{t("vm-usb-permanent")}</Badge>{/snippet}
+      </Row>
+    {/each}
+  {/if}
+  {#if config.pci.length === 0 && config.mdev.length === 0 && config.usb.length === 0 && (!running || details.liveUsb.length === 0)}
+    <Row icon="cpu" title={t("vm-hw-no-passthrough")} />
+  {/if}
   <div class="vm-footer">
-    {#if stopped}<Button variant="ghost" icon="plus" onclick={() => edit("usb")}>{t("vm-hw-usb-choose")}</Button>{/if}
-    {#if stopped}<Button variant="ghost" icon="plus" disabled={!host.iommu} onclick={() => edit("pci")}>{t("vm-hw-pci-choose")}</Button>{/if}
+    {#if stopped}
+      <Button variant="ghost" icon="plus" onclick={() => edit("usb")}>{t("vm-hw-usb-choose")}</Button>
+      <Button variant="ghost" icon="plus" disabled={!host.iommu} onclick={() => edit("pci")}>{t("vm-hw-pci-choose")}</Button>
+      {#if mdevProfiles.length > 0}<Button variant="ghost" icon="plus" onclick={() => edit("mdev")}>{t("vm-hw-mdev-choose")}</Button>{/if}
+    {:else if running}
+      <Button variant="ghost" icon="plus" onclick={() => (liveUsbOpen = true)}>{t("vm-usb-live-attach-btn")}</Button>
+    {/if}
   </div>
 </Section>
 
@@ -314,6 +470,40 @@
     {:else if kind === "firmware"}
       <SelectField label={t("vm-firmware")} bind:value={f.firmware} options={["uefiSecureBoot", "uefi", "bios"].map((v) => ({ value: v, label: t(`vm-firmware-${v}`) }))} />
       <div class="vm-line"><span>{t("vm-tpm")}<span class="vm-hint">{t("vm-tpm-hint")}</span></span><Switch label={t("vm-tpm")} bind:checked={flags.tpm} /></div>
+    {:else if kind === "graphics"}
+      <div class="vm-line">
+        <span>{t("vm-graphics-3d-toggle")}<span class="vm-hint">{t("vm-graphics-3d-hint")}</span></span>
+        <Switch label={t("vm-graphics-3d-toggle")} bind:checked={flags.accel3d} disabled={!host.graphics.accel3dAvailable && !flags.accel3d} />
+      </div>
+      {#if !host.graphics.accel3dAvailable && host.graphics.problem}
+        <p class="vm-note warning"><Icon name="triangle-alert" size={16} /><span>{host.graphics.problem}</span></p>
+      {/if}
+      {#if flags.accel3d}
+        <div class="vm-line">
+          <span>{t("vm-graphics-venus-toggle")}<span class="vm-hint">{host.graphics.venusAvailable ? t("vm-graphics-venus-hint") : (host.graphics.venusProblem ?? t("vm-graphics-venus-hint"))}</span></span>
+          <Switch label={t("vm-graphics-venus-toggle")} bind:checked={flags.vulkan} disabled={!host.graphics.venusAvailable && !flags.vulkan} />
+        </div>
+        {#if hardwareNodes.length > 1}
+          <SelectField
+            label={t("vm-graphics-render-node")}
+            bind:value={f.renderNode}
+            options={[{ value: "", label: t("vm-hw-3d-auto") }, ...hardwareNodes.map((n) => ({ value: n.path, label: `${n.name} (${n.path})` }))]}
+          />
+        {/if}
+        {#if config.os === "windows11"}
+          <p class="vm-note info"><Icon name="info" size={16} /><span>{t("vm-graphics-windows-hint")}</span></p>
+        {/if}
+      {/if}
+    {:else if kind === "mdev"}
+      <SelectField
+        label={t("vm-hw-mdev-profile")}
+        bind:value={f.mdevChoice}
+        options={[{ value: "", label: t("vm-hw-mdev-none") }, ...mdevProfiles.map((p) => ({ value: p.key, label: t("vm-hw-mdev-option", { parent: p.parentName, type: p.typeName, free: p.available }) }))]}
+        hint={t("vm-hw-mdev-hint")}
+      />
+      {#if f.mdevChoice}
+        <div class="vm-line"><span>{t("vm-hw-mdev-display")}</span><Switch label={t("vm-hw-mdev-display")} bind:checked={flags.mdevDisplay} /></div>
+      {/if}
     {:else if kind === "disk-add"}
       <SelectField label={t("vm-disk-kind")} bind:value={f.diskKind} options={[{ value: "volume", label: t("vm-disk-kind-volume") }, { value: "physical", label: t("vm-disk-kind-physical") }]} />
       {#if f.diskKind === "volume"}
@@ -346,10 +536,18 @@
     {:else if kind === "usb"}
       {#if host.usb.length === 0 && config.usb.length === 0}<p class="vm-hint">{t("vm-usb-none")}</p>{/if}
       {#each host.usb as dev (dev.port)}
+        {@const k = usbKey(dev)}
         {@const id = `${dev.vendorId}:${dev.productId}`}
-        <label class="vm-check">
-          <input type="checkbox" checked={usb.includes(id)} onchange={(e) => (usb = e.currentTarget.checked ? [...usb, id] : usb.filter((u) => u !== id))} />
-          <span>{dev.name}<br /><span class="vm-hint">{t("vm-usb-detail", { id, port: dev.port })}{dev.usedBy.filter((u) => u !== config.name).length ? ` · ${t("vm-used-by", { vms: dev.usedBy.join(", ") })}` : ""}</span></span>
+        {@const blockedHost = !!dev.hostUse}
+        <label class="vm-check" class:disabled={blockedHost}>
+          <input type="checkbox" disabled={blockedHost} checked={usb.includes(k)} onchange={(e) => (usb = e.currentTarget.checked ? [...usb, k] : usb.filter((u) => u !== k))} />
+          <span class="usb-opt">
+            <span>{dev.name}</span>
+            <span class="vm-hint">
+              {t("vm-usb-detail", { id, port: dev.port })}{dev.serial ? ` · ${t("vm-usb-serial", { serial: dev.serial })}` : ""}{dev.usedBy.filter((u) => u !== config.name).length ? ` · ${t("vm-used-by", { vms: dev.usedBy.filter((u) => u !== config.name).join(", ") })}` : ""}
+            </span>
+            {#if dev.hostUse}<span class="vm-error">{t("pci-host-use", { use: dev.hostUse })}</span>{/if}
+          </span>
         </label>
       {/each}
       <p class="vm-hint">{t("vm-usb-hint")}</p>
@@ -361,7 +559,48 @@
   </div>
 {/snippet}
 
+<Dialog bind:open={liveUsbOpen} title={t("vm-usb-live-title", { name: config.name })}>
+  <div class="vm-form">
+    <p class="vm-hint">{t("vm-usb-live-hint")}</p>
+    {#if host.usb.length === 0}
+      <p class="vm-hint">{t("vm-usb-none")}</p>
+    {:else}
+      {#each host.usb as dev (dev.port)}
+        {@const alreadyHere = dev.liveVm === config.name}
+        {@const busyOther = !!dev.liveVm && dev.liveVm !== config.name}
+        {@const blocked = !!dev.hostUse || busyOther || alreadyHere}
+        <div class="vm-line">
+          <span class="usb-opt">
+            <span>{dev.name}</span>
+            <span class="vm-hint">
+              {t("vm-usb-detail", { id: `${dev.vendorId}:${dev.productId}`, port: dev.port })}{dev.serial ? ` · ${t("vm-usb-serial", { serial: dev.serial })}` : ""}
+            </span>
+            {#if dev.hostUse}
+              <span class="vm-hint">{t("pci-host-use", { use: dev.hostUse })}</span>
+            {:else if busyOther}
+              <span class="vm-hint">{t("vm-usb-in-use-live", { vm: dev.liveVm ?? "" })}</span>
+            {:else if alreadyHere}
+              <span class="vm-hint">{t("vm-usb-state-connected")}</span>
+            {/if}
+          </span>
+          <Button
+            variant={alreadyHere ? "ghost" : "primary"}
+            disabled={blocked || liveUsbBusy === dev.port}
+            onclick={() => liveAttachUsb(dev)}
+          >
+            {alreadyHere ? t("vm-usb-state-connected") : t("vm-usb-attach")}
+          </Button>
+        </div>
+      {/each}
+    {/if}
+  </div>
+  {#snippet actions()}
+    <Button autofocus onclick={() => (liveUsbOpen = false)}>{t("close")}</Button>
+  {/snippet}
+</Dialog>
+
 <style>
   .pin { display: flex; flex-direction: column; gap: var(--enz-space-3); }
   .label { color: var(--enz-text); }
+  .usb-opt { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 </style>

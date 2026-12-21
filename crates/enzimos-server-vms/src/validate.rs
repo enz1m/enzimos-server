@@ -345,19 +345,70 @@ pub fn check(c: &VmConfig, host: &HostView) -> Result<Vec<String>, Problem> {
         warnings.push("On the home network directly, the VM gets its own address, but the server itself cannot reach it; other devices can.".into());
     }
 
+    // Graphics (3D acceleration).
+    if c.graphics.vulkan && !c.graphics.accel3d {
+        return bad("Vulkan (Venus) requires 3D acceleration to be turned on".into());
+    }
+    if !c.graphics.render_node.is_empty() {
+        let valid_node = c
+            .graphics
+            .render_node
+            .strip_prefix("/dev/dri/renderD")
+            .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()));
+        if !valid_node {
+            return bad("render node must be a /dev/dri/renderD<N> path".into());
+        }
+    }
+    if c.graphics.accel3d && c.os == VmOs::Windows11 {
+        warnings.push("3D acceleration (VirGL/Venus) is designed for Linux guests with Mesa drivers; Windows guests fall back to basic display unless a GPU is passed through.".into());
+    }
+
+    // Mediated GPUs (Intel GVT-g / NVIDIA vGPU).
+    let mut mdev_uuids = BTreeSet::new();
+    for m in &c.mdev {
+        if !crate::names::valid_pci_address(&m.parent_address) {
+            return bad(format!("{} is not a PCI address", m.parent_address));
+        }
+        if m.type_name.is_empty()
+            || !m
+                .type_name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return bad(format!("{} is not a mediated device type", m.type_name));
+        }
+        if !m.uuid.is_empty() {
+            if !valid_uuid(&m.uuid) {
+                return bad("mediated device UUID is not valid".into());
+            }
+            if !mdev_uuids.insert(m.uuid.as_str()) {
+                return bad(format!("mediated device {} is listed twice", m.uuid));
+            }
+        }
+    }
+
     // USB and shared folders. PCI devices are planned in `passthrough`.
     let mut usb = BTreeSet::new();
     for dev in &c.usb {
         if !valid_hex4(&dev.vendor_id) || !valid_hex4(&dev.product_id) {
             return bad("USB ids are four lowercase hex digits".into());
         }
-        if !usb.insert((dev.vendor_id.as_str(), dev.product_id.as_str())) {
+        // Allow two identical VID:PID devices when disambiguated by distinct
+        // serial number or physical port path.
+        let key = (
+            dev.vendor_id.as_str(),
+            dev.product_id.as_str(),
+            dev.serial.as_str(),
+            dev.port.as_str(),
+        );
+        if !usb.insert(key) {
             return bad(format!("{} is listed twice", dev.name));
         }
+        let dev_matcher = crate::usb::UsbMatcher::from_config(dev);
         if let Some(other) = host.others.iter().find(|o| {
             o.usb
                 .iter()
-                .any(|u| u.vendor_id == dev.vendor_id && u.product_id == dev.product_id)
+                .any(|u| dev_matcher.same_identity(&crate::usb::UsbMatcher::from_config(u)))
         }) {
             warnings.push(format!(
                 "{} is also given to {}; whichever starts first gets it.",
@@ -698,6 +749,8 @@ mod tests {
             vendor_id: "046d".into(),
             product_id: "c52b".into(),
             name: "Receiver".into(),
+            serial: String::new(),
+            port: String::new(),
         };
         c.usb = vec![usb.clone(), usb];
         assert!(check(&c, &host()).unwrap_err().1.contains("twice"));
@@ -730,5 +783,12 @@ mod tests {
         );
         c.backup_schedule.as_mut().unwrap().keep = 0;
         assert_eq!(code(&c, &host()), "request-invalid");
+        // Empty render node suffix is rejected; numbered suffix passes.
+        let mut c = linux();
+        c.graphics.accel3d = true;
+        c.graphics.render_node = "/dev/dri/renderD".into();
+        assert_eq!(code(&c, &host()), "request-invalid");
+        c.graphics.render_node = "/dev/dri/renderD128".into();
+        assert!(check(&c, &host()).is_ok());
     }
 }

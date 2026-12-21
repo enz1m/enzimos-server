@@ -451,6 +451,8 @@ mod tests {
             vendor_id: "046d".into(),
             product_id: "c52b".into(),
             name: "r".into(),
+            serial: String::new(),
+            port: String::new(),
         }];
         c.autostart.enabled = true;
         let r = restore_config(

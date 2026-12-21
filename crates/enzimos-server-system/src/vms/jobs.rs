@@ -802,6 +802,7 @@ pub fn spawn(vms: &Vms) {
     tokio::spawn(run_jobs(vms.clone()));
     tokio::spawn(sampler(vms.clone()));
     tokio::spawn(autostart(vms.clone()));
+    super::usb_hotplug::spawn_monitor(vms.clone());
     let v = vms.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(5 * 60));
@@ -835,6 +836,8 @@ mod tests {
             vendor_id: "0bda".into(),
             product_id: "8153".into(),
             name: "USB Ethernet".into(),
+            serial: String::new(),
+            port: String::new(),
         });
         assert!(held_for_network(&c, false).is_some());
         assert_eq!(held_for_network(&c, true), None);

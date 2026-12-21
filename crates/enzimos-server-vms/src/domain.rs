@@ -50,6 +50,11 @@ pub struct Inputs<'a> {
     pub library: &'a str,
     /// Share name to its directory on the server.
     pub share_paths: &'a [(String, String)],
+    /// Resolved host DRM render node for 3D acceleration (e.g. `/dev/dri/renderD128`).
+    pub render_node: Option<&'a str>,
+    /// Optional resolved `(bus, device)` per `c.usb` entry index when
+    /// disambiguating identical VID:PID devices by serial or port.
+    pub usb_resolved: &'a [Option<(u32, u32)>],
 }
 
 fn target_name(prefix: &str, index: usize) -> String {
@@ -83,7 +88,7 @@ pub fn render(c: &VmConfig, inputs: &Inputs<'_>) -> String {
     let windows = c.os == VmOs::Windows11;
     let uefi = c.firmware != VmFirmware::Bios;
     let secure = c.firmware == VmFirmware::UefiSecureBoot;
-    let shared_memory = !c.shared_folders.is_empty();
+    let shared_memory = !c.shared_folders.is_empty() || (c.graphics.accel3d && c.graphics.vulkan);
     let _ = writeln!(x, "<domain type='kvm' xmlns:enzim='{METADATA_NS}'>");
     let _ = writeln!(x, "  <name>{}</name>", esc(&c.name));
     let _ = writeln!(x, "  <uuid>{}</uuid>", esc(&c.uuid));
@@ -161,7 +166,7 @@ pub fn render(c: &VmConfig, inputs: &Inputs<'_>) -> String {
             "    <vmport state='off'/>\n",
         ));
     }
-    if !c.pci.is_empty() {
+    if !c.pci.is_empty() || !c.mdev.is_empty() {
         // Some GPU drivers refuse to start when they see a hypervisor.
         x.push_str("    <kvm>\n      <hidden state='on'/>\n    </kvm>\n");
     }
@@ -314,28 +319,75 @@ pub fn render(c: &VmConfig, inputs: &Inputs<'_>) -> String {
             pci_address_attrs(&dev.address)
         );
     }
-    for dev in &c.usb {
-        // Optional: the VM still starts when the device is unplugged.
+    for dev in &c.mdev {
+        let display_attrs = if dev.display {
+            " display='on' ramfb='on'"
+        } else {
+            ""
+        };
         let _ = writeln!(
             x,
-            "    <hostdev mode='subsystem' type='usb' managed='yes'>\n      <source startupPolicy='optional'>\n        <vendor id='0x{}'/>\n        <product id='0x{}'/>\n      </source>\n    </hostdev>",
-            esc(&dev.vendor_id),
-            esc(&dev.product_id)
+            "    <hostdev mode='subsystem' type='mdev' managed='no' model='vfio-pci'{display_attrs}>\n      <source>\n        <address uuid='{}'/>\n      </source>\n    </hostdev>",
+            esc(&dev.uuid)
         );
+    }
+    for (idx, dev) in c.usb.iter().enumerate() {
+        // Optional: the VM still starts when the device is unplugged.
+        // When a specific bus/device was resolved (for disambiguation by
+        // serial or port), address that exact instance; otherwise match by
+        // vendor/product IDs.
+        if let Some((bus, device)) = inputs.usb_resolved.get(idx).copied().flatten() {
+            let _ = writeln!(
+                x,
+                "    <hostdev mode='subsystem' type='usb' managed='yes'>\n      <source startupPolicy='optional'>\n        <address bus='{bus}' device='{device}'/>\n      </source>\n    </hostdev>",
+            );
+        } else {
+            let _ = writeln!(
+                x,
+                "    <hostdev mode='subsystem' type='usb' managed='yes'>\n      <source startupPolicy='optional'>\n        <vendor id='0x{}'/>\n        <product id='0x{}'/>\n      </source>\n    </hostdev>",
+                esc(&dev.vendor_id),
+                esc(&dev.product_id)
+            );
+        }
     }
     // An absolute pointer, so the browser console's mouse lines up.
     x.push_str("    <input type='tablet' bus='usb'/>\n    <input type='keyboard' bus='ps2'/>\n");
     // The console is a VNC socket only the server can open; the dashboard
     // relays it over its own HTTPS. No port is opened.
     x.push_str("    <graphics type='vnc'>\n      <listen type='socket'/>\n    </graphics>\n");
-    let video = match c.os {
-        VmOs::Linux => "virtio",
-        VmOs::Windows11 | VmOs::Generic => "vga",
-    };
-    let _ = writeln!(
-        x,
-        "    <video>\n      <model type='{video}' heads='1' primary='yes'/>\n    </video>"
-    );
+    let needs_egl_headless = c.graphics.accel3d || c.mdev.iter().any(|m| m.display);
+    if needs_egl_headless {
+        let render_node = if !c.graphics.render_node.is_empty() {
+            Some(c.graphics.render_node.as_str())
+        } else {
+            inputs.render_node
+        };
+        if let Some(node) = render_node {
+            let _ = writeln!(
+                x,
+                "    <graphics type='egl-headless'>\n      <gl rendernode='{}'/>\n    </graphics>",
+                esc(node)
+            );
+        } else {
+            x.push_str("    <graphics type='egl-headless'/>\n");
+        }
+    }
+    if c.graphics.accel3d {
+        let blob = if c.graphics.vulkan { " blob='on'" } else { "" };
+        let _ = writeln!(
+            x,
+            "    <video>\n      <model type='virtio' heads='1' primary='yes'{blob}>\n        <acceleration accel3d='yes'/>\n      </model>\n    </video>"
+        );
+    } else {
+        let video = match c.os {
+            VmOs::Linux => "virtio",
+            VmOs::Windows11 | VmOs::Generic => "vga",
+        };
+        let _ = writeln!(
+            x,
+            "    <video>\n      <model type='{video}' heads='1' primary='yes'/>\n    </video>"
+        );
+    }
     if c.memory.balloon {
         x.push_str(
             "    <memballoon model='virtio'>\n      <stats period='5'/>\n    </memballoon>\n",
@@ -403,6 +455,8 @@ mod tests {
                 paths: &paths,
                 library: "/srv/vm-library",
                 share_paths: &shares,
+                render_node: Some("/dev/dri/renderD128"),
+                usb_resolved: &[],
             },
         )
     }
@@ -490,6 +544,8 @@ mod tests {
             vendor_id: "046d".into(),
             product_id: "c52b".into(),
             name: "Receiver".into(),
+            serial: String::new(),
+            port: String::new(),
         }];
         c.description = "Media <server> & friends".into();
         let x = render_for(&c, PoolKind::Btrfs);
@@ -577,6 +633,8 @@ mod tests {
             vendor_id: "046d".into(),
             product_id: "c52b".into(),
             name: "Receiver".into(),
+            serial: String::new(),
+            port: String::new(),
         }];
         linux.cpu.pinning = vec![2, 3];
         let mut bios = preset(VmOs::Generic, "old", "tank", "", &[]);
@@ -599,5 +657,61 @@ mod tests {
     #[test]
     fn escaping() {
         assert_eq!(esc("a'b\"<&>\u{1}"), "a&apos;b&quot;&lt;&amp;&gt;");
+    }
+
+    #[test]
+    fn virgl_and_venus_3d_keep_vnc_console() {
+        let mut c = preset(VmOs::Linux, "desktop", "tank", "", &[]);
+        c.graphics.accel3d = true;
+        let virgl_xml = render_for(&c, PoolKind::Zfs);
+        assert!(virgl_xml.contains("<graphics type='vnc'>\n      <listen type='socket'/>\n    </graphics>"));
+        assert!(virgl_xml.contains("<graphics type='egl-headless'>\n      <gl rendernode='/dev/dri/renderD128'/>\n    </graphics>"));
+        assert!(virgl_xml.contains("<model type='virtio' heads='1' primary='yes'>\n        <acceleration accel3d='yes'/>\n      </model>"));
+        assert!(!virgl_xml.contains("blob='on'"));
+
+        // Venus adds blob='on' and shared memfd memoryBacking.
+        c.graphics.vulkan = true;
+        let venus_xml = render_for(&c, PoolKind::Zfs);
+        assert!(venus_xml.contains("<source type='memfd'/>"));
+        assert!(venus_xml.contains("<access mode='shared'/>"));
+        assert!(venus_xml.contains("<model type='virtio' heads='1' primary='yes' blob='on'>"));
+    }
+
+    #[test]
+    fn mdev_and_disambiguated_usb_xml() {
+        let mut c = preset(VmOs::Linux, "vgpu", "tank", "", &[]);
+        c.mdev = vec![enzimos_server_protocol::VmMdev {
+            parent_address: "0000:00:02.0".into(),
+            type_name: "i915-GVTg_V5_4".into(),
+            uuid: "11111111-2222-4333-8444-555555555555".into(),
+            name: "Intel GVT-g".into(),
+            display: true,
+        }];
+        c.usb = vec![VmUsb {
+            vendor_id: "10c4".into(),
+            product_id: "ea60".into(),
+            name: "Zigbee".into(),
+            serial: "SN1".into(),
+            port: "1-6".into(),
+        }];
+        let paths = VmPaths::new(PoolKind::Zfs, &c.pool, &c.name);
+        let xml = render(
+            &c,
+            &Inputs {
+                paths: &paths,
+                library: "/srv/vm-library",
+                share_paths: &[],
+                render_node: None,
+                usb_resolved: &[Some((1, 7))],
+            },
+        );
+        assert!(xml.contains("<hostdev mode='subsystem' type='mdev' managed='no' model='vfio-pci' display='on' ramfb='on'>"));
+        assert!(xml.contains("<address uuid='11111111-2222-4333-8444-555555555555'/>"));
+        assert!(xml.contains("<address bus='1' device='7'/>"));
+        assert!(xml.contains("<kvm>\n      <hidden state='on'/>"));
+        // mdev display='on' without accel3d still emits egl-headless + vnc.
+        assert!(xml.contains("<graphics type='egl-headless'/>"));
+        assert!(xml.contains("<graphics type='vnc'>"));
+        assert!(!xml.contains("accel3d='yes'"));
     }
 }

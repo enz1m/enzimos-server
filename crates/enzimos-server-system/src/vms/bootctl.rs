@@ -33,6 +33,8 @@ const LOADER_ENTRY: &str =
 pub struct Files {
     pub cmdline: String,
     pub udev: Option<String>,
+    #[serde(default)]
+    pub sriov_udev: Option<String>,
     pub mkinitcpio: Option<String>,
 }
 
@@ -150,6 +152,7 @@ pub fn read_files() -> Files {
     Files {
         cmdline: read(enzimos_server_vms::bootopts::CMDLINE).unwrap_or_default(),
         udev: read(enzimos_server_vms::bootopts::UDEV_RULES),
+        sriov_udev: read(enzimos_server_vms::bootopts::SRIOV_UDEV_RULES),
         mkinitcpio: read(enzimos_server_vms::bootopts::MKINITCPIO_CONF),
     }
 }
@@ -178,6 +181,10 @@ fn put(path: &str, contents: Option<&str>) -> Result<(), Refusal> {
 fn write_files(f: &Files) -> Result<(), Refusal> {
     put(enzimos_server_vms::bootopts::CMDLINE, Some(&f.cmdline))?;
     put(enzimos_server_vms::bootopts::UDEV_RULES, f.udev.as_deref())?;
+    put(
+        enzimos_server_vms::bootopts::SRIOV_UDEV_RULES,
+        f.sriov_udev.as_deref(),
+    )?;
     put(
         enzimos_server_vms::bootopts::MKINITCPIO_CONF,
         f.mkinitcpio.as_deref(),
@@ -344,6 +351,7 @@ mod tests {
         let previous = Files {
             cmdline: "root=x".into(),
             udev: None,
+            sriov_udev: None,
             mkinitcpio: None,
         };
         let fail = || Err(Refusal("boot-update-failed", "x".into()));

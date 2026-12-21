@@ -501,6 +501,10 @@ export const vmApi = {
     `/api/v1${vm(name)}/screenshot${bust ? `?t=${bust}` : ""}`,
   logs: (name: string, lines = 300) => request<{ logs: string }>("GET", `${vm(name)}/logs?lines=${lines}`),
   power: (name: string, action: string) => request<Operation>("POST", `${vm(name)}/power`, { action }),
+  usbAttach: (name: string, req: { vendorId: string; productId: string; serial?: string; port?: string }) =>
+    request<Operation>("POST", `${vm(name)}/usb/attach`, req),
+  usbDetach: (name: string, req: { vendorId: string; productId: string; serial?: string; port?: string }) =>
+    request<Operation>("POST", `${vm(name)}/usb/detach`, req),
   consoleTicket: (name: string) => request<ConsoleTicket>("POST", `${vm(name)}/console`, {}),
   library: () => request<IsoLibrary>("GET", "/vms/library"),
   download: (req: IsoDownloadRequest) => request<void>("POST", "/vms/library/downloads", req),

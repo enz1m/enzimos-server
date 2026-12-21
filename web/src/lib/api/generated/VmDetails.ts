@@ -4,6 +4,7 @@ import type { VmConfig } from "./VmConfig";
 import type { VmDiskUsage } from "./VmDiskUsage";
 import type { VmSnapshot } from "./VmSnapshot";
 import type { VmState } from "./VmState";
+import type { VmUsbAttachment } from "./VmUsbAttachment";
 
 /**
  * `GET /api/v1/vms/{name}`.
@@ -26,4 +27,9 @@ startProblem?: string,
  * Something to act on now: a guest that may still be frozen after a
  * snapshot, an autostart held back.
  */
-attention?: string, uptimeSeconds?: number, };
+attention?: string, uptimeSeconds?: number, 
+/**
+ * USB devices currently tracked for this running VM (both persistent and
+ * live hot-plugged for this run only).
+ */
+liveUsb: Array<VmUsbAttachment>, };

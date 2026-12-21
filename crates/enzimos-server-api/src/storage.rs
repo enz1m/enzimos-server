@@ -155,6 +155,8 @@ pub const OPERATIONS: &[&str] = &[
     "vm-backup-delete",
     "vm-library-setup",
     "vm-boot-options",
+    "vm-usb-attach",
+    "vm-usb-detach",
     "vm-import",
     "vm-media-delete",
 ];

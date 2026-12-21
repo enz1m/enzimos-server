@@ -62,6 +62,8 @@ pub fn routes() -> Router<AppState> {
         .route("/vms/{name}/stats", get(stats))
         .route("/vms/{name}/logs", get(logs))
         .route("/vms/{name}/power", post(power))
+        .route("/vms/{name}/usb/attach", post(usb_attach))
+        .route("/vms/{name}/usb/detach", post(usb_detach))
         .route("/vms/{name}/console", post(console_ticket))
         .route("/vms/{name}/console/ws", get(console_socket))
         .route("/vms/{name}/screenshot", get(screenshot))
@@ -221,6 +223,89 @@ async fn presets(_admin: Admin, Query(q): Query<PresetQuery>) -> Result<Json<VmC
     Ok(Json(enzimos_server_vms::presets::preset(
         q.os, &q.name, &q.pool, &q.iso, &names,
     )))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LiveUsbRequest {
+    vendor_id: String,
+    product_id: String,
+    #[serde(default)]
+    serial: String,
+    #[serde(default)]
+    port: String,
+}
+
+async fn run_live_usb(
+    state: &AppState,
+    signed_in: &SignedIn,
+    client: String,
+    name: String,
+    op_name: &'static str,
+    req: LiveUsbRequest,
+) -> Result<Json<Operation>> {
+    name_ok(&name)?;
+    let id: String = random::bytes::<16>()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let actor = signed_in.account.name.clone();
+    let params = json!({
+        "name": name,
+        "vendorId": req.vendor_id,
+        "productId": req.product_id,
+        "serial": req.serial,
+        "port": req.port,
+    });
+    let outcome = async {
+        let plan = state
+            .system
+            .call(Call::Plan {
+                id: id.clone(),
+                operation: op_name.into(),
+                params,
+                actor: actor.clone(),
+            })
+            .await?;
+        let digest = plan["planSha256"].as_str().unwrap_or_default().to_owned();
+        state
+            .system
+            .call(Call::Submit {
+                id,
+                plan_sha256: digest,
+            })
+            .await
+    }
+    .await;
+    audit(
+        state,
+        Some(actor),
+        op_name,
+        client,
+        if outcome.is_ok() { "submitted" } else { "failed" },
+    )
+    .await;
+    Ok(Json(serde_json::from_value(outcome?).map_err(Error::internal)?))
+}
+
+async fn usb_attach(
+    State(state): State<AppState>,
+    Admin(signed_in): Admin,
+    Client(client): Client,
+    UrlPath(name): UrlPath<String>,
+    Json(req): Json<LiveUsbRequest>,
+) -> Result<Json<Operation>> {
+    run_live_usb(&state, &signed_in, client, name, "vm-usb-attach", req).await
+}
+
+async fn usb_detach(
+    State(state): State<AppState>,
+    Admin(signed_in): Admin,
+    Client(client): Client,
+    UrlPath(name): UrlPath<String>,
+    Json(req): Json<LiveUsbRequest>,
+) -> Result<Json<Operation>> {
+    run_live_usb(&state, &signed_in, client, name, "vm-usb-detach", req).await
 }
 
 #[derive(Deserialize)]

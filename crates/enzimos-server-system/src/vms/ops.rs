@@ -348,7 +348,7 @@ impl Provider for VmCreate {
         let mut warnings =
             validate::check(&config, &vms.host_view(&config.name)).map_err(refusal)?;
         warnings.extend(plan_pci(vms, &mut config, &[])?);
-        vms.usb_problem(&config.usb)?;
+        vms.usb_problem(&config.name, &config.usb)?;
         media::bind_drives(&mut config.cdroms, &[])?;
         let paths = VmPaths::new(kind, &config.pool, &config.name);
         let import = super::import::plan(&params["import"], &config)?;
@@ -596,13 +596,15 @@ pub fn diff(old: &VmConfig, new: &VmConfig, paths: &VmPaths) -> Result<Diff, Ref
     }
     let same =
         |a: &dyn std::fmt::Debug, b: &dyn std::fmt::Debug| format!("{a:?}") == format!("{b:?}");
-    let hardware_fields: [(&str, bool); 9] = [
+    let hardware_fields: [(&str, bool); 11] = [
         ("Processors", same(&old.cpu, &new.cpu)),
         ("Firmware", old.firmware == new.firmware),
         ("TPM", old.tpm == new.tpm),
         ("Network adapters", same(&old.networks, &new.networks)),
         ("PCI devices", same(&old.pci, &new.pci)),
+        ("Mediated GPUs", same(&old.mdev, &new.mdev)),
         ("USB devices", same(&old.usb, &new.usb)),
+        ("3D graphics", same(&old.graphics, &new.graphics)),
         (
             "Shared folders",
             same(&old.shared_folders, &new.shared_folders),
@@ -706,7 +708,7 @@ impl Provider for VmUpdate {
             warnings.extend(plan_pci(vms, &mut new, &old.pci)?);
         }
         if new.usb != old.usb {
-            vms.usb_problem(&new.usb)?;
+            vms.usb_problem(&new.name, &new.usb)?;
         }
         media::bind_drives(&mut new.cdroms, &old.cdroms)?;
         let d = diff(&old, &new, &paths)?;
@@ -801,6 +803,17 @@ impl Provider for VmUpdate {
                 run_all("vm-update-failed", &d.live)?;
             }
             vms.write_config(&paths, &config)?;
+            // Clean up any mediated GPU sysfs instances removed from this VM.
+            let removed_mdevs: Vec<String> = current
+                .mdev
+                .iter()
+                .filter(|old_m| {
+                    !old_m.uuid.is_empty()
+                        && !config.mdev.iter().any(|new_m| new_m.uuid == old_m.uuid)
+                })
+                .map(|m| m.uuid.clone())
+                .collect();
+            remove_mdev_instances(Path::new("/"), &removed_mdevs);
             vms.define(&config, &paths)?;
             Ok(json!({ "name": config.name }))
         })
@@ -893,7 +906,36 @@ pub fn start_checks(vms: &Vms, config: &VmConfig, paths: &VmPaths) -> Result<(),
         passthrough::check_start(&config.name, &config.pci, &devices, running_with)
             .map_err(refusal)?;
     }
-    vms.usb_problem(&config.usb)?;
+    vms.usb_problem(&config.name, &config.usb)?;
+    if config.graphics.accel3d {
+        let h = vms.host();
+        if !config.graphics.render_node.is_empty() {
+            if !Path::new(&config.graphics.render_node).exists() {
+                return Err(Refusal(
+                    "graphics-unavailable",
+                    format!(
+                        "render node {} is not available on this server",
+                        config.graphics.render_node
+                    ),
+                ));
+            }
+        } else if !h.graphics.accel3d_available {
+            return Err(Refusal(
+                "graphics-unavailable",
+                h.graphics.problem.unwrap_or_else(|| {
+                    "3D acceleration is not available on this server".into()
+                }),
+            ));
+        }
+        if config.graphics.vulkan && !h.graphics.venus_available {
+            return Err(Refusal(
+                "graphics-unavailable",
+                h.graphics.venus_problem.unwrap_or_else(|| {
+                    "Vulkan (Venus) 3D acceleration is not available on this server".into()
+                }),
+            ));
+        }
+    }
     if config.firmware != VmFirmware::Bios && !Path::new(&paths.nvram()).exists() {
         return Err(Refusal(
             "vm-damaged",
@@ -920,6 +962,30 @@ pub fn start(vms: &Vms, name: &str) -> Result<(), Refusal> {
             &["-d", "-m", "0700", "-o", "tss", "-g", "tss", &tpm],
         )?;
     }
+    // Ensure mediated GPU instances (GVT-g / NVIDIA vGPU) exist in sysfs.
+    let mut mdev_changed = false;
+    for m in &mut config.mdev {
+        if m.uuid.is_empty() {
+            m.uuid = enzimos_server_vms::names::new_uuid();
+            mdev_changed = true;
+        }
+        let instance = format!("/sys/bus/mdev/devices/{}", m.uuid);
+        if !Path::new(&instance).exists() {
+            let create = format!(
+                "/sys/bus/pci/devices/{}/mdev_supported_types/{}/create",
+                m.parent_address, m.type_name
+            );
+            std::fs::write(&create, format!("{}\n", m.uuid)).map_err(|e| {
+                Refusal(
+                    "vm-start-failed",
+                    format!("cannot create mediated GPU {} ({}): {e}", m.type_name, m.uuid),
+                )
+            })?;
+        }
+    }
+    if mdev_changed {
+        vms.write_config(&paths, &config)?;
+    }
     if super::needs_forwarding(&config).0 {
         vms.ensure_nat()?;
     }
@@ -935,28 +1001,54 @@ pub fn start(vms: &Vms, name: &str) -> Result<(), Refusal> {
         reconcile_after_stop(vms);
     } else {
         super::release_autostart(name);
+        let plugged = vms.usb_devices(&vms.configs());
+        vms.usb_sessions.on_vm_start(name, &config.usb, &plugged);
     }
     started
 }
 
-/// After a VM stopped: give back its huge pages and its network exceptions.
+/// Removes mediated GPU instances (GVT-g / NVIDIA vGPU) from sysfs if present.
+pub fn remove_mdev_instances(root: &Path, uuids: &[String]) {
+    for uuid in uuids {
+        if !enzimos_server_vms::names::valid_uuid(uuid) {
+            continue;
+        }
+        let remove = root.join(format!("sys/bus/mdev/devices/{uuid}/remove"));
+        if remove.exists()
+            && let Err(e) = std::fs::write(&remove, "1\n")
+        {
+            tracing::warn!(%uuid, %e, "could not remove mediated GPU instance");
+        }
+    }
+}
+
+/// After a VM stopped: give back its huge pages, its network exceptions,
+/// clean up any mediated GPU instances of stopped VMs, and forget live USB.
 pub fn reconcile_after_stop(vms: &Vms) {
     // Unknown is not "nothing runs": giving back a running VM's pages would
     // take its memory away.
     guard::reconcile_hugepages(|| {
         let states = vms.try_states()?;
-        Some(
-            states
-                .iter()
-                .filter(|(_, s)| {
-                    matches!(
-                        s,
-                        VmState::Running | VmState::Paused | VmState::ShuttingDown
-                    )
-                })
-                .map(|(n, _)| n.clone())
-                .collect(),
-        )
+        let running: Vec<String> = states
+            .iter()
+            .filter(|(_, s)| {
+                matches!(
+                    s,
+                    VmState::Running | VmState::Paused | VmState::ShuttingDown
+                )
+            })
+            .map(|(n, _)| n.clone())
+            .collect();
+        vms.usb_sessions.prune_stopped(&running);
+        let stopped_mdevs: Vec<String> = vms
+            .configs()
+            .into_iter()
+            .filter(|(c, _)| !running.contains(&c.name))
+            .flat_map(|(c, _)| c.mdev.into_iter().map(|m| m.uuid))
+            .filter(|u| !u.is_empty())
+            .collect();
+        remove_mdev_instances(Path::new("/"), &stopped_mdevs);
+        Some(running)
     });
     vms.sync_forwarding(None);
 }
@@ -1147,7 +1239,7 @@ impl Provider for VmDelete {
             let name = param_str(&plan["vm"], "name")?.to_owned();
             let lock = vms.guards.vm(&name);
             let _held = hold(&lock);
-            let (_, paths) = same_vm(&vms, &plan)?;
+            let (config, paths) = same_vm(&vms, &plan)?;
             guard::require_stopped(&name)?;
             if !clones_of(&paths).is_empty() {
                 return Err(Refusal(
@@ -1157,6 +1249,8 @@ impl Provider for VmDelete {
             }
             same_inventory(&plan["snapshotInventory"], snapshot_inventory(&paths))?;
             progress("deleting");
+            let mdev_uuids: Vec<String> = config.mdev.iter().map(|m| m.uuid.clone()).collect();
+            remove_mdev_instances(Path::new("/"), &mdev_uuids);
             if let Err(e) = virsh("vm-delete-failed", &["undefine", &name, "--keep-nvram"]) {
                 // Only a domain libvirt does not know may stay undefined.
                 if !guard::confirmed_stopped(&name)?
@@ -2392,8 +2486,12 @@ impl Provider for VmBootOptions {
     fn plan(&self, params: &Value) -> Result<Value, Refusal> {
         let vms = &self.0;
         let mut options: BootOptions = serde_json::from_value(json!({
-            "vfio": params["vfio"], "isolatedCpus": params["isolatedCpus"],
-            "acsOverride": params["acsOverride"], "iommu": params["iommu"],
+            "vfio": params["vfio"],
+            "isolatedCpus": params["isolatedCpus"],
+            "acsOverride": params["acsOverride"],
+            "iommu": params["iommu"],
+            "sriovVfs": params.get("sriovVfs").cloned().unwrap_or_else(|| json!([])),
+            "gvtg": params.get("gvtg").cloned().unwrap_or_else(|| json!(false)),
         }))
         .map_err(|e| Refusal("request-invalid", e.to_string()))?;
         if let Some(why) = super::bootctl::locked() {
@@ -2460,8 +2558,12 @@ impl Provider for VmBootOptions {
                 format!("{} is missing", bootopts::CMDLINE),
             ));
         }
+        // Validate SR-IOV virtual GPU sharing configuration and normalise
+        // driver names from detected host devices (never trust client driver).
+        bootopts::validate_sriov_boot_options(&mut options, &host.pci).map_err(refusal)?;
         let cmdline = bootopts::apply_cmdline(&current, &options, &host.cpu_vendor, &online);
         let rules = bootopts::udev_rules(&identities);
+        let sriov_rules = bootopts::sriov_udev_rules(&options.sriov_vfs);
         let mut changes = Vec::new();
         let before = &host.boot.configured;
         if before.vfio != options.vfio {
@@ -2469,6 +2571,25 @@ impl Provider for VmBootOptions {
                 "Bind no devices to vfio-pci at boot".to_owned()
             } else {
                 format!("Bind {} to vfio-pci at boot", options.vfio.join(", "))
+            });
+        }
+        if before.sriov_vfs != options.sriov_vfs {
+            if options.sriov_vfs.is_empty() {
+                changes.push("Stop creating SR-IOV virtual GPUs at boot".to_owned());
+            } else {
+                for s in &options.sriov_vfs {
+                    changes.push(format!(
+                        "Share GPU {} with {} virtual GPUs (SR-IOV)",
+                        s.address, s.num_vfs
+                    ));
+                }
+            }
+        }
+        if before.gvtg != options.gvtg {
+            changes.push(if options.gvtg {
+                "Turn on Intel GVT-g mediated virtual GPUs".to_owned()
+            } else {
+                "Turn off Intel GVT-g mediated virtual GPUs".to_owned()
             });
         }
         if before.isolated_cpus != options.isolated_cpus {
@@ -2507,8 +2628,9 @@ impl Provider for VmBootOptions {
         changes.push("Build and sign a new kernel image, keeping the current one as a fallback. Restart the server to try it: if it fails to start three times, the server returns to the current boot options by itself.".to_owned());
         let next = super::bootctl::Files {
             cmdline: format!("{cmdline}\n"),
-            mkinitcpio: rules.as_ref().map(|_| bootopts::mkinitcpio_conf()),
+            mkinitcpio: bootopts::mkinitcpio_conf(rules.is_some(), sriov_rules.is_some()),
             udev: rules,
+            sriov_udev: sriov_rules,
         };
         Ok(json!({
             "vm": { "name": "", "action": "boot-options" },
@@ -2572,7 +2694,9 @@ pub fn import_config(found: &VmConfig, name: &str, pool: &str) -> Result<VmConfi
     c.disks
         .retain(|d| matches!(d.source, VmDiskSource::Volume { .. }));
     c.pci.clear();
+    c.mdev.clear();
     c.usb.clear();
+    c.graphics = enzimos_server_protocol::VmGraphics::default();
     c.shared_folders.clear();
     c.console_loss_accepted = false;
     c.autostart.enabled = false;
@@ -2583,6 +2707,110 @@ pub fn import_config(found: &VmConfig, name: &str, pool: &str) -> Result<VmConfi
         d.transfer.clear();
     }
     Ok(c)
+}
+
+// ---------------------------------------------------------------- live USB hot-plug
+
+/// `vm-usb-attach`: `{name, vendorId, productId, serial?, port?}`.
+/// Live-attaches a plugged-in USB device to a running VM for this run only.
+pub struct VmUsbAttach(pub Vms);
+
+impl Provider for VmUsbAttach {
+    fn name(&self) -> &'static str {
+        "vm-usb-attach"
+    }
+
+    fn plan(&self, params: &Value) -> Result<Value, Refusal> {
+        let name = param_str(params, "name")?;
+        let vendor_id = param_str(params, "vendorId")?;
+        let product_id = param_str(params, "productId")?;
+        let serial = params["serial"].as_str().unwrap_or_default().to_owned();
+        let port = params["port"].as_str().unwrap_or_default().to_owned();
+        if !enzimos_server_vms::names::valid_hex4(vendor_id)
+            || !enzimos_server_vms::names::valid_hex4(product_id)
+        {
+            return Err(Refusal(
+                "request-invalid",
+                "USB ids must be four lowercase hex digits".into(),
+            ));
+        }
+        let _ = self.0.find(name)?;
+        Ok(json!({
+            "vm": { "name": name, "action": "usb-attach" },
+            "vendorId": vendor_id,
+            "productId": product_id,
+            "serial": serial,
+            "port": port,
+            "changes": [format!("Attach USB {vendor_id}:{product_id} to {name} for this run")],
+            "commands": [],
+            "warnings": [],
+        }))
+    }
+
+    fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
+        let vms = self.0.clone();
+        blocking(move || {
+            let name = param_str(&plan["vm"], "name")?.to_owned();
+            let matcher = enzimos_server_vms::usb::UsbMatcher {
+                vendor_id: param_str(&plan, "vendorId")?.to_owned(),
+                product_id: param_str(&plan, "productId")?.to_owned(),
+                serial: plan["serial"].as_str().unwrap_or_default().to_owned(),
+                port: plan["port"].as_str().unwrap_or_default().to_owned(),
+            };
+            let lock = vms.guards.vm(&name);
+            let _held = hold(&lock);
+            progress("attaching");
+            let att = super::usb_hotplug::attach_live(&vms, &name, &matcher)?;
+            Ok(serde_json::to_value(att).expect("attachment serializes"))
+        })
+    }
+}
+
+/// `vm-usb-detach`: `{name, vendorId, productId, serial?, port?}`.
+/// Live-detaches a USB device from a running VM and stops auto-reconnecting it.
+pub struct VmUsbDetach(pub Vms);
+
+impl Provider for VmUsbDetach {
+    fn name(&self) -> &'static str {
+        "vm-usb-detach"
+    }
+
+    fn plan(&self, params: &Value) -> Result<Value, Refusal> {
+        let name = param_str(params, "name")?;
+        let vendor_id = param_str(params, "vendorId")?;
+        let product_id = param_str(params, "productId")?;
+        let serial = params["serial"].as_str().unwrap_or_default().to_owned();
+        let port = params["port"].as_str().unwrap_or_default().to_owned();
+        let _ = self.0.find(name)?;
+        Ok(json!({
+            "vm": { "name": name, "action": "usb-detach" },
+            "vendorId": vendor_id,
+            "productId": product_id,
+            "serial": serial,
+            "port": port,
+            "changes": [format!("Detach USB {vendor_id}:{product_id} from {name}")],
+            "commands": [],
+            "warnings": [],
+        }))
+    }
+
+    fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
+        let vms = self.0.clone();
+        blocking(move || {
+            let name = param_str(&plan["vm"], "name")?.to_owned();
+            let matcher = enzimos_server_vms::usb::UsbMatcher {
+                vendor_id: param_str(&plan, "vendorId")?.to_owned(),
+                product_id: param_str(&plan, "productId")?.to_owned(),
+                serial: plan["serial"].as_str().unwrap_or_default().to_owned(),
+                port: plan["port"].as_str().unwrap_or_default().to_owned(),
+            };
+            let lock = vms.guards.vm(&name);
+            let _held = hold(&lock);
+            progress("detaching");
+            super::usb_hotplug::detach_live(&vms, &name, &matcher)?;
+            Ok(json!({ "detached": true }))
+        })
+    }
 }
 
 /// `vm-import`: `{pool}`. Adopts VM state this server did not create.
@@ -3095,6 +3323,8 @@ mod tests {
             vendor_id: "0781".into(),
             product_id: "5581".into(),
             name: "USB drive".into(),
+            serial: String::new(),
+            port: String::new(),
         });
         old.shared_folders.push(
             serde_json::from_value(json!({"share": "media", "tag": "media", "readOnly": false}))
@@ -3236,6 +3466,8 @@ mod tests {
             vendor_id: "046d".into(),
             product_id: "c52b".into(),
             name: "r".into(),
+            serial: String::new(),
+            port: String::new(),
         }];
         c.pci = vec![VmPci {
             address: "0000:02:00.0".into(),
@@ -3392,5 +3624,18 @@ mod tests {
         ] {
             assert!(media_key(&bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn mdev_cleanup_writes_remove_file_for_valid_uuids_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let uuid = "11111111-2222-4333-8444-555555555555";
+        let remove = dir
+            .path()
+            .join(format!("sys/bus/mdev/devices/{uuid}/remove"));
+        std::fs::create_dir_all(remove.parent().unwrap()).unwrap();
+        std::fs::write(&remove, "").unwrap();
+        remove_mdev_instances(dir.path(), &[uuid.into(), "../escape".into(), String::new()]);
+        assert_eq!(std::fs::read_to_string(&remove).unwrap(), "1\n");
     }
 }
