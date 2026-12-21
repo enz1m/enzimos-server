@@ -507,7 +507,7 @@ export function filterInstalled(
   return installed.filter((app) => {
     if (filter === "running" && app.status !== "running") return false;
     if (filter === "updates" && !app.update) return false;
-    if (filter === "issues" && app.status !== "unhealthy" && app.status !== "stopped") return false;
+    if (filter === "issues" && app.status !== "unhealthy") return false;
     if (!q) return true;
     return `${app.name} ${app.id} ${app.version} ${app.dataset}`.toLowerCase().includes(q);
   });

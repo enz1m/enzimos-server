@@ -29,7 +29,7 @@ test("filterInstalled filters by status, updates, issues, and query", () => {
   assert.equal(filterInstalled(installed, "", "all").length, 4);
   assert.deepEqual(filterInstalled(installed, "", "running").map((a) => a.id), ["jellyfin", "vaultwarden"]);
   assert.deepEqual(filterInstalled(installed, "", "updates").map((a) => a.id), ["jellyfin"]);
-  assert.deepEqual(filterInstalled(installed, "", "issues").map((a) => a.id), ["uptime-kuma", "syncthing"]);
+  assert.deepEqual(filterInstalled(installed, "", "issues").map((a) => a.id), ["uptime-kuma"]);
   assert.deepEqual(filterInstalled(installed, "kuma", "all").map((a) => a.id), ["uptime-kuma"]);
 });
 

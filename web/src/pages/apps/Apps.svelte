@@ -511,7 +511,7 @@
     all: apps.installed.length,
     running: apps.installed.filter((a) => a.status === "running").length,
     updates: apps.installed.filter((a) => Boolean(a.update)).length,
-    issues: apps.installed.filter((a) => a.status === "unhealthy" || a.status === "stopped").length,
+    issues: filterInstalled(apps.installed, "", "issues").length,
   });
 </script>
 
