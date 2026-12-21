@@ -36,7 +36,7 @@
 <section class:rail-card={!embedded} class:embedded aria-label="Edit IP and DNS safely">
   {#if !embedded}
     <div class="card-head">
-      <h3 class="card-title"><Icon name="sliders-horizontal" size={15} /> Edit IP &amp; DNS Safely</h3>
+      <h3 class="card-title"><Icon name="sliders-horizontal" size={15} /> {t("net-card-safe-edit")}</h3>
       {#if interfaces.length > 1}
         <select
           class="nic-select"
@@ -157,7 +157,7 @@
         disabled={pending || invalidStatic}
         onclick={onapply}
       >
-        Test &amp; save changes
+        {t("net-test-save-changes")}
       </Button>
     </div>
   {:else}

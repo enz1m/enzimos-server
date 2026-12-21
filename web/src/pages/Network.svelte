@@ -767,7 +767,7 @@
           <!-- Cables, Wi-Fi & App Bridge -->
           <section class="feed-card" aria-label="Cables, Wi-Fi and App Bridge">
             <div class="card-head">
-              <h2 class="card-title"><Icon name="network" size={16} /> Cables, Wi-Fi &amp; App Bridge</h2>
+              <h2 class="card-title"><Icon name="network" size={16} /> {t("net-card-cables-wifi")}</h2>
               <div class="head-actions">
                 {#if freeWired.length >= 2}
                   <Button icon="plus" onclick={startBond}>Bond</Button>
@@ -838,7 +838,7 @@
                         class="inline-action"
                         onclick={() => onInterfaceClick(iface)}
                       >
-                        {isSelected ? "Editing IP & DNS" : "Edit IP & DNS"}
+                        {isSelected ? t("net-editing-ip-dns") : t("net-edit-ip-dns")}
                       </button>
                     {/if}
                     {#if wolMap.has(iface.name)}
@@ -959,7 +959,7 @@
                 <div class="bridge-left">
                   <Icon name="power" size={15} />
                   <div>
-                    <div class="bridge-title">Wake another machine</div>
+                    <div class="bridge-title">{t("net-wake-another-machine")}</div>
                     <div class="bridge-sub">Send a Wake-on-LAN magic packet on this LAN</div>
                   </div>
                 </div>
@@ -970,7 +970,7 @@
 
           <section class="feed-card" aria-label="Remote access">
             <div class="card-head">
-              <h2 class="card-title"><Icon name="shield-check" size={16} /> Remote Access</h2>
+              <h2 class="card-title"><Icon name="shield-check" size={16} /> {t("net-card-remote-access")}</h2>
             </div>
 
             {#if appAccess}
@@ -1381,7 +1381,7 @@
   {/snippet}
 </Dialog>
 
-<Dialog bind:open={wolSendOpen} title="Wake another machine" dismissible={!hardwareBusy}>
+<Dialog bind:open={wolSendOpen} title={t("net-wake-another-machine")} dismissible={!hardwareBusy}>
   <form onsubmit={(e) => { e.preventDefault(); void sendWolPacket(); }}>
     <TextField label="MAC address" placeholder="00:11:22:33:44:55" bind:value={wolMac} autocomplete="off" />
     {#if wolError}<p class="error" role="alert">{wolError}</p>{/if}

@@ -989,7 +989,7 @@
         <div class="card">
           <div class="card-head-row">
             <span class="card-kicker">MEMBER DISKS ({i.members.length})</span>
-            <span class="kicker-meta">Select a drive for SMART</span>
+            <span class="kicker-meta">{t("pools-select-drive-smart")}</span>
           </div>
           <div class="disk-strip">
             {#each i.members as m (m.records_guid)}

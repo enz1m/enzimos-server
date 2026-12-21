@@ -516,7 +516,7 @@
 </script>
 
 {#if mode === "store"}
-  <PageHeader title={t("apps-store")} description="Browse curated self-hosted apps ready to run on your server.">
+  <PageHeader title={t("apps-store")} description={t("apps-store-description")}>
     {#snippet actions()}
       <Button icon="package" onclick={() => onnavigate?.("apps")}>
         {t("apps-installed", { count: apps.installed.length })}
@@ -725,7 +725,7 @@
               <p class="empty-title">{t("apps-none-installed")}</p>
               <p class="meta">{t("apps-none-installed-hint")}</p>
               <Button variant="primary" icon="sparkles" onclick={() => onnavigate?.("app-store")}>
-                Browse App Store
+                {t("apps-browse-store")}
               </Button>
             </div>
           {:else if filteredInstalled.length === 0}
@@ -1175,7 +1175,7 @@
           <div class="empty-detail">
             <Icon name="package" size={32} />
             <p class="empty-title">Select an installed app</p>
-            <p class="meta">Choose an app from the list to inspect its health, metrics, logs, and settings.</p>
+            <p class="meta">{t("apps-choose-app-hint")}</p>
           </div>
         {/if}
       </section>

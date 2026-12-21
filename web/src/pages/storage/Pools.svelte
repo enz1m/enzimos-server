@@ -985,7 +985,7 @@
           <div class="rail-section-label">UNASSIGNED {empty.length === 1 ? "DISK" : `DISKS (${empty.length})`}</div>
           <div class="free-card">
             <div class="free-card-top">
-              <strong>{empty.length === 1 ? (firstFree.disk.model || firstFree.disk.name) : `${empty.length} free disks ready`}</strong>
+              <strong>{empty.length === 1 ? (firstFree.disk.model || firstFree.disk.name) : t("pools-free-disks-ready", { count: empty.length })}</strong>
               <Badge tone="accent">{bytes(freeTotal)} Free</Badge>
             </div>
             <div class="free-card-sub">
@@ -1291,7 +1291,7 @@
           <div class="card">
             <div class="card-head-row">
               <span class="card-kicker">MEMBER DISKS ({classicMemberDisks.length})</span>
-              <span class="kicker-meta">Select a drive for SMART</span>
+              <span class="kicker-meta">{t("pools-select-drive-smart")}</span>
             </div>
             <div class="disk-strip">
               {#each classicMemberDisks as entry (entry.id)}

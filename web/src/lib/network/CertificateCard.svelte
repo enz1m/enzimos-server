@@ -124,7 +124,7 @@
 
 <section class="rail-card" aria-label="Certificate and DDNS">
   <div class="card-head">
-    <h3 class="card-title"><Icon name="lock" size={15} /> Certificate &amp; DDNS</h3>
+    <h3 class="card-title"><Icon name="lock" size={15} /> {t("net-card-cert-ddns")}</h3>
     <Badge tone={summary.tone}>{summary.badge}</Badge>
   </div>
   <div class="domain">{summary.domain}</div>

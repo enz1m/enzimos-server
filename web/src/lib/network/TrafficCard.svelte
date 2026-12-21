@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "../i18n";
   // Live network throughput (SSE) + 24-hour RX/TX history from /api/v1/history.
   import { onMount } from "svelte";
   import { request } from "../api/client";
@@ -46,7 +47,7 @@
 
 <section class="rail-card" aria-label="Live Traffic">
   <div class="card-head">
-    <h3 class="card-title"><Icon name="arrow-right-left" size={15} /> Live Traffic</h3>
+    <h3 class="card-title"><Icon name="arrow-right-left" size={15} /> {t("net-card-live-traffic")}</h3>
     <span class="period">24h</span>
   </div>
   <div class="rates">

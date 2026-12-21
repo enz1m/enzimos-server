@@ -90,10 +90,10 @@
 
 <section class="feed-card" aria-label="App access">
   <div class="card-head">
-    <h2 class="card-title"><Icon name="globe" size={16} /> Who can open your apps?</h2>
+    <h2 class="card-title"><Icon name="globe" size={16} /> {t("net-card-app-access")}</h2>
     <div class="head-actions">
       {#if current && !current.domain && onconfigurecert}
-        <Button variant="ghost" onclick={onconfigurecert}>Set up HTTPS</Button>
+        <Button variant="ghost" onclick={onconfigurecert}>{t("net-setup-https")}</Button>
       {/if}
     </div>
   </div>

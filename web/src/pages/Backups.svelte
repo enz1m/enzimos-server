@@ -600,7 +600,7 @@
             {#if selectedDay && selectedDay.entries.length}
               {selectedDay.totalPoints} recovery {selectedDay.totalPoints === 1 ? "point" : "points"} saved
             {:else}
-              No recorded recovery points
+              {t("backups-no-recovery-points")}
             {/if}
           </div>
         </div>
@@ -618,7 +618,7 @@
         <p class="empty-state">Loading backup history…</p>
       {:else if !selectedDay || selectedDay.entries.length === 0}
         <div class="empty-state">
-          <p>No snapshots or backup archives were recorded on this day.</p>
+          <p>{t("backups-no-day-records")}</p>
           {#if timeline.some((d) => d.totalPoints > 0)}
             <Button
               onclick={() => {
