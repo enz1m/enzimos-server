@@ -352,6 +352,22 @@
     controlOpen = true;
   }
 
+  function displayVersion(version: string, id: string): string {
+    const v = version.trim();
+    if (/^[0-9a-f]{10,}$/i.test(v)) {
+      const cat = apps?.catalogue.find((c) => c.id === id)?.version?.trim();
+      if (cat && !/^[0-9a-f]{10,}$/i.test(cat)) return cat;
+      return v.slice(0, 7);
+    }
+    return v;
+  }
+
+  function formatVersionBadge(version: string, id: string): string {
+    const v = displayVersion(version, id);
+    if (!v) return "";
+    return /^v/i.test(v) || /^[0-9a-f]{7}$/i.test(v) ? v : `v${v}`;
+  }
+
   async function copyUrl(url: string) {
     try {
       await navigator.clipboard.writeText(url);
@@ -759,7 +775,7 @@
                       <span class="status-dot status-{app.status}" aria-hidden="true"></span>
                     </div>
                     <span class="row-meta">
-                      {app.version}{#if liveUsage} · {liveUsage}{/if}
+                      {displayVersion(app.version, app.id)}{#if liveUsage} · {liveUsage}{/if}
                     </span>
                     <div class="row-badges">
                       <Badge tone={statusTone[app.status as keyof typeof statusTone] ?? "neutral"}>
@@ -791,7 +807,7 @@
                     {t(`apps-status-${selected.status}`)}
                   </Badge>
                 </div>
-                <p class="meta">v{selected.version} · {selected.dataset}</p>
+                <p class="meta">{formatVersionBadge(selected.version, selected.id)} · {selected.dataset}</p>
               </div>
             </div>
             <div class="detail-actions">
