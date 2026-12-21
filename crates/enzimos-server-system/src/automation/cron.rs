@@ -210,4 +210,51 @@ mod tests {
             assert_eq!(s.occurrence(at(t)).is_some(), yes);
         }
     }
+
+    #[test]
+    fn shared_validation_vectors() {
+        // Keep in sync with web/tests/cron.test.mjs.
+        for expr in [
+            "* * * * *",
+            "0 2 * * *",
+            "*/15 0-23/2 1,15 1-12 0-7",
+            "0 */24 * * *",
+            "*/60 * * * *",
+            "0 0 */31 */12 */8",
+            "5-15/5 0 * * 7",
+            "0 3 1-31/10 * 1,3,5",
+        ] {
+            assert!(
+                Schedule::parse(expr, "UTC").is_some(),
+                "expected valid: {expr}"
+            );
+        }
+        for expr in [
+            "not a cron",
+            "* * * *",
+            "* * * * * *",
+            "* * * * * bash",
+            "*/0 * * * *",
+            "*/61 * * * *",
+            "0 */25 * * *",
+            "0 0 */32 * *",
+            "0 0 * */13 *",
+            "0 0 * * */9",
+            "5/10 * * * *",
+            "0 2/4 * * *",
+            "1,,3 * * * *",
+            "0 24 * * *",
+            "0 0 0 * *",
+            "0 0 * * 8",
+            "5-2 * * * *",
+            "1-5/2/3 * * * *",
+            "1-2-3 * * * *",
+            "* * * * *\n",
+        ] {
+            assert!(
+                Schedule::parse(expr, "UTC").is_none(),
+                "expected invalid: {expr:?}"
+            );
+        }
+    }
 }

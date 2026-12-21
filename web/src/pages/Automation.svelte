@@ -2,6 +2,8 @@
   import { t } from "../lib/i18n";
   import { onMount } from "svelte";
   import { api } from "../lib/api/client";
+  import { validateCron } from "../lib/automation/cron";
+  import { describe } from "../lib/errors";
   import { browserTimeZones, zoneLabel } from "../lib/timezones";
   import { Badge, Button, PageHeader, Row, Section } from "../lib/ui";
   import Terminal from "./Terminal.svelte";
@@ -33,6 +35,7 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
   let root = $derived(draft.mode === "root");
   let timeZones = $derived([...new Set([library.zone, draft.zone, ...browserTimeZones()].filter(Boolean))].sort((a, b) => a.localeCompare(b)));
   let changed = $derived(!saved || JSON.stringify(draft) !== JSON.stringify(saved.draft));
+  let cronError = $derived(validateCron(draft.cron));
   let needsCode = $derived(pending === "terminal-open" ? terminalMode === "root" : root && ["run","arm"].includes(pending));
 
   function select(s?: Script) {
@@ -77,7 +80,7 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
       else if (action === "delete") {select(); await refresh();}
       else if (action === "run" || action === "stop") await history();
       else await refresh(res.selected);
-    } catch (e) { pending = ""; error = e instanceof Error ? e.message : t("ui-automation-request-failed"); }
+    } catch (e) { pending = ""; error = describe(e) || t("ui-automation-request-failed"); }
     finally { code = ""; busy = false; }
   }
   async function review(action:string) {
@@ -147,7 +150,7 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
     {#if draft.source === preview}<strong>{t("ui-automation-preview-only-no-files-copied-set")}</strong>{/if}
     <label>{t("ui-automation-bash-source")}<textarea rows="9" spellcheck="false" bind:value={draft.source}></textarea></label>
     <div class="buttons">
-      <label>{t("ui-automation-cron-schedule-optional")}<input placeholder="0 2 * * *" bind:value={draft.cron} /></label>
+      <label>{t("ui-automation-cron-schedule-optional")}<input placeholder="0 2 * * *" bind:value={draft.cron} aria-invalid={!!cronError} />{#if cronError}<small class="field-error" role="alert">{cronError}</small>{/if}</label>
       <label>{t("ui-automation-time-zone")}<select bind:value={draft.zone}>{#each timeZones as z (z)}<option value={z}>{zoneLabel(z)}</option>{/each}</select></label>
     </div>
     {#if saved && !changed && draft.cron}
@@ -155,7 +158,7 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
     {/if}
     <small>{t("ui-automation-minute-hour-day-of-month-month")}</small>
     <div class="buttons">
-      <Button variant="primary" disabled={!changed || !draft.name.trim() || !draft.source.trim()} onclick={() => act("save")}>{t("ui-automation-save")}</Button>
+      <Button variant="primary" disabled={!changed || !draft.name.trim() || !draft.source.trim() || !!cronError} onclick={() => act("save")}>{t("ui-automation-save")}</Button>
       <Button disabled={changed || (root && !library.enabled)} onclick={() => review("run")}>{t("ui-automation-run-once-2")}</Button>
       {#if saved?.armed}<Button onclick={() => act("disarm")}>{t("ui-automation-disarm")}</Button>{:else}<Button disabled={changed || !draft.cron || (root && !library.enabled)} onclick={() => review("arm")}>{t("ui-automation-arm-schedule-2")}</Button>{/if}
       {#if saved}<Button variant="ghost" onclick={() => review("delete")}>{t("ui-automation-delete")}</Button>{/if}
@@ -185,6 +188,7 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
   input,textarea,select {font:inherit;color:var(--enz-text);background:var(--enz-field);border:1px solid var(--enz-field-border);border-radius:var(--enz-shape-field);padding:8px}
   pre,textarea {font:14px/1.5 monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:24rem;overflow:auto}
   small {color:var(--enz-text-muted)}
-  [role=alert] {color:var(--enz-error)}
+  [role=alert], .field-error {color:var(--enz-error)}
+  input[aria-invalid="true"] {border-color:var(--enz-error)}
   summary {cursor:pointer}
 </style>
