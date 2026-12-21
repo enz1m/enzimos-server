@@ -26,6 +26,7 @@
     folderLayout,
     sourceRefusal,
     actionLabel,
+    allMembersCurrent,
     ensure,
     labels,
     nameOf,
@@ -865,7 +866,11 @@
           <strong>{t("ui-smart-pool-changes-are-blocked-for")} {name}.</strong>
           <span>
             {#if (action === "add" || action === "replace") && missing.length === 1 && i?.areas.some((a) => a.preset === "superSafe")}{t("ui-smart-pool-still-read-only-one-more-disk")} {/if}
-            {r.reason} {r.prerequisite}
+            {#if action === "adjudicate" && allMembersCurrent(pool)}
+              {t("smart-reconnected-hint")}
+            {:else}
+              {r.reason} {r.prerequisite}
+            {/if}
           </span>
           {#if readable.length}<span class="banner-meta">{t("ui-smart-pool-can-open-locally")} {readable.join(", ")}</span>{/if}
           {#if needsRestart}
@@ -874,7 +879,7 @@
         </div>
         <div class="callout-actions">
           <Button size="md" variant="primary" disabled={!enabled || layoutSubmitting} onclick={() => action === "resume-cache-replace" ? replaceCache() : begin(action)}>
-            {action === "resume-cache-replace" ? t("ui-smart-pool-resume-cache-replacement") : action === "adjudicate" ? t("ui-smart-pool-review-surviving-disks") : actionLabel(action, pool)}
+            {action === "resume-cache-replace" ? t("ui-smart-pool-resume-cache-replacement") : action === "adjudicate" ? t(allMembersCurrent(pool) ? "smart-reconnected-review" : "ui-smart-pool-review-surviving-disks") : actionLabel(action, pool)}
           </Button>
           {#if action === "resume-cache-replace" && pool.canAbortCacheReplacement}
             <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => replaceCache(undefined, undefined, true)}>{t("ui-smart-pool-cancel-replacement-and-restore-original-cache")}</Button>

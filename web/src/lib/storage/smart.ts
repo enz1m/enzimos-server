@@ -289,6 +289,9 @@ export function ready(p: Pool) {
   const verified = d.expected.filter((x) => ["current", "prepared"].includes(x.state)).map((x) => x.expected.records_guid);
   return verified.length > 0 && same(verified, d.verified) && same(choice.keep, verified);
 }
+export function allMembersCurrent(p: Pool) {
+  return ready(p) && p.decision!.expected.every(member => member.state === "current");
+}
 export function status(raw: unknown): Status {
   const s = raw as Status;
   ensure(Array.isArray(s.pools));

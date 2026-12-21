@@ -13,6 +13,7 @@
     protectedSlices,
     sourceRefusal,
     actionLabel,
+    allMembersCurrent,
     affected,
     eligible,
     ensure,
@@ -65,7 +66,8 @@
     repair = p?.repair,
     recover = p?.recovery.action === kind;
   const alertId = $props.id();
-  const title = labels[kind] + (p ? " · " + (f?.name ?? nameOf(p)) : "");
+  const reconnected = kind === "adjudicate" && p && allMembersCurrent(p);
+  const title = (reconnected ? t("smart-reconnected-review") : labels[kind]) + (p ? " · " + (f?.name ?? nameOf(p)) : "");
   const validName = /^[a-z][a-z0-9_-]{0,31}$/;
   let open = $state(true),
     error = $state(""),
@@ -492,7 +494,7 @@
     {#if invalid}<p class="danger" role="alert" id={alertId}>
         This change is blocked. The pool, accounts or disks changed. Close this dialog and check again.
       </p>{/if}
-    {#if recover && p}<p class="warning">{p.recovery.reason} {p.recovery.prerequisite} {p.recovery.effect}</p>{/if}
+    {#if recover && p && !reconnected}<p class="warning">{p.recovery.reason} {p.recovery.prerequisite} {p.recovery.effect}</p>{/if}
     {#if kind === "adjudicate" && d?.review}
       <strong>{button} of {d.review.confirm}?</strong>
       <p title={d.revision.digest}>Generation {d.revision.generation} · {d.revision.digest.slice(0, 12)}</p>
@@ -505,7 +507,11 @@
         </div>
       {/each}
       {#each d.retired as m}<p>Previously retired · {[m.disk.model, m.disk.serial, m.disk.id === `serial-${m.disk.serial}` || m.disk.id === m.disk.serial ? "" : m.disk.id].filter(Boolean).join(" · ")}</p>{/each}
-      <p>Disks left out won’t rejoin when plugged back in. Some folders may be unavailable. This won’t rebuild files.</p>
+      {#if reconnected}
+        <p>{t("smart-reconnected-hint")}</p>
+      {:else}
+        <p>Disks left out won’t rejoin when plugged back in. Some folders may be unavailable. This won’t rebuild files.</p>
+      {/if}
       <p>Folders affected · {d.affected?.join(", ") || (d.affected ? "None identified" : "Unknown")}</p>
     {/if}
     {#if kind === "discard-fast"}<p class="danger">

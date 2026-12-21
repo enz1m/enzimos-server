@@ -82,6 +82,7 @@ test("charge each Extend once, require every leg", () => {
   steps.shift();
   assert.throws(check);
 });
+import { allMembersCurrent } from "../src/lib/storage/smart.ts";
 test("a stale connected member is excluded, offline and exact review required", () => {
   const d = {
     expected: members.map((expected) => ({ expected, state: expected.records_guid === "c" ? "stale" : "current" })),
@@ -91,6 +92,11 @@ test("a stale connected member is excluded, offline and exact review required", 
     review: { pool: "photos", requiresOffline: true, keep: ["a", "b"], kind: "smart-pool-adjudicate", confirm: "photos" },
   };
   assert.ok(ready({ ...pool, decision: d }));
+  assert.ok(!allMembersCurrent({ ...pool, decision: d }));
+  const current = { ...d, expected: d.expected.slice(0, 2) };
+  assert.ok(allMembersCurrent({ ...pool, decision: current }));
+  assert.ok(!allMembersCurrent({ ...pool, decision: { ...current, offlineReady: false } }));
+  assert.ok(!allMembersCurrent({ ...pool, decision: { ...current, review: { ...d.review, keep: ["a"] } } }));
   assert.ok(!ready({ ...pool, decision: { ...d, offlineReady: false } }));
   assert.ok(!ready({ ...pool, decision: { ...d, verified: ["a", "b", "c"] } }));
 });
