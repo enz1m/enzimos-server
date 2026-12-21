@@ -457,6 +457,8 @@
     display: flex;
     flex-direction: column;
     flex: 1;
+    min-width: 0;
+    max-width: 100%;
     min-height: 0;
     height: 100%;
   }
@@ -477,6 +479,8 @@
   .list-pane {
     display: flex;
     flex-direction: column;
+    min-width: 0;
+    max-width: 100%;
     min-height: 0;
     border-right: 1px solid var(--enz-border);
     background: var(--enz-background);
@@ -864,7 +868,21 @@
 
   @media (max-width: 820px) {
     .split {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .list-head {
+      flex-wrap: wrap;
+      padding: var(--enz-space-6) var(--enz-space-5) var(--enz-space-4);
+    }
+    .list-controls,
+    .pane-notice {
+      padding-left: var(--enz-space-5);
+      padding-right: var(--enz-space-5);
+    }
+    .list-pane :global(.vm-card),
+    .list-pane :global(.host-resources) {
+      min-width: 0;
+      max-width: 100%;
     }
     .split:not(.mobile-detail) .inspector {
       display: none;
