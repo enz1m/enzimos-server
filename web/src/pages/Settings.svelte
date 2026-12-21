@@ -404,7 +404,7 @@
     loadAgentsFn().then((list) => (agents = list)).catch(() => {});
     loadHost().then((h) => (host = h)).catch(() => {});
     loadStorage().then((s) => (storage = s)).catch(() => {});
-    api.smartPools().then((raw) => { smartPoolNames = parseSmartPools(raw).pools.map((p) => p.pool); }).catch(() => {});
+    api.smartPools().then((raw) => { smartPoolNames = parseSmartPools(raw).pools.map((p) => p.inventory?.name ?? p.decision?.review?.confirm ?? p.pool); }).catch(() => {});
     load()
       .then((s) => {
         settings = s;
