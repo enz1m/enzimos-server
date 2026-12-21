@@ -4014,3 +4014,5 @@ backups-limit-invalid = Enter 0 or a whole number up to 1,000,000 KiB/s.
 backups-password-hint = Use at least 12 characters. Repeat it below when creating a new repository.
 backups-password-short = Repository password must be at least 12 characters.
 backups-password-mismatch = Passwords do not match.
+plan-power-vms-restart = These virtual machines will stop (check autostart if they should start again): { $vms }
+plan-power-vms-shutdown = These virtual machines stop: { $vms }

@@ -70,8 +70,8 @@ impl Query for Disks {
                 continue;
             }
             let name = device["name"].as_str().unwrap_or_default();
-            // Loop, RAM and optical devices are not storage people manage here.
-            if name.starts_with("loop") || name.starts_with("zram") || name.starts_with("sr") {
+            // Loop, RAM, optical, and ZFS zvol devices are not physical drives.
+            if is_virtual_block_device(name) {
                 continue;
             }
             // smartctl's exit status is a bit mask of findings; its JSON is
@@ -337,5 +337,28 @@ mod tests {
                          "size": 64023257088u64, "rota": false, "tran": "usb"});
         let d = disk(&dev, &Value::Null);
         assert_eq!((d.health, d.id.as_str()), (DiskHealth::Unknown, "name-sdb"));
+    }
+}
+
+pub(crate) fn is_virtual_block_device(name: &str) -> bool {
+    ["loop", "zram", "sr", "ram", "zd"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
+#[cfg(test)]
+mod virtual_disk_filter_tests {
+    use super::is_virtual_block_device;
+
+    #[test]
+    fn excludes_zvols_and_virtual_devices_but_keeps_physical_drives() {
+        assert!(is_virtual_block_device("zd0"));
+        assert!(is_virtual_block_device("zd16"));
+        assert!(is_virtual_block_device("loop0"));
+        assert!(is_virtual_block_device("zram0"));
+        assert!(is_virtual_block_device("sr0"));
+        assert!(!is_virtual_block_device("sda"));
+        assert!(!is_virtual_block_device("vda"));
+        assert!(!is_virtual_block_device("nvme0n1"));
     }
 }

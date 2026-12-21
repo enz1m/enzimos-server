@@ -126,10 +126,7 @@ fn validate_disk_id(id: &str) -> Result<()> {
     if id.is_empty()
         || id.len() > 200
         || id.chars().any(|c| {
-            c == '/'
-                || c.is_control()
-                || c.is_whitespace()
-                || matches!(c, '*' | '?' | '[' | ']')
+            c == '/' || c.is_control() || c.is_whitespace() || matches!(c, '*' | '?' | '[' | ']')
         })
     {
         return Err(Error::bad_request("request-invalid", "not a disk id"));
@@ -836,8 +833,7 @@ pub fn assess_smart_pool_with_name(
         && !matches!(
             record_state,
             Some("locked" | "fenced" | "needsReplay" | "needsDecision")
-        )
-    {
+        ) {
         Some(
             mirrors.clone().any(|m| m["rebuilding"] == true)
                 || parity_sets.clone().any(|p| p["rebuilding"] == true)
@@ -2078,5 +2074,55 @@ mod automation_failure_notify_tests {
             tracker.observe("s1", "nightly", 1, Some("r8"), Some("exit 1"), 9_200),
             Some(AutomationAlert::Notify(NotificationLevel::Warning, _, _))
         ));
+    }
+}
+
+const ACTIVE_BOOT: &str = "power.active_boot";
+
+fn unclean_shutdown(previous: Option<&str>, current: &str) -> bool {
+    previous.is_some_and(|id| id != current)
+}
+
+/// A service restart within the same boot is not a power failure.
+pub async fn check_unclean_shutdown(state: &AppState) {
+    let Ok(id) = tokio::fs::read_to_string("/proc/sys/kernel/random/boot_id").await else {
+        return;
+    };
+    let result = state
+        .store
+        .run(move |conn| {
+            let previous = store::setting(conn, ACTIVE_BOOT)?;
+            store::set_setting(conn, ACTIVE_BOOT, Some(id.trim()))?;
+            Ok(unclean_shutdown(previous.as_deref(), id.trim()))
+        })
+        .await;
+    if matches!(result, Ok(true)) {
+        let _ = notify_about(
+            state,
+            "system",
+            NotificationLevel::Warning,
+            "The server recovered from an unclean shutdown".into(),
+            "Check your pools, apps, and virtual machines after the unexpected restart.".into(),
+        )
+        .await;
+    }
+}
+
+pub async fn mark_clean_shutdown(state: &AppState) {
+    let _ = state
+        .store
+        .run(|conn| store::set_setting(conn, ACTIVE_BOOT, None))
+        .await;
+}
+
+#[cfg(test)]
+mod unclean_shutdown_tests {
+    use super::unclean_shutdown;
+
+    #[test]
+    fn flags_only_a_different_unfinished_boot() {
+        assert!(!unclean_shutdown(None, "new"));
+        assert!(!unclean_shutdown(Some("new"), "new"));
+        assert!(unclean_shutdown(Some("old"), "new"));
     }
 }

@@ -478,9 +478,7 @@ pub fn passive() -> Vec<enzimos_server_protocol::Disk> {
         .filter(|d| d["type"] == "disk")
         .filter(|d| {
             let name = d["name"].as_str().unwrap_or_default();
-            !["loop", "zram", "sr", "ram"]
-                .iter()
-                .any(|p| name.starts_with(p))
+            !crate::query::is_virtual_block_device(name)
         })
         .map(|d| crate::query::disk(d, &Value::Null))
         .collect()
@@ -529,11 +527,7 @@ pub(crate) fn gather_with(
         .flatten()
         .map(Block::from_lsblk)
         .filter(|b| b.kind == "disk")
-        .filter(|b| {
-            !["loop", "zram", "sr", "ram"]
-                .iter()
-                .any(|p| b.name.starts_with(p))
-        })
+        .filter(|b| !crate::query::is_virtual_block_device(&b.name))
         .collect();
     let mut context = Context {
         managed: managed.clone(),

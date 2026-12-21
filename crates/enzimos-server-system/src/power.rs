@@ -33,10 +33,12 @@ impl Provider for SystemPower {
             .into_iter()
             .map(|(i, _)| i.name)
             .collect();
+        let vms = running_vm_names();
         Ok(json!({
             "action": action,
             "power": action,
             "apps": apps,
+            "vms": vms,
             "stepIds": [format!("power-{action}")],
         }))
     }
@@ -172,6 +174,29 @@ impl Query for LogsQuery {
     }
 }
 
+fn parse_running_vms(output: &str) -> Vec<String> {
+    output
+        .lines()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+fn running_vm_names() -> Vec<String> {
+    let Ok(out) = Command::new("timeout")
+        .args(["5s", "virsh"])
+        .args(["-c", "qemu:///system", "list", "--name", "--state-running"])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    parse_running_vms(&String::from_utf8_lossy(&out.stdout))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,5 +207,14 @@ mod tests {
         let shares = journal_args("shares").unwrap();
         assert_eq!(&shares[..2], ["-u", "smb.service"]);
         assert!(journal_args("../etc").is_none());
+    }
+
+    #[test]
+    fn power_warning_lists_running_guests() {
+        assert_eq!(
+            super::parse_running_vms("first\nsecond\n\n"),
+            ["first", "second"]
+        );
+        assert!(super::parse_running_vms("\n").is_empty());
     }
 }

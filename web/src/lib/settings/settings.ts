@@ -48,7 +48,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingSearchEntry[] = [
   { id: "config-backup", tab: "backup", anchor: "setting-backup", titleKey: "config-backup", keywords: ["backup", "restore", "export", "encrypted", "passphrase"] },
   { id: "cloud-backup", tab: "backup", anchor: "setting-backup", titleKey: "settings-cloud-backup-disclosure", keywords: ["cloud", "s3", "backblaze", "b2", "rclone", "offsite"], expand: "cloud" },
   { id: "logs-diagnostics", tab: "backup", anchor: "setting-backup", titleKey: "settings-logs", keywords: ["logs", "diagnostics", "journal", "support", "bundle", "debug"] },
-  { id: "power-actions", tab: "backup", anchor: "setting-power-actions", titleKey: "settings-power-actions", keywords: ["restart", "reboot", "shutdown", "power off"] },
+  { id: "power-actions", tab: "power", anchor: "setting-power-actions", titleKey: "settings-power-actions", keywords: ["restart", "reboot", "shutdown", "power off"] },
   { id: "factory-reset", tab: "backup", anchor: "setting-factory-reset", titleKey: "settings-factory-reset", keywords: ["factory", "reset", "wipe", "erase", "defaults", "danger"], armReset: true },
 ];
 

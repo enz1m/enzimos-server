@@ -1088,6 +1088,32 @@
             />
           </div>
 
+          <div id="setting-power-actions" class:highlight={highlightedAnchor === "setting-power-actions"}>
+            <Section title={t("settings-power-actions")}>
+              <Row icon="refresh-cw" title={t("settings-power-actions-row")} subtitle={t("settings-power-actions-hint")}>
+                {#snippet trailing()}
+                  <Button
+                    onclick={() => {
+                      powerAction = "restart";
+                      powerOpen = true;
+                    }}
+                  >
+                    {t("settings-restart-button")}
+                  </Button>
+                  <Button
+                    variant="destructive"
+                    onclick={() => {
+                      powerAction = "shutdown";
+                      powerOpen = true;
+                    }}
+                  >
+                    {t("settings-shutdown-button")}
+                  </Button>
+                {/snippet}
+              </Row>
+            </Section>
+          </div>
+
           <div id="setting-smart" class:highlight={highlightedAnchor === "setting-smart"}>
             <DiskChecks {...diskChecks} />
 
@@ -1173,31 +1199,6 @@
             {/if}
           </div>
 
-          <div id="setting-power-actions" class:highlight={highlightedAnchor === "setting-power-actions"}>
-            <Section title={t("settings-power-actions")}>
-              <Row icon="refresh-cw" title={t("settings-power-actions-row")} subtitle={t("settings-power-actions-hint")}>
-                {#snippet trailing()}
-                  <Button
-                    onclick={() => {
-                      powerAction = "restart";
-                      powerOpen = true;
-                    }}
-                  >
-                    {t("settings-restart-button")}
-                  </Button>
-                  <Button
-                    variant="destructive"
-                    onclick={() => {
-                      powerAction = "shutdown";
-                      powerOpen = true;
-                    }}
-                  >
-                    {t("settings-shutdown-button")}
-                  </Button>
-                {/snippet}
-              </Row>
-            </Section>
-          </div>
 
           <div
             id="setting-factory-reset"

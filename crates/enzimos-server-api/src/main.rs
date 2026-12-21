@@ -170,16 +170,20 @@ async fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
+        enzimos_server_api::dashboard::check_unclean_shutdown(&state).await;
         enzimos_server_api::dashboard::spawn_background(state.clone());
         enzimos_server_api::spawn_setup_guard(state.clone());
         enzimos_server_api::updates::spawn(state.clone());
         enzimos_server_api::apps::spawn(state.clone());
-        let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
+        let app = router(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
         return match axum::serve(listener, app)
             .with_graceful_shutdown(shutdown_signal())
             .await
         {
-            Ok(()) => ExitCode::SUCCESS,
+            Ok(()) => {
+                enzimos_server_api::dashboard::mark_clean_shutdown(&state).await;
+                ExitCode::SUCCESS
+            }
             Err(e) => {
                 eprintln!("server stopped: {e}");
                 ExitCode::FAILURE
@@ -325,6 +329,7 @@ async fn main() -> ExitCode {
         }
     };
     tracing::info!(address = %args.listen, devices = %args.device_listen, "listening");
+    enzimos_server_api::dashboard::check_unclean_shutdown(&state).await;
     enzimos_server_api::dashboard::spawn_background(state.clone());
     enzimos_server_api::spawn_setup_guard(state.clone());
     enzimos_server_api::updates::spawn(state.clone());
@@ -335,8 +340,14 @@ async fn main() -> ExitCode {
         router(state.clone()),
         shutdown_signal(),
     ));
-    enzimos_server_api::serve::serve(listener, https.browser, router(state), shutdown_signal())
-        .await;
+    enzimos_server_api::serve::serve(
+        listener,
+        https.browser,
+        router(state.clone()),
+        shutdown_signal(),
+    )
+    .await;
+    enzimos_server_api::dashboard::mark_clean_shutdown(&state).await;
     ExitCode::SUCCESS
 }
 
