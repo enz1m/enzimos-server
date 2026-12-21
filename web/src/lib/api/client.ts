@@ -544,3 +544,50 @@ export type Sensor = {
   value: number; unit: string; warning: number | null; critical: number | null;
   level: "ok" | "warning" | "critical";
 };
+
+import type { AiBenchmarkRequest } from "./generated/AiBenchmarkRequest";
+import type { AiBenchmarkResult } from "./generated/AiBenchmarkResult";
+import type { AiLanKeyCreated } from "./generated/AiLanKeyCreated";
+import type { AiOverview } from "./generated/AiOverview";
+import type { AiSettingsUpdate } from "./generated/AiSettingsUpdate";
+
+export const aiApi = {
+  overview: () => request<AiOverview>("GET", "/ai/overview"),
+  updateSettings: (body: AiSettingsUpdate) => request<AiOverview>("PUT", "/ai/settings", body),
+  startDownload: (id: string) => request<AiOverview>("POST", `/ai/models/${encodeURIComponent(id)}/download`, {}),
+  cancelDownload: (id: string) => request<AiOverview>("DELETE", `/ai/models/${encodeURIComponent(id)}/download`),
+  removeModel: (id: string) => request<AiOverview>("DELETE", `/ai/models/${encodeURIComponent(id)}`),
+  importPath: (path: string, title?: string) => request<AiOverview>("POST", "/ai/models/import", { path, title }),
+  setDeviceAccess: (id: string, allowed: boolean) =>
+    request<AiOverview>("PUT", `/ai/devices/${encodeURIComponent(id)}`, { allowed }),
+  generateLanKey: () => request<AiLanKeyCreated>("POST", "/ai/lan-key", {}),
+  toggleLanAccess: (enabled: boolean) => request<AiOverview>("PUT", "/ai/lan-key", { enabled }),
+  revokeLanKey: () => request<AiOverview>("DELETE", "/ai/lan-key"),
+  runBenchmark: (req: AiBenchmarkRequest = {}) => request<AiBenchmarkResult>("POST", "/ai/benchmark", req),
+};
+
+export function uploadGgufModel(file: File, onprogress: (sent: number, total: number) => void): Promise<AiOverview> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/v1/ai/models/import");
+    xhr.setRequestHeader("X-CSRF-Token", csrfToken);
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.setRequestHeader("X-Model-Filename", file.name);
+    xhr.upload.onprogress = (e) => onprogress(e.loaded, e.lengthComputable ? e.total : file.size);
+    xhr.onerror = () => reject(new ApiFailure(0, "unreachable", "network error"));
+    xhr.onload = () => {
+      let body: unknown = null;
+      try {
+        body = JSON.parse(xhr.responseText);
+      } catch {
+        // Ignore parse failures.
+      }
+      if (xhr.status >= 200 && xhr.status < 300) resolve(body as AiOverview);
+      else {
+        const error = (body ?? { code: "http-error", message: xhr.statusText }) as ApiError;
+        reject(new ApiFailure(xhr.status, error.code, error.message));
+      }
+    };
+    xhr.send(file);
+  });
+}

@@ -10,7 +10,7 @@ use enzimos_server_api::tls::{Identity, Pki, Renewal};
 use enzimos_server_api::{AppState, Config, router};
 
 const USAGE: &str = "usage: enzimos-server-api [--listen ADDR:PORT] [--device-listen ADDR:PORT] [--redirect-listen ADDR:PORT] \
-[--ui-dir DIR] [--state-dir DIR] [--console-dir DIR] [--backup-dir DIR] [--ai-socket PATH] [--app-ai-listen ADDR:PORT] [--plain-http]";
+[--ui-dir DIR] [--state-dir DIR] [--console-dir DIR] [--backup-dir DIR] [--ai-socket PATH] [--ai-config PATH] [--ai-models-dir DIR] [--app-ai-listen ADDR:PORT] [--plain-http]";
 
 /// How often the HTTPS certificate is checked for renewal.
 const RENEW_CHECK: Duration = Duration::from_secs(60 * 60);
@@ -39,6 +39,10 @@ fn parse_args() -> Result<Args, String> {
             console_dir: None,
             backup_dir: Some(PathBuf::from("/srv/backups")),
             ai_socket: Some(PathBuf::from("/run/enzimos-server-ai/api.sock")),
+            ai_config: Some(PathBuf::from(
+                "/var/lib/enzimos-server-ai/config/enzimos/inference.json",
+            )),
+            ai_models_dir: Some(PathBuf::from("/var/lib/enzimos-server-ai/data/models")),
         },
     };
     let mut it = std::env::args().skip(1);
@@ -63,6 +67,8 @@ fn parse_args() -> Result<Args, String> {
             "--console-dir" => args.config.console_dir = Some(value()?.into()),
             "--backup-dir" => args.config.backup_dir = Some(value()?.into()),
             "--ai-socket" => args.config.ai_socket = Some(value()?.into()),
+            "--ai-config" => args.config.ai_config = Some(value()?.into()),
+            "--ai-models-dir" => args.config.ai_models_dir = Some(value()?.into()),
             "--app-ai-listen" => {
                 args.app_ai = Some(
                     value()?

@@ -9,6 +9,7 @@ ConditionPathExists=/var/lib/enzimos-server-ai/config/enzimos/inference.json
 Type=simple
 User=enzimos-ai
 Group=enzimos-ai
+SupplementaryGroups=enzimos-ai-models
 Environment=HOME=/var/lib/enzimos-server-ai
 Environment=XDG_CONFIG_HOME=/var/lib/enzimos-server-ai/config
 Environment=XDG_DATA_HOME=/var/lib/enzimos-server-ai/data
@@ -18,7 +19,7 @@ ExecStart=/usr/bin/enzimos-inference --config /var/lib/enzimos-server-ai/config/
 RuntimeDirectory=enzimos-server-ai/private
 RuntimeDirectoryMode=0700
 StateDirectory=enzimos-server-ai
-StateDirectoryMode=0700
+StateDirectoryMode=0711
 UMask=0077
 Nice=10
 MemorySwapMax=0

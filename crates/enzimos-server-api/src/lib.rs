@@ -2,6 +2,7 @@
 
 pub mod accounts;
 pub mod ai;
+pub mod ai_hardware;
 pub mod alerts;
 pub mod app_names;
 pub mod apps;
@@ -81,6 +82,10 @@ pub struct Config {
     pub backup_dir: Option<PathBuf>,
     /// The inference service's socket for paired devices' AI requests.
     pub ai_socket: Option<PathBuf>,
+    /// Legacy CLI option. Only the inference service writes its configuration.
+    pub ai_config: Option<PathBuf>,
+    /// Directory where Local AI stores downloaded and imported GGUF models.
+    pub ai_models_dir: Option<PathBuf>,
 }
 
 /// Where the current time comes from; tests move it by hand.
@@ -203,7 +208,11 @@ impl AppState {
             peer_joins: Arc::default(),
             identity: None,
             backups: Arc::new(restic::Backups::new(config.backup_dir.clone())),
-            ai: Arc::new(ai::Ai::new(config.ai_socket.clone())),
+            ai: Arc::new(ai::Ai::with_paths(
+                config.ai_socket.clone(),
+                config.ai_config.clone(),
+                config.ai_models_dir.clone(),
+            )),
             device_port: DEVICE_PORT,
             app_names: Arc::default(),
             system: Arc::new(system::BusSystem::default()),
@@ -269,6 +278,17 @@ impl AppState {
     /// Sends paired devices' AI requests to the inference service at `socket`.
     pub fn with_ai(mut self, socket: PathBuf) -> Self {
         self.ai = Arc::new(ai::Ai::new(Some(socket)));
+        self
+    }
+
+    /// Configures custom AI socket, inference config, and model store paths (for tests).
+    pub fn with_ai_paths(
+        mut self,
+        socket: Option<PathBuf>,
+        config: Option<PathBuf>,
+        models_dir: Option<PathBuf>,
+    ) -> Self {
+        self.ai = Arc::new(ai::Ai::with_paths(socket, config, models_dir));
         self
     }
 

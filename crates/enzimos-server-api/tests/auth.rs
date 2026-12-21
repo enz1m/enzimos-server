@@ -511,6 +511,8 @@ async fn the_setup_code_reaches_only_the_console_and_goes_away_after_setup() {
         console_dir: Some(console.clone()),
         backup_dir: None,
         ai_socket: None,
+        ai_config: None,
+        ai_models_dir: None,
     };
     // The API makes no code of its own: until the root service writes the
     // console's copy, setup can't start.

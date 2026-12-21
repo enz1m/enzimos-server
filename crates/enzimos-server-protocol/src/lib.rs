@@ -300,6 +300,7 @@ pub struct Notification {
 }
 }
 
+mod ai;
 mod alerts;
 mod apps;
 mod devices;
@@ -308,6 +309,7 @@ mod peers;
 mod smart_pools;
 mod storage;
 mod updates;
+pub use ai::*;
 pub use alerts::*;
 mod vms;
 pub use apps::*;

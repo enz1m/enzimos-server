@@ -26,6 +26,7 @@ export function navigation(admin: boolean): SidebarGroup[] {
         { id: "overview", label: t("nav-overview"), icon: "layout-dashboard" },
         { id: "apps", label: t("nav-apps"), icon: "package" },
         { id: "app-store", label: t("apps-store"), icon: "sparkles" },
+        { id: "local-ai", label: t("nav-local-ai"), icon: "cpu" },
         { id: "files", label: t("nav-files"), icon: "folder-open" },
         { id: "devices", label: t("nav-devices"), icon: "laptop" },
       ],

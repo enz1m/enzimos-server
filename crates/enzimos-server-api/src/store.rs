@@ -11,7 +11,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::{Error, Result};
 
-const SCHEMA_VERSION: i64 = 9;
+const SCHEMA_VERSION: i64 = 10;
 
 const SCHEMA: &str = "
 CREATE TABLE accounts (
@@ -220,7 +220,7 @@ impl Store {
         let upgrade_3 = format!(
             "{SCHEMA_3} INSERT INTO settings (key, value) VALUES ('{CLEAR_SHARE_LOGINS}', '1');"
         );
-        let steps: [(i64, &str); 9] = [
+        let steps: [(i64, &str); 10] = [
             (1, SCHEMA),
             (2, SCHEMA_2),
             (3, &upgrade_3),
@@ -233,6 +233,10 @@ impl Store {
             ),
             (8, crate::auth::ACCESS_SCHEMA),
             (9, crate::inbox::SCHEMA),
+            (
+                10,
+                "CREATE TABLE ai_usage (device_id TEXT NOT NULL, day INTEGER NOT NULL, count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (device_id, day));",
+            ),
         ];
         for (to, sql) in steps {
             if version < to {
@@ -439,6 +443,47 @@ pub fn set_device_quota(conn: &Connection, id: &str, bytes: i64) -> Result<()> {
         params![id, bytes],
     )?;
     Ok(())
+}
+
+/// Records one AI request for `device_id` on UTC `day` (counts only, never content).
+pub fn record_ai_usage(conn: &Connection, device_id: &str, day: i64) -> Result<()> {
+    conn.execute(
+        "INSERT INTO ai_usage (device_id, day, count) VALUES (?1, ?2, 1)
+         ON CONFLICT(device_id, day) DO UPDATE SET count = count + 1",
+        params![device_id, day],
+    )?;
+    Ok(())
+}
+
+/// Returns `(today, last_7_days, total)` request counts per device id.
+pub fn ai_usage_summary(
+    conn: &Connection,
+    today: i64,
+) -> Result<std::collections::HashMap<String, (u64, u64, u64)>> {
+    let mut stmt = conn.prepare(
+        "SELECT device_id,
+                SUM(CASE WHEN day = ?1 THEN count ELSE 0 END),
+                SUM(CASE WHEN day >= ?2 THEN count ELSE 0 END),
+                SUM(count)
+         FROM ai_usage
+         GROUP BY device_id",
+    )?;
+    let rows = stmt.query_map(params![today, today - 6], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            (
+                r.get::<_, i64>(1)?.max(0) as u64,
+                r.get::<_, i64>(2)?.max(0) as u64,
+                r.get::<_, i64>(3)?.max(0) as u64,
+            ),
+        ))
+    })?;
+    let mut out = std::collections::HashMap::new();
+    for row in rows {
+        let (id, counts) = row?;
+        out.insert(id, counts);
+    }
+    Ok(out)
 }
 
 /// A backup repository. It outlives the device that made it, so another
@@ -1025,5 +1070,35 @@ mod tests {
             account_by_id(&conn, id).unwrap().unwrap().share_password_at,
             Some(5)
         );
+    }
+
+    #[test]
+    fn migrates_schema_9_to_10_with_counts_only_ai_usage() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("server-v9.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            let sql = format!(
+                "BEGIN; {SCHEMA} {SCHEMA_2} {SCHEMA_3} {SCHEMA_4} {SCHEMA_5} {} \
+                 CREATE TRIGGER immutable_uid BEFORE UPDATE OF uid128 ON accounts BEGIN SELECT RAISE(ABORT, 'immutable account identity'); END; \
+                 {} {} PRAGMA user_version = 9; COMMIT;",
+                crate::alerts::SCHEMA,
+                crate::auth::ACCESS_SCHEMA,
+                crate::inbox::SCHEMA,
+            );
+            conn.execute_batch(&sql).unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let conn = store.conn.lock().unwrap();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 10);
+        record_ai_usage(&conn, "dev-1", 100).unwrap();
+        record_ai_usage(&conn, "dev-1", 100).unwrap();
+        record_ai_usage(&conn, "dev-1", 95).unwrap();
+        record_ai_usage(&conn, "dev-1", 80).unwrap();
+        let summary = ai_usage_summary(&conn, 100).unwrap();
+        assert_eq!(summary.get("dev-1"), Some(&(2, 3, 4)));
     }
 }

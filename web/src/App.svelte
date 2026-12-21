@@ -199,6 +199,14 @@
       {:catch}
         <LoadError />
       {/await}
+    {:else if page === "local-ai" && admin}
+      {#await pages["local-ai"]()}
+        <p role="status">{t("loading")}</p>
+      {:then { default: LocalAi }}
+        <LocalAi {server} />
+      {:catch}
+        <LoadError />
+      {/await}
     {:else if page === "automation" && admin}
       {#await pages.automation()}
         <p role="status">{t("loading")}</p>

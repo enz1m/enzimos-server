@@ -4,6 +4,7 @@ export const pages = {
   overview: () => import("./Overview.svelte"),
   notifications: () => import("./Notifications.svelte"),
   devices: () => import("./Devices.svelte"),
+  "local-ai": () => import("./LocalAi.svelte"),
   automation: () => import("./Automation.svelte"),
   network: () => import("./Network.svelte"),
   servers: () => import("./Servers.svelte"),
