@@ -468,7 +468,7 @@ impl Service {
                 warn(
                     state,
                     &key,
-                    "Cloud backup job failed. Open Settings to check the repository and job status.",
+                    "Cloud backup job failed. Open Backups to check the repository and job status.",
                 )
                 .await?;
             }

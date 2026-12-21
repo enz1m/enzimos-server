@@ -5,6 +5,7 @@
   import type { StorageOverview } from "../api/generated/StorageOverview";
   import { describe } from "../errors";
   import { bytes } from "../format";
+  import { t } from "../i18n";
   import type { Source } from "../settings/cloudRestore";
   import ChangeDialog from "../storage/ChangeDialog.svelte";
   import DatasetActions from "../storage/DatasetActions.svelte";
@@ -75,11 +76,30 @@
     ...Array.from({ length: 24 }, (_, h) => ({ value: String(h), label: `${String(h).padStart(2, "0")}:00 UTC` })),
   ];
 
+  const cKeepNum = $derived(Number(String(cKeep).trim()));
+  const cKeepValid = $derived(
+    String(cKeep).trim() !== "" && Number.isInteger(cKeepNum) && cKeepNum >= 1 && cKeepNum <= 3650,
+  );
+  const cKeepError = $derived(cKeepValid ? "" : t("backups-keep-invalid"));
+
+  const cLimitNum = $derived(Number(String(cLimit).trim()));
+  const cLimitValid = $derived(
+    String(cLimit).trim() !== "" && Number.isInteger(cLimitNum) && cLimitNum >= 0 && cLimitNum <= 1_000_000,
+  );
+  const cLimitError = $derived(cLimitValid ? "" : t("backups-limit-invalid"));
+
+  const cPasswordError = $derived(
+    cPassword !== "" && cPassword.length < 12 ? t("backups-password-short") : "",
+  );
+  const cConfirmError = $derived(
+    cConfirmPassword !== "" && cConfirmPassword !== cPassword ? t("backups-password-mismatch") : "",
+  );
+
   function buildCloudPolicy(): CloudPolicy {
     return {
       sources: cSelected,
-      keep: Number(cKeep) || 14,
-      limit: Number(cLimit) || 0,
+      keep: cKeepValid ? cKeepNum : 14,
+      limit: cLimitValid ? cLimitNum : 0,
       hour: cHour === "off" ? null : Number(cHour),
     };
   }
@@ -334,8 +354,8 @@
             <textarea rows="4" bind:value={cSecret} spellcheck="false" autocomplete="off"></textarea>
           </label>
         {/if}
-        <TextField label="Repository password (12+ chars)" type="password" autocomplete="new-password" bind:value={cPassword} />
-        <TextField label="Repeat password (for new repo)" type="password" autocomplete="new-password" bind:value={cConfirmPassword} />
+        <TextField label="Repository password (12+ chars)" type="password" autocomplete="new-password" hint={t("backups-password-hint")} error={cPasswordError} bind:value={cPassword} />
+        <TextField label="Repeat password (for new repo)" type="password" autocomplete="new-password" error={cConfirmError} bind:value={cConfirmPassword} />
         <TextField label="Dashboard password" type="password" autocomplete="current-password" bind:value={cCurrentPassword} />
       </div>
     {:else}
@@ -355,8 +375,8 @@
 
       <div class="grid three">
         <SelectField label="Daily schedule" bind:value={cHour} options={cloudHours} />
-        <TextField label="Keep snapshots" inputmode="numeric" bind:value={cKeep} />
-        <TextField label="Bandwidth cap (KiB/s, 0 = none)" inputmode="numeric" bind:value={cLimit} />
+        <TextField label="Keep snapshots" inputmode="numeric" error={cKeepError} bind:value={cKeep} />
+        <TextField label="Bandwidth cap (KiB/s, 0 = none)" inputmode="numeric" error={cLimitError} bind:value={cLimit} />
       </div>
 
       <div class="row-actions">
@@ -428,7 +448,7 @@
         Create repository
       </Button>
     {:else}
-      <Button variant="primary" disabled={busy || !cSelected.length} onclick={() => cloudSend("policy", { policy: buildCloudPolicy() })}>
+      <Button variant="primary" disabled={busy || !cSelected.length || !cKeepValid || !cLimitValid} onclick={() => cloudSend("policy", { policy: buildCloudPolicy() })}>
         Save plan
       </Button>
     {/if}
