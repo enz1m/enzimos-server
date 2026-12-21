@@ -20,5 +20,5 @@ export { default as Switch } from "./Switch.svelte";
 export { default as TextField } from "./TextField.svelte";
 export { default as Toasts } from "./Toasts.svelte";
 export { default as UserAvatar } from "./UserAvatar.svelte";
-export { dismissToast, showToast } from "./toast.svelte";
+export { clearTransientToasts, dismissToast, showToast } from "./toast.svelte";
 export type { SidebarGroup, SidebarItem } from "./types";

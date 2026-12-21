@@ -18,3 +18,10 @@ export function dismissToast(id: number): void {
   const index = toasts.findIndex((t) => t.id === id);
   if (index >= 0) toasts.splice(index, 1);
 }
+
+/** Dismisses all transient (non-error) toasts, e.g. on page navigation. */
+export function clearTransientToasts(): void {
+  for (let i = toasts.length - 1; i >= 0; i--) {
+    if (toasts[i].tone !== "error") toasts.splice(i, 1);
+  }
+}

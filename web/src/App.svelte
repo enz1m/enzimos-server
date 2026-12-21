@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { clearTransientToasts } from "./lib/ui/toast.svelte";
   import LoadError from "./lib/LoadError.svelte";
   import { pages, preload } from "./pages/routes";
   import { onMount } from "svelte";
@@ -21,7 +22,7 @@
     typeof location !== "undefined" && location.hash.startsWith("#settings") ? "settings" : "overview",
   );
   let fileTarget = $state<{share:string;snapshot:import("./lib/api/client").FileSnapshot}>();
-  $effect(()=>{if(page!=="files") fileTarget=undefined});
+  $effect(()=>{const _p = page; clearTransientToasts(); if(_p!=="files") fileTarget=undefined;});
   let poolTab = $state("pools");
   // Links between pages; "disks" is the pools page's disks, "backups" opens the unified backups page.
   function go(next: string) {
