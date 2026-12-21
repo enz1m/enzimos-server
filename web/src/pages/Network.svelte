@@ -1985,4 +1985,12 @@
       align-items: flex-start;
     }
   }
+  @media (max-width: 720px), (pointer: coarse) {
+    .inline-action,
+    .iface-title-btn {
+      min-height: 44px;
+      display: inline-flex;
+      align-items: center;
+    }
+  }
 </style>

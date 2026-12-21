@@ -23,5 +23,8 @@
     color: var(--enz-text-subtle);
   }
   .search:focus-within { outline: var(--enz-stroke-focus-ring) solid var(--enz-focus-ring); }
-  input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--enz-text); font: inherit; }
+  input { flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: transparent; color: var(--enz-text); font: inherit; }
+  @media (max-width: 720px), (pointer: coarse) {
+    .search { min-height: 44px; height: 44px; }
+  }
 </style>
