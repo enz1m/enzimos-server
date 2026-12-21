@@ -3376,7 +3376,13 @@ vm-copied = Copied
 vm-ip-copied = IP address copied
 vm-ip-copy-failed = Could not copy IP address
 vm-none-short = None
-vm-snap-backup-count = { $snapshots } snapshots · { $backups } backups
+vm-snap-backup-count = { $snapshots ->
+    [one] 1 snapshot
+   *[other] { $snapshots } snapshots
+} · { $backups ->
+    [one] 1 backup
+   *[other] { $backups } backups
+}
 vm-create-subtitle = Start from an installer ISO, an existing disk image, or a cloud image.
 vm-create-kvm-iommu = KVM & IOMMU ready
 vm-create-kvm-ready = KVM ready
