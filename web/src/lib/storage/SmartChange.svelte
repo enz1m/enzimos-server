@@ -495,16 +495,16 @@
     {#if recover && p}<p class="warning">{p.recovery.reason} {p.recovery.prerequisite} {p.recovery.effect}</p>{/if}
     {#if kind === "adjudicate" && d?.review}
       <strong>{button} of {d.review.confirm}?</strong>
-      <p>Generation {d.revision.generation} · {d.revision.digest}</p>
+      <p title={d.revision.digest}>Generation {d.revision.generation} · {d.revision.digest.slice(0, 12)}</p>
       {#each d.expected as row}
         <div class="line">
           <strong>{d.verified.includes(row.expected.records_guid) ? "Keep" : "Leave out"} · {row.state}</strong>
           <span>
-            {row.expected.disk.model} · {bytes(row.expected.disk.sizeBytes)} · {row.expected.disk.serial} · {row.expected.disk.id}
+            {[row.expected.disk.model, bytes(row.expected.disk.sizeBytes), row.expected.disk.serial, row.expected.disk.id === `serial-${row.expected.disk.serial}` || row.expected.disk.id === row.expected.disk.serial ? "" : row.expected.disk.id].filter(Boolean).join(" · ")}
           </span>
         </div>
       {/each}
-      {#each d.retired as m}<p>Previously retired · {m.disk.model} · {m.disk.serial} · {m.disk.id}</p>{/each}
+      {#each d.retired as m}<p>Previously retired · {[m.disk.model, m.disk.serial, m.disk.id === `serial-${m.disk.serial}` || m.disk.id === m.disk.serial ? "" : m.disk.id].filter(Boolean).join(" · ")}</p>{/each}
       <p>Disks left out won’t rejoin when plugged back in. Some folders may be unavailable. This won’t rebuild files.</p>
       <p>Folders affected · {d.affected?.join(", ") || (d.affected ? "None identified" : "Unknown")}</p>
     {/if}
@@ -917,8 +917,11 @@
     scrollbar-gutter: stable;
     overflow: auto;
     line-height: 1.45;
-    padding: 3px;
+    padding: 4px 4px 16px;
     overflow-wrap: anywhere;
+  }
+  .stack > :global(*) {
+    flex-shrink: 0;
   }
   .creating { max-height: min(62dvh, max(140px, 100dvh - 310px)); }
   .creating > :global(*) { flex-shrink: 0; }
