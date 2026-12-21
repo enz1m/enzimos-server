@@ -818,10 +818,16 @@ async fn submit(
     let record = state
         .system
         .call(Call::Submit {
-            id,
+            id: id.clone(),
             plan_sha256: req.plan_sha256,
         })
         .await;
+    if let Ok(ref raw) = record
+        && let Ok(op) = serde_json::from_value::<Operation>(raw.clone())
+        && op.operation == "app-install"
+    {
+        spawn_app_install_watcher(state.clone(), id);
+    }
     let outcome = if record.is_ok() {
         "submitted"
     } else {
@@ -868,4 +874,100 @@ async fn mounts(
         .call(Call::Mounts(crate::system::MountRequest(request)))
         .await?;
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(reply)).into_response())
+}
+
+fn format_install_failure_body(op: &Operation) -> String {
+    let code = op.error.as_deref().unwrap_or("install-failed");
+    let detail = op
+        .result
+        .get("detail")
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| op.result.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match detail {
+        Some(d) => format!("{code}: {d}"),
+        None => code.to_owned(),
+    }
+}
+
+fn spawn_app_install_watcher(state: AppState, id: String) {
+    tokio::spawn(async move {
+        use enzimos_server_protocol::{NotificationLevel, OperationState};
+        for _ in 0..300 {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            let Ok(raw) = state.system.call(Call::Status { id: id.clone() }).await else {
+                break;
+            };
+            let Ok(op) = serde_json::from_value::<Operation>(raw) else {
+                break;
+            };
+            let app_id = op.plan["id"].as_str().unwrap_or("app").to_owned();
+            let app_name = op.plan["name"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&app_id)
+                .to_owned();
+            let key = format!("app-install:{app_id}");
+            match op.state {
+                OperationState::Completed => {
+                    let _ = crate::inbox::clear(&state, key).await;
+                    break;
+                }
+                OperationState::Failed | OperationState::Uncertain => {
+                    let title = format!("{app_name} failed to install");
+                    let body = format_install_failure_body(&op);
+                    let at = state.now();
+                    let k = key.clone();
+                    if let Ok(notification) = state
+                        .store
+                        .run(move |conn| {
+                            crate::inbox::record(
+                                conn,
+                                at,
+                                "apps",
+                                Some(&k),
+                                NotificationLevel::Error,
+                                &title,
+                                &body,
+                            )
+                        })
+                        .await
+                    {
+                        let _ = state
+                            .updates
+                            .send(crate::dashboard::Update::Notification(notification));
+                    }
+                    break;
+                }
+                OperationState::Planned | OperationState::Queued | OperationState::Running => continue,
+                OperationState::Cancelled => break,
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod app_install_failure_tests {
+    use super::format_install_failure_body;
+    use enzimos_server_protocol::{Operation, OperationState};
+    use serde_json::json;
+
+    #[test]
+    fn install_failure_body_includes_error_code_and_detail() {
+        let op = Operation {
+            id: "op1".into(),
+            operation: "app-install".into(),
+            state: OperationState::Failed,
+            plan: json!({"id": "uptime-kuma", "name": "Uptime Kuma"}),
+            plan_sha256: "abc".into(),
+            progress: "app-health".into(),
+            result: json!({"detail": "unhealthy after 300 s"}),
+            error: Some("app-unhealthy".into()),
+        };
+        assert_eq!(
+            format_install_failure_body(&op),
+            "app-unhealthy: unhealthy after 300 s"
+        );
+    }
 }

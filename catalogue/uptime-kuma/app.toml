@@ -21,3 +21,4 @@ image = "docker.io/louislam/uptime-kuma:2@sha256:d4cc60d8f4f2b103425ae4206ddbb2f
 user = "{{uid}}:{{gid}}"
 environment = { TZ = "{{time_zone}}" }
 mounts = [{ storage = "data", target = "/app/data" }]
+healthcheck = { test = ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"], interval_seconds = 10, start_period_seconds = 30 }

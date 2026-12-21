@@ -128,6 +128,7 @@
         return;
       }
       error = describeOperationError(result.error, result.result);
+      showToast("error", error);
       judge(result.error);
       stage = { kind: "review", op };
     } catch (e) {
