@@ -34,6 +34,7 @@
     appNames,
     peers,
     onchanged,
+    onopenservers,
   }: {
     active: ManageKind;
     cloudPreset?: CloudPreset | null;
@@ -46,6 +47,7 @@
     appNames: Record<string, string>;
     peers: Peer[];
     onchanged: () => void;
+    onopenservers?: () => void;
   } = $props();
 
   let busy = $state(false);
@@ -605,7 +607,7 @@
 <!-- 4. REPLICATION DIALOG -->
 <Dialog bind:open={replOpen} title="Server replication" wide>
   <div class="dlg-body">
-    <Replication {peers} />
+    <Replication {peers} onopenservers={onopenservers ? () => { active = null; onopenservers(); } : undefined} />
   </div>
   {#snippet actions()}
     <Button onclick={() => { active = null; onchanged(); }}>Close</Button>

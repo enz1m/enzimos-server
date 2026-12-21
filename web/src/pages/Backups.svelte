@@ -58,12 +58,14 @@
     loadSnapshots,
     browse,
     demoData,
+    onopenservers,
   }: {
     storage: StorageOverview;
     onchanged: () => void;
     loadSnapshots?: (dataset: string) => Promise<SnapshotWithSize[]>;
     browse?: (share: string, snapshot: FileSnapshot) => void;
     demoData?: BackupsDemoData;
+    onopenservers?: () => void;
   } = $props();
 
   let nowSec = $state(Math.floor(Date.now() / 1000));
@@ -907,6 +909,7 @@
       {appInventory}
       {appNames}
       {peers}
+      {onopenservers}
       onchanged={() => {
         onchanged();
         void loadAll();

@@ -4,7 +4,7 @@
   import {api} from "../lib/api/client";
   import type {Peer} from "../lib/api/generated/Peer";
   import {Button,Section,Badge,Dialog,SelectField} from "../lib/ui";
-  let {peers}:{peers:Peer[]}=$props();
+  let {peers, onopenservers}:{peers:Peer[]; onopenservers?: () => void}=$props();
   type Ref={id:string;peer:string};
   type Job=Ref&{source:{dataset:string;raw:boolean};enabled:boolean;status:string;cron:string;zone:string;lastSuccess:number|null;nextRun:number;missed:number|null;pinned:number;retiring:number;fencePending:boolean};
   type Point={id:string;created:number;guid:string};
@@ -77,6 +77,12 @@
   {#if mode==="list"}
     <p>{t("ui-replication-send-snapshots-of-one-dedicated-zfs")}</p>
     <p>{t("workload-replication")}</p>
+    {#if !peers.length}
+      <div class="line empty-peers" role="status">
+        <span>Link a second server on the Servers page before scheduling a send or receiving snapshots.</span>
+        {#if onopenservers}<Button variant="ghost" onclick={onopenservers}>Open Servers</Button>{/if}
+      </div>
+    {/if}
     <div class="line"><Button disabled={!peers.length||busy} onclick={()=>edit("source")}>{t("ui-replication-schedule-a-send")}</Button><Button disabled={!peers.length||busy} onclick={()=>edit("accept")}>{t("ui-replication-receive-snapshots")}</Button></div>
     {#each data.jobs as j (j.id)}
       <article>

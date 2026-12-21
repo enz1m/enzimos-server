@@ -216,7 +216,7 @@
   {#await pages.snapshots()}
     <p class="loading" role="status">{t("loading")}</p>
   {:then { default: Backups }}
-    <Backups {browse} {storage} onchanged={refresh} {loadSnapshots} demoData={backupsDemo} />
+    <Backups {browse} {storage} onchanged={refresh} {loadSnapshots} demoData={backupsDemo} onopenservers={onnavigate ? () => onnavigate("servers") : undefined} />
   {:catch}
     <LoadError />
   {/await}
