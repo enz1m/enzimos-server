@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  displayedPoolHealth,
   diskSlot,
   formatDiskSlot,
   formatBytesPerSecond,
@@ -315,4 +316,11 @@ test("formatPowerOnHours formats hours, days, and years", () => {
   assert.equal(formatPowerOnHours(12), "12 h");
   assert.equal(formatPowerOnHours(240), "10 d");
   assert.equal(formatPowerOnHours(17532), "2.0 yr");
+});
+
+test("missing members take precedence over a stale online reading", () => {
+  const pool = { health: "online", replaceable: ["missing"] };
+  assert.equal(displayedPoolHealth(pool), "degraded");
+  assert.equal(displayedPoolHealth({ ...pool, health: "faulted" }), "faulted");
+  assert.equal(displayedPoolHealth({ ...pool, replaceable: [] }), "online");
 });

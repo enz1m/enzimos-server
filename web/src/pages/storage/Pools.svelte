@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { displayedPoolHealth } from "../../lib/storage/pools";
   import DatasetActions from "../../lib/storage/DatasetActions.svelte";
   import SmartPool from "./SmartPool.svelte";
   import SmartChange from "../../lib/storage/SmartChange.svelte";
@@ -953,7 +954,7 @@
               {:else if pool.parity?.mode === "none" && pool.health === "online"}
                 <Badge tone="warning">{t("array-unprotected")}</Badge>
               {:else}
-                <Badge tone={healthTone(pool.health)}>{t(`health-pool-${pool.health}`)}</Badge>
+                <Badge tone={healthTone(displayedPoolHealth(pool))}>{t(`health-pool-${displayedPoolHealth(pool)}`)}</Badge>
               {/if}
             </div>
             <div class="pool-card-sub">
@@ -1154,14 +1155,14 @@
             >
               <span class="pill-dot"></span>
               <span>
-                {pool.health === "degraded" ? "Degraded · " : ""}{classicRebuild.kind === "rebuild" ? "Rebuilding" : classicRebuild.kind === "scrub" ? "Scrubbing" : "Working"}{classicRebuild.percent != null ? ` ${classicRebuild.percent}%` : "…"}
+                {displayedPoolHealth(pool) === "degraded" ? "Degraded · " : ""}{classicRebuild.kind === "rebuild" ? "Rebuilding" : classicRebuild.kind === "scrub" ? "Scrubbing" : "Working"}{classicRebuild.percent != null ? ` ${classicRebuild.percent}%` : "…"}
               </span>
               <Icon name="chevron-right" size={12} />
             </button>
           {:else if pool.parity?.mode === "none" && pool.health === "online"}
             <Badge tone="warning">{t("array-unprotected")}</Badge>
           {:else}
-            <Badge tone={healthTone(pool.health)}>{t(`health-pool-${pool.health}`)}</Badge>
+            <Badge tone={healthTone(displayedPoolHealth(pool))}>{t(`health-pool-${displayedPoolHealth(pool)}`)}</Badge>
           {/if}
           {#if pool.encrypted}
             <Badge tone="accent">{pool.tpmAutoUnlock ? "Encrypted · TPM2" : t("pool-encrypted-badge")}</Badge>

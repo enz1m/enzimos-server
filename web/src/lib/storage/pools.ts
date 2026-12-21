@@ -229,6 +229,10 @@ export function smartRebuildInfo(pool: SmartPool): RebuildInfo | null {
   return null;
 }
 
+export function displayedPoolHealth(pool: Pool): string {
+  return pool.health === "online" && pool.replaceable.length ? "degraded" : pool.health;
+}
+
 export function classicNeedsAttention(pool: Pool): boolean {
   return (
     isPoolLocked(pool) ||

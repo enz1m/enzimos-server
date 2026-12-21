@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { displayedPoolHealth } from "../lib/storage/pools";
   import { onMount } from "svelte";
   import { api, request, type AppSample, type Sensor, type UpsStatus } from "../lib/api/client";
   import type { Disk } from "../lib/api/generated/Disk";
@@ -642,7 +643,7 @@
                           <strong>{bytes(pool.usedBytes)}</strong>
                           <span class="muted">{t("overview-of-total", { total: bytes(pool.sizeBytes) })}</span>
                         </span>
-                        <Badge tone={poolTone(pool.health)}>{t(`health-pool-${pool.health}`)}</Badge>
+                        <Badge tone={poolTone(displayedPoolHealth(pool))}>{t(`health-pool-${displayedPoolHealth(pool)}`)}</Badge>
                       {:else}
                         <Badge tone="neutral">{t("health-pool-locked")}</Badge>
                         <Button onclick={() => onnavigate?.("pools")}>
