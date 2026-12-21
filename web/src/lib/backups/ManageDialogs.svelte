@@ -4,8 +4,8 @@
   import type { Peer } from "../api/generated/Peer";
   import type { StorageOverview } from "../api/generated/StorageOverview";
   import { describe } from "../errors";
-  import { bytes } from "../format";
   import { t } from "../i18n";
+  import { bytes } from "../format";
   import type { Source } from "../settings/cloudRestore";
   import ChangeDialog from "../storage/ChangeDialog.svelte";
   import DatasetActions from "../storage/DatasetActions.svelte";
@@ -13,6 +13,7 @@
   import { Button, Dialog, SelectField, TextField, showToast } from "../ui";
   import {
     appDisplayName,
+    smartHistory,
     cloudProviderLabel,
     type AppBackupInventory,
     type CloudPolicy,
@@ -36,6 +37,7 @@
     peers,
     onchanged,
     onopenservers,
+    onbrowse,
   }: {
     active: ManageKind;
     cloudPreset?: CloudPreset | null;
@@ -48,6 +50,7 @@
     appNames: Record<string, string>;
     peers: Peer[];
     onchanged: () => void;
+    onbrowse: (share: string, snapshot: string) => void;
     onopenservers?: () => void;
   } = $props();
 
@@ -530,6 +533,22 @@
             Take snapshot
           </Button>
         </div>
+        {#if sf.folder.history?.length}
+          {#if !sf.accessible}<p class="muted">{t("smart-history-private")}</p>{/if}
+          <div class="snap-list">
+            {#each smartHistory(sf) as snap (snap.name)}
+              <div class="snap-row">
+                <div class="snap-info">
+                  <span class="snap-name">{snap.name}</span>
+                  <span class="snap-sub">{new Date(snap.createdAt * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</span>
+                </div>
+                {#if sf.accessible}
+                  <Button onclick={() => onbrowse(sf.share, snap.name)}>{t("smart-history-open")}</Button>
+                {/if}
+              </div>
+            {/each}
+          </div>
+        {/if}
       {/each}
     {/if}
 

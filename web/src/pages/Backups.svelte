@@ -897,6 +897,11 @@
   {:then { default: ManageDialogs }}
     <ManageDialogs
       bind:active={manageOpen}
+      onbrowse={(share, snapshotName) => {
+        manageOpen = null;
+        restoreTarget = { kind: "snapshots", share, snapshotName };
+        restoreOpen = true;
+      }}
       {cloudPreset}
       {storage}
       {datasetSnapshots}

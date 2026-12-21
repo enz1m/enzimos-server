@@ -10,6 +10,7 @@
   import { Badge, Button, Dialog, Icon, Segmented, SelectField, TextField, showToast } from "../ui";
   import {
     appDisplayName,
+    smartHistory,
     cloudProviderLabel,
     type AppBackupInventory,
     type AppBackupPoint,
@@ -95,7 +96,7 @@
         list.push({
           value: sf.share,
           label: sf.folder.name,
-          snapshots: [...(sf.folder.history ?? [])].reverse(),
+          snapshots: smartHistory(sf),
         });
       }
     }

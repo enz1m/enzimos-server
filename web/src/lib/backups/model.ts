@@ -165,6 +165,10 @@ export type SmartFolderSnapshots = {
   accessible: boolean;
 };
 
+export function smartHistory(sf: SmartFolderSnapshots) {
+  return [...(sf.folder.history ?? [])].sort((a, b) => b.createdAt - a.createdAt);
+}
+
 export type DestinationKind = "snapshots" | "apps" | "replication" | "cloud";
 
 export type DayEntry = {

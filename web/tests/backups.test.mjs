@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   buildTimeline,
+  smartHistory,
   cloudProviderLabel,
   computeHealth,
   dayKey,
@@ -220,4 +221,11 @@ test("computeHealth does not mark unscheduled empty local snapshots healthy and 
     formatSnapshotScheduleSummary([{ snapshotPolicy: { hourly: 0, daily: 0, weekly: 0, monthly: 2 } }], 0),
     "Monthly (2)",
   );
+});
+
+test("Smart folder management and restore show all versions newest first without changing the inventory", () => {
+  const history = [{ name: "old", createdAt: 1 }, { name: "new", createdAt: 3 }, { name: "middle", createdAt: 2 }];
+  assert.deepEqual(smartHistory({ folder: { history } }).map(s => s.name), ["new", "middle", "old"]);
+  assert.equal(history[0].name, "old");
+  assert.deepEqual(smartHistory({ folder: {} }), []);
 });
