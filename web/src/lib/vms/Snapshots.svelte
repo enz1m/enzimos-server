@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { onMount } from "svelte";
+  import { api } from "../api/client";
   // Snapshots of everything the VM keeps on its pool, and copies of it:
   // clones and templates.
   import { untrack } from "svelte";
@@ -31,7 +33,16 @@
   let asTemplate = $state(false);
   const sorted = $derived([...details.snapshots].sort((a, b) => b.createdAt - a.createdAt));
   const later = $derived(chosen ? sorted.filter((s) => s.createdAt > chosen!.createdAt).length : 0);
-  const when = (s: VmSnapshot) => new Date(s.createdAt * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  let timeZone = $state("");
+  onMount(() => {
+    api.settings().then((cfg) => { if (cfg?.timeZone) timeZone = cfg.timeZone; }).catch(() => {});
+  });
+  const when = (s: VmSnapshot) =>
+    new Date(s.createdAt * 1000).toLocaleString(undefined, {
+      dateStyle: "medium",
+      timeStyle: "short",
+      ...(timeZone ? { timeZone } : {}),
+    });
 
   $effect(() => {
     if (cloneRequest > 0) untrack(() => clone(false));
