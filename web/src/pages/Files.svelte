@@ -482,7 +482,7 @@
   {/snippet}
 </Dialog>
 
-<Dialog bind:open={snapshotsOpen} title={t("files-snapshots-title", { share })}>
+<Dialog bind:open={snapshotsOpen} title={t("files-snapshots-title", { share: shareLabel(current, share) })}>
   <p class="muted">{t("files-snapshots-hint")}</p>
   <div class="folders">
     {#if snapshotError}
