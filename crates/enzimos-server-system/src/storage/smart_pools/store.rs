@@ -444,7 +444,7 @@ impl Store {
     }
 
     pub(crate) fn review(mount: IntentMount) -> Result<Self> {
-        let mut journal = Journal::open(mount)?;
+        let mut journal = Journal::open_wait(mount, std::time::Duration::from_secs(3))?;
         journal.review = true;
         Self::load(journal)
     }

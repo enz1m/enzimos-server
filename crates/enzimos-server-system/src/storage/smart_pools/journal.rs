@@ -117,6 +117,16 @@ impl Journal {
         Ok(journal)
     }
 
+    /// Waits briefly for a concurrent reader or short transaction so parallel
+    /// status queries (e.g. storage overview + smart-pool-status) do not fail
+    /// with transient 409 conflicts.
+    pub(super) fn open_wait(mount: IntentMount, budget: std::time::Duration) -> Result<Self> {
+        let journal = Self::pin(mount, false)?;
+        lock_journal(&journal.root, budget)?;
+        journal.check()?;
+        Ok(journal)
+    }
+
     // The loss watcher must not wait behind a foreground scrub. It only
     // reads atomically published heads and creates a per-decision fence.
     pub(super) fn pin(mount: IntentMount, rescue: bool) -> Result<Self> {
