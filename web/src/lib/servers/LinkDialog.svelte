@@ -1,6 +1,7 @@
 <script lang="ts">
   // Links another server to this one: pick it or type its address, sign in
   // as one of its administrators, then type the code it shows.
+  import { untrack } from "svelte";
   import { api, ApiFailure } from "../api/client";
   import type { NearbyServer } from "../api/generated/NearbyServer";
   import type { Peer } from "../api/generated/Peer";
@@ -42,15 +43,26 @@
 
   $effect(() => {
     if (!open) return;
-    step = "sign-in";
-    address = name = caFingerprint = password = totp = code = error = "";
-    needsTotp = false;
-    started = null;
-    nearby = null;
-    loadNearby()
-      .then((found) => (nearby = found))
-      .catch(() => (nearby = []));
+    untrack(() => {
+      step = "sign-in";
+      address = name = caFingerprint = password = totp = code = error = "";
+      needsTotp = false;
+      started = null;
+      nearby = null;
+      loadNearby()
+        .then((found) => (nearby = found))
+        .catch(() => (nearby = []));
+    });
   });
+
+  function nearbyAddress(found: NearbyServer): string {
+    const host = (found.host || found.name).trim().replace(/\.$/, "");
+    return found.port && found.port !== 443 ? `${host}:${found.port}` : host;
+  }
+
+  function selectNearby(found: NearbyServer) {
+    address = nearbyAddress(found);
+  }
 
   function explain(e: unknown): string {
     if (e instanceof ApiFailure && ["unreachable", "link-failed"].includes(e.code)) return t("servers-link-unreachable");
@@ -116,10 +128,10 @@
               title={found.name}
               subtitle={found.host}
               chevron={false}
-              onclick={() => (address = found.port === 443 ? found.host : `${found.host}:${found.port}`)}
+              onclick={() => selectNearby(found)}
             >
               {#snippet trailing()}
-                {#if address === found.host || address === `${found.host}:${found.port}`}<Icon name="check" size={18} />{/if}
+                {#if address === nearbyAddress(found)}<Icon name="check" size={18} />{/if}
               {/snippet}
             </Row>
           {/each}

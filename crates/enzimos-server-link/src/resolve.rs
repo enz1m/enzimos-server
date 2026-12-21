@@ -28,6 +28,9 @@ pub async fn addresses(host: &str, port: u16) -> Vec<SocketAddr> {
         Err(_) => Vec::new(),
     };
     if is_mdns_name(host) && usable(&found).is_empty() {
+        found.extend(avahi_resolve(host, port).await);
+    }
+    if is_mdns_name(host) && usable(&found).is_empty() {
         found.extend(mdns(host, port).await);
     }
     usable(&found)
@@ -66,6 +69,38 @@ fn usable(found: &[SocketAddr]) -> Vec<SocketAddr> {
         SocketAddr::V6(_) if !is_link_local(a) => 1,
         SocketAddr::V6(_) => 2,
     });
+    out
+}
+
+/// Parses `avahi-resolve-host-name` output (`<host>\t<ip>` per line).
+fn parse_avahi_output(output: &str, port: u16) -> Vec<SocketAddr> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let ip_text = line.split_whitespace().nth(1)?;
+            let ip = ip_text.parse::<IpAddr>().ok()?;
+            Some(SocketAddr::new(ip, port))
+        })
+        .collect()
+}
+
+/// Asks the local Avahi daemon for `host` (works even without nss-mdns).
+async fn avahi_resolve(host: &str, port: u16) -> Vec<SocketAddr> {
+    let name = host.trim_end_matches('.');
+    if name.is_empty() || name.starts_with('-') {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for flag in ["-4", "-6"] {
+        let mut cmd = tokio::process::Command::new("avahi-resolve-host-name");
+        cmd.arg(flag).arg(name);
+        if let Ok(Ok(output)) = tokio::time::timeout(MDNS_WAIT, cmd.output()).await
+            && output.status.success()
+        {
+            let text = String::from_utf8_lossy(&output.stdout);
+            out.extend(parse_avahi_output(&text, port));
+        }
+    }
     out
 }
 
@@ -155,5 +190,12 @@ mod tests {
     async fn addresses_are_used_as_given() {
         assert_eq!(addresses("192.168.1.5", 443).await, vec![v4("192.168.1.5")]);
         assert_eq!(addresses("fd00::5", 443).await, vec![v6("fd00::5", 0)]);
+    }
+
+    #[test]
+    fn parses_avahi_resolve_output_and_orders_ipv4_first() {
+        let out = "peerserver.local\t192.168.77.2\npeerserver.local\tfe80::1\npeerserver.local\tfd00::2\n";
+        let parsed = parse_avahi_output(out, 443);
+        assert_eq!(usable(&parsed), vec![v4("192.168.77.2"), v6("fd00::2", 0)]);
     }
 }
