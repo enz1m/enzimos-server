@@ -4,3 +4,24 @@ export function setupCode(input: string): string | null {
   const match = input.trim().match(/^(\d{4})[ \u00a0–-]?(\d{4})[ \u00a0–-]?(\d{4})$/);
   return match ? match.slice(1).join("-") : null;
 }
+
+export function watchConsoleSetup(health: () => Promise<{ setupRequired: boolean }>, finish: () => void) {
+  let active = true;
+  async function check() {
+    try {
+      const status = await health();
+      if (active && status.setupRequired === false) {
+        finish();
+        return;
+      }
+    } catch {
+      // A transient connection failure says nothing about setup completion.
+    }
+    if (active) timer = setTimeout(check, 5000);
+  }
+  let timer = setTimeout(check, 5000);
+  return () => {
+    active = false;
+    clearTimeout(timer);
+  };
+}

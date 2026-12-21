@@ -1,7 +1,7 @@
 <script lang="ts">
   import LoadError from "../lib/LoadError.svelte";
   import { USER_NAME } from "../lib/account/users";
-  import { setupCode } from "../lib/account/setup";
+  import { setupCode, watchConsoleSetup } from "../lib/account/setup";
   import { ApiFailure, api, type RestoreReport, type RestoreSummary } from "../lib/api/client";
   import type { Session } from "../lib/api/generated/Session";
   import { describe } from "../lib/errors";
@@ -37,6 +37,10 @@
   // A restore that didn't finish holds off a fresh setup until it is
   // restored again or discarded.
   let interrupted = $state(false);
+
+  $effect(() => {
+    if (initialCode && !busy && !restore) return watchConsoleSetup(api.health, onrestored);
+  });
 
   async function discard() {
     busy = true;
