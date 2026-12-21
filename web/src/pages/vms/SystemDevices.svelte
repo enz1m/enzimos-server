@@ -263,7 +263,7 @@
 <style>
   .loading { color: var(--enz-text-muted); }
   .pad { padding: var(--enz-space-3) var(--enz-space-5); display: flex; flex-direction: column; gap: var(--enz-space-4); }
-  .params { font-family: var(--enz-font-mono); font-size: var(--enz-text-label); color: var(--enz-text-subtle); }
+  .params { font-family: var(--enz-font-mono); font-size: var(--enz-text-label); color: var(--enz-text-muted); }
   .text { margin: 0; color: var(--enz-text); }
   .inset { padding: var(--enz-space-3) var(--enz-space-5); }
   .group { display: flex; flex-direction: column; gap: var(--enz-space-3); padding: var(--enz-space-4) var(--enz-space-5); }
