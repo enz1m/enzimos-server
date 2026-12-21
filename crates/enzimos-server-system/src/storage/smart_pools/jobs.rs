@@ -464,7 +464,7 @@ impl Store {
                     operation,
                     SmartOperation::SmartPoolScrub | SmartOperation::SmartFolderPurgeDeleted
                 ),
-            "maintenance deferred while editors are active",
+            "App or VM storage is currently writable on this pool. Pause app or VM storage first, then try again.",
         )?;
         self.journal.admit()?;
         let pool = &base.pool;
@@ -891,7 +891,7 @@ impl Store {
                     .iter()
                     .any(|f| f.retained_until.is_some_and(|t| t <= now))
             {
-                tracing::warn!(pool = id, "maintenance deferred while editors are active");
+                tracing::warn!(pool = id, "App or VM storage is currently writable on this pool. Pause app or VM storage first, then try again.");
             }
             return Ok(());
         }

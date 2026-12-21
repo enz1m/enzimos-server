@@ -309,3 +309,140 @@ async fn answers_queries_and_refuses_unknown_ones() {
     let error = proxy.query("shadow", "{}").await.unwrap_err().to_string();
     assert!(error.contains("unknown-query"), "{error}");
 }
+
+struct WritersActiveAwareFolderOp {
+    writable_on_plan: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    writable_on_run: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Provider for WritersActiveAwareFolderOp {
+    fn name(&self) -> &'static str {
+        "smart-folder-create"
+    }
+
+    fn plan(&self, params: &Value) -> Result<Value, enzimos_server_system::operation::Refusal> {
+        if self
+            .writable_on_plan
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(enzimos_server_system::operation::Refusal(
+                "smart-record-invalid",
+                enzimos_server_system::storage::smart_pools::backend::WRITERS_ACTIVE_REFUSAL
+                    .into(),
+            ));
+        }
+        Ok(json!({ "params": params, "operation": "smart-folder-create" }))
+    }
+
+    fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
+        let writable = self.writable_on_run.clone();
+        Box::pin(async move {
+            progress("checking-smart-pool");
+            if writable.load(std::sync::atomic::Ordering::Acquire) {
+                return Err(enzimos_server_system::operation::Refusal(
+                    "smart-record-invalid",
+                    enzimos_server_system::storage::smart_pools::backend::WRITERS_ACTIVE_REFUSAL
+                        .into(),
+                ));
+            }
+            Ok(json!({ "pool": plan["params"]["pool"], "folder": plan["params"]["name"] }))
+        })
+    }
+}
+
+#[tokio::test]
+async fn smart_folder_plan_and_perform_through_worker_refuses_writable_storage_without_deadlock() {
+    let bus = private_bus();
+    let dir = tempfile::tempdir().unwrap();
+    let writable_on_plan = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let writable_on_run = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let store = Store::open(dir.path(), 0).unwrap();
+    let (service, worker) = Service::with_clock(
+        store,
+        Registry::default()
+            .with(Double)
+            .with(WritersActiveAwareFolderOp {
+                writable_on_plan: writable_on_plan.clone(),
+                writable_on_run: writable_on_run.clone(),
+            }),
+        vec![uid()],
+        Arc::new(|| 1_000),
+    );
+    let connection = zbus::connection::Builder::address(bus.address.as_str())
+        .serve_at(OBJECT_PATH, service)
+        .name("dev.enzim.ServerSystem1")
+        .build()
+        .await
+        .unwrap();
+    tokio::spawn(worker.run(connection.clone()));
+    let proxy = client(&bus).await;
+
+    // 1. Review refuses before doing anything when app/VM storage is writable.
+    let err = proxy
+        .plan(
+            "11111111111111111111111111111111",
+            "smart-folder-create",
+            r#"{"pool":"p1","name":"photos"}"#,
+            "admin",
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("App or VM storage is currently writable"),
+        "unexpected error: {err}"
+    );
+    assert!(!err.contains("maintenance deferred while editors are active"));
+
+    // 2. If storage becomes writable between plan and perform, Worker::run refuses
+    //    cleanly without deadlocking on backup::CHANGE and subsequent jobs still run.
+    writable_on_plan.store(false, std::sync::atomic::Ordering::Release);
+    writable_on_run.store(true, std::sync::atomic::Ordering::Release);
+    let planned = parse(
+        &proxy
+            .plan(
+                "22222222222222222222222222222222",
+                "smart-folder-create",
+                r#"{"pool":"p1","name":"photos"}"#,
+                "admin",
+            )
+            .await
+            .unwrap(),
+    );
+    proxy
+        .submit(
+            "22222222222222222222222222222222",
+            planned["planSha256"].as_str().unwrap(),
+        )
+        .await
+        .unwrap();
+    let failed = wait_for(&proxy, "22222222222222222222222222222222", "failed").await;
+    assert_eq!(failed["error"], "smart-record-invalid");
+    assert!(
+        failed.to_string().contains("App or VM storage is currently writable"),
+        "unexpected failed record: {failed}"
+    );
+
+    // 3. Once paused, plan -> submit -> Worker::run succeeds.
+    writable_on_run.store(false, std::sync::atomic::Ordering::Release);
+    let ok_plan = parse(
+        &proxy
+            .plan(
+                "33333333333333333333333333333333",
+                "smart-folder-create",
+                r#"{"pool":"p1","name":"photos"}"#,
+                "admin",
+            )
+            .await
+            .unwrap(),
+    );
+    proxy
+        .submit(
+            "33333333333333333333333333333333",
+            ok_plan["planSha256"].as_str().unwrap(),
+        )
+        .await
+        .unwrap();
+    let done = wait_for(&proxy, "33333333333333333333333333333333", "completed").await;
+    assert_eq!(done["result"]["folder"], "photos");
+}

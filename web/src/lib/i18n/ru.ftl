@@ -4037,3 +4037,6 @@ backups-password-mismatch = Passwords do not match.
 plan-power-vms-restart = These virtual machines will stop (check autostart if they should start again): { $vms }
 plan-power-vms-shutdown = These virtual machines stop: { $vms }
 workload-verified = { $name } is ready. Start any apps or virtual machines that are still stopped.
+smart-writers-active-error = App or VM storage is currently writable on this pool. Pause app or VM storage on the Apps or Virtual Machines page first, then try again.
+smart-open-apps-storage = Open Apps storage
+smart-open-vms-storage = Open Virtual Machines storage

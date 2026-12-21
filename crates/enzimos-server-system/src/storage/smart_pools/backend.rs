@@ -1,5 +1,6 @@
 //! Optional system-service providers. Configuration comes only from the
 //! service's argument vector. Pool requests cannot select an intent mount.
+pub const WRITERS_ACTIVE_REFUSAL: &str = "App or VM storage is currently writable on this pool. Pause app or VM storage first, then try again.";
 use super::{
     IntentMount, MemberState, RecordDisk, Result, Store, invalid, provision::Create, require,
 };
@@ -393,7 +394,7 @@ impl Operation {
                             | "smart-parity-expand"
                             | "smart-parity-evacuate"
                     ),
-                "maintenance deferred while editors are active",
+                "App or VM storage is currently writable on this pool. Pause app or VM storage first, then try again.",
             )?;
             let degraded = super::activation::degraded(&layout);
             if degraded {

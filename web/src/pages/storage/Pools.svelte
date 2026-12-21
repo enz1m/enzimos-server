@@ -70,6 +70,8 @@
     loadStorage,
     onchanged,
     openShares,
+    openApps,
+    openVms,
     tab = $bindable("pools"),
     preview,
     openDisk,
@@ -79,6 +81,8 @@
     loadStorage: typeof api.storage;
     onchanged: () => void;
     openShares?: () => void;
+    openApps?: () => void;
+    openVms?: () => void;
     tab?: string;
     /** Opens a dialog or popup for demo/screenshots. */
     preview?: string;
@@ -1625,7 +1629,7 @@
 </Dialog>
 
 {#if draft}
-  <SmartChange {draft} {accounts} {stamp} disks={storage.disks} current={items.find((p) => p.pool === draft?.pool?.pool)} {enabled} {refresh} {remember} {setup} close={closeSmart} />
+  <SmartChange {draft} {accounts} {stamp} disks={storage.disks} current={items.find((p) => p.pool === draft?.pool?.pool)} {enabled} {refresh} {remember} {setup} {openApps} {openVms} close={closeSmart} />
 {/if}
 
 <ChangeDialog

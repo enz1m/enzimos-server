@@ -44,6 +44,8 @@
     refresh,
     remember,
     setup,
+    openApps,
+    openVms,
     close,
   }: {
     draft: Draft;
@@ -55,6 +57,8 @@
     refresh: (check: boolean) => Promise<boolean>;
     remember: (id: string, preset: SmartPreset | null) => void;
     setup: (name: string) => void;
+    openApps?: () => void;
+    openVms?: () => void;
     close: () => void;
   } = $props();
   const { kind, pool: p, folder: f } = untrack(() => draft);
@@ -396,18 +400,26 @@
       void tick().then(resetFocus);
     }
   });
+  let writersBlocked = $state(false);
   async function plan() {
     if (!request || busy) return;
     const req = request;
     busy = true;
     error = "";
+    writersBlocked = false;
     try {
       const op = await api.plan(req.operation, req.params);
       ensure(available && !invalid && same(req, request));
       planned = { op, req, summary: review(op, req, p, disks, accounts) };
       agree = false;
     } catch (e) {
-      error = describe(e);
+      const msg = describe(e);
+      if (msg.includes("App or VM storage is currently writable")) {
+        writersBlocked = true;
+        error = t("smart-writers-active-error");
+      } else {
+        error = msg;
+      }
     } finally {
       busy = false;
       await tick();
@@ -861,7 +873,19 @@
         {#if f}<p>Access may pause during this change.</p>{/if}
       {/if}
     {/if}
-    {#if error}<p role="alert" class="danger">{error}</p>{/if}
+    {#if error}
+      <p role="alert" class="danger">{error}</p>
+      {#if writersBlocked && (openApps || openVms)}
+        <div class="writers-links">
+          {#if openApps}
+            <Button onclick={() => { close(); openApps(); }}>{t("smart-open-apps-storage")}</Button>
+          {/if}
+          {#if openVms}
+            <Button onclick={() => { close(); openVms(); }}>{t("smart-open-vms-storage")}</Button>
+          {/if}
+        </div>
+      {/if}
+    {/if}
   </div>
   {#if planned}
     <label class="choice approval">
@@ -1000,4 +1024,5 @@
     display: block;
     font-size: 15px;
   }
+  .writers-links { display: flex; flex-wrap: wrap; gap: var(--enz-space-4); }
 </style>
